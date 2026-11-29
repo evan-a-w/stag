@@ -261,17 +261,22 @@ module Persistent_entry = struct
   type t =
     | Value of Value_snapshot.t
     | Poly_fn of
-        { args : Typed.Ident.t list
+        { ident : Typed.Ident.t
+        ; params : Typed.Ident.t list
         ; body : Typed.Expr.t
+        ; partials : Typed.Allocation.Id.t list
+        ; made : Typed.Allocation.Id.t option
         ; scheme : Mono_type.Mono_ty.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
+        ; level : int
         }
     | Poly_value of
         { body : Typed.Expr.t
         ; scheme : Mono_type.Mono_ty.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
+        ; level : int
         }
   [@@deriving sexp_of]
 

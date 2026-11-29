@@ -415,6 +415,7 @@ module Subst = struct
     ; pres_map : Type.presence Int.Map.t
     ; pins : (Mode.Var.Node.t * int) Int.Map.t
     ; local_sides : Local_sides.t
+    ; unpinned_to_lower : bool
     }
 
   let empty =
@@ -423,7 +424,14 @@ module Subst = struct
     ; pres_map = Int.Map.empty
     ; pins = Int.Map.empty
     ; local_sides = Local_sides.empty
+    ; unpinned_to_lower = false
     }
+  ;;
+
+  let empty_global = { empty with unpinned_to_lower = true }
+
+  let clear_unpinned_to_lower t =
+    if t.unpinned_to_lower then { t with unpinned_to_lower = false } else t
   ;;
 
   let local_sides t = t.local_sides
@@ -770,7 +778,13 @@ module Subst = struct
         let lower, upper = bounds pins node in
         let used =
           match var' with
-          | `Var var' -> snd (bounds parent.pins (Mode.Var.node var' Locality))
+          | `Var var' ->
+            let node' = Mode.Var.node var' Locality in
+            let lower', upper' = bounds parent.pins node' in
+            if parent.unpinned_to_lower
+               && not (Map.mem parent.pins (Mode.Var.Node.var_id node'))
+            then lower'
+            else upper'
           | `Fixed used -> used
         in
         Map.set
@@ -902,6 +916,7 @@ module Subst = struct
     ; pres_map = !pres_map
     ; pins
     ; local_sides
+    ; unpinned_to_lower = false
     }
   ;;
 end

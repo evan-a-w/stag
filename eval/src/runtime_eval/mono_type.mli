@@ -58,6 +58,14 @@ module Subst : sig
 
   val empty : t
 
+  (** Like [empty], but unpinned mode variables in call-site instance types
+      resolve to their lower bound (e.g. [Global] when unconstrained) instead of
+      their upper bound. Used at top-level [compile_expr] boundaries whose
+      returned value escapes to the GC heap. *)
+  val empty_global : t
+
+  val clear_unpinned_to_lower : t -> t
+
   (** Least (most global) instantiation of a toplevel [scheme], pinning every
       mode variable of [scheme] to its lower bound. *)
   val least_instance

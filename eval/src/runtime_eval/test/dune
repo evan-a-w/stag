@@ -2,7 +2,11 @@
  (name test_runtime_eval)
  (preprocess
   (pps ppx_jane))
- (inline_tests)
+ (inline_tests
+  (deps
+   (glob_files ../../../../tests/*.stag)
+   (glob_files ../../../../core/*.stag)
+   (glob_files ../../../../bench/programs/*.stag)))
  (libraries
   core
   stdlib_stable

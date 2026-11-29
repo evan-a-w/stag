@@ -153,6 +153,8 @@ module Pretty = struct
             { scheme : Mono_type.Mono_ty.t
             ; captures : Sexp.t array = Array.map captures ~f:quote_capture
             }]
+      | Persistent persistent_ident ->
+        [%sexp Persistent (persistent_ident.name : string)]
     in
     [%sexp { name : string = ident.name; kind : Sexp.t = kind_sexp }]
   ;;
@@ -456,10 +458,11 @@ module Pretty = struct
                 ~f:(fun { Compiled.Match_case.pattern = p; body } ->
                   Sexp.List [ pattern p; Atom "=>"; expr body ])
           }]
-    | Quote { body = _; splices; captures; placement } ->
+    | Quote { body = _; splices; captures; placement; level } ->
       [%sexp
         Quote
           { placement : Compiled.Placement.t
+          ; level : int
           ; splices : Sexp.t array =
               Array.map splices ~f:(fun (e, s) -> Sexp.List [ slot s; expr e ])
           ; captures : Sexp.t array = Array.map captures ~f:quote_capture
@@ -487,13 +490,15 @@ module Pretty = struct
     let kind =
       match g.kind with
       | Function fn_id -> [%sexp Function (fn_id : Compiled.Fn_id.t)]
-      | Value { init; frame; mutable_ } ->
+      | Value { init; frame; mutable_; loc = _ } ->
         [%sexp
           Value
             { mutable_ : bool
             ; frame : Frame_layout.t
             ; init : Sexp.t = expr init
             }]
+      | Persistent persistent_ident ->
+        [%sexp Persistent (persistent_ident.name : string)]
     in
     [%sexp
       { id : Compiled.Global_id.t = g.id
@@ -1535,27 +1540,7 @@ let test_misc =
            (((Lit (Bool true)) => (Lit (Bool false)))
             ((Lit (Bool false)) =>
              (Call_direct
-              ((fn 2) (tail true) (arg_slots ((slot s32+8 p0+0)))
-               (args
-                ((Prim_op
-                  ((op Int_sub) (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
-                   (args ((Local (slot s0+8 p0+0)) (Lit (Int 1)))))))))))))
-          (exception_cases ())))))
-      ((id 2) (name even) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 56) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 1) (p 0))) (result_ty bool)
-       (body
-        (Match
-         ((scrutinee_slot (slot s8+1 p0+0)) (scrutinee_ty bool)
-          (scrutinee
-           (Prim_op
-            ((op Int_equal) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
-          (cases
-           (((Lit (Bool true)) => (Lit (Bool true)))
-            ((Lit (Bool false)) =>
-             (Call_direct
-              ((fn 1) (tail true) (arg_slots ((slot s32+8 p0+0)))
+              ((fn 0) (tail true) (arg_slots ((slot s32+8 p0+0)))
                (args
                 ((Prim_op
                   ((op Int_sub) (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
@@ -1975,10 +1960,10 @@ let quote_capture (n : int) =
              (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
           (cases
            (((Lit (Bool true)) =>
-             (Quote ((placement Heap) (splices ()) (captures ()))))
+             (Quote ((placement Heap) (level 0) (splices ()) (captures ()))))
             ((Lit (Bool false)) =>
              (Quote
-              ((placement Heap)
+              ((placement Heap) (level 0)
                (splices
                 (((slot s0+0 p1+1) (Local (slot s0+0 p0+1)))
                  ((slot s0+0 p3+1)
@@ -1998,7 +1983,7 @@ let quote_capture (n : int) =
        (result ((s 0) (p 1))) (result_ty <int>{})
        (body
         (Quote
-         ((placement Heap) (splices ())
+         ((placement Heap) (level 0) (splices ())
           (captures
            (((name n)
              (kind
@@ -2585,7 +2570,7 @@ let test_quote_captures (n : int) =
          ((slot (slot s0+0 p0+1))
           (body
            (Quote
-            ((placement Heap) (splices ())
+            ((placement Heap) (level 0) (splices ())
              (captures
               (((name known_mono)
                 (kind
@@ -2607,7 +2592,7 @@ let test_quote_captures (n : int) =
             ((slot (slot s0+0 p1+1))
              (body
               (Quote
-               ((placement Heap)
+               ((placement Heap) (level 0)
                 (splices (((slot s0+0 p2+1) (Local (slot s0+0 p0+1)))))
                 (captures ()))))
              (in_
@@ -2615,10 +2600,11 @@ let test_quote_captures (n : int) =
                ((slot (slot s0+0 p3+1))
                 (body
                  (Quote
-                  ((placement Heap)
+                  ((placement Heap) (level 0)
                    (splices
                     (((slot s0+0 p4+1)
-                      (Quote ((placement Heap) (splices ()) (captures ()))))))
+                      (Quote
+                       ((placement Heap) (level 0) (splices ()) (captures ()))))))
                    (captures
                     (((name n)
                       (kind
@@ -2629,7 +2615,7 @@ let test_quote_captures (n : int) =
                   ((slot (slot s0+0 p5+1))
                    (body
                     (Quote
-                     ((placement Heap) (splices ())
+                     ((placement Heap) (level 0) (splices ())
                       (captures
                        (((name n)
                          (kind
@@ -2654,7 +2640,7 @@ let test_quote_captures (n : int) =
                        (Tuple ((place s0+0 p0+1) (Local (slot s0+0 p1+1)))
                         ((place s0+0 p1+1)
                          (Quote
-                          ((placement Heap) (splices ())
+                          ((placement Heap) (level 0) (splices ())
                            (captures
                             (((name gval)
                               (kind
@@ -2662,11 +2648,12 @@ let test_quote_captures (n : int) =
                                 ((scheme option['a]) (captures ()))))))))))
                         ((place s0+0 p2+1)
                          (Quote
-                          ((placement Heap)
+                          ((placement Heap) (level 0)
                            (splices
                             (((slot s0+0 p8+1)
                               (Quote
-                               ((placement Heap) (splices ()) (captures ()))))))
+                               ((placement Heap) (level 0) (splices ())
+                                (captures ()))))))
                            (captures ()))))
                         ((place s0+0 p3+1) (Local (slot s0+0 p3+1)))
                         ((place s0+0 p4+1) (Local (slot s0+0 p5+1)))
@@ -2676,7 +2663,7 @@ let test_quote_captures (n : int) =
        (result ((s 0) (p 1))) (result_ty <int>{})
        (body
         (Quote
-         ((placement Heap) (splices ())
+         ((placement Heap) (level 0) (splices ())
           (captures
            (((name n)
              (kind
