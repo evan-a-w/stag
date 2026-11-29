@@ -1,0 +1,389 @@
+#ifndef STAG_RT_H
+#define STAG_RT_H
+
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#if defined(__cplusplus)
+#define STAG_NORETURN [[noreturn]]
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define STAG_NORETURN _Noreturn
+#elif defined(__GNUC__) || defined(__clang__)
+#define STAG_NORETURN __attribute__((noreturn))
+#else
+#define STAG_NORETURN
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* =========================================================================
+ * Block Headers & Pointer Tagging
+ * Matches lib/runtime/src/header.ml and lib/runtime/src/memory.ml.
+ *
+ * Bit layout of 64-bit header word stored at ((uint64_t *)block)[-1]:
+ *   bits [0..1]  : color (0 = Unmarked, 1 = Marked, 2 = Immortal)
+ *   bits [2..7]  : kind  (0 = Scanned, 1 = Bytes, 2 = Free, 3 = Handle)
+ *   For Scanned / Free / Handle:
+ *     bits [8..31]  : scalar_words (24 bits; 0 for Free, 1 for Handle)
+ *     bits [32..63] : size_words   (32 bits, payload words excluding header)
+ *   For Bytes:
+ *     bits [8..63]  : exact byte length (56 bits)
+ *                     size_words = (length + 7) / 8
+ * ========================================================================= */
+
+#define STAG_NON_POINTER_LIMIT ((uintptr_t)4096U)
+
+#define STAG_COLOR_UNMARKED ((uint8_t)0U)
+#define STAG_COLOR_MARKED   ((uint8_t)1U)
+#define STAG_COLOR_IMMORTAL ((uint8_t)2U)
+
+#define STAG_KIND_SCANNED   ((uint8_t)0U)
+#define STAG_KIND_BYTES     ((uint8_t)1U)
+#define STAG_KIND_FREE      ((uint8_t)2U)
+#define STAG_KIND_HANDLE    ((uint8_t)3U)
+
+#define STAG_HEADER_MAX_SIZE_WORDS   ((uint64_t)0xFFFFFFFFULL)
+#define STAG_HEADER_MAX_SCALAR_WORDS ((uint64_t)0x00FFFFFFULL)
+#define STAG_HEADER_MAX_LENGTH       ((uint64_t)0x00FFFFFFFFFFFFFFULL)
+
+/* Requires scalar_words <= size_words and scalar_words <= STAG_HEADER_MAX_SCALAR_WORDS.
+ * Allocators (stag_rt_gc_alloc, stag_rt_region_alloc, stag_rt_static_alloc) validate
+ * scalar_words <= size_words before allocating. */
+static inline uint64_t stag_header_scanned(uint32_t size_words,
+                                           uint32_t scalar_words,
+                                           uint8_t color) {
+  return ((uint64_t)size_words << 32) |
+         (((uint64_t)scalar_words & STAG_HEADER_MAX_SCALAR_WORDS) << 8) |
+         ((uint64_t)STAG_KIND_SCANNED << 2) |
+         ((uint64_t)color & 3ULL);
+}
+
+/* Requires length <= STAG_HEADER_MAX_LENGTH. */
+static inline uint64_t stag_header_bytes(uint64_t length, uint8_t color) {
+  return ((length & STAG_HEADER_MAX_LENGTH) << 8) |
+         ((uint64_t)STAG_KIND_BYTES << 2) |
+         ((uint64_t)color & 3ULL);
+}
+
+static inline uint64_t stag_header_free(uint32_t size_words) {
+  return ((uint64_t)size_words << 32) |
+         ((uint64_t)STAG_KIND_FREE << 2) |
+         (uint64_t)STAG_COLOR_UNMARKED;
+}
+
+/* Matches lib/runtime/src/header.ml [Header.handle ~refs]:
+ *   size_words = refs + 1 (word 0 = scalar handle ID; words 1..refs = traced)
+ *   scalar_words = 1, kind = Handle, color = Unmarked.
+ * Requires refs < STAG_HEADER_MAX_SIZE_WORDS (0xFFFFFFFF). */
+static inline uint64_t stag_header_handle(uint32_t refs) {
+  return (((uint64_t)refs + 1ULL) << 32) |
+         (UINT64_C(1) << 8) |
+         ((uint64_t)STAG_KIND_HANDLE << 2) |
+         (uint64_t)STAG_COLOR_UNMARKED;
+}
+
+static inline uint8_t stag_header_kind(uint64_t header) {
+  return (uint8_t)((header >> 2) & 0x3FULL);
+}
+
+static inline uint8_t stag_header_color(uint64_t header) {
+  return (uint8_t)(header & 3ULL);
+}
+
+static inline uint64_t stag_header_with_color(uint64_t header, uint8_t color) {
+  return (header & ~3ULL) | ((uint64_t)color & 3ULL);
+}
+
+static inline uint64_t stag_header_bytes_len(uint64_t header) {
+  return header >> 8;
+}
+
+static inline uint64_t stag_header_size_words(uint64_t header) {
+  if (stag_header_kind(header) == STAG_KIND_BYTES) {
+    uint64_t len = stag_header_bytes_len(header);
+    return (len + 7ULL) >> 3;
+  }
+  return header >> 32;
+}
+
+static inline uint64_t stag_header_scalar_words(uint64_t header) {
+  uint8_t kind = stag_header_kind(header);
+  if (kind == STAG_KIND_SCANNED) {
+    return (header >> 8) & STAG_HEADER_MAX_SCALAR_WORDS;
+  }
+  if (kind == STAG_KIND_HANDLE) {
+    return 1ULL;
+  }
+  return stag_header_size_words(header);
+}
+
+static inline uint64_t stag_header_load(const void *block) {
+  uint64_t header = 0;
+  memcpy(&header, (const char *)block - 8, sizeof(header));
+  return header;
+}
+
+static inline void stag_header_store(void *block, uint64_t header) {
+  memcpy((char *)block - 8, &header, sizeof(header));
+}
+
+static inline bool stag_is_non_pointer(const void *addr) {
+  return (uintptr_t)addr < STAG_NON_POINTER_LIMIT;
+}
+
+/* =========================================================================
+ * Empty Immortal Atoms
+ * ========================================================================= */
+
+void *stag_empty_block(void);
+void *stag_empty_bytes(void);
+
+/* =========================================================================
+ * Runtime Instance & Types
+ * ========================================================================= */
+
+typedef struct stag_rt stag_rt_t;
+
+typedef struct stag_gc_stats {
+  uint64_t collections;
+  uint64_t marked_blocks;
+  uint64_t marked_words;
+  uint64_t freed_blocks;
+  uint64_t freed_words;
+  uint64_t live_words;
+} stag_gc_stats_t;
+
+typedef uint64_t stag_region_mark_t;
+
+/* Invoked when a STAG_KIND_HANDLE block is swept by GC (before its header is
+ * overwritten or backing freed) and for all live handle blocks during
+ * stag_rt_destroy. Must not allocate or reenter GC on the same runtime. */
+typedef void (*stag_handle_finalizer_fn)(void *block, void *userdata);
+
+/* Dynamic extra root source (e.g. OCaml Root_table / Globals).
+ * Extra roots must not point into the data stack (holds_locals = false). */
+typedef void (*stag_root_mark_fn)(void *gc_ctx, void *ptr);
+typedef void (*stag_root_visit_fn)(void *userdata,
+                                   stag_root_mark_fn mark,
+                                   void *gc_ctx);
+
+/* Exception block layout (matching lib/runtime_eval/src/runtime_objects.mli):
+ *   word 0 (scalar): int64_t exn_id
+ *   remaining words: payload scalars, then payload pointers */
+#define STAG_EXN_DIVISION_BY_ZERO ((int64_t)0)
+#define STAG_EXN_INVALID_ARGUMENT ((int64_t)1)
+#define STAG_EXN_FAILURE          ((int64_t)2)
+#define STAG_EXN_SYS_ERROR        ((int64_t)3)
+
+typedef struct stag_exn_frame {
+  jmp_buf env;
+  size_t shadow_depth;
+  stag_region_mark_t region_mark;
+  size_t region_depth;
+  uint64_t region_pos;
+  struct stag_exn_frame *prev;
+} stag_exn_frame_t;
+
+/* =========================================================================
+ * Explicit-Instance Runtime API
+ *
+ * Multiple independent stag_rt_t instances may be alive simultaneously.
+ * ========================================================================= */
+
+/* Lifecycle */
+stag_rt_t *stag_rt_create(void);
+void stag_rt_destroy(stag_rt_t *rt);
+stag_rt_t *stag_rt_default(void);
+void stag_rt_set_argv(stag_rt_t *rt, int argc, char **argv);
+
+/* GC & Heap */
+void stag_rt_set_gc_config(stag_rt_t *rt, size_t space_overhead, size_t min_words);
+void *stag_rt_gc_alloc(stag_rt_t *rt, uint64_t header);
+void stag_rt_gc_collect(stag_rt_t *rt);
+const char *stag_rt_gc_check_invariants(stag_rt_t *rt);
+stag_gc_stats_t stag_rt_gc_stats(const stag_rt_t *rt);
+
+void *stag_rt_heap_block_start(const stag_rt_t *rt, const void *addr);
+bool stag_rt_heap_owns(const stag_rt_t *rt, const void *addr);
+uint64_t stag_rt_heap_live_words(const stag_rt_t *rt);
+uint64_t stag_rt_heap_live_blocks(const stag_rt_t *rt);
+bool stag_rt_heap_is_live(const stag_rt_t *rt, const void *block);
+
+/* Handle finalizer */
+void stag_rt_set_handle_finalizer(stag_rt_t *rt,
+                                  stag_handle_finalizer_fn fn,
+                                  void *userdata);
+
+/* Static / Immortal data (matching lib/runtime/src/static_data.ml & gc.ml).
+ * Blocks have STAG_COLOR_IMMORTAL, are never traced or freed by GC, and are
+ * freed on stag_rt_destroy. Scanned static blocks must not point into the heap
+ * or data stack; Bytes static blocks may store mutable globals whose pointer
+ * slots are registered as roots. Zero-size allocations return stag_empty_block
+ * or stag_empty_bytes (shared atoms not owned by any single instance). */
+void *stag_rt_static_alloc(stag_rt_t *rt, uint64_t header);
+bool stag_rt_static_owns(const stag_rt_t *rt, const void *addr);
+
+/* Data Stack (LIFO Regions) */
+stag_region_mark_t stag_rt_region_enter(stag_rt_t *rt);
+void stag_rt_region_exit(stag_rt_t *rt, stag_region_mark_t mark);
+void *stag_rt_region_alloc(stag_rt_t *rt, uint64_t header);
+bool stag_rt_data_stack_contains(const stag_rt_t *rt, const void *addr);
+bool stag_rt_data_stack_live_contains(const stag_rt_t *rt, const void *addr);
+void stag_rt_clear_dead_region_ptrs(const stag_rt_t *rt, void **slots, size_t count);
+size_t stag_rt_data_stack_depth(const stag_rt_t *rt);
+
+/* Shadow Stack */
+void **stag_rt_shadow_push(stag_rt_t *rt, size_t n_slots);
+void stag_rt_shadow_pop(stag_rt_t *rt, size_t n_slots);
+void stag_rt_shadow_pop_frame(stag_rt_t *rt);
+size_t stag_rt_shadow_depth(const stag_rt_t *rt);
+size_t stag_rt_shadow_slot_count(const stag_rt_t *rt);
+void *stag_rt_shadow_get(const stag_rt_t *rt, size_t abs_index);
+void stag_rt_shadow_set(stag_rt_t *rt, size_t abs_index, void *ptr);
+
+/* Global & Extra Roots */
+void stag_rt_register_global_roots(stag_rt_t *rt, void **ptrs, size_t count);
+void stag_rt_unregister_global_roots(stag_rt_t *rt, void **ptrs);
+void stag_rt_set_extra_roots(stag_rt_t *rt,
+                             stag_root_visit_fn visit,
+                             void *userdata);
+
+/* Exceptions & String Allocation (explicit-instance) */
+void stag_rt_exn_push(stag_rt_t *rt, stag_exn_frame_t *frame);
+void stag_rt_exn_pop(stag_rt_t *rt, stag_exn_frame_t *frame);
+STAG_NORETURN void stag_rt_raise(stag_rt_t *rt, void *exn_block);
+void *stag_rt_take_pending_exn(stag_rt_t *rt);
+/* Copies the [names] pointer array; each pointed-to C string is borrowed and
+ * must remain valid for the lifetime of [rt] (or until replaced). */
+void stag_rt_register_exn_names(stag_rt_t *rt,
+                                const char *const *names,
+                                size_t count);
+void *stag_rt_alloc_exn_unit(stag_rt_t *rt, int64_t exn_id);
+void *stag_rt_alloc_exn_string(stag_rt_t *rt, int64_t exn_id, const char *msg);
+void *stag_rt_alloc_exn_string_len(stag_rt_t *rt,
+                                   int64_t exn_id,
+                                   const char *msg,
+                                   size_t len);
+void *stag_rt_string_alloc(stag_rt_t *rt, const char *bytes, size_t len);
+
+/* =========================================================================
+ * Default Global-Instance ABI (for compiled Stag binaries)
+ *
+ * stag_rt_init accepts C's main(argc, argv); stag_argv() returns argv[1..argc-1]
+ * matching `stag run`. stag_rt_shutdown is idempotent.
+ * ========================================================================= */
+
+void stag_rt_init(int argc, char **argv);
+void stag_rt_shutdown(void);
+
+/* GC & Heap */
+void stag_gc_set_config(size_t space_overhead, size_t min_words);
+void *stag_gc_alloc(uint64_t header);
+void stag_gc_collect(void);
+const char *stag_gc_check_invariants(void);
+stag_gc_stats_t stag_gc_stats(void);
+void *stag_heap_block_start(const void *addr);
+bool stag_heap_owns(const void *addr);
+
+/* Data Stack */
+stag_region_mark_t stag_region_enter(void);
+void stag_region_exit(stag_region_mark_t mark);
+void *stag_region_alloc(uint64_t header);
+bool stag_data_stack_contains(const void *addr);
+bool stag_data_stack_live_contains(const void *addr);
+void stag_clear_dead_region_ptrs(void **slots, size_t count);
+
+/* Shadow Stack & Global Roots */
+void **stag_shadow_push(size_t n_slots);
+void stag_shadow_pop(size_t n_slots);
+size_t stag_shadow_depth(void);
+void stag_register_global_roots(void **ptrs, size_t count);
+
+/* Exceptions & Fatal Runtime Errors */
+void stag_exn_push(stag_exn_frame_t *frame);
+void stag_exn_pop(stag_exn_frame_t *frame);
+STAG_NORETURN void stag_raise(void *exn_block);
+void *stag_take_pending_exn(void);
+
+/* Copies the [names] pointer array; each pointed-to C string is borrowed and
+ * must remain valid until runtime shutdown (or until replaced). */
+void stag_register_exn_names(const char *const *names, size_t count);
+void *stag_alloc_exn_unit(int64_t exn_id);
+void *stag_alloc_exn_string(int64_t exn_id, const char *msg);
+void *stag_alloc_exn_string_len(int64_t exn_id, const char *msg, size_t len);
+int64_t stag_exn_id(const void *exn_block);
+void *stag_exn_payload_ptr(const void *exn_block, size_t ptr_index);
+
+STAG_NORETURN void stag_match_failure(const char *loc);
+STAG_NORETURN void stag_reached_error(const char *loc);
+STAG_NORETURN void stag_exit(int64_t code);
+
+/* =========================================================================
+ * Integer Primitives (64-bit signed, trap-free)
+ * ========================================================================= */
+
+int64_t stag_int_div(int64_t a, int64_t b);
+int64_t stag_int_rem(int64_t a, int64_t b);
+int64_t stag_int_compare(int64_t a, int64_t b);
+
+/* =========================================================================
+ * Strings & Characters
+ *
+ * String layout: Header.bytes (exact byte length in bits [8..63]) followed by
+ * raw bytes at offset 0 (not NUL-terminated).
+ * list[string] layout: Nil = NULL; Cons = Scanned(size=2, scalar=0) {hd, tl}.
+ * option[string] layout: None = NULL; Some s = s.
+ * ========================================================================= */
+
+void *stag_string_alloc(const char *bytes, size_t len);
+size_t stag_string_len(const void *str);
+const char *stag_string_data(const void *str);
+void *stag_string_append(void *a, void *b);
+void *stag_string_sub(void *s, int64_t start, int64_t len);
+void *stag_string_concat(void *sep, void *list_ptr);
+uint8_t stag_string_equal(const void *a, const void *b);
+int64_t stag_string_compare(const void *a, const void *b);
+uint8_t stag_string_get(const void *s, int64_t idx);
+void *stag_string_of_int(int64_t n);
+void *stag_string_of_char(uint8_t c);
+void *stag_string_of_bool(uint8_t b);
+int64_t stag_int_of_string(const void *s);
+uint8_t stag_char_of_code(int64_t n);
+
+/* =========================================================================
+ * I/O & System Primitives
+ * ========================================================================= */
+
+void stag_print_string(const void *s);
+void stag_print_endline(const void *s);
+void stag_print_int(int64_t n);
+void stag_print_char(uint8_t c);
+void stag_print_newline(void);
+void stag_flush(void);
+void stag_flush_stdout(void);
+void stag_prerr_string(const void *s);
+void stag_prerr_endline(const void *s);
+
+void *stag_read_line(void);
+void *stag_read_all_stdin(void);
+void *stag_read_file(const void *path);
+void stag_write_file(const void *path, const void *data);
+
+uint8_t stag_file_exists(const void *path);
+void stag_remove_file(const void *path);
+void stag_rename_file(const void *old_path, const void *new_path);
+void stag_mkdir(const void *path, int64_t mode);
+void *stag_readdir(const void *path);
+void *stag_getenv(const void *name);
+void *stag_argv(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* STAG_RT_H */

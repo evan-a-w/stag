@@ -1,0 +1,19 @@
+(rule
+ (targets test_rt.exe)
+ (deps test_rt.c ../stag_rt.h ../libstag_rt.a)
+ (action
+  (run
+   cc
+   -std=c11
+   -Wall
+   -Wextra
+   -Werror
+   -O2
+   -I..
+   test_rt.c
+   ../libstag_rt.a
+   -o
+   test_rt.exe)))
+
+(cram
+ (deps test_rt.exe))

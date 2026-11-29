@@ -1,0 +1,359 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "stag_rt_internal.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const char *const k_default_exn_names[4] = {
+    "Division_by_zero",
+    "Invalid_argument",
+    "Failure",
+    "Sys_error",
+};
+
+/* Single default global runtime instance used by compiled Stag binaries. */
+static stag_rt_t *g_default_rt = NULL;
+
+/* =========================================================================
+ * Runtime Lifecycle
+ * ========================================================================= */
+
+stag_rt_t *stag_rt_create(void) {
+  stag_rt_t *rt = (stag_rt_t *)calloc(1U, sizeof(stag_rt_t));
+  if (rt == NULL) {
+    stag_rt_fatal("out of memory (stag_rt_create)");
+  }
+  stag_heap_init_rt(rt);
+  stag_static_init_rt(rt);
+  stag_stack_init_rt(rt);
+  stag_gc_init_rt(rt);
+  stag_exn_init_rt(rt);
+  rt->argc = 0;
+  rt->argv = NULL;
+  rt->initialized = true;
+  return rt;
+}
+
+void stag_rt_destroy(stag_rt_t *rt) {
+  if (rt == NULL) {
+    return;
+  }
+  if (rt == g_default_rt) {
+    g_default_rt = NULL;
+  }
+  if (rt->initialized) {
+    stag_heap_finalize_handles_rt(rt);
+    stag_prim_shutdown_rt(rt);
+    stag_exn_shutdown_rt(rt);
+    stag_gc_shutdown_rt(rt);
+    stag_stack_shutdown_rt(rt);
+    stag_static_shutdown_rt(rt);
+    stag_heap_shutdown_rt(rt);
+    rt->initialized = false;
+  }
+  free(rt);
+}
+
+stag_rt_t *stag_rt_default(void) {
+  return g_default_rt;
+}
+
+stag_rt_t *stag_rt_require_default(const char *fn_name) {
+  if (g_default_rt == NULL || !g_default_rt->initialized) {
+    stag_rt_fatal("%s: runtime not initialized", fn_name);
+  }
+  return g_default_rt;
+}
+
+void stag_rt_init(int argc, char **argv) {
+  if (g_default_rt != NULL) {
+    stag_rt_destroy(g_default_rt);
+    g_default_rt = NULL;
+  }
+  g_default_rt = stag_rt_create();
+  stag_rt_set_argv(g_default_rt, argc, argv);
+}
+
+void stag_rt_shutdown(void) {
+  fflush(stdout);
+  fflush(stderr);
+  if (g_default_rt != NULL) {
+    stag_rt_t *rt = g_default_rt;
+    g_default_rt = NULL;
+    stag_rt_destroy(rt);
+  }
+}
+
+/* =========================================================================
+ * Exception State & Handling (Explicit-Instance)
+ * ========================================================================= */
+
+void stag_exn_init_rt(stag_rt_t *rt) {
+  memset(&rt->exn, 0, sizeof(rt->exn));
+}
+
+void stag_exn_shutdown_rt(stag_rt_t *rt) {
+  free((void *)rt->exn.names);
+  memset(&rt->exn, 0, sizeof(rt->exn));
+}
+
+void stag_rt_register_exn_names(stag_rt_t *rt,
+                                const char *const *names,
+                                size_t count) {
+  stag_rt_require(rt, "stag_rt_register_exn_names");
+  const char **copy = NULL;
+  size_t new_count = 0;
+  if (names != NULL && count > 0) {
+    if (count > SIZE_MAX / sizeof(const char *)) {
+      stag_rt_fatal("stag_rt_register_exn_names: count overflow (%zu)", count);
+    }
+    copy = (const char **)malloc(count * sizeof(const char *));
+    if (copy == NULL) {
+      stag_rt_fatal("out of memory (stag_rt_register_exn_names)");
+    }
+    memcpy((void *)copy, names, count * sizeof(const char *));
+    new_count = count;
+  }
+  free((void *)rt->exn.names);
+  rt->exn.names = copy;
+  rt->exn.names_count = new_count;
+}
+
+void stag_rt_exn_push(stag_rt_t *rt, stag_exn_frame_t *frame) {
+  stag_rt_require(rt, "stag_rt_exn_push");
+  frame->shadow_depth = stag_rt_shadow_depth(rt);
+  stag_data_stack_capture_rt(rt,
+                             &frame->region_mark,
+                             &frame->region_depth,
+                             &frame->region_pos);
+  frame->prev = rt->exn.top;
+  rt->exn.top = frame;
+}
+
+void stag_rt_exn_pop(stag_rt_t *rt, stag_exn_frame_t *frame) {
+  stag_rt_require(rt, "stag_rt_exn_pop");
+  if (rt->exn.top != frame) {
+    stag_rt_fatal("stag_rt_exn_pop: frame mismatch");
+  }
+  rt->exn.top = frame->prev;
+  frame->prev = NULL;
+}
+
+void *stag_rt_take_pending_exn(stag_rt_t *rt) {
+  stag_rt_require(rt, "stag_rt_take_pending_exn");
+  void *exn = rt->exn.pending_exn;
+  rt->exn.pending_exn = NULL;
+  return exn;
+}
+
+int64_t stag_exn_id(const void *exn_block) {
+  int64_t id = 0;
+  memcpy(&id, exn_block, sizeof(id));
+  return id;
+}
+
+void *stag_exn_payload_ptr(const void *exn_block, size_t ptr_index) {
+  uint64_t h = stag_header_load(exn_block);
+  uint64_t scalar_words = stag_header_scalar_words(h);
+  return stag_load_ptr(exn_block, (size_t)scalar_words + ptr_index);
+}
+
+void *stag_rt_alloc_exn_unit(stag_rt_t *rt, int64_t exn_id) {
+  void *block = stag_rt_gc_alloc(
+      rt, stag_header_scanned(1U, 1U, STAG_COLOR_UNMARKED));
+  memcpy(block, &exn_id, sizeof(exn_id));
+  return block;
+}
+
+void *stag_rt_alloc_exn_string_len(stag_rt_t *rt,
+                                   int64_t exn_id,
+                                   const char *msg,
+                                   size_t len) {
+  void **roots = stag_rt_shadow_push(rt, 1U);
+  roots[0] = stag_rt_string_alloc(rt, msg, len);
+  void *block = stag_rt_gc_alloc(
+      rt, stag_header_scanned(2U, 1U, STAG_COLOR_UNMARKED));
+  memcpy(block, &exn_id, sizeof(exn_id));
+  stag_store_ptr(block, 1U, roots[0]);
+  stag_rt_shadow_pop(rt, 1U);
+  return block;
+}
+
+void *stag_rt_alloc_exn_string(stag_rt_t *rt, int64_t exn_id, const char *msg) {
+  size_t len = (msg != NULL) ? strlen(msg) : 0U;
+  return stag_rt_alloc_exn_string_len(rt, exn_id, (msg != NULL) ? msg : "", len);
+}
+
+static const char *lookup_exn_name(const stag_rt_t *rt, int64_t id) {
+  if (id >= 0 && (uint64_t)id < (uint64_t)rt->exn.names_count &&
+      rt->exn.names[id] != NULL) {
+    return rt->exn.names[id];
+  }
+  if (id >= 0 && id < 4) {
+    return k_default_exn_names[id];
+  }
+  return NULL;
+}
+
+static void fprint_escaped_bytes(FILE *out, const char *data, size_t len) {
+  fputc('"', out);
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)data[i];
+    switch (c) {
+      case '\\': fputs("\\\\", out); break;
+      case '"':  fputs("\\\"", out); break;
+      case '\b': fputs("\\b", out); break;
+      case '\n': fputs("\\n", out); break;
+      case '\r': fputs("\\r", out); break;
+      case '\t': fputs("\\t", out); break;
+      default:
+        if (c >= 0x20U && c < 0x7FU) {
+          fputc((int)c, out);
+        } else {
+          fprintf(out, "\\%03u", (unsigned)c);
+        }
+        break;
+    }
+  }
+  fputc('"', out);
+}
+
+STAG_NORETURN void stag_rt_raise(stag_rt_t *rt, void *exn_block) {
+  stag_rt_require(rt, "stag_rt_raise");
+  if (rt->exn.top != NULL) {
+    stag_exn_frame_t *frame = rt->exn.top;
+    rt->exn.top = frame->prev;
+    frame->prev = NULL;
+    rt->exn.pending_exn = exn_block;
+    stag_shadow_unwind_rt(rt, frame->shadow_depth);
+    stag_data_stack_unwind_rt(rt,
+                              frame->region_mark,
+                              frame->region_depth,
+                              frame->region_pos);
+    stag_shadow_clear_dead_region_ptrs_rt(rt);
+    longjmp(frame->env, 1);
+  }
+
+  fflush(stdout);
+  if (exn_block == NULL || stag_is_non_pointer(exn_block)) {
+    fprintf(stderr, "Uncaught exception <invalid>\n");
+  } else {
+    int64_t id = stag_exn_id(exn_block);
+    const char *name = lookup_exn_name(rt, id);
+    if (name != NULL) {
+      fprintf(stderr, "Uncaught exception %s", name);
+    } else {
+      fprintf(stderr, "Uncaught exception <exn#%" PRId64 ">", id);
+    }
+    uint64_t h = stag_header_load(exn_block);
+    if (stag_header_kind(h) == STAG_KIND_SCANNED &&
+        stag_header_size_words(h) == 2ULL &&
+        stag_header_scalar_words(h) == 1ULL) {
+      void *payload = stag_load_ptr(exn_block, 1U);
+      if (!stag_is_non_pointer(payload) &&
+          (payload == stag_empty_bytes() ||
+           stag_rt_heap_block_start(rt, payload) == payload ||
+           stag_static_is_block_base_rt(rt, payload)) &&
+          stag_header_kind(stag_header_load(payload)) == STAG_KIND_BYTES) {
+        fputc(' ', stderr);
+        fprint_escaped_bytes(stderr,
+                             stag_string_data(payload),
+                             stag_string_len(payload));
+      }
+    }
+    fputc('\n', stderr);
+  }
+  fflush(stderr);
+  exit(2);
+}
+
+/* =========================================================================
+ * Default Global-Instance Exception Wrappers & Fatal Errors
+ * ========================================================================= */
+
+void stag_register_exn_names(const char *const *names, size_t count) {
+  stag_rt_register_exn_names(stag_rt_require_default("stag_register_exn_names"),
+                             names, count);
+}
+
+void stag_exn_push(stag_exn_frame_t *frame) {
+  stag_rt_exn_push(stag_rt_require_default("stag_exn_push"), frame);
+}
+
+void stag_exn_pop(stag_exn_frame_t *frame) {
+  stag_rt_exn_pop(stag_rt_require_default("stag_exn_pop"), frame);
+}
+
+STAG_NORETURN void stag_raise(void *exn_block) {
+  stag_rt_raise(stag_rt_require_default("stag_raise"), exn_block);
+}
+
+void *stag_take_pending_exn(void) {
+  return stag_rt_take_pending_exn(stag_rt_require_default("stag_take_pending_exn"));
+}
+
+void *stag_alloc_exn_unit(int64_t exn_id) {
+  return stag_rt_alloc_exn_unit(stag_rt_require_default("stag_alloc_exn_unit"),
+                                exn_id);
+}
+
+void *stag_alloc_exn_string_len(int64_t exn_id, const char *msg, size_t len) {
+  return stag_rt_alloc_exn_string_len(
+      stag_rt_require_default("stag_alloc_exn_string_len"), exn_id, msg, len);
+}
+
+void *stag_alloc_exn_string(int64_t exn_id, const char *msg) {
+  return stag_rt_alloc_exn_string(stag_rt_require_default("stag_alloc_exn_string"),
+                                  exn_id, msg);
+}
+
+STAG_NORETURN void stag_match_failure(const char *loc) {
+  fflush(stdout);
+  if (loc != NULL && loc[0] != '\0') {
+    fprintf(stderr, "Fatal error: match failure at %s\n", loc);
+  } else {
+    fprintf(stderr, "Fatal error: match failure\n");
+  }
+  fflush(stderr);
+  exit(2);
+}
+
+STAG_NORETURN void stag_reached_error(const char *loc) {
+  fflush(stdout);
+  if (loc != NULL && loc[0] != '\0') {
+    fprintf(stderr, "Fatal error: reached unreachable code at %s\n", loc);
+  } else {
+    fprintf(stderr, "Fatal error: reached unreachable code\n");
+  }
+  fflush(stderr);
+  exit(2);
+}
+
+STAG_NORETURN void stag_exit(int64_t code) {
+  if (code < 0 || code > 255) {
+    int stdout_err = fflush(stdout);
+    fprintf(stderr, "Error: exit %" PRId64 ": the exit code must be in 0..255\n", code);
+    int stderr_err = fflush(stderr);
+    if (stdout_err != 0 || stderr_err != 0) {
+      _exit(1);
+    }
+    exit(1);
+  }
+  errno = 0;
+  if (fflush(stdout) != 0) {
+    int err = errno;
+    fprintf(stderr, "Error: Writing to stdout failed: %s\n",
+            strerror(err != 0 ? err : EIO));
+    (void)fflush(stderr);
+    _exit(code == 0 ? 1 : (int)code);
+  }
+  if (fflush(stderr) != 0) {
+    _exit((int)code);
+  }
+  exit((int)code);
+}
