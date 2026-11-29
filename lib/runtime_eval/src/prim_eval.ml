@@ -134,6 +134,11 @@ let eval_prim_op
     Int64_u.to_int
       (Memory.load_64 (Addr.add frame_s arg_slots.(i).scalar_offset))
   in
+  let[@inline] arg_i64 i =
+    Int64_u.to_int64
+      (Memory.load_64 (Addr.add frame_s arg_slots.(i).scalar_offset))
+  in
+  let[@inline] store_i64 n = Memory.store_64 dst_s (Int64_u.of_int64 n) in
   let[@inline] arg_u8 i =
     Layout_mem.load_scalar_int I8 (Addr.add frame_s arg_slots.(i).scalar_offset)
   in
@@ -166,6 +171,38 @@ let eval_prim_op
   | Int_le -> store_bool dst_s (arg_int 0 <= arg_int 1)
   | Int_gt -> store_bool dst_s (arg_int 0 > arg_int 1)
   | Int_ge -> store_bool dst_s (arg_int 0 >= arg_int 1)
+  | Int_band -> store_i64 (Int64.bit_and (arg_i64 0) (arg_i64 1))
+  | Int_bor -> store_i64 (Int64.bit_or (arg_i64 0) (arg_i64 1))
+  | Int_bxor -> store_i64 (Int64.bit_xor (arg_i64 0) (arg_i64 1))
+  | Int_bnot -> store_i64 (Int64.bit_not (arg_i64 0))
+  | Int_ult ->
+    store_bool
+      dst_s
+      (Int64.compare
+         (Int64.bit_xor (arg_i64 0) Int64.min_value)
+         (Int64.bit_xor (arg_i64 1) Int64.min_value)
+       < 0)
+  | Int_ule ->
+    store_bool
+      dst_s
+      (Int64.compare
+         (Int64.bit_xor (arg_i64 0) Int64.min_value)
+         (Int64.bit_xor (arg_i64 1) Int64.min_value)
+       <= 0)
+  | Int_ugt ->
+    store_bool
+      dst_s
+      (Int64.compare
+         (Int64.bit_xor (arg_i64 0) Int64.min_value)
+         (Int64.bit_xor (arg_i64 1) Int64.min_value)
+       > 0)
+  | Int_uge ->
+    store_bool
+      dst_s
+      (Int64.compare
+         (Int64.bit_xor (arg_i64 0) Int64.min_value)
+         (Int64.bit_xor (arg_i64 1) Int64.min_value)
+       >= 0)
   | Bool_not -> store_bool dst_s (arg_u8 0 = 0)
   | Bool_equal -> store_bool dst_s (Bool.equal (arg_u8 0 <> 0) (arg_u8 1 <> 0))
   | Char_equal -> store_bool dst_s (Int.equal (arg_u8 0) (arg_u8 1))

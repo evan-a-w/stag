@@ -9,6 +9,7 @@ let empty_program fn : Core_ir.Program.t =
     ; scalar_slots = [||]
     ; shadow_slots = 0
     ; exn_slots = 0
+    ; export = None
     ; entry = Core_ir.Block_id.of_int 0
     ; blocks =
         [| { id = Core_ir.Block_id.of_int 0
@@ -25,7 +26,7 @@ let empty_program fn : Core_ir.Program.t =
   ; externs = [||]
   ; functions = [| fn; entry_fn |]
   ; init_fns = []
-  ; entry_fn = Core_ir.Fn_id.of_int 1
+  ; entry_fn = Some (Core_ir.Fn_id.of_int 1)
   }
 ;;
 
@@ -56,6 +57,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -79,6 +81,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -121,6 +124,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -144,6 +148,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -170,6 +175,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -195,6 +201,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -222,6 +229,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -247,6 +255,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -272,6 +281,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 1
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -296,6 +306,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -320,6 +331,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -340,6 +352,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0; params = []; instrs = [||]; term = Return None } |]
@@ -355,6 +368,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 2
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -381,6 +395,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -408,6 +423,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -428,6 +444,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0; params = []; instrs = [||]; term = Return None }
@@ -453,6 +470,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; scalar_slots = [||]
          ; shadow_slots = 0
          ; exn_slots = 0
+         ; export = None
          ; entry = bb 0
          ; blocks =
              [| { id = bb 0
@@ -475,6 +493,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
             ; scalar_align = 1
             ; ptr_words = 1
             ; mutable_ = false
+            ; init = Zero
             }
          |]
      });
@@ -490,6 +509,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; scalar_slots = [||]
          ; shadow_slots = 0
          ; exn_slots = 0
+         ; export = None
          ; entry = bb 0
          ; blocks =
              [| { id = bb 0
@@ -512,6 +532,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
             ; scalar_align = 8
             ; ptr_words = 0
             ; mutable_ = false
+            ; init = Zero
             }
          |]
      });
@@ -526,6 +547,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -550,6 +572,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -577,6 +600,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
@@ -604,6 +628,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0; params = []; instrs = [||]; term = Return None } |]
@@ -618,6 +643,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; scalar_slots = [| { bytes = 16; align = 8 } |]
          ; shadow_slots = 0
          ; exn_slots = 0
+         ; export = None
          ; entry = bb 0
          ; blocks =
              [| { id = bb 0
@@ -653,6 +679,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0; params = []; instrs = [||]; term = Return None } |]
@@ -667,6 +694,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; scalar_slots = [||]
          ; shadow_slots = 1
          ; exn_slots = 0
+         ; export = None
          ; entry = bb 0
          ; blocks =
              [| { id = bb 0
@@ -700,6 +728,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; scalar_slots = [||]
        ; shadow_slots = 0
        ; exn_slots = 0
+       ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0; params = []; instrs = [||]; term = Return None } |]
@@ -714,6 +743,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; scalar_slots = [||]
          ; shadow_slots = 0
          ; exn_slots = 1
+         ; export = None
          ; entry = bb 0
          ; blocks =
              [| { id = bb 0
@@ -759,5 +789,140 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
     tail_call_escapes_scalar_slot: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
     tail_call_escapes_shadow_slot: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
     tail_call_escapes_exn_slot: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
+    |}]
+;;
+
+let%expect_test "check_freestanding rejects managed statics, exn_names, and GC \
+                 pointer ops"
+  =
+  let freestanding_prog
+    ?(statics = [||])
+    ?(globals = [||])
+    ?(exn_names = [||])
+    fn
+    : Core_ir.Program.t
+    =
+    { statics
+    ; globals
+    ; exn_names
+    ; externs = [||]
+    ; functions = [| fn |]
+    ; init_fns = []
+    ; entry_fn = None
+    }
+  in
+  let simple_fn ?(params = []) instrs : Core_ir.Fn.t =
+    { id = Core_ir.Fn_id.of_int 0
+    ; name = "f"
+    ; params
+    ; ret = None
+    ; scalar_slots = [||]
+    ; shadow_slots = 0
+    ; exn_slots = 0
+    ; export = None
+    ; entry = bb 0
+    ; blocks = [| { id = bb 0; params = []; instrs; term = Return None } |]
+    }
+  in
+  let check_fs label prog =
+    Or_error.ok_exn (Core_ir.Verify.check_program prog);
+    match Core_ir.Verify.check_freestanding prog with
+    | Ok () -> printf "%s: OK\n" label
+    | Error err ->
+      let first_line =
+        Error.to_string_hum err |> String.split_lines |> List.hd_exn
+      in
+      printf "%s: ERR %s\n" label first_line
+  in
+  (* Valid freestanding program with C_string, Zero_buf, Null_ptr Raw,
+     Int_to_ptr Raw *)
+  check_fs
+    "valid_freestanding"
+    (freestanding_prog
+       ~statics:
+         [| { id = Core_ir.Static_id.of_int 0; kind = C_string "ok" }
+          ; { id = Core_ir.Static_id.of_int 1; kind = Zero_buf 16 }
+         |]
+       (simple_fn
+          ~params:[ v 0, I64 ]
+          [| { dst = Some (v 1, Ptr Raw); op = Null_ptr Raw }
+           ; { dst = Some (v 2, Ptr Raw)
+             ; op = Int_to_ptr { value = v 0; addr_space = Raw }
+             }
+          |]));
+  check_fs
+    "static_bytes"
+    (freestanding_prog
+       ~statics:[| { id = Core_ir.Static_id.of_int 0; kind = Bytes "hi" } |]
+       (simple_fn [||]));
+  check_fs
+    "static_scanned"
+    (freestanding_prog
+       ~statics:
+         [| { id = Core_ir.Static_id.of_int 0
+            ; kind = Scanned { scalar_words = [| Int64 0L |]; ptr_words = [||] }
+            }
+         |]
+       (simple_fn [||]));
+  check_fs
+    "exn_names"
+    (freestanding_prog ~exn_names:[| "Division_by_zero" |] (simple_fn [||]));
+  check_fs
+    "global_ptr_addr"
+    (freestanding_prog
+       ~globals:
+         [| { id = Core_ir.Global_id.of_int 0
+            ; name = "g"
+            ; scalar_bytes = 0
+            ; scalar_align = 1
+            ; ptr_words = 1
+            ; mutable_ = false
+            ; init = Zero
+            }
+         |]
+       (simple_fn
+          [| { dst = Some (v 0, Ptr Raw)
+             ; op = Global_ptr_addr (Core_ir.Global_id.of_int 0)
+             }
+          |]));
+  check_fs
+    "memzero_ptrs"
+    (freestanding_prog
+       (simple_fn
+          ~params:[ v 0, Ptr Raw; v 1, I64 ]
+          [| { dst = None; op = Memzero_ptrs { dst = v 0; count = v 1 } } |]));
+  check_fs
+    "addr_space_cast"
+    (freestanding_prog
+       (simple_fn
+          ~params:[ v 0, Ptr Raw ]
+          [| { dst = Some (v 1, Ptr Gc)
+             ; op = Addr_space_cast { value = v 0; to_ = Gc }
+             }
+          |]));
+  check_fs
+    "null_ptr_gc"
+    (freestanding_prog
+       (simple_fn [| { dst = Some (v 0, Ptr Gc); op = Null_ptr Gc } |]));
+  check_fs
+    "int_to_ptr_gc"
+    (freestanding_prog
+       (simple_fn
+          ~params:[ v 0, I64 ]
+          [| { dst = Some (v 1, Ptr Gc)
+             ; op = Int_to_ptr { value = v 0; addr_space = Gc }
+             }
+          |]));
+  [%expect
+    {|
+    valid_freestanding: OK
+    static_bytes: ERR ("Freestanding verification failed: managed static data not allowed" (id 0))
+    static_scanned: ERR ("Freestanding verification failed: managed static data not allowed" (id 0))
+    exn_names: ERR ("Freestanding verification failed: exception names table not allowed"
+    global_ptr_addr: ERR ("Freestanding verification failed: global contains traced GC pointers"
+    memzero_ptrs: ERR ("Freestanding verification failed: GC pointer operation not allowed"
+    addr_space_cast: ERR ("Freestanding verification failed: GC pointer operation not allowed"
+    null_ptr_gc: ERR ("Freestanding verification failed: GC pointer operation not allowed"
+    int_to_ptr_gc: ERR ("Freestanding verification failed: GC pointer operation not allowed"
     |}]
 ;;

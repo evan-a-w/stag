@@ -5,6 +5,7 @@ module Arg_source = struct
   type t =
     { count : int
     ; get_int : int -> int
+    ; get_i64 : int -> int64
     ; get_bool : int -> bool
     ; get_char : int -> char
     ; get_string : int -> string
@@ -140,6 +141,12 @@ let result_ : C_signature.Result.t -> result_ = function
           match to_int n with
           | Some n -> Memory.store_64 dst_s (Int64_u.of_int n)
           | None -> raise (Out_of_range (to_string n)) )
+  | Raw_ptr ->
+    Result_
+      ( Ctypes.(ptr void)
+      , fun p ~dst_s ->
+          let addr = Int64.of_nativeint (Ctypes.raw_address_of_ptr p) in
+          Memory.store_64 dst_s (Int64_u.of_int64 addr) )
 ;;
 
 let arg ~index : C_signature.Arg.t -> arg =
@@ -166,6 +173,12 @@ let arg ~index : C_signature.Arg.t -> arg =
           if in_range n ~bits ~signed
           then of_int n
           else raise (Argument_out_of_range { index; value = n; c_int = kind })
+      )
+  | Raw_ptr ->
+    Arg
+      ( Ctypes.(ptr void)
+      , fun src ->
+          Ctypes.ptr_of_raw_address (Nativeint.of_int64_trunc (src.get_i64 pos))
       )
 ;;
 
@@ -311,6 +324,10 @@ let call_slots
         (fun i ->
           Int64_u.to_int
             (Memory.load_64 (Addr.add frame_s arg_slots.(i).scalar_offset)))
+    ; get_i64 =
+        (fun i ->
+          Int64_u.to_int64
+            (Memory.load_64 (Addr.add frame_s arg_slots.(i).scalar_offset)))
     ; get_bool =
         (fun i ->
           Layout_mem.load_scalar_int
@@ -354,6 +371,11 @@ let call_snapshots
           then
             Int64.to_int_trunc (Stdlib.Bytes.get_int64_le applied.(i).scalars 0)
           else Int64_u.to_int (Memory.load_64 last_s))
+    ; get_i64 =
+        (fun i ->
+          if i < n_applied
+          then Stdlib.Bytes.get_int64_le applied.(i).scalars 0
+          else Int64_u.to_int64 (Memory.load_64 last_s))
     ; get_bool =
         (fun i ->
           if i < n_applied

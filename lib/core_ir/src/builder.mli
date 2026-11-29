@@ -4,6 +4,7 @@ open! Import
 type t
 
 val create : id:Fn_id.t -> name:string -> ret:Ty.t option -> t
+val set_export : t -> (string * C_signature.t) option -> unit
 val add_param : t -> Ty.t -> Vreg.t
 val alloc_scalar_slot : t -> bytes:int -> align:int -> Scalar_slot.t
 val alloc_shadow_slots : t -> int -> Shadow_slot.t

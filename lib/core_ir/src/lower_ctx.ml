@@ -10,7 +10,11 @@ let header_scanned_i64 ~size_words ~scalar_words =
 
 module Global_entry = struct
   type t =
-    | Static_fn of Static_id.t
+    | Static_fn of Static_id.t option
+    | Const_scalar of
+        { data_g : Global_id.t
+        ; layout : Layout.t
+        }
     | Value of
         { data_g : Global_id.t
         ; state_g : Global_id.t
@@ -33,6 +37,7 @@ end
 module Prog_ctx = struct
   type t =
     { eval_lower : Eval_lower.t
+    ; freestanding : bool
     ; mutable statics : Static_data.t option array
     ; mutable next_static_id : int
     ; bytes_memo : Static_id.t String.Table.t
@@ -51,7 +56,7 @@ module Prog_ctx = struct
     ; extern_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
     }
 
-  let create eval_lower =
+  let create ?(freestanding = false) eval_lower =
     let exn_names = Queue.create () in
     let exn_id_map = String.Table.create () in
     let register_builtin idx short_name =
@@ -59,11 +64,14 @@ module Prog_ctx = struct
       Hashtbl.set exn_id_map ~key:(Prelude_path.canonical short_name) ~data:idx;
       Hashtbl.set exn_id_map ~key:short_name ~data:idx
     in
-    register_builtin 0 "Division_by_zero";
-    register_builtin 1 "Invalid_argument";
-    register_builtin 2 "Failure";
-    register_builtin 3 "Sys_error";
+    if not freestanding
+    then (
+      register_builtin 0 "Division_by_zero";
+      register_builtin 1 "Invalid_argument";
+      register_builtin 2 "Failure";
+      register_builtin 3 "Sys_error");
     { eval_lower
+    ; freestanding
     ; statics = Array.create ~len:32 None
     ; next_static_id = 0
     ; bytes_memo = String.Table.create ()
@@ -125,13 +133,32 @@ module Prog_ctx = struct
     add_static t (Static_data.Kind.Scanned { scalar_words; ptr_words })
   ;;
 
-  let add_global t ~name ~scalar_bytes ~scalar_align ~ptr_words ~mutable_ =
+  let add_global_with_init
+    t
+    ~init
+    ~name
+    ~scalar_bytes
+    ~scalar_align
+    ~ptr_words
+    ~mutable_
+    =
     let id = Global_id.of_int (Queue.length t.globals) in
     let scalar_align = Int.max 1 scalar_align in
     Queue.enqueue
       t.globals
-      { Global.id; name; scalar_bytes; scalar_align; ptr_words; mutable_ };
+      { Global.id; name; scalar_bytes; scalar_align; ptr_words; mutable_; init };
     id
+  ;;
+
+  let add_global t ~name ~scalar_bytes ~scalar_align ~ptr_words ~mutable_ =
+    add_global_with_init
+      t
+      ~init:Zero
+      ~name
+      ~scalar_bytes
+      ~scalar_align
+      ~ptr_words
+      ~mutable_
   ;;
 
   let intern_exn t name =

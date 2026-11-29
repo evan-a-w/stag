@@ -158,6 +158,18 @@ module Kind = struct
         ; problem : C_signature.Problem.t
         }
     | Invalid_external_symbol of string
+    | Invalid_export of
+        { symbol : string
+        ; reason : string
+        }
+    | Duplicate_export of
+        { symbol : string
+        ; first_loc : Loc.t
+        }
+    | Export_external_collision of
+        { symbol : string
+        ; other_loc : Loc.t
+        }
     | Spliced_code_assigns_immutable of string
     | Type_splice_failed of Error.t
     | Malformed_type_splice of Error.t
@@ -781,6 +793,19 @@ let rec kind_message (kind : Kind.t) ~show_type =
     sprintf
       "The C symbol %S is invalid: it must be non-empty, with no NUL character"
       symbol
+  | Invalid_export { symbol; reason } ->
+    sprintf "Invalid [@@export %S]: %s" symbol reason
+  | Duplicate_export { symbol; first_loc } ->
+    sprintf
+      "Duplicate [@@export %S]: already exported at %s"
+      symbol
+      (Loc.to_string first_loc)
+  | Export_external_collision { symbol; other_loc } ->
+    sprintf
+      "Symbol %S collides between [@@export] and [external] (other declaration \
+       at %s)"
+      symbol
+      (Loc.to_string other_loc)
   | Misplaced_modality ->
     "A modality is only written on a record field's type, a constructor's \
      argument or a pointer's type argument, as in [ptr[string @@ external]]"

@@ -7,6 +7,6 @@ type t =
   ; externs : Extern_decl.t array
   ; functions : Func.t array
   ; init_fns : Fn_id.t list
-  ; entry_fn : Fn_id.t
+  ; entry_fn : Fn_id.t option
   }
 [@@deriving sexp_of, compare, equal]

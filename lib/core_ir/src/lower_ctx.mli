@@ -5,7 +5,11 @@ val header_scanned_i64 : size_words:int -> scalar_words:int -> int64
 
 module Global_entry : sig
   type t =
-    | Static_fn of Static_id.t
+    | Static_fn of Static_id.t option
+    | Const_scalar of
+        { data_g : Global_id.t
+        ; layout : Layout.t
+        }
     | Value of
         { data_g : Global_id.t
         ; state_g : Global_id.t
@@ -28,6 +32,7 @@ end
 module Prog_ctx : sig
   type t =
     { eval_lower : Eval_lower.t
+    ; freestanding : bool
     ; mutable statics : Static_data.t option array
     ; mutable next_static_id : int
     ; bytes_memo : Static_id.t String.Table.t
@@ -46,9 +51,10 @@ module Prog_ctx : sig
     ; extern_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
     }
 
-  val create : Eval_lower.t -> t
+  val create : ?freestanding:bool -> Eval_lower.t -> t
   val reserve_static_id : t -> Static_id.t
   val define_static : t -> Static_id.t -> Static_data.Kind.t -> unit
+  val add_static : t -> Static_data.Kind.t -> Static_id.t
   val intern_bytes : t -> string -> Static_id.t
   val intern_cstr : t -> string -> Static_id.t
 
@@ -60,6 +66,16 @@ module Prog_ctx : sig
 
   val add_global
     :  t
+    -> name:string
+    -> scalar_bytes:int
+    -> scalar_align:int
+    -> ptr_words:int
+    -> mutable_:bool
+    -> Global_id.t
+
+  val add_global_with_init
+    :  t
+    -> init:Global.Init.t
     -> name:string
     -> scalar_bytes:int
     -> scalar_align:int
@@ -81,7 +97,7 @@ module Prog_ctx : sig
   val finalize_program
     :  t
     -> init_fns:Fn_id.t list
-    -> entry_fn:Fn_id.t
+    -> entry_fn:Fn_id.t option
     -> Program.t
 end
 

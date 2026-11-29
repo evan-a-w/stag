@@ -32,6 +32,7 @@ module State = struct
         ; mutable partials : Typed.Allocation.Id.t list
         ; mutable recursive : bool
         ; sites : (Allocation_sites.t[@sexp.opaque])
+        ; export_c_ints : (C_int.t option list * C_int.t option) option
         }
     | Done of
         { entry : Env.Entry.t
@@ -50,6 +51,7 @@ type t =
   ; mode : Syntax.Mode_expr.t option
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
+  ; export : string Located.t option
   ; generated : Generated.t option
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
@@ -57,13 +59,14 @@ type t =
   }
 [@@deriving sexp_of]
 
-let create ~ident ~module_ ~kind ~annot ~mode ~expr ~generated =
+let create ~ident ~module_ ~kind ~annot ~mode ~expr ~export ~generated =
   { ident
   ; module_
   ; kind
   ; annot
   ; mode
   ; expr
+  ; export
   ; generated
   ; state = Unchecked
   ; pending_uses = []

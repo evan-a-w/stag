@@ -263,6 +263,20 @@ let all =
   ; int_relation "Int.le" ( <= )
   ; int_relation "Int.gt" ( > )
   ; int_relation "Int.ge" ( >= )
+  ; int_binop "Int.band" ( land )
+  ; int_binop "Int.bor" ( lor )
+  ; int_binop "Int.bxor" ( lxor )
+  ; unary "Int.bnot" Int Int (function
+      | Int n -> ok (Value.Int (lnot n))
+      | _ -> None)
+  ; int_relation "Int.ult" (fun a b ->
+      Int.(a lxor min_value < b lxor min_value))
+  ; int_relation "Int.ule" (fun a b ->
+      Int.(a lxor min_value <= b lxor min_value))
+  ; int_relation "Int.ugt" (fun a b ->
+      Int.(a lxor min_value > b lxor min_value))
+  ; int_relation "Int.uge" (fun a b ->
+      Int.(a lxor min_value >= b lxor min_value))
   ; unary "Int.to_string" Int String (function
       | Int n -> ok (Value.String (Int.to_string n))
       | _ -> None)

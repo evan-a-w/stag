@@ -194,7 +194,35 @@ let expr_or_error (expr : Typed.Expr.t) =
          | Array_push
          | Array_pop
          | Array_clear
-         | Array_copy ) as intrinsic) ->
+         | Array_copy
+         | Int_lsl
+         | Int_lsr
+         | Int_asr
+         | Int_udiv
+         | Int_urem
+         | Int_sdiv
+         | Int_srem
+         | Raw_ptr_of_int
+         | Raw_ptr_to_int
+         | Raw_ptr_is_null
+         | Raw_ptr_equal
+         | Raw_ptr_lt
+         | Raw_ptr_le
+         | Raw_ptr_add
+         | Raw_ptr_sub
+         | Raw_ptr_load_u8
+         | Raw_ptr_store_u8
+         | Raw_ptr_load_u16
+         | Raw_ptr_store_u16
+         | Raw_ptr_load_u32
+         | Raw_ptr_store_u32
+         | Raw_ptr_load_i64
+         | Raw_ptr_store_i64
+         | Raw_ptr_load_ptr
+         | Raw_ptr_store_ptr
+         | Raw_ptr_memcpy
+         | Raw_ptr_memzero
+         | Raw_ptr_static_buf ) as intrinsic) ->
       Ok (resolved (Prelude_path.canonical (Intrinsic.public_name intrinsic)))
     | Intrinsic intrinsic ->
       Or_error.error_s

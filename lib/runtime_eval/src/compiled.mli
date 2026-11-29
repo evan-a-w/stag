@@ -65,6 +65,14 @@ module Prim_op : sig
     | Int_le
     | Int_gt
     | Int_ge
+    | Int_band
+    | Int_bor
+    | Int_bxor
+    | Int_bnot
+    | Int_ult
+    | Int_ule
+    | Int_ugt
+    | Int_uge
     | Bool_not
     | Bool_equal
     | Char_equal
@@ -509,6 +517,7 @@ module Fn : sig
     ; body : Expr.t
     ; result_layout : Layout.t
     ; result_ty : Mono_type.Mono_ty.t
+    ; export : (string * C_signature.t) option
     }
   [@@deriving sexp_of]
 end

@@ -487,7 +487,7 @@ let run (_ : unit) =
     Array.count prog.statics ~f:(fun s ->
       match s.kind with
       | Scanned _ -> true
-      | Bytes _ | C_string _ -> false)
+      | Bytes _ | C_string _ | Zero_buf _ -> false)
   in
   let has_indirect_call =
     has_op (find_fn_exn prog "apply") ~f:(function
@@ -1318,7 +1318,7 @@ let mutate (_ : unit) =
       (has_global_access : bool)
         ~globals:(Array.length prog.globals : int)
         ~init_fns:(List.length prog.init_fns : int)];
-  [%expect {| ((has_global_access true) (globals 2) (init_fns 1)) |}]
+  [%expect {| ((has_global_access true) (globals 1) (init_fns 0)) |}]
 ;;
 
 let%expect_test "strings and I/O primitives" =
@@ -1389,7 +1389,7 @@ let call_c (_ : unit) =
   [%expect
     {|
     ((externs ((abs (i32) (i32)) (strlen (ptr) (i64))))
-     (extern_call_fns (extern_abs_apply_0 extern_strlen_apply_0)))
+     (extern_call_fns (call_c extern_abs_apply_0 extern_strlen_apply_0)))
     fn @extern_abs_apply_0(fn4) (v0: gcptr, v1: i64) -> i64 [scalars=[ss0:8@8, ss1:8@8], shadows=1] {
       bb0:
         shadow_store sh0, v0
@@ -1413,7 +1413,7 @@ let call_c (_ : unit) =
         br v17, bb1, bb2
       bb1:
         v18: i64 = const.i64 2
-        v19: ptr = static_addr s4
+        v19: ptr = static_addr s1
         v20: gcptr = rt_call stag_alloc_exn_string(v18, v19)
         raise v20
       bb2:

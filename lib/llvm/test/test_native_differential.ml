@@ -1786,3 +1786,191 @@ let%expect_test "gc_stress_init_persistent" =
       (stderr "")))
     |}]
 ;;
+
+let%expect_test "differential: bitwise, unsigned, and unchecked 64-bit int ops" =
+  let source =
+    {|
+let print_bool b =
+  match b with
+  | true -> print_string "true"
+  | false -> print_string "false"
+
+let show_cmp a b =
+  print_bool (Int.ult a b);
+  print_string ",";
+  print_bool (Int.ule a b);
+  print_string ",";
+  print_bool (Int.ugt a b);
+  print_string ",";
+  print_bool (Int.uge a b);
+  print_endline ""
+
+let _ =
+  print_int (Int.band 255 15);
+  print_string " ";
+  print_int (Int.bor 240 15);
+  print_string " ";
+  print_int (Int.bxor 255 170);
+  print_string " ";
+  print_int (Int.bnot 0);
+  print_string " ";
+  print_int (Int.bnot (Int.neg 1));
+  print_string " ";
+  print_int (Core.Int.band Core.Int.max_value Core.Int.min_value);
+  print_string " ";
+  print_int (Core.Int.bor Core.Int.max_value Core.Int.min_value);
+  print_endline "";
+  show_cmp 0 0;
+  show_cmp 0 1;
+  show_cmp 0 (Int.neg 1);
+  show_cmp (Int.neg 1) 0;
+  show_cmp Core.Int.max_value Core.Int.min_value;
+  show_cmp Core.Int.min_value Core.Int.max_value;
+  show_cmp Core.Int.min_value (Int.neg 1);
+  show_cmp (Int.neg 1) (Int.neg 1);
+  print_int (Unsafe.Int.lsl 1 10);
+  print_string " ";
+  print_int (Unsafe.Int.lsl 1 60);
+  print_string " ";
+  print_int (Unsafe.Int.lsr 1024 3);
+  print_string " ";
+  print_int (Unsafe.Int.lsr (Int.neg 1) 4);
+  print_string " ";
+  print_int (Unsafe.Int.asr (Int.neg 64) 3);
+  print_string " ";
+  print_int (Unsafe.Int.asr 64 3);
+  print_endline "";
+  print_int (Unsafe.Int.udiv 100 7);
+  print_string " ";
+  print_int (Unsafe.Int.urem 100 7);
+  print_string " ";
+  print_int (Unsafe.Int.udiv (Int.neg 1) 16);
+  print_string " ";
+  print_int (Unsafe.Int.urem (Int.neg 1) 10);
+  print_string " ";
+  print_int (Unsafe.Int.sdiv (Int.neg 100) 7);
+  print_string " ";
+  print_int (Unsafe.Int.srem (Int.neg 100) 7);
+  print_string " ";
+  print_int (Unsafe.Int.sdiv 100 (Int.neg 7));
+  print_string " ";
+  print_int (Unsafe.Int.srem 100 (Int.neg 7));
+  print_endline "";
+  let q = .< Unsafe.Int.lsl 3 2 >. in
+  match Stag.Code.erase q with
+  | Stag.Expr.App _ -> print_endline "erased_ok"
+  | _ -> print_endline "erased_other"
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native_res = compile_and_run_source ~opt_level:O2 source in
+  let matches =
+    Option.is_none tw_err && String.equal tw_out native_res.stdout
+  in
+  print_s
+    [%message
+      (matches : bool) (native_res.exit_code : int) (native_res.stdout : string)];
+  [%expect
+    {|
+    ((matches true) (native_res.exit_code 0)
+     (native_res.stdout
+       "15 255 85 -1 0 0 -1\
+      \nfalse,true,false,true\
+      \ntrue,true,false,false\
+      \ntrue,true,false,false\
+      \nfalse,false,true,true\
+      \ntrue,true,false,false\
+      \nfalse,false,true,true\
+      \ntrue,true,false,false\
+      \nfalse,true,false,true\
+      \n1024 1152921504606846976 128 1152921504606846975 -8 8\
+      \n14 2 1152921504606846975 5 -14 -2 -14 2\
+      \nerased_ok\
+      \n"))
+    |}]
+;;
+
+let%expect_test "differential: constant-scalar toplevel let and let mut globals"
+  =
+  let source =
+    {|
+type cfg = { base : int; active : bool; tag : char }
+type state = Idle | Running of int
+
+let c_int = 42
+let c_neg = Int.neg 99
+let c_mask = Int.bnot 7
+let c_pair = (10, true)
+let c_cfg = { base = 100; active = true; tag = 'Z' }
+let mut m_count = 7
+let mut m_state = Running 5
+let mut m_flag = false
+
+let step n =
+  m_count <- Int.add m_count n;
+  m_flag <- Bool.not m_flag;
+  m_state <-
+    (match m_state with
+     | Idle -> Running m_count
+     | Running k -> Running (Int.add k m_count))
+
+let _ =
+  print_int c_int;
+  print_string " ";
+  print_int c_neg;
+  print_string " ";
+  print_int c_mask;
+  print_string " ";
+  (match c_pair with (a, b) ->
+    print_int a;
+    print_string " ";
+    print_string (match b with true -> "T" | false -> "F"));
+  print_string " ";
+  print_int c_cfg.base;
+  print_string " ";
+  print_int (Char.code c_cfg.tag);
+  print_endline "";
+  step 3;
+  step 4;
+  print_int m_count;
+  print_string " ";
+  print_string (match m_flag with true -> "T" | false -> "F");
+  print_string " ";
+  (match m_state with
+   | Idle -> print_int 0
+   | Running k -> print_int k);
+  print_endline ""
+|}
+  in
+  let prog = lower_source_exn source in
+  let init_fn_names =
+    List.map prog.init_fns ~f:(fun fid ->
+      prog.functions.(Core_ir.Fn_id.to_int fid).name)
+  in
+  let init_state_globals =
+    Array.to_list prog.globals
+    |> List.filter_map ~f:(fun (g : Core_ir.Global.t) ->
+      if String.is_suffix g.name ~suffix:"__init_state"
+      then Some g.name
+      else None)
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native_res = compile_and_run_program ~opt_level:O2 prog in
+  let matches =
+    Option.is_none tw_err && String.equal tw_out native_res.stdout
+  in
+  print_s
+    [%message
+      (matches : bool)
+        (init_fn_names : string list)
+        (init_state_globals : string list)
+        (native_res.stdout : string)];
+  [%expect
+    {|
+    ((matches true) (init_fn_names (init_global___9))
+     (init_state_globals (___init_state))
+     (native_res.stdout  "42 -99 -8 10 T 100 90\
+                        \n14 F 29\
+                        \n"))
+    |}]
+;;

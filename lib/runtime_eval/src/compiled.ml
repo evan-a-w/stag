@@ -42,6 +42,14 @@ module Prim_op = struct
     | Int_le
     | Int_gt
     | Int_ge
+    | Int_band
+    | Int_bor
+    | Int_bxor
+    | Int_bnot
+    | Int_ult
+    | Int_ule
+    | Int_ugt
+    | Int_uge
     | Bool_not
     | Bool_equal
     | Char_equal
@@ -67,6 +75,14 @@ module Prim_op = struct
     | "Int.le" -> Some Int_le
     | "Int.gt" -> Some Int_gt
     | "Int.ge" -> Some Int_ge
+    | "Int.band" -> Some Int_band
+    | "Int.bor" -> Some Int_bor
+    | "Int.bxor" -> Some Int_bxor
+    | "Int.bnot" -> Some Int_bnot
+    | "Int.ult" -> Some Int_ult
+    | "Int.ule" -> Some Int_ule
+    | "Int.ugt" -> Some Int_ugt
+    | "Int.uge" -> Some Int_uge
     | "Bool.not" -> Some Bool_not
     | "Bool.equal" -> Some Bool_equal
     | "Char.equal" -> Some Char_equal
@@ -497,6 +513,7 @@ module Fn = struct
     ; body : Expr.t
     ; result_layout : Layout.t
     ; result_ty : Mono_type.Mono_ty.t
+    ; export : (string * C_signature.t) option [@sexp.option]
     }
   [@@deriving sexp_of]
 end

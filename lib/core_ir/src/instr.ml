@@ -5,6 +5,10 @@ module Binop = struct
     | Add
     | Sub
     | Mul
+    | Sdiv
+    | Srem
+    | Udiv
+    | Urem
     | And
     | Or
     | Xor
@@ -17,6 +21,10 @@ module Binop = struct
     | Add -> "add"
     | Sub -> "sub"
     | Mul -> "mul"
+    | Sdiv -> "sdiv"
+    | Srem -> "srem"
+    | Udiv -> "udiv"
+    | Urem -> "urem"
     | And -> "and"
     | Or -> "or"
     | Xor -> "xor"

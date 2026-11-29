@@ -66,7 +66,7 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
       17:12 17:12-17:27 ```stag raise : exn -> 'a ```
       17:22 17:12-17:27 ```stag raise : exn -> 'a ```
       15:36 15:32-15:40 ```stag Core.Int.succ : int -> int ```
-      15:36 -> stag/stdlib/core/int.stag 14:4-14:8
+      15:36 -> stag/stdlib/core/int.stag 22:4-22:8
       11:4 11:4-11:10 ```stag Core.List.length : list['a] -> int ```
       |}])
 ;;

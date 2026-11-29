@@ -20,6 +20,7 @@ type t =
   ; arg_modes : Mode.Var.t list
   ; res_mode : Mode.Var.t
   ; partial_modes : Mode.Var.t list
+  ; export_c_ints : (C_int.t option list * C_int.t option) option
   }
 
 let params t = t.args @ List.concat_map t.inner ~f:(fun level -> level.args)
@@ -37,6 +38,7 @@ let rec nested_funs (body : Source.Expr.t) =
 let create
   ?(merge = true)
   ?(result = `Fresh)
+  ?(c_export = false)
   t
   (scope : Scope.t)
   ~(args : (Source.Binder.t * Syntax.Annot.t) list)
@@ -62,32 +64,41 @@ let create
   let level_arities = List.map levels ~f:(fun (args, _) -> List.length args) in
   let args = args @ List.concat_map levels ~f:fst in
   let annot_type = function
-    | None -> Scope.fresh_ty t scope, None
+    | None -> Scope.fresh_ty t scope, None, None
     | Some annot ->
       (match Scope.elaborate_resolved scope annot with
-       | Ok (ty, resolved) -> ty, Some resolved
+       | Ok (ty, resolved) ->
+         if c_export
+         then (
+           match C_signature.c_int ty with
+           | Some ci -> Type.int, Some resolved, Some ci
+           | None -> ty, Some resolved, None)
+         else ty, Some resolved, None
        | Error error ->
          Scope.report scope error;
-         Scope.fresh_ty t scope, None)
+         Scope.fresh_ty t scope, None, None)
   in
   let moded annot =
     Mode_rules.annotated (Scope.modes scope) annot ~var:(Scope.mode_var scope)
   in
-  let args =
+  let args_with_c =
     List.map args ~f:(fun (binder, (annot : Syntax.Annot.t)) ->
-      let ty, resolved = annot_type annot.ty in
+      let ty, resolved, c_int = annot_type annot.ty in
       let mode = moded annot.mode in
       Hashtbl.set
         scope.program.parameter_modes
         ~key:(Mode.Var.id mode)
         ~data:mode;
-      binder, ty, { annot with ty = resolved }, mode)
+      (binder, ty, { annot with ty = resolved }, mode), c_int)
   in
-  let res_ty, result_annot =
+  let args = List.map args_with_c ~f:fst in
+  let arg_c_ints = List.map args_with_c ~f:snd in
+  let res_ty, result_annot, res_c_int =
     match result, annot with
-    | `Join, None -> Scope.join_ty t scope, None
+    | `Join, None -> Scope.join_ty t scope, None, None
     | (`Fresh | `Join), _ -> annot_type annot
   in
+  let export_c_ints = if c_export then Some (arg_c_ints, res_c_int) else None in
   let res_mode = moded res_mode in
   let partial_modes =
     List.drop_last args
@@ -145,5 +156,6 @@ let create
   ; arg_modes
   ; res_mode
   ; partial_modes
+  ; export_c_ints
   }
 ;;

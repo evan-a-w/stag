@@ -76,6 +76,7 @@ let c_arg_ty : C_signature.Arg.t -> Type.ty = function
   | Bool -> Type.bool
   | Char -> Type.char
   | String -> Type.string
+  | Raw_ptr -> Type.raw_ptr
 ;;
 
 let read_bytes_i64_le buf off : int64 =
@@ -271,6 +272,7 @@ let collect_reachable_fns
         | TCon ("char", [])
         | TCon ("unit", [])
         | TVar _ | TCode _ -> Ok ()
+        | TCon (name, []) when String.equal name Type.raw_ptr_name -> Ok ()
         | TCon (name, _)
           when String.equal name Type_layout_util.stag_type_name
                || Set.mem Type_layout_util.ref_type_names name -> Ok ()
@@ -551,6 +553,7 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
       | TCon ("char", [])
       | TCon ("unit", [])
       | TVar _ -> true
+      | TCon (name, []) when String.equal name Type.raw_ptr_name -> true
       | TCon (name, _)
         when String.equal name Type_layout_util.stag_type_name
              || Set.mem Type_layout_util.ref_type_names name -> true

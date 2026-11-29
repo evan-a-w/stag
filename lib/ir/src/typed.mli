@@ -472,6 +472,7 @@ module Toplevel : sig
     ; scheme : Type.ty
     ; body : Expr.t
     ; partials : Allocation.Id.t list (** As [Expr.Made.partials]. *)
+    ; export : (string * C_signature.t) option
     }
   [@@deriving sexp_of]
 end

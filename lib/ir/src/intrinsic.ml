@@ -22,6 +22,34 @@ type t =
   | Array_pop
   | Array_clear
   | Array_copy
+  | Int_lsl
+  | Int_lsr
+  | Int_asr
+  | Int_udiv
+  | Int_urem
+  | Int_sdiv
+  | Int_srem
+  | Raw_ptr_of_int
+  | Raw_ptr_to_int
+  | Raw_ptr_is_null
+  | Raw_ptr_equal
+  | Raw_ptr_lt
+  | Raw_ptr_le
+  | Raw_ptr_add
+  | Raw_ptr_sub
+  | Raw_ptr_load_u8
+  | Raw_ptr_store_u8
+  | Raw_ptr_load_u16
+  | Raw_ptr_store_u16
+  | Raw_ptr_load_u32
+  | Raw_ptr_store_u32
+  | Raw_ptr_load_i64
+  | Raw_ptr_store_i64
+  | Raw_ptr_load_ptr
+  | Raw_ptr_store_ptr
+  | Raw_ptr_memcpy
+  | Raw_ptr_memzero
+  | Raw_ptr_static_buf
 [@@deriving sexp_of, equal, enumerate]
 
 let arity = function
@@ -41,9 +69,39 @@ let arity = function
   | Array_length
   | Array_pop
   | Array_clear
-  | Array_copy -> 1
-  | Array_get | Array_make | Array_push -> 2
-  | Array_set -> 3
+  | Array_copy
+  | Raw_ptr_of_int
+  | Raw_ptr_to_int
+  | Raw_ptr_is_null
+  | Raw_ptr_static_buf -> 1
+  | Array_get
+  | Array_make
+  | Array_push
+  | Int_lsl
+  | Int_lsr
+  | Int_asr
+  | Int_udiv
+  | Int_urem
+  | Int_sdiv
+  | Int_srem
+  | Raw_ptr_equal
+  | Raw_ptr_lt
+  | Raw_ptr_le
+  | Raw_ptr_add
+  | Raw_ptr_sub
+  | Raw_ptr_load_u8
+  | Raw_ptr_load_u16
+  | Raw_ptr_load_u32
+  | Raw_ptr_load_i64
+  | Raw_ptr_load_ptr
+  | Raw_ptr_memzero -> 2
+  | Array_set
+  | Raw_ptr_store_u8
+  | Raw_ptr_store_u16
+  | Raw_ptr_store_u32
+  | Raw_ptr_store_i64
+  | Raw_ptr_store_ptr
+  | Raw_ptr_memcpy -> 3
 ;;
 
 let name = function
@@ -68,6 +126,34 @@ let name = function
   | Array_pop -> "array_pop"
   | Array_clear -> "array_clear"
   | Array_copy -> "array_copy"
+  | Int_lsl -> "int_lsl"
+  | Int_lsr -> "int_lsr"
+  | Int_asr -> "int_asr"
+  | Int_udiv -> "int_udiv"
+  | Int_urem -> "int_urem"
+  | Int_sdiv -> "int_sdiv"
+  | Int_srem -> "int_srem"
+  | Raw_ptr_of_int -> "raw_ptr_of_int"
+  | Raw_ptr_to_int -> "raw_ptr_to_int"
+  | Raw_ptr_is_null -> "raw_ptr_is_null"
+  | Raw_ptr_equal -> "raw_ptr_equal"
+  | Raw_ptr_lt -> "raw_ptr_lt"
+  | Raw_ptr_le -> "raw_ptr_le"
+  | Raw_ptr_add -> "raw_ptr_add"
+  | Raw_ptr_sub -> "raw_ptr_sub"
+  | Raw_ptr_load_u8 -> "raw_ptr_load_u8"
+  | Raw_ptr_store_u8 -> "raw_ptr_store_u8"
+  | Raw_ptr_load_u16 -> "raw_ptr_load_u16"
+  | Raw_ptr_store_u16 -> "raw_ptr_store_u16"
+  | Raw_ptr_load_u32 -> "raw_ptr_load_u32"
+  | Raw_ptr_store_u32 -> "raw_ptr_store_u32"
+  | Raw_ptr_load_i64 -> "raw_ptr_load_i64"
+  | Raw_ptr_store_i64 -> "raw_ptr_store_i64"
+  | Raw_ptr_load_ptr -> "raw_ptr_load_ptr"
+  | Raw_ptr_store_ptr -> "raw_ptr_store_ptr"
+  | Raw_ptr_memcpy -> "raw_ptr_memcpy"
+  | Raw_ptr_memzero -> "raw_ptr_memzero"
+  | Raw_ptr_static_buf -> "raw_ptr_static_buf"
 ;;
 
 let public_name = function
@@ -92,6 +178,34 @@ let public_name = function
   | Array_pop -> "Array.pop"
   | Array_clear -> "Array.clear"
   | Array_copy -> "Array.copy"
+  | Int_lsl -> "Unsafe.Int.lsl"
+  | Int_lsr -> "Unsafe.Int.lsr"
+  | Int_asr -> "Unsafe.Int.asr"
+  | Int_udiv -> "Unsafe.Int.udiv"
+  | Int_urem -> "Unsafe.Int.urem"
+  | Int_sdiv -> "Unsafe.Int.sdiv"
+  | Int_srem -> "Unsafe.Int.srem"
+  | Raw_ptr_of_int -> "Unsafe.Raw_ptr.of_int"
+  | Raw_ptr_to_int -> "Unsafe.Raw_ptr.to_int"
+  | Raw_ptr_is_null -> "Unsafe.Raw_ptr.is_null"
+  | Raw_ptr_equal -> "Unsafe.Raw_ptr.equal"
+  | Raw_ptr_lt -> "Unsafe.Raw_ptr.lt"
+  | Raw_ptr_le -> "Unsafe.Raw_ptr.le"
+  | Raw_ptr_add -> "Unsafe.Raw_ptr.add"
+  | Raw_ptr_sub -> "Unsafe.Raw_ptr.sub"
+  | Raw_ptr_load_u8 -> "Unsafe.Raw_ptr.load_u8"
+  | Raw_ptr_store_u8 -> "Unsafe.Raw_ptr.store_u8"
+  | Raw_ptr_load_u16 -> "Unsafe.Raw_ptr.load_u16"
+  | Raw_ptr_store_u16 -> "Unsafe.Raw_ptr.store_u16"
+  | Raw_ptr_load_u32 -> "Unsafe.Raw_ptr.load_u32"
+  | Raw_ptr_store_u32 -> "Unsafe.Raw_ptr.store_u32"
+  | Raw_ptr_load_i64 -> "Unsafe.Raw_ptr.load_i64"
+  | Raw_ptr_store_i64 -> "Unsafe.Raw_ptr.store_i64"
+  | Raw_ptr_load_ptr -> "Unsafe.Raw_ptr.load_ptr"
+  | Raw_ptr_store_ptr -> "Unsafe.Raw_ptr.store_ptr"
+  | Raw_ptr_memcpy -> "Unsafe.Raw_ptr.memcpy"
+  | Raw_ptr_memzero -> "Unsafe.Raw_ptr.memzero"
+  | Raw_ptr_static_buf -> "Unsafe.Raw_ptr.static_buf"
 ;;
 
 let prelude ?(args = []) name = Type.TCon (Prelude_path.canonical name, args)
@@ -160,6 +274,33 @@ let ty t ~var ~row =
   | Array_copy ->
     let elem = var () in
     Type.arrow (Type.array elem) (Type.array elem)
+  | Int_lsl | Int_lsr | Int_asr | Int_udiv | Int_urem | Int_sdiv | Int_srem ->
+    Type.arrow Type.int (Type.arrow Type.int Type.int)
+  | Raw_ptr_of_int | Raw_ptr_static_buf -> Type.arrow Type.int Type.raw_ptr
+  | Raw_ptr_to_int -> Type.arrow Type.raw_ptr Type.int
+  | Raw_ptr_is_null -> Type.arrow Type.raw_ptr Type.bool
+  | Raw_ptr_equal | Raw_ptr_lt | Raw_ptr_le ->
+    Type.arrow Type.raw_ptr (Type.arrow Type.raw_ptr Type.bool)
+  | Raw_ptr_add -> Type.arrow Type.raw_ptr (Type.arrow Type.int Type.raw_ptr)
+  | Raw_ptr_sub -> Type.arrow Type.raw_ptr (Type.arrow Type.raw_ptr Type.int)
+  | Raw_ptr_load_u8 | Raw_ptr_load_u16 | Raw_ptr_load_u32 | Raw_ptr_load_i64 ->
+    Type.arrow Type.raw_ptr (Type.arrow Type.int Type.int)
+  | Raw_ptr_store_u8 | Raw_ptr_store_u16 | Raw_ptr_store_u32 | Raw_ptr_store_i64
+    ->
+    Type.arrow
+      Type.raw_ptr
+      (Type.arrow Type.int (Type.arrow Type.int Type.unit))
+  | Raw_ptr_load_ptr ->
+    Type.arrow Type.raw_ptr (Type.arrow Type.int Type.raw_ptr)
+  | Raw_ptr_store_ptr ->
+    Type.arrow
+      Type.raw_ptr
+      (Type.arrow Type.int (Type.arrow Type.raw_ptr Type.unit))
+  | Raw_ptr_memcpy ->
+    Type.arrow
+      Type.raw_ptr
+      (Type.arrow Type.raw_ptr (Type.arrow Type.int Type.unit))
+  | Raw_ptr_memzero -> Type.arrow Type.raw_ptr (Type.arrow Type.int Type.unit)
 ;;
 
 let find path =

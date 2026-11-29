@@ -20,7 +20,7 @@ let ty_of_arg : C_signature.Arg.t -> Ty.t = function
   | Int -> I64
   | Bool | Char -> I8
   | C_int kind -> ty_of_c_int kind
-  | String -> Ptr Raw
+  | String | Raw_ptr -> Ptr Raw
 ;;
 
 let ty_of_result : C_signature.Result.t -> Ty.t option = function
@@ -28,6 +28,7 @@ let ty_of_result : C_signature.Result.t -> Ty.t option = function
   | Bool | Char -> Some I8
   | Unit -> None
   | C_int kind -> Some (ty_of_c_int kind)
+  | Raw_ptr -> Some (Ptr Raw)
 ;;
 
 let create ~id ~symbol ~(signature : C_signature.t) =

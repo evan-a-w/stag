@@ -1157,6 +1157,108 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
         Eval_result.return Value.Unit
       | Array_copy, [ Array buf ] ->
         Eval_result.return (Value.Array (Value.Array_buf.copy buf))
+      | Int_lsl, [ Int a; Int b ] ->
+        if b < 0 || b >= 64
+        then
+          runtime_error ~loc "Unsafe.Int.lsl: shift amount out of range 0..63"
+        else
+          Eval_result.return
+            (Value.Int
+               (Int64.to_int_trunc (Int64.shift_left (Int64.of_int a) b)))
+      | Int_lsr, [ Int a; Int b ] ->
+        if b < 0 || b >= 64
+        then
+          runtime_error ~loc "Unsafe.Int.lsr: shift amount out of range 0..63"
+        else
+          Eval_result.return
+            (Value.Int
+               (Int64.to_int_trunc
+                  (Int64.shift_right_logical (Int64.of_int a) b)))
+      | Int_asr, [ Int a; Int b ] ->
+        if b < 0 || b >= 64
+        then
+          runtime_error ~loc "Unsafe.Int.asr: shift amount out of range 0..63"
+        else
+          Eval_result.return
+            (Value.Int
+               (Int64.to_int_trunc (Int64.shift_right (Int64.of_int a) b)))
+      | Int_udiv, [ Int a; Int b ] ->
+        if b = 0
+        then runtime_error ~loc "Unsafe.Int.udiv: division by zero"
+        else
+          Eval_result.return
+            (Value.Int
+               (Int64.to_int_trunc
+                  (Stdlib.Int64.unsigned_div (Int64.of_int a) (Int64.of_int b))))
+      | Int_urem, [ Int a; Int b ] ->
+        if b = 0
+        then runtime_error ~loc "Unsafe.Int.urem: division by zero"
+        else
+          Eval_result.return
+            (Value.Int
+               (Int64.to_int_trunc
+                  (Stdlib.Int64.unsigned_rem (Int64.of_int a) (Int64.of_int b))))
+      | Int_sdiv, [ Int a; Int b ] ->
+        if b = 0
+        then runtime_error ~loc "Unsafe.Int.sdiv: division by zero"
+        else
+          Eval_result.return
+            (Value.Int
+               (Int64.to_int_trunc
+                  (Int64.( / ) (Int64.of_int a) (Int64.of_int b))))
+      | Int_srem, [ Int a; Int b ] ->
+        if b = 0
+        then runtime_error ~loc "Unsafe.Int.srem: division by zero"
+        else
+          Eval_result.return
+            (Value.Int
+               (Int64.to_int_trunc
+                  (Int64.rem (Int64.of_int a) (Int64.of_int b))))
+      | Raw_ptr_of_int, [ Int n ] ->
+        Eval_result.return (Value.Raw_ptr (Int64.of_int n))
+      | Raw_ptr_to_int, [ Raw_ptr p ] ->
+        Eval_result.return (Value.Int (Int64.to_int_trunc p))
+      | Raw_ptr_is_null, [ Raw_ptr p ] ->
+        Eval_result.return (Value.Bool (Int64.equal p 0L))
+      | Raw_ptr_equal, [ Raw_ptr a; Raw_ptr b ] ->
+        Eval_result.return (Value.Bool (Int64.equal a b))
+      | Raw_ptr_lt, [ Raw_ptr a; Raw_ptr b ] ->
+        Eval_result.return
+          (Value.Bool
+             (Int64.compare
+                (Int64.bit_xor a Int64.min_value)
+                (Int64.bit_xor b Int64.min_value)
+              < 0))
+      | Raw_ptr_le, [ Raw_ptr a; Raw_ptr b ] ->
+        Eval_result.return
+          (Value.Bool
+             (Int64.compare
+                (Int64.bit_xor a Int64.min_value)
+                (Int64.bit_xor b Int64.min_value)
+              <= 0))
+      | Raw_ptr_add, [ Raw_ptr p; Int off ] ->
+        Eval_result.return (Value.Raw_ptr (Int64.( + ) p (Int64.of_int off)))
+      | Raw_ptr_sub, [ Raw_ptr a; Raw_ptr b ] ->
+        Eval_result.return (Value.Int (Int64.to_int_trunc (Int64.( - ) a b)))
+      | ( ( Raw_ptr_load_u8
+          | Raw_ptr_store_u8
+          | Raw_ptr_load_u16
+          | Raw_ptr_store_u16
+          | Raw_ptr_load_u32
+          | Raw_ptr_store_u32
+          | Raw_ptr_load_i64
+          | Raw_ptr_store_i64
+          | Raw_ptr_load_ptr
+          | Raw_ptr_store_ptr
+          | Raw_ptr_memcpy
+          | Raw_ptr_memzero
+          | Raw_ptr_static_buf )
+        , _ ) ->
+        runtime_error
+          ~loc
+          (sprintf
+             "%s is only supported in native compilation"
+             (Intrinsic.public_name intrinsic))
       | Erase, [ Code { expr; persistent = _ } ] ->
         (match Erase.expr expr with
          | Ok expr -> Eval_result.return (Syntax_value.Expr.to_value expr)

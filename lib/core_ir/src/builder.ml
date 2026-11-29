@@ -13,6 +13,7 @@ type t =
   { id : Fn_id.t
   ; name : string
   ; ret : Ty.t option
+  ; mutable export : (string * C_signature.t) option
   ; params : (Vreg.t * Ty.t) Queue.t
   ; scalar_slots : Func.Scalar_slot_decl.t Queue.t
   ; mutable shadow_slots : int
@@ -28,6 +29,7 @@ let create ~id ~name ~ret =
   { id
   ; name
   ; ret
+  ; export = None
   ; params = Queue.create ()
   ; scalar_slots = Queue.create ()
   ; shadow_slots = 0
@@ -39,6 +41,8 @@ let create ~id ~name ~ret =
   ; current = None
   }
 ;;
+
+let set_export t export = t.export <- export
 
 let fresh_vreg t ty =
   let id = Vreg.of_int t.next_vreg in
@@ -242,6 +246,7 @@ let finalize t ~entry : Func.t =
   ; scalar_slots = Queue.to_array t.scalar_slots
   ; shadow_slots = t.shadow_slots
   ; exn_slots = t.exn_slots
+  ; export = t.export
   ; entry
   ; blocks
   }

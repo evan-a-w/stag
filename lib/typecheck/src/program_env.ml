@@ -34,6 +34,8 @@ type t =
   ; checking : Scc_frame.t Stack.t
   ; allocations : Typed.Allocation.t Queue.t
   ; mutable allocation_ids : int
+  ; exports : Loc.t String.Table.t
+  ; externals : Loc.t String.Table.t
   }
 
 let allocation_id t =
@@ -202,6 +204,8 @@ let create
       ; declaration_splices = Queue.create ()
       ; allocations = Queue.create ()
       ; allocation_ids = 0
+      ; exports = String.Table.create ()
+      ; externals = String.Table.create ()
       ; unfinished = Stack.create ()
       ; reports = []
       ; warnings = []

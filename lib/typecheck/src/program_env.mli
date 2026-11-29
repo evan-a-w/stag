@@ -44,6 +44,8 @@ type t = private
   (** The frames of the toplevels being checked, innermost first. *)
   ; allocations : Typed.Allocation.t Queue.t
   ; mutable allocation_ids : int
+  ; exports : Loc.t String.Table.t
+  ; externals : Loc.t String.Table.t
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)

@@ -27,6 +27,10 @@ module Binop = struct
     | Add
     | Sub
     | Mul
+    | Sdiv
+    | Srem
+    | Udiv
+    | Urem
     | And
     | Or
     | Xor

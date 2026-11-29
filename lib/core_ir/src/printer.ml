@@ -187,6 +187,7 @@ let add_fn ?program buf (fn : Func.t) =
       ; (if fn.exn_slots = 0
          then None
          else Some (sprintf "exns=%d" fn.exn_slots))
+      ; Option.map fn.export ~f:(fun (sym, _) -> sprintf "export=%S" sym)
       ]
   in
   if not (List.is_empty attrs)
@@ -222,6 +223,8 @@ let program_to_string (p : Program.t) =
     match s.kind with
     | Bytes bytes -> bprintf buf "static %s = bytes %S\n" (static_id s.id) bytes
     | C_string str -> bprintf buf "static %s = cstr %S\n" (static_id s.id) str
+    | Zero_buf len ->
+      bprintf buf "static %s = zero_buf %d\n" (static_id s.id) len
     | Scanned { scalar_words; ptr_words } ->
       let sw =
         Array.to_list scalar_words
@@ -241,15 +244,31 @@ let program_to_string (p : Program.t) =
       in
       bprintf buf "static %s = scanned [%s | %s]\n" (static_id s.id) sw pw);
   Array.iter p.globals ~f:(fun (g : Global.t) ->
+    let init_str =
+      match g.init with
+      | Zero -> ""
+      | Bytes bytes -> sprintf " = bytes %S" bytes
+      | Words words ->
+        let ws =
+          Array.to_list words
+          |> List.map ~f:(function
+            | Static_data.Word.Int64 n -> sprintf "%Ld" n
+            | Fn_addr f -> sprintf "fn_addr(%s)" (fn_ref ~program:p f)
+            | Static_addr st -> sprintf "static_addr(%s)" (static_id st))
+          |> String.concat ~sep:", "
+        in
+        sprintf " = words [%s]" ws
+    in
     bprintf
       buf
-      "global %s %s: bytes=%d align=%d ptrs=%d%s\n"
+      "global %s %s: bytes=%d align=%d ptrs=%d%s%s\n"
       (global_id g.id)
       g.name
       g.scalar_bytes
       g.scalar_align
       g.ptr_words
-      (if g.mutable_ then " mut" else ""));
+      (if g.mutable_ then " mut" else "")
+      init_str);
   if not (Array.is_empty p.exn_names)
   then
     bprintf
@@ -268,7 +287,8 @@ let program_to_string (p : Program.t) =
       buf
       "init = [%s]\n"
       (String.concat ~sep:", " (List.map p.init_fns ~f:(fn_ref ~program:p)));
-  bprintf buf "entry = %s\n\n" (fn_ref ~program:p p.entry_fn);
+  Option.iter p.entry_fn ~f:(fun entry_fn ->
+    bprintf buf "entry = %s\n\n" (fn_ref ~program:p entry_fn));
   Array.iter p.functions ~f:(fun fn ->
     add_fn ~program:p buf fn;
     Buffer.add_char buf '\n');

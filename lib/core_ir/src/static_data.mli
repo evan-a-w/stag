@@ -24,6 +24,7 @@ module Kind : sig
         ; ptr_words : Ptr_word.t array
         }
     | C_string of string
+    | Zero_buf of int
   [@@deriving sexp_of, compare, equal]
 end
 

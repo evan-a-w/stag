@@ -114,6 +114,7 @@ type t =
   { runtime_types : Runtime_types.t
   ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
   ; toplevels : Typed.Toplevel.t Typed.Ident.Table.t
+  ; exported_toplevels : Typed.Ident.t Queue.t
   ; sites : Typed.Allocation.t Typed.Allocation.Id.Table.t
   ; owner_sides : Typed.Allocation.Side.t list Mono_type.Owner_key.Table.t
   ; persistent : Runtime_objects.Persistent_entry.t Typed.Ident.Table.t
@@ -134,6 +135,7 @@ let create () =
   { runtime_types = Runtime_types.create Runtime_types.Resolver.empty
   ; ident_info = Typed.Ident.Table.create ()
   ; toplevels = Typed.Ident.Table.create ()
+  ; exported_toplevels = Queue.create ()
   ; sites = Typed.Allocation.Id.Table.create ()
   ; owner_sides = Mono_type.Owner_key.Table.create ()
   ; persistent = Typed.Ident.Table.create ()
@@ -176,7 +178,9 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
       if not (List.mem sides side ~equal:Typed.Allocation.Side.equal)
       then Hashtbl.set t.owner_sides ~key ~data:(sides @ [ side ])));
   List.iter scc.members ~f:(fun (top : Typed.Toplevel.t) ->
-    Hashtbl.set t.toplevels ~key:top.ident ~data:top)
+    Hashtbl.set t.toplevels ~key:top.ident ~data:top;
+    if Option.is_some top.export
+    then Queue.enqueue t.exported_toplevels top.ident)
 ;;
 
 let fresh_id _t = Type_layout_util.fresh_id
@@ -513,6 +517,21 @@ let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
   go [] expr
 ;;
 
+let resolve_external t (expr : Typed.Expr.t) =
+  let rec go seen (expr : Typed.Expr.t) =
+    match expr.desc with
+    | External { symbol; signature; at_compile_time } ->
+      Some (symbol, signature, at_compile_time)
+    | Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
+      when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
+      (match Hashtbl.find t.toplevels ident with
+       | Some { kind = Value; body; _ } -> go (ident :: seen) body
+       | Some _ | None -> None)
+    | _ -> None
+  in
+  go [] expr
+;;
+
 let expand_ty t subst ty =
   let concrete = Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) ty in
   Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) concrete
@@ -583,7 +602,35 @@ let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   | Ptr_make
   | Box_make
   | Assume_global
-  | Array_length -> Ok None
+  | Array_length
+  | Int_lsl
+  | Int_lsr
+  | Int_asr
+  | Int_udiv
+  | Int_urem
+  | Int_sdiv
+  | Int_srem
+  | Raw_ptr_of_int
+  | Raw_ptr_to_int
+  | Raw_ptr_is_null
+  | Raw_ptr_equal
+  | Raw_ptr_lt
+  | Raw_ptr_le
+  | Raw_ptr_add
+  | Raw_ptr_sub
+  | Raw_ptr_load_u8
+  | Raw_ptr_store_u8
+  | Raw_ptr_load_u16
+  | Raw_ptr_store_u16
+  | Raw_ptr_load_u32
+  | Raw_ptr_store_u32
+  | Raw_ptr_load_i64
+  | Raw_ptr_store_i64
+  | Raw_ptr_load_ptr
+  | Raw_ptr_store_ptr
+  | Raw_ptr_memcpy
+  | Raw_ptr_memzero
+  | Raw_ptr_static_buf -> Ok None
 ;;
 
 let intrinsic_sig_layouts t subst (intrinsic : Intrinsic.t) fn_ty =
@@ -912,6 +959,7 @@ let rec specialize_toplevel_fn
         ~env:Typed.Ident.Map.empty
         ~env_layout:Slot.unit_layout
         ~env_fields:[||]
+        ~export:top.export
     in
     fn_id, arity
 
@@ -1030,6 +1078,7 @@ and specialize_toplevel_global
 
 and compile_fn_body
   t
+  ~export
   ~fn_id
   ~name
   ~params
@@ -1074,6 +1123,7 @@ and compile_fn_body
     ; body = compiled_body
     ; result_layout
     ; result_ty
+    ; export
     }
   in
   set_fn t fn_id fn
@@ -1135,6 +1185,7 @@ and specialize_generic_fn
     let%map () =
       compile_fn_body
         t
+        ~export:None
         ~fn_id
         ~name:ident.name
         ~params
@@ -1321,6 +1372,7 @@ and specialize_persistent_poly_fn
     let%map () =
       compile_fn_body
         t
+        ~export:None
         ~fn_id
         ~name:memo_ident.name
         ~params
@@ -1540,7 +1592,10 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
                { prim; args = first_args; arg_slots = first_slots; loc }
          in
          lower_chain_indirect t ctx env ~init:inner ~rest_args:rest ~tail ~loc)
-     | External { symbol; signature; at_compile_time } ->
+     | _ when Option.is_some (resolve_external t head) ->
+       let symbol, signature, at_compile_time =
+         Option.value_exn (resolve_external t head)
+       in
        let arity = C_signature.arity signature in
        let given = List.length args in
        if given = arity
@@ -2869,6 +2924,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       let%bind () =
         compile_fn_body
           t
+          ~export:None
           ~fn_id
           ~name:ident.name
           ~params
@@ -2998,6 +3054,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%map () =
       compile_fn_body
         t
+        ~export:None
         ~fn_id
         ~name:"<fun>"
         ~params
@@ -3492,3 +3549,5 @@ let globals t =
   |> List.sort ~compare:(fun (a, _) (b, _) -> Compiled.Global_id.compare a b)
   |> List.map ~f:snd
 ;;
+
+let exported_toplevels t = Queue.to_list t.exported_toplevels

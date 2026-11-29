@@ -706,6 +706,7 @@ module Toplevel = struct
     ; scheme : Hum.Ty.t
     ; body : Expr.t
     ; partials : Allocation.Id.t list [@sexp.list]
+    ; export : (string * C_signature.t) option [@sexp.option]
     }
   [@@deriving sexp_of]
 

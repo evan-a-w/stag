@@ -92,12 +92,12 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
     (tests/*.stag
      (results
       ((arrays.stag "Ok (254 fns)") (basics.stag "Ok (61 fns)")
-       (core_basics.stag "Ok (359 fns)") (core_derive_sexp.stag "Ok (2312 fns)")
-       (core_exn.stag "Ok (761 fns)") (core_list.stag "Ok (1187 fns)")
-       (core_lru.stag "Ok (587 fns)") (core_map.stag "Ok (967 fns)")
-       (core_option.stag "Ok (445 fns)") (core_sexp.stag "Ok (893 fns)")
-       (core_sexp_conv.stag "Ok (1813 fns)") (core_shadowing.stag "Ok (411 fns)")
-       (core_string.stag "Ok (542 fns)") (evaluation.stag "Ok (130 fns)")
+       (core_basics.stag "Ok (354 fns)") (core_derive_sexp.stag "Ok (2309 fns)")
+       (core_exn.stag "Ok (758 fns)") (core_list.stag "Ok (1184 fns)")
+       (core_lru.stag "Ok (584 fns)") (core_map.stag "Ok (964 fns)")
+       (core_option.stag "Ok (442 fns)") (core_sexp.stag "Ok (890 fns)")
+       (core_sexp_conv.stag "Ok (1810 fns)") (core_shadowing.stag "Ok (411 fns)")
+       (core_string.stag "Ok (539 fns)") (evaluation.stag "Ok (127 fns)")
        (list_literals.stag "Ok (188 fns)"))))
     |}]
 ;;
@@ -173,7 +173,7 @@ let%expect_test "expect tests of quote-containing files lower and verify" =
     {|
     (expect_tests_only
      (results
-      ((tests/arrays.stag 253) (tests/core_sexp_conv.stag 1162)
+      ((tests/arrays.stag 253) (tests/core_sexp_conv.stag 1159)
        (bench/programs/power.stag 7))))
     |}]
 ;;

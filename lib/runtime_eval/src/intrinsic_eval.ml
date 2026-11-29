@@ -231,6 +231,134 @@ let eval
       ~arr_p
       ~dst_p;
     Ok ()
+  | Int_lsl ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    if Int64.(b < 0L || b >= 64L)
+    then runtime_error ~loc "Unsafe.Int.lsl: shift amount out of range 0..63"
+    else (
+      Memory.store_64
+        dst_s
+        (Int64_u.of_int64 (Int64.shift_left a (Int64.to_int_trunc b)));
+      Ok ())
+  | Int_lsr ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    if Int64.(b < 0L || b >= 64L)
+    then runtime_error ~loc "Unsafe.Int.lsr: shift amount out of range 0..63"
+    else (
+      Memory.store_64
+        dst_s
+        (Int64_u.of_int64 (Int64.shift_right_logical a (Int64.to_int_trunc b)));
+      Ok ())
+  | Int_asr ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    if Int64.(b < 0L || b >= 64L)
+    then runtime_error ~loc "Unsafe.Int.asr: shift amount out of range 0..63"
+    else (
+      Memory.store_64
+        dst_s
+        (Int64_u.of_int64 (Int64.shift_right a (Int64.to_int_trunc b)));
+      Ok ())
+  | Int_udiv ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    if Int64.equal b 0L
+    then runtime_error ~loc "Unsafe.Int.udiv: division by zero"
+    else (
+      Memory.store_64 dst_s (Int64_u.of_int64 (Stdlib.Int64.unsigned_div a b));
+      Ok ())
+  | Int_urem ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    if Int64.equal b 0L
+    then runtime_error ~loc "Unsafe.Int.urem: division by zero"
+    else (
+      Memory.store_64 dst_s (Int64_u.of_int64 (Stdlib.Int64.unsigned_rem a b));
+      Ok ())
+  | Int_sdiv ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    if Int64.equal b 0L
+    then runtime_error ~loc "Unsafe.Int.sdiv: division by zero"
+    else if Int64.(a = min_value && b = -1L)
+    then runtime_error ~loc "Unsafe.Int.sdiv: signed division overflow"
+    else (
+      Memory.store_64 dst_s (Int64_u.of_int64 (Int64.( / ) a b));
+      Ok ())
+  | Int_srem ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    if Int64.equal b 0L
+    then runtime_error ~loc "Unsafe.Int.srem: division by zero"
+    else if Int64.(a = min_value && b = -1L)
+    then runtime_error ~loc "Unsafe.Int.srem: signed remainder overflow"
+    else (
+      Memory.store_64 dst_s (Int64_u.of_int64 (Int64.rem a b));
+      Ok ())
+  | Raw_ptr_of_int | Raw_ptr_to_int ->
+    Memory.store_64 dst_s (Memory.load_64 args.(0).Arg.s);
+    Ok ()
+  | Raw_ptr_is_null ->
+    let p = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    Memory.store_8 dst_s (Int8_u.of_int (if Int64.equal p 0L then 1 else 0));
+    Ok ()
+  | Raw_ptr_equal ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    Memory.store_8 dst_s (Int8_u.of_int (if Int64.equal a b then 1 else 0));
+    Ok ()
+  | Raw_ptr_lt ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    let r =
+      Int64.compare
+        (Int64.bit_xor a Int64.min_value)
+        (Int64.bit_xor b Int64.min_value)
+      < 0
+    in
+    Memory.store_8 dst_s (Int8_u.of_int (if r then 1 else 0));
+    Ok ()
+  | Raw_ptr_le ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    let r =
+      Int64.compare
+        (Int64.bit_xor a Int64.min_value)
+        (Int64.bit_xor b Int64.min_value)
+      <= 0
+    in
+    Memory.store_8 dst_s (Int8_u.of_int (if r then 1 else 0));
+    Ok ()
+  | Raw_ptr_add ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let off = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    Memory.store_64 dst_s (Int64_u.of_int64 (Int64.( + ) a off));
+    Ok ()
+  | Raw_ptr_sub ->
+    let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
+    let b = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
+    Memory.store_64 dst_s (Int64_u.of_int64 (Int64.( - ) a b));
+    Ok ()
+  | Raw_ptr_load_u8
+  | Raw_ptr_store_u8
+  | Raw_ptr_load_u16
+  | Raw_ptr_store_u16
+  | Raw_ptr_load_u32
+  | Raw_ptr_store_u32
+  | Raw_ptr_load_i64
+  | Raw_ptr_store_i64
+  | Raw_ptr_load_ptr
+  | Raw_ptr_store_ptr
+  | Raw_ptr_memcpy
+  | Raw_ptr_memzero
+  | Raw_ptr_static_buf ->
+    runtime_error
+      ~loc
+      (sprintf
+         "%s is only supported in native compilation"
+         (Intrinsic.public_name intrinsic))
   | Erase ->
     let arg_p = args.(0).Arg.p in
     let addr = Memory.load_addr arg_p in

@@ -25,6 +25,7 @@ type t =
   | Tuple of t list
   | Array of t Array_buf.t
   | Ptr of t ref
+  | Raw_ptr of int64
   | Box of t (** Immutable: what [Box.make] makes. *)
   | Construct of Typed.Constructor_ref.t * t list
   | Record of Typed.Record_type.t * t array (** By field index. *)

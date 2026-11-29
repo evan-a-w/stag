@@ -863,6 +863,13 @@ let check_program (program : Program.t) : unit Or_error.t =
         in
         match s.kind with
         | Bytes _ | C_string _ -> Ok ()
+        | Zero_buf len ->
+          if len >= 0
+          then Ok ()
+          else
+            Or_error.error_s
+              [%message
+                "Core_ir.Verify: negative Zero_buf length" (i : int) (len : int)]
         | Scanned { scalar_words; ptr_words } ->
           let%bind () =
             Array.fold scalar_words ~init:(Ok ()) ~f:(fun acc w ->
@@ -918,7 +925,47 @@ let check_program (program : Program.t) : unit Or_error.t =
       then
         Or_error.error_s
           [%message "Core_ir.Verify: invalid global" (i : int) (g : Global.t)]
-      else Ok ())
+      else (
+        match g.init with
+        | Zero -> Ok ()
+        | Bytes bytes ->
+          if String.length bytes = g.scalar_bytes && g.ptr_words = 0
+          then Ok ()
+          else
+            Or_error.error_s
+              [%message
+                "Core_ir.Verify: global Bytes init mismatch"
+                  (i : int)
+                  ~bytes_len:(String.length bytes : int)
+                  (g : Global.t)]
+        | Words words ->
+          let expected_words = (g.scalar_bytes + 7) / 8 in
+          if g.ptr_words <> 0
+             || g.scalar_bytes <= 0
+             || Array.length words <> expected_words
+          then
+            Or_error.error_s
+              [%message
+                "Core_ir.Verify: global Words init mismatch"
+                  (i : int)
+                  ~words_len:(Array.length words : int)
+                  (expected_words : int)
+                  (g : Global.t)]
+          else
+            Array.fold words ~init:(Ok ()) ~f:(fun acc w ->
+              let%bind () = acc in
+              match w with
+              | Static_data.Word.Int64 _ -> Ok ()
+              | Fn_addr fid ->
+                check_bounds
+                  ~what:"global fn_addr"
+                  ~idx:(Fn_id.to_int fid)
+                  ~len:n_fns
+              | Static_addr sid ->
+                check_bounds
+                  ~what:"global static_addr"
+                  ~idx:(Static_id.to_int sid)
+                  ~len:n_statics)))
   in
   let%bind () =
     Array.foldi
@@ -947,16 +994,37 @@ let check_program (program : Program.t) : unit Or_error.t =
               ~name:(fn.name : string)])
   in
   let%bind () =
-    let idx = Fn_id.to_int program.entry_fn in
-    let%bind () = check_bounds ~what:"entry_fn" ~idx ~len:n_fns in
-    let fn = program.functions.(idx) in
-    if List.is_empty fn.params && Option.is_none fn.ret
-    then Ok ()
-    else
-      Or_error.error_s
-        [%message
-          "Core_ir.Verify: entry_fn must have () -> void signature"
-            ~name:(fn.name : string)]
+    match program.entry_fn with
+    | None -> Ok ()
+    | Some entry_fn ->
+      let idx = Fn_id.to_int entry_fn in
+      let%bind () = check_bounds ~what:"entry_fn" ~idx ~len:n_fns in
+      let fn = program.functions.(idx) in
+      if List.is_empty fn.params && Option.is_none fn.ret
+      then Ok ()
+      else
+        Or_error.error_s
+          [%message
+            "Core_ir.Verify: entry_fn must have () -> void signature"
+              ~name:(fn.name : string)]
+  in
+  let extern_syms =
+    Array.to_list program.externs
+    |> List.map ~f:(fun (e : Extern_decl.t) -> e.symbol)
+    |> String.Set.of_list
+  in
+  let export_syms = String.Hash_set.create () in
+  let stag_ty_of_c_arg : C_signature.Arg.t -> Ty.t Or_error.t = function
+    | Int | C_int _ | Raw_ptr -> Ok Ty.I64
+    | Bool | Char -> Ok Ty.I8
+    | String ->
+      Or_error.error_string
+        "Core_ir.Verify: exported function cannot take a Stag string parameter"
+  in
+  let stag_ty_of_c_result : C_signature.Result.t -> Ty.t option = function
+    | Int | C_int _ | Raw_ptr -> Some Ty.I64
+    | Bool | Char -> Some Ty.I8
+    | Unit -> None
   in
   Array.foldi program.functions ~init:(Ok ()) ~f:(fun i acc (fn : Func.t) ->
     let%bind () = acc in
@@ -970,5 +1038,180 @@ let check_program (program : Program.t) : unit Or_error.t =
               ~got:(Fn_id.to_int fn.id : int)]
       else Ok ()
     in
+    let%bind () =
+      match fn.export with
+      | None -> Ok ()
+      | Some (sym, sig_) ->
+        if String.is_empty sym || String.mem sym '\000'
+        then
+          Or_error.error_s
+            [%message "Core_ir.Verify: invalid export symbol" (sym : string)]
+        else if Hash_set.mem export_syms sym
+        then
+          Or_error.error_s
+            [%message "Core_ir.Verify: duplicate export symbol" (sym : string)]
+        else if Set.mem extern_syms sym
+        then
+          Or_error.error_s
+            [%message
+              "Core_ir.Verify: export symbol collides with external symbol"
+                (sym : string)]
+        else (
+          Hash_set.add export_syms sym;
+          let%bind expected_params =
+            List.map sig_.args ~f:stag_ty_of_c_arg |> Or_error.all
+          in
+          let actual_params = List.map fn.params ~f:snd in
+          let expected_ret = stag_ty_of_c_result sig_.result in
+          if (not ([%equal: Ty.t list] actual_params expected_params))
+             || not ([%equal: Ty.t option] fn.ret expected_ret)
+          then
+            Or_error.error_s
+              [%message
+                "Core_ir.Verify: export signature mismatch"
+                  (sym : string)
+                  ~fn_name:(fn.name : string)
+                  (expected_params : Ty.t list)
+                  (actual_params : Ty.t list)
+                  (expected_ret : Ty.t option)
+                  ~actual_ret:(fn.ret : Ty.t option)]
+          else Ok ())
+    in
     check_fn program fn)
+;;
+
+let check_freestanding (program : Program.t) : unit Or_error.t =
+  let%bind () = check_program program in
+  let%bind () =
+    if not (List.is_empty program.init_fns)
+    then
+      Or_error.error_s
+        [%message
+          "Freestanding verification failed: program has runtime global \
+           initializers"
+            ~count:(List.length program.init_fns : int)]
+    else Ok ()
+  in
+  let%bind () =
+    match program.entry_fn with
+    | None -> Ok ()
+    | Some fid ->
+      Or_error.error_s
+        [%message
+          "Freestanding verification failed: program has an entry_fn"
+            (fid : Fn_id.t)]
+  in
+  let%bind () =
+    Array.fold program.statics ~init:(Ok ()) ~f:(fun acc (s : Static_data.t) ->
+      let%bind () = acc in
+      match s.kind with
+      | C_string _ | Zero_buf _ -> Ok ()
+      | Bytes _ | Scanned _ ->
+        Or_error.error_s
+          [%message
+            "Freestanding verification failed: managed static data not allowed"
+              ~id:(s.id : Static_id.t)])
+  in
+  let%bind () =
+    if Array.length program.exn_names > 0
+    then
+      Or_error.error_s
+        [%message
+          "Freestanding verification failed: exception names table not allowed"
+            ~count:(Array.length program.exn_names : int)]
+    else Ok ()
+  in
+  let%bind () =
+    Array.fold program.globals ~init:(Ok ()) ~f:(fun acc (g : Global.t) ->
+      let%bind () = acc in
+      if g.ptr_words > 0
+      then
+        Or_error.error_s
+          [%message
+            "Freestanding verification failed: global contains traced GC \
+             pointers"
+              ~name:(g.name : string)
+              ~ptr_words:(g.ptr_words : int)]
+      else Ok ())
+  in
+  Array.fold program.functions ~init:(Ok ()) ~f:(fun acc (fn : Func.t) ->
+    let%bind () = acc in
+    let%bind () =
+      if fn.shadow_slots > 0
+      then
+        Or_error.error_s
+          [%message
+            "Freestanding verification failed: function uses shadow stack"
+              ~fn:(fn.name : string)
+              ~shadow_slots:(fn.shadow_slots : int)]
+      else Ok ()
+    in
+    let%bind () =
+      if fn.exn_slots > 0
+      then
+        Or_error.error_s
+          [%message
+            "Freestanding verification failed: function uses exception frames"
+              ~fn:(fn.name : string)
+              ~exn_slots:(fn.exn_slots : int)]
+      else Ok ()
+    in
+    Array.fold fn.blocks ~init:(Ok ()) ~f:(fun acc (bb : Block.t) ->
+      let%bind () = acc in
+      let%bind () =
+        Array.fold bb.instrs ~init:(Ok ()) ~f:(fun acc (ins : Instr.t) ->
+          let%bind () = acc in
+          match ins.op with
+          | Runtime_call { fn = rfn; _ } ->
+            Or_error.error_s
+              [%message
+                "Freestanding verification failed: runtime call not allowed"
+                  ~fn:(fn.name : string)
+                  ~runtime_fn:(rfn : Runtime_fn.t)]
+          | Gc_alloc _ ->
+            Or_error.error_s
+              [%message
+                "Freestanding verification failed: GC allocation not allowed"
+                  ~fn:(fn.name : string)]
+          | Region_alloc _ | Region_enter | Region_exit _ ->
+            Or_error.error_s
+              [%message
+                "Freestanding verification failed: region operation not allowed"
+                  ~fn:(fn.name : string)]
+          | Shadow_load _
+          | Shadow_store _
+          | Shadow_slot_addr _
+          | Clear_region_ptrs _
+          | Clear_all_dead_region_ptrs ->
+            Or_error.error_s
+              [%message
+                "Freestanding verification failed: shadow stack operation not \
+                 allowed"
+                  ~fn:(fn.name : string)]
+          | Exn_push _ | Exn_pop _ | Exn_setjmp _ ->
+            Or_error.error_s
+              [%message
+                "Freestanding verification failed: exception handling not \
+                 allowed"
+                  ~fn:(fn.name : string)]
+          | Global_ptr_addr _ | Memzero_ptrs _ | Addr_space_cast _
+          | Null_ptr Gc
+          | Int_to_ptr { addr_space = Gc; _ } ->
+            Or_error.error_s
+              [%message
+                "Freestanding verification failed: GC pointer operation not \
+                 allowed"
+                  ~fn:(fn.name : string)
+                  ~op:(ins.op : Instr.Op.t)]
+          | _ -> Ok ())
+      in
+      match bb.term with
+      | Raise _ ->
+        Or_error.error_s
+          [%message
+            "Freestanding verification failed: raising an exception is not \
+             allowed"
+              ~fn:(fn.name : string)]
+      | Jump _ | Branch _ | Switch _ | Return _ | Tail_call _ | Unreachable ->
+        Ok ()))
 ;;

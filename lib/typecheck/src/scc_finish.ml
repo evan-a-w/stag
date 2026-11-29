@@ -191,6 +191,141 @@ let settle t (program : Program_env.t) (members : Toplevel_binding.t list) =
           Type_env.ensure_types program.type_env use.ty)))
 ;;
 
+let has_poly_var ty =
+  let visited = Int.Hash_set.create () in
+  let rec walk_ty ty =
+    match Type.canonical_ty ty with
+    | TVar _ -> true
+    | TCon (_, args) -> List.exists args ~f:walk_arg
+    | TArrow (a, r, _) -> walk_ty a || walk_ty r
+    | TTuple tys -> List.exists tys ~f:walk_ty
+    | TCode { inner; context } -> walk_ty inner || walk_row context
+    | TRecord { id; row } | TVariant { id; row } ->
+      if Hash_set.mem visited id
+      then false
+      else (
+        Hash_set.add visited id;
+        walk_row row)
+  and walk_row row =
+    match Type.canonical_row row with
+    | REmpty -> false
+    | RVar _ -> true
+    | RExtend (_, presence, _, entry, rest) ->
+      (match Type.canonical_presence presence with
+       | Absent -> false
+       | Present -> walk_ty entry
+       | PVar _ -> true)
+      || walk_row rest
+  and walk_arg = function
+    | ATy ty -> walk_ty ty
+    | ARow row -> walk_row row
+    | AMode _ -> false
+  in
+  walk_ty ty
+;;
+
+let check_export_signature
+  (program : Program_env.t)
+  (member : Toplevel_binding.t)
+  ~args
+  ~export_c_ints
+  ~ty
+  ~failed
+  =
+  match member.export with
+  | None -> None
+  | Some sym ->
+    if failed || Type.contains_error ty
+    then None
+    else (
+      let report reason =
+        let error =
+          Typecheck_error.create
+            ~loc:sym.loc
+            (Invalid_export { symbol = sym.txt; reason })
+        in
+        let error =
+          match member.generated with
+          | None -> error
+          | Some generated -> Generated.wrap_error generated error
+        in
+        Program_env.report program (Module_scope.within member.module_ error);
+        None
+      in
+      if has_poly_var ty
+      then report "exported functions cannot be polymorphic"
+      else (
+        let rec peel n cur acc =
+          if n = 0
+          then List.rev acc, cur
+          else (
+            match Type.canonical_ty cur with
+            | TArrow (a, r, _) -> peel (n - 1) r (a :: acc)
+            | _ -> List.rev acc, cur)
+        in
+        let arg_tys, ret_ty = peel (List.length args) ty [] in
+        match Type.canonical_ty ret_ty with
+        | TArrow _ -> report "exported functions cannot return a function"
+        | _ ->
+          let c_int_ty ci =
+            Type.TCon (Prelude_path.canonical ("C." ^ C_int.name ci), [])
+          in
+          let c_arg_tys, c_ret_ty =
+            match export_c_ints with
+            | Some (arg_c_ints, res_c_int)
+              when List.length arg_c_ints = List.length arg_tys ->
+              let c_args =
+                List.map2_exn arg_tys arg_c_ints ~f:(fun arg_ty c_int_opt ->
+                  match c_int_opt with
+                  | Some ci -> c_int_ty ci
+                  | None -> arg_ty)
+              in
+              let c_ret =
+                match res_c_int with
+                | Some ci -> c_int_ty ci
+                | None -> ret_ty
+              in
+              c_args, c_ret
+            | _ -> arg_tys, ret_ty
+          in
+          let c_ty = List.fold_right c_arg_tys ~init:c_ret_ty ~f:Type.arrow in
+          (match C_signature.of_type c_ty with
+           | Error problem ->
+             let reason =
+               match problem with
+               | Not_a_function -> "it must be a function"
+               | Argument bad ->
+                 sprintf
+                   "parameter type %s is not C-ABI compatible"
+                   (Type.to_string_hum bad)
+               | Result bad ->
+                 sprintf
+                   "return type %s is not C-ABI compatible"
+                   (Type.to_string_hum bad)
+               | Unit_argument ->
+                 "unit can only be the sole parameter of a zero-argument C \
+                  function"
+               | Pointer bad ->
+                 sprintf
+                   "parameter type %s is a managed Stag pointer; use C.ptr"
+                   (Type.to_string_hum bad)
+               | Pointer_result bad ->
+                 sprintf
+                   "return type %s is a managed Stag pointer; use C.ptr"
+                   (Type.to_string_hum bad)
+             in
+             report reason
+           | Ok sig_ ->
+             if List.exists sig_.args ~f:(function
+                  | C_signature.Arg.String -> true
+                  | _ -> false)
+             then
+               report
+                 "exported functions cannot take Stag string parameters; use \
+                  C.ptr"
+             else Some (sym.txt, sig_))))
+;;
+
 let finish_scc
   t
   (program : Program_env.t)
@@ -237,6 +372,7 @@ let finish_scc
                 ; scheme = ty
                 ; body
                 ; partials
+                ; export = None
                 }
             | In_progress { body = None; _ } | Unchecked | Done _ -> None))
   in
@@ -410,15 +546,27 @@ let finish_scc
   let members =
     List.map2_exn members tys ~f:(fun member ty ->
       match member.state with
-      | In_progress { index; args; mode; held; body = Some body; partials; _ }
-        ->
+      | In_progress
+          { index
+          ; args
+          ; mode
+          ; held
+          ; body = Some body
+          ; partials
+          ; export_c_ints
+          ; _
+          } ->
         Program_env.add_info program member.ident ~ty ~level:0;
+        let export =
+          check_export_signature program member ~args ~export_c_ints ~ty ~failed
+        in
         let typed =
           { Typed.Toplevel.ident = member.ident
           ; kind = kind member ~args
           ; scheme = ty
           ; body
           ; partials
+          ; export
           }
         in
         Toplevel_binding.set_state
