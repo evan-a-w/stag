@@ -3,7 +3,7 @@
 Syntax highlighting, editing support and a language server client for
 stag (`.stag` files).
 
-- Highlighting follows the lexer (`syntax/src/lexer.ml`). Quotes `.< >.` are
+- Highlighting follows the lexer (`lib/syntax/src/lexer.ml`). Quotes `.< >.` are
   `meta.quote.stag` and splices `.~` are `meta.splice.stag`, so they can be
   tinted, eg. in `settings.json`:
 

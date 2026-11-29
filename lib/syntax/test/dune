@@ -1,0 +1,12 @@
+(library
+ (name test_syntax)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests
+  (deps
+   (glob_files_rec %{project_root}/tests/*.stag)
+   (glob_files_rec %{project_root}/examples/*.stag)
+   (glob_files_rec %{project_root}/stdlib/prelude/*.stag)
+   (glob_files_rec %{project_root}/stdlib/core/*.stag)
+   (glob_files_rec %{project_root}/bench/*.stag)))
+ (libraries core stag_common stag_syntax stag_syntax_round_trip))

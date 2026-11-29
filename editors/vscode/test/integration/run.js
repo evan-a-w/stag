@@ -10,7 +10,7 @@ async function main() {
   const extension = path.join(__dirname, "..", "..");
   const exe =
     process.env.STAG_EXE ??
-    path.join(extension, "..", "..", "_build", "default", "driver", "bin", "main.exe");
+    path.join(extension, "..", "..", "_build", "default", "bin", "stag", "main.exe");
   if (!fs.existsSync(exe)) {
     console.error(`no stag executable at ${exe}: run dune build, or set STAG_EXE`);
     process.exit(1);
