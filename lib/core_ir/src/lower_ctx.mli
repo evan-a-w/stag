@@ -28,7 +28,8 @@ end
 module Prog_ctx : sig
   type t =
     { eval_lower : Eval_lower.t
-    ; statics : Static_data.t Queue.t
+    ; mutable statics : Static_data.t option array
+    ; mutable next_static_id : int
     ; bytes_memo : Static_id.t String.Table.t
     ; cstr_memo : Static_id.t String.Table.t
     ; globals : Global.t Queue.t
@@ -46,13 +47,15 @@ module Prog_ctx : sig
     }
 
   val create : Eval_lower.t -> t
+  val reserve_static_id : t -> Static_id.t
+  val define_static : t -> Static_id.t -> Static_data.Kind.t -> unit
   val intern_bytes : t -> string -> Static_id.t
   val intern_cstr : t -> string -> Static_id.t
 
   val add_static_scanned
     :  t
     -> scalar_words:Static_data.Word.t array
-    -> ptr_words:Static_id.t option array
+    -> ptr_words:Static_data.Ptr_word.t array
     -> Static_id.t
 
   val add_global

@@ -883,8 +883,17 @@ let check_program (program : Program.t) : unit Or_error.t =
           Array.fold ptr_words ~init:(Ok ()) ~f:(fun acc p ->
             let%bind () = acc in
             match p with
-            | None -> Ok ()
-            | Some sid ->
+            | Static_data.Ptr_word.Null -> Ok ()
+            | Tag n ->
+              if n > 0 && n < 4096
+              then Ok ()
+              else
+                Or_error.error_s
+                  [%message
+                    "Core_ir.Verify: static scanned ptr_word tag out of range"
+                      (i : int)
+                      (n : int)]
+            | Static_addr sid ->
               let idx = Static_id.to_int sid in
               let%bind () =
                 check_bounds ~what:"static ptr_word" ~idx ~len:n_statics

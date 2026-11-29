@@ -234,8 +234,9 @@ let program_to_string (p : Program.t) =
       let pw =
         Array.to_list ptr_words
         |> List.map ~f:(function
-          | None -> "null"
-          | Some st -> static_id st)
+          | Static_data.Ptr_word.Null -> "null"
+          | Tag n -> sprintf "tag(%d)" n
+          | Static_addr st -> static_id st)
         |> String.concat ~sep:", "
       in
       bprintf buf "static %s = scanned [%s | %s]\n" (static_id s.id) sw pw);

@@ -71,73 +71,72 @@ let diff_file ~expect_only ~dir filename =
         in
         Core_ir.Lower.of_lower
           (Runtime_eval.lower rt)
+          ~state:(Runtime_eval.runtime_state rt)
           ~toplevels
           ~extra_exprs:expect_exprs
           ())
   in
-  match prog_or_err with
-  | Error err ->
-    let s = Error.to_string_hum err in
-    if String.is_substring s ~substring:"runtime quotes and reflection"
-    then `Unsupported_quote
-    else
+  let prog =
+    match prog_or_err with
+    | Error err ->
       raise_s [%message "Lowering failed" (filename : string) (err : Error.t)]
-  | Ok prog ->
-    Or_error.ok_exn (Core_ir.Verify.check_program prog);
-    let res = compile_and_run_program ~opt_level:O2 prog in
-    if res.exit_code <> 0 || not (String.is_empty res.stderr)
-    then
-      raise_s
-        [%message
-          "Native execution failed" (filename : string) (res : Run_result.t)];
-    let equal_stdout =
-      if String.equal filename "core_basics.stag"
-      then (
-        (* Native code uses full 64-bit signed int64_t while Treewalk runs on
-           OCaml's 63-bit tagged int, so the 3 explicit 63-bit boundary tests in
-           core_basics.stag legitimately differ. Verify all other lines match
-           identically. *)
-        let normalize_63bit_to_64bit s =
-          s
-          |> String.substr_replace_all
-               ~pattern:"-46116860184273879040 -> (0)"
-               ~with_:"46116860184273879040 -> (0)"
-          |> String.substr_replace_all
-               ~pattern:"4611686018427387904 -> ()"
-               ~with_:"4611686018427387904 -> (4611686018427387904)"
-          |> String.substr_replace_all
-               ~pattern:"-4611686018427387905 -> ()"
-               ~with_:"-4611686018427387905 -> (-4611686018427387905)"
-        in
-        String.equal (normalize_63bit_to_64bit tw_stdout) res.stdout)
-      else if String.equal filename "core_sexp.stag"
-      then (
-        (* Same 64-bit vs 63-bit int_of_sexp boundary in core_sexp.stag. *)
-        let normalized =
-          String.substr_replace_all
-            tw_stdout
-            ~pattern:
-              "4611686018427387904 -> Error int_of_sexp: integer needed: \
-               4611686018427387904"
-            ~with_:"4611686018427387904 -> Ok 4611686018427387904"
-        in
-        String.equal normalized res.stdout)
-      else String.equal tw_stdout res.stdout
-    in
-    if not equal_stdout
-    then
-      raise_s
-        [%message
-          "Native vs Treewalk stdout mismatch"
-            (filename : string)
-            ~tw_len:(String.length tw_stdout : int)
-            ~native_len:(String.length res.stdout : int)
-            (tw_stdout : string)
-            ~native_stdout:(res.stdout : string)];
-    `Matched (List.length tw_tests, String.length res.stdout)
+    | Ok prog -> prog
+  in
+  Or_error.ok_exn (Core_ir.Verify.check_program prog);
+  let res = compile_and_run_program ~opt_level:O2 prog in
+  if res.exit_code <> 0 || not (String.is_empty res.stderr)
+  then
+    raise_s
+      [%message
+        "Native execution failed" (filename : string) (res : Run_result.t)];
+  let equal_stdout =
+    if String.equal filename "core_basics.stag"
+    then (
+      (* Native code uses full 64-bit signed int64_t while Treewalk runs on
+         OCaml's 63-bit tagged int, so the 3 explicit 63-bit boundary tests in
+         core_basics.stag legitimately differ. Verify all other lines match
+         identically. *)
+      let normalize_63bit_to_64bit s =
+        s
+        |> String.substr_replace_all
+             ~pattern:"-46116860184273879040 -> (0)"
+             ~with_:"46116860184273879040 -> (0)"
+        |> String.substr_replace_all
+             ~pattern:"4611686018427387904 -> ()"
+             ~with_:"4611686018427387904 -> (4611686018427387904)"
+        |> String.substr_replace_all
+             ~pattern:"-4611686018427387905 -> ()"
+             ~with_:"-4611686018427387905 -> (-4611686018427387905)"
+      in
+      String.equal (normalize_63bit_to_64bit tw_stdout) res.stdout)
+    else if String.equal filename "core_sexp.stag"
+    then (
+      (* Same 64-bit vs 63-bit int_of_sexp boundary in core_sexp.stag. *)
+      let normalized =
+        String.substr_replace_all
+          tw_stdout
+          ~pattern:
+            "4611686018427387904 -> Error int_of_sexp: integer needed: \
+             4611686018427387904"
+          ~with_:"4611686018427387904 -> Ok 4611686018427387904"
+      in
+      String.equal normalized res.stdout)
+    else String.equal tw_stdout res.stdout
+  in
+  if not equal_stdout
+  then
+    raise_s
+      [%message
+        "Native vs Treewalk stdout mismatch"
+          (filename : string)
+          ~tw_len:(String.length tw_stdout : int)
+          ~native_len:(String.length res.stdout : int)
+          (tw_stdout : string)
+          ~native_stdout:(res.stdout : string)];
+  `Matched (List.length tw_tests, String.length res.stdout)
 ;;
 
-let%expect_test "native differential parity: all non-quote tests/*.stag" =
+let%expect_test "native differential parity: all tests/*.stag" =
   let results =
     sorted_stag_files tests_dir
     |> List.map ~f:(fun file ->
@@ -146,49 +145,21 @@ let%expect_test "native differential parity: all non-quote tests/*.stag" =
   print_s
     [%message
       "tests/*.stag native parity"
-        (results
-         : (string * [ `Matched of int * int | `Unsupported_quote ]) list)];
+        (results : (string * [ `Matched of int * int ]) list)];
   [%expect
     {|
     ("tests/*.stag native parity"
      (results
-      ((arrays.stag Unsupported_quote) (basics.stag (Matched (12 223)))
+      ((arrays.stag (Matched (9 501))) (basics.stag (Matched (12 223)))
        (core_basics.stag (Matched (5 941)))
        (core_derive_sexp.stag (Matched (26 3915)))
        (core_exn.stag (Matched (4 1088))) (core_list.stag (Matched (18 1112)))
        (core_lru.stag (Matched (8 273))) (core_map.stag (Matched (10 544)))
        (core_option.stag (Matched (8 423))) (core_sexp.stag (Matched (15 4441)))
-       (core_sexp_conv.stag Unsupported_quote)
+       (core_sexp_conv.stag (Matched (10 1003)))
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
        (list_literals.stag (Matched (4 86))))))
-    |}]
-;;
-
-let%expect_test "native differential parity: expect tests of quote-containing \
-                 files"
-  =
-  let results =
-    [ ( "tests/arrays.stag"
-      , diff_file ~expect_only:true ~dir:tests_dir "arrays.stag" )
-    ; ( "tests/core_sexp_conv.stag"
-      , diff_file ~expect_only:true ~dir:tests_dir "core_sexp_conv.stag" )
-    ; ( "bench/programs/power.stag"
-      , diff_file ~expect_only:true ~dir:bench_dir "power.stag" )
-    ]
-  in
-  print_s
-    [%message
-      "quote-file expect tests native parity"
-        (results
-         : (string * [ `Matched of int * int | `Unsupported_quote ]) list)];
-  [%expect
-    {|
-    ("quote-file expect tests native parity"
-     (results
-      ((tests/arrays.stag (Matched (9 501)))
-       (tests/core_sexp_conv.stag (Matched (10 1003)))
-       (bench/programs/power.stag (Matched (1 17))))))
     |}]
 ;;
 
@@ -201,14 +172,13 @@ let%expect_test "native differential parity: all bench/programs/*.stag" =
   print_s
     [%message
       "bench/programs/*.stag native parity"
-        (results
-         : (string * [ `Matched of int * int | `Unsupported_quote ]) list)];
+        (results : (string * [ `Matched of int * int ]) list)];
   [%expect
     {|
     ("bench/programs/*.stag native parity"
      (results
       ((fib.stag (Matched (1 4))) (loops.stag (Matched (1 15)))
-       (matching.stag (Matched (1 10))) (power.stag Unsupported_quote)
+       (matching.stag (Matched (1 10))) (power.stag (Matched (1 17)))
        (sort.stag (Matched (1 11))) (strings.stag (Matched (1 18))))))
     |}]
 ;;
@@ -346,5 +316,1473 @@ let%expect_test "native parity: uncaught exceptions, exit codes, match \
                              \n[beta gamma]\
                              \n[]\
                              \n") (stderr ""))))
+    |}]
+;;
+
+let stag_ast_printer =
+  {|
+let join_list sep f xs =
+  match xs with
+  | [] -> ""
+  | Cons b ->
+    match b.* with
+    | (x, []) -> f x
+    | (x, rest) -> String.append (f x) (String.append sep (join_list sep f rest))
+
+let show_path name_ref p =
+  match p with
+  | Stag.Path.Name s -> String.append "Name(" (String.append s ")")
+  | Stag.Path.Ref r -> String.append "Ref(" (String.append (name_ref r) ")")
+
+let show_bool b =
+  match b with
+  | true -> "true"
+  | false -> "false"
+
+let show_lit l =
+  match l with
+  | Stag.Lit.Int n -> String.append "Int(" (String.append (Int.to_string n) ")")
+  | Stag.Lit.Bool b -> String.append "Bool(" (String.append (show_bool b) ")")
+  | Stag.Lit.String s -> String.append "Str(" (String.append s ")")
+  | Stag.Lit.Char c -> String.append "Char(" (String.append (Int.to_string (Char.code c)) ")")
+  | Stag.Lit.Unit -> "Unit"
+
+let show_type_expr te =
+  match te with
+  | Stag.Type_expr.Var v -> String.append "TVar(" (String.append v ")")
+  | Stag.Type_expr.Con (p, args) ->
+    String.append "TCon("
+      (String.append (show_path Stag.Type_ref.name p)
+         (String.append ",[" (String.append (join_list "," show_type_arg args) "])")))
+  | Stag.Type_expr.Arrow ptr ->
+    (match ptr.* with
+     | (a, b) ->
+       String.append "TArrow("
+         (String.append (show_type_expr a)
+            (String.append "," (String.append (show_type_expr b) ")"))))
+  | Stag.Type_expr.Tuple ts ->
+    String.append "TTuple([" (String.append (join_list "," show_type_expr ts) "])")
+  | Stag.Type_expr.Moded ptr ->
+    (match ptr.* with
+     | (t, _) -> String.append "TModed(" (String.append (show_type_expr t) ")"))
+  | Stag.Type_expr.Mut ptr ->
+    String.append "TMut(" (String.append (show_type_expr ptr.*) ")")
+  | Stag.Type_expr.Immut ptr ->
+    String.append "TImmut(" (String.append (show_type_expr ptr.*) ")")
+  | _ -> "TOther"
+
+let show_type_arg a =
+  match a with
+  | Stag.Type_expr.Arg.Ty t -> show_type_expr t
+  | Stag.Type_expr.Arg.Row _ -> "Row"
+  | Stag.Type_expr.Arg.Mode _ -> "Mode"
+
+let show_annot a =
+  let ty_s =
+    match a.`ty with
+    | None -> "_"
+    | Some t -> show_type_expr t
+  in
+  let mode_s =
+    match a.`mode with
+    | None -> "_"
+    | Some _ -> "M"
+  in
+  match (a.`ty, a.`mode) with
+  | (None, None) -> ""
+  | _ -> String.append ":" (String.append ty_s (String.append "@" mode_s))
+
+let show_binding b =
+  match b with
+  | (name, a) -> String.append name (show_annot a)
+
+let show_pat p =
+  match p with
+  | Stag.Pattern.Any -> "_"
+  | Stag.Pattern.Var s -> String.append "PVar(" (String.append s ")")
+  | Stag.Pattern.Lit l -> String.append "PLit(" (String.append (show_lit l) ")")
+  | Stag.Pattern.Tuple ps ->
+    String.append "PTuple(" (String.append (join_list "," show_pat ps) ")")
+  | Stag.Pattern.Array r ->
+    String.append "PArr("
+      (String.append (show_bool r.`open_)
+         (String.append "," (String.append (join_list "," show_pat r.`items) ")")))
+  | Stag.Pattern.Construct (p, ps) ->
+    String.append "PCon("
+      (String.append (show_path Stag.Constructor_ref.name p)
+         (String.append ",[" (String.append (join_list "," show_pat ps) "])")))
+  | Stag.Pattern.Record fs ->
+    String.append "PRec("
+      (String.append
+         (join_list "," (fun fp ->
+            match fp with
+            | (f, p) -> String.append (show_path Stag.Field_ref.name f) (String.append "=" (show_pat p))) fs)
+         ")")
+  | Stag.Pattern.Deref ptr ->
+    String.append "PDeref(" (String.append (show_pat ptr.*) ")")
+  | Stag.Pattern.Poly_variant ptr ->
+    (match ptr.* with
+     | (tag, None) -> String.append "PPV(" (String.append tag ")")
+     | (tag, Some sub) ->
+       String.append "PPV(" (String.append tag (String.append "," (String.append (show_pat sub) ")"))))
+  | Stag.Pattern.Poly_record r ->
+    let rest_s =
+      match r.`rest with
+      | Stag.Pattern.Rest.Closed -> "Closed"
+      | Stag.Pattern.Rest.Open -> "Open"
+      | Stag.Pattern.Rest.Bind s -> String.append "Bind(" (String.append s ")")
+    in
+    String.append "PPRec("
+      (String.append
+         (join_list "," (fun lp ->
+            match lp with
+            | (l, p) -> String.append l (String.append "=" (show_pat p))) r.`fields)
+         (String.append "|" (String.append rest_s ")")))
+  | Stag.Pattern.Exception ptr ->
+    String.append "PExn(" (String.append (show_pat ptr.*) ")")
+  | Stag.Pattern.Or ptr ->
+    (match ptr.* with
+     | (l, r) ->
+       String.append "POr("
+         (String.append (show_pat l) (String.append "," (String.append (show_pat r) ")"))))
+
+let show_expr e =
+  match e with
+  | Stag.Expr.Lit l -> show_lit l
+  | Stag.Expr.Var (p, a) ->
+    String.append "Var("
+      (String.append (show_path Stag.Value_ref.name p)
+         (String.append (show_annot a) ")"))
+  | Stag.Expr.App ptr ->
+    (match ptr.* with
+     | (f, x) ->
+       String.append "App("
+         (String.append (show_expr f) (String.append "," (String.append (show_expr x) ")"))))
+  | Stag.Expr.Let ptr ->
+    (match ptr.* with
+     | (name, bs, a, body, in_) ->
+       String.append "Let("
+         (String.append name
+            (String.append "["
+               (String.append (join_list "," show_binding bs)
+                  (String.append "]"
+                     (String.append (show_annot a)
+                        (String.append "="
+                           (String.append (show_expr body)
+                              (String.append ";" (String.append (show_expr in_) ")"))))))))))
+  | Stag.Expr.Fun ptr ->
+    (match ptr.* with
+     | (bs, body) ->
+       String.append "Fun(["
+         (String.append (join_list "," show_binding bs)
+            (String.append "]," (String.append (show_expr body) ")"))))
+  | Stag.Expr.Splice ptr ->
+    let r = ptr.* in
+    let subs_s =
+      match r.`subs with
+      | None -> "None"
+      | Some ss ->
+        String.append "Some(["
+          (String.append
+             (join_list "," (fun kv ->
+                match kv with
+                | (k, v) ->
+                  let vs =
+                    match v with
+                    | None -> "_"
+                    | Some e -> show_expr e
+                  in
+                  String.append k (String.append "=" vs)) ss)
+             "])")
+    in
+    String.append "Splice("
+      (String.append (show_expr r.`expr) (String.append "," (String.append subs_s ")")))
+  | Stag.Expr.Quote ptr ->
+    String.append "Quote(" (String.append (show_expr ptr.*) ")")
+  | Stag.Expr.Tuple es ->
+    String.append "Tuple(" (String.append (join_list "," show_expr es) ")")
+  | Stag.Expr.Construct (c, es) ->
+    String.append "Con("
+      (String.append (show_path Stag.Constructor_ref.name c)
+         (String.append ",[" (String.append (join_list "," show_expr es) "])")))
+  | Stag.Expr.Record fs ->
+    String.append "Rec("
+      (String.append
+         (join_list "," (fun fe ->
+            match fe with
+            | (f, e) -> String.append (show_path Stag.Field_ref.name f) (String.append "=" (show_expr e))) fs)
+         ")")
+  | Stag.Expr.Field ptr ->
+    (match ptr.* with
+     | (e, f) ->
+       String.append "Field("
+         (String.append (show_expr e)
+            (String.append "," (String.append (show_path Stag.Field_ref.name f) ")"))))
+  | Stag.Expr.Type te ->
+    String.append "Type(" (String.append (show_type_expr te) ")")
+  | Stag.Expr.Match ptr ->
+    (match ptr.* with
+     | (scrut, arms) ->
+       String.append "Match("
+         (String.append (show_expr scrut)
+            (String.append ",["
+               (String.append
+                  (join_list "," (fun arm ->
+                     match arm with
+                     | (p, b) -> String.append (show_pat p) (String.append "->" (show_expr b))) arms)
+                  "])"))))
+  | Stag.Expr.Annotated ptr ->
+    (match ptr.* with
+     | (e, a) ->
+       String.append "Annot("
+         (String.append (show_expr e) (String.append (show_annot a) ")")))
+  | Stag.Expr.Seq ptr ->
+    (match ptr.* with
+     | (a, b) ->
+       String.append "Seq("
+         (String.append (show_expr a) (String.append "," (String.append (show_expr b) ")"))))
+  | _ -> "OtherExpr"
+|}
+;;
+
+let%expect_test "native parity: runtime quotes, depth-1 splices \
+                 (explicit/let/dup/implicit), erase"
+  =
+  let source =
+    stag_ast_printer
+    ^ {|
+let show_code label c =
+  print_string label;
+  print_string ": ";
+  print_endline (show_expr (Stag.Code.erase c))
+
+let mk_var_sub body = .< fun z -> .~body.{x = z} >.
+let mk_expr_sub body = .< .~body.{x = Int.add 1 2} >.
+let mk_multi_sub body = .< fun a b -> .~body.{x = a; y = Int.mul b 2} >.
+let mk_implicit body = .< fun x -> .~body >.
+
+let _ =
+  let base = .< Int.add x 10 >. in
+  let pair_base = .< Int.add x y >. in
+  show_code "var_sub" (mk_var_sub base);
+  show_code "expr_sub" (mk_expr_sub base);
+  show_code "multi_sub" (mk_multi_sub pair_base);
+  show_code "implicit" (mk_implicit base);
+  let spower x n =
+    match Int.equal n 0 with
+    | true -> .< 1 >.
+    | false -> .< Int.mul .~x .~(spower x (Int.sub n 1)) >.
+  in
+  show_code "spower3" (spower .< 2 >. 3)
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_source ~opt_level:O2 source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "var_sub: Fun([z],App(App(Var(Ref(add)),Var(Name(z))),Int(10)))\
+        \nexpr_sub: Let(x[]=App(App(Var(Ref(add)),Int(1)),Int(2));App(App(Var(Ref(add)),Var(Name(x))),Int(10)))\
+        \nmulti_sub: Fun([a,b],Let(y[]=App(App(Var(Ref(mul)),Var(Name(b))),Int(2));App(App(Var(Ref(add)),Var(Name(a))),Var(Name(y)))))\
+        \nimplicit: Fun([x],App(App(Var(Ref(add)),Var(Name(x))),Int(10)))\
+        \nspower3: App(App(Var(Ref(mul)),Int(2)),App(App(Var(Ref(mul)),Int(2)),App(App(Var(Ref(mul)),Int(2)),Int(1))))\
+        \n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: nested quotes, capture-avoiding renaming, \
+                 annotated var folding, match patterns, implicit splice"
+  =
+  let source =
+    stag_ast_printer
+    ^ {|
+exception Custom of int
+
+let show_code label c =
+  print_string label;
+  print_string ": ";
+  print_endline (show_expr (Stag.Code.erase c))
+
+let under_z = .< fun y -> (x, y) >.
+
+let _ =
+  (* Capture-avoiding renaming: x_1 taken, outer x captured *)
+  show_code "capture_avoid" .< fun x -> .~under_z.{x = x} >.;
+  show_code "taken_x1" .< fun x_1 -> .~under_z.{x = (x, x_1)} >.;
+  show_code "shadowing" .< fun x -> fun x -> x >.;
+  (* Nested quotes (depth >= 2) with implicit splice unrenamed vs renamed *)
+  show_code "implicit_kept" .< fun c -> .< fun x -> .~c >. >.;
+  show_code
+    "implicit_renamed"
+    .< fun c -> .< fun x -> (.~c, forget x in .< x >.) >. >.;
+  (* Annotated + Var folding vs Annotated non-Var *)
+  show_code "annot_var" .< fun x -> (x : int) >.;
+  show_code "annot_expr" .< (Int.add 1 2 : int) >.;
+  (* Match with Or-pattern, Poly_record Bind, and exception case *)
+  show_code "match_complex"
+    .< fun v ->
+         match v with
+         | {`a = (1 | 2); ..rest} -> rest
+         | _ -> {`b = 0}
+         | exception Custom n -> {`b = n} >.;
+  (* Free variable preserved in erase *)
+  show_code "free_var" .< Int.add free_x free_y >.
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_source ~opt_level:O2 source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "capture_avoid: Fun([x],Fun([y],Tuple(Var(Name(x)),Var(Name(y)))))\
+        \ntaken_x1: Fun([x_1],Let(x_2[]=Tuple(Var(Name(x)),Var(Name(x_1)));Fun([y],Tuple(Var(Name(x_2)),Var(Name(y))))))\
+        \nshadowing: Fun([x],Fun([x],Var(Name(x))))\
+        \nimplicit_kept: Fun([c],Quote(Fun([x],Splice(Var(Name(c)),None))))\
+        \nimplicit_renamed: Fun([c],Quote(Fun([x_1],Tuple(Splice(Var(Name(c)),Some([x=Var(Name(x_1))])),Quote(Var(Name(x)))))))\
+        \nannot_var: Fun([x],Var(Name(x):TCon(Ref(int),[])@_))\
+        \nannot_expr: Annot(App(App(Var(Ref(add)),Int(1)),Int(2)):TCon(Ref(int),[])@_)\
+        \nmatch_complex: Fun([v],Match(Var(Name(v)),[PPRec(a=POr(PLit(Int(1)),PLit(Int(2)))|Bind(rest))->Var(Name(rest)),_->OtherExpr,PExn(PCon(Ref(Custom),[PVar(n)]))->OtherExpr]))\
+        \nfree_var: App(App(Var(Ref(add)),Var(Name(free_x))),Var(Name(free_y)))\
+        \n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: Type_val, Stag.Type.expr, Decl_ref name/path \
+                 (direct & first-class)"
+  =
+  let source =
+    stag_ast_printer
+    ^ {|
+module M = struct
+  type rec_t = { f1 : int; f2 : string }
+  type var_t = C1 of int | C2
+end
+
+let show_type_ref_path p =
+  match p with
+  | Stag.Type_ref.Path.Prelude xs ->
+    String.append "Prelude([" (String.append (join_list ";" (fun s -> s) xs) "])")
+  | Stag.Type_ref.Path.Program xs ->
+    String.append "Program([" (String.append (join_list ";" (fun s -> s) xs) "])")
+
+let inspect_type_ref r =
+  print_string (Stag.Type_ref.name r);
+  print_string " -> ";
+  print_endline (show_type_ref_path (Stag.Type_ref.path r))
+
+let _ =
+  (* Direct calls *)
+  let te_list = Stag.Type.expr (type list[M.rec_t]) in
+  print_endline (show_type_expr te_list);
+  (match te_list with
+   | Stag.Type_expr.Con (Stag.Path.Ref r_list, [Stag.Type_expr.Arg.Ty (Stag.Type_expr.Con (Stag.Path.Ref r_rec, []))]) ->
+     inspect_type_ref r_list;
+     inspect_type_ref r_rec
+   | _ -> print_endline "unexpected");
+  (* First-class intrinsic values *)
+  let f_type_expr = Stag.Type.expr in
+  let f_erase = Stag.Code.erase in
+  let f_tref_name = Stag.Type_ref.name in
+  let f_tref_path = Stag.Type_ref.path in
+  let f_cref_name = Stag.Constructor_ref.name in
+  let f_fref_name = Stag.Field_ref.name in
+  let f_vref_name = Stag.Value_ref.name in
+  (match f_type_expr (type M.var_t) with
+   | Stag.Type_expr.Con (Stag.Path.Ref r, []) ->
+     print_string "fc_type_ref: ";
+     print_string (f_tref_name r);
+     print_string " ";
+     print_endline (show_type_ref_path (f_tref_path r))
+   | _ -> print_endline "unexpected");
+  (match f_erase .< M.C1 7 >. with
+   | Stag.Expr.Construct (Stag.Path.Ref c, _) ->
+     print_string "fc_ctor_ref: ";
+     print_endline (f_cref_name c)
+   | _ -> print_endline "unexpected");
+  (match f_erase .< { M.f1 = 1; f2 = "a" } >. with
+   | Stag.Expr.Record (Cons b) ->
+     (match b.* with
+      | ((Stag.Path.Ref f, _), _) ->
+        print_string "fc_field_ref: ";
+        print_endline (f_fref_name f)
+      | _ -> print_endline "unexpected")
+   | _ -> print_endline "unexpected");
+  (match f_erase .< Int.add >. with
+   | Stag.Expr.Var (Stag.Path.Ref v, _) ->
+     print_string "fc_val_ref: ";
+     print_endline (f_vref_name v)
+   | _ -> print_endline "unexpected")
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_source ~opt_level:O2 source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "TCon(Ref(list),[TCon(Ref(rec_t),[])])\
+        \nlist -> Prelude([list])\
+        \nrec_t -> Program([M;rec_t])\
+        \nfc_type_ref: var_t Program([M;var_t])\
+        \nfc_ctor_ref: C1\
+        \nfc_field_ref: f1\
+        \nfc_val_ref: add\
+        \n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
+                 erase external"
+  =
+  let cases =
+    [ ( "type_decl_direct"
+      , {| let _ =
+             match Stag.Type.expr (type int) with
+             | Stag.Type_expr.Con (Stag.Path.Ref r, []) ->
+               let _ = Stag.Type.decl r in ()
+             | _ -> () |}
+      )
+    ; ( "type_decl_first_class"
+      , {| let _ =
+             let f = Stag.Type.decl in
+             match Stag.Type.expr (type int) with
+             | Stag.Type_expr.Con (Stag.Path.Ref r, []) ->
+               let _ = f r in ()
+             | _ -> () |}
+      )
+    ; ( "erase_outer_local"
+      , {| let _ =
+             let k = 42 in
+             let _ = Stag.Code.erase .< Int.add k 1 >. in () |}
+      )
+    ; ( "erase_outer_local_first_class"
+      , {| let _ =
+             let f = Stag.Code.erase in
+             let k = 42 in
+             let _ = f .< Int.add k 1 >. in () |}
+      )
+    ]
+  in
+  List.iter cases ~f:(fun (label, source) ->
+    let _tw_out, tw_err = run_treewalk_source source in
+    let native = compile_and_run_source ~opt_level:O2 source in
+    let tw_failed = Option.is_some tw_err in
+    print_s [%message label (tw_failed : bool) (native : Run_result.t)]);
+  (* Also test erasing a Typed.Expr.External node (direct & first-class) by
+     rewriting a placeholder Var inside .< ext_placeholder >. into External. *)
+  let rec rewrite_placeholder_to_external (e : Typed.Expr.t) : Typed.Expr.t =
+    match e.desc with
+    | Var (Free "ext_placeholder") ->
+      { e with
+        desc =
+          External
+            { symbol = "abs"
+            ; signature = { args = [ Int ]; result = Int }
+            ; at_compile_time = Stag_ir.Compile_time_c_calls.Policy.Allowed
+            }
+      }
+    | _ ->
+      Typed.Expr.map_children e ~f:(fun _ child ->
+        rewrite_placeholder_to_external child)
+  in
+  let run_rewritten_expect ~rewrite source =
+    let program =
+      match Parser.program ~file:"test.stag" source with
+      | Ok p -> p
+      | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+    in
+    let tw_out = Buffer.create 128 in
+    let tw_driver =
+      Driver.check
+        ~interpreter:Treewalk.interpreter
+        ~output:(Buffer.add_string tw_out)
+        program
+      |> Result.ok
+      |> Option.value_exn
+    in
+    Buffer.clear tw_out;
+    Or_error.ok_exn (Driver.eval tw_driver);
+    let tw_tests = (Driver.checked tw_driver).program.expect_tests in
+    let tw_err =
+      List.fold_until
+        tw_tests
+        ~init:()
+        ~finish:(fun () -> None)
+        ~f:(fun () t ->
+          let t = { t with body = rewrite t.body } in
+          match
+            Interpreter.run_expect_test
+              (Driver.interpreter tw_driver)
+              t
+              ~on_expect:(fun _ -> ())
+          with
+          | Ok () -> Continue ()
+          | Error e -> Stop (Some e))
+    in
+    let rt_driver =
+      Driver.check ~interpreter:Runtime_eval.interpreter program
+      |> Result.ok
+      |> Option.value_exn
+    in
+    let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+    let prog =
+      Exn.protect
+        ~finally:(fun () -> Runtime_eval.destroy rt)
+        ~f:(fun () ->
+          let checked = Driver.checked rt_driver in
+          let toplevels = Driver.eval_order rt_driver in
+          let extra_exprs =
+            List.mapi checked.program.expect_tests ~f:(fun i t ->
+              sprintf "expect_%d" i, rewrite t.body)
+          in
+          let prog =
+            Core_ir.Lower.of_lower
+              (Runtime_eval.lower rt)
+              ~state:(Runtime_eval.runtime_state rt)
+              ~toplevels
+              ~extra_exprs
+              ()
+            |> Or_error.ok_exn
+          in
+          Or_error.ok_exn (Core_ir.Verify.check_program prog);
+          prog)
+    in
+    let native = compile_and_run_program ~opt_level:O2 prog in
+    Buffer.contents tw_out, tw_err, native
+  in
+  let ext_cases =
+    [ ( "erase_external"
+      , {| let%expect_test "erase_ext" =
+             let _ = Stag.Code.erase .< ext_placeholder >. in () |}
+      )
+    ; ( "erase_external_first_class"
+      , {| let%expect_test "erase_ext_fc" =
+             let f = Stag.Code.erase in
+             let _ = f .< ext_placeholder >. in () |}
+      )
+    ]
+  in
+  List.iter ext_cases ~f:(fun (label, source) ->
+    let _tw_out, tw_err, native =
+      run_rewritten_expect ~rewrite:rewrite_placeholder_to_external source
+    in
+    let tw_failed = Option.is_some tw_err in
+    print_s [%message label (tw_failed : bool) (native : Run_result.t)]);
+  [%expect
+    {|
+    (type_decl_direct (tw_failed true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:4:23-39: Stag.Type.decl is only available at compile time\n"))))
+    (type_decl_first_class (tw_failed true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr "Fatal error: Stag.Type.decl is only available at compile time\n"))))
+    (erase_outer_local (tw_failed true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:3:21-54: Stag.Code.erase: the code embeds k, a local from outside it, which nothing names where the code is spliced\n"))))
+    (erase_outer_local_first_class (tw_failed true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: Stag.Code.erase: the code embeds k, a local from outside it, which nothing names where the code is spliced\n"))))
+    (erase_external (tw_failed true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:2:21-58: Stag.Code.erase: (\"An external is not code\" (symbol abs))\n"))))
+    (erase_external_first_class (tw_failed true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: Stag.Code.erase: (\"An external is not code\" (symbol abs))\n"))))
+    |}]
+;;
+
+let%expect_test "native parity: compile-time persistent globals with pointers, \
+                 closures, handles, arrays, ptrs, exns"
+  =
+  let source =
+    stag_ast_printer
+    ^ {|
+type niche_v = NA | NB | NC of string
+type rec_p = { tag : string; nums : list[int] }
+exception Pers_exn of string * int
+
+let top_mul a b = Int.mul a b
+
+let persisted_test =
+  .~(
+    let s = "hello-persistent" in
+    let xs = ["alpha"; "beta"; "gamma"] in
+    let r = { tag = "rec"; nums = [10; 20; 30] } in
+    let v_a = NA in
+    let v_b = NB in
+    let v_c = NC "payload" in
+    let bx = Box.make ("boxed", 99) in
+    let f0 = top_mul in
+    let k = 7 in
+    let prefix = "cap:" in
+    let f_cap x = String.append prefix (Int.to_string (Int.add x k)) in
+    let f_part = top_mul 6 in
+    let f_prim_part = String.append "pre-" in
+    let tv = type list[string] in
+    let code_v = .< Int.add x 5 >. in
+    let code_list = [.< Int.add x 1 >.; .< Int.mul x 2 >.] in
+    let mk_from_code y = .< Int.add .~code_v.{x = .~y} 100 >. in
+    let exn_v = Pers_exn ("boom", 123) in
+    .<
+      print_endline s;
+      print_endline (join_list "," (fun z -> z) xs);
+      print_string r.tag;
+      print_string ":";
+      print_endline (join_list "+" Int.to_string r.nums);
+      let show_nv v =
+        match v with
+        | NA -> "NA"
+        | NB -> "NB"
+        | NC s -> String.append "NC:" s
+      in
+      print_endline (show_nv v_a);
+      print_endline (show_nv v_b);
+      print_endline (show_nv v_c);
+      (match bx.* with
+       | (bs, bn) ->
+         print_string bs; print_string ":"; print_int bn; print_endline "");
+      print_int (f0 3 4); print_endline "";
+      print_endline (f_cap 5);
+      print_int (f_part 7); print_endline "";
+      print_endline (f_prim_part "suf");
+      print_endline (show_type_expr (Stag.Type.expr tv));
+      print_endline (show_expr (Stag.Code.erase .< fun z -> .~code_v.{x = z} >.));
+      print_endline
+        (join_list " | " (fun c -> show_expr (Stag.Code.erase c)) code_list);
+      print_endline (show_expr (Stag.Code.erase (mk_from_code .< 9 >.)));
+      (match raise exn_v with
+       | () -> ()
+       | exception Pers_exn (m, n) ->
+         print_string m; print_string ":"; print_int n; print_endline "")
+    >.)
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_source ~opt_level:O2 source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "hello-persistent\
+        \nalpha,beta,gamma\
+        \nrec:10+20+30\
+        \nNA\
+        \nNB\
+        \nNC:payload\
+        \nboxed:99\
+        \n12\
+        \ncap:12\
+        \n42\
+        \npre-suf\
+        \nTCon(Ref(list),[TCon(Ref(string),[])])\
+        \nFun([z],App(App(Var(Ref(add)),Var(Name(z))),Int(5)))\
+        \nApp(App(Var(Ref(add)),Var(Name(x))),Int(1)) | App(App(Var(Ref(mul)),Var(Name(x))),Int(2))\
+        \nApp(App(Var(Ref(add)),Let(x[]=Int(9);App(App(Var(Ref(add)),Var(Name(x))),Int(5)))),Int(100))\
+        \nboom:123\
+        \n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "aggressive GC stress (stag_gc_set_config 0 0) over runtime \
+                 quotes, deep spower splicing, and erase"
+  =
+  let source =
+    {|
+external gc_set_config : C.size_t -> C.size_t -> unit = "stag_gc_set_config"
+external gc_collect : unit -> unit = "stag_gc_collect"
+external live_ast_count : unit -> C.uint64 = "stag_quote_live_ast_count"
+
+let spower x n =
+  match Int.equal n 0 with
+  | true -> .< 1 >.
+  | false -> .< Int.mul .~x .~(spower x (Int.sub n 1)) >.
+
+let count_expr_nodes e =
+  match e with
+  | Stag.Expr.App ptr ->
+    (match ptr.* with
+     | (f, x) -> Int.add 1 (Int.add (count_expr_nodes f) (count_expr_nodes x)))
+  | Stag.Expr.Let ptr ->
+    (match ptr.* with
+     | (_, _, _, body, in_) -> Int.add 1 (Int.add (count_expr_nodes body) (count_expr_nodes in_)))
+  | Stag.Expr.Fun ptr ->
+    (match ptr.* with
+     | (_, body) -> Int.add 1 (count_expr_nodes body))
+  | _ -> 1
+
+let stress rounds acc =
+  match Int.le rounds 0 with
+  | true -> acc
+  | false ->
+    let c = spower .< x >. 16 in
+    let wrapped = .< fun x -> .~c.{x = x} >. in
+    let e = Stag.Code.erase wrapped in
+    let n = count_expr_nodes e in
+    stress (Int.sub rounds 1) (Int.add acc n)
+
+let _ =
+  gc_set_config 0 0;
+  let total = stress 10 0 in
+  gc_collect ();
+  let live = live_ast_count () in
+  print_string "total_nodes=";
+  print_int total;
+  print_string " live_asts=";
+  print_int live;
+  print_endline ""
+|}
+  in
+  let native = compile_and_run_source ~opt_level:O2 source in
+  print_s [%message (native : Run_result.t)];
+  [%expect
+    {| (native ((exit_code 0) (stdout "total_nodes=660 live_asts=0\n") (stderr ""))) |}]
+;;
+
+(* Helper: evaluates all toplevel bindings in Runtime_eval, promotes every [p_*]
+   toplevel binding to a distinct [Persistent (Local ident)] global via
+   [Runtime_eval.Lower.add_persistent], rewrites references to [p_*] inside
+   expect_test bodies to [Persistent (Local ident)], and lowers + compiles
+   natively. This exercises [Persistent_lift] across all runtime value kinds
+   (mutable ptrs, let-mut cells, arrays, cyclic ptrs, intrinsic/external
+   partials, Decl_refs) and compares exact stdout against Treewalk. *)
+let run_persisted_differential
+  ?(run_treewalk = true)
+  ?(eval_non_p_toplevels = false)
+  source
+  =
+  let tw_out, tw_err =
+    if run_treewalk then run_treewalk_source source else "", None
+  in
+  let program =
+    match Parser.program ~file:"test.stag" source with
+    | Ok p -> p
+    | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+  in
+  let rt_driver =
+    match Driver.check ~interpreter:Runtime_eval.interpreter program with
+    | Ok d -> d
+    | Error failed ->
+      raise_s
+        [%message
+          "Typecheck error"
+            (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+  in
+  Or_error.ok_exn (Driver.eval rt_driver);
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+  let prog =
+    Exn.protect
+      ~finally:(fun () -> Runtime_eval.destroy rt)
+      ~f:(fun () ->
+        let checked = Driver.checked rt_driver in
+        let lower = Runtime_eval.lower rt in
+        let all_toplevels = Driver.eval_order rt_driver in
+        let is_persisted (ident : Typed.Ident.t) =
+          String.is_prefix ident.name ~prefix:"p_"
+        in
+        let p_idents, non_p_idents =
+          List.partition_tf all_toplevels ~f:is_persisted
+        in
+        (* Allocate a fresh Ident stamp per [p_*] binding so [Lower.global_memo]
+           never reuses the already-specialized non-persistent toplevel global. *)
+        let next_stamp = ref 1_000_000 in
+        let persist_map =
+          List.fold
+            p_idents
+            ~init:(Map.empty (module Typed.Ident))
+            ~f:(fun acc ident ->
+              let stamp = !next_stamp in
+              incr next_stamp;
+              let fresh = { Typed.Ident.name = ident.name; stamp } in
+              Map.set acc ~key:ident ~data:fresh)
+        in
+        let rooted_vals =
+          List.map p_idents ~f:(fun ident ->
+            let fresh = Map.find_exn persist_map ident in
+            let v = Or_error.ok_exn (Runtime_eval.find rt ~ident) in
+            let snap = Runtime_eval.Value.snapshot v in
+            Runtime_eval.Lower.add_persistent
+              lower
+              ~ident:fresh
+              ~entry:(Value snap);
+            v)
+        in
+        let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =
+          let e =
+            match e.desc with
+            | Var (Bound (Toplevel ident)) | Var (Persistent (Toplevel ident))
+              ->
+              (match Map.find persist_map ident with
+               | Some fresh -> { e with desc = Var (Persistent (Local fresh)) }
+               | None -> e)
+            | _ -> e
+          in
+          Typed.Expr.map_children e ~f:(fun _ child -> rewrite_expr child)
+        in
+        let extra_exprs =
+          List.mapi checked.program.expect_tests ~f:(fun i t ->
+            sprintf "expect_%d" i, rewrite_expr t.body)
+        in
+        let toplevels = if eval_non_p_toplevels then non_p_idents else [] in
+        let prog =
+          Core_ir.Lower.of_lower
+            lower
+            ~state:(Runtime_eval.runtime_state rt)
+            ~toplevels
+            ~extra_exprs
+            ()
+          |> Or_error.ok_exn
+        in
+        (* Keep rooted values alive until lowering completes. *)
+        ignore (Sys.opaque_identity rooted_vals : Runtime_eval.Value.t list);
+        (* Sanity-check: every persisted [p_*] binding must have been lowered
+           via [Persistent_lift] ([init_persistent_p_*]), never
+           [init_global_p_*]. *)
+        Array.iter prog.functions ~f:(fun fn ->
+          if String.is_prefix fn.name ~prefix:"init_global_p_"
+          then
+            raise_s
+              [%message
+                "Expected persistent global, got non-persistent init_global"
+                  (fn.name : string)]);
+        Or_error.ok_exn (Core_ir.Verify.check_program prog);
+        prog)
+  in
+  let native = compile_and_run_program ~opt_level:O2 prog in
+  tw_out, tw_err, native
+;;
+
+let%expect_test "native parity: Explicit splice with duplicate keys \
+                 (first-key-wins + Let wrapping)"
+  =
+  let source =
+    stag_ast_printer
+    ^ {|
+let show_code label c =
+  print_string label;
+  print_string ": ";
+  print_endline (show_expr (Stag.Code.erase c))
+
+let%expect_test "dup_keys" =
+  let base = .< Int.add x 10 >. in
+  let c_var = .< fun a b -> .~base.{x = a; dup_x = b} >. in
+  let c_expr = .< fun a b -> .~base.{x = Int.add a 1; dup_x = Int.mul b 2} >. in
+  show_code "dup_var" c_var;
+  show_code "dup_expr" c_expr
+|}
+  in
+  let rec rename_dup_x (e : Typed.Expr.t) : Typed.Expr.t =
+    let e =
+      match e.desc with
+      | Splice { code; subs = Explicit entries } ->
+        let entries =
+          List.map entries ~f:(fun (k, v) ->
+            (if String.equal k "dup_x" then "x" else k), v)
+        in
+        { e with desc = Splice { code; subs = Explicit entries } }
+      | _ -> e
+    in
+    Typed.Expr.map_children e ~f:(fun _ child -> rename_dup_x child)
+  in
+  let program =
+    Parser.program ~file:"test.stag" source |> Result.ok |> Option.value_exn
+  in
+  let tw_out = Buffer.create 128 in
+  let tw_driver =
+    Driver.check
+      ~interpreter:Treewalk.interpreter
+      ~output:(Buffer.add_string tw_out)
+      program
+    |> Result.ok
+    |> Option.value_exn
+  in
+  Buffer.clear tw_out;
+  Or_error.ok_exn (Driver.eval tw_driver);
+  let tw_tests = (Driver.checked tw_driver).program.expect_tests in
+  List.iter tw_tests ~f:(fun t ->
+    Or_error.ok_exn
+      (Interpreter.run_expect_test
+         (Driver.interpreter tw_driver)
+         { t with body = rename_dup_x t.body }
+         ~on_expect:(fun _ -> ())));
+  let tw_stdout = Buffer.contents tw_out in
+  let rt_driver =
+    Driver.check ~interpreter:Runtime_eval.interpreter program
+    |> Result.ok
+    |> Option.value_exn
+  in
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+  let prog =
+    Exn.protect
+      ~finally:(fun () -> Runtime_eval.destroy rt)
+      ~f:(fun () ->
+        let checked = Driver.checked rt_driver in
+        let toplevels = Driver.eval_order rt_driver in
+        let extra_exprs =
+          List.mapi checked.program.expect_tests ~f:(fun i t ->
+            sprintf "expect_%d" i, rename_dup_x t.body)
+        in
+        let prog =
+          Core_ir.Lower.of_lower
+            (Runtime_eval.lower rt)
+            ~state:(Runtime_eval.runtime_state rt)
+            ~toplevels
+            ~extra_exprs
+            ()
+          |> Or_error.ok_exn
+        in
+        Or_error.ok_exn (Core_ir.Verify.check_program prog);
+        prog)
+  in
+  let native = compile_and_run_program ~opt_level:O2 prog in
+  let exact_stdout_match = String.equal tw_stdout native.stdout in
+  print_s [%message (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "dup_var: Fun([a,b],App(App(Var(Ref(add)),Var(Name(a))),Int(10)))\
+        \ndup_expr: Fun([a,b],Let(x[]=App(App(Var(Ref(add)),Var(Name(a))),Int(1));Let(x_1[]=App(App(Var(Ref(mul)),Var(Name(b))),Int(2));App(App(Var(Ref(add)),Var(Name(x))),Int(10)))))\
+        \n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: cross-global shared dynamic & mutable \
+                 persistent aliasing (ptr, let-mut cell, array, Code)"
+  =
+  (* 1. Mutable ptr, let-mut cell, and array aliased across distinct persistent
+        globals (directly exercises Bug #1 cross-global dyn_nodes sharing!). *)
+  let source =
+    {|
+let mut ptr_pair =
+  let cell = Ptr.make 10 in
+  ((fun (_ : unit) -> cell.* <- Int.add cell.* 1), (fun (_ : unit) -> cell.*))
+
+let p_inc_p = match ptr_pair with (f, _) -> f
+let p_get_p = match ptr_pair with (_, g) -> g
+
+let mut mut_pair =
+  let mut n = 100 in
+  ((fun (k : int) -> n <- Int.add n k), (fun (_ : unit) -> n))
+
+let p_add_n = match mut_pair with (f, _) -> f
+let p_get_n = match mut_pair with (_, g) -> g
+
+let mut arr_triple =
+  let a = [| 1; 2; 3 |] in
+  (a, a, (fun (x : int) -> Array.push a x))
+
+let p_arr1 = match arr_triple with (a, _, _) -> a
+let p_arr2 = match arr_triple with (_, b, _) -> b
+let p_push_arr = match arr_triple with (_, _, f) -> f
+
+let%expect_test "cross_global_mutable_aliasing" =
+  p_inc_p ();
+  p_inc_p ();
+  p_inc_p ();
+  print_string "ptr=";
+  print_int (p_get_p ());
+  print_string " mut=";
+  p_add_n 5;
+  p_add_n 7;
+  print_int (p_get_n ());
+  print_string " arr=";
+  p_arr1.[1] <- 99;
+  print_int p_arr2.[1];
+  p_push_arr 44;
+  print_string " len=";
+  print_int (Array.length p_arr2);
+  print_string " last=";
+  print_int p_arr2.[3];
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0) (stdout "ptr=13 mut=112 arr=99 len=4 last=44\n")
+       (stderr ""))))
+    |}];
+  (* 2. Surface-language cross-global shared dynamic Code handle across distinct
+     persistent Box bindings (box1 and box2 share a single deserialized
+     [shared_code] = 5 AST nodes, while [wrap1]/[wrap2] are generalized Poly_fns
+     each embedding [shared_code] -> 15 total rather than 20). *)
+  let code_share_source =
+    stag_ast_printer
+    ^ {|
+external gc_collect : unit -> unit = "stag_gc_collect"
+external live_ast_count : unit -> C.uint64 = "stag_quote_live_ast_count"
+
+let _ =
+  .~(
+    let shared_code = .< Int.add x 5 >. in
+    let wrap1 (y : <int>{}) = .< Int.add .~shared_code.{x = .~y} 1 >. in
+    let wrap2 (y : <int>{}) = .< Int.mul .~shared_code.{x = .~y} 2 >. in
+    let box1 = Box.make shared_code in
+    let box2 = box1 in
+    .<
+      let run (_ : unit) =
+        print_endline (show_expr (Stag.Code.erase (wrap1 .< 3 >.)));
+        print_endline (show_expr (Stag.Code.erase (wrap2 .< 4 >.)));
+        print_endline (show_expr (Stag.Code.erase box1.*));
+        print_endline (show_expr (Stag.Code.erase box2.*))
+      in
+      run ();
+      gc_collect ();
+      print_string "live_asts=";
+      print_int (live_ast_count ());
+      print_endline ""
+    >.)
+|}
+  in
+  let native_code = compile_and_run_source ~opt_level:O2 code_share_source in
+  print_s [%message (native_code : Run_result.t)];
+  [%expect
+    {|
+    (native_code
+     ((exit_code 0)
+      (stdout
+        "App(App(Var(Ref(add)),Let(x[]=Int(3);App(App(Var(Ref(add)),Var(Name(x))),Int(5)))),Int(1))\
+       \nApp(App(Var(Ref(mul)),Let(x[]=Int(4);App(App(Var(Ref(add)),Var(Name(x))),Int(5)))),Int(2))\
+       \nApp(App(Var(Ref(add)),Var(Name(x))),Int(5))\
+       \nApp(App(Var(Ref(add)),Var(Name(x))),Int(5))\
+       \nlive_asts=15\
+       \n")
+      (stderr "")))
+    |}]
+;;
+
+let%expect_test "native parity: persistent ptr & array edge cases (empty, \
+                 unit, cap>len, ptr/string elems, cyclic ptr)"
+  =
+  let source =
+    {|
+type cycle_node = { value : int; next : ptr[option[cycle_node]] }
+
+let p_empty_a : array[int] = Array.empty ()
+let p_unit_a = [| (); (); () |]
+
+let p_cap_a =
+  let a = [| 10; 20 |] in
+  Array.push a 30;
+  Array.push a 40;
+  Array.push a 50;
+  let _ = Array.pop a in
+  let _ = Array.pop a in
+  a
+
+let p_str_a = [| "one"; "two"; "three" |]
+let mut ptr_a_box = [| Ptr.make "pa"; Ptr.make "pb" |]
+let p_ptr_a = ptr_a_box
+let p_shared_elem = ptr_a_box.[0]
+
+let p_cyc_node =
+  let cp = Ptr.make None in
+  let node = { value = 77; next = cp } in
+  cp.* <- Some node;
+  node
+
+let%expect_test "ptr_array_edge_cases" =
+  print_string "empty_len=";
+  print_int (Array.length p_empty_a);
+  Array.push p_empty_a 55;
+  print_string " after_push=";
+  print_int p_empty_a.[0];
+  print_string " unit_len=";
+  print_int (Array.length p_unit_a);
+  Array.push p_unit_a ();
+  print_string "->";
+  print_int (Array.length p_unit_a);
+  print_string " cap_len=";
+  print_int (Array.length p_cap_a);
+  print_string " cap_elems=";
+  print_int p_cap_a.[0];
+  print_string ",";
+  print_int p_cap_a.[1];
+  print_string ",";
+  print_int p_cap_a.[2];
+  print_string " strs=";
+  print_string p_str_a.[0];
+  print_string ",";
+  print_string p_str_a.[2];
+  p_shared_elem.* <- "mutated";
+  print_string " ptr_a0=";
+  print_string p_ptr_a.[0].*;
+  print_string " ptr_a1=";
+  print_string p_ptr_a.[1].*;
+  (match p_cyc_node.next.* with
+   | Some n1 ->
+     (match n1.next.* with
+      | Some n2 ->
+        print_string " cyc=";
+        print_int n2.value
+      | None -> print_string " cyc=none2")
+   | None -> print_string " cyc=none1");
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+        "empty_len=0 after_push=55 unit_len=3->4 cap_len=3 cap_elems=10,20,30 strs=one,three ptr_a0=mutated ptr_a1=pb cyc=77\n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent Intrinsic_val / Intrinsic_partial \
+                 and External_val / External partial"
+  =
+  let source =
+    {|
+external c_abs : C.int -> C.int = "abs"
+external c_strcmp : string -> string -> C.int = "strcmp"
+
+let p_arr = [| 10; 20; 30 |]
+let p_i_len : array[int] -> int = Array.length
+let p_i_get = Array.get p_arr
+let p_i_set1 = Array.set p_arr
+let p_i_set2 = Array.set p_arr 1
+let p_i_make : int -> array[int] = Array.make 3
+let p_i_push = Array.push p_arr
+let p_ext_abs = c_abs
+let p_ext_cmp_hi = c_strcmp "hi"
+
+let show_bool b = match b with | true -> "true" | false -> "false"
+
+let%expect_test "intrinsic_and_external_persistent" =
+  p_i_set1 0 11;
+  p_i_set2 22;
+  p_i_push 44;
+  let made = p_i_make 9 in
+  print_string "len=";
+  print_int (p_i_len p_arr);
+  print_string " g0=";
+  print_int (p_i_get 0);
+  print_string " g1=";
+  print_int (p_i_get 1);
+  print_string " g3=";
+  print_int (p_i_get 3);
+  print_string " made=";
+  print_int (Array.length made);
+  print_string ":";
+  print_int made.[2];
+  print_string " abs=";
+  print_int (p_ext_abs (Int.neg 42));
+  print_string " cmp_eq=";
+  print_string (show_bool (Int.equal (p_ext_cmp_hi "hi") 0));
+  print_string " cmp_lt=";
+  print_string (show_bool (Int.lt (p_ext_cmp_hi "zz") 0));
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+        "len=4 g0=11 g1=22 g3=44 made=3:9 abs=42 cmp_eq=true cmp_lt=true\n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent Poly_variant, Poly_record, \
+                 Decl_ref, and Value_reencode widening"
+  =
+  (* 1. Surface-language splice testing persistent Poly_variant, Poly_record,
+        and Value_reencode widening across splice boundary. *)
+  let surface_source =
+    {|
+let show_bool b = match b with | true -> "true" | false -> "false"
+
+let _ =
+  .~(
+    let pv_narrow = `A "hello" in
+    let pr_val = { `k = 42; `s = "world"; `b = true } in
+    let i_make = Array.make 3 in
+    .<
+      let widen flag =
+        match flag with
+        | true -> pv_narrow
+        | false -> `B 99
+      in
+      (match widen true with
+       | `A s -> print_string s
+       | `B n -> print_int n);
+      print_string " ";
+      (match widen false with
+       | `A s -> print_string s
+       | `B n -> print_int n);
+      print_string " pr=";
+      print_int pr_val.`k;
+      print_string ":";
+      print_string pr_val.`s;
+      print_string ":";
+      print_string (show_bool pr_val.`b);
+      let m = i_make 7 in
+      print_string " m=";
+      print_int (Array.length m);
+      print_string ":";
+      print_int m.[1];
+      print_endline ""
+    >.)
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source surface_source in
+  let native = compile_and_run_source ~opt_level:O2 surface_source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      "surface_poly_and_reencode"
+        (tw_err : bool)
+        (exact_stdout_match : bool)
+        (native : Run_result.t)];
+  [%expect
+    {|
+    (surface_poly_and_reencode (tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0) (stdout "hello 99 pr=42:world:true m=3:7\n") (stderr ""))))
+    |}];
+  (* 2. Persisted Decl_ref values (Type_ref, Constructor_ref, Field_ref,
+     Value_ref) lowered through Persistent_lift. *)
+  let decl_ref_source =
+    {|
+module M = struct
+  type r = { fx : int; fy : string }
+  type v = CtorA of int | CtorB
+  let helper x = Int.add x 1
+end
+
+let p_tr =
+  match Stag.Type.expr (type M.r) with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, []) -> r
+  | _ -> raise (Failure "no tref")
+
+let p_cr =
+  match Stag.Code.erase .< M.CtorA 1 >. with
+  | Stag.Expr.Construct (Stag.Path.Ref c, _) -> c
+  | _ -> raise (Failure "no cref")
+
+let p_fr =
+  match Stag.Code.erase .< { M.fx = 1; fy = "a" } >. with
+  | Stag.Expr.Record (Cons b) ->
+    (match b.* with
+     | ((Stag.Path.Ref f, _), _) -> f
+     | _ -> raise (Failure "no fref1"))
+  | _ -> raise (Failure "no fref2")
+
+let p_vr =
+  match Stag.Code.erase .< M.helper >. with
+  | Stag.Expr.Var (Stag.Path.Ref v, _) -> v
+  | _ -> raise (Failure "no vref")
+
+let%expect_test "persisted_decl_refs" =
+  print_string (Stag.Type_ref.name p_tr);
+  print_string ",";
+  print_string (Stag.Constructor_ref.name p_cr);
+  print_string ",";
+  print_string (Stag.Field_ref.name p_fr);
+  print_string ",";
+  print_string (Stag.Value_ref.name p_vr);
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential decl_ref_source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      "decl_refs"
+        (tw_err : bool)
+        (exact_stdout_match : bool)
+        (native : Run_result.t)];
+  [%expect
+    {|
+    (decl_refs (tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "r,CtorA,fx,helper\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: Quote inside match ... | exception ... \
+                 (exn_slots > 0 / volatile) and GC stress during \
+                 init_persistent_*"
+  =
+  let source =
+    stag_ast_printer
+    ^ {|
+exception Quote_exn of int
+
+let quote_in_try should_raise x =
+  match
+    let c1 = .< Int.add .~x 1 >. in
+    match should_raise with
+    | true -> raise (Quote_exn 42)
+    | false -> .< Int.mul .~c1 2 >.
+  with
+  | c -> c
+  | exception Quote_exn n ->
+    let rhs =
+      match Int.equal n 42 with
+      | true -> .< 100 >.
+      | false -> .< 0 >.
+    in
+    .< Int.add .~x .~rhs >.
+
+let _ =
+  print_endline (show_expr (Stag.Code.erase (quote_in_try false .< a >.)));
+  print_endline (show_expr (Stag.Code.erase (quote_in_try true .< a >.)))
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_source ~opt_level:O2 source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "App(App(Var(Ref(mul)),App(App(Var(Ref(add)),Var(Name(a))),Int(1))),Int(2))\
+        \nApp(App(Var(Ref(add)),Var(Name(a))),Int(100))\
+        \n")
+       (stderr ""))))
+    |}];
+  (* Aggressive GC stress (stag_gc_set_config 0 0) active BEFORE dynamic
+     init_persistent_* / ensure_persistent_node_* execute for shared ptrs,
+     arrays, cyclic ptrs, closures, and Code handles. *)
+  let gc_stress_source =
+    stag_ast_printer
+    ^ {|
+external gc_set_config : C.size_t -> C.size_t -> unit = "stag_gc_set_config"
+external gc_collect : unit -> unit = "stag_gc_collect"
+external live_ast_count : unit -> C.uint64 = "stag_quote_live_ast_count"
+
+type gc_cycle = { id : int; link : ptr[option[gc_cycle]] }
+
+let mut shared_pair =
+  let sp = Ptr.make 1 in
+  ((fun (_ : unit) -> sp.* <- Int.add sp.* 10), (fun (_ : unit) -> sp.*))
+
+let p_inc = match shared_pair with (f, _) -> f
+let p_get = match shared_pair with (_, g) -> g
+let p_arr = [| Ptr.make "x"; Ptr.make "y"; Ptr.make "z" |]
+let p_codes = [.< Int.add a 1 >.; .< Int.mul a 2 >.]
+
+let p_cyc =
+  let cp = Ptr.make None in
+  let c = { id = 88; link = cp } in
+  cp.* <- Some c;
+  c
+
+let%expect_test "gc_stress_init_persistent" =
+  (* Enable aggressive GC BEFORE first touch of any persistent global so
+     every Gc_alloc inside init_persistent_* and ensure_persistent_node_*
+     triggers a full GC cycle. *)
+  gc_set_config 0 0;
+  p_inc ();
+  p_inc ();
+  p_arr.[1].* <- "Y";
+  print_string "p=";
+  print_int (p_get ());
+  print_string " arr1=";
+  print_string p_arr.[1].*;
+  print_string " codes=";
+  print_string (join_list "|" (fun c -> show_expr (Stag.Code.erase c)) p_codes);
+  (match p_cyc.link.* with
+   | Some c ->
+     print_string " cyc=";
+     print_int c.id
+   | None -> print_string " cyc=none");
+  gc_collect ();
+  print_string " live_asts=";
+  print_int (live_ast_count ());
+  print_endline ""
+|}
+  in
+  let _tw_out, _tw_err, native_gc =
+    run_persisted_differential ~run_treewalk:false gc_stress_source
+  in
+  print_s [%message (native_gc : Run_result.t)];
+  [%expect
+    {|
+    (native_gc
+     ((exit_code 0)
+      (stdout
+       "p=21 arr1=Y codes=App(App(Var(Ref(add)),Var(Name(a))),Int(1))|App(App(Var(Ref(mul)),Var(Name(a))),Int(2)) cyc=88 live_asts=10\n")
+      (stderr "")))
     |}]
 ;;

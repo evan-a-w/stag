@@ -46,6 +46,10 @@ type t =
   | Take_pending_exn
   | Match_failure
   | Reached_error
+  | Runtime_error
+  | Quote_build
+  | Quote_deserialize
+  | Code_erase
   | Clear_dead_region_ptrs
   | Data_stack_contains
 [@@deriving sexp_of, compare, equal, hash, enumerate]

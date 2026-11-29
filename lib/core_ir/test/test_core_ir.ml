@@ -27,7 +27,12 @@ let lower_source source =
         List.map checked.program.expect_tests ~f:(fun t ->
           sprintf "expect_%s" t.name.txt, t.body)
       in
-      Core_ir.Lower.of_lower (Runtime_eval.lower rt) ~toplevels ~extra_exprs ())
+      Core_ir.Lower.of_lower
+        (Runtime_eval.lower rt)
+        ~state:(Runtime_eval.runtime_state rt)
+        ~toplevels
+        ~extra_exprs
+        ())
 ;;
 
 let lower_and_verify_exn source =
@@ -1423,21 +1428,20 @@ let call_c (_ : unit) =
     |}]
 ;;
 
-let%expect_test "runtime quote returns clean unsupported error" =
-  let res = lower_source {|
+let%expect_test "runtime quote lowers and verifies" =
+  let prog =
+    lower_and_verify_exn {|
 let make_code (_ : unit) = .< Int.add 1 2 >.
-|} in
-  let is_error = Or_error.is_error res in
-  print_s [%message (is_error : bool)];
-  (match res with
-   | Ok _ -> ()
-   | Error err -> print_endline (Error.to_string_hum err));
-  [%expect
-    {|
-    (is_error true)
-    ("Core_ir.Lower: runtime quotes and reflection are not yet supported in compiled mode"
-     (what Quote))
-    |}]
+|}
+  in
+  let make_code = find_fn_exn prog "make_code" in
+  let calls_quote_build =
+    has_op make_code ~f:(function
+      | Runtime_call { fn = Quote_build; _ } -> true
+      | _ -> false)
+  in
+  print_s [%message (calls_quote_build : bool)];
+  [%expect {| (calls_quote_build true) |}]
 ;;
 
 let%expect_test "stack_ partial intrinsic allocates closure in region and \

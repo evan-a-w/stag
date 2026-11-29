@@ -402,6 +402,7 @@ static void *alloc_large(stag_heap_state_t *heap, uint64_t header, uint64_t word
 void stag_heap_init_rt(stag_rt_t *rt) {
   stag_heap_state_t *heap = &rt->heap;
   memset(heap, 0, sizeof(*heap));
+  rt->next_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
   unsigned ci = 0;
   for (unsigned w = 1; w <= STAG_MAX_SMALL_WORDS; w++) {
     if (k_size_classes[ci] < w) {

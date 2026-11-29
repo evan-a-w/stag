@@ -56,6 +56,7 @@ let lower_and_verify_file ~dir filename =
         match
           Core_ir.Lower.of_lower
             (Runtime_eval.lower rt)
+            ~state:(Runtime_eval.runtime_state rt)
             ~toplevels
             ~extra_exprs:(expect_exprs @ bench_exprs)
             ()
@@ -73,11 +74,7 @@ let lower_and_verify_file ~dir filename =
 
 let summarize_result = function
   | Ok (fns, _statics) -> sprintf "Ok (%d fns)" fns
-  | Error err ->
-    let s = Error.to_string_hum err in
-    if String.is_substring s ~substring:"runtime quotes and reflection"
-    then "Unsupported_quote"
-    else sprintf "ERROR: %s" s
+  | Error err -> sprintf "ERROR: %s" (Error.to_string_hum err)
 ;;
 
 let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
@@ -94,14 +91,14 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
     {|
     (tests/*.stag
      (results
-      ((arrays.stag Unsupported_quote) (basics.stag "Ok (61 fns)")
+      ((arrays.stag "Ok (254 fns)") (basics.stag "Ok (61 fns)")
        (core_basics.stag "Ok (359 fns)") (core_derive_sexp.stag "Ok (2312 fns)")
        (core_exn.stag "Ok (761 fns)") (core_list.stag "Ok (1187 fns)")
        (core_lru.stag "Ok (587 fns)") (core_map.stag "Ok (967 fns)")
        (core_option.stag "Ok (445 fns)") (core_sexp.stag "Ok (893 fns)")
-       (core_sexp_conv.stag Unsupported_quote)
-       (core_shadowing.stag "Ok (411 fns)") (core_string.stag "Ok (542 fns)")
-       (evaluation.stag "Ok (130 fns)") (list_literals.stag "Ok (188 fns)"))))
+       (core_sexp_conv.stag "Ok (1813 fns)") (core_shadowing.stag "Ok (411 fns)")
+       (core_string.stag "Ok (542 fns)") (evaluation.stag "Ok (130 fns)")
+       (list_literals.stag "Ok (188 fns)"))))
     |}]
 ;;
 
@@ -120,7 +117,7 @@ let%expect_test "whole-corpus lowering and verification: bench/programs/*.stag" 
     (bench/programs/*.stag
      (results
       ((fib.stag "Ok (7 fns)") (loops.stag "Ok (10 fns)")
-       (matching.stag "Ok (38 fns)") (power.stag Unsupported_quote)
+       (matching.stag "Ok (38 fns)") (power.stag "Ok (13 fns)")
        (sort.stag "Ok (43 fns)") (strings.stag "Ok (22 fns)"))))
     |}]
 ;;
@@ -152,6 +149,7 @@ let lower_expect_tests_only ~dir filename =
       let prog =
         Core_ir.Lower.of_lower
           (Runtime_eval.lower rt)
+          ~state:(Runtime_eval.runtime_state rt)
           ~toplevels:[]
           ~extra_exprs:expect_exprs
           ()

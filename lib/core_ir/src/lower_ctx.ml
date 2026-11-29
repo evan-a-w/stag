@@ -33,7 +33,8 @@ end
 module Prog_ctx = struct
   type t =
     { eval_lower : Eval_lower.t
-    ; statics : Static_data.t Queue.t
+    ; mutable statics : Static_data.t option array
+    ; mutable next_static_id : int
     ; bytes_memo : Static_id.t String.Table.t
     ; cstr_memo : Static_id.t String.Table.t
     ; globals : Global.t Queue.t
@@ -63,7 +64,8 @@ module Prog_ctx = struct
     register_builtin 2 "Failure";
     register_builtin 3 "Sys_error";
     { eval_lower
-    ; statics = Queue.create ()
+    ; statics = Array.create ~len:32 None
+    ; next_static_id = 0
     ; bytes_memo = String.Table.create ()
     ; cstr_memo = String.Table.create ()
     ; globals = Queue.create ()
@@ -81,9 +83,31 @@ module Prog_ctx = struct
     }
   ;;
 
+  let reserve_static_id t =
+    let idx = t.next_static_id in
+    t.next_static_id <- idx + 1;
+    if idx >= Array.length t.statics
+    then (
+      let new_len = Int.max (idx + 1) (Array.length t.statics * 2) in
+      let next = Array.create ~len:new_len None in
+      Array.blit
+        ~src:t.statics
+        ~src_pos:0
+        ~dst:next
+        ~dst_pos:0
+        ~len:(Array.length t.statics);
+      t.statics <- next);
+    Static_id.of_int idx
+  ;;
+
+  let define_static t id kind =
+    let idx = Static_id.to_int id in
+    t.statics.(idx) <- Some { Static_data.id; kind }
+  ;;
+
   let add_static t kind =
-    let id = Static_id.of_int (Queue.length t.statics) in
-    Queue.enqueue t.statics { Static_data.id; kind };
+    let id = reserve_static_id t in
+    define_static t id kind;
     id
   ;;
 
@@ -152,6 +176,15 @@ module Prog_ctx = struct
   ;;
 
   let finalize_program t ~init_fns ~entry_fn : Program.t =
+    let statics =
+      Array.init t.next_static_id ~f:(fun i ->
+        match t.statics.(i) with
+        | Some s -> s
+        | None ->
+          raise_s
+            [%message
+              "Core_ir.Lower: reserved static was never defined" (i : int)])
+    in
     let functions =
       Array.init t.next_fn_id ~f:(fun i ->
         match t.fns.(i) with
@@ -161,7 +194,7 @@ module Prog_ctx = struct
             [%message
               "Core_ir.Lower: reserved function was never defined" (i : int)])
     in
-    { Program.statics = Queue.to_array t.statics
+    { Program.statics
     ; globals = Queue.to_array t.globals
     ; exn_names = Queue.to_array t.exn_names
     ; externs = Queue.to_array t.externs

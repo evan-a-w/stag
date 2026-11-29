@@ -43,15 +43,18 @@ Multi-file compilation:
   $ ./app
   144
 
-Runtime quotes fail cleanly with exit code 1:
+Runtime quotes compile and run natively:
 
   $ cat > quote.stag <<'EOF'
-  > let f (x : int) = .< 1 >.
+  > let mk x = .< Int.add .~x 1 >.
+  > let _ =
+  >   match Stag.Code.erase (mk .< 41 >.) with
+  >   | Stag.Expr.App _ -> print_endline "erased app"
+  >   | _ -> print_endline "other"
   > EOF
   $ stag compile quote.stag -o quote
-  Error: ("Core_ir.Lower: runtime quotes and reflection are not yet supported in compiled mode"
-   (what Quote))
-  [1]
+  $ ./quote
+  erased app
 
 Invalid optimization level fails with exit code 2:
 

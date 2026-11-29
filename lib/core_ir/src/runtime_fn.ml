@@ -46,6 +46,10 @@ type t =
   | Take_pending_exn
   | Match_failure
   | Reached_error
+  | Runtime_error
+  | Quote_build
+  | Quote_deserialize
+  | Code_erase
   | Clear_dead_region_ptrs
   | Data_stack_contains
 [@@deriving sexp_of, compare, equal, hash, enumerate]
@@ -96,6 +100,10 @@ let c_name = function
   | Take_pending_exn -> "stag_take_pending_exn"
   | Match_failure -> "stag_match_failure"
   | Reached_error -> "stag_reached_error"
+  | Runtime_error -> "stag_runtime_error"
+  | Quote_build -> "stag_quote_build"
+  | Quote_deserialize -> "stag_quote_deserialize"
+  | Code_erase -> "stag_code_erase"
   | Clear_dead_region_ptrs -> "stag_clear_dead_region_ptrs"
   | Data_stack_contains -> "stag_data_stack_contains"
 ;;
@@ -137,6 +145,10 @@ let param_tys : t -> Ty.t list = function
   | Alloc_exn_string -> [ I64; Ptr Raw ]
   | Alloc_exn_string_len -> [ I64; Ptr Raw; I64 ]
   | Match_failure | Reached_error -> [ Ptr Raw ]
+  | Runtime_error -> [ Ptr Raw; Ptr Raw ]
+  | Quote_build -> [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64 ]
+  | Quote_deserialize -> [ Ptr Gc; I64; Ptr Gc ]
+  | Code_erase -> [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw ]
   | Clear_dead_region_ptrs -> [ Ptr Raw; I64 ]
 ;;
 
@@ -166,7 +178,9 @@ let ret_ty : t -> Ty.t option = function
   | Alloc_exn_unit
   | Alloc_exn_string
   | Alloc_exn_string_len
-  | Take_pending_exn -> Some (Ptr Gc)
+  | Take_pending_exn
+  | Quote_build
+  | Quote_deserialize -> Some (Ptr Gc)
   | String_data -> Some (Ptr Raw)
   | Print_string
   | Print_endline
@@ -184,10 +198,12 @@ let ret_ty : t -> Ty.t option = function
   | Exit
   | Match_failure
   | Reached_error
+  | Runtime_error
+  | Code_erase
   | Clear_dead_region_ptrs -> None
 ;;
 
 let is_noreturn = function
-  | Exit | Match_failure | Reached_error -> true
+  | Exit | Match_failure | Reached_error | Runtime_error -> true
   | _ -> false
 ;;

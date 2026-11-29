@@ -754,6 +754,10 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
       let dst = Layout.place env_layout [ Field i ] in
       { Compiled.Capture.src; dst })
   in
+  let env_fields =
+    Array.of_list_map capture_info ~f:(fun (_, _, is_cell, ty, _) ->
+      ty, is_cell)
+  in
   (* Carry forward non-frame-dependent bindings ([Known_fn], captureless
      [Self_fn] as [Known_fn], [Generic_value], [Generic_fn], and persistent
      bindings) into the child function, and bind captured idents to their
@@ -778,7 +782,7 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
         let place = Layout.place env_layout [ Field i ] in
         Map.set acc ~key:ident ~data:(Binding.Capture { place; is_cell; ty }))
   in
-  env_layout, captures, child_env
+  env_layout, env_fields, captures, child_env
 ;;
 
 let poly_record_entries_concrete t concrete =
@@ -907,6 +911,7 @@ let rec specialize_toplevel_fn
         ~level:0
         ~env:Typed.Ident.Map.empty
         ~env_layout:Slot.unit_layout
+        ~env_fields:[||]
     in
     fn_id, arity
 
@@ -1035,6 +1040,7 @@ and compile_fn_body
   ~level
   ~env
   ~env_layout
+  ~env_fields
   =
   let builder = Frame_layout.Builder.create () in
   let%bind param_bindings =
@@ -1060,8 +1066,10 @@ and compile_fn_body
     { id = fn_id
     ; name
     ; params = Array.of_list_map param_bindings ~f:(fun (_, slot, _) -> slot)
+    ; param_tys = Array.of_list_map param_bindings ~f:(fun (_, _, ty) -> ty)
     ; frame
     ; env_layout
+    ; env_fields
     ; partials = partials_placements t subst ~arity partials
     ; body = compiled_body
     ; result_layout
@@ -1106,7 +1114,7 @@ and specialize_generic_fn
   let cap_idents =
     collect_capture_idents ~env ~params ~self:(Some ident) body
   in
-  let%bind env_layout, captures, child_env =
+  let%bind env_layout, env_fields, captures, child_env =
     build_capture_env t ~env cap_idents
   in
   let placement = placement_of_made t child_subst made in
@@ -1137,6 +1145,7 @@ and specialize_generic_fn
         ~level:ctx.level
         ~env:child_env
         ~env_layout
+        ~env_fields
     in
     fn_id, arity, env_layout, captures, placement
 
@@ -1322,6 +1331,7 @@ and specialize_persistent_poly_fn
         ~level
         ~env:child_env
         ~env_layout:Slot.unit_layout
+        ~env_fields:[||]
     in
     fn_id, arity, placement
 
@@ -2839,7 +2849,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       let cap_idents =
         collect_capture_idents ~env ~params ~self:(Some ident) body
       in
-      let%bind env_layout, captures, child_env =
+      let%bind env_layout, env_fields, captures, child_env =
         build_capture_env t ~env cap_idents
       in
       let placement = placement_of_made t ctx.subst expr.made.made in
@@ -2869,6 +2879,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
           ~level:ctx.level
           ~env:child_env
           ~env_layout
+          ~env_fields
       in
       if not has_captures
       then (
@@ -2979,7 +2990,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Fun { args; body; _ } ->
     let params, body = merged_params (Nonempty_list.to_list args) body in
     let cap_idents = collect_capture_idents ~env ~params ~self:None body in
-    let%bind env_layout, captures, child_env =
+    let%bind env_layout, env_fields, captures, child_env =
       build_capture_env t ~env cap_idents
     in
     let placement = placement_of_made t ctx.subst expr.made.made in
@@ -2997,6 +3008,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         ~level:ctx.level
         ~env:child_env
         ~env_layout
+        ~env_fields
     in
     Compiled.Expr.Make_closure { fn = fn_id; placement; env_layout; captures }
   | Tuple exprs ->
