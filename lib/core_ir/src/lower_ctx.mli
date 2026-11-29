@@ -1,0 +1,167 @@
+open! Import
+
+val round_up_word : int -> int
+val header_scanned_i64 : size_words:int -> scalar_words:int -> int64
+
+module Global_entry : sig
+  type t =
+    | Static_fn of Static_id.t
+    | Value of
+        { data_g : Global_id.t
+        ; state_g : Global_id.t
+        ; init_fn : Fn_id.t
+        ; layout : Layout.t
+        }
+end
+
+module Fn_info : sig
+  type t =
+    { direct_id : Fn_id.t
+    ; apply_ids : Fn_id.t array
+    ; static_closure : Static_id.t option
+    ; has_env : bool
+    ; needs_region : bool
+    ; uses_caller_region : bool
+    }
+end
+
+module Prog_ctx : sig
+  type t =
+    { eval_lower : Eval_lower.t
+    ; statics : Static_data.t Queue.t
+    ; bytes_memo : Static_id.t String.Table.t
+    ; cstr_memo : Static_id.t String.Table.t
+    ; globals : Global.t Queue.t
+    ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
+    ; exn_names : string Queue.t
+    ; exn_id_map : int String.Table.t
+    ; externs : Extern_decl.t Queue.t
+    ; extern_memo : Extern_id.t String.Table.t
+    ; mutable fns : Func.t option array
+    ; mutable next_fn_id : int
+    ; eval_fn_map : Fn_info.t Compiled.Fn_id.Table.t
+    ; prim_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; intrinsic_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; extern_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    }
+
+  val create : Eval_lower.t -> t
+  val intern_bytes : t -> string -> Static_id.t
+  val intern_cstr : t -> string -> Static_id.t
+
+  val add_static_scanned
+    :  t
+    -> scalar_words:Static_data.Word.t array
+    -> ptr_words:Static_id.t option array
+    -> Static_id.t
+
+  val add_global
+    :  t
+    -> name:string
+    -> scalar_bytes:int
+    -> scalar_align:int
+    -> ptr_words:int
+    -> mutable_:bool
+    -> Global_id.t
+
+  val intern_exn : t -> string -> int
+
+  val intern_extern
+    :  t
+    -> symbol:string
+    -> signature:C_signature.t
+    -> Extern_id.t
+
+  val reserve_fn_id : t -> Fn_id.t
+  val define_fn : t -> Func.t -> unit
+
+  val finalize_program
+    :  t
+    -> init_fns:Fn_id.t list
+    -> entry_fn:Fn_id.t
+    -> Program.t
+end
+
+module Fn_ctx : sig
+  type t =
+    { prog : Prog_ctx.t
+    ; b : Builder.t
+    ; current_eval_fn : Compiled.Fn_id.t option
+    ; loop_header : Block_id.t option
+    ; frame_scalar_slot : Scalar_slot.t option
+    ; frame_shadow_base : Shadow_slot.t
+    ; frame_ptr_words : int
+    ; env_scalar_slot : Scalar_slot.t option
+    ; env_shadow_base : Shadow_slot.t option
+    ; env_layout : Layout.t
+    ; param_slots : Eval_slot.t array
+    ; fn_region_slot : Scalar_slot.t option
+    ; inner_regions : Scalar_slot.t list ref
+    ; ret_layout : Layout.t
+    ; ret_out : (Vreg.t * Vreg.t) option
+    ; ret_dst_s_slot : Scalar_slot.t option
+    ; ret_dst_p_slot : Shadow_slot.t option
+    }
+
+  val slot_s : t -> Eval_slot.t -> Vreg.t
+  val slot_p : t -> Eval_slot.t -> Vreg.t
+  val env_s : t -> Vreg.t
+  val env_p : t -> Vreg.t
+  val ret_dst : t -> Vreg.t * Vreg.t
+
+  val alloc_with_header
+    :  t
+    -> placement:Compiled.Placement.t
+    -> Vreg.t
+    -> Vreg.t
+
+  val alloc_layout_block
+    :  t
+    -> placement:Compiled.Placement.t
+    -> Layout.t
+    -> Vreg.t
+
+  val exit_fn_region : t -> unit
+  val clear_dead_region_ptrs : t -> unit
+  val raise_exn_unit : t -> exn_id:int -> unit
+  val raise_exn_string : t -> exn_id:int -> msg:string -> unit
+  val emit_return_from_dst : t -> dst_s:Vreg.t -> dst_p:Vreg.t -> unit
+
+  val read_discriminant
+    :  t
+    -> Layout.Discriminant.t
+    -> src_s:Vreg.t
+    -> src_p:Vreg.t
+    -> Vreg.t option Or_error.t
+
+  val write_plan_zero_ptrs : t -> Layout.Write_plan.t -> dst_p:Vreg.t -> unit
+
+  val write_plan_tag
+    :  t
+    -> Layout.Write_plan.t
+    -> dst_s:Vreg.t
+    -> dst_p:Vreg.t
+    -> unit Or_error.t
+
+  val write_discriminant
+    :  t
+    -> Layout.Write_plan.t
+    -> dst_s:Vreg.t
+    -> dst_p:Vreg.t
+    -> unit Or_error.t
+
+  val emit_arg_values
+    :  t
+    -> Layout.t
+    -> src_s:Vreg.t
+    -> src_p:Vreg.t
+    -> Vreg.t list
+
+  val store_call_result
+    :  t
+    -> Layout.t
+    -> result:Vreg.t option
+    -> dst_s:Vreg.t
+    -> dst_p:Vreg.t
+    -> unit
+end

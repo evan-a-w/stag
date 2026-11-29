@@ -1,0 +1,1653 @@
+open! Import
+
+let lower_source source =
+  let program =
+    match Parser.program ~file:"test.stag" source with
+    | Ok p -> p
+    | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+  in
+  let driver =
+    match Driver.check ~interpreter:Runtime_eval.interpreter program with
+    | Ok d -> d
+    | Error failed ->
+      raise_s
+        [%message
+          "Typecheck error"
+            (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+  in
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+  Exn.protect
+    ~finally:(fun () -> Runtime_eval.destroy rt)
+    ~f:(fun () ->
+      let checked = Driver.checked driver in
+      let toplevels =
+        List.concat_map checked.program.items ~f:Typed.Program.Item.toplevels
+      in
+      let extra_exprs =
+        List.map checked.program.expect_tests ~f:(fun t ->
+          sprintf "expect_%s" t.name.txt, t.body)
+      in
+      Core_ir.Lower.of_lower (Runtime_eval.lower rt) ~toplevels ~extra_exprs ())
+;;
+
+let lower_and_verify_exn source =
+  let prog = lower_source source |> Or_error.ok_exn in
+  Or_error.ok_exn (Core_ir.Verify.check_program prog);
+  prog
+;;
+
+let find_fn_exn (prog : Core_ir.Program.t) name =
+  Array.find_exn prog.functions ~f:(fun (f : Core_ir.Fn.t) ->
+    String.equal f.name name)
+;;
+
+let print_fn prog name =
+  print_string
+    (Core_ir.Printer.fn_to_string ~program:prog (find_fn_exn prog name))
+;;
+
+let has_op (fn : Core_ir.Fn.t) ~f =
+  Array.exists fn.blocks ~f:(fun bb ->
+    Array.exists bb.instrs ~f:(fun ins -> f ins.op))
+;;
+
+let has_term (fn : Core_ir.Fn.t) ~f =
+  Array.exists fn.blocks ~f:(fun bb -> f bb.term)
+;;
+
+let%expect_test "arithmetic and fib" =
+  let prog =
+    lower_and_verify_exn
+      {|
+let fib n =
+  match Int.lt n 2 with
+  | true -> n
+  | false -> Int.add (fib (Int.sub n 1)) (fib (Int.sub n 2))
+|}
+  in
+  print_fn prog "fib";
+  [%expect
+    {|
+    fn @fib(fn0) (v0: i64) -> i64 [scalars=[ss0:96@8, ss1:8@8]] {
+      bb0:
+        v1: ptr = scalar_slot_addr ss0
+        store.i64 [v1 + 0], v0
+        jump bb1
+      bb1:
+        v2: ptr = scalar_slot_addr ss1
+        v3: ptr = null.raw
+        v4: ptr = null.raw
+        v5: ptr = scalar_slot_addr ss0
+        v6: i64 = const.i64 8
+        v7: ptr = ptr_add v5, v6
+        v8: ptr = null.raw
+        v9: ptr = scalar_slot_addr ss0
+        v10: i64 = const.i64 16
+        v11: ptr = ptr_add v9, v10
+        v12: ptr = null.raw
+        v13: ptr = scalar_slot_addr ss0
+        v14: i64 = load.i64 [v13 + 0]
+        store.i64 [v11 + 0], v14
+        v15: ptr = null.raw
+        v16: ptr = scalar_slot_addr ss0
+        v17: i64 = const.i64 24
+        v18: ptr = ptr_add v16, v17
+        v19: i64 = const.i64 2
+        store.i64 [v18 + 0], v19
+        v20: ptr = null.raw
+        v21: ptr = scalar_slot_addr ss0
+        v22: i64 = const.i64 16
+        v23: ptr = ptr_add v21, v22
+        v24: ptr = null.raw
+        v25: ptr = scalar_slot_addr ss0
+        v26: i64 = const.i64 24
+        v27: ptr = ptr_add v25, v26
+        v28: i64 = load.i64 [v27 + 0]
+        v29: i64 = load.i64 [v23 + 0]
+        v30: i8 = icmp.slt v29, v28
+        store.i8 [v7 + 0], v30
+        v31: ptr = null.raw
+        v32: ptr = scalar_slot_addr ss0
+        v33: i64 = const.i64 8
+        v34: ptr = ptr_add v32, v33
+        v35: i8 = load.i8 [v34 + 0]
+        v36: i8 = const.i8 0
+        v37: i8 = icmp.ne v35, v36
+        br v37, bb3, bb2
+      bb2:
+        v41: i8 = load.i8 [v34 + 0]
+        v42: i8 = const.i8 0
+        v43: i8 = icmp.eq v41, v42
+        br v43, bb6, bb5
+      bb3:
+        v38: ptr = null.raw
+        v39: ptr = scalar_slot_addr ss0
+        v40: i64 = load.i64 [v39 + 0]
+        store.i64 [v2 + 0], v40
+        jump bb4
+      bb4:
+        v130: i64 = load.i64 [v2 + 0]
+        ret v130
+      bb5:
+        v129: ptr = static_addr s1
+        rt_call stag_match_failure(v129)
+        unreachable
+      bb6:
+        v44: ptr = null.raw
+        v45: ptr = scalar_slot_addr ss0
+        v46: i64 = const.i64 32
+        v47: ptr = ptr_add v45, v46
+        v48: ptr = null.raw
+        v49: ptr = scalar_slot_addr ss0
+        v50: i64 = const.i64 40
+        v51: ptr = ptr_add v49, v50
+        v52: ptr = null.raw
+        v53: ptr = scalar_slot_addr ss0
+        v54: i64 = const.i64 48
+        v55: ptr = ptr_add v53, v54
+        v56: ptr = null.raw
+        v57: ptr = scalar_slot_addr ss0
+        v58: i64 = load.i64 [v57 + 0]
+        store.i64 [v55 + 0], v58
+        v59: ptr = null.raw
+        v60: ptr = scalar_slot_addr ss0
+        v61: i64 = const.i64 56
+        v62: ptr = ptr_add v60, v61
+        v63: i64 = const.i64 1
+        store.i64 [v62 + 0], v63
+        v64: ptr = null.raw
+        v65: ptr = scalar_slot_addr ss0
+        v66: i64 = const.i64 48
+        v67: ptr = ptr_add v65, v66
+        v68: ptr = null.raw
+        v69: ptr = scalar_slot_addr ss0
+        v70: i64 = const.i64 56
+        v71: ptr = ptr_add v69, v70
+        v72: i64 = load.i64 [v71 + 0]
+        v73: i64 = load.i64 [v67 + 0]
+        v74: i64 = sub v73, v72
+        store.i64 [v51 + 0], v74
+        v75: ptr = null.raw
+        v76: ptr = scalar_slot_addr ss0
+        v77: i64 = const.i64 40
+        v78: ptr = ptr_add v76, v77
+        v79: i64 = load.i64 [v78 + 0]
+        v80: i64 = call @fib(fn0)(v79)
+        store.i64 [v47 + 0], v80
+        v81: ptr = null.raw
+        v82: ptr = scalar_slot_addr ss0
+        v83: i64 = const.i64 64
+        v84: ptr = ptr_add v82, v83
+        v85: ptr = null.raw
+        v86: ptr = scalar_slot_addr ss0
+        v87: i64 = const.i64 72
+        v88: ptr = ptr_add v86, v87
+        v89: ptr = null.raw
+        v90: ptr = scalar_slot_addr ss0
+        v91: i64 = const.i64 80
+        v92: ptr = ptr_add v90, v91
+        v93: ptr = null.raw
+        v94: ptr = scalar_slot_addr ss0
+        v95: i64 = load.i64 [v94 + 0]
+        store.i64 [v92 + 0], v95
+        v96: ptr = null.raw
+        v97: ptr = scalar_slot_addr ss0
+        v98: i64 = const.i64 88
+        v99: ptr = ptr_add v97, v98
+        v100: i64 = const.i64 2
+        store.i64 [v99 + 0], v100
+        v101: ptr = null.raw
+        v102: ptr = scalar_slot_addr ss0
+        v103: i64 = const.i64 80
+        v104: ptr = ptr_add v102, v103
+        v105: ptr = null.raw
+        v106: ptr = scalar_slot_addr ss0
+        v107: i64 = const.i64 88
+        v108: ptr = ptr_add v106, v107
+        v109: i64 = load.i64 [v108 + 0]
+        v110: i64 = load.i64 [v104 + 0]
+        v111: i64 = sub v110, v109
+        store.i64 [v88 + 0], v111
+        v112: ptr = null.raw
+        v113: ptr = scalar_slot_addr ss0
+        v114: i64 = const.i64 72
+        v115: ptr = ptr_add v113, v114
+        v116: i64 = load.i64 [v115 + 0]
+        v117: i64 = call @fib(fn0)(v116)
+        store.i64 [v84 + 0], v117
+        v118: ptr = null.raw
+        v119: ptr = scalar_slot_addr ss0
+        v120: i64 = const.i64 32
+        v121: ptr = ptr_add v119, v120
+        v122: ptr = null.raw
+        v123: ptr = scalar_slot_addr ss0
+        v124: i64 = const.i64 64
+        v125: ptr = ptr_add v123, v124
+        v126: i64 = load.i64 [v125 + 0]
+        v127: i64 = load.i64 [v121 + 0]
+        v128: i64 = add v127, v126
+        store.i64 [v2 + 0], v128
+        jump bb4
+    }
+    |}]
+;;
+
+let%expect_test "self-tail-recursive loop compiles to Jump without recursive \
+                 call"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+let count n acc =
+  match Int.equal n 0 with
+  | true -> acc
+  | false -> count (Int.sub n 1) (Int.add acc 1)
+
+let count_with_region n acc =
+  match Int.equal n 0 with
+  | true -> acc
+  | false ->
+    let b = stack_ (Box.make n) in
+    count_with_region (Int.sub n 1) (Int.add acc b.*)
+|}
+  in
+  let fn = find_fn_exn prog "count" in
+  let has_direct_call =
+    has_op fn ~f:(function
+      | Direct_call _ -> true
+      | _ -> false)
+  in
+  let has_tail_call =
+    has_term fn ~f:(function
+      | Tail_call _ -> true
+      | _ -> false)
+  in
+  let jumps_to_loop_header =
+    has_term fn ~f:(function
+      | Jump { target; _ } -> Core_ir.Block_id.to_int target = 1
+      | _ -> false)
+  in
+  let reg_fn = find_fn_exn prog "count_with_region" in
+  let reg_has_region_exit =
+    has_op reg_fn ~f:(function
+      | Region_exit _ -> true
+      | _ -> false)
+  in
+  let reg_clears_dead_ptrs =
+    has_op reg_fn ~f:(function
+      | Clear_all_dead_region_ptrs -> true
+      | _ -> false)
+  in
+  let reg_jumps_to_loop_header =
+    has_term reg_fn ~f:(function
+      | Jump { target; _ } -> Core_ir.Block_id.to_int target = 1
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (has_direct_call : bool)
+        (has_tail_call : bool)
+        (jumps_to_loop_header : bool)
+        (reg_has_region_exit : bool)
+        (reg_clears_dead_ptrs : bool)
+        (reg_jumps_to_loop_header : bool)];
+  print_fn prog "count";
+  [%expect
+    {|
+    ((has_direct_call false) (has_tail_call false) (jumps_to_loop_header true)
+     (reg_has_region_exit true) (reg_clears_dead_ptrs true)
+     (reg_jumps_to_loop_header true))
+    fn @count(fn0) (v0: i64, v1: i64) -> i64 [scalars=[ss0:88@8, ss1:8@8]] {
+      bb0:
+        v2: ptr = scalar_slot_addr ss0
+        store.i64 [v2 + 0], v0
+        v3: ptr = scalar_slot_addr ss0
+        v4: i64 = const.i64 8
+        v5: ptr = ptr_add v3, v4
+        store.i64 [v5 + 0], v1
+        jump bb1
+      bb1:
+        v6: ptr = scalar_slot_addr ss1
+        v7: ptr = null.raw
+        v8: ptr = null.raw
+        v9: ptr = scalar_slot_addr ss0
+        v10: i64 = const.i64 16
+        v11: ptr = ptr_add v9, v10
+        v12: ptr = null.raw
+        v13: ptr = scalar_slot_addr ss0
+        v14: i64 = const.i64 24
+        v15: ptr = ptr_add v13, v14
+        v16: ptr = null.raw
+        v17: ptr = scalar_slot_addr ss0
+        v18: i64 = load.i64 [v17 + 0]
+        store.i64 [v15 + 0], v18
+        v19: ptr = null.raw
+        v20: ptr = scalar_slot_addr ss0
+        v21: i64 = const.i64 32
+        v22: ptr = ptr_add v20, v21
+        v23: i64 = const.i64 0
+        store.i64 [v22 + 0], v23
+        v24: ptr = null.raw
+        v25: ptr = scalar_slot_addr ss0
+        v26: i64 = const.i64 24
+        v27: ptr = ptr_add v25, v26
+        v28: ptr = null.raw
+        v29: ptr = scalar_slot_addr ss0
+        v30: i64 = const.i64 32
+        v31: ptr = ptr_add v29, v30
+        v32: i64 = load.i64 [v31 + 0]
+        v33: i64 = load.i64 [v27 + 0]
+        v34: i8 = icmp.eq v33, v32
+        store.i8 [v11 + 0], v34
+        v35: ptr = null.raw
+        v36: ptr = scalar_slot_addr ss0
+        v37: i64 = const.i64 16
+        v38: ptr = ptr_add v36, v37
+        v39: i8 = load.i8 [v38 + 0]
+        v40: i8 = const.i8 0
+        v41: i8 = icmp.ne v39, v40
+        br v41, bb3, bb2
+      bb2:
+        v47: i8 = load.i8 [v38 + 0]
+        v48: i8 = const.i8 0
+        v49: i8 = icmp.eq v47, v48
+        br v49, bb6, bb5
+      bb3:
+        v42: ptr = null.raw
+        v43: ptr = scalar_slot_addr ss0
+        v44: i64 = const.i64 8
+        v45: ptr = ptr_add v43, v44
+        v46: i64 = load.i64 [v45 + 0]
+        store.i64 [v6 + 0], v46
+        jump bb4
+      bb4:
+        v123: i64 = load.i64 [v6 + 0]
+        ret v123
+      bb5:
+        v122: ptr = static_addr s2
+        rt_call stag_match_failure(v122)
+        unreachable
+      bb6:
+        v50: ptr = null.raw
+        v51: ptr = scalar_slot_addr ss0
+        v52: i64 = const.i64 40
+        v53: ptr = ptr_add v51, v52
+        v54: ptr = null.raw
+        v55: ptr = scalar_slot_addr ss0
+        v56: i64 = const.i64 48
+        v57: ptr = ptr_add v55, v56
+        v58: ptr = null.raw
+        v59: ptr = scalar_slot_addr ss0
+        v60: i64 = load.i64 [v59 + 0]
+        store.i64 [v57 + 0], v60
+        v61: ptr = null.raw
+        v62: ptr = scalar_slot_addr ss0
+        v63: i64 = const.i64 56
+        v64: ptr = ptr_add v62, v63
+        v65: i64 = const.i64 1
+        store.i64 [v64 + 0], v65
+        v66: ptr = null.raw
+        v67: ptr = scalar_slot_addr ss0
+        v68: i64 = const.i64 48
+        v69: ptr = ptr_add v67, v68
+        v70: ptr = null.raw
+        v71: ptr = scalar_slot_addr ss0
+        v72: i64 = const.i64 56
+        v73: ptr = ptr_add v71, v72
+        v74: i64 = load.i64 [v73 + 0]
+        v75: i64 = load.i64 [v69 + 0]
+        v76: i64 = sub v75, v74
+        store.i64 [v53 + 0], v76
+        v77: ptr = null.raw
+        v78: ptr = scalar_slot_addr ss0
+        v79: i64 = const.i64 64
+        v80: ptr = ptr_add v78, v79
+        v81: ptr = null.raw
+        v82: ptr = scalar_slot_addr ss0
+        v83: i64 = const.i64 72
+        v84: ptr = ptr_add v82, v83
+        v85: ptr = null.raw
+        v86: ptr = scalar_slot_addr ss0
+        v87: i64 = const.i64 8
+        v88: ptr = ptr_add v86, v87
+        v89: i64 = load.i64 [v88 + 0]
+        store.i64 [v84 + 0], v89
+        v90: ptr = null.raw
+        v91: ptr = scalar_slot_addr ss0
+        v92: i64 = const.i64 80
+        v93: ptr = ptr_add v91, v92
+        v94: i64 = const.i64 1
+        store.i64 [v93 + 0], v94
+        v95: ptr = null.raw
+        v96: ptr = scalar_slot_addr ss0
+        v97: i64 = const.i64 72
+        v98: ptr = ptr_add v96, v97
+        v99: ptr = null.raw
+        v100: ptr = scalar_slot_addr ss0
+        v101: i64 = const.i64 80
+        v102: ptr = ptr_add v100, v101
+        v103: i64 = load.i64 [v102 + 0]
+        v104: i64 = load.i64 [v98 + 0]
+        v105: i64 = add v104, v103
+        store.i64 [v80 + 0], v105
+        v106: ptr = null.raw
+        v107: ptr = scalar_slot_addr ss0
+        v108: ptr = null.raw
+        v109: ptr = scalar_slot_addr ss0
+        v110: i64 = const.i64 40
+        v111: ptr = ptr_add v109, v110
+        v112: i64 = load.i64 [v111 + 0]
+        store.i64 [v107 + 0], v112
+        v113: ptr = null.raw
+        v114: ptr = scalar_slot_addr ss0
+        v115: i64 = const.i64 8
+        v116: ptr = ptr_add v114, v115
+        v117: ptr = null.raw
+        v118: ptr = scalar_slot_addr ss0
+        v119: i64 = const.i64 64
+        v120: ptr = ptr_add v118, v119
+        v121: i64 = load.i64 [v120 + 0]
+        store.i64 [v116 + 0], v121
+        jump bb1
+    }
+    |}]
+;;
+
+let%expect_test "higher-order closures, captures, and multi-arg partial \
+                 applications"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+let add3 a b c = Int.add (Int.add a b) c
+
+let make_adder x =
+  let f y = Int.add x y in
+  f
+
+let apply (f : int -> int) (x : int) = f x
+
+let run (_ : unit) =
+  let p1 = add3 1 in
+  let p2 = p1 2 in
+  let r1 = p2 3 in
+  let add10 = make_adder 10 in
+  Int.add r1 (apply add10 5)
+|}
+  in
+  let fn_names =
+    Array.to_list prog.functions |> List.map ~f:(fun f -> f.name)
+  in
+  let static_closures =
+    Array.count prog.statics ~f:(fun s ->
+      match s.kind with
+      | Scanned _ -> true
+      | Bytes _ | C_string _ -> false)
+  in
+  let has_indirect_call =
+    has_op (find_fn_exn prog "apply") ~f:(function
+      | Indirect_call _ -> true
+      | _ -> false)
+    || has_term (find_fn_exn prog "apply") ~f:(function
+      | Tail_call { callee = Indirect _; _ } -> true
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (fn_names : string list)
+        (static_closures : int)
+        (has_indirect_call : bool)];
+  print_fn prog "apply";
+  print_fn prog "add3_apply_0";
+  [%expect
+    {|
+    ((fn_names
+      (add3 add3_apply_0 add3_apply_1 add3_apply_2 make_adder make_adder_apply_0
+       f f_apply_0 apply apply_apply_0 apply_apply_1 run run_apply_0 add3
+       add3_apply_0 add3_apply_1 add3_apply_2 make_adder make_adder_apply_0 f
+       f_apply_0 apply apply_apply_0 apply_apply_1 stag_main))
+     (static_closures 7) (has_indirect_call true))
+    fn @apply(fn8) (v0: gcptr, v1: i64) -> i64 [scalars=[ss0:16@8, ss1:8@8], shadows=2] {
+      bb0:
+        v2: ptr = shadow_slot_addr sh0
+        store.gcptr [v2 + 0], v0
+        v3: ptr = scalar_slot_addr ss0
+        store.i64 [v3 + 0], v1
+        jump bb1
+      bb1:
+        v4: ptr = scalar_slot_addr ss1
+        v5: ptr = null.raw
+        v6: ptr = shadow_slot_addr sh1
+        v7: ptr = null.raw
+        v8: ptr = shadow_slot_addr sh0
+        v9: ptr = null.raw
+        v10: gcptr = load.gcptr [v8 + 0]
+        store.gcptr [v6 + 0], v10
+        v11: ptr = null.raw
+        v12: ptr = scalar_slot_addr ss0
+        v13: i64 = const.i64 8
+        v14: ptr = ptr_add v12, v13
+        v15: ptr = null.raw
+        v16: ptr = scalar_slot_addr ss0
+        v17: i64 = load.i64 [v16 + 0]
+        store.i64 [v14 + 0], v17
+        v18: ptr = shadow_slot_addr sh1
+        v19: gcptr = load.gcptr [v18 + 0]
+        v20: ptr = addrspace_cast.raw v19
+        v21: ptr = load.ptr [v20 + 0]
+        v22: ptr = null.raw
+        v23: ptr = scalar_slot_addr ss0
+        v24: i64 = const.i64 8
+        v25: ptr = ptr_add v23, v24
+        v26: i64 = load.i64 [v25 + 0]
+        tail_call_indirect<i64> v21(v19, v26)
+    }
+    fn @add3_apply_0(fn1) (v0: gcptr, v1: i64) -> gcptr [scalars=[ss0:8@8], shadows=1] {
+      bb0:
+        shadow_store sh0, v0
+        v2: ptr = scalar_slot_addr ss0
+        store.i64 [v2 + 0], v1
+        v3: ptr = null.raw
+        v4: i64 = const.i64 8589935104
+        v5: gcptr = gc_alloc v4
+        v6: ptr = addrspace_cast.raw v5
+        v7: ptr = fn_addr @add3_apply_1(fn2)
+        store.ptr [v6 + 0], v7
+        v8: i64 = const.i64 8
+        v9: ptr = ptr_add v6, v8
+        v10: i64 = const.i64 16
+        v11: ptr = ptr_add v6, v10
+        v12: gcptr = shadow_load sh0
+        v13: ptr = addrspace_cast.raw v12
+        v14: i64 = const.i64 8
+        v15: ptr = ptr_add v13, v14
+        v16: i64 = const.i64 8
+        v17: ptr = ptr_add v13, v16
+        v18: i64 = load.i64 [v2 + 0]
+        store.i64 [v9 + 0], v18
+        ret v5
+    }
+    |}]
+;;
+
+let%expect_test "ADTs with tagged and niche-optimised discriminants" =
+  let prog =
+    lower_and_verify_exn
+      {|
+type tree = Leaf of int | Node of box[tree * tree]
+
+let opt_int x =
+  match x with
+  | None -> 0
+  | Some n -> n
+
+let opt_str x =
+  match x with
+  | None -> ""
+  | Some s -> s
+
+let rec_sum t =
+  match t with
+  | Leaf n -> n
+  | Node *(l, r) -> Int.add (rec_sum l) (rec_sum r)
+
+let use (_ : unit) =
+  let _ = opt_int (Some 42) in
+  let _ = opt_str (Some "hi") in
+  rec_sum (Node (Box.make (Leaf 1, Leaf 2)))
+|}
+  in
+  print_fn prog "opt_str";
+  print_fn prog "opt_int";
+  [%expect
+    {|
+    fn @opt_str(fn2) (v0: gcptr) -> gcptr [shadows=4] {
+      bb0:
+        v1: ptr = shadow_slot_addr sh0
+        store.gcptr [v1 + 0], v0
+        jump bb1
+      bb1:
+        v2: ptr = null.raw
+        v3: ptr = shadow_slot_addr sh3
+        v4: ptr = shadow_slot_addr sh1
+        v5: ptr = null.raw
+        v6: ptr = shadow_slot_addr sh0
+        v7: ptr = null.raw
+        v8: gcptr = load.gcptr [v6 + 0]
+        store.gcptr [v4 + 0], v8
+        v9: ptr = shadow_slot_addr sh1
+        v10: ptr = null.raw
+        v11: i64 = const.i64 1
+        v12: gcptr = load.gcptr [v9 + 0]
+        v13: i64 = ptr_to_int v12
+        v14: i64 = const.i64 4096
+        v15: i8 = icmp.ult v13, v14
+        br v15, bb3, bb5(v11)
+      bb2:
+        v26: i64 = const.i64 1
+        v27: gcptr = load.gcptr [v9 + 0]
+        v28: i64 = ptr_to_int v27
+        v29: i64 = const.i64 4096
+        v30: i8 = icmp.ult v28, v29
+        br v30, bb9, bb11(v26)
+      bb3:
+        v17: i64 = const.i64 0
+        v18: i64 = sub v13, v17
+        v19: i64 = const.i64 0
+        v20: i8 = icmp.ule v18, v19
+        br v20, bb4, bb5(v11)
+      bb4:
+        v21: i64 = const.i64 0
+        v22: i64 = add v21, v18
+        jump bb5(v22)
+      bb5(v16: i64):
+        v23: i64 = const.i64 0
+        v24: i8 = icmp.eq v16, v23
+        br v24, bb6, bb2
+      bb6:
+        v25: gcptr = static_addr s8
+        store.gcptr [v3 + 0], v25
+        jump bb7
+      bb7:
+        v47: gcptr = load.gcptr [v3 + 0]
+        ret v47
+      bb8:
+        v46: ptr = static_addr s9
+        rt_call stag_match_failure(v46)
+        unreachable
+      bb9:
+        v32: i64 = const.i64 0
+        v33: i64 = sub v28, v32
+        v34: i64 = const.i64 0
+        v35: i8 = icmp.ule v33, v34
+        br v35, bb10, bb11(v26)
+      bb10:
+        v36: i64 = const.i64 0
+        v37: i64 = add v36, v33
+        jump bb11(v37)
+      bb11(v31: i64):
+        v38: i64 = const.i64 1
+        v39: i8 = icmp.eq v31, v38
+        br v39, bb12, bb8
+      bb12:
+        v40: ptr = shadow_slot_addr sh2
+        v41: ptr = null.raw
+        v42: gcptr = load.gcptr [v9 + 0]
+        store.gcptr [v40 + 0], v42
+        v43: ptr = shadow_slot_addr sh2
+        v44: ptr = null.raw
+        v45: gcptr = load.gcptr [v43 + 0]
+        store.gcptr [v3 + 0], v45
+        jump bb7
+    }
+    fn @opt_int(fn0) (v0: ptr, v1: ptr) -> i64 [scalars=[ss0:40@8, ss1:8@8]] {
+      bb0:
+        v2: ptr = null.raw
+        v3: ptr = scalar_slot_addr ss0
+        v4: i64 = const.i64 16
+        memcpy v3, v0, v4
+        jump bb1
+      bb1:
+        v5: ptr = scalar_slot_addr ss1
+        v6: ptr = null.raw
+        v7: ptr = null.raw
+        v8: ptr = scalar_slot_addr ss0
+        v9: i64 = const.i64 16
+        v10: ptr = ptr_add v8, v9
+        v11: ptr = null.raw
+        v12: ptr = scalar_slot_addr ss0
+        v13: i64 = const.i64 16
+        memcpy v10, v12, v13
+        v14: ptr = null.raw
+        v15: ptr = scalar_slot_addr ss0
+        v16: i64 = const.i64 16
+        v17: ptr = ptr_add v15, v16
+        v18: i8 = load.i8 [v17 + 0]
+        v19: i64 = zext.i64 v18
+        v20: i64 = const.i64 0
+        v21: i8 = icmp.eq v19, v20
+        br v21, bb3, bb2
+      bb2:
+        v23: i8 = load.i8 [v17 + 0]
+        v24: i64 = zext.i64 v23
+        v25: i64 = const.i64 1
+        v26: i8 = icmp.eq v24, v25
+        br v26, bb6, bb5
+      bb3:
+        v22: i64 = const.i64 0
+        store.i64 [v5 + 0], v22
+        jump bb4
+      bb4:
+        v40: i64 = load.i64 [v5 + 0]
+        ret v40
+      bb5:
+        v39: ptr = static_addr s7
+        rt_call stag_match_failure(v39)
+        unreachable
+      bb6:
+        v27: i64 = const.i64 8
+        v28: ptr = ptr_add v17, v27
+        v29: ptr = null.raw
+        v30: ptr = scalar_slot_addr ss0
+        v31: i64 = const.i64 32
+        v32: ptr = ptr_add v30, v31
+        v33: i64 = load.i64 [v28 + 0]
+        store.i64 [v32 + 0], v33
+        v34: ptr = null.raw
+        v35: ptr = scalar_slot_addr ss0
+        v36: i64 = const.i64 32
+        v37: ptr = ptr_add v35, v36
+        v38: i64 = load.i64 [v37 + 0]
+        store.i64 [v5 + 0], v38
+        jump bb4
+    }
+    |}]
+;;
+
+let%expect_test "pattern matching: nested, or-patterns, and Match_failure" =
+  let prog =
+    lower_and_verify_exn
+      {|
+let classify p =
+  match p with
+  | (0, _) | (_, 0) -> 0
+  | (1, n) -> n
+  | (a, b) -> Int.add a b
+|}
+  in
+  let has_match_failure =
+    has_op (find_fn_exn prog "classify") ~f:(function
+      | Runtime_call { fn = Match_failure; _ } -> true
+      | _ -> false)
+  in
+  print_s [%message (has_match_failure : bool)];
+  print_fn prog "classify";
+  [%expect
+    {|
+    (has_match_failure true)
+    fn @classify(fn0) (v0: ptr, v1: ptr) -> i64 [scalars=[ss0:72@8, ss1:8@8]] {
+      bb0:
+        v2: ptr = null.raw
+        v3: ptr = scalar_slot_addr ss0
+        v4: i64 = const.i64 16
+        memcpy v3, v0, v4
+        jump bb1
+      bb1:
+        v5: ptr = scalar_slot_addr ss1
+        v6: ptr = null.raw
+        v7: ptr = null.raw
+        v8: ptr = scalar_slot_addr ss0
+        v9: i64 = const.i64 16
+        v10: ptr = ptr_add v8, v9
+        v11: ptr = null.raw
+        v12: ptr = scalar_slot_addr ss0
+        v13: i64 = const.i64 16
+        memcpy v10, v12, v13
+        v14: ptr = null.raw
+        v15: ptr = scalar_slot_addr ss0
+        v16: i64 = const.i64 16
+        v17: ptr = ptr_add v15, v16
+        v18: i64 = load.i64 [v17 + 0]
+        v19: i64 = const.i64 0
+        v20: i8 = icmp.eq v18, v19
+        br v20, bb4, bb3
+      bb2:
+        v29: i64 = load.i64 [v17 + 0]
+        v30: i64 = const.i64 1
+        v31: i8 = icmp.eq v29, v30
+        br v31, bb9, bb8
+      bb3:
+        v23: i64 = const.i64 8
+        v24: ptr = ptr_add v17, v23
+        v25: i64 = load.i64 [v24 + 0]
+        v26: i64 = const.i64 0
+        v27: i8 = icmp.eq v25, v26
+        br v27, bb6, bb2
+      bb4:
+        v21: i64 = const.i64 8
+        v22: ptr = ptr_add v17, v21
+        jump bb5
+      bb5:
+        v28: i64 = const.i64 0
+        store.i64 [v5 + 0], v28
+        jump bb7
+      bb6:
+        jump bb5
+      bb7:
+        v86: i64 = load.i64 [v5 + 0]
+        ret v86
+      bb8:
+        v44: ptr = null.raw
+        v45: ptr = scalar_slot_addr ss0
+        v46: i64 = const.i64 40
+        v47: ptr = ptr_add v45, v46
+        v48: i64 = load.i64 [v17 + 0]
+        store.i64 [v47 + 0], v48
+        v49: i64 = const.i64 8
+        v50: ptr = ptr_add v17, v49
+        v51: ptr = null.raw
+        v52: ptr = scalar_slot_addr ss0
+        v53: i64 = const.i64 48
+        v54: ptr = ptr_add v52, v53
+        v55: i64 = load.i64 [v50 + 0]
+        store.i64 [v54 + 0], v55
+        v56: ptr = null.raw
+        v57: ptr = scalar_slot_addr ss0
+        v58: i64 = const.i64 56
+        v59: ptr = ptr_add v57, v58
+        v60: ptr = null.raw
+        v61: ptr = scalar_slot_addr ss0
+        v62: i64 = const.i64 40
+        v63: ptr = ptr_add v61, v62
+        v64: i64 = load.i64 [v63 + 0]
+        store.i64 [v59 + 0], v64
+        v65: ptr = null.raw
+        v66: ptr = scalar_slot_addr ss0
+        v67: i64 = const.i64 64
+        v68: ptr = ptr_add v66, v67
+        v69: ptr = null.raw
+        v70: ptr = scalar_slot_addr ss0
+        v71: i64 = const.i64 48
+        v72: ptr = ptr_add v70, v71
+        v73: i64 = load.i64 [v72 + 0]
+        store.i64 [v68 + 0], v73
+        v74: ptr = null.raw
+        v75: ptr = scalar_slot_addr ss0
+        v76: i64 = const.i64 56
+        v77: ptr = ptr_add v75, v76
+        v78: ptr = null.raw
+        v79: ptr = scalar_slot_addr ss0
+        v80: i64 = const.i64 64
+        v81: ptr = ptr_add v79, v80
+        v82: i64 = load.i64 [v81 + 0]
+        v83: i64 = load.i64 [v77 + 0]
+        v84: i64 = add v83, v82
+        store.i64 [v5 + 0], v84
+        jump bb7
+      bb9:
+        v32: i64 = const.i64 8
+        v33: ptr = ptr_add v17, v32
+        v34: ptr = null.raw
+        v35: ptr = scalar_slot_addr ss0
+        v36: i64 = const.i64 32
+        v37: ptr = ptr_add v35, v36
+        v38: i64 = load.i64 [v33 + 0]
+        store.i64 [v37 + 0], v38
+        v39: ptr = null.raw
+        v40: ptr = scalar_slot_addr ss0
+        v41: i64 = const.i64 32
+        v42: ptr = ptr_add v40, v41
+        v43: i64 = load.i64 [v42 + 0]
+        store.i64 [v5 + 0], v43
+        jump bb7
+      bb10:
+        v85: ptr = static_addr s1
+        rt_call stag_match_failure(v85)
+        unreachable
+    }
+    |}]
+;;
+
+let%expect_test "resizable arrays: literal, indexing, push, pop, patterns" =
+  let prog =
+    lower_and_verify_exn
+      {|
+let array_ops (_ : unit) =
+  let a = [|1; 2; 3|] in
+  let x = a.[1] in
+  a.[0] <- Int.add x 10;
+  Array.push a 99;
+  let popped = Array.pop a in
+  let s = [|"a"; "b"|] in
+  Array.push s "c";
+  let _ = Array.pop s in
+  let matched =
+    match a with
+    | [|first; second; ..|] -> Int.add first second
+    | [|only|] -> only
+    | _ -> 0
+  in
+  match popped with
+  | Some v -> Int.add v matched
+  | None -> matched
+|}
+  in
+  let fn = find_fn_exn prog "array_ops" in
+  let has_gc_alloc =
+    has_op fn ~f:(function
+      | Gc_alloc _ -> true
+      | _ -> false)
+  in
+  let has_memcpy =
+    has_op fn ~f:(function
+      | Memcpy _ -> true
+      | _ -> false)
+  in
+  let has_memzero_ptrs =
+    has_op fn ~f:(function
+      | Memzero_ptrs _ -> true
+      | _ -> false)
+  in
+  let has_invalid_arg_raise =
+    has_term fn ~f:(function
+      | Raise _ -> true
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (has_gc_alloc : bool)
+        (has_memcpy : bool)
+        (has_memzero_ptrs : bool)
+        (has_invalid_arg_raise : bool)
+        ~blocks:(Array.length fn.blocks : int)];
+  [%expect
+    {|
+    ((has_gc_alloc true) (has_memcpy true) (has_memzero_ptrs true)
+     (has_invalid_arg_raise true) (blocks 50))
+    |}]
+;;
+
+let%expect_test "stack_ regions, exclave_, and Clear_region_ptrs" =
+  let prog =
+    lower_and_verify_exn
+      {|
+let make_local (x : int) = exclave_ (stack_ (Box.make x))
+
+let use_region (_ : unit) =
+  region_ (
+    let b = stack_ (Box.make (1, "hello")) in
+    let c = make_local 42 in
+    match b.* with
+    | n, _ -> Int.add n c.*
+  )
+|}
+  in
+  let use_fn = find_fn_exn prog "use_region" in
+  let mk_fn = find_fn_exn prog "make_local" in
+  let has_region_enter =
+    has_op use_fn ~f:(function
+      | Region_enter -> true
+      | _ -> false)
+  in
+  let has_region_exit =
+    has_op use_fn ~f:(function
+      | Region_exit _ -> true
+      | _ -> false)
+  in
+  let has_region_alloc =
+    has_op use_fn ~f:(function
+      | Region_alloc _ -> true
+      | _ -> false)
+    && has_op mk_fn ~f:(function
+      | Region_alloc _ -> true
+      | _ -> false)
+  in
+  let has_clear_ptrs =
+    has_op use_fn ~f:(function
+      | Clear_region_ptrs _ -> true
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (has_region_enter : bool)
+        (has_region_exit : bool)
+        (has_region_alloc : bool)
+        (has_clear_ptrs : bool)];
+  print_fn prog "make_local";
+  [%expect
+    {|
+    ((has_region_enter true) (has_region_exit true) (has_region_alloc true)
+     (has_clear_ptrs true))
+    fn @make_local(fn0) (v0: i64) -> gcptr [scalars=[ss0:16@8, ss1:8@8], shadows=1] {
+      bb0:
+        v1: ptr = scalar_slot_addr ss0
+        store.i64 [v1 + 0], v0
+        jump bb1
+      bb1:
+        v2: i64 = region_enter
+        v3: ptr = scalar_slot_addr ss1
+        store.i64 [v3 + 0], v2
+        v4: ptr = null.raw
+        v5: ptr = shadow_slot_addr sh0
+        v6: ptr = scalar_slot_addr ss1
+        v7: i64 = load.i64 [v6 + 0]
+        v8: i64 = const.i64 0
+        v9: i8 = icmp.ne v7, v8
+        br v9, bb2, bb3
+      bb2:
+        region_exit v7
+        store.i64 [v6 + 0], v8
+        jump bb3
+      bb3:
+        clear_all_dead_region_ptrs
+        v10: ptr = null.raw
+        v11: ptr = scalar_slot_addr ss0
+        v12: i64 = const.i64 8
+        v13: ptr = ptr_add v11, v12
+        v14: ptr = null.raw
+        v15: ptr = scalar_slot_addr ss0
+        v16: i64 = load.i64 [v15 + 0]
+        store.i64 [v13 + 0], v16
+        v17: i64 = const.i64 4294967552
+        v18: gcptr = region_alloc v17
+        store.gcptr [v5 + 0], v18
+        v19: ptr = addrspace_cast.raw v18
+        v20: i64 = const.i64 8
+        v21: ptr = ptr_add v19, v20
+        v22: ptr = null.raw
+        v23: ptr = scalar_slot_addr ss0
+        v24: i64 = const.i64 8
+        v25: ptr = ptr_add v23, v24
+        v26: i64 = load.i64 [v25 + 0]
+        store.i64 [v19 + 0], v26
+        v27: ptr = scalar_slot_addr ss1
+        v28: i64 = load.i64 [v27 + 0]
+        v29: i64 = const.i64 0
+        v30: i8 = icmp.ne v28, v29
+        br v30, bb4, bb5
+      bb4:
+        region_exit v28
+        store.i64 [v27 + 0], v29
+        jump bb5
+      bb5:
+        v31: gcptr = load.gcptr [v5 + 0]
+        ret v31
+    }
+    |}]
+;;
+
+let%expect_test "exceptions: try/catch and tail value arm popping handler" =
+  let prog =
+    lower_and_verify_exn
+      {|
+exception Boom of int
+
+let rec_loop n =
+  match Int.equal n 0 with
+  | true -> 0
+  | false ->
+    match Int.sub n 1 with
+    | m -> rec_loop m
+    | exception Boom k -> k
+
+let test_raise x =
+  match
+    match Int.equal x 0 with
+    | true -> raise (Boom 7)
+    | false -> x
+  with
+  | v -> v
+  | exception Boom k -> k
+|}
+  in
+  let loop_fn = find_fn_exn prog "rec_loop" in
+  let has_exn_push =
+    has_op loop_fn ~f:(function
+      | Exn_push _ -> true
+      | _ -> false)
+  in
+  let has_exn_pop =
+    has_op loop_fn ~f:(function
+      | Exn_pop _ -> true
+      | _ -> false)
+  in
+  let has_exn_setjmp =
+    has_op loop_fn ~f:(function
+      | Exn_setjmp _ -> true
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (has_exn_push : bool)
+        (has_exn_pop : bool)
+        (has_exn_setjmp : bool)
+        ~exn_names:(prog.exn_names : string array)];
+  print_fn prog "rec_loop";
+  [%expect
+    {|
+    ((has_exn_push true) (has_exn_pop true) (has_exn_setjmp true)
+     (exn_names (Division_by_zero Invalid_argument Failure Sys_error Boom)))
+    fn @rec_loop(fn0) (v0: i64) -> i64 [scalars=[ss0:80@8, ss1:8@8], shadows=1, exns=1] {
+      bb0:
+        v1: ptr = scalar_slot_addr ss0
+        store.i64 [v1 + 0], v0
+        jump bb1
+      bb1:
+        v2: ptr = scalar_slot_addr ss1
+        v3: ptr = null.raw
+        v4: ptr = null.raw
+        v5: ptr = scalar_slot_addr ss0
+        v6: i64 = const.i64 8
+        v7: ptr = ptr_add v5, v6
+        v8: ptr = null.raw
+        v9: ptr = scalar_slot_addr ss0
+        v10: i64 = const.i64 16
+        v11: ptr = ptr_add v9, v10
+        v12: ptr = null.raw
+        v13: ptr = scalar_slot_addr ss0
+        v14: i64 = load.i64 [v13 + 0]
+        store.i64 [v11 + 0], v14
+        v15: ptr = null.raw
+        v16: ptr = scalar_slot_addr ss0
+        v17: i64 = const.i64 24
+        v18: ptr = ptr_add v16, v17
+        v19: i64 = const.i64 0
+        store.i64 [v18 + 0], v19
+        v20: ptr = null.raw
+        v21: ptr = scalar_slot_addr ss0
+        v22: i64 = const.i64 16
+        v23: ptr = ptr_add v21, v22
+        v24: ptr = null.raw
+        v25: ptr = scalar_slot_addr ss0
+        v26: i64 = const.i64 24
+        v27: ptr = ptr_add v25, v26
+        v28: i64 = load.i64 [v27 + 0]
+        v29: i64 = load.i64 [v23 + 0]
+        v30: i8 = icmp.eq v29, v28
+        store.i8 [v7 + 0], v30
+        v31: ptr = null.raw
+        v32: ptr = scalar_slot_addr ss0
+        v33: i64 = const.i64 8
+        v34: ptr = ptr_add v32, v33
+        v35: i8 = load.i8 [v34 + 0]
+        v36: i8 = const.i8 0
+        v37: i8 = icmp.ne v35, v36
+        br v37, bb3, bb2
+      bb2:
+        v39: i8 = load.i8 [v34 + 0]
+        v40: i8 = const.i8 0
+        v41: i8 = icmp.eq v39, v40
+        br v41, bb6, bb5
+      bb3:
+        v38: i64 = const.i64 0
+        store.i64 [v2 + 0], v38
+        jump bb4
+      bb4:
+        v122: i64 = load.i64 [v2 + 0]
+        ret v122
+      bb5:
+        v121: ptr = static_addr s3
+        rt_call stag_match_failure(v121)
+        unreachable
+      bb6:
+        exn_push ex0
+        v42: i32 = exn_setjmp ex0
+        v43: i32 = const.i32 0
+        v44: i8 = icmp.eq v42, v43
+        br v44, bb7, bb8
+      bb7:
+        v45: ptr = null.raw
+        v46: ptr = scalar_slot_addr ss0
+        v47: i64 = const.i64 32
+        v48: ptr = ptr_add v46, v47
+        v49: ptr = null.raw
+        v50: ptr = scalar_slot_addr ss0
+        v51: i64 = const.i64 40
+        v52: ptr = ptr_add v50, v51
+        v53: ptr = null.raw
+        v54: ptr = scalar_slot_addr ss0
+        v55: i64 = load.i64 [v54 + 0]
+        store.i64 [v52 + 0], v55
+        v56: ptr = null.raw
+        v57: ptr = scalar_slot_addr ss0
+        v58: i64 = const.i64 48
+        v59: ptr = ptr_add v57, v58
+        v60: i64 = const.i64 1
+        store.i64 [v59 + 0], v60
+        v61: ptr = null.raw
+        v62: ptr = scalar_slot_addr ss0
+        v63: i64 = const.i64 40
+        v64: ptr = ptr_add v62, v63
+        v65: ptr = null.raw
+        v66: ptr = scalar_slot_addr ss0
+        v67: i64 = const.i64 48
+        v68: ptr = ptr_add v66, v67
+        v69: i64 = load.i64 [v68 + 0]
+        v70: i64 = load.i64 [v64 + 0]
+        v71: i64 = sub v70, v69
+        store.i64 [v48 + 0], v71
+        exn_pop ex0
+        v72: ptr = null.raw
+        v73: ptr = scalar_slot_addr ss0
+        v74: i64 = const.i64 32
+        v75: ptr = ptr_add v73, v74
+        v76: ptr = null.raw
+        v77: ptr = scalar_slot_addr ss0
+        v78: i64 = const.i64 56
+        v79: ptr = ptr_add v77, v78
+        v80: i64 = load.i64 [v75 + 0]
+        store.i64 [v79 + 0], v80
+        v81: ptr = null.raw
+        v82: ptr = scalar_slot_addr ss0
+        v83: i64 = const.i64 64
+        v84: ptr = ptr_add v82, v83
+        v85: ptr = null.raw
+        v86: ptr = scalar_slot_addr ss0
+        v87: i64 = const.i64 56
+        v88: ptr = ptr_add v86, v87
+        v89: i64 = load.i64 [v88 + 0]
+        store.i64 [v84 + 0], v89
+        v90: ptr = null.raw
+        v91: ptr = scalar_slot_addr ss0
+        v92: ptr = null.raw
+        v93: ptr = scalar_slot_addr ss0
+        v94: i64 = const.i64 64
+        v95: ptr = ptr_add v93, v94
+        v96: i64 = load.i64 [v95 + 0]
+        store.i64 [v91 + 0], v96
+        jump bb1
+      bb8:
+        v98: gcptr = rt_call stag_take_pending_exn()
+        shadow_store sh0, v98
+        v99: ptr = shadow_slot_addr sh0
+        v100: ptr = null.raw
+        v101: gcptr = load.gcptr [v99 + 0]
+        v102: i64 = rt_call stag_exn_id(v101)
+        v103: i64 = const.i64 4
+        v104: i8 = icmp.eq v102, v103
+        br v104, bb11, bb10
+      bb9:
+        v97: ptr = static_addr s2
+        rt_call stag_match_failure(v97)
+        unreachable
+      bb10:
+        v120: gcptr = shadow_load sh0
+        raise v120
+      bb11:
+        v105: ptr = addrspace_cast.raw v101
+        v106: i64 = const.i64 8
+        v107: ptr = ptr_add v105, v106
+        v108: i64 = const.i64 16
+        v109: ptr = ptr_add v105, v108
+        v110: ptr = null.raw
+        v111: ptr = scalar_slot_addr ss0
+        v112: i64 = const.i64 72
+        v113: ptr = ptr_add v111, v112
+        v114: i64 = load.i64 [v107 + 0]
+        store.i64 [v113 + 0], v114
+        v115: ptr = null.raw
+        v116: ptr = scalar_slot_addr ss0
+        v117: i64 = const.i64 72
+        v118: ptr = ptr_add v116, v117
+        v119: i64 = load.i64 [v118 + 0]
+        store.i64 [v2 + 0], v119
+        jump bb12
+      bb12:
+        jump bb4
+    }
+    |}]
+;;
+
+let%expect_test "let mut, ptr, box, and Unsafe.assume_global" =
+  let prog =
+    lower_and_verify_exn
+      {|
+let mut global_count = 0
+
+let mutate (_ : unit) =
+  let mut x = 1 in
+  let p = Ptr.make (10, 20) in
+  let b = Box.make 5 in
+  x <- Int.add x b.*;
+  p.* <- (x, 30);
+  global_count <- Int.add global_count x;
+  let r =
+    region_ (
+      let s = stack_ (Box.make 9) in
+      let g = Unsafe.assume_global s.* in
+      g
+    )
+  in
+  match p.* with
+  | a, _ -> Int.add (Int.add a r) global_count
+|}
+  in
+  let fn = find_fn_exn prog "mutate" in
+  let has_global_access =
+    has_op fn ~f:(function
+      | Global_scalar_addr _ -> true
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (has_global_access : bool)
+        ~globals:(Array.length prog.globals : int)
+        ~init_fns:(List.length prog.init_fns : int)];
+  [%expect {| ((has_global_access true) (globals 2) (init_fns 1)) |}]
+;;
+
+let%expect_test "strings and I/O primitives" =
+  let prog =
+    lower_and_verify_exn
+      {|
+let greet name =
+  let msg = String.append "hello, " name in
+  print_endline msg;
+  print_int (String.length msg);
+  print_char (String.get msg 0);
+  flush ()
+|}
+  in
+  let fn = find_fn_exn prog "greet" in
+  let rt_calls =
+    Array.to_list fn.blocks
+    |> List.concat_map ~f:(fun bb ->
+      Array.to_list bb.instrs
+      |> List.filter_map ~f:(fun ins ->
+        match ins.op with
+        | Runtime_call { fn; _ } -> Some (Core_ir.Runtime_fn.c_name fn)
+        | _ -> None))
+  in
+  print_s [%message (rt_calls : string list)];
+  [%expect
+    {|
+    (rt_calls
+     (stag_string_append stag_print_endline stag_string_len stag_print_int
+      stag_string_get stag_print_char stag_flush))
+    |}]
+;;
+
+let%expect_test "external C function calls" =
+  let prog =
+    lower_and_verify_exn
+      {|
+external c_abs : C.int -> C.int = "abs"
+external c_strlen : string -> C.size_t = "strlen"
+
+let call_c (_ : unit) =
+  let a = c_abs (-42) in
+  let n = c_strlen "hello" in
+  Int.add a n
+|}
+  in
+  let externs =
+    Array.to_list prog.externs
+    |> List.map ~f:(fun (e : Core_ir.Extern_decl.t) ->
+      ( e.symbol
+      , List.map e.param_tys ~f:Core_ir.Ty.to_string
+      , Option.map e.ret_ty ~f:Core_ir.Ty.to_string ))
+  in
+  let extern_call_fns =
+    Array.to_list prog.functions
+    |> List.filter_map ~f:(fun fn ->
+      if has_op fn ~f:(function
+           | Extern_c_call _ -> true
+           | _ -> false)
+      then Some fn.name
+      else None)
+  in
+  print_s
+    [%message
+      (externs : (string * string list * string option) list)
+        (extern_call_fns : string list)];
+  print_fn prog "extern_abs_apply_0";
+  [%expect
+    {|
+    ((externs ((abs (i32) (i32)) (strlen (ptr) (i64))))
+     (extern_call_fns (extern_abs_apply_0 extern_strlen_apply_0)))
+    fn @extern_abs_apply_0(fn4) (v0: gcptr, v1: i64) -> i64 [scalars=[ss0:8@8, ss1:8@8], shadows=1] {
+      bb0:
+        shadow_store sh0, v0
+        v2: ptr = scalar_slot_addr ss0
+        store.i64 [v2 + 0], v1
+        v3: ptr = null.raw
+        v4: gcptr = shadow_load sh0
+        v5: ptr = addrspace_cast.raw v4
+        v6: i64 = const.i64 8
+        v7: ptr = ptr_add v5, v6
+        v8: i64 = const.i64 8
+        v9: ptr = ptr_add v5, v8
+        v10: ptr = scalar_slot_addr ss1
+        v11: ptr = null.raw
+        v12: i64 = load.i64 [v2 + 0]
+        v13: i64 = const.i64 -2147483648
+        v14: i8 = icmp.slt v12, v13
+        v15: i64 = const.i64 2147483647
+        v16: i8 = icmp.sgt v12, v15
+        v17: i8 = or v14, v16
+        br v17, bb1, bb2
+      bb1:
+        v18: i64 = const.i64 2
+        v19: ptr = static_addr s4
+        v20: gcptr = rt_call stag_alloc_exn_string(v18, v19)
+        raise v20
+      bb2:
+        v21: i32 = trunc.i32 v12
+        rt_call stag_flush()
+        v22: i32 = extern_call extern.abs(ext0)(v21)
+        v23: i64 = sext.i64 v22
+        store.i64 [v10 + 0], v23
+        v24: i64 = load.i64 [v10 + 0]
+        ret v24
+    }
+    |}]
+;;
+
+let%expect_test "runtime quote returns clean unsupported error" =
+  let res = lower_source {|
+let make_code (_ : unit) = .< Int.add 1 2 >.
+|} in
+  let is_error = Or_error.is_error res in
+  print_s [%message (is_error : bool)];
+  (match res with
+   | Ok _ -> ()
+   | Error err -> print_endline (Error.to_string_hum err));
+  [%expect
+    {|
+    (is_error true)
+    ("Core_ir.Lower: runtime quotes and reflection are not yet supported in compiled mode"
+     (what Quote))
+    |}]
+;;
+
+let%expect_test "stack_ partial intrinsic allocates closure in region and \
+                 saturated result on heap"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+let make_arr (_ : unit) =
+  let mk = stack_ (Array.make 5) in
+  let res = mk 42 in
+  res
+|}
+  in
+  let make_arr = find_fn_exn prog "make_arr" in
+  let apply_1 = find_fn_exn prog "intrinsic_Array.make_apply_1" in
+  let partial_uses_region_alloc =
+    has_op make_arr ~f:(function
+      | Region_alloc _ -> true
+      | _ -> false)
+  in
+  let saturated_uses_gc_alloc =
+    has_op apply_1 ~f:(function
+      | Gc_alloc _ -> true
+      | _ -> false)
+  in
+  let saturated_uses_region_alloc =
+    has_op apply_1 ~f:(function
+      | Region_alloc _ -> true
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (partial_uses_region_alloc : bool)
+        (saturated_uses_gc_alloc : bool)
+        (saturated_uses_region_alloc : bool)];
+  [%expect
+    {|
+    ((partial_uses_region_alloc true) (saturated_uses_gc_alloc true)
+     (saturated_uses_region_alloc false))
+    |}]
+;;
+
+let%expect_test "exclave_ inside explicit region_ targets fn_region without \
+                 marking uses_caller_region"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+let g (n : int) =
+  let r = region_ (exclave_ (stack_ (Box.make n))) in
+  match Int.le n 0 with
+  | true -> r.*
+  | false -> g (Int.sub n 1)
+
+let caller (_ : unit) = g 10
+let caller_nontail (_ : unit) = Int.add (g 10) 1
+|}
+  in
+  let g_fn = find_fn_exn prog "g" in
+  let caller_fn = find_fn_exn prog "caller" in
+  let caller_nontail_fn = find_fn_exn prog "caller_nontail" in
+  (* In g, bb1 is the loop header; fn_region must be entered at bb1 and exited
+     + cleared on the self-tail jump back to bb1. *)
+  let g_loop_header_enters_region =
+    Array.exists g_fn.blocks.(1).instrs ~f:(fun ins ->
+      match ins.op with
+      | Region_enter -> true
+      | _ -> false)
+  in
+  let g_clears_all_dead_ptrs =
+    has_op g_fn ~f:(function
+      | Clear_all_dead_region_ptrs -> true
+      | _ -> false)
+  in
+  let g_jumps_to_loop_header =
+    has_term g_fn ~f:(function
+      | Jump { target; _ } -> Core_ir.Block_id.to_int target = 1
+      | _ -> false)
+  in
+  (* Because g's exclave_ only exited the inner region_, g must NOT be marked
+     uses_caller_region, so neither [caller] nor [caller_nontail] needs
+     region_enter, and [caller] can tail-call g. *)
+  let caller_enters_region =
+    has_op caller_fn ~f:(function
+      | Region_enter -> true
+      | _ -> false)
+  in
+  let caller_nontail_enters_region =
+    has_op caller_nontail_fn ~f:(function
+      | Region_enter -> true
+      | _ -> false)
+  in
+  let caller_tail_calls_g =
+    has_term caller_fn ~f:(function
+      | Tail_call { callee = Direct fid; _ } ->
+        String.equal prog.functions.(Core_ir.Fn_id.to_int fid).name "g"
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (g_loop_header_enters_region : bool)
+        (g_clears_all_dead_ptrs : bool)
+        (g_jumps_to_loop_header : bool)
+        (caller_enters_region : bool)
+        (caller_nontail_enters_region : bool)
+        (caller_tail_calls_g : bool)];
+  [%expect
+    {|
+    ((g_loop_header_enters_region true) (g_clears_all_dead_ptrs true)
+     (g_jumps_to_loop_header true) (caller_enters_region false)
+     (caller_nontail_enters_region false) (caller_tail_calls_g true))
+    |}]
+;;
+
+let%expect_test "Self_closure with pointer captures guards Region_alloc vs \
+                 Gc_alloc with stag_data_stack_contains"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+let apply_local (f : int -> int @ local) x = f x
+
+let run (n : int) =
+  let b = stack_ (Box.make 10) in
+  let loop (k : int) : int =
+    match Int.le k 0 with
+    | true -> b.*
+    | false ->
+      let r = apply_local loop (Int.sub k 1) in
+      r
+  in
+  let res = loop n in
+  res
+|}
+  in
+  let loop_fn = find_fn_exn prog "loop" in
+  let has_ds_check =
+    has_op loop_fn ~f:(function
+      | Runtime_call { fn = Data_stack_contains; _ } -> true
+      | _ -> false)
+  in
+  let has_region_alloc =
+    has_op loop_fn ~f:(function
+      | Region_alloc _ -> true
+      | _ -> false)
+  in
+  let has_gc_alloc =
+    has_op loop_fn ~f:(function
+      | Gc_alloc _ -> true
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (has_ds_check : bool) (has_region_alloc : bool) (has_gc_alloc : bool)];
+  [%expect
+    {| ((has_ds_check true) (has_region_alloc true) (has_gc_alloc true)) |}]
+;;
+
+let%expect_test "build_callable_apply_chain guards pointer-capturing partials \
+                 with stag_data_stack_contains"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+let get_elem (arr : array[int]) (i : int) =
+  let getter = Array.get in
+  getter arr i
+|}
+  in
+  let apply_0 = find_fn_exn prog "intrinsic_Array.get_apply_0" in
+  let has_ds_check =
+    has_op apply_0 ~f:(function
+      | Runtime_call { fn = Data_stack_contains; _ } -> true
+      | _ -> false)
+  in
+  let has_region_alloc =
+    has_op apply_0 ~f:(function
+      | Region_alloc _ -> true
+      | _ -> false)
+  in
+  let has_gc_alloc =
+    has_op apply_0 ~f:(function
+      | Gc_alloc _ -> true
+      | _ -> false)
+  in
+  print_s
+    [%message
+      (has_ds_check : bool) (has_region_alloc : bool) (has_gc_alloc : bool)];
+  [%expect
+    {| ((has_ds_check true) (has_region_alloc true) (has_gc_alloc true)) |}]
+;;
+
+let%expect_test "array pattern with always-failing element pattern does not \
+                 crash"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+type empty = |
+type t = A of empty | B
+
+let f (arr : array[t]) =
+  match arr with
+  | [| A _; x |] -> 1
+  | _ -> 0
+|}
+  in
+  let fn = find_fn_exn prog "f" in
+  let has_blocks = Array.length fn.blocks > 0 in
+  print_s [%message (has_blocks : bool)];
+  [%expect {| (has_blocks true) |}]
+;;

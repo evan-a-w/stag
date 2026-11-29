@@ -279,6 +279,7 @@ let create_with_config ?gc_config ~stamps () =
 
 let create ~stamps () = create_with_config ~stamps ()
 let runtime_state t = t.state
+let lower t = t.lower
 let check_invariants t = Runtime_state.check_invariants t.state
 let collect t = Runtime_state.collect t.state
 let gc_collections t = Rt.gc_collections (Runtime_state.rt t.state)
@@ -1224,7 +1225,15 @@ let rec eval_expr
      | Ok () -> Done
      | Error err -> raise (Eval_failed err))
   | Intrinsic_partial
-      { intrinsic; args; arg_slots; array_info; placement; loc = _ } ->
+      { intrinsic
+      ; args
+      ; arg_slots
+      ; array_info
+      ; param_layouts = _
+      ; result_layout = _
+      ; placement
+      ; loc = _
+      } ->
     eval_args_into_slots t frame args arg_slots;
     let rt = Runtime_state.rt t.state in
     let has_ds_ptr =
@@ -1260,7 +1269,13 @@ let rec eval_expr
         ~dst_p:(slot_p p_p dst_slot)
     done;
     Done
-  | Intrinsic_val { intrinsic; array_info; placement = _ } ->
+  | Intrinsic_val
+      { intrinsic
+      ; array_info
+      ; param_layouts = _
+      ; result_layout = _
+      ; placement = _
+      } ->
     let handle =
       Runtime_state.alloc_handle
         t.state

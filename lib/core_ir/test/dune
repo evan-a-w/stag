@@ -1,0 +1,22 @@
+(library
+ (name test_core_ir)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests
+  (deps
+   (glob_files ../../../tests/*.stag)
+   (glob_files ../../../stdlib/core/*.stag)
+   (glob_files ../../../bench/programs/*.stag)))
+ (libraries
+  core
+  stag_common
+  stag_types
+  stag_syntax
+  stag_ir
+  stag_eval
+  stag_driver
+  stag_typecheck
+  stag_runtime
+  stag_runtime_types
+  stag_runtime_eval
+  stag_core_ir))

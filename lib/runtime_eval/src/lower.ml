@@ -586,6 +586,27 @@ let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   | Array_length -> Ok None
 ;;
 
+let intrinsic_sig_layouts t subst (intrinsic : Intrinsic.t) fn_ty =
+  let rec go remaining ty acc =
+    if remaining = 0
+    then (
+      let%map _, result_layout = layout_of_ty t subst ty in
+      Array.of_list (List.rev acc), result_layout)
+    else (
+      match expand_ty t subst ty with
+      | Type.TArrow (arg_ty, res_ty, _) ->
+        let%bind _, arg_layout = layout_of_ty t subst arg_ty in
+        go (remaining - 1) res_ty (arg_layout :: acc)
+      | other ->
+        Or_error.error_s
+          [%message
+            "Lower: expected function type for intrinsic"
+              (intrinsic : Intrinsic.t)
+              ~ty:(Type.to_string_hum other : string)])
+  in
+  go (Intrinsic.arity intrinsic) fn_ty []
+;;
+
 let is_block_app t (expr : Typed.Expr.t) =
   match expr.desc with
   | App _ -> Option.is_some (block_kind t expr)
@@ -1557,9 +1578,20 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               { intrinsic; args; arg_slots; array_info; placement; loc })
           else if given < arity
           then (
+            let%bind param_layouts, result_layout =
+              intrinsic_sig_layouts t ctx.subst intrinsic head.ty
+            in
             let%map args, arg_slots = lower_args t ctx env args in
             Compiled.Expr.Intrinsic_partial
-              { intrinsic; args; arg_slots; array_info; placement; loc })
+              { intrinsic
+              ; args
+              ; arg_slots
+              ; array_info
+              ; param_layouts
+              ; result_layout
+              ; placement
+              ; loc
+              })
           else (
             let first = List.take args arity in
             let rest = List.drop args arity in
@@ -2022,22 +2054,40 @@ and lower_var
     (match block_kind t expr with
      | Some `Pointer ->
        let placement = placement_of_made t ctx.subst expr.made.made in
-       Ok
-         (Compiled.Expr.Intrinsic_val
-            { intrinsic = Ptr_make; array_info = None; placement })
+       let%map param_layouts, result_layout =
+         intrinsic_sig_layouts t ctx.subst Ptr_make expr.ty
+       in
+       Compiled.Expr.Intrinsic_val
+         { intrinsic = Ptr_make
+         ; array_info = None
+         ; param_layouts
+         ; result_layout
+         ; placement
+         }
      | Some `Box ->
        let placement = placement_of_made t ctx.subst expr.made.made in
-       Ok
-         (Compiled.Expr.Intrinsic_val
-            { intrinsic = Box_make; array_info = None; placement })
+       let%map param_layouts, result_layout =
+         intrinsic_sig_layouts t ctx.subst Box_make expr.ty
+       in
+       Compiled.Expr.Intrinsic_val
+         { intrinsic = Box_make
+         ; array_info = None
+         ; param_layouts
+         ; result_layout
+         ; placement
+         }
      | None ->
        (match resolve_intrinsic t expr with
         | Some intrinsic ->
-          let%map array_info =
+          let%bind array_info =
             array_info_of_intrinsic t ctx.subst intrinsic expr.ty
           in
+          let%map param_layouts, result_layout =
+            intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
+          in
           let placement = placement_of_made t ctx.subst expr.made.made in
-          Compiled.Expr.Intrinsic_val { intrinsic; array_info; placement }
+          Compiled.Expr.Intrinsic_val
+            { intrinsic; array_info; param_layouts; result_layout; placement }
         | None ->
           (match Hashtbl.find t.toplevels ident with
            | Some top ->
@@ -2061,11 +2111,15 @@ and lower_var
     let placement = placement_of_made t ctx.subst expr.made.made in
     Ok (Compiled.Expr.Prim_val { prim; placement })
   | Intrinsic intrinsic ->
-    let%map array_info =
+    let%bind array_info =
       array_info_of_intrinsic t ctx.subst intrinsic expr.ty
     in
+    let%map param_layouts, result_layout =
+      intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
+    in
     let placement = placement_of_made t ctx.subst expr.made.made in
-    Compiled.Expr.Intrinsic_val { intrinsic; array_info; placement }
+    Compiled.Expr.Intrinsic_val
+      { intrinsic; array_info; param_layouts; result_layout; placement }
 
 and lower_pattern
   t
