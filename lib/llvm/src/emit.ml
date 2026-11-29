@@ -1,0 +1,1461 @@
+open! Import
+open Ir_builder_intf
+
+let sanitize_sym s =
+  String.map s ~f:(fun c ->
+    if Char.is_alphanum c || Char.(c = '_') then c else '_')
+;;
+
+let mangled_fn_name (fn : Core_ir.Fn.t) =
+  sprintf "stag_fn_%d_%s" (Core_ir.Fn_id.to_int fn.id) (sanitize_sym fn.name)
+;;
+
+let mangled_static_name (id : Core_ir.Static_id.t) =
+  sprintf "stag_s_%d" (Core_ir.Static_id.to_int id)
+;;
+
+let mangled_global_scalar_name (id : Core_ir.Global_id.t) =
+  sprintf "stag_g_%d_scalar" (Core_ir.Global_id.to_int id)
+;;
+
+let mangled_global_ptr_name (id : Core_ir.Global_id.t) =
+  sprintf "stag_g_%d_ptrs" (Core_ir.Global_id.to_int id)
+;;
+
+let addr_space_int : Core_ir.Addr_space.t -> int = function
+  | Raw -> 0
+  | Gc -> 1
+;;
+
+let c_int_attr : C_int.t -> Param_attr.t option = function
+  | Int8 | Int16 -> Some Signext
+  | Uint8 | Uint16 -> Some Zeroext
+  | Int32 | Int | Uint32 | Uint | Int64 | Long | Uint64 | Ulong | Size_t -> None
+;;
+
+(* Narrow C integer/bool/char parameter attributes: keep signext/zeroext on
+   parameters (required by aarch64-apple-darwin), while leaving return
+   attributes as None on both declare and call sites so LLVM always
+   extracts/extends from the low 8/16 bits (required for AAPCS64 soundness on
+   aarch64-linux, and sound on x86_64-linux and aarch64-darwin). *)
+let extern_arg_attr : C_signature.Arg.t -> Param_attr.t option = function
+  | Bool -> Some Zeroext
+  | Char -> Some Signext
+  | C_int kind -> c_int_attr kind
+  | Int | String -> None
+;;
+
+let runtime_param_attr : Core_ir.Ty.t -> Param_attr.t option = function
+  | I8 -> Some Zeroext
+  | I16 | I32 | I64 | F64 | Ptr _ -> None
+;;
+
+let reserved_extern_symbols =
+  let noreturn_runtime_fns =
+    List.filter_map Core_ir.Runtime_fn.all ~f:(fun rfn ->
+      if Core_ir.Runtime_fn.is_noreturn rfn
+      then Some (Core_ir.Runtime_fn.c_name rfn)
+      else None)
+  in
+  String.Set.of_list
+    ([ "main"
+     ; "_setjmp"
+     ; "stag_rt_init"
+     ; "stag_rt_shutdown"
+     ; "stag_flush_stdout"
+     ; "stag_register_exn_names"
+     ; "stag_register_static_blocks"
+     ; "stag_register_global_roots"
+     ; "stag_shadow_push"
+     ; "stag_shadow_pop"
+     ; "stag_clear_dead_region_ptrs"
+     ; "stag_gc_alloc"
+     ; "stag_region_alloc"
+     ; "stag_region_enter"
+     ; "stag_region_exit"
+     ; "stag_exn_push"
+     ; "stag_exn_pop"
+     ; "stag_raise"
+     ; "stag_exn_names"
+     ; "stag_static_bytes"
+     ]
+     @ noreturn_runtime_fns)
+;;
+
+let reserved_extern_prefixes =
+  [ "stag_fn_"; "stag_s_"; "stag_g_"; "stag_exn_name_"; "llvm." ]
+;;
+
+let is_reserved_extern_symbol sym =
+  Set.mem reserved_extern_symbols sym
+  || List.exists reserved_extern_prefixes ~f:(fun prefix ->
+    String.is_prefix sym ~prefix)
+;;
+
+let validate_externs (externs : Core_ir.Extern_decl.t array) =
+  Array.fold_result externs ~init:() ~f:(fun () ext ->
+    if is_reserved_extern_symbol ext.symbol
+    then
+      Or_error.error_s
+        [%message
+          "Stag_llvm.Emit: external symbol collides with a reserved \
+           compiler/runtime symbol"
+            ~symbol:ext.symbol]
+    else Ok ())
+;;
+
+let map_binop : Core_ir.Instr.Binop.t -> Binop.t = function
+  | Add -> Add
+  | Sub -> Sub
+  | Mul -> Mul
+  | And -> And
+  | Or -> Or
+  | Xor -> Xor
+  | Shl -> Shl
+  | Lshr -> Lshr
+  | Ashr -> Ashr
+;;
+
+let map_icmp : Core_ir.Instr.Icmp.t -> Icmp_pred.t = function
+  | Eq -> Eq
+  | Ne -> Ne
+  | Slt -> Slt
+  | Sle -> Sle
+  | Sgt -> Sgt
+  | Sge -> Sge
+  | Ult -> Ult
+  | Ule -> Ule
+  | Ugt -> Ugt
+  | Uge -> Uge
+;;
+
+let compute_rpo (fn : Core_ir.Fn.t) =
+  let n = Array.length fn.blocks in
+  let visited = Array.create ~len:n false in
+  let postorder = Queue.create () in
+  let rec dfs idx =
+    if not visited.(idx)
+    then (
+      visited.(idx) <- true;
+      Core_ir.Terminator.iter_targets fn.blocks.(idx).term ~f:(fun target _ ->
+        dfs (Core_ir.Block_id.to_int target));
+      Queue.enqueue postorder idx)
+  in
+  dfs (Core_ir.Block_id.to_int fn.entry);
+  let rpo = Queue.to_list postorder |> List.rev in
+  visited, rpo
+;;
+
+module Make (B : Ir_builder_intf.S) = struct
+  let llvm_ty b : Core_ir.Ty.t -> B.ty = function
+    | I64 -> B.i64 b
+    | I32 -> B.i32 b
+    | I16 -> B.i16 b
+    | I8 -> B.i8 b
+    | F64 -> B.f64 b
+    | Ptr as_ -> B.ptr b ~addr_space:(addr_space_int as_)
+  ;;
+
+  let llvm_ret_ty b : Core_ir.Ty.t option -> B.ty = function
+    | None -> B.void b
+    | Some ty -> llvm_ty b ty
+  ;;
+
+  let llvm_c_ty b : Core_ir.Ty.t -> B.ty = function
+    | Ptr _ -> B.ptr b ~addr_space:0
+    | other -> llvm_ty b other
+  ;;
+
+  let llvm_c_ret_ty b : Core_ir.Ty.t option -> B.ty = function
+    | None -> B.void b
+    | Some ty -> llvm_c_ty b ty
+  ;;
+
+  let emit (program : Core_ir.Program.t) : B.result Or_error.t =
+    let%bind.Or_error () = validate_externs program.externs in
+    let b = B.create () in
+    let ty_void = B.void b in
+    let ty_i8 = B.i8 b in
+    let ty_i16 = B.i16 b in
+    let ty_i32 = B.i32 b in
+    let ty_i64 = B.i64 b in
+    let ty_raw = B.ptr b ~addr_space:0 in
+    let ty_gc = B.ptr b ~addr_space:1 in
+    let extern_syms = String.Table.create () in
+    let declare_extern_once ~name ~params ~ret ~attrs =
+      match Hashtbl.find extern_syms name with
+      | Some fn ->
+        List.iter attrs ~f:(B.add_fn_attr b fn);
+        fn
+      | None ->
+        let fn = B.declare_fn b ~name ~linkage:External ~params ~ret ~attrs in
+        Hashtbl.set extern_syms ~key:name ~data:fn;
+        fn
+    in
+    (* Runtime helper declarations on demand *)
+    let rt_init () =
+      declare_extern_once
+        ~name:"stag_rt_init"
+        ~params:[ ty_i32, None; ty_raw, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_shutdown () =
+      declare_extern_once
+        ~name:"stag_rt_shutdown"
+        ~params:[]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_flush_stdout () =
+      declare_extern_once
+        ~name:"stag_flush_stdout"
+        ~params:[]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_register_exn_names () =
+      declare_extern_once
+        ~name:"stag_register_exn_names"
+        ~params:[ ty_raw, None; ty_i64, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_register_static_blocks () =
+      declare_extern_once
+        ~name:"stag_register_static_blocks"
+        ~params:[ ty_raw, None; ty_i64, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_register_global_roots () =
+      declare_extern_once
+        ~name:"stag_register_global_roots"
+        ~params:[ ty_raw, None; ty_i64, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_shadow_push () =
+      declare_extern_once
+        ~name:"stag_shadow_push"
+        ~params:[ ty_i64, None ]
+        ~ret:(ty_raw, None)
+        ~attrs:[]
+    in
+    let rt_shadow_pop () =
+      declare_extern_once
+        ~name:"stag_shadow_pop"
+        ~params:[ ty_i64, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_clear_dead_region_ptrs () =
+      declare_extern_once
+        ~name:"stag_clear_dead_region_ptrs"
+        ~params:[ ty_raw, None; ty_i64, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_gc_alloc () =
+      declare_extern_once
+        ~name:"stag_gc_alloc"
+        ~params:[ ty_i64, None ]
+        ~ret:(ty_raw, None)
+        ~attrs:[]
+    in
+    let rt_region_alloc () =
+      declare_extern_once
+        ~name:"stag_region_alloc"
+        ~params:[ ty_i64, None ]
+        ~ret:(ty_raw, None)
+        ~attrs:[]
+    in
+    let rt_region_enter () =
+      declare_extern_once
+        ~name:"stag_region_enter"
+        ~params:[]
+        ~ret:(ty_i64, None)
+        ~attrs:[]
+    in
+    let rt_region_exit () =
+      declare_extern_once
+        ~name:"stag_region_exit"
+        ~params:[ ty_i64, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_exn_push () =
+      declare_extern_once
+        ~name:"stag_exn_push"
+        ~params:[ ty_raw, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_exn_pop () =
+      declare_extern_once
+        ~name:"stag_exn_pop"
+        ~params:[ ty_raw, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[]
+    in
+    let rt_raise () =
+      declare_extern_once
+        ~name:"stag_raise"
+        ~params:[ ty_raw, None ]
+        ~ret:(ty_void, None)
+        ~attrs:[ Noreturn ]
+    in
+    let rt_setjmp () =
+      declare_extern_once
+        ~name:"_setjmp"
+        ~params:[ ty_raw, None ]
+        ~ret:(ty_i32, None)
+        ~attrs:[ Returns_twice ]
+    in
+    let rt_fn_handle (rfn : Core_ir.Runtime_fn.t) =
+      let name = Core_ir.Runtime_fn.c_name rfn in
+      let params =
+        Core_ir.Runtime_fn.param_tys rfn
+        |> List.map ~f:(fun ty -> llvm_c_ty b ty, runtime_param_attr ty)
+      in
+      let ret =
+        match Core_ir.Runtime_fn.ret_ty rfn with
+        | None -> ty_void, None
+        | Some ty -> llvm_c_ty b ty, None
+      in
+      let attrs =
+        if Core_ir.Runtime_fn.is_noreturn rfn then [ Fn_attr.Noreturn ] else []
+      in
+      declare_extern_once ~name ~params ~ret ~attrs
+    in
+    (* Pass 1: declare all user functions *)
+    let user_fns =
+      Array.map program.functions ~f:(fun (fn : Core_ir.Fn.t) ->
+        let params =
+          List.map fn.params ~f:(fun (_, ty) -> llvm_ty b ty, None)
+        in
+        let ret = llvm_ret_ty b fn.ret, None in
+        B.declare_fn
+          b
+          ~name:(mangled_fn_name fn)
+          ~linkage:Internal
+          ~params
+          ~ret
+          ~attrs:[])
+    in
+    (* Declare all C externals *)
+    let extern_fns =
+      Array.map program.externs ~f:(fun (ext : Core_ir.Extern_decl.t) ->
+        let params =
+          List.map2_exn ext.param_tys ext.signature.args ~f:(fun ty arg ->
+            llvm_c_ty b ty, extern_arg_attr arg)
+        in
+        let ret = llvm_c_ret_ty b ext.ret_ty, None in
+        declare_extern_once ~name:ext.symbol ~params ~ret ~attrs:[])
+    in
+    (* Pass 2: declare all static globals *)
+    let static_globals =
+      Array.map program.statics ~f:(fun (s : Core_ir.Static_data.t) ->
+        let name = mangled_static_name s.id in
+        match s.kind with
+        | C_string str ->
+          let ty = B.array_ty b ty_i8 (String.length str + 1) in
+          B.declare_global b ~name ~linkage:Private ~constant:true ~ty ~align:1
+        | Bytes str ->
+          let len = String.length str in
+          let padded_len = if len = 0 then 8 else (len + 7) / 8 * 8 in
+          let ty =
+            B.struct_ty
+              b
+              ~packed:false
+              [ ty_i64; B.array_ty b ty_i8 padded_len ]
+          in
+          B.declare_global b ~name ~linkage:Private ~constant:true ~ty ~align:8
+        | Scanned { scalar_words; ptr_words } ->
+          let scalar_tys =
+            Array.to_list scalar_words
+            |> List.map ~f:(function
+              | Core_ir.Static_data.Word.Int64 _ -> ty_i64
+              | Fn_addr _ | Static_addr _ -> ty_raw)
+          in
+          let ptr_tys =
+            List.init (Array.length ptr_words) ~f:(fun _ -> ty_raw)
+          in
+          let payload_tys = scalar_tys @ ptr_tys in
+          let fields =
+            match payload_tys with
+            | [] -> [ ty_i64; ty_i64 ]
+            | _ -> ty_i64 :: payload_tys
+          in
+          let ty = B.struct_ty b ~packed:false fields in
+          B.declare_global b ~name ~linkage:Private ~constant:true ~ty ~align:8)
+    in
+    let static_raw_const (sid : Core_ir.Static_id.t) =
+      let idx = Core_ir.Static_id.to_int sid in
+      let g_ptr = B.const_global_ptr b static_globals.(idx) in
+      match program.statics.(idx).kind with
+      | C_string _ -> g_ptr
+      | Bytes _ | Scanned _ -> B.const_gep_bytes b g_ptr 8
+    in
+    (* Pass 3: initialize all static globals *)
+    let static_bytes_ptrs = Queue.create () in
+    Array.iteri program.statics ~f:(fun idx (s : Core_ir.Static_data.t) ->
+      let g = static_globals.(idx) in
+      match s.kind with
+      | C_string str -> B.set_initializer b g (B.const_bytes b (str ^ "\000"))
+      | Bytes str ->
+        let len = String.length str in
+        let padded_len = if len = 0 then 8 else (len + 7) / 8 * 8 in
+        let pad = padded_len - len in
+        let hdr =
+          Header.bytes ~length:len Immortal
+          |> Header.to_int64
+          |> Int64_u.to_int64
+        in
+        let bytes_const = B.const_bytes b (str ^ String.make pad '\000') in
+        let init =
+          B.const_struct
+            b
+            ~packed:false
+            [ B.const_int b ty_i64 hdr; bytes_const ]
+        in
+        B.set_initializer b g init;
+        Queue.enqueue
+          static_bytes_ptrs
+          (B.const_gep_bytes b (B.const_global_ptr b g) 8)
+      | Scanned { scalar_words; ptr_words } ->
+        let scalar_count = Array.length scalar_words in
+        let ptr_count = Array.length ptr_words in
+        let size_words = scalar_count + ptr_count in
+        let hdr =
+          Header.scanned ~size_words ~scalar_words:scalar_count Immortal
+          |> Header.to_int64
+          |> Int64_u.to_int64
+        in
+        let scalar_consts =
+          Array.to_list scalar_words
+          |> List.map ~f:(function
+            | Core_ir.Static_data.Word.Int64 n -> B.const_int b ty_i64 n
+            | Fn_addr fid ->
+              B.const_fn_ptr b user_fns.(Core_ir.Fn_id.to_int fid)
+            | Static_addr sid -> static_raw_const sid)
+        in
+        let ptr_consts =
+          Array.to_list ptr_words
+          |> List.map ~f:(function
+            | None -> B.const_null b ty_raw
+            | Some sid -> static_raw_const sid)
+        in
+        let payload_consts = scalar_consts @ ptr_consts in
+        let fields =
+          match payload_consts with
+          | [] -> [ B.const_int b ty_i64 hdr; B.const_int b ty_i64 0L ]
+          | _ -> B.const_int b ty_i64 hdr :: payload_consts
+        in
+        B.set_initializer b g (B.const_struct b ~packed:false fields));
+    (* Pass 4: declare program globals *)
+    let global_scalars =
+      Array.map program.globals ~f:(fun (g : Core_ir.Global.t) ->
+        if g.scalar_bytes > 0
+        then (
+          let ty = B.array_ty b ty_i8 g.scalar_bytes in
+          let align = Int.max 8 g.scalar_align in
+          let gv =
+            B.declare_global
+              b
+              ~name:(mangled_global_scalar_name g.id)
+              ~linkage:Internal
+              ~constant:false
+              ~ty
+              ~align
+          in
+          B.set_initializer b gv (B.const_zero b ty);
+          Some gv)
+        else None)
+    in
+    let global_ptrs =
+      Array.map program.globals ~f:(fun (g : Core_ir.Global.t) ->
+        if g.ptr_words > 0
+        then (
+          let ty = B.array_ty b ty_raw g.ptr_words in
+          let gv =
+            B.declare_global
+              b
+              ~name:(mangled_global_ptr_name g.id)
+              ~linkage:Internal
+              ~constant:false
+              ~ty
+              ~align:8
+          in
+          B.set_initializer b gv (B.const_zero b ty);
+          Some gv)
+        else None)
+    in
+    (* Pass 5: exception name table and static bytes block table *)
+    let exn_names_table =
+      let n = Array.length program.exn_names in
+      if n = 0
+      then None
+      else (
+        let name_ptrs =
+          Array.to_list program.exn_names
+          |> List.mapi ~f:(fun i exn_name ->
+            let str_ty = B.array_ty b ty_i8 (String.length exn_name + 1) in
+            let gv =
+              B.declare_global
+                b
+                ~name:(sprintf "stag_exn_name_%d" i)
+                ~linkage:Private
+                ~constant:true
+                ~ty:str_ty
+                ~align:1
+            in
+            B.set_initializer b gv (B.const_bytes b (exn_name ^ "\000"));
+            B.const_global_ptr b gv)
+        in
+        let table_ty = B.array_ty b ty_raw n in
+        let table =
+          B.declare_global
+            b
+            ~name:"stag_exn_names"
+            ~linkage:Private
+            ~constant:true
+            ~ty:table_ty
+            ~align:8
+        in
+        B.set_initializer b table (B.const_array b ty_raw name_ptrs);
+        Some (table, n))
+    in
+    let static_bytes_table =
+      let ptrs = Queue.to_list static_bytes_ptrs in
+      let n = List.length ptrs in
+      if n = 0
+      then None
+      else (
+        let table_ty = B.array_ty b ty_raw n in
+        let table =
+          B.declare_global
+            b
+            ~name:"stag_static_bytes"
+            ~linkage:Private
+            ~constant:true
+            ~ty:table_ty
+            ~align:8
+        in
+        B.set_initializer b table (B.const_array b ty_raw ptrs);
+        Some (table, n))
+    in
+    (* Pass 6: emit user function bodies *)
+    let emit_fn (fn : Core_ir.Fn.t) =
+      let llvm_fn = user_fns.(Core_ir.Fn_id.to_int fn.id) in
+      let param_names =
+        List.map fn.params ~f:(fun (v, _) ->
+          sprintf "p%d" (Core_ir.Vreg.to_int v))
+      in
+      let param_vals = B.define_fn b llvm_fn ~param_names in
+      let vreg_val = Core_ir.Vreg.Table.create () in
+      let vreg_ty = Core_ir.Vreg.Table.create () in
+      List.iter2_exn fn.params param_vals ~f:(fun (v, ty) llvm_v ->
+        Hashtbl.set vreg_val ~key:v ~data:llvm_v;
+        Hashtbl.set vreg_ty ~key:v ~data:ty);
+      let volatile = fn.exn_slots > 0 in
+      let prologue = B.append_block b llvm_fn ~name:"prologue" in
+      B.position_at_end b prologue;
+      let scalar_allocas =
+        Array.mapi
+          fn.scalar_slots
+          ~f:(fun i { Core_ir.Fn.Scalar_slot_decl.bytes; align } ->
+            let alloc_bytes = Int.max 1 bytes in
+            B.build_alloca
+              b
+              (B.array_ty b ty_i8 alloc_bytes)
+              ~align
+              ~name:(sprintf "ss%d" i))
+      in
+      let exn_allocas =
+        Array.init fn.exn_slots ~f:(fun i ->
+          B.build_alloca
+            b
+            (B.array_ty b ty_i8 512)
+            ~align:16
+            ~name:(sprintf "exn%d" i))
+      in
+      let shadow_base =
+        if fn.shadow_slots > 0
+        then
+          B.build_call
+            b
+            ~tail:false
+            ~callee:(rt_shadow_push ())
+            ~args:
+              [ ( ty_i64
+                , None
+                , B.const_value
+                    (B.const_int b ty_i64 (Int64.of_int fn.shadow_slots)) )
+              ]
+            ~ret:(ty_raw, None)
+            ~attrs:[]
+            ~name:"sh_base"
+        else None
+      in
+      let reachable, rpo = compute_rpo fn in
+      let n_blocks = Array.length fn.blocks in
+      let llvm_blocks : B.block option array =
+        Array.create ~len:n_blocks None
+      in
+      let block_phis : B.phi list array = Array.create ~len:n_blocks [] in
+      (* Create LLVM blocks and block-param phis for all reachable blocks *)
+      List.iter rpo ~f:(fun bb_idx ->
+        let bb = fn.blocks.(bb_idx) in
+        let lbb = B.append_block b llvm_fn ~name:(sprintf "bb%d" bb_idx) in
+        llvm_blocks.(bb_idx) <- Some lbb;
+        if not (List.is_empty bb.params)
+        then (
+          B.position_at_end b lbb;
+          let phis =
+            List.map bb.params ~f:(fun (v, ty) ->
+              let phi =
+                B.build_phi
+                  b
+                  (llvm_ty b ty)
+                  ~name:(sprintf "v%d" (Core_ir.Vreg.to_int v))
+              in
+              Hashtbl.set vreg_val ~key:v ~data:(B.phi_value phi);
+              Hashtbl.set vreg_ty ~key:v ~data:ty;
+              phi)
+          in
+          block_phis.(bb_idx) <- phis));
+      (* Finish prologue jump to fn.entry *)
+      B.position_at_end b prologue;
+      let entry_lbb =
+        Option.value_exn llvm_blocks.(Core_ir.Block_id.to_int fn.entry)
+      in
+      B.build_br b entry_lbb;
+      let get_val v = Hashtbl.find_exn vreg_val v in
+      let get_ty v = Hashtbl.find_exn vreg_ty v in
+      let get_as v =
+        match get_ty v with
+        | Ptr as_ -> addr_space_int as_
+        | other ->
+          raise_s
+            [%message
+              "Stag_llvm.Emit: expected pointer vreg"
+                (v : Core_ir.Vreg.t)
+                (other : Core_ir.Ty.t)]
+      in
+      let cast_gc_to_raw v =
+        B.build_addrspace_cast b v ~from_ty:ty_gc ~to_ty:ty_raw ~name:"raw"
+      in
+      let cast_raw_to_gc v =
+        B.build_addrspace_cast b v ~from_ty:ty_raw ~to_ty:ty_gc ~name:"gc"
+      in
+      let emit_shadow_pop () =
+        if fn.shadow_slots > 0
+        then
+          ignore
+            (B.build_call
+               b
+               ~tail:false
+               ~callee:(rt_shadow_pop ())
+               ~args:
+                 [ ( ty_i64
+                   , None
+                   , B.const_value
+                       (B.const_int b ty_i64 (Int64.of_int fn.shadow_slots)) )
+                 ]
+               ~ret:(ty_void, None)
+               ~attrs:[]
+               ~name:""
+             : B.value option)
+      in
+      let phi_edges : (B.block * Core_ir.Vreg.t list) Queue.t array =
+        Array.init n_blocks ~f:(fun _ -> Queue.create ())
+      in
+      let emit_instr (ins : Core_ir.Instr.t) =
+        let dst_name =
+          match ins.dst with
+          | Some (v, _) -> sprintf "v%d" (Core_ir.Vreg.to_int v)
+          | None -> ""
+        in
+        let record_dst v_opt =
+          match ins.dst, v_opt with
+          | Some (v, ty), Some llvm_v ->
+            Hashtbl.set vreg_val ~key:v ~data:llvm_v;
+            Hashtbl.set vreg_ty ~key:v ~data:ty
+          | None, None -> ()
+          | _ ->
+            raise_s
+              [%message
+                "Stag_llvm.Emit: dst/value mismatch" (ins : Core_ir.Instr.t)]
+        in
+        match ins.op with
+        | Const_i64 n ->
+          record_dst (Some (B.const_value (B.const_int b ty_i64 n)))
+        | Const_i32 n ->
+          record_dst
+            (Some (B.const_value (B.const_int b ty_i32 (Int64.of_int32 n))))
+        | Const_i16 n ->
+          record_dst
+            (Some (B.const_value (B.const_int b ty_i16 (Int64.of_int n))))
+        | Const_i8 n ->
+          record_dst
+            (Some (B.const_value (B.const_int b ty_i8 (Int64.of_int n))))
+        | Const_f64 f -> record_dst (Some (B.const_value (B.const_f64 b f)))
+        | Null_ptr as_ ->
+          record_dst
+            (Some
+               (B.const_value
+                  (B.const_null b (B.ptr b ~addr_space:(addr_space_int as_)))))
+        | Static_addr sid ->
+          let idx = Core_ir.Static_id.to_int sid in
+          let raw = static_raw_const sid in
+          let c =
+            match program.statics.(idx).kind with
+            | C_string _ -> raw
+            | Bytes _ | Scanned _ ->
+              B.const_addrspace_cast b raw ~from_ty:ty_raw ~to_ty:ty_gc
+          in
+          record_dst (Some (B.const_value c))
+        | Fn_addr fid ->
+          let f = user_fns.(Core_ir.Fn_id.to_int fid) in
+          record_dst (Some (B.fn_value b f))
+        | Global_scalar_addr gid ->
+          let g =
+            Option.value_exn global_scalars.(Core_ir.Global_id.to_int gid)
+          in
+          record_dst (Some (B.global_value b g))
+        | Global_ptr_addr gid ->
+          let g = Option.value_exn global_ptrs.(Core_ir.Global_id.to_int gid) in
+          record_dst (Some (B.global_value b g))
+        | Scalar_slot_addr slot ->
+          record_dst (Some scalar_allocas.(Core_ir.Scalar_slot.to_int slot))
+        | Exn_slot_addr slot ->
+          record_dst (Some exn_allocas.(Core_ir.Exn_slot.to_int slot))
+        | Binop { op; lhs; rhs } ->
+          let ty = llvm_ty b (get_ty lhs) in
+          let r =
+            B.build_binop
+              b
+              (map_binop op)
+              ty
+              (get_val lhs)
+              (get_val rhs)
+              ~name:dst_name
+          in
+          record_dst (Some r)
+        | Icmp { pred; lhs; rhs } ->
+          let ty = llvm_ty b (get_ty lhs) in
+          let cmp =
+            B.build_icmp
+              b
+              (map_icmp pred)
+              ty
+              (get_val lhs)
+              (get_val rhs)
+              ~name:"cmp"
+          in
+          let r =
+            B.build_zext b cmp ~from_ty:(B.i1 b) ~to_ty:ty_i8 ~name:dst_name
+          in
+          record_dst (Some r)
+        | Neg v ->
+          let ty = llvm_ty b (get_ty v) in
+          let zero = B.const_value (B.const_int b ty 0L) in
+          let r = B.build_binop b Sub ty zero (get_val v) ~name:dst_name in
+          record_dst (Some r)
+        | Not v ->
+          let ty = llvm_ty b (get_ty v) in
+          let all_ones = B.const_value (B.const_int b ty (-1L)) in
+          let r = B.build_binop b Xor ty (get_val v) all_ones ~name:dst_name in
+          record_dst (Some r)
+        | Trunc { value; to_ } ->
+          let r =
+            B.build_trunc
+              b
+              (get_val value)
+              ~from_ty:(llvm_ty b (get_ty value))
+              ~to_ty:(llvm_ty b to_)
+              ~name:dst_name
+          in
+          record_dst (Some r)
+        | Zext { value; to_ } ->
+          let r =
+            B.build_zext
+              b
+              (get_val value)
+              ~from_ty:(llvm_ty b (get_ty value))
+              ~to_ty:(llvm_ty b to_)
+              ~name:dst_name
+          in
+          record_dst (Some r)
+        | Sext { value; to_ } ->
+          let r =
+            B.build_sext
+              b
+              (get_val value)
+              ~from_ty:(llvm_ty b (get_ty value))
+              ~to_ty:(llvm_ty b to_)
+              ~name:dst_name
+          in
+          record_dst (Some r)
+        | Ptr_to_int v ->
+          let r =
+            B.build_ptr_to_int
+              b
+              (get_val v)
+              ~from_ty:(llvm_ty b (get_ty v))
+              ~to_ty:ty_i64
+              ~name:dst_name
+          in
+          record_dst (Some r)
+        | Int_to_ptr { value; addr_space } ->
+          let r =
+            B.build_int_to_ptr
+              b
+              (get_val value)
+              ~from_ty:ty_i64
+              ~to_ty:(B.ptr b ~addr_space:(addr_space_int addr_space))
+              ~name:dst_name
+          in
+          record_dst (Some r)
+        | Addr_space_cast { value; to_ } ->
+          let r =
+            B.build_addrspace_cast
+              b
+              (get_val value)
+              ~from_ty:(llvm_ty b (get_ty value))
+              ~to_ty:(B.ptr b ~addr_space:(addr_space_int to_))
+              ~name:dst_name
+          in
+          record_dst (Some r)
+        | Ptr_add { ptr; offset } ->
+          let r =
+            B.build_gep_bytes
+              b
+              ~addr_space:(get_as ptr)
+              (get_val ptr)
+              (get_val offset)
+              ~name:dst_name
+          in
+          record_dst (Some r)
+        | Load { ptr; offset; ty } ->
+          let addr_space = get_as ptr in
+          let p =
+            if offset = 0
+            then get_val ptr
+            else
+              B.build_gep_bytes_const
+                b
+                ~addr_space
+                (get_val ptr)
+                offset
+                ~name:"lp"
+          in
+          let r =
+            B.build_load b ~volatile ~addr_space (llvm_ty b ty) p ~name:dst_name
+          in
+          record_dst (Some r)
+        | Store { ptr; offset; value; ty } ->
+          let addr_space = get_as ptr in
+          let p =
+            if offset = 0
+            then get_val ptr
+            else
+              B.build_gep_bytes_const
+                b
+                ~addr_space
+                (get_val ptr)
+                offset
+                ~name:"sp"
+          in
+          B.build_store
+            b
+            ~volatile
+            ~addr_space
+            (llvm_ty b ty)
+            ~value:(get_val value)
+            ~ptr:p
+        | Memcpy { dst; src; bytes } ->
+          B.build_memcpy
+            b
+            ~volatile
+            ~dst:(get_val dst)
+            ~src:(get_val src)
+            ~bytes:(get_val bytes)
+        | Memzero { dst; bytes } ->
+          B.build_memset_zero
+            b
+            ~volatile
+            ~dst:(get_val dst)
+            ~bytes:(get_val bytes)
+        | Memzero_ptrs { dst; count } ->
+          let bytes =
+            B.build_binop
+              b
+              Shl
+              ty_i64
+              (get_val count)
+              (B.const_value (B.const_int b ty_i64 3L))
+              ~name:"mzp_b"
+          in
+          B.build_memset_zero b ~volatile ~dst:(get_val dst) ~bytes
+        | Shadow_load slot ->
+          let base = Option.value_exn shadow_base in
+          let sp =
+            B.build_gep_ptr
+              b
+              base
+              (Core_ir.Shadow_slot.to_int slot)
+              ~name:"shl_p"
+          in
+          let raw =
+            B.build_load b ~volatile ~addr_space:0 ty_raw sp ~name:"shl_r"
+          in
+          let gc =
+            B.build_addrspace_cast
+              b
+              raw
+              ~from_ty:ty_raw
+              ~to_ty:ty_gc
+              ~name:dst_name
+          in
+          record_dst (Some gc)
+        | Shadow_store { slot; value } ->
+          let base = Option.value_exn shadow_base in
+          let sp =
+            B.build_gep_ptr
+              b
+              base
+              (Core_ir.Shadow_slot.to_int slot)
+              ~name:"shs_p"
+          in
+          let raw = cast_gc_to_raw (get_val value) in
+          B.build_store b ~volatile ~addr_space:0 ty_raw ~value:raw ~ptr:sp
+        | Shadow_slot_addr slot ->
+          let base = Option.value_exn shadow_base in
+          let sp =
+            B.build_gep_ptr
+              b
+              base
+              (Core_ir.Shadow_slot.to_int slot)
+              ~name:dst_name
+          in
+          record_dst (Some sp)
+        | Clear_region_ptrs { first; count } ->
+          if count > 0
+          then (
+            let base = Option.value_exn shadow_base in
+            let sp =
+              B.build_gep_ptr
+                b
+                base
+                (Core_ir.Shadow_slot.to_int first)
+                ~name:"clr_p"
+            in
+            let bytes =
+              B.const_value (B.const_int b ty_i64 (Int64.of_int (count * 8)))
+            in
+            B.build_memset_zero b ~volatile ~dst:sp ~bytes)
+        | Clear_all_dead_region_ptrs ->
+          (match shadow_base with
+           | None -> ()
+           | Some base ->
+             ignore
+               (B.build_call
+                  b
+                  ~tail:false
+                  ~callee:(rt_clear_dead_region_ptrs ())
+                  ~args:
+                    [ ty_raw, None, base
+                    ; ( ty_i64
+                      , None
+                      , B.const_value
+                          (B.const_int b ty_i64 (Int64.of_int fn.shadow_slots))
+                      )
+                    ]
+                  ~ret:(ty_void, None)
+                  ~attrs:[]
+                  ~name:""
+                : B.value option))
+        | Gc_alloc { header } ->
+          let raw =
+            B.build_call
+              b
+              ~tail:false
+              ~callee:(rt_gc_alloc ())
+              ~args:[ ty_i64, None, get_val header ]
+              ~ret:(ty_raw, None)
+              ~attrs:[]
+              ~name:"gca"
+            |> Option.value_exn
+          in
+          let gc =
+            B.build_addrspace_cast
+              b
+              raw
+              ~from_ty:ty_raw
+              ~to_ty:ty_gc
+              ~name:dst_name
+          in
+          record_dst (Some gc)
+        | Region_alloc { header } ->
+          let raw =
+            B.build_call
+              b
+              ~tail:false
+              ~callee:(rt_region_alloc ())
+              ~args:[ ty_i64, None, get_val header ]
+              ~ret:(ty_raw, None)
+              ~attrs:[]
+              ~name:"rga"
+            |> Option.value_exn
+          in
+          let gc =
+            B.build_addrspace_cast
+              b
+              raw
+              ~from_ty:ty_raw
+              ~to_ty:ty_gc
+              ~name:dst_name
+          in
+          record_dst (Some gc)
+        | Region_enter ->
+          let r =
+            B.build_call
+              b
+              ~tail:false
+              ~callee:(rt_region_enter ())
+              ~args:[]
+              ~ret:(ty_i64, None)
+              ~attrs:[]
+              ~name:dst_name
+          in
+          record_dst r
+        | Region_exit mark ->
+          ignore
+            (B.build_call
+               b
+               ~tail:false
+               ~callee:(rt_region_exit ())
+               ~args:[ ty_i64, None, get_val mark ]
+               ~ret:(ty_void, None)
+               ~attrs:[]
+               ~name:""
+             : B.value option)
+        | Direct_call { callee; args } ->
+          let callee_idx = Core_ir.Fn_id.to_int callee in
+          let callee_ir = program.functions.(callee_idx) in
+          let callee_llvm = user_fns.(callee_idx) in
+          let call_args =
+            List.map2_exn callee_ir.params args ~f:(fun (_, ty) arg ->
+              llvm_ty b ty, None, get_val arg)
+          in
+          let r =
+            B.build_call
+              b
+              ~tail:false
+              ~callee:callee_llvm
+              ~args:call_args
+              ~ret:(llvm_ret_ty b callee_ir.ret, None)
+              ~attrs:[]
+              ~name:dst_name
+          in
+          record_dst r
+        | Indirect_call { fn_ptr; args; ret_ty } ->
+          let call_args =
+            List.map args ~f:(fun arg -> llvm_ty b (get_ty arg), get_val arg)
+          in
+          let r =
+            B.build_indirect_call
+              b
+              ~tail:false
+              ~fn_ptr:(get_val fn_ptr)
+              ~args:call_args
+              ~ret:(llvm_ret_ty b ret_ty)
+              ~name:dst_name
+          in
+          record_dst r
+        | Runtime_call { fn = rfn; args } ->
+          let callee = rt_fn_handle rfn in
+          let param_tys = Core_ir.Runtime_fn.param_tys rfn in
+          let call_args =
+            List.map2_exn param_tys args ~f:(fun ty arg ->
+              let v = get_val arg in
+              let v =
+                match ty with
+                | Ptr Gc -> cast_gc_to_raw v
+                | _ -> v
+              in
+              llvm_c_ty b ty, runtime_param_attr ty, v)
+          in
+          let ir_ret = Core_ir.Runtime_fn.ret_ty rfn in
+          let ret =
+            match ir_ret with
+            | None -> ty_void, None
+            | Some ty -> llvm_c_ty b ty, None
+          in
+          let attrs =
+            if Core_ir.Runtime_fn.is_noreturn rfn
+            then [ Fn_attr.Noreturn ]
+            else []
+          in
+          let r =
+            B.build_call
+              b
+              ~tail:false
+              ~callee
+              ~args:call_args
+              ~ret
+              ~attrs
+              ~name:dst_name
+          in
+          let r =
+            match ir_ret, r with
+            | Some (Ptr Gc), Some raw -> Some (cast_raw_to_gc raw)
+            | _ -> r
+          in
+          record_dst r
+        | Extern_c_call { extern; args } ->
+          let ext_idx = Core_ir.Extern_id.to_int extern in
+          let ext = program.externs.(ext_idx) in
+          let callee = extern_fns.(ext_idx) in
+          let call_args =
+            List.map3_exn
+              ext.param_tys
+              ext.signature.args
+              args
+              ~f:(fun ty arg_sig arg ->
+                let v = get_val arg in
+                let v =
+                  match ty with
+                  | Ptr Gc -> cast_gc_to_raw v
+                  | _ -> v
+                in
+                llvm_c_ty b ty, extern_arg_attr arg_sig, v)
+          in
+          let ret = llvm_c_ret_ty b ext.ret_ty, None in
+          let r =
+            B.build_call
+              b
+              ~tail:false
+              ~callee
+              ~args:call_args
+              ~ret
+              ~attrs:[]
+              ~name:dst_name
+          in
+          record_dst r
+        | Exn_push slot ->
+          ignore
+            (B.build_call
+               b
+               ~tail:false
+               ~callee:(rt_exn_push ())
+               ~args:
+                 [ ty_raw, None, exn_allocas.(Core_ir.Exn_slot.to_int slot) ]
+               ~ret:(ty_void, None)
+               ~attrs:[]
+               ~name:""
+             : B.value option)
+        | Exn_pop slot ->
+          ignore
+            (B.build_call
+               b
+               ~tail:false
+               ~callee:(rt_exn_pop ())
+               ~args:
+                 [ ty_raw, None, exn_allocas.(Core_ir.Exn_slot.to_int slot) ]
+               ~ret:(ty_void, None)
+               ~attrs:[]
+               ~name:""
+             : B.value option)
+        | Exn_setjmp slot ->
+          let r =
+            B.build_call
+              b
+              ~tail:false
+              ~callee:(rt_setjmp ())
+              ~args:[ ty_raw, None, exn_allocas.(Core_ir.Exn_slot.to_int slot) ]
+              ~ret:(ty_i32, None)
+              ~attrs:[ Returns_twice ]
+              ~name:dst_name
+          in
+          record_dst r
+      in
+      (* Emit instructions and terminators for all reachable blocks in RPO *)
+      let edge_counter = ref 0 in
+      let make_trampoline target_idx args =
+        let id = !edge_counter in
+        incr edge_counter;
+        let tramp = B.append_block b llvm_fn ~name:(sprintf "edge_%d" id) in
+        B.position_at_end b tramp;
+        B.build_br b (Option.value_exn llvm_blocks.(target_idx));
+        Queue.enqueue phi_edges.(target_idx) (tramp, args);
+        tramp
+      in
+      List.iter rpo ~f:(fun bb_idx ->
+        let bb = fn.blocks.(bb_idx) in
+        let lbb = Option.value_exn llvm_blocks.(bb_idx) in
+        B.position_at_end b lbb;
+        Array.iter bb.instrs ~f:emit_instr;
+        match bb.term with
+        | Jump { target; args } ->
+          let t_idx = Core_ir.Block_id.to_int target in
+          Queue.enqueue phi_edges.(t_idx) (lbb, args);
+          B.build_br b (Option.value_exn llvm_blocks.(t_idx))
+        | Branch { cond; then_; then_args; else_; else_args } ->
+          let cond_i1 =
+            B.build_icmp
+              b
+              Ne
+              ty_i8
+              (get_val cond)
+              (B.const_value (B.const_int b ty_i8 0L))
+              ~name:"br_c"
+          in
+          let then_idx = Core_ir.Block_id.to_int then_ in
+          let else_idx = Core_ir.Block_id.to_int else_ in
+          let needs_split =
+            then_idx = else_idx
+            && not (List.is_empty fn.blocks.(then_idx).params)
+          in
+          let then_lbb, else_lbb =
+            if needs_split
+            then (
+              let t1 = make_trampoline then_idx then_args in
+              let t2 = make_trampoline else_idx else_args in
+              B.position_at_end b lbb;
+              t1, t2)
+            else (
+              Queue.enqueue phi_edges.(then_idx) (lbb, then_args);
+              Queue.enqueue phi_edges.(else_idx) (lbb, else_args);
+              ( Option.value_exn llvm_blocks.(then_idx)
+              , Option.value_exn llvm_blocks.(else_idx) ))
+          in
+          B.build_cond_br b ~cond:cond_i1 ~then_:then_lbb ~else_:else_lbb
+        | Switch { scrutinee; cases; default; default_args } ->
+          let target_counts = Int.Table.create () in
+          let bump tid =
+            let idx = Core_ir.Block_id.to_int tid in
+            Hashtbl.incr target_counts idx
+          in
+          bump default;
+          List.iter cases ~f:(fun (_, tid, _) -> bump tid);
+          let resolve_edge tid args =
+            let idx = Core_ir.Block_id.to_int tid in
+            let dup = Hashtbl.find_exn target_counts idx > 1 in
+            if dup && not (List.is_empty fn.blocks.(idx).params)
+            then make_trampoline idx args
+            else (
+              Queue.enqueue phi_edges.(idx) (lbb, args);
+              Option.value_exn llvm_blocks.(idx))
+          in
+          let default_lbb = resolve_edge default default_args in
+          let llvm_cases =
+            List.map cases ~f:(fun (k, tid, args) -> k, resolve_edge tid args)
+          in
+          B.position_at_end b lbb;
+          B.build_switch
+            b
+            ~ty:(llvm_ty b (get_ty scrutinee))
+            (get_val scrutinee)
+            ~default:default_lbb
+            ~cases:llvm_cases
+        | Return v_opt ->
+          emit_shadow_pop ();
+          (match v_opt, fn.ret with
+           | None, None -> B.build_ret b None
+           | Some v, Some ty -> B.build_ret b (Some (llvm_ty b ty, get_val v))
+           | _ ->
+             raise_s
+               [%message
+                 "Stag_llvm.Emit: Return/fn.ret mismatch" (fn.name : string)])
+        | Tail_call { callee; args } ->
+          emit_shadow_pop ();
+          let ret_v =
+            match callee with
+            | Direct fid ->
+              let callee_idx = Core_ir.Fn_id.to_int fid in
+              let callee_ir = program.functions.(callee_idx) in
+              let callee_llvm = user_fns.(callee_idx) in
+              let call_args =
+                List.map2_exn callee_ir.params args ~f:(fun (_, ty) arg ->
+                  llvm_ty b ty, None, get_val arg)
+              in
+              B.build_call
+                b
+                ~tail:true
+                ~callee:callee_llvm
+                ~args:call_args
+                ~ret:(llvm_ret_ty b callee_ir.ret, None)
+                ~attrs:[]
+                ~name:"tc"
+            | Indirect { fn_ptr; ret_ty } ->
+              let call_args =
+                List.map args ~f:(fun arg ->
+                  llvm_ty b (get_ty arg), get_val arg)
+              in
+              B.build_indirect_call
+                b
+                ~tail:true
+                ~fn_ptr:(get_val fn_ptr)
+                ~args:call_args
+                ~ret:(llvm_ret_ty b ret_ty)
+                ~name:"tc"
+          in
+          (match ret_v, fn.ret with
+           | None, None -> B.build_ret b None
+           | Some v, Some ty -> B.build_ret b (Some (llvm_ty b ty, v))
+           | _ ->
+             raise_s
+               [%message
+                 "Stag_llvm.Emit: Tail_call/fn.ret mismatch" (fn.name : string)])
+        | Raise v ->
+          let raw = cast_gc_to_raw (get_val v) in
+          ignore
+            (B.build_call
+               b
+               ~tail:false
+               ~callee:(rt_raise ())
+               ~args:[ ty_raw, None, raw ]
+               ~ret:(ty_void, None)
+               ~attrs:[ Noreturn ]
+               ~name:""
+             : B.value option);
+          B.build_unreachable b
+        | Unreachable -> B.build_unreachable b);
+      (* Populate phi incoming edges for all reachable blocks *)
+      for bb_idx = 0 to n_blocks - 1 do
+        if reachable.(bb_idx) && not (List.is_empty block_phis.(bb_idx))
+        then (
+          let phis = block_phis.(bb_idx) in
+          let edges = Queue.to_list phi_edges.(bb_idx) in
+          List.iteri phis ~f:(fun param_idx phi ->
+            let incoming =
+              List.map edges ~f:(fun (pred_lbb, args) ->
+                let arg_vreg = List.nth_exn args param_idx in
+                get_val arg_vreg, pred_lbb)
+            in
+            B.add_incoming b phi incoming))
+      done
+    in
+    Array.iter program.functions ~f:emit_fn;
+    (* Pass 7: emit C main(int argc, char **argv) *)
+    let main_fn =
+      B.declare_fn
+        b
+        ~name:"main"
+        ~linkage:External
+        ~params:[ ty_i32, None; ty_raw, None ]
+        ~ret:(ty_i32, None)
+        ~attrs:[]
+    in
+    let main_params = B.define_fn b main_fn ~param_names:[ "argc"; "argv" ] in
+    let argc, argv =
+      match main_params with
+      | [ a; b_ ] -> a, b_
+      | _ -> assert false
+    in
+    let main_bb = B.append_block b main_fn ~name:"entry" in
+    B.position_at_end b main_bb;
+    ignore
+      (B.build_call
+         b
+         ~tail:false
+         ~callee:(rt_init ())
+         ~args:[ ty_i32, None, argc; ty_raw, None, argv ]
+         ~ret:(ty_void, None)
+         ~attrs:[]
+         ~name:""
+       : B.value option);
+    Option.iter exn_names_table ~f:(fun (table, count) ->
+      ignore
+        (B.build_call
+           b
+           ~tail:false
+           ~callee:(rt_register_exn_names ())
+           ~args:
+             [ ty_raw, None, B.global_value b table
+             ; ( ty_i64
+               , None
+               , B.const_value (B.const_int b ty_i64 (Int64.of_int count)) )
+             ]
+           ~ret:(ty_void, None)
+           ~attrs:[]
+           ~name:""
+         : B.value option));
+    Option.iter static_bytes_table ~f:(fun (table, count) ->
+      ignore
+        (B.build_call
+           b
+           ~tail:false
+           ~callee:(rt_register_static_blocks ())
+           ~args:
+             [ ty_raw, None, B.global_value b table
+             ; ( ty_i64
+               , None
+               , B.const_value (B.const_int b ty_i64 (Int64.of_int count)) )
+             ]
+           ~ret:(ty_void, None)
+           ~attrs:[]
+           ~name:""
+         : B.value option));
+    Array.iteri program.globals ~f:(fun idx (g : Core_ir.Global.t) ->
+      if g.ptr_words > 0
+      then (
+        let gv = Option.value_exn global_ptrs.(idx) in
+        ignore
+          (B.build_call
+             b
+             ~tail:false
+             ~callee:(rt_register_global_roots ())
+             ~args:
+               [ ty_raw, None, B.global_value b gv
+               ; ( ty_i64
+                 , None
+                 , B.const_value
+                     (B.const_int b ty_i64 (Int64.of_int g.ptr_words)) )
+               ]
+             ~ret:(ty_void, None)
+             ~attrs:[]
+             ~name:""
+           : B.value option)));
+    let entry_llvm = user_fns.(Core_ir.Fn_id.to_int program.entry_fn) in
+    ignore
+      (B.build_call
+         b
+         ~tail:false
+         ~callee:entry_llvm
+         ~args:[]
+         ~ret:(ty_void, None)
+         ~attrs:[]
+         ~name:""
+       : B.value option);
+    ignore
+      (B.build_call
+         b
+         ~tail:false
+         ~callee:(rt_flush_stdout ())
+         ~args:[]
+         ~ret:(ty_void, None)
+         ~attrs:[]
+         ~name:""
+       : B.value option);
+    ignore
+      (B.build_call
+         b
+         ~tail:false
+         ~callee:(rt_shutdown ())
+         ~args:[]
+         ~ret:(ty_void, None)
+         ~attrs:[]
+         ~name:""
+       : B.value option);
+    B.build_ret b (Some (ty_i32, B.const_value (B.const_int b ty_i32 0L)));
+    Ok (B.finish b)
+  ;;
+end
+
+module Text_emitter = Make (Text_builder)
+
+let emit_text = Text_emitter.emit

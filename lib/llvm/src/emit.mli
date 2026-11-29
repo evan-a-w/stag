@@ -1,0 +1,4 @@
+open! Import
+module Make (B : Ir_builder_intf.S) : Emit_intf.S with type result := B.result
+
+val emit_text : Core_ir.Program.t -> string Or_error.t

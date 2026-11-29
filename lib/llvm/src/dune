@@ -1,0 +1,20 @@
+(library
+ (name stag_llvm)
+ (libraries
+  stag_core_ir
+  stag_ir
+  stag_runtime
+  core
+  core_unix
+  core_unix.sys_unix
+  core_unix.filename_unix)
+ (preprocess
+  (pps ppx_jane)))
+
+(rule
+ (target rt_archive.ml)
+ (deps ../../../c_runtime/libstag_rt.a)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../eval/embed/embed.exe} %{deps}))))

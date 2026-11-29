@@ -1081,12 +1081,10 @@ let rec lower_expr
             Array.exists callee.params ~f:(fun (s : Eval_slot.t) ->
               Calling_conv.is_indirect s.layout)
           in
-          let can_tail_call =
-            is_tail
-            && List.is_empty !(ctx.inner_regions)
-            && (not has_indirect_arg)
-            && not (Option.is_some ctx.fn_region_slot && info.uses_caller_region)
+          let exit_before_call =
+            is_tail && List.is_empty !(ctx.inner_regions)
           in
+          let can_tail_call = exit_before_call && not has_indirect_arg in
           let call_args =
             (Array.to_list arg_slots
              |> List.concat_map ~f:(fun slot ->
@@ -1100,9 +1098,13 @@ let rec lower_expr
             | Indirect -> [ dst_s; dst_p ]
             | Unit | Scalar _ | Ptr -> []
           in
-          if can_tail_call
+          if exit_before_call
           then (
             Fn_ctx.exit_fn_region ctx;
+            if Option.is_some ctx.fn_region_slot && not can_tail_call
+            then Fn_ctx.clear_dead_region_ptrs ctx);
+          if can_tail_call
+          then (
             Builder.terminate
               b
               (Tail_call { callee = Direct info.direct_id; args = call_args });
@@ -1153,13 +1155,17 @@ let rec lower_expr
         in
         let all_args = (closure_ptr :: arg_vals) @ ret_out_vals in
         let ret_ty = Calling_conv.ret_ty dst_layout in
-        let can_tail_call =
-          tail
-          && call_tail
-          && List.is_empty !(ctx.inner_regions)
-          && Option.is_none ctx.fn_region_slot
-          && not (Calling_conv.is_indirect arg_slot.layout)
+        let exit_before_call =
+          tail && call_tail && List.is_empty !(ctx.inner_regions)
         in
+        let can_tail_call =
+          exit_before_call && not (Calling_conv.is_indirect arg_slot.layout)
+        in
+        if exit_before_call
+        then (
+          Fn_ctx.exit_fn_region ctx;
+          if Option.is_some ctx.fn_region_slot && not can_tail_call
+          then Fn_ctx.clear_dead_region_ptrs ctx);
         if can_tail_call
         then (
           Builder.terminate
@@ -2100,7 +2106,33 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
                ~size_words:(1 + next_sw + next_pw)
                ~scalar_words:(1 + next_sw))
         in
-        let blk = Fn_ctx.alloc_with_header fn_ctx ~placement hdr in
+        let is_region =
+          match placement with
+          | Region -> true
+          | Heap | Caller_region -> false
+        in
+        let has_any_ptrs =
+          Layout.ptr_words fn.env_layout > 0
+          || Array.exists next_layouts ~f:(fun l -> Layout.ptr_words l > 0)
+        in
+        let blk =
+          if is_region
+          then Fn_ctx.alloc_with_header fn_ctx ~placement:Region hdr
+          else if not has_any_ptrs
+          then Fn_ctx.alloc_with_header fn_ctx ~placement:Heap hdr
+          else (
+            let _check_es, check_ep, check_prev_args =
+              get_prev_env_and_args ()
+            in
+            let ptr_ranges =
+              ((check_ep, Layout.ptr_words fn.env_layout)
+               :: (Array.to_list check_prev_args
+                   |> List.map ~f:(fun (pa : Lower_prim.Arg_loc.t) ->
+                     pa.p, Layout.ptr_words pa.layout)))
+              @ [ arg_loc.p, Layout.ptr_words arg_loc.layout ]
+            in
+            alloc_checked_for_ds_ptrs b ~placement:Heap ~hdr ~ptr_ranges)
+        in
         let blk_raw = Builder.as_raw b blk in
         let next_fn_ptr =
           Builder.emit_val b (Ptr Raw) (Fn_addr info.apply_ids.(k + 1))
@@ -2167,21 +2199,9 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
         let call_args =
           env_call_args @ prev_call_args @ last_call_args @ ret_vals
         in
-        let res =
-          match ret with
-          | None ->
-            Builder.emit_void
-              b
-              (Direct_call { callee = info.direct_id; args = call_args });
-            None
-          | Some ty ->
-            Some
-              (Builder.emit_val
-                 b
-                 ty
-                 (Direct_call { callee = info.direct_id; args = call_args }))
-        in
-        Builder.terminate b (Return res);
+        Builder.terminate
+          b
+          (Tail_call { callee = Direct info.direct_id; args = call_args });
         Prog_ctx.define_fn prog (Builder.finalize b ~entry))))
 ;;
 

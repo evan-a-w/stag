@@ -87,8 +87,10 @@ let warn_stale files driver =
 ;;
 
 (* The driver of the program, and the prelude it sees. *)
-let check_with_prelude ?output config files =
-  match Pipeline.check ?output config (Pipeline.parse_files files) with
+let check_with_prelude ?interpreter ?output config files =
+  match
+    Pipeline.check ?interpreter ?output config (Pipeline.parse_files files)
+  with
   | Error diagnostic ->
     report [] diagnostic;
     exit_flushing 1
@@ -101,7 +103,9 @@ let check_with_prelude ?output config files =
        exit_flushing 1)
 ;;
 
-let check ?output config files = fst (check_with_prelude ?output config files)
+let check ?interpreter ?output config files =
+  fst (check_with_prelude ?interpreter ?output config files)
+;;
 
 let eval ?argv ~limits files driver =
   match Driver.eval ?argv ~limits driver with
@@ -255,6 +259,78 @@ let run_command =
        in
        warn_stale files driver;
        eval ?argv ~limits files driver;
+       exit_flushing 0)
+;;
+
+let compile_command =
+  Command.basic
+    ~summary:"Compile the program of the files to a native executable"
+    ~readme:(fun () -> Pipeline_config.limits_readme ~phases:"compile time")
+    (let%map_open.Command paths = files_param
+     and output =
+       flag
+         "o"
+         (optional_with_default "a.out" string)
+         ~doc:"PATH output executable path (default: a.out)"
+     and emit_llvm =
+       flag
+         "emit-llvm"
+         ~aliases:[ "--emit-llvm" ]
+         (optional string)
+         ~doc:"PATH write emitted LLVM IR to PATH"
+     and opt =
+       flag
+         "O"
+         (optional_with_default 2 int)
+         ~doc:"LEVEL optimization level 0..3 (default: 2)"
+     and limits = Pipeline_config.limits_param ()
+     and warnings = Pipeline_config.warnings_param in
+     fun () ->
+       let opt_level =
+         match Llvm.Opt_level.of_int opt with
+         | Ok level -> level
+         | Error err ->
+           write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+           exit_flushing 2
+       in
+       let files = read_files paths in
+       let driver =
+         check
+           ~interpreter:Runtime_eval.interpreter
+           (Pipeline_config.create ~warnings ~limits paths)
+           files
+       in
+       warn_stale files driver;
+       let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+       let lowered =
+         Exn.protect
+           ~finally:(fun () -> Runtime_eval.destroy rt)
+           ~f:(fun () ->
+             Core_ir.Lower.of_lower
+               (Runtime_eval.lower rt)
+               ~toplevels:(Driver.eval_order driver)
+               ())
+       in
+       let program =
+         match lowered with
+         | Ok program -> program
+         | Error err ->
+           write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+           exit_flushing 1
+       in
+       (match Core_ir.Verify.check_program program with
+        | Ok () -> ()
+        | Error err ->
+          write_stderr
+            (sprintf "Internal error: %s\n" (Error.to_string_hum err));
+          exit_flushing 1);
+       (match
+          Llvm.Compile.compile_to_exe ~opt_level ?emit_llvm program ~output
+        with
+        | Ok () -> ()
+        | Error err ->
+          write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+          exit_flushing 1);
        exit_flushing 0)
 ;;
 
@@ -491,6 +567,7 @@ let () =
     ~summary:"The stag language"
     [ "check", check_command
     ; "run", run_command
+    ; "compile", compile_command
     ; "test", test_command
     ; "bench", bench_command ~fake_clock
     ; "fmt", fmt_command
