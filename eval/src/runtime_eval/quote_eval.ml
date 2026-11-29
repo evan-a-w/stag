@@ -1,0 +1,453 @@
+open! Import
+open Or_error.Let_syntax
+open Type_layout_util
+module Addr = Memory.Addr
+
+module Traverse_or_error = Typed.Expr.Traverse (struct
+    type 'a t = 'a Or_error.t
+
+    let return = Or_error.return
+
+    let bind x ~(f @ local) =
+      match x with
+      | Ok x -> f x
+      | Error _ as error -> error
+    ;;
+  end)
+
+let map_children ~depth (expr : Typed.Expr.t) ~(f @ local) =
+  Traverse_or_error.map_children expr ~f:(fun child expr ->
+    f ~depth:(depth + child.depth) expr)
+  [@nontail]
+;;
+
+let map_fields fields ~(f @ local) =
+  List.fold_result fields ~init:[] ~f:(fun acc (key, expr) ->
+    let%map expr = f expr in
+    (key, expr) :: acc)
+  >>| List.rev
+;;
+
+let fresh_like ~stamps ~add_ident_info (ident : Typed.Ident.t) ~info =
+  let fresh = Typed.Ident.fresh stamps ident.name in
+  add_ident_info ~ident:fresh ~info;
+  fresh
+;;
+
+let instantiate
+  ~stamps
+  ~budget
+  ~find_ident_info
+  ~add_ident_info
+  (code : Typed.Expr.t)
+  ~entry
+  =
+  let renames = Typed.Ident.Table.create () in
+  let fresh ident =
+    Hashtbl.find_or_add renames ident ~default:(fun () ->
+      fresh_like ~stamps ~add_ident_info ident ~info:(find_ident_info ident))
+  in
+  let rename_binder ~persistent : Typed.Binder.t -> Typed.Binder.t = function
+    | Local ident ->
+      (match Hashtbl.find renames ident with
+       | Some ident -> Local ident
+       | None when persistent -> Local ident
+       | None ->
+         raise_s
+           [%message
+             "Quote_eval.instantiate: a local the code does not bind"
+               (ident : Typed.Ident.t)])
+    | Toplevel _ as binder -> binder
+  in
+  let rename_annots =
+    List.map ~f:(fun (ident, annot) -> Hashtbl.find_exn renames ident, annot)
+  in
+  let rec pattern ({ desc; _ } as node : Typed.Pattern.t) =
+    let desc : Typed.Pattern.t Typed.Pattern.Desc.t =
+      match desc with
+      | (Any | Lit _) as desc -> desc
+      | Var ident -> Var (fresh ident)
+      | Tuple patterns -> Tuple (List.map patterns ~f:pattern)
+      | Deref inner -> Deref (pattern inner)
+      | Error patterns -> Error (List.map patterns ~f:pattern)
+      | Or (left, right) -> Or (pattern left, pattern right)
+      | Construct (constructor, patterns) ->
+        Construct (constructor, List.map patterns ~f:pattern)
+      | Record fields ->
+        Record (List.map fields ~f:(fun (field, p) -> field, pattern p))
+      | Poly_variant (tag, arg) -> Poly_variant (tag, Option.map arg ~f:pattern)
+      | Poly_record { fields; rest } ->
+        let fields = List.map fields ~f:(fun (label, p) -> label, pattern p) in
+        let rest : Typed.Pattern.Rest.t =
+          match rest with
+          | (Closed | Open) as rest -> rest
+          | Bind ident -> Bind (fresh ident)
+        in
+        Poly_record { fields; rest }
+    in
+    { node with desc }
+  in
+  let rec go ~depth (expr : Typed.Expr.t) =
+    Budget.step budget ~loc:expr.loc ~f:(fun () -> go_step ~depth expr)
+    [@nontail]
+  and go_step ~depth (expr : Typed.Expr.t) =
+    let desc : Typed.Expr.t Typed.Expr.Desc.t =
+      match expr.desc with
+      | Var (Free name as var_ref) when depth = 0 ->
+        Var (Option.value (entry name) ~default:var_ref)
+      | Assign ((Free name as var_ref), value) when depth = 0 ->
+        Assign (Option.value (entry name) ~default:var_ref, value)
+      | Var (Bound binder) ->
+        Var (Bound (rename_binder ~persistent:false binder))
+      | Var (Persistent binder) ->
+        Var (Persistent (rename_binder ~persistent:true binder))
+      | Assign (Bound binder, value) ->
+        Assign (Bound (rename_binder ~persistent:false binder), value)
+      | Assign (Persistent binder, value) ->
+        Assign (Persistent (rename_binder ~persistent:true binder), value)
+      | Let_mut let_ -> Let_mut { let_ with ident = fresh let_.ident }
+      | Let let_ ->
+        let ident = fresh let_.ident in
+        let args = List.map let_.args ~f:fresh in
+        Let { let_ with ident; args; annots = rename_annots let_.annots }
+      | Fun fun_ ->
+        let args = Nonempty_list.map fun_.args ~f:fresh in
+        Fun { fun_ with args; annots = rename_annots fun_.annots }
+      | Match { scrutinee; cases; exception_cases } ->
+        let rename = List.map ~f:(fun (p, body) -> pattern p, body) in
+        Match
+          { scrutinee
+          ; cases = rename cases
+          ; exception_cases = rename exception_cases
+          }
+      | Splice { code; subs = Implicit providers } ->
+        Splice
+          { code
+          ; subs =
+              Implicit (Map.map providers ~f:(rename_binder ~persistent:false))
+          }
+      | desc -> desc
+    in
+    map_children ~depth { expr with desc } ~f:go
+  in
+  go ~depth:0 code
+;;
+
+let splice_code
+  ~stamps
+  ~budget
+  ~find_ident_info
+  ~add_ident_info
+  (code : Typed.Expr.t)
+  ~(subs : Typed.Expr.t Typed.Expr.Subs.t)
+  ~level
+  =
+  match subs with
+  | Implicit providers ->
+    instantiate
+      ~stamps
+      ~budget
+      ~find_ident_info
+      ~add_ident_info
+      code
+      ~entry:(fun name ->
+        Map.find providers name
+        |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder))
+  | Explicit subs ->
+    let subs =
+      List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
+        match sub.desc with
+        | Var ((Bound _ | Persistent _) as var_ref) -> name, First var_ref
+        | _ ->
+          ( name
+          , Second
+              ( fresh_like
+                  ~stamps
+                  ~add_ident_info
+                  { name; stamp = 0 }
+                  ~info:{ Typed.Ident_info.ty = sub.ty; level }
+              , sub ) ))
+    in
+    let entries =
+      String.Map.of_alist_reduce
+        (List.map subs ~f:(fun (name, sub) ->
+           ( name
+           , match sub with
+             | First var_ref -> var_ref
+             | Second ((ident : Typed.Ident.t), _) ->
+               Typed.Var_ref.Bound (Local ident) )))
+        ~f:(fun first _ -> first)
+    in
+    let%map code =
+      instantiate
+        ~stamps
+        ~budget
+        ~find_ident_info
+        ~add_ident_info
+        code
+        ~entry:(Map.find entries)
+    in
+    let subs =
+      List.filter_map subs ~f:(fun (name, sub) ->
+        Either.Second.to_option sub
+        |> Option.map ~f:(fun (ident, sub) -> name, ident, sub))
+    in
+    List.fold_right subs ~init:code ~f:(fun (_, ident, sub) in_ ->
+      { Typed.Expr.desc =
+          Let
+            { ident
+            ; args = []
+            ; annots = []
+            ; result_annot = None
+            ; mode = None
+            ; generalized = false
+            ; body = sub
+            ; in_
+            }
+      ; ty = in_.ty
+      ; loc = in_.loc
+      ; made = Typed.Expr.Made.none
+      })
+;;
+
+let eval_quote
+  ~state
+  ~runtime_types
+  ~stamps
+  ~budget
+  ~(find_ident_info : Typed.Ident.t -> Typed.Ident_info.t)
+  ~add_ident_info
+  ~find_persistent
+  ~frame_s
+  ~frame_p
+  ~env_s
+  ~env_p
+  ~self_closure
+  ~body
+  ~(captures : Compiled.Quote_capture.t array)
+  ~level
+  ~eval_splice
+  ~dst_p
+  =
+  let capture_map =
+    Array.fold
+      captures
+      ~init:Typed.Ident.Map.empty
+      ~f:(fun acc (cap : Compiled.Quote_capture.t) ->
+        Map.set acc ~key:cap.ident ~data:cap)
+  in
+  let shadow = Runtime_state.shadow_stack state in
+  let pushed_roots = ref 0 in
+  let root_addr addr =
+    if not (Addr.is_non_pointer addr)
+    then (
+      let slot = Shadow_stack.push_frame shadow ~slots:1 in
+      incr pushed_roots;
+      Memory.store_addr slot addr)
+  in
+  let root_ptrs (ptrs : Addr.t array) =
+    for i = 0 to Array.length ptrs - 1 do
+      root_addr ptrs.(i)
+    done
+  in
+  let rec materialize_capture (cap : Compiled.Quote_capture.t)
+    : Runtime_objects.Persistent_entry.t Or_error.t
+    =
+    match cap.kind with
+    | Value { src; is_cell; ty } ->
+      let snap =
+        match src, is_cell with
+        | Self_closure, false ->
+          { Runtime_objects.Value_snapshot.ty
+          ; layout = Slot.ptr_layout
+          ; scalars = Bytes.create 0
+          ; ptrs = [| self_closure |]
+          }
+        | Self_closure, true ->
+          raise_s [%message "Quote_eval: Self_closure cannot be a cell"]
+        | Local slot, false ->
+          Runtime_objects.Value_snapshot.of_memory
+            ~ty
+            ~layout:slot.layout
+            ~src_s:(Addr.add frame_s slot.scalar_offset)
+            ~src_p:(Addr.add frame_p (slot.ptr_index * 8))
+        | Local slot, true ->
+          let cell_addr =
+            Memory.load_addr (Addr.add frame_p (slot.ptr_index * 8))
+          in
+          let content_layout = layout_of_ty_exn runtime_types ty in
+          Runtime_objects.Value_snapshot.of_memory
+            ~ty
+            ~layout:content_layout
+            ~src_s:cell_addr
+            ~src_p:(Layout_mem.block_ptrs content_layout cell_addr)
+        | Outer_capture place, false ->
+          Runtime_objects.Value_snapshot.of_memory
+            ~ty
+            ~layout:place.layout
+            ~src_s:(Addr.add env_s place.scalar_offset)
+            ~src_p:(Addr.add env_p (place.ptr_index * 8))
+        | Outer_capture place, true ->
+          let cell_addr =
+            Memory.load_addr (Addr.add env_p (place.ptr_index * 8))
+          in
+          let content_layout = layout_of_ty_exn runtime_types ty in
+          Runtime_objects.Value_snapshot.of_memory
+            ~ty
+            ~layout:content_layout
+            ~src_s:cell_addr
+            ~src_p:(Layout_mem.block_ptrs content_layout cell_addr)
+      in
+      root_ptrs snap.ptrs;
+      Ok (Runtime_objects.Persistent_entry.Value snap)
+    | Fn { fn_id; ty } ->
+      let block =
+        Runtime_state.alloc_closure_block
+          state
+          ~placement:Heap
+          ~fn_id
+          ~env_layout:Slot.unit_layout
+      in
+      root_addr block;
+      Ok
+        (Runtime_objects.Persistent_entry.Value
+           { ty
+           ; layout = Slot.ptr_layout
+           ; scalars = Bytes.create 0
+           ; ptrs = [| block |]
+           })
+    | Generic_fn
+        { params; body; partials; made; scheme; captures; parent_subst } ->
+      let%map captures =
+        Array.to_list captures
+        |> List.fold_result ~init:[] ~f:(fun acc sub_cap ->
+          let%map entry = materialize_capture sub_cap in
+          (sub_cap.ident, entry) :: acc)
+        >>| List.rev
+      in
+      Runtime_objects.Persistent_entry.Poly_fn
+        { ident = cap.ident
+        ; params
+        ; body
+        ; partials
+        ; made
+        ; scheme
+        ; captures
+        ; parent_subst
+        ; level
+        }
+    | Generic_value { body; scheme; captures; parent_subst } ->
+      let%map captures =
+        Array.to_list captures
+        |> List.fold_result ~init:[] ~f:(fun acc sub_cap ->
+          let%map entry = materialize_capture sub_cap in
+          (sub_cap.ident, entry) :: acc)
+        >>| List.rev
+      in
+      Runtime_objects.Persistent_entry.Poly_value
+        { body; scheme; captures; parent_subst; level }
+    | Persistent persistent_ident ->
+      (match find_persistent persistent_ident with
+       | Some entry -> Ok entry
+       | None ->
+         Or_error.error_s
+           [%message
+             "Quote_eval: missing persistent capture"
+               (persistent_ident : Typed.Ident.t)])
+  in
+  let lookup_persistent_entry ident =
+    match Map.find capture_map ident with
+    | Some cap -> materialize_capture cap
+    | None ->
+      (match find_persistent ident with
+       | Some entry -> Ok entry
+       | None ->
+         Or_error.error_s
+           [%message
+             "Quote_eval: unbound persistent local" (ident : Typed.Ident.t)])
+  in
+  let renames = Typed.Ident.Table.create () in
+  let persistent = ref Typed.Ident.Map.empty in
+  let add_persistent_entry ~ident ~entry =
+    persistent := Map.set !persistent ~key:ident ~data:entry
+  in
+  let splice_idx = ref 0 in
+  let rec build ~depth (expr : Typed.Expr.t) =
+    Budget.step budget ~loc:expr.loc ~f:(fun () -> build_step ~depth expr)
+    [@nontail]
+  and build_step ~depth (expr : Typed.Expr.t) =
+    match expr.desc with
+    | Var (Persistent (Local ident)) when (find_ident_info ident).level <= level
+      ->
+      let%map renamed =
+        match Hashtbl.find renames ident with
+        | Some renamed -> Ok renamed
+        | None ->
+          let%map entry = lookup_persistent_entry ident in
+          let renamed =
+            fresh_like
+              ~stamps
+              ~add_ident_info
+              ident
+              ~info:(find_ident_info ident)
+          in
+          Hashtbl.set renames ~key:ident ~data:renamed;
+          add_persistent_entry ~ident:renamed ~entry;
+          renamed
+      in
+      { expr with desc = Var (Persistent (Local renamed)) }
+    | Splice { code = _; subs } when depth = 1 ->
+      let idx = !splice_idx in
+      incr splice_idx;
+      let slot = Shadow_stack.push_frame shadow ~slots:1 in
+      incr pushed_roots;
+      let%bind () = eval_splice idx ~dst_p:slot in
+      let code_addr = Memory.load_addr slot in
+      let%bind ({ expr = code_expr; persistent = code_persistent }
+                 : Runtime_objects.Code.t)
+        =
+        match
+          Runtime_state.get_handle
+            state
+            Runtime_objects.Code.handle_kind
+            code_addr
+        with
+        | Some code -> Ok code
+        | None ->
+          Or_error.error_s
+            [%message "Quote_eval: splice did not evaluate to a code value"]
+      in
+      let%bind (subs : Typed.Expr.t Typed.Expr.Subs.t) =
+        match subs with
+        | Explicit subs ->
+          let%map subs = map_fields subs ~f:(build ~depth) in
+          Typed.Expr.Subs.Explicit subs
+        | Implicit _ -> Ok subs
+      in
+      Map.iteri code_persistent ~f:(fun ~key ~data ->
+        add_persistent_entry ~ident:key ~entry:data);
+      splice_code
+        ~stamps
+        ~budget
+        ~find_ident_info
+        ~add_ident_info
+        code_expr
+        ~subs
+        ~level:(level + 1)
+    | _ -> map_children ~depth expr ~f:(fun ~depth -> build ~depth)
+  in
+  Exn.protect
+    ~finally:(fun () ->
+      for _ = 1 to !pushed_roots do
+        Shadow_stack.pop_frame shadow
+      done)
+    ~f:(fun () ->
+      let%map built = build ~depth:1 body in
+      let handle =
+        Runtime_state.alloc_handle
+          state
+          Runtime_objects.Code.handle_kind
+          { expr = built; persistent = !persistent }
+      in
+      Memory.store_addr dst_p handle)
+;;

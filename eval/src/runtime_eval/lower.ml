@@ -58,6 +58,32 @@ module Binding = struct
         ; owner : Typed.Allocation.Owner.t option
         ; scope_id : int
         }
+    | Persistent_value of
+        { persistent_ident : Typed.Ident.t
+        ; ty : Type.ty
+        }
+    | Persistent_poly_fn of
+        { memo_ident : Typed.Ident.t
+        ; self : Typed.Ident.t
+        ; params : Typed.Ident.t list
+        ; body : Typed.Expr.t
+        ; partials : Typed.Allocation.Id.t list
+        ; made : Typed.Allocation.Id.t option
+        ; scheme : Type.ty
+        ; captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
+        ; parent_subst : Mono_type.Subst.t
+        ; level : int
+        ; scope_id : int
+        }
+    | Persistent_poly_value of
+        { memo_ident : Typed.Ident.t
+        ; body : Typed.Expr.t
+        ; scheme : Type.ty
+        ; captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
+        ; parent_subst : Mono_type.Subst.t
+        ; level : int
+        ; scope_id : int
+        }
 end
 
 module Frame_ctx = struct
@@ -65,8 +91,8 @@ module Frame_ctx = struct
     { builder : Frame_layout.Builder.t
     ; subst : Mono_type.Subst.t
     ; owner : Typed.Allocation.Owner.t option
-    ; scc_id : int option
     ; scope_id : int
+    ; level : int
     }
 end
 
@@ -75,10 +101,12 @@ module Tx = struct
     { prev_next_fn_id : int
     ; prev_next_global_id : int
     ; prev_next_scope_id : int
+    ; prev_next_synthetic_stamp : int
     ; mutable added_fn_memos : Mono_key.t list
     ; mutable added_global_memos : Mono_key.t list
     ; mutable added_fns : Compiled.Fn_id.t list
     ; mutable added_globals : Compiled.Global_id.t list
+    ; mutable added_persistent : Typed.Ident.t list
     }
 end
 
@@ -86,9 +114,9 @@ type t =
   { runtime_types : Runtime_types.t
   ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
   ; toplevels : Typed.Toplevel.t Typed.Ident.Table.t
-  ; toplevel_scc : int Typed.Ident.Table.t
   ; sites : Typed.Allocation.t Typed.Allocation.Id.Table.t
   ; owner_sides : Typed.Allocation.Side.t list Mono_type.Owner_key.Table.t
+  ; persistent : Runtime_objects.Persistent_entry.t Typed.Ident.Table.t
   ; fn_memo : (Compiled.Fn_id.t * int) Mono_key.Table.t
   ; global_memo : Compiled.Global_id.t Mono_key.Table.t
   ; fns : Compiled.Fn.t Compiled.Fn_id.Table.t
@@ -98,7 +126,7 @@ type t =
   ; mutable next_fn_id : int
   ; mutable next_global_id : int
   ; mutable next_scope_id : int
-  ; mutable next_scc_id : int
+  ; mutable next_synthetic_stamp : int
   ; mutable active_tx : Tx.t option
   }
 
@@ -106,9 +134,9 @@ let create () =
   { runtime_types = Runtime_types.create Runtime_types.Resolver.empty
   ; ident_info = Typed.Ident.Table.create ()
   ; toplevels = Typed.Ident.Table.create ()
-  ; toplevel_scc = Typed.Ident.Table.create ()
   ; sites = Typed.Allocation.Id.Table.create ()
   ; owner_sides = Mono_type.Owner_key.Table.create ()
+  ; persistent = Typed.Ident.Table.create ()
   ; fn_memo = Mono_key.Table.create ()
   ; global_memo = Mono_key.Table.create ()
   ; fns = Compiled.Fn_id.Table.create ()
@@ -118,7 +146,7 @@ let create () =
   ; next_fn_id = 0
   ; next_global_id = 0
   ; next_scope_id = 1
-  ; next_scc_id = 0
+  ; next_synthetic_stamp = -1
   ; active_tx = None
   }
 ;;
@@ -133,9 +161,13 @@ let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info
 ;;
 
+let add_persistent t ~ident ~entry =
+  Hashtbl.set t.persistent ~key:ident ~data:entry
+;;
+
+let persistent_entry t ident = Hashtbl.find t.persistent ident
+
 let add_scc t (scc : Typed.Scc.t) ~allocations =
-  let scc_id = t.next_scc_id in
-  t.next_scc_id <- scc_id + 1;
   List.iter allocations ~f:(fun (allocation : Typed.Allocation.t) ->
     Hashtbl.set t.sites ~key:allocation.id ~data:allocation;
     Option.iter allocation.follows ~f:(fun { owner; side; _ } ->
@@ -144,8 +176,7 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
       if not (List.mem sides side ~equal:Typed.Allocation.Side.equal)
       then Hashtbl.set t.owner_sides ~key ~data:(sides @ [ side ])));
   List.iter scc.members ~f:(fun (top : Typed.Toplevel.t) ->
-    Hashtbl.set t.toplevels ~key:top.ident ~data:top;
-    Hashtbl.set t.toplevel_scc ~key:top.ident ~data:scc_id)
+    Hashtbl.set t.toplevels ~key:top.ident ~data:top)
 ;;
 
 let fresh_id _t = Type_layout_util.fresh_id
@@ -173,14 +204,26 @@ let set_global t id g =
     tx.added_globals <- id :: tx.added_globals)
 ;;
 
+let register_synthetic_persistent t ~name entry =
+  let stamp = t.next_synthetic_stamp in
+  t.next_synthetic_stamp <- stamp - 1;
+  let ident : Typed.Ident.t = { name; stamp } in
+  Hashtbl.set t.persistent ~key:ident ~data:entry;
+  Option.iter t.active_tx ~f:(fun tx ->
+    tx.added_persistent <- ident :: tx.added_persistent);
+  ident
+;;
+
 let rollback t (tx : Tx.t) =
   List.iter tx.added_fn_memos ~f:(Hashtbl.remove t.fn_memo);
   List.iter tx.added_global_memos ~f:(Hashtbl.remove t.global_memo);
   List.iter tx.added_fns ~f:(Hashtbl.remove t.fns);
   List.iter tx.added_globals ~f:(Hashtbl.remove t.globals);
+  List.iter tx.added_persistent ~f:(Hashtbl.remove t.persistent);
   t.next_fn_id <- tx.prev_next_fn_id;
   t.next_global_id <- tx.prev_next_global_id;
   t.next_scope_id <- tx.prev_next_scope_id;
+  t.next_synthetic_stamp <- tx.prev_next_synthetic_stamp;
   t.active_tx <- None
 ;;
 
@@ -192,10 +235,12 @@ let with_transaction t ~f =
       { prev_next_fn_id = t.next_fn_id
       ; prev_next_global_id = t.next_global_id
       ; prev_next_scope_id = t.next_scope_id
+      ; prev_next_synthetic_stamp = t.next_synthetic_stamp
       ; added_fn_memos = []
       ; added_global_memos = []
       ; added_fns = []
       ; added_globals = []
+      ; added_persistent = []
       }
     in
     t.active_tx <- Some tx;
@@ -257,21 +302,93 @@ let rec shapes_equal (a : Shape.t) (b : Shape.t) =
   | (Scalar _ | Ptr | Struct _ | Union _ | Array _), _ -> false
 ;;
 
+let unit_shape = Shape.Struct { repr = Default; fields = [] }
+
+let replace_error_with_unit ~fresh_id ty =
+  let seen = Int.Table.create () in
+  let rec go_ty (ty : Type.ty) : Type.ty =
+    match Type.canonical_ty ty with
+    | TCon (name, _) when String.equal name Type.error_name -> Type.unit
+    | TVar _ as ty -> ty
+    | TArrow (a, r, m) -> TArrow (go_ty a, go_ty r, m)
+    | TTuple tys -> TTuple (List.map tys ~f:go_ty)
+    | TCon (name, args) ->
+      TCon
+        ( name
+        , List.map args ~f:(function
+            | Type.ATy t -> Type.ATy (go_ty t)
+            | ARow r -> ARow (go_row r)
+            | AMode _ as a -> a) )
+    | TCode { inner; context } ->
+      TCode { inner = go_ty inner; context = go_row context }
+    | TRecord { id; row } ->
+      (match Hashtbl.find seen id with
+       | Some existing -> existing
+       | None ->
+         let new_id = fresh_id () in
+         let rec_ref = Type.Var.create new_id (Unbound 0) in
+         let placeholder = Type.TVar rec_ref in
+         Hashtbl.set seen ~key:id ~data:placeholder;
+         let row = go_row row in
+         let result = Type.TRecord { id = new_id; row } in
+         Type.Var.set_state rec_ref (Link result);
+         result)
+    | TVariant { id; row } ->
+      (match Hashtbl.find seen id with
+       | Some existing -> existing
+       | None ->
+         let new_id = fresh_id () in
+         let rec_ref = Type.Var.create new_id (Unbound 0) in
+         let placeholder = Type.TVar rec_ref in
+         Hashtbl.set seen ~key:id ~data:placeholder;
+         let row = go_row row in
+         let result = Type.TVariant { id = new_id; row } in
+         Type.Var.set_state rec_ref (Link result);
+         result)
+  and go_row (row : Type.row) : Type.row =
+    match Type.canonical_row row with
+    | (REmpty | RVar _) as r -> r
+    | RExtend (label, pres, assigned, ty, rest) ->
+      RExtend (label, pres, assigned, go_ty ty, go_row rest)
+  in
+  go_ty ty
+;;
+
 let shape_of_concrete_ty t ty =
   let key = Mono_type.Subst.key_of_concrete_ty ty in
   match Hashtbl.find t.shape_cache key with
   | Some shape -> Ok shape
   | None ->
-    (match Runtime_types.shape t.runtime_types ty with
-     | Ok shape ->
-       Hashtbl.set t.shape_cache ~key ~data:shape;
-       Ok shape
-     | Error error ->
-       Or_error.error_s
-         [%message
-           "Lower: cannot compute shape"
-             ~ty:(Type.to_string_hum ty : string)
-             (error : Runtime_types.Error.t)])
+    (match
+       Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) ty
+     with
+     | TCon (name, _) when String.equal name Type.error_name -> Ok unit_shape
+     | _ ->
+       let compute ty =
+         match Runtime_types.shape t.runtime_types ty with
+         | Ok shape ->
+           Hashtbl.set t.shape_cache ~key ~data:shape;
+           Ok shape
+         | Error Error_type ->
+           let sanitized = replace_error_with_unit ~fresh_id:(fresh_id t) ty in
+           (match Runtime_types.shape t.runtime_types sanitized with
+            | Ok shape ->
+              Hashtbl.set t.shape_cache ~key ~data:shape;
+              Ok shape
+            | Error error ->
+              Or_error.error_s
+                [%message
+                  "Lower: cannot compute shape"
+                    ~ty:(Type.to_string_hum ty : string)
+                    (error : Runtime_types.Error.t)])
+         | Error error ->
+           Or_error.error_s
+             [%message
+               "Lower: cannot compute shape"
+                 ~ty:(Type.to_string_hum ty : string)
+                 (error : Runtime_types.Error.t)]
+       in
+       compute ty)
 ;;
 
 let layout_of_concrete_ty t ty =
@@ -279,16 +396,37 @@ let layout_of_concrete_ty t ty =
   match Hashtbl.find t.layout_cache key with
   | Some layout -> Ok layout
   | None ->
-    (match Runtime_types.layout t.runtime_types ty with
-     | Ok layout ->
-       Hashtbl.set t.layout_cache ~key ~data:layout;
-       Ok layout
-     | Error error ->
-       Or_error.error_s
-         [%message
-           "Lower: cannot compute layout"
-             ~ty:(Type.to_string_hum ty : string)
-             (error : Runtime_types.Error.t)])
+    (match
+       Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) ty
+     with
+     | TCon (name, _) when String.equal name Type.error_name ->
+       Ok Slot.unit_layout
+     | _ ->
+       let compute ty =
+         match Runtime_types.layout t.runtime_types ty with
+         | Ok layout ->
+           Hashtbl.set t.layout_cache ~key ~data:layout;
+           Ok layout
+         | Error Error_type ->
+           let sanitized = replace_error_with_unit ~fresh_id:(fresh_id t) ty in
+           (match Runtime_types.layout t.runtime_types sanitized with
+            | Ok layout ->
+              Hashtbl.set t.layout_cache ~key ~data:layout;
+              Ok layout
+            | Error error ->
+              Or_error.error_s
+                [%message
+                  "Lower: cannot compute layout"
+                    ~ty:(Type.to_string_hum ty : string)
+                    (error : Runtime_types.Error.t)])
+         | Error error ->
+           Or_error.error_s
+             [%message
+               "Lower: cannot compute layout"
+                 ~ty:(Type.to_string_hum ty : string)
+                 (error : Runtime_types.Error.t)]
+       in
+       compute ty)
 ;;
 
 let check_compatible_shapes t ~what ~label ~src_ty ~dst_ty =
@@ -435,7 +573,10 @@ let collect_capture_idents
           match Map.find env ident with
           | None
           | Some (Known_fn _)
-          | Some (Self_fn { has_captures = false; _ }) -> ()
+          | Some (Self_fn { has_captures = false; _ })
+          | Some (Persistent_value _)
+          | Some (Persistent_poly_fn _)
+          | Some (Persistent_poly_value _) -> ()
           | Some (Local _ | Capture _ | Self_fn { has_captures = true; _ }) ->
             if not (Hash_set.mem captured_set ident)
             then (
@@ -483,7 +624,11 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
       | Some
           ( Known_fn _
           | Self_fn { has_captures = false; _ }
-          | Generic_value _ | Generic_fn _ )
+          | Generic_value _
+          | Generic_fn _
+          | Persistent_value _
+          | Persistent_poly_fn _
+          | Persistent_poly_value _ )
       | None ->
         Or_error.error_s
           [%message "Lower: unexpected capture binding" (ident : Typed.Ident.t)])
@@ -502,11 +647,17 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
       { Compiled.Capture.src; dst })
   in
   (* Carry forward non-frame-dependent bindings ([Known_fn], captureless
-     [Self_fn] as [Known_fn], [Generic_value], [Generic_fn]) into the child
-     function, and bind captured idents to their [Capture] places. *)
+     [Self_fn] as [Known_fn], [Generic_value], [Generic_fn], and persistent
+     bindings) into the child function, and bind captured idents to their
+     [Capture] places. *)
   let child_env =
     Map.filter_map env ~f:(function
-      | (Known_fn _ | Generic_value _ | Generic_fn _) as binding -> Some binding
+      | ( Known_fn _
+        | Generic_value _
+        | Generic_fn _
+        | Persistent_value _
+        | Persistent_poly_fn _
+        | Persistent_poly_value _ ) as binding -> Some binding
       | Self_fn { fn_id; arity; has_captures = false; placement; ty } ->
         Some (Binding.Known_fn { fn_id; arity; placement; ty })
       | Local _ | Capture _ | Self_fn { has_captures = true; _ } -> None)
@@ -589,22 +740,13 @@ let param_ty t subst param =
   Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) info.ty
 ;;
 
-let same_scc t ~caller_scc (top : Typed.Toplevel.t) =
-  match caller_scc, Hashtbl.find t.toplevel_scc top.ident with
-  | Some a, Some b -> Int.equal a b
-  | None, _ | _, None -> false
-;;
-
 let rec specialize_toplevel_fn
   t
   ~parent_subst
-  ~caller_scc
   (top : Typed.Toplevel.t)
   ~instance_ty
   =
   let owner = toplevel_owner top in
-  let top_scc = Hashtbl.find t.toplevel_scc top.ident in
-  let inherit_pins = same_scc t ~caller_scc top in
   let child_subst =
     match instance_ty with
     | Some instance ->
@@ -612,7 +754,7 @@ let rec specialize_toplevel_fn
         ~resolver:(resolver t)
         ~fresh_id:(fresh_id t)
         ~is_toplevel:true
-        ~inherit_pins
+        ~inherit_pins:false
         ~owner:(Some owner)
         ~owner_sides:(owner_sides t)
         ~parent:parent_subst
@@ -654,7 +796,7 @@ let rec specialize_toplevel_fn
         ~partials:top.partials
         ~subst:child_subst
         ~owner:(Some owner)
-        ~scc_id:top_scc
+        ~level:0
         ~env:Typed.Ident.Map.empty
         ~env_layout:Slot.unit_layout
     in
@@ -663,13 +805,22 @@ let rec specialize_toplevel_fn
 and specialize_toplevel_global
   t
   ~parent_subst
-  ~caller_scc
   (top : Typed.Toplevel.t)
   ~instance_ty
   =
   let owner = toplevel_owner top in
-  let top_scc = Hashtbl.find t.toplevel_scc top.ident in
-  let inherit_pins = same_scc t ~caller_scc top in
+  let is_canonical_single =
+    match top.kind with
+    | Mut -> true
+    | Value ->
+      Mono_type.Subst.is_monomorphic
+        Mono_type.Subst.empty
+        ~scheme:top.scheme
+        ~owner:(Some owner)
+        ~owner_sides:(owner_sides t)
+    | Function _ -> false
+  in
+  let instance_ty = if is_canonical_single then None else instance_ty in
   let child_subst =
     match instance_ty with
     | Some instance ->
@@ -677,7 +828,7 @@ and specialize_toplevel_global
         ~resolver:(resolver t)
         ~fresh_id:(fresh_id t)
         ~is_toplevel:true
-        ~inherit_pins
+        ~inherit_pins:false
         ~owner:(Some owner)
         ~owner_sides:(owner_sides t)
         ~parent:parent_subst
@@ -706,7 +857,7 @@ and specialize_toplevel_global
       match top.kind with
       | Function _ ->
         let%map fn_id, _arity =
-          specialize_toplevel_fn t ~parent_subst ~caller_scc top ~instance_ty
+          specialize_toplevel_fn t ~parent_subst top ~instance_ty
         in
         let concrete_ty =
           Mono_type.Subst.concretize
@@ -737,8 +888,8 @@ and specialize_toplevel_global
           { builder
           ; subst = child_subst
           ; owner = Some owner
-          ; scc_id = top_scc
           ; scope_id = alloc_scope_id t
+          ; level = 0
           }
         in
         let%map init =
@@ -757,7 +908,7 @@ and specialize_toplevel_global
           ; ident = top.ident
           ; layout
           ; ty = concrete_ty
-          ; kind = Value { init; frame; mutable_ }
+          ; kind = Value { init; frame; mutable_; loc = top.body.loc }
           }
         in
         set_global t gid global
@@ -773,7 +924,7 @@ and compile_fn_body
   ~partials
   ~subst
   ~owner
-  ~scc_id
+  ~level
   ~env
   ~env_layout
   =
@@ -791,7 +942,7 @@ and compile_fn_body
       Map.set env ~key:param ~data:(Binding.Local { slot; is_cell = false; ty }))
   in
   let ctx : Frame_ctx.t =
-    { builder; subst; owner; scc_id; scope_id = alloc_scope_id t }
+    { builder; subst; owner; scope_id = alloc_scope_id t; level }
   in
   let%bind compiled_body = lower_expr t ctx env body ~tail:true in
   let%map result_ty, result_layout = layout_of_ty t subst body.ty in
@@ -875,11 +1026,266 @@ and specialize_generic_fn
         ~partials
         ~subst:child_subst
         ~owner
-        ~scc_id:ctx.scc_id
+        ~level:ctx.level
         ~env:child_env
         ~env_layout
     in
     fn_id, arity, env_layout, captures, placement
+
+and bind_persistent_captures
+  t
+  ~(captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list)
+  ~env
+  =
+  List.fold captures ~init:env ~f:(fun env (cap_ident, entry) ->
+    match entry with
+    | Runtime_objects.Persistent_entry.Value snap ->
+      let persistent_ident =
+        register_synthetic_persistent t ~name:cap_ident.name entry
+      in
+      Map.set
+        env
+        ~key:cap_ident
+        ~data:(Binding.Persistent_value { persistent_ident; ty = snap.ty })
+    | Poly_fn
+        { ident = self
+        ; params
+        ; body
+        ; partials
+        ; made
+        ; scheme
+        ; captures
+        ; parent_subst
+        ; level
+        } ->
+      let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
+      Map.set
+        env
+        ~key:cap_ident
+        ~data:
+          (Binding.Persistent_poly_fn
+             { memo_ident = cap_ident
+             ; self
+             ; params
+             ; body
+             ; partials
+             ; made
+             ; scheme
+             ; captures
+             ; parent_subst
+             ; level
+             ; scope_id = alloc_scope_id t
+             })
+    | Poly_value { body; scheme; captures; parent_subst; level } ->
+      let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
+      Map.set
+        env
+        ~key:cap_ident
+        ~data:
+          (Binding.Persistent_poly_value
+             { memo_ident = cap_ident
+             ; body
+             ; scheme
+             ; captures
+             ; parent_subst
+             ; level
+             ; scope_id = alloc_scope_id t
+             }))
+
+and specialize_persistent_value
+  t
+  (ctx : Frame_ctx.t)
+  ~persistent_ident
+  ~expr_ty
+  ~loc
+  =
+  let%bind concrete_ty, layout = layout_of_ty t ctx.subst expr_ty in
+  let key = Mono_type.Subst.key_of_concrete_ty concrete_ty in
+  let mono_key =
+    { Mono_key.scope_id = 0
+    ; ident = persistent_ident
+    ; key
+    ; local_sides = Mono_type.Local_sides.empty
+    ; mode_pins = Mono_type.Mode_pins.empty
+    }
+  in
+  let gid =
+    match Hashtbl.find t.global_memo mono_key with
+    | Some gid -> gid
+    | None ->
+      let gid = alloc_global_id t in
+      add_global_memo t mono_key gid;
+      let global : Compiled.Global.t =
+        { id = gid
+        ; name = persistent_ident.name
+        ; ident = persistent_ident
+        ; layout
+        ; ty = concrete_ty
+        ; kind = Persistent persistent_ident
+        }
+      in
+      set_global t gid global;
+      gid
+  in
+  Ok (Compiled.Expr.Global { id = gid; loc })
+
+and specialize_persistent_poly_fn
+  t
+  (ctx : Frame_ctx.t)
+  ~memo_ident
+  ~self
+  ~params
+  ~body
+  ~partials
+  ~made
+  ~scheme
+  ~captures
+  ~parent_subst
+  ~level
+  ~scope_id
+  ~instance_ty
+  =
+  let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
+  let concrete_instance =
+    Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) instance_ty
+  in
+  let child_subst =
+    Mono_type.Subst.match_scheme
+      ~resolver:(resolver t)
+      ~fresh_id:(fresh_id t)
+      ~is_toplevel:false
+      ~inherit_pins:true
+      ~owner:None
+      ~owner_sides:(owner_sides t)
+      ~parent:parent_subst
+      ~scheme
+      ~instance:concrete_instance
+  in
+  let fn_ty =
+    Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
+  in
+  let key = Mono_type.Subst.key_of_concrete_ty fn_ty in
+  let local_sides = Mono_type.Subst.local_sides child_subst in
+  let mode_pins = Mono_type.Subst.mode_pins child_subst in
+  let mono_key =
+    { Mono_key.scope_id; ident = memo_ident; key; local_sides; mode_pins }
+  in
+  let placement = placement_of_made t child_subst made in
+  let arity = List.length params in
+  match Hashtbl.find t.fn_memo mono_key with
+  | Some (fn_id, _) -> Ok (fn_id, arity, placement)
+  | None ->
+    let fn_id = alloc_fn_id t in
+    add_fn_memo t mono_key (fn_id, arity);
+    let child_env =
+      bind_persistent_captures t ~captures ~env:Typed.Ident.Map.empty
+    in
+    let self_binding =
+      Binding.Persistent_poly_fn
+        { memo_ident
+        ; self
+        ; params
+        ; body
+        ; partials
+        ; made
+        ; scheme
+        ; captures
+        ; parent_subst
+        ; level
+        ; scope_id
+        }
+    in
+    let child_env = Map.set child_env ~key:self ~data:self_binding in
+    let child_env =
+      if Typed.Ident.equal memo_ident self
+      then child_env
+      else Map.set child_env ~key:memo_ident ~data:self_binding
+    in
+    let%map () =
+      compile_fn_body
+        t
+        ~fn_id
+        ~name:memo_ident.name
+        ~params
+        ~body
+        ~partials
+        ~subst:child_subst
+        ~owner:None
+        ~level
+        ~env:child_env
+        ~env_layout:Slot.unit_layout
+    in
+    fn_id, arity, placement
+
+and specialize_persistent_poly_value
+  t
+  (ctx : Frame_ctx.t)
+  ~memo_ident
+  ~body
+  ~scheme
+  ~captures
+  ~parent_subst
+  ~level
+  ~scope_id
+  ~instance_ty
+  ~loc
+  =
+  let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
+  let concrete_instance =
+    Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) instance_ty
+  in
+  let child_subst =
+    Mono_type.Subst.match_scheme
+      ~resolver:(resolver t)
+      ~fresh_id:(fresh_id t)
+      ~is_toplevel:false
+      ~inherit_pins:true
+      ~owner:None
+      ~owner_sides:(owner_sides t)
+      ~parent:parent_subst
+      ~scheme
+      ~instance:concrete_instance
+  in
+  let concrete_ty =
+    Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
+  in
+  let key = Mono_type.Subst.key_of_concrete_ty concrete_ty in
+  let local_sides = Mono_type.Subst.local_sides child_subst in
+  let mode_pins = Mono_type.Subst.mode_pins child_subst in
+  let mono_key =
+    { Mono_key.scope_id; ident = memo_ident; key; local_sides; mode_pins }
+  in
+  match Hashtbl.find t.global_memo mono_key with
+  | Some gid -> Ok (Compiled.Expr.Global { id = gid; loc })
+  | None ->
+    let%bind layout = layout_of_concrete_ty t concrete_ty in
+    let gid = alloc_global_id t in
+    add_global_memo t mono_key gid;
+    let builder = Frame_layout.Builder.create () in
+    let pv_ctx : Frame_ctx.t =
+      { builder
+      ; subst = child_subst
+      ; owner = None
+      ; scope_id = alloc_scope_id t
+      ; level
+      }
+    in
+    let child_env =
+      bind_persistent_captures t ~captures ~env:Typed.Ident.Map.empty
+    in
+    let%map init = lower_expr t pv_ctx child_env body ~tail:false in
+    let frame = Frame_layout.Builder.finalize builder in
+    let global : Compiled.Global.t =
+      { id = gid
+      ; name = memo_ident.name
+      ; ident = memo_ident
+      ; layout
+      ; ty = concrete_ty
+      ; kind = Value { init; frame; mutable_ = false; loc = body.loc }
+      }
+    in
+    set_global t gid global;
+    Compiled.Expr.Global { id = gid; loc }
 
 and lower_args t (ctx : Frame_ctx.t) env args =
   let%map pairs =
@@ -1064,13 +1470,11 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
      | Var (Bound (Toplevel ident) | Persistent (Toplevel ident)) ->
        (match Hashtbl.find t.toplevels ident with
         | Some ({ kind = Function _; _ } as top) ->
+          let instance_ty =
+            if Type.is_error head.ty then None else Some head.ty
+          in
           let%bind fn_id, arity =
-            specialize_toplevel_fn
-              t
-              ~parent_subst:ctx.subst
-              ~caller_scc:ctx.scc_id
-              top
-              ~instance_ty:(Some head.ty)
+            specialize_toplevel_fn t ~parent_subst:ctx.subst top ~instance_ty
           in
           lower_call_known_fn
             t
@@ -1083,9 +1487,8 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
                 specialize_toplevel_global
                   t
                   ~parent_subst:ctx.subst
-                  ~caller_scc:ctx.scc_id
                   top
-                  ~instance_ty:(Some head.ty)
+                  ~instance_ty
               in
               Compiled.Expr.Global { id = gid; loc = head.loc })
             ~args
@@ -1185,10 +1588,107 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ~tail
               ~loc)
         | Some
+            (Persistent_poly_fn
+              { memo_ident
+              ; self
+              ; params
+              ; body
+              ; partials
+              ; made
+              ; scheme
+              ; captures
+              ; parent_subst
+              ; level
+              ; scope_id
+              }) ->
+          let%bind fn_id, arity, placement =
+            specialize_persistent_poly_fn
+              t
+              ctx
+              ~memo_ident
+              ~self
+              ~params
+              ~body
+              ~partials
+              ~made
+              ~scheme
+              ~captures
+              ~parent_subst
+              ~level
+              ~scope_id
+              ~instance_ty:head.ty
+          in
+          lower_call_known_fn
+            t
+            ctx
+            env
+            ~fn_id
+            ~arity
+            ~make_fn_val:(fun () ->
+              Ok
+                (Compiled.Expr.Make_closure
+                   { fn = fn_id
+                   ; placement
+                   ; env_layout = Slot.unit_layout
+                   ; captures = [||]
+                   }))
+            ~args
+            ~tail
+            ~loc
+        | Some
             ( Local _ | Capture _
             | Self_fn { has_captures = true; _ }
-            | Generic_value _ )
-        | None -> fallback_indirect ())
+            | Generic_value _ | Persistent_value _ | Persistent_poly_value _ )
+          -> fallback_indirect ()
+        | None ->
+          (match Hashtbl.find t.persistent ident with
+           | Some
+               (Poly_fn
+                 { ident = self
+                 ; params
+                 ; body
+                 ; partials
+                 ; made
+                 ; scheme
+                 ; captures
+                 ; parent_subst
+                 ; level
+                 }) ->
+             let%bind fn_id, arity, placement =
+               specialize_persistent_poly_fn
+                 t
+                 ctx
+                 ~memo_ident:ident
+                 ~self
+                 ~params
+                 ~body
+                 ~partials
+                 ~made
+                 ~scheme
+                 ~captures
+                 ~parent_subst
+                 ~level
+                 ~scope_id:0
+                 ~instance_ty:head.ty
+             in
+             lower_call_known_fn
+               t
+               ctx
+               env
+               ~fn_id
+               ~arity
+               ~make_fn_val:(fun () ->
+                 Ok
+                   (Compiled.Expr.Make_closure
+                      { fn = fn_id
+                      ; placement
+                      ; env_layout = Slot.unit_layout
+                      ; captures = [||]
+                      }))
+               ~args
+               ~tail
+               ~loc
+           | Some (Value _ | Poly_value _) | None -> fallback_indirect ()))
      | _ -> fallback_indirect ())
   | _ ->
     Or_error.error_s
@@ -1289,9 +1789,126 @@ and lower_var
        in
        Compiled.Expr.Make_closure
          { fn = fn_id; placement; env_layout; captures }
+     | Some (Persistent_value { persistent_ident; _ }) ->
+       specialize_persistent_value
+         t
+         ctx
+         ~persistent_ident
+         ~expr_ty:expr.ty
+         ~loc:expr.loc
+     | Some
+         (Persistent_poly_fn
+           { memo_ident
+           ; self
+           ; params
+           ; body
+           ; partials
+           ; made
+           ; scheme
+           ; captures
+           ; parent_subst
+           ; level
+           ; scope_id
+           }) ->
+       let%map fn_id, _arity, placement =
+         specialize_persistent_poly_fn
+           t
+           ctx
+           ~memo_ident
+           ~self
+           ~params
+           ~body
+           ~partials
+           ~made
+           ~scheme
+           ~captures
+           ~parent_subst
+           ~level
+           ~scope_id
+           ~instance_ty:expr.ty
+       in
+       Compiled.Expr.Make_closure
+         { fn = fn_id
+         ; placement
+         ; env_layout = Slot.unit_layout
+         ; captures = [||]
+         }
+     | Some
+         (Persistent_poly_value
+           { memo_ident; body; scheme; captures; parent_subst; level; scope_id })
+       ->
+       specialize_persistent_poly_value
+         t
+         ctx
+         ~memo_ident
+         ~body
+         ~scheme
+         ~captures
+         ~parent_subst
+         ~level
+         ~scope_id
+         ~instance_ty:expr.ty
+         ~loc:expr.loc
      | None ->
-       Or_error.error_s
-         [%message "Lower: unbound local ident" (ident : Typed.Ident.t)])
+       (match Hashtbl.find t.persistent ident with
+        | Some (Value _) ->
+          specialize_persistent_value
+            t
+            ctx
+            ~persistent_ident:ident
+            ~expr_ty:expr.ty
+            ~loc:expr.loc
+        | Some
+            (Poly_fn
+              { ident = self
+              ; params
+              ; body
+              ; partials
+              ; made
+              ; scheme
+              ; captures
+              ; parent_subst
+              ; level
+              }) ->
+          let%map fn_id, _arity, placement =
+            specialize_persistent_poly_fn
+              t
+              ctx
+              ~memo_ident:ident
+              ~self
+              ~params
+              ~body
+              ~partials
+              ~made
+              ~scheme
+              ~captures
+              ~parent_subst
+              ~level
+              ~scope_id:0
+              ~instance_ty:expr.ty
+          in
+          Compiled.Expr.Make_closure
+            { fn = fn_id
+            ; placement
+            ; env_layout = Slot.unit_layout
+            ; captures = [||]
+            }
+        | Some (Poly_value { body; scheme; captures; parent_subst; level }) ->
+          specialize_persistent_poly_value
+            t
+            ctx
+            ~memo_ident:ident
+            ~body
+            ~scheme
+            ~captures
+            ~parent_subst
+            ~level
+            ~scope_id:0
+            ~instance_ty:expr.ty
+            ~loc:expr.loc
+        | None ->
+          Or_error.error_s
+            [%message "Lower: unbound local ident" (ident : Typed.Ident.t)]))
   | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
     (match block_kind t expr with
      | Some `Pointer ->
@@ -1303,13 +1920,15 @@ and lower_var
      | None ->
        (match Hashtbl.find t.toplevels ident with
         | Some top ->
+          let instance_ty =
+            if Type.is_error expr.ty then None else Some expr.ty
+          in
           let%map gid =
             specialize_toplevel_global
               t
               ~parent_subst:ctx.subst
-              ~caller_scc:ctx.scc_id
               top
-              ~instance_ty:(Some expr.ty)
+              ~instance_ty
           in
           Compiled.Expr.Global { id = gid; loc = expr.loc }
         | None ->
@@ -1711,6 +2330,7 @@ and collect_quote_ref_idents
   Queue.to_list order
 
 and capture_quote_ident
+  t
   ~(env : Binding.t Typed.Ident.Map.t)
   ~(subst : Mono_type.Subst.t)
   ~visiting
@@ -1739,6 +2359,70 @@ and capture_quote_ident
     | Some (Known_fn { fn_id; ty; _ })
     | Some (Self_fn { fn_id; has_captures = false; ty; _ }) ->
       Some { Compiled.Quote_capture.ident; kind = Fn { fn_id; ty } }
+    | Some (Persistent_value { persistent_ident; _ }) ->
+      Some { Compiled.Quote_capture.ident; kind = Persistent persistent_ident }
+    | Some
+        (Persistent_poly_fn
+          { memo_ident
+          ; self
+          ; params
+          ; body
+          ; partials
+          ; made
+          ; scheme
+          ; captures
+          ; parent_subst
+          ; level
+          ; scope_id = _
+          }) ->
+      let persistent_ident =
+        if Hashtbl.mem t.persistent memo_ident
+        then memo_ident
+        else
+          register_synthetic_persistent
+            t
+            ~name:memo_ident.name
+            (Poly_fn
+               { ident = self
+               ; params
+               ; body
+               ; partials
+               ; made
+               ; scheme
+               ; captures
+               ; parent_subst =
+                   Mono_type.Subst.clear_unpinned_to_lower parent_subst
+               ; level
+               })
+      in
+      Some { Compiled.Quote_capture.ident; kind = Persistent persistent_ident }
+    | Some
+        (Persistent_poly_value
+          { memo_ident
+          ; body
+          ; scheme
+          ; captures
+          ; parent_subst
+          ; level
+          ; scope_id = _
+          }) ->
+      let persistent_ident =
+        if Hashtbl.mem t.persistent memo_ident
+        then memo_ident
+        else
+          register_synthetic_persistent
+            t
+            ~name:memo_ident.name
+            (Poly_value
+               { body
+               ; scheme
+               ; captures
+               ; parent_subst =
+                   Mono_type.Subst.clear_unpinned_to_lower parent_subst
+               ; level
+               })
+      in
+      Some { Compiled.Quote_capture.ident; kind = Persistent persistent_ident }
     | Some (Generic_fn gf) ->
       let bound = Typed.Ident.Set.of_list (gf.ident :: gf.params) in
       let ref_idents = collect_quote_ref_idents ~env ~bound gf.body in
@@ -1746,7 +2430,7 @@ and capture_quote_ident
       let captures =
         List.filter_map
           ref_idents
-          ~f:(capture_quote_ident ~env ~subst ~visiting)
+          ~f:(capture_quote_ident t ~env ~subst ~visiting)
         |> Array.of_list
       in
       Some
@@ -1759,7 +2443,7 @@ and capture_quote_ident
               ; made = gf.made
               ; scheme = gf.scheme
               ; captures
-              ; parent_subst = subst
+              ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
               }
         }
     | Some (Generic_value gv) ->
@@ -1769,7 +2453,7 @@ and capture_quote_ident
       let captures =
         List.filter_map
           ref_idents
-          ~f:(capture_quote_ident ~env ~subst ~visiting)
+          ~f:(capture_quote_ident t ~env ~subst ~visiting)
         |> Array.of_list
       in
       Some
@@ -1779,7 +2463,7 @@ and capture_quote_ident
               { body = gv.body
               ; scheme = gv.scheme
               ; captures
-              ; parent_subst = subst
+              ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
               }
         }
     | None -> None)
@@ -1793,6 +2477,7 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) body =
     then (
       match
         capture_quote_ident
+          t
           ~env
           ~subst:ctx.subst
           ~visiting:Typed.Ident.Set.empty
@@ -1845,6 +2530,7 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) body =
     ; splices = Queue.to_array splices
     ; captures = Queue.to_array captures
     ; placement
+    ; level = ctx.level
     }
 
 and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
@@ -1983,7 +2669,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
           ~partials:expr.made.partials
           ~subst:ctx.subst
           ~owner:let_owner
-          ~scc_id:ctx.scc_id
+          ~level:ctx.level
           ~env:child_env
           ~env_layout
       in
@@ -2081,7 +2767,6 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             specialize_toplevel_global
               t
               ~parent_subst:ctx.subst
-              ~caller_scc:ctx.scc_id
               top
               ~instance_ty:None
           in
@@ -2112,7 +2797,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         ~partials:expr.made.partials
         ~subst:ctx.subst
         ~owner:ctx.owner
-        ~scc_id:ctx.scc_id
+        ~level:ctx.level
         ~env:child_env
         ~env_layout
     in
@@ -2497,12 +3182,11 @@ let specialize_toplevel t ~ident ?ty () =
       specialize_toplevel_global
         t
         ~parent_subst:Mono_type.Subst.empty
-        ~caller_scc:None
         top
         ~instance_ty:ty)
 ;;
 
-let compile_expr t ?(bindings = []) (expr : Typed.Expr.t) =
+let compile_expr t ?(bindings = []) ?(level = 0) (expr : Typed.Expr.t) =
   with_transaction t ~f:(fun () ->
     let builder = Frame_layout.Builder.create () in
     let%bind bound_pairs =
@@ -2524,10 +3208,10 @@ let compile_expr t ?(bindings = []) (expr : Typed.Expr.t) =
     in
     let ctx : Frame_ctx.t =
       { builder
-      ; subst = Mono_type.Subst.empty
+      ; subst = Mono_type.Subst.empty_global
       ; owner = None
-      ; scc_id = None
       ; scope_id = alloc_scope_id t
+      ; level
       }
     in
     let%bind body = lower_expr t ctx env expr ~tail:false in

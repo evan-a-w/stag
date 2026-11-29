@@ -62,6 +62,17 @@ val snapshot : t -> Runtime_objects.Value_snapshot.t
 
 val to_string_for_message : t -> string
 
+(** Formats a value directly from [(src_s, src_p)] (including region-allocated
+    [Data_stack] values) for runtime error messages, capped at 1000 characters. *)
+val to_string_for_message_mem
+  :  state:Runtime_state.t
+  -> runtime_types:Runtime_types.t
+  -> ty:Type.ty
+  -> layout:Layout.t
+  -> src_s:Memory.Addr.t
+  -> src_p:Memory.Addr.t
+  -> string
+
 (** Layout-guided copy from GC-rooted [(src_s, src_p)] at [src_ty]/[src_layout]
     into GC-rooted [(dst_s, dst_p)] at [dst_ty]/[dst_layout]. Copies directly
     when both types have equal [Mono_type.Key.t]; otherwise walks both types and

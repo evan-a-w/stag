@@ -1407,11 +1407,15 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
         [ id1, Runtime_objects.Persistent_entry.Value s1
         ; ( id2
           , Poly_fn
-              { args = []
+              { ident = id2
+              ; params = []
               ; body = dummy_expr
+              ; partials = []
+              ; made = None
               ; scheme = Type.unit
               ; captures = [ id_cap, Value s2 ]
               ; parent_subst = Mono_type.Subst.empty
+              ; level = 0
               } )
         ; ( id3
           , Poly_value
@@ -1419,6 +1423,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
               ; scheme = Type.unit
               ; captures = [ id_cap, Value s3 ]
               ; parent_subst = Mono_type.Subst.empty
+              ; level = 0
               } )
         ]
     in
@@ -2578,11 +2583,15 @@ type node = { tag : int; next : option[ptr[node]] }
                 , Runtime_objects.Persistent_entry.Value str_snap )
               ; ( { name = "f"; stamp = 2 }
                 , Poly_fn
-                    { args = []
+                    { ident = { name = "f"; stamp = 2 }
+                    ; params = []
                     ; body = dummy_expr
+                    ; partials = []
+                    ; made = None
                     ; scheme = Type.int
                     ; captures = []
                     ; parent_subst = Mono_type.Subst.empty
+                    ; level = 0
                     } )
               ; ( { name = "p"; stamp = 3 }
                 , Poly_value
@@ -2590,6 +2599,7 @@ type node = { tag : int; next : option[ptr[node]] }
                     ; scheme = Type.int
                     ; captures = []
                     ; parent_subst = Mono_type.Subst.empty
+                    ; level = 0
                     } )
               ]
           in

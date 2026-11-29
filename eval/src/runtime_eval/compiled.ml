@@ -127,6 +127,7 @@ module Quote_capture = struct
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
         }
+    | Persistent of Typed.Ident.t
   [@@deriving sexp_of]
 
   module Kind = struct
@@ -157,6 +158,7 @@ module Quote_capture = struct
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
           }
+      | Persistent of Typed.Ident.t
     [@@deriving sexp_of]
   end
 end
@@ -400,6 +402,7 @@ module Expr = struct
         ; splices : (t * Slot.t) array
         ; captures : Quote_capture.t array
         ; placement : Placement.t
+        ; level : int
         }
     | Type_val of Syntax.Type_expr.t
     | Expect of string Located.t
@@ -442,8 +445,10 @@ module Global = struct
           { init : Expr.t
           ; frame : Frame_layout.t
           ; mutable_ : bool
+          ; loc : Loc.t
           }
       | Function of Fn_id.t
+      | Persistent of Typed.Ident.t
     [@@deriving sexp_of]
   end
 

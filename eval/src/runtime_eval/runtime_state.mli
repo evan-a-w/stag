@@ -8,7 +8,8 @@ type t
 val create : ?heap_config:Heap.Config.t -> ?gc_config:Gc.Config.t -> unit -> t
 
 (** Frees all off-heap memory (heap, stacks, static data, root table, GC mark
-    stack). Using [t] afterwards raises. *)
+    stack). Idempotent; also registered as an OCaml finaliser. Using [t]
+    afterwards raises. *)
 val destroy : t -> unit
 
 val heap : t -> Heap.t
@@ -45,6 +46,10 @@ val alloc_closure_block
   -> fn_id:Compiled.Fn_id.t
   -> env_layout:Layout.t
   -> Memory.Addr.t
+
+(** Allocates an immortal captureless closure block in [Static_data] storing
+    [fn_id] in word 0. *)
+val alloc_immortal_closure_block : t -> fn_id:Compiled.Fn_id.t -> Memory.Addr.t
 
 val alloc_partial_block
   :  t

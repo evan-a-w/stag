@@ -17,6 +17,23 @@ type t =
   ; mutable destroyed : bool
   }
 
+let destroy t =
+  if not t.destroyed
+  then (
+    t.destroyed <- true;
+    Root_table.drain_deferred t.root_table;
+    List.iter t.allocated_globals ~f:(Static_data.remove_global t.globals);
+    t.allocated_globals <- [];
+    Hashtbl.clear t.static_strings;
+    Gc.destroy t.gc;
+    Root_table.destroy t.root_table;
+    Scalar_stack.destroy t.scalar_stack;
+    Shadow_stack.destroy t.shadow_stack;
+    Data_stack.destroy t.data_stack;
+    Static_data.destroy t.static_data;
+    Heap.destroy t.heap)
+;;
+
 let create
   ?(heap_config = Heap.Config.default)
   ?(gc_config = Gc.Config.default)
@@ -41,36 +58,24 @@ let create
       ~data_stack
       ~static:static_data
   in
-  { heap
-  ; data_stack
-  ; shadow_stack
-  ; scalar_stack
-  ; static_data
-  ; globals
-  ; root_table
-  ; gc
-  ; exn_table = Runtime_objects.Exn_table.create ()
-  ; partial_table = Runtime_objects.Partial_table.create ()
-  ; static_strings = String.Table.create ()
-  ; allocated_globals = []
-  ; destroyed = false
-  }
-;;
-
-let destroy t =
-  if t.destroyed then raise_s [%message "Runtime_state.destroy: destroyed"];
-  t.destroyed <- true;
-  Root_table.drain_deferred t.root_table;
-  List.iter t.allocated_globals ~f:(Static_data.remove_global t.globals);
-  t.allocated_globals <- [];
-  Hashtbl.clear t.static_strings;
-  Gc.destroy t.gc;
-  Root_table.destroy t.root_table;
-  Scalar_stack.destroy t.scalar_stack;
-  Shadow_stack.destroy t.shadow_stack;
-  Data_stack.destroy t.data_stack;
-  Static_data.destroy t.static_data;
-  Heap.destroy t.heap
+  let t =
+    { heap
+    ; data_stack
+    ; shadow_stack
+    ; scalar_stack
+    ; static_data
+    ; globals
+    ; root_table
+    ; gc
+    ; exn_table = Runtime_objects.Exn_table.create ()
+    ; partial_table = Runtime_objects.Partial_table.create ()
+    ; static_strings = String.Table.create ()
+    ; allocated_globals = []
+    ; destroyed = false
+    }
+  in
+  Stdlib.Gc.finalise destroy t;
+  t
 ;;
 
 let heap t = t.heap
@@ -123,6 +128,13 @@ let alloc_closure_block t ~placement ~fn_id ~env_layout =
     Header.scanned ~size_words:(scalar_words + ptr_words) ~scalar_words Unmarked
   in
   let addr = alloc_with_header t ~placement header in
+  Memory.store_64 addr (Int64_u.of_int (Compiled.Fn_id.to_int fn_id));
+  addr
+;;
+
+let alloc_immortal_closure_block t ~fn_id =
+  let header = Header.scanned ~size_words:1 ~scalar_words:1 Immortal in
+  let addr = Static_data.alloc t.static_data header in
   Memory.store_64 addr (Int64_u.of_int (Compiled.Fn_id.to_int fn_id));
   addr
 ;;
@@ -213,8 +225,14 @@ let alloc_global t layout =
 ;;
 
 let register_root t ptrs = Root_table.register t.root_table ptrs
-let unregister_root t id = Root_table.unregister t.root_table id
-let defer_unregister_root t id = Root_table.defer_unregister t.root_table id
+
+let unregister_root t id =
+  if not t.destroyed then Root_table.unregister t.root_table id
+;;
+
+let defer_unregister_root t id =
+  if not t.destroyed then Root_table.defer_unregister t.root_table id
+;;
 
 let with_temp_value t layout ~f =
   let mark = Scalar_stack.enter t.scalar_stack in

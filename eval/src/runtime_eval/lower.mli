@@ -11,6 +11,17 @@ val add_type_decl : t -> name:string -> decl:Signature.Type_decl.t -> unit
 val add_ident_info : t -> ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
 val add_scc : t -> Typed.Scc.t -> allocations:Typed.Allocation.t list -> unit
 
+val add_persistent
+  :  t
+  -> ident:Typed.Ident.t
+  -> entry:Runtime_objects.Persistent_entry.t
+  -> unit
+
+val persistent_entry
+  :  t
+  -> Typed.Ident.t
+  -> Runtime_objects.Persistent_entry.t option
+
 (** Specializes the toplevel [ident] at [ty] (or its least/default instantiation
     if [ty] is omitted), returning its memoized [Compiled.Global_id.t]. *)
 val specialize_toplevel
@@ -21,10 +32,12 @@ val specialize_toplevel
   -> Compiled.Global_id.t Or_error.t
 
 (** Compiles a standalone expression (eg. an expect test, benchmark body, or
-    compile-time splice) with optional pre-bound locals. *)
+    compile-time splice) with optional pre-bound locals and stage [level]
+    (default [0]). *)
 val compile_expr
   :  t
   -> ?bindings:(Typed.Ident.t * Type.ty) list
+  -> ?level:int
   -> Typed.Expr.t
   -> Compiled.Expr_unit.t Or_error.t
 

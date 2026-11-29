@@ -635,6 +635,18 @@ let to_string_hum ?max_length t =
 ;;
 
 let to_string_for_message t = to_string_hum ~max_length:1000 t
+
+let to_string_for_message_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p =
+  to_string_hum_mem
+    ~max_length:(Some 1000)
+    ~state
+    ~runtime_types
+    ~ty
+    ~layout
+    ~src_s
+    ~src_p
+;;
+
 let reencode = Value_reencode.reencode
 
 let write_as t ~dst_ty ~dst_layout ~dst_s ~dst_p =
