@@ -740,6 +740,7 @@ module Alloc = struct
       match (kind : Typed.Allocation.Kind.t) with
       | Box -> "the box is made"
       | Pointer -> "the pointer is made"
+      | Array -> "the array is made"
       | Partial_application -> "the partial application is made"
       | Closure | Code | Cell -> "it is allocated"
     in
@@ -1160,6 +1161,86 @@ let store ctx expected ~loc ~target ~value =
   target, value
 ;;
 
+let array_literal ctx expected ~loc ~elem_ty ~items =
+  let res = Ctx.fresh ctx in
+  let made_reason = reason ~loc "the array is made" in
+  Mode.Error.ok_exn
+    (Result.all_unit
+       [ Mode.Var.at_least res Stage Nonportable made_reason
+       ; Mode.Var.at_least res Provenance Gc made_reason
+       ]);
+  let items =
+    List.map items ~f:(fun check ->
+      let sub = Expected.fresh ctx in
+      let (item : Typed.Expr.t) = check sub in
+      evaluated ctx expected sub.mode ~loc ~why:"it is stored in an array";
+      locality_at_most
+        ~report_loc:loc
+        ctx
+        sub.mode
+        ~ty:elem_ty
+        Global
+        ~loc:item.loc
+        ~why:"it is stored in an array, which may outlive any region";
+      fits
+        ~ty:elem_ty
+        ctx
+        sub.mode
+        (Modality.of_cell Mode_arg.gc)
+        ~loc:item.loc
+        ~why:"it is stored in an array, which holds only gc values";
+      item)
+  in
+  let made = Alloc.pointer ctx expected ~loc ~kind:Array res in
+  items, made
+;;
+
+let array_index ctx expected ~loc ~elem_ty ~arr ~idx =
+  let arr, arr_mode = evaluate ctx expected ~loc ~why:"it is indexed" arr in
+  let idx, (_ : Mode.Var.t) =
+    evaluate ctx expected ~loc ~why:"it indexes an array" idx
+  in
+  let elem_mode =
+    read
+      ctx
+      arr_mode
+      (Modality.of_cell Mode_arg.gc)
+      ~loc
+      ~why:"it is read from an array"
+  in
+  joins ~ty:elem_ty ctx expected elem_mode ~loc ~why:"it is read from an array";
+  arr, idx
+;;
+
+let array_index_set ctx expected ~loc ~arr ~idx ~elem_ty ~value =
+  let arr, (_ : Mode.Var.t) =
+    evaluate ctx expected ~loc ~why:"it is indexed for assignment" arr
+  in
+  let idx, (_ : Mode.Var.t) =
+    evaluate ctx expected ~loc ~why:"it indexes an array" idx
+  in
+  let sub = Expected.fresh ctx in
+  let (value : Typed.Expr.t) = value sub in
+  evaluated ctx expected sub.mode ~loc ~why:"it is stored in an array";
+  runs ctx expected Nonportable ~loc ~why:"it mutates an array";
+  locality_at_most
+    ~report_loc:loc
+    ctx
+    sub.mode
+    ~ty:elem_ty
+    Global
+    ~loc:value.loc
+    ~why:"it is stored in an array, which may outlive any region";
+  fits
+    ~ty:elem_ty
+    ctx
+    sub.mode
+    (Modality.of_cell Mode_arg.gc)
+    ~loc:value.loc
+    ~why:"it is stored in an array, which holds only gc values";
+  arr, idx, value
+;;
+
 let use
   ?(embedding = fun add -> add ())
   ctx
@@ -1431,6 +1512,106 @@ let box_make ctx =
   |> Result.iter_error ~f:(fun error ->
     raise_s [%message "Box.make" (error : Mode.Error.t)]);
   arg, res
+;;
+
+let array_alloc_result ctx ~why =
+  let res = Ctx.fresh ctx in
+  let made = Mode.Reason.create why in
+  Result.all_unit
+    [ Mode.Var.at_least res Stage Nonportable made
+    ; Mode.Var.at_least res Provenance Gc made
+    ]
+  |> Result.iter_error ~f:(fun error ->
+    raise_s [%message "array_alloc_result" (error : Mode.Error.t)]);
+  res
+;;
+
+let array_partial ctx ~held =
+  let partial = Ctx.fresh ctx in
+  let made =
+    Mode.Reason.create "a partial application is allocated at run time"
+  in
+  let held_reason = Mode.Reason.create "a partial application holds it" in
+  Result.all_unit
+    (Mode.Var.at_least partial Stage Portable made
+     :: Mode.Var.allocated partial made
+     :: List.map held ~f:(fun mode -> Mode.Var.submode mode partial held_reason)
+    )
+  |> Result.iter_error ~f:(fun error ->
+    raise_s [%message "array_partial" (error : Mode.Error.t)]);
+  partial
+;;
+
+let array_local_arg ctx = Ctx.fresh ctx
+
+let local_side : Arrow_modes.Side.t =
+  Fixed { Arrow_modes.default_const with locality = Local }
+;;
+
+let array_arg_side : Arrow_modes.Side.t =
+  Fixed
+    { Arrow_modes.default_const with locality = Local; provenance = External }
+;;
+
+let global_side : Arrow_modes.Side.t = Fixed Arrow_modes.default_const
+
+let array_local_arrow ~res : Arrow_modes.t =
+  { arg = array_arg_side; res; curry = Arrow_modes.default_curry }
+;;
+
+let array_length _ctx = array_local_arrow ~res:global_side
+let array_pop _ctx = array_local_arrow ~res:global_side
+let array_clear _ctx = array_local_arrow ~res:global_side
+
+let array_copy ctx =
+  let res = array_alloc_result ctx ~why:"Array.copy allocates it at run time" in
+  array_local_arrow ~res:(Var res)
+;;
+
+let array_get ctx =
+  let arr = array_local_arg ctx in
+  let partial = array_partial ctx ~held:[ arr ] in
+  [ { Arrow_modes.arg = Var arr
+    ; res = Var partial
+    ; curry = Arrow_modes.default_curry
+    }
+  ; { arg = local_side; res = global_side; curry = Arrow_modes.default_curry }
+  ]
+;;
+
+let array_set ctx =
+  let arr = array_local_arg ctx in
+  let p1 = array_partial ctx ~held:[ arr ] in
+  let p2 = array_partial ctx ~held:[ p1 ] in
+  [ { Arrow_modes.arg = Var arr
+    ; res = Var p1
+    ; curry = Arrow_modes.default_curry
+    }
+  ; { arg = local_side; res = Var p2; curry = Arrow_modes.default_curry }
+  ; { arg = global_side; res = global_side; curry = Arrow_modes.default_curry }
+  ]
+;;
+
+let array_push ctx =
+  let arr = array_local_arg ctx in
+  let partial = array_partial ctx ~held:[ arr ] in
+  [ { Arrow_modes.arg = Var arr
+    ; res = Var partial
+    ; curry = Arrow_modes.default_curry
+    }
+  ; { arg = global_side; res = global_side; curry = Arrow_modes.default_curry }
+  ]
+;;
+
+let array_make ctx =
+  let partial = array_partial ctx ~held:[] in
+  let res = array_alloc_result ctx ~why:"Array.make allocates it at run time" in
+  [ { Arrow_modes.arg = local_side
+    ; res = Var partial
+    ; curry = Arrow_modes.default_curry
+    }
+  ; { arg = global_side; res = Var res; curry = Arrow_modes.default_curry }
+  ]
 ;;
 
 let prim ctx ~args =

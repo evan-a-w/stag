@@ -40,6 +40,9 @@ let value_allocation scope (var : Typed.Var_ref.t)
     (match intrinsic_of scope var with
      | Some Box_make -> Some Box
      | Some Ptr_make -> Some Pointer
+     | Some Array_copy -> Some Array
+     | Some intrinsic when Intrinsic.arity intrinsic > 1 ->
+       Some Partial_application
      | Some _ | None -> None)
 ;;
 
@@ -48,6 +51,26 @@ let rec prim_head (expr : Typed.Expr.t) =
   | Var (Prim prim) -> Some (prim, expr, 0)
   | App (f, _) ->
     Option.map (prim_head f) ~f:(fun (prim, head, args) -> prim, head, args + 1)
+  | _ -> None
+;;
+
+let rec intrinsic_head scope (expr : Typed.Expr.t) =
+  match expr.desc with
+  | Var var ->
+    Option.map (intrinsic_of scope var) ~f:(fun intrinsic -> intrinsic, expr, 0)
+  | App (f, _) ->
+    Option.map (intrinsic_head scope f) ~f:(fun (intrinsic, head, args) ->
+      intrinsic, head, args + 1)
+  | _ -> None
+;;
+
+let intrinsic_result_allocation (intrinsic : Intrinsic.t)
+  : Typed.Allocation.Kind.t option
+  =
+  match intrinsic with
+  | Box_make -> Some Box
+  | Ptr_make -> Some Pointer
+  | Array_make | Array_copy -> Some Array
   | _ -> None
 ;;
 
@@ -72,12 +95,16 @@ let value_sites ?(alias = false) (scope : Scope.t) (expr : Typed.Expr.t) =
     (match value_allocation scope var with
      | None -> expr
      | Some kind ->
+       let is_intrinsic_alias =
+         alias && Option.is_some (intrinsic_of scope var)
+       in
        let held =
          match kind, Type.canonical_ty expr.ty with
-         | Box, TArrow (arg_ty, _, { arg; _ })
-           when not (alias && Option.is_some (intrinsic_of scope var)) ->
+         | Box, TArrow (arg_ty, _, { arg; _ }) when not is_intrinsic_alias ->
            [ arg, Some arg_ty ]
-         | Partial_application, ty ->
+         | Array, TArrow (_, _, { res; _ }) when not is_intrinsic_alias ->
+           [ res, None ]
+         | Partial_application, ty when not is_intrinsic_alias ->
            let rec partials ty =
              match Type.canonical_ty ty with
              | TArrow (_, res, { res = partial; _ }) ->
@@ -125,6 +152,55 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) =
       ( contents
       , Type.box contents
       , { arg = Var arg; res = Var res; curry = Arrow_modes.default_curry } )
+  | Array_length ->
+    let elem = Scope.fresh_ty t scope in
+    Type.TArrow
+      (Type.array elem, Type.int, Mode_rules.array_length (Scope.modes scope))
+  | Array_pop ->
+    let elem = Scope.fresh_ty t scope in
+    let option_elem =
+      Type.TCon (Prelude_path.canonical "option", [ ATy elem ])
+    in
+    Type.TArrow
+      (Type.array elem, option_elem, Mode_rules.array_pop (Scope.modes scope))
+  | Array_clear ->
+    let elem = Scope.fresh_ty t scope in
+    Type.TArrow
+      (Type.array elem, Type.unit, Mode_rules.array_clear (Scope.modes scope))
+  | Array_copy ->
+    let elem = Scope.fresh_ty t scope in
+    Type.TArrow
+      ( Type.array elem
+      , Type.array elem
+      , Mode_rules.array_copy (Scope.modes scope) )
+  | Array_get ->
+    let elem = Scope.fresh_ty t scope in
+    List.fold_right2_exn
+      [ Type.array elem; Type.int ]
+      (Mode_rules.array_get (Scope.modes scope))
+      ~init:elem
+      ~f:(fun arg modes res -> Type.TArrow (arg, res, modes))
+  | Array_set ->
+    let elem = Scope.fresh_ty t scope in
+    List.fold_right2_exn
+      [ Type.array elem; Type.int; elem ]
+      (Mode_rules.array_set (Scope.modes scope))
+      ~init:Type.unit
+      ~f:(fun arg modes res -> Type.TArrow (arg, res, modes))
+  | Array_push ->
+    let elem = Scope.fresh_ty t scope in
+    List.fold_right2_exn
+      [ Type.array elem; elem ]
+      (Mode_rules.array_push (Scope.modes scope))
+      ~init:Type.unit
+      ~f:(fun arg modes res -> Type.TArrow (arg, res, modes))
+  | Array_make ->
+    let elem = Scope.fresh_ty t scope in
+    List.fold_right2_exn
+      [ Type.int; elem ]
+      (Mode_rules.array_make (Scope.modes scope))
+      ~init:(Type.array elem)
+      ~f:(fun arg modes res -> Type.TArrow (arg, res, modes))
   | _ ->
     Intrinsic.ty
       intrinsic

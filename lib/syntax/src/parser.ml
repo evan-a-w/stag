@@ -646,7 +646,7 @@ and type_atom t : Type_expr.t =
   | Lbrace ->
     let row = record_row t in
     since t start (Type_expr.Record row)
-  | Lbracket -> variant t
+  | Lbracket | Lbracket_bar -> variant t
   | Less ->
     advance t;
     let inner = type_expr t in
@@ -741,9 +741,20 @@ and row t ~entry_label ~what : Type_expr.row =
 (** [[`A of t | `B; ..'r]]. *)
 and variant t : Type_expr.t =
   let start = loc t in
-  expect t Lbracket;
-  let leading_bar = is t Bar in
-  if leading_bar then advance t;
+  let leading_bar =
+    match peek t with
+    | Lbracket_bar ->
+      advance t;
+      true
+    | Lbracket ->
+      advance t;
+      let bar = is t Bar in
+      if bar then advance t;
+      bar
+    | _ ->
+      expect t Lbracket;
+      false
+  in
   let tail () : Type_expr.row =
     match peek t with
     | Dotdot -> row_tail t
@@ -801,6 +812,7 @@ let starts_pattern_atom : Token.t -> bool = function
   | False
   | Lparen
   | Lbracket
+  | Lbracket_bar
   | Lbrace -> true
   | _ -> false
 ;;
@@ -922,7 +934,30 @@ and pattern_atom t : Pattern.t =
   | Lbracket ->
     let items, close = list_items t ~item:pattern in
     List_literal.pattern ~items ~close
+  | Lbracket_bar -> array_pattern t
   | _ -> expected t "a pattern"
+
+and array_pattern t : Pattern.t =
+  let start = loc t in
+  expect t Lbracket_bar;
+  let rec loop acc =
+    match peek t with
+    | Bar_rbracket -> List.rev acc, false
+    | Dotdot ->
+      advance t;
+      if is t Semi then advance t;
+      List.rev acc, true
+    | _ ->
+      let acc = pattern t :: acc in
+      if is t Semi
+      then (
+        advance t;
+        loop acc)
+      else List.rev acc, false
+  in
+  let items, open_ = loop [] in
+  close t Bar_rbracket ~opener:Lbracket_bar ~open_loc:start;
+  since t start (Pattern.Array { items; open_ })
 
 and record_pattern t : Pattern.t =
   let start = loc t in
@@ -990,6 +1025,7 @@ let starts_atom : Token.t -> bool = function
   | False
   | Lparen
   | Lbracket
+  | Lbracket_bar
   | Lbrace
   | Quote_open
   | Expect_open
@@ -1230,6 +1266,7 @@ and store_target (target : Expr.t) : Expr.t -> Expr.desc =
   match target.txt with
   | Var (path, annot) when Annot.is_none annot ->
     fun value -> Assign (located ~loc:target.loc path, value)
+  | Index (arr, idx) -> fun value -> Index_set (arr, idx, value)
   | (Deref _ | Field _ | Poly_field _) when under_deref target ->
     fun value -> Store (target, value)
   | Field _ | Poly_field _ ->
@@ -1269,7 +1306,8 @@ and fun_ t ~seq : Expr.t =
     | True
     | False
     | Lbrace
-    | Lbracket -> fail (loc t) pattern_parameter
+    | Lbracket
+    | Lbracket_bar -> fail (loc t) pattern_parameter
     | _ -> expected t "a parameter");
   expect t Arrow;
   let body = expr t ~seq in
@@ -1480,6 +1518,12 @@ and postfix t : Expr.t =
     | Dot_star ->
       advance t;
       loop (expr_since t e.loc (Deref e))
+    | Dot_lbracket ->
+      let open_loc = loc t in
+      advance t;
+      let index = expr t in
+      close t Rbracket ~opener:Dot_lbracket ~open_loc;
+      loop (expr_since t e.loc (Index (e, index)))
     | Dot ->
       advance t;
       (match peek t with
@@ -1554,6 +1598,16 @@ and atom t : Expr.t =
   | Lbracket ->
     let items, close = list_items t ~item:entry_value in
     List_literal.expr ~items ~close
+  | Lbracket_bar ->
+    let items =
+      delimited
+        t
+        ~opener:Lbracket_bar
+        ~close:Bar_rbracket
+        ~sep:Semi
+        ~item:entry_value
+    in
+    expr_since t start (Array items)
   | Quote_open ->
     advance t;
     let e = expr t in
@@ -1876,7 +1930,8 @@ let next_toplevel t ~from ~col =
 
 let closer : Token.t -> Token.t option = function
   | Lparen -> Some Rparen
-  | Lbracket | Expect_open -> Some Rbracket
+  | Lbracket | Expect_open | Dot_lbracket -> Some Rbracket
+  | Lbracket_bar -> Some Bar_rbracket
   | Lbrace | Dot_lbrace -> Some Rbrace
   | Quote_open -> Some Quote_close
   | Struct -> Some End
@@ -1895,7 +1950,14 @@ let unclosed t ~start ~stop =
       let ({ token; loc } : Lexer.Located.t) = t.tokens.(i) in
       match closer token, token with
       | Some closer, _ -> go (i + 1) ((token, loc, closer) :: open_)
-      | None, (Rparen | Rbracket | Rbrace | Quote_close | End | End_inline) ->
+      | ( None
+        , ( Rparen
+          | Rbracket
+          | Bar_rbracket
+          | Rbrace
+          | Quote_close
+          | End
+          | End_inline ) ) ->
         go (i + 1) (List.tl open_ |> Option.value ~default:[])
       | None, _ -> go (i + 1) open_)
   in

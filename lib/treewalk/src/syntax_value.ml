@@ -628,6 +628,12 @@ module Of_value = struct
          | "Var", 1 -> Var (arg 0 (ident Lower))
          | "Lit", 1 -> Lit (arg 0 lit)
          | "Tuple", 1 -> Tuple (arg 0 (components ~min:2 (pattern ~loc)))
+         | "Array", 1 ->
+           arg 0 (fun record : Pattern.desc ->
+             Array
+               { items = field "items" (list (pattern ~loc)) record
+               ; open_ = field "open_" bool record
+               })
          | "Deref", 1 -> Deref (arg 0 (pattern ~loc))
          | "Construct", 2 ->
            Construct (arg 0 (decl_path Upper ~loc), arg 1 (list (pattern ~loc)))
@@ -712,6 +718,10 @@ module Of_value = struct
                })
          | "Quote", 1 -> Quote (arg 0 (expr ~loc))
          | "Tuple", 1 -> Tuple (arg 0 (components ~min:2 (expr ~loc)))
+         | "Array", 1 -> Array (arg 0 (list (expr ~loc)))
+         | "Index", 2 -> Index (arg 0 (expr ~loc), arg 1 (expr ~loc))
+         | "Index_set", 3 ->
+           Index_set (arg 0 (expr ~loc), arg 1 (expr ~loc), arg 2 (expr ~loc))
          | "Deref", 1 -> Deref (arg 0 (expr ~loc))
          | "Construct", 2 ->
            Construct (arg 0 (decl_path Upper ~loc), arg 1 (list (expr ~loc)))

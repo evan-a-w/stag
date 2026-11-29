@@ -494,9 +494,96 @@ let block_kind t (expr : Typed.Expr.t) =
     (match Hashtbl.find t.sites id with
      | Some { kind = Box; _ } -> Some `Box
      | Some { kind = Pointer; _ } -> Some `Pointer
-     | Some { kind = Closure | Partial_application | Code | Cell; _ } | None ->
-       None)
+     | Some { kind = Closure | Partial_application | Code | Array | Cell; _ }
+     | None -> None)
   | None -> None
+;;
+
+let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
+  let rec go seen (expr : Typed.Expr.t) =
+    match expr.desc with
+    | Var (Intrinsic intrinsic) -> Some intrinsic
+    | Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
+      when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
+      (match Hashtbl.find t.toplevels ident with
+       | Some { kind = Value; body; _ } -> go (ident :: seen) body
+       | Some _ | None -> None)
+    | _ -> None
+  in
+  go [] expr
+;;
+
+let expand_ty t subst ty =
+  let concrete = Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) ty in
+  Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) concrete
+;;
+
+let array_elem_ty t subst ty =
+  let expanded = expand_ty t subst ty in
+  match Type.of_array expanded with
+  | Some elem -> Ok elem
+  | None ->
+    Or_error.error_s
+      [%message
+        "Lower: expected array type" ~ty:(Type.to_string_hum expanded : string)]
+;;
+
+let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
+  let unwrap_arrow ty =
+    match expand_ty t subst ty with
+    | Type.TArrow (arg, res, _) -> Ok (arg, res)
+    | other ->
+      Or_error.error_s
+        [%message
+          "Lower: expected function type for array intrinsic"
+            (intrinsic : Intrinsic.t)
+            ~ty:(Type.to_string_hum other : string)]
+  in
+  let elem_info elem_ty =
+    let%map _, elem_layout = layout_of_ty t subst elem_ty in
+    Some { Compiled.Array_info.elem_layout; pop_plan = None }
+  in
+  match intrinsic with
+  | Array_get | Array_set | Array_push | Array_clear | Array_copy ->
+    let%bind arr_ty, _ = unwrap_arrow fn_ty in
+    let%bind elem_ty = array_elem_ty t subst arr_ty in
+    elem_info elem_ty
+  | Array_make ->
+    let%bind _, rest = unwrap_arrow fn_ty in
+    let%bind elem_ty, _ = unwrap_arrow rest in
+    elem_info elem_ty
+  | Array_pop ->
+    let%bind arr_ty, opt_ty = unwrap_arrow fn_ty in
+    let%bind elem_ty = array_elem_ty t subst arr_ty in
+    let%bind _, elem_layout = layout_of_ty t subst elem_ty in
+    let%map _, option_layout = layout_of_ty t subst opt_ty in
+    let none_plan = Layout.write_plan option_layout [] ~case:0 in
+    let some_plan =
+      if Layout.inhabited elem_layout
+      then
+        Some
+          ( Layout.write_plan option_layout [] ~case:1
+          , Layout.place option_layout [ Case 1; Field 0 ] )
+      else None
+    in
+    Some
+      { Compiled.Array_info.elem_layout
+      ; pop_plan = Some { none_plan; some_plan }
+      }
+  | Type_expr
+  | Type_ref_name
+  | Type_ref_path
+  | Constructor_ref_name
+  | Field_ref_name
+  | Type_decl
+  | Value_ref_name
+  | Erase
+  | Raise
+  | Exit
+  | Ptr_make
+  | Box_make
+  | Assume_global
+  | Array_length -> Ok None
 ;;
 
 let is_block_app t (expr : Typed.Expr.t) =
@@ -1447,7 +1534,8 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
          in
          lower_chain_indirect t ctx env ~init:inner ~rest_args:rest ~tail ~loc)
        else fallback_indirect ()
-     | Var (Intrinsic intrinsic) ->
+     | _ when Option.is_some (resolve_intrinsic t head) ->
+       let intrinsic = Option.value_exn (resolve_intrinsic t head) in
        (match intrinsic, args with
         | Assume_global, arg :: rest ->
           if List.is_empty rest
@@ -1455,17 +1543,38 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           else (
             let%bind init = lower_expr t ctx env arg ~tail:false in
             lower_chain_indirect t ctx env ~init ~rest_args:rest ~tail ~loc)
-        | _, arg :: rest ->
-          let%bind _, arg_layout = layout_of_ty t ctx.subst arg.ty in
-          let arg_slot = Frame_layout.Builder.alloc ctx.builder arg_layout in
-          let%bind arg = lower_expr t ctx env arg ~tail:false in
-          let call =
-            Compiled.Expr.Intrinsic_call { intrinsic; arg; arg_slot; loc }
+        | _, _ :: _ ->
+          let arity = Intrinsic.arity intrinsic in
+          let given = List.length args in
+          let%bind array_info =
+            array_info_of_intrinsic t ctx.subst intrinsic head.ty
           in
-          if List.is_empty rest
-          then Ok call
-          else
-            lower_chain_indirect t ctx env ~init:call ~rest_args:rest ~tail ~loc
+          let placement = placement_of_made t ctx.subst expr.made.made in
+          if given = arity
+          then (
+            let%map args, arg_slots = lower_args t ctx env args in
+            Compiled.Expr.Intrinsic_call
+              { intrinsic; args; arg_slots; array_info; placement; loc })
+          else if given < arity
+          then (
+            let%map args, arg_slots = lower_args t ctx env args in
+            Compiled.Expr.Intrinsic_partial
+              { intrinsic; args; arg_slots; array_info; placement; loc })
+          else (
+            let first = List.take args arity in
+            let rest = List.drop args arity in
+            let%bind first_args, first_slots = lower_args t ctx env first in
+            let call =
+              Compiled.Expr.Intrinsic_call
+                { intrinsic
+                ; args = first_args
+                ; arg_slots = first_slots
+                ; array_info
+                ; placement
+                ; loc
+                }
+            in
+            lower_chain_indirect t ctx env ~init:call ~rest_args:rest ~tail ~loc)
         | _, [] -> lower_expr t ctx env head ~tail)
      | Var (Bound (Toplevel ident) | Persistent (Toplevel ident)) ->
        (match Hashtbl.find t.toplevels ident with
@@ -1913,34 +2022,50 @@ and lower_var
     (match block_kind t expr with
      | Some `Pointer ->
        let placement = placement_of_made t ctx.subst expr.made.made in
-       Ok (Compiled.Expr.Intrinsic_val { intrinsic = Ptr_make; placement })
+       Ok
+         (Compiled.Expr.Intrinsic_val
+            { intrinsic = Ptr_make; array_info = None; placement })
      | Some `Box ->
        let placement = placement_of_made t ctx.subst expr.made.made in
-       Ok (Compiled.Expr.Intrinsic_val { intrinsic = Box_make; placement })
+       Ok
+         (Compiled.Expr.Intrinsic_val
+            { intrinsic = Box_make; array_info = None; placement })
      | None ->
-       (match Hashtbl.find t.toplevels ident with
-        | Some top ->
-          let instance_ty =
-            if Type.is_error expr.ty then None else Some expr.ty
+       (match resolve_intrinsic t expr with
+        | Some intrinsic ->
+          let%map array_info =
+            array_info_of_intrinsic t ctx.subst intrinsic expr.ty
           in
-          let%map gid =
-            specialize_toplevel_global
-              t
-              ~parent_subst:ctx.subst
-              top
-              ~instance_ty
-          in
-          Compiled.Expr.Global { id = gid; loc = expr.loc }
+          let placement = placement_of_made t ctx.subst expr.made.made in
+          Compiled.Expr.Intrinsic_val { intrinsic; array_info; placement }
         | None ->
-          Or_error.error_s
-            [%message "Lower: unknown toplevel ident" (ident : Typed.Ident.t)]))
+          (match Hashtbl.find t.toplevels ident with
+           | Some top ->
+             let instance_ty =
+               if Type.is_error expr.ty then None else Some expr.ty
+             in
+             let%map gid =
+               specialize_toplevel_global
+                 t
+                 ~parent_subst:ctx.subst
+                 top
+                 ~instance_ty
+             in
+             Compiled.Expr.Global { id = gid; loc = expr.loc }
+           | None ->
+             Or_error.error_s
+               [%message
+                 "Lower: unknown toplevel ident" (ident : Typed.Ident.t)])))
   | Free name -> Ok (Compiled.Expr.Free_var { name; loc = expr.loc })
   | Prim prim ->
     let placement = placement_of_made t ctx.subst expr.made.made in
     Ok (Compiled.Expr.Prim_val { prim; placement })
   | Intrinsic intrinsic ->
+    let%map array_info =
+      array_info_of_intrinsic t ctx.subst intrinsic expr.ty
+    in
     let placement = placement_of_made t ctx.subst expr.made.made in
-    Ok (Compiled.Expr.Intrinsic_val { intrinsic; placement })
+    Compiled.Expr.Intrinsic_val { intrinsic; array_info; placement }
 
 and lower_pattern
   t
@@ -2069,6 +2194,24 @@ and lower_pattern
       >>| List.rev
     in
     Compiled.Pattern.Tuple (Array.of_list items)
+  | Array { items; open_ } ->
+    let%bind elem_ty = array_elem_ty t ctx.subst scrutinee_ty in
+    let%bind elem_ty, elem_layout = layout_of_ty t ctx.subst elem_ty in
+    let%map items =
+      List.fold_result items ~init:[] ~f:(fun acc pat ->
+        let%map compiled =
+          lower_pattern
+            t
+            ctx
+            ~bind_slots
+            ~scrutinee_ty:elem_ty
+            ~scrutinee_layout:elem_layout
+            pat
+        in
+        compiled :: acc)
+      >>| List.rev
+    in
+    Compiled.Pattern.Array { elem_layout; items = Array.of_list items; open_ }
   | Deref inner ->
     let%bind content_ty, content_layout = layout_of_ty t ctx.subst inner.ty in
     let%map inner =
@@ -2813,6 +2956,45 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       >>| List.rev
     in
     Compiled.Expr.Tuple (Array.of_list items)
+  | Array exprs ->
+    let%bind elem_ty = array_elem_ty t ctx.subst expr.ty in
+    let%bind _, elem_layout = layout_of_ty t ctx.subst elem_ty in
+    let%map items, item_slots = lower_args t ctx env exprs in
+    let placement = placement_of_made t ctx.subst expr.made.made in
+    Compiled.Expr.Array
+      { elem_layout; items; item_slots; placement; loc = expr.loc }
+  | Index (arr_expr, idx_expr) ->
+    let%bind elem_ty = array_elem_ty t ctx.subst arr_expr.ty in
+    let%bind _, elem_layout = layout_of_ty t ctx.subst elem_ty in
+    let%bind _, arr_layout = layout_of_ty t ctx.subst arr_expr.ty in
+    let arr_slot = Frame_layout.Builder.alloc ctx.builder arr_layout in
+    let%bind arr = lower_expr t ctx env arr_expr ~tail:false in
+    let%bind _, idx_layout = layout_of_ty t ctx.subst idx_expr.ty in
+    let idx_slot = Frame_layout.Builder.alloc ctx.builder idx_layout in
+    let%map idx = lower_expr t ctx env idx_expr ~tail:false in
+    Compiled.Expr.Array_index
+      { arr; arr_slot; idx; idx_slot; elem_layout; loc = expr.loc }
+  | Index_set (arr_expr, idx_expr, value_expr) ->
+    let%bind elem_ty = array_elem_ty t ctx.subst arr_expr.ty in
+    let%bind _, elem_layout = layout_of_ty t ctx.subst elem_ty in
+    let%bind _, arr_layout = layout_of_ty t ctx.subst arr_expr.ty in
+    let arr_slot = Frame_layout.Builder.alloc ctx.builder arr_layout in
+    let%bind arr = lower_expr t ctx env arr_expr ~tail:false in
+    let%bind _, idx_layout = layout_of_ty t ctx.subst idx_expr.ty in
+    let idx_slot = Frame_layout.Builder.alloc ctx.builder idx_layout in
+    let%bind idx = lower_expr t ctx env idx_expr ~tail:false in
+    let value_slot = Frame_layout.Builder.alloc ctx.builder elem_layout in
+    let%map value = lower_expr t ctx env value_expr ~tail:false in
+    Compiled.Expr.Array_index_set
+      { arr
+      ; arr_slot
+      ; idx
+      ; idx_slot
+      ; value
+      ; value_slot
+      ; elem_layout
+      ; loc = expr.loc
+      }
   | Record { record = _; fields } ->
     let%bind _, rec_layout = layout_of_ty t ctx.subst expr.ty in
     let%map items =

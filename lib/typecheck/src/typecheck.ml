@@ -941,6 +941,57 @@ and expr_type
           ~value:(fun at ~ty -> check_expr t scope ~at ~expr:value ~ty)
       in
       node (Store (target, value)) Type.unit)
+  | Array items ->
+    let elem_ty =
+      match Option.bind expected ~f:Type.of_array with
+      | Some elem -> elem
+      | None -> Scope.fresh_ty t scope
+    in
+    let items, made =
+      Mode_rules.array_literal
+        modes
+        at
+        ~loc
+        ~elem_ty
+        ~items:
+          (List.map items ~f:(fun item sub ->
+             check_expr t scope ~at:sub ~expr:item ~ty:elem_ty))
+    in
+    node
+      ~made:{ Typed.Expr.Made.none with made }
+      (Array items)
+      (Type.array elem_ty)
+  | Index (arr, idx) ->
+    let elem_ty =
+      match expected with
+      | Some expected when Expectation.is_required hint -> expected
+      | Some _ | None -> Scope.fresh_ty t scope
+    in
+    let arr, idx =
+      Mode_rules.array_index
+        modes
+        at
+        ~loc
+        ~elem_ty
+        ~arr:(fun sub ->
+          check_expr t scope ~at:sub ~expr:arr ~ty:(Type.array elem_ty))
+        ~idx:(fun sub -> check_expr t scope ~at:sub ~expr:idx ~ty:Type.int)
+    in
+    node (Index (arr, idx)) elem_ty
+  | Index_set (arr, idx, value) ->
+    let elem_ty = Scope.fresh_ty t scope in
+    let arr, idx, value =
+      Mode_rules.array_index_set
+        modes
+        at
+        ~loc
+        ~arr:(fun sub ->
+          check_expr t scope ~at:sub ~expr:arr ~ty:(Type.array elem_ty))
+        ~idx:(fun sub -> check_expr t scope ~at:sub ~expr:idx ~ty:Type.int)
+        ~elem_ty
+        ~value:(fun sub -> check_expr t scope ~at:sub ~expr:value ~ty:elem_ty)
+    in
+    node (Index_set (arr, idx, value)) Type.unit
   | Tuple exprs ->
     let parts = Mode_rules.Parts.create modes at in
     let exprs =
@@ -1206,12 +1257,25 @@ and application_type
                  ))
         in
         let allocation : Typed.Allocation.Kind.t option =
-          match f.desc, Prim_types.prim_head f with
-          | _, Some (prim, _, args)
+          match
+            f.desc, Prim_types.prim_head f, Prim_types.intrinsic_head scope f
+          with
+          | _, Some (prim, _, args), _
             when (not applied) && args + 1 < Prim.arity prim ->
             Some Partial_application
-          | Var (Prim _), _ -> None
-          | Var var, _ -> Prim_types.value_allocation scope var
+          | _, _, Some (intrinsic, _, args) ->
+            let given = args + 1 in
+            let arity = Intrinsic.arity intrinsic in
+            if given < arity
+            then
+              Option.some_if
+                (not applied)
+                Typed.Allocation.Kind.Partial_application
+            else if given = arity
+            then Prim_types.intrinsic_result_allocation intrinsic
+            else None
+          | Var (Prim _), _, _ -> None
+          | Var var, _, _ -> Prim_types.value_allocation scope var
           | _ -> None
         in
         f, allocation)
@@ -1220,12 +1284,12 @@ and application_type
         check_expr t scope ~at:x_at ~expr:x ~ty:a)
   in
   let made =
-    match allocation, Prim_types.prim_head f with
-    | Some Partial_application, Some (prim, head, args) ->
+    let record_partial (head : Typed.Expr.t) ~arity ~args ~include_final =
       let given = args + 1 in
+      let last = if include_final then arity else arity - 1 in
       let remaining =
         List.init
-          (Prim.arity prim - 1 - given)
+          (Int.max 0 (last - given))
           ~f:(fun i -> Prim_types.prim_partial head.ty ~args:(given + 1 + i))
         |> List.filter_opt
       in
@@ -1252,9 +1316,22 @@ and application_type
                  ~kind:Partial_application
                : Typed.Allocation.Id.t option);
           made)
-    | Some ((Box | Pointer) as kind), _ ->
+    in
+    match
+      allocation, Prim_types.prim_head f, Prim_types.intrinsic_head scope f
+    with
+    | Some Partial_application, Some (prim, head, args), _ ->
+      record_partial head ~arity:(Prim.arity prim) ~args ~include_final:false
+    | Some Partial_application, _, Some (intrinsic, head, args) ->
+      record_partial
+        head
+        ~arity:(Intrinsic.arity intrinsic)
+        ~args
+        ~include_final:
+          (Option.is_some (Prim_types.intrinsic_result_allocation intrinsic))
+    | Some ((Box | Pointer | Array) as kind), _, _ ->
       Mode_rules.Alloc.pointer modes at ~loc ~kind res_mode
-    | (Some _ | None), _ -> None
+    | (Some _ | None), _, _ -> None
   in
   if !result_matches
   then node ~made:{ Typed.Expr.Made.none with made } (App (f, x)) b

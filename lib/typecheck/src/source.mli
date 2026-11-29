@@ -53,6 +53,10 @@ module Pattern : sig
       | Var of Binder.t
       | Lit of Syntax.Lit.t
       | Tuple of t list
+      | Array of
+          { items : t list
+          ; open_ : bool
+          }
       | Deref of t
       | Construct of Constructor.t * t list
       | Record of (Field.t * t) list
@@ -136,6 +140,9 @@ module Expr : sig
           }
       | Quote of t
       | Tuple of t list
+      | Array of t list
+      | Index of t * t
+      | Index_set of t * t * t
       | Deref of t
       | Construct of Constructor.t * t list
       | Record of (Field.t * t) list

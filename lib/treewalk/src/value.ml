@@ -1,5 +1,64 @@
 open! Import
 
+module Array_buf = struct
+  type 'a t =
+    { mutable data : 'a array
+    ; mutable length : int
+    }
+
+  let create items =
+    let data = Array.of_list items in
+    { data; length = Array.length data }
+  ;;
+
+  let make n x = { data = Array.create ~len:n x; length = n }
+
+  let copy t =
+    let data = Array.sub t.data ~pos:0 ~len:t.length in
+    { data; length = t.length }
+  ;;
+
+  let get t i = if i < 0 || i >= t.length then None else Some t.data.(i)
+
+  let set t i v =
+    if i < 0 || i >= t.length
+    then false
+    else (
+      t.data.(i) <- v;
+      true)
+  ;;
+
+  let push t v ~dummy =
+    let cap = Array.length t.data in
+    if t.length = cap
+    then (
+      let new_cap = if cap = 0 then 4 else cap * 2 in
+      let next = Array.create ~len:new_cap dummy in
+      Array.blit ~src:t.data ~src_pos:0 ~dst:next ~dst_pos:0 ~len:t.length;
+      t.data <- next);
+    t.data.(t.length) <- v;
+    t.length <- t.length + 1
+  ;;
+
+  let pop t ~dummy =
+    if t.length = 0
+    then None
+    else (
+      let i = t.length - 1 in
+      let v = t.data.(i) in
+      t.data.(i) <- dummy;
+      t.length <- i;
+      Some v)
+  ;;
+
+  let clear t ~dummy =
+    for i = 0 to t.length - 1 do
+      t.data.(i) <- dummy
+    done;
+    t.length <- 0
+  ;;
+end
+
 type t =
   | Int of int
   | Bool of bool
@@ -7,6 +66,7 @@ type t =
   | Char of char
   | Unit
   | Tuple of t list
+  | Array of t Array_buf.t
   | Ptr of t ref
   | Box of t
   | Construct of Typed.Constructor_ref.t * t list
@@ -33,7 +93,10 @@ type t =
       ; at_compile_time : Compile_time_c_calls.Policy.t
       ; applied : t list
       }
-  | Intrinsic of Intrinsic.t
+  | Intrinsic of
+      { intrinsic : Intrinsic.t
+      ; applied : t list
+      }
   | Type of Syntax.Type_expr.t
   | Ref of Decl_ref.t
 
@@ -56,6 +119,7 @@ let to_prim : t -> Prim.Value.t or_null = function
   | Unit -> This Unit
   | Construct _ as value -> string_list value
   | Tuple _
+  | Array _
   | Ptr _
   | Box _
   | Record _
@@ -88,12 +152,12 @@ let max_print_depth = 1024
 
 let sexp_of_t value =
   let remaining = ref print_budget in
-  let rec sexp depth pointers value : Sexp.t =
+  let rec sexp depth pointers arrays value : Sexp.t =
     if !remaining = 0 || depth >= max_print_depth
     then Atom "<truncated>"
     else (
       decr remaining;
-      let sexp_of_t = sexp (depth + 1) pointers in
+      let sexp_of_t = sexp (depth + 1) pointers arrays in
       match value with
       | Int n -> Atom (Int.to_string n)
       | Bool b -> sexp_of_bool b
@@ -101,10 +165,19 @@ let sexp_of_t value =
       | Char c -> List [ Atom "Char"; sexp_of_char c ]
       | Unit -> Atom "()"
       | Tuple values -> List (Atom "Tuple" :: List.map values ~f:sexp_of_t)
+      | Array buf ->
+        if List.exists arrays ~f:(phys_equal buf)
+        then Atom "<cycle>"
+        else
+          List
+            (Atom "Array"
+             :: List.init buf.length ~f:(fun i ->
+               sexp (depth + 1) pointers (buf :: arrays) buf.data.(i)))
       | Ptr cell ->
         if List.exists pointers ~f:(phys_equal cell)
         then Atom "<cycle>"
-        else List [ Atom "Ptr"; sexp (depth + 1) (cell :: pointers) !cell ]
+        else
+          List [ Atom "Ptr"; sexp (depth + 1) (cell :: pointers) arrays !cell ]
       | Box value -> List [ Atom "Box"; sexp_of_t value ]
       | Construct ({ name; _ }, [ Box (Tuple [ _; _ ] as cell) ])
         when String.equal name (Prelude_path.canonical "Cons") ->
@@ -142,7 +215,7 @@ let sexp_of_t value =
                   (Map.map persistent ~f:sexp_of_t : Sexp.t Typed.Ident.Map.t)]
               ])))
   in
-  sexp 0 [] value
+  sexp 0 [] [] value
 ;;
 
 exception Too_long
@@ -153,6 +226,7 @@ let to_string_hum ?max_length value =
   let depth = ref 0 in
   let remaining = ref print_budget in
   let pointers = ref [] in
+  let arrays = ref [] in
   let add string =
     Buffer.add_string buffer string;
     match max_length with
@@ -175,6 +249,21 @@ let to_string_hum ?max_length value =
     | Char c -> add (sprintf "%C" c)
     | Unit -> add "()"
     | Tuple values -> tuple values
+    | Array buf ->
+      if List.exists !arrays ~f:(phys_equal buf)
+      then add "<cycle>"
+      else if buf.length = 0
+      then add "[| |]"
+      else (
+        let previous = !arrays in
+        arrays := buf :: previous;
+        add "[| ";
+        for i = 0 to buf.length - 1 do
+          if i > 0 then add "; ";
+          value_ buf.data.(i)
+        done;
+        add " |]";
+        arrays := previous)
     | Ptr cell ->
       if List.exists !pointers ~f:(phys_equal cell)
       then add "<cycle>"

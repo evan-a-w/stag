@@ -1,5 +1,21 @@
 open! Import
 
+module Array_buf : sig
+  type 'a t =
+    { mutable data : 'a array
+    ; mutable length : int
+    }
+
+  val create : 'a list -> 'a t
+  val make : int -> 'a -> 'a t
+  val copy : 'a t -> 'a t
+  val get : 'a t -> int -> 'a option
+  val set : 'a t -> int -> 'a -> bool
+  val push : 'a t -> 'a -> dummy:'a -> unit
+  val pop : 'a t -> dummy:'a -> 'a option
+  val clear : 'a t -> dummy:'a -> unit
+end
+
 type t =
   | Int of int
   | Bool of bool
@@ -7,6 +23,7 @@ type t =
   | Char of char
   | Unit
   | Tuple of t list
+  | Array of t Array_buf.t
   | Ptr of t ref
   | Box of t (** Immutable: what [Box.make] makes. *)
   | Construct of Typed.Constructor_ref.t * t list
@@ -34,7 +51,10 @@ type t =
       ; at_compile_time : Compile_time_c_calls.Policy.t
       ; applied : t list (** As [Prim]'s. *)
       }
-  | Intrinsic of Intrinsic.t
+  | Intrinsic of
+      { intrinsic : Intrinsic.t
+      ; applied : t list (** Fewer than its arity, latest first. *)
+      }
   | Type of Syntax.Type_expr.t
   (** A [Stag.Type.t], its types named by canonical names. *)
   | Ref of Decl_ref.t

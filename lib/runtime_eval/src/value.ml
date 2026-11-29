@@ -235,6 +235,27 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
               addr
               (Layout_mem.block_ptrs elem_layout addr)
           ]
+      | TCon (name, args) when String.equal name Type.array_name ->
+        let hdr = Memory.load_addr src_p in
+        let word = addr_to_nativeint hdr in
+        if List.exists pointers ~f:(Nativeint.equal word)
+        then Atom "<cycle>"
+        else (
+          let elem_ty = extract_single_ty_arg args |> Option.value_exn in
+          let elem_layout = layout_of_ty_exn runtime_types elem_ty in
+          let len = Array_mem.length hdr in
+          let cap = Array_mem.capacity hdr in
+          let data_ptr = Array_mem.data_ptr hdr in
+          List
+            (Atom "Array"
+             :: List.init len ~f:(fun i ->
+               sexp
+                 (depth + 1)
+                 (word :: pointers)
+                 elem_ty
+                 elem_layout
+                 (Array_mem.elem_scalars ~elem_layout ~data_ptr i)
+                 (Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i))))
       | TCon (name, _) when String.equal name stag_type_name ->
         let addr = Memory.load_addr src_p in
         let ty_expr =
@@ -385,6 +406,7 @@ let to_string_hum_mem
       let word = addr_to_nativeint (Memory.load_addr src_p) in
       not (List.exists !pointers ~f:(Nativeint.equal word))
     | TCon (name, _) when String.equal name Type.box_name -> true
+    | TCon (name, _) when String.equal name Type.array_name -> false
     | TCon ("exn", []) ->
       let addr = Memory.load_addr src_p in
       let desc =
@@ -547,6 +569,33 @@ let to_string_hum_mem
       let elem_layout = layout_of_ty_exn runtime_types elem_ty in
       add "Box.make ";
       argument elem_ty elem_layout addr (Layout_mem.block_ptrs elem_layout addr)
+    | TCon (name, args) when String.equal name Type.array_name ->
+      let hdr = Memory.load_addr src_p in
+      let word = addr_to_nativeint hdr in
+      if List.exists !pointers ~f:(Nativeint.equal word)
+      then add "<cycle>"
+      else (
+        let len = Array_mem.length hdr in
+        if len = 0
+        then add "[| |]"
+        else (
+          let elem_ty = extract_single_ty_arg args |> Option.value_exn in
+          let elem_layout = layout_of_ty_exn runtime_types elem_ty in
+          let cap = Array_mem.capacity hdr in
+          let data_ptr = Array_mem.data_ptr hdr in
+          let previous = !pointers in
+          pointers := word :: previous;
+          add "[| ";
+          for i = 0 to len - 1 do
+            if i > 0 then add "; ";
+            value_
+              elem_ty
+              elem_layout
+              (Array_mem.elem_scalars ~elem_layout ~data_ptr i)
+              (Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i)
+          done;
+          add " |]";
+          pointers := previous))
     | TCon (name, _) when String.equal name stag_type_name -> add "<type>"
     | TCon (name, _) when Set.mem ref_type_names name ->
       let addr = Memory.load_addr src_p in

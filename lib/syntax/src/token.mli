@@ -40,8 +40,10 @@ type t =
   | Lparen
   | Rparen
   | Lbracket
+  | Lbracket_bar (** [[|] *)
   | Expect_open (** [[%expect] *)
   | Rbracket
+  | Bar_rbracket (** [|]] *)
   | Lbrace
   | Rbrace
   | Comma
@@ -56,6 +58,7 @@ type t =
   | Dot_star
   | Root (** [.] starting a path from the root scope, as [.M.x] *)
   | Dot_lbrace (** [.{], substitutions of a splice *)
+  | Dot_lbracket (** [.[], array indexing *)
   | Dotdot
   | Underscore
   | Backslash

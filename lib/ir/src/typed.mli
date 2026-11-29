@@ -106,6 +106,10 @@ module Pattern : sig
       | Var of Ident.t
       | Lit of Syntax.Lit.t
       | Tuple of 'p list
+      | Array of
+          { items : 'p list
+          ; open_ : bool
+          }
       | Deref of 'p
       | Construct of Constructor_ref.t * 'p list
       | Record of (Field_ref.t * 'p) list
@@ -174,6 +178,7 @@ module Allocation : sig
       | Code
       | Pointer (** [Ptr.make] *)
       | Box (** [Box.make] *)
+      | Array (** [[| ... |]], [Array.make], [Array.copy] *)
       | Cell (** Of a [let mut]. *)
     [@@deriving sexp_of, compare, equal]
   end
@@ -331,6 +336,9 @@ module Expr : sig
           } (** A splice outside any quote. *)
       | Quote of 'e
       | Tuple of 'e list
+      | Array of 'e list
+      | Index of 'e * 'e
+      | Index_set of 'e * 'e * 'e
       | Deref of 'e
       | Construct of Constructor_ref.t * 'e list
       | Record of

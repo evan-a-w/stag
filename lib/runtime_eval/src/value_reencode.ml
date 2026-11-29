@@ -167,7 +167,8 @@ let reencode
       | TCon (n1, src_args), TCon (n2, dst_args)
         when String.equal n1 n2
              && (String.equal n1 Runtime_types.ptr_name
-                 || String.equal n1 Type.box_name) ->
+                 || String.equal n1 Type.box_name
+                 || String.equal n1 Type.array_name) ->
         (match
            ( Type_layout_util.extract_single_ty_arg src_args
            , Type_layout_util.extract_single_ty_arg dst_args )
@@ -186,11 +187,12 @@ let reencode
              Memory.store_addr dst_p (Memory.load_addr src_p);
              Ok ())
            else if String.equal n1 Runtime_types.ptr_name
+                   || String.equal n1 Type.array_name
            then
              Or_error.error_s
                [%message
-                 "Value.reencode: cannot reencode mutable ptr across differing \
-                  element types"
+                 "Value.reencode: cannot reencode mutable pointer or array \
+                  across differing element types"
                    ~src:(Type.to_string_hum src_elem_exp : string)
                    ~dst:(Type.to_string_hum dst_elem_exp : string)]
            else (

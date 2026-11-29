@@ -206,6 +206,11 @@ let builtins =
       ; kind = Abstract
       ; nonrec_ = false
       }
+    ; { Type_decl.name = Located.create Type.array_name
+      ; params = [ Located.create (Type_decl.Param.Ty "a") ]
+      ; kind = Abstract
+      ; nonrec_ = false
+      }
     ]
 ;;
 
@@ -1554,6 +1559,7 @@ let variances t =
     | name when String.equal name Type.ptr_name ->
       Some [ Variance.Invariant; Invariant ]
     | name when String.equal name Type.box_name -> Some [ Variance.Covariant ]
+    | name when String.equal name Type.array_name -> Some [ Variance.Invariant ]
     | _ -> Option.bind (Hashtbl.find t.types name) ~f:of_decl
   and of_decl (decl : Decl.t) =
     match decl.variances with
@@ -2034,9 +2040,7 @@ let decl_reaches_splice t root =
          let target = Hashtbl.find t.types name in
          let is_opaque_ptr =
            match target with
-           | Some d ->
-             String.equal d.name Type.ptr_name
-             || String.equal d.name Type.box_name
+           | Some d -> Type.is_pointer_name d.name
            | None -> false
          in
          let arg_by_value = by_value && not is_opaque_ptr in
@@ -2149,7 +2153,8 @@ let ensure_expr_types t root =
     match pattern.desc with
     | Any | Var _ | Lit _ | Poly_variant (_, None) -> ()
     | Deref p | Poly_variant (_, Some p) -> walk_pattern p
-    | Tuple ps | Construct (_, ps) | Error ps -> List.iter ps ~f:walk_pattern
+    | Tuple ps | Array { items = ps; open_ = _ } | Construct (_, ps) | Error ps
+      -> List.iter ps ~f:walk_pattern
     | Record fields -> List.iter fields ~f:(fun (_, p) -> walk_pattern p)
     | Poly_record { fields; rest = _ } ->
       List.iter fields ~f:(fun (_, p) -> walk_pattern p)

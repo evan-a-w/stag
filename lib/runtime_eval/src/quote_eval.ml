@@ -68,6 +68,8 @@ let instantiate
       | (Any | Lit _) as desc -> desc
       | Var ident -> Var (fresh ident)
       | Tuple patterns -> Tuple (List.map patterns ~f:pattern)
+      | Array { items; open_ } ->
+        Array { items = List.map items ~f:pattern; open_ }
       | Deref inner -> Deref (pattern inner)
       | Error patterns -> Error (List.map patterns ~f:pattern)
       | Or (left, right) -> Or (pattern left, pattern right)

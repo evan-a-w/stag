@@ -46,6 +46,84 @@ module Box = struct
   let make = Intrinsic.box_make
 end
 
+module Array = struct
+  let length = Intrinsic.array_length
+  let get = Intrinsic.array_get
+  let set = Intrinsic.array_set
+  let make = Intrinsic.array_make
+  let push = Intrinsic.array_push
+  let pop = Intrinsic.array_pop
+  let clear = Intrinsic.array_clear
+  let copy = Intrinsic.array_copy
+
+  let empty (_ : unit) = [| |]
+
+  let init n f =
+    match Prim.Int.lt n 0 with
+    | true -> raise (Invalid_argument "Array.init")
+    | false ->
+      let a = [| |] in
+      let loop i =
+        match Prim.Int.lt i n with
+        | true ->
+          push a (f i);
+          loop (Prim.Int.add i 1)
+        | false -> a
+      in
+      loop 0 [@nontail]
+
+  let of_list l =
+    let a = [| |] in
+    let loop l =
+      match l with
+      | [] -> a
+      | Cons *(x, rest) ->
+        push a x;
+        loop rest
+    in
+    loop l [@nontail]
+
+  let to_list (a @ local) =
+    let loop i acc =
+      match Prim.Int.lt i 0 with
+      | true -> acc
+      | false -> loop (Prim.Int.sub i 1) (Cons (Box.make (a.[i], acc)))
+    in
+    loop (Prim.Int.sub (length a) 1) [] [@nontail]
+
+  let iter f (a @ local) =
+    let n = length a in
+    let loop i =
+      match Prim.Int.lt i n with
+      | true ->
+        f a.[i];
+        loop (Prim.Int.add i 1)
+      | false -> ()
+    in
+    loop 0 [@nontail]
+
+  let map f (a @ local) =
+    let n = length a in
+    let out = [| |] in
+    let loop i =
+      match Prim.Int.lt i n with
+      | true ->
+        push out (f a.[i]);
+        loop (Prim.Int.add i 1)
+      | false -> out
+    in
+    loop 0 [@nontail]
+
+  let fold_left f acc (a @ local) =
+    let n = length a in
+    let loop i acc =
+      match Prim.Int.lt i n with
+      | true -> loop (Prim.Int.add i 1) (f acc a.[i])
+      | false -> acc
+    in
+    loop 0 acc [@nontail]
+end
+
 module Unsafe = struct
   (* The caller vouches that the value outlives every region. *)
   let assume_global = Intrinsic.assume_global
@@ -269,6 +347,7 @@ module Stag = struct
       | Var of string
       | Lit of Lit.t
       | Tuple of list[t]
+      | Array of {`items : list[t]; `open_ : bool}
       | Construct of Path.t[Constructor_ref.t] * list[t]
       | Record of list[Path.t[Field_ref.t] * t]
       | Deref of ptr[t]
@@ -311,6 +390,9 @@ module Stag = struct
       | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}]
       | Quote of ptr[t]
       | Tuple of list[t]
+      | Array of list[t]
+      | Index of ptr[t * t]
+      | Index_set of ptr[t * t * t]
       | Deref of ptr[t]
       | Construct of Path.t[Constructor_ref.t] * list[t]
       | Record of list[Path.t[Field_ref.t] * t]

@@ -108,7 +108,9 @@ let of_lexical : Stag_syntax.Token.t -> Token_type.t option = function
   | Lparen
   | Rparen
   | Lbracket
+  | Lbracket_bar
   | Rbracket
+  | Bar_rbracket
   | Lbrace
   | Rbrace
   | Comma
@@ -116,6 +118,7 @@ let of_lexical : Stag_syntax.Token.t -> Token_type.t option = function
   | Colon
   | Dot
   | Dot_star
+  | Dot_lbracket
   | Underscore
   | Eof -> None
 ;;

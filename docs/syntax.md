@@ -102,6 +102,8 @@ f x y                               (* application, left assoc *)
 (x : t)   (e : t)   (e @ m)         (* annotations: Expr.Var's, else Expr.Annotated *)
 (a, b, c)   ()   (e)
 [a; b; c]   []                      (* the prelude's list, see List literals *)
+[| a; b; c |]   [| |]               (* mutable, resizable array['a], see Arrays *)
+a.[i]   a.[i] <- v                  (* array indexing and indexed assignment *)
 C   C e   C (a, b)   C ((a, b))     (* C (a, b): 2 args, or 1 tuple if C has 1 *)
 {x = 1; M.y = 2}   r.x   r.M.x      (* nominal records *)
 {r with x = 1; M.y = 2}             (* nominal update, may change type params *)
@@ -131,12 +133,12 @@ Precedence, loosest first:
 | ------------------------------------------ | ------------------ |
 | `let ... in`, `match`, `fun`, `forget` (extend right) |                    |
 | `e1; e2`                                   | right              |
-| `x <- e`                                   | right              |
+| `x <- e`, `p.* <- e`, `a.[i] <- e`       | right              |
 | `e1, e2`                                   | n-ary              |
 | `C e`, `` `A e ``, `type t`               | right (`C D x`)    |
 | application `f x`                          | left               |
 | splice `.~e`, `.~e.{...}`                  | prefix             |
-| `e.x`, `e.M.x`, `e.(.M.x)`, `` e.`x ``, `` e \ `x `` | left, postfix |
+| `e.x`, `e.M.x`, `e.(.M.x)`, `` e.`x ``, `` e \ `x ``, `e.*`, `e.[i]` | left, postfix |
 
 `let`, `match` and `fun` may also start a tuple component (`a, let x = 1 in x, y` is
 `(a, let x = 1 in (x, y))`), but not an argument (`f (fun x -> x)`). Restriction is postfix like field access, so
@@ -280,6 +282,24 @@ List literals and patterns keep their syntax. The equivalent constructors
 are `Nil` and `Cons` of a pointer to an element-and-tail pair. Constructing
 a nonempty list therefore allocates even when its elements are values.
 
+### Arrays
+
+`[| e1; e2; ... |]` (with an optional trailing `;`) and `[| |]` allocate a
+mutable, resizable `array[t]`. `array['a]` is invariant in `'a`, `nonportable`,
+of `gc` provenance, and holds only `global` `gc` elements (like `ptr['a]`).
+An array header itself may be stack-allocated (`stack_ [| 1; 2 |]` or
+`exclave_ [| ... |]`); growing a stack-allocated array via `Array.push` moves
+its backing buffer onto the GC heap while keeping its elements global.
+
+`a.[i]` reads element `i` (0-based) and `a.[i] <- v` mutates it in place,
+evaluating `a`, then `i`, then `v`, and returning `unit`. Both raise
+`Invalid_argument "index out of bounds"` when `i` is out of range.
+`a.[i]` is postfix like `a.*` and `a.x` (so `f a.[i]` is `f (a.[i])`, and
+`a.[i].[j] <- v` indexes twice before storing), and `a.[i] <- v` binds at the
+same precedence as `p.* <- v` and `x <- v`. The prelude's `Array` module
+provides `length`, `get`, `set`, `make`, `push`, `pop`, `clear`, `copy`,
+`empty`, `init`, `of_list`, `to_list`, `iter`, `map`, and `fold_left`.
+
 ### Stores
 
 `p.* <- v` (or `*p <- v`) stores `v` in the pointee of `p : ptr[t]`, with
@@ -342,6 +362,8 @@ unified with the toplevel's once its component is finished (see modes.md), so in
 _   x   1   'c'   "s"   true   ()   (p, q)
 C   C p   C (p, q)   C ((p, q))     (* as in expressions *)
 [p; q]   []                         (* list literals, as in expressions *)
+[| p; q |]   [| |]                  (* exact-length array patterns *)
+[| p; q; .. |]   [| .. |]           (* prefix array patterns; rest is discarded *)
 {x = p; M.y = q}   {x = p; _}       (* nominal: any fields; a final _ as in OCaml *)
 `A   `A p
 {`x = p}   {`x = p; ..}   {`x = p; ..rest}   (* closed, open, bind rest *)
@@ -364,7 +386,7 @@ error naming a value no arm matches, as `This match is not exhaustive
 [non-exhaustive]: it does not cover `B (C _)``. Variants (nominal, by their
 constructors; polymorphic, by the tags their inferred type may have: a type
 left open, as `[> `A]`, needs a catch-all), records, tuples, pointers
-(`*p`), or-patterns and nested patterns are covered precisely; literals of
+(`*p`), arrays (exact `[| p; q |]` and prefix `[| p; .. |]`), or-patterns and nested patterns are covered precisely; literals of
 `int`, `char` and `string` need a catch-all, `bool` and `unit` don't. An arm
 no value reaches, as the cases before it match all it does, is a warning,
 `This case is unused [unused-arm]`. Exception arms never make a match

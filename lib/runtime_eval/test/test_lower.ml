@@ -193,6 +193,13 @@ module Pretty = struct
          :: Array.to_list
               (Array.map ps ~f:(fun (p, pat) ->
                  Sexp.List [ place p; pattern pat ])))
+    | Array { elem_layout; items; open_ } ->
+      [%sexp
+        Array
+          { elem : Sexp.t = layout_size elem_layout
+          ; open_ : bool
+          ; items : Sexp.t array = Array.map items ~f:pattern
+          }]
     | Deref { content_layout; inner } ->
       [%sexp
         Deref
@@ -304,10 +311,34 @@ module Pretty = struct
           ; content : Sexp.t = layout_size content_layout
           ; value : Sexp.t = expr value
           }]
-    | Intrinsic_call { intrinsic; arg; arg_slot = _; loc = _ } ->
+    | Intrinsic_call
+        { intrinsic
+        ; args
+        ; arg_slots = _
+        ; array_info = _
+        ; placement = _
+        ; loc = _
+        } ->
+      (match args with
+       | [| arg |] ->
+         [%sexp
+           Intrinsic_call { intrinsic : Intrinsic.t; arg : Sexp.t = expr arg }]
+       | _ ->
+         [%sexp
+           Intrinsic_call
+             { intrinsic : Intrinsic.t
+             ; args : Sexp.t array = Array.map args ~f:expr
+             }])
+    | Intrinsic_partial
+        { intrinsic; args; arg_slots = _; array_info = _; placement; loc = _ }
+      ->
       [%sexp
-        Intrinsic_call { intrinsic : Intrinsic.t; arg : Sexp.t = expr arg }]
-    | Intrinsic_val { intrinsic; placement } ->
+        Intrinsic_partial
+          { intrinsic : Intrinsic.t
+          ; placement : Compiled.Placement.t
+          ; args : Sexp.t array = Array.map args ~f:expr
+          }]
+    | Intrinsic_val { intrinsic; array_info = _; placement } ->
       [%sexp
         Intrinsic_val
           { intrinsic : Intrinsic.t; placement : Compiled.Placement.t }]
@@ -330,6 +361,38 @@ module Pretty = struct
          :: Array.to_list
               (Array.map elems ~f:(fun (p, e) -> Sexp.List [ place p; expr e ]))
         )
+    | Array { elem_layout; items; item_slots = _; placement; loc = _ } ->
+      [%sexp
+        Array
+          { placement : Compiled.Placement.t
+          ; elem : Sexp.t = layout_size elem_layout
+          ; items : Sexp.t array = Array.map items ~f:expr
+          }]
+    | Array_index { arr; arr_slot = _; idx; idx_slot = _; elem_layout; loc = _ }
+      ->
+      [%sexp
+        Array_index
+          { elem : Sexp.t = layout_size elem_layout
+          ; arr : Sexp.t = expr arr
+          ; idx : Sexp.t = expr idx
+          }]
+    | Array_index_set
+        { arr
+        ; arr_slot = _
+        ; idx
+        ; idx_slot = _
+        ; value
+        ; value_slot = _
+        ; elem_layout
+        ; loc = _
+        } ->
+      [%sexp
+        Array_index_set
+          { elem : Sexp.t = layout_size elem_layout
+          ; arr : Sexp.t = expr arr
+          ; idx : Sexp.t = expr idx
+          ; value : Sexp.t = expr value
+          }]
     | Record fields ->
       List
         (Atom "Record"
@@ -1551,7 +1614,7 @@ let test_misc =
        (ty "list[int] * list[string] * list[bool] * option[unit] * int * bool")
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 80) (ptr_words 15)))
+         ((mutable_ false) (frame ((scalar_bytes 80) (ptr_words 14)))
           (init
            (Let
             ((slot (slot s0+0 p0+1))
@@ -1608,17 +1671,15 @@ let test_misc =
                        (Match
                         ((scrutinee_slot (slot s24+8 p0+0)) (scrutinee_ty int)
                          (scrutinee
-                          (Call_indirect
-                           ((fn_slot (slot s0+0 p10+1)) (fn (Global 3))
-                            (arg_slot (slot s0+0 p11+1))
+                          (Intrinsic_call
+                           ((intrinsic Raise)
                             (arg
                              (Construct_exn
                               ((name Boom) (payload ((s 8) (p 1)))
                                (arg_tys (int string))
                                (args
                                 (((place s0+8 p0+0) (Lit (Int 1)))
-                                 ((place s8+0 p0+1) (Lit (String err))))))))
-                            (tail false))))
+                                 ((place s8+0 p0+1) (Lit (String err)))))))))))
                          (cases
                           (((Bind (slot s40+8 p0+0)) =>
                             (Local (slot s40+8 p0+0)))))
@@ -1627,7 +1688,7 @@ let test_misc =
                              ((name Boom) (payload ((s 8) (p 1)))
                               (args
                                (((place s0+8 p0+0) (Bind (slot s48+8 p0+0)))
-                                ((place s8+0 p0+1) (Bind (slot s0+0 p13+1)))))))
+                                ((place s8+0 p0+1) (Bind (slot s0+0 p12+1)))))))
                             =>
                             (Prim_op
                              ((op Int_add)
@@ -1636,8 +1697,8 @@ let test_misc =
                                ((Local (slot s48+8 p0+0))
                                 (Prim_op
                                  ((op String_length)
-                                  (arg_slots ((slot s0+0 p14+1)))
-                                  (args ((Local (slot s0+0 p13+1))))))))))))))))
+                                  (arg_slots ((slot s0+0 p13+1)))
+                                  (args ((Local (slot s0+0 p12+1))))))))))))))))
                       (in_
                        (Tuple ((place s8+0 p0+1) (Local (slot s0+0 p0+1)))
                         ((place s8+0 p1+1) (Local (slot s0+0 p3+1)))
@@ -1676,12 +1737,7 @@ let test_misc =
              (write_plan
               (((ptr_index 0) (ptr_words 1)
                 (discriminant (((Ptr (ptr_index 0)) 0))))))
-             (args ()))))))))
-      ((id 3) (name prelude.raise) (layout ((s 0) (p 1))) (ty "exn -> int")
-       (kind
-        (Value
-         ((mutable_ false) (frame ((scalar_bytes 0) (ptr_words 0)))
-          (init (Intrinsic_val ((intrinsic Raise) (placement Heap))))))))))
+             (args ()))))))))))
     |}]
 ;;
 

@@ -288,15 +288,16 @@ let%expect_test "differential corpus: all tests/*.stag" =
         (summaries : (string * (int * int) Or_error.t) list)];
   [%expect
     {|
-    ("tests/*.stag differential" (files 14)
+    ("tests/*.stag differential" (files 15)
      (summaries
-      ((basics.stag (Ok (12 8))) (core_basics.stag (Ok (5 4)))
-       (core_derive_sexp.stag (Ok (26 103))) (core_exn.stag (Ok (4 5)))
-       (core_list.stag (Ok (18 9))) (core_lru.stag (Ok (8 13)))
-       (core_map.stag (Ok (10 27))) (core_option.stag (Ok (8 8)))
-       (core_sexp.stag (Ok (15 8))) (core_sexp_conv.stag (Ok (10 50)))
-       (core_shadowing.stag (Ok (2 3))) (core_string.stag (Ok (10 7)))
-       (evaluation.stag (Ok (9 35))) (list_literals.stag (Ok (4 3))))))
+      ((arrays.stag (Ok (9 7))) (basics.stag (Ok (12 8)))
+       (core_basics.stag (Ok (5 4))) (core_derive_sexp.stag (Ok (26 103)))
+       (core_exn.stag (Ok (4 5))) (core_list.stag (Ok (18 9)))
+       (core_lru.stag (Ok (8 13))) (core_map.stag (Ok (10 27)))
+       (core_option.stag (Ok (8 8))) (core_sexp.stag (Ok (15 8)))
+       (core_sexp_conv.stag (Ok (10 50))) (core_shadowing.stag (Ok (2 3)))
+       (core_string.stag (Ok (10 7))) (evaluation.stag (Ok (9 35)))
+       (list_literals.stag (Ok (4 3))))))
     |}]
 ;;
 
@@ -1042,11 +1043,153 @@ let run_many n =
 let result = run_many 80
 |}
   in
+  let r5 =
+    run_gc_stress_source
+      ~name:"arrays_resize_pop_clear_copy_stack"
+      ~tops:[ "result" ]
+      {|
+let build_and_churn n =
+  let outer = [| |] in
+  let fill i =
+    match Int.lt i n with
+    | true ->
+      let inner =
+        region_ (
+          let local_arr = stack_ [| (i, String.append "init-" (Int.to_string i)) |] in
+          let grow j =
+            match Int.lt j 12 with
+            | true ->
+              let tag = String.append "s" (Int.to_string (Int.add (Int.mul i 100) j)) in
+              Array.push local_arr (j, tag);
+              grow (Int.add j 1)
+            | false -> ()
+          in
+          grow 0 [@nontail];
+          let popped_len =
+            match Array.pop local_arr with
+            | Some (_, s) -> String.length s
+            | None -> 0
+          in
+          let copied = Array.copy local_arr in
+          Array.clear local_arr;
+          Array.push local_arr (popped_len, String.append "after-" (Int.to_string i));
+          let copy_out = Array.make 2 (0, "") in
+          copy_out.[0] <- copied.[0];
+          copy_out.[1] <- local_arr.[0];
+          copy_out
+        )
+      in
+      Array.push outer inner;
+      fill (Int.add i 1)
+    | false -> ()
+  in
+  fill 0;
+  let sum_outer =
+    Array.fold_left
+      (fun acc sub ->
+        let sub_sum =
+          Array.fold_left
+            (fun a pair ->
+              match pair with
+              | k, s -> Int.add a (Int.add k (String.length s)))
+            0
+            sub
+        in
+        Int.add acc sub_sum)
+      0
+      outer
+  in
+  let copy_all = Array.copy outer in
+  Array.clear outer;
+  let units = Array.make 10 () in
+  Array.push units ();
+  Int.add sum_outer (Int.add (Array.length copy_all) (Array.length units))
+
+let result = build_and_churn 45
+|}
+  in
+  let r6 =
+    run_gc_stress_source
+      ~name:"arrays_stack_partials_and_bounds"
+      ~tops:[ "result" ]
+      {|
+let catch_invalid f =
+  match f () with
+  | _ -> 0
+  | exception Invalid_argument _ -> 1
+
+let stress_partials n =
+  let loop i acc =
+    match Int.lt i n with
+    | true ->
+      let v1 =
+        region_ (
+          let a = stack_ [| (i, "a"); (Int.add i 1, "b"); (Int.add i 2, "c") |] in
+          let f = Array.get a in
+          match f 1 with
+          | k, _ -> k
+        )
+      in
+      let v2 =
+        region_ (
+          let a = stack_ [| 1; 2; 3 |] in
+          let f = stack_ (Array.set a 1) in
+          f (Int.add i 10);
+          a.[1]
+        )
+      in
+      let v3 =
+        region_ (
+          let a = stack_ [| "x"; "y" |] in
+          let f = Array.push a in
+          f (String.append "z" (Int.to_string i));
+          f "w";
+          Array.length a
+        )
+      in
+      let v4 =
+        let a = [| 1; 2; 3 |] in
+        let g = Array.set in
+        let f1 = g a in
+        let f2 = f1 2 in
+        f2 i;
+        a.[2]
+      in
+      let escaped =
+        region_ (
+          let f = stack_ (Array.make 2) in
+          f (String.append "e" (Int.to_string i))
+        )
+      in
+      loop
+        (Int.add i 1)
+        (Int.add acc (Int.add (Int.add v1 v2) (Int.add (Int.add v3 v4) (Array.length escaped))))
+    | false -> acc
+  in
+  let total = loop 0 0 in
+  let min_int = Int.sub (-4611686018427387903) 1 in
+  let max_int = 4611686018427387903 in
+  let a = [| 10; 20 |] in
+  let errs =
+    Int.add
+      (Int.add
+         (catch_invalid (fun (_ : unit) -> a.[min_int]))
+         (catch_invalid (fun (_ : unit) -> a.[min_int] <- 0)))
+      (Int.add
+         (catch_invalid (fun (_ : unit) -> Array.make min_int 0))
+         (catch_invalid (fun (_ : unit) -> Array.make max_int 0)))
+  in
+  Int.add total errs
+
+let result = stress_partials 30
+|}
+  in
   print_s
     [%message
       "aggressive_gc_stress"
         ~results:
-          ([ r1; r2; r3; r4 ] : (string * bool * (string * string) list) list)];
+          ([ r1; r2; r3; r4; r5; r6 ]
+           : (string * bool * (string * string) list) list)];
   [%expect
     {|
     (aggressive_gc_stress
@@ -1054,6 +1197,8 @@ let result = run_many 80
       ((closures_partials_tail true ((result "(1096, 32267)")))
        (regions_exclaves_caller_region true ((result 12567)))
        (quotes_and_splices true ((spliced_val 931) (runtime_code_len 80)))
-       (nested_exceptions_across_regions true ((result 6000))))))
+       (nested_exceptions_across_regions true ((result 6000)))
+       (arrays_resize_pop_clear_copy_stack true ((result 1915)))
+       (arrays_stack_partials_and_bounds true ((result 1819))))))
     |}]
 ;;

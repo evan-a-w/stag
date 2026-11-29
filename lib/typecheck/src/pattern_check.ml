@@ -179,6 +179,21 @@ let rec pattern_type'
              Mode_shape.Path.Step.Part (Index index, Modality.id)))
     in
     node (Tuple patterns) (Type.TTuple types), bindings
+  | Array { items; open_ } ->
+    let elem_ty =
+      match Option.bind expected ~f:Type.of_array with
+      | Some elem -> elem
+      | None -> Scope.fresh_ty t scope
+    in
+    let items, bindings =
+      sub_patterns
+        (List.map items ~f:(fun item -> item, elem_ty))
+        ~expected:(List.map items ~f:(fun _ -> Some elem_ty))
+        ~steps:
+          (List.map items ~f:(fun _ ->
+             Mode_shape.Path.Step.Through (Modality.of_cell Mode_arg.gc)))
+    in
+    node (Array { items; open_ }) (Type.array elem_ty), bindings
   | Construct (constructor, args) ->
     (match
        Members.constructor_types

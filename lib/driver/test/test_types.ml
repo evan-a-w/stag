@@ -344,7 +344,7 @@ let tuple_length = match (1, 2) with (_, _, _) -> 1
        (Base_types_not_equal int bool)))
      @ t.stag:3:53-57)
     ((Unification_error
-      (Type_mismatch (TCon option ((ATy (TVar (Link (TVar (Unbound 28 1)))))))
+      (Type_mismatch (TCon option ((ATy (TVar (Link (TVar (Unbound 29 1)))))))
        (TCon int ()) (Base_types_not_equal option int)))
      @ t.stag:3:49-50)
     ((Duplicate_pattern_variable x) @ t.stag:2:38-39)
@@ -360,8 +360,8 @@ let tuple_length = match (1, 2) with (_, _, _) -> 1
     ((Unification_error
       (Type_mismatch (TTuple ((TCon int ()) (TCon int ())))
        (TTuple
-        ((TVar (Link (TVar (Unbound 27 1)))) (TVar (Link (TVar (Unbound 28 1))))
-         (TVar (Link (TVar (Unbound 29 1))))))
+        ((TVar (Link (TVar (Unbound 28 1)))) (TVar (Link (TVar (Unbound 29 1))))
+         (TVar (Link (TVar (Unbound 30 1))))))
        (Args_length_mismatch 2 3)))
      @ t.stag:2:37-46)
     |}]

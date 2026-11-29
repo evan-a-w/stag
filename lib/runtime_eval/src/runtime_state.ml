@@ -112,6 +112,24 @@ let alloc_partial_block t ~placement (desc : Runtime_objects.Partial_desc.t) =
   addr
 ;;
 
+let alloc_intrinsic_partial_block
+  t
+  ~placement
+  (desc : Runtime_objects.Intrinsic_partial_desc.t)
+  =
+  let payload_scalar_words = desc.payload_layout.scalar_bytes / 8 in
+  let scalar_words = 1 + payload_scalar_words in
+  let ptr_words = desc.payload_layout.ptr_words in
+  let header =
+    Header.scanned ~size_words:(scalar_words + ptr_words) ~scalar_words Unmarked
+  in
+  let addr = alloc_with_header t ~placement header in
+  Memory.store_64
+    addr
+    (Int64_u.of_int (Runtime_objects.Intrinsic_partial_desc.tag_word desc));
+  addr
+;;
+
 let alloc_exn_block t ~exn_id ~payload_layout =
   let payload_scalar_words =
     Layout_mem.round_up_word (Layout.scalar_bytes payload_layout) / 8

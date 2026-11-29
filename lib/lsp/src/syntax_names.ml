@@ -164,7 +164,8 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
     | Any | Lit _ -> ()
     | Var name ->
       add ~declaration:true ~kind:Kind.Pattern_var ~loc:pattern.loc [ name ]
-    | Tuple patterns -> List.iter patterns ~f:recurse
+    | Tuple patterns | Array { items = patterns; open_ = _ } ->
+      List.iter patterns ~f:recurse
     | Deref pattern -> recurse pattern
     | Construct (path, args) ->
       decl_path ~add ~kind:Kind.Constructor ~loc:path.loc path.txt;
@@ -240,7 +241,14 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
               [ name.txt ];
             recurse expr))
     | Quote expr -> recurse expr
-    | Tuple exprs -> List.iter exprs ~f:recurse
+    | Tuple exprs | Array exprs -> List.iter exprs ~f:recurse
+    | Index (arr, idx) ->
+      recurse arr;
+      recurse idx
+    | Index_set (arr, idx, value) ->
+      recurse arr;
+      recurse idx;
+      recurse value
     | Deref expr -> recurse expr
     | Construct (path, args) ->
       decl_path ~add ~kind:Kind.Constructor ~loc:path.loc path.txt;

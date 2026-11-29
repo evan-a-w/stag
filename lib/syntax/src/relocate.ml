@@ -200,6 +200,12 @@ and pattern_desc (g : Pattern.desc) (w : Pattern.desc) : Pattern.desc option =
   | Tuple ps, Tuple ps' ->
     let+ ps = list pattern ps ps' in
     Pattern.Tuple ps
+  | Array { items; open_ }, Array { items = items'; open_ = open_' } ->
+    if Bool.equal open_ open_'
+    then
+      let+ items = list pattern items items' in
+      Pattern.Array { items; open_ }
+    else None
   | Deref p, Deref p' ->
     let+ p = pattern p p' in
     Pattern.Deref p
@@ -237,6 +243,7 @@ and pattern_desc (g : Pattern.desc) (w : Pattern.desc) : Pattern.desc option =
       | Var _
       | Lit _
       | Tuple _
+      | Array _
       | Deref _
       | Construct _
       | Record _
@@ -308,6 +315,18 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
   | Tuple es, Tuple es' ->
     let+ es = list expr es es' in
     Expr.Tuple es
+  | Array es, Array es' ->
+    let+ es = list expr es es' in
+    Expr.Array es
+  | Index (a, i), Index (a', i') ->
+    let* a = expr a a' in
+    let+ i = expr i i' in
+    Expr.Index (a, i)
+  | Index_set (a, i, v), Index_set (a', i', v') ->
+    let* a = expr a a' in
+    let* i = expr i i' in
+    let+ v = expr v v' in
+    Expr.Index_set (a, i, v)
   | Deref e, Deref e' ->
     let+ e = expr e e' in
     Expr.Deref e
@@ -399,6 +418,9 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Splice _
       | Quote _
       | Tuple _
+      | Array _
+      | Index _
+      | Index_set _
       | Deref _
       | Construct _
       | Record _

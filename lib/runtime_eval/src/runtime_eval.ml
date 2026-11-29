@@ -1176,8 +1176,29 @@ let rec eval_expr
       ~src_p:(slot_p frame.frame_p value_slot)
       ~dst:blk;
     Done
-  | Intrinsic_call { intrinsic; arg; arg_slot; loc } ->
-    eval_into_slot t frame arg arg_slot;
+  | Intrinsic_call { intrinsic; args; arg_slots; array_info; placement; loc } ->
+    eval_args_into_slots t frame args arg_slots;
+    let rt = Runtime_state.rt t.state in
+    let has_ds_ptr =
+      match intrinsic with
+      | Array_make ->
+        let val_slot = arg_slots.(1) in
+        ptrs_have_data_stack
+          rt
+          (slot_p frame.frame_p val_slot)
+          ~count:(Layout.ptr_words val_slot.layout)
+      | _ -> false
+    in
+    let array_placement =
+      Frame.resolve_placement rt frame ~placement ~has_ds_ptr
+    in
+    let arg_addrs =
+      Array.map arg_slots ~f:(fun slot ->
+        { Intrinsic_eval.Arg.layout = slot.layout
+        ; s = slot_s frame.frame_s slot
+        ; p = slot_p frame.frame_p slot
+        })
+    in
     (match
        Intrinsic_eval.eval
          ~state:t.state
@@ -1185,28 +1206,66 @@ let rec eval_expr
          ~is_compile_time:(Phase.is_compile_time t.phase)
          ~reflect:(Phase.reflect t.phase)
          ~raise_stag_exn:(raise_stag_exn t)
+         ~raise_prim_exn:(raise_prim_exn t ~loc)
          ~resolve_box_placement:(fun ~has_ds_ptr ->
            Frame.resolve_intrinsic_box_placement
              (Runtime_state.rt t.state)
              frame
              ~tail
              ~has_ds_ptr)
+         ~array_placement
+         ~array_info
          ~loc
          intrinsic
-         ~arg_layout:arg_slot.layout
-         ~arg_s:(slot_s frame.frame_s arg_slot)
-         ~arg_p:(slot_p frame.frame_p arg_slot)
+         ~args:arg_addrs
          ~dst_s
          ~dst_p
      with
      | Ok () -> Done
      | Error err -> raise (Eval_failed err))
-  | Intrinsic_val { intrinsic; placement = _ } ->
+  | Intrinsic_partial
+      { intrinsic; args; arg_slots; array_info; placement; loc = _ } ->
+    eval_args_into_slots t frame args arg_slots;
+    let rt = Runtime_state.rt t.state in
+    let has_ds_ptr =
+      Array.exists arg_slots ~f:(fun slot ->
+        ptrs_have_data_stack
+          rt
+          (slot_p frame.frame_p slot)
+          ~count:(Layout.ptr_words slot.layout))
+    in
+    let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
+    let arg_layouts = Array.map arg_slots ~f:(fun (s : Slot.t) -> s.layout) in
+    let desc =
+      Runtime_objects.Partial_table.intern_intrinsic
+        (Runtime_state.partial_table t.state)
+        ~intrinsic
+        ~array_info
+        ~arg_layouts
+    in
+    let blk =
+      Runtime_state.alloc_intrinsic_partial_block t.state ~placement desc
+    in
+    Memory.store_addr dst_p blk;
+    let p_s = Runtime_objects.Intrinsic_partial_desc.payload_scalars blk in
+    let p_p = Runtime_objects.Intrinsic_partial_desc.payload_ptrs desc blk in
+    for i = 0 to Array.length arg_slots - 1 do
+      let src_slot = arg_slots.(i) in
+      let dst_slot = desc.arg_slots.(i) in
+      Layout_mem.copy
+        src_slot.layout
+        ~src_s:(slot_s frame.frame_s src_slot)
+        ~src_p:(slot_p frame.frame_p src_slot)
+        ~dst_s:(slot_s p_s dst_slot)
+        ~dst_p:(slot_p p_p dst_slot)
+    done;
+    Done
+  | Intrinsic_val { intrinsic; array_info; placement = _ } ->
     let handle =
       Runtime_state.alloc_handle
         t.state
         Runtime_objects.Callable.handle_kind
-        (Intrinsic intrinsic)
+        (Intrinsic { intrinsic; array_info })
     in
     Memory.store_addr dst_p handle;
     Done
@@ -1251,6 +1310,58 @@ let rec eval_expr
            ~dst_p:(Addr.add dst_p (place.ptr_index * 8))
          : Step_result.t)
     done;
+    Done
+  | Array { elem_layout; items; item_slots; placement; loc } ->
+    eval_args_into_slots t frame items item_slots;
+    let rt = Runtime_state.rt t.state in
+    let has_ds_ptr =
+      Array.exists item_slots ~f:(fun slot ->
+        ptrs_have_data_stack
+          rt
+          (slot_p frame.frame_p slot)
+          ~count:(Layout.ptr_words elem_layout))
+    in
+    let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
+    (match
+       Array_mem.of_slots
+         t.state
+         ~placement
+         ~elem_layout
+         ~frame_s:frame.frame_s
+         ~frame_p:frame.frame_p
+         ~item_slots
+         ~dst_p
+     with
+     | Ok () -> Done
+     | Error `Overflow ->
+       raise_prim_exn t ~loc (Invalid_argument "array literal overflow"))
+  | Array_index { arr; arr_slot; idx; idx_slot; elem_layout; loc } ->
+    eval_into_slot t frame arr arr_slot;
+    eval_into_slot t frame idx idx_slot;
+    let i = Memory.load_64 (slot_s frame.frame_s idx_slot) in
+    if not
+         (Array_mem.get
+            ~elem_layout
+            ~arr_p:(slot_p frame.frame_p arr_slot)
+            ~idx:i
+            ~dst_s
+            ~dst_p)
+    then raise_prim_exn t ~loc (Invalid_argument "index out of bounds");
+    Done
+  | Array_index_set
+      { arr; arr_slot; idx; idx_slot; value; value_slot; elem_layout; loc } ->
+    eval_into_slot t frame arr arr_slot;
+    eval_into_slot t frame idx idx_slot;
+    eval_into_slot t frame value value_slot;
+    let i = Memory.load_64 (slot_s frame.frame_s idx_slot) in
+    if not
+         (Array_mem.set
+            ~elem_layout
+            ~arr_p:(slot_p frame.frame_p arr_slot)
+            ~idx:i
+            ~val_s:(slot_s frame.frame_s value_slot)
+            ~val_p:(slot_p frame.frame_p value_slot))
+    then raise_prim_exn t ~loc (Invalid_argument "index out of bounds");
     Done
   | Record_update { base; base_slot; copy_fields; updates } ->
     eval_into_slot t frame base base_slot;
@@ -1820,125 +1931,264 @@ and call_indirect
           ~dst_p:(slot_p p_p desc.arg_slots.(0));
         Done))
     else (
-      let prev_desc =
-        Runtime_objects.Partial_table.find
+      match
+        Runtime_objects.Partial_table.find_entry
           (Runtime_state.partial_table t.state)
           (-(tag + 1))
-      in
-      let callee = Lower.fn t.lower prev_desc.fn_id in
-      let arity = Array.length callee.params in
-      let new_applied = prev_desc.applied_count + 1 in
-      if new_applied = arity
-      then
-        if tail
-        then (
-          stage_partial_tail_call
-            t
-            ~callee
-            ~partial_addr:callee_addr
-            ~prev_desc
-            ~loc
-            ~frame_s:frame.frame_s
-            ~frame_p:frame.frame_p
-            ~arg_slot;
-          Tail_call)
+      with
+      | Fn prev_desc ->
+        let callee = Lower.fn t.lower prev_desc.fn_id in
+        let arity = Array.length callee.params in
+        let new_applied = prev_desc.applied_count + 1 in
+        if new_applied = arity
+        then
+          if tail
+          then (
+            stage_partial_tail_call
+              t
+              ~callee
+              ~partial_addr:callee_addr
+              ~prev_desc
+              ~loc
+              ~frame_s:frame.frame_s
+              ~frame_p:frame.frame_p
+              ~arg_slot;
+            Tail_call)
+          else (
+            let prev_s =
+              Runtime_objects.Partial_desc.payload_scalars callee_addr
+            in
+            let prev_p =
+              Runtime_objects.Partial_desc.payload_ptrs prev_desc callee_addr
+            in
+            Frame.ensure_region_open (Runtime_state.rt t.state) frame;
+            call_fn
+              t
+              ~loc
+              callee
+              ~env_owner:callee_addr
+              ~dst_s
+              ~dst_p
+              ~init_params:(fun ~frame_s:callee_s ~frame_p:callee_p ->
+                for i = 0 to prev_desc.applied_count - 1 do
+                  let src_slot = prev_desc.arg_slots.(i) in
+                  let dst_slot = callee.params.(i) in
+                  Layout_mem.copy
+                    dst_slot.layout
+                    ~src_s:(slot_s prev_s src_slot)
+                    ~src_p:(slot_p prev_p src_slot)
+                    ~dst_s:(slot_s callee_s dst_slot)
+                    ~dst_p:(slot_p callee_p dst_slot)
+                done;
+                let last_dst = callee.params.(prev_desc.applied_count) in
+                Layout_mem.copy
+                  last_dst.layout
+                  ~src_s:(slot_s frame.frame_s arg_slot)
+                  ~src_p:(slot_p frame.frame_p arg_slot)
+                  ~dst_s:(slot_s callee_s last_dst)
+                  ~dst_p:(slot_p callee_p last_dst));
+            Done)
         else (
+          let placement =
+            if prev_desc.applied_count < Array.length callee.partials
+            then callee.partials.(prev_desc.applied_count)
+            else Compiled.Placement.Heap
+          in
+          let rt = Runtime_state.rt t.state in
+          let has_ds_ptr =
+            ptrs_have_data_stack
+              rt
+              (Runtime_objects.Partial_desc.payload_ptrs prev_desc callee_addr)
+              ~count:prev_desc.payload_layout.ptr_words
+            || ptrs_have_data_stack
+                 rt
+                 (slot_p frame.frame_p arg_slot)
+                 ~count:(Layout.ptr_words arg_slot.layout)
+          in
+          let placement =
+            Frame.resolve_partial_placement
+              rt
+              frame
+              ~placement
+              ~tail
+              ~has_ds_ptr
+          in
+          let arg_layouts =
+            Array.init new_applied ~f:(fun i -> callee.params.(i).layout)
+          in
+          let desc =
+            Runtime_objects.Partial_table.intern
+              (Runtime_state.partial_table t.state)
+              ~fn_id:prev_desc.fn_id
+              ~applied_count:new_applied
+              ~env_layout:callee.env_layout
+              ~arg_layouts
+          in
+          let blk = Runtime_state.alloc_partial_block t.state ~placement desc in
+          Memory.store_addr dst_p blk;
           let prev_s =
             Runtime_objects.Partial_desc.payload_scalars callee_addr
           in
           let prev_p =
             Runtime_objects.Partial_desc.payload_ptrs prev_desc callee_addr
           in
-          Frame.ensure_region_open (Runtime_state.rt t.state) frame;
-          call_fn
-            t
-            ~loc
-            callee
-            ~env_owner:callee_addr
-            ~dst_s
-            ~dst_p
-            ~init_params:(fun ~frame_s:callee_s ~frame_p:callee_p ->
-              for i = 0 to prev_desc.applied_count - 1 do
-                let src_slot = prev_desc.arg_slots.(i) in
-                let dst_slot = callee.params.(i) in
-                Layout_mem.copy
-                  dst_slot.layout
-                  ~src_s:(slot_s prev_s src_slot)
-                  ~src_p:(slot_p prev_p src_slot)
-                  ~dst_s:(slot_s callee_s dst_slot)
-                  ~dst_p:(slot_p callee_p dst_slot)
-              done;
-              let last_dst = callee.params.(prev_desc.applied_count) in
-              Layout_mem.copy
-                last_dst.layout
-                ~src_s:(slot_s frame.frame_s arg_slot)
-                ~src_p:(slot_p frame.frame_p arg_slot)
-                ~dst_s:(slot_s callee_s last_dst)
-                ~dst_p:(slot_p callee_p last_dst));
-          Done)
-      else (
-        let placement =
-          if prev_desc.applied_count < Array.length callee.partials
-          then callee.partials.(prev_desc.applied_count)
-          else Compiled.Placement.Heap
-        in
-        let rt = Runtime_state.rt t.state in
-        let has_ds_ptr =
-          ptrs_have_data_stack
-            rt
-            (Runtime_objects.Partial_desc.payload_ptrs prev_desc callee_addr)
-            ~count:prev_desc.payload_layout.ptr_words
-          || ptrs_have_data_stack
-               rt
-               (slot_p frame.frame_p arg_slot)
-               ~count:(Layout.ptr_words arg_slot.layout)
-        in
-        let placement =
-          Frame.resolve_partial_placement rt frame ~placement ~tail ~has_ds_ptr
-        in
-        let arg_layouts =
-          Array.init new_applied ~f:(fun i -> callee.params.(i).layout)
-        in
-        let desc =
-          Runtime_objects.Partial_table.intern
-            (Runtime_state.partial_table t.state)
-            ~fn_id:prev_desc.fn_id
-            ~applied_count:new_applied
-            ~env_layout:callee.env_layout
-            ~arg_layouts
-        in
-        let blk = Runtime_state.alloc_partial_block t.state ~placement desc in
-        Memory.store_addr dst_p blk;
-        let prev_s = Runtime_objects.Partial_desc.payload_scalars callee_addr in
-        let prev_p =
-          Runtime_objects.Partial_desc.payload_ptrs prev_desc callee_addr
-        in
-        let p_s = Runtime_objects.Partial_desc.payload_scalars blk in
-        let p_p = Runtime_objects.Partial_desc.payload_ptrs desc blk in
-        Layout_mem.copy
-          callee.env_layout
-          ~src_s:(slot_s prev_s prev_desc.env_slot)
-          ~src_p:(slot_p prev_p prev_desc.env_slot)
-          ~dst_s:(slot_s p_s desc.env_slot)
-          ~dst_p:(slot_p p_p desc.env_slot);
-        for i = 0 to prev_desc.applied_count - 1 do
-          let src_slot = prev_desc.arg_slots.(i) in
-          let dst_slot = desc.arg_slots.(i) in
+          let p_s = Runtime_objects.Partial_desc.payload_scalars blk in
+          let p_p = Runtime_objects.Partial_desc.payload_ptrs desc blk in
           Layout_mem.copy
-            dst_slot.layout
-            ~src_s:(slot_s prev_s src_slot)
-            ~src_p:(slot_p prev_p src_slot)
-            ~dst_s:(slot_s p_s dst_slot)
-            ~dst_p:(slot_p p_p dst_slot)
-        done;
-        let last_dst = desc.arg_slots.(prev_desc.applied_count) in
-        Layout_mem.copy
-          arg_slot.layout
-          ~src_s:(slot_s frame.frame_s arg_slot)
-          ~src_p:(slot_p frame.frame_p arg_slot)
-          ~dst_s:(slot_s p_s last_dst)
-          ~dst_p:(slot_p p_p last_dst);
-        Done))
+            callee.env_layout
+            ~src_s:(slot_s prev_s prev_desc.env_slot)
+            ~src_p:(slot_p prev_p prev_desc.env_slot)
+            ~dst_s:(slot_s p_s desc.env_slot)
+            ~dst_p:(slot_p p_p desc.env_slot);
+          for i = 0 to prev_desc.applied_count - 1 do
+            let src_slot = prev_desc.arg_slots.(i) in
+            let dst_slot = desc.arg_slots.(i) in
+            Layout_mem.copy
+              dst_slot.layout
+              ~src_s:(slot_s prev_s src_slot)
+              ~src_p:(slot_p prev_p src_slot)
+              ~dst_s:(slot_s p_s dst_slot)
+              ~dst_p:(slot_p p_p dst_slot)
+          done;
+          let last_dst = desc.arg_slots.(prev_desc.applied_count) in
+          Layout_mem.copy
+            arg_slot.layout
+            ~src_s:(slot_s frame.frame_s arg_slot)
+            ~src_p:(slot_p frame.frame_p arg_slot)
+            ~dst_s:(slot_s p_s last_dst)
+            ~dst_p:(slot_p p_p last_dst);
+          Done)
+      | Intrinsic prev_desc ->
+        let prev_count = Array.length prev_desc.arg_layouts in
+        let new_applied = prev_count + 1 in
+        let rt = Runtime_state.rt t.state in
+        if new_applied = Intrinsic.arity prev_desc.intrinsic
+        then (
+          let prev_s =
+            Runtime_objects.Intrinsic_partial_desc.payload_scalars callee_addr
+          in
+          let prev_p =
+            Runtime_objects.Intrinsic_partial_desc.payload_ptrs
+              prev_desc
+              callee_addr
+          in
+          let args =
+            Array.init new_applied ~f:(fun i ->
+              if i < prev_count
+              then (
+                let slot = prev_desc.arg_slots.(i) in
+                { Intrinsic_eval.Arg.layout = prev_desc.arg_layouts.(i)
+                ; s = slot_s prev_s slot
+                ; p = slot_p prev_p slot
+                })
+              else
+                { Intrinsic_eval.Arg.layout = arg_slot.layout
+                ; s = slot_s frame.frame_s arg_slot
+                ; p = slot_p frame.frame_p arg_slot
+                })
+          in
+          let has_ds_ptr =
+            match prev_desc.intrinsic with
+            | Array_make ->
+              ptrs_have_data_stack
+                rt
+                (slot_p frame.frame_p arg_slot)
+                ~count:(Layout.ptr_words arg_slot.layout)
+            | _ -> false
+          in
+          let array_placement =
+            Frame.resolve_placement rt frame ~placement:Heap ~has_ds_ptr
+          in
+          match
+            Intrinsic_eval.eval
+              ~state:t.state
+              ~runtime_types:(Lower.runtime_types t.lower)
+              ~is_compile_time:(Phase.is_compile_time t.phase)
+              ~reflect:(Phase.reflect t.phase)
+              ~raise_stag_exn:(raise_stag_exn t)
+              ~raise_prim_exn:(raise_prim_exn t ~loc)
+              ~resolve_box_placement:(fun ~has_ds_ptr ->
+                Frame.resolve_intrinsic_box_placement
+                  (Runtime_state.rt t.state)
+                  frame
+                  ~tail
+                  ~has_ds_ptr)
+              ~array_placement
+              ~array_info:prev_desc.array_info
+              ~loc
+              prev_desc.intrinsic
+              ~args
+              ~dst_s
+              ~dst_p
+          with
+          | Ok () -> Done
+          | Error err -> raise (Eval_failed err))
+        else (
+          let has_ds_ptr =
+            ptrs_have_data_stack
+              rt
+              (Runtime_objects.Intrinsic_partial_desc.payload_ptrs
+                 prev_desc
+                 callee_addr)
+              ~count:prev_desc.payload_layout.ptr_words
+            || ptrs_have_data_stack
+                 rt
+                 (slot_p frame.frame_p arg_slot)
+                 ~count:(Layout.ptr_words arg_slot.layout)
+          in
+          let placement =
+            Frame.resolve_intrinsic_box_placement rt frame ~tail ~has_ds_ptr
+          in
+          let arg_layouts =
+            Array.init new_applied ~f:(fun i ->
+              if i < prev_count
+              then prev_desc.arg_layouts.(i)
+              else arg_slot.layout)
+          in
+          let desc =
+            Runtime_objects.Partial_table.intern_intrinsic
+              (Runtime_state.partial_table t.state)
+              ~intrinsic:prev_desc.intrinsic
+              ~array_info:prev_desc.array_info
+              ~arg_layouts
+          in
+          let blk =
+            Runtime_state.alloc_intrinsic_partial_block t.state ~placement desc
+          in
+          Memory.store_addr dst_p blk;
+          let callee_addr = Memory.load_addr (slot_p frame.frame_p fn_slot) in
+          let prev_s =
+            Runtime_objects.Intrinsic_partial_desc.payload_scalars callee_addr
+          in
+          let prev_p =
+            Runtime_objects.Intrinsic_partial_desc.payload_ptrs
+              prev_desc
+              callee_addr
+          in
+          let p_s =
+            Runtime_objects.Intrinsic_partial_desc.payload_scalars blk
+          in
+          let p_p =
+            Runtime_objects.Intrinsic_partial_desc.payload_ptrs desc blk
+          in
+          for i = 0 to prev_count - 1 do
+            let src_slot = prev_desc.arg_slots.(i) in
+            let dst_slot = desc.arg_slots.(i) in
+            Layout_mem.copy
+              dst_slot.layout
+              ~src_s:(slot_s prev_s src_slot)
+              ~src_p:(slot_p prev_p src_slot)
+              ~dst_s:(slot_s p_s dst_slot)
+              ~dst_p:(slot_p p_p dst_slot)
+          done;
+          let last_dst = desc.arg_slots.(prev_count) in
+          Layout_mem.copy
+            arg_slot.layout
+            ~src_s:(slot_s frame.frame_s arg_slot)
+            ~src_p:(slot_p frame.frame_p arg_slot)
+            ~dst_s:(slot_s p_s last_dst)
+            ~dst_p:(slot_p p_p last_dst);
+          Done))
   | Handle ->
     (match
        Runtime_state.get_handle
@@ -1982,30 +2232,73 @@ and call_indirect
          with
          | Ok () -> Done
          | Error err -> raise (Eval_failed err))
-     | Some (Intrinsic intrinsic) ->
-       (match
-          Intrinsic_eval.eval
-            ~state:t.state
-            ~runtime_types:(Lower.runtime_types t.lower)
-            ~is_compile_time:(Phase.is_compile_time t.phase)
-            ~reflect:(Phase.reflect t.phase)
-            ~raise_stag_exn:(raise_stag_exn t)
-            ~resolve_box_placement:(fun ~has_ds_ptr ->
-              Frame.resolve_intrinsic_box_placement
-                (Runtime_state.rt t.state)
-                frame
-                ~tail
-                ~has_ds_ptr)
-            ~loc
-            intrinsic
-            ~arg_layout:arg_slot.layout
-            ~arg_s:(slot_s frame.frame_s arg_slot)
-            ~arg_p:(slot_p frame.frame_p arg_slot)
-            ~dst_s
-            ~dst_p
-        with
-        | Ok () -> Done
-        | Error err -> raise (Eval_failed err))
+     | Some (Intrinsic { intrinsic; array_info }) ->
+       if 1 < Intrinsic.arity intrinsic
+       then (
+         let rt = Runtime_state.rt t.state in
+         let has_ds_ptr =
+           ptrs_have_data_stack
+             rt
+             (slot_p frame.frame_p arg_slot)
+             ~count:(Layout.ptr_words arg_slot.layout)
+         in
+         let placement =
+           Frame.resolve_intrinsic_box_placement rt frame ~tail ~has_ds_ptr
+         in
+         let desc =
+           Runtime_objects.Partial_table.intern_intrinsic
+             (Runtime_state.partial_table t.state)
+             ~intrinsic
+             ~array_info
+             ~arg_layouts:[| arg_slot.layout |]
+         in
+         let blk =
+           Runtime_state.alloc_intrinsic_partial_block t.state ~placement desc
+         in
+         Memory.store_addr dst_p blk;
+         let p_s = Runtime_objects.Intrinsic_partial_desc.payload_scalars blk in
+         let p_p =
+           Runtime_objects.Intrinsic_partial_desc.payload_ptrs desc blk
+         in
+         Layout_mem.copy
+           arg_slot.layout
+           ~src_s:(slot_s frame.frame_s arg_slot)
+           ~src_p:(slot_p frame.frame_p arg_slot)
+           ~dst_s:(slot_s p_s desc.arg_slots.(0))
+           ~dst_p:(slot_p p_p desc.arg_slots.(0));
+         Done)
+       else (
+         let args =
+           [| { Intrinsic_eval.Arg.layout = arg_slot.layout
+              ; s = slot_s frame.frame_s arg_slot
+              ; p = slot_p frame.frame_p arg_slot
+              }
+           |]
+         in
+         match
+           Intrinsic_eval.eval
+             ~state:t.state
+             ~runtime_types:(Lower.runtime_types t.lower)
+             ~is_compile_time:(Phase.is_compile_time t.phase)
+             ~reflect:(Phase.reflect t.phase)
+             ~raise_stag_exn:(raise_stag_exn t)
+             ~raise_prim_exn:(raise_prim_exn t ~loc)
+             ~resolve_box_placement:(fun ~has_ds_ptr ->
+               Frame.resolve_intrinsic_box_placement
+                 (Runtime_state.rt t.state)
+                 frame
+                 ~tail
+                 ~has_ds_ptr)
+             ~array_placement:Heap
+             ~array_info
+             ~loc
+             intrinsic
+             ~args
+             ~dst_s
+             ~dst_p
+         with
+         | Ok () -> Done
+         | Error err -> raise (Eval_failed err))
      | Some (External { symbol; signature; at_compile_time; applied }) ->
        if List.length applied + 1 < C_signature.arity signature
        then (

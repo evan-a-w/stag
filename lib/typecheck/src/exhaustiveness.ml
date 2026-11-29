@@ -76,6 +76,8 @@ module Head = struct
         }
     | Poly_record of string list
     (** The labels of every pattern of the column. *)
+    | Array_exact of int
+    | Array_at_least of int
 
   let equal a b =
     match a, b with
@@ -83,6 +85,8 @@ module Head = struct
       String.equal a.constructor.name b.constructor.name
     | Lit a, Lit b -> Syntax.Lit.equal a b
     | Poly_variant a, Poly_variant b -> String.equal a.tag b.tag
+    | Array_exact a, Array_exact b -> Int.equal a b
+    | Array_at_least a, Array_at_least b -> Int.equal a b
     | Tuple _, Tuple _
     | Deref, Deref
     | Record _, Record _
@@ -93,7 +97,9 @@ module Head = struct
         | Deref
         | Record _
         | Poly_variant _
-        | Poly_record _ )
+        | Poly_record _
+        | Array_exact _
+        | Array_at_least _ )
       , _ ) -> false
   ;;
 
@@ -104,6 +110,7 @@ module Head = struct
     | Deref | Poly_variant _ -> 1
     | Record record -> Array.length record.fields
     | Poly_record labels -> List.length labels
+    | Array_exact n | Array_at_least n -> n
   ;;
 
   let counterexample t (args : Counterexample.t list) ~name : Counterexample.t =
@@ -117,6 +124,8 @@ module Head = struct
         (Construct (Counterexample.name (short constructor.name), args))
     | Lit lit, _ -> Counterexample.make (Lit lit)
     | Tuple _, args -> Counterexample.make (Tuple args)
+    | (Array_exact _ | Array_at_least _), args ->
+      Counterexample.make (Array { items = args; open_ = false })
     | Deref, [ arg ] -> Counterexample.make (Deref arg)
     | Poly_variant { tag; ty }, [ arg ] ->
       let arg =
@@ -161,6 +170,10 @@ module Pattern = struct
     | Or of t * t
     | Con of Head.t * t list
     | Poly_record of (string * t) list
+    | Array of
+        { items : t list
+        ; open_ : bool
+        }
 
   let rec of_typed ({ desc; ty; _ } : Typed.Pattern.t) =
     match desc with
@@ -168,6 +181,9 @@ module Pattern = struct
     | Or (a, b) -> Or (of_typed a, of_typed b)
     | Lit lit -> Con (Lit lit, [])
     | Tuple ps -> Con (Tuple (List.length ps), List.map ps ~f:of_typed)
+    | Array { items = []; open_ = true } -> Wild
+    | Array { items; open_ } ->
+      Array { items = List.map items ~f:of_typed; open_ }
     | Deref p -> Con (Deref, [ of_typed p ])
     | Construct (constructor, args) ->
       Con
@@ -193,10 +209,24 @@ end
 module Matrix = struct
   type t = Pattern.t list list
 
+  let array_bound (column : Pattern.t list) =
+    let rec add bound : Pattern.t -> _ = function
+      | Wild | Con _ | Poly_record _ -> bound
+      | Or (a, b) -> add (add bound a) b
+      | Array { items; open_ } ->
+        let needed =
+          let len = List.length items in
+          if open_ then len else len + 1
+        in
+        Some (Option.value_map bound ~default:needed ~f:(Int.max needed))
+    in
+    List.fold column ~init:None ~f:add
+  ;;
+
   (* The distinct heads of the first column, in order. *)
   let heads (column : Pattern.t list) =
     let rec add (heads, labels) : Pattern.t -> _ = function
-      | Wild -> heads, labels
+      | Wild | Array _ -> heads, labels
       | Or (a, b) -> add (add (heads, labels) a) b
       | Con (head, _) ->
         if List.mem heads head ~equal:Head.equal
@@ -207,12 +237,21 @@ module Matrix = struct
     in
     let heads, labels = List.fold column ~init:([], None) ~f:add in
     let heads = List.rev heads in
-    match labels with
+    let heads =
+      match labels with
+      | None -> heads
+      | Some labels ->
+        heads
+        @ [ Head.Poly_record
+              (List.dedup_and_sort labels ~compare:String.compare)
+          ]
+    in
+    match array_bound column with
     | None -> heads
-    | Some labels ->
+    | Some bound ->
       heads
-      @ [ Head.Poly_record (List.dedup_and_sort labels ~compare:String.compare)
-        ]
+      @ List.init bound ~f:(fun n -> Head.Array_exact n)
+      @ [ Head.Array_at_least bound ]
   ;;
 
   (* The arguments of each alternative of [p] matching [head]. *)
@@ -228,7 +267,17 @@ module Matrix = struct
           List.Assoc.find fields label ~equal:String.equal
           |> Option.value ~default:Pattern.Wild)
       ]
-    | (Con _ | Poly_record _), _ -> []
+    | Array { items; open_ }, Array_exact n ->
+      let k = List.length items in
+      if open_
+      then if k <= n then [ items @ Pattern.wilds (n - k) ] else []
+      else if k = n
+      then [ items ]
+      else []
+    | Array { items; open_ }, Array_at_least bound ->
+      let k = List.length items in
+      if open_ && k <= bound then [ items @ Pattern.wilds (bound - k) ] else []
+    | (Con _ | Poly_record _ | Array _), _ -> []
   ;;
 
   let specialize head (t : t) : t =
@@ -242,7 +291,7 @@ module Matrix = struct
       match p with
       | Wild -> [ rest ]
       | Or (a, b) -> rows a rest @ rows b rest
-      | Con _ | Poly_record _ -> []
+      | Con _ | Poly_record _ | Array _ -> []
     in
     List.concat_map t ~f:(function
       | [] -> []
@@ -284,7 +333,13 @@ module Signature = struct
     let mem head = List.mem heads head ~equal:Head.equal in
     match heads with
     | [] -> Some Counterexample.any
-    | (Tuple _ | Deref | Record _ | Poly_record _) :: _ -> None
+    | ( Tuple _
+      | Deref
+      | Record _
+      | Poly_record _
+      | Array_exact _
+      | Array_at_least _ )
+      :: _ -> None
     | Lit sample :: _ ->
       let lits =
         List.filter_map heads ~f:(function
@@ -350,6 +405,19 @@ module Context = struct
       let rows = Matrix.specialize head rows in
       List.exists (Matrix.args head p) ~f:(fun args ->
         useful t rows (args @ rest))
+    | Array { items; open_ = false } :: rest ->
+      let head = Head.Array_exact (List.length items) in
+      useful t (Matrix.specialize head rows) (items @ rest)
+    | (Array { items; open_ = true } as p) :: rest ->
+      let k = List.length items in
+      let bound = Matrix.array_bound (p :: column rows) |> Option.value_exn in
+      let buckets =
+        List.init (bound - k) ~f:(fun i -> Head.Array_exact (k + i))
+        @ [ Head.Array_at_least bound ]
+      in
+      List.exists buckets ~f:(fun head ->
+        let rows = Matrix.specialize head rows in
+        useful t rows (items @ Pattern.wilds (Head.arity head - k) @ rest))
     | Wild :: rest ->
       let heads = Matrix.heads (column rows) in
       (match

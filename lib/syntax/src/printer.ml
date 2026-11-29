@@ -112,6 +112,10 @@ let braces ?(opener = "{") ?(closer = "}") ?(trailing = true) ?tail items =
 
 let list_literal items = braces ~opener:"[" ~closer:"]" items
 
+let array_literal ?trailing items =
+  braces ~opener:"[|" ~closer:"|]" ?trailing items
+;;
+
 (* [lhs = rhs ending], with [rhs] on the next line if it does not fit, or a
    [record] docked, breaking within its braces if it does not fit on the next
    line either. *)
@@ -207,17 +211,18 @@ let level (e : Expr.t) : Level.t =
   | Exclave _
   | Region _
   | Forget _ -> Item
-  | Assign _ | Store _ -> Assign
+  | Assign _ | Store _ | Index_set _ -> Assign
   | Nontail _ | Attributed _ -> Construct
   | Lit (Int n) when n < 0 -> Item
   | _ when is_construct e -> Construct
   | App _ -> App
   | Splice _ -> Splice
   | Type _ -> Construct
-  | Deref _ | Field _ | Poly_field _ | Poly_restrict _ -> Postfix
+  | Deref _ | Index _ | Field _ | Poly_field _ | Poly_restrict _ -> Postfix
   | Lit _
   | Var _
   | Tuple _
+  | Array _
   | Construct _
   | Poly_variant _
   | Quote _
@@ -239,7 +244,8 @@ let rec extends_right e =
   | Let _ | Let_nonrec _ | Seq _ | Let_mut _ | Match _ | Fun _ | Forget _ ->
     true
   | Stack body | Exclave body | Region body -> extends_right body
-  | Assign (_, value) | Store (_, value) -> extends_right value
+  | Assign (_, value) | Store (_, value) | Index_set (_, _, value) ->
+    extends_right value
   | _ -> false
 ;;
 
@@ -259,7 +265,7 @@ let rec ends_with_match ~seq:in_seq e =
     && ends_with_match ~seq:in_seq body
   | Stack body | Exclave body | Region body ->
     bare_at Item body && ends_with_match ~seq:in_seq body
-  | Assign (_, value) | Store (_, value) ->
+  | Assign (_, value) | Store (_, value) | Index_set (_, _, value) ->
     bare_at Assign value && ends_with_match ~seq:in_seq value
   | _ -> false
 ;;
@@ -284,8 +290,12 @@ let needs_parens_before_postfix e =
 let is_bracketed e =
   let e = unwrap e in
   match e.txt with
-  | Record _ | Record_update _ | Poly_record _ | Poly_extend _ | Poly_update _
-    -> true
+  | Array _
+  | Record _
+  | Record_update _
+  | Poly_record _
+  | Poly_extend _
+  | Poly_update _ -> true
   | _ -> is_list_literal e
 ;;
 
@@ -486,6 +496,11 @@ and pattern_desc roots ~prec (p : Pattern.t) =
       (prec > 0)
       (group
          (separate (text "," ^^ line) (List.map ps ~f:(pattern roots ~prec:1))))
+  | Array { items; open_ } ->
+    let items = List.map items ~f:(pattern roots ~prec:1) in
+    if open_
+    then array_literal ~trailing:false (items @ [ text ".." ])
+    else array_literal items
   | Construct (c, []) -> decl_path roots c
   | Construct (c, args) ->
     let rec unwrap (p : Pattern.t) =
@@ -635,6 +650,13 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
       (postfix roots target
        ^^ text " <-"
        ^^ nest 2 (line ^^ expr roots { ctx with level = Assign } value))
+  | Index_set (arr, idx, value) ->
+    group
+      (postfix roots arr
+       ^^ text ".["
+       ^^ flat roots idx
+       ^^ text "] <-"
+       ^^ nest 2 (line ^^ expr roots { ctx with level = Assign } value))
   | Fun (params, body) ->
     group
       (group
@@ -687,6 +709,7 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
             (List.mapi arms ~f:(fun i a -> hardline ^^ text case_bar ^^ arm i a)))
   | Tuple (_ :: _ :: _ as es) -> parens (tuple_items roots es)
   | Tuple _ -> text "()"
+  | Array items -> array_literal (list_items roots items)
   | Lit l -> lit l
   | Var (p, annot) when Annot.is_none annot ->
     text (decl_path_txt ~root_modules:roots.root_modules p)
@@ -770,6 +793,8 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     ^^ hardline
     ^^ text "end >."
   | Deref pointer -> postfix roots pointer ^^ text ".*"
+  | Index (arr, idx) ->
+    postfix roots arr ^^ text ".[" ^^ flat roots idx ^^ text "]"
   | Field (record, p) ->
     let field =
       match p.txt with

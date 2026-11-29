@@ -1340,3 +1340,60 @@ let%expect_test "or-patterns have the lowest precedence, and associate left" =
     exception E | exception F
     |}]
 ;;
+
+let%expect_test "arrays, indexing, indexed assignment, and array patterns" =
+  expr "[| |]";
+  expr "[||]";
+  expr "[| 1 |]";
+  expr "[| 1; 2; 3; |]";
+  expr "[| [| 1; 2 |]; [| |] |]";
+  expr "a.[0]";
+  expr "a.[i].[j]";
+  expr "f a.[i]";
+  expr "[| 1; 2 |].[0]";
+  expr "a.[i] <- v";
+  expr "a.[i].[j] <- v";
+  expr "a.[i] <- v; b";
+  expr "a.[i].* <- v";
+  expr "p.*.a.[i] <- v";
+  expr "e.(.M.x).[0]";
+  ty "[|`A | `B]";
+  pat "[| |]";
+  pat "[| a; b |]";
+  pat "[| a; b; |]";
+  pat "[| .. |]";
+  pat "[| a; .. |]";
+  pat "[| a; ..; |]";
+  pat "[| 1 | 2; (x, y); .. |]";
+  pat "[| ..; a |]";
+  pat "[| a .. |]";
+  [%expect
+    {|
+    (Array ())
+    (Array ())
+    (Array ((Lit (Int 1))))
+    (Array ((Lit (Int 1)) (Lit (Int 2)) (Lit (Int 3))))
+    (Array ((Array ((Lit (Int 1)) (Lit (Int 2)))) (Array ())))
+    (Index (Var a ()) (Lit (Int 0)))
+    (Index (Index (Var a ()) (Var i ())) (Var j ()))
+    (App (Var f ()) (Index (Var a ()) (Var i ())))
+    (Index (Array ((Lit (Int 1)) (Lit (Int 2)))) (Lit (Int 0)))
+    (Index_set (Var a ()) (Var i ()) (Var v ()))
+    (Index_set (Index (Var a ()) (Var i ())) (Var j ()) (Var v ()))
+    (Seq (Index_set (Var a ()) (Var i ()) (Var v ())) (Var b ()))
+    (Store (Deref (Index (Var a ()) (Var i ()))) (Var v ()))
+    (Index_set (Field (Deref (Var p ())) a) (Var i ()) (Var v ()))
+    (Index (Field (Var e ()) .M.x) (Lit (Int 0)))
+    (Variant (Extend A (Con .unit ()) (Extend B (Con .unit ()) Empty)))
+    (Array (items ()) (open_ false))
+    (Array (items ((Var a) (Var b))) (open_ false))
+    (Array (items ((Var a) (Var b))) (open_ false))
+    (Array (items ()) (open_ true))
+    (Array (items ((Var a))) (open_ true))
+    (Array (items ((Var a))) (open_ true))
+    (Array (items ((Or (Lit (Int 1)) (Lit (Int 2))) (Tuple ((Var x) (Var y)))))
+     (open_ true))
+    t.stag:1:7-8: expected `|]` to close this `[|` (opened at 1:0), found `a`
+    t.stag:1:5-7: expected `|]` to close this `[|` (opened at 1:0), found `..`
+    |}]
+;;

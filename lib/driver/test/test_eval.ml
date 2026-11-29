@@ -421,8 +421,8 @@ let none = match some with None -> 0 | Some (n, _) -> n
     ((Unification_error
       (Type_mismatch (TTuple ((TCon int ()) (TCon int ())))
        (TTuple
-        ((TVar (Link (TVar (Unbound 29 1)))) (TVar (Link (TVar (Unbound 30 1))))
-         (TVar (Link (TVar (Unbound 31 1))))))
+        ((TVar (Link (TVar (Unbound 30 1)))) (TVar (Link (TVar (Unbound 31 1))))
+         (TVar (Link (TVar (Unbound 32 1))))))
        (Args_length_mismatch 2 3)))
      @ t.stag:2:26-33)
     ((Constructor_arity_mismatch (constructor D) (expected 2) (got 1)) @

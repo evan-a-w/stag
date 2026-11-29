@@ -87,6 +87,36 @@ let rec match_pattern
   | Lit lit -> Ok (match_lit lit ~src_s ~src_p)
   | Tuple items | Record items ->
     match_places ~state ~frame_s ~frame_p ~src_s ~src_p items
+  | Array { elem_layout; items; open_ } ->
+    let hdr = Memory.load_addr src_p in
+    let len = Array_mem.length hdr in
+    let n = Array.length items in
+    if if open_ then len < n else len <> n
+    then Ok false
+    else if n = 0
+    then Ok true
+    else (
+      let cap = Array_mem.capacity hdr in
+      let data_ptr = Array_mem.data_ptr hdr in
+      let rec loop i =
+        if i >= n
+        then Ok true
+        else (
+          let elem_s = Array_mem.elem_scalars ~elem_layout ~data_ptr i in
+          let elem_p = Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i in
+          match
+            match_pattern
+              ~state
+              ~frame_s
+              ~frame_p
+              ~src_s:elem_s
+              ~src_p:elem_p
+              items.(i)
+          with
+          | Ok true -> loop (i + 1)
+          | (Ok false | Error _) as result -> result)
+      in
+      loop 0)
   | Deref { content_layout; inner } ->
     let blk = Memory.load_addr src_p in
     match_pattern

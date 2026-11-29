@@ -99,7 +99,7 @@ module Syntax_at = struct
     match p.txt with
     | Any | Var _ | Lit _ -> ()
     | Deref p -> pattern t p
-    | Tuple ps -> List.iter ps ~f:(pattern t)
+    | Tuple ps | Array { items = ps; open_ = _ } -> List.iter ps ~f:(pattern t)
     | Construct (path, ps) ->
       set_constructor t p.loc path;
       List.iter ps ~f:(pattern t)
@@ -152,7 +152,14 @@ module Syntax_at = struct
     | Deref e | Quote e -> recurse e
     | Struct_quote toplevels ->
       Antiquote.iter toplevels ~f:(fun antiquote -> recurse antiquote.expr)
-    | Tuple es -> List.iter es ~f:recurse
+    | Tuple es | Array es -> List.iter es ~f:recurse
+    | Index (arr, idx) ->
+      recurse arr;
+      recurse idx
+    | Index_set (arr, idx, value) ->
+      recurse arr;
+      recurse idx;
+      recurse value
     | Construct (path, es) ->
       set_constructor t e.loc path;
       List.iter es ~f:recurse
@@ -281,7 +288,7 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
   | Deref p ->
     typed ();
     recurse p
-  | Tuple ps ->
+  | Tuple ps | Array { items = ps; open_ = _ } ->
     typed ();
     List.iter ps ~f:recurse
   | Poly_variant (_, p) ->
@@ -412,6 +419,9 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
    | Quote _
    | Deref _
    | Tuple _
+   | Array _
+   | Index _
+   | Index_set _
    | Poly_record _
    | Poly_field _
    | Poly_extend _
