@@ -1,0 +1,585 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "stag_rt_internal.h"
+
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define STAG_DATA_SEG_BYTES   ((size_t)(64U * 1024U))
+#define STAG_SHADOW_SEG_BYTES ((size_t)(64U * 1024U))
+
+/* Packed Data_stack position: (segment << 40) | offset */
+#define DS_OFFSET_BITS 40U
+#define DS_OFFSET_MASK ((UINT64_C(1) << DS_OFFSET_BITS) - 1ULL)
+
+/* Packed Data_stack mark: (generation << 24) | depth (depth >= 1).
+ * 38-bit generation + 24-bit depth = 62 bits, matching lib/runtime/src/data_stack.ml
+ * so stag_region_mark_t fits losslessly in a non-negative 63-bit OCaml int. */
+#define DS_DEPTH_BITS  24U
+#define DS_GEN_BITS    38U
+#define DS_DEPTH_MASK  ((UINT64_C(1) << DS_DEPTH_BITS) - 1ULL)
+#define DS_GEN_MASK    ((UINT64_C(1) << DS_GEN_BITS) - 1ULL)
+
+static void *xmalloc(size_t bytes) {
+  void *p = malloc(bytes);
+  if (p == NULL) {
+    stag_rt_fatal("out of memory (malloc %zu bytes)", bytes);
+  }
+  return p;
+}
+
+static void *xcalloc(size_t n, size_t size) {
+  void *p = calloc(n, size);
+  if (p == NULL) {
+    stag_rt_fatal("out of memory (calloc %zu * %zu bytes)", n, size);
+  }
+  return p;
+}
+
+static void *xrealloc(void *ptr, size_t bytes) {
+  void *p = realloc(ptr, bytes);
+  if (p == NULL) {
+    stag_rt_fatal("out of memory (realloc %zu bytes)", bytes);
+  }
+  return p;
+}
+
+static inline uint64_t ds_pack_pos(size_t seg, size_t offset) {
+  return ((uint64_t)seg << DS_OFFSET_BITS) | ((uint64_t)offset & DS_OFFSET_MASK);
+}
+
+static inline size_t ds_pos_seg(uint64_t pos) {
+  return (size_t)(pos >> DS_OFFSET_BITS);
+}
+
+static inline size_t ds_pos_offset(uint64_t pos) {
+  return (size_t)(pos & DS_OFFSET_MASK);
+}
+
+static inline stag_region_mark_t ds_pack_mark(size_t depth, uint64_t gen) {
+  return ((gen & DS_GEN_MASK) << DS_DEPTH_BITS) | ((uint64_t)depth & DS_DEPTH_MASK);
+}
+
+static inline size_t ds_mark_depth(stag_region_mark_t mark) {
+  return (size_t)(mark & DS_DEPTH_MASK);
+}
+
+static inline uint64_t ds_mark_gen(stag_region_mark_t mark) {
+  return mark >> DS_DEPTH_BITS;
+}
+
+/* =========================================================================
+ * Data Stack (LIFO Bump Segments, matching lib/runtime/src/data_stack.ml)
+ * ========================================================================= */
+
+static void ds_enter_seg(stag_data_stack_t *ds, size_t seg) {
+  ds->cur_seg = seg;
+  ds->top = ds->segs[seg].base;
+  ds->limit = ds->segs[seg].limit;
+}
+
+static void ds_init(stag_data_stack_t *ds) {
+  memset(ds, 0, sizeof(*ds));
+  ds->seg_cap = 4;
+  ds->segs = (stag_ds_segment_t *)xcalloc(ds->seg_cap, sizeof(stag_ds_segment_t));
+  char *base = (char *)xmalloc(STAG_DATA_SEG_BYTES);
+  ds->segs[0].base = base;
+  ds->segs[0].limit = base + STAG_DATA_SEG_BYTES;
+  ds->segs[0].end = base;
+  ds->segs[0].capacity = STAG_DATA_SEG_BYTES;
+  ds->seg_count = 1;
+
+  ds->region_cap = 16;
+  ds->positions = (uint64_t *)xcalloc(ds->region_cap, sizeof(uint64_t));
+  ds->generations = (uint64_t *)xcalloc(ds->region_cap, sizeof(uint64_t));
+  ds->depth = 0;
+
+  ds_enter_seg(ds, 0);
+}
+
+static void ds_shutdown(stag_data_stack_t *ds) {
+  for (size_t i = 0; i < ds->seg_count; i++) {
+    free(ds->segs[i].base);
+  }
+  free(ds->segs);
+  free(ds->positions);
+  free(ds->generations);
+  memset(ds, 0, sizeof(*ds));
+}
+
+static void ds_grow(stag_data_stack_t *ds, size_t bytes) {
+  ds->segs[ds->cur_seg].end = ds->top;
+  size_t next = ds->cur_seg + 1U;
+  if (next < ds->seg_count && ds->segs[next].capacity >= bytes) {
+    ds_enter_seg(ds, next);
+    return;
+  }
+  size_t cap = (bytes > STAG_DATA_SEG_BYTES) ? bytes : STAG_DATA_SEG_BYTES;
+  char *base = (char *)xmalloc(cap);
+  if (next < ds->seg_count) {
+    free(ds->segs[next].base);
+  } else {
+    if (next == ds->seg_cap) {
+      if (ds->seg_cap > SIZE_MAX / 2U ||
+          (ds->seg_cap * 2U) > SIZE_MAX / sizeof(stag_ds_segment_t)) {
+        free(base);
+        stag_rt_fatal("ds_grow: segment table overflow");
+      }
+      ds->seg_cap *= 2U;
+      ds->segs = (stag_ds_segment_t *)xrealloc(
+          ds->segs, ds->seg_cap * sizeof(stag_ds_segment_t));
+    }
+    ds->seg_count = next + 1U;
+  }
+  ds->segs[next].base = base;
+  ds->segs[next].limit = base + cap;
+  ds->segs[next].end = base;
+  ds->segs[next].capacity = cap;
+  ds_enter_seg(ds, next);
+}
+
+stag_region_mark_t stag_rt_region_enter(stag_rt_t *rt) {
+  stag_rt_require(rt, "stag_rt_region_enter");
+  stag_data_stack_t *ds = &rt->ds;
+  if (ds->depth + 1U >= ((size_t)1U << DS_DEPTH_BITS)) {
+    stag_rt_fatal("stag_rt_region_enter: region nesting too deep");
+  }
+  if (ds->depth == ds->region_cap) {
+    size_t old_cap = ds->region_cap;
+    if (old_cap > SIZE_MAX / 2U ||
+        (old_cap * 2U) > SIZE_MAX / sizeof(uint64_t)) {
+      stag_rt_fatal("stag_rt_region_enter: region table overflow");
+    }
+    size_t new_cap = old_cap * 2U;
+    ds->positions = (uint64_t *)xrealloc(ds->positions, new_cap * sizeof(uint64_t));
+    ds->generations = (uint64_t *)xrealloc(ds->generations, new_cap * sizeof(uint64_t));
+    memset(ds->positions + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
+    memset(ds->generations + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
+    ds->region_cap = new_cap;
+  }
+  uint64_t gen = (ds->generations[ds->depth] + 1ULL) & DS_GEN_MASK;
+  ds->generations[ds->depth] = gen;
+  size_t offset = (size_t)(ds->top - ds->segs[ds->cur_seg].base);
+  ds->positions[ds->depth] = ds_pack_pos(ds->cur_seg, offset);
+  ds->depth++;
+  return ds_pack_mark(ds->depth, gen);
+}
+
+void stag_rt_region_exit(stag_rt_t *rt, stag_region_mark_t mark) {
+  stag_rt_require(rt, "stag_rt_region_exit");
+  stag_data_stack_t *ds = &rt->ds;
+  size_t depth = ds_mark_depth(mark);
+  if (depth < 1U || depth > ds->depth ||
+      ds->generations[depth - 1U] != ds_mark_gen(mark)) {
+    stag_rt_fatal("stag_rt_region_exit: not a live mark (0x%" PRIx64 ")", mark);
+  }
+  uint64_t pos = ds->positions[depth - 1U];
+  size_t seg = ds_pos_seg(pos);
+  size_t off = ds_pos_offset(pos);
+  ds_enter_seg(ds, seg);
+  ds->top = ds->segs[seg].base + off;
+  ds->depth = depth - 1U;
+}
+
+void stag_data_stack_capture_rt(const stag_rt_t *rt,
+                                stag_region_mark_t *out_mark,
+                                size_t *out_depth,
+                                uint64_t *out_pos) {
+  const stag_data_stack_t *ds = &rt->ds;
+  size_t offset = (size_t)(ds->top - ds->segs[ds->cur_seg].base);
+  *out_depth = ds->depth;
+  *out_pos = ds_pack_pos(ds->cur_seg, offset);
+  if (ds->depth > 0) {
+    *out_mark = ds_pack_mark(ds->depth, ds->generations[ds->depth - 1U]);
+  } else {
+    *out_mark = 0;
+  }
+}
+
+void stag_data_stack_unwind_rt(stag_rt_t *rt,
+                               stag_region_mark_t target_mark,
+                               size_t target_depth,
+                               uint64_t target_pos) {
+  if (rt == NULL || !rt->initialized) {
+    return;
+  }
+  stag_data_stack_t *ds = &rt->ds;
+  if (target_depth > ds->depth) {
+    stag_rt_fatal("stag_data_stack_unwind: invalid target depth %zu > %zu",
+                  target_depth, ds->depth);
+  }
+  if (target_depth > 0 &&
+      (ds_mark_depth(target_mark) != target_depth ||
+       ds->generations[target_depth - 1U] != ds_mark_gen(target_mark))) {
+    stag_rt_fatal("stag_data_stack_unwind: stale region mark (0x%" PRIx64 ")",
+                  target_mark);
+  }
+  size_t seg = ds_pos_seg(target_pos);
+  size_t off = ds_pos_offset(target_pos);
+  if (seg >= ds->seg_count || off > ds->segs[seg].capacity) {
+    stag_rt_fatal("stag_data_stack_unwind: invalid saved position (seg=%zu, off=%zu)",
+                  seg, off);
+  }
+  ds_enter_seg(ds, seg);
+  ds->top = ds->segs[seg].base + off;
+  ds->depth = target_depth;
+}
+
+void *stag_rt_region_alloc(stag_rt_t *rt, uint64_t header) {
+  stag_rt_require(rt, "stag_rt_region_alloc");
+  stag_data_stack_t *ds = &rt->ds;
+  uint8_t kind = stag_header_kind(header);
+  if (kind != STAG_KIND_SCANNED && kind != STAG_KIND_BYTES) {
+    stag_rt_fatal("stag_rt_region_alloc: invalid block kind %u", (unsigned)kind);
+  }
+  uint64_t words = stag_header_size_words(header);
+  if (kind == STAG_KIND_SCANNED && stag_header_scalar_words(header) > words) {
+    stag_rt_fatal("stag_rt_region_alloc: scalar_words > size_words");
+  }
+  if (words == 0) {
+    return (kind == STAG_KIND_BYTES) ? stag_empty_bytes() : stag_empty_block();
+  }
+  if (words > ((uint64_t)SIZE_MAX / 8ULL) - 1ULL) {
+    stag_rt_fatal("stag_rt_region_alloc: allocation too large (%" PRIu64 " words)",
+                  words);
+  }
+  size_t bytes = (size_t)((words + 1ULL) * 8ULL);
+  if ((size_t)(ds->limit - ds->top) < bytes) {
+    ds_grow(ds, bytes);
+  }
+  void *block = ds->top + 8U;
+  ds->top += bytes;
+  stag_header_store(block, stag_header_with_color(header, STAG_COLOR_UNMARKED));
+  memset(block, 0, (size_t)(words * 8ULL));
+  return block;
+}
+
+bool stag_rt_data_stack_contains(const stag_rt_t *rt, const void *addr) {
+  if (rt == NULL || !rt->initialized || stag_is_non_pointer(addr)) {
+    return false;
+  }
+  const stag_data_stack_t *ds = &rt->ds;
+  uintptr_t p = (uintptr_t)addr;
+  for (size_t i = 0; i < ds->seg_count; i++) {
+    uintptr_t base = (uintptr_t)ds->segs[i].base;
+    uintptr_t limit = (uintptr_t)ds->segs[i].limit;
+    if (p >= base && p < limit) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool stag_rt_data_stack_live_contains(const stag_rt_t *rt, const void *addr) {
+  if (rt == NULL || !rt->initialized || stag_is_non_pointer(addr)) {
+    return false;
+  }
+  const stag_data_stack_t *ds = &rt->ds;
+  uintptr_t p = (uintptr_t)addr;
+  for (size_t i = 0; i <= ds->cur_seg; i++) {
+    uintptr_t base = (uintptr_t)ds->segs[i].base;
+    uintptr_t end = (uintptr_t)((i == ds->cur_seg) ? ds->top : ds->segs[i].end);
+    if (p >= base && p < end) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void stag_rt_clear_dead_region_ptrs(const stag_rt_t *rt,
+                                    void **slots,
+                                    size_t count) {
+  if (rt == NULL || !rt->initialized) {
+    return;
+  }
+  for (size_t i = 0; i < count; i++) {
+    void *w = slots[i];
+    if (!stag_is_non_pointer(w) &&
+        stag_rt_data_stack_contains(rt, w) &&
+        !stag_rt_data_stack_live_contains(rt, w)) {
+      slots[i] = NULL;
+    }
+  }
+}
+
+size_t stag_rt_data_stack_depth(const stag_rt_t *rt) {
+  if (rt == NULL || !rt->initialized) {
+    return 0U;
+  }
+  return rt->ds.depth;
+}
+
+size_t stag_data_stack_live_segments_rt(const stag_rt_t *rt) {
+  return (rt != NULL && rt->initialized) ? (rt->ds.cur_seg + 1U) : 0U;
+}
+
+char *stag_data_stack_segment_base_rt(const stag_rt_t *rt, size_t seg) {
+  return rt->ds.segs[seg].base;
+}
+
+char *stag_data_stack_segment_end_rt(const stag_rt_t *rt, size_t seg) {
+  return (seg == rt->ds.cur_seg) ? rt->ds.top : rt->ds.segs[seg].end;
+}
+
+/* =========================================================================
+ * Shadow Stack (segmented pointer-stable frames + O(1) indexed access)
+ * ========================================================================= */
+
+static void ss_init(stag_shadow_stack_t *ss) {
+  memset(ss, 0, sizeof(*ss));
+  ss->seg_cap = 4;
+  ss->segs = (stag_ss_segment_t *)xcalloc(ss->seg_cap, sizeof(stag_ss_segment_t));
+  ss->segs[0].base = (char *)xmalloc(STAG_SHADOW_SEG_BYTES);
+  ss->segs[0].cap = STAG_SHADOW_SEG_BYTES;
+  ss->segs[0].used = 0;
+  ss->seg_count = 1;
+  ss->cur_seg = 0;
+  ss->top = NULL;
+  ss->depth = 0;
+  ss->total_slots = 0;
+  ss->slot_index = NULL;
+  ss->slot_index_cap = 0;
+}
+
+static void ss_shutdown(stag_shadow_stack_t *ss) {
+  for (size_t i = 0; i < ss->seg_count; i++) {
+    free(ss->segs[i].base);
+  }
+  free(ss->segs);
+  free(ss->slot_index);
+  memset(ss, 0, sizeof(*ss));
+}
+
+static void ss_grow(stag_shadow_stack_t *ss, size_t bytes) {
+  size_t next = ss->cur_seg + 1U;
+  if (next < ss->seg_count && ss->segs[next].cap >= bytes) {
+    ss->cur_seg = next;
+    ss->segs[next].used = 0;
+    return;
+  }
+  size_t cap = (bytes > STAG_SHADOW_SEG_BYTES) ? bytes : STAG_SHADOW_SEG_BYTES;
+  char *base = (char *)xmalloc(cap);
+  if (next < ss->seg_count) {
+    free(ss->segs[next].base);
+  } else {
+    if (next == ss->seg_cap) {
+      if (ss->seg_cap > SIZE_MAX / 2U ||
+          (ss->seg_cap * 2U) > SIZE_MAX / sizeof(stag_ss_segment_t)) {
+        free(base);
+        stag_rt_fatal("ss_grow: segment table overflow");
+      }
+      ss->seg_cap *= 2U;
+      ss->segs = (stag_ss_segment_t *)xrealloc(
+          ss->segs, ss->seg_cap * sizeof(stag_ss_segment_t));
+    }
+    ss->seg_count = next + 1U;
+  }
+  ss->segs[next].base = base;
+  ss->segs[next].cap = cap;
+  ss->segs[next].used = 0;
+  ss->cur_seg = next;
+}
+
+static void ss_ensure_slot_index(stag_shadow_stack_t *ss, size_t needed) {
+  if (needed <= ss->slot_index_cap) {
+    return;
+  }
+  size_t cap = (ss->slot_index_cap == 0U) ? 64U : ss->slot_index_cap;
+  while (cap < needed) {
+    if (cap > SIZE_MAX / 2U) {
+      cap = needed;
+      break;
+    }
+    cap *= 2U;
+  }
+  if (cap > SIZE_MAX / sizeof(void **)) {
+    stag_rt_fatal("stag_rt_shadow_push: slot index overflow (%zu slots)", cap);
+  }
+  ss->slot_index = (void ***)xrealloc(ss->slot_index, cap * sizeof(void **));
+  ss->slot_index_cap = cap;
+}
+
+void **stag_rt_shadow_push(stag_rt_t *rt, size_t n_slots) {
+  stag_rt_require(rt, "stag_rt_shadow_push");
+  stag_shadow_stack_t *ss = &rt->ss;
+  if (n_slots > (SIZE_MAX - sizeof(stag_shadow_frame_t)) / sizeof(void *) ||
+      n_slots > SIZE_MAX - ss->total_slots) {
+    stag_rt_fatal("stag_rt_shadow_push: too many slots (%zu)", n_slots);
+  }
+  size_t bytes = sizeof(stag_shadow_frame_t) + (n_slots * sizeof(void *));
+  stag_ss_segment_t *seg = &ss->segs[ss->cur_seg];
+  if (seg->cap - seg->used < bytes) {
+    ss_grow(ss, bytes);
+    seg = &ss->segs[ss->cur_seg];
+  }
+  size_t off = seg->used;
+  stag_shadow_frame_t *frame = (stag_shadow_frame_t *)(void *)(seg->base + off);
+  frame->prev = ss->top;
+  frame->num_slots = n_slots;
+  frame->base_slot = ss->total_slots;
+  frame->seg_index = ss->cur_seg;
+  frame->seg_offset = off;
+  seg->used = off + bytes;
+  if (n_slots > 0) {
+    memset(frame->slots, 0, n_slots * sizeof(void *));
+    ss_ensure_slot_index(ss, ss->total_slots + n_slots);
+    for (size_t i = 0; i < n_slots; i++) {
+      ss->slot_index[ss->total_slots + i] = &frame->slots[i];
+    }
+    ss->total_slots += n_slots;
+  }
+  ss->top = frame;
+  ss->depth++;
+  return frame->slots;
+}
+
+static void ss_pop_frame_unchecked(stag_shadow_stack_t *ss) {
+  stag_shadow_frame_t *frame = ss->top;
+  stag_shadow_frame_t *prev = frame->prev;
+  ss->segs[frame->seg_index].used = frame->seg_offset;
+  if (prev != NULL) {
+    ss->cur_seg = prev->seg_index;
+  } else {
+    ss->cur_seg = 0;
+    ss->segs[0].used = 0;
+  }
+  ss->total_slots = frame->base_slot;
+  ss->top = prev;
+  ss->depth--;
+}
+
+void stag_rt_shadow_pop(stag_rt_t *rt, size_t n_slots) {
+  stag_rt_require(rt, "stag_rt_shadow_pop");
+  stag_shadow_stack_t *ss = &rt->ss;
+  if (ss->depth == 0 || ss->top == NULL) {
+    stag_rt_fatal("stag_rt_shadow_pop: empty shadow stack");
+  }
+  if (ss->top->num_slots != n_slots) {
+    stag_rt_fatal("stag_rt_shadow_pop: slot count mismatch (expected %zu, got %zu)",
+                  ss->top->num_slots, n_slots);
+  }
+  ss_pop_frame_unchecked(ss);
+}
+
+void stag_rt_shadow_pop_frame(stag_rt_t *rt) {
+  stag_rt_require(rt, "stag_rt_shadow_pop_frame");
+  stag_shadow_stack_t *ss = &rt->ss;
+  if (ss->depth == 0 || ss->top == NULL) {
+    stag_rt_fatal("stag_rt_shadow_pop_frame: empty shadow stack");
+  }
+  ss_pop_frame_unchecked(ss);
+}
+
+size_t stag_rt_shadow_depth(const stag_rt_t *rt) {
+  if (rt == NULL || !rt->initialized) {
+    return 0U;
+  }
+  return rt->ss.depth;
+}
+
+size_t stag_rt_shadow_slot_count(const stag_rt_t *rt) {
+  if (rt == NULL || !rt->initialized) {
+    return 0U;
+  }
+  return rt->ss.total_slots;
+}
+
+void *stag_rt_shadow_get(const stag_rt_t *rt, size_t abs_index) {
+  stag_rt_require(rt, "stag_rt_shadow_get");
+  if (abs_index >= rt->ss.total_slots) {
+    stag_rt_fatal("stag_rt_shadow_get: index %zu out of range (total_slots=%zu)",
+                  abs_index, rt->ss.total_slots);
+  }
+  return *rt->ss.slot_index[abs_index];
+}
+
+void stag_rt_shadow_set(stag_rt_t *rt, size_t abs_index, void *ptr) {
+  stag_rt_require(rt, "stag_rt_shadow_set");
+  if (abs_index >= rt->ss.total_slots) {
+    stag_rt_fatal("stag_rt_shadow_set: index %zu out of range (total_slots=%zu)",
+                  abs_index, rt->ss.total_slots);
+  }
+  *rt->ss.slot_index[abs_index] = ptr;
+}
+
+void stag_shadow_unwind_rt(stag_rt_t *rt, size_t target_depth) {
+  stag_shadow_stack_t *ss = &rt->ss;
+  if (target_depth > ss->depth) {
+    stag_rt_fatal("stag_shadow_unwind: target depth %zu > current %zu",
+                  target_depth, ss->depth);
+  }
+  while (ss->depth > target_depth) {
+    ss_pop_frame_unchecked(ss);
+  }
+}
+
+void stag_shadow_clear_dead_region_ptrs_rt(stag_rt_t *rt) {
+  for (stag_shadow_frame_t *f = rt->ss.top; f != NULL; f = f->prev) {
+    stag_rt_clear_dead_region_ptrs(rt, f->slots, f->num_slots);
+  }
+}
+
+void stag_shadow_iter_roots_rt(const stag_rt_t *rt,
+                               stag_root_iter_fn fn,
+                               void *ctx) {
+  for (stag_shadow_frame_t *f = rt->ss.top; f != NULL; f = f->prev) {
+    for (size_t i = 0; i < f->num_slots; i++) {
+      fn(&f->slots[i], ctx);
+    }
+  }
+}
+
+/* =========================================================================
+ * Combined Stack Lifecycle
+ * ========================================================================= */
+
+void stag_stack_init_rt(stag_rt_t *rt) {
+  ds_init(&rt->ds);
+  ss_init(&rt->ss);
+}
+
+void stag_stack_shutdown_rt(stag_rt_t *rt) {
+  ss_shutdown(&rt->ss);
+  ds_shutdown(&rt->ds);
+}
+
+/* =========================================================================
+ * Default Global-Instance Stack Wrappers
+ * ========================================================================= */
+
+stag_region_mark_t stag_region_enter(void) {
+  return stag_rt_region_enter(stag_rt_require_default("stag_region_enter"));
+}
+
+void stag_region_exit(stag_region_mark_t mark) {
+  stag_rt_region_exit(stag_rt_require_default("stag_region_exit"), mark);
+}
+
+void *stag_region_alloc(uint64_t header) {
+  return stag_rt_region_alloc(stag_rt_require_default("stag_region_alloc"), header);
+}
+
+bool stag_data_stack_contains(const void *addr) {
+  return stag_rt_data_stack_contains(stag_rt_default(), addr);
+}
+
+bool stag_data_stack_live_contains(const void *addr) {
+  return stag_rt_data_stack_live_contains(stag_rt_default(), addr);
+}
+
+void stag_clear_dead_region_ptrs(void **slots, size_t count) {
+  stag_rt_clear_dead_region_ptrs(stag_rt_default(), slots, count);
+}
+
+void **stag_shadow_push(size_t n_slots) {
+  return stag_rt_shadow_push(stag_rt_require_default("stag_shadow_push"), n_slots);
+}
+
+void stag_shadow_pop(size_t n_slots) {
+  stag_rt_shadow_pop(stag_rt_require_default("stag_shadow_pop"), n_slots);
+}
+
+size_t stag_shadow_depth(void) {
+  return stag_rt_shadow_depth(stag_rt_default());
+}
