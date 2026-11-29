@@ -145,9 +145,9 @@ let capture_exn f =
   | exception exn -> Exn.sexp_of_t exn
 ;;
 
-let with_state ?heap_config ?gc_config f =
+let with_state ?gc_config f =
   let live_before = Memory.Chunk.For_testing.live () in
-  let state = Runtime_state.create ?heap_config ?gc_config () in
+  let state = Runtime_state.create ?gc_config () in
   let result =
     Exn.protect
       ~f:(fun () -> f state)
@@ -414,15 +414,16 @@ let%expect_test "Scalar_stack: multi-segment (>64 KiB), oversized frames, deep \
 
 let root_table_words rt =
   let words = ref [] in
-  Root_source.iter (Root_table.root_source rt) ~f:(fun slot ->
-    let w = Nativeint_u.to_int (Addr.to_word (Memory.load_addr slot)) in
+  Root_table.iter rt ~f:(fun addr ->
+    let w = Nativeint_u.to_int (Addr.to_word addr) in
     words := w :: !words);
   List.sort !words ~compare:Int.compare
 ;;
 
 let%expect_test "Root_table: register, O(1) swap-remove, defer/drain, growth" =
   let live_before = Memory.Chunk.For_testing.live () in
-  let rt = Root_table.create () in
+  let c_rt = Rt.create () in
+  let rt = Root_table.create c_rt in
   let mk n = Addr.of_word (Nativeint_u.of_int n) in
   let id_empty = Root_table.register rt [||] in
   let id_a = Root_table.register rt [| mk 10; mk 11 |] in
@@ -476,6 +477,7 @@ let%expect_test "Root_table: register, O(1) swap-remove, defer/drain, growth" =
   Root_table.unregister rt (List.hd_exn ids);
   Root_table.defer_unregister rt (List.hd_exn ids);
   Root_table.drain_deferred rt;
+  Rt.destroy c_rt;
   let leaked = Memory.Chunk.For_testing.live () - live_before in
   print_s
     [%message
@@ -505,61 +507,50 @@ let%expect_test "Root_table: register, O(1) swap-remove, defer/drain, growth" =
     |}]
 ;;
 
-let%expect_test "Root_table: GC integration with Gc.collect and \
-                 Gc.check_invariants"
+let%expect_test "Root_table: GC integration with Rt.gc_collect and \
+                 Rt.check_invariants"
   =
   let live_before = Memory.Chunk.For_testing.live () in
-  let heap = Heap.create Heap.Config.default in
-  let data_stack = Data_stack.create () in
-  let static = Static_data.create () in
-  let rt = Root_table.create () in
-  let gc =
-    Gc.create
-      Gc.Config.default
-      ~heap
-      ~roots:[ Root_table.root_source rt ]
-      ~data_stack
-      ~static
-  in
+  let c_rt = Rt.create () in
+  let rt = Root_table.create c_rt in
   let hdr = Header.scanned ~size_words:2 ~scalar_words:2 Unmarked in
-  let b1 = Gc.alloc gc hdr in
-  let b2 = Gc.alloc gc hdr in
-  let b3 = Gc.alloc gc hdr in
+  let b1 = Rt.gc_alloc c_rt hdr in
+  let b2 = Rt.gc_alloc c_rt hdr in
+  let b3 = Rt.gc_alloc c_rt hdr in
   Memory.store_64 b1 (Int64_u.of_int 111);
   Memory.store_64 b2 (Int64_u.of_int 222);
   let r1 = Root_table.register rt [| b1; b2 |] in
   ignore (b3 : Addr.t);
-  let stats1 = Gc.collect gc in
-  let inv1 = Gc.check_invariants gc in
+  let stats1 = Rt.gc_collect c_rt in
+  let inv1 = Rt.check_invariants c_rt in
   let values_preserved =
     Int64_u.to_int (Memory.load_64 b1), Int64_u.to_int (Memory.load_64 b2)
   in
   Root_table.defer_unregister rt r1;
   Root_table.drain_deferred rt;
-  let stats2 = Gc.collect gc in
-  let inv2 = Gc.check_invariants gc in
-  Gc.destroy gc;
+  let stats2 = Rt.gc_collect c_rt in
+  let inv2 = Rt.check_invariants c_rt in
   Root_table.destroy rt;
-  Data_stack.destroy data_stack;
-  Static_data.destroy static;
-  Heap.destroy heap;
+  Rt.destroy c_rt;
   let leaked = Memory.Chunk.For_testing.live () - live_before in
   print_s
     [%message
       ""
-        (stats1 : Gc.Stats.t)
+        (stats1 : Rt.Gc_stats.t)
         (inv1 : unit Or_error.t)
         (values_preserved : int * int)
-        (stats2 : Gc.Stats.t)
+        (stats2 : Rt.Gc_stats.t)
         (inv2 : unit Or_error.t)
         (leaked : int)];
   [%expect
     {|
     ((stats1
-      ((marked_blocks 2) (marked_words 4) (freed_blocks 1) (freed_words 2)))
+      ((collections 1) (marked_blocks 2) (marked_words 4) (freed_blocks 1)
+       (freed_words 2) (live_words 4)))
      (inv1 (Ok ())) (values_preserved (111 222))
      (stats2
-      ((marked_blocks 0) (marked_words 0) (freed_blocks 2) (freed_words 4)))
+      ((collections 2) (marked_blocks 0) (marked_words 0) (freed_blocks 2)
+       (freed_words 4) (live_words 0)))
      (inv2 (Ok ())) (leaked 0))
     |}]
 ;;
@@ -952,7 +943,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
     let env_layout = layout_exn rt (Type.TTuple [ Type.int; Type.string ]) in
     let fn0 = Compiled.Fn_id.of_int 0 in
     let fn1 = Compiled.Fn_id.of_int 1 in
-    let dmark = Data_stack.enter (Runtime_state.data_stack state) in
+    let dmark = Rt.region_enter (Runtime_state.rt state) in
     let c_heap =
       Runtime_state.alloc_closure_block
         state
@@ -975,9 +966,9 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
         ~env_layout
     in
     let placement_in_data_stack =
-      [ Data_stack.live_contains (Runtime_state.data_stack state) c_heap
-      ; Data_stack.live_contains (Runtime_state.data_stack state) c_region
-      ; Data_stack.live_contains (Runtime_state.data_stack state) c_caller
+      [ Rt.data_stack_live_contains (Runtime_state.rt state) c_heap
+      ; Rt.data_stack_live_contains (Runtime_state.rt state) c_region
+      ; Rt.data_stack_live_contains (Runtime_state.rt state) c_caller
       ]
     in
     let b_heap = Runtime_state.alloc_block state ~placement:Heap int_layout in
@@ -989,12 +980,10 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
     in
     let b_region_direct = Runtime_state.alloc_region_block state int_layout in
     let alloc_block_in_data_stack =
-      [ Data_stack.live_contains (Runtime_state.data_stack state) b_heap
-      ; Data_stack.live_contains (Runtime_state.data_stack state) b_region
-      ; Data_stack.live_contains (Runtime_state.data_stack state) b_caller
-      ; Data_stack.live_contains
-          (Runtime_state.data_stack state)
-          b_region_direct
+      [ Rt.data_stack_live_contains (Runtime_state.rt state) b_heap
+      ; Rt.data_stack_live_contains (Runtime_state.rt state) b_region
+      ; Rt.data_stack_live_contains (Runtime_state.rt state) b_caller
+      ; Rt.data_stack_live_contains (Runtime_state.rt state) b_region_direct
       ]
     in
     let closure_tags =
@@ -1066,7 +1055,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       , Runtime_state.read_string
           (Memory.load_addr (Addr.add p_p (p1.arg_slots.(1).ptr_index * 8))) )
     in
-    Data_stack.exit (Runtime_state.data_stack state) dmark;
+    Rt.region_exit (Runtime_state.rt state) dmark;
     let et = Runtime_state.exn_table state in
     let e0 =
       Runtime_objects.Exn_table.intern
@@ -1117,8 +1106,8 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
     let st2 = Runtime_state.alloc_static_string state "interned" in
     let st3 = Runtime_state.alloc_static_string state "other" in
     let strings_ok =
-      ( Addr.equal st_empty (Static_data.empty_bytes ())
-      , Addr.equal dy_empty (Static_data.empty_bytes ())
+      ( Addr.equal st_empty (Rt.empty_bytes ())
+      , Addr.equal dy_empty (Rt.empty_bytes ())
       , Addr.equal st1 st2
       , not (Addr.equal st1 st3)
       , Runtime_state.read_string st1 )
@@ -1163,9 +1152,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
           Runtime_objects.Callable.handle_kind
           h_intr )
     in
-    let shadow_depth_before =
-      Shadow_stack.depth (Runtime_state.shadow_stack state)
-    in
+    let shadow_depth_before = Rt.shadow_depth (Runtime_state.rt state) in
     let ss = Runtime_state.scalar_stack state in
     let probe_mark_before = Scalar_stack.enter ss in
     let probe_addr_before = Scalar_stack.alloc ss 8 in
@@ -1177,9 +1164,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
           env_layout
           ~f:(fun ~scalars:_ ~ptrs:_ -> failwith "abort"))
     in
-    let shadow_depth_after =
-      Shadow_stack.depth (Runtime_state.shadow_stack state)
-    in
+    let shadow_depth_after = Rt.shadow_depth (Runtime_state.rt state) in
     let probe_mark_after = Scalar_stack.enter ss in
     let probe_addr_after = Scalar_stack.alloc ss 8 in
     Scalar_stack.exit ss probe_mark_after;
@@ -1237,7 +1222,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
     let niche_root =
       Runtime_state.register_root state [| h_prim_niche; h_code_niche |]
     in
-    ignore (Runtime_state.collect state : Gc.Stats.t);
+    ignore (Runtime_state.collect state : Rt.Gc_stats.t);
     let inv_after_niche_gc = Runtime_state.check_invariants state in
     Runtime_state.unregister_root state niche_root;
     let inv = Runtime_state.check_invariants state in
@@ -1361,7 +1346,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
                  closures, globals, and reclamation"
   =
   let rt = force prelude_runtime_types in
-  let gc_config : Gc.Config.t = { space_overhead = 25; min_words = 32 } in
+  let gc_config : Rt.Gc_config.t = { space_overhead = 25; min_words = 32 } in
   with_state ~gc_config (fun state ->
     let str_layout = layout_exn rt Type.string in
     let dummy_expr : Typed.Expr.t =
@@ -1458,7 +1443,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
     (* Also root a global pointing to a heap string. *)
     let g = Runtime_state.alloc_global state str_layout in
     let g_str = Runtime_state.alloc_string state "global-string" in
-    Memory.store_addr (Static_data.Global.ptrs g) g_str;
+    Memory.store_addr (Rt.Global.ptrs g) g_str;
     (* Root only the handles, release snap_root so handles are the SOLE roots
        for s1..s_ext! *)
     let handle_root =
@@ -1471,7 +1456,9 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
         (Runtime_state.alloc_string state (sprintf "garbage-%04d-payload" i)
          : Addr.t)
     done;
-    let collections_during_stress = Gc.collections (Runtime_state.gc state) in
+    let collections_during_stress =
+      Rt.gc_collections (Runtime_state.rt state)
+    in
     let inv_during = Runtime_state.check_invariants state in
     let read_snap (snap : Runtime_objects.Value_snapshot.t) =
       Runtime_state.read_string snap.ptrs.(0)
@@ -1515,13 +1502,13 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
       ; get_val id3
       ; prim_s
       ; ext_s
-      ; Runtime_state.read_string (Memory.load_addr (Static_data.Global.ptrs g))
+      ; Runtime_state.read_string (Memory.load_addr (Rt.Global.ptrs g))
       ]
     in
     (* Release handle_root and global, collect, and verify handles + strings are
        reclaimed. *)
     Runtime_state.unregister_root state handle_root;
-    Memory.store_addr (Static_data.Global.ptrs g) (Addr.null ());
+    Memory.store_addr (Rt.Global.ptrs g) (Addr.null ());
     let stats_after_release = Runtime_state.collect state in
     let inv_after = Runtime_state.check_invariants state in
     print_s
@@ -1697,7 +1684,7 @@ let%expect_test "Value: use-after-release, Data_stack capture rejection, and \
     let use_after_release_scalar =
       capture_exn (fun () -> ignore (Value.to_string_hum v_int : string))
     in
-    let dmark = Data_stack.enter (Runtime_state.data_stack state) in
+    let dmark = Rt.region_enter (Runtime_state.rt state) in
     let reg_blk = Runtime_state.alloc_region_block state int_layout in
     Memory.store_64 reg_blk (Int64_u.of_int 123);
     let ptr_int_ty = ptr_ty Type.int in
@@ -1732,7 +1719,7 @@ let%expect_test "Value: use-after-release, Data_stack capture rejection, and \
         ignore (Value.of_snapshot ~state ~runtime_types:rt snap : Value.t))
     in
     let roots_after = Root_table.live_count (Runtime_state.root_table state) in
-    Data_stack.exit (Runtime_state.data_stack state) dmark;
+    Rt.region_exit (Runtime_state.rt state) dmark;
     let inv = Runtime_state.check_invariants state in
     print_s
       [%message
@@ -2612,7 +2599,7 @@ type node = { tag : int; next : option[ptr[node]] }
           Memory.store_addr dst_p h)
       in
       Runtime_state.unregister_root state tmp_root;
-      ignore (Runtime_state.collect state : Gc.Stats.t);
+      ignore (Runtime_state.collect state : Rt.Gc_stats.t);
       v
     in
     let type_expr =
@@ -3088,10 +3075,10 @@ type cyc['a] = { item : option['a]; next : option[ptr[cyc['a]]] }
       show_reencode "opt_unit->string" opt_u_some Type.string
     in
     Value.release opt_u_some;
-    ignore (Runtime_state.collect state : Gc.Stats.t);
+    ignore (Runtime_state.collect state : Rt.Gc_stats.t);
     let inv = Runtime_state.check_invariants state in
     let reencode_gc_ok =
-      let gc_config : Gc.Config.t = { space_overhead = 1; min_words = 16 } in
+      let gc_config : Rt.Gc_config.t = { space_overhead = 1; min_words = 16 } in
       with_state ~gc_config (fun st ->
         let src_ty = list_ty (option_ty Type.unit) in
         let dst_ty = list_ty (option_ty Type.string) in
@@ -3110,7 +3097,7 @@ type cyc['a] = { item : option['a]; next : option[ptr[cyc['a]]] }
                  (List.init 40 ~f:(fun _ -> ())))
         in
         let dst_layout = layout_exn rt dst_ty in
-        let gcs_before = Gc.collections (Runtime_state.gc st) in
+        let gcs_before = Rt.gc_collections (Runtime_state.rt st) in
         let out_v =
           Runtime_state.with_temp_value st dst_layout ~f:(fun ~scalars ~ptrs ->
             Value.write_as v_list ~dst_ty ~dst_layout ~dst_s:scalars ~dst_p:ptrs
@@ -3123,7 +3110,7 @@ type cyc['a] = { item : option['a]; next : option[ptr[cyc['a]]] }
               ~src_s:scalars
               ~src_p:ptrs)
         in
-        let gcs_after = Gc.collections (Runtime_state.gc st) in
+        let gcs_after = Rt.gc_collections (Runtime_state.rt st) in
         let inv_st = Runtime_state.check_invariants st in
         let same_sexp =
           Sexp.equal (Value.sexp_of_t v_list) (Value.sexp_of_t out_v)
@@ -3778,7 +3765,7 @@ let%expect_test "Syntax_lift: mid-lift GC stress test and Value.to_syntax \
   =
   let rt = force prelude_runtime_types in
   (* Very aggressive GC threshold so collections fire repeatedly mid-lift! *)
-  let gc_config : Gc.Config.t = { space_overhead = 1; min_words = 16 } in
+  let gc_config : Rt.Gc_config.t = { space_overhead = 1; min_words = 16 } in
   with_state ~gc_config (fun state ->
     let big_src =
       String.concat
@@ -3810,9 +3797,9 @@ let fn_%d (x : int) (y : string) : (int * string) =
       |> Or_error.ok_exn
       |> Syntax.Program.sexp_of_t
     in
-    let before_gcs = Gc.collections (Runtime_state.gc state) in
+    let before_gcs = Rt.gc_collections (Runtime_state.rt state) in
     let lifted = Syntax_lift.program ~state ~runtime_types:rt parsed in
-    let after_gcs = Gc.collections (Runtime_state.gc state) in
+    let after_gcs = Rt.gc_collections (Runtime_state.rt state) in
     let inv_after_lift = Runtime_state.check_invariants state in
     let decoded =
       Value.to_syntax Program lifted ~loc:Loc.none |> Or_error.ok_exn

@@ -4,345 +4,253 @@ module Addr = Memory.Addr
 let word n = Addr.of_word (Nativeint_u.of_int n)
 let int_of addr = Nativeint_u.to_int (Addr.to_word addr)
 
-(* The slots' values, as ints, by its root source. *)
-let slot_values roots =
-  let values = ref [] in
-  Root_source.iter (Shadow_stack.root_source roots) ~f:(fun slot ->
-    values := int_of (Memory.load_addr slot) :: !values);
-  List.rev !values
+(* All shadow stack slot values bottom-up via [Rt.shadow_get]. *)
+let slot_values rt =
+  List.init (Rt.shadow_slot_count rt) ~f:(fun i -> int_of (Rt.shadow_get rt i))
 ;;
 
-let print_roots roots =
+let print_roots rt =
   print_s
     [%message
       ""
-        ~depth:(Shadow_stack.depth roots : int)
-        ~slots:(slot_values roots : int list)]
+        ~depth:(Rt.shadow_depth rt : int)
+        ~slot_count:(Rt.shadow_slot_count rt : int)
+        ~slots:(slot_values rt : int list)]
 ;;
 
 (* Pushes a frame of [slots] holding [first], [first + 1], ... *)
-let push roots ~slots ~first =
-  let slot = Shadow_stack.push_frame roots ~slots in
+let push rt ~slots ~first =
+  let slot = Rt.shadow_push rt ~slots in
   for i = 0 to slots - 1 do
     Memory.store_addr (Addr.add slot (i * 8)) (word (first + i))
   done;
   slot
 ;;
 
-let%expect_test "frames" =
-  let roots = Shadow_stack.create () in
-  print_roots roots;
-  let first = Shadow_stack.push_frame roots ~slots:2 in
+let%expect_test "frames, indexed access, and error checks" =
+  let rt = Rt.create () in
+  print_roots rt;
+  let first = Rt.shadow_push rt ~slots:2 in
   print_s
     [%message
-      "a fresh frame's slots are null" ~slots:(slot_values roots : int list)];
+      "a fresh frame's slots are null" ~slots:(slot_values rt : int list)];
   Memory.store_addr first (word 1);
-  Memory.store_addr (Addr.add first 8) (word 2);
-  let _ = push roots ~slots:0 ~first:0 in
-  let _ = push roots ~slots:3 ~first:10 in
-  print_roots roots;
-  Shadow_stack.pop_frame roots;
-  print_roots roots;
-  Shadow_stack.pop_frame roots;
-  Shadow_stack.pop_frame roots;
-  print_roots roots;
-  print_s
-    [%sexp
-      (Or_error.try_with (fun () -> Shadow_stack.pop_frame roots)
-       : unit Or_error.t)];
+  Rt.shadow_set rt 1 (word 2);
+  let _ = push rt ~slots:0 ~first:0 in
+  let _ = push rt ~slots:3 ~first:10 in
+  print_roots rt;
+  let try_ f = print_s [%sexp (Or_error.try_with f : unit Or_error.t)] in
+  (* Wrong slot count for shadow_pop raises. *)
+  try_ (fun () -> Rt.shadow_pop rt ~slots:2);
+  (* Out-of-range get/set and negative push raise. *)
+  try_ (fun () -> ignore (Rt.shadow_get rt (-1) : Addr.t));
+  try_ (fun () -> ignore (Rt.shadow_get rt 5 : Addr.t));
+  try_ (fun () -> Rt.shadow_set rt 5 (Addr.null ()));
+  try_ (fun () -> ignore (Rt.shadow_push rt ~slots:(-1) : Addr.t));
+  Rt.shadow_pop rt ~slots:3;
+  print_roots rt;
+  Rt.shadow_pop_frame rt;
+  Rt.shadow_pop rt ~slots:2;
+  print_roots rt;
+  try_ (fun () -> Rt.shadow_pop_frame rt);
+  try_ (fun () -> Rt.shadow_pop rt ~slots:0);
+  Rt.destroy rt;
   [%expect
     {|
-    ((depth 0) (slots ()))
+    ((depth 0) (slot_count 0) (slots ()))
     ("a fresh frame's slots are null" (slots (0 0)))
-    ((depth 3) (slots (10 11 12 1 2)))
-    ((depth 2) (slots (1 2)))
-    ((depth 0) (slots ()))
-    (Error "Shadow_stack.pop_frame: no frame")
+    ((depth 3) (slot_count 5) (slots (1 2 10 11 12)))
+    (Error ("Rt.shadow_pop: slot count mismatch" (expected 3) (slots 2)))
+    (Error ("Rt.shadow_get: index out of range" (index -1) (total 5)))
+    (Error ("Rt.shadow_get: index out of range" (index 5) (total 5)))
+    (Error ("Rt.shadow_set: index out of range" (index 5) (total 5)))
+    (Error ("Rt.shadow_push: negative slots" (slots -1)))
+    ((depth 2) (slot_count 2) (slots (1 2)))
+    ((depth 0) (slot_count 0) (slots ()))
+    (Error "Rt.shadow_pop_frame: empty shadow stack")
+    (Error "Rt.shadow_pop: empty shadow stack")
     |}]
 ;;
 
-let%expect_test "the frame format" =
-  let roots = Shadow_stack.create () in
-  let a = push roots ~slots:2 ~first:1 in
-  let b = push roots ~slots:1 ~first:3 in
-  let latest = Shadow_stack.latest_frame roots in
-  let previous = Shadow_stack.Frame.next latest in
-  print_s
-    [%message
-      ""
-        ~latest_is_b:(Addr.equal (Shadow_stack.Frame.slot latest 0) b : bool)
-        ~previous_is_a:
-          (Addr.equal (Shadow_stack.Frame.slot previous 0) a : bool)
-        ~first_is_last:(Addr.is_null (Shadow_stack.Frame.next previous) : bool)
-        ~slots:
-          ((Shadow_stack.Frame.slots latest, Shadow_stack.Frame.slots previous)
-           : int * int)
-        ~map_word_is_map:
-          (Addr.equal
-             (Memory.load_addr (Addr.add previous 8))
-             (Shadow_stack.Frame.map previous)
-           : bool)
-        ~map_of_a:
-          (( Shadow_stack.Frame_map.num_roots (Shadow_stack.Frame.map previous)
-           , Shadow_stack.Frame_map.num_meta (Shadow_stack.Frame.map previous)
-           )
-           : int * int)
-        ~roots_of_a:
-          (List.init 2 ~f:(fun i ->
-             Int64_u.to_int (Memory.load_64 (Addr.add previous (16 + (i * 8)))))
-           : int list)];
-  (* [next; map; roots...], the map [{ num_roots; num_meta }] as two [int32]s. *)
-  let c = push roots ~slots:2 ~first:5 in
-  ignore c;
-  let a_map = Shadow_stack.Frame.map previous in
-  let c_map = Shadow_stack.Frame.map (Shadow_stack.latest_frame roots) in
-  print_s
-    [%message
-      "frames of a slot count share a map"
-        ~shared:(Addr.equal a_map c_map : bool)
-        ~map_bytes:
-          (List.init 8 ~f:(fun i ->
-             Int8_u.to_int (Memory.load_8 (Addr.add a_map i)) land 0xff)
-           : int list)];
-  [%expect
-    {|
-    ((latest_is_b true) (previous_is_a true) (first_is_last true) (slots (1 2))
-     (map_word_is_map true) (map_of_a (2 0)) (roots_of_a (1 2)))
-    ("frames of a slot count share a map" (shared true)
-     (map_bytes (2 0 0 0 0 0 0 0)))
-    |}]
-;;
-
-let%expect_test "frames don't move as the stack grows" =
-  (* 64-byte segments: two frames of two slots each. *)
-  let roots = Shadow_stack.For_testing.create ~segment_bytes:64 in
-  let slots = Array.create ~len:7 (Addr.null ()) in
-  for i = 0 to 6 do
-    slots.(i) <- push roots ~slots:2 ~first:(i * 10)
+let%expect_test "frames don't move as the stack grows across 64 KiB segments" =
+  let rt = Rt.create () in
+  (* 2000 slots = 16,016 bytes per frame -> 10 frames (~160 KiB) span 3+ 64 KiB
+     segments. *)
+  let frames = 10 in
+  let slots_per_frame = 2000 in
+  let slot_bases = Array.create ~len:frames (Addr.null ()) in
+  for i = 0 to frames - 1 do
+    slot_bases.(i) <- push rt ~slots:slots_per_frame ~first:(i * 10_000)
   done;
-  let segments_used () =
-    ( Shadow_stack.For_testing.segments roots
-    , Shadow_stack.For_testing.segment roots )
-  in
-  print_s [%message "" ~segments:(segments_used () : int * int)];
+  (* Verify direct addresses never moved and match shadow_get. *)
   let still_there =
-    List.for_all (List.range 0 7) ~f:(fun i ->
-      let slot = slots.(i) in
-      int_of (Memory.load_addr slot) = i * 10
-      && int_of (Memory.load_addr (Addr.add slot 8)) = (i * 10) + 1)
+    List.for_all (List.range 0 frames) ~f:(fun i ->
+      let base = slot_bases.(i) in
+      let first_idx = i * slots_per_frame in
+      let last_idx = first_idx + slots_per_frame - 1 in
+      int_of (Memory.load_addr base) = i * 10_000
+      && int_of (Memory.load_addr (Addr.add base ((slots_per_frame - 1) * 8)))
+         = (i * 10_000) + slots_per_frame - 1
+      && int_of (Rt.shadow_get rt first_idx) = i * 10_000
+      && int_of (Rt.shadow_get rt last_idx) = (i * 10_000) + slots_per_frame - 1)
   in
-  print_s [%message "" (still_there : bool)];
-  for _ = 1 to 4 do
-    Shadow_stack.pop_frame roots
+  for _ = 1 to 6 do
+    Rt.shadow_pop_frame rt
   done;
-  print_roots roots;
-  print_s [%message "" ~segments:(segments_used () : int * int)];
-  (* Pushing again reuses the segments. *)
-  for i = 3 to 6 do
-    slots.(i) <- push roots ~slots:2 ~first:(i * 100)
+  let after_pop =
+    ( Rt.shadow_depth rt
+    , Rt.shadow_slot_count rt
+    , int_of (Rt.shadow_get rt ((3 * slots_per_frame) + 42)) )
+  in
+  (* Pushing again reuses segments and keeps values coherent. *)
+  for i = 4 to frames - 1 do
+    slot_bases.(i) <- push rt ~slots:slots_per_frame ~first:(i * 100_000)
   done;
-  print_roots roots;
-  print_s [%message "" ~segments:(segments_used () : int * int)];
-  [%expect
-    {|
-    (segments (4 3))
-    (still_there true)
-    ((depth 3) (slots (20 21 10 11 0 1)))
-    (segments (4 1))
-    ((depth 7) (slots (600 601 500 501 400 401 300 301 20 21 10 11 0 1)))
-    (segments (4 3))
-    |}]
-;;
-
-let%expect_test "frames bigger than a segment" =
-  let roots = Shadow_stack.For_testing.create ~segment_bytes:64 in
-  (* Too big for the first segment, which is left empty. *)
-  let _ = push roots ~slots:10 ~first:0 in
-  let _ = push roots ~slots:1 ~first:100 in
-  let _ = push roots ~slots:20 ~first:200 in
+  let after_regrow =
+    ( Rt.shadow_depth rt
+    , Rt.shadow_slot_count rt
+    , int_of (Rt.shadow_get rt (3 * slots_per_frame))
+    , int_of (Rt.shadow_get rt (4 * slots_per_frame))
+    , int_of (Rt.shadow_get rt ((9 * slots_per_frame) + slots_per_frame - 1)) )
+  in
+  Rt.destroy rt;
   print_s
     [%message
       ""
-        ~depth:(Shadow_stack.depth roots : int)
-        ~slot_count:(List.length (slot_values roots) : int)
-        ~segments:
-          (( Shadow_stack.For_testing.segments roots
-           , Shadow_stack.For_testing.segment roots )
-           : int * int)];
-  for _ = 1 to 3 do
-    Shadow_stack.pop_frame roots
-  done;
-  print_roots roots;
-  (* The first segment is used again. *)
-  let _ = push roots ~slots:1 ~first:7 in
-  print_roots roots;
-  print_s [%message "" ~segment:(Shadow_stack.For_testing.segment roots : int)];
+        (still_there : bool)
+        (after_pop : int * int * int)
+        (after_regrow : int * int * int * int * int)];
   [%expect
     {|
-    ((depth 3) (slot_count 31) (segments (4 3)))
-    ((depth 0) (slots ()))
-    ((depth 1) (slots (7)))
-    (segment 0)
+    ((still_there true) (after_pop (4 8000 30042))
+     (after_regrow (10 20000 30000 400000 901999)))
+    |}]
+;;
+
+let%expect_test "frames bigger than a 64 KiB segment" =
+  let rt = Rt.create () in
+  (* 10,000 slots = 80 KiB > 64 KiB segment; 20,000 slots = 160 KiB. *)
+  let f1 = push rt ~slots:10_000 ~first:1_000 in
+  let f2 = push rt ~slots:1 ~first:50_000 in
+  let f3 = push rt ~slots:20_000 ~first:100_000 in
+  let checks =
+    ( Rt.shadow_depth rt
+    , Rt.shadow_slot_count rt
+    , int_of (Memory.load_addr f1)
+    , int_of (Memory.load_addr (Addr.add f1 (9_999 * 8)))
+    , int_of (Memory.load_addr f2)
+    , int_of (Memory.load_addr f3)
+    , int_of (Memory.load_addr (Addr.add f3 (19_999 * 8)))
+    , int_of (Rt.shadow_get rt 10_000)
+    , int_of (Rt.shadow_get rt 30_000) )
+  in
+  Rt.shadow_pop_frame rt;
+  Rt.shadow_pop_frame rt;
+  Rt.shadow_pop_frame rt;
+  let empty_depth = Rt.shadow_depth rt, Rt.shadow_slot_count rt in
+  let _ = push rt ~slots:1 ~first:7 in
+  let reused = Rt.shadow_depth rt, slot_values rt in
+  Rt.destroy rt;
+  print_s
+    [%message
+      ""
+        (checks : int * int * int * int * int * int * int * int * int)
+        (empty_depth : int * int)
+        (reused : int * int list)];
+  [%expect
+    {|
+    ((checks (3 30001 1000 10999 50000 100000 119999 50000 119999))
+     (empty_depth (0 0)) (reused (1 (7))))
     |}]
 ;;
 
 let%expect_test "a deep stack" =
-  let roots = Shadow_stack.For_testing.create ~segment_bytes:256 in
+  let rt = Rt.create () in
   let depth = 10_000 in
   for i = 0 to depth - 1 do
-    ignore (push roots ~slots:(i % 5) ~first:i : Addr.t)
+    ignore (push rt ~slots:(i % 5) ~first:i : Addr.t)
   done;
-  let count = List.length (slot_values roots) in
+  let count = Rt.shadow_slot_count rt in
+  let full_depth = Rt.shadow_depth rt in
+  (* Spot-check indexed access across the deep stack. *)
+  let last_slot = int_of (Rt.shadow_get rt (count - 1)) in
   for _ = 1 to depth do
-    Shadow_stack.pop_frame roots
+    Rt.shadow_pop_frame rt
   done;
+  let end_depth = Rt.shadow_depth rt in
+  let end_slots = Rt.shadow_slot_count rt in
+  Rt.destroy rt;
   print_s
     [%message
       ""
+        (full_depth : int)
         (count : int)
-        ~segments:(Shadow_stack.For_testing.segments roots : int)
-        ~segment:(Shadow_stack.For_testing.segment roots : int)
-        ~depth:(Shadow_stack.depth roots : int)];
-  [%expect {| ((count 20000) (segments 1334) (segment 0) (depth 0)) |}]
+        (last_slot : int)
+        (end_depth : int)
+        (end_slots : int)];
+  [%expect
+    {|
+    ((full_depth 10000) (count 20000) (last_slot 10002) (end_depth 0)
+     (end_slots 0))
+    |}]
 ;;
 
 let%expect_test "a used segment too small for a frame is replaced" =
-  let roots = Shadow_stack.For_testing.create ~segment_bytes:64 in
-  let segments () =
-    ( Shadow_stack.For_testing.segments roots
-    , Shadow_stack.For_testing.segment roots )
+  let rt = Rt.create () in
+  (* 4 frames of 2000 slots fill segment 0 (~64 KiB); 5th opens segment 1. *)
+  for i = 0 to 3 do
+    ignore (push rt ~slots:2000 ~first:(i * 10_000) : Addr.t)
+  done;
+  let _ = push rt ~slots:100 ~first:90_000 in
+  Rt.shadow_pop_frame rt;
+  (* Segment 1 (64 KiB) is now too small for a 12,000-slot (96 KiB) frame:
+     replaced, while still rooting real heap blocks across GC. *)
+  let big = Rt.shadow_push rt ~slots:12_000 in
+  let blk =
+    Rt.gc_alloc rt (Header.scanned ~size_words:2 ~scalar_words:2 Unmarked)
   in
-  (* Two frames fill the first segment, a third makes the second. *)
-  let _ = push roots ~slots:2 ~first:0 in
-  let _ = push roots ~slots:2 ~first:10 in
-  let _ = push roots ~slots:1 ~first:20 in
-  print_s [%message "" ~segments:(segments () : int * int)];
-  Shadow_stack.pop_frame roots;
-  (* The second segment (64 bytes) is too small for this frame: replaced. *)
-  let big = push roots ~slots:20 ~first:100 in
-  print_s [%message "" ~segments:(segments () : int * int)];
-  print_roots roots;
+  Memory.store_64 blk #4242L;
+  Memory.store_addr (Addr.add big (11_999 * 8)) blk;
+  let stats = Rt.gc_collect rt in
+  let inv = Rt.check_invariants rt in
+  let preserved =
+    Rt.heap_is_live rt blk
+    && Int64_u.to_int (Memory.load_64 blk) = 4242
+    && Addr.equal (Rt.shadow_get rt (8_000 + 11_999)) blk
+    && int_of (Rt.shadow_get rt 0) = 0
+    && int_of (Rt.shadow_get rt 7_999) = 31_999
+  in
+  Rt.destroy rt;
   print_s
     [%message
       ""
-        ~big_last_slot:(int_of (Memory.load_addr (Addr.add big (19 * 8))) : int)];
-  [%expect
-    {|
-    (segments (2 1))
-    (segments (2 1))
-    ((depth 3)
-     (slots
-      (100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117
-       118 119 10 11 0 1)))
-    (big_last_slot 119)
-    |}]
+        ~marked:(stats.marked_blocks : int)
+        (inv : unit Or_error.t)
+        (preserved : bool)];
+  [%expect {| ((marked 1) (inv (Ok ())) (preserved true)) |}]
 ;;
 
 let%expect_test "destroy" =
-  let roots = Shadow_stack.For_testing.create ~segment_bytes:64 in
+  let rt = Rt.create () in
   for i = 0 to 4 do
-    ignore (push roots ~slots:2 ~first:(i * 10) : Addr.t)
+    ignore (push rt ~slots:2 ~first:(i * 10) : Addr.t)
   done;
-  Shadow_stack.destroy roots;
-  print_roots roots;
+  Rt.destroy rt;
+  print_roots rt;
   let try_ f = print_s [%sexp (Or_error.try_with f : unit Or_error.t)] in
-  try_ (fun () -> ignore (Shadow_stack.push_frame roots ~slots:1 : Addr.t));
-  try_ (fun () -> Shadow_stack.destroy roots);
+  try_ (fun () -> ignore (Rt.shadow_push rt ~slots:1 : Addr.t));
+  try_ (fun () -> Rt.shadow_pop_frame rt);
+  try_ (fun () -> ignore (Rt.shadow_get rt 0 : Addr.t));
+  try_ (fun () -> Rt.shadow_set rt 0 (Addr.null ()));
+  (* Destroy is idempotent on Rt. *)
+  try_ (fun () -> Rt.destroy rt);
   [%expect
     {|
-    ((depth 0) (slots ()))
-    (Error "Shadow_stack.push_frame: destroyed")
-    (Error "Shadow_stack.destroy: destroyed")
+    ((depth 0) (slot_count 0) (slots ()))
+    (Error ("Rt: destroyed" (name shadow_push)))
+    (Error ("Rt: destroyed" (name shadow_pop_frame)))
+    (Error ("Rt: destroyed" (name shadow_get)))
+    (Error ("Rt: destroyed" (name shadow_set)))
+    (Ok ())
     |}]
-;;
-
-let%expect_test "frame maps of many slot counts" =
-  let roots = Shadow_stack.create () in
-  let maps = Array.create ~len:6 (Addr.null ()) in
-  List.iteri [ 0; 1; 1023; 1024; 5000; 1024 ] ~f:(fun i slots ->
-    let _ = Shadow_stack.push_frame roots ~slots in
-    maps.(i) <- Shadow_stack.Frame.map (Shadow_stack.latest_frame roots));
-  print_s
-    [%message
-      ""
-        ~num_roots:
-          (List.init 6 ~f:(fun i -> Shadow_stack.Frame_map.num_roots maps.(i))
-           : int list)
-        ~big_maps_shared:(Addr.equal maps.(3) maps.(5) : bool)
-        ~distinct:(not (Addr.equal maps.(3) maps.(4)) : bool)];
-  print_s
-    [%sexp
-      (Or_error.try_with (fun () ->
-         ignore (Shadow_stack.push_frame roots ~slots:(1 lsl 32)))
-       : unit Or_error.t)];
-  Shadow_stack.destroy roots;
-  [%expect
-    {|
-    ((num_roots (0 1 1023 1024 5000 1024)) (big_maps_shared true)
-     (distinct true))
-    (Error (Shadow_stack.push_frame (slots 4294967296)))
-    |}]
-;;
-
-let%expect_test "the chain head, and foreign frames" =
-  let roots = Shadow_stack.create () in
-  let head = Shadow_stack.chain_head roots in
-  let show () =
-    print_s
-      [%message
-        ""
-          ~head_is_latest:
-            (Addr.equal
-               (Memory.load_addr head)
-               (Shadow_stack.latest_frame roots)
-             : bool)
-          ~depth:(Shadow_stack.depth roots : int)
-          ~slots:(slot_values roots : int list)]
-  in
-  let _ = push roots ~slots:2 ~first:10 in
-  show ();
-  (* A frame pushed by compiled code, as LLVM does: elsewhere (here, a chunk),
-     with its own map. *)
-  let foreign = Memory.Chunk.create ~bytes:64 ~align:8 in
-  let frame = Memory.Chunk.base foreign in
-  let map = Addr.add frame 40 in
-  Memory.store_32 map #2l;
-  Memory.store_32 (Addr.add map 4) #0l;
-  Memory.store_addr frame (Memory.load_addr head);
-  Memory.store_addr (Addr.add frame 8) map;
-  Memory.store_addr (Addr.add frame 16) (word 20);
-  Memory.store_addr (Addr.add frame 24) (word 21);
-  Memory.store_addr head frame;
-  show ();
-  (* Ours, on top of it. *)
-  let _ = push roots ~slots:1 ~first:30 in
-  show ();
-  Shadow_stack.pop_frame roots;
-  show ();
-  (* Compiled code pops its own. *)
-  Memory.store_addr head (Memory.load_addr frame);
-  show ();
-  let _ = push roots ~slots:1 ~first:40 in
-  show ();
-  Shadow_stack.pop_frame roots;
-  Shadow_stack.pop_frame roots;
-  show ();
-  [%expect
-    {|
-    ((head_is_latest true) (depth 1) (slots (10 11)))
-    ((head_is_latest true) (depth 1) (slots (20 21 10 11)))
-    ((head_is_latest true) (depth 2) (slots (30 20 21 10 11)))
-    ((head_is_latest true) (depth 1) (slots (20 21 10 11)))
-    ((head_is_latest true) (depth 1) (slots (10 11)))
-    ((head_is_latest true) (depth 2) (slots (40 10 11)))
-    ((head_is_latest true) (depth 0) (slots ()))
-    |}];
-  print_s
-    [%sexp
-      (Or_error.try_with (fun () ->
-         ignore (Shadow_stack.push_frame roots ~slots:(1 lsl 31) : Addr.t))
-       : unit Or_error.t)];
-  [%expect {| (Error (Shadow_stack.push_frame (slots 2147483648))) |}];
-  Memory.Chunk.destroy foreign;
-  Shadow_stack.destroy roots
 ;;

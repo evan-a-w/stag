@@ -2,4 +2,11 @@
  (name stag_runtime)
  (preprocess
   (pps ppx_jane))
+ (foreign_stubs
+  (language c)
+  (names stag_rt_stubs)
+  (include_dirs ../../../c_runtime)
+  (flags
+   (:standard -std=c11 -Wall -Wextra -Werror -O2)))
+ (foreign_archives ../../../c_runtime/stag_rt)
  (libraries core ocaml_intrinsics stdlib_stable stdlib_upstream_compatible))

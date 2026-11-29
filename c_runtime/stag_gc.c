@@ -101,7 +101,7 @@ void stag_rt_set_extra_roots(stag_rt_t *rt,
 }
 
 /* =========================================================================
- * Mark-Sweep Collector (matching lib/runtime/src/gc.ml)
+ * Mark-Sweep Collector
  * ========================================================================= */
 
 static void mark_push(stag_rt_t *rt, void *block) {
@@ -276,8 +276,15 @@ stag_gc_stats_t stag_rt_gc_stats(const stag_rt_t *rt) {
   return rt->gc.stats;
 }
 
+size_t stag_rt_gc_mark_stack_capacity(const stag_rt_t *rt) {
+  if (rt == NULL || !rt->initialized) {
+    return 0U;
+  }
+  return rt->gc.mark_cap;
+}
+
 /* =========================================================================
- * Invariant Checker (matching Gc.check_invariants in lib/runtime/src/gc.ml)
+ * Invariant Checker
  * ========================================================================= */
 
 typedef struct {

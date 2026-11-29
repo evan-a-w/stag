@@ -22,12 +22,12 @@ let expect_decl_ref ~state ~intrinsic arg_p =
         "Intrinsic_eval: expected decl ref handle" (intrinsic : Intrinsic.t)]
 ;;
 
-let ptrs_have_data_stack data_stack ptr_base ~count =
+let ptrs_have_data_stack rt ptr_base ~count =
   let mutable found = false in
   let mutable i = 0 in
   while i < count && not found do
     let w = Memory.load_addr (Addr.add ptr_base (i * 8)) in
-    if (not (Addr.is_non_pointer w)) && Data_stack.contains data_stack w
+    if (not (Addr.is_non_pointer w)) && Rt.data_stack_contains rt w
     then found <- true;
     i <- i + 1
   done;
@@ -42,9 +42,9 @@ let alloc_box_or_ptr
   ~arg_p
   ~dst_p
   =
-  let data_stack = Runtime_state.data_stack state in
+  let rt = Runtime_state.rt state in
   let has_ds_ptr =
-    ptrs_have_data_stack data_stack arg_p ~count:(Layout.ptr_words arg_layout)
+    ptrs_have_data_stack rt arg_p ~count:(Layout.ptr_words arg_layout)
   in
   let placement = resolve_box_placement ~has_ds_ptr in
   let blk = Runtime_state.alloc_block state ~placement arg_layout in

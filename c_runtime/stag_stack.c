@@ -14,7 +14,7 @@
 #define DS_OFFSET_MASK ((UINT64_C(1) << DS_OFFSET_BITS) - 1ULL)
 
 /* Packed Data_stack mark: (generation << 24) | depth (depth >= 1).
- * 38-bit generation + 24-bit depth = 62 bits, matching lib/runtime/src/data_stack.ml
+ * 38-bit generation + 24-bit depth = 62 bits, matching Rt.Region_mark.t
  * so stag_region_mark_t fits losslessly in a non-negative 63-bit OCaml int. */
 #define DS_DEPTH_BITS  24U
 #define DS_GEN_BITS    38U
@@ -70,7 +70,7 @@ static inline uint64_t ds_mark_gen(stag_region_mark_t mark) {
 }
 
 /* =========================================================================
- * Data Stack (LIFO Bump Segments, matching lib/runtime/src/data_stack.ml)
+ * Data Stack (LIFO Bump Segments)
  * ========================================================================= */
 
 static void ds_enter_seg(stag_data_stack_t *ds, size_t seg) {
@@ -303,11 +303,49 @@ void stag_rt_clear_dead_region_ptrs(const stag_rt_t *rt,
   }
 }
 
+bool stag_rt_region_mark_is_live(const stag_rt_t *rt, stag_region_mark_t mark) {
+  if (rt == NULL || !rt->initialized) {
+    return false;
+  }
+  const stag_data_stack_t *ds = &rt->ds;
+  size_t depth = ds_mark_depth(mark);
+  return depth >= 1U && depth <= ds->depth &&
+         ds->generations[depth - 1U] == ds_mark_gen(mark);
+}
+
 size_t stag_rt_data_stack_depth(const stag_rt_t *rt) {
   if (rt == NULL || !rt->initialized) {
     return 0U;
   }
   return rt->ds.depth;
+}
+
+size_t stag_rt_data_stack_segment_count(const stag_rt_t *rt) {
+  if (rt == NULL || !rt->initialized) {
+    return 0U;
+  }
+  return rt->ds.seg_count;
+}
+
+void stag_rt_data_stack_iter(const stag_rt_t *rt,
+                             stag_block_visit_fn fn,
+                             void *userdata) {
+  if (rt == NULL || !rt->initialized || fn == NULL) {
+    return;
+  }
+  size_t n_segs = stag_data_stack_live_segments_rt(rt);
+  for (size_t s = 0; s < n_segs; s++) {
+    char *cur = stag_data_stack_segment_base_rt(rt, s);
+    char *end = stag_data_stack_segment_end_rt(rt, s);
+    while (cur < end) {
+      void *block = cur + 8U;
+      uint64_t h = stag_header_load(block);
+      uint64_t size_words = stag_header_size_words(h);
+      size_t step = (size_t)((size_words + 1ULL) * 8ULL);
+      fn(block, userdata);
+      cur += step;
+    }
+  }
 }
 
 size_t stag_data_stack_live_segments_rt(const stag_rt_t *rt) {
@@ -483,6 +521,13 @@ size_t stag_rt_shadow_slot_count(const stag_rt_t *rt) {
     return 0U;
   }
   return rt->ss.total_slots;
+}
+
+size_t stag_rt_shadow_top_slots(const stag_rt_t *rt) {
+  if (rt == NULL || !rt->initialized || rt->ss.top == NULL) {
+    return 0U;
+  }
+  return rt->ss.top->num_slots;
 }
 
 void *stag_rt_shadow_get(const stag_rt_t *rt, size_t abs_index) {

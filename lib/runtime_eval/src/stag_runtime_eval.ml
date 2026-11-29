@@ -3,12 +3,12 @@ include Runtime_eval
 
 let interpreter = (module Runtime_eval : Interpreter_intf.S)
 
-let interpreter_with_config ?heap_config ?gc_config () =
+let interpreter_with_config ?gc_config () =
   (module struct
     include Runtime_eval
 
     let create ~stamps () =
-      Runtime_eval.create_with_config ?heap_config ?gc_config ~stamps ()
+      Runtime_eval.create_with_config ?gc_config ~stamps ()
     ;;
   end : Interpreter_intf.S)
 ;;

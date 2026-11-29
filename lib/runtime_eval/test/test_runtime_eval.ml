@@ -55,8 +55,8 @@ let run_diff_with_segments ?limits ~tops source =
   let invariants = Runtime_eval.check_invariants rt in
   let depth = Runtime_eval.shadow_stack_depth rt in
   let segments_made =
-    Data_stack.For_testing.segments_made
-      (Runtime_state.data_stack (Runtime_eval.runtime_state rt))
+    Rt.data_stack_segment_count
+      (Runtime_state.rt (Runtime_eval.runtime_state rt))
   in
   (match invariants with
    | Ok () -> ()

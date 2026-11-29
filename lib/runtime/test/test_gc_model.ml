@@ -6,14 +6,6 @@ module Addr = Memory.Addr
    the allocated blocks must be exactly the immortal ones and the ones reachable
    from the roots, with their words unchanged. *)
 
-(* 16 pages to an arena: blocks of over 8188 words get a chunk of their own. *)
-let heap_config =
-  { Heap.Config.page_bytes = 4096
-  ; arena_bytes = 65536
-  ; size_classes = [ 1; 2; 3; 4; 6; 8; 16; 32 ]
-  }
-;;
-
 let to_int addr = Nativeint_u.to_int (Addr.to_word addr)
 let of_int n = Addr.of_word (Nativeint_u.of_int n)
 
@@ -228,24 +220,15 @@ module Model = struct
 end
 
 let%expect_test "random mutation against a model" =
-  let heap = Heap.create heap_config in
-  let roots = Shadow_stack.create () in
-  let globals = Globals.create () in
-  let data_stack = Data_stack.create ~segment_bytes:512 () in
-  let static = Static_data.create () in
-  let gc =
-    Stag_gc.create
-      { Stag_gc.Config.space_overhead = 50; min_words = 500 }
-      ~heap
-      ~roots:[ Globals.root_source globals; Shadow_stack.root_source roots ]
-      ~data_stack
-      ~static
+  let rt =
+    Rt.create
+      ~gc_config:{ Rt.Gc_config.space_overhead = 50; min_words = 500 }
+      ()
   in
   (* A mutable global of two pointers around a scalar. *)
   let global =
-    Static_data.add_global
-      static
-      globals
+    Rt.alloc_global
+      rt
       (Layout.of_shape
          (Struct
             { repr = Default
@@ -260,7 +243,7 @@ let%expect_test "random mutation against a model" =
     ; frames = []
     ; global_slots =
         Array.init 2 ~f:(fun i ->
-          to_int (Addr.add (Static_data.Global.ptrs global) (i * 8)))
+          to_int (Addr.add (Rt.Global.ptrs global) (i * 8)))
     ; globals = Array.create ~len:2 Value.Null
     ; next_id = 0
     ; regions = []
@@ -270,7 +253,7 @@ let%expect_test "random mutation against a model" =
   let random = Random.State.make [| 7 |] in
   let int bound = Random.State.int random bound in
   let push_frame slots =
-    let first = Shadow_stack.push_frame roots ~slots in
+    let first = Rt.shadow_push rt ~slots in
     model.frames
     <- { Frame.slots = to_int first
        ; values = Array.create ~len:slots Value.Null
@@ -322,8 +305,8 @@ let%expect_test "random mutation against a model" =
     let words = 1 + int 6 in
     let scalars = int (words + 1) in
     let addr =
-      Static_data.alloc
-        static
+      Rt.static_alloc
+        rt
         (Header.scanned ~size_words:words ~scalar_words:scalars Unmarked)
     in
     let index = Hashtbl.length model.statics in
@@ -357,10 +340,10 @@ let%expect_test "random mutation against a model" =
     (* Edges are against the invariants, but not against marking: they are there
        for collections, and nulled for the check. *)
     Model.rewrite_edges model ~f:(fun _ -> 0);
-    Stag_gc.check_invariants gc |> ok_exn;
+    Rt.check_invariants rt |> ok_exn;
     Model.rewrite_edges model ~f:(Model.encode model);
     let allocated = ref Int.Set.empty in
-    Heap.iter heap ~f:(fun block ->
+    Rt.For_testing.heap_iter rt ~f:(fun block ->
       allocated := Set.add !allocated (to_int block));
     let expected =
       Hashtbl.data model.blocks
@@ -370,7 +353,7 @@ let%expect_test "random mutation against a model" =
     (* A block allocated after the collection, not yet in the model. *)
     let expected = Option.fold fresh ~init:expected ~f:Set.add in
     let locals = ref [] in
-    Data_stack.iter data_stack ~f:(fun block ->
+    Rt.For_testing.data_stack_iter rt ~f:(fun block ->
       locals := to_int block :: !locals);
     let expected_locals =
       List.map (Model.local_blocks model) ~f:(fun (block : Local_block.t) ->
@@ -404,9 +387,9 @@ let%expect_test "random mutation against a model" =
         then raise_s [%message "a static word changed" (i : int)]))
   in
   let sync_collections ?fresh () =
-    if Stag_gc.collections gc > !collections
+    if Rt.gc_collections rt > !collections
     then (
-      collections := Stag_gc.collections gc;
+      collections := Rt.gc_collections rt;
       Model.prune model;
       Model.drop_dangling_edges model;
       compare ?fresh ())
@@ -425,11 +408,11 @@ let%expect_test "random mutation against a model" =
       match words with
       | Some words -> words
       | None ->
-        (* Large: over pages, and over a whole arena. *)
+        (* Large blocks (> 1024 words = > 8 KiB, spanning 1-2 64 KiB pages). *)
         if int 200 = 0
         then (
           incr large_blocks;
-          List.nth_exn [ 600; 3000; 9000 ] (int 3))
+          List.nth_exn [ 1200; 3000; 9000 ] (int 3))
         else if int 20 = 0
         then 33 + int 60
         else int 9
@@ -448,7 +431,7 @@ let%expect_test "random mutation against a model" =
              | None -> if words = 0 then 0 else int (words + 1))
           (if immortal then Immortal else Unmarked)
     in
-    let addr = Stag_gc.alloc gc header in
+    let addr = Rt.gc_alloc rt header in
     (* An atom isn't in the heap. *)
     sync_collections ?fresh:(if words = 0 then None else Some (to_int addr)) ();
     if words = 0
@@ -510,8 +493,8 @@ let%expect_test "random mutation against a model" =
     let words = 1500 in
     let wide =
       let addr =
-        Stag_gc.alloc
-          gc
+        Rt.gc_alloc
+          rt
           (Header.scanned ~size_words:words ~scalar_words:0 Unmarked)
       in
       sync_collections ~fresh:(to_int addr) ();
@@ -538,20 +521,63 @@ let%expect_test "random mutation against a model" =
            ())
         ~f:(fun id -> store_at wide i (Ref { id; word = 0 }))
     done;
-    ignore (Stag_gc.collect gc : Stag_gc.Stats.t);
+    ignore (Rt.gc_collect rt : Rt.Gc_stats.t);
+    sync_collections ()
+  in
+  (* Exercise a > 4 MiB arena-overflow block (dedicated chunk outside 4 MiB
+     arenas), keep it via an interior pointer across a collection, verify all
+     model invariants, then pop its frame and reclaim it. *)
+  let arena_overflow () =
+    push_frame 1;
+    let root = List.nth_exn (Model.root_slots model) 2 in
+    let words = 550_000 in
+    let addr =
+      Rt.gc_alloc
+        rt
+        (Header.scanned ~size_words:words ~scalar_words:(words - 1) Unmarked)
+    in
+    sync_collections ~fresh:(to_int addr) ();
+    let id = model.next_id in
+    model.next_id <- id + 1;
+    let arr = Array.create ~len:words Value.Null in
+    let sentinel_i = words - 2 in
+    let sentinel = Value.Scalar 0x55AA_1234 in
+    arr.(0) <- Value.Scalar 111;
+    Memory.store_64 addr #111L;
+    arr.(sentinel_i) <- sentinel;
+    Memory.store_64
+      (Addr.add addr (sentinel_i * 8))
+      (Int64_u.of_int 0x55AA_1234);
+    Hashtbl.add_exn
+      model.blocks
+      ~key:id
+      ~data:
+        { Block.addr = to_int addr
+        ; scalars = words - 1
+        ; words = arr
+        ; immortal = false
+        };
+    (* Root via interior pointer in the second half of the 4.4 MiB block. *)
+    set_root root (Ref { id; word = 300_000 });
+    ignore (Rt.gc_collect rt : Rt.Gc_stats.t);
+    sync_collections ();
+    (* Pop the dedicated frame and collect so the 4.4 MiB chunk is reclaimed. *)
+    Rt.shadow_pop_frame rt;
+    model.frames <- List.tl_exn model.frames;
+    ignore (Rt.gc_collect rt : Rt.Gc_stats.t);
     sync_collections ()
   in
   (* Data-stack regions, whose blocks root heap blocks, and point to each other. *)
   let local_blocks = ref 0 in
   let enter () =
-    marks := Data_stack.enter data_stack :: !marks;
+    marks := Rt.region_enter rt :: !marks;
     model.regions <- [] :: model.regions
   in
   let exit () =
     match !marks with
     | [] -> ()
     | mark :: rest ->
-      Data_stack.exit data_stack mark;
+      Rt.region_exit rt mark;
       marks := rest;
       let exited = List.hd_exn model.regions in
       model.regions <- List.tl_exn model.regions;
@@ -572,8 +598,8 @@ let%expect_test "random mutation against a model" =
   let local_alloc () =
     if List.is_empty model.regions then enter ();
     incr local_blocks;
-    (* Some too large for a segment of 512 bytes. *)
-    let words = if int 30 = 0 then 70 + int 40 else 1 + int 8 in
+    (* Some larger than a 64 KiB data-stack segment (> 8192 words). *)
+    let words = if int 30 = 0 then 9000 + int 1000 else 1 + int 8 in
     let bytes = int 6 = 0 in
     let header =
       if bytes
@@ -584,7 +610,7 @@ let%expect_test "random mutation against a model" =
           ~scalar_words:(int (words + 1))
           Unmarked
     in
-    let addr = Data_stack.alloc data_stack header in
+    let addr = Rt.region_alloc rt header in
     let block =
       { Local_block.addr = to_int addr
       ; scalars = Header.scalar_words header
@@ -623,6 +649,7 @@ let%expect_test "random mutation against a model" =
   let pops = ref 0 in
   for step = 1 to 20_000 do
     if step % 7_000 = 0 then wide ();
+    if step = 10_000 then arena_overflow ();
     match int 100 with
     | n when n < 36 -> ignore (alloc () : int option)
     | n when n < 66 -> store ()
@@ -639,10 +666,10 @@ let%expect_test "random mutation against a model" =
       if List.length model.frames > 1
       then (
         incr pops;
-        Shadow_stack.pop_frame roots;
+        Rt.shadow_pop_frame rt;
         model.frames <- List.tl_exn model.frames)
     | _ ->
-      ignore (Stag_gc.collect gc : Stag_gc.Stats.t);
+      ignore (Rt.gc_collect rt : Rt.Gc_stats.t);
       sync_collections ()
   done;
   let count f = Hashtbl.count model.blocks ~f in
@@ -659,22 +686,17 @@ let%expect_test "random mutation against a model" =
         ~local_blocks:(!local_blocks : int)
         ~local_blocks_at_end:(List.length (Model.local_blocks model) : int)
         ~regions_at_end:(List.length model.regions : int)
-        ~data_stack_segments:
-          (Data_stack.For_testing.segments_made data_stack : int)
-        ~depth_at_end:(Shadow_stack.depth roots : int)
-        ~mark_stack_capacity:(Stag_gc.For_testing.mark_stack_capacity gc : int)];
-  Static_data.remove_global globals global;
-  Stag_gc.destroy gc;
-  Static_data.destroy static;
-  Data_stack.destroy data_stack;
-  Shadow_stack.destroy roots;
-  Heap.destroy heap;
+        ~data_stack_segments:(Rt.data_stack_segment_count rt : int)
+        ~depth_at_end:(Rt.shadow_depth rt : int)
+        ~mark_stack_capacity:(Rt.For_testing.mark_stack_capacity rt : int)];
+  Rt.remove_global rt global;
+  Rt.destroy rt;
   Memory.Chunk.destroy foreign;
   [%expect
     {|
-    ((collections 515) (checks 515) (blocks_at_end 449) (immortal_at_end 301)
-     (allocated 9456) (large_blocks 32) (pops 765) (local_blocks 611)
-     (local_blocks_at_end 10) (regions_at_end 5) (data_stack_segments 5)
-     (depth_at_end 38) (mark_stack_capacity 2048))
+    ((collections 418) (checks 418) (blocks_at_end 461) (immortal_at_end 313)
+     (allocated 9420) (large_blocks 22) (pops 746) (local_blocks 613)
+     (local_blocks_at_end 1) (regions_at_end 1) (data_stack_segments 2)
+     (depth_at_end 83) (mark_stack_capacity 2048))
     |}]
 ;;

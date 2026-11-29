@@ -714,7 +714,7 @@ let b = Int.add a 1|}
     |}]
 ;;
 
-let aggressive_gc_config = { Gc.Config.space_overhead = 1; min_words = 16 }
+let aggressive_gc_config = { Rt.Gc_config.space_overhead = 1; min_words = 16 }
 
 let run_gc_stress_source ~name ~tops source =
   let program =

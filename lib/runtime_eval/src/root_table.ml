@@ -1,6 +1,5 @@
 open! Import
 module Addr = Memory.Addr
-module Chunk = Memory.Chunk
 
 let[@cold] fail sexp = raise (Error.to_exn (Error.create_s sexp))
 
@@ -9,8 +8,7 @@ module Id = struct
 end
 
 type t =
-  { mutable slots_chunk : Chunk.t
-  ; mutable slots_base : Addr.t
+  { rt : Rt.t
   ; mutable capacity : int
   ; mutable used : int
   ; mutable slot_owner_id : int array
@@ -23,10 +21,8 @@ type t =
 
 let initial_capacity = 64
 
-let create () =
-  let slots_chunk = Chunk.create ~bytes:(initial_capacity * 8) ~align:8 in
-  { slots_chunk
-  ; slots_base = Chunk.base slots_chunk
+let create rt =
+  { rt
   ; capacity = initial_capacity
   ; used = 0
   ; slot_owner_id = Array.create ~len:initial_capacity 0
@@ -48,18 +44,11 @@ let ensure_capacity t needed =
       new_capacity := !new_capacity * 2
     done;
     let cap = !new_capacity in
-    let new_chunk = Chunk.create ~bytes:(cap * 8) ~align:8 in
-    let new_base = Chunk.base new_chunk in
-    if t.used > 0
-    then Memory.copy ~src:t.slots_base ~dst:new_base ~bytes:(t.used * 8);
-    Chunk.destroy t.slots_chunk;
     let grow_ints a =
       let b = Array.create ~len:cap 0 in
       Array.blit ~src:a ~src_pos:0 ~dst:b ~dst_pos:0 ~len:t.used;
       b
     in
-    t.slots_chunk <- new_chunk;
-    t.slots_base <- new_base;
     t.capacity <- cap;
     t.slot_owner_id <- grow_ints t.slot_owner_id;
     t.slot_owner_pos <- grow_ints t.slot_owner_pos)
@@ -73,9 +62,8 @@ let register t ptrs =
   ensure_capacity t (t.used + len);
   let indices = Array.create ~len 0 in
   for i = 0 to len - 1 do
-    let s = t.used in
-    t.used <- s + 1;
-    Memory.store_addr (Addr.add t.slots_base (s * 8)) ptrs.(i);
+    let s = Rt.root_slot_push t.rt ptrs.(i) in
+    t.used <- t.used + 1;
     t.slot_owner_id.(s) <- id;
     t.slot_owner_pos.(s) <- i;
     indices.(i) <- s
@@ -85,7 +73,7 @@ let register t ptrs =
 ;;
 
 let unregister t id =
-  if not t.destroyed
+  if (not t.destroyed) && not (Rt.is_destroyed t.rt)
   then (
     match Hashtbl.find_and_remove t.entries id with
     | None -> ()
@@ -96,8 +84,8 @@ let unregister t id =
         t.used <- last;
         if s < last
         then (
-          let word = Memory.load_addr (Addr.add t.slots_base (last * 8)) in
-          Memory.store_addr (Addr.add t.slots_base (s * 8)) word;
+          let word = Rt.root_slot_get t.rt last in
+          Rt.root_slot_set t.rt s word;
           let moved_id = t.slot_owner_id.(last) in
           let moved_pos = t.slot_owner_pos.(last) in
           t.slot_owner_id.(s) <- moved_id;
@@ -105,7 +93,7 @@ let unregister t id =
           if moved_id = id
           then indices.(moved_pos) <- s
           else (Hashtbl.find_exn t.entries moved_id).(moved_pos) <- s);
-        Memory.store_addr (Addr.add t.slots_base (last * 8)) (Addr.null ())
+        Rt.root_slot_pop t.rt
       done)
 ;;
 
@@ -129,8 +117,11 @@ let destroy t =
   check_live t;
   ignore (Stdlib.Atomic.exchange t.deferred [] : int list);
   Hashtbl.clear t.entries;
-  Chunk.destroy t.slots_chunk;
-  t.slots_base <- Addr.null ();
+  if not (Rt.is_destroyed t.rt)
+  then
+    for _ = 1 to t.used do
+      Rt.root_slot_pop t.rt
+    done;
   t.used <- 0;
   t.capacity <- 0;
   t.destroyed <- true
@@ -138,17 +129,9 @@ let destroy t =
 
 let live_count t = Hashtbl.length t.entries
 
-module Source = struct
-  type nonrec t = t
-
-  let name = "root_table"
-  let holds_locals = false
-
-  let[@zero_alloc] iter t ~(f : _ @ local) =
-    for i = 0 to t.used - 1 do
-      (f [@zero_alloc assume]) (Addr.add t.slots_base (i * 8))
-    done
-  ;;
-end
-
-let root_source t = Root_source.create (module Source) t
+let iter t ~(f : _ @ local) =
+  check_live t;
+  for i = 0 to t.used - 1 do
+    f (Rt.root_slot_get t.rt i)
+  done
+;;
