@@ -29,20 +29,19 @@ val collect : t -> Gc.Stats.t
 val alloc_heap_block : t -> Layout.t -> Memory.Addr.t
 val alloc_region_block : t -> Layout.t -> Memory.Addr.t
 
-(** [Heap] allocates on the GC heap; [Region] on the data stack; [Caller_region]
-    on the data stack when [not in_inner_region], otherwise on the heap to
-    preserve LIFO region safety. *)
+(** [Heap] allocates on the GC heap; [Region] and [Caller_region] allocate on
+    the data stack (allocating into the caller's region requires closing the
+    inner region first via [exclave_], or being a call-site partial
+    application). *)
 val alloc_block
   :  t
   -> placement:Compiled.Placement.t
-  -> in_inner_region:bool
   -> Layout.t
   -> Memory.Addr.t
 
 val alloc_closure_block
   :  t
   -> placement:Compiled.Placement.t
-  -> in_inner_region:bool
   -> fn_id:Compiled.Fn_id.t
   -> env_layout:Layout.t
   -> Memory.Addr.t
@@ -50,7 +49,6 @@ val alloc_closure_block
 val alloc_partial_block
   :  t
   -> placement:Compiled.Placement.t
-  -> in_inner_region:bool
   -> Runtime_objects.Partial_desc.t
   -> Memory.Addr.t
 

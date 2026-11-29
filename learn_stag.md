@@ -592,12 +592,15 @@ let wrap (x : int) = exclave_ Box.make (lb x)
 
 ### Where allocations go, and regions
 
-An allocation a function returns is made where its caller wants it: on the
-heap if the result is used `global`ly, in the caller's region if `local`ly. The
-same function serves both, so code can be "GC or arena" by how it is used.
+An allocation under `exclave_` is made where its caller wants it: on the heap
+if the result is used `global`ly, in the caller's region if `local`ly. The same
+function serves both, so code can be "GC or arena" by how it is used. Without
+`exclave_`, a returned allocation is made on the heap and cannot hold `local`
+or `regional` pointers (use `exclave_` to allocate in the caller's region, or
+`Unsafe.assume_global` as an escape hatch).
 
 ```stag modes
-let mk (x : int) = Box.make x
+let mk (x : int) = exclave_ Box.make x
 (* val mk : int @ _ -> box[int] @ 'm0 with gc <= 'm0 *)
 let unbox (b : box[int]) = match b with *n -> n
 let kept : box[int] = mk 1          (* on the heap *)
@@ -609,14 +612,14 @@ let temp (u : unit) = let b @ local = mk 2 in unbox b [@nontail]
 function body: nothing local to it can be its value.
 
 ```stag
-let mk (x : int) = Box.make x
+let mk (x : int) = exclave_ Box.make x
 let unbox (b : box[int]) = match b with *n -> n
 let total = region_ (let a @ local = mk 1 in let b @ local = mk 2 in Int.add (unbox a) (unbox b))
 (* val total : int = 3 *)
 ```
 
 ```stag-error
-let mk (x : int) = Box.make x
+let mk (x : int) = exclave_ Box.make x
 let leaks (u : unit) = region_ (let b @ local = mk 1 in b)
 (* Error: but must be at most regional, because the [region_] returns it, ending its region (return it with [exclave_] instead) *)
 ```
@@ -785,7 +788,7 @@ let get_x (r : r) = r.x
 (* val get_x : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) *)
 
 let embed (x @ portable) = .< x >.
-(* val embed : 'a @ 'm0 -> <'a>{..'b} @ 'm1 with portable <= 'm0 and release(locality('m0)) <= locality('m1) and 'm0 <= portable gc and gc <= 'm1 *)
+(* val embed : 'a @ 'm0 -> <'a>{..'b} @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1 *)
 (* What is lifted into code is copied as static data, so must be in the GC heap: [gc]. *)
 
 let mk (x : ptr[int] @ local) = exclave_ stack_ (Ptr.make 1)

@@ -4,7 +4,6 @@ module Site = struct
   module Position = struct
     type t =
       | Here
-      | Returned
       | Exclaved
       | Caller
     [@@deriving sexp_of]
@@ -79,8 +78,6 @@ module Expected : sig
     ; applied : bool
     (** A function a tail call gives further arguments: the result of an
         application. *)
-    ; returned : bool
-    (** The value, or a part of it, is what its function (or [region_]) gives. *)
     ; shape : Mode_shape.t option ref option
     (** Where the modes of the value's components are wanted, given by what
         makes the value from them: else they are not known. Only what is the
@@ -91,7 +88,6 @@ module Expected : sig
   val fresh : Ctx.t -> t
   val quoted : Ctx.t -> t
   val is_tail : t -> bool
-  val returned : t -> bool
 
   (** The same value. *)
 
@@ -102,8 +98,6 @@ module Expected : sig
   val stack : Ctx.t -> t -> allocates:bool ref -> t
 
   (** Other values. *)
-
-  val boxed : t -> whole:t -> t
 
   (** A part of [t]'s value, at [mode], allocated by [stack]. *)
   val part : t -> mode:Mode.Var.t -> stack:bool ref option -> t
@@ -126,18 +120,11 @@ end = struct
     ; region : Tail.t
     ; stack : bool ref option
     ; applied : bool
-    ; returned : bool
     ; shape : Mode_shape.t option ref option
     }
 
   let of_mode mode =
-    { mode
-    ; region = Nontail
-    ; stack = None
-    ; applied = false
-    ; returned = false
-    ; shape = None
-    }
+    { mode; region = Nontail; stack = None; applied = false; shape = None }
   ;;
 
   let fresh ctx = of_mode (Ctx.fresh ctx)
@@ -149,9 +136,8 @@ end = struct
     | Ends _ | Nontail | Quoted -> false
   ;;
 
-  let returned t = t.returned
   let whole t = { t with stack = None; applied = false }
-  let nontail t = { t with region = Nontail; applied = false; returned = false }
+  let nontail t = { t with region = Nontail; applied = false }
 
   let stack ctx t ~allocates =
     { t with mode = Ctx.fresh ctx; stack = Some allocates; applied = false }
@@ -159,22 +145,15 @@ end = struct
 
   (* [shape] is of [t]'s value, so another value doesn't keep it. *)
   let other t = { t with shape = None }
-  let boxed t ~whole = other { t with returned = whole.returned }
 
   let part t ~mode ~stack =
     other { t with mode; stack; region = Nontail; applied = false }
   ;;
 
-  let annotated ctx t ~region =
-    { (fresh ctx) with region; stack = t.stack; returned = t.returned }
-  ;;
-
-  let body ctx ~region = { (fresh ctx) with region; returned = true }
+  let annotated ctx t ~region = { (fresh ctx) with region; stack = t.stack }
+  let body ctx ~region = { (fresh ctx) with region }
   let callee ctx t = { (fresh ctx) with region = t.region; applied = true }
-
-  let captured t =
-    other { t with region = Nontail; stack = None; returned = false }
-  ;;
+  let captured t = other { t with region = Nontail; stack = None }
 
   let wanting t =
     let shape = ref None in
@@ -636,6 +615,13 @@ module Binding = struct
     let cell =
       stage_at_least ctx Nonportable ~loc ~why:(sprintf "%s is mutable" name)
     in
+    Ctx.add_crossing ?ty ctx ~loc (fun crossing ->
+      Mode.Var.submode_on
+        ~crossing
+        held
+        cell
+        Locality
+        (reason ~loc (sprintf "%s holds it" name)));
     Binding.of_mode cell, Binding.of_mode held
   ;;
 
@@ -722,22 +708,14 @@ module Alloc = struct
     mode
   ;;
 
-  (* Under [exclave_], its mode is the caller's, returned or not. *)
+  (* Under [exclave_], its mode is the caller's. *)
   let here (ctx : Ctx.t) : Site.Position.t =
     if ctx.exclaved then Exclaved else Here
   ;;
 
   let record (ctx : Ctx.t) (expected : Expected.t) ~loc ~kind mode =
     site expected;
-    ctx.allocated
-      { Site.loc
-      ; kind
-      ; mode
-      ; position =
-          (if Expected.returned expected && not ctx.exclaved
-           then Returned
-           else here ctx)
-      }
+    ctx.allocated { Site.loc; kind; mode; position = here ctx }
   ;;
 
   let closure ctx expected ~loc f =
@@ -745,7 +723,7 @@ module Alloc = struct
     let closure = allocated ctx ~loc ~why in
     let id = record ctx expected ~loc ~kind:Closure closure in
     let result = f closure in
-    joins ctx expected closure ~loc ~why;
+    joins ctx expected closure ~locality:Mode.Locality_map.release ~loc ~why;
     result, id
   ;;
 
@@ -753,20 +731,44 @@ module Alloc = struct
     let why = "the code is built" in
     let code = allocated ctx ~loc ~why in
     let id = record ctx expected ~loc ~kind:Code code in
-    joins ctx expected code ~loc ~why;
+    joins ctx expected code ~locality:Mode.Locality_map.release ~loc ~why;
     code, id
   ;;
 
-  let pointer ctx expected ~loc ~kind mode = record ctx expected ~loc ~kind mode
+  let pointer ctx expected ~loc ~kind mode =
+    let why =
+      match (kind : Typed.Allocation.Kind.t) with
+      | Box -> "the box is made"
+      | Pointer -> "the pointer is made"
+      | Partial_application -> "the partial application is made"
+      | Closure | Code | Cell -> "it is allocated"
+    in
+    joins ctx expected mode ~locality:Mode.Locality_map.release ~loc ~why;
+    record ctx expected ~loc ~kind mode
+  ;;
 
-  let on_heap (ctx : Ctx.t) ~loc ~kind =
+  let on_heap ?(held = []) (ctx : Ctx.t) ~loc ~kind =
     let mode = Ctx.fresh ctx in
-    Mode.Error.ok_exn
-      (Mode.Var.at_most
-         mode
-         Locality
-         Global
-         (reason ~loc "it is made by a function used as a value"));
+    let why = reason ~loc "it is made by a function used as a value" in
+    Mode.Error.ok_exn (Mode.Var.at_most mode Locality Global why);
+    List.iter held ~f:(fun (side, ty) ->
+      match Arrow_modes.Side.on_axis side Locality with
+      | Var var ->
+        Ctx.add_crossing ?ty ctx ~loc (fun crossing ->
+          Mode.Var.at_most ~crossing var Locality Global why)
+      | Point (Global, _) -> ()
+      | Point (((Regional | Local) as locality), point_why) ->
+        let point_why =
+          Option.value
+            point_why
+            ~default:(reason ~loc "the function's type fixes its locality")
+        in
+        Ctx.add_crossing ?ty ctx ~loc (fun crossing ->
+          let var = Ctx.fresh ctx in
+          let%bind.Result () =
+            Mode.Var.at_least var Locality locality point_why
+          in
+          Mode.Var.at_most ~crossing var Locality Global why));
     ctx.allocated { Site.loc; kind; mode; position = here ctx }
   ;;
 
@@ -802,32 +804,42 @@ end
 
 module Function = struct
   let partial_applications ctx ~closure ~arg_modes ~partial_modes ~loc =
-    let reason = reason ~loc "a partial application holds it" in
+    let held = reason ~loc "a partial application holds it" in
+    let made = reason ~loc "the partial application is made" in
     List.filter_mapi partial_modes ~f:(fun index partial ->
+      let alloc = Ctx.fresh ctx in
       let id =
         ctx.Ctx.allocated
           { Site.loc
           ; kind = Partial_application
-          ; mode = partial
+          ; mode = alloc
           ; position = Caller
           }
       in
       Ctx.add
         ctx
         ~loc
-        (Alloc.allocates partial ~loc ~why:"the partial application is made"
+        (Alloc.allocates alloc ~loc ~why:"the partial application is made"
          |> Result.bind ~f:(fun () ->
            Mode.Var.at_least
-             partial
+             alloc
              Stage
              Portable
              (Mode.Reason.create
                 ~loc
                 "a partial application is made at run time")));
-      Ctx.add ctx ~loc (Mode.Var.submode closure partial reason);
+      Ctx.add ctx ~loc (Mode.Var.submode closure alloc held);
       List.iteri arg_modes ~f:(fun index' arg ->
         if index' <= index
-        then Ctx.add ctx ~loc (Mode.Var.submode arg partial reason));
+        then Ctx.add ctx ~loc (Mode.Var.submode arg alloc held));
+      Ctx.add
+        ctx
+        ~loc
+        (Mode.Var.submode
+           ~locality:Mode.Locality_map.release
+           alloc
+           partial
+           made);
       id)
   ;;
 
@@ -981,7 +993,7 @@ let apply
       ~loc:f.loc
       ~why:tail_reason;
   let x_expected = Expected.fresh ctx in
-  let (x : Typed.Expr.t) = arg allocation x_expected in
+  let (x : Typed.Expr.t) = arg x_expected in
   Ctx.add_crossing ~ty:arg_ty ctx ~loc (fun crossing ->
     Mode.Var.submode
       ~crossing
@@ -1175,17 +1187,11 @@ let use
     | Exclave ->
       (* As seen where [exclave_] ends the region: what is local to it then is
          gone. *)
-      let inside = List.take crossed index in
       let outside = List.drop crossed (index + 1) in
-      let ended ?ty value ~why =
+      let ended ?ty ?(locality = locality_map outside) value ~why =
         Ctx.add_crossing ?ty ctx ~loc (fun crossing ->
           let ended = Ctx.fresh ctx in
-          Mode.Var.submode
-            ~crossing
-            ~locality:(locality_map outside)
-            value
-            ended
-            (reason why)
+          Mode.Var.submode ~crossing ~locality value ended (reason why)
           |> Result.bind ~f:(fun () ->
             Mode.Var.at_most
               ended
@@ -1197,14 +1203,19 @@ let use
         ~ty
         (Option.value held ~default:mode)
         ~why:"%s is used in an [exclave_]";
-      (* A closure in it capturing a mutable holds its cell, which must then
-         outlive the region. *)
-      if mutable_ && List.exists inside ~f:is_closure
+      (* A mutable's cell, if any closure captures it, lives in its region, so
+         using it in [exclave_] requires the cell to outlive the region: if made
+         in the region that ended, it moves to the heap and can only hold
+         [global] pointers. *)
+      if mutable_
       then
         ended
+          ~locality:
+            (Mode.Locality_map.compose
+               Mode.Locality_map.release
+               (locality_map outside))
           mode
-          ~why:
-            "%s is captured by a closure in an [exclave_], which holds its cell"
+          ~why:"%s is mutable, so using it in an [exclave_] uses its cell"
     | Closure closure ->
       Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
         Mode.Var.submode
@@ -1429,7 +1440,7 @@ let prim ctx ~args =
   let held = Mode.Reason.create "a partial application holds it" in
   let last = List.length args - 1 in
   let _, arrows =
-    List.fold_mapi args ~init:[] ~f:(fun i taken ty ->
+    List.fold_mapi args ~init:([], None) ~f:(fun i (taken, prev) ty ->
       let arg = Ctx.fresh ctx in
       let taken = (arg, ty) :: taken in
       let res : Arrow_modes.Side.t =
@@ -1440,13 +1451,21 @@ let prim ctx ~args =
           Result.all_unit
             (Mode.Var.at_least res Stage Portable made
              :: Mode.Var.allocated res made
-             :: List.map taken ~f:(fun (arg, ty) ->
-               Mode.Var.submode ~crossing:(ctx.crossing ty) arg res held))
+             :: (Option.to_list
+                   (Option.map prev ~f:(fun prev ->
+                      Mode.Var.submode prev res held))
+                 @ List.map taken ~f:(fun (arg, ty) ->
+                   Mode.Var.submode ~crossing:(ctx.crossing ty) arg res held)))
           |> Result.iter_error ~f:(fun error ->
             raise_s [%message "prim" (error : Mode.Error.t)]);
           Var res)
       in
-      ( taken
+      let prev =
+        match res with
+        | Var res -> Some res
+        | Fixed _ | Var_at _ -> None
+      in
+      ( (taken, prev)
       , ({ arg = Var arg; res; curry = Arrow_modes.default_curry }
          : Arrow_modes.t) ))
   in
@@ -1515,7 +1534,7 @@ let default_mode_arg var (position : Mode_arg_position.t option) ~name =
 
 let placement (site : Site.t) : Typed.Allocation.Placement.t =
   match site.position, (Mode.Var.upper site.mode).locality with
-  | (Here | Returned), Local -> Region
-  | Returned, Regional | (Exclaved | Caller), Local -> Caller_region
+  | Here, Local -> Region
+  | (Exclaved | Caller), Local -> Caller_region
   | (Here | Exclaved | Caller), Regional | _, Global -> Heap
 ;;

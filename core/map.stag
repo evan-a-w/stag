@@ -54,15 +54,16 @@ module Internal = struct
 
   (* A node of [l] and [r], whose heights differ by at most 1. *)
   let create l k v r =
-    Node
-      (Box.make
-         {
-           left = l;
-           key = k;
-           value = v;
-           right = r;
-           height = Int.add 1 (max (height l) (height r));
-         })
+    exclave_
+      Node
+        (Box.make
+           {
+             left = l;
+             key = k;
+             value = v;
+             right = r;
+             height = Int.add 1 (max (height l) (height r));
+           })
 
   (* A node of [l] and [r], whose heights differ by at most 2. *)
   let bal l k v r =
@@ -163,7 +164,8 @@ let add compare t k v =
     let c : int = compare k k2 in
     match Int.equal c 0 with
     | true ->
-      Node (Box.make {left = l; key = k; value = v; right = r; height = h})
+      exclave_
+        Node (Box.make {left = l; key = k; value = v; right = r; height = h})
     | false ->
       match Int.lt c 0 with
       | true -> exclave_ Internal.bal (add compare l k v) k2 v2 r

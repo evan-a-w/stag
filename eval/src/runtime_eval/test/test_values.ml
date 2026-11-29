@@ -957,7 +957,6 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       Runtime_state.alloc_closure_block
         state
         ~placement:Heap
-        ~in_inner_region:false
         ~fn_id:fn0
         ~env_layout
     in
@@ -965,67 +964,34 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       Runtime_state.alloc_closure_block
         state
         ~placement:Region
-        ~in_inner_region:false
         ~fn_id:fn1
         ~env_layout
     in
-    let c_caller_outer =
+    let c_caller =
       Runtime_state.alloc_closure_block
         state
         ~placement:Caller_region
-        ~in_inner_region:false
-        ~fn_id:fn0
-        ~env_layout
-    in
-    let c_caller_inner =
-      Runtime_state.alloc_closure_block
-        state
-        ~placement:Caller_region
-        ~in_inner_region:true
         ~fn_id:fn0
         ~env_layout
     in
     let placement_in_data_stack =
       [ Data_stack.live_contains (Runtime_state.data_stack state) c_heap
       ; Data_stack.live_contains (Runtime_state.data_stack state) c_region
-      ; Data_stack.live_contains (Runtime_state.data_stack state) c_caller_outer
-      ; Data_stack.live_contains (Runtime_state.data_stack state) c_caller_inner
+      ; Data_stack.live_contains (Runtime_state.data_stack state) c_caller
       ]
     in
-    let b_heap =
-      Runtime_state.alloc_block
-        state
-        ~placement:Heap
-        ~in_inner_region:false
-        int_layout
-    in
+    let b_heap = Runtime_state.alloc_block state ~placement:Heap int_layout in
     let b_region =
-      Runtime_state.alloc_block
-        state
-        ~placement:Region
-        ~in_inner_region:false
-        int_layout
+      Runtime_state.alloc_block state ~placement:Region int_layout
     in
-    let b_caller_outer =
-      Runtime_state.alloc_block
-        state
-        ~placement:Caller_region
-        ~in_inner_region:false
-        int_layout
-    in
-    let b_caller_inner =
-      Runtime_state.alloc_block
-        state
-        ~placement:Caller_region
-        ~in_inner_region:true
-        int_layout
+    let b_caller =
+      Runtime_state.alloc_block state ~placement:Caller_region int_layout
     in
     let b_region_direct = Runtime_state.alloc_region_block state int_layout in
     let alloc_block_in_data_stack =
       [ Data_stack.live_contains (Runtime_state.data_stack state) b_heap
       ; Data_stack.live_contains (Runtime_state.data_stack state) b_region
-      ; Data_stack.live_contains (Runtime_state.data_stack state) b_caller_outer
-      ; Data_stack.live_contains (Runtime_state.data_stack state) b_caller_inner
+      ; Data_stack.live_contains (Runtime_state.data_stack state) b_caller
       ; Data_stack.live_contains
           (Runtime_state.data_stack state)
           b_region_direct
@@ -1082,11 +1048,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
         ~arg_layouts:[| int_layout; str_layout |]
     in
     let p_block =
-      Runtime_state.alloc_partial_block
-        state
-        ~placement:Region
-        ~in_inner_region:false
-        p1
+      Runtime_state.alloc_partial_block state ~placement:Region p1
     in
     let p_s = Runtime_objects.Partial_desc.payload_scalars p_block in
     let p_p = Runtime_objects.Partial_desc.payload_ptrs p1 p_block in
@@ -1311,9 +1273,9 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
           (inv : unit Or_error.t)]);
   [%expect
     {|
-    ((placement_in_data_stack (false true true false))
-     (alloc_block_in_data_stack (false true true false true))
-     (closure_tags (0 1)) (partial_dedup true)
+    ((placement_in_data_stack (false true true))
+     (alloc_block_in_data_stack (false true true true)) (closure_tags (0 1))
+     (partial_dedup true)
      (partial_conflict_env_exn
       ("Partial_table.intern: conflicting layouts for existing descriptor"
        (fn_id 0) (applied_count 1)
@@ -2301,7 +2263,6 @@ let v_fun (x : int) = x
                Runtime_state.alloc_closure_block
                  state
                  ~placement:Heap
-                 ~in_inner_region:false
                  ~fn_id:(Compiled.Fn_id.of_int 0)
                  ~env_layout:(layout_exn rt Type.unit)
              in

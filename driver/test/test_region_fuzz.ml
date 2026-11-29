@@ -536,6 +536,12 @@ let fuzz ?override ?tail_calls_end_regions ~seed ~runs () =
       | Use_after_free message ->
         count "use after free";
         Queue.enqueue failures (source ^ message)
+      | Out_of_order_region message ->
+        count "out of order region";
+        Queue.enqueue failures (source ^ message)
+      | Heap_to_region message ->
+        count "heap to region";
+        Queue.enqueue failures (source ^ message)
       | Runtime_error message ->
         count "runtime error";
         print_endline (source ^ message)
@@ -556,9 +562,9 @@ let%expect_test "no allocation is used after its region ends" =
       [%message (seed : int) (outcomes : (string * int) list) (regions : int)]);
   [%expect
     {|
-    ((seed 7) (outcomes ((ran 708) (rejected 792))) (regions 4017))
-    ((seed 8) (outcomes ((ran 733) (rejected 767))) (regions 4255))
-    ((seed 9) (outcomes ((ran 683) (rejected 817))) (regions 3928))
+    ((seed 7) (outcomes ((ran 708) (rejected 792))) (regions 3293))
+    ((seed 8) (outcomes ((ran 733) (rejected 767))) (regions 3490))
+    ((seed 9) (outcomes ((ran 683) (rejected 817))) (regions 3164))
     |}]
 ;;
 
@@ -576,7 +582,8 @@ let%expect_test "with placements that ignore their instance, some are" =
   print_endline (Option.value_exn (Queue.peek failures));
   [%expect
     {|
-    (outcomes ((ran 393) (rejected 792) ("use after free" 315)))
+    (outcomes
+     (("heap to region" 84) (ran 495) (rejected 792) ("use after free" 129)))
 
     let keep : ptr[box[int]] = Ptr.make (Box.make 0)
     let keepc : ptr[int -> box[int]] = Ptr.make (fun (y : int) -> Box.make y)
@@ -595,8 +602,8 @@ let%expect_test "with placements that ignore their instance, some are" =
     let m (a : int) (b : int) = Box.make (Int.add a b)
     let t1 (a : int) (b : int) = ((match `A (m (Int.add a b)) with `A g2 -> g2 (Int.add b b)))
     let f h k m (x : int) = (Box.make (k (fun (z : int) -> (h 1))))
-    let g (u : unit) = let r @ global = f (fun (y : int) -> Box.make y) (fun j -> sum (j 1)) (fun (a : int) -> fun (b : int) -> Box.make (Int.add a b)) 1 in sum r
-    a reference, from an argument of a tail call, of the Box at t.stag:18:24-63, made in the region of a call of toplevel g, after it ended
+    let s (u : unit) = let r @ local = f (fun (y : int) -> let b = Box.make y in keep.* <- b; b) (fun j -> keepc.* <- j; 0) (fun (a : int) -> keepc.* <- mk2 a; fun (b : int) -> Box.make b) 1 in sum r [@nontail]
+    a pointer, from the Pointer at t.stag:3:35-73 on the heap, to the Closure at t.stag:18:37-61, made in the region of a call of toplevel f
     |}]
 ;;
 
@@ -611,7 +618,7 @@ let%expect_test "with tail calls not ending their region" =
   Option.iter (Queue.peek failures) ~f:print_endline;
   [%expect
     {|
-    (outcomes ((ran 395) (rejected 792) ("use after free" 313)))
+    (outcomes ((ran 650) (rejected 792) ("use after free" 58)))
 
     let keep : ptr[box[int]] = Ptr.make (Box.make 0)
     let keepc : ptr[int -> box[int]] = Ptr.make (fun (y : int) -> Box.make y)

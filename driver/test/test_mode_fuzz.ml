@@ -312,21 +312,24 @@ module Alloc_fuzz = struct
   module Site = struct
     type t =
       | Placed of string
-      | Returned of Flow.t
+      | Exclaved of Flow.t
   end
 
   let unused random ~exclaved : string * Site.t list =
-    ( (match Random.State.int random 2 with
-       | 0 -> "Box.make 1"
-       | _ -> "stack_ (Box.make 1)")
+    ( (match Random.State.int random 3 with
+       | 0 -> "Box.make gx"
+       | 1 -> "stack_ (Box.make gx)"
+       | _ -> "Box.make o")
     , [ Placed (if exclaved then "caller's region" else "region") ] )
   ;;
 
-  (* What [exclave_] gives: [stack_] forces it into the caller's region. *)
+  (* What [exclave_] gives: [stack_] or holding [o : box[int] @ local] forces it
+     into the caller's region. *)
   let rec exclaved random depth ~flow : string * bool * Site.t list =
-    match if depth = 0 then 0 else Random.State.int random 3 with
-    | 0 -> "Box.make x", true, [ Returned flow ]
-    | 1 -> "stack_ (Box.make x)", false, [ Placed "caller's region" ]
+    match if depth = 0 then 0 else Random.State.int random 4 with
+    | 0 -> "Box.make gx", true, [ Exclaved flow ]
+    | 1 -> "stack_ (Box.make gx)", false, [ Placed "caller's region" ]
+    | 2 -> "Box.make o", false, [ Placed "caller's region" ]
     | _ ->
       let unused, unused_sites = unused random ~exclaved:true in
       let body, global, sites = exclaved random (depth - 1) ~flow in
@@ -336,8 +339,12 @@ module Alloc_fuzz = struct
   ;;
 
   let rec returned random depth ~flow : string * Model.t * Site.t list =
-    match if depth = 0 then 0 else Random.State.int random 6 with
-    | 0 -> "Box.make x", { global = true; local = true }, [ Returned flow ]
+    match if depth = 0 then 0 else Random.State.int random 7 with
+    | 0 -> "Box.make gx", { global = true; local = true }, [ Placed "heap" ]
+    | 5 ->
+      (* Without [exclave_], a returned box would be on the heap and cannot hold
+         [o : box[int] @ local]. *)
+      "Box.make o", { global = false; local = false }, []
     | 3 | 4 ->
       (* A component next to a [stack_] one is returned as if alone: as it is
          bound first, it is on the heap. *)
@@ -345,11 +352,12 @@ module Alloc_fuzz = struct
       ( sprintf
           (if Random.State.bool random
            then
-             "(let p = ((stack_ (Box.make 1)), Box.make x) in match p with (l, \
-              r) -> match Int.equal (sum l) 0 with true -> r | false -> %s)"
+             "(let p = ((stack_ (Box.make gx)), Box.make gx) in match p with \
+              (l, r) -> match Int.equal (sum l) 0 with true -> r | false -> \
+              %s)"
            else
-             "(let p = {`l = (stack_ (Box.make 1)); `r = Box.make x} in match \
-              Int.equal (sum p.`l) 0 with true -> p.`r | false -> %s)")
+             "(let p = {`l = (stack_ (Box.make gx)); `r = Box.make gx} in \
+              match Int.equal (sum p.`l) 0 with true -> p.`r | false -> %s)")
           body
       , model
       , Placed "region" :: Placed "heap" :: sites )
@@ -372,16 +380,19 @@ module Alloc_fuzz = struct
     let body, (model : Model.t), sites = returned random 4 ~flow:Result in
     let source =
       sprintf
-        "let sum (b : box[int]) = match b with *n -> n\nlet f (x : int) = %s\n"
+        "let sum (b : box[box[int]]) = match b with *c -> match c with *n -> n\n\
+         let gx = Box.make 1\n\
+         let f (o : box[int] @ local) = %s\n"
         body
     in
     let placements =
-      List.map sites ~f:(fun (site : Site.t) ->
+      "Box in gx: heap"
+      :: List.map sites ~f:(fun (site : Site.t) ->
         let where =
           match site with
           | Placed where -> where
-          | Returned Region_value -> "heap"
-          | Returned Result ->
+          | Exclaved Region_value -> "heap"
+          | Exclaved Result ->
             if model.global
             then "heap, caller's region if res is local"
             else "caller's region"
@@ -405,11 +416,16 @@ let%expect_test "random allocations are placed as a model says" =
     let placed = placements source in
     let defined = Result.is_ok placed in
     let global =
-      ok (source ^ "let g (u : unit) = let r @ global = f 1 in sum r\n")
+      ok
+        (source
+         ^ "let g (u : unit) = let r @ global = f (stack_ (Box.make 2)) in sum r\n"
+        )
     in
     let local =
       ok
-        (source ^ "let l (u : unit) = let r @ local = f 1 in sum r [@nontail]\n")
+        (source
+         ^ "let l (u : unit) = let r @ local = f (stack_ (Box.make 2)) in sum \
+            r [@nontail]\n")
     in
     let expected = model.global || model.local in
     if defined then incr accepted else incr rejected;
@@ -448,5 +464,5 @@ let%expect_test "random allocations are placed as a model says" =
   print_s
     [%message
       (!accepted : int) (!rejected : int) ~wrong:(Queue.length wrong : int)];
-  [%expect {| ((!accepted 295) (!rejected 5) (wrong 0)) |}]
+  [%expect {| ((!accepted 205) (!rejected 95) (wrong 0)) |}]
 ;;

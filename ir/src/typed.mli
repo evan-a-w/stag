@@ -183,8 +183,8 @@ module Allocation : sig
       | Heap
       | Region (** The function's (or [region_]'s) own. *)
       | Caller_region
-      (** The one around it: returned by the function (or [region_]), or under
-          [exclave_]. Of a partial application, its caller's own. *)
+      (** The one around it: under [exclave_]. Of a partial application, its
+          caller's own. *)
     [@@deriving sexp_of, compare, equal]
   end
 

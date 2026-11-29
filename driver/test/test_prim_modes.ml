@@ -41,13 +41,13 @@ let%expect_test "a partial application holds the arguments so far" =
     {|
 let app = String.append
 let part (s : string) = String.append s
-let part_local (s : string @ local) = String.append s
+let part_local (s : string @ local) = exclave_ String.append s
 let int_part (n : int @ local) = Int.add n
 |};
   [%expect
     {|
-    val app : string @ 'm0 -> (string @ _ -> string) @ 'm1 with 'm0 <= 'm1 and gc <= 'm1
-    val part : string @ 'm0 -> (string @ _ -> string) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val app : string @ 'm0 -> (string @ _ -> string) @ 'm1 with 'm0 <= 'm1 and gc <= 'm1 and 'm1 <= global
+    val part : string @ 'm0 -> (string @ _ -> string) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
     val part_local : string @ 'm0 -> (string @ _ -> string) @ 'm1 with local <= 'm0 and 'm0 <= 'm1 and gc <= 'm1
     val int_part : int @ 'm0 -> (int @ _ -> int) @ 'm1 with local <= 'm0 and gc <= 'm1
     |}];
@@ -55,14 +55,14 @@ let int_part (n : int @ local) = Int.add n
 let returned (s : string @ local) = String.append s
 |};
   [%expect
-    {| val returned : string @ 'm0 -> (string @ _ -> string) @ 'm1 with local <= 'm0 and 'm0 <= 'm1 and gc <= 'm1 |}];
+    {| This is local, because it is annotated local (at t.stag:2:27-32), then s is passed to the function (at t.stag:2:36-51), then s is used (at t.stag:2:50-51), then it is passed to a function (at t.stag:2:36-51), then a partial application holds it, then the partial application is made (at t.stag:2:36-51), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:2:36-51) |}];
   show
     {|
 let stored = Ptr.make (String.append "a")
 let store (s : string @ local) = stored.* <- String.append s
 |};
   [%expect
-    {| This is regional, because it is annotated local (at t.stag:3:24-29), then s is passed to the function (at t.stag:3:33-60), then s is used (at t.stag:3:59-60), then it is passed to a function (at t.stag:3:45-60), then a partial application holds it, then the function returns it (at t.stag:3:45-60), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:3:45-60) |}]
+    {| This is local, because it is annotated local (at t.stag:3:24-29), then s is passed to the function (at t.stag:3:33-60), then s is used (at t.stag:3:59-60), then it is passed to a function (at t.stag:3:45-60), then a partial application holds it, then the partial application is made (at t.stag:3:45-60), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:3:45-60) |}]
 ;;
 
 let%expect_test "core's functions take local arguments" =
@@ -74,7 +74,7 @@ let upper (s : string @ local) = Core.String.uppercase s
 let iter (s : string @ local) = Core.String.iter (fun c -> print_char c) s
 let count (s : string @ local) = Core.String.fold_left (fun n c -> Int.add n 1) 0 s
 let lengths (l : list[string] @ local) = Core.List.map Core.String.length l
-let set (n : ptr[int] @ local) = Core.List.iter (fun x -> n.* <- x) [1; 2]
+let set (n : ptr[int] @ local) = Core.List.iter (fun x -> n.* <- x) [1; 2] [@nontail]
 |};
   [%expect
     {|

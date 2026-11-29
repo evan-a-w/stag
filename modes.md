@@ -646,10 +646,12 @@ Each step is a branch stacked on the previous one.
   inferred, an immutable `box['a]` (covariant, read as a part) that `list`
   is built of, so `list` is covariant. A mode variable written once and
   related to nothing prints as `_`, which reads back as a fresh variable.
-- **J. Allocation locality and regions**: an allocation returned by its
-  function has the function's result locality, so `let mk x = Box.make x`
-  is `'a -> box['a] @ 'm`, made on the heap or in the caller's region as
-  each use of the result chooses (see
+- **J. Allocation locality and regions**: an allocation under `exclave_`
+  has its function's (or `region_`'s) result locality, so
+  `let mk x = exclave_ Box.make x` is `'a -> box['a] @ 'm`, made on the heap
+  or in the caller's region as each use of the result chooses (without
+  `exclave_`, a returned allocation is made on the heap, so allocating into
+  the caller's region always closes the current region first; see
   [semantics.md](semantics.md#locality)); the placement of each allocation
   site (closures, partial applications, boxes, pointers, captured `let mut`
   cells) is recorded for its owner (toplevel or generalised `let`), as

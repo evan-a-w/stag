@@ -835,7 +835,7 @@ let test_lists =
                 (args
                  (((place s0+0 p0+1)
                    (Box_make
-                    ((placement Region) (content ((s 8) (p 1)))
+                    ((placement Heap) (content ((s 8) (p 1)))
                      (value
                       (Tuple ((place s0+8 p0+0) (Lit (Int 1)))
                        ((place s8+0 p0+1)
@@ -846,7 +846,7 @@ let test_lists =
                           (args
                            (((place s0+0 p0+1)
                              (Box_make
-                              ((placement Region) (content ((s 8) (p 1)))
+                              ((placement Heap) (content ((s 8) (p 1)))
                                (value
                                 (Tuple ((place s0+8 p0+0) (Lit (Int 2)))
                                  ((place s8+0 p0+1)
@@ -866,7 +866,7 @@ let test_lists =
                    (args
                     (((place s0+0 p0+1)
                       (Box_make
-                       ((placement Region) (content ((s 0) (p 2)))
+                       ((placement Heap) (content ((s 0) (p 2)))
                         (value
                          (Tuple ((place s0+0 p0+1) (Lit (String a)))
                           ((place s0+0 p1+1)
@@ -877,7 +877,7 @@ let test_lists =
                              (args
                               (((place s0+0 p0+1)
                                 (Box_make
-                                 ((placement Region) (content ((s 0) (p 2)))
+                                 ((placement Heap) (content ((s 0) (p 2)))
                                   (value
                                    (Tuple ((place s0+0 p0+1) (Lit (String b)))
                                     ((place s0+0 p1+1)
@@ -1376,7 +1376,7 @@ let call_nontail (n : int) = f n [@nontail]
        (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
        (body
         (Box_make
-         ((placement Caller_region) (content ((s 8) (p 0)))
+         ((placement Heap) (content ((s 8) (p 0)))
           (value (Local (slot s0+8 p0+0)))))))
       ((id 2) (name sum) (params ((slot s0+0 p0+1)))
        (frame ((scalar_bytes 0) (ptr_words 2))) (env ((s 0) (p 0))) (partials ())
@@ -2074,7 +2074,7 @@ let test_apps =
            (Prim_call ((prim print_int) (args ((Local (slot s0+8 p0+0)))))))
           (second
            (Make_closure
-            ((fn 2) (placement Caller_region) (env ((s 8) (p 0)))
+            ((fn 2) (placement Heap) (env ((s 8) (p 0)))
              (captures
               (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))))))
       ((id 2) (name <fun>) (params ((slot s0+8 p0+0)))
@@ -2782,7 +2782,7 @@ let use_local (n : int) : int =
        (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
        (body
         (Box_make
-         ((placement Caller_region) (content ((s 8) (p 0)))
+         ((placement Heap) (content ((s 8) (p 0)))
           (value
            (Prim_op
             ((op Int_add) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))

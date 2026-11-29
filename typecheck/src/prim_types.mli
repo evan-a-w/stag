@@ -17,7 +17,9 @@ val prim_partial : Type.ty -> args:int -> Mode.Var.t option
 
 (** Where a prim, [Box.make] or [Ptr.make] is named as a value: what it makes is
     on the heap. Where it heads an application, it isn't a value, and the
-    application decides. *)
-val value_sites : Scope.t -> Typed.Expr.t -> Typed.Expr.t
+    application decides. With [~alias:true] (the body of a toplevel alias,
+    through which [value_allocation] traces), an intrinsic alias's scheme is not
+    constrained to [global], as every use of it as a value is checked there. *)
+val value_sites : ?alias:bool -> Scope.t -> Typed.Expr.t -> Typed.Expr.t
 
 val intrinsic_type : Fresh.t -> Scope.t -> Intrinsic.t -> Type.ty

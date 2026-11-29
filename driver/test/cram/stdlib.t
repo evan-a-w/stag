@@ -159,24 +159,24 @@ Without the marker, they are programs.
   80 |     | true -> loop (Int.succ i) (Cons (Box.make ( (f i, acc))))
                            ^^^^^^^^
   Error: Unbound value Int.succ
-  File "stag/core/list.stag", line 104, characters 32-40:
-  104 |     | Cons * (x, rest) -> loop (Int.succ i) rest (Cons (Box.make ( (f i x, acc))))
+  File "stag/core/list.stag", line 106, characters 32-40:
+  106 |     | Cons * (x, rest) -> loop (Int.succ i) rest (Cons (Box.make ( (f i x, acc))))
                                         ^^^^^^^^
   Error: Unbound value Int.succ
-  File "stag/core/list.stag", line 121, characters 12-20:
-  121 |       loop (Int.succ i) rest
+  File "stag/core/list.stag", line 123, characters 12-20:
+  123 |       loop (Int.succ i) rest
                     ^^^^^^^^
   Error: Unbound value Int.succ
-  File "stag/core/list.stag", line 157, characters 14-22:
-  157 |     | true -> Int.succ n
+  File "stag/core/list.stag", line 159, characters 14-22:
+  159 |     | true -> Int.succ n
                       ^^^^^^^^
   Error: Unbound value Int.succ
-  File "stag/core/list.stag", line 225, characters 43-51:
-  225 |     | Cons * (x, rest), true -> loop rest (Int.pred n) (Cons (Box.make ( (x, acc))))
+  File "stag/core/list.stag", line 227, characters 43-51:
+  227 |     | Cons * (x, rest), true -> loop rest (Int.pred n) (Cons (Box.make ( (x, acc))))
                                                    ^^^^^^^^
   Error: Unbound value Int.pred
-  File "stag/core/list.stag", line 233, characters 36-44:
-  233 |   | Cons * (_, rest), true -> drop (Int.pred n) rest
+  File "stag/core/list.stag", line 235, characters 36-44:
+  235 |   | Cons * (_, rest), true -> drop (Int.pred n) rest
                                             ^^^^^^^^
   Error: Unbound value Int.pred
   [1]

@@ -101,30 +101,19 @@ let alloc_region_block t layout =
   Data_stack.alloc t.data_stack (fixed_header layout)
 ;;
 
-let alloc_with_header
-  t
-  ~(placement : Compiled.Placement.t)
-  ~in_inner_region
-  header
-  =
+let alloc_with_header t ~(placement : Compiled.Placement.t) header =
   match placement with
   | Heap ->
     Root_table.drain_deferred t.root_table;
     Gc.alloc t.gc header
-  | Region -> Data_stack.alloc t.data_stack header
-  | Caller_region ->
-    if in_inner_region
-    then (
-      Root_table.drain_deferred t.root_table;
-      Gc.alloc t.gc header)
-    else Data_stack.alloc t.data_stack header
+  | Region | Caller_region -> Data_stack.alloc t.data_stack header
 ;;
 
-let alloc_block t ~placement ~in_inner_region layout =
-  alloc_with_header t ~placement ~in_inner_region (fixed_header layout)
+let alloc_block t ~placement layout =
+  alloc_with_header t ~placement (fixed_header layout)
 ;;
 
-let alloc_closure_block t ~placement ~in_inner_region ~fn_id ~env_layout =
+let alloc_closure_block t ~placement ~fn_id ~env_layout =
   let env_scalar_words =
     Layout_mem.round_up_word (Layout.scalar_bytes env_layout) / 8
   in
@@ -133,24 +122,19 @@ let alloc_closure_block t ~placement ~in_inner_region ~fn_id ~env_layout =
   let header =
     Header.scanned ~size_words:(scalar_words + ptr_words) ~scalar_words Unmarked
   in
-  let addr = alloc_with_header t ~placement ~in_inner_region header in
+  let addr = alloc_with_header t ~placement header in
   Memory.store_64 addr (Int64_u.of_int (Compiled.Fn_id.to_int fn_id));
   addr
 ;;
 
-let alloc_partial_block
-  t
-  ~placement
-  ~in_inner_region
-  (desc : Runtime_objects.Partial_desc.t)
-  =
+let alloc_partial_block t ~placement (desc : Runtime_objects.Partial_desc.t) =
   let payload_scalar_words = desc.payload_layout.scalar_bytes / 8 in
   let scalar_words = 1 + payload_scalar_words in
   let ptr_words = desc.payload_layout.ptr_words in
   let header =
     Header.scanned ~size_words:(scalar_words + ptr_words) ~scalar_words Unmarked
   in
-  let addr = alloc_with_header t ~placement ~in_inner_region header in
+  let addr = alloc_with_header t ~placement header in
   Memory.store_64
     addr
     (Int64_u.of_int (Runtime_objects.Partial_desc.tag_word desc));

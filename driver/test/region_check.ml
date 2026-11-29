@@ -13,6 +13,8 @@ module Outcome = struct
         ; in_regions : int
         }
     | Use_after_free of string
+    | Out_of_order_region of string
+    | Heap_to_region of string
     | Runtime_error of string
     | Unsupported of string
     | Rejected of string list
@@ -20,6 +22,8 @@ module Outcome = struct
 end
 
 exception Use_after_free of string
+exception Out_of_order_region of string
+exception Heap_to_region of string
 exception Runtime_error of string
 exception Unsupported of string
 
@@ -74,6 +78,7 @@ module Value = struct
         makes. *)
     | Allocator of Allocation.t
     (** [Box.make] or [Ptr.make] named as a value, with what applying it makes. *)
+    | Assume_global
 
   and obj =
     { id : int
@@ -149,6 +154,7 @@ type t =
   ; values : (string, Value.t) Hashtbl.t
   (** Of each toplevel: a function's closure, or a value of each instance. *)
   ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
+  ; assumed_global : Int.Hash_set.t
   ; mutable next_id : int
   ; mutable fuel : int
   ; mutable on_heap : int
@@ -209,7 +215,7 @@ let live (obj : obj) ~what =
 (* The allocations [value] points to, not through another allocation. *)
 let rec pointees value ~f =
   match value with
-  | Prim_value _ | Prim_fn _ | Allocator _ -> ()
+  | Prim_value _ | Prim_fn _ | Allocator _ | Assume_global -> ()
   | Tuple values | Construct (_, values) -> List.iter values ~f:(pointees ~f)
   | Record values -> Array.iter values ~f:(pointees ~f)
   | Poly_record values -> Map.iter values ~f:(pointees ~f)
@@ -255,6 +261,21 @@ let iter_reached values ~f =
   List.iter values ~f:value
 ;;
 
+let check_heap_pointers t values ~from =
+  List.iter values ~f:(fun value ->
+    pointees value ~f:(fun obj ->
+      if (not (Region.is_heap obj.region))
+         && not (Hash_set.mem t.assumed_global obj.id)
+      then
+        raise
+          (Heap_to_region
+             (sprintf
+                "a pointer, from the %s on the heap, to the %s, made in %s"
+                from
+                obj.site
+                obj.region.name))))
+;;
+
 let alloc
   t
   (allocation : Allocation.t)
@@ -278,6 +299,8 @@ let alloc
   List.iter
     (also @ held payload)
     ~f:(escapes ~what:(sprintf "a pointer, from the %s," site));
+  if Region.is_heap region
+  then check_heap_pointers t (also @ held payload) ~from:site;
   { id = t.next_id; region; site; payload }
 ;;
 
@@ -302,14 +325,18 @@ let free t (region : Region.t) =
 ;;
 
 let make ?also t ctx (allocation : Allocation.t) payload =
-  alloc
-    t
-    allocation
-    ~at:ctx.region
-    ~caller:ctx.caller
-    ?also
-    payload
-    (placement ctx allocation)
+  let placement = placement ctx allocation in
+  (match placement with
+   | Caller_region when ctx.region.live ->
+     raise
+       (Out_of_order_region
+          (sprintf
+             "allocating the %s in %s while %s is still live"
+             (describe allocation)
+             ctx.caller.name
+             ctx.region.name))
+   | Heap | Region | Caller_region -> ());
+  alloc t allocation ~at:ctx.region ~caller:ctx.caller ?also payload placement
 ;;
 
 (* The node of a side of an arrow in [ty]. *)
@@ -648,11 +675,13 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
   | (Bound (Toplevel ident) | Persistent (Toplevel ident)), None ->
     toplevel t ctx.instance ident ~ty:expr.ty
   | Free name, None -> unsupported "free %s" name
+  | Intrinsic Assume_global, None -> Assume_global
   | Intrinsic _, None -> unsupported "an intrinsic not applied"
 
 (* [prim] given [applied] (latest first) then [args]: a closure made by [site]
-   while too few. *)
-and apply_prim t ctx prim applied args ~site =
+   while too few, or on the heap when further applying an existing
+   [Prim_partial]. *)
+and apply_prim t ctx prim applied args ~site ?on_heap () =
   let rec take applied = function
     | [] -> applied, []
     | arg :: args when List.length applied < Prim.arity prim ->
@@ -663,7 +692,21 @@ and apply_prim t ctx prim applied args ~site =
   if List.length applied < Prim.arity prim
   then (
     match site with
-    | Some site -> Obj (make t ctx site (Prim_partial (prim, applied, site)))
+    | Some site ->
+      let obj =
+        match on_heap with
+        | Some prev ->
+          alloc
+            t
+            site
+            ~at:Region.heap
+            ~caller:Region.heap
+            ~also:[ Obj prev ]
+            (Prim_partial (prim, applied, site))
+            Heap
+        | None -> make t ctx site (Prim_partial (prim, applied, site))
+      in
+      Obj obj
     | None -> unsupported "a partial application of a prim without a site")
   else (
     let values =
@@ -685,12 +728,16 @@ and apply t ctx value args ~tail =
   | [] -> value
   | arg :: rest ->
     (match value with
-     | Prim_fn (prim, site) -> apply_prim t ctx prim [] args ~site
+     | Prim_fn (prim, site) -> apply_prim t ctx prim [] args ~site ()
      | Obj ({ payload = Prim_partial (prim, applied, site); _ } as obj) ->
        live obj ~what:"a call";
-       apply_prim t ctx prim applied args ~site:(Some site)
+       apply_prim t ctx prim applied args ~site:(Some site) ~on_heap:obj ()
      | Allocator allocation ->
        apply t ctx (block t ctx allocation arg) rest ~tail
+     | Assume_global ->
+       escapes arg ~what:"a call of Unsafe.assume_global";
+       iter_reached [ arg ] ~f:(fun obj -> Hash_set.add t.assumed_global obj.id);
+       apply t ctx arg rest ~tail
      | Obj ({ payload = Closure closure; _ } as obj) ->
        let given = List.length args in
        if given < List.length closure.params
@@ -816,6 +863,7 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
          []
          args
          ~site:(Option.map expr.made.made ~f:(site t))
+         ()
      | _ ->
        let f = eval' head in
        let args = List.map args ~f:(fun arg -> eval' arg) in
@@ -879,6 +927,8 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
      | Some (Value (Obj ({ payload = Cell cell; _ } as obj))) ->
        live obj ~what:"an assignment";
        escapes value ~what:"a reference, from what is assigned,";
+       if Region.is_heap obj.region
+       then check_heap_pointers t [ value ] ~from:obj.site;
        cell := value;
        check_globals t;
        unit
@@ -974,6 +1024,8 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
      | Obj ({ payload = Ptr cell; _ } as obj) ->
        live obj ~what:"a store";
        escapes value ~what:"a reference, from what is stored,";
+       if Region.is_heap obj.region
+       then check_heap_pointers t [ value ] ~from:obj.site;
        cell := update !cell fields;
        check_globals t;
        unit
@@ -1087,6 +1139,7 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
       ; toplevels = String.Table.create ()
       ; values = String.Table.create ()
       ; ident_info = program.ident_info
+      ; assumed_global = Int.Hash_set.create ()
       ; next_id = 0
       ; fuel = 1_000_000
       ; on_heap = 0
@@ -1132,6 +1185,8 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
             }
         with
         | Use_after_free message -> Outcome.Use_after_free message
+        | Out_of_order_region message -> Outcome.Out_of_order_region message
+        | Heap_to_region message -> Outcome.Heap_to_region message
         | Runtime_error message -> Outcome.Runtime_error message
         | Unsupported message -> Outcome.Unsupported message))
 ;;

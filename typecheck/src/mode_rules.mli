@@ -9,8 +9,6 @@ module Site : sig
   module Position : sig
     type t =
       | Here (** Its mode is relative to the current region. *)
-      | Returned
-      (** What it makes is (part of) what its function (or [region_]) gives. *)
       | Exclaved
       (** In [exclave_], so its mode is relative to the caller's region. *)
       | Caller
@@ -67,10 +65,6 @@ module Expected : sig
 
   (** [e [@nontail]]. *)
   val nontail : t -> t
-
-  (** What [Box.make] boxes, at [t], when the box is the value [whole] is (or
-      part of it): then so is what it boxes. *)
-  val boxed : t -> whole:t -> t
 end
 
 (** A mode on an arrow: of an argument, a result or a partial application. *)
@@ -267,9 +261,11 @@ module Alloc : sig
 
   (** What a prim, [Ptr.make] or [Box.make] used as a value (not applied where
       it is named) makes when it is applied: on the heap, as where it is applied
-      isn't known. *)
+      isn't known. [held] are the modes of what that heap block may hold, each
+      with its type if pointer-free values cross; they must be [global]. *)
   val on_heap
-    :  Ctx.t
+    :  ?held:(Arrow_modes.Side.t * Type.ty option) list
+    -> Ctx.t
     -> loc:Loc.t
     -> kind:Typed.Allocation.Kind.t
     -> Typed.Allocation.Id.t option
@@ -355,7 +351,7 @@ val apply
   -> arg_ty:Type.ty
   -> res_ty:Type.ty
   -> callee:(Expected.t -> Typed.Expr.t * 'allocation option)
-  -> arg:('allocation option -> Expected.t -> Typed.Expr.t)
+  -> arg:(Expected.t -> Typed.Expr.t)
   -> Typed.Expr.t * Typed.Expr.t * 'allocation option
 
 (** Assigns a [let mut] holding [held] (unless a free variable of the quote),
@@ -484,7 +480,6 @@ val default_mode_arg
   -> unit
 
 (** Where a site is made, as locally as its mode's upper bound allows: in the
-    current region if [local]; in the caller's if [regional] and returned, or
-    [local] under [exclave_] (whose modes are the caller's) or made by the
-    caller; else on the heap. *)
+    current region if [local]; in the caller's if [local] under [exclave_]
+    (whose modes are the caller's) or made by the caller; else on the heap. *)
 val placement : Site.t -> Typed.Allocation.Placement.t

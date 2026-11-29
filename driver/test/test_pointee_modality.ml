@@ -147,7 +147,7 @@ let rename_any (p : ptr[r @@ 'm]) s = p.*.name <- s
     val renumber : 'a @ _ -> unit @ _
     val plain : ptr[r]
     val renumber_plain : 'a @ _ -> unit @ _
-    val rename_any : ptr[r @@ 'm1] @ 'm0 -> (string @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
+    val rename_any : ptr[r @@ 'm1] @ 'm0 -> (string @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
     |}];
   provenance
     (ext
@@ -220,8 +220,8 @@ let use u =
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     val get : ptr['a @@ 'm0] @ _ -> 'a @ 'm1 with 'm0 <= 'm1
-    val set : ptr['a @@ 'm1] @ 'm0 -> ('a @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
-    val swap : ptr['a @@ 'm1] @ 'm0 -> (ptr['a @@ 'm1] @ _ -> unit @ _) @ 'm2 with 'm0 <= 'm2 and portable <= 'm1 and gc <= 'm2
+    val set : ptr['a @@ 'm1] @ 'm0 -> ('a @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
+    val swap : ptr['a @@ 'm1] @ 'm0 -> (ptr['a @@ 'm1] @ _ -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and gc <= 'm2
     val ints : ptr[int]
     val strings : ptr[string @@ external]
     val plain : ptr[string]
