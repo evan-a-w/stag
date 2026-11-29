@@ -99,7 +99,6 @@ type t =
   ; mutable next_global_id : int
   ; mutable next_scope_id : int
   ; mutable next_scc_id : int
-  ; mutable next_synthetic_id : int
   ; mutable active_tx : Tx.t option
   }
 
@@ -120,7 +119,6 @@ let create () =
   ; next_global_id = 0
   ; next_scope_id = 1
   ; next_scc_id = 0
-  ; next_synthetic_id = -1_000_000_000
   ; active_tx = None
   }
 ;;
@@ -150,10 +148,7 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
     Hashtbl.set t.toplevel_scc ~key:top.ident ~data:scc_id)
 ;;
 
-let fresh_id t () =
-  t.next_synthetic_id <- t.next_synthetic_id - 1;
-  t.next_synthetic_id
-;;
+let fresh_id _t = Type_layout_util.fresh_id
 
 let add_fn_memo t key data =
   Hashtbl.set t.fn_memo ~key ~data;

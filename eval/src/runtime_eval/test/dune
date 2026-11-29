@@ -5,6 +5,8 @@
  (inline_tests)
  (libraries
   core
+  stdlib_stable
+  stdlib_upstream_compatible
   stag_common
   stag_types
   stag_syntax
