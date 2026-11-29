@@ -378,6 +378,33 @@ val store
   -> value:(Expected.t -> ty:Type.ty -> Typed.Expr.t)
   -> Typed.Expr.t * Typed.Expr.t
 
+val array_literal
+  :  Ctx.t
+  -> Expected.t
+  -> loc:Loc.t
+  -> elem_ty:Type.ty
+  -> items:(Expected.t -> Typed.Expr.t) list
+  -> Typed.Expr.t list * Typed.Allocation.Id.t option
+
+val array_index
+  :  Ctx.t
+  -> Expected.t
+  -> loc:Loc.t
+  -> elem_ty:Type.ty
+  -> arr:(Expected.t -> Typed.Expr.t)
+  -> idx:(Expected.t -> Typed.Expr.t)
+  -> Typed.Expr.t * Typed.Expr.t
+
+val array_index_set
+  :  Ctx.t
+  -> Expected.t
+  -> loc:Loc.t
+  -> arr:(Expected.t -> Typed.Expr.t)
+  -> idx:(Expected.t -> Typed.Expr.t)
+  -> elem_ty:Type.ty
+  -> value:(Expected.t -> Typed.Expr.t)
+  -> Typed.Expr.t * Typed.Expr.t * Typed.Expr.t
+
 (** Uses [entry] under [locks]: constrains its mode by the locks the use
     crosses. Toplevels are referred to by symbol, so closures and code don't
     capture them: they cross a quote lock if [portable], and otherwise if
@@ -461,6 +488,15 @@ val ptr_make : Ctx.t -> Mode.Var.t * Mode.Var.t * Mode_arg.t
 (** The argument and result modes of [Box.make]: the box is allocated at run
     time, and holds the argument as a part. *)
 val box_make : Ctx.t -> Mode.Var.t * Mode.Var.t
+
+val array_length : Ctx.t -> Arrow_modes.t
+val array_pop : Ctx.t -> Arrow_modes.t
+val array_clear : Ctx.t -> Arrow_modes.t
+val array_copy : Ctx.t -> Arrow_modes.t
+val array_get : Ctx.t -> Arrow_modes.t list
+val array_set : Ctx.t -> Arrow_modes.t list
+val array_push : Ctx.t -> Arrow_modes.t list
+val array_make : Ctx.t -> Arrow_modes.t list
 
 (** The modes of the arrows of a prim taking arguments [args], outermost first.
     A prim only reads its arguments, so takes any, and returns a new value; a

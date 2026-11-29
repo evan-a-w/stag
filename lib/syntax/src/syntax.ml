@@ -264,6 +264,10 @@ module Defs = struct
     | Var of string
     | Lit of Lit.t
     | Tuple of pattern list
+    | Array of
+        { items : pattern list
+        ; open_ : bool
+        }
     | Deref of pattern
     | Construct of Decl_path.t Located.t * pattern list
     | Record of (Decl_path.t Located.t * pattern) list
@@ -303,6 +307,9 @@ module Defs = struct
         }
     | Quote of expr
     | Tuple of expr list
+    | Array of expr list
+    | Index of expr * expr (** [a.[i]] *)
+    | Index_set of expr * expr * expr (** [a.[i] <- v] *)
     | Deref of expr
     | Construct of Decl_path.t Located.t * expr list
     | Record of (Decl_path.t Located.t * expr) list
@@ -509,6 +516,10 @@ module Pattern = struct
     | Var of string
     | Lit of Lit.t
     | Tuple of t list
+    | Array of
+        { items : t list
+        ; open_ : bool
+        }
     | Deref of t
     | Construct of Decl_path.t Located.t * t list
     | Record of (Decl_path.t Located.t * t) list
@@ -545,6 +556,9 @@ module Expr = struct
         }
     | Quote of t
     | Tuple of t list
+    | Array of t list
+    | Index of t * t
+    | Index_set of t * t * t
     | Deref of t
     | Construct of Decl_path.t Located.t * t list
     | Record of (Decl_path.t Located.t * t) list

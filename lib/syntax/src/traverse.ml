@@ -57,7 +57,8 @@ let rec pattern_binders (p : Pattern.t) =
   match p.txt with
   | Any | Lit _ -> []
   | Var name -> [ name ]
-  | Tuple ps | Construct (_, ps) -> List.concat_map ps ~f:pattern_binders
+  | Tuple ps | Array { items = ps; open_ = _ } | Construct (_, ps) ->
+    List.concat_map ps ~f:pattern_binders
   | Deref p | Exception p -> pattern_binders p
   | Or (p, q) ->
     List.stable_dedup
@@ -145,6 +146,7 @@ let pattern (v : _ Visitor_type.t) ctx (p : Pattern.t) : Pattern.t =
     match p.txt with
     | Any | Var _ | Lit _ -> p.txt
     | Tuple ps -> Tuple (map ps ~f:sub)
+    | Array { items; open_ } -> Array { items = map items ~f:sub; open_ }
     | Deref p -> Deref (sub p)
     | Construct (c, ps) ->
       let c = v.decl_path ctx Constructor c in
@@ -228,6 +230,14 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
            ts
            { Child.same with depth = 1; members = Some Struct_quote })
     | Tuple es -> Tuple (map es ~f:sub)
+    | Array es -> Array (map es ~f:sub)
+    | Index (arr, idx) ->
+      let arr = sub arr in
+      Index (arr, sub idx)
+    | Index_set (arr, idx, value) ->
+      let arr = sub arr in
+      let idx = sub idx in
+      Index_set (arr, idx, sub value)
     | Deref e -> Deref (sub e)
     | Construct (c, es) ->
       let c = decl_path Constructor c in

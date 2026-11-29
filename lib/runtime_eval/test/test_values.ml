@@ -1130,7 +1130,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       Runtime_state.alloc_handle
         state
         Runtime_objects.Callable.handle_kind
-        (Intrinsic Intrinsic.Box_make)
+        (Intrinsic { intrinsic = Intrinsic.Box_make; array_info = None })
     in
     let handles_ok =
       ( Option.is_some
@@ -1334,7 +1334,8 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
      (partial_tags (-1 -2)) (partial_readback (-2 2 55 partial-arg))
      (exn_dedup true) (exn_readback (0 Failure boom true false))
      (strings_ok (true true true true interned))
-     (handles_ok (true true ((type M.t)) ((Intrinsic Box_make))))
+     (handles_ok
+      (true true ((type M.t)) ((Intrinsic (intrinsic Box_make) (array_info ())))))
      (temp_exn (Failure abort)) (shadow_depth_before 0) (shadow_depth_after 0)
      (probe_mark_before ((depth 1) (generation 1)))
      (probe_mark_after ((depth 1) (generation 3))) (temp_unwound_ok true)
@@ -3048,7 +3049,7 @@ type cyc['a] = { item : option['a]; next : option[ptr[cyc['a]]] }
           Runtime_state.alloc_handle
             state
             Runtime_objects.Callable.handle_kind
-            (Intrinsic Intrinsic.Box_make)
+            (Intrinsic { intrinsic = Intrinsic.Box_make; array_info = None })
         in
         Memory.store_addr dst_p h)
     in
@@ -3173,7 +3174,7 @@ type cyc['a] = { item : option['a]; next : option[ptr[cyc['a]]] }
      (r_cyc_ptr_err
       (cyclic_ptr_diff_elem
        (Error
-        ("Value.reencode: cannot reencode mutable ptr across differing element types"
+        ("Value.reencode: cannot reencode mutable pointer or array across differing element types"
          (src cyc[unit]) (dst cyc[string])))))
      (r_cyc_same_ptr
       (cyclic_ptr_same_elem_sibling
@@ -3184,7 +3185,7 @@ type cyc['a] = { item : option['a]; next : option[ptr[cyc['a]]] }
      (r_ptr_diff_err
       (ptr_diff_elem
        (Error
-        ("Value.reencode: cannot reencode mutable ptr across differing element types"
+        ("Value.reencode: cannot reencode mutable pointer or array across differing element types"
          (src option[unit]) (dst option[int])))))
      (box_dag_same_shared true)
      (box_dag_same_sexp (Tuple (Box (None)) (Box (None))))
@@ -3843,5 +3844,165 @@ let fn_%d (x : int) (y : string) : (int * string) =
      (err_bad_ident
       (Error
        "Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got \"NotLower\", within Stag.Expr.Var argument 0 > Stag.Path.Name")))
+    |}]
+;;
+
+let%expect_test "Array_mem: 64-bit signed bounds reject values that truncate \
+                 to small ints"
+  =
+  let module Array_mem = Stag_runtime_eval.Array_mem in
+  with_state (fun state ->
+    let elem_layout =
+      shape_layout_exn (Scalar { scalar = I64; valid = None })
+    in
+    let unit_layout =
+      shape_layout_exn (Struct { repr = Default; fields = [] })
+    in
+    let ptr_layout = shape_layout_exn Ptr in
+    let min_i64 = Int64.min_value in
+    let min_i64_plus_1 = Int64.(min_value + 1L) in
+    let max_i64 = Int64.max_value in
+    let bit_62 = Int64.shift_left 1L 62 in
+    Runtime_state.with_temp_value
+      state
+      ptr_layout
+      ~f:(fun ~scalars:_ ~ptrs:arr_p ->
+        Runtime_state.with_temp_value
+          state
+          elem_layout
+          ~f:(fun ~scalars:val_s ~ptrs:val_p ->
+            Memory.store_64 val_s (Int64_u.of_int 42);
+            let make_ok =
+              Array_mem.make
+                state
+                ~placement:Heap
+                ~elem_layout
+                ~len:(Int64_u.of_int 3)
+                ~val_s
+                ~val_p
+                ~dst_p:arr_p
+            in
+            let get_min =
+              Array_mem.get
+                ~elem_layout
+                ~arr_p
+                ~idx:(Int64_u.of_int64 min_i64)
+                ~dst_s:val_s
+                ~dst_p:val_p
+            in
+            let get_min1 =
+              Array_mem.get
+                ~elem_layout
+                ~arr_p
+                ~idx:(Int64_u.of_int64 min_i64_plus_1)
+                ~dst_s:val_s
+                ~dst_p:val_p
+            in
+            let get_max =
+              Array_mem.get
+                ~elem_layout
+                ~arr_p
+                ~idx:(Int64_u.of_int64 max_i64)
+                ~dst_s:val_s
+                ~dst_p:val_p
+            in
+            let get_bit62 =
+              Array_mem.get
+                ~elem_layout
+                ~arr_p
+                ~idx:(Int64_u.of_int64 bit_62)
+                ~dst_s:val_s
+                ~dst_p:val_p
+            in
+            let set_min =
+              Array_mem.set
+                ~elem_layout
+                ~arr_p
+                ~idx:(Int64_u.of_int64 min_i64)
+                ~val_s
+                ~val_p
+            in
+            let set_min1 =
+              Array_mem.set
+                ~elem_layout
+                ~arr_p
+                ~idx:(Int64_u.of_int64 min_i64_plus_1)
+                ~val_s
+                ~val_p
+            in
+            let make_min =
+              Array_mem.make
+                state
+                ~placement:Heap
+                ~elem_layout
+                ~len:(Int64_u.of_int64 min_i64)
+                ~val_s
+                ~val_p
+                ~dst_p:arr_p
+            in
+            let make_min1 =
+              Array_mem.make
+                state
+                ~placement:Heap
+                ~elem_layout
+                ~len:(Int64_u.of_int64 min_i64_plus_1)
+                ~val_s
+                ~val_p
+                ~dst_p:arr_p
+            in
+            let make_max =
+              Array_mem.make
+                state
+                ~placement:Heap
+                ~elem_layout
+                ~len:(Int64_u.of_int64 max_i64)
+                ~val_s
+                ~val_p
+                ~dst_p:arr_p
+            in
+            let make_unit_min =
+              Array_mem.make
+                state
+                ~placement:Heap
+                ~elem_layout:unit_layout
+                ~len:(Int64_u.of_int64 min_i64)
+                ~val_s
+                ~val_p
+                ~dst_p:arr_p
+            in
+            let make_unit_max =
+              Array_mem.make
+                state
+                ~placement:Heap
+                ~elem_layout:unit_layout
+                ~len:(Int64_u.of_int64 max_i64)
+                ~val_s
+                ~val_p
+                ~dst_p:arr_p
+            in
+            let inv = Runtime_state.check_invariants state in
+            print_s
+              [%message
+                ""
+                  (make_ok : (unit, [ `Invalid_length ]) Result.t)
+                  (get_min : bool)
+                  (get_min1 : bool)
+                  (get_max : bool)
+                  (get_bit62 : bool)
+                  (set_min : bool)
+                  (set_min1 : bool)
+                  (make_min : (unit, [ `Invalid_length ]) Result.t)
+                  (make_min1 : (unit, [ `Invalid_length ]) Result.t)
+                  (make_max : (unit, [ `Invalid_length ]) Result.t)
+                  (make_unit_min : (unit, [ `Invalid_length ]) Result.t)
+                  (make_unit_max : (unit, [ `Invalid_length ]) Result.t)
+                  (inv : unit Or_error.t)])));
+  [%expect
+    {|
+    ((make_ok (Ok ())) (get_min false) (get_min1 false) (get_max false)
+     (get_bit62 false) (set_min false) (set_min1 false)
+     (make_min (Error Invalid_length)) (make_min1 (Error Invalid_length))
+     (make_max (Error Invalid_length)) (make_unit_min (Error Invalid_length))
+     (make_unit_max (Error Invalid_length)) (inv (Ok ())))
     |}]
 ;;

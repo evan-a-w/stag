@@ -434,6 +434,7 @@ and token_or_skip (t : State.t) : Located.t =
       (match c, State.peek_at t 1 with
        | '(', _ -> simple 1 Lparen
        | ')', _ -> simple 1 Rparen
+       | '[', Some '|' -> simple 2 Lbracket_bar
        | '[', Some '%' when is_word_at t ~pos:1 "%expect" ->
          simple 8 Expect_open
        | '[', _ -> simple 1 Lbracket
@@ -447,6 +448,7 @@ and token_or_skip (t : State.t) : Located.t =
        | ';', _ -> simple 1 Semi
        | ':', _ -> simple 1 Colon
        | '=', _ -> simple 1 Equal
+       | '|', Some ']' -> simple 2 Bar_rbracket
        | '|', _ -> simple 1 Bar
        | '*', _ -> simple 1 Star
        | '\\', _ -> simple 1 Backslash
@@ -460,6 +462,7 @@ and token_or_skip (t : State.t) : Located.t =
        | '.', Some '.' -> simple 2 Dotdot
        | '.', Some '*' -> simple 2 Dot_star
        | '.', Some '{' -> simple 2 Dot_lbrace
+       | '.', Some '[' -> simple 2 Dot_lbracket
        | '.', Some c when is_ident_start c && not (after_atom t ~glued) ->
          simple 1 Root
        | '.', _ -> simple 1 Dot

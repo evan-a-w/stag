@@ -3,6 +3,7 @@ open Source_helpers
 module Arrow_modes = Stag_types.Arrow_modes
 module Allocation = Typed.Allocation
 module Prim = Stag_ir.Prim
+module Intrinsic = Stag_ir.Intrinsic
 module Mode = Stag_mode
 
 module Outcome = struct
@@ -76,6 +77,7 @@ module Value = struct
     | Prim_fn of Prim.t * Allocation.t option
     (** A prim named as a value, with what applying it to too few arguments
         makes. *)
+    | Intrinsic_fn of Intrinsic.t * Allocation.t option
     | Allocator of Allocation.t
     (** [Box.make] or [Ptr.make] named as a value, with what applying it makes. *)
     | Assume_global
@@ -90,10 +92,12 @@ module Value = struct
   and payload =
     | Box of t
     | Ptr of t ref
+    | Array of t array ref
     | Cell of t ref
     | Closure of closure
     | Prim_partial of Prim.t * t list * Allocation.t
     (** The arguments given so far, latest first, and what it is made by. *)
+    | Intrinsic_partial of Intrinsic.t * t list * Allocation.t
 
   and closure =
     { params : Typed.Ident.t list
@@ -181,7 +185,7 @@ let is_block t (expr : Typed.Expr.t) =
   | App _, Some id ->
     (match (site t id).kind with
      | Box | Pointer -> true
-     | Closure | Partial_application | Code | Cell -> false)
+     | Closure | Partial_application | Code | Array | Cell -> false)
   | _ -> false
 ;;
 
@@ -215,7 +219,8 @@ let live (obj : obj) ~what =
 (* The allocations [value] points to, not through another allocation. *)
 let rec pointees value ~f =
   match value with
-  | Prim_value _ | Prim_fn _ | Allocator _ | Assume_global -> ()
+  | Prim_value _ | Prim_fn _ | Intrinsic_fn _ | Allocator _ | Assume_global ->
+    ()
   | Tuple values | Construct (_, values) -> List.iter values ~f:(pointees ~f)
   | Record values -> Array.iter values ~f:(pointees ~f)
   | Poly_record values -> Map.iter values ~f:(pointees ~f)
@@ -243,8 +248,9 @@ let rec captured env ~body =
 let held = function
   | Box value -> [ value ]
   | Ptr cell | Cell cell -> [ !cell ]
+  | Array elems -> Array.to_list !elems
   | Closure closure -> captured closure.env ~body:closure.body
-  | Prim_partial (_, args, _) -> args
+  | Prim_partial (_, args, _) | Intrinsic_partial (_, args, _) -> args
 ;;
 
 (* Each allocation [values] reach, once. *)
@@ -629,10 +635,27 @@ let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
         value)
 
 and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
-  match var, expr.made.made with
-  | Prim prim, made -> Prim_fn (prim, Option.map made ~f:(site t))
-  | _, Some id -> Allocator (site t id)
-  | (Bound (Local ident) | Persistent (Local ident)), None ->
+  let made = Option.map expr.made.made ~f:(site t) in
+  let with_made value =
+    match value, made with
+    | Intrinsic_fn (intrinsic, _), Some _ -> Intrinsic_fn (intrinsic, made)
+    | Prim_fn (prim, _), Some _ -> Prim_fn (prim, made)
+    | _ -> value
+  in
+  match var, made with
+  | Prim prim, made -> Prim_fn (prim, made)
+  | ( Intrinsic
+        (( Array_length
+         | Array_get
+         | Array_set
+         | Array_make
+         | Array_push
+         | Array_pop
+         | Array_clear
+         | Array_copy ) as intrinsic)
+    , made ) -> Intrinsic_fn (intrinsic, made)
+  | _, Some ({ kind = Box | Pointer; _ } as site) -> Allocator site
+  | (Bound (Local ident) | Persistent (Local ident)), _ ->
     (match Map.find env ident with
      | None -> unsupported "unbound %s" ident.name
      | Some binding ->
@@ -652,8 +675,8 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
                   (Loc.to_string expr.loc)))
         | Value (Obj ({ payload = Cell cell; _ } as obj)) ->
           live obj ~what:"a read";
-          !cell
-        | Value value -> value
+          with_made !cell
+        | Value value -> with_made value
         | Generic_value { body; env; ctx = at; owner; scheme } as generic ->
           let instance =
             instantiate t ctx.instance ~owner ~scheme ~ty:expr.ty
@@ -663,7 +686,7 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
           binding := Undefined;
           let value = eval t { at with instance } env body ~tail:false in
           binding := generic;
-          value
+          with_made value
         | Generic_function { obj; owner; scheme } ->
           (match obj.payload with
            | Closure closure ->
@@ -671,12 +694,149 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
                instantiate t ctx.instance ~owner ~scheme ~ty:expr.ty
              in
              Obj { obj with payload = Closure { closure with instance } }
-           | Box _ | Ptr _ | Cell _ | Prim_partial _ -> assert false)))
-  | (Bound (Toplevel ident) | Persistent (Toplevel ident)), None ->
-    toplevel t ctx.instance ident ~ty:expr.ty
-  | Free name, None -> unsupported "free %s" name
-  | Intrinsic Assume_global, None -> Assume_global
-  | Intrinsic _, None -> unsupported "an intrinsic not applied"
+           | Box _
+           | Ptr _
+           | Array _
+           | Cell _
+           | Prim_partial _
+           | Intrinsic_partial _ -> assert false)))
+  | (Bound (Toplevel ident) | Persistent (Toplevel ident)), _ ->
+    with_made (toplevel t ctx.instance ident ~ty:expr.ty)
+  | Free name, _ -> unsupported "free %s" name
+  | Intrinsic Assume_global, _ -> Assume_global
+  | Intrinsic _, _ -> unsupported "an intrinsic not applied"
+
+and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
+  let rec take applied = function
+    | [] -> applied, []
+    | arg :: args when List.length applied < Intrinsic.arity intrinsic ->
+      take (arg :: applied) args
+    | args -> applied, args
+  in
+  let applied, rest = take applied args in
+  if List.length applied < Intrinsic.arity intrinsic
+  then (
+    match site with
+    | Some site ->
+      let obj =
+        match on_heap with
+        | Some (prev : Value.obj) ->
+          let placement : Allocation.Placement.t =
+            if phys_equal prev.region Region.heap then Heap else Region
+          in
+          alloc
+            t
+            site
+            ~at:prev.region
+            ~caller:prev.region
+            ~also:[ Obj prev ]
+            (Intrinsic_partial (intrinsic, applied, site))
+            placement
+        | None -> make t ctx site (Intrinsic_partial (intrinsic, applied, site))
+      in
+      Obj obj
+    | None -> unsupported "a partial application of an intrinsic without a site")
+  else (
+    let values = List.rev applied in
+    let alloc_array values =
+      match on_heap, site with
+      | None, Some ({ kind = Array; _ } as site) ->
+        Obj (make t ctx site (Array (ref values)))
+      | _ ->
+        let site =
+          { Allocation.id = Allocation.Id.of_int (-1)
+          ; loc = Loc.none
+          ; kind = Array
+          ; placement = Heap
+          ; owner = ctx.owner
+          ; follows = None
+          }
+        in
+        Obj
+          (alloc
+             t
+             site
+             ~at:Region.heap
+             ~caller:Region.heap
+             (Array (ref values))
+             Heap)
+    in
+    let option_none =
+      Construct
+        ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
+          ; name = Prelude_path.canonical "None"
+          ; index = 0
+          }
+        , [] )
+    in
+    let option_some v =
+      Construct
+        ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
+          ; name = Prelude_path.canonical "Some"
+          ; index = 1
+          }
+        , [ v ] )
+    in
+    let result =
+      match intrinsic, values with
+      | Array_length, [ Obj ({ payload = Array elems; _ } as obj) ] ->
+        live obj ~what:"Array.length";
+        Prim_value (Int (Array.length !elems))
+      | ( Array_get
+        , [ Obj ({ payload = Array elems; _ } as obj); Prim_value (Int i) ] ) ->
+        live obj ~what:"Array.get";
+        if i < 0 || i >= Array.length !elems
+        then unsupported "index out of bounds"
+        else !elems.(i)
+      | ( Array_set
+        , [ Obj ({ payload = Array elems; _ } as obj)
+          ; Prim_value (Int i)
+          ; value
+          ] ) ->
+        live obj ~what:"Array.set";
+        escapes value ~what:"a reference, from what is stored in an array,";
+        check_heap_pointers t [ value ] ~from:obj.site;
+        if i < 0 || i >= Array.length !elems
+        then unsupported "index out of bounds"
+        else (
+          !elems.(i) <- value;
+          check_globals t;
+          unit)
+      | Array_make, [ Prim_value (Int n); value ] ->
+        if n < 0
+        then unsupported "Array.make negative length"
+        else (
+          escapes value ~what:"a reference, from what is stored in an array,";
+          check_heap_pointers t [ value ] ~from:"Array.make";
+          alloc_array (Array.create ~len:n value))
+      | Array_push, [ Obj ({ payload = Array elems; _ } as obj); value ] ->
+        live obj ~what:"Array.push";
+        escapes value ~what:"a reference, from what is stored in an array,";
+        check_heap_pointers t [ value ] ~from:obj.site;
+        elems := Array.append !elems [| value |];
+        check_globals t;
+        unit
+      | Array_pop, [ Obj ({ payload = Array elems; _ } as obj) ] ->
+        live obj ~what:"Array.pop";
+        let len = Array.length !elems in
+        if len = 0
+        then option_none
+        else (
+          let v = !elems.(len - 1) in
+          elems := Array.sub !elems ~pos:0 ~len:(len - 1);
+          option_some v)
+      | Array_clear, [ Obj ({ payload = Array elems; _ } as obj) ] ->
+        live obj ~what:"Array.clear";
+        elems := [||];
+        unit
+      | Array_copy, [ Obj ({ payload = Array elems; _ } as obj) ] ->
+        live obj ~what:"Array.copy";
+        alloc_array (Array.copy !elems)
+      | _ -> unsupported "unsupported intrinsic application"
+    in
+    match rest with
+    | [] -> result
+    | _ :: _ -> unsupported "applying an intrinsic's result")
 
 (* [prim] given [applied] (latest first) then [args]: a closure made by [site]
    while too few, or on the heap when further applying an existing
@@ -729,9 +889,24 @@ and apply t ctx value args ~tail =
   | arg :: rest ->
     (match value with
      | Prim_fn (prim, site) -> apply_prim t ctx prim [] args ~site ()
+     | Intrinsic_fn (intrinsic, site) ->
+       apply_intrinsic t ctx intrinsic [] args ~site ()
      | Obj ({ payload = Prim_partial (prim, applied, site); _ } as obj) ->
        live obj ~what:"a call";
        apply_prim t ctx prim applied args ~site:(Some site) ~on_heap:obj ()
+     | Obj
+         ({ payload = Intrinsic_partial (intrinsic, applied, site); _ } as obj)
+       ->
+       live obj ~what:"a call";
+       apply_intrinsic
+         t
+         ctx
+         intrinsic
+         applied
+         args
+         ~site:(Some site)
+         ~on_heap:obj
+         ()
      | Allocator allocation ->
        apply t ctx (block t ctx allocation arg) rest ~tail
      | Assume_global ->
@@ -864,10 +1039,35 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
          args
          ~site:(Option.map expr.made.made ~f:(site t))
          ()
+     | Var
+         (Intrinsic
+           (( Array_length
+            | Array_get
+            | Array_set
+            | Array_make
+            | Array_push
+            | Array_pop
+            | Array_clear
+            | Array_copy ) as intrinsic)) ->
+       let args = List.map args ~f:(fun arg -> eval' arg) in
+       apply_intrinsic
+         t
+         ctx
+         intrinsic
+         []
+         args
+         ~site:(Option.map expr.made.made ~f:(site t))
+         ()
      | _ ->
        let f = eval' head in
        let args = List.map args ~f:(fun arg -> eval' arg) in
-       apply t ctx f args ~tail)
+       (match f with
+        | Intrinsic_fn (intrinsic, fn_site) ->
+          let site =
+            Option.first_some (Option.map expr.made.made ~f:(site t)) fn_site
+          in
+          apply_intrinsic t ctx intrinsic [] args ~site ()
+        | _ -> apply t ctx f args ~tail))
   | Toplevel_splice { expansion; _ } -> eval' expansion ~tail
   | Seq (first, second) ->
     ignore (eval' first : Value.t);
@@ -962,6 +1162,32 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
     free t ctx.region;
     eval' ~ctx:{ ctx with current = ctx.caller } ~tail expr
   | Tuple exprs -> Tuple (List.map exprs ~f:(fun expr -> eval' expr))
+  | Array exprs ->
+    let values = List.map exprs ~f:(fun expr -> eval' expr) in
+    let site = made t expr in
+    check_heap_pointers t values ~from:(describe site);
+    Obj (make t ctx site (Array (ref (Array.of_list values))))
+  | Index (arr, idx) ->
+    (match eval' arr, eval' idx with
+     | Obj ({ payload = Array elems; _ } as obj), Prim_value (Int i) ->
+       live obj ~what:"an index";
+       if i < 0 || i >= Array.length !elems
+       then unsupported "index out of bounds"
+       else !elems.(i)
+     | _ -> unsupported "indexing a non-array")
+  | Index_set (arr, idx, value) ->
+    (match eval' arr, eval' idx, eval' value with
+     | Obj ({ payload = Array elems; _ } as obj), Prim_value (Int i), value ->
+       live obj ~what:"an index store";
+       escapes value ~what:"a reference, from what is stored in an array,";
+       check_heap_pointers t [ value ] ~from:obj.site;
+       if i < 0 || i >= Array.length !elems
+       then unsupported "index out of bounds"
+       else (
+         !elems.(i) <- value;
+         check_globals t;
+         unit)
+     | _ -> unsupported "indexed assignment on a non-array")
   | Construct (constructor, exprs) ->
     Construct (constructor, List.map exprs ~f:(fun expr -> eval' expr))
   | Record { record; fields } ->
@@ -1062,7 +1288,7 @@ and block t ctx (allocation : Allocation.t) arg =
        (match allocation.kind with
         | Box -> Box arg
         | Pointer -> Ptr (ref arg)
-        | Closure | Partial_application | Code | Cell ->
+        | Closure | Partial_application | Code | Array | Cell ->
           unsupported "applying what isn't [Box.make] or [Ptr.make]"))
 
 and matches env (pattern : Typed.Pattern.t) (value : Value.t) =
@@ -1080,6 +1306,13 @@ and matches env (pattern : Typed.Pattern.t) (value : Value.t) =
     then Some env
     else None
   | Tuple patterns, Tuple values -> all env patterns values
+  | Array { items; open_ }, Obj ({ payload = Array elems; _ } as obj) ->
+    live obj ~what:"a match";
+    let len = Array.length !elems in
+    let n = List.length items in
+    if if open_ then len < n else len <> n
+    then None
+    else all env items (List.init n ~f:(fun i -> !elems.(i)))
   | ( Deref pattern
     , Obj ({ payload = Box value | Ptr { contents = value }; _ } as obj) ) ->
     live obj ~what:"a match";

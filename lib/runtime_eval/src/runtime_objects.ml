@@ -96,15 +96,43 @@ module Partial_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Intrinsic_partial_desc = struct
+  type t =
+    { id : int
+    ; intrinsic : Intrinsic.t
+    ; array_info : Compiled.Array_info.t option
+    ; arg_layouts : Layout.t array
+    ; arg_slots : Slot.t array
+    ; payload_layout : Frame_layout.t
+    }
+  [@@deriving sexp_of]
+
+  let[@inline] [@zero_alloc] tag_word t = -(t.id + 1)
+  let[@inline] [@zero_alloc] payload_scalars block = Addr.add block 8
+
+  let[@inline] [@zero_alloc] payload_ptrs t block =
+    Addr.add block (8 + t.payload_layout.scalar_bytes)
+  ;;
+end
+
 module Partial_table = struct
+  module Entry = struct
+    type t =
+      | Fn of Partial_desc.t
+      | Intrinsic of Intrinsic_partial_desc.t
+    [@@deriving sexp_of]
+  end
+
   type t =
     { by_key : Partial_desc.t Partial_key.Table.t
-    ; by_id : Partial_desc.t Int.Table.t
+    ; by_intrinsic : Intrinsic_partial_desc.t String.Table.t
+    ; by_id : Entry.t Int.Table.t
     ; mutable next_id : int
     }
 
   let create () =
     { by_key = Partial_key.Table.create ()
+    ; by_intrinsic = String.Table.create ()
     ; by_id = Int.Table.create ()
     ; next_id = 0
     }
@@ -149,11 +177,54 @@ module Partial_table = struct
         }
       in
       Hashtbl.add_exn t.by_key ~key ~data:desc;
-      Hashtbl.add_exn t.by_id ~key:id ~data:desc;
+      Hashtbl.add_exn t.by_id ~key:id ~data:(Fn desc);
       desc
   ;;
 
-  let find t id = Hashtbl.find_exn t.by_id id
+  let intern_intrinsic t ~intrinsic ~array_info ~arg_layouts =
+    let key =
+      Sexp.to_string_mach
+        [%sexp
+          (intrinsic : Intrinsic.t)
+          , (array_info : Compiled.Array_info.t option)
+          , (arg_layouts : Layout.t array)]
+    in
+    match Hashtbl.find t.by_intrinsic key with
+    | Some desc -> desc
+    | None ->
+      let id = t.next_id in
+      t.next_id <- id + 1;
+      let builder = Frame_layout.Builder.create () in
+      let arg_slots =
+        Array.map arg_layouts ~f:(Frame_layout.Builder.alloc builder)
+      in
+      let payload_layout = Frame_layout.Builder.finalize builder in
+      let desc =
+        { Intrinsic_partial_desc.id
+        ; intrinsic
+        ; array_info
+        ; arg_layouts
+        ; arg_slots
+        ; payload_layout
+        }
+      in
+      Hashtbl.add_exn t.by_intrinsic ~key ~data:desc;
+      Hashtbl.add_exn t.by_id ~key:id ~data:(Intrinsic desc);
+      desc
+  ;;
+
+  let find_entry t id = Hashtbl.find_exn t.by_id id
+
+  let find t id =
+    match find_entry t id with
+    | Fn desc -> desc
+    | Intrinsic desc ->
+      raise_s
+        [%message
+          "Partial_table.find: expected function partial descriptor"
+            (id : int)
+            (desc : Intrinsic_partial_desc.t)]
+  ;;
 end
 
 module Exn_desc = struct
@@ -238,7 +309,10 @@ module Callable = struct
         { prim : Prim.t
         ; applied : Value_snapshot.t list
         }
-    | Intrinsic of Intrinsic.t
+    | Intrinsic of
+        { intrinsic : Intrinsic.t
+        ; array_info : Compiled.Array_info.t option
+        }
     | External of
         { symbol : string
         ; signature : C_signature.t
@@ -248,10 +322,10 @@ module Callable = struct
   [@@deriving sexp_of]
 
   let refs = function
-    | Intrinsic _ -> [||]
     | Prim { applied; _ } | External { applied; _ } ->
       concat_live_ptrs
         (List.map applied ~f:(fun (s : Value_snapshot.t) -> s.ptrs))
+    | Intrinsic _ -> [||]
   ;;
 
   let handle_kind = Handle_kind.create ~name:"callable" sexp_of_t ~refs

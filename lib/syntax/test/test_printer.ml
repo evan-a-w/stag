@@ -726,6 +726,7 @@ let%expect_test "the project's sources round trip and are formatted" =
     print_s [%message path (formatted : bool) (long_lines : int)]);
   [%expect
     {|
+    (../../../tests/arrays.stag (formatted true) (long_lines 0))
     (../../../tests/basics.stag (formatted true) (long_lines 0))
     (../../../tests/core_basics.stag (formatted true) (long_lines 0))
     (../../../tests/core_derive_sexp.stag (formatted true) (long_lines 13))
@@ -1190,5 +1191,72 @@ let%expect_test "assignments in a broken tuple" =
      (x <- 1; 2),
      (M.x <- (1, 2)),
      (x <- let z = 1 in z))
+    |}]
+;;
+
+let%expect_test "arrays, indexing, indexed assignment, and array patterns" =
+  print
+    {|
+let empty = [| |]
+let nums = [| 1; 2; 3 |]
+let nested = [| [| 1; 2 |]; [| |] |]
+let read a i = a.[i]
+let read2 a i j = a.[i].[j]
+let write a i v = a.[i] <- v; a.[i].[0] <- v
+let root e = e.(.M.x).[0]
+let pat a =
+  match a with
+  | [| |] -> 0
+  | [| x |] -> x
+  | [| (1 | 2); y; .. |] -> y
+  | [| .. |] -> 3
+|};
+  [%expect
+    {|
+    let empty = [||]
+    let nums = [|1; 2; 3|]
+    let nested = [|[|1; 2|]; [||]|]
+    let read a i = a.[i]
+    let read2 a i j = a.[i].[j]
+
+    let write a i v =
+      a.[i] <- v;
+      a.[i].[0] <- v
+
+    let root e = e.(.M.x).[0]
+
+    let pat a =
+      match a with
+      | [||] -> 0
+      | [|x|] -> x
+      | [|(1 | 2); y; ..|] -> y
+      | [|..|] -> 3
+    |}];
+  print
+    ~width:24
+    {|
+let long = [| first_element; second_element; third_element |]
+let long_pat a =
+  match a with
+  | [| first_item; second_item; .. |] -> first_item
+  | [| |] -> 0
+|};
+  [%expect
+    {|
+    let long = [|
+      first_element;
+      second_element;
+      third_element;
+    |]
+
+    let long_pat a =
+      match a with
+      | [|
+          first_item;
+          second_item;
+          ..
+        |] ->
+        first_item
+      | [||] -> 0
     |}]
 ;;

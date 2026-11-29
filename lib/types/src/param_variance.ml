@@ -1,21 +1,28 @@
 open! Import
 
 let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
-  let index =
+  let ty_index =
     List.filter_mapi params ~f:(fun index (arg : Type.arg) ->
       match arg with
       | ATy (TVar var) -> Some (var.id, index)
       | ARow (RVar var) -> Some (var.id, index)
+      | ATy _ | ARow _ | AMode _ -> None)
+    |> Int.Map.of_alist_reduce ~f:(fun first _ -> first)
+  in
+  let mode_index =
+    List.filter_mapi params ~f:(fun index (arg : Type.arg) ->
+      match arg with
       | AMode (Var var) -> Some (Mode.Var.id var, index)
       | ATy _ | ARow _ | AMode (Fixed _) -> None)
     |> Int.Map.of_alist_reduce ~f:(fun first _ -> first)
   in
   let variances = Array.create ~len:(List.length params) Variance.Bivariant in
-  let occurs id variance =
-    Option.iter (Map.find index id) ~f:(fun i ->
+  let occurs map id variance =
+    Option.iter (Map.find map id) ~f:(fun i ->
       variances.(i) <- Variance.join variances.(i) variance)
   in
-  let mode_var variance var = occurs (Mode.Var.id var) variance in
+  let ty_var variance id = occurs ty_index id variance in
+  let mode_var variance var = occurs mode_index (Mode.Var.id var) variance in
   (* A cyclic type reaches the same linked node again, maybe at another
      variance: it is walked again whenever that adds to the variances it has
      been walked at. *)
@@ -32,7 +39,7 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
     match ty' with
     | TVar { id; state = Link target; _ } ->
       if first_visit id variance then ty variance target
-    | TVar var -> occurs var.id variance
+    | TVar var -> ty_var variance var.id
     | TCon (name, args) ->
       let declared = con name in
       List.iteri args ~f:(fun i arg ->
@@ -76,7 +83,7 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
       row variance rest
     | RVar { id; state = Link target; _ } ->
       if first_visit id variance then row variance target
-    | RVar var -> occurs var.id variance
+    | RVar var -> ty_var variance var.id
   in
   let modality (modality : Member_modality.t) =
     match modality with

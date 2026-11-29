@@ -12,6 +12,15 @@ val value_allocation
 (** The prim [expr] applies, its reference, and to how many arguments. *)
 val prim_head : Typed.Expr.t -> (Prim.t * Typed.Expr.t * int) option
 
+(** The intrinsic [expr] applies, its reference, and to how many arguments. *)
+val intrinsic_head
+  :  Scope.t
+  -> Typed.Expr.t
+  -> (Intrinsic.t * Typed.Expr.t * int) option
+
+(** What a saturated call to [intrinsic] allocates, if anything. *)
+val intrinsic_result_allocation : Intrinsic.t -> Typed.Allocation.Kind.t option
+
 (** The mode of the closure of a prim of type [ty] given [args] arguments. *)
 val prim_partial : Type.ty -> args:int -> Mode.Var.t option
 

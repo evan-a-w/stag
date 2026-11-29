@@ -301,6 +301,8 @@ let instantiate t (code : Typed.Expr.t) ~entry =
       | (Any | Lit _) as desc -> desc
       | Var ident -> Var (fresh ident)
       | Tuple patterns -> Tuple (List.map patterns ~f:pattern)
+      | Array { items; open_ } ->
+        Array { items = List.map items ~f:pattern; open_ }
       | Deref inner -> Deref (pattern inner)
       | Error patterns -> Error (List.map patterns ~f:pattern)
       | Or (left, right) -> Or (pattern left, pattern right)
@@ -482,6 +484,11 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
   | Lit (Char a), Char b -> Eval_result.return (Char.equal a b)
   | Lit Unit, Unit -> Eval_result.return true
   | Tuple patterns, Tuple values -> match_all env pattern patterns values
+  | Array { items; open_ }, Array buf ->
+    let n = List.length items in
+    if if open_ then buf.length < n else buf.length <> n
+    then Eval_result.return false
+    else match_all env pattern items (List.init n ~f:(fun i -> buf.data.(i)))
   | Deref inner, Ptr cell -> match_pattern env inner !cell
   | Deref inner, Box value -> match_pattern env inner value
   | Construct (constructor, patterns), Construct (constructor', values) ->
@@ -529,6 +536,7 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
        { global = matched })
   | ( ( Lit _
       | Tuple _
+      | Array _
       | Deref _
       | Construct _
       | Record _
@@ -797,7 +805,8 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
   | External { symbol; signature; at_compile_time } ->
     Eval_result.return
       (Value.External { symbol; signature; at_compile_time; applied = [] })
-  | Var (Intrinsic intrinsic) -> Eval_result.return (Value.Intrinsic intrinsic)
+  | Var (Intrinsic intrinsic) ->
+    Eval_result.return (Value.Intrinsic { intrinsic; applied = [] })
   | Type ty -> Eval_result.return (Value.Type ty)
   | Assign (var_ref, value) ->
     let%bindl.Local_result { global = value } = eval t ~env ~level value in
@@ -840,6 +849,41 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
       eval_all t ~env ~level exprs
     in
     { global = Value.Tuple values }
+  | Array exprs ->
+    let%mapl_fun.Local_result { global = values } =
+      eval_all t ~env ~level exprs
+    in
+    { global = Value.Array (Value.Array_buf.create values) }
+  | Index (arr, idx) ->
+    let%bindl.Local_result { global = arr } = eval t ~env ~level arr in
+    let%bindl.Local_result { global = idx } = eval t ~env ~level idx in
+    (match arr, idx with
+     | Array buf, Int i ->
+       (match Value.Array_buf.get buf i with
+        | Some value -> Eval_result.return value
+        | None ->
+          raise_exn
+            ~loc:expr.loc
+            (prim_exception (Invalid_argument "index out of bounds")))
+     | _ ->
+       Eval_result.error_s
+         [%message "Indexed a non-array" (arr : Value.t) (idx : Value.t)])
+  | Index_set (arr, idx, value) ->
+    let%bindl.Local_result { global = arr } = eval t ~env ~level arr in
+    let%bindl.Local_result { global = idx } = eval t ~env ~level idx in
+    let%bindl.Local_result { global = value } = eval t ~env ~level value in
+    (match arr, idx with
+     | Array buf, Int i ->
+       if Value.Array_buf.set buf i value
+       then Eval_result.return Value.Unit
+       else
+         raise_exn
+           ~loc:expr.loc
+           (prim_exception (Invalid_argument "index out of bounds"))
+     | _ ->
+       Eval_result.error_s
+         [%message
+           "Indexed assignment on a non-array" (arr : Value.t) (idx : Value.t)])
   | Construct (constructor, exprs) ->
     let%mapl_fun.Local_result { global = values } =
       eval_all t ~env ~level exprs
@@ -1033,56 +1077,112 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
            runtime_error
              ~loc
              (sprintf "The external %s could not be called: %s" symbol message)))
-  | Intrinsic intrinsic ->
-    (match intrinsic, arg with
-     | Type_expr, Type ty ->
-       Eval_result.return (Syntax_value.Type_expr.to_value ty)
-     | ( (Type_ref_name | Constructor_ref_name | Field_ref_name | Value_ref_name)
-       , Ref ref_ ) ->
-       Eval_result.return (Value.String (Decl_ref.short_name ref_))
-     | Type_ref_path, Ref ref_ ->
-       Eval_result.return (Syntax_value.type_ref_path (Decl_ref.root_path ref_))
-     | Raise, exn -> raise_exn ~loc exn
-     | Exit, Int code ->
-       if Phase.is_compile_time t.phase
-       then runtime_error ~loc "exit can't be called at compile time"
-       else if code < 0 || code > 255
-       then
-         runtime_error
-           ~loc
-           (sprintf "exit %d: the exit code must be in 0..255" code)
-       else
-         Eval_result.error
-           (Runtime_error.to_error { Runtime_error.loc; kind = Exited code })
-     | Ptr_make, value -> Eval_result.return (Value.Ptr (ref value))
-     | Box_make, value -> Eval_result.return (Value.Box value)
-     | Assume_global, value -> Eval_result.return value
-     | Erase, Code { expr; persistent = _ } ->
-       (match Erase.expr expr with
-        | Ok expr -> Eval_result.return (Syntax_value.Expr.to_value expr)
-        | Error Reached_error -> reached_error ~loc
-        | Error (Inexpressible error) ->
+  | Intrinsic { intrinsic; applied } ->
+    let applied = arg :: applied in
+    if List.length applied < Intrinsic.arity intrinsic
+    then Eval_result.return (Value.Intrinsic { intrinsic; applied })
+    else (
+      let args = List.rev applied in
+      let option_none =
+        Value.Construct
+          ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
+            ; name = Prelude_path.canonical "None"
+            ; index = 0
+            }
+          , [] )
+      in
+      let option_some v =
+        Value.Construct
+          ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
+            ; name = Prelude_path.canonical "Some"
+            ; index = 1
+            }
+          , [ v ] )
+      in
+      match intrinsic, args with
+      | Type_expr, [ Type ty ] ->
+        Eval_result.return (Syntax_value.Type_expr.to_value ty)
+      | ( ( Type_ref_name
+          | Constructor_ref_name
+          | Field_ref_name
+          | Value_ref_name )
+        , [ Ref ref_ ] ) ->
+        Eval_result.return (Value.String (Decl_ref.short_name ref_))
+      | Type_ref_path, [ Ref ref_ ] ->
+        Eval_result.return
+          (Syntax_value.type_ref_path (Decl_ref.root_path ref_))
+      | Raise, [ exn ] -> raise_exn ~loc exn
+      | Exit, [ Int code ] ->
+        if Phase.is_compile_time t.phase
+        then runtime_error ~loc "exit can't be called at compile time"
+        else if code < 0 || code > 255
+        then
           runtime_error
             ~loc
-            (sprintf
-               "%s: %s"
-               (Intrinsic.public_name intrinsic)
-               (Error.to_string_hum error)))
-     | Type_decl, Ref { kind = Type; name } ->
-       (match t.phase with
-        | Compile_time { reflect } -> Eval_result.of_or_error (reflect name)
-        | Run_time | Expect_test _ ->
-          runtime_error
+            (sprintf "exit %d: the exit code must be in 0..255" code)
+        else
+          Eval_result.error
+            (Runtime_error.to_error { Runtime_error.loc; kind = Exited code })
+      | Ptr_make, [ value ] -> Eval_result.return (Value.Ptr (ref value))
+      | Box_make, [ value ] -> Eval_result.return (Value.Box value)
+      | Assume_global, [ value ] -> Eval_result.return value
+      | Array_length, [ Array buf ] -> Eval_result.return (Value.Int buf.length)
+      | Array_get, [ Array buf; Int i ] ->
+        (match Value.Array_buf.get buf i with
+         | Some value -> Eval_result.return value
+         | None ->
+           raise_exn
+             ~loc
+             (prim_exception (Invalid_argument "index out of bounds")))
+      | Array_set, [ Array buf; Int i; value ] ->
+        if Value.Array_buf.set buf i value
+        then Eval_result.return Value.Unit
+        else
+          raise_exn
             ~loc
-            (sprintf
-               "%s is only available at compile time"
-               (Intrinsic.public_name intrinsic)))
-     | _ ->
-       raise_s
-         [%message
-           "Intrinsic applied to an ill-typed argument"
-             (intrinsic : Intrinsic.t)
-             (arg : Value.t)])
+            (prim_exception (Invalid_argument "index out of bounds"))
+      | Array_make, [ Int n; value ] ->
+        if n < 0 || n > Sys.max_array_length
+        then raise_exn ~loc (prim_exception (Invalid_argument "Array.make"))
+        else Eval_result.return (Value.Array (Value.Array_buf.make n value))
+      | Array_push, [ Array buf; value ] ->
+        Value.Array_buf.push buf value ~dummy:Value.Unit;
+        Eval_result.return Value.Unit
+      | Array_pop, [ Array buf ] ->
+        (match Value.Array_buf.pop buf ~dummy:Value.Unit with
+         | None -> Eval_result.return option_none
+         | Some value -> Eval_result.return (option_some value))
+      | Array_clear, [ Array buf ] ->
+        Value.Array_buf.clear buf ~dummy:Value.Unit;
+        Eval_result.return Value.Unit
+      | Array_copy, [ Array buf ] ->
+        Eval_result.return (Value.Array (Value.Array_buf.copy buf))
+      | Erase, [ Code { expr; persistent = _ } ] ->
+        (match Erase.expr expr with
+         | Ok expr -> Eval_result.return (Syntax_value.Expr.to_value expr)
+         | Error Reached_error -> reached_error ~loc
+         | Error (Inexpressible error) ->
+           runtime_error
+             ~loc
+             (sprintf
+                "%s: %s"
+                (Intrinsic.public_name intrinsic)
+                (Error.to_string_hum error)))
+      | Type_decl, [ Ref { kind = Type; name } ] ->
+        (match t.phase with
+         | Compile_time { reflect } -> Eval_result.of_or_error (reflect name)
+         | Run_time | Expect_test _ ->
+           runtime_error
+             ~loc
+             (sprintf
+                "%s is only available at compile time"
+                (Intrinsic.public_name intrinsic)))
+      | _ ->
+        raise_s
+          [%message
+            "Intrinsic applied to an ill-typed argument"
+              (intrinsic : Intrinsic.t)
+              (args : Value.t list)])
   | _ -> Eval_result.error_s [%message "Applied a non-function" (f : Value.t)]
 
 and eval_match t ~env ~level value cases ~loc : Next.t =

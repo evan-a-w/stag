@@ -154,6 +154,7 @@ let expr_or_error (expr : Typed.Expr.t) =
        | Var ident -> Var (Names.binder names ident)
        | Lit lit -> Lit lit
        | Tuple ps -> Tuple (List.map ps ~f:go)
+       | Array { items; open_ } -> Array { items = List.map items ~f:go; open_ }
        | Deref p -> Deref (go p)
        | Construct (c, ps) -> Construct (decl_path c.name, List.map ps ~f:go)
        | Record fields ->
@@ -185,6 +186,16 @@ let expr_or_error (expr : Typed.Expr.t) =
     | Intrinsic Box_make -> Ok (resolved (Prelude_path.canonical "Box.make"))
     | Intrinsic Assume_global ->
       Ok (resolved (Prelude_path.canonical "Unsafe.assume_global"))
+    | Intrinsic
+        (( Array_length
+         | Array_get
+         | Array_set
+         | Array_make
+         | Array_push
+         | Array_pop
+         | Array_clear
+         | Array_copy ) as intrinsic) ->
+      Ok (resolved (Prelude_path.canonical (Intrinsic.public_name intrinsic)))
     | Intrinsic intrinsic ->
       Or_error.error_s
         [%message
@@ -324,6 +335,18 @@ let expr_or_error (expr : Typed.Expr.t) =
     | Tuple es ->
       let%bind es = all es in
       node (Tuple es)
+    | Array es ->
+      let%bind es = all es in
+      node (Array es)
+    | Index (arr, idx) ->
+      let%bind arr = go names arr in
+      let%bind idx = go names idx in
+      node (Index (arr, idx))
+    | Index_set (arr, idx, value) ->
+      let%bind arr = go names arr in
+      let%bind idx = go names idx in
+      let%bind value = go names value in
+      node (Index_set (arr, idx, value))
     | Deref e ->
       let%bind e = go names e in
       node (Deref e)

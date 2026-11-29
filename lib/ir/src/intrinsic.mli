@@ -19,7 +19,17 @@ type t =
   | Ptr_make (** ['a -> ptr['a]] *)
   | Box_make (** ['a -> box['a]] *)
   | Assume_global (** ['a @ local -> 'a] *)
+  | Array_length (** [array['a] @ local -> int] *)
+  | Array_get (** [array['a] @ local -> int -> 'a] *)
+  | Array_set (** [array['a] @ local -> int -> 'a -> unit] *)
+  | Array_make (** [int -> 'a -> array['a]] *)
+  | Array_push (** [array['a] @ local -> 'a -> unit] *)
+  | Array_pop (** [array['a] @ local -> option['a]] *)
+  | Array_clear (** [array['a] @ local -> unit] *)
+  | Array_copy (** [array['a] @ local -> array['a]] *)
 [@@deriving sexp_of, equal]
+
+val arity : t -> int
 
 (** Its name in the prelude, eg. [Stag.Type.expr]. *)
 val public_name : t -> string

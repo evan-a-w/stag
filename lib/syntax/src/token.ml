@@ -40,8 +40,10 @@ type t =
   | Lparen
   | Rparen
   | Lbracket
+  | Lbracket_bar (** [[|] *)
   | Expect_open (** [[%expect] *)
   | Rbracket
+  | Bar_rbracket (** [|]] *)
   | Lbrace
   | Rbrace
   | Comma
@@ -56,6 +58,7 @@ type t =
   | Dot_star
   | Root
   | Dot_lbrace (** [.{], substitutions of a splice *)
+  | Dot_lbracket (** [.[], array indexing *)
   | Dotdot
   | Underscore
   | Backslash
@@ -135,8 +138,10 @@ let to_string = function
   | Lparen -> "("
   | Rparen -> ")"
   | Lbracket -> "["
+  | Lbracket_bar -> "[|"
   | Expect_open -> "[%expect"
   | Rbracket -> "]"
+  | Bar_rbracket -> "|]"
   | Lbrace -> "{"
   | Rbrace -> "}"
   | Comma -> ","
@@ -151,6 +156,7 @@ let to_string = function
   | Dot_star -> ".*"
   | Root -> "."
   | Dot_lbrace -> ".{"
+  | Dot_lbracket -> ".["
   | Dotdot -> ".."
   | Underscore -> "_"
   | Backslash -> "\\"
@@ -176,6 +182,7 @@ let ends_atom : t -> bool = function
   | False
   | Rparen
   | Rbracket
+  | Bar_rbracket
   | Rbrace
   | Dot_star
   | Quote_close
@@ -209,6 +216,7 @@ let ends_atom : t -> bool = function
   | End_inline
   | Lparen
   | Lbracket
+  | Lbracket_bar
   | Expect_open
   | Lbrace
   | Comma
@@ -222,6 +230,7 @@ let ends_atom : t -> bool = function
   | Dot
   | Root
   | Dot_lbrace
+  | Dot_lbracket
   | Dotdot
   | Backslash
   | Quote_open
@@ -236,8 +245,10 @@ let ends_atom : t -> bool = function
 let ends_code : t -> bool = function
   | Lparen
   | Lbracket
+  | Lbracket_bar
   | Lbrace
   | Dot_lbrace
+  | Dot_lbracket
   | Expect_open
   | Quote_open
   | Splice
@@ -291,6 +302,7 @@ let ends_code : t -> bool = function
   | End_inline
   | Rparen
   | Rbracket
+  | Bar_rbracket
   | Rbrace
   | Comma
   | Semi
@@ -305,6 +317,7 @@ let ends_code : t -> bool = function
 let follows = function
   | Rparen
   | Rbracket
+  | Bar_rbracket
   | Rbrace
   | End
   | End_inline

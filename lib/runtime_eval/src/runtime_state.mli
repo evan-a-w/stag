@@ -28,6 +28,12 @@ val alloc_region_block : t -> Layout.t -> Memory.Addr.t
     the data stack (allocating into the caller's region requires closing the
     inner region first via [exclave_], or being a call-site partial
     application). *)
+val alloc_with_header
+  :  t
+  -> placement:Compiled.Placement.t
+  -> Header.t
+  -> Memory.Addr.t
+
 val alloc_block
   :  t
   -> placement:Compiled.Placement.t
@@ -49,6 +55,12 @@ val alloc_partial_block
   :  t
   -> placement:Compiled.Placement.t
   -> Runtime_objects.Partial_desc.t
+  -> Memory.Addr.t
+
+val alloc_intrinsic_partial_block
+  :  t
+  -> placement:Compiled.Placement.t
+  -> Runtime_objects.Intrinsic_partial_desc.t
   -> Memory.Addr.t
 
 val alloc_exn_block

@@ -34,6 +34,8 @@ let indirect_constructors =
     ; "Expr.Splice", 1
     ; "Expr.Quote", 1
     ; "Expr.Deref", 1
+    ; "Expr.Index", 2
+    ; "Expr.Index_set", 3
     ; "Expr.Field", 2
     ; "Expr.Record_update", 2
     ; "Expr.Match", 2
@@ -161,6 +163,10 @@ module Make (B : Builder) = struct
     | Var var -> con "Var" [ B.string var ]
     | Lit l -> con "Lit" [ lit l ]
     | Tuple ps -> con "Tuple" [ list pattern ps ]
+    | Array { items; open_ } ->
+      con
+        "Array"
+        [ B.record [ "items", list pattern items; "open_", B.bool open_ ] ]
     | Deref p -> con "Deref" [ pattern p ]
     | Construct (p, args) ->
       con "Construct" [ decl_path Constructor p; list pattern args ]
@@ -293,6 +299,10 @@ module Make (B : Builder) = struct
       | Quote e -> con "Quote" [ expr e ]
       | Struct_quote toplevels -> con "Struct_quote" [ program toplevels ]
       | Tuple es -> con "Tuple" [ list expr es ]
+      | Array es -> con "Array" [ list expr es ]
+      | Index (arr, idx) -> con "Index" [ expr arr; expr idx ]
+      | Index_set (arr, idx, value) ->
+        con "Index_set" [ expr arr; expr idx; expr value ]
       | Deref e -> con "Deref" [ expr e ]
       | Construct (p, args) ->
         con "Construct" [ decl_path Constructor p; list expr args ]

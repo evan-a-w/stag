@@ -155,6 +155,10 @@ module Pattern = struct
       | Var of Ident.t
       | Lit of Syntax.Lit.t
       | Tuple of 'p list
+      | Array of
+          { items : 'p list
+          ; open_ : bool
+          }
       | Deref of 'p
       | Construct of Constructor_ref.t * 'p list
       | Record of (Field_ref.t * 'p) list
@@ -181,7 +185,8 @@ module Pattern = struct
     match t.desc with
     | Any | Lit _ | Poly_variant (_, None) -> []
     | Var ident -> [ ident ]
-    | Tuple ps | Construct (_, ps) | Error ps -> List.concat_map ps ~f:idents
+    | Tuple ps | Array { items = ps; open_ = _ } | Construct (_, ps) | Error ps
+      -> List.concat_map ps ~f:idents
     | Record fields -> List.concat_map fields ~f:(fun (_, p) -> idents p)
     | Poly_record { fields; rest } ->
       (match rest with
@@ -202,7 +207,8 @@ module Pattern = struct
     match t.desc with
     | Error _ -> true
     | Any | Var _ | Lit _ | Poly_variant (_, None) -> false
-    | Tuple ps | Construct (_, ps) -> List.exists ps ~f:has_error
+    | Tuple ps | Array { items = ps; open_ = _ } | Construct (_, ps) ->
+      List.exists ps ~f:has_error
     | Deref p | Poly_variant (_, Some p) -> has_error p
     | Or (p, q) -> has_error p || has_error q
     | Record fields -> List.exists fields ~f:(fun (_, p) -> has_error p)
@@ -215,6 +221,8 @@ module Pattern = struct
     | Any | Var _ -> true
     | Lit _ | Construct _ | Record _ | Poly_variant _ | Error _ -> false
     | Tuple patterns -> List.for_all patterns ~f:is_irrefutable
+    | Array { items = []; open_ = true } -> true
+    | Array _ -> false
     | Deref pattern -> is_irrefutable pattern
     | Or (p, q) -> is_irrefutable p || is_irrefutable q
     | Poly_record { fields; rest = _ } ->
@@ -245,6 +253,7 @@ module Allocation = struct
       | Code
       | Pointer
       | Box
+      | Array
       | Cell
     [@@deriving sexp_of, compare, equal]
   end
@@ -394,6 +403,9 @@ module Expr = struct
           }
       | Quote of 'e
       | Tuple of 'e list
+      | Array of 'e list
+      | Index of 'e * 'e
+      | Index_set of 'e * 'e * 'e
       | Deref of 'e
       | Construct of Constructor_ref.t * 'e list
       | Record of
@@ -554,6 +566,18 @@ module Expr = struct
         | Tuple es ->
           let%bindl_fun es = all es ~f:same in
           M.return (Desc.Tuple es)
+        | Array es ->
+          let%bindl_fun es = all es ~f:same in
+          M.return (Desc.Array es)
+        | Index (arr, idx) ->
+          let%bindl_fun arr = same arr in
+          let%bindl_fun idx = same idx in
+          M.return (Desc.Index (arr, idx))
+        | Index_set (arr, idx, value) ->
+          let%bindl_fun arr = same arr in
+          let%bindl_fun idx = same idx in
+          let%bindl_fun value = same value in
+          M.return (Desc.Index_set (arr, idx, value))
         | Deref e ->
           let%bindl_fun e = same e in
           M.return (Desc.Deref e)

@@ -845,7 +845,7 @@ let wrong_place : {`a : immut int} -> int = fun r -> 1
     ((Unification_error
       (Row_mismatch (RExtend x Present (TCon int ()) REmpty)
        (RExtend x (PVar (Link Present)) Assigned (TVar (Link (TCon int ())))
-        (RVar (Unbound 37 1)))
+        (RVar (Unbound 38 1)))
        (Assigned x)))
      @ t.stag:3:36-40)
     (Misplaced_mut @ t.stag:3:24-31)
@@ -901,15 +901,15 @@ let rejected = unknown assigns
     ((Unification_error
       (Row_mismatch
        (RExtend x (PVar (Link Present)) (TVar (Link (TCon int ())))
-        (RVar (Unbound 51 1)))
+        (RVar (Unbound 52 1)))
        (RExtend x (PVar (Link Present)) Assigned (TVar (Link (TCon int ())))
-        (RVar (Unbound 56 1)))
+        (RVar (Unbound 57 1)))
        (Assigned x)))
      @ t.stag:4:17-24)
     ((Unification_error
       (Row_mismatch (RExtend x Present (TCon int ()) REmpty)
        (RExtend x (PVar (Link Present)) Assigned (TVar (Link (TCon int ())))
-        (RVar (Unbound 49 1)))
+        (RVar (Unbound 50 1)))
        (Assigned x)))
      @ t.stag:4:23-30)
     |}]
@@ -948,18 +948,18 @@ let f (c : <unit>{..'r}) = let _ = (c : <unit>{y : mut int}) in fun (r : {..'r})
     ((Unification_error
       (Assigned_in_record y
        (RExtend y (PVar (Link Present)) Assigned (TVar (Link (TCon int ())))
-        (RVar (Unbound 39 1)))))
+        (RVar (Unbound 40 1)))))
      @ t.stag:3:10-20)
     ((Unification_error
       (Row_mismatch (RExtend y Present (TCon int ()) REmpty)
        (RExtend y (PVar (Link Present)) Assigned (TVar (Link (TCon int ())))
-        (RVar (Unbound 42 1)))
+        (RVar (Unbound 43 1)))
        (Assigned y)))
      @ t.stag:3:19-29)
     ((Unification_error
       (Assigned_in_record y
        (RExtend y (PVar (Link Present)) Assigned (TVar (Link (TCon int ())))
-        (RVar (Unbound 39 1)))))
+        (RVar (Unbound 40 1)))))
      @ t.stag:3:10-20)
     ((Unification_error
       (Assigned_in_record a

@@ -44,7 +44,33 @@ module Partial_desc : sig
   val payload_ptrs : t -> Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
 end
 
+(** Descriptor for a partial-application block of an intrinsic stored in [Heap]
+    or [Data_stack]. Shares the negative word-0 tag space [-(id + 1)] with
+    [Partial_desc]. *)
+module Intrinsic_partial_desc : sig
+  type t =
+    { id : int
+    ; intrinsic : Intrinsic.t
+    ; array_info : Compiled.Array_info.t option
+    ; arg_layouts : Layout.t array
+    ; arg_slots : Slot.t array
+    ; payload_layout : Frame_layout.t
+    }
+  [@@deriving sexp_of]
+
+  val tag_word : t -> int [@@zero_alloc]
+  val payload_scalars : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
+  val payload_ptrs : t -> Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
+end
+
 module Partial_table : sig
+  module Entry : sig
+    type t =
+      | Fn of Partial_desc.t
+      | Intrinsic of Intrinsic_partial_desc.t
+    [@@deriving sexp_of]
+  end
+
   type t
 
   val create : unit -> t
@@ -57,7 +83,15 @@ module Partial_table : sig
     -> arg_layouts:Layout.t array
     -> Partial_desc.t
 
+  val intern_intrinsic
+    :  t
+    -> intrinsic:Intrinsic.t
+    -> array_info:Compiled.Array_info.t option
+    -> arg_layouts:Layout.t array
+    -> Intrinsic_partial_desc.t
+
   val find : t -> int -> Partial_desc.t
+  val find_entry : t -> int -> Entry.t
 end
 
 (** Descriptor for a fast exception block in [Heap]. Word 0 holds [id], followed
@@ -103,7 +137,10 @@ module Callable : sig
         { prim : Prim.t
         ; applied : Value_snapshot.t list
         }
-    | Intrinsic of Intrinsic.t
+    | Intrinsic of
+        { intrinsic : Intrinsic.t
+        ; array_info : Compiled.Array_info.t option
+        }
     | External of
         { symbol : string
         ; signature : C_signature.t

@@ -163,6 +163,22 @@ module Quote_capture = struct
   end
 end
 
+module Array_pop_plan = struct
+  type t =
+    { none_plan : Layout.Write_plan.t
+    ; some_plan : (Layout.Write_plan.t * Layout.Place.t) option
+    }
+  [@@deriving sexp_of]
+end
+
+module Array_info = struct
+  type t =
+    { elem_layout : Layout.t
+    ; pop_plan : Array_pop_plan.t option
+    }
+  [@@deriving sexp_of]
+end
+
 module Pattern = struct
   module Variant_remap = struct
     type t =
@@ -185,6 +201,11 @@ module Pattern = struct
         }
     | Lit of Syntax.Lit.t
     | Tuple of (Layout.Place.t * t) array
+    | Array of
+        { elem_layout : Layout.t
+        ; items : t array
+        ; open_ : bool
+        }
     | Deref of
         { content_layout : Layout.t
         ; inner : t
@@ -282,12 +303,23 @@ module Expr = struct
         }
     | Intrinsic_call of
         { intrinsic : Intrinsic.t
-        ; arg : t
-        ; arg_slot : Slot.t
+        ; args : t array
+        ; arg_slots : Slot.t array
+        ; array_info : Array_info.t option
+        ; placement : Placement.t
+        ; loc : Loc.t
+        }
+    | Intrinsic_partial of
+        { intrinsic : Intrinsic.t
+        ; args : t array
+        ; arg_slots : Slot.t array
+        ; array_info : Array_info.t option
+        ; placement : Placement.t
         ; loc : Loc.t
         }
     | Intrinsic_val of
         { intrinsic : Intrinsic.t
+        ; array_info : Array_info.t option
         ; placement : Placement.t
         }
     | External_call of
@@ -304,6 +336,31 @@ module Expr = struct
         ; at_compile_time : Compile_time_c_calls.Policy.t
         }
     | Tuple of (Layout.Place.t * t) array
+    | Array of
+        { elem_layout : Layout.t
+        ; items : t array
+        ; item_slots : Slot.t array
+        ; placement : Placement.t
+        ; loc : Loc.t
+        }
+    | Array_index of
+        { arr : t
+        ; arr_slot : Slot.t
+        ; idx : t
+        ; idx_slot : Slot.t
+        ; elem_layout : Layout.t
+        ; loc : Loc.t
+        }
+    | Array_index_set of
+        { arr : t
+        ; arr_slot : Slot.t
+        ; idx : t
+        ; idx_slot : Slot.t
+        ; value : t
+        ; value_slot : Slot.t
+        ; elem_layout : Layout.t
+        ; loc : Loc.t
+        }
     | Record of (Layout.Place.t * t) array
     | Record_update of
         { base : t

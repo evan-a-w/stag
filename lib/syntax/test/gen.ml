@@ -256,9 +256,14 @@ and pattern t : Pattern.t =
          ; (fun t -> Construct (loc (decl_path t ~last:uident), []))
          ; (fun t -> Poly_variant (label t, None))
          ; (fun _ -> Construct (loc List_literal.nil, []))
+         ; (fun _ -> Pattern.Array { items = []; open_ = false })
+         ; (fun _ -> Pattern.Array { items = []; open_ = true })
          ]
        ~nodes:
          [ (fun t -> Tuple (list t ~min:2 ~max:3 pattern))
+         ; (fun t ->
+             Pattern.Array
+               { items = list t ~min:1 ~max:3 pattern; open_ = bool t })
          ; (fun t ->
              (List_literal.pattern
                 ~items:(list_items (list t ~min:1 ~max:4 pattern))
@@ -304,10 +309,14 @@ and expr t : Expr.t =
          ; (fun t -> Expect (loc (string t)))
          ; (fun _ -> Poly_record [])
          ; (fun _ -> Construct (loc List_literal.nil, []))
+         ; (fun _ -> Expr.Array [])
          ]
        ~nodes:
          [ (fun t -> App (expr t, expr t))
          ; (fun t -> App (expr t, expr t))
+         ; (fun t -> Expr.Array (list t ~min:1 ~max:3 expr))
+         ; (fun t -> Expr.Index (expr t, expr t))
+         ; (fun t -> Expr.Index_set (expr t, expr t, expr t))
          ; (fun t ->
              Let
                (binder t, list t ~min:0 ~max:2 binding, annot t, expr t, expr t))

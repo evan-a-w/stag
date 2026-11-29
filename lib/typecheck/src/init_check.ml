@@ -64,6 +64,7 @@ let rec eager_uses (expr : Typed.Expr.t) ~depth ~built ~f : Typed.Ident.Set.t =
   | Annotated _
   | Marked _
   | Tuple _
+  | Array _
   | Construct _
   | Record _
   | Poly_record _

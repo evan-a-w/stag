@@ -238,8 +238,9 @@ val ptr : ?held:Mode_arg.t -> ty -> ty
 val of_ptr : ty -> (ty * Mode_arg.t) option
 
 val box_name : string
+val array_name : string
 
-(** [ptr] or [box]: a pointer, through which types may be recursive. *)
+(** [ptr], [box] or [array]: a pointer, through which types may be recursive. *)
 val is_pointer_name : string -> bool
 
 (** [box[contents]]: an immutable block holding [contents], read as a part of
@@ -247,6 +248,11 @@ val is_pointer_name : string -> bool
 val box : ty -> ty
 
 val of_box : ty -> ty option
+
+(** [array[elem]]: a mutable, resizable array holding global elements. *)
+val array : ty -> ty
+
+val of_array : ty -> ty option
 
 (** Copies of types as they are now, unaffected by later unification, eg. for an
     error to show them as they were when it arose. Variables keep their ids, and

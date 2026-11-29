@@ -157,11 +157,11 @@ let bad = eval (`Add (Ptr.make (`Num 1, `Num 2)))
               (Link
                (TTuple
                 ((TVariant
-                  (RExtend Num Present (TCon int ()) (RVar (Unbound 87 1))))
+                  (RExtend Num Present (TCon int ()) (RVar (Unbound 88 1))))
                  (TVariant
-                  (RExtend Num Present (TCon int ()) (RVar (Unbound 89 1)))))))))
+                  (RExtend Num Present (TCon int ()) (RVar (Unbound 90 1)))))))))
             (AMode (Var 157))))))
-        (RVar (Unbound 95 1)))
+        (RVar (Unbound 96 1)))
        (Missing_label Add)))
      @ after_eval.stag:2:15-49)
     |}]
@@ -490,7 +490,7 @@ let%expect_test "functions don't guard cycles, nor pointers alone in aliases" =
   check "type s = {`head : int; `tail : unit -> ptr[s]}";
   [%expect
     {|
-    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 25 1))))) @
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 26 1))))) @
      t.stag:1:15-16)
     val self : ((ptr['a -> 'b] as 'a) -> 'b) -> 'b
     ((Cyclic_type_alias al) @ t.stag:1:5-7)
@@ -541,7 +541,7 @@ let open : l[int] = `Other
      @ t.stag:3:19-48)
     ((Unification_error
       (Row_mismatch REmpty
-       (RExtend Other Present (TCon unit ()) (RVar (Unbound 32 1)))
+       (RExtend Other Present (TCon unit ()) (RVar (Unbound 33 1)))
        (Missing_label Other)))
      @ t.stag:3:20-26)
     |}]
@@ -671,7 +671,7 @@ type l['a] = [`Nil | `Cons of 'a * ptr[l['a]]]
   [%expect
     {|
     ((Type
-      ((name l) (params ((ATy (TVar (Generic 1)))))
+      ((name l) (params ((ATy (TVar (Generic 2)))))
        (kind
         (Alias
          (TVar
@@ -681,7 +681,7 @@ type l['a] = [`Nil | `Cons of 'a * ptr[l['a]]]
              (RExtend Nil Present (TCon unit ())
               (RExtend Cons Present
                (TTuple
-                ((TVar (Generic 1))
+                ((TVar (Generic 2))
                  (TCon ptr
                   ((ATy (TVar (Link (Cycle_ref 0))))
                    (AMode ((stage Nonportable) (provenance Gc)))))))

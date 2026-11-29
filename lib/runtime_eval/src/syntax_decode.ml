@@ -590,6 +590,12 @@ let decode
            | "Var", 1 -> Var (arg 0 (ident Lower))
            | "Lit", 1 -> Lit (arg 0 lit)
            | "Tuple", 1 -> Tuple (arg 0 (components ~min:2 pattern))
+           | "Array", 1 ->
+             arg 0 (fun record : Pattern.desc ->
+               Array
+                 { items = field "items" (list pattern) record
+                 ; open_ = field "open_" bool record
+                 })
            | "Deref", 1 -> Deref (arg 0 pattern)
            | "Construct", 2 ->
              Construct (arg 0 (decl_path Upper), arg 1 (list pattern))
@@ -664,6 +670,9 @@ let decode
                  })
            | "Quote", 1 -> Quote (arg 0 expr)
            | "Tuple", 1 -> Tuple (arg 0 (components ~min:2 expr))
+           | "Array", 1 -> Array (arg 0 (list expr))
+           | "Index", 2 -> Index (arg 0 expr, arg 1 expr)
+           | "Index_set", 3 -> Index_set (arg 0 expr, arg 1 expr, arg 2 expr)
            | "Deref", 1 -> Deref (arg 0 expr)
            | "Construct", 2 ->
              Construct (arg 0 (decl_path Upper), arg 1 (list expr))

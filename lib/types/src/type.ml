@@ -278,9 +278,12 @@ let of_ptr ty =
 ;;
 
 let box_name = Prelude_path.canonical "box"
+let array_name = "array"
 
 let is_pointer_name name =
-  String.equal name ptr_name || String.equal name box_name
+  String.equal name ptr_name
+  || String.equal name box_name
+  || String.equal name array_name
 ;;
 
 let box contents = TCon (box_name, [ ATy contents ])
@@ -289,6 +292,14 @@ let of_box ty =
   match canonical_ty ty with
   | TCon (name, [ ATy contents ]) when String.equal name box_name ->
     Some contents
+  | _ -> None
+;;
+
+let array elem = TCon (array_name, [ ATy elem ])
+
+let of_array ty =
+  match canonical_ty ty with
+  | TCon (name, [ ATy elem ]) when String.equal name array_name -> Some elem
   | _ -> None
 ;;
 

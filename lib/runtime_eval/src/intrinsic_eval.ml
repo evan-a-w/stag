@@ -2,6 +2,14 @@ open! Import
 open Or_error.Let_syntax
 module Addr = Memory.Addr
 
+module Arg = struct
+  type t =
+    { layout : Layout.t
+    ; s : Memory.Addr.t
+    ; p : Memory.Addr.t
+    }
+end
+
 let runtime_error ~loc message =
   Error (Runtime_error.to_error (Runtime_error.create ~loc message))
 ;;
@@ -52,24 +60,35 @@ let alloc_box_or_ptr
   Layout_mem.copy_to_block arg_layout ~src_s:arg_s ~src_p:arg_p ~dst:blk
 ;;
 
+let require_array_info ~intrinsic
+  : Compiled.Array_info.t option -> Compiled.Array_info.t
+  = function
+  | Some info -> info
+  | None ->
+    raise_s
+      [%message "Intrinsic_eval: missing array info" (intrinsic : Intrinsic.t)]
+;;
+
 let eval
   ~state
   ~runtime_types
   ~is_compile_time
   ~reflect
   ~raise_stag_exn
+  ~raise_prim_exn
   ~resolve_box_placement
+  ~array_placement
+  ~array_info
   ~loc
   (intrinsic : Intrinsic.t)
-  ~arg_layout
-  ~arg_s
-  ~arg_p
+  ~args
   ~dst_s
   ~dst_p
   : unit Or_error.t
   =
   match intrinsic with
   | Type_expr ->
+    let arg_p = args.(0).Arg.p in
     let addr = Memory.load_addr arg_p in
     (match
        Runtime_state.get_handle state Runtime_objects.Type_val.handle_kind addr
@@ -82,6 +101,7 @@ let eval
          [%message
            "Intrinsic_eval: expected type handle" (intrinsic : Intrinsic.t)])
   | Type_ref_name | Constructor_ref_name | Field_ref_name | Value_ref_name ->
+    let arg_p = args.(0).Arg.p in
     let ref_ = expect_decl_ref ~state ~intrinsic arg_p in
     let str_addr =
       Runtime_state.alloc_string state (Decl_ref.short_name ref_)
@@ -89,6 +109,7 @@ let eval
     Memory.store_addr dst_p str_addr;
     Ok ()
   | Type_ref_path ->
+    let arg_p = args.(0).Arg.p in
     let ref_ = expect_decl_ref ~state ~intrinsic arg_p in
     Syntax_lift.write_type_ref_path
       ~state
@@ -98,10 +119,12 @@ let eval
       (Decl_ref.root_path ref_);
     Ok ()
   | Raise ->
+    let arg_p = args.(0).Arg.p in
     let exn_addr = Memory.load_addr arg_p in
     raise_stag_exn ~loc exn_addr;
     Ok ()
   | Exit ->
+    let arg_s = args.(0).Arg.s in
     let code = Int64_u.to_int (Memory.load_64 arg_s) in
     if is_compile_time
     then runtime_error ~loc "exit can't be called at compile time"
@@ -113,6 +136,7 @@ let eval
     else
       Error (Runtime_error.to_error { Runtime_error.loc; kind = Exited code })
   | Ptr_make | Box_make ->
+    let { Arg.layout = arg_layout; s = arg_s; p = arg_p } = args.(0) in
     alloc_box_or_ptr
       ~state
       ~resolve_box_placement
@@ -122,9 +146,93 @@ let eval
       ~dst_p;
     Ok ()
   | Assume_global ->
+    let { Arg.layout = arg_layout; s = arg_s; p = arg_p } = args.(0) in
     Layout_mem.copy arg_layout ~src_s:arg_s ~src_p:arg_p ~dst_s ~dst_p;
     Ok ()
+  | Array_length ->
+    let arr_p = args.(0).Arg.p in
+    let hdr = Memory.load_addr arr_p in
+    Memory.store_64 dst_s (Int64_u.of_int (Array_mem.length hdr));
+    Ok ()
+  | Array_get ->
+    let arr_p = args.(0).Arg.p in
+    let idx_s = args.(1).Arg.s in
+    let info = require_array_info ~intrinsic array_info in
+    let idx = Memory.load_64 idx_s in
+    if Array_mem.get ~elem_layout:info.elem_layout ~arr_p ~idx ~dst_s ~dst_p
+    then Ok ()
+    else (
+      raise_prim_exn (Prim.Exception.Invalid_argument "index out of bounds");
+      Ok ())
+  | Array_set ->
+    let arr_p = args.(0).Arg.p in
+    let idx_s = args.(1).Arg.s in
+    let { Arg.s = val_s; p = val_p; layout = _ } = args.(2) in
+    let info = require_array_info ~intrinsic array_info in
+    let idx = Memory.load_64 idx_s in
+    if Array_mem.set ~elem_layout:info.elem_layout ~arr_p ~idx ~val_s ~val_p
+    then Ok ()
+    else (
+      raise_prim_exn (Prim.Exception.Invalid_argument "index out of bounds");
+      Ok ())
+  | Array_make ->
+    let len_s = args.(0).Arg.s in
+    let { Arg.s = val_s; p = val_p; layout = _ } = args.(1) in
+    let info = require_array_info ~intrinsic array_info in
+    let len = Memory.load_64 len_s in
+    (match
+       Array_mem.make
+         state
+         ~placement:array_placement
+         ~elem_layout:info.elem_layout
+         ~len
+         ~val_s
+         ~val_p
+         ~dst_p
+     with
+     | Ok () -> Ok ()
+     | Error `Invalid_length ->
+       raise_prim_exn (Prim.Exception.Invalid_argument "Array.make");
+       Ok ())
+  | Array_push ->
+    let arr_p = args.(0).Arg.p in
+    let { Arg.s = val_s; p = val_p; layout = _ } = args.(1) in
+    let info = require_array_info ~intrinsic array_info in
+    (match
+       Array_mem.push state ~elem_layout:info.elem_layout ~arr_p ~val_s ~val_p
+     with
+     | Ok () -> Ok ()
+     | Error `Overflow ->
+       raise_prim_exn
+         (Prim.Exception.Invalid_argument "Array.push: capacity overflow");
+       Ok ())
+  | Array_pop ->
+    let arr_p = args.(0).Arg.p in
+    let info = require_array_info ~intrinsic array_info in
+    let pop_plan =
+      match info.pop_plan with
+      | Some plan -> plan
+      | None -> raise_s [%message "Intrinsic_eval: Array_pop missing pop_plan"]
+    in
+    Array_mem.pop ~elem_layout:info.elem_layout ~pop_plan ~arr_p ~dst_s ~dst_p;
+    Ok ()
+  | Array_clear ->
+    let arr_p = args.(0).Arg.p in
+    let info = require_array_info ~intrinsic array_info in
+    Array_mem.clear ~elem_layout:info.elem_layout ~arr_p;
+    Ok ()
+  | Array_copy ->
+    let arr_p = args.(0).Arg.p in
+    let info = require_array_info ~intrinsic array_info in
+    Array_mem.copy
+      state
+      ~placement:array_placement
+      ~elem_layout:info.elem_layout
+      ~arr_p
+      ~dst_p;
+    Ok ()
   | Erase ->
+    let arg_p = args.(0).Arg.p in
     let addr = Memory.load_addr arg_p in
     (match
        Runtime_state.get_handle state Runtime_objects.Code.handle_kind addr
@@ -147,6 +255,7 @@ let eval
                (Intrinsic.public_name intrinsic)
                (Error.to_string_hum error))))
   | Type_decl ->
+    let arg_p = args.(0).Arg.p in
     let ref_ = expect_decl_ref ~state ~intrinsic arg_p in
     (match ref_.kind with
      | Type ->

@@ -27,6 +27,7 @@ module Lower = Lower
 module Scalar_stack = Scalar_stack
 module Root_table = Root_table
 module Layout_mem = Layout_mem
+module Array_mem = Array_mem
 module Runtime_objects = Runtime_objects
 module Runtime_state = Runtime_state
 module Value_reencode = Value_reencode

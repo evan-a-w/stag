@@ -291,15 +291,15 @@ end
   [%expect
     {|
     ((Type
-      ((name box) (params ((ATy (TVar (Generic 1)))))
-       (kind (Record (((name contents) (ty (TVar (Generic 1))) (modality Id)))))))
+      ((name box) (params ((ATy (TVar (Generic 2)))))
+       (kind (Record (((name contents) (ty (TVar (Generic 2))) (modality Id)))))))
      (Module (name M)
       (items
        ((Value
          ((name f)
           (scheme
-           (TArrow (TVar (Generic 3))
-            (TVar (Link (TCon box ((ATy (TVar (Link (TVar (Generic 3)))))))))))
+           (TArrow (TVar (Generic 4))
+            (TVar (Link (TCon box ((ATy (TVar (Link (TVar (Generic 4)))))))))))
           (stage Const) (provenance Static)))
         (Value
          ((name n) (scheme (TVar (Link (TCon int ())))) (stage Const)
