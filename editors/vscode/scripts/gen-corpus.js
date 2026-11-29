@@ -10,7 +10,7 @@ const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], {
   cwd: __dirname,
   encoding: "utf8",
 }).trim();
-const files = execFileSync("git", ["ls-files", "--", "*/test/*.ml"], {
+const files = execFileSync("git", ["ls-files", "--", "lib/*/test/*.ml"], {
   cwd: repo,
   encoding: "utf8",
 })

@@ -2,7 +2,7 @@
 
 A staged ML: OCaml-like syntax, polymorphic records and variants, and typed
 quotes (`.< e >.`) and splices (`.~e`), including compile time splices. See
-[syntax.md](syntax.md).
+[docs/syntax.md](docs/syntax.md).
 
 ```
 stag check FILE...            # typecheck, print the signature
@@ -49,12 +49,12 @@ program is its libraries, closed transitively, then its own files. Every
 library of that closure is visible by name, not only those listed (so no file
 of the program can be named after one), and they shadow prims (a library `int`
 would hide `Int.*`). Evaluation is as for `stag run` (see
-[syntax.md](syntax.md#files)): libraries and files in dependency order, and the
+[docs/syntax.md](docs/syntax.md#files)): libraries and files in dependency order, and the
 files of each library ordered among themselves likewise.
 
 A stanza may have the field `(compile_time_c_calls)`, letting the `external`s
 it declares be called at compile time (see
-[syntax.md](syntax.md#external-functions)). Without it, calling one of them
+[docs/syntax.md](docs/syntax.md#external-functions)). Without it, calling one of them
 while running compile-time code is an error. The editor uses the same
 configuration.
 
@@ -82,7 +82,7 @@ rejected). Nothing else is written: programs are interpreted.
 ## Benchmarking
 
 `let%bench "name" = e` and `let%bench "name" x in [a; b] = e` (see
-[syntax.md](syntax.md#benchmarks)) are measured by `stag bench FILE...`
+[docs/syntax.md](docs/syntax.md#benchmarks)) are measured by `stag bench FILE...`
 (`-filter SUBSTRING`, repeatable) and `stag-build bench [FILTER...]` (each
 target in its own program, as tests are, its benches named `TARGET/NAME`),
 modelled on criterion, divan and core_bench:
@@ -138,32 +138,33 @@ fib/15
 - The hidden `-fake-clock SPAN` replaces the clock with a fake one moving by
   `SPAN` at each read, for reproducible output in tests.
 
-The engine is the library `stag_measure` ([measure/src](measure/src)),
+The engine is the library `stag_measure` ([lib/measure/src](lib/measure/src)),
 independent of stag, with an injectable `Clock`.
 
 ## Library
 
-The compiler is split into libraries, each in `X/src` (library `stag_X`, tests
-in `X/test`): `common`, `types`, `syntax`, `ir`, `eval`, `typecheck` and
-`driver` (whose `bin` is the `stag` executable), each depending only on those
-before it, and `measure`, depending on none. They provide the pieces for other tools: `Source_file` and
+The compiler is split into libraries, each in `lib/X/src` (library `stag_X`,
+tests in `lib/X/test`), with the `stag` and `stag-build` executables in
+`bin/stag` and `bin/stag_build`: `common`, `mode`, `types`, `syntax`, `ir`,
+`eval`, `treewalk`, `runtime`, `runtime_types`, `runtime_eval`, `typecheck`,
+`driver`, `build` (`stag_build`), `lsp`, and `measure`. They provide the pieces for other tools: `Source_file` and
 `Driver.check_files` (files to a checked program; `Driver.check_modules` for
 modules already parsed), `Driver.eval`, `Expect_test_runner`, `Bench_runner`
 (a program's benches) and `Phase_bench`, `Diagnostic` (rendering errors),
 `Text_diff`, `Printer` (syntax to source) and `Formatter` (source to formatted
 source, keeping comments). `Prelude` is the prelude
-([prelude/prelude.stag](prelude/prelude.stag)), whose
+([stdlib/prelude/prelude.stag](stdlib/prelude/prelude.stag)), whose
 module `Stag` is the syntax as data, which `Syntax_value` converts to and from
 `Syntax`, for declarations generated at compile time. The core library, the
-stag module `Core`, is the files of [core/](core) (each a submodule,
-`core/sexp.stag` is `Core.Sexp`), embedded by the library `stag_core_source`
+stag module `Core`, is the files of [stdlib/core/](stdlib/core) (each a submodule,
+`stdlib/core/sexp.stag` is `Core.Sexp`), embedded by the library `stag_core_source`
 and added to the prelude by `Prelude`.
 
 In a stag checkout (a directory with a `stag-stdlib` file, like this one;
 `Stdlib_checkout`), `stag check`, `run`, `test`, `bench` and `stag lsp` use
 the prelude's sources rather than the embedded copy:
 
-- `prelude/prelude.stag` and `core/*.stag` are checked as the prelude, in
+- `stdlib/prelude/prelude.stag` and `stdlib/core/*.stag` are checked as the prelude, in
   which `Core`'s modules see each other and prims. `stag check` on them
   prints their signatures, names written as within the prelude, and checks
   any other files given as a program that sees it.
@@ -191,9 +192,9 @@ Tests: `dune build @runtest`, then `dune promote` to accept changes.
   there is picked up automatically), run by `stag test -print-corrected`
   with a time and depth limit.
 - Types, type errors and compile-time evaluation: OCaml expect tests on stag
-  source strings, using `driver/test/source_helpers.mli`.
-- Type internals and the parser: OCaml unit tests in `X/test/`.
-- The CLI: cram tests in `driver/test/cram/`.
+  source strings, using `lib/driver/test/source_helpers.mli`.
+- Type internals and the parser: OCaml unit tests in `lib/X/test/`.
+- The CLI: cram tests in `lib/driver/test/cram/`.
 
 ## Editor support
 
@@ -211,13 +212,13 @@ code --install-extension stag-*.vsix --force
 ```
 
 Then either put `stag` on PATH (`dune build @install && dune install`) or
-set `stag.serverPath` to `_build/default/driver/bin/main.exe` in this
+set `stag.serverPath` to `_build/default/bin/stag/main.exe` in this
 checkout, so that `dune build` updates it. After rebuilding, run "stag:
 Restart Language Server" from the command palette. Rerun the commands above
 when `editors/vscode` changes.
 
 `stag lsp` speaks the Language Server Protocol over stdin and stdout
-(`lsp/`). It supports:
+(`lib/lsp/`). It supports:
 
 - Diagnostics, on open, change and save. A document is checked as `stag
   check` or `stag-build` would: in its project (the nearest `stag-project`

@@ -31,7 +31,7 @@ if [ ! package-lock.json -ot node_modules/.package-lock.json ]; then
   run npm ci
 fi
 if command -v dune >/dev/null; then
-  (cd ../.. && run_with_timeout 900 dune build driver/bin/main.exe)
+  (cd ../.. && run_with_timeout 900 dune build bin/stag/main.exe)
 fi
 run npm test
 if ! git diff --quiet -- syntaxes/stag.tmLanguage.json; then

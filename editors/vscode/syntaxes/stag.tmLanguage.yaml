@@ -1,5 +1,5 @@
 # Source of stag.tmLanguage.json (npm run build:grammar). Follows the lexer,
-# syntax/src/lexer.ml. Regexes are single quoted: only '' needs escaping.
+# lib/syntax/src/lexer.ml. Regexes are single quoted: only '' needs escaping.
 name: stag
 scopeName: source.stag
 fileTypes: [stag]

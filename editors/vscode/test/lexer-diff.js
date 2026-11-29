@@ -16,10 +16,10 @@ const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], {
 }).trim();
 const exe =
   process.env.STAG_EXE ||
-  path.join(repo, "_build", "default", "driver", "bin", "main.exe");
+  path.join(repo, "_build", "default", "bin", "stag", "main.exe");
 if (!fs.existsSync(exe)) {
   console.error(
-    `${exe} does not exist: build it with \`dune build driver/bin/main.exe\` ` +
+    `${exe} does not exist: build it with \`dune build bin/stag/main.exe\` ` +
       "at the repository root, or set STAG_EXE",
   );
   process.exit(1);
