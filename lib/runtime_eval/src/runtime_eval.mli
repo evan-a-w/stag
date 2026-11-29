@@ -15,6 +15,7 @@ val create_with_config
   -> t
 
 val runtime_state : t -> Runtime_state.t
+val lower : t -> Lower.t
 val check_invariants : t -> unit Or_error.t
 val collect : t -> Rt.Gc_stats.t
 val gc_collections : t -> int

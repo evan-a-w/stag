@@ -1,0 +1,14 @@
+(library
+ (name stag_core_ir)
+ (preprocess
+  (pps ppx_jane))
+ (libraries
+  core
+  stdlib_upstream_compatible
+  stag_common
+  stag_types
+  stag_syntax
+  stag_ir
+  stag_runtime
+  stag_runtime_types
+  stag_runtime_eval))

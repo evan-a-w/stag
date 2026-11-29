@@ -330,15 +330,28 @@ module Pretty = struct
              ; args : Sexp.t array = Array.map args ~f:expr
              }])
     | Intrinsic_partial
-        { intrinsic; args; arg_slots = _; array_info = _; placement; loc = _ }
-      ->
+        { intrinsic
+        ; args
+        ; arg_slots = _
+        ; array_info = _
+        ; param_layouts = _
+        ; result_layout = _
+        ; placement
+        ; loc = _
+        } ->
       [%sexp
         Intrinsic_partial
           { intrinsic : Intrinsic.t
           ; placement : Compiled.Placement.t
           ; args : Sexp.t array = Array.map args ~f:expr
           }]
-    | Intrinsic_val { intrinsic; array_info = _; placement } ->
+    | Intrinsic_val
+        { intrinsic
+        ; array_info = _
+        ; param_layouts = _
+        ; result_layout = _
+        ; placement
+        } ->
       [%sexp
         Intrinsic_val
           { intrinsic : Intrinsic.t; placement : Compiled.Placement.t }]

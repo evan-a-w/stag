@@ -319,12 +319,16 @@ module Expr : sig
         ; args : t array
         ; arg_slots : Slot.t array
         ; array_info : Array_info.t option
+        ; param_layouts : Layout.t array
+        ; result_layout : Layout.t
         ; placement : Placement.t
         ; loc : Loc.t
         }
     | Intrinsic_val of
         { intrinsic : Intrinsic.t
         ; array_info : Array_info.t option
+        ; param_layouts : Layout.t array
+        ; result_layout : Layout.t
         ; placement : Placement.t
         }
     | External_call of

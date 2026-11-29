@@ -1,0 +1,22 @@
+open! Import
+
+module Scalar_slot_decl = struct
+  type t =
+    { bytes : int
+    ; align : int
+    }
+  [@@deriving sexp_of, compare, equal]
+end
+
+type t =
+  { id : Fn_id.t
+  ; name : string
+  ; params : (Vreg.t * Ty.t) list
+  ; ret : Ty.t option
+  ; scalar_slots : Scalar_slot_decl.t array
+  ; shadow_slots : int
+  ; exn_slots : int
+  ; entry : Block_id.t
+  ; blocks : Block.t array
+  }
+[@@deriving sexp_of, compare, equal]

@@ -1,0 +1,41 @@
+open! Import
+
+(** A single Core IR function in SSA CFG form.
+
+    {2 LLVM backend contracts (Branch 10)}
+
+    - {b [setjmp]/[longjmp] safety}: When [exn_slots > 0], loads and stores
+      through [Scalar_slot_addr] pointers MUST be emitted [volatile] (or kept in
+      escaping memory with [volatile] accesses) so LLVM cannot hoist or elide
+      writes across [Exn_setjmp] / [longjmp] edges, and the [setjmp] call
+      emitted for [Exn_setjmp] MUST carry the LLVM [returns_twice] attribute.
+    - {b Symbol mangling}: [name] is non-unique across polymorphic
+      specialisations and local functions; LLVM symbol names MUST include [id].
+    - {b [Tail_call] lowering}: [Tail_call] MUST emit
+      [stag_shadow_pop(fn.shadow_slots)] (when [shadow_slots > 0]) followed by
+      [tail call ...; ret] (NOT [musttail] unless caller and callee LLVM
+      signatures match identically).
+    - {b [Clear_all_dead_region_ptrs]}: Emits
+      [stag_clear_dead_region_ptrs(shadow_base, fn.shadow_slots)] when
+      [shadow_slots > 0], or a no-op when [shadow_slots = 0]. *)
+
+module Scalar_slot_decl : sig
+  type t =
+    { bytes : int
+    ; align : int
+    }
+  [@@deriving sexp_of, compare, equal]
+end
+
+type t =
+  { id : Fn_id.t
+  ; name : string
+  ; params : (Vreg.t * Ty.t) list
+  ; ret : Ty.t option
+  ; scalar_slots : Scalar_slot_decl.t array
+  ; shadow_slots : int
+  ; exn_slots : int
+  ; entry : Block_id.t
+  ; blocks : Block.t array
+  }
+[@@deriving sexp_of, compare, equal]

@@ -1,0 +1,181 @@
+open! Import
+
+let tests_dir = "../../../tests"
+let bench_dir = "../../../bench/programs"
+
+let corpus_limits =
+  { Limits.fuel = Some 100_000_000
+  ; max_depth = Some 100_000
+  ; time_limit = Some (Time_ns.Span.of_int_sec 60)
+  }
+;;
+
+let sorted_stag_files dir =
+  Stdlib.Sys.readdir dir
+  |> Array.to_list
+  |> List.filter ~f:(String.is_suffix ~suffix:".stag")
+  |> List.sort ~compare:String.compare
+;;
+
+let lower_and_verify_file ~dir filename =
+  let full_path = Filename.concat dir filename in
+  let source_file =
+    { Source_file.path = filename; contents = In_channel.read_all full_path }
+  in
+  let out = Buffer.create 64 in
+  match
+    Driver.check_files
+      ~interpreter:Runtime_eval.interpreter
+      ~limits:corpus_limits
+      ~output:(Buffer.add_string out)
+      [ source_file ]
+  with
+  | Error errs ->
+    Error (Error.create_s [%message "Check_error" (errs : Driver.Error.t list)])
+  | Ok driver ->
+    let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+    Exn.protect
+      ~finally:(fun () -> Runtime_eval.destroy rt)
+      ~f:(fun () ->
+        let checked = Driver.checked driver in
+        let toplevels =
+          List.concat_map checked.program.items ~f:Typed.Program.Item.toplevels
+        in
+        let expect_exprs =
+          List.mapi checked.program.expect_tests ~f:(fun i t ->
+            sprintf "expect_%d" i, t.body)
+        in
+        let bench_exprs =
+          List.concat_mapi checked.program.benches ~f:(fun i b ->
+            match b.param with
+            | None -> [ sprintf "bench_%d" i, b.body ]
+            | Some (_param, arg_exprs) ->
+              List.mapi arg_exprs ~f:(fun j arg ->
+                sprintf "bench_%d_arg_%d" i j, arg))
+        in
+        match
+          Core_ir.Lower.of_lower
+            (Runtime_eval.lower rt)
+            ~toplevels
+            ~extra_exprs:(expect_exprs @ bench_exprs)
+            ()
+        with
+        | Error err -> Error err
+        | Ok prog ->
+          (match Core_ir.Verify.check_program prog with
+           | Error verr ->
+             Error
+               (Error.create_s
+                  [%message
+                    "VERIFY FAILED" (filename : string) (verr : Error.t)])
+           | Ok () -> Ok (Array.length prog.functions, Array.length prog.statics)))
+;;
+
+let summarize_result = function
+  | Ok (fns, _statics) -> sprintf "Ok (%d fns)" fns
+  | Error err ->
+    let s = Error.to_string_hum err in
+    if String.is_substring s ~substring:"runtime quotes and reflection"
+    then "Unsupported_quote"
+    else sprintf "ERROR: %s" s
+;;
+
+let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
+  let files = sorted_stag_files tests_dir in
+  let results =
+    List.map files ~f:(fun file ->
+      let status =
+        lower_and_verify_file ~dir:tests_dir file |> summarize_result
+      in
+      file, status)
+  in
+  print_s [%message "tests/*.stag" (results : (string * string) list)];
+  [%expect
+    {|
+    (tests/*.stag
+     (results
+      ((arrays.stag Unsupported_quote) (basics.stag "Ok (61 fns)")
+       (core_basics.stag "Ok (359 fns)") (core_derive_sexp.stag "Ok (2312 fns)")
+       (core_exn.stag "Ok (761 fns)") (core_list.stag "Ok (1187 fns)")
+       (core_lru.stag "Ok (587 fns)") (core_map.stag "Ok (967 fns)")
+       (core_option.stag "Ok (445 fns)") (core_sexp.stag "Ok (893 fns)")
+       (core_sexp_conv.stag Unsupported_quote)
+       (core_shadowing.stag "Ok (411 fns)") (core_string.stag "Ok (542 fns)")
+       (evaluation.stag "Ok (130 fns)") (list_literals.stag "Ok (188 fns)"))))
+    |}]
+;;
+
+let%expect_test "whole-corpus lowering and verification: bench/programs/*.stag" =
+  let files = sorted_stag_files bench_dir in
+  let results =
+    List.map files ~f:(fun file ->
+      let status =
+        lower_and_verify_file ~dir:bench_dir file |> summarize_result
+      in
+      file, status)
+  in
+  print_s [%message "bench/programs/*.stag" (results : (string * string) list)];
+  [%expect
+    {|
+    (bench/programs/*.stag
+     (results
+      ((fib.stag "Ok (7 fns)") (loops.stag "Ok (10 fns)")
+       (matching.stag "Ok (38 fns)") (power.stag Unsupported_quote)
+       (sort.stag "Ok (43 fns)") (strings.stag "Ok (22 fns)"))))
+    |}]
+;;
+
+let lower_expect_tests_only ~dir filename =
+  let full_path = Filename.concat dir filename in
+  let source_file =
+    { Source_file.path = filename; contents = In_channel.read_all full_path }
+  in
+  let out = Buffer.create 64 in
+  let driver =
+    Driver.check_files
+      ~interpreter:Runtime_eval.interpreter
+      ~limits:corpus_limits
+      ~output:(Buffer.add_string out)
+      [ source_file ]
+    |> Result.ok
+    |> Option.value_exn
+  in
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+  Exn.protect
+    ~finally:(fun () -> Runtime_eval.destroy rt)
+    ~f:(fun () ->
+      let checked = Driver.checked driver in
+      let expect_exprs =
+        List.mapi checked.program.expect_tests ~f:(fun i t ->
+          sprintf "expect_%d" i, t.body)
+      in
+      let prog =
+        Core_ir.Lower.of_lower
+          (Runtime_eval.lower rt)
+          ~toplevels:[]
+          ~extra_exprs:expect_exprs
+          ()
+        |> Or_error.ok_exn
+      in
+      Or_error.ok_exn (Core_ir.Verify.check_program prog);
+      Array.length prog.functions)
+;;
+
+let%expect_test "expect tests of quote-containing files lower and verify" =
+  let results =
+    [ "tests/arrays.stag", lower_expect_tests_only ~dir:tests_dir "arrays.stag"
+    ; ( "tests/core_sexp_conv.stag"
+      , lower_expect_tests_only ~dir:tests_dir "core_sexp_conv.stag" )
+    ; ( "bench/programs/power.stag"
+      , lower_expect_tests_only ~dir:bench_dir "power.stag" )
+    ]
+  in
+  print_s [%message "expect_tests_only" (results : (string * int) list)];
+  [%expect
+    {|
+    (expect_tests_only
+     (results
+      ((tests/arrays.stag 253) (tests/core_sexp_conv.stag 1162)
+       (bench/programs/power.stag 7))))
+    |}]
+;;
