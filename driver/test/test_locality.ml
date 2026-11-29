@@ -98,7 +98,7 @@ let%expect_test "a closure capturing a local value is local" =
 let f u = let p = stack_ (Ptr.make (1, 2)) in let g v = p in g
 |};
   [%expect
-    {| This is local, because it is allocated by [stack_] (at t.stag:2:18-42), then it is part of the value (at t.stag:2:18-42), then p is captured by a closure (at t.stag:2:56-57), then g is used (at t.stag:2:61-62), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:2:10-62) |}];
+    {| This is local, because it is allocated by [stack_] (at t.stag:2:18-42), then it is part of the value (at t.stag:2:18-42), then p is captured by a closure (at t.stag:2:56-57), then the closure is made (at t.stag:2:46-62), then g is used (at t.stag:2:61-62), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:2:10-62) |}];
   locality
     {|
 let f u =
@@ -107,7 +107,7 @@ let f u =
   g ()
 |};
   [%expect
-    {| This is local, because it is allocated by [stack_] (at t.stag:3:10-34), then it is part of the value (at t.stag:3:10-34), then p is captured by a closure (at t.stag:4:18-19), then g is used (at t.stag:5:2-3), but must be at most regional, because it is passed in a tail call, after the current region has ended (mark the call [@nontail]) (at t.stag:5:2-3) |}];
+    {| This is local, because it is allocated by [stack_] (at t.stag:3:10-34), then it is part of the value (at t.stag:3:10-34), then p is captured by a closure (at t.stag:4:18-19), then the closure is made (at t.stag:4:2-5:6), then g is used (at t.stag:5:2-3), but must be at most regional, because it is passed in a tail call, after the current region has ended (mark the call [@nontail]) (at t.stag:5:2-3) |}];
   locality
     {|
 let f u =
@@ -236,7 +236,7 @@ let f u =
   g
 |};
   [%expect
-    {| This is local, because it is allocated by [stack_] (at t.stag:5:7-28), then it is part of the value (at t.stag:5:7-28), then it is assigned to x (at t.stag:5:2-28), then x holds it, and is captured by a closure (at t.stag:4:12-13), then g is used (at t.stag:6:2-3), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:3:2-6:3) |}];
+    {| This is local, because it is allocated by [stack_] (at t.stag:5:7-28), then it is part of the value (at t.stag:5:7-28), then it is assigned to x (at t.stag:5:2-28), then x holds it, and is captured by a closure (at t.stag:4:12-13), then the closure is made (at t.stag:4:2-6:3), then g is used (at t.stag:6:2-3), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:3:2-6:3) |}];
   locality
     {|
 let f u =
@@ -518,7 +518,7 @@ let mut cell : int -> int = fun (x : int) -> x
 let h u = let p = stack_ (Ptr.make 1) in cell <- f p; 0
 |};
   [%expect
-    {| This is local, because it is annotated local (at t.stag:2:11-16), then a partial application holds it (at t.stag:2:20-38), then the function returns it (at t.stag:4:49-52), then it is assigned to cell (at t.stag:4:41-52), but must be at most global, because cell is a toplevel (at t.stag:3:28-46) |}];
+    {| This is local, because it is annotated local (at t.stag:2:11-16), then a partial application holds it (at t.stag:2:20-38), then the partial application is made (at t.stag:2:20-38), then the function returns it (at t.stag:4:49-52), then it is assigned to cell (at t.stag:4:41-52), but must be at most global, because cell is a toplevel (at t.stag:3:28-46), then cell holds it (at t.stag:3:28-46) |}];
   locality
     {|
 let f (p @ local) = fun (x : int) -> x
@@ -526,7 +526,7 @@ let cell = Ptr.make (fun (x : int) -> x)
 let h u = let p = stack_ (Ptr.make 1) in cell.* <- f p; 0
 |};
   [%expect
-    {| This is local, because it is annotated local (at t.stag:2:11-16), then a partial application holds it (at t.stag:2:20-38), then the function returns it (at t.stag:4:51-54), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:4:51-54) |}];
+    {| This is local, because it is annotated local (at t.stag:2:11-16), then a partial application holds it (at t.stag:2:20-38), then the partial application is made (at t.stag:2:20-38), then the function returns it (at t.stag:4:51-54), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:4:51-54) |}];
   locality
     {|
 let f (p @ local) = fun (x : int) -> fun (y : int) -> y
@@ -534,7 +534,7 @@ let cell = Ptr.make (fun (x : int) -> x)
 let h u = let p = stack_ (Ptr.make 1) in cell.* <- f p 1; 0
 |};
   [%expect
-    {| This is local, because it is annotated local (at t.stag:2:11-16), then a partial application holds it (at t.stag:2:20-55), then the function returns it (at t.stag:4:51-56), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:4:51-56) |}];
+    {| This is local, because it is annotated local (at t.stag:2:11-16), then a partial application holds it (at t.stag:2:20-55), then the partial application is made (at t.stag:2:20-55), then the function returns it (at t.stag:4:51-56), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:4:51-56) |}];
   locality
     {|
 let f (p @ local) = fun (x : int) -> fun (y : int) -> y

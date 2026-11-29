@@ -33,6 +33,11 @@ module Outcome : sig
         ; in_regions : int
         }
     | Use_after_free of string
+    | Out_of_order_region of string
+    (** A [Caller_region] allocation made while the current region is still
+        live. *)
+    | Heap_to_region of string
+    (** A [Heap] allocation pointing into a region. *)
     | Runtime_error of string
     (** A let's value using itself, as the evaluator reports. *)
     | Unsupported of string

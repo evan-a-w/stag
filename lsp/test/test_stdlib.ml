@@ -105,9 +105,9 @@ let%expect_test "errors in the prelude's sources are located in them" =
       diagnostics stag/core/list.stag (version 3):
         15:32-15:40 error: Unbound value Int.succ
         79:20-79:28 error: Unbound value Int.succ
-        103:32-103:40 error: Unbound value Int.succ
-        120:12-120:20 error: Unbound value Int.succ
-        156:14-156:22 error: Unbound value Int.succ
+        105:32-105:40 error: Unbound value Int.succ
+        122:12-122:20 error: Unbound value Int.succ
+        158:14-158:22 error: Unbound value Int.succ
       diagnostics stag/core/sexp.stag:
         22:28-22:36 error: Unbound value Int.succ
         23:33-23:41 error: Unbound value Int.succ
@@ -465,7 +465,7 @@ let%expect_test "two checkouts" =
          |}];
       let line, character = position program "length_plus_one" in
       Client.print_definition client "other/tests/a.stag" ~line ~character;
-      [%expect {| 0:18 -> other/core/list.stag 384:4-384:19 |}])
+      [%expect {| 0:18 -> other/core/list.stag 386:4-386:19 |}])
 ;;
 
 let%expect_test "definitions of the prelude's types, constructors and fields" =

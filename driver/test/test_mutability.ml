@@ -1113,7 +1113,7 @@ let bad (u : unit) =
     (global_first <fun>)
     (after (Tuple 2 "()" 3))
     ((Mode_error
-      ("Mode mismatch" (var m108) (axis locality) (lower Local) (upper Global)
+      ("Mode mismatch" (var m112) (axis locality) (lower Local) (upper Global)
        (lower_because
         (("it is annotated local" t.stag:5:10-15) ("t is used" t.stag:6:4-5)
          ("it is passed to a function" t.stag:6:2-5)))

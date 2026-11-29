@@ -66,17 +66,36 @@ let prim_partial ty ~args =
   go ty args
 ;;
 
-let value_sites (scope : Scope.t) (expr : Typed.Expr.t) =
+let value_sites ?(alias = false) (scope : Scope.t) (expr : Typed.Expr.t) =
   match expr.desc with
   | Var var ->
     (match value_allocation scope var with
      | None -> expr
      | Some kind ->
+       let held =
+         match kind, Type.canonical_ty expr.ty with
+         | Box, TArrow (arg_ty, _, { arg; _ })
+           when not (alias && Option.is_some (intrinsic_of scope var)) ->
+           [ arg, Some arg_ty ]
+         | Partial_application, ty ->
+           let rec partials ty =
+             match Type.canonical_ty ty with
+             | TArrow (_, res, { res = partial; _ }) ->
+               (partial, None) :: partials res
+             | _ -> []
+           in
+           partials ty
+         | _ -> []
+       in
        { expr with
          made =
            { Typed.Expr.Made.none with
              made =
-               Mode_rules.Alloc.on_heap (Scope.modes scope) ~loc:expr.loc ~kind
+               Mode_rules.Alloc.on_heap
+                 ~held
+                 (Scope.modes scope)
+                 ~loc:expr.loc
+                 ~kind
            }
        })
   | _ -> expr

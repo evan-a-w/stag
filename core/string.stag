@@ -3,18 +3,18 @@
    [sub]. *)
 
 let length = Prim.String.length
-let get = Prim.String.get
+let get s i = Prim.String.get s i
 
 (* [sub s pos len]. *)
-let sub = Prim.String.sub
-let append = Prim.String.append
-let equal = Prim.String.equal
-let compare = Prim.String.compare
+let sub s pos len = Prim.String.sub s pos len
+let append a b = Prim.String.append a b
+let equal a b = Prim.String.equal a b
+let compare a b = Prim.String.compare a b
 let is_empty s = Int.equal (length s) 0
 let of_char = Char.to_string
 
 (* Joins [parts], separated by [sep]. *)
-let concat = Prim.String.concat
+let concat sep parts = Prim.String.concat sep parts
 
 (* [init n f] is [f 0], ..., [f (n - 1)], calling [f] in that order; empty if
    [n] is not positive. *)
@@ -34,12 +34,12 @@ let to_list s =
 let of_list chars = concat "" (List.map of_char chars)
 
 let fold_left f acc s =
-  Internal.fold_range (fun acc i -> f acc (get s i)) acc 0 (length s)
+  Internal.fold_range (fun acc i -> f acc (get s i)) acc 0 (length s) [@nontail]
 
 let iter (f : char -> unit) s =
-  Internal.fold_range (fun _ i -> f (get s i)) () 0 (length s)
+  Internal.fold_range (fun _ i -> f (get s i)) () 0 (length s) [@nontail]
 
-let map f s = init (length s) (fun i -> f (get s i))
+let map f s = init (length s) (fun i -> f (get s i)) [@nontail]
 
 let lowercase s = map Char.lowercase s
 let uppercase s = map Char.uppercase s
@@ -59,7 +59,7 @@ let for_all f s =
        | false -> false)
     | false -> true
   in
-  loop 0
+  loop 0 [@nontail]
 
 let exists f s = Bool.not (for_all (fun c -> Bool.not (f c)) s)
 

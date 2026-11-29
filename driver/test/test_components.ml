@@ -115,10 +115,10 @@ let opaque_arm (b : bool) (k : string) (q : string * string) =
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val arms : bool @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with 'm0 <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
-    val arms_other : bool @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with 'm0 <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and external <= 'm3 and gc <= 'm1
-    val options : bool @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with 'm0 <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
-    val opaque_arm : bool @ 'm0 -> (string @ 'm2 -> (string * string @ 'm4 -> string @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm3 and 'm0 <= 'm1 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm2 <= 'm3 and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and external <= 'm5 and gc <= 'm3 and gc <= 'm1
+    val arms : bool @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
+    val arms_other : bool @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and external <= 'm3 and gc <= 'm1
+    val options : bool @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
+    val opaque_arm : bool @ 'm0 -> (string @ 'm2 -> (string * string @ 'm4 -> string @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and external <= 'm5 and gc <= 'm3 and gc <= 'm1
     |}]
 ;;
 
@@ -139,7 +139,7 @@ let in_ptr (k : string) = let p = Ptr.make (k, ext "a") in match p.* with (a, _)
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val passed : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and external <= 'm1
-    val boxed : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
+    val boxed : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and external <= 'm1
     val annotated : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     val mutable_ : string @ 'm0 -> string @ 'm1 with release(locality('m0)) <= locality('m1) and nonportable external <= 'm1
     val in_ptr : string @ 'm0 -> string @ 'm1 with 'm0 <= global and nonportable external <= 'm1
@@ -233,7 +233,7 @@ let wrapped (k : int) =
     t.stag:6:34-44 Pointer in direct: heap
     t.stag:8:18-30 Pointer in wrapped: region
     t.stag:8:32-42 Pointer in wrapped: heap
-    t.stag:9:47-57 Pointer in wrapped: heap, caller's region if res is local
+    t.stag:9:47-57 Pointer in wrapped: heap
     |}];
   check
     {|
@@ -256,8 +256,8 @@ let inside (k : string) = let p = (k, ext "a") in (fun u -> match p with (a, _) 
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val captured : string @ 'm0 -> ('a @ _ -> string @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val inside : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val captured : string @ 'm0 -> ('a @ _ -> string @ 'm2) @ 'm1 with 'm0 <= 'm2 and 'm0 <= 'm1 and 'm0 <= global and external <= 'm1
+    val inside : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
     |}];
   check
     {|
@@ -384,8 +384,8 @@ let whole (n : int) (g : int -> int) =
   [%expect
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val shaped : int @ 'm0 -> ((int -> int) @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and gc <= 'm1
-    val whole : int @ 'm0 -> ((int -> int) @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and gc <= 'm1
+    val shaped : int @ 'm0 -> ((int -> int) @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val whole : int @ 'm0 -> ((int -> int) @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     t.stag:4:2-5:44 Partial_application in shaped: heap, caller's region if res is local
     t.stag:4:18-28 Pointer in shaped: region
     t.stag:4:30-40 Box in shaped: region

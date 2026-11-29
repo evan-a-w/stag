@@ -333,31 +333,28 @@ machine (function) stack, and managed by the runtime as a bump allocator:
   assigned to a `let mut` outside it must not be local to it. A call at its
   end is not a tail call (the region ends after the call returns), but
   `exclave_` may end it early, giving a value in the region around it.
-  Allocations it gives are made in the region around it.
-- Allocation is polymorphic in locality: an allocation whose block is
-  returned (the function's value or part of it, by-value records, tuples and
-  constructors included, and what a returned `Box.make` boxes, so both
-  cells of a returned `[1; 2]` are) has the function's result locality, so a
-  scheme `int -> box[int] @ 'm` is used at `global` (allocated on the heap)
-  or at `local` (allocated in the caller's region, as by `exclave_`) as its
-  caller chooses, the same function serving "GC or arena". Only returned
-  allocations are: one bound and then returned (`let b = Box.make x in b`)
-  is made before the function knows its caller's choice, so on the heap
-  unless `local` (then the function can't return it). A recursive function
-  builds a structure in its caller's region only under `exclave_` (the
-  recursive call's value is otherwise in the current call's region, which
-  ends as it returns). A `region_` at a function's end makes what it gives
-  global, so its allocations are on the heap in every instance: the
-  function is no longer polymorphic in where they are made (use `exclave_`
-  inside it to give a local value). A call under `exclave_` inside a
-  `region_` is not a tail call either: the `region_`'s own region is only
+- Allocation is polymorphic in locality: an allocation under `exclave_` has
+  the function's (or `region_`'s) result locality, so a scheme
+  `int -> box[int] @ 'm` (`let mk x = exclave_ Box.make x`) is used at
+  `global` (allocated on the heap) or at `local` (allocated in the caller's
+  region) as its caller chooses, the same function serving "GC or arena".
+  Allocating into the caller's region always requires closing the current
+  region with `exclave_` (or a tail call), preserving LIFO region order: a
+  returned allocation without `exclave_` (`let mk x = Box.make x` or
+  `let b = Box.make x in b`) is made on the heap and cannot hold `local` or
+  `regional` pointers (use `exclave_` to allocate in the caller's region, or
+  `Unsafe.assume_global` as an escape hatch). A `region_` at a function's
+  end makes what it gives global, so its allocations are on the heap in every
+  instance: the function is no longer polymorphic in where they are made (use
+  `exclave_` inside it to give a local value). A call under `exclave_` inside
+  a `region_` is not a tail call either: the `region_`'s own region is only
   freed after it.
 - Where each allocation is made is recorded (`Typed.Program.allocations`)
   for its owner, the toplevel or generalised `let`-bound function it is
   made in, relative to the innermost region around it: the heap, that
   region (the function's own, or a `region_`'s), or the one around that
-  (the caller's, under `exclave_` or when returned, or for a `region_`, the
-  enclosing one). An allocation is recorded as made where the owner's
+  (the caller's, under `exclave_`, or for a `region_`, the enclosing one). An
+  allocation is recorded as made where the owner's
   least instance, with every side of its type's arrows as low (as global)
   as its constraints allow, puts it, and, where making one side `local`
   moves it, as following that side (`res`, `arg.res`, …), with where it is
@@ -367,9 +364,10 @@ machine (function) stack, and managed by the runtime as a bump allocator:
   `Box.make` and `Ptr.make` blocks, code values, and the cells of `let mut`s
   that closures capture. A captured cell outlives each closure capturing
   it: it is made on the heap unless every capturing closure stays in the
-  cell's own region. `Box.make` used as a value (`apply Box.make x`) is an
-  instance of the primitive, allocating where its instance's result says,
-  like a call of any polymorphic function; it is not a site of its own.
+  cell's own region. `Box.make`, `Ptr.make` or a primitive used as a value
+  (not applied where it is named, e.g. `apply Box.make x`) is a heap site of
+  its own, forcing its argument (or partial applications) to be `global`
+  (crossing for pointer-free types).
 - `&x` of a variable puts `x` on the data stack, and is a `local` `ptr`.
 - `local` values cannot escape their region: not returned (except via
   `exclave_`), not stored into `global` blocks (including GC objects), not
@@ -378,7 +376,10 @@ machine (function) stack, and managed by the runtime as a bump allocator:
 - `regional` is local to an *outer* region: inside a function body, its
   `local` parameters (and what is read from them) are `regional`, as they
   live in the caller's region. `stack_` allocations of the current body are
-  `local`. Returning needs `global` (`regional` or `local` under `exclave_`).
+  `local`. Returning an existing value needs at most `regional` (allowing a
+  `local` parameter to be returned without `exclave_`), while allocating a
+  new block to return without `exclave_` puts it on the heap (`global`);
+  under `exclave_`, allocations may be `local` (made in the caller's region).
 - Modalities, `t @@ m` on a record field or constructor argument, on any
   axis, but only `global` on locality: `regional` and `local` are relative
   to a region, so a block returned to its caller's region with `exclave_`
@@ -596,12 +597,14 @@ its uses allow given the instances it is used from. It fails on any use of
 an allocation after its region ends (a call, read, match or store, a call
 in tail position once its caller's region has ended, a closure's read of
 what it captures), on an allocation that ended being stored, captured, or
-returned from a call or a `region_`, and, at each store and whenever a
-region ends, on anything reachable from a toplevel that isn't on the heap.
-An allocation on the heap that the typechecker has as local may point into
-a region: nothing reaches it after the region ends but the GC, which
-ignores addresses outside the heap. Random programs it runs, using
-allocations through closures, curried and partially applied functions,
+returned from a call or a `region_`, on a `Caller_region` allocation made
+while the current region is still live, on any heap allocation pointing
+into a region (unless `Unsafe.assume_global` was used), and, at each store
+and whenever a region ends, on anything reachable from a toplevel that
+isn't on the heap. Every heap allocation is `global` (matching the GC
+invariant in `runtime/src/gc.mli` that heap blocks never point into the
+data stack), unless `Unsafe.assume_global` is used. Random programs it runs,
+using allocations through closures, curried and partially applied functions,
 higher-order parameters, calls between and recursion of toplevels,
 generalised `let`s, containers and cells of closures, `region_`, `exclave_`
 and tail calls, at `global` and at `local`, never do; with placements that

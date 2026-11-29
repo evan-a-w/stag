@@ -102,7 +102,7 @@ let bad u = store_param (Ptr.make "a") (ext "b")
 |};
   [%expect
     {|
-    val store_param : ptr['a @@ 'm1] @ 'm0 -> ('a @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
+    val store_param : ptr['a @@ 'm1] @ 'm0 -> ('a @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     val bad : 'a @ _ -> unit @ _
     |}]
@@ -351,27 +351,27 @@ let k (a : int) (b : int) = a
 let g3 (n : int) = let h @ static = k n in h
 |};
   [%expect
-    {| This is gc, because a partial application is made at run time (at t.stag:2:28-29), then the partial application is made at run time, unless it is [const] (at t.stag:2:28-29), then the function returns it (at t.stag:3:36-39), then it is bound by an annotated let (at t.stag:3:27-33), but must be at most static, because it is annotated static (at t.stag:3:27-33) |}];
+    {| This is gc, because a partial application is made at run time (at t.stag:2:28-29), then the partial application is made at run time, unless it is [const] (at t.stag:2:28-29), then the partial application is made (at t.stag:2:28-29), then the function returns it (at t.stag:3:36-39), then it is bound by an annotated let (at t.stag:3:27-33), but must be at most static, because it is annotated static (at t.stag:3:27-33) |}];
   provenance
     {|
 let f (a : string) (b : int) = a
 let g u = let h @ static = f "x" in h
 |};
   [%expect
-    {| This is gc, because a partial application is made at run time (at t.stag:2:31-32), then the partial application is made at run time, unless it is [const] (at t.stag:2:31-32), then the function returns it (at t.stag:3:27-32), then it is bound by an annotated let (at t.stag:3:18-24), but must be at most static, because it is annotated static (at t.stag:3:18-24) |}];
+    {| This is gc, because a partial application is made at run time (at t.stag:2:31-32), then the partial application is made at run time, unless it is [const] (at t.stag:2:31-32), then the partial application is made (at t.stag:2:31-32), then the function returns it (at t.stag:3:27-32), then it is bound by an annotated let (at t.stag:3:18-24), but must be at most static, because it is annotated static (at t.stag:3:18-24) |}];
   provenance {|
 let mk x = fun v -> x
 let g u = let h @ static = mk "a" in h
 |};
   [%expect
-    {| This is gc, because a partial application is made at run time (at t.stag:2:11-21), then the partial application is made at run time, unless it is [const] (at t.stag:2:11-21), then the function returns it (at t.stag:3:27-33), then it is bound by an annotated let (at t.stag:3:18-24), but must be at most static, because it is annotated static (at t.stag:3:18-24) |}];
+    {| This is gc, because a partial application is made at run time (at t.stag:2:11-21), then the partial application is made at run time, unless it is [const] (at t.stag:2:11-21), then the partial application is made (at t.stag:2:11-21), then the function returns it (at t.stag:3:27-33), then it is bound by an annotated let (at t.stag:3:18-24), but must be at most static, because it is annotated static (at t.stag:3:18-24) |}];
   provenance {|
 let k (a : int) (b : int) = a
 let g = k 1
 |};
   [%expect
     {|
-    val k : int @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and gc <= 'm1
+    val k : int @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     val g : int @ '_m0 -> int @ '_m1
     |}]
 ;;

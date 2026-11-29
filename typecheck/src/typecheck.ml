@@ -422,7 +422,15 @@ and check_toplevel_in
            | In_progress in_progress -> in_progress.partials <- partials
            | Unchecked | Done _ -> ());
           body
-        | Value | Mut ->
+        | Value ->
+          check_expr
+            ~alias:true
+            t
+            scope
+            ~at:rules.expected
+            ~expr:(Source.Expr.Syntax toplevel.expr)
+            ~ty:res_ty
+        | Mut ->
           check_expr
             t
             scope
@@ -592,6 +600,7 @@ and expr_type
   ?expected
   ?(hint = Expectation.Required)
   ?(applied = false)
+  ?(alias = false)
   t
   (scope : Scope.t)
   ~(at : Mode_rules.Expected.t)
@@ -663,7 +672,12 @@ and expr_type
      with
      | Error error -> fail error
      | Ok var ->
-       let var = if applied then var else Prim_types.value_sites scope var in
+       let annotated = Option.is_some annot.ty || Option.is_some annot.mode in
+       let var =
+         if applied && not annotated
+         then var
+         else Prim_types.value_sites ~alias:(alias && not annotated) scope var
+       in
        annotate t scope var annot ~loc)
   | Marked (Nontail, inner) ->
     let inner =
@@ -748,6 +762,7 @@ and expr_type
       ?expected
       ~hint
       ~applied
+      ~alias
       t
       { scope with
         warnings = Syntax.Attribute.apply_warnings attributes scope.warnings
@@ -759,7 +774,7 @@ and expr_type
      | Error error -> fail error
      | Ok (ty, var_ref) ->
        let var = node (Var var_ref) ty in
-       if applied then var else Prim_types.value_sites scope var)
+       if applied then var else Prim_types.value_sites ~alias scope var)
   | App (f, x) -> application_type ?expected ~hint ~applied t scope ~at ~loc f x
   | Let { binder; nonrec_; args; annot; mode = mode_annot; body; in_ } ->
     let_type
@@ -1200,27 +1215,43 @@ and application_type
           | _ -> None
         in
         f, allocation)
-      ~arg:(fun allocation x_at ->
+      ~arg:(fun x_at ->
         result_matches := result_matches_expected ();
-        let x_at =
-          match allocation with
-          | Some Box -> Mode_rules.Expected.boxed x_at ~whole:at
-          | Some _ | None -> x_at
-        in
         check_expr t scope ~at:x_at ~expr:x ~ty:a)
   in
   let made =
     match allocation, Prim_types.prim_head f with
-    | Some Partial_application, Some (_, head, args) ->
+    | Some Partial_application, Some (prim, head, args) ->
+      let given = args + 1 in
+      let remaining =
+        List.init
+          (Prim.arity prim - 1 - given)
+          ~f:(fun i -> Prim_types.prim_partial head.ty ~args:(given + 1 + i))
+        |> List.filter_opt
+      in
       Option.bind
-        (Prim_types.prim_partial head.ty ~args:(args + 1))
+        (Prim_types.prim_partial head.ty ~args:given)
         ~f:(fun partial ->
-          Mode_rules.Alloc.pointer
-            modes
-            at
-            ~loc
-            ~kind:Partial_application
-            partial)
+          let made =
+            Mode_rules.Alloc.pointer
+              modes
+              at
+              ~loc
+              ~kind:Partial_application
+              partial
+          in
+          if not (List.is_empty remaining)
+          then
+            ignore
+              (Mode_rules.Alloc.on_heap
+                 ~held:
+                   (List.map remaining ~f:(fun mode ->
+                      Arrow_modes.Side.Var mode, None))
+                 modes
+                 ~loc
+                 ~kind:Partial_application
+               : Typed.Allocation.Id.t option);
+          made)
     | Some ((Box | Pointer) as kind), _ ->
       Mode_rules.Alloc.pointer modes at ~loc ~kind res_mode
     | (Some _ | None), _ -> None
@@ -1256,7 +1287,7 @@ and let_type
     (Type_env.layouts scope.program.type_env)
     ~first_id:(Fresh.next_id t)
   @@ fun layouts ->
-  let (fn, ident, body, closure, made), shape =
+  let (fn, ident, body, made), shape =
     Mode_rules.evaluate_shaped
       modes
       at
@@ -1313,25 +1344,18 @@ and let_type
                  check_expr t own ~at:inner_at ~expr:body ~ty:fn.res_ty)
            in
            check_self_uses scope ~since ~body ~ident;
-           fn, ident, body, None, Typed.Expr.Made.none
+           fn, ident, body, Typed.Expr.Made.none
          | _ :: _ ->
-           let (body, partials, closure), made =
+           let (body, partials), made =
              Mode_rules.Alloc.closure
                (Scope.modes inner)
                inner_at
                ~loc
                (fun closure ->
-                  let body, partials =
-                    defining (Mode_rules.Binding.closure closure) ~f:(fun () ->
-                      check_body t own ~closure ~fn ~loc)
-                  in
-                  body, partials, Mode_rules.Binding.closure closure)
+                  defining (Mode_rules.Binding.closure closure) ~f:(fun () ->
+                    check_body t own ~closure ~fn ~loc))
            in
-           ( fn
-           , ident
-           , body
-           , Some closure
-           , { Typed.Expr.Made.none with made; partials } ))
+           fn, ident, body, { Typed.Expr.Made.none with made; partials })
   in
   let mode = shape.whole in
   let { Function_type.args = arg_types; annots; result_annot; ty; _ } = fn in
@@ -1341,10 +1365,9 @@ and let_type
     List.iter errors ~f:(fun error ->
       ignore (Scope.mode_holds scope ~loc (Error error) : bool))
   in
-  (* A value's binding has the modes of [shape], which are of this rank, so a
-     closure capturing it and generalized keeps their constraints with it. A
-     function's is its closure's. *)
-  if Option.is_none closure then Mode_shape.lower_rank shape ~rank:scope.rank;
+  (* The binding has the modes of [shape], which are of this rank, so a closure
+     capturing it and generalized keeps their constraints with it. *)
+  Mode_shape.lower_rank shape ~rank:scope.rank;
   (* The uses its definition made of toplevels being checked are generalized
      with it, each instance having its own (see [Local_uses]). *)
   Local_uses.leave
@@ -1375,13 +1398,13 @@ and let_type
             ~ident
             ~scheme:ty
             ?shape:
-              (match closure, mode_annot with
-               | None, None -> Some shape
-               | Some _, _ | _, Some _ -> None)
+              (if (not is_function) && Option.is_none mode_annot
+               then Some shape
+               else None)
             ~mode:
-              (match closure with
-               | Some closure -> closure
-               | None ->
+              (if is_function
+               then Mode_rules.Binding.closure mode
+               else
                  Mode_rules.Binding.value
                    modes
                    mode
@@ -2347,10 +2370,11 @@ and labelled_types t scope ~parts fields ~expected ~hint =
 
 (* Checks [expr] has type [ty], [expected] (by default [ty]) being what it is
    known to be. *)
-and check_expr ?expected ?hint ?applied t scope ~at ~expr ~ty =
+and check_expr ?expected ?hint ?applied ?alias t scope ~at ~expr ~ty =
   let expr =
     expr_type
       ?applied
+      ?alias
       t
       scope
       ~at

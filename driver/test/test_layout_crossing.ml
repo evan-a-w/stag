@@ -51,12 +51,12 @@ let%expect_test "instances at a pointer-free type cross everywhere" =
   [%expect
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val mk : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and gc <= 'm1
+    val mk : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     val get : box['a] @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val put : 'a @ 'm0 -> (('a -> unit) @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc and gc <= 'm1
     val pair : 'a * 'a @ 'm0 -> 'a * 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val g_ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val g_mk : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and meet(locality('m0), regional) <= locality('m1) and gc <= 'm1
+    val g_mk : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     val g_get : box['a] @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val g_put : 'a @ 'm0 -> (('a -> unit) @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc and gc <= 'm1
     val g_pair : 'a * 'a @ 'm0 -> 'a * 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
@@ -93,9 +93,9 @@ let%expect_test "instances at types with pointers don't" =
     let use_mk (x : string @ local) = let f = mk x in let r @ global = f () in r
       This is local, because it is annotated local (at t.stag:12:2
     let use_closure (x : string @ local) = let f @ global = mk x in f
-      This is regional, because it is annotated local (at t.stag:1
+      This is local, because it is annotated local (at t.stag:12:3
     let use_get (x : string @ local) = let b = stack_ (Box.make x) in let r @ global = get b in r
-      This is local, because it is allocated by [stack_] (at t.sta
+      This is local, because it is annotated local (at t.stag:12:2
     let use_put (x : string @ local) = put x (fun (y @ global) -> ())
       This is regional, because it is annotated local (at t.stag:1
     let use_pair (x : string @ local) = let p @ global = pair (x, x) in p
@@ -105,9 +105,9 @@ let%expect_test "instances at types with pointers don't" =
     let g_use_mk (x : string @ local) = let f = g_mk x in let r @ global = f () in r
       This is local, because it is annotated local (at t.stag:12:2
     let g_use_closure (x : string @ local) = let f @ global = g_mk x in f
-      This is regional, because it is annotated local (at t.stag:1
+      This is local, because it is annotated local (at t.stag:12:3
     let g_use_get (x : string @ local) = let b = stack_ (Box.make x) in let r @ global = g_get b in r
-      This is local, because it is allocated by [stack_] (at t.sta
+      This is local, because it is annotated local (at t.stag:12:2
     let g_use_put (x : string @ local) = g_put x (fun (y @ global) -> ())
       This is regional, because it is annotated local (at t.stag:1
     let g_use_pair (x : string @ local) = let p @ global = g_pair (x, x) in p
@@ -117,9 +117,9 @@ let%expect_test "instances at types with pointers don't" =
     let use_mk (x : ptr[int] @ local) = let f = mk x in let r @ global = f () in r
       This is local, because it is annotated local (at t.stag:12:2
     let use_closure (x : ptr[int] @ local) = let f @ global = mk x in f
-      This is regional, because it is annotated local (at t.stag:1
+      This is local, because it is annotated local (at t.stag:12:3
     let use_get (x : ptr[int] @ local) = let b = stack_ (Box.make x) in let r @ global = get b in r
-      This is local, because it is allocated by [stack_] (at t.sta
+      This is local, because it is annotated local (at t.stag:12:2
     let use_put (x : ptr[int] @ local) = put x (fun (y @ global) -> ())
       This is regional, because it is annotated local (at t.stag:1
     let use_pair (x : ptr[int] @ local) = let p @ global = pair (x, x) in p
@@ -129,9 +129,9 @@ let%expect_test "instances at types with pointers don't" =
     let g_use_mk (x : ptr[int] @ local) = let f = g_mk x in let r @ global = f () in r
       This is local, because it is annotated local (at t.stag:12:2
     let g_use_closure (x : ptr[int] @ local) = let f @ global = g_mk x in f
-      This is regional, because it is annotated local (at t.stag:1
+      This is local, because it is annotated local (at t.stag:12:3
     let g_use_get (x : ptr[int] @ local) = let b = stack_ (Box.make x) in let r @ global = g_get b in r
-      This is local, because it is allocated by [stack_] (at t.sta
+      This is local, because it is annotated local (at t.stag:12:3
     let g_use_put (x : ptr[int] @ local) = g_put x (fun (y @ global) -> ())
       This is regional, because it is annotated local (at t.stag:1
     let g_use_pair (x : ptr[int] @ local) = let p @ global = g_pair (x, x) in p
@@ -376,7 +376,7 @@ let f2 = f 1
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val r : '_a
-    val f : 'a @ 'm0 -> ('_b @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and local <= 'm2 and gc <= 'm1 and 'm2 <= global unless pointer_free('_b)
+    val f : 'a @ 'm0 -> ('_b @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and local <= 'm2 and gc <= 'm1 and 'm2 <= global unless pointer_free('_b)
     val f2 : '_a @ '_m0 -> unit @ '_m1 with local <= '_m0 and '_m0 <= global unless pointer_free('_a)
     |}];
   (* Once the layout has pointers, the constraint is added. *)
@@ -408,7 +408,7 @@ let f3 = f 1
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val r : string
-    val f : 'a @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm2 <= global and gc <= 'm1
+    val f : 'a @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= global and gc <= 'm1
     val s : string
     val f3 : string @ '_m0 -> unit @ '_m1 with '_m0 <= global
     |}]

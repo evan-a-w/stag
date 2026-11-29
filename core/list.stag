@@ -80,7 +80,7 @@ let init n f =
     | true -> loop (Int.succ i) (Cons (Box.make ( (f i, acc))))
     | false -> rev acc
   in
-  loop 0 []
+  loop 0 [] [@nontail]
 
 let append l1 l2 = rev_append (rev l1) l2
 
@@ -91,9 +91,11 @@ let fold_left f acc l =
   | Cons * (x, rest) -> fold_left f (f acc x) rest
 
 (* [fold_right f [a; b] init] is [f a (f b init)]. *)
-let fold_right f l acc = fold_left (fun acc x -> f x acc) acc (rev l)
+let fold_right f l acc =
+  fold_left (fun acc x -> f x acc) acc (rev l) [@nontail]
 
-let rev_map f l = fold_left (fun acc x -> Cons (Box.make ( (f x, acc)))) [] l
+let rev_map f l =
+  fold_left (fun acc x -> Cons (Box.make ( (f x, acc)))) [] l [@nontail]
 
 let map f l = rev (rev_map f l)
 
@@ -103,7 +105,7 @@ let mapi f l =
     | [] -> rev acc
     | Cons * (x, rest) -> loop (Int.succ i) rest (Cons (Box.make ( (f i x, acc))))
   in
-  loop 0 l []
+  loop 0 l [] [@nontail]
 
 let iter (f : 'a -> unit) l =
   match l with
@@ -120,7 +122,7 @@ let iteri (f : int -> 'a -> unit) l =
       f i x;
       loop (Int.succ i) rest
   in
-  loop 0 l
+  loop 0 l [@nontail]
 
 let filter_map f l =
   let step acc x =
@@ -157,7 +159,7 @@ let count f l =
     | true -> Int.succ n
     | false -> n
   in
-  fold_left step 0 l
+  fold_left step 0 l [@nontail]
 
 let find f l =
   match l with
@@ -196,7 +198,7 @@ let for_all f l =
     | true -> for_all f rest
     | false -> false
 
-let mem equal x l = exists (fun y -> equal x y) l
+let mem equal x l = exists (fun y -> equal x y) l [@nontail]
 
 let equal equal_elt l1 l2 =
   match (l1, l2) with
