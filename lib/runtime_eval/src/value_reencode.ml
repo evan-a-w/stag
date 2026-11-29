@@ -210,11 +210,8 @@ let reencode
                let%bind dst_elem_layout =
                  Type_layout_util.layout_of_ty runtime_types dst_elem_exp
                in
-               let frame =
-                 Shadow_stack.push_frame
-                   (Runtime_state.shadow_stack state)
-                   ~slots:2
-               in
+               let rt = Runtime_state.rt state in
+               let frame = Rt.shadow_push rt ~slots:2 in
                Exn.protect
                  ~f:(fun () ->
                    Memory.store_addr frame src_addr;
@@ -236,8 +233,7 @@ let reencode
                      ~dst_layout:dst_elem_layout
                      ~dst_s:dst_addr
                      ~dst_p:(Layout_mem.block_ptrs dst_elem_layout dst_addr))
-                 ~finally:(fun () ->
-                   Shadow_stack.pop_frame (Runtime_state.shadow_stack state)))
+                 ~finally:(fun () -> Rt.shadow_pop_frame rt))
          | _ ->
            Or_error.error_s
              [%message

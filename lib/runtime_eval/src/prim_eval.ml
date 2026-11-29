@@ -41,10 +41,10 @@ let store_prim_exn ~state ~dst_p (exn : Prim.Exception.t) =
         ~arg_tys:[| Type.string |]
         ~payload_layout:string_exn_payload_layout
     in
-    let shadow = Runtime_state.shadow_stack state in
-    let root = Shadow_stack.push_frame shadow ~slots:1 in
+    let rt = Runtime_state.rt state in
+    let root = Rt.shadow_push rt ~slots:1 in
     Exn.protect
-      ~finally:(fun () -> Shadow_stack.pop_frame shadow)
+      ~finally:(fun () -> Rt.shadow_pop_frame rt)
       ~f:(fun () ->
         let str_addr = Runtime_state.alloc_string state msg in
         Memory.store_addr root str_addr;

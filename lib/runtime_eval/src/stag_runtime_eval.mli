@@ -10,8 +10,7 @@ end
 val interpreter : (module Interpreter_intf.S)
 
 val interpreter_with_config
-  :  ?heap_config:Heap.Config.t
-  -> ?gc_config:Gc.Config.t
+  :  ?gc_config:Rt.Gc_config.t
   -> unit
   -> (module Interpreter_intf.S)
 

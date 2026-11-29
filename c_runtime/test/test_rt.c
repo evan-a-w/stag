@@ -1084,7 +1084,7 @@ static void test_handles(void) {
 }
 
 /* =========================================================================
- * 10. Static / Immortal Data (matching lib/runtime/src/static_data.ml & gc.ml)
+ * 10. Static / Immortal Data
  * ========================================================================= */
 
 static void test_static_data(void) {
@@ -1131,8 +1131,8 @@ static void test_static_data(void) {
   CHECK(memcmp(stag_string_data(s_str), "static-text", 11U) == 0);
   check_rt_invariants_ok(rt, "valid static data + global");
 
-  /* Matching lib/runtime/src/gc.ml: Scanned static blocks are NOT traced by GC
-   * and check_invariants forbids them from pointing into the heap or data stack. */
+  /* Scanned static blocks are NOT traced by GC and check_invariants forbids
+   * them from pointing into the heap or data stack. */
   void *unrooted_heap = stag_rt_string_alloc(rt, "not-traced", 10U);
   ((void **)s_rec)[1] = unrooted_heap;
   const char *err = stag_rt_gc_check_invariants(rt);

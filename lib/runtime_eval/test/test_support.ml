@@ -3,8 +3,8 @@ module Addr = Memory.Addr
 
 let test_loc = Loc.none
 
-let with_state ?heap_config ?gc_config f =
-  let state = Runtime_state.create ?heap_config ?gc_config () in
+let with_state ?gc_config f =
+  let state = Runtime_state.create ?gc_config () in
   Exn.protect
     ~f:(fun () -> f state)
     ~finally:(fun () -> Runtime_state.destroy state)
@@ -148,7 +148,7 @@ let%expect_test "Runtime_error, Runtime_state idempotence, immortal closures, \
     let closure = Runtime_state.alloc_immortal_closure_block state ~fn_id in
     let tag = Runtime_objects.closure_tag closure in
     let hdr = Header.load closure in
-    ignore (Runtime_state.collect state : Gc.Stats.t);
+    ignore (Runtime_state.collect state : Rt.Gc_stats.t);
     let inv = Runtime_state.check_invariants state in
     print_s
       [%message
@@ -165,7 +165,7 @@ let%expect_test "Runtime_error, Runtime_state idempotence, immortal closures, \
     let box_layout =
       Runtime_types.layout rt box_int_ty |> Result.ok |> Option.value_exn
     in
-    let mark = Data_stack.enter (Runtime_state.data_stack state) in
+    let mark = Rt.region_enter (Runtime_state.rt state) in
     let region_block = Runtime_state.alloc_region_block state int_layout in
     Memory.store_64 region_block (Int64_u.of_int 12345);
     let msg_str =
@@ -179,7 +179,7 @@ let%expect_test "Runtime_error, Runtime_state idempotence, immortal closures, \
           ~src_s:scalars
           ~src_p:ptrs)
     in
-    Data_stack.exit (Runtime_state.data_stack state) mark;
+    Rt.region_exit (Runtime_state.rt state) mark;
     print_s [%message "region_formatted" (msg_str : string)];
     (* Runtime_error wrapping a Value.t exception *)
     let exn_val =
@@ -284,14 +284,10 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
       let dst = Frame_layout.Builder.alloc b int_layout in
       let frame = Frame_layout.Builder.finalize b in
       let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      let fp =
-        Shadow_stack.push_frame
-          (Runtime_state.shadow_stack state)
-          ~slots:frame.ptr_words
-      in
+      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
       Exn.protect
         ~finally:(fun () ->
-          Shadow_stack.pop_frame (Runtime_state.shadow_stack state);
+          Rt.shadow_pop_frame (Runtime_state.rt state);
           Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
         ~f:(fun () ->
           let fs =
@@ -381,12 +377,9 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
         Layout.of_shape (Scalar { scalar = I64; valid = None })
         |> Or_error.ok_exn
       in
-      let fp =
-        Shadow_stack.push_frame (Runtime_state.shadow_stack state) ~slots:2
-      in
+      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:2 in
       Exn.protect
-        ~finally:(fun () ->
-          Shadow_stack.pop_frame (Runtime_state.shadow_stack state))
+        ~finally:(fun () -> Rt.shadow_pop_frame (Runtime_state.rt state))
         ~f:(fun () ->
           Memory.store_addr fp (Runtime_state.alloc_string state "abc");
           Memory.store_addr
@@ -473,7 +466,7 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
                  safety, slots and snapshots"
   =
   let rt = make_prelude_rt () in
-  let gc_config = { Gc.Config.space_overhead = 1; min_words = 1 } in
+  let gc_config = { Rt.Gc_config.space_overhead = 1; min_words = 1 } in
   with_state ~gc_config (fun state ->
     let int_layout =
       Layout.of_shape (Scalar { scalar = I64; valid = None }) |> Or_error.ok_exn
@@ -496,7 +489,7 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
             Slot.ptr_layout
             ~f:(fun ~scalars ~ptrs ->
               Prim_eval.store_prim_exn ~state ~dst_p:ptrs exn;
-              ignore (Runtime_state.collect state : Gc.Stats.t);
+              ignore (Runtime_state.collect state : Rt.Gc_stats.t);
               Value.to_string_for_message_mem
                 ~state
                 ~runtime_types:rt
@@ -546,14 +539,10 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
       let dst = Frame_layout.Builder.alloc bld int_layout in
       let frame = Frame_layout.Builder.finalize bld in
       let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      let fp =
-        Shadow_stack.push_frame
-          (Runtime_state.shadow_stack state)
-          ~slots:frame.ptr_words
-      in
+      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
       Exn.protect
         ~finally:(fun () ->
-          Shadow_stack.pop_frame (Runtime_state.shadow_stack state);
+          Rt.shadow_pop_frame (Runtime_state.rt state);
           Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
         ~f:(fun () ->
           let fs =
@@ -623,14 +612,10 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
       let dst = Frame_layout.Builder.alloc bld byte_layout in
       let frame = Frame_layout.Builder.finalize bld in
       let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      let fp =
-        Shadow_stack.push_frame
-          (Runtime_state.shadow_stack state)
-          ~slots:frame.ptr_words
-      in
+      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
       Exn.protect
         ~finally:(fun () ->
-          Shadow_stack.pop_frame (Runtime_state.shadow_stack state);
+          Rt.shadow_pop_frame (Runtime_state.rt state);
           Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
         ~f:(fun () ->
           let fs =
@@ -709,14 +694,10 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
       let dst_slot = Frame_layout.Builder.alloc bld Slot.ptr_layout in
       let frame = Frame_layout.Builder.finalize bld in
       let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      let fp =
-        Shadow_stack.push_frame
-          (Runtime_state.shadow_stack state)
-          ~slots:frame.ptr_words
-      in
+      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
       Exn.protect
         ~finally:(fun () ->
-          Shadow_stack.pop_frame (Runtime_state.shadow_stack state);
+          Rt.shadow_pop_frame (Runtime_state.rt state);
           Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
         ~f:(fun () ->
           let fs =
@@ -1010,7 +991,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                  splice_code, and instantiate"
   =
   let rt = make_prelude_rt () in
-  let gc_config = { Gc.Config.space_overhead = 1; min_words = 1 } in
+  let gc_config = { Rt.Gc_config.space_overhead = 1; min_words = 1 } in
   with_state ~gc_config (fun state ->
     let stamps = Stamp_counter.create () in
     let budget = Budget.create Limits.unlimited in
@@ -1070,14 +1051,9 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
     let cell_slot = Frame_layout.Builder.alloc bld Slot.ptr_layout in
     let dst_slot = Frame_layout.Builder.alloc bld Slot.ptr_layout in
     let frame = Frame_layout.Builder.finalize bld in
-    let fp =
-      Shadow_stack.push_frame
-        (Runtime_state.shadow_stack state)
-        ~slots:frame.ptr_words
-    in
+    let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
     Exn.protect
-      ~finally:(fun () ->
-        Shadow_stack.pop_frame (Runtime_state.shadow_stack state))
+      ~finally:(fun () -> Rt.shadow_pop_frame (Runtime_state.rt state))
       ~f:(fun () ->
         let cell = Runtime_state.alloc_heap_block state Slot.ptr_layout in
         Memory.store_addr (Addr.add fp (cell_slot.ptr_index * 8)) cell;
@@ -1128,10 +1104,10 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                Memory.store_addr dst_p h;
                (* Trigger GC mid-quote to verify Fn closure block and cell
                   string stay rooted *)
-               ignore (Runtime_state.collect state : Gc.Stats.t);
+               ignore (Runtime_state.collect state : Rt.Gc_stats.t);
                Ok ())
              ~dst_p:(Addr.add fp (dst_slot.ptr_index * 8)));
-        ignore (Runtime_state.collect state : Gc.Stats.t);
+        ignore (Runtime_state.collect state : Rt.Gc_stats.t);
         let code_addr =
           Memory.load_addr (Addr.add fp (dst_slot.ptr_index * 8))
         in

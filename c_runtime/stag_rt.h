@@ -201,25 +201,30 @@ void stag_rt_destroy(stag_rt_t *rt);
 stag_rt_t *stag_rt_default(void);
 void stag_rt_set_argv(stag_rt_t *rt, int argc, char **argv);
 
+/* Block iteration callback (for diagnostics and testing). */
+typedef void (*stag_block_visit_fn)(void *block, void *userdata);
+
 /* GC & Heap */
 void stag_rt_set_gc_config(stag_rt_t *rt, size_t space_overhead, size_t min_words);
 void *stag_rt_gc_alloc(stag_rt_t *rt, uint64_t header);
 void stag_rt_gc_collect(stag_rt_t *rt);
 const char *stag_rt_gc_check_invariants(stag_rt_t *rt);
 stag_gc_stats_t stag_rt_gc_stats(const stag_rt_t *rt);
+size_t stag_rt_gc_mark_stack_capacity(const stag_rt_t *rt);
 
 void *stag_rt_heap_block_start(const stag_rt_t *rt, const void *addr);
 bool stag_rt_heap_owns(const stag_rt_t *rt, const void *addr);
 uint64_t stag_rt_heap_live_words(const stag_rt_t *rt);
 uint64_t stag_rt_heap_live_blocks(const stag_rt_t *rt);
 bool stag_rt_heap_is_live(const stag_rt_t *rt, const void *block);
+void stag_rt_heap_iter(const stag_rt_t *rt, stag_block_visit_fn fn, void *userdata);
 
 /* Handle finalizer */
 void stag_rt_set_handle_finalizer(stag_rt_t *rt,
                                   stag_handle_finalizer_fn fn,
                                   void *userdata);
 
-/* Static / Immortal data (matching lib/runtime/src/static_data.ml & gc.ml).
+/* Static / Immortal data.
  * Blocks have STAG_COLOR_IMMORTAL, are never traced or freed by GC, and are
  * freed on stag_rt_destroy. Scanned static blocks must not point into the heap
  * or data stack; Bytes static blocks may store mutable globals whose pointer
@@ -227,15 +232,19 @@ void stag_rt_set_handle_finalizer(stag_rt_t *rt,
  * or stag_empty_bytes (shared atoms not owned by any single instance). */
 void *stag_rt_static_alloc(stag_rt_t *rt, uint64_t header);
 bool stag_rt_static_owns(const stag_rt_t *rt, const void *addr);
+void stag_rt_static_iter(const stag_rt_t *rt, stag_block_visit_fn fn, void *userdata);
 
 /* Data Stack (LIFO Regions) */
 stag_region_mark_t stag_rt_region_enter(stag_rt_t *rt);
 void stag_rt_region_exit(stag_rt_t *rt, stag_region_mark_t mark);
+bool stag_rt_region_mark_is_live(const stag_rt_t *rt, stag_region_mark_t mark);
 void *stag_rt_region_alloc(stag_rt_t *rt, uint64_t header);
 bool stag_rt_data_stack_contains(const stag_rt_t *rt, const void *addr);
 bool stag_rt_data_stack_live_contains(const stag_rt_t *rt, const void *addr);
 void stag_rt_clear_dead_region_ptrs(const stag_rt_t *rt, void **slots, size_t count);
 size_t stag_rt_data_stack_depth(const stag_rt_t *rt);
+size_t stag_rt_data_stack_segment_count(const stag_rt_t *rt);
+void stag_rt_data_stack_iter(const stag_rt_t *rt, stag_block_visit_fn fn, void *userdata);
 
 /* Shadow Stack */
 void **stag_rt_shadow_push(stag_rt_t *rt, size_t n_slots);
@@ -243,6 +252,7 @@ void stag_rt_shadow_pop(stag_rt_t *rt, size_t n_slots);
 void stag_rt_shadow_pop_frame(stag_rt_t *rt);
 size_t stag_rt_shadow_depth(const stag_rt_t *rt);
 size_t stag_rt_shadow_slot_count(const stag_rt_t *rt);
+size_t stag_rt_shadow_top_slots(const stag_rt_t *rt);
 void *stag_rt_shadow_get(const stag_rt_t *rt, size_t abs_index);
 void stag_rt_shadow_set(stag_rt_t *rt, size_t abs_index, void *ptr);
 

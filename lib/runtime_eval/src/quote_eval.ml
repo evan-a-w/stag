@@ -236,12 +236,12 @@ let eval_quote
       ~f:(fun acc (cap : Compiled.Quote_capture.t) ->
         Map.set acc ~key:cap.ident ~data:cap)
   in
-  let shadow = Runtime_state.shadow_stack state in
+  let rt = Runtime_state.rt state in
   let pushed_roots = ref 0 in
   let root_addr addr =
     if not (Addr.is_non_pointer addr)
     then (
-      let slot = Shadow_stack.push_frame shadow ~slots:1 in
+      let slot = Rt.shadow_push rt ~slots:1 in
       incr pushed_roots;
       Memory.store_addr slot addr)
   in
@@ -399,7 +399,7 @@ let eval_quote
     | Splice { code = _; subs } when depth = 1 ->
       let idx = !splice_idx in
       incr splice_idx;
-      let slot = Shadow_stack.push_frame shadow ~slots:1 in
+      let slot = Rt.shadow_push rt ~slots:1 in
       incr pushed_roots;
       let%bind () = eval_splice idx ~dst_p:slot in
       let code_addr = Memory.load_addr slot in
@@ -439,7 +439,7 @@ let eval_quote
   Exn.protect
     ~finally:(fun () ->
       for _ = 1 to !pushed_roots do
-        Shadow_stack.pop_frame shadow
+        Rt.shadow_pop_frame rt
       done)
     ~f:(fun () ->
       let%map built = build ~depth:1 body in

@@ -3,14 +3,14 @@ open Type_layout_util
 module Addr = Memory.Addr
 
 let live_ptrs state (ptrs : Addr.t array) : Addr.t array =
-  let data_stack = Runtime_state.data_stack state in
+  let rt = Runtime_state.rt state in
   let n = Array.length ptrs in
   let mutable count = 0 in
   for i = 0 to n - 1 do
     let a = ptrs.(i) in
     if not (Addr.is_non_pointer a)
     then (
-      if Data_stack.contains data_stack a
+      if Rt.data_stack_contains rt a
       then
         raise_s
           [%message

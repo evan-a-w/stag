@@ -1,8 +1,12 @@
 open! Import
 
-(** Pluggable [Root_source.t] ([~holds_locals:false]) for exported rooted
+(** C-backed extra root table ([holds_locals = false]) for exported rooted
     [Value.t]s. Deferred unregistrations can be enqueued safely from OCaml GC
-    finalisers without touching [Stag_runtime]. *)
+    finalisers without touching [Stag_runtime.Rt].
+
+    Assumes exclusive ownership of [Rt.t]'s extra root slots ([Rt.root_slot_*]):
+    no other caller may push, pop, or mutate extra root slots on the same [Rt.t]
+    while a [Root_table.t] is live. *)
 
 module Id : sig
   type t [@@deriving equal, sexp_of]
@@ -10,9 +14,9 @@ end
 
 type t
 
-val create : unit -> t
+val create : Rt.t -> t
 
-(** Frees off-heap root storage. Using [t] afterwards raises. *)
+(** Pops all remaining root slots from [Rt.t]. Using [t] afterwards raises. *)
 val destroy : t -> unit
 
 val register : t -> Memory.Addr.t array -> Id.t
@@ -21,13 +25,11 @@ val register : t -> Memory.Addr.t array -> Id.t
 val unregister : t -> Id.t -> unit
 
 (** Safe to call from an OCaml [Gc.finalise] callback without touching
-    [Stag_runtime]. Applied on the next [drain_deferred]. *)
+    [Stag_runtime.Rt]. Applied on the next [drain_deferred]. *)
 val defer_unregister : t -> Id.t -> unit
 
 val drain_deferred : t -> unit
-
-(** [Root_source.iter] on the returned source must not run concurrently with
-    [register] or [unregister]. *)
-val root_source : t -> Root_source.t
-
 val live_count : t -> int
+
+(** Iterates over every currently rooted pointer word. *)
+val iter : t -> f:(Memory.Addr.t -> unit) @ local -> unit

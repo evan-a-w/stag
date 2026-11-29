@@ -18,7 +18,7 @@
 #define PT_INITIAL_BITS      4U
 
 /* =========================================================================
- * Empty Immortal Atoms (matching Static_data.empty / empty_bytes)
+ * Empty Immortal Atoms (exposed as Rt.empty_block / Rt.empty_bytes)
  * Stored as 2-element uint64_t arrays so accessing header at index -1 from
  * &atom[1] stays strictly within the same C11 array object.
  * ========================================================================= */
@@ -85,7 +85,6 @@ static void *xcalloc(size_t n, size_t size) {
 
 /* =========================================================================
  * Page Table (open addressing with backward-shift deletion)
- * Matches lib/runtime/src/page_table.ml.
  * ========================================================================= */
 
 static inline uint64_t pt_page_num(const void *addr) {
@@ -201,7 +200,7 @@ static inline void *pt_find(const stag_page_table_t *pt, const void *addr) {
 }
 
 /* =========================================================================
- * Heap Structures (matching lib/runtime/src/heap.ml)
+ * Heap Structures
  * ========================================================================= */
 
 typedef struct {
@@ -704,8 +703,17 @@ void stag_heap_iter_rt(const stag_rt_t *rt, stag_block_iter_fn fn, void *ctx) {
   }
 }
 
+void stag_rt_heap_iter(const stag_rt_t *rt,
+                       stag_block_visit_fn fn,
+                       void *userdata) {
+  if (rt == NULL || !rt->initialized || fn == NULL) {
+    return;
+  }
+  stag_heap_iter_rt(rt, fn, userdata);
+}
+
 /* =========================================================================
- * Static / Immortal Data (matching lib/runtime/src/static_data.ml)
+ * Static / Immortal Data
  * ========================================================================= */
 
 void stag_static_init_rt(stag_rt_t *rt) {
@@ -819,6 +827,53 @@ bool stag_static_is_block_base_rt(const stag_rt_t *rt, const void *addr) {
     return false;
   }
   return false;
+}
+
+void stag_rt_static_iter(const stag_rt_t *rt,
+                         stag_block_visit_fn fn,
+                         void *userdata) {
+  if (rt == NULL || !rt->initialized || fn == NULL) {
+    return;
+  }
+  size_t count = 0;
+  for (const stag_static_seg_t *seg = rt->static_data.segments;
+       seg != NULL;
+       seg = seg->next) {
+    count++;
+  }
+  if (count == 0U) {
+    return;
+  }
+  const stag_static_seg_t *stack_buf[32];
+  const stag_static_seg_t **segs = stack_buf;
+  if (count > 32U) {
+    if (count > SIZE_MAX / sizeof(const stag_static_seg_t *)) {
+      stag_rt_fatal("stag_rt_static_iter: too many segments");
+    }
+    segs = (const stag_static_seg_t **)xmalloc(
+        count * sizeof(const stag_static_seg_t *));
+  }
+  size_t idx = count;
+  for (const stag_static_seg_t *seg = rt->static_data.segments;
+       seg != NULL;
+       seg = seg->next) {
+    segs[--idx] = seg;
+  }
+  for (size_t i = 0; i < count; i++) {
+    const stag_static_seg_t *seg = segs[i];
+    size_t off = 0;
+    while (off < seg->used) {
+      void *block = seg->base + off + 8U;
+      uint64_t h = stag_header_load(block);
+      uint64_t size_words = stag_header_size_words(h);
+      size_t step = (size_t)((size_words + 1ULL) * 8ULL);
+      fn(block, userdata);
+      off += step;
+    }
+  }
+  if (segs != stack_buf) {
+    free(segs);
+  }
 }
 
 /* =========================================================================
