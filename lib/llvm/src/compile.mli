@@ -4,11 +4,13 @@ open! Import
     this module, never on textual `.ll` or `clang` directly. *)
 
 (** Renders [program] as textual LLVM IR (for [--emit-llvm] and diagnostics). *)
-val emit_llvm_ir : Core_ir.Program.t -> string Or_error.t
+val emit_llvm_ir : ?freestanding:bool -> Core_ir.Program.t -> string Or_error.t
 
 (** Compiles [program] to a native relocatable object file at [output]. *)
 val compile_to_object
   :  ?opt_level:Opt_level.t
+  -> ?freestanding:bool
+  -> ?emit_llvm:string
   -> Core_ir.Program.t
   -> output:string
   -> unit Or_error.t

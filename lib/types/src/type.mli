@@ -239,6 +239,8 @@ val of_ptr : ty -> (ty * Mode_arg.t) option
 
 val box_name : string
 val array_name : string
+val raw_ptr_name : string
+val raw_ptr : ty
 
 (** [ptr], [box] or [array]: a pointer, through which types may be recursive. *)
 val is_pointer_name : string -> bool

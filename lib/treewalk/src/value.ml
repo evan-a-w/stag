@@ -68,6 +68,7 @@ type t =
   | Tuple of t list
   | Array of t Array_buf.t
   | Ptr of t ref
+  | Raw_ptr of int64
   | Box of t
   | Construct of Typed.Constructor_ref.t * t list
   | Record of Typed.Record_type.t * t array
@@ -121,6 +122,7 @@ let to_prim : t -> Prim.Value.t or_null = function
   | Tuple _
   | Array _
   | Ptr _
+  | Raw_ptr _
   | Box _
   | Record _
   | Poly_record _
@@ -178,6 +180,7 @@ let sexp_of_t value =
         then Atom "<cycle>"
         else
           List [ Atom "Ptr"; sexp (depth + 1) (cell :: pointers) arrays !cell ]
+      | Raw_ptr addr -> List [ Atom "Raw_ptr"; Atom (sprintf "0x%Lx" addr) ]
       | Box value -> List [ Atom "Box"; sexp_of_t value ]
       | Construct ({ name; _ }, [ Box (Tuple [ _; _ ] as cell) ])
         when String.equal name (Prelude_path.canonical "Cons") ->
@@ -273,6 +276,7 @@ let to_string_hum ?max_length value =
         add "Ptr.make ";
         argument !cell;
         pointers := previous)
+    | Raw_ptr addr -> add (sprintf "<raw_ptr 0x%Lx>" addr)
     | Box value ->
       add "Box.make ";
       argument value

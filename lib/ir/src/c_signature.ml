@@ -7,6 +7,7 @@ module Arg = struct
     | Char
     | C_int of C_int.t
     | String
+    | Raw_ptr
   [@@deriving sexp_of, equal, compare, hash]
 end
 
@@ -17,6 +18,7 @@ module Result = struct
     | Char
     | Unit
     | C_int of C_int.t
+    | Raw_ptr
   [@@deriving sexp_of, equal, compare, hash]
 end
 
@@ -66,6 +68,8 @@ let of_type ty : (t, Problem.t) Core.Result.t =
       | None, Some "bool" -> Ok Result.Bool
       | None, Some "char" -> Ok Result.Char
       | None, Some "unit" -> Ok Result.Unit
+      | None, Some name when String.equal name Type.raw_ptr_name ->
+        Ok Result.Raw_ptr
       | None, Some ("string" | "ptr") -> Error (Problem.Pointer_result result)
       | None, _ -> Error (Problem.Result result)
     in
@@ -81,6 +85,8 @@ let of_type ty : (t, Problem.t) Core.Result.t =
            | None, Some "bool" -> Ok Bool
            | None, Some "char" -> Ok Char
            | None, Some "string" -> Ok String
+           | None, Some name when String.equal name Type.raw_ptr_name ->
+             Ok Raw_ptr
            | None, Some "ptr" -> Error (Pointer arg)
            | None, Some "unit" -> Error Unit_argument
            | None, _ -> Error (Argument arg))

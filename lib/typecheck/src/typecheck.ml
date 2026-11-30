@@ -367,6 +367,7 @@ and check_toplevel_in
   let fn =
     Function_type.create
       ~result:(if Toplevel_binding.is_mut toplevel then `Join else `Fresh)
+      ~c_export:(Option.is_some toplevel.export)
       t
       scope
       ~args:(List.map (Toplevel_binding.args toplevel) ~f:Source.Expr.binding)
@@ -376,7 +377,7 @@ and check_toplevel_in
       ~body:(Source.Expr.Syntax toplevel.expr)
       ~loc:toplevel.expr.loc
   in
-  let { Function_type.args; res_ty; ty; _ } = fn in
+  let { Function_type.args; res_ty; ty; export_c_ints; _ } = fn in
   match toplevel.state with
   | In_progress _ | Done _ ->
     (* Checked while elaborating its annotations, through a type splice that
@@ -409,6 +410,7 @@ and check_toplevel_in
          ; partials = []
          ; recursive = false
          ; sites
+         ; export_c_ints
          });
     let body =
       match
@@ -3113,7 +3115,7 @@ let declare
   (toplevel : Syntax.Toplevel.t)
   ~generated_by
   =
-  let toplevel, _ = Syntax.Toplevel.unattributed toplevel in
+  let toplevel, attrs = Syntax.Toplevel.unattributed toplevel in
   let generated =
     Option.map generated_by ~f:(fun splice -> Generated.create splice toplevel)
   in
@@ -3124,8 +3126,67 @@ let declare
        | None -> error
        | Some generated -> Generated.wrap_error generated error)
   in
+  let export_attrs =
+    List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
+      if String.equal attr.name.txt "export"
+      then Option.map attr.payload ~f:(fun payload -> attr.name.loc, payload)
+      else None)
+  in
+  let export =
+    match export_attrs, toplevel.txt with
+    | [], _ -> None
+    | (_, sym) :: rest, (Let (_, _ :: _, _, _) | Let_nonrec (_, _ :: _, _, _))
+      ->
+      List.iter rest ~f:(fun (attr_loc, extra) ->
+        Program_env.report
+          program
+          (wrap_error
+             (Typecheck_error.create
+                ~loc:attr_loc
+                (Invalid_export
+                   { symbol = extra.txt
+                   ; reason =
+                       "a binding can have at most one [@@export] attribute"
+                   }))));
+      (match Hashtbl.find program.exports sym.txt with
+       | Some first_loc ->
+         Program_env.report
+           program
+           (wrap_error
+              (Typecheck_error.create
+                 ~loc:sym.loc
+                 (Duplicate_export { symbol = sym.txt; first_loc })));
+         None
+       | None ->
+         (match Hashtbl.find program.externals sym.txt with
+          | Some other_loc ->
+            Program_env.report
+              program
+              (wrap_error
+                 (Typecheck_error.create
+                    ~loc:sym.loc
+                    (Export_external_collision { symbol = sym.txt; other_loc })));
+            None
+          | None ->
+            Hashtbl.set program.exports ~key:sym.txt ~data:sym.loc;
+            Some sym))
+    | (attr_loc, sym) :: _, _ ->
+      Program_env.report
+        program
+        (wrap_error
+           (Typecheck_error.create
+              ~loc:attr_loc
+              (Invalid_export
+                 { symbol = sym.txt
+                 ; reason =
+                     "only toplevel function bindings (`let f x = ...`) can be \
+                      exported"
+                 })));
+      None
+  in
   let add_toplevel
     ?(nonrec_ = false)
+    ?(export = None)
     (kind : Toplevel_binding.Kind.t)
     (name : Syntax.Name.t)
     annot
@@ -3148,6 +3209,7 @@ let declare
            ~annot:annot.Syntax.Annot.ty
            ~mode:annot.mode
            ~expr
+           ~export
            ~generated)
     in
     if not in_prelude then ignore (force toplevel : Toplevel_binding.t);
@@ -3199,9 +3261,20 @@ let declare
       | Let_nonrec _ -> true
       | _ -> false
     in
-    add_toplevel ~nonrec_ kind name annot expr
+    add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
   | External { name; ty; symbol }, _ ->
+    (match Hashtbl.find program.exports symbol.txt with
+     | Some other_loc ->
+       Program_env.report
+         program
+         (wrap_error
+            (Typecheck_error.create
+               ~loc:symbol.loc
+               (Export_external_collision { symbol = symbol.txt; other_loc })))
+     | None -> ());
+    if not (Hashtbl.mem program.externals symbol.txt)
+    then Hashtbl.set program.externals ~key:symbol.txt ~data:symbol.loc;
     let at_compile_time =
       Compile_time_c_calls.policy
         program.compile_time_c_calls

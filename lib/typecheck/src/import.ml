@@ -32,6 +32,7 @@ module Decl_paths = Stag_syntax.Decl_paths
 module Relocate = Stag_syntax.Relocate
 module Struct_quote = Stag_syntax.Struct_quote
 module Mode = Stag_mode
+module C_int = Stag_ir.C_int
 module C_signature = Stag_ir.C_signature
 module Compile_time_c_calls = Stag_ir.Compile_time_c_calls
 module Undo = Stag_mode.Private.Undo

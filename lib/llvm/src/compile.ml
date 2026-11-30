@@ -1,6 +1,8 @@
 open! Import
 
-let emit_llvm_ir = Emit.emit_text
+let emit_llvm_ir ?(freestanding = false) program =
+  Emit.emit_text ~freestanding program
+;;
 
 let embedded_rt_archive () =
   match List.Assoc.find Rt_archive.files ~equal:String.equal "libstag_rt.a" with
@@ -102,8 +104,24 @@ let common_clang_flags opt_level =
   ]
 ;;
 
-let compile_to_object ?(opt_level = Opt_level.O2) program ~output =
-  let%bind.Or_error ir = emit_llvm_ir program in
+let compile_to_object
+  ?(opt_level = Opt_level.O2)
+  ?(freestanding = false)
+  ?emit_llvm
+  program
+  ~output
+  =
+  let%bind.Or_error ir = emit_llvm_ir ~freestanding program in
+  let%bind.Or_error () =
+    match emit_llvm with
+    | None -> Ok ()
+    | Some path ->
+      (try
+         Out_channel.write_all path ~data:ir;
+         Ok ()
+       with
+       | Sys_error message -> Or_error.error_string message)
+  in
   with_temp_dir ~f:(fun dir ->
     let ll_path = Filename.concat dir "module.ll" in
     Out_channel.write_all ll_path ~data:ir;

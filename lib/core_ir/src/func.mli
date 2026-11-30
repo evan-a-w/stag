@@ -35,6 +35,7 @@ type t =
   ; scalar_slots : Scalar_slot_decl.t array
   ; shadow_slots : int
   ; exn_slots : int
+  ; export : (string * C_signature.t) option
   ; entry : Block_id.t
   ; blocks : Block.t array
   }

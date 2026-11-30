@@ -202,6 +202,427 @@ module Region_summary = struct
   ;;
 end
 
+module Const_scalar_eval = struct
+  module Reloc = struct
+    type t =
+      | Existing of Static_data.Word.t
+      | Alloc_zero_buf of int
+  end
+
+  module Cached = struct
+    type t =
+      { bytes : Bytes.t
+      ; relocs : Static_data.Word.t Int.Table.t
+      }
+  end
+
+  let write_u8 buf off n = Bytes.set buf off (Char.of_int_exn (n land 0xff))
+
+  let write_u16_le buf off n =
+    write_u8 buf off n;
+    write_u8 buf (off + 1) (n lsr 8)
+  ;;
+
+  let write_u32_le buf off n =
+    write_u8 buf off n;
+    write_u8 buf (off + 1) (n lsr 8);
+    write_u8 buf (off + 2) (n lsr 16);
+    write_u8 buf (off + 3) (n lsr 24)
+  ;;
+
+  let write_i64_le buf off (n : int64) =
+    for i = 0 to 7 do
+      let byte =
+        Int64.shift_right_logical n (i * 8)
+        |> Int64.bit_and 0xffL
+        |> Int64.to_int_exn
+      in
+      write_u8 buf (off + i) byte
+    done
+  ;;
+
+  let read_i64_le buf off : int64 =
+    let acc = ref 0L in
+    for i = 7 downto 0 do
+      let byte = Char.to_int (Bytes.get buf (off + i)) |> Int64.of_int in
+      acc := Int64.bit_or (Int64.shift_left !acc 8) byte
+    done;
+    !acc
+  ;;
+
+  let rec eval_i64_expr ~eval_lower ~visiting (e : Compiled.Expr.t)
+    : int64 option
+    =
+    let go = eval_i64_expr ~eval_lower ~visiting in
+    match e with
+    | Lit (Int n) -> Some (Int64.of_int n)
+    | Exclave inner -> go inner
+    | Global { id; _ } ->
+      if Hash_set.mem visiting id
+      then None
+      else (
+        let g = Eval_lower.global eval_lower id in
+        match g.kind with
+        | Value { init; mutable_ = false; _ } when Layout.ptr_words g.layout = 0
+          ->
+          Hash_set.add visiting id;
+          let res = go init in
+          Hash_set.remove visiting id;
+          res
+        | _ -> None)
+    | Prim_op { op; args; _ } ->
+      (match op, args with
+       | Int_neg, [| a |] -> Option.map (go a) ~f:Int64.neg
+       | Int_bnot, [| a |] -> Option.map (go a) ~f:Int64.bit_not
+       | Int_add, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.( + )
+       | Int_sub, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.( - )
+       | Int_mul, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.( * )
+       | Int_band, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.bit_and
+       | Int_bor, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.bit_or
+       | Int_bxor, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.bit_xor
+       | Int_compare, [| a; b |] ->
+         Option.map2 (go a) (go b) ~f:(fun a b ->
+           let c = Int64.compare a b in
+           if c < 0 then -1L else if c > 0 then 1L else 0L)
+       | Char_code, [| Lit (Char c) |] -> Some (Int64.of_int (Char.to_int c))
+       | _ -> None)
+    | Intrinsic_call { intrinsic; args; _ } ->
+      (match intrinsic, args with
+       | Assume_global, [| a |]
+       | Raw_ptr_of_int, [| a |]
+       | Raw_ptr_to_int, [| a |] -> go a
+       | Int_lsl, [| a; b |] ->
+         Option.bind (go a) ~f:(fun a ->
+           Option.bind (go b) ~f:(fun b ->
+             if Int64.(b >= 0L && b < 64L)
+             then Some (Int64.shift_left a (Int64.to_int_trunc b))
+             else None))
+       | Int_lsr, [| a; b |] ->
+         Option.bind (go a) ~f:(fun a ->
+           Option.bind (go b) ~f:(fun b ->
+             if Int64.(b >= 0L && b < 64L)
+             then Some (Int64.shift_right_logical a (Int64.to_int_trunc b))
+             else None))
+       | Int_asr, [| a; b |] ->
+         Option.bind (go a) ~f:(fun a ->
+           Option.bind (go b) ~f:(fun b ->
+             if Int64.(b >= 0L && b < 64L)
+             then Some (Int64.shift_right a (Int64.to_int_trunc b))
+             else None))
+       | Int_udiv, [| a; b |] ->
+         Option.bind (go a) ~f:(fun a ->
+           Option.bind (go b) ~f:(fun b ->
+             if Int64.(b <> 0L)
+             then Some (Stdlib.Int64.unsigned_div a b)
+             else None))
+       | Int_urem, [| a; b |] ->
+         Option.bind (go a) ~f:(fun a ->
+           Option.bind (go b) ~f:(fun b ->
+             if Int64.(b <> 0L)
+             then Some (Stdlib.Int64.unsigned_rem a b)
+             else None))
+       | Int_sdiv, [| a; b |] ->
+         Option.bind (go a) ~f:(fun a ->
+           Option.bind (go b) ~f:(fun b ->
+             if Int64.(b <> 0L) && not Int64.(a = min_value && b = -1L)
+             then Some (Int64.( / ) a b)
+             else None))
+       | Int_srem, [| a; b |] ->
+         Option.bind (go a) ~f:(fun a ->
+           Option.bind (go b) ~f:(fun b ->
+             if Int64.(b <> 0L) && not Int64.(a = min_value && b = -1L)
+             then Some (Int64.rem a b)
+             else None))
+       | Raw_ptr_add, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.( + )
+       | Raw_ptr_sub, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.( - )
+       | _ -> None)
+    | _ -> None
+  ;;
+
+  let eval_const_int ~eval_lower e =
+    let visiting = Compiled.Global_id.Hash_set.create () in
+    Option.bind (eval_i64_expr ~eval_lower ~visiting e) ~f:Int64.to_int
+  ;;
+
+  let rec eval_bool_expr ~eval_lower ~visiting (e : Compiled.Expr.t)
+    : bool option
+    =
+    let go_i = eval_i64_expr ~eval_lower ~visiting in
+    let go_b = eval_bool_expr ~eval_lower ~visiting in
+    match e with
+    | Lit (Bool b) -> Some b
+    | Exclave inner -> go_b inner
+    | Global { id; _ } ->
+      if Hash_set.mem visiting id
+      then None
+      else (
+        let g = Eval_lower.global eval_lower id in
+        match g.kind with
+        | Value { init; mutable_ = false; _ } when Layout.ptr_words g.layout = 0
+          ->
+          Hash_set.add visiting id;
+          let res = go_b init in
+          Hash_set.remove visiting id;
+          res
+        | _ -> None)
+    | Prim_op { op; args; _ } ->
+      let ucmp a b =
+        Int64.compare
+          (Int64.bit_xor a Int64.min_value)
+          (Int64.bit_xor b Int64.min_value)
+      in
+      (match op, args with
+       | Bool_not, [| a |] -> Option.map (go_b a) ~f:not
+       | Bool_equal, [| a; b |] -> Option.map2 (go_b a) (go_b b) ~f:Bool.equal
+       | Int_equal, [| a; b |] -> Option.map2 (go_i a) (go_i b) ~f:Int64.equal
+       | Int_lt, [| a; b |] -> Option.map2 (go_i a) (go_i b) ~f:Int64.( < )
+       | Int_le, [| a; b |] -> Option.map2 (go_i a) (go_i b) ~f:Int64.( <= )
+       | Int_gt, [| a; b |] -> Option.map2 (go_i a) (go_i b) ~f:Int64.( > )
+       | Int_ge, [| a; b |] -> Option.map2 (go_i a) (go_i b) ~f:Int64.( >= )
+       | Int_ult, [| a; b |] ->
+         Option.map2 (go_i a) (go_i b) ~f:(fun a b -> ucmp a b < 0)
+       | Int_ule, [| a; b |] ->
+         Option.map2 (go_i a) (go_i b) ~f:(fun a b -> ucmp a b <= 0)
+       | Int_ugt, [| a; b |] ->
+         Option.map2 (go_i a) (go_i b) ~f:(fun a b -> ucmp a b > 0)
+       | Int_uge, [| a; b |] ->
+         Option.map2 (go_i a) (go_i b) ~f:(fun a b -> ucmp a b >= 0)
+       | Char_equal, [| Lit (Char a); Lit (Char b) |] -> Some (Char.equal a b)
+       | _ -> None)
+    | Intrinsic_call { intrinsic; args; _ } ->
+      let ucmp a b =
+        Int64.compare
+          (Int64.bit_xor a Int64.min_value)
+          (Int64.bit_xor b Int64.min_value)
+      in
+      (match intrinsic, args with
+       | Assume_global, [| a |] -> go_b a
+       | Raw_ptr_is_null, [| a |] ->
+         Option.map (go_i a) ~f:(fun v -> Int64.equal v 0L)
+       | Raw_ptr_equal, [| a; b |] ->
+         Option.map2 (go_i a) (go_i b) ~f:Int64.equal
+       | Raw_ptr_lt, [| a; b |] ->
+         Option.map2 (go_i a) (go_i b) ~f:(fun a b -> ucmp a b < 0)
+       | Raw_ptr_le, [| a; b |] ->
+         Option.map2 (go_i a) (go_i b) ~f:(fun a b -> ucmp a b <= 0)
+       | _ -> None)
+    | _ -> None
+  ;;
+
+  let rec eval_into
+    ~(prog : Prog_ctx.t)
+    ~(cache : Cached.t option Compiled.Global_id.Table.t)
+    ~(visiting : Compiled.Global_id.Hash_set.t)
+    ~buf
+    ~relocs
+    ~offset
+    ~layout
+    (e : Compiled.Expr.t)
+    : bool
+    =
+    if Layout.ptr_words layout <> 0
+    then false
+    else (
+      let eval_lower = prog.eval_lower in
+      match e with
+      | Lit Unit -> true
+      | Lit (Int n) ->
+        write_i64_le buf offset (Int64.of_int n);
+        true
+      | Lit (Bool b) ->
+        write_u8 buf offset (if b then 1 else 0);
+        true
+      | Lit (Char c) ->
+        write_u8 buf offset (Char.to_int c);
+        true
+      | Exclave inner ->
+        eval_into ~prog ~cache ~visiting ~buf ~relocs ~offset ~layout inner
+      | Intrinsic_call { intrinsic = Assume_global; args = [| inner |]; _ } ->
+        eval_into ~prog ~cache ~visiting ~buf ~relocs ~offset ~layout inner
+      | Intrinsic_call
+          { intrinsic = Raw_ptr_static_buf; args = [| size_e |]; _ } ->
+        if offset % 8 <> 0
+        then false
+        else (
+          match eval_i64_expr ~eval_lower ~visiting size_e with
+          | Some n when Int64.(n >= 0L) ->
+            (match Int64.to_int n with
+             | Some len ->
+               Hashtbl.set
+                 relocs
+                 ~key:(offset / 8)
+                 ~data:(Reloc.Alloc_zero_buf len);
+               true
+             | None -> false)
+          | _ -> false)
+      | Global { id; _ } ->
+        (match eval_immutable_global ~prog ~cache ~visiting id with
+         | None -> false
+         | Some { Cached.bytes = g_bytes; relocs = g_relocs } ->
+           let sb = Layout.scalar_bytes layout in
+           if sb > 0
+           then (
+             Bytes.blit ~src:g_bytes ~src_pos:0 ~dst:buf ~dst_pos:offset ~len:sb;
+             if (not (Hashtbl.is_empty g_relocs)) && offset % 8 <> 0
+             then false
+             else (
+               Hashtbl.iteri g_relocs ~f:(fun ~key:w_idx ~data:word ->
+                 Hashtbl.set
+                   relocs
+                   ~key:((offset / 8) + w_idx)
+                   ~data:(Reloc.Existing word));
+               true))
+           else true)
+      | Tuple items | Record items ->
+        Array.for_all items ~f:(fun ((place : Layout.Place.t), sub) ->
+          eval_into
+            ~prog
+            ~cache
+            ~visiting
+            ~buf
+            ~relocs
+            ~offset:(offset + place.scalar_offset)
+            ~layout:place.layout
+            sub)
+      | Construct { case = _; write_plan; args } ->
+        let disc_ok =
+          match write_plan with
+          | None -> true
+          | Some { discriminant = None; _ } -> true
+          | Some { discriminant = Some (Ptr _, _); _ } -> false
+          | Some
+              { discriminant = Some (Scalar { scalar_offset; scalar }, v); _ }
+            ->
+            let off = offset + scalar_offset in
+            (match scalar with
+             | I8 ->
+               write_u8 buf off v;
+               true
+             | I16 ->
+               write_u16_le buf off v;
+               true
+             | I32 ->
+               write_u32_le buf off v;
+               true
+             | I64 ->
+               write_i64_le buf off (Int64.of_int v);
+               true
+             | Code | F32 | F64 -> false)
+        in
+        disc_ok
+        && Array.for_all args ~f:(fun ((place : Layout.Place.t), _slot, sub) ->
+          eval_into
+            ~prog
+            ~cache
+            ~visiting
+            ~buf
+            ~relocs
+            ~offset:(offset + place.scalar_offset)
+            ~layout:place.layout
+            sub)
+      | Prim_op _ | Intrinsic_call _ ->
+        (match Layout.scalar_bytes layout with
+         | 8 ->
+           (match eval_i64_expr ~eval_lower ~visiting e with
+            | Some v ->
+              write_i64_le buf offset v;
+              true
+            | None -> false)
+         | 1 ->
+           (match eval_bool_expr ~eval_lower ~visiting e with
+            | Some b ->
+              write_u8 buf offset (if b then 1 else 0);
+              true
+            | None -> false)
+         | _ -> false)
+      | _ -> false)
+
+  and eval_and_commit ~prog ~cache ~visiting ~layout ~init =
+    if Layout.ptr_words layout <> 0
+    then None
+    else (
+      let sb = Layout.scalar_bytes layout in
+      let buf = Bytes.make (round_up_word sb) '\000' in
+      let relocs = Int.Table.create () in
+      if eval_into ~prog ~cache ~visiting ~buf ~relocs ~offset:0 ~layout init
+      then (
+        let committed = Int.Table.create () in
+        let entries =
+          Hashtbl.to_alist relocs
+          |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
+        in
+        List.iter entries ~f:(fun (w_idx, (reloc : Reloc.t)) ->
+          let word =
+            match reloc with
+            | Existing w -> w
+            | Alloc_zero_buf len ->
+              let sid =
+                Prog_ctx.add_static prog (Static_data.Kind.Zero_buf len)
+              in
+              Static_data.Word.Static_addr sid
+          in
+          Hashtbl.set committed ~key:w_idx ~data:word);
+        Some { Cached.bytes = buf; relocs = committed })
+      else None)
+
+  and eval_immutable_global ~prog ~cache ~visiting gid =
+    match Hashtbl.find cache gid with
+    | Some res -> res
+    | None ->
+      if Hash_set.mem visiting gid
+      then None
+      else (
+        let g = Eval_lower.global prog.eval_lower gid in
+        match g.kind with
+        | Value { init; mutable_ = false; _ } ->
+          Hash_set.add visiting gid;
+          let res =
+            eval_and_commit ~prog ~cache ~visiting ~layout:g.layout ~init
+          in
+          Hash_set.remove visiting gid;
+          Hashtbl.set cache ~key:gid ~data:res;
+          res
+        | _ -> None)
+  ;;
+
+  let init_of_cached ~scalar_bytes ({ bytes; relocs } : Cached.t)
+    : Global.Init.t
+    =
+    if scalar_bytes = 0
+    then Zero
+    else if Hashtbl.is_empty relocs
+    then (
+      let all_zero = ref true in
+      for i = 0 to scalar_bytes - 1 do
+        if Char.(Bytes.get bytes i <> '\000') then all_zero := false
+      done;
+      if !all_zero
+      then Zero
+      else Bytes (Bytes.To_string.sub bytes ~pos:0 ~len:scalar_bytes))
+    else (
+      let n_words = (scalar_bytes + 7) / 8 in
+      let words =
+        Array.init n_words ~f:(fun i ->
+          match Hashtbl.find relocs i with
+          | Some w -> w
+          | None -> Static_data.Word.Int64 (read_i64_le bytes (i * 8)))
+      in
+      Words words)
+  ;;
+
+  let try_eval_global ~prog ~cache (g : Compiled.Global.t) ~init ~mutable_ =
+    let visiting = Compiled.Global_id.Hash_set.create () in
+    let cached =
+      if mutable_
+      then eval_and_commit ~prog ~cache ~visiting ~layout:g.layout ~init
+      else eval_immutable_global ~prog ~cache ~visiting g.id
+    in
+    Option.map
+      cached
+      ~f:(init_of_cached ~scalar_bytes:(Layout.scalar_bytes g.layout))
+  ;;
+end
+
 let partial_payload_layout ~env_layout (arg_layouts : Layout.t array) =
   let fb = Frame_layout.Builder.create () in
   let env_slot = Frame_layout.Builder.alloc fb env_layout in
@@ -401,6 +822,245 @@ let lower_intrinsic_saturated
       ~elem_layout:info.elem_layout
       ~arr_p:args.(0).p
       ~dst_p
+  | Int_lsl | Int_lsr | Int_asr | Int_udiv | Int_urem | Int_sdiv | Int_srem ->
+    let op : Instr.Binop.t =
+      match intrinsic with
+      | Int_lsl -> Shl
+      | Int_lsr -> Lshr
+      | Int_asr -> Ashr
+      | Int_udiv -> Udiv
+      | Int_urem -> Urem
+      | Int_sdiv -> Sdiv
+      | Int_srem -> Srem
+      | _ -> assert false
+    in
+    let a = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let c = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let r = Builder.binop b I64 op a c in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64;
+    Ok ()
+  | Raw_ptr_of_int | Raw_ptr_to_int ->
+    let v = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:v I64;
+    Ok ()
+  | Raw_ptr_is_null ->
+    let v = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let r = Builder.icmp b Eq v (Builder.const_i64 b 0L) in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I8;
+    Ok ()
+  | Raw_ptr_equal ->
+    let a = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let c = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let r = Builder.icmp b Eq a c in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I8;
+    Ok ()
+  | Raw_ptr_lt ->
+    let a = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let c = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let r = Builder.icmp b Ult a c in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I8;
+    Ok ()
+  | Raw_ptr_le ->
+    let a = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let c = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let r = Builder.icmp b Ule a c in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I8;
+    Ok ()
+  | Raw_ptr_add ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let added = Builder.ptr_add b Raw base_p off in
+    let r = Builder.emit_val b I64 (Ptr_to_int added) in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64;
+    Ok ()
+  | Raw_ptr_sub ->
+    let a = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let c = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let r = Builder.binop b I64 Sub a c in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64;
+    Ok ()
+  | Raw_ptr_load_u8 ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    let v8 = Builder.load b ~ptr:addr ~offset:0 I8 in
+    let v64 = Builder.emit_val b I64 (Zext { value = v8; to_ = I64 }) in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:v64 I64;
+    Ok ()
+  | Raw_ptr_store_u8 ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let v64 = Builder.load b ~ptr:args.(2).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    let v8 = Builder.emit_val b I8 (Trunc { value = v64; to_ = I8 }) in
+    Builder.store b ~ptr:addr ~offset:0 ~value:v8 I8;
+    Ok ()
+  | Raw_ptr_load_u16 ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    let v16 = Builder.load b ~ptr:addr ~offset:0 I16 in
+    let v64 = Builder.emit_val b I64 (Zext { value = v16; to_ = I64 }) in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:v64 I64;
+    Ok ()
+  | Raw_ptr_store_u16 ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let v64 = Builder.load b ~ptr:args.(2).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    let v16 = Builder.emit_val b I16 (Trunc { value = v64; to_ = I16 }) in
+    Builder.store b ~ptr:addr ~offset:0 ~value:v16 I16;
+    Ok ()
+  | Raw_ptr_load_u32 ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    let v32 = Builder.load b ~ptr:addr ~offset:0 I32 in
+    let v64 = Builder.emit_val b I64 (Zext { value = v32; to_ = I64 }) in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:v64 I64;
+    Ok ()
+  | Raw_ptr_store_u32 ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let v64 = Builder.load b ~ptr:args.(2).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    let v32 = Builder.emit_val b I32 (Trunc { value = v64; to_ = I32 }) in
+    Builder.store b ~ptr:addr ~offset:0 ~value:v32 I32;
+    Ok ()
+  | Raw_ptr_load_i64 ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    let v64 = Builder.load b ~ptr:addr ~offset:0 I64 in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:v64 I64;
+    Ok ()
+  | Raw_ptr_store_i64 ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let v64 = Builder.load b ~ptr:args.(2).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    Builder.store b ~ptr:addr ~offset:0 ~value:v64 I64;
+    Ok ()
+  | Raw_ptr_load_ptr ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    let p = Builder.load b ~ptr:addr ~offset:0 (Ptr Raw) in
+    let v64 = Builder.emit_val b I64 (Ptr_to_int p) in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:v64 I64;
+    Ok ()
+  | Raw_ptr_store_ptr ->
+    let base_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let off = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let val_i = Builder.load b ~ptr:args.(2).s ~offset:0 I64 in
+    let base_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = base_i; addr_space = Raw })
+    in
+    let addr = Builder.ptr_add b Raw base_p off in
+    let val_p =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = val_i; addr_space = Raw })
+    in
+    Builder.store b ~ptr:addr ~offset:0 ~value:val_p (Ptr Raw);
+    Ok ()
+  | Raw_ptr_memcpy ->
+    let dst_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let src_i = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let n = Builder.load b ~ptr:args.(2).s ~offset:0 I64 in
+    let dst =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = dst_i; addr_space = Raw })
+    in
+    let src =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = src_i; addr_space = Raw })
+    in
+    Builder.emit_void b (Memcpy { dst; src; bytes = n });
+    Ok ()
+  | Raw_ptr_memzero ->
+    let dst_i = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let n = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let dst =
+      Builder.emit_val
+        b
+        (Ptr Raw)
+        (Int_to_ptr { value = dst_i; addr_space = Raw })
+    in
+    Builder.emit_void b (Memzero { dst; bytes = n });
+    Ok ()
+  | Raw_ptr_static_buf ->
+    Or_error.error_string
+      "Unsafe.Raw_ptr.static_buf must be called directly with a compile-time \
+       constant non-negative integer size"
 ;;
 
 let add_calling_conv_params b layout =
@@ -1005,9 +1665,28 @@ let lower_expr
         Ok ()
       | Global { id; loc = _ } ->
         (match Hashtbl.find_exn ctx.prog.eval_global_map id with
-         | Static_fn sid ->
+         | Static_fn (Some sid) ->
            let ptr = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
            Builder.store b ~ptr:dst_p ~offset:0 ~value:ptr (Ptr Gc);
+           Ok ()
+         | Static_fn None ->
+           Or_error.error_s
+             [%message
+               "Core_ir.Lower: function closure was elided in freestanding mode"
+                 (id : Compiled.Global_id.t)]
+         | Const_scalar { data_g; layout } ->
+           let src_s =
+             if Layout.scalar_bytes layout = 0
+             then Builder.null_ptr b Raw
+             else Builder.emit_val b (Ptr Raw) (Global_scalar_addr data_g)
+           in
+           Builder.copy_layout
+             b
+             layout
+             ~src_s
+             ~src_p:(Builder.null_ptr b Raw)
+             ~dst_s
+             ~dst_p;
            Ok ()
          | Value { data_g; state_g; init_fn; layout } ->
            ensure_global_initialized ctx ~state_g ~init_fn;
@@ -1342,6 +2021,33 @@ let lower_expr
             ~dst_s:blk_raw
             ~dst_p:blk_p;
           Ok ())
+      | Intrinsic_call
+          { intrinsic = Raw_ptr_static_buf; args = [| size_expr |]; loc; _ } ->
+        (match
+           Const_scalar_eval.eval_const_int
+             ~eval_lower:ctx.prog.eval_lower
+             size_expr
+         with
+         | Some n when n >= 0 ->
+           let sid =
+             Prog_ctx.add_static ctx.prog (Static_data.Kind.Zero_buf n)
+           in
+           let p = Builder.emit_val b (Ptr Raw) (Static_addr sid) in
+           let v = Builder.emit_val b I64 (Ptr_to_int p) in
+           Builder.store b ~ptr:dst_s ~offset:0 ~value:v I64;
+           Ok ()
+         | Some n ->
+           Or_error.error_s
+             [%message
+               "Unsafe.Raw_ptr.static_buf requires a non-negative byte count"
+                 ~loc:(Loc.to_string loc : string)
+                 (n : int)]
+         | None ->
+           Or_error.error_s
+             [%message
+               "Unsafe.Raw_ptr.static_buf requires a compile-time constant \
+                integer byte count"
+                 ~loc:(Loc.to_string loc : string)])
       | Intrinsic_call
           { intrinsic; args; arg_slots; array_info; placement; loc } ->
         let%bind () = lower_args args arg_slots in
@@ -1757,6 +2463,20 @@ let lower_expr
           | Static_fn _ ->
             Or_error.error_s
               [%message "Core_ir.Lower: cannot assign function global"]
+          | Const_scalar { data_g; layout } ->
+            let g_s =
+              if Layout.scalar_bytes layout = 0
+              then Builder.null_ptr b Raw
+              else Builder.emit_val b (Ptr Raw) (Global_scalar_addr data_g)
+            in
+            Builder.copy_layout
+              b
+              layout
+              ~src_s:(Fn_ctx.slot_s ctx value_slot)
+              ~src_p:(Builder.null_ptr b Raw)
+              ~dst_s:g_s
+              ~dst_p:(Builder.null_ptr b Raw);
+            Ok ()
           | Value { data_g; state_g; init_fn; layout } ->
             ensure_global_initialized ctx ~state_g ~init_fn;
             let g_s =
@@ -1909,12 +2629,15 @@ let lower_expr
         in
         let join_bb_ref = ref None in
         let match_failure () =
-          let cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
-          let ptr = Builder.emit_val b (Ptr Raw) (Static_addr cstr) in
-          Builder.emit_void
-            b
-            (Runtime_call { fn = Match_failure; args = [ ptr ] });
-          Builder.terminate b Unreachable
+          if ctx.prog.freestanding
+          then Builder.terminate b Unreachable
+          else (
+            let cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
+            let ptr = Builder.emit_val b (Ptr Raw) (Static_addr cstr) in
+            Builder.emit_void
+              b
+              (Runtime_call { fn = Match_failure; args = [ ptr ] });
+            Builder.terminate b Unreachable)
         in
         if Array.is_empty exception_cases
         then (
@@ -2082,6 +2805,7 @@ let lower_user_fn
   let info = Hashtbl.find_exn prog.eval_fn_map fn.id in
   let ret = Calling_conv.ret_ty fn.result_layout in
   let b = Builder.create ~id:info.direct_id ~name:fn.name ~ret in
+  Builder.set_export b fn.export;
   let env_params =
     if info.has_env
     then (
@@ -2637,10 +3361,12 @@ let collect_reachable
   ~(persistent_lift : Persistent_lift.t)
   ~root_globals
   ~(extra_units : (string * Compiled.Expr_unit.t) list)
-  : (Compiled.Fn.t list * Compiled.Global.t list) Or_error.t
+  : (Compiled.Fn.t list * Compiled.Global.t list * Compiled.Fn_id.Hash_set.t)
+      Or_error.t
   =
   let visited_fns = Compiled.Fn_id.Hash_set.create () in
   let visited_globals = Compiled.Global_id.Hash_set.create () in
+  let closure_used = Compiled.Fn_id.Hash_set.create () in
   let fn_queue = Queue.create () in
   let global_queue = Queue.create () in
   let mark_fn fid =
@@ -2649,18 +3375,22 @@ let collect_reachable
       Hash_set.add visited_fns fid;
       Queue.enqueue fn_queue fid)
   in
+  let mark_closure fid =
+    mark_fn fid;
+    Hash_set.add closure_used fid
+  in
   let mark_global gid =
     if not (Hash_set.mem visited_globals gid)
     then (
       Hash_set.add visited_globals gid;
       Queue.enqueue global_queue gid)
   in
-  let rec scan_expr (e : Compiled.Expr.t) =
+  let rec scan_expr ~current_fn (e : Compiled.Expr.t) =
+    let go = scan_expr ~current_fn in
     match e with
     | Lit _
     | Local _
     | Capture _
-    | Self_closure
     | Free_var _
     | Prim_val _
     | Intrinsic_val _
@@ -2668,68 +3398,88 @@ let collect_reachable
     | Type_val _
     | Expect _
     | Error _ -> ()
-    | Global { id; _ } -> mark_global id
-    | Make_closure { fn; _ } -> mark_fn fn
+    | Self_closure -> Option.iter current_fn ~f:mark_closure
+    | Global { id; _ } ->
+      mark_global id;
+      (match (Eval_lower.global eval_lower id).kind with
+       | Function fid -> mark_closure fid
+       | Value _ | Persistent _ -> ())
+    | Make_closure { fn; captures; _ } ->
+      mark_closure fn;
+      Array.iter captures ~f:(fun (cap : Compiled.Capture.t) ->
+        match cap.src with
+        | Self_closure -> Option.iter current_fn ~f:mark_closure
+        | Local _ | Outer_capture _ -> ())
     | Call_direct { fn; args; _ } ->
       mark_fn fn;
-      Array.iter args ~f:scan_expr
+      Array.iter args ~f:go
     | Call_indirect { fn; arg; _ } ->
-      scan_expr fn;
-      scan_expr arg
+      go fn;
+      go arg
     | Prim_op { args; _ }
     | Prim_call { args; _ }
     | Prim_partial { args; _ }
     | Intrinsic_call { args; _ }
     | Intrinsic_partial { args; _ }
-    | External_call { args; _ } -> Array.iter args ~f:scan_expr
-    | Ptr_make { value; _ } | Box_make { value; _ } -> scan_expr value
-    | Tuple items | Record items ->
-      Array.iter items ~f:(fun (_, sub) -> scan_expr sub)
-    | Array { items; _ } -> Array.iter items ~f:scan_expr
+    | External_call { args; _ } -> Array.iter args ~f:go
+    | Ptr_make { value; _ } | Box_make { value; _ } -> go value
+    | Tuple items | Record items -> Array.iter items ~f:(fun (_, sub) -> go sub)
+    | Array { items; _ } -> Array.iter items ~f:go
     | Array_index { arr; idx; _ } ->
-      scan_expr arr;
-      scan_expr idx
+      go arr;
+      go idx
     | Array_index_set { arr; idx; value; _ } ->
-      scan_expr arr;
-      scan_expr idx;
-      scan_expr value
+      go arr;
+      go idx;
+      go value
     | Record_update { base; updates; _ } ->
-      scan_expr base;
-      Array.iter updates ~f:(fun (_, sub) -> scan_expr sub)
+      go base;
+      Array.iter updates ~f:(fun (_, sub) -> go sub)
     | Poly_extend { added; base; _ } ->
-      Array.iter added ~f:(fun (_, _, sub) -> scan_expr sub);
-      scan_expr base
-    | Poly_restrict { base; _ } | Field { expr = base; _ } -> scan_expr base
+      Array.iter added ~f:(fun (_, _, sub) -> go sub);
+      go base
+    | Poly_restrict { base; _ } | Field { expr = base; _ } -> go base
     | Construct { args; _ } | Construct_exn { args; _ } ->
-      Array.iter args ~f:(fun (_, _, sub) -> scan_expr sub)
-    | Deref { ptr; _ } -> scan_expr ptr
+      Array.iter args ~f:(fun (_, _, sub) -> go sub)
+    | Deref { ptr; _ } -> go ptr
     | Store { ptr; value; _ } ->
-      scan_expr ptr;
-      scan_expr value
+      go ptr;
+      go value
     | Let { body; in_; _ }
     | Let_mut { body; in_; _ }
     | Let_mut_cell { body; in_; _ } ->
-      scan_expr body;
-      scan_expr in_
-    | Assign_local { value; _ } -> scan_expr value
+      go body;
+      go in_
+    | Assign_local { value; _ } -> go value
     | Assign_global { global; value; _ } ->
       mark_global global;
-      scan_expr value
+      go value
     | Seq { first; second; _ } ->
-      scan_expr first;
-      scan_expr second
-    | Region { body; _ } | Exclave body -> scan_expr body
+      go first;
+      go second
+    | Region { body; _ } | Exclave body -> go body
     | Match { scrutinee; cases; exception_cases; _ } ->
-      scan_expr scrutinee;
-      Array.iter cases ~f:(fun (c : Compiled.Match_case.t) -> scan_expr c.body);
+      go scrutinee;
+      Array.iter cases ~f:(fun (c : Compiled.Match_case.t) -> go c.body);
       Array.iter exception_cases ~f:(fun (c : Compiled.Match_case.t) ->
-        scan_expr c.body)
-    | Quote { splices; _ } ->
-      Array.iter splices ~f:(fun (sub, _) -> scan_expr sub)
+        go c.body)
+    | Quote { splices; captures; _ } ->
+      Array.iter splices ~f:(fun (sub, _) -> go sub);
+      let rec scan_captures caps =
+        Array.iter caps ~f:(fun (cap : Compiled.Quote_capture.t) ->
+          match cap.kind with
+          | Fn { fn_id; _ } -> mark_closure fn_id
+          | Value { src = Self_closure; _ } ->
+            Option.iter current_fn ~f:mark_closure
+          | Value _ | Persistent _ -> ()
+          | Generic_fn { captures; _ } | Generic_value { captures; _ } ->
+            scan_captures captures)
+      in
+      scan_captures captures
   in
   List.iter root_globals ~f:mark_global;
   List.iter extra_units ~f:(fun (_, (u : Compiled.Expr_unit.t)) ->
-    scan_expr u.body);
+    scan_expr ~current_fn:None u.body);
   let rec drain () =
     if Queue.is_empty fn_queue && Queue.is_empty global_queue
     then Ok ()
@@ -2746,14 +3496,14 @@ let collect_reachable
                 mark_fn fid;
                 Ok ()
               | Value { init; _ } ->
-                scan_expr init;
+                scan_expr ~current_fn:None init;
                 Ok ()
               | Persistent ident ->
                 Persistent_lift.collect_reachable_fns
                   persistent_lift
                   g
                   ~ident
-                  ~mark_fn
+                  ~mark_fn:mark_closure
             in
             drain_globals ()
         in
@@ -2762,7 +3512,7 @@ let collect_reachable
       while not (Queue.is_empty fn_queue) do
         let fid = Queue.dequeue_exn fn_queue in
         let fn = Eval_lower.fn eval_lower fid in
-        scan_expr fn.body
+        scan_expr ~current_fn:(Some fid) fn.body
       done;
       drain ())
   in
@@ -2777,12 +3527,23 @@ let collect_reachable
     |> List.sort ~compare:Compiled.Global_id.compare
     |> List.map ~f:(Eval_lower.global eval_lower)
   in
-  fns, globals
+  fns, globals, closure_used
+;;
+
+let dedup_idents idents =
+  let seen = Typed.Ident.Hash_set.create () in
+  List.filter idents ~f:(fun ident ->
+    if Hash_set.mem seen ident
+    then false
+    else (
+      Hash_set.add seen ident;
+      true))
 ;;
 
 let of_lower
   (eval_lower : Eval_lower.t)
   ?(state : Runtime_state.t option)
+  ?(freestanding = false)
   ~(toplevels : Typed.Ident.t list)
   ?(extra_exprs = [])
   ()
@@ -2792,8 +3553,14 @@ let of_lower
   Exn.protect
     ~finally:(fun () -> Persistent_lift.cleanup persistent_lift)
     ~f:(fun () ->
+      let exported = Eval_lower.exported_toplevels eval_lower in
+      let root_idents =
+        if freestanding
+        then if not (List.is_empty exported) then exported else toplevels
+        else dedup_idents (toplevels @ exported)
+      in
       let%bind toplevel_gids =
-        List.fold_result toplevels ~init:[] ~f:(fun acc ident ->
+        List.fold_result root_idents ~init:[] ~f:(fun acc ident ->
           let%map gid = Eval_lower.specialize_toplevel eval_lower ~ident () in
           gid :: acc)
         >>| List.rev
@@ -2804,9 +3571,9 @@ let of_lower
           (name, u) :: acc)
         >>| List.rev
       in
-      let prog = Prog_ctx.create eval_lower in
+      let prog = Prog_ctx.create ~freestanding eval_lower in
       let static_lift = Static_lift.create prog in
-      let%bind compiled_fns, compiled_globals =
+      let%bind compiled_fns, compiled_globals, closure_used =
         collect_reachable
           eval_lower
           ~persistent_lift
@@ -2819,12 +3586,17 @@ let of_lower
       List.iter compiled_fns ~f:(fun (fn : Compiled.Fn.t) ->
         let direct_id = Prog_ctx.reserve_fn_id prog in
         let arity = Array.length fn.params in
+        let emit_closure =
+          (not freestanding) || Hash_set.mem closure_used fn.id
+        in
         let apply_ids =
-          Array.init arity ~f:(fun _ -> Prog_ctx.reserve_fn_id prog)
+          if emit_closure
+          then Array.init arity ~f:(fun _ -> Prog_ctx.reserve_fn_id prog)
+          else [||]
         in
         let has_env = not (is_layout_empty fn.env_layout) in
         let static_closure =
-          if has_env
+          if (not emit_closure) || has_env
           then None
           else
             Some
@@ -2853,6 +3625,7 @@ let of_lower
             ; uses_caller_region
             });
       (* Reserve Core IR Globals and global init functions. *)
+      let const_global_cache = Compiled.Global_id.Table.create () in
       let%bind () =
         List.fold_result
           compiled_globals
@@ -2861,59 +3634,103 @@ let of_lower
             match g.kind with
             | Function fn_id ->
               let info = Hashtbl.find_exn prog.eval_fn_map fn_id in
-              let sid = Option.value_exn info.static_closure in
-              Hashtbl.set prog.eval_global_map ~key:g.id ~data:(Static_fn sid);
-              Ok ()
-            | Value { mutable_; _ } ->
-              let data_g =
-                Prog_ctx.add_global
-                  prog
-                  ~name:g.name
-                  ~scalar_bytes:(Layout.scalar_bytes g.layout)
-                  ~scalar_align:(Layout.scalar_align g.layout)
-                  ~ptr_words:(Layout.ptr_words g.layout)
-                  ~mutable_
-              in
-              let state_g =
-                Prog_ctx.add_global
-                  prog
-                  ~name:(sprintf "%s__init_state" g.name)
-                  ~scalar_bytes:1
-                  ~scalar_align:1
-                  ~ptr_words:0
-                  ~mutable_:true
-              in
-              let init_fn = Prog_ctx.reserve_fn_id prog in
               Hashtbl.set
                 prog.eval_global_map
                 ~key:g.id
-                ~data:(Value { data_g; state_g; init_fn; layout = g.layout });
+                ~data:(Static_fn info.static_closure);
               Ok ()
+            | Value { init; mutable_; _ } ->
+              (match
+                 Const_scalar_eval.try_eval_global
+                   ~prog
+                   ~cache:const_global_cache
+                   g
+                   ~init
+                   ~mutable_
+               with
+               | Some const_init ->
+                 let data_g =
+                   Prog_ctx.add_global_with_init
+                     prog
+                     ~init:const_init
+                     ~name:g.name
+                     ~scalar_bytes:(Layout.scalar_bytes g.layout)
+                     ~scalar_align:(Layout.scalar_align g.layout)
+                     ~ptr_words:0
+                     ~mutable_
+                 in
+                 Hashtbl.set
+                   prog.eval_global_map
+                   ~key:g.id
+                   ~data:(Const_scalar { data_g; layout = g.layout });
+                 Ok ()
+               | None ->
+                 if freestanding
+                 then
+                   Or_error.error_s
+                     [%message
+                       "Freestanding compilation failed: reachable toplevel \
+                        global requires runtime initialization"
+                         ~name:(g.name : string)]
+                 else (
+                   let data_g =
+                     Prog_ctx.add_global
+                       prog
+                       ~name:g.name
+                       ~scalar_bytes:(Layout.scalar_bytes g.layout)
+                       ~scalar_align:(Layout.scalar_align g.layout)
+                       ~ptr_words:(Layout.ptr_words g.layout)
+                       ~mutable_
+                   in
+                   let state_g =
+                     Prog_ctx.add_global
+                       prog
+                       ~name:(sprintf "%s__init_state" g.name)
+                       ~scalar_bytes:1
+                       ~scalar_align:1
+                       ~ptr_words:0
+                       ~mutable_:true
+                   in
+                   let init_fn = Prog_ctx.reserve_fn_id prog in
+                   Hashtbl.set
+                     prog.eval_global_map
+                     ~key:g.id
+                     ~data:
+                       (Value { data_g; state_g; init_fn; layout = g.layout });
+                   Ok ()))
             | Persistent _ ->
-              let data_g =
-                Prog_ctx.add_global
-                  prog
-                  ~name:g.name
-                  ~scalar_bytes:(Layout.scalar_bytes g.layout)
-                  ~scalar_align:(Layout.scalar_align g.layout)
-                  ~ptr_words:(Layout.ptr_words g.layout)
-                  ~mutable_:false
-              in
-              let state_g =
-                Prog_ctx.add_global
-                  prog
-                  ~name:(sprintf "%s__init_state" g.name)
-                  ~scalar_bytes:1
-                  ~scalar_align:1
-                  ~ptr_words:0
-                  ~mutable_:true
-              in
-              let init_fn = Prog_ctx.reserve_fn_id prog in
-              Hashtbl.set
-                prog.eval_global_map
-                ~key:g.id
-                ~data:(Value { data_g; state_g; init_fn; layout = g.layout });
-              Ok ())
+              if freestanding
+              then
+                Or_error.error_s
+                  [%message
+                    "Freestanding compilation failed: reachable persistent \
+                     global requires runtime initialization"
+                      ~name:(g.name : string)]
+              else (
+                let data_g =
+                  Prog_ctx.add_global
+                    prog
+                    ~name:g.name
+                    ~scalar_bytes:(Layout.scalar_bytes g.layout)
+                    ~scalar_align:(Layout.scalar_align g.layout)
+                    ~ptr_words:(Layout.ptr_words g.layout)
+                    ~mutable_:false
+                in
+                let state_g =
+                  Prog_ctx.add_global
+                    prog
+                    ~name:(sprintf "%s__init_state" g.name)
+                    ~scalar_bytes:1
+                    ~scalar_align:1
+                    ~ptr_words:0
+                    ~mutable_:true
+                in
+                let init_fn = Prog_ctx.reserve_fn_id prog in
+                Hashtbl.set
+                  prog.eval_global_map
+                  ~key:g.id
+                  ~data:(Value { data_g; state_g; init_fn; layout = g.layout });
+                Ok ()))
       in
       (* Pass 2: lower all user functions and their apply wrappers. *)
       let%bind () =
@@ -2944,6 +3761,7 @@ let of_lower
           ~f:(fun () (g : Compiled.Global.t) ->
             match g.kind, Hashtbl.find_exn prog.eval_global_map g.id with
             | Function _, Static_fn _ -> Ok ()
+            | Value _, Const_scalar _ -> Ok ()
             | ( Value { init; frame; _ }
               , Value { data_g; state_g; init_fn; layout = _ } ) ->
               lower_global_init
@@ -2979,21 +3797,24 @@ let of_lower
           fid :: acc)
         >>| List.rev
       in
-      let init_fns =
-        List.filter_map toplevel_gids ~f:(fun gid ->
-          match Hashtbl.find prog.eval_global_map gid with
-          | Some (Value { init_fn; _ }) -> Some init_fn
-          | Some (Static_fn _) | None -> None)
-      in
-      let entry_fn = Prog_ctx.reserve_fn_id prog in
-      let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
-      let entry_bb, _ = Builder.new_block b () in
-      Builder.switch_to b entry_bb;
-      List.iter init_fns ~f:(fun fid ->
-        Builder.emit_void b (Direct_call { callee = fid; args = [] }));
-      List.iter extra_fn_ids ~f:(fun fid ->
-        Builder.emit_void b (Direct_call { callee = fid; args = [] }));
-      Builder.terminate b (Return None);
-      Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb);
-      Prog_ctx.finalize_program prog ~init_fns ~entry_fn)
+      if freestanding
+      then Prog_ctx.finalize_program prog ~init_fns:[] ~entry_fn:None
+      else (
+        let init_fns =
+          List.filter_map toplevel_gids ~f:(fun gid ->
+            match Hashtbl.find prog.eval_global_map gid with
+            | Some (Value { init_fn; _ }) -> Some init_fn
+            | Some (Static_fn _ | Const_scalar _) | None -> None)
+        in
+        let entry_fn = Prog_ctx.reserve_fn_id prog in
+        let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
+        let entry_bb, _ = Builder.new_block b () in
+        Builder.switch_to b entry_bb;
+        List.iter init_fns ~f:(fun fid ->
+          Builder.emit_void b (Direct_call { callee = fid; args = [] }));
+        List.iter extra_fn_ids ~f:(fun fid ->
+          Builder.emit_void b (Direct_call { callee = fid; args = [] }));
+        Builder.terminate b (Return None);
+        Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb);
+        Prog_ctx.finalize_program prog ~init_fns ~entry_fn:(Some entry_fn)))
 ;;

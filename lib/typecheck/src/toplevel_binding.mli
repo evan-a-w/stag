@@ -38,6 +38,7 @@ module State : sig
         (** As [Typed.Toplevel.partials]. *)
         ; mutable recursive : bool
         ; sites : Allocation_sites.t
+        ; export_c_ints : (C_int.t option list * C_int.t option) option
         }
     | Done of
         { entry : Env.Entry.t
@@ -60,6 +61,7 @@ type t = private
   ; mode : Syntax.Mode_expr.t option
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
+  ; export : string Located.t option
   ; generated : Generated.t option
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
@@ -77,6 +79,7 @@ val create
   -> annot:Syntax.Type_expr.t option
   -> mode:Syntax.Mode_expr.t option
   -> expr:Syntax.Expr.t
+  -> export:string Located.t option
   -> generated:Generated.t option
   -> t
 

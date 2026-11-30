@@ -20,6 +20,48 @@ let raise = Intrinsic.raise
 (* Ends the program with [code], after flushing its output. *)
 let exit = Intrinsic.exit
 
+module Unsafe = struct
+  (* The caller vouches that the value outlives every region. *)
+  let assume_global = Intrinsic.assume_global
+
+  module Int = struct
+    let lsl = Intrinsic.int_lsl
+    let lsr = Intrinsic.int_lsr
+    let asr = Intrinsic.int_asr
+    let udiv = Intrinsic.int_udiv
+    let urem = Intrinsic.int_urem
+    let sdiv = Intrinsic.int_sdiv
+    let srem = Intrinsic.int_srem
+  end
+
+  module Raw_ptr = struct
+    type t
+
+    let of_int = Intrinsic.raw_ptr_of_int
+    let to_int = Intrinsic.raw_ptr_to_int
+    let null = Intrinsic.raw_ptr_of_int 0
+    let is_null = Intrinsic.raw_ptr_is_null
+    let equal = Intrinsic.raw_ptr_equal
+    let lt = Intrinsic.raw_ptr_lt
+    let le = Intrinsic.raw_ptr_le
+    let add = Intrinsic.raw_ptr_add
+    let sub = Intrinsic.raw_ptr_sub
+    let load_u8 = Intrinsic.raw_ptr_load_u8
+    let store_u8 = Intrinsic.raw_ptr_store_u8
+    let load_u16 = Intrinsic.raw_ptr_load_u16
+    let store_u16 = Intrinsic.raw_ptr_store_u16
+    let load_u32 = Intrinsic.raw_ptr_load_u32
+    let store_u32 = Intrinsic.raw_ptr_store_u32
+    let load_i64 = Intrinsic.raw_ptr_load_i64
+    let store_i64 = Intrinsic.raw_ptr_store_i64
+    let load_ptr = Intrinsic.raw_ptr_load_ptr
+    let store_ptr = Intrinsic.raw_ptr_store_ptr
+    let memcpy = Intrinsic.raw_ptr_memcpy
+    let memzero = Intrinsic.raw_ptr_memzero
+    let static_buf = Intrinsic.raw_ptr_static_buf
+  end
+end
+
 (* C's integer types, only meaningful in an [external]'s type: the C function
    takes or returns that type, and stag sees an [int], range checked. *)
 module C = struct
@@ -36,6 +78,7 @@ module C = struct
   type long
   type ulong
   type size_t
+  type ptr = Unsafe.Raw_ptr.t
 end
 
 module Ptr = struct
@@ -122,11 +165,6 @@ module Array = struct
       | false -> acc
     in
     loop 0 acc [@nontail]
-end
-
-module Unsafe = struct
-  (* The caller vouches that the value outlives every region. *)
-  let assume_global = Intrinsic.assume_global
 end
 
 module Stag = struct

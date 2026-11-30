@@ -11,6 +11,7 @@ end
 
 val with_temp_dir : f:(string -> 'a) -> 'a
 val lower_source_exn : string -> Core_ir.Program.t
+val run_process : dir:string -> prog:string -> args:string list -> Run_result.t
 val run_exe : ?argv:string list -> string -> Run_result.t
 
 val compile_and_run_program

@@ -156,6 +156,25 @@ module Attribute = struct
       (match Warning.Spec.of_string payload.txt with
        | Ok (_ : Warning.Spec.t) -> Ok ()
        | Error message -> Error (payload.loc, message))
+    | "export", Item, None ->
+      Error
+        ( name.loc
+        , sprintf "%s takes a C symbol name, as in `[@@export \"sym\"]`" written
+        )
+    | "export", Item, Some payload ->
+      if String.is_empty payload.txt || String.mem payload.txt '\000'
+      then
+        Error
+          ( payload.loc
+          , "`[@@export]` requires a non-empty C symbol name without NUL" )
+      else Ok ()
+    | "export", (Expr | Floating), _ ->
+      Error
+        ( name.loc
+        , sprintf
+            "%s: `export` is an item's attribute, as in `let f x = ... \
+             [@@export \"sym\"]`"
+            written )
     | _ ->
       Error
         ( name.loc

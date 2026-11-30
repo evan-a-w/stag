@@ -1742,6 +1742,7 @@ let pointer_free' t ~check root =
        | TVar ({ state = Unbound _; _ } as var) -> unknown_var var
        | TVar _ | TArrow _ | TCode _ -> false
        | TCon (("int" | "bool" | "char" | "unit"), []) -> true
+       | TCon (name, []) when String.equal name Type.raw_ptr_name -> true
        | TCon (name, _) when Type.is_pointer_name name -> false
        | TCon (name, args) ->
          (match Hashtbl.find t.types name with

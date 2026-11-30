@@ -126,6 +126,11 @@ let result_ : C_signature.Result.t -> result_ = function
           match to_int n with
           | Some n -> Value.Int n
           | None -> raise (Out_of_range (to_string n)) )
+  | Raw_ptr ->
+    Result_
+      ( Ctypes.(ptr void)
+      , fun p ->
+          Value.Raw_ptr (Int64.of_nativeint (Ctypes.raw_address_of_ptr p)) )
 ;;
 
 let arg ~index : C_signature.Arg.t -> arg = function
@@ -164,6 +169,13 @@ let arg ~index : C_signature.Arg.t -> arg = function
         | Int n when in_range n ~bits ~signed -> of_int n
         | Int value ->
           raise (Argument_out_of_range { index; value; c_int = kind })
+        | value -> bad_value value )
+  | Raw_ptr ->
+    Arg
+      ( Ctypes.(ptr void)
+      , function
+        | Raw_ptr addr ->
+          Ctypes.ptr_of_raw_address (Nativeint.of_int64_trunc addr)
         | value -> bad_value value )
 ;;
 

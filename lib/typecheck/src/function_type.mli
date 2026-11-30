@@ -24,6 +24,7 @@ type t =
   ; partial_modes : Mode.Var.t list
   (** Those of the closures of partial applications, of all but the last
       argument. *)
+  ; export_c_ints : (C_int.t option list * C_int.t option) option
   }
 
 val params : t -> (Typed.Ident.t * Type.ty) list
@@ -36,6 +37,7 @@ val params : t -> (Typed.Ident.t * Type.ty) list
 val create
   :  ?merge:bool
   -> ?result:[ `Fresh | `Join ]
+  -> ?c_export:bool
   -> Fresh.t
   -> Scope.t
   -> args:(Source.Binder.t * Syntax.Annot.t) list

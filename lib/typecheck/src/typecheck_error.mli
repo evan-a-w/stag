@@ -206,6 +206,20 @@ module Kind : sig
         } (** An [external] whose type has no C signature. *)
     | Invalid_external_symbol of string
     (** An [external]'s symbol is empty or contains a NUL character. *)
+    | Invalid_export of
+        { symbol : string
+        ; reason : string
+        } (** An invalid [[@@export "sym"]] attribute. *)
+    | Duplicate_export of
+        { symbol : string
+        ; first_loc : Loc.t
+        } (** Two toplevels exported with the same C symbol name. *)
+    | Export_external_collision of
+        { symbol : string
+        ; other_loc : Loc.t
+        }
+    (** A C symbol name is both declared [external] and exported with
+        [[@@export]]. *)
     | Spliced_code_assigns_immutable of string
     (** Code spliced where the variable it assigns is not mutable. *)
     | Type_splice_failed of Error.t

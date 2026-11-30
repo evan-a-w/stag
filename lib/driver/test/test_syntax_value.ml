@@ -33,6 +33,43 @@ let%expect_test "the prelude's signature" =
     exception Sys_error of string
     val raise : exn -> 'a
     val exit : int -> 'a
+    module Unsafe : sig
+      val assume_global : 'a @ local -> 'a
+      module Int : sig
+        val lsl : int -> int -> int
+        val lsr : int -> int -> int
+        val asr : int -> int -> int
+        val udiv : int -> int -> int
+        val urem : int -> int -> int
+        val sdiv : int -> int -> int
+        val srem : int -> int -> int
+      end
+      module Raw_ptr : sig
+        type t
+        val of_int : int -> t
+        val to_int : t -> int
+        val null : t
+        val is_null : t -> bool
+        val equal : t -> t -> bool
+        val lt : t -> t -> bool
+        val le : t -> t -> bool
+        val add : t -> int -> t
+        val sub : t -> t -> int
+        val load_u8 : t -> int -> int
+        val store_u8 : t -> int -> int -> unit
+        val load_u16 : t -> int -> int
+        val store_u16 : t -> int -> int -> unit
+        val load_u32 : t -> int -> int
+        val store_u32 : t -> int -> int -> unit
+        val load_i64 : t -> int -> int
+        val store_i64 : t -> int -> int -> unit
+        val load_ptr : t -> int -> t
+        val store_ptr : t -> int -> t -> unit
+        val memcpy : t -> t -> int -> unit
+        val memzero : t -> int -> unit
+        val static_buf : int -> t
+      end
+    end
     module C : sig
       type int8
       type int16
@@ -47,6 +84,7 @@ let%expect_test "the prelude's signature" =
       type long
       type ulong
       type size_t
+      type ptr = Unsafe.Raw_ptr.t
     end
     module Ptr : sig
       val make : 'a -> ptr['a]
@@ -70,9 +108,6 @@ let%expect_test "the prelude's signature" =
       val iter : ('a -> 'b) -> array['a] @ local -> unit
       val map : ('a -> 'b) -> array['a] @ local -> array['b]
       val fold_left : ('a -> 'b -> 'a) -> 'a -> array['b] @ local -> 'a
-    end
-    module Unsafe : sig
-      val assume_global : 'a @ local -> 'a
     end
     module Stag : sig
       val map : ('a -> 'b) -> list['a] -> list['b]
@@ -241,6 +276,14 @@ let%expect_test "the prelude's signature" =
         val le : int -> int -> bool
         val gt : int -> int -> bool
         val ge : int -> int -> bool
+        val band : int -> int -> int
+        val bor : int -> int -> int
+        val bxor : int -> int -> int
+        val bnot : int -> int
+        val ult : int -> int -> bool
+        val ule : int -> int -> bool
+        val ugt : int -> int -> bool
+        val uge : int -> int -> bool
         val succ : int -> int
         val pred : int -> int
         val max_value : int

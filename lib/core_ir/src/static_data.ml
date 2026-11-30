@@ -24,6 +24,7 @@ module Kind = struct
         ; ptr_words : Ptr_word.t array
         }
     | C_string of string
+    | Zero_buf of int
   [@@deriving sexp_of, compare, equal]
 end
 
@@ -35,6 +36,6 @@ type t =
 
 let addr_space t : Addr_space.t =
   match t.kind with
-  | C_string _ -> Raw
+  | C_string _ | Zero_buf _ -> Raw
   | Bytes _ | Scanned _ -> Gc
 ;;

@@ -441,7 +441,7 @@ let%expect_test "direct Core_ir phi edge splitting for duplicate Branch and \
     ; externs = [||]
     ; functions = [| fn0; fn1 |]
     ; init_fns = []
-    ; entry_fn = Fn_id.of_int 1
+    ; entry_fn = Some (Fn_id.of_int 1)
     }
   in
   Or_error.ok_exn (Verify.check_program program);
@@ -515,6 +515,12 @@ let _ =
     declare i8 @test_narrow_char(i8 signext)
     declare i8 @stag_string_equal(ptr, ptr)
     declare void @stag_print_char(i8 zeroext)
+      %v = call i8 @test_narrow_i8(i8 signext %v)
+      %v = call i8 @test_narrow_u8(i8 zeroext %v)
+      %v = call i16 @test_narrow_i16(i16 signext %v)
+      %v = call i16 @test_narrow_u16(i16 zeroext %v)
+      %v = call i8 @test_narrow_bool(i8 zeroext %v)
+      %v = call i8 @test_narrow_char(i8 signext %v)
       %v = call i8 @stag_string_equal(ptr %v, ptr %v)
       call void @stag_print_char(i8 zeroext %v)
       %v = call i8 @test_narrow_i8(i8 signext %v)
@@ -591,6 +597,426 @@ let _ =
      (symbol stag_static_bytes))
     llvm.memmove.p0.p0.i64: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
      (symbol llvm.memmove.p0.p0.i64))
-    (res ((exit_code 0) (stdout "2\n") (stderr "")))
+    (res ((exit_code 0) (stdout "1\n") (stderr "")))
+    |}]
+;;
+
+let lower_freestanding source =
+  let program =
+    match Parser.program ~file:"test.stag" source with
+    | Ok p -> p
+    | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+  in
+  let driver =
+    match Driver.check ~interpreter:Runtime_eval.interpreter program with
+    | Ok d -> d
+    | Error failed ->
+      raise_s
+        [%message
+          "Typecheck error"
+            (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+  in
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+  Exn.protect
+    ~finally:(fun () -> Runtime_eval.destroy rt)
+    ~f:(fun () ->
+      let open Or_error.Let_syntax in
+      let%bind prog =
+        Core_ir.Lower.of_lower
+          (Runtime_eval.lower rt)
+          ~state:(Runtime_eval.runtime_state rt)
+          ~freestanding:true
+          ~toplevels:(Driver.eval_order driver)
+          ()
+      in
+      let%map () = Core_ir.Verify.check_freestanding prog in
+      prog)
+;;
+
+let%expect_test "freestanding module with [@@export], Unsafe.Raw_ptr, and \
+                 C.ptr links directly with C without libstag_rt.a"
+  =
+  let stag_source =
+    {|
+external c_malloc : C.size_t -> C.ptr = "malloc"
+external c_free : C.ptr -> unit = "free"
+
+type header_cfg = { magic : int; enabled : bool }
+
+let g_cfg = { magic = 305419896; enabled = true }
+let g_buf = Unsafe.Raw_ptr.static_buf 64
+let mut g_counter = 10
+let mut g_cached_ptr = Unsafe.Raw_ptr.null
+
+let align_up n align =
+  let mask = Int.sub align 1 in
+  Int.band (Int.add n mask) (Int.bnot mask)
+
+let stag_bump_counter (delta : int) : int =
+  g_counter <- Int.add g_counter delta;
+  g_counter
+[@@export "stag_custom_bump"]
+
+let narrow_mix (a : C.int32) (b : C.uint8) (c : C.int16) : C.int16 =
+  Int.add (Int.add a b) c
+[@@export "narrow_mix"]
+
+let narrow_to_i64 (b : C.uint8) (c : C.int16) : int = Int.add b c
+[@@export "narrow_to_i64"]
+
+let check_bool_and_size (flag : bool) (sz : C.size_t) : C.size_t =
+  match flag with
+  | true -> align_up sz 16
+  | false -> Unsafe.Int.udiv sz 2
+[@@export "check_bool_and_size"]
+
+let get_magic (_ : unit) : C.int32 =
+  match g_cfg.enabled with
+  | true -> g_cfg.magic
+  | false -> 0
+[@@export "get_magic"]
+
+let alloc_and_fill (n : C.size_t) (seed : C.uint8) : C.ptr =
+  let p = c_malloc n in
+  match Unsafe.Raw_ptr.is_null p with
+  | true -> Unsafe.Raw_ptr.null
+  | false ->
+    Unsafe.Raw_ptr.memzero p n;
+    Unsafe.Raw_ptr.store_u8 p 0 seed;
+    Unsafe.Raw_ptr.store_u16 p 2 4660;
+    Unsafe.Raw_ptr.store_u32 p 4 305419896;
+    Unsafe.Raw_ptr.store_i64 p 8 (Int.neg 9876543210);
+    Unsafe.Raw_ptr.store_ptr p 16 g_buf;
+    g_cached_ptr <- p;
+    p
+[@@export "alloc_and_fill"]
+
+let verify_and_copy (p : C.ptr) : int =
+  let u8 = Unsafe.Raw_ptr.load_u8 p 0 in
+  let u16 = Unsafe.Raw_ptr.load_u16 p 2 in
+  let u32 = Unsafe.Raw_ptr.load_u32 p 4 in
+  let i64 = Unsafe.Raw_ptr.load_i64 p 8 in
+  let back = Unsafe.Raw_ptr.load_ptr p 16 in
+  let same_buf = Unsafe.Raw_ptr.equal back g_buf in
+  let p_plus = Unsafe.Raw_ptr.add p 24 in
+  let p_back = Unsafe.Raw_ptr.add p_plus (Int.neg 8) in
+  let dist = Unsafe.Raw_ptr.sub p_plus p in
+  let ord =
+    match Unsafe.Raw_ptr.lt p p_plus with
+    | true -> Unsafe.Raw_ptr.le p_back p_plus
+    | false -> false
+  in
+  (* Overlapping memcpy inside g_buf *)
+  Unsafe.Raw_ptr.store_u8 g_buf 0 11;
+  Unsafe.Raw_ptr.store_u8 g_buf 1 22;
+  Unsafe.Raw_ptr.store_u8 g_buf 2 33;
+  Unsafe.Raw_ptr.store_u8 g_buf 3 44;
+  Unsafe.Raw_ptr.memcpy (Unsafe.Raw_ptr.add g_buf 2) g_buf 4;
+  let ov0 = Unsafe.Raw_ptr.load_u8 g_buf 2 in
+  let ov3 = Unsafe.Raw_ptr.load_u8 g_buf 5 in
+  let same_cached = Unsafe.Raw_ptr.equal g_cached_ptr p in
+  let roundtrip =
+    Int.equal (Unsafe.Raw_ptr.to_int (Unsafe.Raw_ptr.of_int 4096)) 4096
+  in
+  let all_ok =
+    match same_buf with
+    | false -> false
+    | true ->
+      (match ord with
+       | false -> false
+       | true ->
+         (match same_cached with
+          | false -> false
+          | true -> roundtrip))
+  in
+  match all_ok with
+  | false -> Int.neg 1
+  | true ->
+    Int.add
+      (Int.add (Int.add u8 u16) (Int.add u32 dist))
+      (Int.add (Int.add i64 ov0) ov3)
+[@@export "verify_and_copy"]
+
+let free_buf (p : C.ptr) : unit =
+  c_free p;
+  g_cached_ptr <- Unsafe.Raw_ptr.null
+[@@export "free_buf"]
+|}
+  in
+  let prog = lower_freestanding stag_source |> Or_error.ok_exn in
+  let ir =
+    Llvm.Compile.emit_llvm_ir ~freestanding:true prog |> Or_error.ok_exn
+  in
+  let ir_lines = String.split_lines ir in
+  let forbidden_decls =
+    List.filter ir_lines ~f:(fun line ->
+      (String.is_prefix line ~prefix:"declare "
+       && String.is_substring line ~substring:"@stag_")
+      || String.is_substring line ~substring:"@main("
+      || String.is_substring line ~substring:"_apply_")
+  in
+  let narrow_mix_def =
+    List.find_exn ir_lines ~f:(fun line ->
+      String.is_prefix line ~prefix:"define "
+      && String.is_substring line ~substring:"@narrow_mix(")
+  in
+  let narrow_mix_body =
+    let rec take_until_close = function
+      | [] -> []
+      | line :: rest ->
+        if String.equal line "}"
+        then [ line ]
+        else line :: take_until_close rest
+    in
+    List.drop_while ir_lines ~f:(fun line ->
+      not
+        (String.is_prefix line ~prefix:"define "
+         && String.is_substring line ~substring:"@narrow_mix("))
+    |> take_until_close
+  in
+  let narrow_mix_has_zext_i8 =
+    List.exists narrow_mix_body ~f:(fun line ->
+      String.is_substring line ~substring:"zext i8 ")
+  in
+  let narrow_mix_has_sext_i16 =
+    List.exists narrow_mix_body ~f:(fun line ->
+      String.is_substring line ~substring:"sext i16 ")
+  in
+  let c_harness =
+    {|
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+
+extern int64_t stag_custom_bump(int64_t delta);
+extern int16_t narrow_mix(int32_t a, uint8_t b, int16_t c);
+extern int64_t narrow_to_i64(uint8_t b, int16_t c);
+extern size_t check_bool_and_size(bool flag, size_t sz);
+extern int32_t get_magic(void);
+extern void *alloc_and_fill(size_t n, uint8_t seed);
+extern int64_t verify_and_copy(void *p);
+extern void free_buf(void *p);
+
+__attribute__((noinline))
+static int16_t call_narrow_mix_dirty(uint32_t a, uint32_t b_dirty, uint32_t c_dirty) {
+  int16_t (*volatile raw_fn)(uint32_t, uint32_t, uint32_t) =
+      (int16_t (*)(uint32_t, uint32_t, uint32_t))(void (*)(void))&narrow_mix;
+  return raw_fn(a, b_dirty, c_dirty);
+}
+
+__attribute__((noinline))
+static int64_t call_narrow_to_i64_dirty(uint32_t b_dirty, uint32_t c_dirty) {
+  int64_t (*volatile raw_fn)(uint32_t, uint32_t) =
+      (int64_t (*)(uint32_t, uint32_t))(void (*)(void))&narrow_to_i64;
+  return raw_fn(b_dirty, c_dirty);
+}
+
+int main(void) {
+  int64_t b1 = stag_custom_bump(5);
+  int64_t b2 = stag_custom_bump(7);
+  int16_t nm = narrow_mix(-1000, 250, -50);
+  int16_t nm_dirty = call_narrow_mix_dirty((uint32_t)-1000, 0x123456C8u, 0x5678FFF6u);
+  int64_t n64_dirty = call_narrow_to_i64_dirty(0x123456C8u, 0x5678FFF6u);
+  size_t s1 = check_bool_and_size(true, 19);
+  size_t s2 = check_bool_and_size(false, 19);
+  int32_t mg = get_magic();
+  void *p = alloc_and_fill(64, 200);
+  int64_t vc = verify_and_copy(p);
+  free_buf(p);
+  printf("bump=%lld,%lld narrow=%d dirty=%d,%lld sizes=%zu,%zu magic=%d vc=%lld\n",
+         (long long)b1, (long long)b2, (int)nm, (int)nm_dirty, (long long)n64_dirty,
+         s1, s2, (int)mg, (long long)vc);
+  return 0;
+}
+|}
+  in
+  let run_res =
+    with_temp_dir ~f:(fun dir ->
+      let obj_path = Filename.concat dir "mod.o" in
+      let c_path = Filename.concat dir "harness.c" in
+      let exe_path = Filename.concat dir "test_bin" in
+      Or_error.ok_exn
+        (Llvm.Compile.compile_to_object
+           ~opt_level:O2
+           ~freestanding:true
+           prog
+           ~output:obj_path);
+      Out_channel.write_all c_path ~data:c_harness;
+      let link =
+        run_process
+          ~dir
+          ~prog:"clang"
+          ~args:[ "-O2"; c_path; obj_path; "-o"; exe_path ]
+      in
+      if link.exit_code <> 0
+      then raise_s [%message "clang link failed" (link : Run_result.t)];
+      run_process ~dir ~prog:exe_path ~args:[])
+  in
+  print_s
+    [%message
+      (forbidden_decls : string list)
+        (narrow_mix_def : string)
+        (narrow_mix_has_zext_i8 : bool)
+        (narrow_mix_has_sext_i16 : bool)
+        (run_res : Run_result.t)];
+  [%expect
+    {|
+    ((forbidden_decls ())
+     (narrow_mix_def
+      "define signext i16 @narrow_mix(i32 %a0_0, i8 %a1_1, i16 %a2_2) {")
+     (narrow_mix_has_zext_i8 true) (narrow_mix_has_sext_i16 true)
+     (run_res
+      ((exit_code 0)
+       (stdout
+        "bump=15,22 narrow=-800 dirty=-810,190 sizes=32,9 magic=305419896 vc=-9571118375\n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "negative: [@@export] validation errors" =
+  let check_typecheck_err label source =
+    let program =
+      match Parser.program ~file:"test.stag" source with
+      | Ok p -> p
+      | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+    in
+    match Driver.check ~interpreter:Runtime_eval.interpreter program with
+    | Ok _ -> printf "%s: UNEXPECTED OK\n" label
+    | Error failed ->
+      let msgs =
+        List.map failed.errors ~f:Stag_typecheck.Typecheck_error.message
+      in
+      printf "%s: %s\n" label (String.concat ~sep:"; " msgs)
+  in
+  check_typecheck_err "poly" {|let id x = x [@@export "bad_poly"]|};
+  check_typecheck_err
+    "non_c_abi"
+    {|let f (xs : list[int]) : int = 0 [@@export "bad_list"]|};
+  check_typecheck_err "let_mut" {|let mut x = 0 [@@export "bad_mut"]|};
+  check_typecheck_err "value" {|let x = 42 [@@export "bad_val"]|};
+  check_typecheck_err
+    "external"
+    {|external c_abs : C.int -> C.int = "abs" [@@export "bad_ext"]|};
+  check_typecheck_err "type" {|type t = int [@@export "bad_type"]|};
+  check_typecheck_err
+    "duplicate"
+    {|
+let f (x : int) : int = x [@@export "dup_sym"]
+let g (x : int) : int = x [@@export "dup_sym"]
+|};
+  check_typecheck_err
+    "stag_string"
+    {|let f (s : string) : int = 0 [@@export "bad_str"]|};
+  check_typecheck_err
+    "extern_then_export"
+    {|
+external my_sym : int -> int = "my_sym"
+let f (x : int) : int = my_sym x [@@export "my_sym"]
+|};
+  check_typecheck_err
+    "export_then_extern"
+    {|
+let f (x : int) : int = x [@@export "my_sym"]
+external my_sym : int -> int = "my_sym"
+|};
+  [%expect
+    {|
+    poly: Invalid [@@export "bad_poly"]: exported functions cannot be polymorphic
+    non_c_abi: Invalid [@@export "bad_list"]: parameter type list[int] is not C-ABI compatible
+    let_mut: Invalid [@@export "bad_mut"]: only toplevel function bindings (`let f x = ...`) can be exported
+    value: Invalid [@@export "bad_val"]: only toplevel function bindings (`let f x = ...`) can be exported
+    external: Invalid [@@export "bad_ext"]: only toplevel function bindings (`let f x = ...`) can be exported
+    type: Invalid [@@export "bad_type"]: only toplevel function bindings (`let f x = ...`) can be exported
+    duplicate: Duplicate [@@export "dup_sym"]: already exported at test.stag:2:36-45
+    stag_string: Invalid [@@export "bad_str"]: exported functions cannot take Stag string parameters; use C.ptr
+    extern_then_export: Symbol "my_sym" collides between [@@export] and [external] (other declaration at test.stag:2:31-39)
+    export_then_extern: Symbol "my_sym" collides between [@@export] and [external] (other declaration at test.stag:2:36-44)
+    |}]
+;;
+
+let%expect_test "export collisions with reserved runtime symbols in normal vs \
+                 freestanding mode"
+  =
+  let check_mode ~freestanding sym =
+    let source = sprintf {|let f (x : int) : int = x [@@export %S]|} sym in
+    let prog =
+      if freestanding
+      then lower_freestanding source |> Or_error.ok_exn
+      else lower_source_exn source
+    in
+    match Llvm.Compile.emit_llvm_ir ~freestanding prog with
+    | Ok _ -> printf "%s (freestanding=%b): OK\n" sym freestanding
+    | Error err ->
+      printf
+        "%s (freestanding=%b): %s\n"
+        sym
+        freestanding
+        (Error.to_string_hum err)
+  in
+  check_mode ~freestanding:false "stag_rt_init";
+  check_mode ~freestanding:true "stag_rt_init";
+  check_mode ~freestanding:false "main";
+  check_mode ~freestanding:true "main";
+  check_mode ~freestanding:false "stag_fn_0";
+  check_mode ~freestanding:true "stag_fn_0";
+  [%expect
+    {|
+    stag_rt_init (freestanding=false): ("Stag_llvm.Emit: exported symbol collides with a reserved compiler/runtime symbol"
+     (symbol stag_rt_init))
+    stag_rt_init (freestanding=true): OK
+    main (freestanding=false): ("Stag_llvm.Emit: exported symbol collides with a reserved compiler/runtime symbol"
+     (symbol main))
+    main (freestanding=true): OK
+    stag_fn_0 (freestanding=false): ("Stag_llvm.Emit: exported symbol uses a reserved compiler prefix"
+     (symbol stag_fn_0))
+    stag_fn_0 (freestanding=true): ("Stag_llvm.Emit: exported symbol uses a reserved compiler prefix"
+     (symbol stag_fn_0))
+    |}]
+;;
+
+let%expect_test "negative: freestanding rejections" =
+  let check_fs_err label source =
+    match lower_freestanding source with
+    | Ok _ -> printf "%s: UNEXPECTED OK\n" label
+    | Error err ->
+      let first_line =
+        Error.to_string_hum err |> String.split_lines |> List.hd_exn
+      in
+      printf "%s: %s\n" label first_line
+  in
+  check_fs_err
+    "gc_alloc_closure"
+    {|
+let apply_fn g y = g y
+let f (x : int) : int = apply_fn (fun y -> Int.add x y) 1 [@@export "f"]
+|};
+  check_fs_err
+    "gc_box"
+    {|
+let f (x : int) : int = (Box.make x).* [@@export "f"]
+|};
+  check_fs_err
+    "raise_exn"
+    {|
+let f (x : int) : int =
+  match Int.equal x 0 with
+  | true -> raise Division_by_zero
+  | false -> x
+[@@export "f"]
+|};
+  check_fs_err
+    "non_const_global"
+    {|
+let compute x = Int.add x 1
+let g = compute 41
+let f (x : int) : int = Int.add x g [@@export "f"]
+|};
+  [%expect
+    {|
+    gc_alloc_closure: ("Freestanding verification failed: function uses shadow stack" (fn f)
+    gc_box: ("Freestanding verification failed: function uses shadow stack" (fn f)
+    raise_exn: ("Freestanding verification failed: exception names table not allowed"
+    non_const_global: ("Freestanding compilation failed: reachable toplevel global requires runtime initialization"
     |}]
 ;;

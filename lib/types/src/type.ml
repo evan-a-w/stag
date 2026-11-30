@@ -279,6 +279,8 @@ let of_ptr ty =
 
 let box_name = Prelude_path.canonical "box"
 let array_name = "array"
+let raw_ptr_name = Prelude_path.canonical "Unsafe.Raw_ptr.t"
+let raw_ptr = TCon (raw_ptr_name, [])
 
 let is_pointer_name name =
   String.equal name ptr_name

@@ -264,14 +264,25 @@ let run_command =
 
 let compile_command =
   Command.basic
-    ~summary:"Compile the program of the files to a native executable"
+    ~summary:"Compile the program of the files to a native executable or object"
     ~readme:(fun () -> Pipeline_config.limits_readme ~phases:"compile time")
     (let%map_open.Command paths = files_param
      and output =
        flag
          "o"
-         (optional_with_default "a.out" string)
-         ~doc:"PATH output executable path (default: a.out)"
+         (optional string)
+         ~doc:"PATH output path (default: a.out, or a.o with -c/--freestanding)"
+     and compile_only =
+       flag
+         "c"
+         no_arg
+         ~doc:" compile to a relocatable object file (.o) without linking"
+     and freestanding =
+       flag
+         "freestanding"
+         ~aliases:[ "--freestanding" ]
+         no_arg
+         ~doc:" compile freestanding (zero Stag runtime dependency; implies -c)"
      and emit_llvm =
        flag
          "emit-llvm"
@@ -286,6 +297,10 @@ let compile_command =
      and limits = Pipeline_config.limits_param ()
      and warnings = Pipeline_config.warnings_param in
      fun () ->
+       let object_only = compile_only || freestanding in
+       let output =
+         Option.value output ~default:(if object_only then "a.o" else "a.out")
+       in
        let opt_level =
          match Llvm.Opt_level.of_int opt with
          | Ok level -> level
@@ -309,6 +324,7 @@ let compile_command =
              Core_ir.Lower.of_lower
                (Runtime_eval.lower rt)
                ~state:(Runtime_eval.runtime_state rt)
+               ~freestanding
                ~toplevels:(Driver.eval_order driver)
                ())
        in
@@ -319,15 +335,32 @@ let compile_command =
            write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
            exit_flushing 1
        in
-       (match Core_ir.Verify.check_program program with
-        | Ok () -> ()
-        | Error err ->
-          write_stderr
-            (sprintf "Internal error: %s\n" (Error.to_string_hum err));
-          exit_flushing 1);
-       (match
-          Llvm.Compile.compile_to_exe ~opt_level ?emit_llvm program ~output
-        with
+       if freestanding
+       then (
+         match Core_ir.Verify.check_freestanding program with
+         | Ok () -> ()
+         | Error err ->
+           write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+           exit_flushing 1)
+       else (
+         match Core_ir.Verify.check_program program with
+         | Ok () -> ()
+         | Error err ->
+           write_stderr
+             (sprintf "Internal error: %s\n" (Error.to_string_hum err));
+           exit_flushing 1);
+       let compiled =
+         if object_only
+         then
+           Llvm.Compile.compile_to_object
+             ~opt_level
+             ~freestanding
+             ?emit_llvm
+             program
+             ~output
+         else Llvm.Compile.compile_to_exe ~opt_level ?emit_llvm program ~output
+       in
+       (match compiled with
         | Ok () -> ()
         | Error err ->
           write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));

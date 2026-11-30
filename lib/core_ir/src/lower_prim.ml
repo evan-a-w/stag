@@ -94,6 +94,23 @@ let lower_prim_op
     store8 (Builder.icmp b Sgt (load_i64 b args.(0)) (load_i64 b args.(1)))
   | Int_ge ->
     store8 (Builder.icmp b Sge (load_i64 b args.(0)) (load_i64 b args.(1)))
+  | Int_band ->
+    store64
+      (Builder.binop b I64 And (load_i64 b args.(0)) (load_i64 b args.(1)))
+  | Int_bor ->
+    store64 (Builder.binop b I64 Or (load_i64 b args.(0)) (load_i64 b args.(1)))
+  | Int_bxor ->
+    store64
+      (Builder.binop b I64 Xor (load_i64 b args.(0)) (load_i64 b args.(1)))
+  | Int_bnot -> store64 (Builder.emit_val b I64 (Not (load_i64 b args.(0))))
+  | Int_ult ->
+    store8 (Builder.icmp b Ult (load_i64 b args.(0)) (load_i64 b args.(1)))
+  | Int_ule ->
+    store8 (Builder.icmp b Ule (load_i64 b args.(0)) (load_i64 b args.(1)))
+  | Int_ugt ->
+    store8 (Builder.icmp b Ugt (load_i64 b args.(0)) (load_i64 b args.(1)))
+  | Int_uge ->
+    store8 (Builder.icmp b Uge (load_i64 b args.(0)) (load_i64 b args.(1)))
   | Bool_not ->
     store8 (Builder.icmp b Eq (load_i8 b args.(0)) (Builder.const_i8 b 0))
   | Bool_equal | Char_equal ->
@@ -210,14 +227,14 @@ let extern_param_layouts (signature : C_signature.t) =
   | [] -> [| Eval_slot.unit_layout |]
   | args ->
     Array.of_list_map args ~f:(function
-      | C_signature.Arg.Int | C_int _ -> layout_i64
+      | C_signature.Arg.Int | C_int _ | Raw_ptr -> layout_i64
       | Bool | Char -> layout_i8
       | String -> Eval_slot.ptr_layout)
 ;;
 
 let extern_result_layout (signature : C_signature.t) =
   match signature.result with
-  | Int | C_int _ -> layout_i64
+  | Int | C_int _ | Raw_ptr -> layout_i64
   | Bool | Char -> layout_i8
   | Unit -> Eval_slot.unit_layout
 ;;
@@ -326,6 +343,7 @@ let lower_extern_call
   let temp_mark =
     if has_string then Some (Builder.emit_val b I64 Region_enter) else None
   in
+  let freestanding = ctx.prog.freestanding in
   let c_args =
     List.mapi signature.args ~f:(fun i arg_kind ->
       let idx = i + 1 in
@@ -335,6 +353,12 @@ let lower_extern_call
         let v = load_i8 b args.(i) in
         Builder.icmp b Ne v (Builder.const_i8 b 0)
       | Char -> load_i8 b args.(i)
+      | Raw_ptr ->
+        let v = load_i64 b args.(i) in
+        Builder.emit_val
+          b
+          (Ptr Raw)
+          (Int_to_ptr { value = v; addr_space = Raw })
       | String ->
         emit_checked_cstr
           ctx
@@ -344,62 +368,74 @@ let lower_extern_call
           ~str_gc:(load_ptr b args.(i))
       | C_int kind ->
         let v = load_i64 b args.(i) in
-        let msg =
-          sprintf
-            "The external %s: argument %d is out of range of C.%s"
-            symbol
-            idx
-            (C_int.name kind)
-        in
-        (match kind with
-         | Int8 ->
-           check_signed_range ctx ~temp_mark ~value:v ~lo:(-128L) ~hi:127L ~msg;
-           Builder.emit_val b I8 (Trunc { value = v; to_ = I8 })
-         | Int16 ->
-           check_signed_range
-             ctx
-             ~temp_mark
-             ~value:v
-             ~lo:(-32768L)
-             ~hi:32767L
-             ~msg;
-           Builder.emit_val b I16 (Trunc { value = v; to_ = I16 })
-         | Int32 | Int ->
-           check_signed_range
-             ctx
-             ~temp_mark
-             ~value:v
-             ~lo:(-2147483648L)
-             ~hi:2147483647L
-             ~msg;
-           Builder.emit_val b I32 (Trunc { value = v; to_ = I32 })
-         | Int64 | Long -> v
-         | Uint8 ->
-           check_signed_range ctx ~temp_mark ~value:v ~lo:0L ~hi:255L ~msg;
-           Builder.emit_val b I8 (Trunc { value = v; to_ = I8 })
-         | Uint16 ->
-           check_signed_range ctx ~temp_mark ~value:v ~lo:0L ~hi:65535L ~msg;
-           Builder.emit_val b I16 (Trunc { value = v; to_ = I16 })
-         | Uint32 | Uint ->
-           check_signed_range
-             ctx
-             ~temp_mark
-             ~value:v
-             ~lo:0L
-             ~hi:4294967295L
-             ~msg;
-           Builder.emit_val b I32 (Trunc { value = v; to_ = I32 })
-         | Uint64 | Ulong | Size_t ->
-           check_signed_range
-             ctx
-             ~temp_mark
-             ~value:v
-             ~lo:0L
-             ~hi:Int64.max_value
-             ~msg;
-           v))
+        if freestanding
+        then (
+          match kind with
+          | Int8 | Uint8 ->
+            Builder.emit_val b I8 (Trunc { value = v; to_ = I8 })
+          | Int16 | Uint16 ->
+            Builder.emit_val b I16 (Trunc { value = v; to_ = I16 })
+          | Int32 | Int | Uint32 | Uint ->
+            Builder.emit_val b I32 (Trunc { value = v; to_ = I32 })
+          | Int64 | Long | Uint64 | Ulong | Size_t -> v)
+        else (
+          let msg =
+            sprintf
+              "The external %s: argument %d is out of range of C.%s"
+              symbol
+              idx
+              (C_int.name kind)
+          in
+          match kind with
+          | Int8 ->
+            check_signed_range ctx ~temp_mark ~value:v ~lo:(-128L) ~hi:127L ~msg;
+            Builder.emit_val b I8 (Trunc { value = v; to_ = I8 })
+          | Int16 ->
+            check_signed_range
+              ctx
+              ~temp_mark
+              ~value:v
+              ~lo:(-32768L)
+              ~hi:32767L
+              ~msg;
+            Builder.emit_val b I16 (Trunc { value = v; to_ = I16 })
+          | Int32 | Int ->
+            check_signed_range
+              ctx
+              ~temp_mark
+              ~value:v
+              ~lo:(-2147483648L)
+              ~hi:2147483647L
+              ~msg;
+            Builder.emit_val b I32 (Trunc { value = v; to_ = I32 })
+          | Int64 | Long -> v
+          | Uint8 ->
+            check_signed_range ctx ~temp_mark ~value:v ~lo:0L ~hi:255L ~msg;
+            Builder.emit_val b I8 (Trunc { value = v; to_ = I8 })
+          | Uint16 ->
+            check_signed_range ctx ~temp_mark ~value:v ~lo:0L ~hi:65535L ~msg;
+            Builder.emit_val b I16 (Trunc { value = v; to_ = I16 })
+          | Uint32 | Uint ->
+            check_signed_range
+              ctx
+              ~temp_mark
+              ~value:v
+              ~lo:0L
+              ~hi:4294967295L
+              ~msg;
+            Builder.emit_val b I32 (Trunc { value = v; to_ = I32 })
+          | Uint64 | Ulong | Size_t ->
+            check_signed_range
+              ctx
+              ~temp_mark
+              ~value:v
+              ~lo:0L
+              ~hi:Int64.max_value
+              ~msg;
+            v))
   in
-  Builder.emit_void b (Runtime_call { fn = Flush; args = [] });
+  if not freestanding
+  then Builder.emit_void b (Runtime_call { fn = Flush; args = [] });
   let ret_opt =
     match Extern_decl.ty_of_result signature.result with
     | None ->
@@ -412,6 +448,9 @@ let lower_extern_call
   match signature.result, ret_opt with
   | Unit, None -> ()
   | Int, Some v -> Builder.store b ~ptr:dst_s ~offset:0 ~value:v I64
+  | Raw_ptr, Some v ->
+    let i = Builder.emit_val b I64 (Ptr_to_int v) in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:i I64
   | Bool, Some v ->
     let norm = Builder.icmp b Ne v (Builder.const_i8 b 0) in
     Builder.store b ~ptr:dst_s ~offset:0 ~value:norm I8
@@ -425,28 +464,32 @@ let lower_extern_call
         Builder.emit_val b I64 (Zext { value = v; to_ = I64 })
       | Int64 | Long -> v
       | Uint64 | Ulong | Size_t ->
-        let neg = Builder.icmp b Slt v (Builder.const_i64 b 0L) in
-        let bad_bb, _ = Builder.new_block b () in
-        let ok_bb, _ = Builder.new_block b () in
-        Builder.terminate
-          b
-          (Branch
-             { cond = neg
-             ; then_ = bad_bb
-             ; then_args = []
-             ; else_ = ok_bb
-             ; else_args = []
-             });
-        Builder.switch_to b bad_bb;
-        Fn_ctx.raise_exn_string
-          ctx
-          ~exn_id:2
-          ~msg:
-            (sprintf
-               "The external %s: returned value out of signed 64-bit int range"
-               symbol);
-        Builder.switch_to b ok_bb;
-        v
+        if freestanding
+        then v
+        else (
+          let neg = Builder.icmp b Slt v (Builder.const_i64 b 0L) in
+          let bad_bb, _ = Builder.new_block b () in
+          let ok_bb, _ = Builder.new_block b () in
+          Builder.terminate
+            b
+            (Branch
+               { cond = neg
+               ; then_ = bad_bb
+               ; then_args = []
+               ; else_ = ok_bb
+               ; else_args = []
+               });
+          Builder.switch_to b bad_bb;
+          Fn_ctx.raise_exn_string
+            ctx
+            ~exn_id:2
+            ~msg:
+              (sprintf
+                 "The external %s: returned value out of signed 64-bit int \
+                  range"
+                 symbol);
+          Builder.switch_to b ok_bb;
+          v)
     in
     Builder.store b ~ptr:dst_s ~offset:0 ~value:v64 I64
   | _ -> assert false

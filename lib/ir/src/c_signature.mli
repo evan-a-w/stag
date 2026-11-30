@@ -12,6 +12,7 @@ module Arg : sig
     | C_int of C_int.t (** A stag [int], checked to be in its range. *)
     | String
     (** [const char *]: a NUL-terminated copy, valid only during the call. *)
+    | Raw_ptr (** [void *], an untraced raw pointer ([C.ptr]). *)
   [@@deriving sexp_of, equal, compare, hash]
 end
 
@@ -22,6 +23,7 @@ module Result : sig
     | Char
     | Unit (** [void]. *)
     | C_int of C_int.t (** Sign- or zero-extended to a stag [int]. *)
+    | Raw_ptr (** [void *], an untraced raw pointer ([C.ptr]). *)
   [@@deriving sexp_of, equal, compare, hash]
 end
 
@@ -46,6 +48,7 @@ module Problem : sig
   [@@deriving sexp_of]
 end
 
+val c_int : Type.ty -> C_int.t option
 val of_type : Type.ty -> (t, Problem.t) Core.Result.t
 
 (** The type of the external as a stag value, of a type [of_type] accepts: [ty]

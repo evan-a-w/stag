@@ -50,3 +50,6 @@ val fns : t -> Compiled.Fn.t list
 
 (** All compiled globals, in id order. *)
 val globals : t -> Compiled.Global.t list
+
+(** All toplevels registered via [add_scc] that carry [[@@export]]. *)
+val exported_toplevels : t -> Typed.Ident.t list
