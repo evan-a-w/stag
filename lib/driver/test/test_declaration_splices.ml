@@ -1030,7 +1030,7 @@ let%expect_test "a file shadowing the prelude's Stag" =
       }
     ]
   in
-  match Driver.check_files ~interpreter:Treewalk.interpreter files with
+  match Driver.check_files files with
   | Ok _ -> print_endline "ok"
   | Error error ->
     print_string
@@ -1078,7 +1078,7 @@ let type_ name kind =
     ; { Source_file.path = "a.stag"; contents }
     ]
   in
-  match Driver.check_files ~interpreter:Treewalk.interpreter files with
+  match Driver.check_files files with
   | Ok driver ->
     List.iter (Driver.checked driver).signature ~f:(function
       | Module { name = "A"; _ } as item ->

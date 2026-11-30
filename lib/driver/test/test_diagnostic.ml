@@ -58,11 +58,7 @@ let%expect_test "rendering" =
 
 let%expect_test "messages" =
   let check contents =
-    match
-      Driver.check_files
-        ~interpreter:Treewalk.interpreter
-        [ { Source_file.path = "a.stag"; contents } ]
-    with
+    match Driver.check_files [ { Source_file.path = "a.stag"; contents } ] with
     | Ok _ -> print_endline "ok"
     | Error error ->
       print_string
@@ -268,9 +264,7 @@ let%expect_test "different, with no output" =
 |x}
   in
   let driver =
-    Driver.check_files
-      ~interpreter:Treewalk.interpreter
-      [ { Source_file.path = "a.stag"; contents } ]
+    Driver.check_files [ { Source_file.path = "a.stag"; contents } ]
     |> Result.map_error ~f:(fun error ->
       Error.create_s [%sexp (error : Driver.Error.t list)])
     |> ok_exn
@@ -319,9 +313,7 @@ let%expect_test "deep" = print_int (f 1)
 |}
   in
   let driver =
-    Driver.check_files
-      ~interpreter:Treewalk.interpreter
-      [ { Source_file.path = "a.stag"; contents } ]
+    Driver.check_files [ { Source_file.path = "a.stag"; contents } ]
     |> Result.map_error ~f:(fun error ->
       Error.create_s [%sexp (error : Driver.Error.t list)])
     |> ok_exn
@@ -353,11 +345,7 @@ let%expect_test "deep" = print_int (f 1)
 
 let%expect_test "end to end: source to rendered errors" =
   let check contents =
-    match
-      Driver.check_files
-        ~interpreter:Treewalk.interpreter
-        [ { Source_file.path = "a.stag"; contents } ]
-    with
+    match Driver.check_files [ { Source_file.path = "a.stag"; contents } ] with
     | Ok _ -> print_endline "ok"
     | Error error ->
       print_string

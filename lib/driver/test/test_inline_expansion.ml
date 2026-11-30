@@ -41,7 +41,7 @@ let test ?(others = []) ?(crlf = false) source =
   let report diagnostic =
     print_string (Diagnostic.to_string_hum ~contents:contents_of diagnostic)
   in
-  match Driver.check_files ~interpreter:Treewalk.interpreter files with
+  match Driver.check_files files with
   | Error error ->
     List.iter error ~f:(fun error -> report (Diagnostic.of_driver_error error))
   | Ok driver ->

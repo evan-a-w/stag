@@ -12,7 +12,7 @@ let check_files ?(run = false) ?(filter_diagnostic = Fn.id) files =
     print_string
       (filter_diagnostic (Diagnostic.to_string_hum ~contents diagnostic))
   in
-  match Driver.check_files ~interpreter:Treewalk.interpreter files with
+  match Driver.check_files files with
   | Error error ->
     List.iter error ~f:(fun error ->
       print_diagnostic (Diagnostic.of_driver_error error))

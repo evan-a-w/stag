@@ -3,12 +3,7 @@ open! Import
 let file path contents = { Source_file.path; contents }
 
 let run files =
-  match
-    Driver.check_files
-      ~interpreter:Treewalk.interpreter
-      ~limits:Source_helpers.limits
-      files
-  with
+  match Driver.check_files ~limits:Source_helpers.limits files with
   | Error error ->
     List.iter error ~f:(fun error -> print_s [%sexp (error : Driver.Error.t)])
   | Ok driver ->
@@ -299,7 +294,6 @@ let%expect_test "groups of files are ordered as files are" =
   in
   match
     Driver.check_modules
-      ~interpreter:Treewalk.interpreter
       [ group
           "Lib"
           [ parse "a.stag" {| let p = print_endline "Lib.A"; B.q |}
@@ -360,12 +354,7 @@ let%expect_test "errors are ordered by file, then position, whatever the \
   let a = file "a.stag" "let x = (\nlet y : int = \"y\"\nlet z = )" in
   let b = file "b.stag" "let u : int = \"u\"\nlet v = ]\nlet w : int = \"w\"" in
   let print files =
-    match
-      Driver.check_files
-        ~interpreter:Treewalk.interpreter
-        ~limits:Source_helpers.limits
-        files
-    with
+    match Driver.check_files ~limits:Source_helpers.limits files with
     | Ok _ -> print_endline "ok"
     | Error errors ->
       List.iter errors ~f:(fun error ->
@@ -403,10 +392,7 @@ let z = Int.add 1 "z"
 |}
   in
   match
-    Driver.check_files
-      ~interpreter:Treewalk.interpreter
-      ~limits:Source_helpers.limits
-      [ file "a.stag" source ]
+    Driver.check_files ~limits:Source_helpers.limits [ file "a.stag" source ]
   with
   | Ok _ -> print_endline "ok"
   | Error errors ->
