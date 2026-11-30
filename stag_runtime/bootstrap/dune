@@ -1,0 +1,9 @@
+(executable
+ (name compile_rt)
+ (libraries
+  stag_syntax
+  stag_driver
+  stag_runtime_eval
+  stag_core_ir
+  stag_llvm
+  core))

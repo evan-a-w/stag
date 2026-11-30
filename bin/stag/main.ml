@@ -262,6 +262,27 @@ let run_command =
        exit_flushing 0)
 ;;
 
+module Runtime_kind = struct
+  type t =
+    | C
+    | Stag
+  [@@deriving sexp_of, compare, equal]
+
+  let of_string = function
+    | "c" -> Ok C
+    | "stag" -> Ok Stag
+    | runtime ->
+      Or_error.error_s
+        [%message
+          "Invalid runtime (expected \"c\" or \"stag\")" (runtime : string)]
+  ;;
+
+  let rt_archive = function
+    | C -> None
+    | Stag -> Some Stag_runtime_archive.content
+  ;;
+end
+
 let compile_command =
   Command.basic
     ~summary:"Compile the program of the files to a native executable or object"
@@ -294,6 +315,14 @@ let compile_command =
          "O"
          (optional_with_default 2 int)
          ~doc:"LEVEL optimization level 0..3 (default: 2)"
+     and runtime =
+       flag
+         "runtime"
+         ~aliases:[ "--runtime" ]
+         (optional_with_default "c" string)
+         ~doc:
+           "RUNTIME runtime archive to link: c (default) or stag (ignored with \
+            -c/--freestanding)"
      and limits = Pipeline_config.limits_param ()
      and warnings = Pipeline_config.warnings_param in
      fun () ->
@@ -304,6 +333,13 @@ let compile_command =
        let opt_level =
          match Llvm.Opt_level.of_int opt with
          | Ok level -> level
+         | Error err ->
+           write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+           exit_flushing 2
+       in
+       let runtime_kind =
+         match Runtime_kind.of_string runtime with
+         | Ok kind -> kind
          | Error err ->
            write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
            exit_flushing 2
@@ -358,7 +394,13 @@ let compile_command =
              ?emit_llvm
              program
              ~output
-         else Llvm.Compile.compile_to_exe ~opt_level ?emit_llvm program ~output
+         else
+           Llvm.Compile.compile_to_exe
+             ~opt_level
+             ?rt_archive:(Runtime_kind.rt_archive runtime_kind)
+             ?emit_llvm
+             program
+             ~output
        in
        (match compiled with
         | Ok () -> ()
@@ -593,9 +635,43 @@ let lsp_command =
        Stag_lsp.Server.run ~limits (Stag_lsp.Transport.of_stdio ()) |> exit)
 ;;
 
+let normalize_runtime_flag =
+  let takes_value = function
+    | "-o"
+    | "-O"
+    | "-emit-llvm"
+    | "--emit-llvm"
+    | "-runtime"
+    | "--runtime"
+    | "-w"
+    | "-fuel"
+    | "-max-depth"
+    | "-time-limit" -> true
+    | _ -> false
+  in
+  let rec loop acc = function
+    | [] -> List.rev acc
+    | "--" :: rest -> List.rev_append acc ("--" :: rest)
+    | flag :: value :: rest when takes_value flag ->
+      loop (value :: flag :: acc) rest
+    | arg :: rest ->
+      (match
+         Option.first_some
+           (String.chop_prefix arg ~prefix:"--runtime=")
+           (String.chop_prefix arg ~prefix:"-runtime=")
+       with
+       | Some value -> loop (value :: "--runtime" :: acc) rest
+       | None -> loop (arg :: acc) rest)
+  in
+  function
+  | prog :: "compile" :: rest -> prog :: "compile" :: loop [] rest
+  | argv -> argv
+;;
+
 let () =
   let argv, fake_clock =
-    Bench_command.take_fake_clock (Array.to_list (Sys.get_argv ()))
+    Bench_command.take_fake_clock
+      (normalize_runtime_flag (Array.to_list (Sys.get_argv ())))
   in
   Command.group
     ~summary:"The stag language"

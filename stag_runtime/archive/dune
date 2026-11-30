@@ -1,0 +1,11 @@
+(library
+ (name stag_runtime_archive)
+ (modules stag_runtime_archive embedded))
+
+(rule
+ (target embedded.ml)
+ (deps ../libstag_rt_stag.a)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../lib/eval/embed/embed.exe} %{deps}))))

@@ -12,3 +12,4 @@ module Driver = Stag_driver.Driver
 module Runtime_eval = Stag_runtime_eval
 module Core_ir = Stag_core_ir
 module Llvm = Stag_llvm
+module Stag_runtime_archive = Stag_runtime_archive

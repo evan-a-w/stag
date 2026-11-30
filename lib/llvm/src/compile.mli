@@ -15,12 +15,16 @@ val compile_to_object
   -> output:string
   -> unit Or_error.t
 
-(** Compiles and links [program] with the Stag C runtime into a standalone
-    native executable at [output]. When [emit_llvm] is given, also writes the
-    emitted LLVM IR to that path without re-running IR emission. *)
+(** Compiles and links [program] with the Stag runtime archive into a standalone
+    native executable at [output]. [rt_lib] selects an archive file on disk;
+    otherwise [rt_archive] supplies the raw `.a` bytes (defaulting to the
+    embedded C runtime). When [emit_llvm] is given, also writes the emitted LLVM
+    IR to that path without re-running IR emission. *)
 val compile_to_exe
   :  ?opt_level:Opt_level.t
   -> ?rt_lib:string
+  -> ?rt_archive:string
+  -> ?extra_objects:string list
   -> ?emit_llvm:string
   -> Core_ir.Program.t
   -> output:string

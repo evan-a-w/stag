@@ -1,0 +1,583 @@
+(* Segmented LIFO data stack (regions with 38-bit generation marks) and
+   segmented pointer-stable shadow stack. Matches c_runtime/stag_stack.c. *)
+
+let data_seg_bytes = 65536
+let shadow_seg_bytes = 65536
+
+let ds_offset_bits = 40
+let ds_depth_bits = 24
+let ds_gen_bits = 38
+
+let ds_offset_mask (_ : unit) : int = Int.sub (Unsafe.Int.lsl 1 ds_offset_bits) 1
+let ds_depth_mask (_ : unit) : int = Int.sub (Unsafe.Int.lsl 1 ds_depth_bits) 1
+let ds_gen_mask (_ : unit) : int = Int.sub (Unsafe.Int.lsl 1 ds_gen_bits) 1
+
+let ds_pack_pos (seg : int) (off : int) : int =
+  Int.bor (Unsafe.Int.lsl seg ds_offset_bits) (Int.band off (ds_offset_mask ()))
+
+let ds_pos_seg (pos : int) : int = Unsafe.Int.lsr pos ds_offset_bits
+let ds_pos_off (pos : int) : int = Int.band pos (ds_offset_mask ())
+
+let ds_pack_mark (depth : int) (gen : int) : int =
+  Int.bor
+    (Unsafe.Int.lsl (Int.band gen (ds_gen_mask ())) ds_depth_bits)
+    (Int.band depth (ds_depth_mask ()))
+
+let ds_mark_depth (mark : int) : int = Int.band mark (ds_depth_mask ())
+let ds_mark_gen (mark : int) : int = Unsafe.Int.lsr mark ds_depth_bits
+
+(* =========================================================================
+ * Data Stack State
+ * Each ds_seg entry is 32 bytes:
+ *   0: base (ptr)
+ *   8: limit (ptr)
+ *  16: end (ptr)
+ *  24: capacity (i64)
+ * ========================================================================= *)
+
+let mut g_ds_top = Unsafe.Raw_ptr.null
+let mut g_ds_limit = Unsafe.Raw_ptr.null
+let mut g_ds_cur_seg = 0
+let mut g_ds_segs = Unsafe.Raw_ptr.null
+let mut g_ds_seg_count = 0
+let mut g_ds_seg_cap = 0
+
+let mut g_ds_depth = 0
+let mut g_ds_region_cap = 0
+let mut g_ds_positions = Unsafe.Raw_ptr.null
+let mut g_ds_generations = Unsafe.Raw_ptr.null
+
+let ds_seg_base (i : int) : Unsafe.Raw_ptr.t =
+  Unsafe.Raw_ptr.load_ptr g_ds_segs (Int.mul i 32)
+
+let ds_seg_limit (i : int) : Unsafe.Raw_ptr.t =
+  Unsafe.Raw_ptr.load_ptr g_ds_segs (Int.add (Int.mul i 32) 8)
+
+let ds_seg_end_field (i : int) : Unsafe.Raw_ptr.t =
+  Unsafe.Raw_ptr.load_ptr g_ds_segs (Int.add (Int.mul i 32) 16)
+
+let ds_seg_cap (i : int) : int =
+  Unsafe.Raw_ptr.load_i64 g_ds_segs (Int.add (Int.mul i 32) 24)
+
+let ds_seg_set_end (i : int) (p : Unsafe.Raw_ptr.t) : unit =
+  Unsafe.Raw_ptr.store_ptr g_ds_segs (Int.add (Int.mul i 32) 16) p
+
+let ds_seg_set
+    (i : int)
+    (base : Unsafe.Raw_ptr.t)
+    (limit : Unsafe.Raw_ptr.t)
+    (end_p : Unsafe.Raw_ptr.t)
+    (cap : int)
+  : unit =
+  let off = Int.mul i 32 in
+  Unsafe.Raw_ptr.store_ptr g_ds_segs off base;
+  Unsafe.Raw_ptr.store_ptr g_ds_segs (Int.add off 8) limit;
+  Unsafe.Raw_ptr.store_ptr g_ds_segs (Int.add off 16) end_p;
+  Unsafe.Raw_ptr.store_i64 g_ds_segs (Int.add off 24) cap
+
+let ds_enter_seg (seg : int) : unit =
+  g_ds_cur_seg <- seg;
+  g_ds_top <- ds_seg_base seg;
+  g_ds_limit <- ds_seg_limit seg
+
+let ds_init (_ : unit) : unit =
+  g_ds_seg_cap <- 4;
+  g_ds_segs <- State.xcalloc 4 32;
+  let base = State.xmalloc data_seg_bytes in
+  ds_seg_set 0 base (Unsafe.Raw_ptr.add base data_seg_bytes) base data_seg_bytes;
+  g_ds_seg_count <- 1;
+  g_ds_region_cap <- 16;
+  g_ds_positions <- State.xcalloc 16 8;
+  g_ds_generations <- State.xcalloc 16 8;
+  g_ds_depth <- 0;
+  ds_enter_seg 0
+
+let ds_free_segs_loop (i : int) : unit =
+  match Int.uge i g_ds_seg_count with
+  | true -> ()
+  | false ->
+    Os.c_free (ds_seg_base i);
+    ds_free_segs_loop (Int.add i 1)
+
+let ds_shutdown (_ : unit) : unit =
+  ds_free_segs_loop 0;
+  Os.c_free g_ds_segs;
+  Os.c_free g_ds_positions;
+  Os.c_free g_ds_generations;
+  g_ds_top <- Unsafe.Raw_ptr.null;
+  g_ds_limit <- Unsafe.Raw_ptr.null;
+  g_ds_cur_seg <- 0;
+  g_ds_segs <- Unsafe.Raw_ptr.null;
+  g_ds_seg_count <- 0;
+  g_ds_seg_cap <- 0;
+  g_ds_depth <- 0;
+  g_ds_region_cap <- 0;
+  g_ds_positions <- Unsafe.Raw_ptr.null;
+  g_ds_generations <- Unsafe.Raw_ptr.null
+
+let ds_grow (bytes : int) : unit =
+  ds_seg_set_end g_ds_cur_seg g_ds_top;
+  let next = Int.add g_ds_cur_seg 1 in
+  let reuse =
+    match Int.ult next g_ds_seg_count with
+    | true -> Int.uge (ds_seg_cap next) bytes
+    | false -> false
+  in
+  match reuse with
+  | true -> ds_enter_seg next
+  | false ->
+    let cap =
+      match Int.ugt bytes data_seg_bytes with
+      | true -> bytes
+      | false -> data_seg_bytes
+    in
+    let base = State.xmalloc cap in
+    (match Int.ult next g_ds_seg_count with
+     | true -> Os.c_free (ds_seg_base next)
+     | false ->
+       (match Int.equal next g_ds_seg_cap with
+        | true ->
+          let new_cap = Int.mul g_ds_seg_cap 2 in
+          g_ds_segs <- State.xrealloc g_ds_segs (Int.mul new_cap 32);
+          g_ds_seg_cap <- new_cap
+        | false -> ());
+       g_ds_seg_count <- Int.add next 1);
+    ds_seg_set next base (Unsafe.Raw_ptr.add base cap) base cap;
+    ds_enter_seg next
+
+let region_enter (_ : unit) : int =
+  State.require_init ();
+  let max_depth = Unsafe.Int.lsl 1 ds_depth_bits in
+  (match Int.uge (Int.add g_ds_depth 1) max_depth with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_enter: nesting too deep") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  (match Int.equal g_ds_depth g_ds_region_cap with
+   | true ->
+     let old_cap = g_ds_region_cap in
+     let new_cap = Int.mul old_cap 2 in
+     let new_bytes = Int.mul new_cap 8 in
+     let delta_bytes = Int.mul (Int.sub new_cap old_cap) 8 in
+     g_ds_positions <- State.xrealloc g_ds_positions new_bytes;
+     g_ds_generations <- State.xrealloc g_ds_generations new_bytes;
+     Unsafe.Raw_ptr.memzero (Unsafe.Raw_ptr.add g_ds_positions (Int.mul old_cap 8)) delta_bytes;
+     Unsafe.Raw_ptr.memzero (Unsafe.Raw_ptr.add g_ds_generations (Int.mul old_cap 8)) delta_bytes;
+     g_ds_region_cap <- new_cap
+   | false -> ());
+  let d = g_ds_depth in
+  let off_d = Int.mul d 8 in
+  let prev_gen = Unsafe.Raw_ptr.load_i64 g_ds_generations off_d in
+  let gen = Int.band (Int.add prev_gen 1) (ds_gen_mask ()) in
+  Unsafe.Raw_ptr.store_i64 g_ds_generations off_d gen;
+  let offset = Unsafe.Raw_ptr.sub g_ds_top (ds_seg_base g_ds_cur_seg) in
+  Unsafe.Raw_ptr.store_i64 g_ds_positions off_d (ds_pack_pos g_ds_cur_seg offset);
+  g_ds_depth <- Int.add d 1;
+  ds_pack_mark g_ds_depth gen
+
+let region_exit (mark : int) : unit =
+  State.require_init ();
+  let depth = ds_mark_depth mark in
+  let bad =
+    match Int.ult depth 1 with
+    | true -> true
+    | false ->
+      (match Int.ugt depth g_ds_depth with
+       | true -> true
+       | false ->
+         let g = Unsafe.Raw_ptr.load_i64 g_ds_generations (Int.mul (Int.sub depth 1) 8) in
+         Bool.not (Int.equal g (ds_mark_gen mark)))
+  in
+  (match bad with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_exit: not a live mark") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  let idx = Int.sub depth 1 in
+  let pos = Unsafe.Raw_ptr.load_i64 g_ds_positions (Int.mul idx 8) in
+  let seg = ds_pos_seg pos in
+  let off = ds_pos_off pos in
+  ds_enter_seg seg;
+  g_ds_top <- Unsafe.Raw_ptr.add (ds_seg_base seg) off;
+  g_ds_depth <- idx
+
+let ds_capture_mark (_ : unit) : int =
+  match Int.ugt g_ds_depth 0 with
+  | true ->
+    let gen = Unsafe.Raw_ptr.load_i64 g_ds_generations (Int.mul (Int.sub g_ds_depth 1) 8) in
+    ds_pack_mark g_ds_depth gen
+  | false -> 0
+
+let ds_capture_depth (_ : unit) : int = g_ds_depth
+
+let ds_capture_pos (_ : unit) : int =
+  let offset = Unsafe.Raw_ptr.sub g_ds_top (ds_seg_base g_ds_cur_seg) in
+  ds_pack_pos g_ds_cur_seg offset
+
+let ds_unwind (target_mark : int) (target_depth : int) (target_pos : int) : unit =
+  match State.g_initialized with
+  | false -> ()
+  | true ->
+    (match Int.ugt target_depth g_ds_depth with
+     | true ->
+       let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "ds_unwind: invalid target depth") in
+       State.fatal_msg State.g_fatal_buf len
+     | false -> ());
+    (match Int.ugt target_depth 0 with
+     | true ->
+       let stale =
+         match Int.equal (ds_mark_depth target_mark) target_depth with
+         | false -> true
+         | true ->
+           let g = Unsafe.Raw_ptr.load_i64 g_ds_generations (Int.mul (Int.sub target_depth 1) 8) in
+           Bool.not (Int.equal g (ds_mark_gen target_mark))
+       in
+       (match stale with
+        | true ->
+          let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "ds_unwind: stale region mark") in
+          State.fatal_msg State.g_fatal_buf len
+        | false -> ())
+     | false -> ());
+    let seg = ds_pos_seg target_pos in
+    let off = ds_pos_off target_pos in
+    let bad_pos =
+      match Int.uge seg g_ds_seg_count with
+      | true -> true
+      | false -> Int.ugt off (ds_seg_cap seg)
+    in
+    (match bad_pos with
+     | true ->
+       let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "ds_unwind: invalid saved position") in
+       State.fatal_msg State.g_fatal_buf len
+     | false -> ());
+    ds_enter_seg seg;
+    g_ds_top <- Unsafe.Raw_ptr.add (ds_seg_base seg) off;
+    g_ds_depth <- target_depth
+
+let region_alloc (header : int) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let k = Header.kind header in
+  let valid_k =
+    match Int.equal k Header.kind_scanned with
+    | true -> true
+    | false -> Int.equal k Header.kind_bytes
+  in
+  (match valid_k with
+   | true -> ()
+   | false ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_alloc: invalid block kind") in
+     State.fatal_msg State.g_fatal_buf len);
+  let words = Header.size_words header in
+  (match Int.equal k Header.kind_scanned with
+   | true ->
+     (match Int.ugt (Header.scalar_words header) words with
+      | true ->
+        let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_alloc: scalar_words > size_words") in
+        State.fatal_msg State.g_fatal_buf len
+      | false -> ())
+   | false -> ());
+  match Int.equal words 0 with
+  | true ->
+    (match Int.equal k Header.kind_bytes with
+     | true -> Header.empty_bytes ()
+     | false -> Header.empty_block ())
+  | false ->
+    let max_w = Int.sub (Unsafe.Int.udiv (Header.u64_max ()) 8) 1 in
+    (match Int.ugt words max_w with
+     | true ->
+       let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_alloc: allocation too large") in
+       State.fatal_msg State.g_fatal_buf len
+     | false -> ());
+    let bytes = Int.mul (Int.add words 1) 8 in
+    let avail = Unsafe.Raw_ptr.sub g_ds_limit g_ds_top in
+    (match Int.ult avail bytes with
+     | true -> ds_grow bytes
+     | false -> ());
+    let block = Unsafe.Raw_ptr.add g_ds_top 8 in
+    g_ds_top <- Unsafe.Raw_ptr.add g_ds_top bytes;
+    Header.store block (Header.with_color header Header.color_unmarked);
+    Unsafe.Raw_ptr.memzero block (Int.mul words 8);
+    block
+
+let ds_contains_loop (p : int) (i : int) : bool =
+  match Int.uge i g_ds_seg_count with
+  | true -> false
+  | false ->
+    let b = Unsafe.Raw_ptr.to_int (ds_seg_base i) in
+    let lim = Unsafe.Raw_ptr.to_int (ds_seg_limit i) in
+    (match Int.uge p b with
+     | true ->
+       (match Int.ult p lim with
+        | true -> true
+        | false -> ds_contains_loop p (Int.add i 1))
+     | false -> ds_contains_loop p (Int.add i 1))
+
+let data_stack_contains (addr : Unsafe.Raw_ptr.t) : bool =
+  match State.g_initialized with
+  | false -> false
+  | true ->
+    (match Header.is_non_pointer addr with
+     | true -> false
+     | false -> ds_contains_loop (Unsafe.Raw_ptr.to_int addr) 0)
+
+let ds_live_contains_loop (p : int) (i : int) : bool =
+  match Int.ugt i g_ds_cur_seg with
+  | true -> false
+  | false ->
+    let b = Unsafe.Raw_ptr.to_int (ds_seg_base i) in
+    let e_ptr =
+      match Int.equal i g_ds_cur_seg with
+      | true -> g_ds_top
+      | false -> ds_seg_end_field i
+    in
+    let e = Unsafe.Raw_ptr.to_int e_ptr in
+    (match Int.uge p b with
+     | true ->
+       (match Int.ult p e with
+        | true -> true
+        | false -> ds_live_contains_loop p (Int.add i 1))
+     | false -> ds_live_contains_loop p (Int.add i 1))
+
+let data_stack_live_contains (addr : Unsafe.Raw_ptr.t) : bool =
+  match State.g_initialized with
+  | false -> false
+  | true ->
+    (match Header.is_non_pointer addr with
+     | true -> false
+     | false -> ds_live_contains_loop (Unsafe.Raw_ptr.to_int addr) 0)
+
+let clear_dead_loop (slots : Unsafe.Raw_ptr.t) (count : int) (i : int) : unit =
+  match Int.uge i count with
+  | true -> ()
+  | false ->
+    let off = Int.mul i 8 in
+    let w = Unsafe.Raw_ptr.load_ptr slots off in
+    (match Header.is_non_pointer w with
+     | true -> ()
+     | false ->
+       (match data_stack_contains w with
+        | false -> ()
+        | true ->
+          (match data_stack_live_contains w with
+           | true -> ()
+           | false -> Unsafe.Raw_ptr.store_ptr slots off Unsafe.Raw_ptr.null)));
+    clear_dead_loop slots count (Int.add i 1)
+
+let clear_dead_region_ptrs (slots : Unsafe.Raw_ptr.t) (count : int) : unit =
+  match State.g_initialized with
+  | false -> ()
+  | true -> clear_dead_loop slots count 0
+
+let ds_live_segments (_ : unit) : int =
+  match State.g_initialized with
+  | true -> Int.add g_ds_cur_seg 1
+  | false -> 0
+
+let ds_segment_base (s : int) : Unsafe.Raw_ptr.t = ds_seg_base s
+
+let ds_segment_end (s : int) : Unsafe.Raw_ptr.t =
+  match Int.equal s g_ds_cur_seg with
+  | true -> g_ds_top
+  | false -> ds_seg_end_field s
+
+(* =========================================================================
+ * Shadow Stack State
+ * Each ss_seg entry is 24 bytes:
+ *   0: base (ptr)
+ *   8: cap (i64)
+ *  16: used (i64)
+ * Each ss_frame is 40 + num_slots * 8 bytes:
+ *   0: prev (ptr)
+ *   8: num_slots (i64)
+ *  16: base_slot (i64)
+ *  24: seg_index (i64)
+ *  32: seg_offset (i64)
+ *  40+: slots[0..num_slots-1]
+ * ========================================================================= *)
+
+let ss_frame_hdr_bytes = 40
+
+let mut g_ss_top = Unsafe.Raw_ptr.null
+let mut g_ss_depth = 0
+let mut g_ss_total_slots = 0
+let mut g_ss_segs = Unsafe.Raw_ptr.null
+let mut g_ss_seg_count = 0
+let mut g_ss_seg_cap = 0
+let mut g_ss_cur_seg = 0
+
+let ss_seg_base (i : int) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr g_ss_segs (Int.mul i 24)
+let ss_seg_cap (i : int) : int = Unsafe.Raw_ptr.load_i64 g_ss_segs (Int.add (Int.mul i 24) 8)
+let ss_seg_used (i : int) : int = Unsafe.Raw_ptr.load_i64 g_ss_segs (Int.add (Int.mul i 24) 16)
+let ss_seg_set_used (i : int) (u : int) : unit = Unsafe.Raw_ptr.store_i64 g_ss_segs (Int.add (Int.mul i 24) 16) u
+
+let ss_seg_set (i : int) (base : Unsafe.Raw_ptr.t) (cap : int) (used : int) : unit =
+  let off = Int.mul i 24 in
+  Unsafe.Raw_ptr.store_ptr g_ss_segs off base;
+  Unsafe.Raw_ptr.store_i64 g_ss_segs (Int.add off 8) cap;
+  Unsafe.Raw_ptr.store_i64 g_ss_segs (Int.add off 16) used
+
+let ss_frame_prev (f : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr f 0
+let ss_frame_num_slots (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 8
+let ss_frame_base_slot (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 16
+let ss_frame_seg_index (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 24
+let ss_frame_seg_offset (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 32
+let ss_frame_slots (f : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add f ss_frame_hdr_bytes
+
+let ss_top (_ : unit) : Unsafe.Raw_ptr.t = g_ss_top
+
+let ss_init (_ : unit) : unit =
+  g_ss_seg_cap <- 4;
+  g_ss_segs <- State.xcalloc 4 24;
+  let base = State.xmalloc shadow_seg_bytes in
+  ss_seg_set 0 base shadow_seg_bytes 0;
+  g_ss_seg_count <- 1;
+  g_ss_cur_seg <- 0;
+  g_ss_top <- Unsafe.Raw_ptr.null;
+  g_ss_depth <- 0;
+  g_ss_total_slots <- 0
+
+let ss_free_segs_loop (i : int) : unit =
+  match Int.uge i g_ss_seg_count with
+  | true -> ()
+  | false ->
+    Os.c_free (ss_seg_base i);
+    ss_free_segs_loop (Int.add i 1)
+
+let ss_shutdown (_ : unit) : unit =
+  ss_free_segs_loop 0;
+  Os.c_free g_ss_segs;
+  g_ss_segs <- Unsafe.Raw_ptr.null;
+  g_ss_seg_count <- 0;
+  g_ss_seg_cap <- 0;
+  g_ss_cur_seg <- 0;
+  g_ss_top <- Unsafe.Raw_ptr.null;
+  g_ss_depth <- 0;
+  g_ss_total_slots <- 0
+
+let ss_grow (bytes : int) : unit =
+  let next = Int.add g_ss_cur_seg 1 in
+  let reuse =
+    match Int.ult next g_ss_seg_count with
+    | true -> Int.uge (ss_seg_cap next) bytes
+    | false -> false
+  in
+  match reuse with
+  | true ->
+    g_ss_cur_seg <- next;
+    ss_seg_set_used next 0
+  | false ->
+    let cap =
+      match Int.ugt bytes shadow_seg_bytes with
+      | true -> bytes
+      | false -> shadow_seg_bytes
+    in
+    let base = State.xmalloc cap in
+    (match Int.ult next g_ss_seg_count with
+     | true -> Os.c_free (ss_seg_base next)
+     | false ->
+       (match Int.equal next g_ss_seg_cap with
+        | true ->
+          let new_cap = Int.mul g_ss_seg_cap 2 in
+          g_ss_segs <- State.xrealloc g_ss_segs (Int.mul new_cap 24);
+          g_ss_seg_cap <- new_cap
+        | false -> ());
+       g_ss_seg_count <- Int.add next 1);
+    ss_seg_set next base cap 0;
+    g_ss_cur_seg <- next
+
+let shadow_push (n_slots : int) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let max_slots = Unsafe.Int.udiv (Int.sub (Header.u64_max ()) ss_frame_hdr_bytes) 8 in
+  (match Int.ugt n_slots max_slots with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_push: too many slots") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  let bytes = Int.add ss_frame_hdr_bytes (Int.mul n_slots 8) in
+  let avail = Int.sub (ss_seg_cap g_ss_cur_seg) (ss_seg_used g_ss_cur_seg) in
+  (match Int.ult avail bytes with
+   | true -> ss_grow bytes
+   | false -> ());
+  let off = ss_seg_used g_ss_cur_seg in
+  let frame = Unsafe.Raw_ptr.add (ss_seg_base g_ss_cur_seg) off in
+  Unsafe.Raw_ptr.store_ptr frame 0 g_ss_top;
+  Unsafe.Raw_ptr.store_i64 frame 8 n_slots;
+  Unsafe.Raw_ptr.store_i64 frame 16 g_ss_total_slots;
+  Unsafe.Raw_ptr.store_i64 frame 24 g_ss_cur_seg;
+  Unsafe.Raw_ptr.store_i64 frame 32 off;
+  ss_seg_set_used g_ss_cur_seg (Int.add off bytes);
+  let slots = ss_frame_slots frame in
+  (match Int.ugt n_slots 0 with
+   | true ->
+     Unsafe.Raw_ptr.memzero slots (Int.mul n_slots 8);
+     g_ss_total_slots <- Int.add g_ss_total_slots n_slots
+   | false -> ());
+  g_ss_top <- frame;
+  g_ss_depth <- Int.add g_ss_depth 1;
+  slots
+
+let ss_pop_unchecked (_ : unit) : unit =
+  let frame = g_ss_top in
+  let prev = ss_frame_prev frame in
+  ss_seg_set_used (ss_frame_seg_index frame) (ss_frame_seg_offset frame);
+  (match Unsafe.Raw_ptr.is_null prev with
+   | true ->
+     g_ss_cur_seg <- 0;
+     ss_seg_set_used 0 0
+   | false -> g_ss_cur_seg <- ss_frame_seg_index prev);
+  g_ss_total_slots <- ss_frame_base_slot frame;
+  g_ss_top <- prev;
+  g_ss_depth <- Int.sub g_ss_depth 1
+
+let shadow_pop (n_slots : int) : unit =
+  State.require_init ();
+  (match Int.equal g_ss_depth 0 with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_pop: empty shadow stack") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  (match Int.equal (ss_frame_num_slots g_ss_top) n_slots with
+   | true -> ()
+   | false ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_pop: slot count mismatch") in
+     State.fatal_msg State.g_fatal_buf len);
+  ss_pop_unchecked ()
+
+let shadow_depth (_ : unit) : int =
+  match State.g_initialized with
+  | true -> g_ss_depth
+  | false -> 0
+
+let shadow_unwind_loop (target_depth : int) : unit =
+  match Int.ugt g_ss_depth target_depth with
+  | true ->
+    ss_pop_unchecked ();
+    shadow_unwind_loop target_depth
+  | false -> ()
+
+let shadow_unwind (target_depth : int) : unit =
+  (match Int.ugt target_depth g_ss_depth with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_unwind: target > current") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  shadow_unwind_loop target_depth
+
+let shadow_clear_loop (f : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.is_null f with
+  | true -> ()
+  | false ->
+    clear_dead_region_ptrs (ss_frame_slots f) (ss_frame_num_slots f);
+    shadow_clear_loop (ss_frame_prev f)
+
+let shadow_clear_dead_region_ptrs (_ : unit) : unit =
+  shadow_clear_loop g_ss_top
+
+(* Combined stack lifecycle *)
+let init (_ : unit) : unit =
+  ds_init ();
+  ss_init ()
+
+let shutdown (_ : unit) : unit =
+  ss_shutdown ();
+  ds_shutdown ()

@@ -1,0 +1,66 @@
+(rule
+ (target stag_os_shim.o)
+ (deps stag_os_shim.c ../c_runtime/stag_rt.h)
+ (action
+  (run
+   cc
+   -std=c11
+   -fPIC
+   -Wall
+   -Wextra
+   -Werror
+   -O2
+   -I../c_runtime
+   -c
+   stag_os_shim.c
+   -o
+   %{target})))
+
+(rule
+ (target stag_quote_standalone.o)
+ (deps ../c_runtime/stag_quote.c ../c_runtime/stag_quote.h ../c_runtime/stag_rt.h)
+ (action
+  (run
+   cc
+   -DSTAG_QUOTE_STANDALONE=1
+   -std=c11
+   -fPIC
+   -Wall
+   -Wextra
+   -Werror
+   -O2
+   -I../c_runtime
+   -c
+   ../c_runtime/stag_quote.c
+   -o
+   %{target})))
+
+(rule
+ (target stag_rt_stag.o)
+ (deps
+  os.stag
+  cstr.stag
+  header.stag
+  state.stag
+  heap.stag
+  stack.stag
+  gc.stag
+  exn.stag
+  prims.stag
+  rt.stag)
+ (action
+  (run
+   %{exe:bootstrap/compile_rt.exe}
+   -o
+   %{target}
+   %{deps})))
+
+(rule
+ (target libstag_rt_stag.a)
+ (deps stag_rt_stag.o stag_os_shim.o stag_quote_standalone.o)
+ (action
+  (run ar rcs %{target} %{deps})))
+
+(alias
+ (name all)
+ (deps libstag_rt_stag.a))

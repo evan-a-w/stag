@@ -1,13 +1,57 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "stag_quote.h"
+#ifdef STAG_QUOTE_STANDALONE
+#include "stag_rt.h"
+#else
 #include "stag_rt_internal.h"
+#endif
 
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef STAG_QUOTE_STANDALONE
+#define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << 40)
+
+extern void stag_set_handle_finalizer_if_null(stag_handle_finalizer_fn fn,
+                                              void *userdata);
+
+static uint64_t g_standalone_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
+
+static STAG_NORETURN void stag_rt_fatal(const char *fmt, ...) {
+  va_list ap;
+  fflush(stdout);
+  fprintf(stderr, "stag runtime fatal error: ");
+  va_start(ap, fmt);
+  vfprintf(stderr, fmt, ap);
+  va_end(ap);
+  fputc('\n', stderr);
+  fflush(stderr);
+  abort();
+}
+
+static inline stag_rt_t *stag_rt_require_default(const char *fn_name) {
+  (void)fn_name;
+  return NULL;
+}
+
+static inline void stag_rt_require(const stag_rt_t *rt, const char *fn_name) {
+  (void)rt;
+  (void)fn_name;
+}
+
+#define stag_rt_gc_alloc(rt, hdr) ((void)(rt), stag_gc_alloc((hdr)))
+#define stag_rt_shadow_push(rt, n) ((void)(rt), stag_shadow_push((n)))
+#define stag_rt_shadow_pop(rt, n) ((void)(rt), stag_shadow_pop((n)))
+#define stag_rt_string_alloc(rt, b, l) \
+  ((void)(rt), stag_string_alloc((b), (l)))
+#define stag_rt_reached_error(rt, loc) ((void)(rt), stag_reached_error((loc)))
+#define stag_rt_runtime_error(rt, loc, msg) \
+  ((void)(rt), stag_runtime_error((loc), (msg)))
+#endif
 
 /* =========================================================================
  * Allocation Helpers & Diagnostics
@@ -680,9 +724,14 @@ static void stag_quote_handle_finalizer(void *block, void *userdata) {
 }
 
 static void *alloc_code_handle(stag_rt_t *rt, stag_ast_t *ast) {
+#ifdef STAG_QUOTE_STANDALONE
+  (void)rt;
+  stag_set_handle_finalizer_if_null(stag_quote_handle_finalizer, NULL);
+#else
   if (rt->heap.handle_finalizer == NULL) {
     stag_rt_set_handle_finalizer(rt, stag_quote_handle_finalizer, NULL);
   }
+#endif
   void *block = stag_rt_gc_alloc(rt, stag_header_handle(0U));
   uint64_t id = (uint64_t)(uintptr_t)ast;
   memcpy(block, &id, sizeof(id));
@@ -1425,7 +1474,12 @@ static stag_pat_t *bin_pat(bin_reader_t *r, const char *where) {
 
 static stag_ident_t rt_fresh_ident(stag_rt_t *rt, stag_str_t name, int32_t level) {
   stag_ident_t out;
+#ifdef STAG_QUOTE_STANDALONE
+  (void)rt;
+  out.stamp = g_standalone_quote_stamp++;
+#else
   out.stamp = rt->next_quote_stamp++;
+#endif
   out.name = str_clone(name);
   out.level = level;
   return out;
@@ -2378,11 +2432,11 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
   return node;
 }
 
-void *stag_rt_quote_build(stag_rt_t *rt,
-                          const void *tmpl_bytes, uint64_t tmpl_len,
-                          const void *static_ptrs,
-                          void *const *splices, uint64_t num_splices,
-                          int64_t level) {
+static void *quote_build_impl(stag_rt_t *rt,
+                              const void *tmpl_bytes, uint64_t tmpl_len,
+                              const void *static_ptrs,
+                              void *const *splices, uint64_t num_splices,
+                              int64_t level) {
   stag_rt_require(rt, "stag_rt_quote_build");
   if (tmpl_bytes == NULL || tmpl_len == 0ULL) {
     stag_rt_fatal("stag_rt_quote_build: empty template");
@@ -2411,18 +2465,29 @@ void *stag_rt_quote_build(stag_rt_t *rt,
   return alloc_code_handle(rt, ast);
 }
 
+#ifndef STAG_QUOTE_STANDALONE
+void *stag_rt_quote_build(stag_rt_t *rt,
+                          const void *tmpl_bytes, uint64_t tmpl_len,
+                          const void *static_ptrs,
+                          void *const *splices, uint64_t num_splices,
+                          int64_t level) {
+  return quote_build_impl(rt, tmpl_bytes, tmpl_len, static_ptrs,
+                          splices, num_splices, level);
+}
+#endif
+
 void *stag_quote_build(const void *tmpl_bytes, uint64_t tmpl_len,
                        const void *static_ptrs,
                        void *const *splices, uint64_t num_splices,
                        int64_t level) {
-  return stag_rt_quote_build(stag_rt_require_default("stag_quote_build"),
-                             tmpl_bytes, tmpl_len, static_ptrs,
-                             splices, num_splices, level);
+  return quote_build_impl(stag_rt_require_default("stag_quote_build"),
+                          tmpl_bytes, tmpl_len, static_ptrs,
+                          splices, num_splices, level);
 }
 
-void *stag_rt_quote_deserialize(stag_rt_t *rt,
-                                const void *tmpl_bytes, uint64_t tmpl_len,
-                                const void *static_ptrs) {
+static void *quote_deserialize_impl(stag_rt_t *rt,
+                                    const void *tmpl_bytes, uint64_t tmpl_len,
+                                    const void *static_ptrs) {
   stag_rt_require(rt, "stag_rt_quote_deserialize");
   if (tmpl_bytes == NULL || tmpl_len == 0ULL) {
     stag_rt_fatal("stag_rt_quote_deserialize: empty template");
@@ -2445,9 +2510,17 @@ void *stag_rt_quote_deserialize(stag_rt_t *rt,
   return alloc_code_handle(rt, ast);
 }
 
+#ifndef STAG_QUOTE_STANDALONE
+void *stag_rt_quote_deserialize(stag_rt_t *rt,
+                                const void *tmpl_bytes, uint64_t tmpl_len,
+                                const void *static_ptrs) {
+  return quote_deserialize_impl(rt, tmpl_bytes, tmpl_len, static_ptrs);
+}
+#endif
+
 void *stag_quote_deserialize(const void *tmpl_bytes, uint64_t tmpl_len,
                              const void *static_ptrs) {
-  return stag_rt_quote_deserialize(
+  return quote_deserialize_impl(
       stag_rt_require_default("stag_quote_deserialize"),
       tmpl_bytes, tmpl_len, static_ptrs);
 }
@@ -4845,12 +4918,12 @@ static void stag_lift_write(stag_rt_t *rt,
   }
 }
 
-void stag_rt_code_erase(stag_rt_t *rt,
-                        void *code_handle,
-                        const void *layout_desc, uint64_t layout_desc_len,
-                        const void *layout_static_ptrs,
-                        const char *loc,
-                        void *dst_s, void **dst_p) {
+static void code_erase_impl(stag_rt_t *rt,
+                            void *code_handle,
+                            const void *layout_desc, uint64_t layout_desc_len,
+                            const void *layout_static_ptrs,
+                            const char *loc,
+                            void *dst_s, void **dst_p) {
   stag_rt_require(rt, "stag_rt_code_erase");
   stag_ast_t *ast = unwrap_code_handle(code_handle, "stag_rt_code_erase");
 
@@ -4930,12 +5003,24 @@ void stag_rt_code_erase(stag_rt_t *rt,
   lift_node_free(root);
 }
 
+#ifndef STAG_QUOTE_STANDALONE
+void stag_rt_code_erase(stag_rt_t *rt,
+                        void *code_handle,
+                        const void *layout_desc, uint64_t layout_desc_len,
+                        const void *layout_static_ptrs,
+                        const char *loc,
+                        void *dst_s, void **dst_p) {
+  code_erase_impl(rt, code_handle, layout_desc, layout_desc_len,
+                  layout_static_ptrs, loc, dst_s, dst_p);
+}
+#endif
+
 void stag_code_erase(void *code_handle,
                      const void *layout_desc, uint64_t layout_desc_len,
                      const void *layout_static_ptrs,
                      const char *loc,
                      void *dst_s, void **dst_p) {
-  stag_rt_code_erase(stag_rt_require_default("stag_code_erase"),
-                     code_handle, layout_desc, layout_desc_len,
-                     layout_static_ptrs, loc, dst_s, dst_p);
+  code_erase_impl(stag_rt_require_default("stag_code_erase"),
+                  code_handle, layout_desc, layout_desc_len,
+                  layout_static_ptrs, loc, dst_s, dst_p);
 }

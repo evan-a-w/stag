@@ -1,0 +1,49 @@
+(* C libc and minimal OS shim externals for the freestanding Stag runtime. *)
+
+(* Memory management and byte operations *)
+external c_malloc : C.size_t -> C.ptr = "malloc"
+external c_calloc : C.size_t -> C.size_t -> C.ptr = "calloc"
+external c_realloc : C.ptr -> C.size_t -> C.ptr = "realloc"
+external c_free : C.ptr -> unit = "free"
+external c_memcmp : C.ptr -> C.ptr -> C.size_t -> C.int = "memcmp"
+external c_memchr : C.ptr -> C.int -> C.size_t -> C.ptr = "memchr"
+external c_strlen : C.ptr -> C.size_t = "strlen"
+
+(* Process & environment *)
+external c_exit : C.int -> unit = "exit"
+external c_exit_imm : C.int -> unit = "_exit"
+external c_abort : unit -> unit = "abort"
+external c_getenv : C.ptr -> C.ptr = "getenv"
+external c_strerror : C.int -> C.ptr = "strerror"
+
+(* Standard I/O *)
+external c_fopen : C.ptr -> C.ptr -> C.ptr = "fopen"
+external c_fclose : C.ptr -> C.int = "fclose"
+external c_fread : C.ptr -> C.size_t -> C.size_t -> C.ptr -> C.size_t = "fread"
+external c_fwrite : C.ptr -> C.size_t -> C.size_t -> C.ptr -> C.size_t = "fwrite"
+external c_fgetc : C.ptr -> C.int = "fgetc"
+external c_fputc : C.int -> C.ptr -> C.int = "fputc"
+external c_fflush : C.ptr -> C.int = "fflush"
+external c_ferror : C.ptr -> C.int = "ferror"
+external c_feof : C.ptr -> C.int = "feof"
+external c_clearerr : C.ptr -> unit = "clearerr"
+
+(* POSIX filesystem *)
+external c_unlink : C.ptr -> C.int = "unlink"
+external c_rename : C.ptr -> C.ptr -> C.int = "rename"
+external c_opendir : C.ptr -> C.ptr = "opendir"
+external c_closedir : C.ptr -> C.int = "closedir"
+
+(* Tiny OS shim (stag_os_shim.c) *)
+external os_stdin : unit -> C.ptr = "stag_os_stdin"
+external os_stdout : unit -> C.ptr = "stag_os_stdout"
+external os_stderr : unit -> C.ptr = "stag_os_stderr"
+external os_get_errno : unit -> C.int32 = "stag_os_get_errno"
+external os_clear_errno : unit -> unit = "stag_os_clear_errno"
+external os_eio : unit -> C.int32 = "stag_os_eio"
+external os_file_exists : C.ptr -> C.uint8 = "stag_os_file_exists"
+external os_readdir_name : C.ptr -> C.ptr = "stag_os_readdir_name"
+external os_mkdir : C.ptr -> C.int32 -> C.int32 = "stag_os_mkdir"
+external os_alloc_aligned : C.size_t -> C.size_t -> C.ptr = "stag_os_alloc_aligned"
+external os_longjmp : C.ptr -> C.int32 -> unit = "stag_os_longjmp"
+external os_call_finalizer : C.ptr -> C.ptr -> C.ptr -> unit = "stag_os_call_finalizer"

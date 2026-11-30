@@ -1,0 +1,63 @@
+(* Global runtime lifecycle state, fatal abort helper, and checked OS
+   allocation wrappers. *)
+
+let mut g_initialized = false
+let mut g_argc = 0
+let mut g_argv = Unsafe.Raw_ptr.null
+let mut g_pending_exn = Unsafe.Raw_ptr.null
+
+let fatal_msg (msg : Unsafe.Raw_ptr.t) (len : int) : unit =
+  let _ = Os.c_fflush (Os.os_stdout ()) in
+  let err = Os.os_stderr () in
+  .~(Cstr.fwrite_lit .< err >. "stag runtime fatal error: ");
+  Cstr.fputs_bytes err msg len;
+  let _ = Os.c_fputc 10 err in
+  let _ = Os.c_fflush err in
+  Os.c_abort ()
+
+let g_fatal_buf = Unsafe.Raw_ptr.static_buf 256
+
+let fatal_oom (_ : unit) : unit =
+  let len = .~(Cstr.put_lit .< g_fatal_buf >. .< 0 >. "out of memory") in
+  fatal_msg g_fatal_buf len
+
+let require_init (_ : unit) : unit =
+  match g_initialized with
+  | true -> ()
+  | false ->
+    let len = .~(Cstr.put_lit .< g_fatal_buf >. .< 0 >. "runtime not initialized") in
+    fatal_msg g_fatal_buf len
+
+let xmalloc (bytes : int) : Unsafe.Raw_ptr.t =
+  let p = Os.c_malloc bytes in
+  match Unsafe.Raw_ptr.is_null p with
+  | true ->
+    fatal_oom ();
+    p
+  | false -> p
+
+let xcalloc (n : int) (size : int) : Unsafe.Raw_ptr.t =
+  let p = Os.c_calloc n size in
+  match Unsafe.Raw_ptr.is_null p with
+  | true ->
+    fatal_oom ();
+    p
+  | false -> p
+
+let xrealloc (ptr : Unsafe.Raw_ptr.t) (bytes : int) : Unsafe.Raw_ptr.t =
+  let p = Os.c_realloc ptr bytes in
+  match Unsafe.Raw_ptr.is_null p with
+  | true ->
+    fatal_oom ();
+    p
+  | false -> p
+
+let xalloc_aligned (align : int) (bytes : int) : Unsafe.Raw_ptr.t =
+  let p = Os.os_alloc_aligned align bytes in
+  match Unsafe.Raw_ptr.is_null p with
+  | true ->
+    fatal_oom ();
+    p
+  | false ->
+    Unsafe.Raw_ptr.memzero p bytes;
+    p

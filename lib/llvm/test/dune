@@ -24,7 +24,8 @@
   stag_runtime_types
   stag_runtime_eval
   stag_core_ir
-  stag_llvm))
+  stag_llvm
+  stag_runtime_archive))
 
 (cram
  (applies_to compile)

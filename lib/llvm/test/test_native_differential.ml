@@ -18,6 +18,30 @@ let sorted_stag_files dir =
   |> List.sort ~compare:String.compare
 ;;
 
+let compile_and_run_both_programs ?(opt_level = Llvm.Opt_level.O2) ?argv program
+  =
+  let c_res = compile_and_run_program ~opt_level ?argv program in
+  let stag_res =
+    compile_and_run_program
+      ~opt_level
+      ~rt_archive:Stag_runtime_archive.content
+      ?argv
+      program
+  in
+  if not (Run_result.equal c_res stag_res)
+  then
+    raise_s
+      [%message
+        "C runtime vs Stag runtime mismatch"
+          (c_res : Run_result.t)
+          (stag_res : Run_result.t)];
+  c_res
+;;
+
+let compile_and_run_both_sources ?opt_level ?argv source =
+  compile_and_run_both_programs ?opt_level ?argv (lower_source_exn source)
+;;
+
 let diff_file ~expect_only ~dir filename =
   let full_path = Filename.concat dir filename in
   let source_file =
@@ -83,7 +107,7 @@ let diff_file ~expect_only ~dir filename =
     | Ok prog -> prog
   in
   Or_error.ok_exn (Core_ir.Verify.check_program prog);
-  let res = compile_and_run_program ~opt_level:O2 prog in
+  let res = compile_and_run_both_programs ~opt_level:O2 prog in
   if res.exit_code <> 0 || not (String.is_empty res.stderr)
   then
     raise_s
@@ -214,7 +238,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_source ~opt_level:O2 source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -283,7 +307,7 @@ let%expect_test "native parity: uncaught exceptions, exit codes, match \
   in
   List.iter cases ~f:(fun (label, argv, source) ->
     let tw_out, _tw_err = run_treewalk_source ~argv source in
-    let native = compile_and_run_source ~opt_level:O2 ~argv source in
+    let native = compile_and_run_both_sources ~opt_level:O2 ~argv source in
     let stdout_matches = String.equal tw_out native.stdout in
     print_s [%message label (stdout_matches : bool) (native : Run_result.t)]);
   [%expect
@@ -577,7 +601,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_source ~opt_level:O2 source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -639,7 +663,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_source ~opt_level:O2 source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -733,7 +757,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_source ~opt_level:O2 source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -791,7 +815,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
   in
   List.iter cases ~f:(fun (label, source) ->
     let _tw_out, tw_err = run_treewalk_source source in
-    let native = compile_and_run_source ~opt_level:O2 source in
+    let native = compile_and_run_both_sources ~opt_level:O2 source in
     let tw_failed = Option.is_some tw_err in
     print_s [%message label (tw_failed : bool) (native : Run_result.t)]);
   (* Also test erasing a Typed.Expr.External node (direct & first-class) by
@@ -873,7 +897,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
           Or_error.ok_exn (Core_ir.Verify.check_program prog);
           prog)
     in
-    let native = compile_and_run_program ~opt_level:O2 prog in
+    let native = compile_and_run_both_programs ~opt_level:O2 prog in
     Buffer.contents tw_out, tw_err, native
   in
   let ext_cases =
@@ -995,7 +1019,7 @@ let persisted_test =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_source ~opt_level:O2 source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -1077,7 +1101,7 @@ let _ =
   print_endline ""
 |}
   in
-  let native = compile_and_run_source ~opt_level:O2 source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
   print_s [%message (native : Run_result.t)];
   [%expect
     {| (native ((exit_code 0) (stdout "total_nodes=660 live_asts=0\n") (stderr ""))) |}]
@@ -1192,7 +1216,7 @@ let run_persisted_differential
         Or_error.ok_exn (Core_ir.Verify.check_program prog);
         prog)
   in
-  let native = compile_and_run_program ~opt_level:O2 prog in
+  let native = compile_and_run_both_programs ~opt_level:O2 prog in
   tw_out, tw_err, native
 ;;
 
@@ -1278,7 +1302,7 @@ let%expect_test "dup_keys" =
         Or_error.ok_exn (Core_ir.Verify.check_program prog);
         prog)
   in
-  let native = compile_and_run_program ~opt_level:O2 prog in
+  let native = compile_and_run_both_programs ~opt_level:O2 prog in
   let exact_stdout_match = String.equal tw_stdout native.stdout in
   print_s [%message (exact_stdout_match : bool) (native : Run_result.t)];
   [%expect
@@ -1389,7 +1413,9 @@ let _ =
     >.)
 |}
   in
-  let native_code = compile_and_run_source ~opt_level:O2 code_share_source in
+  let native_code =
+    compile_and_run_both_sources ~opt_level:O2 code_share_source
+  in
   print_s [%message (native_code : Run_result.t)];
   [%expect
     {|
@@ -1598,7 +1624,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source surface_source in
-  let native = compile_and_run_source ~opt_level:O2 surface_source in
+  let native = compile_and_run_both_sources ~opt_level:O2 surface_source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -1704,7 +1730,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_source ~opt_level:O2 source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -1863,7 +1889,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native_res = compile_and_run_source ~opt_level:O2 source in
+  let native_res = compile_and_run_both_sources ~opt_level:O2 source in
   let matches =
     Option.is_none tw_err && String.equal tw_out native_res.stdout
   in
@@ -1955,7 +1981,7 @@ let _ =
       else None)
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native_res = compile_and_run_program ~opt_level:O2 prog in
+  let native_res = compile_and_run_both_programs ~opt_level:O2 prog in
   let matches =
     Option.is_none tw_err && String.equal tw_out native_res.stdout
   in
@@ -1972,5 +1998,478 @@ let _ =
      (native_res.stdout  "42 -99 -8 10 T 100 90\
                         \n14 F 29\
                         \n"))
+    |}]
+;;
+
+let%expect_test "native parity: nested exception handlers unwinding across \
+                 regions, shadow frames, and aggressive GC"
+  =
+  let source =
+    {|
+external gc_set_config : C.size_t -> C.size_t -> unit = "stag_gc_set_config"
+external gc_collect : unit -> unit = "stag_gc_collect"
+external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+external shadow_depth : unit -> C.size_t = "stag_shadow_depth"
+
+exception Inner of string * int
+exception Outer of string
+
+let assert_invariants label =
+  let err = gc_check_invariants () in
+  match Unsafe.Raw_ptr.is_null err with
+  | true -> ()
+  | false -> raise (Failure (String.append "invariant failed at " label))
+
+let build_list n acc =
+  match Int.le n 0 with
+  | true -> acc
+  | false ->
+    build_list
+      (Int.sub n 1)
+      (Cons (Box.make (String.append "s" (Int.to_string n), acc)))
+
+let deep_raise depth payload =
+  region_ (
+    let local_xs = build_list 12 [] in
+    let local_arr = [| payload; "keep"; String.concat "," local_xs |] in
+    let reg_len = stack_ (Box.make (Int.add (Array.length local_arr) 10)) in
+    let reg_str = stack_ (Box.make local_arr.[2]) in
+    match Int.le depth 0 with
+    | true -> raise (Inner (local_arr.[2], reg_len.*))
+    | false ->
+      let n = deep_raise (Int.sub depth 1) (String.append payload "!") in
+      Int.add n (Int.add reg_len.* (String.length reg_str.*)))
+
+let nested_unwind mode =
+  let outer_box = Box.make (build_list 8 []) in
+  region_ (
+    let outer_reg = stack_ (Box.make (Core.List.length outer_box.*)) in
+    match
+      match
+        match mode with
+        | 0 -> deep_raise 6 "go"
+        | 1 ->
+          let _ = build_list 10 [] in
+          Int.div 100 0
+        | _ ->
+          let a = [| 1; 2; 3 |] in
+          a.[99]
+      with
+      | n -> n
+      | exception Inner (s, n) ->
+        gc_collect ();
+        assert_invariants "inner_catch";
+        raise (Outer (String.append s (String.append ":" (Int.to_string n))))
+      | exception Division_by_zero ->
+        gc_collect ();
+        assert_invariants "div0_catch";
+        Int.add outer_reg.* 1000
+    with
+    | n -> n
+    | exception Outer msg ->
+      gc_collect ();
+      assert_invariants "outer_catch";
+      Int.add (String.length msg) outer_reg.*
+    | exception Invalid_argument _ ->
+      gc_collect ();
+      assert_invariants "invalid_arg_catch";
+      2000)
+
+let run_round mode =
+  let d_before = shadow_depth () in
+  let res = nested_unwind mode in
+  let d_after = shadow_depth () in
+  gc_collect ();
+  assert_invariants "after_round";
+  print_int res;
+  print_string " depth_eq=";
+  print_string (match Int.equal d_before d_after with true -> "true" | false -> "false");
+  print_endline ""
+
+let _ =
+  run_round 0;
+  run_round 1;
+  run_round 2;
+  gc_set_config 0 0;
+  run_round 0;
+  run_round 1;
+  run_round 2
+|}
+  in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  print_s [%message (native : Run_result.t)];
+  [%expect
+    {|
+    (native
+     ((exit_code 0)
+      (stdout
+        "49 depth_eq=true\
+       \n1008 depth_eq=true\
+       \n2000 depth_eq=true\
+       \n49 depth_eq=true\
+       \n1008 depth_eq=true\
+       \n2000 depth_eq=true\
+       \n")
+      (stderr "")))
+    |}]
+;;
+
+let%expect_test "native parity: getenv and filesystem prims \
+                 (read/write/exists/remove/rename/mkdir/readdir)"
+  =
+  let env = [ "STAG_TEST_ENV_VAR", "hello_stag_env" ] in
+  let source =
+    {|
+external gc_set_config : C.size_t -> C.size_t -> unit = "stag_gc_set_config"
+external gc_collect : unit -> unit = "stag_gc_collect"
+external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+external shadow_push : C.size_t -> C.ptr = "test_shadow_push"
+external shadow_pop : C.size_t -> unit = "test_shadow_pop"
+external rt_string_alloc : string -> C.size_t -> C.ptr = "stag_string_alloc"
+external rt_string_compare : C.ptr -> C.ptr -> C.int64 = "stag_string_compare"
+external rt_print_string : C.ptr -> unit = "stag_print_string"
+external rt_file_exists : C.ptr -> C.uint8 = "stag_file_exists"
+external rt_remove_file : C.ptr -> unit = "stag_remove_file"
+external rt_rename_file : C.ptr -> C.ptr -> unit = "stag_rename_file"
+external rt_mkdir : C.ptr -> C.int64 -> unit = "stag_mkdir"
+external rt_readdir : C.ptr -> C.ptr = "stag_readdir"
+external rt_getenv : C.ptr -> C.ptr = "stag_getenv"
+
+let assert_invariants label =
+  let err = gc_check_invariants () in
+  match Unsafe.Raw_ptr.is_null err with
+  | true -> ()
+  | false -> raise (Failure (String.append "invariant failed at " label))
+
+let mk_rt_str s = rt_string_alloc s (String.length s)
+
+let rename_rooted a b =
+  let slot = shadow_push 1 in
+  let pa = mk_rt_str a in
+  Unsafe.Raw_ptr.store_ptr slot 0 pa;
+  let pb = mk_rt_str b in
+  rt_rename_file (Unsafe.Raw_ptr.load_ptr slot 0) pb;
+  shadow_pop 1
+
+let print_raw_str p =
+  match Unsafe.Raw_ptr.is_null p with
+  | true -> print_string "<null>"
+  | false -> rt_print_string p
+
+let collect_raw_list head acc =
+  match Unsafe.Raw_ptr.is_null head with
+  | true -> acc
+  | false ->
+    let s = Unsafe.Raw_ptr.load_ptr head 0 in
+    let next = Unsafe.Raw_ptr.load_ptr head 8 in
+    collect_raw_list next (Cons (Box.make (s, acc)))
+
+let insert_sorted x xs =
+  match xs with
+  | [] -> [x]
+  | Cons b ->
+    (match b.* with
+     | (h, tl) ->
+       (match Int.le (rt_string_compare x h) 0 with
+        | true -> Cons (Box.make (x, xs))
+        | false -> Cons (Box.make (h, insert_sorted x tl))))
+
+let sort_raw_strs xs =
+  let go rem acc =
+    match rem with
+    | [] -> acc
+    | Cons b ->
+      (match b.* with
+       | (h, tl) -> go tl (insert_sorted h acc))
+  in
+  go xs []
+
+let print_raw_list xs =
+  let go first rem =
+    match rem with
+    | [] -> ()
+    | Cons b ->
+      (match b.* with
+       | (h, tl) ->
+         (match first with true -> () | false -> print_string ",");
+         rt_print_string h;
+         go false tl)
+  in
+  go true xs
+
+let check_sys_error label f =
+  match f () with
+  | () -> print_endline (String.append label ":unexpected_ok")
+  | exception Sys_error msg ->
+    print_string label;
+    print_string ":sys_error_nonempty=";
+    print_string (match Int.gt (String.length msg) 0 with true -> "true" | false -> "false");
+    print_endline ""
+
+let _ =
+  let base =
+    match argv () with
+    | Cons b -> (match b.* with (dir, _) -> dir)
+    | Nil -> raise (Failure "missing temp dir argv")
+  in
+  (* 1. getenv hit & miss *)
+  print_string "env_hit=";
+  print_raw_str (rt_getenv (mk_rt_str "STAG_TEST_ENV_VAR"));
+  print_endline "";
+  print_string "env_miss=";
+  print_raw_str (rt_getenv (mk_rt_str "STAG_DEFINITELY_UNSET_987654321"));
+  print_endline "";
+
+  (* 2. mkdir, file_exists, write_file, read_file, rename_file, readdir, remove_file *)
+  let sub = String.append base "/sub" in
+  let f1 = String.append sub "/alpha.txt" in
+  let f2 = String.append sub "/beta.txt" in
+  let f3 = String.append sub "/gamma.txt" in
+
+  print_string "exists_sub_before=";
+  print_int (rt_file_exists (mk_rt_str sub));
+  print_endline "";
+  rt_mkdir (mk_rt_str sub) 493;
+  print_string "exists_sub_after=";
+  print_int (rt_file_exists (mk_rt_str sub));
+  print_endline "";
+
+  write_file f1 "hello\nworld\n";
+  print_string "exists_f1=";
+  print_int (rt_file_exists (mk_rt_str f1));
+  print_endline "";
+  print_string "read_f1=[";
+  print_string (read_file f1);
+  print_endline "]";
+
+  rename_rooted f1 f2;
+  print_string "after_rename_f1=";
+  print_int (rt_file_exists (mk_rt_str f1));
+  print_string " f2=";
+  print_int (rt_file_exists (mk_rt_str f2));
+  print_endline "";
+
+  write_file f3 "second";
+  (* Trigger aggressive GC across readdir list construction, sorting, and printing *)
+  let dir_slot = shadow_push 1 in
+  let r_sub = mk_rt_str sub in
+  Unsafe.Raw_ptr.store_ptr dir_slot 0 r_sub;
+  gc_set_config 0 0;
+  let entries_head = rt_readdir r_sub in
+  Unsafe.Raw_ptr.store_ptr dir_slot 0 entries_head;
+  let sorted = sort_raw_strs (collect_raw_list entries_head []) in
+  print_string "readdir=";
+  print_raw_list sorted;
+  print_endline "";
+  shadow_pop 1;
+  gc_set_config 120 32768;
+  assert_invariants "after_readdir";
+
+  rt_remove_file (mk_rt_str f2);
+  print_string "after_remove_f2=";
+  print_int (rt_file_exists (mk_rt_str f2));
+  print_endline "";
+
+  (* 3. Sys_error paths *)
+  let missing = String.append sub "/does_not_exist" in
+  check_sys_error "read_missing" (fun (_ : unit) -> let _ = read_file missing in ());
+  check_sys_error "remove_missing" (fun (_ : unit) -> rt_remove_file (mk_rt_str missing));
+  check_sys_error "rename_missing" (fun (_ : unit) -> rename_rooted missing f2);
+  check_sys_error "mkdir_exists" (fun (_ : unit) -> rt_mkdir (mk_rt_str sub) 493);
+  check_sys_error "readdir_missing" (fun (_ : unit) -> let _ = rt_readdir (mk_rt_str missing) in ());
+
+  gc_collect ();
+  assert_invariants "end"
+|}
+  in
+  let prog = lower_source_exn source in
+  let c_res, stag_res =
+    with_temp_dir ~f:(fun shim_dir ->
+      let shim_c = Filename.concat shim_dir "shadow_shim.c" in
+      let shim_o = Filename.concat shim_dir "shadow_shim.o" in
+      Out_channel.write_all
+        shim_c
+        ~data:
+          {|
+#include <stddef.h>
+extern void **stag_shadow_push(size_t n_slots);
+extern void stag_shadow_pop(size_t n_slots);
+void **test_shadow_push(size_t n_slots) { return stag_shadow_push(n_slots); }
+void test_shadow_pop(size_t n_slots) { stag_shadow_pop(n_slots); }
+|};
+      let cc_res =
+        run_process
+          ~dir:shim_dir
+          ~prog:"clang"
+          ~args:[ "-O2"; "-c"; shim_c; "-o"; shim_o ]
+      in
+      if cc_res.exit_code <> 0
+      then
+        raise_s
+          [%message "Failed to compile shadow_shim.c" (cc_res : Run_result.t)];
+      let extra_objects = [ shim_o ] in
+      let c_res =
+        with_temp_dir ~f:(fun dir ->
+          compile_and_run_program
+            ~opt_level:O2
+            ~extra_objects
+            ~argv:[ dir ]
+            ~env
+            prog)
+      in
+      let stag_res =
+        with_temp_dir ~f:(fun dir ->
+          compile_and_run_program
+            ~opt_level:O2
+            ~rt_archive:Stag_runtime_archive.content
+            ~extra_objects
+            ~argv:[ dir ]
+            ~env
+            prog)
+      in
+      c_res, stag_res)
+  in
+  let exact_match = Run_result.equal c_res stag_res in
+  print_s [%message (exact_match : bool) (c_res : Run_result.t)];
+  [%expect
+    {|
+    ((exact_match true)
+     (c_res
+      ((exit_code 0)
+       (stdout
+         "env_hit=hello_stag_env\
+        \nenv_miss=<null>\
+        \nexists_sub_before=0\
+        \nexists_sub_after=1\
+        \nexists_f1=1\
+        \nread_f1=[hello\
+        \nworld\
+        \n]\
+        \nafter_rename_f1=0 f2=1\
+        \nreaddir=beta.txt,gamma.txt\
+        \nafter_remove_f2=0\
+        \nread_missing:sys_error_nonempty=true\
+        \nremove_missing:sys_error_nonempty=true\
+        \nrename_missing:sys_error_nonempty=true\
+        \nmkdir_exists:sys_error_nonempty=true\
+        \nreaddir_missing:sys_error_nonempty=true\
+        \n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: aggressive GC stress, invariants, large \
+                 blocks, and O(1) closure tail calls"
+  =
+  let source =
+    {|
+external gc_set_config : C.size_t -> C.size_t -> unit = "stag_gc_set_config"
+external gc_collect : unit -> unit = "stag_gc_collect"
+external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+external shadow_depth : unit -> C.size_t = "stag_shadow_depth"
+
+let assert_invariants label =
+  let err = gc_check_invariants () in
+  match Unsafe.Raw_ptr.is_null err with
+  | true -> ()
+  | false -> raise (Failure (String.append "invariant failed at " label))
+
+let repeat_double s n =
+  match Int.le n 0 with
+  | true -> s
+  | false -> repeat_double (String.append s s) (Int.sub n 1)
+
+let sum_array a i acc =
+  match Int.ge i (Array.length a) with
+  | true -> acc
+  | false -> sum_array a (Int.add i 1) (Int.add acc a.[i])
+
+let fill_int_array a i =
+  match Int.ge i (Array.length a) with
+  | true -> ()
+  | false ->
+    a.[i] <- Int.mul i 3;
+    fill_int_array a (Int.add i 1)
+
+let fill_str_array a i =
+  match Int.ge i (Array.length a) with
+  | true -> ()
+  | false ->
+    a.[i] <- Int.to_string i;
+    fill_str_array a (Int.add i 1)
+
+let stress_large_blocks (_ : unit) =
+  (* 64 KiB int array, 64 KiB bytes string, and scanned pointer array *)
+  let big_ints = Array.make 8192 0 in
+  fill_int_array big_ints 0;
+  let big_str = repeat_double "abcd" 14 in
+  let big_strs = Array.make 512 "" in
+  fill_str_array big_strs 0;
+  gc_collect ();
+  assert_invariants "large_live";
+  let s1 = sum_array big_ints 0 0 in
+  let s2 = String.length big_str in
+  let s3 = String.length big_strs.[511] in
+  Int.add s1 (Int.add s2 s3)
+
+(* Indirect closure tail calls with live heap allocations & GC *)
+let make_tail_loop base =
+  let tag = Box.make base in
+  let mut d_early = 0 in
+  let mut d_late = 0 in
+  let apply_step f n acc = f n acc in
+  let step n acc =
+    let pair = (tag.*, n) in
+    let bx = Box.make n in
+    (match Int.equal n 199990 with true -> d_early <- shadow_depth () | false -> ());
+    (match Int.equal n 10 with true -> d_late <- shadow_depth () | false -> ());
+    match Int.le n 0 with
+    | true -> (acc, Int.equal d_early d_late)
+    | false ->
+      let next_acc =
+        match pair with
+        | (t, k) -> Int.add acc (Int.add t (Int.add k bx.*))
+      in
+      apply_step step (Int.sub n 1) next_acc
+  in
+  step
+
+let _ =
+  (* 1. Large blocks under aggressive GC (0, 0) + sweep + re-alloc *)
+  gc_set_config 0 0;
+  let r1 = stress_large_blocks () in
+  gc_collect ();
+  assert_invariants "after_large_sweep_1";
+  let r2 = stress_large_blocks () in
+  gc_collect ();
+  assert_invariants "after_large_sweep_2";
+
+  (* 2. 200,000 O(1) closure tail calls with live heap allocations & GC *)
+  gc_set_config 120 32768;
+  let loop_fn = make_tail_loop 1 in
+  let tail_res = loop_fn 200000 0 in
+  gc_collect ();
+  assert_invariants "after_tail_calls";
+  match tail_res with
+  | (total, o1_depth) ->
+    print_string "large=";
+    print_int r1;
+    print_string " eq=";
+    print_string (match Int.equal r1 r2 with true -> "true" | false -> "false");
+    print_string " tail=";
+    print_int total;
+    print_string " o1_shadow=";
+    print_string (match o1_depth with true -> "true" | false -> "false");
+    print_endline ""
+|}
+  in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  print_s [%message (native : Run_result.t)];
+  [%expect
+    {|
+    (native
+     ((exit_code 0)
+      (stdout "large=100716547 eq=true tail=40000400000 o1_shadow=true\n")
+      (stderr "")))
     |}]
 ;;

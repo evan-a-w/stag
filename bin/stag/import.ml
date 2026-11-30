@@ -20,6 +20,7 @@ module Prelude = Stag_eval.Prelude
 module Runtime_eval = Stag_runtime_eval
 module Core_ir = Stag_core_ir
 module Llvm = Stag_llvm
+module Stag_runtime_archive = Stag_runtime_archive
 module Stdlib_checkout = Stag_build.Stdlib_checkout
 module Pipeline = Stag_build.Pipeline
 module Pipeline_config = Stag_build.Pipeline_config
