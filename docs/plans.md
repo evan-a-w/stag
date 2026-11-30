@@ -1,8 +1,11 @@
 # Plans
 
-Design notes for features not started yet, in the order they should land:
-places and offsets, existentials, `Unsafe.transmute`, then coroutines. Each
-builds on the ones before it. Names marked *(tentative)* are open.
+Design notes for features not started yet. Sections 1 to 4 should land in
+order (places and offsets, existentials, `Unsafe.transmute`, then
+coroutines), each building on the ones before it. Sections 5 (testing and
+benchmarking compiled code) and 6 (running generated code at run time) are
+independent of them. Section 5 is worth doing first, since every later
+feature can then be tested compiled. Names marked *(tentative)* are open.
 
 ## 1. Places and offsets
 
@@ -334,6 +337,179 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   `yield` rejected, recursive frames rejected, and differential tests between
   the treewalk, Core IR and LLVM.
 
+## 5. Testing and benchmarking compiled code
+
+### Background
+
+`stag test`, `stag bench` and their `stag-build` equivalents all run
+Runtime_eval, the interpreter over the real runtime's memory. Compiled code is
+only exercised by `stag compile` and the OCaml-side differential tests
+(`lib/llvm/test/test_native_differential.ml`). Users can't run their own
+expect tests or benchmarks compiled.
+
+### Expect tests
+
+`stag test -compiled` and `stag-build test -compiled` *(tentative flag)*
+compile the program with a generated test runner as `main`. The host (the
+`stag` process) runs the binary and builds `.corrected` files from its output
+with the existing `Test_and_correct` code, so the output and the correction
+logic are shared with the interpreter.
+
+- **Expect points:**
+  - Each `[%expect]` lowers to a runtime call that flushes stdout and writes
+    a marker naming the point.
+  - Each test starts and ends with a marker too, so the host splits stdout
+    into per-point chunks.
+  - The markers go to a separate file descriptor passed to the runner, so
+    the program's own output can't forge them.
+- **Uncaught exceptions** end the test: the runner reports them as the
+  interpreter does, then goes on to the next test.
+- **Crashes:** a crash (segfault, abort, a runtime error that kills the
+  process) or a timeout kills the runner. The host reports it against the
+  test that was running, then restarts the runner from the next test. The
+  runner takes the index of the test to start from.
+- **Limits:** `-fuel` and `-max-depth` don't apply to compiled code. Only
+  `-time-limit` does, enforced by the host killing the runner.
+- **Options:** `-runtime c|stag` and `-O` as `stag compile`. Binaries are
+  cached in `_stag/` by the digest of the program and options.
+- **`-differential`** runs the tests both interpreted and compiled, and
+  reports where their outputs differ. This turns every user test suite into
+  a differential test of the backend.
+
+### Benchmarks
+
+`stag bench -compiled` and `stag-build bench -compiled`.
+
+- **Protocol:** the binary is a bench server, with a small command protocol
+  on stdin and stdout. Given a bench (and its argument index) and an
+  iteration count, it runs that many iterations and replies with the elapsed
+  time and the runtime's allocation counters. The host keeps the warm-up,
+  sampling, statistics, baselines and report as they are, and only swaps how
+  a batch of iterations is timed. One process serves all samples, so process
+  start-up isn't measured.
+- **The clock:** `CLOCK_MONOTONIC` read in the binary, around the batch.
+- **Keeping work from being optimised away:** the result of each iteration
+  goes through a `Sys.opaque_identity` *(tentative)* prim, which the
+  optimiser can't see through (an empty inline `asm` taking the value).
+  Interpreted benches don't need it.
+- **Parameterised benches** (`let%bench "n" x in [...]`): the arguments are
+  evaluated once in the binary at start-up, as the interpreter does.
+- **Allocation counters** come from the stag runtime (bytes on the heap,
+  data stack high-water mark, collections), not OCaml's GC. They aren't
+  comparable with interpreted runs. Baselines record which mode made them,
+  and comparing across modes is an error.
+
+### Steps
+
+1. The expect-point and test markers, as a runtime function, Core IR
+   lowering of `Expect`, and a generated runner `main`.
+2. The host side: run, split output, correct, restart after crashes, cache
+   binaries. Do both `stag` and `stag-build`.
+3. `-differential`.
+4. `Sys.opaque_identity`, the bench server, and allocation counters in both
+   runtimes.
+5. Tests: cram tests of passing, failing (with corrections), crashing and
+   timing-out tests compiled, and of `stag bench -compiled -fake-clock`
+   output. The fake clock has to be passed to the binary.
+
+## 6. Running generated code at run time
+
+### Background
+
+Quotes are compiled: a compiled program builds code values (`Quote_build`,
+`c_runtime/stag_quote.c`) and can `Stag.Code.erase` them. But no level can
+*run* code. Code is only ever spliced, and splices outside quotes only run at
+compile time. Run-time code generation needs:
+
+- an operation to run code;
+- something in the compiled binary that can execute it.
+
+### `Stag.Code.run`
+
+```ocaml
+Stag.Code.run : <'a>{} -> 'a       (* closed code only: an empty context *)
+```
+
+- **Closed code only:** its free variables are all bound inside it. Toplevels
+  of the program are referenced by refs, as `erase` already gives them.
+- **Modes:** a run value is `nonportable` and as global as anything it
+  makes. The result needs no lifting.
+- **Compile time:** `run` in a toplevel splice runs the code at compile
+  time. It's equivalent to splicing it into a `let`, but useful for
+  generators.
+- **Interpreters:** in Treewalk and Runtime_eval, `run` checks and
+  evaluates the code in the program's environment. This is little more than
+  a splice.
+
+### Executing it in a compiled binary
+
+Two engines, behind the same `run`, so a program can use either or both
+(interpret first, compile hot code later).
+
+**A. Embedded interpreter.** Link Runtime_eval (OCaml) into the binary.
+
+- **Shared memory:** Runtime_eval already evaluates over the real C
+  runtime's memory (`lib/runtime` links `c_runtime/stag_rt`: the same arenas,
+  data stack, shadow stack and GC). So interpreted and compiled code can share
+  values by pointer, with no marshalling.
+- **Linking:** the OCaml runtime and the stag libraries go into the binary,
+  started from the C `main`, or lazily on the first `run`. This needs the C
+  runtime: `--runtime=stag` has its own state, which Runtime_eval doesn't
+  know, unless Runtime_eval is taught to work over it.
+- **The program's definitions:** run code refers to toplevels by ref. The
+  binary embeds the program's checked, monomorphisable IR (serialised), so
+  the interpreter can resolve refs and instantiate polymorphic toplevels at
+  new types.
+- **Toplevel identity:** a ref to a toplevel *value* must resolve to the
+  host binary's own instance, not a re-evaluation. This matters for mutable
+  globals and for computed constants with allocation identity. So the binary
+  exports a table from refs to the addresses of its toplevels' storage, and
+  the interpreter reads and writes there.
+- **Calls between interpreted and compiled code:**
+  - Interpreted code calling a compiled function at an instance the binary
+    has goes through its C-ABI entry point, generalising how Runtime_eval
+    calls C (`c_call.ml`, ctypes).
+  - At an instance the binary lacks, the interpreter runs its own copy.
+  - Compiled code calling an interpreted closure needs a trampoline closure
+    whose code pointer enters the interpreter. Closures from `run` are
+    exactly these.
+- **GC roots:** the interpreter's roots (`root_table.ml`) and the compiled
+  code's shadow stack are both visible to the one collector.
+- **Cost:** binary size (the OCaml runtime and the compiler libraries) and
+  start-up. It is opt-in per program, e.g. a `(runtime_codegen)` stanza
+  field, or automatic when `Stag.Code.run` is reachable.
+
+**B. Embedded compiler (JIT).** Compile the code to machine code in the
+process and call it.
+
+- **The pipeline** is the existing one from Typed onwards: monomorphise,
+  closure conversion, Core IR, LLVM IR. It runs in the process, so it needs
+  A's embedded program IR and the toplevel table.
+- **Generating machine code:**
+  - *Simple:* write `.ll`, run `clang -shared`, `dlopen` it. This needs clang
+    at run time and costs about 100 ms per compilation. A good first step,
+    and enough for code generated once at start-up.
+  - *Proper:* LLVM's ORC JIT through its C API, in process.
+- **Symbols:** generated code calls the host's toplevels and runtime
+  functions. The binary exports them (`-rdynamic`, or the table above),
+  and the JIT module links against them. Instances the host lacks are
+  compiled into the JIT module.
+- **Captures:** values a run quote captures (`Quote_capture`) become
+  arguments of the generated entry point, not static data.
+- **Lifetime:** JIT'd code is never freed at first. Freeing it later needs
+  the GC to know when no closure points at it.
+
+### Steps
+
+1. `Stag.Code.run` in the typechecker, Treewalk and Runtime_eval.
+   Expect tests of run code, generated code calling toplevels, and run at
+   compile time.
+2. The serialised program IR and the toplevel table in compiled binaries.
+3. A: linking Runtime_eval into the binary, shared memory and roots, calls
+   in both directions. Differential tests: the same run-using program
+   interpreted and compiled.
+4. B via clang and `dlopen`, then ORC.
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).
@@ -346,3 +522,7 @@ yield e                 (* e : y; evaluates to the next resume's a *)
 - Existential representation: fat pointer or vtable in the box.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
+- Compiled tests: the marker channel (a separate fd, or framed stdout), and
+  whether crashes restart the runner or run each test in its own process.
+- Run-time codegen: which engine first (embedded interpreter or clang and
+  `dlopen`), and how a program opts in.
