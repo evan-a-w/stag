@@ -225,7 +225,10 @@ let bad = p.* <- true
 (* Calls [f] on the erased [e_*] toplevels of [source], once evaluated. *)
 let iter_erased source ~f =
   match
-    Driver.check_files ~limits [ { path = "gen.stag"; contents = source } ]
+    Driver.check_files
+      ~interpreter:Treewalk.interpreter
+      ~limits
+      [ { path = "gen.stag"; contents = source } ]
   with
   | Error error ->
     print_string

@@ -232,7 +232,7 @@ let%expect_test "past 50 errors, only how many more" =
       }
     ]
   in
-  match Driver.check_files files with
+  match Driver.check_files ~interpreter:Treewalk.interpreter files with
   | Ok _ -> print_endline "checked"
   | Error errors ->
     let rendered =

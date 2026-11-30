@@ -59,7 +59,13 @@ let typecheck_program
   program
   =
   let prelude = prelude_if prelude in
-  match Driver.check ~limits ?compile_time_c_calls (prelude @ program) with
+  match
+    Driver.check
+      ~interpreter:Treewalk.interpreter
+      ~limits
+      ?compile_time_c_calls
+      (prelude @ program)
+  with
   | Error error ->
     List.iter (error : Typecheck.Failed.t).errors ~f:(fun error ->
       print_s [%sexp (error : Typecheck_error.t)]);
@@ -92,7 +98,7 @@ let check_files ?(limits = limits) files =
       |> Result.all
       |> Result.map_error ~f:(fun error -> [ Driver.Error.Source error ])
     in
-    Driver.check_modules ~limits modules
+    Driver.check_modules ~interpreter:Treewalk.interpreter ~limits modules
     |> Result.map_error
          ~f:(fun ({ errors; partial = _ } : Typecheck.Failed.t) ->
            List.map errors ~f:(fun error -> Driver.Error.Typecheck error))

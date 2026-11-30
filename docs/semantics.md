@@ -628,13 +628,18 @@ initially.
 
 ## Interpreters
 
-- **Treewalk** (on `Typed`): uses the OCaml GC, ignores modes at runtime.
-  Later, optionally: tag pointers with their actual provenance and locality
+- **Runtime_eval** (on `Compiled`): monomorphises `Typed` and evaluates over
+the real runtime's memory (arenas, data stack, shadow stack, GC). It is the
+default: `stag check`, `run`, `test` and `bench` all use it.
+- **Treewalk** (on `Typed`): uses the OCaml GC, ignores modes at runtime, and
+  is the reference the differential tests compare the others against. Later,
+  optionally: tag pointers with their actual provenance and locality
   and check the static modes dynamically, as a test oracle for mode
   soundness.
-- **Core IR interpreter**: the reference semantics of the compiled subset.
-  Expect tests run under Treewalk, the Core IR interpreter and compiled LLVM,
-  and must agree.
+- **Compiled**: `stag compile` emits Core IR and LLVM IR, either runtime
+  (`--runtime=c` or `stag`). The differential tests run every program under
+  the interpreter, both runtimes' compiled binaries and Treewalk, and require
+them to agree.
 
 ## GC
 

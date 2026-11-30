@@ -13,6 +13,7 @@ let config =
 let benches ?files source =
   match
     Driver.check_files
+      ~interpreter:Treewalk.interpreter
       ~limits:Source_helpers.limits
       [ { Source_file.path = "t.stag"; contents = source } ]
   with

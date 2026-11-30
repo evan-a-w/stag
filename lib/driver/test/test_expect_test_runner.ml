@@ -1,7 +1,12 @@
 open! Import
 
 let check_files files =
-  match Driver.check_files ~limits:Source_helpers.limits files with
+  match
+    Driver.check_files
+      ~interpreter:Treewalk.interpreter
+      ~limits:Source_helpers.limits
+      files
+  with
   | Error error ->
     List.iter error ~f:(fun error -> print_s [%sexp (error : Driver.Error.t)]);
     None

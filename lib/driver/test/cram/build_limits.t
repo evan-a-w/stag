@@ -21,22 +21,22 @@ test.
   1 | let y = .~(Lib.A.loop 0)
               ^^^^^^^^^^^^^^^^
   Error: This toplevel splice failed at compile time: Out of fuel: evaluation took more than 1000 steps
-  File "lib/a.stag", line 1, characters 19-28:
+  File "lib/a.stag", line 1, characters 13-31:
   1 | let loop n = loop (Int.add n 1)
-                         ^^^^^^^^^
+                   ^^^^^^^^^^^^^^^^^^
   Note: The error was raised here
   [1]
   $ rm app/splice.stag
   $ stag-build exec app -fuel 1000
-  File "lib/a.stag", line 1, characters 19-28:
+  File "lib/a.stag", line 1, characters 13-31:
   1 | let loop n = loop (Int.add n 1)
-                         ^^^^^^^^^
+                   ^^^^^^^^^^^^^^^^^^
   Error: Out of fuel: evaluation took more than 1000 steps
   [1]
   $ stag-build test -fuel 1000
-  File "lib/a.stag", line 1, characters 18-31:
+  File "lib/a.stag", line 1, characters 13-31:
   1 | let loop n = loop (Int.add n 1)
-                        ^^^^^^^^^^^^^
+                   ^^^^^^^^^^^^^^^^^^
   Error: Expect test "loops" failed: Out of fuel: evaluation took more than 1000 steps
   lib: 1 of 1 test(s) failed
   [1]

@@ -372,7 +372,11 @@ let%expect_test "an expect test run within another leaves the outer one running"
 let%expect_test "t" = [%expect {|first|}]; [%expect {|second|}]
 |x}
   in
-  match Driver.check_files [ { Source_file.path = "t.stag"; contents } ] with
+  match
+    Driver.check_files
+      ~interpreter:Treewalk.interpreter
+      [ { Source_file.path = "t.stag"; contents } ]
+  with
   | Error errors -> print_s [%sexp (errors : Driver.Error.t list)]
   | Ok driver ->
     Driver.eval driver |> ok_exn;

@@ -136,10 +136,10 @@ let%expect_test "a looping splice is stopped by the limits" =
       Client.did_open client "a.stag";
       [%expect
         {|
-         diagnostics a.stag (version 1):
-           1:8-1:18 error: This toplevel splice failed at compile time: Out of fuel: evaluation took more than 100000 steps
-             related a.stag 0:13-0:17: The error was raised here
-         |}])
+        diagnostics a.stag (version 1):
+          1:8-1:18 error: This toplevel splice failed at compile time: Out of fuel: evaluation took more than 100000 steps
+            related a.stag 0:13-0:19: The error was raised here
+        |}])
 ;;
 
 let%expect_test "a syntax splice: diagnostics and hover" =
