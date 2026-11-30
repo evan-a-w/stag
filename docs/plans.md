@@ -1,0 +1,348 @@
+# Plans
+
+Design notes for features not started yet, in the order they should land:
+places and offsets, existentials, `Unsafe.transmute`, then coroutines. Each
+builds on the ones before it. Names marked *(tentative)* are open.
+
+## 1. Places and offsets
+
+### Background
+
+Mutation today goes only through stores whose destination is a place:
+`x <- v` for a `let mut`, `p.* <- v` and `p.*.f.g <- v` through a pointer, and
+`a.[i] <- v` into an array. `&x` is described in
+[semantics.md](semantics.md#pointers) but not implemented. Nothing gives a
+pointer to a field.
+
+### Interior pointers: `&place`
+
+`&e`, where `e` is a place, is a `ptr` to that place:
+
+```ocaml
+type t = { a : int; b : int }
+let p : ptr[t] = Ptr.make { a = 1; b = 2 }
+let q : ptr[int] = &p.*.b           (* interior pointer *)
+q.* <- 3                            (* p.* is now { a = 1; b = 3 } *)
+
+let mut x = { a = 0; b = 0 } in
+let r = &x.b                        (* x on the data stack, r local *)
+```
+
+- **Places that can be addressed:** a `let mut` variable (`&x`, `&x.f`), a
+  pointee (`&p.*`, which is `p`), fields through either one (`&p.*.a.b`),
+  and array elements (`&a.[i]`, see below). Layouts are monomorphised, so
+  every path has a static place (`Layout.place`).
+- **Contiguity:** a value is split into a scalar part and a pointer part,
+  each contiguous, from two bases (`lib/runtime/src/layout.mli`). A `ptr[t]`
+  is a single address with the pointer part right after the scalars, so
+  only a part that is pointer-free or scalar-free can be addressed. This is
+  `Layout.addressable`, which already exists. `&` of a mixed part is an
+  error. A fat (two-base) pointer could lift this restriction later.
+- **Constructor payloads:** `Layout.addressable` allows fields inside a
+  union case. Writing a valid value of a part never changes the
+  discriminant, and scalars and pointers never share memory. But reading
+  through a pointer into a case that is no longer current can give a scalar
+  that is invalid for its type (a `bool` overlapping another case's `int`).
+  If that scalar is a nested tag, that is UB. **Open:** forbid `&` through
+  constructors, or make reads through such pointers tolerate this.
+- **Array elements** may move or be removed while a pointer to them is live
+  (`push` reallocates, `pop` and `clear` shrink). This is documented, not
+  prevented, with Go's semantics for slices after `append`:
+  - The GC finds objects by interior address, so an old buffer stays alive
+    while something points into it. A pointer into it after a `push` that
+    reallocated reads and writes a stale copy, unseen by the array.
+  - A pointer to a popped or cleared slot sees whatever is stored there
+    later.
+  - Both are surprising but memory safe, as long as every bit pattern the
+    slot can hold is a valid element. That holds for pointer-free elements.
+    `pop` and `clear` zero the pointer words of removed elements (so the
+    GC can free what they held), and a zeroed `ptr`/`box` is a null that
+    the type says can't exist. So `&a.[i]` is only allowed for pointer-free
+    elements, unless pop and clear stop zeroing, which keeps the old values
+    alive until overwritten.
+  - The element's locality is the array's, so a pointer into a
+    stack-allocated buffer can't outlive its region, even after a `push`
+    moved the buffer to the heap.
+- **Box paths:** `&b.*.f` on a `b : box[t]` is a `box`, not a `ptr`. Boxes are
+  never stored to.
+- **GC:** the collector finds an object by any address inside it (arena, then
+  span, then object start; see [semantics.md](semantics.md#gc)). An interior
+  pointer therefore keeps its object alive with no extra machinery, and
+  pointers into the data stack or static data are ignored as now.
+- **Modes:**
+  - Locality and provenance come from the base. `&x` and anything derived from
+    it is `local`, and `&p.*.f` takes `p`'s modes.
+  - The cell's modality composes along the path, as reads through `p.*.f`
+    already do. `ptr[a @@ m]`'s `m` is the cell's modality composed with the
+    field's.
+- **Writable vs. read-only:** [modes.md](modes.md) already says `&x` needs a
+  writable/read-only distinction on pointers. That decision belongs here, as
+  the first step.
+
+### First-class field paths: `offset`
+
+Following OxCaml's block indices, a path into a record is a value with no
+base:
+
+```ocaml
+offset['s, 'a]                      (* a path from an 's to an 'a inside it *)
+
+(.b)          : offset[t, int]
+(.a.b)        : offset[{`a : t; ..'r}, int]   (* deep paths *)
+
+Offset.compose : offset['s, 'a] -> offset['a, 'b] -> offset['s, 'b]
+Ptr.at         : ptr['s] -> offset['s, 'a] -> ptr['a]    (* &p.*.@o *)
+Box.at         : box['s] -> offset['s, 'a] -> box['a]
+```
+
+- An `offset` is a byte offset once monomorphised: one word, `static`, `const`
+  and free to copy. Record fields only, with the same contiguity rule as
+  `&`. Array element offsets depend on the capacity, so they aren't static.
+- **Place syntax:** `p.*.@o` *(tentative)* is the field path of `o` inside a
+  place. So `p.*.@o <- v`, `&p.*.@o`, and reads `p.*.@o` all work, and
+  `&p.*.b` is `Ptr.at p (.b)`.
+- Stag's GC can find an object from an interior address, so an interior
+  pointer is just a `ptr`. OxCaml needs a separate base-plus-index type for
+  this; stag doesn't.
+- **Open:** whether to add a literal for deepening
+  (OxCaml's `(.idx_mut(i).c)`) or rely on `Offset.compose`.
+
+### Place parameters: `mut` *(tentative)*
+
+A function can take an argument as a place: it reads and writes the caller's
+storage, without the caller taking an address.
+
+```ocaml
+let incr (mut n : int) = n <- Int.add n 1      (* incr : mut int -> unit *)
+
+let mut c = 0 in
+incr (mut c);              (* c stays a stack slot or register *)
+incr (mut p.*.b);          (* a field through a pointer *)
+```
+
+- **Semantics:** copy-in/copy-out. The callee sees its own variable, and the
+  caller's place holds the final value when the call returns. It is
+  implemented by reference. The address never escapes, so it needs no mode,
+  and a `let mut` passed this way is not moved to the data stack.
+- **What can be passed:** any assignable place, including array elements
+  (`incr (mut a.[i])`): the address is only held for the call, and the array
+  can't be resized during it because of the exclusivity rule below. The
+  arrow type records the parameter: `mut a -> b`.
+- **Exclusivity:** as in Swift, two overlapping accesses to a place are an
+  error while it is passed `mut` (e.g. `f (mut x) (mut x)`, or the callee
+  reaching the same storage through another alias). Do this statically where
+  the places are syntactic, and dynamically or not at all through pointers.
+  **Open:** which.
+- **Open:** whether the call site must write `mut` (explicit, as Rust's
+  `&mut`), or whether a place argument at a `mut` parameter is implicit. The
+  plan assumes explicit.
+- Tail calls: a call with a `mut` argument whose place is local to the caller
+  is not a tail call, as the place has to outlive it.
+
+### Steps
+
+1. Writable/read-only pointers. Implement `&x` for `let mut`s.
+2. `&place` through fields and pointer-free array elements. GC and LLVM
+   support for interior pointers, which comes for free with Boehm and has to
+   be kept in the precise collector.
+   - Core IR's `Store` currently finds the pointer part from the block
+     header at `-8`, which an interior pointer doesn't have. Addressable
+     parts are scalar-free or pointer-free, so the content layout alone
+     gives the base.
+   - Check that the runtime GC (`c_runtime/stag_gc.c`,
+     `stag_runtime/gc.stag`) maps interior addresses to objects, as
+     semantics.md describes.
+3. `offset`, `(.f)` literals, `Offset.compose`, `Ptr.at`, `Box.at`, the `.@`
+   path segment.
+4. `mut` parameters and arrow types, plus the exclusivity check.
+
+Each step: treewalk, Core IR, LLVM, and differential tests.
+
+## 2. Existential types behind a pointer
+
+```ocaml
+box[exists 'k. t['k]]     ptr[exists 'k. t['k]]
+```
+
+- **Packing:** coercing a `box[t[τ]]` to `box[exists 'k. t['k]]` forgets `τ`.
+  **Unpacking:** a `match`/`let` scope binds `'k` as a fresh abstract type,
+  which can't escape.
+- **Why it has to be behind a pointer:** a value whose type is unknown has an
+  unknown size, so it can only be held by reference.
+- **Monomorphisation is the main problem.** Everything is monomorphised, so
+  code using the unpacked `'k` can't be specialised to it. The operations
+  available on an unpacked value must be fixed when it is packed, where `τ` is
+  known, and carried with it as a vtable (as Rust's `dyn Trait`).
+  - At first, only existentials whose operations are built in are allowed.
+    For a coroutine `'k`, those are `resume`, the size and the copy; see
+    section 4.
+  - User-declared operation sets (interfaces or traits) come later, as their
+    own design.
+  - An unpacked value may be passed on as a pointer, and that needs no
+    operations.
+- **Representation:** a pointer to the value plus a pointer to a static
+  vtable (a fat pointer), or the vtable stored inside the box ahead of the
+  value. **Open:** which.
+- An erased boxed closure (`a -> b`) is an existential the language already
+  has. This is the general form of it.
+
+## 3. `Unsafe.transmute`
+
+```ocaml
+Unsafe.transmute : 'a -> 'b
+```
+
+- **Reinterprets a value's bits** as another type of the same layout.
+- **Checked after monomorphisation,** per instance. Layouts are only known
+  then, so a mismatch is a compile error reported at the call site, as late as
+  a monomorphisation error.
+- **"Same layout" means** the same size, the same alignment *and* the same
+  pointer bitmap. The precise GC scans by bitmap, so swapping a pointer and an
+  `int` of the same size is still an error.
+- **Modes are not changed;** the result has the argument's modes. Use
+  `Unsafe.assume_global` and its kin for modes.
+- **The interpreter** checks the same layout relation at run time on the
+  monomorphised instance, so differential tests agree.
+- Pairs with section 2: unpacking can't recover `τ`, but code that knows it
+  (say, through a tag) can `transmute` the pointer back.
+
+## 4. Coroutines
+
+### Type
+
+```ocaml
+(a =[y]=> r)['k]
+  a  : what each resume passes in
+  y  : what a yield hands out
+  r  : what the body returns at the end
+  'k : which coroutine, i.e. its frame layout
+
+type step['y, 'r] = Yield of 'y | Return of 'r
+resume : mut (a =[y]=> r)['k] -> a -> step[y, r]
+```
+
+- **Unboxed:** the value is the frame itself, by value. `'k` is part of the
+  type because frames differ per literal. It is an ordinary type argument, so
+  a record holding a coroutine is parametric in it
+  (`type t['k] = { gen : (unit =[int]=> unit)['k] }`).
+- **Identity:** each literal gets a fresh `'k`.
+  - **Initially:** unifying two different `'k`s is an error, as with Rust's
+    closure types. Pack into an existential (section 2) to mix them.
+  - **Later:** unify into a lambda set (a tagged union of the frames), as in
+    Roc.
+  - **Open:** whether the initial restriction is acceptable.
+- **Polymorphism:** a function over `(a =[y]=> r)['k]` generalises `'k` and is
+  monomorphised per instance (Rust's `F: FnMut`).
+- **Resuming:** `resume` takes its coroutine as a `mut` place parameter
+  (section 1). That works for `let mut`s, fields through pointers and array
+  elements, with no `ptr` needed.
+
+### Literals and `yield`
+
+```ocaml
+fun x => body           (* a coroutine; body : r *)
+yield e                 (* e : y; evaluates to the next resume's a *)
+```
+
+- The first `resume`'s argument binds `x`. Later arguments are what `yield`
+  returns.
+- `yield` belongs to the nearest enclosing `=>`. Inside a nested `->` it is an
+  error.
+- Coroutines are stackless, so only their own body can yield. A helper that
+  wants to yield is a coroutine itself, and the caller forwards its values
+  (`yield_from` *(tentative)*, a loop over `resume`).
+
+### Done for good
+
+- **`Return r` ends the coroutine.** Resuming it again is a runtime error
+  (as Rust's panic or Python's `StopIteration`).
+- **Restarting is explicit and free:** coroutines are values, so copy the
+  fresh one again.
+  ```ocaml
+  let fresh = counter () in
+  let mut g = fresh in
+  ...; g <- fresh
+  ```
+- **Why not reset on return:**
+  - A finished generator would silently start over.
+  - A completed future would run again, side effects included.
+  - Yield and return would have to share one type.
+
+### Closures as coroutines that never return
+
+`type never = |` is added to the prelude. A coroutine that never returns,
+`(a =[b]=> never)['k]`, is a stateful closure (an `FnMut`):
+
+- `step[b, never]` has an uninhabited constructor. Lowering drops such
+  constructors, so its layout is `b`'s and `resume` gives `b` directly.
+- **Sugar** *(tentative)*:
+  ```ocaml
+  fun x =>> e
+  (* is *)
+  fun x => (let mut x = x in loop (x <- yield e))
+  ```
+  where `e` may yield too. Shorthand type: `a => b` for `a =[b]=> never`.
+- `->` stays the stateless, reentrant, boxed function type. C callbacks,
+  staging and recursion use it.
+
+### Semantics
+
+- **Copying:** copying a coroutine copies its state (forking it). Captured
+  `let mut` cells are shared between copies.
+- **No `local` values across a yield:**
+  - Each resume is a region, and a `yield` ends it.
+  - A value `local` to the body cannot be live across a `yield`, so frames
+    never point into themselves and no `Pin` is needed.
+  - The data stack is popped at each suspension anyway.
+  - `&x` of a frame variable is therefore `local`, and can't be live across a
+    `yield` either.
+- **Reentrancy:** the frame's state has a `Running` value. Resuming a running
+  coroutine (through an alias, while its own body runs) is a runtime error.
+  With `mut` exclusivity, most cases are caught statically.
+- **Recursion:** a frame containing its own type has infinite size. It is an
+  error unless it goes through a `box`/`ptr`, as for recursive types.
+  - Frame layouts are only known after lowering (liveness at each `yield`), so
+    this check runs there, not at declaration time.
+- **Tail calls:** a call in tail position of a coroutine body is not a tail
+  call, as its result is wrapped in `Return` and the state set to done.
+- **Erasure:** `box[exists 'k. (a =[y]=> r)['k]]`, whose vtable is `resume`,
+  the size and the copy (section 2). Without existentials,
+  `let mut c = co in fun x -> resume (mut c) x` erases into a boxed `->`
+  closure.
+- **Staging:** what a frame captures follows the closure rules on the stage
+  axis. Quoting a coroutine literal is like quoting a `fun`.
+
+### Implementation
+
+- **Typechecker:** the `=>` type, fresh `'k` per literal, `yield` typing,
+  `never`, and the `=>>` sugar.
+- **Treewalk:** suspension via OCaml 5 effects. The toolchain is
+  `5.4.0+ox`, so a resume runs the body under a handler and `yield` performs
+  an effect.
+- **Core IR:**
+  - A state machine transform before closure conversion, done by stag itself
+    as Rust does, not with LLVM's `llvm.coro.*`. LLVM's coroutine frames are
+    sized late and heap-allocated by default, which doesn't fit by-value
+    frames.
+  - The frame is an enum of the variables live at each `yield`, overlapping
+    storage between states, plus `Start`, `Done` and `Running`.
+  - `resume` is a `switch` on the state.
+- **LLVM:** frames are ordinary by-value structs. Monomorphisation gives each
+  `'k` its own layout and `resume`.
+- **Tests:** generators, futures (an `await` as a yield loop), `=>>`
+  closures, copying, resume after `Return`, reentrancy, `local` across a
+  `yield` rejected, recursive frames rejected, and differential tests between
+  the treewalk, Core IR and LLVM.
+
+## Open questions
+
+- `&` through constructor payloads (see section 1).
+- `&a.[i]` of elements with pointers: disallow, or stop zeroing on
+  `pop`/`clear`.
+- Syntax: `.@` path segments, explicit `mut` at call sites, `=>>`,
+  `yield_from`, and the `a => b` shorthand.
+- Exclusivity of `mut` places: static only, or dynamic checks through
+  pointers.
+- Existential representation: fat pointer or vtable in the box.
+- Coroutine identity: an error on mismatched `'k` at first, or lambda sets
+  from the start.
