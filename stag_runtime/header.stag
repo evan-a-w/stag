@@ -1,0 +1,99 @@
+(* 64-bit block headers, pointer tagging, 64-bit bounds, and empty atoms.
+   Matches c_runtime/stag_rt.h bit for bit. *)
+
+let non_pointer_limit = 4096
+
+let color_unmarked = 0
+let color_marked = 1
+let color_immortal = 2
+
+let kind_scanned = 0
+let kind_bytes = 1
+let kind_free = 2
+let kind_handle = 3
+
+let max_size_words = 4294967295
+let max_scalar_words = 16777215
+
+(* Computed at runtime (folded to constants by LLVM -O2) so 64-bit values
+   are never truncated by the 63-bit compile-time OCaml interpreter. *)
+let u64_max (_ : unit) : int = Int.neg 1
+let i64_min (_ : unit) : int = Unsafe.Int.lsl 1 63
+let i64_max (_ : unit) : int = Unsafe.Int.lsr (Int.neg 1) 1
+let max_length (_ : unit) : int = Int.sub (Unsafe.Int.lsl 1 56) 1
+
+let make_scanned (size_w : int) (scalar_w : int) (c : int) : int =
+  Int.bor
+    (Unsafe.Int.lsl size_w 32)
+    (Int.bor
+       (Unsafe.Int.lsl (Int.band scalar_w max_scalar_words) 8)
+       (Int.bor (Unsafe.Int.lsl kind_scanned 2) (Int.band c 3)))
+
+let make_bytes (length : int) (c : int) : int =
+  Int.bor
+    (Unsafe.Int.lsl (Int.band length (max_length ())) 8)
+    (Int.bor (Unsafe.Int.lsl kind_bytes 2) (Int.band c 3))
+
+let make_free (size_w : int) : int =
+  Int.bor (Unsafe.Int.lsl size_w 32) (Unsafe.Int.lsl kind_free 2)
+
+let kind (h : int) : int = Int.band (Unsafe.Int.lsr h 2) 63
+let color (h : int) : int = Int.band h 3
+
+let with_color (h : int) (c : int) : int =
+  Int.bor (Int.band h (Int.bnot 3)) (Int.band c 3)
+
+let bytes_len (h : int) : int = Unsafe.Int.lsr h 8
+
+let size_words (h : int) : int =
+  match Int.equal (kind h) kind_bytes with
+  | true -> Unsafe.Int.lsr (Int.add (bytes_len h) 7) 3
+  | false -> Unsafe.Int.lsr h 32
+
+let scalar_words (h : int) : int =
+  let k = kind h in
+  match Int.equal k kind_scanned with
+  | true -> Int.band (Unsafe.Int.lsr h 8) max_scalar_words
+  | false ->
+    (match Int.equal k kind_handle with
+     | true -> 1
+     | false -> size_words h)
+
+let load (block : Unsafe.Raw_ptr.t) : int =
+  Unsafe.Raw_ptr.load_i64 block (Int.neg 8)
+
+let store (block : Unsafe.Raw_ptr.t) (h : int) : unit =
+  Unsafe.Raw_ptr.store_i64 block (Int.neg 8) h
+
+let load_ptr (block : Unsafe.Raw_ptr.t) (word_idx : int) : Unsafe.Raw_ptr.t =
+  Unsafe.Raw_ptr.load_ptr block (Int.mul word_idx 8)
+
+let store_ptr (block : Unsafe.Raw_ptr.t) (word_idx : int) (p : Unsafe.Raw_ptr.t) : unit =
+  Unsafe.Raw_ptr.store_ptr block (Int.mul word_idx 8) p
+
+let is_non_pointer (addr : Unsafe.Raw_ptr.t) : bool =
+  Int.ult (Unsafe.Raw_ptr.to_int addr) non_pointer_limit
+
+(* Empty immortal atoms: 16-byte static buffers where offset 0 holds the
+   immortal header and offset 8 is the returned block pointer. *)
+let g_empty_block_buf = Unsafe.Raw_ptr.static_buf 16
+let g_empty_bytes_buf = Unsafe.Raw_ptr.static_buf 16
+let mut g_empty_inited = false
+
+let ensure_empty_atoms (_ : unit) : unit =
+  match g_empty_inited with
+  | true -> ()
+  | false ->
+    Unsafe.Raw_ptr.store_i64 g_empty_block_buf 0 (make_scanned 0 0 color_immortal);
+    Unsafe.Raw_ptr.store_i64 g_empty_block_buf 8 0;
+    Unsafe.Raw_ptr.store_i64 g_empty_bytes_buf 0 (make_bytes 0 color_immortal);
+    Unsafe.Raw_ptr.store_i64 g_empty_bytes_buf 8 0;
+    g_empty_inited <- true
+
+let empty_block (_ : unit) : Unsafe.Raw_ptr.t =
+  ensure_empty_atoms ();
+  Unsafe.Raw_ptr.add g_empty_block_buf 8
+
+let empty_bytes (_ : unit) : Unsafe.Raw_ptr.t =
+  ensure_empty_atoms ();
+  Unsafe.Raw_ptr.add g_empty_bytes_buf 8

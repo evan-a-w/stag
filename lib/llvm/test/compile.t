@@ -117,3 +117,71 @@ Freestanding rejects GC-allocating code cleanly:
   Error: ("Freestanding verification failed: function uses shadow stack" (fn Fs_bad.f)
    (shadow_slots 1))
   [1]
+
+Compile and run with --runtime=stag (GC, exceptions, strings, and runtime quotes):
+
+  $ cat > stag_rt_app.stag <<'EOF'
+  > external gc_set_config : C.size_t -> C.size_t -> unit = "stag_gc_set_config"
+  > external gc_collect : unit -> unit = "stag_gc_collect"
+  > external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+  > external live_ast_count : unit -> C.uint64 = "stag_quote_live_ast_count"
+  > 
+  > exception Custom of string
+  > 
+  > let build_strs n acc =
+  >   match Int.le n 0 with
+  >   | true -> acc
+  >   | false ->
+  >     build_strs
+  >       (Int.sub n 1)
+  >       (Cons (Box.make (String.append "item_" (Int.to_string n), acc)))
+  > 
+  > let mk x = .< Int.add .~x 1 >.
+  > 
+  > let run_quote (_ : unit) =
+  >   match Stag.Code.erase (mk .< 41 >.) with
+  >   | Stag.Expr.App _ -> print_endline "quote_ok"
+  >   | _ -> print_endline "quote_other"
+  > 
+  > let _ =
+  >   gc_set_config 0 0;
+  >   let xs = build_strs 5 [] in
+  >   print_endline (String.concat "," xs);
+  >   (match raise (Custom "caught_ok") with
+  >    | () -> ()
+  >    | exception Custom msg -> print_endline msg);
+  >   (match Int.div 1 0 with
+  >    | _ -> ()
+  >    | exception Division_by_zero -> print_endline "div0_ok");
+  >   run_quote ();
+  >   gc_collect ();
+  >   print_string "inv_ok=";
+  >   print_string (match Unsafe.Raw_ptr.is_null (gc_check_invariants ()) with true -> "true" | false -> "false");
+  >   print_string " live_asts=";
+  >   print_int (live_ast_count ());
+  >   print_endline ""
+  > EOF
+  $ stag compile --runtime=stag stag_rt_app.stag -o stag_rt_app
+  $ ./stag_rt_app
+  item_1,item_2,item_3,item_4,item_5
+  caught_ok
+  div0_ok
+  quote_ok
+  inv_ok=true live_asts=0
+  $ stag compile --runtime=c stag_rt_app.stag -o c_rt_app
+  $ ./c_rt_app
+  item_1,item_2,item_3,item_4,item_5
+  caught_ok
+  div0_ok
+  quote_ok
+  inv_ok=true live_asts=0
+
+Invalid --runtime fails cleanly with exit code 2:
+
+  $ stag compile hello.stag --runtime=bogus -o bad_rt
+  Error: ("Invalid runtime (expected \"c\" or \"stag\")" (runtime bogus))
+  [2]
+
+--runtime is ignored harmlessly with --freestanding/-c:
+
+  $ stag compile --freestanding -c --runtime=stag -o fs_mod_rt.o fs_mod.stag

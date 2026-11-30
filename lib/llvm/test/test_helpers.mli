@@ -16,13 +16,18 @@ val run_exe : ?argv:string list -> string -> Run_result.t
 
 val compile_and_run_program
   :  ?opt_level:Llvm.Opt_level.t
+  -> ?rt_archive:string
+  -> ?extra_objects:string list
   -> ?argv:string list
+  -> ?env:(string * string) list
   -> Core_ir.Program.t
   -> Run_result.t
 
 val compile_and_run_source
   :  ?opt_level:Llvm.Opt_level.t
+  -> ?rt_archive:string
   -> ?argv:string list
+  -> ?env:(string * string) list
   -> string
   -> Run_result.t
 

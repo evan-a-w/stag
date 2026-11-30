@@ -1,0 +1,335 @@
+(* Compile-time string-literal staging helpers and runtime C-string /
+   integer / stream formatting helpers (zero GC allocations). *)
+
+(* Compile-time only: lifts a non-negative integer into typed code using only
+   literal constants 0, 1, 2 (zero cross-stage persistent globals). LLVM -O2
+   folds the arithmetic to an immediate constant. *)
+let lift_int (n : int) =
+  let go k =
+    match Int.equal k 0 with
+    | true -> .< 0 >.
+    | false ->
+      (match Int.equal k 1 with
+       | true -> .< 1 >.
+       | false ->
+         let half = go (Int.div k 2) in
+         (match Int.equal (Int.rem k 2) 0 with
+          | true -> .< Int.mul .~half 2 >.
+          | false -> .< Int.add (Int.mul .~half 2) 1 >.))
+  in
+  go n
+
+(* Compile-time only: emits stores of [s]'s bytes into [buf] at [pos],
+   returning the updated byte offset. *)
+let put_lit buf pos (s : string) =
+  let len = String.length s in
+  let len_e = lift_int len in
+  let go b p i =
+    match Int.ge i len with
+    | true -> .< Int.add .~p .~len_e >.
+    | false ->
+      let i_e = lift_int i in
+      let ch_e = lift_int (Char.code (String.get s i)) in
+      .<
+        Unsafe.Raw_ptr.store_u8 .~b (Int.add .~p .~i_e) .~ch_e;
+        .~(go b p (Int.add i 1))
+      >.
+  in
+  .<
+    let b = .~buf in
+    let p = .~pos in
+    .~(go .< b >. .< p >. 0)
+  >.
+
+(* Compile-time only: like [put_lit], also writes a trailing NUL byte (without
+   advancing the returned length past the NUL). *)
+let put_cstr_lit buf pos (s : string) =
+  let len = String.length s in
+  let len_e = lift_int len in
+  let go b p i =
+    match Int.ge i len with
+    | true ->
+      .<
+        Unsafe.Raw_ptr.store_u8 .~b (Int.add .~p .~len_e) 0;
+        Int.add .~p .~len_e
+      >.
+    | false ->
+      let i_e = lift_int i in
+      let ch_e = lift_int (Char.code (String.get s i)) in
+      .<
+        Unsafe.Raw_ptr.store_u8 .~b (Int.add .~p .~i_e) .~ch_e;
+        .~(go b p (Int.add i 1))
+      >.
+  in
+  .<
+    let b = .~buf in
+    let p = .~pos in
+    .~(go .< b >. .< p >. 0)
+  >.
+
+(* Runtime scratch buffer for literal stream writes (max literal <= 256 bytes). *)
+let g_lit_scratch = Unsafe.Raw_ptr.static_buf 256
+
+let fputs_bytes (stream : Unsafe.Raw_ptr.t) (data : Unsafe.Raw_ptr.t) (len : int) : unit =
+  match Int.gt len 0 with
+  | true ->
+    let _ = Os.c_fwrite data 1 len stream in
+    ()
+  | false -> ()
+
+let fputs_cstr (stream : Unsafe.Raw_ptr.t) (s : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.is_null s with
+  | true -> ()
+  | false ->
+    let len = Os.c_strlen s in
+    fputs_bytes stream s len
+
+(* Compile-time only: writes literal string [s] to [stream]. *)
+let fwrite_lit stream (s : string) =
+  let len = String.length s in
+  (match Int.gt len 256 with
+   | true -> raise (Invalid_argument "Cstr.fwrite_lit: literal exceeds 256-byte scratch buffer")
+   | false -> ());
+  let len_e = lift_int len in
+  .<
+    let _ = .~(put_lit .< g_lit_scratch >. .< 0 >. s) in
+    fputs_bytes .~stream g_lit_scratch .~len_e
+  >.
+
+(* Format unsigned 64-bit integer [u] into [buf] at [pos], returning new pos.
+   Requires at least 20 bytes remaining in [buf]. *)
+let g_digit_tmp = Unsafe.Raw_ptr.static_buf 32
+
+let fmt_u64_fill (v : int) (idx : int) : int =
+  match Int.equal v 0 with
+  | true -> idx
+  | false ->
+    let q = Unsafe.Int.udiv v 10 in
+    let r = Unsafe.Int.urem v 10 in
+    Unsafe.Raw_ptr.store_u8 g_digit_tmp idx (Int.add 48 r);
+    fmt_u64_fill q (Int.add idx 1)
+
+let fmt_u64_copy (buf : Unsafe.Raw_ptr.t) (i : int) (out_pos : int) : int =
+  match Int.lt i 0 with
+  | true -> out_pos
+  | false ->
+    let d = Unsafe.Raw_ptr.load_u8 g_digit_tmp i in
+    Unsafe.Raw_ptr.store_u8 buf out_pos d;
+    fmt_u64_copy buf (Int.sub i 1) (Int.add out_pos 1)
+
+let fmt_u64 (buf : Unsafe.Raw_ptr.t) (pos : int) (u : int) : int =
+  match Int.equal u 0 with
+  | true ->
+    Unsafe.Raw_ptr.store_u8 buf pos 48;
+    Int.add pos 1
+  | false ->
+    let count = fmt_u64_fill u 0 in
+    fmt_u64_copy buf (Int.sub count 1) pos
+
+(* Format signed 64-bit integer [n] into [buf] at [pos], returning new pos.
+   Handles INT64_MIN accurately via two's complement negation + unsigned div. *)
+let fmt_i64 (buf : Unsafe.Raw_ptr.t) (pos : int) (n : int) : int =
+  match Int.lt n 0 with
+  | true ->
+    Unsafe.Raw_ptr.store_u8 buf pos 45;
+    fmt_u64 buf (Int.add pos 1) (Int.neg n)
+  | false -> fmt_u64 buf pos n
+
+(* Bounded append of raw bytes into [buf] of capacity [cap] (reserving 1 byte
+   for NUL). Returns updated pos. *)
+let buf_append_bytes
+    (buf : Unsafe.Raw_ptr.t)
+    (cap : int)
+    (pos : int)
+    (src : Unsafe.Raw_ptr.t)
+    (len : int)
+  : int =
+  let max_pos = Int.sub cap 1 in
+  match Int.ge pos max_pos with
+  | true -> pos
+  | false ->
+    let avail = Int.sub max_pos pos in
+    let n =
+      match Int.ult len avail with
+      | true -> len
+      | false -> avail
+    in
+    match Int.gt n 0 with
+    | true ->
+      Unsafe.Raw_ptr.memcpy (Unsafe.Raw_ptr.add buf pos) src n;
+      Int.add pos n
+    | false -> pos
+
+let buf_append_cstr
+    (buf : Unsafe.Raw_ptr.t)
+    (cap : int)
+    (pos : int)
+    (cstr : Unsafe.Raw_ptr.t)
+  : int =
+  match Unsafe.Raw_ptr.is_null cstr with
+  | true -> pos
+  | false -> buf_append_bytes buf cap pos cstr (Os.c_strlen cstr)
+
+let buf_append_u8 (buf : Unsafe.Raw_ptr.t) (cap : int) (pos : int) (b : int) : int =
+  match Int.lt pos (Int.sub cap 1) with
+  | true ->
+    Unsafe.Raw_ptr.store_u8 buf pos b;
+    Int.add pos 1
+  | false -> pos
+
+(* Print escaped bytes in quotes to [stream], matching stag_exn.c's
+   fprint_escaped_bytes byte for byte. *)
+let fprint_escaped_loop
+    (stream : Unsafe.Raw_ptr.t)
+    (data : Unsafe.Raw_ptr.t)
+    (len : int)
+    (i : int)
+  : unit =
+  match Int.uge i len with
+  | true -> ()
+  | false ->
+    let c = Unsafe.Raw_ptr.load_u8 data i in
+    (match c with
+     | 92 ->
+       let _ = Os.c_fputc 92 stream in
+       let _ = Os.c_fputc 92 stream in
+       ()
+     | 34 ->
+       let _ = Os.c_fputc 92 stream in
+       let _ = Os.c_fputc 34 stream in
+       ()
+     | 8 ->
+       let _ = Os.c_fputc 92 stream in
+       let _ = Os.c_fputc 98 stream in
+       ()
+     | 10 ->
+       let _ = Os.c_fputc 92 stream in
+       let _ = Os.c_fputc 110 stream in
+       ()
+     | 13 ->
+       let _ = Os.c_fputc 92 stream in
+       let _ = Os.c_fputc 114 stream in
+       ()
+     | 9 ->
+       let _ = Os.c_fputc 92 stream in
+       let _ = Os.c_fputc 116 stream in
+       ()
+     | _ ->
+       (match Int.ge c 32 with
+        | true ->
+          (match Int.lt c 127 with
+           | true ->
+             let _ = Os.c_fputc c stream in
+             ()
+           | false ->
+             let d0 = Unsafe.Int.udiv c 100 in
+             let rem0 = Unsafe.Int.urem c 100 in
+             let d1 = Unsafe.Int.udiv rem0 10 in
+             let d2 = Unsafe.Int.urem rem0 10 in
+             let _ = Os.c_fputc 92 stream in
+             let _ = Os.c_fputc (Int.add 48 d0) stream in
+             let _ = Os.c_fputc (Int.add 48 d1) stream in
+             let _ = Os.c_fputc (Int.add 48 d2) stream in
+             ())
+        | false ->
+          let d0 = Unsafe.Int.udiv c 100 in
+          let rem0 = Unsafe.Int.urem c 100 in
+          let d1 = Unsafe.Int.udiv rem0 10 in
+          let d2 = Unsafe.Int.urem rem0 10 in
+          let _ = Os.c_fputc 92 stream in
+          let _ = Os.c_fputc (Int.add 48 d0) stream in
+          let _ = Os.c_fputc (Int.add 48 d1) stream in
+          let _ = Os.c_fputc (Int.add 48 d2) stream in
+          ()));
+    fprint_escaped_loop stream data len (Int.add i 1)
+
+let fprint_escaped_bytes
+    (stream : Unsafe.Raw_ptr.t)
+    (data : Unsafe.Raw_ptr.t)
+    (len : int)
+  : unit =
+  let _ = Os.c_fputc 34 stream in
+  fprint_escaped_loop stream data len 0;
+  let _ = Os.c_fputc 34 stream in
+  ()
+
+(* Append escaped bytes (without outer quotes) into [buf] at [pos].
+   Caller must ensure [buf] has at least [4 * len] bytes remaining. *)
+let buf_append_escaped_loop
+    (buf : Unsafe.Raw_ptr.t)
+    (data : Unsafe.Raw_ptr.t)
+    (len : int)
+    (i : int)
+    (p : int)
+  : int =
+  match Int.uge i len with
+  | true -> p
+  | false ->
+    let c = Unsafe.Raw_ptr.load_u8 data i in
+    let next_p =
+      match c with
+      | 92 ->
+        Unsafe.Raw_ptr.store_u8 buf p 92;
+        Unsafe.Raw_ptr.store_u8 buf (Int.add p 1) 92;
+        Int.add p 2
+      | 34 ->
+        Unsafe.Raw_ptr.store_u8 buf p 92;
+        Unsafe.Raw_ptr.store_u8 buf (Int.add p 1) 34;
+        Int.add p 2
+      | 8 ->
+        Unsafe.Raw_ptr.store_u8 buf p 92;
+        Unsafe.Raw_ptr.store_u8 buf (Int.add p 1) 98;
+        Int.add p 2
+      | 10 ->
+        Unsafe.Raw_ptr.store_u8 buf p 92;
+        Unsafe.Raw_ptr.store_u8 buf (Int.add p 1) 110;
+        Int.add p 2
+      | 13 ->
+        Unsafe.Raw_ptr.store_u8 buf p 92;
+        Unsafe.Raw_ptr.store_u8 buf (Int.add p 1) 114;
+        Int.add p 2
+      | 9 ->
+        Unsafe.Raw_ptr.store_u8 buf p 92;
+        Unsafe.Raw_ptr.store_u8 buf (Int.add p 1) 116;
+        Int.add p 2
+      | _ ->
+        (match Int.ge c 32 with
+         | true ->
+           (match Int.lt c 127 with
+            | true ->
+              Unsafe.Raw_ptr.store_u8 buf p c;
+              Int.add p 1
+            | false ->
+              let d0 = Unsafe.Int.udiv c 100 in
+              let rem0 = Unsafe.Int.urem c 100 in
+              let d1 = Unsafe.Int.udiv rem0 10 in
+              let d2 = Unsafe.Int.urem rem0 10 in
+              Unsafe.Raw_ptr.store_u8 buf p 92;
+              Unsafe.Raw_ptr.store_u8 buf (Int.add p 1) (Int.add 48 d0);
+              Unsafe.Raw_ptr.store_u8 buf (Int.add p 2) (Int.add 48 d1);
+              Unsafe.Raw_ptr.store_u8 buf (Int.add p 3) (Int.add 48 d2);
+              Int.add p 4)
+         | false ->
+           let d0 = Unsafe.Int.udiv c 100 in
+           let rem0 = Unsafe.Int.urem c 100 in
+           let d1 = Unsafe.Int.udiv rem0 10 in
+           let d2 = Unsafe.Int.urem rem0 10 in
+           Unsafe.Raw_ptr.store_u8 buf p 92;
+           Unsafe.Raw_ptr.store_u8 buf (Int.add p 1) (Int.add 48 d0);
+           Unsafe.Raw_ptr.store_u8 buf (Int.add p 2) (Int.add 48 d1);
+           Unsafe.Raw_ptr.store_u8 buf (Int.add p 3) (Int.add 48 d2);
+           Int.add p 4)
+    in
+    buf_append_escaped_loop buf data len (Int.add i 1) next_p
+
+let buf_append_escaped_raw
+    (buf : Unsafe.Raw_ptr.t)
+    (pos : int)
+    (data : Unsafe.Raw_ptr.t)
+    (len : int)
+  : int =
+  buf_append_escaped_loop buf data len 0 pos
+
+let fprint_i64 (stream : Unsafe.Raw_ptr.t) (n : int) : unit =
+  let len = fmt_i64 g_lit_scratch 0 n in
+  fputs_bytes stream g_lit_scratch len

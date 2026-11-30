@@ -1,0 +1,306 @@
+(* Exception frames (fixed offsets 472..512 in LLVM's 512-byte exn alloca),
+   exception allocation/raising, uncaught exception formatting, fatal runtime
+   errors, and stag_exit. Matches c_runtime/stag_exn.c byte for byte. *)
+
+let exn_division_by_zero = 0
+let exn_invalid_argument = 1
+let exn_failure = 2
+let exn_sys_error = 3
+
+(* Frame metadata offsets inside LLVM's 512-byte [512 x i8] exn alloca
+   (matches _Static_assert(sizeof(jmp_buf) <= 472) in stag_os_shim.c). *)
+let frame_off_shadow_depth = 472
+let frame_off_region_mark = 480
+let frame_off_region_depth = 488
+let frame_off_region_pos = 496
+let frame_off_prev = 504
+
+let mut g_exn_top = Unsafe.Raw_ptr.null
+let mut g_exn_names = Unsafe.Raw_ptr.null
+let mut g_exn_names_count = 0
+
+let init (_ : unit) : unit =
+  g_exn_top <- Unsafe.Raw_ptr.null;
+  State.g_pending_exn <- Unsafe.Raw_ptr.null;
+  g_exn_names <- Unsafe.Raw_ptr.null;
+  g_exn_names_count <- 0
+
+let shutdown (_ : unit) : unit =
+  Os.c_free g_exn_names;
+  g_exn_names <- Unsafe.Raw_ptr.null;
+  g_exn_names_count <- 0;
+  g_exn_top <- Unsafe.Raw_ptr.null;
+  State.g_pending_exn <- Unsafe.Raw_ptr.null
+
+let register_exn_names (names : Unsafe.Raw_ptr.t) (count : int) : unit =
+  State.require_init ();
+  let mut copy = Unsafe.Raw_ptr.null in
+  let mut new_count = 0 in
+  (match Unsafe.Raw_ptr.is_null names with
+   | true -> ()
+   | false ->
+     (match Int.ugt count 0 with
+      | true ->
+        let max_c = Unsafe.Int.udiv (Header.u64_max ()) 8 in
+        (match Int.ugt count max_c with
+         | true ->
+           let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "register_exn_names: count overflow") in
+           State.fatal_msg State.g_fatal_buf n
+         | false -> ());
+        let bytes = Int.mul count 8 in
+        let buf = State.xmalloc bytes in
+        Unsafe.Raw_ptr.memcpy buf names bytes;
+        copy <- buf;
+        new_count <- count
+      | false -> ()));
+  Os.c_free g_exn_names;
+  g_exn_names <- copy;
+  g_exn_names_count <- new_count
+
+let exn_push (frame : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  Unsafe.Raw_ptr.store_i64 frame frame_off_shadow_depth (Stack.shadow_depth ());
+  Unsafe.Raw_ptr.store_i64 frame frame_off_region_mark (Stack.ds_capture_mark ());
+  Unsafe.Raw_ptr.store_i64 frame frame_off_region_depth (Stack.ds_capture_depth ());
+  Unsafe.Raw_ptr.store_i64 frame frame_off_region_pos (Stack.ds_capture_pos ());
+  Unsafe.Raw_ptr.store_ptr frame frame_off_prev g_exn_top;
+  g_exn_top <- frame
+
+let exn_pop (frame : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  (match Unsafe.Raw_ptr.equal g_exn_top frame with
+   | true -> ()
+   | false ->
+     let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "exn_pop: frame mismatch") in
+     State.fatal_msg State.g_fatal_buf n);
+  g_exn_top <- Unsafe.Raw_ptr.load_ptr frame frame_off_prev;
+  Unsafe.Raw_ptr.store_ptr frame frame_off_prev Unsafe.Raw_ptr.null
+
+let take_pending_exn (_ : unit) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let exn = State.g_pending_exn in
+  State.g_pending_exn <- Unsafe.Raw_ptr.null;
+  exn
+
+let exn_id (exn_block : Unsafe.Raw_ptr.t) : int =
+  Unsafe.Raw_ptr.load_i64 exn_block 0
+
+let exn_payload_ptr (exn_block : Unsafe.Raw_ptr.t) (ptr_index : int) : Unsafe.Raw_ptr.t =
+  let h = Header.load exn_block in
+  let sw = Header.scalar_words h in
+  Header.load_ptr exn_block (Int.add sw ptr_index)
+
+let alloc_exn_unit (id : int) : Unsafe.Raw_ptr.t =
+  let block = Gc.alloc (Header.make_scanned 1 1 Header.color_unmarked) in
+  Unsafe.Raw_ptr.store_i64 block 0 id;
+  block
+
+let alloc_exn_string_len (id : int) (msg : Unsafe.Raw_ptr.t) (len : int) : Unsafe.Raw_ptr.t =
+  let roots = Stack.shadow_push 1 in
+  let str = Gc.alloc_bytes_block msg len in
+  Unsafe.Raw_ptr.store_ptr roots 0 str;
+  let block = Gc.alloc (Header.make_scanned 2 1 Header.color_unmarked) in
+  Unsafe.Raw_ptr.store_i64 block 0 id;
+  Header.store_ptr block 1 (Unsafe.Raw_ptr.load_ptr roots 0);
+  Stack.shadow_pop 1;
+  block
+
+let alloc_exn_string (id : int) (msg : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  match Unsafe.Raw_ptr.is_null msg with
+  | true -> alloc_exn_string_len id msg 0
+  | false -> alloc_exn_string_len id msg (Os.c_strlen msg)
+
+let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
+  let found_registered =
+    match Int.ge id 0 with
+    | false -> false
+    | true ->
+      (match Int.ult id g_exn_names_count with
+       | false -> false
+       | true ->
+         let p = Unsafe.Raw_ptr.load_ptr g_exn_names (Int.mul id 8) in
+         (match Unsafe.Raw_ptr.is_null p with
+          | true -> false
+          | false ->
+            .~(Cstr.fwrite_lit .< err >. "Uncaught exception ");
+            Cstr.fputs_cstr err p;
+            true))
+  in
+  match found_registered with
+  | true -> ()
+  | false ->
+    (match id with
+     | 0 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Division_by_zero")
+     | 1 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Invalid_argument")
+     | 2 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Failure")
+     | 3 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Sys_error")
+     | _ ->
+       .~(Cstr.fwrite_lit .< err >. "Uncaught exception <exn#");
+       Cstr.fprint_i64 err id;
+       let _ = Os.c_fputc 62 err in
+       ())
+
+let raise_exn (exn_block : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  match Unsafe.Raw_ptr.is_null g_exn_top with
+  | false ->
+    let frame = g_exn_top in
+    g_exn_top <- Unsafe.Raw_ptr.load_ptr frame frame_off_prev;
+    Unsafe.Raw_ptr.store_ptr frame frame_off_prev Unsafe.Raw_ptr.null;
+    State.g_pending_exn <- exn_block;
+    Stack.shadow_unwind (Unsafe.Raw_ptr.load_i64 frame frame_off_shadow_depth);
+    Stack.ds_unwind
+      (Unsafe.Raw_ptr.load_i64 frame frame_off_region_mark)
+      (Unsafe.Raw_ptr.load_i64 frame frame_off_region_depth)
+      (Unsafe.Raw_ptr.load_i64 frame frame_off_region_pos);
+    Stack.shadow_clear_dead_region_ptrs ();
+    Os.os_longjmp frame 1
+  | true ->
+    let _ = Os.c_fflush (Os.os_stdout ()) in
+    let err = Os.os_stderr () in
+    let invalid =
+      match Unsafe.Raw_ptr.is_null exn_block with
+      | true -> true
+      | false -> Header.is_non_pointer exn_block
+    in
+    (match invalid with
+     | true -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception <invalid>\n")
+     | false ->
+       let id = exn_id exn_block in
+       fprint_exn_name err id;
+       let h = Header.load exn_block in
+       let has_single_ptr =
+         match Int.equal (Header.kind h) Header.kind_scanned with
+         | false -> false
+         | true ->
+           (match Int.equal (Header.size_words h) 2 with
+            | false -> false
+            | true -> Int.equal (Header.scalar_words h) 1)
+       in
+       (match has_single_ptr with
+        | false -> ()
+        | true ->
+          let payload = Header.load_ptr exn_block 1 in
+          (match Header.is_non_pointer payload with
+           | true -> ()
+           | false ->
+             let valid_base =
+               match Unsafe.Raw_ptr.equal payload (Header.empty_bytes ()) with
+               | true -> true
+               | false ->
+                 (match Unsafe.Raw_ptr.equal (Heap.block_start payload) payload with
+                  | true -> true
+                  | false -> Heap.is_registered_static_block payload)
+             in
+             (match valid_base with
+              | false -> ()
+              | true ->
+                let ph = Header.load payload in
+                (match Int.equal (Header.kind ph) Header.kind_bytes with
+                 | false -> ()
+                 | true ->
+                   let _ = Os.c_fputc 32 err in
+                   Cstr.fprint_escaped_bytes err payload (Header.bytes_len ph)))));
+       let _ = Os.c_fputc 10 err in
+       ());
+    let _ = Os.c_fflush err in
+    Os.c_exit 2
+
+let has_nonempty_cstr (p : Unsafe.Raw_ptr.t) : bool =
+  match Unsafe.Raw_ptr.is_null p with
+  | true -> false
+  | false -> Bool.not (Int.equal (Unsafe.Raw_ptr.load_u8 p 0) 0)
+
+let match_failure (loc : Unsafe.Raw_ptr.t) : unit =
+  let _ = Os.c_fflush (Os.os_stdout ()) in
+  let err = Os.os_stderr () in
+  (match has_nonempty_cstr loc with
+   | true ->
+     .~(Cstr.fwrite_lit .< err >. "Fatal error: match failure at ");
+     Cstr.fputs_cstr err loc;
+     let _ = Os.c_fputc 10 err in
+     ()
+   | false ->
+     .~(Cstr.fwrite_lit .< err >. "Fatal error: match failure\n"));
+  let _ = Os.c_fflush err in
+  Os.c_exit 2
+
+let reached_error (loc : Unsafe.Raw_ptr.t) : unit =
+  let _ = Os.c_fflush (Os.os_stdout ()) in
+  let err = Os.os_stderr () in
+  (match has_nonempty_cstr loc with
+   | true ->
+     .~(Cstr.fwrite_lit .< err >. "Fatal error: reached unreachable code at ");
+     Cstr.fputs_cstr err loc;
+     let _ = Os.c_fputc 10 err in
+     ()
+   | false ->
+     .~(Cstr.fwrite_lit .< err >. "Fatal error: reached unreachable code\n"));
+  let _ = Os.c_fflush err in
+  Os.c_exit 2
+
+let runtime_error (loc : Unsafe.Raw_ptr.t) (msg : Unsafe.Raw_ptr.t) : unit =
+  let _ = Os.c_fflush (Os.os_stdout ()) in
+  let err = Os.os_stderr () in
+  .~(Cstr.fwrite_lit .< err >. "Fatal error: ");
+  (match has_nonempty_cstr loc with
+   | true ->
+     Cstr.fputs_cstr err loc;
+     .~(Cstr.fwrite_lit .< err >. ": ")
+   | false -> ());
+  (match Unsafe.Raw_ptr.is_null msg with
+   | true -> .~(Cstr.fwrite_lit .< err >. "runtime error")
+   | false -> Cstr.fputs_cstr err msg);
+  let _ = Os.c_fputc 10 err in
+  let _ = Os.c_fflush err in
+  Os.c_exit 2
+
+let stag_exit (code : int) : unit =
+  let out = Os.os_stdout () in
+  let err = Os.os_stderr () in
+  let out_of_range =
+    match Int.lt code 0 with
+    | true -> true
+    | false -> Int.gt code 255
+  in
+  match out_of_range with
+  | true ->
+    let stdout_err = Os.c_fflush out in
+    .~(Cstr.fwrite_lit .< err >. "Error: exit ");
+    Cstr.fprint_i64 err code;
+    .~(Cstr.fwrite_lit .< err >. ": the exit code must be in 0..255\n");
+    let stderr_err = Os.c_fflush err in
+    let failed =
+      match Int.equal stdout_err 0 with
+      | false -> true
+      | true -> Bool.not (Int.equal stderr_err 0)
+    in
+    (match failed with
+     | true -> Os.c_exit_imm 1
+     | false -> Os.c_exit 1)
+  | false ->
+    Os.os_clear_errno ();
+    let rc = Os.c_fflush out in
+    (match Int.equal rc 0 with
+     | false ->
+       let e = Os.os_get_errno () in
+       let errnum =
+         match Int.equal e 0 with
+         | true -> Os.os_eio ()
+         | false -> e
+       in
+       .~(Cstr.fwrite_lit .< err >. "Error: Writing to stdout failed: ");
+       Cstr.fputs_cstr err (Os.c_strerror errnum);
+       let _ = Os.c_fputc 10 err in
+       let _ = Os.c_fflush err in
+       let exit_code =
+         match Int.equal code 0 with
+         | true -> 1
+         | false -> code
+       in
+       Os.c_exit_imm exit_code
+     | true ->
+       let rc_err = Os.c_fflush err in
+       (match Int.equal rc_err 0 with
+        | false -> Os.c_exit_imm code
+        | true -> Os.c_exit code))

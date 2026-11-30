@@ -66,7 +66,7 @@ let lower_source_exn source =
       prog)
 ;;
 
-let run_process ~dir ~prog ~args =
+let run_process_impl ~env ~dir ~prog ~args =
   let stdout_path = Filename.concat dir "proc.stdout" in
   let stderr_path = Filename.concat dir "proc.stderr" in
   let stdout_fd =
@@ -110,7 +110,9 @@ let run_process ~dir ~prog ~args =
                     && not
                          (Core_unix.File_descr.equal stderr_fd Core_unix.stderr)
                  then Core_unix.close stderr_fd;
-                 never_returns (Core_unix.exec ~prog ~argv:(prog :: args) ())
+                 let env = Option.map env ~f:(fun entries -> `Extend entries) in
+                 never_returns
+                   (Core_unix.exec ~prog ~argv:(prog :: args) ?env ())
                with
                | exn ->
                  eprintf "Failed to execute %s: %s\n%!" prog (Exn.to_string exn);
@@ -130,19 +132,39 @@ let run_process ~dir ~prog ~args =
   }
 ;;
 
+let run_process ~dir ~prog ~args = run_process_impl ~env:None ~dir ~prog ~args
+
 let run_exe ?(argv = []) exe =
   with_temp_dir ~f:(fun dir -> run_process ~dir ~prog:exe ~args:argv)
 ;;
 
-let compile_and_run_program ?(opt_level = Llvm.Opt_level.O2) ?argv program =
+let compile_and_run_program
+  ?(opt_level = Llvm.Opt_level.O2)
+  ?rt_archive
+  ?extra_objects
+  ?argv
+  ?env
+  program
+  =
   with_temp_dir ~f:(fun dir ->
     let exe = Filename.concat dir "prog" in
-    Or_error.ok_exn (Llvm.Compile.compile_to_exe ~opt_level program ~output:exe);
-    run_process ~dir ~prog:exe ~args:(Option.value argv ~default:[]))
+    Or_error.ok_exn
+      (Llvm.Compile.compile_to_exe
+         ~opt_level
+         ?rt_archive
+         ?extra_objects
+         program
+         ~output:exe);
+    run_process_impl ~env ~dir ~prog:exe ~args:(Option.value argv ~default:[]))
 ;;
 
-let compile_and_run_source ?opt_level ?argv source =
-  compile_and_run_program ?opt_level ?argv (lower_source_exn source)
+let compile_and_run_source ?opt_level ?rt_archive ?argv ?env source =
+  compile_and_run_program
+    ?opt_level
+    ?rt_archive
+    ?argv
+    ?env
+    (lower_source_exn source)
 ;;
 
 let run_treewalk_source ?(argv = []) source =

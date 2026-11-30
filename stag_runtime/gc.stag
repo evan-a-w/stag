@@ -1,0 +1,568 @@
+(* Non-moving mark-and-sweep garbage collector, adaptive collection trigger,
+   registered global roots, and invariant checker. Matches c_runtime/stag_gc.c. *)
+
+let default_overhead = 120
+let default_min_words = 32768
+let init_mark_cap = 1024
+
+let mut g_space_overhead = 120
+let mut g_min_words = 32768
+let mut g_live_footprint_words = 0
+let mut g_allocated_words = 0
+
+let mut g_collections = 0
+let mut g_marked_blocks = 0
+let mut g_marked_words = 0
+let mut g_freed_blocks = 0
+let mut g_freed_words = 0
+let mut g_live_words_stat = 0
+
+(* Mark stack: array of ptr (8 bytes each) *)
+let mut g_mark_stack = Unsafe.Raw_ptr.null
+let mut g_mark_top = 0
+let mut g_mark_cap = 0
+
+(* Global roots table: each entry is 16 bytes { ptrs: ptr; count: i64 } *)
+let mut g_globals = Unsafe.Raw_ptr.null
+let mut g_globals_count = 0
+let mut g_globals_cap = 0
+
+(* Error buffer for invariant checker *)
+let g_err_buf = Unsafe.Raw_ptr.static_buf 512
+
+let init (_ : unit) : unit =
+  g_space_overhead <- default_overhead;
+  g_min_words <- default_min_words;
+  g_live_footprint_words <- 0;
+  g_allocated_words <- 0;
+  g_collections <- 0;
+  g_marked_blocks <- 0;
+  g_marked_words <- 0;
+  g_freed_blocks <- 0;
+  g_freed_words <- 0;
+  g_live_words_stat <- 0;
+  g_mark_cap <- init_mark_cap;
+  g_mark_top <- 0;
+  g_mark_stack <- State.xmalloc (Int.mul init_mark_cap 8);
+  g_globals <- Unsafe.Raw_ptr.null;
+  g_globals_count <- 0;
+  g_globals_cap <- 0
+
+let shutdown (_ : unit) : unit =
+  Os.c_free g_mark_stack;
+  Os.c_free g_globals;
+  g_mark_stack <- Unsafe.Raw_ptr.null;
+  g_mark_top <- 0;
+  g_mark_cap <- 0;
+  g_globals <- Unsafe.Raw_ptr.null;
+  g_globals_count <- 0;
+  g_globals_cap <- 0;
+  g_live_footprint_words <- 0;
+  g_allocated_words <- 0
+
+let set_config (space_overhead : int) (min_words : int) : unit =
+  State.require_init ();
+  g_space_overhead <- space_overhead;
+  g_min_words <- min_words
+
+let register_global_roots (ptrs : Unsafe.Raw_ptr.t) (count : int) : unit =
+  State.require_init ();
+  match Unsafe.Raw_ptr.is_null ptrs with
+  | true -> ()
+  | false ->
+    (match Int.equal count 0 with
+     | true -> ()
+     | false ->
+       (match Int.equal g_globals_count g_globals_cap with
+        | true ->
+          let new_cap =
+            match Int.equal g_globals_cap 0 with
+            | true -> 8
+            | false -> Int.mul g_globals_cap 2
+          in
+          g_globals <- State.xrealloc g_globals (Int.mul new_cap 16);
+          g_globals_cap <- new_cap
+        | false -> ());
+       let off = Int.mul g_globals_count 16 in
+       Unsafe.Raw_ptr.store_ptr g_globals off ptrs;
+       Unsafe.Raw_ptr.store_i64 g_globals (Int.add off 8) count;
+       g_globals_count <- Int.add g_globals_count 1)
+
+(* =========================================================================
+ * Mark-Sweep Collector
+ * ========================================================================= *)
+
+let mark_push (block : Unsafe.Raw_ptr.t) : unit =
+  (match Int.equal g_mark_top g_mark_cap with
+   | true ->
+     let new_cap = Int.mul g_mark_cap 2 in
+     g_mark_stack <- State.xrealloc g_mark_stack (Int.mul new_cap 8);
+     g_mark_cap <- new_cap
+   | false -> ());
+  Unsafe.Raw_ptr.store_ptr g_mark_stack (Int.mul g_mark_top 8) block;
+  g_mark_top <- Int.add g_mark_top 1
+
+let visit_word (word : Unsafe.Raw_ptr.t) : unit =
+  match Header.is_non_pointer word with
+  | true -> ()
+  | false ->
+    let block = Heap.block_start word in
+    (match Unsafe.Raw_ptr.is_null block with
+     | true -> ()
+     | false ->
+       let h = Header.load block in
+       let c = Header.color h in
+       (match Int.equal c Header.color_unmarked with
+        | false -> ()
+        | true ->
+          Header.store block (Header.with_color h Header.color_marked);
+          let sw = Header.size_words h in
+          g_marked_blocks <- Int.add g_marked_blocks 1;
+          g_marked_words <- Int.add g_marked_words sw;
+          (match Int.ult (Header.scalar_words h) sw with
+           | true -> mark_push block
+           | false -> ())))
+
+let visit_ptr_array (ptrs : Unsafe.Raw_ptr.t) (count : int) (i : int) : unit =
+  match Int.uge i count with
+  | true -> ()
+  | false ->
+    visit_word (Unsafe.Raw_ptr.load_ptr ptrs (Int.mul i 8));
+    visit_ptr_array ptrs count (Int.add i 1)
+
+let mark_shadow_frames (f : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.is_null f with
+  | true -> ()
+  | false ->
+    visit_ptr_array (Stack.ss_frame_slots f) (Stack.ss_frame_num_slots f) 0;
+    mark_shadow_frames (Stack.ss_frame_prev f)
+
+let mark_global_ranges (r : int) : unit =
+  match Int.uge r g_globals_count with
+  | true -> ()
+  | false ->
+    let off = Int.mul r 16 in
+    let ptrs = Unsafe.Raw_ptr.load_ptr g_globals off in
+    let count = Unsafe.Raw_ptr.load_i64 g_globals (Int.add off 8) in
+    visit_ptr_array ptrs count 0;
+    mark_global_ranges (Int.add r 1)
+
+let trace_block_ptrs (block : Unsafe.Raw_ptr.t) (sw : int) (i : int) : unit =
+  match Int.uge i sw with
+  | true -> ()
+  | false ->
+    visit_word (Header.load_ptr block i);
+    trace_block_ptrs block sw (Int.add i 1)
+
+let mark_ds_blocks (cur : Unsafe.Raw_ptr.t) (end_p : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.lt cur end_p with
+  | false -> ()
+  | true ->
+    let block = Unsafe.Raw_ptr.add cur 8 in
+    let h = Header.load block in
+    let sw = Header.size_words h in
+    (match Int.equal (Header.kind h) Header.kind_scanned with
+     | true -> trace_block_ptrs block sw (Header.scalar_words h)
+     | false -> ());
+    mark_ds_blocks (Unsafe.Raw_ptr.add cur (Int.mul (Int.add sw 1) 8)) end_p
+
+let mark_ds_segments (n_segs : int) (s : int) : unit =
+  match Int.uge s n_segs with
+  | true -> ()
+  | false ->
+    mark_ds_blocks (Stack.ds_segment_base s) (Stack.ds_segment_end s);
+    mark_ds_segments n_segs (Int.add s 1)
+
+let drain_mark_stack (_ : unit) : unit =
+  match Int.ugt g_mark_top 0 with
+  | false -> ()
+  | true ->
+    g_mark_top <- Int.sub g_mark_top 1;
+    let block = Unsafe.Raw_ptr.load_ptr g_mark_stack (Int.mul g_mark_top 8) in
+    let h = Header.load block in
+    trace_block_ptrs block (Header.size_words h) (Header.scalar_words h);
+    drain_mark_stack ()
+
+let gc_mark (_ : unit) : unit =
+  g_mark_top <- 0;
+  g_marked_blocks <- 0;
+  g_marked_words <- 0;
+  mark_shadow_frames (Stack.ss_top ());
+  mark_global_ranges 0;
+  visit_word State.g_pending_exn;
+  mark_ds_segments (Stack.ds_live_segments ()) 0;
+  drain_mark_stack ()
+
+let fill_stats (out : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.is_null out with
+  | true -> ()
+  | false ->
+    (match State.g_initialized with
+     | false -> Unsafe.Raw_ptr.memzero out 48
+     | true ->
+       Unsafe.Raw_ptr.store_i64 out 0 g_collections;
+       Unsafe.Raw_ptr.store_i64 out 8 g_marked_blocks;
+       Unsafe.Raw_ptr.store_i64 out 16 g_marked_words;
+       Unsafe.Raw_ptr.store_i64 out 24 g_freed_blocks;
+       Unsafe.Raw_ptr.store_i64 out 32 g_freed_words;
+       Unsafe.Raw_ptr.store_i64 out 40 g_live_words_stat)
+
+let collect (_ : unit) : unit =
+  State.require_init ();
+  gc_mark ();
+  let st = Heap.sweep () in
+  g_live_footprint_words <- st.kept_footprint_words;
+  g_allocated_words <- 0;
+  g_collections <- Int.add g_collections 1;
+  g_freed_blocks <- st.freed_blocks;
+  g_freed_words <- st.freed_words;
+  g_live_words_stat <- st.kept_words
+
+let should_collect (words : int) : bool =
+  let umax = Header.u64_max () in
+  let overhead_limit =
+    match Int.ugt g_space_overhead 0 with
+    | false -> 0
+    | true ->
+      let overhead = g_space_overhead in
+      let q_live = Unsafe.Int.udiv g_live_footprint_words 100 in
+      let r_live = Unsafe.Int.urem g_live_footprint_words 100 in
+      (match Int.ugt q_live (Unsafe.Int.udiv umax overhead) with
+       | true -> umax
+       | false ->
+         let part1 = Int.mul q_live overhead in
+         let part2 =
+           Int.add
+             (Int.mul r_live (Unsafe.Int.udiv overhead 100))
+             (Unsafe.Int.udiv (Int.mul r_live (Unsafe.Int.urem overhead 100)) 100)
+         in
+         (match Int.ugt part1 (Int.sub umax part2) with
+          | true -> umax
+          | false -> Int.add part1 part2))
+  in
+  let threshold =
+    match Int.ugt g_min_words overhead_limit with
+    | true -> g_min_words
+    | false -> overhead_limit
+  in
+  match Int.ugt words threshold with
+  | true -> true
+  | false -> Int.ugt g_allocated_words (Int.sub threshold words)
+
+let alloc (header : int) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  Heap.validate_alloc_header header;
+  let fp = Heap.footprint_words header in
+  (match should_collect fp with
+   | true -> collect ()
+   | false -> ());
+  let block = Heap.alloc header in
+  g_allocated_words <- Int.add g_allocated_words fp;
+  block
+
+(* Shared helper for allocating a Bytes block from raw C bytes. *)
+let alloc_bytes_block (bytes : Unsafe.Raw_ptr.t) (len : int) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  match Int.equal len 0 with
+  | true -> Header.empty_bytes ()
+  | false ->
+    (match Int.ugt len (Header.max_length ()) with
+     | true ->
+       let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "string_alloc: length exceeds max") in
+       State.fatal_msg State.g_fatal_buf n
+     | false -> ());
+    let block = alloc (Header.make_bytes len Header.color_unmarked) in
+    Unsafe.Raw_ptr.memcpy block bytes len;
+    block
+
+(* =========================================================================
+ * Invariant Checker (returns NULL if OK, else NUL-terminated error in g_err_buf)
+ * ========================================================================= *)
+
+let mut g_inv_err = false
+
+let inv_fail_heap_dangling (_ : unit) : unit =
+  let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "pointer into heap does not point to an allocated block") in
+  g_inv_err <- true
+
+let inv_fail_immortal_to_mortal (_ : unit) : unit =
+  let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "immortal block points to mortal block") in
+  g_inv_err <- true
+
+let inv_fail_forbidden_ds (_ : unit) : unit =
+  let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "forbidden pointer into data stack") in
+  g_inv_err <- true
+
+let inv_fail_dangling_ds (_ : unit) : unit =
+  let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "dangling pointer into data stack past live top") in
+  g_inv_err <- true
+
+let inv_check_heap_word (owner_is_immortal : bool) (word : Unsafe.Raw_ptr.t) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Header.is_non_pointer word with
+     | true -> ()
+     | false ->
+       (match Heap.owns word with
+        | false -> ()
+        | true ->
+          let target = Heap.block_start word in
+          (match Unsafe.Raw_ptr.is_null target with
+           | true -> inv_fail_heap_dangling ()
+           | false ->
+             (match owner_is_immortal with
+              | false -> ()
+              | true ->
+                (match Int.equal (Header.color (Header.load target)) Header.color_immortal with
+                 | true -> ()
+                 | false -> inv_fail_immortal_to_mortal ())))))
+
+let inv_check_no_ds (word : Unsafe.Raw_ptr.t) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Header.is_non_pointer word with
+     | true -> ()
+     | false ->
+       (match Stack.data_stack_contains word with
+        | true -> inv_fail_forbidden_ds ()
+        | false -> ()))
+
+let inv_check_local_word (word : Unsafe.Raw_ptr.t) : unit =
+  inv_check_heap_word false word;
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Header.is_non_pointer word with
+     | true -> ()
+     | false ->
+       (match Stack.data_stack_contains word with
+        | false -> ()
+        | true ->
+          (match Stack.data_stack_live_contains word with
+           | true -> ()
+           | false -> inv_fail_dangling_ds ())))
+
+let inv_check_shadow_slots (slots : Unsafe.Raw_ptr.t) (n : int) (i : int) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Int.uge i n with
+     | true -> ()
+     | false ->
+       inv_check_local_word (Unsafe.Raw_ptr.load_ptr slots (Int.mul i 8));
+       inv_check_shadow_slots slots n (Int.add i 1))
+
+let inv_check_shadow_frames (f : Unsafe.Raw_ptr.t) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Unsafe.Raw_ptr.is_null f with
+     | true -> ()
+     | false ->
+       inv_check_shadow_slots (Stack.ss_frame_slots f) (Stack.ss_frame_num_slots f) 0;
+       inv_check_shadow_frames (Stack.ss_frame_prev f))
+
+let inv_check_global_ptrs (ptrs : Unsafe.Raw_ptr.t) (count : int) (i : int) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Int.uge i count with
+     | true -> ()
+     | false ->
+       let w = Unsafe.Raw_ptr.load_ptr ptrs (Int.mul i 8) in
+       inv_check_heap_word false w;
+       inv_check_no_ds w;
+       inv_check_global_ptrs ptrs count (Int.add i 1))
+
+let inv_check_globals (r : int) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Int.uge r g_globals_count with
+     | true -> ()
+     | false ->
+       let off = Int.mul r 16 in
+       let ptrs = Unsafe.Raw_ptr.load_ptr g_globals off in
+       let count = Unsafe.Raw_ptr.load_i64 g_globals (Int.add off 8) in
+       inv_check_global_ptrs ptrs count 0;
+       inv_check_globals (Int.add r 1))
+
+let inv_check_heap_blk_words (block : Unsafe.Raw_ptr.t) (imm : bool) (sw : int) (wi : int) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Int.uge wi sw with
+     | true -> ()
+     | false ->
+       let w = Header.load_ptr block wi in
+       inv_check_heap_word imm w;
+       inv_check_no_ds w;
+       inv_check_heap_blk_words block imm sw (Int.add wi 1))
+
+let inv_check_reg_slots (r : Unsafe.Raw_ptr.t) (slots : int) (i : int) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Int.ge i slots with
+     | true -> ()
+     | false ->
+       let block = Heap.region_block r i in
+       let h = Header.load block in
+       let k = Header.kind h in
+       (match Int.equal k Header.kind_free with
+        | true -> ()
+        | false ->
+          let c = Header.color h in
+          (match Int.equal c Header.color_marked with
+           | true ->
+             let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "heap block left Marked between collections") in
+             g_inv_err <- true
+           | false ->
+             (match Int.ugt c Header.color_immortal with
+              | true ->
+                let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "heap block: invalid color") in
+                g_inv_err <- true
+              | false ->
+                let valid_k =
+                  match Int.equal k Header.kind_scanned with
+                  | true -> true
+                  | false ->
+                    (match Int.equal k Header.kind_bytes with
+                     | true -> true
+                     | false -> Int.equal k Header.kind_handle)
+                in
+                (match valid_k with
+                 | false ->
+                   let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "heap block: invalid kind") in
+                   g_inv_err <- true
+                 | true ->
+                   let is_traced =
+                     match Int.equal k Header.kind_scanned with
+                     | true -> true
+                     | false -> Int.equal k Header.kind_handle
+                   in
+                   (match is_traced with
+                    | false -> ()
+                    | true ->
+                      let sw = Header.size_words h in
+                      let sc = Header.scalar_words h in
+                      (match Int.ugt sc sw with
+                       | true ->
+                         let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "heap block: scalar_words > size_words") in
+                         g_inv_err <- true
+                       | false ->
+                         let bad_handle =
+                           match Int.equal k Header.kind_handle with
+                           | false -> false
+                           | true ->
+                             let low = Int.band (Unsafe.Int.lsr h 8) Header.max_scalar_words in
+                             (match Int.ult sw 1 with
+                              | true -> true
+                              | false -> Bool.not (Int.equal low 1))
+                         in
+                         (match bad_handle with
+                          | true ->
+                            let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "heap block: invalid handle header") in
+                            g_inv_err <- true
+                          | false ->
+                            inv_check_heap_blk_words block (Int.equal c Header.color_immortal) sw sc)))))));
+       inv_check_reg_slots r slots (Int.add i 1))
+
+let inv_check_regs (r : Unsafe.Raw_ptr.t) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Unsafe.Raw_ptr.is_null r with
+     | true -> ()
+     | false ->
+       inv_check_reg_slots r (Heap.reg_slots r) 0;
+       inv_check_regs (Heap.reg_next r))
+
+let inv_check_ds_blk_words (block : Unsafe.Raw_ptr.t) (sw : int) (wi : int) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Int.uge wi sw with
+     | true -> ()
+     | false ->
+       inv_check_local_word (Header.load_ptr block wi);
+       inv_check_ds_blk_words block sw (Int.add wi 1))
+
+let inv_check_ds_blocks (cur : Unsafe.Raw_ptr.t) (end_p : Unsafe.Raw_ptr.t) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Unsafe.Raw_ptr.lt cur end_p with
+     | false -> ()
+     | true ->
+       let rem = Unsafe.Raw_ptr.sub end_p cur in
+       (match Int.ult rem 8 with
+        | true ->
+          let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "data_stack: truncated block header") in
+          g_inv_err <- true
+        | false ->
+          let block = Unsafe.Raw_ptr.add cur 8 in
+          let h = Header.load block in
+          let k = Header.kind h in
+          let c = Header.color h in
+          let valid_k =
+            match Int.equal k Header.kind_scanned with
+            | true -> true
+            | false -> Int.equal k Header.kind_bytes
+          in
+          (match valid_k with
+           | false ->
+             let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "data_stack block: invalid kind") in
+             g_inv_err <- true
+           | true ->
+             (match Int.equal c Header.color_unmarked with
+              | false ->
+                let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "data_stack block: expected Unmarked") in
+                g_inv_err <- true
+              | true ->
+                let sw = Header.size_words h in
+                let block_bytes = Int.mul (Int.add sw 1) 8 in
+                (match Int.ugt block_bytes rem with
+                 | true ->
+                   let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "data_stack block overruns segment end") in
+                   g_inv_err <- true
+                 | false ->
+                   (match Int.equal k Header.kind_scanned with
+                    | true ->
+                      let sc = Header.scalar_words h in
+                      (match Int.ugt sc sw with
+                       | true ->
+                         let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "data_stack block: scalar_words > size_words") in
+                         g_inv_err <- true
+                       | false -> inv_check_ds_blk_words block sw sc)
+                    | false -> ());
+                   inv_check_ds_blocks (Unsafe.Raw_ptr.add cur block_bytes) end_p)))))
+
+let inv_check_ds_segs (n_segs : int) (s : int) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Int.uge s n_segs with
+     | true -> ()
+     | false ->
+       inv_check_ds_blocks (Stack.ds_segment_base s) (Stack.ds_segment_end s);
+       inv_check_ds_segs n_segs (Int.add s 1))
+
+let check_invariants (_ : unit) : Unsafe.Raw_ptr.t =
+  match State.g_initialized with
+  | false ->
+    let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "runtime not initialized") in
+    g_err_buf
+  | true ->
+    g_inv_err <- false;
+    inv_check_shadow_frames (Stack.ss_top ());
+    inv_check_globals 0;
+    inv_check_heap_word false State.g_pending_exn;
+    inv_check_no_ds State.g_pending_exn;
+    inv_check_regs (Heap.regions_head ());
+    inv_check_ds_segs (Stack.ds_live_segments ()) 0;
+    match g_inv_err with
+    | true -> g_err_buf
+    | false -> Unsafe.Raw_ptr.null

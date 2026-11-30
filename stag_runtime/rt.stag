@@ -1,0 +1,321 @@
+(* C ABI entry points ([@@export]) and runtime lifecycle for the freestanding
+   Stag runtime. Every default-ABI symbol from c_runtime/stag_rt.h,
+   lib/core_ir/src/runtime_fn.ml, and lib/llvm/src/emit.ml is exported here. *)
+
+(* =========================================================================
+ * Lifecycle & Registration
+ * ========================================================================= *)
+
+let rt_shutdown_impl (_ : unit) : unit =
+  let _ = Os.c_fflush (Os.os_stdout ()) in
+  let _ = Os.c_fflush (Os.os_stderr ()) in
+  match State.g_initialized with
+  | false -> ()
+  | true ->
+    Heap.finalize_handles ();
+    State.g_argc <- 0;
+    State.g_argv <- Unsafe.Raw_ptr.null;
+    Exn.shutdown ();
+    Gc.shutdown ();
+    Stack.shutdown ();
+    Heap.shutdown ();
+    State.g_initialized <- false
+
+let stag_rt_init (argc : C.int) (argv : C.ptr) : unit =
+  (match State.g_initialized with
+   | true -> rt_shutdown_impl ()
+   | false -> ());
+  Header.ensure_empty_atoms ();
+  Heap.init ();
+  Stack.init ();
+  Gc.init ();
+  Exn.init ();
+  let valid_argv =
+    match Int.gt argc 0 with
+    | true -> Bool.not (Unsafe.Raw_ptr.is_null argv)
+    | false -> false
+  in
+  (match valid_argv with
+   | true ->
+     State.g_argc <- argc;
+     State.g_argv <- argv
+   | false ->
+     State.g_argc <- 0;
+     State.g_argv <- Unsafe.Raw_ptr.null);
+  State.g_initialized <- true
+[@@export "stag_rt_init"]
+
+let stag_rt_shutdown (_ : unit) : unit = rt_shutdown_impl ()
+[@@export "stag_rt_shutdown"]
+
+let stag_register_exn_names (names : C.ptr) (count : C.size_t) : unit =
+  Exn.register_exn_names names count
+[@@export "stag_register_exn_names"]
+
+let stag_register_static_blocks (blocks : C.ptr) (count : C.size_t) : unit =
+  Heap.register_static_blocks blocks count
+[@@export "stag_register_static_blocks"]
+
+let stag_register_global_roots (ptrs : C.ptr) (count : C.size_t) : unit =
+  Gc.register_global_roots ptrs count
+[@@export "stag_register_global_roots"]
+
+let stag_empty_block (_ : unit) : C.ptr = Header.empty_block ()
+[@@export "stag_empty_block"]
+
+let stag_empty_bytes (_ : unit) : C.ptr = Header.empty_bytes ()
+[@@export "stag_empty_bytes"]
+
+let stag_set_handle_finalizer (fn : C.ptr) (userdata : C.ptr) : unit =
+  Heap.set_handle_finalizer fn userdata
+[@@export "stag_set_handle_finalizer"]
+
+let stag_set_handle_finalizer_if_null (fn : C.ptr) (userdata : C.ptr) : unit =
+  Heap.set_handle_finalizer_if_null fn userdata
+[@@export "stag_set_handle_finalizer_if_null"]
+
+(* =========================================================================
+ * Heap & GC
+ * ========================================================================= *)
+
+let stag_gc_alloc (header : C.uint64) : C.ptr = Gc.alloc header
+[@@export "stag_gc_alloc"]
+
+let stag_gc_collect (_ : unit) : unit = Gc.collect ()
+[@@export "stag_gc_collect"]
+
+let stag_gc_set_config (space_overhead : C.size_t) (min_words : C.size_t) : unit =
+  Gc.set_config space_overhead min_words
+[@@export "stag_gc_set_config"]
+
+let stag_gc_check_invariants (_ : unit) : C.ptr = Gc.check_invariants ()
+[@@export "stag_gc_check_invariants"]
+
+let stag_gc_fill_stats (out : C.ptr) : unit = Gc.fill_stats out
+[@@export "stag_gc_fill_stats"]
+
+let stag_heap_block_start (addr : C.ptr) : C.ptr = Heap.block_start addr
+[@@export "stag_heap_block_start"]
+
+let stag_heap_owns (addr : C.ptr) : bool = Heap.owns addr
+[@@export "stag_heap_owns"]
+
+(* =========================================================================
+ * Data Stack (Regions) & Shadow Stack
+ * ========================================================================= *)
+
+let stag_region_enter (_ : unit) : C.uint64 = Stack.region_enter ()
+[@@export "stag_region_enter"]
+
+let stag_region_exit (mark : C.uint64) : unit = Stack.region_exit mark
+[@@export "stag_region_exit"]
+
+let stag_region_alloc (header : C.uint64) : C.ptr = Stack.region_alloc header
+[@@export "stag_region_alloc"]
+
+let stag_data_stack_contains (addr : C.ptr) : bool =
+  Stack.data_stack_contains addr
+[@@export "stag_data_stack_contains"]
+
+let stag_data_stack_live_contains (addr : C.ptr) : bool =
+  Stack.data_stack_live_contains addr
+[@@export "stag_data_stack_live_contains"]
+
+let stag_clear_dead_region_ptrs (slots : C.ptr) (count : C.size_t) : unit =
+  Stack.clear_dead_region_ptrs slots count
+[@@export "stag_clear_dead_region_ptrs"]
+
+let stag_shadow_push (n_slots : C.size_t) : C.ptr = Stack.shadow_push n_slots
+[@@export "stag_shadow_push"]
+
+let stag_shadow_pop (n_slots : C.size_t) : unit = Stack.shadow_pop n_slots
+[@@export "stag_shadow_pop"]
+
+let stag_shadow_depth (_ : unit) : C.size_t = Stack.shadow_depth ()
+[@@export "stag_shadow_depth"]
+
+(* =========================================================================
+ * Exceptions & Fatal Runtime Errors
+ * ========================================================================= *)
+
+let stag_exn_push (frame : C.ptr) : unit = Exn.exn_push frame
+[@@export "stag_exn_push"]
+
+let stag_exn_pop (frame : C.ptr) : unit = Exn.exn_pop frame
+[@@export "stag_exn_pop"]
+
+let stag_raise (exn_block : C.ptr) : unit = Exn.raise_exn exn_block
+[@@export "stag_raise"]
+
+let stag_take_pending_exn (_ : unit) : C.ptr = Exn.take_pending_exn ()
+[@@export "stag_take_pending_exn"]
+
+let stag_alloc_exn_unit (exn_id : C.int64) : C.ptr =
+  Exn.alloc_exn_unit exn_id
+[@@export "stag_alloc_exn_unit"]
+
+let stag_alloc_exn_string (exn_id : C.int64) (msg : C.ptr) : C.ptr =
+  Exn.alloc_exn_string exn_id msg
+[@@export "stag_alloc_exn_string"]
+
+let stag_alloc_exn_string_len
+    (exn_id : C.int64)
+    (msg : C.ptr)
+    (len : C.size_t)
+  : C.ptr =
+  Exn.alloc_exn_string_len exn_id msg len
+[@@export "stag_alloc_exn_string_len"]
+
+let stag_exn_id (exn_block : C.ptr) : C.int64 = Exn.exn_id exn_block
+[@@export "stag_exn_id"]
+
+let stag_exn_payload_ptr (exn_block : C.ptr) (ptr_index : C.size_t) : C.ptr =
+  Exn.exn_payload_ptr exn_block ptr_index
+[@@export "stag_exn_payload_ptr"]
+
+let stag_match_failure (loc : C.ptr) : unit = Exn.match_failure loc
+[@@export "stag_match_failure"]
+
+let stag_reached_error (loc : C.ptr) : unit = Exn.reached_error loc
+[@@export "stag_reached_error"]
+
+let stag_runtime_error (loc : C.ptr) (msg : C.ptr) : unit =
+  Exn.runtime_error loc msg
+[@@export "stag_runtime_error"]
+
+let stag_exit (code : C.int64) : unit = Exn.stag_exit code
+[@@export "stag_exit"]
+
+(* =========================================================================
+ * Integer Primitives
+ * ========================================================================= *)
+
+let stag_int_div (a : C.int64) (b : C.int64) : C.int64 = Prims.int_div a b
+[@@export "stag_int_div"]
+
+let stag_int_rem (a : C.int64) (b : C.int64) : C.int64 = Prims.int_rem a b
+[@@export "stag_int_rem"]
+
+let stag_int_compare (a : C.int64) (b : C.int64) : C.int64 =
+  Prims.int_compare a b
+[@@export "stag_int_compare"]
+
+(* =========================================================================
+ * Strings & Characters
+ * ========================================================================= *)
+
+let stag_string_alloc (bytes : C.ptr) (len : C.size_t) : C.ptr =
+  Prims.string_alloc bytes len
+[@@export "stag_string_alloc"]
+
+let stag_string_len (str : C.ptr) : C.size_t = Prims.string_len str
+[@@export "stag_string_len"]
+
+let stag_string_data (str : C.ptr) : C.ptr = Prims.string_data str
+[@@export "stag_string_data"]
+
+let stag_string_append (a : C.ptr) (b : C.ptr) : C.ptr =
+  Prims.string_append a b
+[@@export "stag_string_append"]
+
+let stag_string_sub (s : C.ptr) (start : C.int64) (len : C.int64) : C.ptr =
+  Prims.string_sub s start len
+[@@export "stag_string_sub"]
+
+let stag_string_concat (sep : C.ptr) (list_ptr : C.ptr) : C.ptr =
+  Prims.string_concat sep list_ptr
+[@@export "stag_string_concat"]
+
+let stag_string_equal (a : C.ptr) (b : C.ptr) : C.uint8 =
+  Prims.string_equal a b
+[@@export "stag_string_equal"]
+
+let stag_string_compare (a : C.ptr) (b : C.ptr) : C.int64 =
+  Prims.string_compare a b
+[@@export "stag_string_compare"]
+
+let stag_string_get (s : C.ptr) (idx : C.int64) : C.uint8 =
+  Prims.string_get s idx
+[@@export "stag_string_get"]
+
+let stag_string_of_int (n : C.int64) : C.ptr = Prims.string_of_int n
+[@@export "stag_string_of_int"]
+
+let stag_string_of_char (c : C.uint8) : C.ptr = Prims.string_of_char c
+[@@export "stag_string_of_char"]
+
+let stag_string_of_bool (b : C.uint8) : C.ptr = Prims.string_of_bool b
+[@@export "stag_string_of_bool"]
+
+let stag_int_of_string (s : C.ptr) : C.int64 = Prims.int_of_string s
+[@@export "stag_int_of_string"]
+
+let stag_char_of_code (n : C.int64) : C.uint8 = Prims.char_of_code n
+[@@export "stag_char_of_code"]
+
+(* =========================================================================
+ * I/O & System Primitives
+ * ========================================================================= *)
+
+let stag_print_string (s : C.ptr) : unit = Prims.print_string s
+[@@export "stag_print_string"]
+
+let stag_print_endline (s : C.ptr) : unit = Prims.print_endline s
+[@@export "stag_print_endline"]
+
+let stag_print_int (n : C.int64) : unit = Prims.print_int n
+[@@export "stag_print_int"]
+
+let stag_print_char (c : C.uint8) : unit = Prims.print_char c
+[@@export "stag_print_char"]
+
+let stag_print_newline (_ : unit) : unit = Prims.print_newline ()
+[@@export "stag_print_newline"]
+
+let stag_flush (_ : unit) : unit = Prims.flush ()
+[@@export "stag_flush"]
+
+let stag_flush_stdout (_ : unit) : unit = Prims.flush_stdout ()
+[@@export "stag_flush_stdout"]
+
+let stag_prerr_string (s : C.ptr) : unit = Prims.prerr_string s
+[@@export "stag_prerr_string"]
+
+let stag_prerr_endline (s : C.ptr) : unit = Prims.prerr_endline s
+[@@export "stag_prerr_endline"]
+
+let stag_read_line (_ : unit) : C.ptr = Prims.read_line ()
+[@@export "stag_read_line"]
+
+let stag_read_all_stdin (_ : unit) : C.ptr = Prims.read_all_stdin ()
+[@@export "stag_read_all_stdin"]
+
+let stag_read_file (path : C.ptr) : C.ptr = Prims.read_file path
+[@@export "stag_read_file"]
+
+let stag_write_file (path : C.ptr) (data : C.ptr) : unit =
+  Prims.write_file path data
+[@@export "stag_write_file"]
+
+let stag_file_exists (path : C.ptr) : C.uint8 = Prims.file_exists path
+[@@export "stag_file_exists"]
+
+let stag_remove_file (path : C.ptr) : unit = Prims.remove_file path
+[@@export "stag_remove_file"]
+
+let stag_rename_file (old_path : C.ptr) (new_path : C.ptr) : unit =
+  Prims.rename_file old_path new_path
+[@@export "stag_rename_file"]
+
+let stag_mkdir (path : C.ptr) (mode : C.int64) : unit =
+  Prims.mkdir_prim path mode
+[@@export "stag_mkdir"]
+
+let stag_readdir (path : C.ptr) : C.ptr = Prims.readdir_prim path
+[@@export "stag_readdir"]
+
+let stag_getenv (name : C.ptr) : C.ptr = Prims.getenv_prim name
+[@@export "stag_getenv"]
+
+let stag_argv (_ : unit) : C.ptr = Prims.argv_prim ()
+[@@export "stag_argv"]

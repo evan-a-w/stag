@@ -1,0 +1,942 @@
+(* Size-classed arenas, 64 KiB aligned regions, open-addressed page table
+   with backward-shift deletion, large blocks, handle finalizers, and
+   registered static blocks. Matches c_runtime/stag_heap.c. *)
+
+let page_shift = 16
+let page_bytes = 65536
+let page_words = 8192
+let arena_pages = 64
+let arena_bytes = 4194304
+let max_small_words = 1024
+let num_classes = 36
+let desc_bytes = 24
+let div_shift = 32
+let pt_initial_bits = 4
+
+let pt_empty (_ : unit) : int = Header.u64_max ()
+
+(* 0x9E3779B97F4A7C15 *)
+let pt_golden (_ : unit) : int =
+  Int.bor (Unsafe.Int.lsl 2654435769 32) 2135587861
+
+(* 36 size classes (in payload words), matching c_runtime/stag_heap.c *)
+let g_size_classes = Unsafe.Raw_ptr.static_buf 288
+let g_class_of_words = Unsafe.Raw_ptr.static_buf 1025
+let g_free_lists = Unsafe.Raw_ptr.static_buf 288
+
+(* Open-addressed page table: each entry is 16 bytes { key: u64; owner: u64 } *)
+let mut g_pt_entries = Unsafe.Raw_ptr.null
+let mut g_pt_bits = 0
+let mut g_pt_length = 0
+
+(* Arena list (oldest first) and region list (latest first) *)
+let mut g_arenas = Unsafe.Raw_ptr.null
+let mut g_regions = Unsafe.Raw_ptr.null
+let mut g_live_blocks = 0
+let mut g_live_words = 0
+
+(* Handle finalizer callback *)
+let mut g_handle_finalizer = Unsafe.Raw_ptr.null
+let mut g_handle_finalizer_userdata = Unsafe.Raw_ptr.null
+
+(* Registered static blocks (from compiled LLVM module) *)
+let mut g_reg_static_blocks = Unsafe.Raw_ptr.null
+let mut g_reg_static_count = 0
+
+let class_words (ci : int) : int =
+  Unsafe.Raw_ptr.load_i64 g_size_classes (Int.mul ci 8)
+
+let class_of_words (w : int) : int =
+  Unsafe.Raw_ptr.load_u8 g_class_of_words w
+
+let free_list_get (ci : int) : Unsafe.Raw_ptr.t =
+  Unsafe.Raw_ptr.load_ptr g_free_lists (Int.mul ci 8)
+
+let free_list_set (ci : int) (p : Unsafe.Raw_ptr.t) : unit =
+  Unsafe.Raw_ptr.store_ptr g_free_lists (Int.mul ci 8) p
+
+let regions_head (_ : unit) : Unsafe.Raw_ptr.t = g_regions
+
+(* =========================================================================
+ * Page Table (open addressing + backward-shift deletion)
+ * ========================================================================= *)
+
+let pt_page_num (addr : Unsafe.Raw_ptr.t) : int =
+  Unsafe.Int.lsr (Unsafe.Raw_ptr.to_int addr) page_shift
+
+let pt_home (bits : int) (key : int) : int =
+  Unsafe.Int.lsr (Int.mul key (pt_golden ())) (Int.sub 64 bits)
+
+let pt_entry_key (entries : Unsafe.Raw_ptr.t) (i : int) : int =
+  Unsafe.Raw_ptr.load_i64 entries (Int.mul i 16)
+
+let pt_entry_owner (entries : Unsafe.Raw_ptr.t) (i : int) : int =
+  Unsafe.Raw_ptr.load_i64 entries (Int.add (Int.mul i 16) 8)
+
+let pt_entry_set (entries : Unsafe.Raw_ptr.t) (i : int) (k : int) (o : int) : unit =
+  let off = Int.mul i 16 in
+  Unsafe.Raw_ptr.store_i64 entries off k;
+  Unsafe.Raw_ptr.store_i64 entries (Int.add off 8) o
+
+let pt_probe_loop
+    (entries : Unsafe.Raw_ptr.t)
+    (mask : int)
+    (key : int)
+    (empty : int)
+    (i : int)
+  : int =
+  let k = pt_entry_key entries i in
+  match Int.equal k key with
+  | true -> i
+  | false ->
+    (match Int.equal k empty with
+     | true -> i
+     | false -> pt_probe_loop entries mask key empty (Int.band (Int.add i 1) mask))
+
+let pt_probe (entries : Unsafe.Raw_ptr.t) (bits : int) (key : int) : int =
+  let mask = Int.sub (Unsafe.Int.lsl 1 bits) 1 in
+  pt_probe_loop entries mask key (pt_empty ()) (pt_home bits key)
+
+let pt_clear_loop (entries : Unsafe.Raw_ptr.t) (cap : int) (empty : int) (i : int) : unit =
+  match Int.ge i cap with
+  | true -> ()
+  | false ->
+    pt_entry_set entries i empty 0;
+    pt_clear_loop entries cap empty (Int.add i 1)
+
+let pt_clear_entries (entries : Unsafe.Raw_ptr.t) (cap : int) : unit =
+  pt_clear_loop entries cap (pt_empty ()) 0
+
+let pt_init (_ : unit) : unit =
+  let cap = Unsafe.Int.lsl 1 pt_initial_bits in
+  g_pt_bits <- pt_initial_bits;
+  g_pt_length <- 0;
+  g_pt_entries <- State.xmalloc (Int.mul cap 16);
+  pt_clear_entries g_pt_entries cap
+
+let pt_destroy (_ : unit) : unit =
+  Os.c_free g_pt_entries;
+  g_pt_entries <- Unsafe.Raw_ptr.null;
+  g_pt_bits <- 0;
+  g_pt_length <- 0
+
+let pt_insert_raw (key : int) (owner : int) : unit =
+  let i = pt_probe g_pt_entries g_pt_bits key in
+  pt_entry_set g_pt_entries i key owner;
+  g_pt_length <- Int.add g_pt_length 1
+
+let pt_rehash_loop (old : Unsafe.Raw_ptr.t) (old_cap : int) (empty : int) (i : int) : unit =
+  match Int.ge i old_cap with
+  | true -> ()
+  | false ->
+    let k = pt_entry_key old i in
+    (match Int.equal k empty with
+     | true -> ()
+     | false -> pt_insert_raw k (pt_entry_owner old i));
+    pt_rehash_loop old old_cap empty (Int.add i 1)
+
+let pt_grow (_ : unit) : unit =
+  let old = g_pt_entries in
+  let old_cap = Unsafe.Int.lsl 1 g_pt_bits in
+  g_pt_bits <- Int.add g_pt_bits 1;
+  let new_cap = Unsafe.Int.lsl 1 g_pt_bits in
+  g_pt_entries <- State.xmalloc (Int.mul new_cap 16);
+  pt_clear_entries g_pt_entries new_cap;
+  g_pt_length <- 0;
+  pt_rehash_loop old old_cap (pt_empty ()) 0;
+  Os.c_free old
+
+let pt_add (page : Unsafe.Raw_ptr.t) (owner : Unsafe.Raw_ptr.t) : unit =
+  let key = pt_page_num page in
+  let owner_num = pt_page_num owner in
+  let existing = pt_probe g_pt_entries g_pt_bits key in
+  (match Int.equal (pt_entry_key g_pt_entries existing) key with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "page_table add: duplicate page") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  let cap = Unsafe.Int.lsl 1 g_pt_bits in
+  (match Int.ugt (Int.mul 2 (Int.add g_pt_length 1)) cap with
+   | true -> pt_grow ()
+   | false -> ());
+  pt_insert_raw key owner_num
+
+let pt_remove_shift (mask : int) (empty : int) (hole : int) (j : int) : unit =
+  let jk = pt_entry_key g_pt_entries j in
+  match Int.equal jk empty with
+  | true ->
+    pt_entry_set g_pt_entries hole empty 0;
+    g_pt_length <- Int.sub g_pt_length 1
+  | false ->
+    let home = pt_home g_pt_bits jk in
+    let stays =
+      match Int.ule hole j with
+      | true ->
+        (match Int.ult hole home with
+         | true -> Int.ule home j
+         | false -> false)
+      | false ->
+        (match Int.ult hole home with
+         | true -> true
+         | false -> Int.ule home j)
+    in
+    let next_hole =
+      match stays with
+      | true -> hole
+      | false ->
+        pt_entry_set g_pt_entries hole jk (pt_entry_owner g_pt_entries j);
+        j
+    in
+    pt_remove_shift mask empty next_hole (Int.band (Int.add j 1) mask)
+
+let pt_remove (page : Unsafe.Raw_ptr.t) : unit =
+  let key = pt_page_num page in
+  let mask = Int.sub (Unsafe.Int.lsl 1 g_pt_bits) 1 in
+  let init_hole = pt_probe g_pt_entries g_pt_bits key in
+  (match Int.equal (pt_entry_key g_pt_entries init_hole) key with
+   | true -> ()
+   | false ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "page_table remove: missing page") in
+     State.fatal_msg State.g_fatal_buf len);
+  pt_remove_shift mask (pt_empty ()) init_hole (Int.band (Int.add init_hole 1) mask)
+
+let pt_find (addr : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  match Unsafe.Raw_ptr.is_null g_pt_entries with
+  | true -> Unsafe.Raw_ptr.null
+  | false ->
+    let key = pt_page_num addr in
+    let i = pt_probe g_pt_entries g_pt_bits key in
+    (match Int.equal (pt_entry_key g_pt_entries i) key with
+     | true ->
+       Unsafe.Raw_ptr.of_int (Unsafe.Int.lsl (pt_entry_owner g_pt_entries i) page_shift)
+     | false -> Unsafe.Raw_ptr.null)
+
+(* =========================================================================
+ * Arena Layout (96 bytes):
+ *   0: base (ptr)
+ *   8: free_pages (i64)
+ *  16: hint (i64)
+ *  24: next (ptr)
+ *  32..95: free_map (64 bytes, 1 = free, 0 = used)
+ * ========================================================================= *)
+
+let arena_base (a : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr a 0
+let arena_free_pages (a : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 a 8
+let arena_hint (a : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 a 16
+let arena_next (a : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr a 24
+let arena_set_free_pages (a : Unsafe.Raw_ptr.t) (v : int) : unit = Unsafe.Raw_ptr.store_i64 a 8 v
+let arena_set_hint (a : Unsafe.Raw_ptr.t) (v : int) : unit = Unsafe.Raw_ptr.store_i64 a 16 v
+let arena_set_next (a : Unsafe.Raw_ptr.t) (p : Unsafe.Raw_ptr.t) : unit = Unsafe.Raw_ptr.store_ptr a 24 p
+let arena_map_get (a : Unsafe.Raw_ptr.t) (p : int) : int = Unsafe.Raw_ptr.load_u8 a (Int.add 32 p)
+let arena_map_set (a : Unsafe.Raw_ptr.t) (p : int) (v : int) : unit = Unsafe.Raw_ptr.store_u8 a (Int.add 32 p) v
+
+let arena_map_fill (a : Unsafe.Raw_ptr.t) (first : int) (pages : int) (v : int) (k : int) : unit =
+  match Int.ge k pages with
+  | true -> ()
+  | false ->
+    arena_map_set a (Int.add first k) v;
+    arena_map_fill a first pages v (Int.add k 1)
+
+let arena_create (_ : unit) : Unsafe.Raw_ptr.t =
+  let a = State.xmalloc 96 in
+  let base = State.xalloc_aligned page_bytes arena_bytes in
+  Unsafe.Raw_ptr.store_ptr a 0 base;
+  arena_set_free_pages a arena_pages;
+  arena_set_hint a 0;
+  arena_set_next a Unsafe.Raw_ptr.null;
+  arena_map_fill a 0 arena_pages 1 0;
+  a
+
+let arena_destroy (a : Unsafe.Raw_ptr.t) : unit =
+  Os.c_free (arena_base a);
+  Os.c_free a
+
+let arena_take_loop (a : Unsafe.Raw_ptr.t) (pages : int) (fp : int) (hint : int) (p : int) (run : int) : int =
+  match Int.ge p arena_pages with
+  | true -> Int.neg 1
+  | false ->
+    (match Int.equal (arena_map_get a p) 1 with
+     | true ->
+       let run2 = Int.add run 1 in
+       (match Int.equal run2 pages with
+        | true ->
+          let first = Int.sub (Int.add p 1) pages in
+          arena_map_fill a first pages 0 0;
+          arena_set_free_pages a (Int.sub fp pages);
+          (match Int.equal first hint with
+           | true -> arena_set_hint a (Int.add first pages)
+           | false -> ());
+          first
+        | false -> arena_take_loop a pages fp hint (Int.add p 1) run2)
+     | false -> arena_take_loop a pages fp hint (Int.add p 1) 0)
+
+let arena_take (a : Unsafe.Raw_ptr.t) (pages : int) : int =
+  let fp = arena_free_pages a in
+  match Int.ugt pages fp with
+  | true -> Int.neg 1
+  | false ->
+    let hint = arena_hint a in
+    arena_take_loop a pages fp hint hint 0
+
+let arena_release (a : Unsafe.Raw_ptr.t) (first : int) (pages : int) : unit =
+  arena_map_fill a first pages 1 0;
+  arena_set_free_pages a (Int.add (arena_free_pages a) pages);
+  match Int.ult first (arena_hint a) with
+  | true -> arena_set_hint a first
+  | false -> ()
+
+(* =========================================================================
+ * Region Layout (72 bytes):
+ *   0: base (ptr)
+ *   8: arena (ptr, NULL if dedicated)
+ *  16: first_page (i64)
+ *  24: pages (i64)
+ *  32: is_large (i64, 0 or 1)
+ *  40: class_index (i64)
+ *  48: slot_bytes (i64)
+ *  56: slots (i64)
+ *  64: next (ptr)
+ * ========================================================================= *)
+
+let reg_base (r : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr r 0
+let reg_arena (r : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr r 8
+let reg_first_page (r : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 r 16
+let reg_pages (r : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 r 24
+let reg_is_large (r : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 r 32
+let reg_class_index (r : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 r 40
+let reg_slot_bytes (r : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 r 48
+let reg_slots (r : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 r 56
+let reg_next (r : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr r 64
+let reg_set_next (r : Unsafe.Raw_ptr.t) (p : Unsafe.Raw_ptr.t) : unit = Unsafe.Raw_ptr.store_ptr r 64 p
+
+let region_block (r : Unsafe.Raw_ptr.t) (i : int) : Unsafe.Raw_ptr.t =
+  Unsafe.Raw_ptr.add
+    (reg_base r)
+    (Int.add desc_bytes (Int.add (Int.mul i (reg_slot_bytes r)) 8))
+
+let find_or_create_arena (pages : int) (prev : Unsafe.Raw_ptr.t) (a : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t * int =
+  match Unsafe.Raw_ptr.is_null a with
+  | true ->
+    let fresh = arena_create () in
+    (match Unsafe.Raw_ptr.is_null prev with
+     | true -> g_arenas <- fresh
+     | false -> arena_set_next prev fresh);
+    let fp = arena_take fresh pages in
+    (match Int.lt fp 0 with
+     | true ->
+       let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "fresh arena has no room") in
+       State.fatal_msg State.g_fatal_buf len
+     | false -> ());
+    (fresh, fp)
+  | false ->
+    let fp = arena_take a pages in
+    (match Int.ge fp 0 with
+     | true -> (a, fp)
+     | false -> find_or_create_arena pages a (arena_next a))
+
+let reg_pages_add_loop (base : Unsafe.Raw_ptr.t) (pages : int) (i : int) : unit =
+  match Int.ge i pages with
+  | true -> ()
+  | false ->
+    pt_add (Unsafe.Raw_ptr.add base (Int.mul i page_bytes)) base;
+    reg_pages_add_loop base pages (Int.add i 1)
+
+let add_region
+    (pages : int)
+    (is_large : int)
+    (ci : int)
+    (slot_bytes : int)
+    (slots : int)
+    (magic : int)
+  : Unsafe.Raw_ptr.t =
+  let alloc_res =
+    match Int.ule pages arena_pages with
+    | true ->
+      (match find_or_create_arena pages Unsafe.Raw_ptr.null g_arenas with
+       | (oa, fp) ->
+         let b = Unsafe.Raw_ptr.add (arena_base oa) (Int.mul fp page_bytes) in
+         (b, oa, fp))
+    | false ->
+      let b = State.xalloc_aligned page_bytes (Int.mul pages page_bytes) in
+      (b, Unsafe.Raw_ptr.null, 0)
+  in
+  match alloc_res with
+  | (base, owner_arena, first_page) ->
+    (* Write 24-byte region descriptor at base *)
+    Unsafe.Raw_ptr.store_i64 base 0 slot_bytes;
+    Unsafe.Raw_ptr.store_i64 base 8 magic;
+    Unsafe.Raw_ptr.store_i64 base 16 slots;
+    let r = State.xmalloc 72 in
+    Unsafe.Raw_ptr.store_ptr r 0 base;
+    Unsafe.Raw_ptr.store_ptr r 8 owner_arena;
+    Unsafe.Raw_ptr.store_i64 r 16 first_page;
+    Unsafe.Raw_ptr.store_i64 r 24 pages;
+    Unsafe.Raw_ptr.store_i64 r 32 is_large;
+    Unsafe.Raw_ptr.store_i64 r 40 ci;
+    Unsafe.Raw_ptr.store_i64 r 48 slot_bytes;
+    Unsafe.Raw_ptr.store_i64 r 56 slots;
+    Unsafe.Raw_ptr.store_ptr r 64 g_regions;
+    g_regions <- r;
+    reg_pages_add_loop base pages 0;
+    r
+
+let reg_pages_rem_loop (base : Unsafe.Raw_ptr.t) (pages : int) (i : int) : unit =
+  match Int.ge i pages with
+  | true -> ()
+  | false ->
+    pt_remove (Unsafe.Raw_ptr.add base (Int.mul i page_bytes));
+    reg_pages_rem_loop base pages (Int.add i 1)
+
+let release_region_backing (r : Unsafe.Raw_ptr.t) : unit =
+  let base = reg_base r in
+  let pages = reg_pages r in
+  reg_pages_rem_loop base pages 0;
+  let a = reg_arena r in
+  (match Unsafe.Raw_ptr.is_null a with
+   | true -> Os.c_free base
+   | false -> arena_release a (reg_first_page r) pages);
+  Os.c_free r
+
+let add_page_push_slots (r : Unsafe.Raw_ptr.t) (ci : int) (free_hdr : int) (i : int) : unit =
+  match Int.le i 0 with
+  | true -> ()
+  | false ->
+    let idx = Int.sub i 1 in
+    let block = region_block r idx in
+    Header.store block free_hdr;
+    Unsafe.Raw_ptr.store_ptr block 0 (free_list_get ci);
+    free_list_set ci block;
+    add_page_push_slots r ci free_hdr idx
+
+let add_page (ci : int) : unit =
+  let words = class_words ci in
+  let slot_bytes = Int.mul (Int.add words 1) 8 in
+  let slots = Unsafe.Int.udiv (Int.sub page_bytes desc_bytes) slot_bytes in
+  let magic =
+    Unsafe.Int.udiv
+      (Int.sub (Int.add (Unsafe.Int.lsl 1 div_shift) slot_bytes) 1)
+      slot_bytes
+  in
+  let r = add_region 1 0 ci slot_bytes slots magic in
+  add_page_push_slots r ci (Header.make_free words) slots
+
+let large_pages (words : int) : int =
+  let max_w =
+    Int.sub
+      (Unsafe.Int.udiv (Int.sub (Int.sub (Header.u64_max ()) desc_bytes) page_bytes) 8)
+      1
+  in
+  (match Int.ugt words max_w with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "allocation too large") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  let total_bytes = Int.add desc_bytes (Int.mul (Int.add words 1) 8) in
+  Unsafe.Int.udiv (Int.sub (Int.add total_bytes page_bytes) 1) page_bytes
+
+let alloc_large (header : int) (words : int) : Unsafe.Raw_ptr.t =
+  let slot_bytes = Int.mul (Int.add words 1) 8 in
+  let pages = large_pages words in
+  let r = add_region pages 1 0 slot_bytes 1 0 in
+  let block = region_block r 0 in
+  Header.store block header;
+  Unsafe.Raw_ptr.memzero block (Int.mul words 8);
+  block
+
+(* =========================================================================
+ * Lifecycle, Allocation & Queries
+ * ========================================================================= *)
+
+let fill_class_of_words (w : int) (ci : int) : unit =
+  match Int.gt w max_small_words with
+  | true -> ()
+  | false ->
+    let ci2 =
+      match Int.lt (class_words ci) w with
+      | true -> Int.add ci 1
+      | false -> ci
+    in
+    Unsafe.Raw_ptr.store_u8 g_class_of_words w ci2;
+    fill_class_of_words (Int.add w 1) ci2
+
+let init_size_classes (_ : unit) : unit =
+  Unsafe.Raw_ptr.store_i64 g_size_classes 0 1;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 8 2;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 16 3;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 24 4;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 32 5;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 40 6;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 48 7;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 56 8;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 64 10;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 72 12;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 80 14;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 88 16;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 96 20;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 104 24;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 112 28;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 120 32;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 128 40;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 136 48;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 144 56;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 152 64;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 160 80;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 168 96;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 176 112;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 184 128;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 192 160;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 200 192;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 208 224;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 216 256;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 224 320;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 232 384;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 240 448;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 248 512;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 256 640;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 264 768;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 272 896;
+  Unsafe.Raw_ptr.store_i64 g_size_classes 280 1024;
+  fill_class_of_words 1 0
+
+let init (_ : unit) : unit =
+  Unsafe.Raw_ptr.memzero g_free_lists 288;
+  g_arenas <- Unsafe.Raw_ptr.null;
+  g_regions <- Unsafe.Raw_ptr.null;
+  g_live_blocks <- 0;
+  g_live_words <- 0;
+  g_handle_finalizer <- Unsafe.Raw_ptr.null;
+  g_handle_finalizer_userdata <- Unsafe.Raw_ptr.null;
+  g_reg_static_blocks <- Unsafe.Raw_ptr.null;
+  g_reg_static_count <- 0;
+  init_size_classes ();
+  pt_init ()
+
+let set_handle_finalizer (fn : Unsafe.Raw_ptr.t) (userdata : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  g_handle_finalizer <- fn;
+  g_handle_finalizer_userdata <- userdata
+
+let set_handle_finalizer_if_null (fn : Unsafe.Raw_ptr.t) (userdata : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  match Unsafe.Raw_ptr.is_null g_handle_finalizer with
+  | true ->
+    g_handle_finalizer <- fn;
+    g_handle_finalizer_userdata <- userdata
+  | false -> ()
+
+let finalize_reg_slots
+    (fn : Unsafe.Raw_ptr.t)
+    (ud : Unsafe.Raw_ptr.t)
+    (r : Unsafe.Raw_ptr.t)
+    (slots : int)
+    (i : int)
+  : unit =
+  match Int.ge i slots with
+  | true -> ()
+  | false ->
+    let block = region_block r i in
+    (match Int.equal (Header.kind (Header.load block)) Header.kind_handle with
+     | true -> Os.os_call_finalizer fn block ud
+     | false -> ());
+    finalize_reg_slots fn ud r slots (Int.add i 1)
+
+let finalize_regs_loop (fn : Unsafe.Raw_ptr.t) (ud : Unsafe.Raw_ptr.t) (r : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.is_null r with
+  | true -> ()
+  | false ->
+    finalize_reg_slots fn ud r (reg_slots r) 0;
+    finalize_regs_loop fn ud (reg_next r)
+
+let finalize_handles (_ : unit) : unit =
+  let fn = g_handle_finalizer in
+  let ud = g_handle_finalizer_userdata in
+  match Unsafe.Raw_ptr.is_null fn with
+  | true -> ()
+  | false ->
+    g_handle_finalizer <- Unsafe.Raw_ptr.null;
+    g_handle_finalizer_userdata <- Unsafe.Raw_ptr.null;
+    finalize_regs_loop fn ud g_regions
+
+let free_all_regs (r : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.is_null r with
+  | true -> ()
+  | false ->
+    let next = reg_next r in
+    release_region_backing r;
+    free_all_regs next
+
+let free_all_arenas (a : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.is_null a with
+  | true -> ()
+  | false ->
+    let next = arena_next a in
+    arena_destroy a;
+    free_all_arenas next
+
+let shutdown (_ : unit) : unit =
+  free_all_regs g_regions;
+  g_regions <- Unsafe.Raw_ptr.null;
+  free_all_arenas g_arenas;
+  g_arenas <- Unsafe.Raw_ptr.null;
+  pt_destroy ();
+  Os.c_free g_reg_static_blocks;
+  g_reg_static_blocks <- Unsafe.Raw_ptr.null;
+  g_reg_static_count <- 0;
+  Unsafe.Raw_ptr.memzero g_free_lists 288;
+  g_live_blocks <- 0;
+  g_live_words <- 0;
+  g_handle_finalizer <- Unsafe.Raw_ptr.null;
+  g_handle_finalizer_userdata <- Unsafe.Raw_ptr.null
+
+let register_static_blocks (blocks : Unsafe.Raw_ptr.t) (count : int) : unit =
+  State.require_init ();
+  let mut copy = Unsafe.Raw_ptr.null in
+  let mut new_count = 0 in
+  (match Unsafe.Raw_ptr.is_null blocks with
+   | true -> ()
+   | false ->
+     (match Int.ugt count 0 with
+      | true ->
+        let max_c = Unsafe.Int.udiv (Header.u64_max ()) 8 in
+        (match Int.ugt count max_c with
+         | true ->
+           let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "register_static_blocks: count overflow") in
+           State.fatal_msg State.g_fatal_buf len
+         | false -> ());
+        let bytes = Int.mul count 8 in
+        let buf = State.xmalloc bytes in
+        Unsafe.Raw_ptr.memcpy buf blocks bytes;
+        copy <- buf;
+        new_count <- count
+      | false -> ()));
+  Os.c_free g_reg_static_blocks;
+  g_reg_static_blocks <- copy;
+  g_reg_static_count <- new_count
+
+let is_reg_static_loop (addr : Unsafe.Raw_ptr.t) (i : int) : bool =
+  match Int.uge i g_reg_static_count with
+  | true -> false
+  | false ->
+    (match Unsafe.Raw_ptr.equal (Unsafe.Raw_ptr.load_ptr g_reg_static_blocks (Int.mul i 8)) addr with
+     | true -> true
+     | false -> is_reg_static_loop addr (Int.add i 1))
+
+let is_registered_static_block (addr : Unsafe.Raw_ptr.t) : bool =
+  match State.g_initialized with
+  | false -> false
+  | true ->
+    (match Header.is_non_pointer addr with
+     | true -> false
+     | false -> is_reg_static_loop addr 0)
+
+let validate_alloc_header (header : int) : unit =
+  let k = Header.kind header in
+  let c = Header.color header in
+  let valid_k =
+    match Int.equal k Header.kind_scanned with
+    | true -> true
+    | false ->
+      (match Int.equal k Header.kind_bytes with
+       | true -> true
+       | false -> Int.equal k Header.kind_handle)
+  in
+  (match valid_k with
+   | true -> ()
+   | false ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: invalid block kind") in
+     State.fatal_msg State.g_fatal_buf len);
+  let valid_c =
+    match Int.equal c Header.color_unmarked with
+    | true -> true
+    | false -> Int.equal c Header.color_immortal
+  in
+  (match valid_c with
+   | true -> ()
+   | false ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: invalid block color") in
+     State.fatal_msg State.g_fatal_buf len);
+  let words = Header.size_words header in
+  (match Int.equal k Header.kind_scanned with
+   | true ->
+     (match Int.ugt (Header.scalar_words header) words with
+      | true ->
+        let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: scalar_words > size_words") in
+        State.fatal_msg State.g_fatal_buf len
+      | false -> ())
+   | false -> ());
+  match Int.equal k Header.kind_handle with
+  | true ->
+    let low = Int.band (Unsafe.Int.lsr header 8) Header.max_scalar_words in
+    (match Int.ult words 1 with
+     | true ->
+       let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: invalid handle size") in
+       State.fatal_msg State.g_fatal_buf len
+     | false ->
+       (match Int.equal low 1 with
+        | true -> ()
+        | false ->
+          let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: invalid handle scalar_words") in
+          State.fatal_msg State.g_fatal_buf len))
+  | false -> ()
+
+let footprint_words (header : int) : int =
+  let words = Header.size_words header in
+  match Int.equal words 0 with
+  | true -> 0
+  | false ->
+    (match Int.ugt words max_small_words with
+     | true -> Int.mul (large_pages words) page_words
+     | false -> Int.add (class_words (class_of_words words)) 1)
+
+let alloc (header : int) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  validate_alloc_header header;
+  let k = Header.kind header in
+  let words = Header.size_words header in
+  match Int.equal words 0 with
+  | true ->
+    (match Int.equal k Header.kind_bytes with
+     | true -> Header.empty_bytes ()
+     | false -> Header.empty_block ())
+  | false ->
+    let block =
+      match Int.ugt words max_small_words with
+      | true -> alloc_large header words
+      | false ->
+        let ci = class_of_words words in
+        (match Unsafe.Raw_ptr.is_null (free_list_get ci) with
+         | true -> add_page ci
+         | false -> ());
+        let blk = free_list_get ci in
+        (match Unsafe.Raw_ptr.is_null blk with
+         | true ->
+           let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: empty free list after add_page") in
+           State.fatal_msg State.g_fatal_buf len
+         | false -> ());
+        free_list_set ci (Unsafe.Raw_ptr.load_ptr blk 0);
+        Header.store blk header;
+        Unsafe.Raw_ptr.memzero blk (Int.mul (class_words ci) 8);
+        blk
+    in
+    g_live_blocks <- Int.add g_live_blocks 1;
+    g_live_words <- Int.add g_live_words words;
+    block
+
+let owns (addr : Unsafe.Raw_ptr.t) : bool =
+  match State.g_initialized with
+  | false -> false
+  | true ->
+    (match Header.is_non_pointer addr with
+     | true -> false
+     | false -> Bool.not (Unsafe.Raw_ptr.is_null (pt_find addr)))
+
+let block_start (addr : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  match State.g_initialized with
+  | false -> Unsafe.Raw_ptr.null
+  | true ->
+    (match Header.is_non_pointer addr with
+     | true -> Unsafe.Raw_ptr.null
+     | false ->
+       let owner = pt_find addr in
+       (match Unsafe.Raw_ptr.is_null owner with
+        | true -> Unsafe.Raw_ptr.null
+        | false ->
+          let rel = Unsafe.Raw_ptr.sub addr owner in
+          (match Int.ult rel desc_bytes with
+           | true -> Unsafe.Raw_ptr.null
+           | false ->
+             let slot_bytes = Unsafe.Raw_ptr.load_i64 owner 0 in
+             let magic = Unsafe.Raw_ptr.load_i64 owner 8 in
+             let slots = Unsafe.Raw_ptr.load_i64 owner 16 in
+             let offset = Int.sub rel desc_bytes in
+             let slot = Unsafe.Int.lsr (Int.mul offset magic) div_shift in
+             (match Int.uge slot slots with
+              | true -> Unsafe.Raw_ptr.null
+              | false ->
+                let slot_offset = Int.mul slot slot_bytes in
+                (match Int.ult offset (Int.add slot_offset 8) with
+                 | true -> Unsafe.Raw_ptr.null
+                 | false ->
+                   let within = Int.sub (Int.sub offset slot_offset) 8 in
+                   let block =
+                     Unsafe.Raw_ptr.add owner (Int.add desc_bytes (Int.add slot_offset 8))
+                   in
+                   let h = Header.load block in
+                   (match Int.equal (Header.kind h) Header.kind_free with
+                    | true -> Unsafe.Raw_ptr.null
+                    | false ->
+                      (match Int.ult within (Int.mul (Header.size_words h) 8) with
+                       | true -> block
+                       | false -> Unsafe.Raw_ptr.null)))))))
+
+(* =========================================================================
+ * Sweep
+ * ========================================================================= *)
+
+type sweep_stats = {
+  freed_blocks : int;
+  freed_words : int;
+  kept_blocks : int;
+  kept_words : int;
+  kept_footprint_words : int;
+}
+
+let mut g_sw_freed_blocks = 0
+let mut g_sw_freed_words = 0
+let mut g_sw_kept_blocks = 0
+let mut g_sw_kept_words = 0
+let mut g_sw_kept_footprint_words = 0
+let mut g_sw_freed_any_region = false
+
+let sweep_scan_slots
+    (r : Unsafe.Raw_ptr.t)
+    (cw : int)
+    (slots : int)
+    (free_hdr : int)
+    (i : int)
+    (kept : int)
+  : int =
+  match Int.ge i slots with
+  | true -> kept
+  | false ->
+    let block = region_block r i in
+    let h = Header.load block in
+    let k = Header.kind h in
+    let kept2 =
+      match Int.equal k Header.kind_free with
+      | true -> kept
+      | false ->
+        let c = Header.color h in
+        (match Int.equal c Header.color_unmarked with
+         | true ->
+           (match Int.equal k Header.kind_handle with
+            | true ->
+              (match Unsafe.Raw_ptr.is_null g_handle_finalizer with
+               | true -> ()
+               | false ->
+                 Os.os_call_finalizer
+                   g_handle_finalizer
+                   block
+                   g_handle_finalizer_userdata)
+            | false -> ());
+           g_sw_freed_blocks <- Int.add g_sw_freed_blocks 1;
+           g_sw_freed_words <- Int.add g_sw_freed_words (Header.size_words h);
+           Header.store block free_hdr;
+           kept
+         | false ->
+           g_sw_kept_blocks <- Int.add g_sw_kept_blocks 1;
+           g_sw_kept_words <- Int.add g_sw_kept_words (Header.size_words h);
+           g_sw_kept_footprint_words <- Int.add g_sw_kept_footprint_words (Int.add cw 1);
+           (match Int.equal c Header.color_marked with
+            | true -> Header.store block (Header.with_color h Header.color_unmarked)
+            | false -> ());
+           Int.add kept 1)
+    in
+    sweep_scan_slots r cw slots free_hdr (Int.add i 1) kept2
+
+let sweep_rebuild_freelist (r : Unsafe.Raw_ptr.t) (ci : int) (i : int) : unit =
+  match Int.le i 0 with
+  | true -> ()
+  | false ->
+    let idx = Int.sub i 1 in
+    let block = region_block r idx in
+    (match Int.equal (Header.kind (Header.load block)) Header.kind_free with
+     | true ->
+       Unsafe.Raw_ptr.store_ptr block 0 (free_list_get ci);
+       free_list_set ci block
+     | false -> ());
+    sweep_rebuild_freelist r ci idx
+
+let sweep_walk_regions (prev : Unsafe.Raw_ptr.t) (r : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.is_null r with
+  | true -> ()
+  | false ->
+    let next = reg_next r in
+    (match Int.equal (reg_is_large r) 0 with
+     | true ->
+       let ci = reg_class_index r in
+       let cw = class_words ci in
+       let slots = reg_slots r in
+       let kept = sweep_scan_slots r cw slots (Header.make_free cw) 0 0 in
+       (match Int.equal kept 0 with
+        | true ->
+          (match Unsafe.Raw_ptr.is_null prev with
+           | true -> g_regions <- next
+           | false -> reg_set_next prev next);
+          release_region_backing r;
+          g_sw_freed_any_region <- true;
+          sweep_walk_regions prev next
+        | false ->
+          sweep_rebuild_freelist r ci slots;
+          sweep_walk_regions r next)
+     | false ->
+       let block = region_block r 0 in
+       let h = Header.load block in
+       let k = Header.kind h in
+       let c = Header.color h in
+       let fp = Int.mul (reg_pages r) page_words in
+       (match Int.equal c Header.color_unmarked with
+        | true ->
+          (match Int.equal k Header.kind_handle with
+           | true ->
+             (match Unsafe.Raw_ptr.is_null g_handle_finalizer with
+              | true -> ()
+              | false ->
+                Os.os_call_finalizer
+                  g_handle_finalizer
+                  block
+                  g_handle_finalizer_userdata)
+           | false -> ());
+          g_sw_freed_blocks <- Int.add g_sw_freed_blocks 1;
+          g_sw_freed_words <- Int.add g_sw_freed_words (Header.size_words h);
+          (match Unsafe.Raw_ptr.is_null prev with
+           | true -> g_regions <- next
+           | false -> reg_set_next prev next);
+          release_region_backing r;
+          g_sw_freed_any_region <- true;
+          sweep_walk_regions prev next
+        | false ->
+          g_sw_kept_blocks <- Int.add g_sw_kept_blocks 1;
+          g_sw_kept_words <- Int.add g_sw_kept_words (Header.size_words h);
+          g_sw_kept_footprint_words <- Int.add g_sw_kept_footprint_words fp;
+          (match Int.equal c Header.color_marked with
+           | true -> Header.store block (Header.with_color h Header.color_unmarked)
+           | false -> ());
+          sweep_walk_regions r next))
+
+let sweep_prune_arenas (prev : Unsafe.Raw_ptr.t) (a : Unsafe.Raw_ptr.t) : unit =
+  match Unsafe.Raw_ptr.is_null a with
+  | true -> ()
+  | false ->
+    let next = arena_next a in
+    (match Int.equal (arena_free_pages a) arena_pages with
+     | true ->
+       arena_set_next prev next;
+       arena_destroy a;
+       sweep_prune_arenas prev next
+     | false -> sweep_prune_arenas a next)
+
+let sweep (_ : unit) : sweep_stats =
+  Unsafe.Raw_ptr.memzero g_free_lists 288;
+  g_sw_freed_blocks <- 0;
+  g_sw_freed_words <- 0;
+  g_sw_kept_blocks <- 0;
+  g_sw_kept_words <- 0;
+  g_sw_kept_footprint_words <- 0;
+  g_sw_freed_any_region <- false;
+  sweep_walk_regions Unsafe.Raw_ptr.null g_regions;
+  (match g_sw_freed_any_region with
+   | false -> ()
+   | true ->
+     (match Unsafe.Raw_ptr.is_null g_arenas with
+      | true -> ()
+      | false -> sweep_prune_arenas g_arenas (arena_next g_arenas)));
+  g_live_blocks <- g_sw_kept_blocks;
+  g_live_words <- g_sw_kept_words;
+  {
+    freed_blocks = g_sw_freed_blocks;
+    freed_words = g_sw_freed_words;
+    kept_blocks = g_sw_kept_blocks;
+    kept_words = g_sw_kept_words;
+    kept_footprint_words = g_sw_kept_footprint_words
+  }

@@ -1,0 +1,956 @@
+(* Integer, string, character, stdio, filesystem, environment, and argv
+   primitives. Matches c_runtime/stag_prim.c with full GC shadow-stack rooting. *)
+
+let g_prim_buf = Unsafe.Raw_ptr.static_buf 512
+let g_mode_buf = Unsafe.Raw_ptr.static_buf 8
+let g_small_str_buf = Unsafe.Raw_ptr.static_buf 64
+
+let raise_sys_error_buf (buf : Unsafe.Raw_ptr.t) (len : int) : unit =
+  Exn.raise_exn (Exn.alloc_exn_string_len Exn.exn_sys_error buf len)
+
+let raise_sys_error_errno (prefix : Unsafe.Raw_ptr.t) (errnum : int) : unit =
+  let errstr = Os.c_strerror errnum in
+  let mut pos = 0 in
+  (match Exn.has_nonempty_cstr prefix with
+   | true ->
+     pos <- Cstr.buf_append_cstr g_prim_buf 512 pos prefix;
+     pos <- Cstr.buf_append_u8 g_prim_buf 512 pos 58;
+     pos <- Cstr.buf_append_u8 g_prim_buf 512 pos 32
+   | false -> ());
+  pos <- Cstr.buf_append_cstr g_prim_buf 512 pos errstr;
+  Unsafe.Raw_ptr.store_u8 g_prim_buf pos 0;
+  raise_sys_error_buf g_prim_buf pos
+
+let raise_sys_error_path_errno (path : Unsafe.Raw_ptr.t) (errnum : int) : unit =
+  let errstr = Os.c_strerror errnum in
+  let mut pos = 0 in
+  pos <- Cstr.buf_append_cstr g_prim_buf 512 pos path;
+  pos <- Cstr.buf_append_u8 g_prim_buf 512 pos 58;
+  pos <- Cstr.buf_append_u8 g_prim_buf 512 pos 32;
+  pos <- Cstr.buf_append_cstr g_prim_buf 512 pos errstr;
+  Unsafe.Raw_ptr.store_u8 g_prim_buf pos 0;
+  Os.c_free path;
+  raise_sys_error_buf g_prim_buf pos
+
+let raise_invalid_arg_buf (buf : Unsafe.Raw_ptr.t) (len : int) : unit =
+  Exn.raise_exn (Exn.alloc_exn_string_len Exn.exn_invalid_argument buf len)
+
+let string_len (s : Unsafe.Raw_ptr.t) : int =
+  Header.bytes_len (Header.load s)
+
+let string_data (s : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = s
+
+let copy_cstr_no_nul (s : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  let len = string_len s in
+  let has_nul =
+    match Int.ugt len 0 with
+    | true -> Bool.not (Unsafe.Raw_ptr.is_null (Os.c_memchr s 0 len))
+    | false -> false
+  in
+  match has_nul with
+  | true -> Unsafe.Raw_ptr.null
+  | false ->
+    let buf = State.xmalloc (Int.add len 1) in
+    (match Int.ugt len 0 with
+     | true -> Unsafe.Raw_ptr.memcpy buf s len
+     | false -> ());
+    Unsafe.Raw_ptr.store_u8 buf len 0;
+    buf
+
+let require_path_cstr (path_str : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  let cstr = copy_cstr_no_nul path_str in
+  match Unsafe.Raw_ptr.is_null cstr with
+  | true ->
+    let len = .~(Cstr.put_lit .< g_prim_buf >. .< 0 >. "path contains NUL byte") in
+    raise_sys_error_buf g_prim_buf len;
+    cstr
+  | false -> cstr
+
+let nonzero_errno (_ : unit) : int =
+  let e = Os.os_get_errno () in
+  match Int.equal e 0 with
+  | true -> Os.os_eio ()
+  | false -> e
+
+(* =========================================================================
+ * Integer Primitives (64-bit signed, trap-free)
+ * ========================================================================= *)
+
+let int_div (a : int) (b : int) : int =
+  match Int.equal b 0 with
+  | true ->
+    State.require_init ();
+    Exn.raise_exn (Exn.alloc_exn_unit Exn.exn_division_by_zero);
+    0
+  | false ->
+    let is_overflow =
+      match Int.equal a (Header.i64_min ()) with
+      | true -> Int.equal b (Int.neg 1)
+      | false -> false
+    in
+    (match is_overflow with
+     | true -> Header.i64_min ()
+     | false -> Unsafe.Int.sdiv a b)
+
+let int_rem (a : int) (b : int) : int =
+  match Int.equal b 0 with
+  | true ->
+    State.require_init ();
+    Exn.raise_exn (Exn.alloc_exn_unit Exn.exn_division_by_zero);
+    0
+  | false ->
+    let is_overflow =
+      match Int.equal a (Header.i64_min ()) with
+      | true -> Int.equal b (Int.neg 1)
+      | false -> false
+    in
+    (match is_overflow with
+     | true -> 0
+     | false -> Unsafe.Int.srem a b)
+
+let int_compare (a : int) (b : int) : int =
+  match Int.lt a b with
+  | true -> Int.neg 1
+  | false ->
+    (match Int.gt a b with
+     | true -> 1
+     | false -> 0)
+
+(* =========================================================================
+ * Strings & Characters
+ * ========================================================================= *)
+
+let string_alloc (bytes : Unsafe.Raw_ptr.t) (len : int) : Unsafe.Raw_ptr.t =
+  Gc.alloc_bytes_block bytes len
+
+let string_append (a : Unsafe.Raw_ptr.t) (b : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let roots = Stack.shadow_push 2 in
+  Unsafe.Raw_ptr.store_ptr roots 0 a;
+  Unsafe.Raw_ptr.store_ptr roots 8 b;
+  let la = string_len a in
+  let lb = string_len b in
+  let umax = Header.u64_max () in
+  let overflow =
+    match Int.ugt la (Int.sub umax lb) with
+    | true -> true
+    | false -> Int.ugt (Int.add la lb) (Header.max_length ())
+  in
+  (match overflow with
+   | true ->
+     Stack.shadow_pop 2;
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "string_append: length overflow") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  let total = Int.add la lb in
+  match Int.equal total 0 with
+  | true ->
+    Stack.shadow_pop 2;
+    Header.empty_bytes ()
+  | false ->
+    let res = Gc.alloc (Header.make_bytes total Header.color_unmarked) in
+    (match Int.ugt la 0 with
+     | true -> Unsafe.Raw_ptr.memcpy res (Unsafe.Raw_ptr.load_ptr roots 0) la
+     | false -> ());
+    (match Int.ugt lb 0 with
+     | true ->
+       Unsafe.Raw_ptr.memcpy
+         (Unsafe.Raw_ptr.add res la)
+         (Unsafe.Raw_ptr.load_ptr roots 8)
+         lb
+     | false -> ());
+    Stack.shadow_pop 2;
+    res
+
+let string_sub (s : Unsafe.Raw_ptr.t) (start : int) (len : int) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let slen = string_len s in
+  let invalid =
+    match Int.lt start 0 with
+    | true -> true
+    | false ->
+      (match Int.lt len 0 with
+       | true -> true
+       | false ->
+         (match Int.ugt start slen with
+          | true -> true
+          | false -> Int.ugt len (Int.sub slen start)))
+  in
+  (match invalid with
+   | true ->
+     let p0 = .~(Cstr.put_lit .< g_prim_buf >. .< 0 >. "String.sub: invalid substring (position ") in
+     let p1 = Cstr.fmt_i64 g_prim_buf p0 start in
+     let p2 = .~(Cstr.put_lit .< g_prim_buf >. .< p1 >. ", length ") in
+     let p3 = Cstr.fmt_i64 g_prim_buf p2 len in
+     let p4 = .~(Cstr.put_lit .< g_prim_buf >. .< p3 >. ") of a string of length ") in
+     let p5 = Cstr.fmt_u64 g_prim_buf p4 slen in
+     raise_invalid_arg_buf g_prim_buf p5
+   | false -> ());
+  match Int.equal len 0 with
+  | true -> Header.empty_bytes ()
+  | false ->
+    let roots = Stack.shadow_push 1 in
+    Unsafe.Raw_ptr.store_ptr roots 0 s;
+    let res = Gc.alloc (Header.make_bytes len Header.color_unmarked) in
+    Unsafe.Raw_ptr.memcpy
+      res
+      (Unsafe.Raw_ptr.add (Unsafe.Raw_ptr.load_ptr roots 0) start)
+      len;
+    Stack.shadow_pop 1;
+    res
+
+let string_concat_measure
+    (sep_len : int)
+    (umax : int)
+    (max_l : int)
+    (cur : Unsafe.Raw_ptr.t)
+    (count : int)
+    (total : int)
+  : int * int =
+  match Header.is_non_pointer cur with
+  | true -> (count, total)
+  | false ->
+    let hd = Header.load_ptr cur 0 in
+    let elen = string_len hd in
+    let total1 =
+      match Int.ugt count 0 with
+      | true ->
+        (match Int.ugt total (Int.sub umax sep_len) with
+         | true ->
+           Stack.shadow_pop 2;
+           let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "string_concat: length overflow") in
+           State.fatal_msg State.g_fatal_buf n
+         | false -> ());
+        Int.add total sep_len
+      | false -> total
+    in
+    let ov =
+      match Int.ugt total1 (Int.sub umax elen) with
+      | true -> true
+      | false -> Int.ugt (Int.add total1 elen) max_l
+    in
+    (match ov with
+     | true ->
+       Stack.shadow_pop 2;
+       let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "string_concat: length overflow") in
+       State.fatal_msg State.g_fatal_buf n
+     | false -> ());
+    string_concat_measure sep_len umax max_l (Header.load_ptr cur 1) (Int.add count 1) (Int.add total1 elen)
+
+let string_concat_fill
+    (sep_data : Unsafe.Raw_ptr.t)
+    (sep_len : int)
+    (cur : Unsafe.Raw_ptr.t)
+    (dst : Unsafe.Raw_ptr.t)
+    (idx : int)
+  : unit =
+  match Header.is_non_pointer cur with
+  | true -> ()
+  | false ->
+    let hd = Header.load_ptr cur 0 in
+    let dst1 =
+      match Int.ugt idx 0 with
+      | true ->
+        (match Int.ugt sep_len 0 with
+         | true ->
+           Unsafe.Raw_ptr.memcpy dst sep_data sep_len;
+           Unsafe.Raw_ptr.add dst sep_len
+         | false -> dst)
+      | false -> dst
+    in
+    let elen = string_len hd in
+    let dst2 =
+      match Int.ugt elen 0 with
+      | true ->
+        Unsafe.Raw_ptr.memcpy dst1 hd elen;
+        Unsafe.Raw_ptr.add dst1 elen
+      | false -> dst1
+    in
+    string_concat_fill sep_data sep_len (Header.load_ptr cur 1) dst2 (Int.add idx 1)
+
+let string_concat (sep : Unsafe.Raw_ptr.t) (list_ptr : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let roots = Stack.shadow_push 2 in
+  Unsafe.Raw_ptr.store_ptr roots 0 sep;
+  Unsafe.Raw_ptr.store_ptr roots 8 list_ptr;
+  let sep_len = string_len sep in
+  match string_concat_measure sep_len (Header.u64_max ()) (Header.max_length ()) list_ptr 0 0 with
+  | (count, total) ->
+    let empty_res =
+      match Int.equal count 0 with
+      | true -> true
+      | false -> Int.equal total 0
+    in
+    (match empty_res with
+     | true ->
+       Stack.shadow_pop 2;
+       Header.empty_bytes ()
+     | false ->
+       let res = Gc.alloc (Header.make_bytes total Header.color_unmarked) in
+       string_concat_fill
+         (Unsafe.Raw_ptr.load_ptr roots 0)
+         sep_len
+         (Unsafe.Raw_ptr.load_ptr roots 8)
+         res
+         0;
+       Stack.shadow_pop 2;
+       res)
+
+let string_equal (a : Unsafe.Raw_ptr.t) (b : Unsafe.Raw_ptr.t) : int =
+  match Unsafe.Raw_ptr.equal a b with
+  | true -> 1
+  | false ->
+    let la = string_len a in
+    let lb = string_len b in
+    (match Int.equal la lb with
+     | false -> 0
+     | true ->
+       (match Int.equal la 0 with
+        | true -> 1
+        | false ->
+          (match Int.equal (Os.c_memcmp a b la) 0 with
+           | true -> 1
+           | false -> 0)))
+
+let string_compare (a : Unsafe.Raw_ptr.t) (b : Unsafe.Raw_ptr.t) : int =
+  match Unsafe.Raw_ptr.equal a b with
+  | true -> 0
+  | false ->
+    let la = string_len a in
+    let lb = string_len b in
+    let min_len =
+      match Int.ult la lb with
+      | true -> la
+      | false -> lb
+    in
+    let cmp =
+      match Int.ugt min_len 0 with
+      | true -> Os.c_memcmp a b min_len
+      | false -> 0
+    in
+    (match Int.lt cmp 0 with
+     | true -> Int.neg 1
+     | false ->
+       (match Int.gt cmp 0 with
+        | true -> 1
+        | false ->
+          (match Int.ult la lb with
+           | true -> Int.neg 1
+           | false ->
+             (match Int.ugt la lb with
+              | true -> 1
+              | false -> 0))))
+
+let string_get (s : Unsafe.Raw_ptr.t) (idx : int) : int =
+  let len = string_len s in
+  let oob =
+    match Int.lt idx 0 with
+    | true -> true
+    | false -> Int.uge idx len
+  in
+  (match oob with
+   | true ->
+     State.require_init ();
+     let p0 = .~(Cstr.put_lit .< g_prim_buf >. .< 0 >. "String.get: index ") in
+     let p1 = Cstr.fmt_i64 g_prim_buf p0 idx in
+     let p2 = .~(Cstr.put_lit .< g_prim_buf >. .< p1 >. " out of bounds of a string of length ") in
+     let p3 = Cstr.fmt_u64 g_prim_buf p2 len in
+     raise_invalid_arg_buf g_prim_buf p3
+   | false -> ());
+  Unsafe.Raw_ptr.load_u8 s idx
+
+let string_of_int (n : int) : Unsafe.Raw_ptr.t =
+  let len = Cstr.fmt_i64 g_small_str_buf 0 n in
+  string_alloc g_small_str_buf len
+
+let string_of_char (c : int) : Unsafe.Raw_ptr.t =
+  Unsafe.Raw_ptr.store_u8 g_small_str_buf 0 c;
+  string_alloc g_small_str_buf 1
+
+let string_of_bool (b : int) : Unsafe.Raw_ptr.t =
+  match Int.equal b 0 with
+  | false ->
+    let len = .~(Cstr.put_lit .< g_small_str_buf >. .< 0 >. "true") in
+    string_alloc g_small_str_buf len
+  | true ->
+    let len = .~(Cstr.put_lit .< g_small_str_buf >. .< 0 >. "false") in
+    string_alloc g_small_str_buf len
+
+let parse_digits_loop (s : Unsafe.Raw_ptr.t) (len : int) (limit : int) (i : int) (acc : int) : bool * int =
+  match Int.uge i len with
+  | true -> (true, acc)
+  | false ->
+    let c = Unsafe.Raw_ptr.load_u8 s i in
+    let is_dig =
+      match Int.ge c 48 with
+      | true -> Int.le c 57
+      | false -> false
+    in
+    (match is_dig with
+     | false -> (false, 0)
+     | true ->
+       let digit = Int.sub c 48 in
+       (match Int.ugt acc (Unsafe.Int.udiv (Int.sub limit digit) 10) with
+        | true -> (false, 0)
+        | false -> parse_digits_loop s len limit (Int.add i 1) (Int.add (Int.mul acc 10) digit)))
+
+let int_of_string (s : Unsafe.Raw_ptr.t) : int =
+  let len = string_len s in
+  let neg =
+    match Int.ugt len 0 with
+    | true -> Int.equal (Unsafe.Raw_ptr.load_u8 s 0) 45
+    | false -> false
+  in
+  let start_i =
+    match neg with
+    | true -> 1
+    | false -> 0
+  in
+  let imax = Header.i64_max () in
+  let limit =
+    match neg with
+    | true -> Int.add imax 1
+    | false -> imax
+  in
+  let parsed =
+    match Int.ult start_i len with
+    | false -> (false, 0)
+    | true -> parse_digits_loop s len limit start_i 0
+  in
+  match parsed with
+  | (ok, acc) ->
+    (match ok with
+     | false ->
+       State.require_init ();
+       let max_len = Unsafe.Int.udiv (Int.sub (Header.u64_max ()) 68) 4 in
+       (match Int.ugt len max_len with
+        | true -> State.fatal_oom ()
+        | false -> ());
+       let cap = Int.add 68 (Int.mul len 4) in
+       let msg = State.xmalloc cap in
+       let p0 = .~(Cstr.put_lit .< msg >. .< 0 >. "Int.of_string_exn: invalid integer \"") in
+       let p1 = Cstr.buf_append_escaped_raw msg p0 s len in
+       Unsafe.Raw_ptr.store_u8 msg p1 34;
+       let total = Int.add p1 1 in
+       let exn = Exn.alloc_exn_string_len Exn.exn_failure msg total in
+       Os.c_free msg;
+       Exn.raise_exn exn;
+       0
+     | true ->
+       (match neg with
+        | true ->
+          (match Int.equal acc (Int.add imax 1) with
+           | true -> Header.i64_min ()
+           | false -> Int.neg acc)
+        | false -> acc))
+
+let char_of_code (n : int) : int =
+  let bad =
+    match Int.lt n 0 with
+    | true -> true
+    | false -> Int.gt n 255
+  in
+  (match bad with
+   | true ->
+     State.require_init ();
+     let p0 = .~(Cstr.put_lit .< g_prim_buf >. .< 0 >. "Char.of_code: invalid character code ") in
+     let p1 = Cstr.fmt_i64 g_prim_buf p0 n in
+     raise_invalid_arg_buf g_prim_buf p1
+   | false -> ());
+  n
+
+(* =========================================================================
+ * Standard I/O Primitives
+ * ========================================================================= *)
+
+let write_all_stream (out : Unsafe.Raw_ptr.t) (data : Unsafe.Raw_ptr.t) (len : int) : unit =
+  match Int.ugt len 0 with
+  | false -> ()
+  | true ->
+    Os.os_clear_errno ();
+    let n = Os.c_fwrite data 1 len out in
+    (match Int.equal n len with
+     | true -> ()
+     | false ->
+       let err = nonzero_errno () in
+       Os.c_clearerr out;
+       raise_sys_error_errno Unsafe.Raw_ptr.null err)
+
+let flush_stream (out : Unsafe.Raw_ptr.t) : unit =
+  Os.os_clear_errno ();
+  match Int.equal (Os.c_fflush out) 0 with
+  | true -> ()
+  | false ->
+    let err = nonzero_errno () in
+    Os.c_clearerr out;
+    raise_sys_error_errno Unsafe.Raw_ptr.null err
+
+let print_string (s : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  write_all_stream (Os.os_stdout ()) s (string_len s)
+
+let print_endline (s : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  let out = Os.os_stdout () in
+  write_all_stream out s (string_len s);
+  Os.os_clear_errno ();
+  match Int.equal (Os.c_fputc 10 out) (Int.neg 1) with
+  | false -> ()
+  | true ->
+    let err = nonzero_errno () in
+    Os.c_clearerr out;
+    raise_sys_error_errno Unsafe.Raw_ptr.null err
+
+let print_int (n : int) : unit =
+  State.require_init ();
+  let len = Cstr.fmt_i64 g_small_str_buf 0 n in
+  write_all_stream (Os.os_stdout ()) g_small_str_buf len
+
+let print_char (c : int) : unit =
+  State.require_init ();
+  let out = Os.os_stdout () in
+  Os.os_clear_errno ();
+  match Int.equal (Os.c_fputc c out) (Int.neg 1) with
+  | false -> ()
+  | true ->
+    let err = nonzero_errno () in
+    Os.c_clearerr out;
+    raise_sys_error_errno Unsafe.Raw_ptr.null err
+
+let print_newline (_ : unit) : unit = print_char 10
+
+let flush (_ : unit) : unit =
+  State.require_init ();
+  flush_stream (Os.os_stdout ());
+  flush_stream (Os.os_stderr ())
+
+let flush_stdout (_ : unit) : unit =
+  State.require_init ();
+  flush_stream (Os.os_stdout ())
+
+let prerr_string (s : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  flush_stream (Os.os_stdout ());
+  let err = Os.os_stderr () in
+  write_all_stream err s (string_len s);
+  flush_stream err
+
+let prerr_endline (s : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  flush_stream (Os.os_stdout ());
+  let err = Os.os_stderr () in
+  write_all_stream err s (string_len s);
+  Os.os_clear_errno ();
+  (match Int.equal (Os.c_fputc 10 err) (Int.neg 1) with
+   | false -> ()
+   | true ->
+     let e = nonzero_errno () in
+     Os.c_clearerr err;
+     raise_sys_error_errno Unsafe.Raw_ptr.null e);
+  flush_stream err
+
+let g_stdin_name = Unsafe.Raw_ptr.static_buf 8
+
+let stdin_cstr (_ : unit) : Unsafe.Raw_ptr.t =
+  let _ = .~(Cstr.put_cstr_lit .< g_stdin_name >. .< 0 >. "stdin") in
+  g_stdin_name
+
+let read_line_loop
+    (inp : Unsafe.Raw_ptr.t)
+    (buf : Unsafe.Raw_ptr.t)
+    (len : int)
+    (cap : int)
+  : bool * Unsafe.Raw_ptr.t * int =
+  Os.os_clear_errno ();
+  let ch = Os.c_fgetc inp in
+  match Int.equal ch (Int.neg 1) with
+  | true ->
+    (match Int.equal (Os.c_ferror inp) 0 with
+     | false ->
+       let e = nonzero_errno () in
+       Os.c_clearerr inp;
+       Os.c_free buf;
+       raise_sys_error_errno (stdin_cstr ()) e;
+       (true, Unsafe.Raw_ptr.null, 0)
+     | true ->
+       (match Int.equal len 0 with
+        | true ->
+          Os.c_free buf;
+          (true, Unsafe.Raw_ptr.null, 0)
+        | false -> (false, buf, len)))
+  | false ->
+    (match Int.equal ch 10 with
+     | true ->
+       let len2 =
+         match Int.ugt len 0 with
+         | true ->
+           (match Int.equal (Unsafe.Raw_ptr.load_u8 buf (Int.sub len 1)) 13 with
+            | true -> Int.sub len 1
+            | false -> len)
+         | false -> len
+       in
+       (false, buf, len2)
+     | false ->
+       let grown =
+         match Int.equal len cap with
+         | true ->
+           let half = Unsafe.Int.udiv (Header.u64_max ()) 2 in
+           (match Int.ugt cap half with
+            | true ->
+              Os.c_free buf;
+              let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "read_line: line too long") in
+              State.fatal_msg State.g_fatal_buf n
+            | false -> ());
+           let nc = Int.mul cap 2 in
+           (State.xrealloc buf nc, nc)
+         | false -> (buf, cap)
+       in
+       (match grown with
+        | (buf2, cap2) ->
+          Unsafe.Raw_ptr.store_u8 buf2 len ch;
+          read_line_loop inp buf2 (Int.add len 1) cap2))
+
+let read_line (_ : unit) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  flush_stream (Os.os_stdout ());
+  match read_line_loop (Os.os_stdin ()) (State.xmalloc 80) 0 80 with
+  | (ret_none, buf, len) ->
+    (match ret_none with
+     | true -> Unsafe.Raw_ptr.null
+     | false ->
+       let res = string_alloc buf len in
+       Os.c_free buf;
+       res)
+
+(* Read all bytes from FILE* [inp]. Returns unboxed record { ok; buf; len; err }. *)
+type read_all_res = {
+  ra_ok : bool;
+  ra_buf : Unsafe.Raw_ptr.t;
+  ra_len : int;
+  ra_err : int;
+}
+
+let read_all_fp_loop
+    (inp : Unsafe.Raw_ptr.t)
+    (buf : Unsafe.Raw_ptr.t)
+    (len : int)
+    (cap : int)
+  : read_all_res =
+  let grown =
+    match Int.ult (Int.sub cap len) 4096 with
+    | true ->
+      let half = Unsafe.Int.udiv (Header.u64_max ()) 2 in
+      (match Int.ugt cap half with
+       | true ->
+         Os.c_free buf;
+         let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "read_all_fp: input too large") in
+         State.fatal_msg State.g_fatal_buf n
+       | false -> ());
+      let nc = Int.mul cap 2 in
+      (State.xrealloc buf nc, nc)
+    | false -> (buf, cap)
+  in
+  match grown with
+  | (buf1, cap1) ->
+    let want = Int.sub cap1 len in
+    Os.os_clear_errno ();
+    let n = Os.c_fread (Unsafe.Raw_ptr.add buf1 len) 1 want inp in
+    let len1 = Int.add len n in
+    match Int.ult n want with
+    | false -> read_all_fp_loop inp buf1 len1 cap1
+    | true ->
+      (match Int.equal (Os.c_ferror inp) 0 with
+       | false ->
+         let e = nonzero_errno () in
+         Os.c_clearerr inp;
+         Os.c_free buf1;
+         { ra_ok = false; ra_buf = Unsafe.Raw_ptr.null; ra_len = len1; ra_err = e }
+       | true ->
+         let done_ =
+           match Int.equal (Os.c_feof inp) 0 with
+           | false -> true
+           | true -> Int.equal n 0
+         in
+         (match done_ with
+          | true -> { ra_ok = true; ra_buf = buf1; ra_len = len1; ra_err = 0 }
+          | false -> read_all_fp_loop inp buf1 len1 cap1))
+
+let read_all_fp (inp : Unsafe.Raw_ptr.t) : read_all_res =
+  read_all_fp_loop inp (State.xmalloc 4096) 0 4096
+
+let read_all_stdin (_ : unit) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  flush_stream (Os.os_stdout ());
+  let r = read_all_fp (Os.os_stdin ()) in
+  match r.ra_ok with
+  | false ->
+    raise_sys_error_errno (stdin_cstr ()) r.ra_err;
+    Unsafe.Raw_ptr.null
+  | true ->
+    let res = string_alloc r.ra_buf r.ra_len in
+    Os.c_free r.ra_buf;
+    res
+
+(* =========================================================================
+ * Filesystem, Environment & Argv Primitives
+ * ========================================================================= *)
+
+let mode_rb (_ : unit) : Unsafe.Raw_ptr.t =
+  let _ = .~(Cstr.put_cstr_lit .< g_mode_buf >. .< 0 >. "rb") in
+  g_mode_buf
+
+let mode_wb (_ : unit) : Unsafe.Raw_ptr.t =
+  let _ = .~(Cstr.put_cstr_lit .< g_mode_buf >. .< 0 >. "wb") in
+  g_mode_buf
+
+let read_file (path_str : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let path = require_path_cstr path_str in
+  let f = Os.c_fopen path (mode_rb ()) in
+  (match Unsafe.Raw_ptr.is_null f with
+   | true ->
+     let e = Os.os_get_errno () in
+     raise_sys_error_path_errno path e
+   | false -> ());
+  let r = read_all_fp f in
+  (match r.ra_ok with
+   | false ->
+     let _ = Os.c_fclose f in
+     raise_sys_error_path_errno path r.ra_err
+   | true -> ());
+  Os.os_clear_errno ();
+  (match Int.equal (Os.c_fclose f) 0 with
+   | true -> ()
+   | false ->
+     let e = nonzero_errno () in
+     Os.c_free r.ra_buf;
+     raise_sys_error_path_errno path e);
+  Os.c_free path;
+  let res = string_alloc r.ra_buf r.ra_len in
+  Os.c_free r.ra_buf;
+  res
+
+let write_file (path_str : Unsafe.Raw_ptr.t) (data_str : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  let path = require_path_cstr path_str in
+  let len = string_len data_str in
+  let f = Os.c_fopen path (mode_wb ()) in
+  (match Unsafe.Raw_ptr.is_null f with
+   | true ->
+     let e = Os.os_get_errno () in
+     raise_sys_error_path_errno path e
+   | false -> ());
+  (match Int.ugt len 0 with
+   | true ->
+     Os.os_clear_errno ();
+     let n = Os.c_fwrite data_str 1 len f in
+     (match Int.equal n len with
+      | true -> ()
+      | false ->
+        let e = nonzero_errno () in
+        let _ = Os.c_fclose f in
+        raise_sys_error_path_errno path e)
+   | false -> ());
+  Os.os_clear_errno ();
+  (match Int.equal (Os.c_fclose f) 0 with
+   | true -> ()
+   | false ->
+     let e = nonzero_errno () in
+     raise_sys_error_path_errno path e);
+  Os.c_free path
+
+let file_exists (path_str : Unsafe.Raw_ptr.t) : int =
+  let path = copy_cstr_no_nul path_str in
+  match Unsafe.Raw_ptr.is_null path with
+  | true -> 0
+  | false ->
+    let exists = Os.os_file_exists path in
+    Os.c_free path;
+    exists
+
+let remove_file (path_str : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  let path = require_path_cstr path_str in
+  (match Int.equal (Os.c_unlink path) 0 with
+   | true -> ()
+   | false ->
+     let e = Os.os_get_errno () in
+     raise_sys_error_path_errno path e);
+  Os.c_free path
+
+let rename_file (old_path_str : Unsafe.Raw_ptr.t) (new_path_str : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  let old_path = require_path_cstr old_path_str in
+  let new_path = copy_cstr_no_nul new_path_str in
+  (match Unsafe.Raw_ptr.is_null new_path with
+   | true ->
+     Os.c_free old_path;
+     let len = .~(Cstr.put_lit .< g_prim_buf >. .< 0 >. "path contains NUL byte") in
+     raise_sys_error_buf g_prim_buf len
+   | false -> ());
+  (match Int.equal (Os.c_rename old_path new_path) 0 with
+   | true -> ()
+   | false ->
+     let e = Os.os_get_errno () in
+     Os.c_free new_path;
+     raise_sys_error_path_errno old_path e);
+  Os.c_free old_path;
+  Os.c_free new_path
+
+let mkdir_prim (path_str : Unsafe.Raw_ptr.t) (mode : int) : unit =
+  State.require_init ();
+  let path = require_path_cstr path_str in
+  (match Int.equal (Os.os_mkdir path mode) 0 with
+   | true -> ()
+   | false ->
+     let e = Os.os_get_errno () in
+     raise_sys_error_path_errno path e);
+  Os.c_free path
+
+let is_dot_or_dotdot (name : Unsafe.Raw_ptr.t) : bool =
+  let c0 = Unsafe.Raw_ptr.load_u8 name 0 in
+  match Int.equal c0 46 with
+  | false -> false
+  | true ->
+    let c1 = Unsafe.Raw_ptr.load_u8 name 1 in
+    (match Int.equal c1 0 with
+     | true -> true
+     | false ->
+       (match Int.equal c1 46 with
+        | true -> Int.equal (Unsafe.Raw_ptr.load_u8 name 2) 0
+        | false -> false))
+
+let free_cstr_array_loop (arr : Unsafe.Raw_ptr.t) (count : int) (i : int) : unit =
+  match Int.uge i count with
+  | true -> ()
+  | false ->
+    Os.c_free (Unsafe.Raw_ptr.load_ptr arr (Int.mul i 8));
+    free_cstr_array_loop arr count (Int.add i 1)
+
+let free_cstr_array (arr : Unsafe.Raw_ptr.t) (count : int) : unit =
+  free_cstr_array_loop arr count 0;
+  Os.c_free arr
+
+let readdir_read_loop
+    (dir : Unsafe.Raw_ptr.t)
+    (path : Unsafe.Raw_ptr.t)
+    (entries : Unsafe.Raw_ptr.t)
+    (count : int)
+    (cap : int)
+  : Unsafe.Raw_ptr.t * int =
+  Os.os_clear_errno ();
+  let name = Os.os_readdir_name dir in
+  match Unsafe.Raw_ptr.is_null name with
+  | true ->
+    let e = Os.os_get_errno () in
+    (match Int.equal e 0 with
+     | true -> (entries, count)
+     | false ->
+       free_cstr_array entries count;
+       let _ = Os.c_closedir dir in
+       raise_sys_error_path_errno path e;
+       (Unsafe.Raw_ptr.null, 0))
+  | false ->
+    (match is_dot_or_dotdot name with
+     | true -> readdir_read_loop dir path entries count cap
+     | false ->
+       let grown =
+         match Int.equal count cap with
+         | true ->
+           let nc = Int.mul cap 2 in
+           (State.xrealloc entries (Int.mul nc 8), nc)
+         | false -> (entries, cap)
+       in
+       (match grown with
+        | (entries2, cap2) ->
+          let nlen = Os.c_strlen name in
+          let copy = State.xmalloc (Int.add nlen 1) in
+          Unsafe.Raw_ptr.memcpy copy name (Int.add nlen 1);
+          Unsafe.Raw_ptr.store_ptr entries2 (Int.mul count 8) copy;
+          readdir_read_loop dir path entries2 (Int.add count 1) cap2))
+
+let readdir_build_list (roots : Unsafe.Raw_ptr.t) (entries : Unsafe.Raw_ptr.t) (i : int) : unit =
+  match Int.le i 0 with
+  | true -> ()
+  | false ->
+    let idx = Int.sub i 1 in
+    let cname = Unsafe.Raw_ptr.load_ptr entries (Int.mul idx 8) in
+    let s = string_alloc cname (Os.c_strlen cname) in
+    Unsafe.Raw_ptr.store_ptr roots 8 s;
+    let cell = Gc.alloc (Header.make_scanned 2 0 Header.color_unmarked) in
+    Header.store_ptr cell 0 (Unsafe.Raw_ptr.load_ptr roots 8);
+    Header.store_ptr cell 1 (Unsafe.Raw_ptr.load_ptr roots 0);
+    Unsafe.Raw_ptr.store_ptr roots 0 cell;
+    Unsafe.Raw_ptr.store_ptr roots 8 Unsafe.Raw_ptr.null;
+    Os.c_free cname;
+    readdir_build_list roots entries idx
+
+let readdir_prim (path_str : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let path = require_path_cstr path_str in
+  let dir = Os.c_opendir path in
+  (match Unsafe.Raw_ptr.is_null dir with
+   | true ->
+     let e = Os.os_get_errno () in
+     raise_sys_error_path_errno path e
+   | false -> ());
+  match readdir_read_loop dir path (State.xmalloc (Int.mul 16 8)) 0 16 with
+  | (entries, count) ->
+    let _ = Os.c_closedir dir in
+    Os.c_free path;
+    let roots = Stack.shadow_push 2 in
+    Unsafe.Raw_ptr.store_ptr roots 0 Unsafe.Raw_ptr.null;
+    Unsafe.Raw_ptr.store_ptr roots 8 Unsafe.Raw_ptr.null;
+    readdir_build_list roots entries count;
+    Os.c_free entries;
+    let res = Unsafe.Raw_ptr.load_ptr roots 0 in
+    Stack.shadow_pop 2;
+    res
+
+let getenv_prim (name_str : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let name = copy_cstr_no_nul name_str in
+  match Unsafe.Raw_ptr.is_null name with
+  | true -> Unsafe.Raw_ptr.null
+  | false ->
+    let v = Os.c_getenv name in
+    Os.c_free name;
+    (match Unsafe.Raw_ptr.is_null v with
+     | true -> Unsafe.Raw_ptr.null
+     | false -> string_alloc v (Os.c_strlen v))
+
+let argv_build_list (roots : Unsafe.Raw_ptr.t) (i : int) : unit =
+  match Int.lt i 1 with
+  | true -> ()
+  | false ->
+    let arg = Unsafe.Raw_ptr.load_ptr State.g_argv (Int.mul i 8) in
+    let s =
+      match Unsafe.Raw_ptr.is_null arg with
+      | true -> Header.empty_bytes ()
+      | false -> string_alloc arg (Os.c_strlen arg)
+    in
+    Unsafe.Raw_ptr.store_ptr roots 8 s;
+    let cell = Gc.alloc (Header.make_scanned 2 0 Header.color_unmarked) in
+    Header.store_ptr cell 0 (Unsafe.Raw_ptr.load_ptr roots 8);
+    Header.store_ptr cell 1 (Unsafe.Raw_ptr.load_ptr roots 0);
+    Unsafe.Raw_ptr.store_ptr roots 0 cell;
+    Unsafe.Raw_ptr.store_ptr roots 8 Unsafe.Raw_ptr.null;
+    argv_build_list roots (Int.sub i 1)
+
+let argv_prim (_ : unit) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let empty =
+    match Int.le State.g_argc 1 with
+    | true -> true
+    | false -> Unsafe.Raw_ptr.is_null State.g_argv
+  in
+  match empty with
+  | true -> Unsafe.Raw_ptr.null
+  | false ->
+    let roots = Stack.shadow_push 2 in
+    Unsafe.Raw_ptr.store_ptr roots 0 Unsafe.Raw_ptr.null;
+    Unsafe.Raw_ptr.store_ptr roots 8 Unsafe.Raw_ptr.null;
+    argv_build_list roots (Int.sub State.g_argc 1);
+    let res = Unsafe.Raw_ptr.load_ptr roots 0 in
+    Stack.shadow_pop 2;
+    res

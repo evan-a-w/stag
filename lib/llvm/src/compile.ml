@@ -132,6 +132,8 @@ let compile_to_object
 let compile_to_exe
   ?(opt_level = Opt_level.O2)
   ?rt_lib
+  ?rt_archive
+  ?(extra_objects = [])
   ?emit_llvm
   program
   ~output
@@ -154,12 +156,20 @@ let compile_to_exe
       match rt_lib with
       | Some path -> path
       | None ->
+        let archive =
+          match rt_archive with
+          | Some data -> data
+          | None -> embedded_rt_archive ()
+        in
         let path = Filename.concat dir "libstag_rt.a" in
-        Out_channel.write_all path ~data:(embedded_rt_archive ());
+        Out_channel.write_all path ~data:archive;
         path
     in
     let args =
-      common_clang_flags opt_level @ [ ll_path; rt_path; "-lm"; "-o"; output ]
+      common_clang_flags opt_level
+      @ [ ll_path ]
+      @ extra_objects
+      @ [ rt_path; "-lm"; "-o"; output ]
     in
     run_clang ~dir ~args)
 ;;
