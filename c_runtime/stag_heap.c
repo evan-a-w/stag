@@ -728,7 +728,32 @@ void stag_static_shutdown_rt(stag_rt_t *rt) {
     free(seg);
     seg = next;
   }
+  free((void *)rt->static_data.registered_blocks);
   memset(&rt->static_data, 0, sizeof(rt->static_data));
+}
+
+void stag_rt_register_static_blocks(stag_rt_t *rt,
+                                    const void *const *blocks,
+                                    size_t count) {
+  stag_rt_require(rt, "stag_rt_register_static_blocks");
+  const void **copy = NULL;
+  size_t new_count = 0;
+  if (blocks != NULL && count > 0) {
+    if (count > SIZE_MAX / sizeof(const void *)) {
+      stag_rt_fatal("stag_rt_register_static_blocks: count overflow (%zu)", count);
+    }
+    copy = (const void **)xmalloc(count * sizeof(const void *));
+    memcpy((void *)copy, blocks, count * sizeof(const void *));
+    new_count = count;
+  }
+  free((void *)rt->static_data.registered_blocks);
+  rt->static_data.registered_blocks = copy;
+  rt->static_data.registered_count = new_count;
+}
+
+void stag_register_static_blocks(const void *const *blocks, size_t count) {
+  stag_rt_register_static_blocks(
+      stag_rt_require_default("stag_register_static_blocks"), blocks, count);
 }
 
 void *stag_rt_static_alloc(stag_rt_t *rt, uint64_t header) {
@@ -788,6 +813,24 @@ bool stag_rt_static_owns(const stag_rt_t *rt, const void *addr) {
       return true;
     }
   }
+  for (size_t i = 0; i < rt->static_data.registered_count; i++) {
+    const void *block = rt->static_data.registered_blocks[i];
+    if (stag_is_non_pointer(block)) {
+      continue;
+    }
+    uintptr_t base = (uintptr_t)block;
+    uint64_t words = stag_header_size_words(stag_header_load(block));
+    if (words == 0ULL) {
+      if (p == base) {
+        return true;
+      }
+    } else if (words <= (UINTPTR_MAX - base) / 8ULL) {
+      uintptr_t end = base + (uintptr_t)(words * 8ULL);
+      if (p >= base && p < end) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -825,6 +868,11 @@ bool stag_static_is_block_base_rt(const stag_rt_t *rt, const void *addr) {
       off += (size_t)((size_words + 1ULL) * 8ULL);
     }
     return false;
+  }
+  for (size_t i = 0; i < rt->static_data.registered_count; i++) {
+    if (rt->static_data.registered_blocks[i] == addr) {
+      return true;
+    }
   }
   return false;
 }

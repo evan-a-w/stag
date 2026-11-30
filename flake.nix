@@ -152,7 +152,7 @@
         apps.resolve = flake-utils.lib.mkApp { drv = resolve; };
 
         devShells.default = pkgs.mkShell {
-          packages = map (name: scope.${name}) devPackages;
+          packages = map (name: scope.${name}) devPackages ++ [ pkgs.clang ];
         };
       }
     );

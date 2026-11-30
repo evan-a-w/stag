@@ -1,0 +1,147 @@
+open! Import
+
+let emit_llvm_ir = Emit.emit_text
+
+let embedded_rt_archive () =
+  match List.Assoc.find Rt_archive.files ~equal:String.equal "libstag_rt.a" with
+  | Some contents -> contents
+  | None ->
+    raise_s [%message "Stag_llvm.Compile: embedded libstag_rt.a missing"]
+;;
+
+let with_temp_dir ~f =
+  let dir = Filename_unix.temp_dir "stag_llvm_" "" in
+  Exn.protect
+    ~f:(fun () -> f dir)
+    ~finally:(fun () ->
+      let rec rm_rf path =
+        match Sys_unix.is_directory ~follow_symlinks:false path with
+        | `Yes ->
+          Array.iter (Sys_unix.readdir path) ~f:(fun entry ->
+            rm_rf (Filename.concat path entry));
+          Core_unix.rmdir path
+        | `No | `Unknown ->
+          (try Core_unix.unlink path with
+           | _ -> ())
+      in
+      try rm_rf dir with
+      | _ -> ())
+;;
+
+let run_clang ~dir ~args =
+  let prog = "clang" in
+  let stdout_path = Filename.concat dir "clang.stdout" in
+  let stderr_path = Filename.concat dir "clang.stderr" in
+  let stdout_fd =
+    Core_unix.openfile
+      stdout_path
+      ~mode:[ O_WRONLY; O_CREAT; O_TRUNC ]
+      ~perm:0o600
+  in
+  let pid =
+    Exn.protect
+      ~finally:(fun () -> Core_unix.close stdout_fd)
+      ~f:(fun () ->
+        let stderr_fd =
+          Core_unix.openfile
+            stderr_path
+            ~mode:[ O_WRONLY; O_CREAT; O_TRUNC ]
+            ~perm:0o600
+        in
+        Exn.protect
+          ~finally:(fun () -> Core_unix.close stderr_fd)
+          ~f:(fun () ->
+            match Core_unix.fork () with
+            | `In_the_child ->
+              (try
+                 let stderr_fd =
+                   if Core_unix.File_descr.equal stderr_fd Core_unix.stdout
+                   then Core_unix.dup stderr_fd
+                   else stderr_fd
+                 in
+                 if not (Core_unix.File_descr.equal stdout_fd Core_unix.stdout)
+                 then Core_unix.dup2 ~src:stdout_fd ~dst:Core_unix.stdout ();
+                 if not (Core_unix.File_descr.equal stderr_fd Core_unix.stderr)
+                 then Core_unix.dup2 ~src:stderr_fd ~dst:Core_unix.stderr ();
+                 if (not
+                       (Core_unix.File_descr.equal stdout_fd Core_unix.stdout))
+                    && not
+                         (Core_unix.File_descr.equal stdout_fd Core_unix.stderr)
+                 then Core_unix.close stdout_fd;
+                 if (not
+                       (Core_unix.File_descr.equal stderr_fd Core_unix.stdout))
+                    && not
+                         (Core_unix.File_descr.equal stderr_fd Core_unix.stderr)
+                 then Core_unix.close stderr_fd;
+                 never_returns (Core_unix.exec ~prog ~argv:(prog :: args) ())
+               with
+               | exn ->
+                 eprintf "Failed to execute %s: %s\n%!" prog (Exn.to_string exn);
+                 Core_unix.exit_immediately 127)
+            | `In_the_parent pid -> pid))
+  in
+  let status = Core_unix.waitpid pid in
+  let stdout_out = In_channel.read_all stdout_path in
+  let stderr_out = In_channel.read_all stderr_path in
+  match status with
+  | Ok () -> Ok ()
+  | Error exit_or_signal ->
+    Or_error.error_s
+      [%message
+        "clang compilation failed"
+          (exit_or_signal : Core_unix.Exit_or_signal.error)
+          (args : string list)
+          (stdout_out : string)
+          (stderr_out : string)]
+;;
+
+let common_clang_flags opt_level =
+  [ Opt_level.to_flag opt_level
+  ; "-Wno-override-module"
+  ; "-Wno-unused-command-line-argument"
+  ]
+;;
+
+let compile_to_object ?(opt_level = Opt_level.O2) program ~output =
+  let%bind.Or_error ir = emit_llvm_ir program in
+  with_temp_dir ~f:(fun dir ->
+    let ll_path = Filename.concat dir "module.ll" in
+    Out_channel.write_all ll_path ~data:ir;
+    let args = common_clang_flags opt_level @ [ "-c"; ll_path; "-o"; output ] in
+    run_clang ~dir ~args)
+;;
+
+let compile_to_exe
+  ?(opt_level = Opt_level.O2)
+  ?rt_lib
+  ?emit_llvm
+  program
+  ~output
+  =
+  let%bind.Or_error ir = emit_llvm_ir program in
+  let%bind.Or_error () =
+    match emit_llvm with
+    | None -> Ok ()
+    | Some path ->
+      (try
+         Out_channel.write_all path ~data:ir;
+         Ok ()
+       with
+       | Sys_error message -> Or_error.error_string message)
+  in
+  with_temp_dir ~f:(fun dir ->
+    let ll_path = Filename.concat dir "module.ll" in
+    Out_channel.write_all ll_path ~data:ir;
+    let rt_path =
+      match rt_lib with
+      | Some path -> path
+      | None ->
+        let path = Filename.concat dir "libstag_rt.a" in
+        Out_channel.write_all path ~data:(embedded_rt_archive ());
+        path
+    in
+    let args =
+      common_clang_flags opt_level @ [ ll_path; rt_path; "-lm"; "-o"; output ]
+    in
+    run_clang ~dir ~args)
+;;

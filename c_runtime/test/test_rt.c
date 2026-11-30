@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 
 #include "stag_rt.h"
 
@@ -536,7 +536,7 @@ static void test_exceptions(void) {
   /* Normal path without raising */
   stag_exn_frame_t f_ok;
   stag_exn_push(&f_ok);
-  if (setjmp(f_ok.env) == 0) {
+  if (_setjmp(f_ok.env) == 0) {
     stag_exn_pop(&f_ok);
   } else {
     CHECK(0 && "should not reach catch");
@@ -549,14 +549,14 @@ static void test_exceptions(void) {
 
   stag_exn_frame_t outer_exn;
   stag_exn_push(&outer_exn);
-  if (setjmp(outer_exn.env) == 0) {
+  if (_setjmp(outer_exn.env) == 0) {
     (void)stag_shadow_push(3U);
     stag_region_mark_t outer_r = stag_region_enter();
     (void)stag_region_alloc(stag_header_bytes(128ULL, STAG_COLOR_UNMARKED));
 
     stag_exn_frame_t inner_exn;
     stag_exn_push(&inner_exn);
-    if (setjmp(inner_exn.env) == 0) {
+    if (_setjmp(inner_exn.env) == 0) {
       (void)stag_shadow_push(5U);
       (void)stag_region_enter();
       (void)stag_region_alloc(stag_header_bytes(256ULL, STAG_COLOR_UNMARKED));
@@ -601,7 +601,7 @@ static void test_exceptions(void) {
 
   stag_exn_frame_t multi_exn;
   stag_exn_push(&multi_exn);
-  if (setjmp(multi_exn.env) == 0) {
+  if (_setjmp(multi_exn.env) == 0) {
     (void)stag_region_enter();
     for (int i = 0; i < 80; i++) {
       (void)stag_region_alloc(stag_header_bytes(1024ULL, STAG_COLOR_UNMARKED));
@@ -638,7 +638,7 @@ static void test_exceptions(void) {
 static int64_t catch_exn_id(void (*fn)(void *), void *arg, char *msg_buf, size_t msg_cap) {
   stag_exn_frame_t frame;
   stag_exn_push(&frame);
-  if (setjmp(frame.env) == 0) {
+  if (_setjmp(frame.env) == 0) {
     fn(arg);
     stag_exn_pop(&frame);
     return -1;
@@ -1152,6 +1152,52 @@ static void test_static_data(void) {
   stag_rt_region_exit(rt, rm);
   check_rt_invariants_ok(rt, "static data end");
 
+  /* Externally registered static blocks (e.g. LLVM-emitted static globals). */
+  uint64_t reg_a[3] = {0, 0, 0};
+  reg_a[0] = stag_header_bytes(11ULL, STAG_COLOR_IMMORTAL);
+  memcpy(&reg_a[1], "reg-block-a", 11U);
+  const void *reg_a_ptr = &reg_a[1];
+
+  uint64_t reg_empty[2] = {0, 0};
+  reg_empty[0] = stag_header_bytes(0ULL, STAG_COLOR_IMMORTAL);
+  const void *reg_empty_ptr = &reg_empty[1];
+
+  uint64_t reg_b[2] = {0, 0};
+  reg_b[0] = stag_header_bytes(5ULL, STAG_COLOR_IMMORTAL);
+  memcpy(&reg_b[1], "reg-b", 5U);
+  const void *reg_b_ptr = &reg_b[1];
+
+  CHECK(!stag_rt_static_owns(rt, reg_a_ptr));
+  CHECK(!stag_rt_static_owns(rt, reg_empty_ptr));
+  CHECK(!stag_rt_static_owns(rt, reg_b_ptr));
+
+  const void *table1[2] = {reg_a_ptr, reg_empty_ptr};
+  stag_rt_register_static_blocks(rt, table1, 2U);
+  CHECK(stag_rt_static_owns(rt, reg_a_ptr));
+  CHECK(stag_rt_static_owns(rt, (const char *)reg_a_ptr + 15));
+  CHECK(!stag_rt_static_owns(rt, (const char *)reg_a_ptr + 16));
+  CHECK(!stag_rt_static_owns(rt, (const char *)reg_a_ptr - 8));
+  CHECK(stag_rt_static_owns(rt, reg_empty_ptr));
+  CHECK(!stag_rt_static_owns(rt, (const char *)reg_empty_ptr + 1));
+  CHECK(!stag_rt_static_owns(rt, reg_b_ptr));
+
+  /* Re-registration replaces previous table. */
+  const void *table2[1] = {reg_b_ptr};
+  stag_rt_register_static_blocks(rt, table2, 1U);
+  CHECK(!stag_rt_static_owns(rt, reg_a_ptr));
+  CHECK(!stag_rt_static_owns(rt, reg_empty_ptr));
+  CHECK(stag_rt_static_owns(rt, reg_b_ptr));
+  CHECK(stag_rt_static_owns(rt, (const char *)reg_b_ptr + 7));
+  CHECK(!stag_rt_static_owns(rt, (const char *)reg_b_ptr + 8));
+
+  /* NULL / 0 clears registered static blocks. */
+  stag_rt_register_static_blocks(rt, NULL, 0U);
+  CHECK(!stag_rt_static_owns(rt, reg_b_ptr));
+
+  /* Re-register before stag_rt_destroy to exercise cleanup of copied table. */
+  stag_rt_register_static_blocks(rt, table1, 2U);
+  CHECK(stag_rt_static_owns(rt, reg_a_ptr));
+
   stag_rt_destroy(rt);
   printf("static data: ok\n");
 }
@@ -1506,7 +1552,7 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "catch-prerr") == 0) {
       stag_exn_frame_t frame;
       stag_exn_push(&frame);
-      if (setjmp(frame.env) == 0) {
+      if (_setjmp(frame.env) == 0) {
         stag_prerr_endline(stag_string_alloc("e", 1U));
         stag_exn_pop(&frame);
         stag_rt_shutdown();

@@ -28,7 +28,8 @@ val parse_files
     seeing [prelude] within [limits]. [output] is as for [Driver.check],
     [record_references] and [warnings] as for [Typecheck.create]. *)
 val check_sources
-  :  ?compile_time_c_calls:Compile_time_c_calls.t
+  :  ?interpreter:(module Interpreter_intf.S)
+  -> ?compile_time_c_calls:Compile_time_c_calls.t
   -> ?record_references:bool
   -> ?warnings:Warning.Settings.t
   -> ?output:(string -> unit)
@@ -41,7 +42,8 @@ val check_sources
     ([Pipeline_config.Loaded_prelude.load] by default), erring if it fails, and
     that prelude. *)
 val check
-  :  ?compile_time_c_calls:Compile_time_c_calls.t
+  :  ?interpreter:(module Interpreter_intf.S)
+  -> ?compile_time_c_calls:Compile_time_c_calls.t
   -> ?record_references:bool
   -> ?output:(string -> unit)
   -> ?load_prelude:

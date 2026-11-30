@@ -48,6 +48,7 @@ let parse_files files =
 ;;
 
 let check_sources
+  ?interpreter
   ?compile_time_c_calls
   ?record_references
   ?warnings
@@ -66,6 +67,7 @@ let check_sources
     }
   | Some modules ->
     Driver.check_modules
+      ?interpreter
       ?compile_time_c_calls
       ?record_references
       ?warnings
@@ -77,6 +79,7 @@ let check_sources
 ;;
 
 let check
+  ?interpreter
   ?compile_time_c_calls
   ?record_references
   ?output
@@ -87,6 +90,7 @@ let check
   let%map.Result prelude = load_prelude prelude in
   ( prelude
   , check_sources
+      ?interpreter
       ?compile_time_c_calls
       ?record_references
       ?output

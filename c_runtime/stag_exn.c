@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 
 #include "stag_rt_internal.h"
 
@@ -8,6 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+_Static_assert(sizeof(stag_exn_frame_t) <= 512,
+               "stag_exn_frame_t fits in 512 bytes");
+_Static_assert(offsetof(stag_exn_frame_t, env) == 0,
+               "stag_exn_frame_t.env at offset 0");
 
 static const char *const k_default_exn_names[4] = {
     "Division_by_zero",
@@ -236,7 +241,7 @@ STAG_NORETURN void stag_rt_raise(stag_rt_t *rt, void *exn_block) {
                               frame->region_depth,
                               frame->region_pos);
     stag_shadow_clear_dead_region_ptrs_rt(rt);
-    longjmp(frame->env, 1);
+    _longjmp(frame->env, 1);
   }
 
   fflush(stdout);

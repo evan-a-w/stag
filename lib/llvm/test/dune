@@ -1,0 +1,31 @@
+(library
+ (name test_llvm)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests
+  (deps
+   (glob_files ../../../tests/*.stag)
+   (glob_files ../../../stdlib/core/*.stag)
+   (glob_files ../../../bench/programs/*.stag)))
+ (libraries
+  core
+  core_unix
+  core_unix.sys_unix
+  core_unix.filename_unix
+  stag_common
+  stag_types
+  stag_syntax
+  stag_ir
+  stag_eval
+  stag_treewalk
+  stag_driver
+  stag_typecheck
+  stag_runtime
+  stag_runtime_types
+  stag_runtime_eval
+  stag_core_ir
+  stag_llvm))
+
+(cram
+ (applies_to compile)
+ (deps %{bin:stag}))

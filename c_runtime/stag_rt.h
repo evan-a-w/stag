@@ -233,6 +233,9 @@ void stag_rt_set_handle_finalizer(stag_rt_t *rt,
 void *stag_rt_static_alloc(stag_rt_t *rt, uint64_t header);
 bool stag_rt_static_owns(const stag_rt_t *rt, const void *addr);
 void stag_rt_static_iter(const stag_rt_t *rt, stag_block_visit_fn fn, void *userdata);
+void stag_rt_register_static_blocks(stag_rt_t *rt,
+                                    const void *const *blocks,
+                                    size_t count);
 
 /* Data Stack (LIFO Regions) */
 stag_region_mark_t stag_rt_region_enter(stag_rt_t *rt);
@@ -313,6 +316,7 @@ void **stag_shadow_push(size_t n_slots);
 void stag_shadow_pop(size_t n_slots);
 size_t stag_shadow_depth(void);
 void stag_register_global_roots(void **ptrs, size_t count);
+void stag_register_static_blocks(const void *const *blocks, size_t count);
 
 /* Exceptions & Fatal Runtime Errors */
 void stag_exn_push(stag_exn_frame_t *frame);

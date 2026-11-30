@@ -8,6 +8,9 @@
   stag_driver
   stag_lsp
   stag_eval
+  stag_runtime_eval
+  stag_core_ir
+  stag_llvm
   stag_build
   core
   core_unix

@@ -92,6 +92,8 @@ typedef struct stag_static_seg {
 typedef struct {
   stag_static_seg_t *segments;
   stag_static_seg_t *current;
+  const void **registered_blocks;
+  size_t registered_count;
 } stag_static_state_t;
 
 typedef struct {
