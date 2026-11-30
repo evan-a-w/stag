@@ -1202,3 +1202,67 @@ let result = stress_partials 30
        (arrays_stack_partials_and_bounds true ((result 1819))))))
     |}]
 ;;
+
+(* A later toplevel mutates data reachable from an earlier one. Both
+   interpreters evaluate the mutation (the program prints [2]), but [find]
+   reports the value from before it under [Runtime_eval]. [find] is only used by
+   tests and tooling, so this pins both behaviours until that is fixed. *)
+let%expect_test "find and evaluation of mutable toplevel data" =
+  let source =
+    {|let p = Ptr.make 1
+let one = p.*
+let stored = p.* <- 2; p.*
+let f (n : int) = Int.add p.* n
+let _ = print_int (f (Core.List.length (argv ()))); print_endline ""
+|}
+  in
+  List.iter
+    [ "treewalk", Treewalk.interpreter
+    ; "runtime_eval", Runtime_eval.interpreter
+    ]
+    ~f:(fun (name, interpreter) ->
+      let output = Buffer.create 64 in
+      let source_file =
+        { Source_file.path = "shared.stag"; contents = source }
+      in
+      match
+        Driver.check_files
+          ~interpreter
+          ~limits:corpus_limits
+          ~output:(Buffer.add_string output)
+          [ source_file ]
+      with
+      | Error errs -> raise_s [%message (errs : Driver.Error.t list)]
+      | Ok driver ->
+        (match Driver.eval ~limits:corpus_limits driver with
+         | Ok () -> ()
+         | Error err -> raise_s [%message (err : Error.t)]);
+        let interpreter = Driver.interpreter driver in
+        let values =
+          List.map
+            (non_prelude_toplevels driver)
+            ~f:(fun (top : Typed.Toplevel.t) ->
+              let shown =
+                match Interpreter.find interpreter ~ident:top.ident with
+                | Ok value -> Interpreter.Value.to_string_hum value
+                | Error err -> "error: " ^ Error.to_string_hum err
+              in
+              top.ident.name ^ " = " ^ shown)
+        in
+        print_s
+          [%sexp
+            (name : string)
+            , (values : string list)
+            , (Buffer.contents output : string)]);
+  [%expect
+    {|
+    (treewalk
+     ("Shared.p = Ptr.make 2" "Shared.one = 1" "Shared.stored = 2"
+      "Shared.f = <fun>" "Shared._ = ()")
+     "2\n")
+    (runtime_eval
+     ("Shared.p = Ptr.make 1" "Shared.one = 1" "Shared.stored = 2"
+      "Shared.f = <fun>" "Shared._ = ()")
+     "2\n")
+    |}]
+;;
