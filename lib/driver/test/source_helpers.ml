@@ -56,12 +56,15 @@ let typecheck_program
   ?(limits = limits)
   ?compile_time_c_calls
   ?(prelude = true)
-  ?interpreter
   program
   =
   let prelude = prelude_if prelude in
   match
-    Driver.check ?interpreter ~limits ?compile_time_c_calls (prelude @ program)
+    Driver.check
+      ~interpreter:Treewalk.interpreter
+      ~limits
+      ?compile_time_c_calls
+      (prelude @ program)
   with
   | Error error ->
     List.iter (error : Typecheck.Failed.t).errors ~f:(fun error ->
@@ -70,21 +73,16 @@ let typecheck_program
   | Ok driver -> Some { driver; prelude }
 ;;
 
-let typecheck ?limits ?compile_time_c_calls ?prelude ?interpreter source =
+let typecheck ?limits ?compile_time_c_calls ?prelude source =
   match parse source with
   | Error error ->
     print_endline (Parser.Error.to_string error);
     None
   | Ok program ->
-    typecheck_program
-      ?limits
-      ?compile_time_c_calls
-      ?prelude
-      ?interpreter
-      program
+    typecheck_program ?limits ?compile_time_c_calls ?prelude program
 ;;
 
-let check_files ?(limits = limits) ?interpreter files =
+let check_files ?(limits = limits) files =
   let parse (path, contents) =
     let%map.Result (toplevel : Syntax.Toplevel.t) =
       Source_file.parse { path; contents }
@@ -100,7 +98,7 @@ let check_files ?(limits = limits) ?interpreter files =
       |> Result.all
       |> Result.map_error ~f:(fun error -> [ Driver.Error.Source error ])
     in
-    Driver.check_modules ?interpreter ~limits modules
+    Driver.check_modules ~interpreter:Treewalk.interpreter ~limits modules
     |> Result.map_error
          ~f:(fun ({ errors; partial = _ } : Typecheck.Failed.t) ->
            List.map errors ~f:(fun error -> Driver.Error.Typecheck error))
@@ -208,27 +206,22 @@ let print_run ?limits ?(bodies = []) ?(eval = true) t =
     eval_and_print_values ?limits t)
 ;;
 
-let check ?limits ?prelude ?interpreter source =
-  Option.iter
-    (typecheck ?limits ?prelude ?interpreter source)
-    ~f:print_signature
+let check ?limits ?prelude source =
+  Option.iter (typecheck ?limits ?prelude source) ~f:print_signature
 ;;
 
-let check_program ?limits ?prelude ?interpreter program =
-  Option.iter
-    (typecheck_program ?limits ?prelude ?interpreter program)
-    ~f:print_signature
+let check_program ?limits ?prelude program =
+  Option.iter (typecheck_program ?limits ?prelude program) ~f:print_signature
 ;;
 
-let run ?limits ?compile_time_c_calls ?prelude ?interpreter ?bodies ?eval source
-  =
+let run ?limits ?compile_time_c_calls ?prelude ?bodies ?eval source =
   Option.iter
-    (typecheck ?limits ?compile_time_c_calls ?prelude ?interpreter source)
+    (typecheck ?limits ?compile_time_c_calls ?prelude source)
     ~f:(print_run ?limits ?bodies ?eval)
 ;;
 
-let run_program ?limits ?prelude ?interpreter ?bodies ?eval program =
+let run_program ?limits ?prelude ?bodies ?eval program =
   Option.iter
-    (typecheck_program ?limits ?prelude ?interpreter program)
+    (typecheck_program ?limits ?prelude program)
     ~f:(print_run ?limits ?bodies ?eval)
 ;;

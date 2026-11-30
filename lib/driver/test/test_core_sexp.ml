@@ -32,6 +32,7 @@ let run_chunks source =
   in
   match
     Driver.check_files
+      ~interpreter:Treewalk.interpreter
       ~limits
       ~output:(Buffer.add_string output)
       [ { Source_file.path = "t.stag"; contents = source } ]

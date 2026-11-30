@@ -4,7 +4,7 @@ open Source_helpers
 (* The captures of each closure in [source]: its toplevel functions and the
    local functions within them. *)
 let print source =
-  Option.iter (typecheck ~interpreter:Treewalk.interpreter source) ~f:(fun t ->
+  Option.iter (typecheck source) ~f:(fun t ->
     let interpreter = Treewalk.of_interpreter (Driver.interpreter (driver t)) in
     let print_captures ~ident ~args ~body =
       let captures =
@@ -285,12 +285,7 @@ let%expect_test "a shared stamp counter" =
 
 let%expect_test "with_output restores the previous output" =
   let eval_printing_to ~f =
-    let t =
-      Option.value_exn
-        (typecheck
-           ~interpreter:Treewalk.interpreter
-           {|let x = print_string "hello"|})
-    in
+    let t = Option.value_exn (typecheck {|let x = print_string "hello"|}) in
     let interpreter = Treewalk.of_interpreter (Driver.interpreter (driver t)) in
     let buffers = String.Table.create () in
     let to_ name =
@@ -327,7 +322,6 @@ let%expect_test "a toplevel whose evaluation an exception abandons is \
   let t =
     Option.value_exn
       (typecheck
-         ~interpreter:Treewalk.interpreter
          {|[@@@warning "-non-exhaustive"]
 let head ty =
   match Stag.Type.expr ty with

@@ -11,6 +11,7 @@ let print_diagnostic ~contents diagnostic =
 let run ?(signature = false) contents =
   match
     Driver.check_files
+      ~interpreter:Treewalk.interpreter
       ~limits:Source_helpers.limits
       [ { Source_file.path = "a.stag"; contents } ]
   with
@@ -669,6 +670,7 @@ let main = print_int (catch 1000 0)
 let run_tests_only contents =
   match
     Driver.check_files
+      ~interpreter:Treewalk.interpreter
       ~limits:Source_helpers.limits
       [ { Source_file.path = "a.stag"; contents } ]
   with
