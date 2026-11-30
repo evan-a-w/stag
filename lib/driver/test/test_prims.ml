@@ -4,7 +4,12 @@ let run ?(eval = true) src =
   match Parser.program ~file:"t.stag" src with
   | Error error -> print_endline (Parser.Error.to_string error)
   | Ok program ->
-    (match Driver.check ~limits:Source_helpers.limits program with
+    (match
+       Driver.check
+         ~interpreter:Treewalk.interpreter
+         ~limits:Source_helpers.limits
+         program
+     with
      | Error error ->
        List.iter (error : Typecheck.Failed.t).errors ~f:(fun error ->
          print_s [%sexp (error : Typecheck_error.t)])
@@ -319,7 +324,12 @@ let y = print_string "run"
     |> Result.ok
     |> Option.value_exn
   in
-  match Driver.check ~output:(Buffer.add_string buffer) program with
+  match
+    Driver.check
+      ~interpreter:Treewalk.interpreter
+      ~output:(Buffer.add_string buffer)
+      program
+  with
   | Error _ -> print_endline "check failed"
   | Ok driver ->
     print_s [%sexp "after check", (Buffer.contents buffer : string)];

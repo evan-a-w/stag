@@ -4,8 +4,8 @@ stag is a staged ML: OCaml-like syntax, by-value records and variants,
 explicit pointers, typed quotes (`.< e >.`) and splices (`.~e`) that run code
 at compile time, and OxCaml-style modes tracking *when* (stage), *where from*
 (provenance) and *how long* (locality) a value lives. It is implemented in
-OCaml, and today runs in an interpreter (a compiler to LLVM is planned, see
-[semantics.md](semantics.md)).
+OCaml. It compiles to LLVM IR that `clang` turns into native binaries (see
+[semantics.md](semantics.md); `stag run` interprets over the real runtime).
 
 ```sh
 stag check FILE.stag     # typecheck, print the signature

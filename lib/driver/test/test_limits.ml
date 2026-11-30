@@ -32,7 +32,12 @@ let run
   ?(show = [])
   source
   =
-  match Driver.check ~limits:compile_time (program source) with
+  match
+    Driver.check
+      ~interpreter:Treewalk.interpreter
+      ~limits:compile_time
+      (program source)
+  with
   | Error
       { errors =
           [ { kind = Splice_evaluation_failed { error; code = _ }; loc = _ } ]
@@ -122,7 +127,12 @@ let%expect_test "compile time and runtime have separate budgets" =
   let at_runtime = [%string "let y = spin (%{nat 10})\n"] in
   let succeeds ~fuel source =
     let source = spin ^ source in
-    match Driver.check ~limits:(fuel_only fuel) (program source) with
+    match
+      Driver.check
+        ~interpreter:Treewalk.interpreter
+        ~limits:(fuel_only fuel)
+        (program source)
+    with
     | Error _ -> false
     | Ok driver -> Driver.eval ~limits:(fuel_only fuel) driver |> Result.is_ok
   in
@@ -229,7 +239,11 @@ let id x = x
 let%expect_test "t" = id (id (id (id (id ([%expect {||}])))))
 |x}
   in
-  match Driver.check_files [ { Source_file.path = "t.stag"; contents } ] with
+  match
+    Driver.check_files
+      ~interpreter:Treewalk.interpreter
+      [ { Source_file.path = "t.stag"; contents } ]
+  with
   | Error errors -> print_s [%sexp (errors : Driver.Error.t list)]
   | Ok driver ->
     Driver.eval driver |> ok_exn;

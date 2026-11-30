@@ -126,7 +126,11 @@ let run_program (block : Doc_blocks.Block.t) =
   let output = Buffer.create 64 in
   let file = { Source_file.path = file; contents = block.code } in
   match
-    Driver.check_files ~limits ~output:(Buffer.add_string output) [ file ]
+    Driver.check_files
+      ~interpreter:Treewalk.interpreter
+      ~limits
+      ~output:(Buffer.add_string output)
+      [ file ]
   with
   | Error errors ->
     { Transcript.empty with

@@ -36,9 +36,11 @@ let peak_kb () =
 ;;
 
 (* Peak resident memory grown by evaluating [main], in MB. *)
-let peak_growth main =
+(* Peak resident memory grown by evaluating [main], in MB. *)
+let peak_growth ~interpreter main =
   match
     Driver.check_files
+      ~interpreter
       ~limits:Limits.unlimited
       ~output:print_string
       [ { Source_file.path = "t.stag"; contents = definitions ^ main } ]
@@ -60,20 +62,25 @@ let long_loop = 10_000_000
 
 (* Whether the growth is within [bound_mb], and the growth too if that is not
    [expected], to debug a failure. *)
-let print_growth ~name ~short ~long ~long_within_bound:expected =
+let print_growth ~interpreter ~name ~short ~long ~long_within_bound:expected =
   let check growth ~expected =
     let within_bound = growth < bound_mb in
     if Bool.equal within_bound expected
     then [%sexp (within_bound : bool)]
     else [%sexp (within_bound : bool), ~~(growth : int), "MB"]
   in
-  let short = check (peak_growth (short ())) ~expected:true in
-  let long = check (peak_growth (long ())) ~expected in
+  let short = check (peak_growth ~interpreter (short ())) ~expected:true in
+  let long = check (peak_growth ~interpreter (long ())) ~expected in
   print_s
     [%message
       name
         ~short_within_bound:(short : Sexp.t)
         ~long_within_bound:(long : Sexp.t)]
+;;
+
+(* Both interpreters, as either may be the one that runs a program. *)
+let interpreters =
+  [ "treewalk", Treewalk.interpreter; "runtime_eval", Runtime_eval.interpreter ]
 ;;
 
 let%expect_test "tail calls run in constant memory" =
@@ -84,34 +91,45 @@ let a = print_endline (Int.to_string (count %{n#Int} 0))
 let b = print_endline (Int.to_string (catching %{n#Int} 0))
 |}]
   in
-  print_growth
-    ~name:"tail loops"
-    ~short:(fun () -> loops 100_000)
-    ~long:(fun () -> loops long_loop)
-    ~long_within_bound:true;
-  [%expect
-    {|
-    100000
-    100000
-    10000000
-    10000000
-    ("tail loops" (short_within_bound true) (long_within_bound true))
-    |}];
-  (* The bound does not just hold of anything: non-tail recursion exceeds it. *)
   let deep n =
     [%string {|
 let a = print_endline (Int.to_string (deep %{n#Int}))
 |}]
   in
-  print_growth
-    ~name:"non-tail recursion"
-    ~short:(fun () -> deep 1_000)
-    ~long:(fun () -> deep 300_000)
-    ~long_within_bound:false;
+  List.iter interpreters ~f:(fun (interpreter_name, interpreter) ->
+    print_growth
+      ~interpreter
+      ~name:("tail loops (" ^ interpreter_name ^ ")")
+      ~short:(fun () -> loops 100_000)
+      ~long:(fun () -> loops long_loop)
+      ~long_within_bound:true;
+    (* The bound does not just hold of anything: non-tail recursion exceeds it. *)
+    print_growth
+      ~interpreter
+      ~name:("non-tail recursion (" ^ interpreter_name ^ ")")
+      ~short:(fun () -> deep 1_000)
+      ~long:(fun () -> deep 300_000)
+      ~long_within_bound:false);
   [%expect
     {|
+    100000
+    100000
+    10000000
+    10000000
+    ("tail loops (treewalk)" (short_within_bound true) (long_within_bound true))
     1000
     300000
-    ("non-tail recursion" (short_within_bound true) (long_within_bound false))
+    ("non-tail recursion (treewalk)" (short_within_bound true)
+     (long_within_bound false))
+    100000
+    100000
+    10000000
+    10000000
+    ("tail loops (runtime_eval)" (short_within_bound true)
+     (long_within_bound true))
+    1000
+    300000
+    ("non-tail recursion (runtime_eval)" (short_within_bound true)
+     (long_within_bound false))
     |}]
 ;;

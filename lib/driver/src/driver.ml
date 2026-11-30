@@ -22,7 +22,7 @@ type t =
 let toplevels items = List.concat_map items ~f:Typed.Program.Item.toplevels
 
 let create_typecheck
-  ?(interpreter = Stag_treewalk.interpreter)
+  ?(interpreter = Stag_runtime_eval.interpreter)
   ?compile_time_c_calls
   ?record_references
   ?warnings

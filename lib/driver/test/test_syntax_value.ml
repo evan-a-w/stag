@@ -852,7 +852,11 @@ let%expect_test "constructors are made as the typechecker resolves them" =
     |> String.concat ~sep:"\n"
   in
   let typechecker =
-    match Driver.check_files [ { path = "probe.stag"; contents = source } ] with
+    match
+      Driver.check_files
+        ~interpreter:Treewalk.interpreter
+        [ { path = "probe.stag"; contents = source } ]
+    with
     | Error error -> raise_s [%sexp (error : Driver.Error.t list)]
     | Ok driver ->
       List.concat_map (Driver.checked driver).program.sccs ~f:(fun scc ->
@@ -979,6 +983,7 @@ let%expect_test "an update of fields by ref round trips" =
 let eval_values ?(file = "gen.stag") source =
   match
     Driver.check_files
+      ~interpreter:Treewalk.interpreter
       ~limits:Source_helpers.limits
       [ { path = file; contents = source } ]
   with

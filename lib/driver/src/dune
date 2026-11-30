@@ -9,6 +9,6 @@
   stag_syntax
   stag_ir
   stag_eval
-  stag_treewalk
+  stag_runtime_eval
   stag_typecheck
   stag_measure))

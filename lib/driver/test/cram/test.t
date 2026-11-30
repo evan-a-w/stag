@@ -243,23 +243,23 @@ non-tail recursion.
   > let%expect_test "deep" = print_int (deep 0)
   > EOF
   $ stag test -max-depth 1000 deep.stag
-  File "deep.stag", line 1, characters 13-20:
+  File "deep.stag", line 1, characters 23-31:
   1 | let deep n = Int.add 1 (deep n)
-                   ^^^^^^^
+                             ^^^^^^^^
   Error: Expect test "deep" failed: Stack depth exceeded: evaluation nested more than 1000 steps deep
   1 of 1 test(s) failed
   [1]
   $ stag test -max-depth 1000 -fuel 100000 loop.stag
-  File "loop.stag", line 1, characters 18-31:
+  File "loop.stag", line 1, characters 13-31:
   1 | let loop n = loop (Int.add n 1)
-                        ^^^^^^^^^^^^^
+                   ^^^^^^^^^^^^^^^^^^
   Error: Expect test "loop" failed: Out of fuel: evaluation took more than 100000 steps
   1 of 2 test(s) failed
   [1]
   $ stag test -fuel 1000 loop.stag
-  File "loop.stag", line 1, characters 19-28:
+  File "loop.stag", line 1, characters 13-31:
   1 | let loop n = loop (Int.add n 1)
-                         ^^^^^^^^^
+                   ^^^^^^^^^^^^^^^^^^
   Error: Expect test "loop" failed: Out of fuel: evaluation took more than 1000 steps
   1 of 2 test(s) failed
   [1]
@@ -269,9 +269,9 @@ Where the time limit stops evaluation varies.
   Error: Expect test "loop" failed: Time limit exceeded: evaluation took more than 100ms
   $ printf 'let loop n = loop n\nlet x = loop 0\n' > loop_run.stag
   $ stag run -fuel 1000 loop_run.stag
-  File "loop_run.stag", line 1, characters 13-17:
+  File "loop_run.stag", line 1, characters 13-19:
   1 | let loop n = loop n
-                   ^^^^
+                   ^^^^^^
   Error: Out of fuel: evaluation took more than 1000 steps
   [1]
   $ printf 'let loop n = loop n\nlet x = .~(loop 0)\n' > loop_check.stag
@@ -280,8 +280,8 @@ Where the time limit stops evaluation varies.
   2 | let x = .~(loop 0)
               ^^^^^^^^^^
   Error: This toplevel splice failed at compile time: Out of fuel: evaluation took more than 1000 steps
-  File "loop_check.stag", line 1, characters 13-17:
+  File "loop_check.stag", line 1, characters 13-19:
   1 | let loop n = loop n
-                   ^^^^
+                   ^^^^^^
   Note: The error was raised here
   [1]

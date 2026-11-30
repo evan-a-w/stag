@@ -18,9 +18,9 @@ type t
     print to [output], stdout by default, at compile time and when evaluated.
     The program sees [prelude], by default the embedded one
     ([Prelude.toplevels]). It is run by [interpreter], by default
-    [Stag_treewalk]. Externals may be called at compile time as
-    [compile_time_c_calls] says, by default only the prelude's (see
-    [Typecheck.create]). *)
+    [Stag_runtime_eval], the interpreter over the real runtime's memory.
+    Externals may be called at compile time as [compile_time_c_calls] says, by
+    default only the prelude's (see [Typecheck.create]). *)
 val check
   :  ?interpreter:(module Interpreter_intf.S)
   -> ?compile_time_c_calls:Compile_time_c_calls.t
