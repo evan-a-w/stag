@@ -189,6 +189,101 @@ box[exists 'k. t['k]]     ptr[exists 'k. t['k]]
 - An erased boxed closure (`a -> b`) is an existential the language already
   has. This is the general form of it.
 
+### Alternative: first-class modules (undecided)
+
+Instead of bare existentials, packed modules behind a pointer. A package is
+an existential that carries its own operations: `exists 'k. T['k]` is
+`(module sig type k val v : T[k] end)`, and the signature is the vtable. That
+removes the weak point above, the built-in operation sets.
+
+```ocaml
+module type Dyn_co = sig
+  type a  type y  type r
+  type k : unsized                          (* the frame *)
+  val co : (a =[y]=> r)[k]
+  val resume : mut (a =[y]=> r)[k] -> a -> step[y, r]
+end
+
+let pack (c : (a =[y]=> r)['k]) : box[(module Dyn_co with ...)] =
+  Box.make (module struct
+    type k = 'k
+    let co = c
+    let resume = resume                     (* monomorphised here: 'k known *)
+  end)
+
+let module C = (val b) in resume (mut C.co) x
+```
+
+- **Monomorphisation:** a package's values are compiled where it is packed,
+  where the hidden type is known. Code that unpacks it only calls them.
+  Coroutine erasure becomes a library `Dyn_co`, with nothing built in.
+- **Beyond bare existentials:**
+  - Binary operations (`val eq : box[t] -> box[t] -> bool`), which the
+    closure encoding can't express either.
+  - User-defined operation sets from the start.
+  - Checked downcasts: a `Stag.Type.t[t]` in the signature, compared at run
+    time.
+- **What it needs, beyond this section:**
+  - Signatures (module types).
+  - `let module` and unpacking, with the abstract type unable to escape its
+    scope.
+  - `with type` constraints.
+  - An `unsized` kind.
+  - Signatures and `let module` are planned anyway (interface files,
+    `<sig ... end>` quotes; see syntax.md's "Later"), so much of the cost is
+    shared with them.
+- **Unsized abstract types:** after unpacking, `M.k`'s layout is unknown, so
+  it can't be monomorphised. A type of kind `unsized` can:
+  - appear behind `box`/`ptr` (`list[box[M.k]]` has a pointer layout);
+  - be passed as a `mut` place parameter.
+
+  It can't be copied, read by value, returned, or stored by value outside its
+  package.
+- **Syntax:** OCaml's `(module M : S)` and `(val e : S)`, unless something
+  better comes up.
+
+#### Layout: the hard part
+
+- **Package block:** a package is one heap block holding the module's values.
+  - Values whose layout is known at the unpack site (functions, sized types)
+    are at fixed offsets, the same for every package of the signature.
+  - Values of unsized types go after them. When there is more than one,
+    their offsets depend on the hidden sizes. So the pack site writes hidden
+    offset words (for each unsized value, its scalar offset and pointer
+    index) into the block header. Unpacked code reads them, rather than
+    using static offsets.
+  - The alternative is to require unsized values to be behind their own
+    pointers in signatures (`val co : box[...]`). That is simpler, but costs
+    an extra allocation per value.
+- **Split layout:** values have a scalar part and a pointer part
+  (`lib/runtime/src/layout.mli`).
+  - In a heap block, the block's pointer part follows all its scalars. So an
+    unsized value inside the package has its scalars at one offset and its
+    pointers at another.
+  - A coroutine frame mixes both, so it isn't `Layout.addressable`, and
+    `&C.co` can't be a first-class `ptr`.
+  - A `mut` place parameter is second-class, so it can pass both bases
+    internally. `layout.mli` already allows the two to be apart. So place
+    parameters (section 1) are a prerequisite, and they are the only way
+    into a mixed unsized value.
+  - First-class pointers to mixed unsized values would need fat
+    (two-base) pointers.
+- **GC:** the block's pointer bitmap depends on the hidden types. The pack
+  site knows it, so it writes the header as for any allocation. The GC
+  doesn't need to know about packages.
+- **Copying a package** (`box` is immutable, but a `ptr` package may be
+  copied into another) needs the size and bitmap. These come from the header,
+  or from a `copy` value in the signature.
+- **Generic code over unsized types:** code polymorphic in an `unsized`
+  type variable can only move it around by address. It is monomorphised once
+  for all unsized types (they are all a base pair), so it can't call
+  anything that needs the layout.
+
+Doesn't replace: section 1 (a prerequisite), section 3 (reinterpreting a
+layout is separate), the coroutine `'k` and lambda sets (static identity,
+unboxed), or section 6 (but the two fit: running a struct quote could give a
+`box[(module S)]`).
+
 ## 3. `Unsafe.transmute`
 
 ```ocaml
@@ -519,7 +614,10 @@ process and call it.
   `yield_from`, and the `a => b` shorthand.
 - Exclusivity of `mut` places: static only, or dynamic checks through
   pointers.
-- Existential representation: fat pointer or vtable in the box.
+- Section 2: bare existentials or first-class modules. For bare
+  existentials, the representation: fat pointer or vtable in the box. For
+  modules, the package layout: hidden offset words, or unsized values behind
+  their own pointers.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
 - Compiled tests: the marker channel (a separate fd, or framed stdout), and
