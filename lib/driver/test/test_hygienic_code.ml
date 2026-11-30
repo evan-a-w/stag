@@ -7,7 +7,6 @@ let check_files = File_check.check_files
 let iter_erased source ~f =
   match
     Driver.check_files
-      ~interpreter:Treewalk.interpreter
       ~limits:Source_helpers.limits
       [ { path = "gen.stag"; contents = source } ]
   with

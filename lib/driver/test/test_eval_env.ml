@@ -2,9 +2,7 @@ open! Import
 open Source_helpers
 
 let run ?(runtime = limits) ~show source =
-  match
-    Driver.check ~interpreter:Treewalk.interpreter ~limits (program source)
-  with
+  match Driver.check ~limits (program source) with
   | Error error ->
     List.iter (error : Typecheck.Failed.t).errors ~f:(fun error ->
       print_s [%sexp (error : Typecheck_error.t)])
@@ -246,7 +244,6 @@ let p3 = print_endline "p3"
   in
   eval
     (Driver.check
-       ~interpreter:Treewalk.interpreter
        ~limits
        ~prelude
        (parse_exn {|

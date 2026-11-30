@@ -1071,6 +1071,7 @@ let%expect_test "declarations computed by a stag program" =
     |}];
   (* The generated declarations check, and work, as written. *)
   Source_helpers.run_program
+    ~interpreter:Treewalk.interpreter
     ~prelude:false
     (program
      @ parse
@@ -1133,6 +1134,7 @@ let%expect_test "generated syntax the parser does not make" =
     let first = match one_tuple with C ((a, b)) -> a
     |}];
   Source_helpers.run_program
+    ~interpreter:Treewalk.interpreter
     ~prelude:false
     (parse {|[@@@warning "-non-exhaustive"]|} @ program);
   [%expect
@@ -1684,6 +1686,7 @@ let decls =
      (Let updated () () (Poly_update (Var extended ()) ())))
     |}];
   Source_helpers.run_program
+    ~interpreter:Treewalk.interpreter
     ~prelude:false
     (program
      @ parse
@@ -1711,6 +1714,7 @@ let decls =
     |}];
   (* A match of no arms is only of an empty type. *)
   Source_helpers.run_program
+    ~interpreter:Treewalk.interpreter
     ~prelude:false
     (program
      @ [ Located.create
@@ -1748,6 +1752,7 @@ let decls = Cons (Box.make ( (Stag.Toplevel.let_ "minus_one" Nil (Stag.Expr.int 
   print_s [%sexp (program : Syntax.Program.t)];
   [%expect {| ((Let minus_one () () (Lit (Int -1)))) |}];
   Source_helpers.run_program
+    ~interpreter:Treewalk.interpreter
     ~prelude:false
     (program @ parse {|let printed = print_int minus_one; print_endline ""|});
   [%expect
@@ -1850,6 +1855,7 @@ let decls =
           (App (App (Var add ()) (App (Var double ()) (Var a ()))) (Var b ()))))))))
     |}];
   Source_helpers.run_program
+    ~interpreter:Treewalk.interpreter
     ~prelude:false
     (program @ parse {|let printed = print_int seven; print_endline ""|});
   [%expect

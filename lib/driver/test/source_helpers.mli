@@ -66,6 +66,7 @@ val typecheck
   :  ?limits:Limits.t
   -> ?compile_time_c_calls:Compile_time_c_calls.t
   -> ?prelude:bool
+  -> ?interpreter:(module Interpreter_intf.S)
   -> string
   -> t option
 
@@ -75,12 +76,17 @@ val typecheck_program
   :  ?limits:Limits.t
   -> ?compile_time_c_calls:Compile_time_c_calls.t
   -> ?prelude:bool
+  -> ?interpreter:(module Interpreter_intf.S)
   -> Syntax.Program.t
   -> t option
 
 (** Checks the files, given as [(path, contents)], printing the error if it
     fails. *)
-val check_files : ?limits:Limits.t -> (string * string) list -> t option
+val check_files
+  :  ?limits:Limits.t
+  -> ?interpreter:(module Interpreter_intf.S)
+  -> (string * string) list
+  -> t option
 
 val driver : t -> Driver.t
 val checked : t -> Typecheck.Checked.t
@@ -110,11 +116,17 @@ val print_typed : ?idents:bool -> t -> unit
     Each with a [_program] version taking toplevels, as [typecheck_program]. *)
 
 (** [typecheck], then [print_signature]. *)
-val check : ?limits:Limits.t -> ?prelude:bool -> string -> unit
+val check
+  :  ?limits:Limits.t
+  -> ?prelude:bool
+  -> ?interpreter:(module Interpreter_intf.S)
+  -> string
+  -> unit
 
 val check_program
   :  ?limits:Limits.t
   -> ?prelude:bool
+  -> ?interpreter:(module Interpreter_intf.S)
   -> Syntax.Program.t
   -> unit
 
@@ -132,6 +144,7 @@ val run
   :  ?limits:Limits.t
   -> ?compile_time_c_calls:Compile_time_c_calls.t
   -> ?prelude:bool
+  -> ?interpreter:(module Interpreter_intf.S)
   -> ?bodies:string list
   -> ?eval:bool
   -> string
@@ -140,6 +153,7 @@ val run
 val run_program
   :  ?limits:Limits.t
   -> ?prelude:bool
+  -> ?interpreter:(module Interpreter_intf.S)
   -> ?bodies:string list
   -> ?eval:bool
   -> Syntax.Program.t
