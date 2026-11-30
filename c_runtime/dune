@@ -1,10 +1,10 @@
 (foreign_library
  (archive_name stag_rt)
  (language c)
- (names stag_heap stag_stack stag_gc stag_exn stag_prim)
+ (names stag_heap stag_stack stag_gc stag_exn stag_prim stag_quote)
  (flags
   (-std=c11 -fPIC -Wall -Wextra -Werror -O2)))
 
 (alias
  (name all)
- (deps libstag_rt.a stag_rt.h))
+ (deps libstag_rt.a stag_rt.h stag_quote.h))

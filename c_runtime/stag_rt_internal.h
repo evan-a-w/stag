@@ -16,7 +16,8 @@
 #define STAG_MAX_SMALL_WORDS  1024U
 #define STAG_NUM_CLASSES      36U
 
-#define STAG_GC_ERR_BUF_SIZE  ((size_t)512U)
+#define STAG_GC_ERR_BUF_SIZE     ((size_t)512U)
+#define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << 40)
 
 /* Fatal internal runtime error (aborts process). */
 STAG_NORETURN void stag_rt_fatal(const char *fmt, ...);
@@ -186,6 +187,7 @@ struct stag_rt {
   stag_shadow_stack_t ss;
   stag_gc_state_t gc;
   stag_exn_state_t exn;
+  uint64_t next_quote_stamp;
   int argc;
   char **argv;
 };

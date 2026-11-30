@@ -31,6 +31,7 @@ module type S = sig
   type t
 
   val lit : Syntax.Lit.t -> t
+  val annot : Syntax.Annot.t -> t
   val type_expr : Syntax.Type_expr.t -> t
   val type_param : Syntax.Type_decl.Param.t Located.t -> t
   val type_decl : Syntax.Type_decl.t -> t

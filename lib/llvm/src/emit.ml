@@ -78,6 +78,9 @@ let reserved_extern_symbols =
      ; "stag_raise"
      ; "stag_exn_names"
      ; "stag_static_bytes"
+     ; "stag_quote_build"
+     ; "stag_quote_deserialize"
+     ; "stag_code_erase"
      ]
      @ noreturn_runtime_fns)
 ;;
@@ -379,7 +382,10 @@ module Make (B : Ir_builder_intf.S) = struct
               | Fn_addr _ | Static_addr _ -> ty_raw)
           in
           let ptr_tys =
-            List.init (Array.length ptr_words) ~f:(fun _ -> ty_raw)
+            Array.to_list ptr_words
+            |> List.map ~f:(function
+              | Core_ir.Static_data.Ptr_word.Null | Static_addr _ -> ty_raw
+              | Tag _ -> ty_i64)
           in
           let payload_tys = scalar_tys @ ptr_tys in
           let fields =
@@ -443,8 +449,9 @@ module Make (B : Ir_builder_intf.S) = struct
         let ptr_consts =
           Array.to_list ptr_words
           |> List.map ~f:(function
-            | None -> B.const_null b ty_raw
-            | Some sid -> static_raw_const sid)
+            | Core_ir.Static_data.Ptr_word.Null -> B.const_null b ty_raw
+            | Static_addr sid -> static_raw_const sid
+            | Tag n -> B.const_int b ty_i64 (Int64.of_int n))
         in
         let payload_consts = scalar_consts @ ptr_consts in
         let fields =

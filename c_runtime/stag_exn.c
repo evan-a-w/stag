@@ -38,6 +38,7 @@ stag_rt_t *stag_rt_create(void) {
   stag_stack_init_rt(rt);
   stag_gc_init_rt(rt);
   stag_exn_init_rt(rt);
+  rt->next_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
   rt->argc = 0;
   rt->argv = NULL;
   rt->initialized = true;
@@ -337,6 +338,30 @@ STAG_NORETURN void stag_reached_error(const char *loc) {
   }
   fflush(stderr);
   exit(2);
+}
+
+STAG_NORETURN void stag_rt_reached_error(stag_rt_t *rt, const char *loc) {
+  (void)rt;
+  stag_reached_error(loc);
+}
+
+STAG_NORETURN void stag_rt_runtime_error(stag_rt_t *rt,
+                                         const char *loc,
+                                         const char *msg) {
+  (void)rt;
+  fflush(stdout);
+  const char *text = (msg != NULL) ? msg : "runtime error";
+  if (loc != NULL && loc[0] != '\0') {
+    fprintf(stderr, "Fatal error: %s: %s\n", loc, text);
+  } else {
+    fprintf(stderr, "Fatal error: %s\n", text);
+  }
+  fflush(stderr);
+  exit(2);
+}
+
+STAG_NORETURN void stag_runtime_error(const char *loc, const char *msg) {
+  stag_rt_runtime_error(stag_rt_default(), loc, msg);
 }
 
 STAG_NORETURN void stag_exit(int64_t code) {

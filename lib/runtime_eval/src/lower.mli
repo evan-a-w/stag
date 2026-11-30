@@ -9,6 +9,7 @@ val create : unit -> t
 val runtime_types : t -> Runtime_types.t
 val add_type_decl : t -> name:string -> decl:Signature.Type_decl.t -> unit
 val add_ident_info : t -> ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
+val find_ident_info : t -> Typed.Ident.t -> Typed.Ident_info.t Or_error.t
 val add_scc : t -> Typed.Scc.t -> allocations:Typed.Allocation.t list -> unit
 
 val add_persistent

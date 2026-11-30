@@ -13,6 +13,8 @@ Core unit and stress tests for libstag_rt.a:
   static data: ok
   extra roots: ok
   shadow indexed access: ok
+  quote build & erase: ok
+  quote gc stress & finalizers: ok
   all c_runtime tests passed
 
 argv () returns program arguments excluding argv[0]:
@@ -108,4 +110,25 @@ Fatal runtime errors:
   [2]
   $ ./test_rt.exe --mode reached-error 2>&1
   Fatal error: reached unreachable code at bar.stag:20
+  [2]
+  $ ./test_rt.exe --mode runtime-error-loc 2>&1
+  Fatal error: foo.stag:42: custom failure
+  [2]
+  $ ./test_rt.exe --mode runtime-error-noloc 2>&1
+  Fatal error: bare failure
+  [2]
+  $ ./test_rt.exe --mode erase-reached-expr 2>&1
+  Fatal error: reached unreachable code at err.stag:1
+  [2]
+  $ ./test_rt.exe --mode erase-reached-pat 2>&1
+  Fatal error: reached unreachable code at err.stag:2
+  [2]
+  $ ./test_rt.exe --mode erase-unbound-local 2>&1
+  Fatal error: err.stag:3: Stag.Code.erase: the code embeds k, a local from outside it, which nothing names where the code is spliced
+  [2]
+  $ ./test_rt.exe --mode erase-inexpressible-intrinsic 2>&1
+  Fatal error: err.stag:4: Stag.Code.erase: ("intrinsics are named only in the prelude, which quotes none" (intrinsic raise))
+  [2]
+  $ ./test_rt.exe --mode erase-external 2>&1
+  Fatal error: err.stag:5: Stag.Code.erase: ("An external is not code" (symbol strlen))
   [2]

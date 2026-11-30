@@ -308,6 +308,7 @@ let compile_command =
            ~f:(fun () ->
              Core_ir.Lower.of_lower
                (Runtime_eval.lower rt)
+               ~state:(Runtime_eval.runtime_state rt)
                ~toplevels:(Driver.eval_order driver)
                ())
        in

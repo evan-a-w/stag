@@ -8,12 +8,20 @@ module Word : sig
   [@@deriving sexp_of, compare, equal]
 end
 
+module Ptr_word : sig
+  type t =
+    | Null
+    | Static_addr of Static_id.t
+    | Tag of int
+  [@@deriving sexp_of, compare, equal]
+end
+
 module Kind : sig
   type t =
     | Bytes of string
     | Scanned of
         { scalar_words : Word.t array
-        ; ptr_words : Static_id.t option array
+        ; ptr_words : Ptr_word.t array
         }
     | C_string of string
   [@@deriving sexp_of, compare, equal]

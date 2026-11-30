@@ -489,8 +489,10 @@ module Fn = struct
     { id : Fn_id.t
     ; name : string
     ; params : Slot.t array
+    ; param_tys : Mono_type.Mono_ty.t array
     ; frame : Frame_layout.t
     ; env_layout : Layout.t
+    ; env_fields : (Mono_type.Mono_ty.t * bool) array
     ; partials : Placement.t array
     ; body : Expr.t
     ; result_layout : Layout.t

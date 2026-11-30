@@ -219,7 +219,11 @@ uint64_t stag_rt_heap_live_blocks(const stag_rt_t *rt);
 bool stag_rt_heap_is_live(const stag_rt_t *rt, const void *block);
 void stag_rt_heap_iter(const stag_rt_t *rt, stag_block_visit_fn fn, void *userdata);
 
-/* Handle finalizer */
+/* Handle finalizer.
+ * Note: stag_rt_quote_build and stag_rt_quote_deserialize lazily install the
+ * built-in AST handle finalizer only when no custom handle_finalizer is set on
+ * [rt]; a single stag_rt_t instance should not mix custom handle finalizers
+ * with C quote handles. */
 void stag_rt_set_handle_finalizer(stag_rt_t *rt,
                                   stag_handle_finalizer_fn fn,
                                   void *userdata);
@@ -283,6 +287,29 @@ void *stag_rt_alloc_exn_string_len(stag_rt_t *rt,
                                    const char *msg,
                                    size_t len);
 void *stag_rt_string_alloc(stag_rt_t *rt, const char *bytes, size_t len);
+STAG_NORETURN void stag_rt_reached_error(stag_rt_t *rt, const char *loc);
+STAG_NORETURN void stag_rt_runtime_error(stag_rt_t *rt,
+                                         const char *loc,
+                                         const char *msg);
+
+/* Runtime Quotes, Splicing & Code Erasure (explicit-instance).
+ * stag_rt_quote_build and stag_rt_quote_deserialize install the built-in AST
+ * handle finalizer only when no custom handle_finalizer is set on [rt]; do not
+ * mix custom handle finalizers with C quote handles on the same stag_rt_t. */
+void *stag_rt_quote_build(stag_rt_t *rt,
+                          const void *tmpl_bytes, uint64_t tmpl_len,
+                          const void *static_ptrs,
+                          void *const *splices, uint64_t num_splices,
+                          int64_t level);
+void *stag_rt_quote_deserialize(stag_rt_t *rt,
+                                const void *tmpl_bytes, uint64_t tmpl_len,
+                                const void *static_ptrs);
+void stag_rt_code_erase(stag_rt_t *rt,
+                        void *code_handle,
+                        const void *layout_desc, uint64_t layout_desc_len,
+                        const void *layout_static_ptrs,
+                        const char *loc,
+                        void *dst_s, void **dst_p);
 
 /* =========================================================================
  * Default Global-Instance ABI (for compiled Stag binaries)
@@ -335,7 +362,21 @@ void *stag_exn_payload_ptr(const void *exn_block, size_t ptr_index);
 
 STAG_NORETURN void stag_match_failure(const char *loc);
 STAG_NORETURN void stag_reached_error(const char *loc);
+STAG_NORETURN void stag_runtime_error(const char *loc, const char *msg);
 STAG_NORETURN void stag_exit(int64_t code);
+
+/* Runtime Quotes, Splicing & Code Erasure (default global-instance) */
+void *stag_quote_build(const void *tmpl_bytes, uint64_t tmpl_len,
+                       const void *static_ptrs,
+                       void *const *splices, uint64_t num_splices,
+                       int64_t level);
+void *stag_quote_deserialize(const void *tmpl_bytes, uint64_t tmpl_len,
+                             const void *static_ptrs);
+void stag_code_erase(void *code_handle,
+                     const void *layout_desc, uint64_t layout_desc_len,
+                     const void *layout_static_ptrs,
+                     const char *loc,
+                     void *dst_s, void **dst_p);
 
 /* =========================================================================
  * Integer Primitives (64-bit signed, trap-free)

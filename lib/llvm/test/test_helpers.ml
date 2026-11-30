@@ -56,6 +56,7 @@ let lower_source_exn source =
       let prog =
         Core_ir.Lower.of_lower
           (Runtime_eval.lower rt)
+          ~state:(Runtime_eval.runtime_state rt)
           ~toplevels
           ~extra_exprs
           ()
