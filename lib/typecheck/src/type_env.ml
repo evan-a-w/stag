@@ -160,6 +160,9 @@ type t =
   (** Set by [create]: what a layout is depends on the types declared. *)
   ; link_layouts : Link_layout.t Int.Table.t
   (** Of [Link]s of type variables, by id. *)
+  ; mutable viewpoint : Module_scope.t option
+  (** Where types are seen from, if not where they are resolved: a sealed
+      module's abstract types are opaque outside it. *)
   }
 
 let create_tables
@@ -186,6 +189,7 @@ let create_tables
   ; references = Option.some_if record_references (Loc.Table.create ())
   ; layouts = Set_once.create ()
   ; link_layouts = Int.Table.create ()
+  ; viewpoint = None
   }
 ;;
 
@@ -1132,25 +1136,30 @@ and elaborate_con
     | Variant _ | Record _ | Abstract | Splice _ | Malformed _ ->
       Ok (Type.TCon (decl.name, args))
     | Alias body ->
-      let instances = Hashtbl.find_multi expansions decl.name in
-      (match
-         List.find instances ~f:(fun expansion ->
-           Expansion.same_args expansion args)
-       with
-       | Some expansion ->
-         if not expansion.expanded then expansion.reached_back <- true;
-         Ok (Type.TVar expansion.knot)
-       | None ->
-         if List.exists instances ~f:(fun expansion -> not expansion.expanded)
-         then error ~loc (Non_regular_recursive_alias decl.name)
-         else
-           expand t decl ~args ~expansions body
-           |> Result.map ~f:fst
-           |> Result.map_error ~f:(fun (error : Typecheck_error.t) ->
-             (* Only a [mut] argument gets a record assigned entries. *)
-             match error.kind with
-             | Unification_error (Assigned_in_record _) -> { error with loc }
-             | _ -> error))
+      if Module_scope.abstract_in_seal
+           (Option.value t.viewpoint ~default:module_)
+           decl.name
+      then Ok (Type.TCon (decl.name, args))
+      else (
+        let instances = Hashtbl.find_multi expansions decl.name in
+        match
+          List.find instances ~f:(fun expansion ->
+            Expansion.same_args expansion args)
+        with
+        | Some expansion ->
+          if not expansion.expanded then expansion.reached_back <- true;
+          Ok (Type.TVar expansion.knot)
+        | None ->
+          if List.exists instances ~f:(fun expansion -> not expansion.expanded)
+          then error ~loc (Non_regular_recursive_alias decl.name)
+          else
+            expand t decl ~args ~expansions body
+            |> Result.map ~f:fst
+            |> Result.map_error ~f:(fun (error : Typecheck_error.t) ->
+              (* Only a [mut] argument gets a record assigned entries. *)
+              match error.kind with
+              | Unification_error (Assigned_in_record _) -> { error with loc }
+              | _ -> error))
   in
   ty, syntax
 
@@ -2347,4 +2356,11 @@ let create
     };
   Set_once.set_exn t.layouts (Var_layout.create ~layout_of:(layout_of t));
   t
+;;
+
+let elaborate_viewed t module_ vars expr ~viewpoint =
+  t.viewpoint <- Some viewpoint;
+  Exn.protect
+    ~f:(fun () -> elaborate t module_ vars expr ~splices:false)
+    ~finally:(fun () -> t.viewpoint <- None)
 ;;

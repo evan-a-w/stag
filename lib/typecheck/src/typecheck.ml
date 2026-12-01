@@ -134,7 +134,34 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
   | Some (_, Unbound) | None ->
     (match%bind.Result Module_scope.find_value scope.module_ path ~loc with
      | Toplevel name ->
-       toplevel_type t scope ~at (Program_env.toplevel scope.program name) ~loc
+       let%bind.Result ty, var_ref =
+         toplevel_type
+           t
+           scope
+           ~at
+           (Program_env.toplevel scope.program name)
+           ~loc
+       in
+       (match
+          Option.bind
+            (Module_scope.crossed_seal scope.module_ name)
+            ~f:(fun seal ->
+              Option.map (Module_scope.sig_val seal) ~f:(fun (_, ty) ->
+                seal, ty))
+        with
+        | None -> Ok (ty, var_ref)
+        | Some (seal, sig_ty) ->
+          let%map.Result sig_ty, (_ : Syntax.Type_expr.t) =
+            Type_env.elaborate_viewed
+              scope.program.type_env
+              seal.module_
+              (Type_env.Annotation_vars.create
+                 scope.program.type_env
+                 ~rank:scope.rank)
+              sig_ty
+              ~viewpoint:scope.module_
+          in
+          sig_ty, var_ref)
      | Prim prim -> Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim)
      | Intrinsic intrinsic ->
        Ok
@@ -1618,9 +1645,17 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   let assignable : Typed.Var_ref.t -> _ = function
     | (Bound binder | Persistent binder) as var_ref ->
       let (Local ident | Toplevel ident) = binder in
-      if Program_env.is_mutable scope.program ident
-      then Ok var_ref
-      else error ~loc (Assign_to_immutable name)
+      let sealed =
+        Option.bind
+          (Module_scope.crossed_seal scope.module_ ident.name)
+          ~f:Module_scope.sig_val
+      in
+      (match sealed with
+       | Some (false, _) -> error ~loc (Signature_immutable name)
+       | Some (true, _) | None ->
+         if Program_env.is_mutable scope.program ident
+         then Ok var_ref
+         else error ~loc (Assign_to_immutable name))
     | Free free_name as var_ref ->
       (match scope.quote with
        | None -> error ~loc (Assign_to_immutable name)
@@ -3156,6 +3191,20 @@ let generate t (program : Program_env.t) splice
 ;;
 
 (* Declares the types and toplevels of declarations as they are added. *)
+let sig_supported (program : Program_env.t) module_ (mty : Syntax.Module_type.t)
+  =
+  match Module_scope.sig_items mty module_ with
+  | Some items
+    when List.for_all items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+           match item.txt with
+           | Type _ | Val _ -> true
+           | Exception _ | Module _ | Module_type _ | Include _ -> false) -> ()
+  | Some _ | None ->
+    Program_env.report
+      program
+      (Typecheck_error.create ~loc:mty.loc Signatures_unsupported)
+;;
+
 let declare
   (program : Program_env.t)
   ~in_prelude
@@ -3311,10 +3360,8 @@ let declare
     in
     add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
-  | (Sealed_module _ | Module_type _), _ ->
-    Program_env.report
-      program
-      (Typecheck_error.create ~loc:toplevel.loc Signatures_unsupported)
+  | (Sealed_module (_, mty, _) | Module_type (_, mty)), _ ->
+    sig_supported program module_ mty
   | External { name; ty; symbol }, _ ->
     (match Hashtbl.find program.exports symbol.txt with
      | Some other_loc ->
@@ -3356,8 +3403,126 @@ end
 (* Checks the declarations of [module_] and its modules not yet checked on
    demand, depth first in order, returning the expect tests and benches to check
    after. *)
+let rec ty_vars (ty : Type.ty) =
+  match Type.canonical_ty ty with
+  | TVar var -> [ var ]
+  | TCon (_, args) ->
+    List.concat_map args ~f:(function
+      | ATy ty -> ty_vars ty
+      | ARow _ | AMode _ -> [])
+  | TArrow (arg, res, _) -> ty_vars arg @ ty_vars res
+  | TTuple tys -> List.concat_map tys ~f:ty_vars
+  | TCode { inner; _ } -> ty_vars inner
+  | TRecord _ | TVariant _ -> []
+;;
+
+let match_value t (program : Program_env.t) module_ ~name ~ty ~loc =
+  let scope = toplevel_scope t program module_ ~level:0 ~in_expect_test:false in
+  let at = Mode_rules.Expected.fresh (Scope.modes scope) in
+  let got = Scope.fresh_ty t scope in
+  let expr : Syntax.Expr.t =
+    Located.create
+      ~loc
+      (Syntax.Expr.Var
+         (Path (Syntax.Path.of_list_exn [ name ]), { ty = Some ty; mode = None }))
+  in
+  let (_ : Typed.Expr.t) =
+    checking_code t scope (fun () ->
+      check_expr t scope ~at ~expr:(Source.Expr.Syntax expr) ~ty:got)
+  in
+  let got_string = Type.to_string_hum got in
+  match
+    Type_env.elaborate
+      program.type_env
+      module_
+      (Type_env.Annotation_vars.create program.type_env ~rank:scope.rank)
+      ty
+      ~splices:false
+  with
+  | Error _ -> ()
+  | Ok (expected, _) ->
+    let vars = ty_vars expected in
+    let general =
+      Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
+      &&
+      let vars = List.map vars ~f:(fun var -> Type.canonical_ty (TVar var)) in
+      List.for_all vars ~f:(function
+        | TVar { state = Unbound _; _ } -> true
+        | _ -> false)
+      && not
+           (List.contains_dup vars ~compare:(fun a b ->
+              if Type.same_ty a b then 0 else 1))
+    in
+    if not general
+    then
+      Program_env.report
+        program
+        (Typecheck_error.create
+           ~loc
+           (Signature_value_mismatch
+              { name
+              ; got = got_string
+              ; expected = Stag_syntax.Printer.type_expr ty
+              }))
+;;
+
+(* Checks the sealed module [name] of [module_], of body [toplevels], against
+   its signature. *)
+let match_seal t (program : Program_env.t) module_ ~name ~toplevels =
+  let sealed = Module_scope.enter module_ name in
+  let defined_type type_name =
+    List.find_map toplevels ~f:(fun (toplevel : Syntax.Toplevel.t) ->
+      match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+      | Type decl when String.equal decl.name.txt type_name -> Some decl
+      | _ -> None)
+  in
+  let missing ~kind (item_name : Syntax.Name.t) =
+    Program_env.report
+      program
+      (Typecheck_error.create
+         ~loc:item_name.loc
+         (Signature_missing { kind; name = item_name.txt }))
+  in
+  List.iter
+    (Option.value (Module_scope.sealed_items sealed) ~default:[])
+    ~f:(fun (item : Syntax.Module_type.Item.t) ->
+      match item.txt with
+      | Val { name = item_name; mut_; ty } ->
+        let canonical = Module_scope.canonical_name sealed item_name.txt in
+        (match Program_env.find_toplevel program canonical with
+         | None -> missing ~kind:"value" item_name
+         | Some toplevel ->
+           if mut_ && not (Program_env.is_mutable program toplevel.ident)
+           then
+             Program_env.report
+               program
+               (Typecheck_error.create
+                  ~loc:item.loc
+                  (Assign_to_immutable item_name.txt))
+           else
+             match_value t program sealed ~name:item_name.txt ~ty ~loc:item.loc)
+      | Type decl ->
+        (match defined_type decl.name.txt with
+         | None -> missing ~kind:"type" decl.name
+         | Some defined ->
+           let matches =
+             match decl.kind with
+             | Abstract -> List.length decl.params = List.length defined.params
+             | _ -> [%equal: Syntax.Type_decl.t] decl defined
+           in
+           if not matches
+           then
+             Program_env.report
+               program
+               (Typecheck_error.create
+                  ~loc:item.loc
+                  (Signature_type_mismatch decl.name.txt)))
+      | Exception _ | Module _ | Module_type _ | Include _ -> ())
+;;
+
 let check_declarations t (program : Program_env.t) module_ =
   let deferred = Queue.create () in
+  let seals = Queue.create () in
   let report_if_error = function
     | Ok _ -> ()
     | Error error -> Program_env.report program error
@@ -3402,13 +3567,16 @@ let check_declarations t (program : Program_env.t) module_ =
       | Expect_test { name; body } -> defer (Deferred.Expect_test (name, body))
       | Bench { name; param; body } ->
         defer (Deferred.Bench (name, param, body))
+      | Sealed_module (name, _, toplevels) ->
+        Queue.enqueue seals (module_, name.txt, toplevels)
       | Module _
-      | Sealed_module _
       | Module_type _
       | Module_splice _
       | Include _
       | Attributed _
       | Attribute _ -> ());
+  Queue.iter seals ~f:(fun (module_, name, toplevels) ->
+    match_seal t program module_ ~name ~toplevels);
   Queue.to_list deferred
 ;;
 
@@ -3436,6 +3604,7 @@ let rec items (program_env : Program_env.t) module_ =
         |> Option.map ~f:(fun (toplevel : Toplevel_binding.t) ->
           Typed.Program.Item.Toplevel toplevel.ident)
       | Module ({ txt = name; loc = _ }, _)
+      | Sealed_module ({ txt = name; loc = _ }, _, _)
       | Module_splice ({ txt = name; loc = _ }, _, _) ->
         Some
           (Module (name, items program_env (Module_scope.enter module_ name)))
@@ -3447,7 +3616,6 @@ let rec items (program_env : Program_env.t) module_ =
       | Include _
       | Attributed _
       | Attribute _
-      | Sealed_module _
       | Module_type _ -> None)
 ;;
 
@@ -3499,7 +3667,6 @@ let rec signature (program_env : Program_env.t) module_ ~complete =
       | Include _
       | Attributed _
       | Attribute _
-      | Sealed_module _
       | Module_type _ -> None
       | Let ({ txt = name; loc = _ }, _, _, _)
       | Let_nonrec ({ txt = name; loc = _ }, _, _, _)
@@ -3547,6 +3714,7 @@ let rec signature (program_env : Program_env.t) module_ ~complete =
          | Error error ->
            missing "exception" [%sexp (error : Typecheck_error.t)])
       | Module ({ txt = name; loc = _ }, _)
+      | Sealed_module ({ txt = name; loc = _ }, _, _)
       | Module_splice ({ txt = name; loc = _ }, _, _) ->
         Some
           (Module

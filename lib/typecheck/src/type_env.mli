@@ -236,3 +236,13 @@ val ensure_types : t -> Type.ty -> unit
 (** As [ensure_types] for every type in [expr], its sub-expressions and match
     patterns. *)
 val ensure_expr_types : t -> Typed.Expr.t -> unit
+
+(** As [elaborate] without splices, resolved at [module_] but seen from
+    [viewpoint]: abstract types of sealed modules it is outside of are opaque. *)
+val elaborate_viewed
+  :  t
+  -> Module_scope.t
+  -> Annotation_vars.t
+  -> Syntax.Type_expr.t
+  -> viewpoint:Module_scope.t
+  -> (Type.ty * Syntax.Type_expr.t, Typecheck_error.t) Result.t

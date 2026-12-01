@@ -88,6 +88,17 @@ module Kind : sig
     | Non_regular_recursive_alias of string
     | Duplicate_module of string
     | Signatures_unsupported
+    | Signature_missing of
+        { kind : string
+        ; name : string
+        }
+    | Signature_value_mismatch of
+        { name : string
+        ; got : string
+        ; expected : string
+        }
+    | Signature_type_mismatch of string
+    | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)
     | Duplicate_type of string
     | Duplicate_type_parameter of

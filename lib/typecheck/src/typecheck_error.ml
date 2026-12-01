@@ -74,6 +74,17 @@ module Kind = struct
     | Non_regular_recursive_alias of string
     | Duplicate_module of string
     | Signatures_unsupported
+    | Signature_missing of
+        { kind : string
+        ; name : string
+        }
+    | Signature_value_mismatch of
+        { name : string
+        ; got : string
+        ; expected : string
+        }
+    | Signature_type_mismatch of string
+    | Signature_immutable of string
     | Duplicate_type of string
     | Duplicate_type_parameter of
         { type_name : string
@@ -583,6 +594,25 @@ let rec kind_message (kind : Kind.t) ~show_type =
     sprintf "The module %s is defined more than once" name
   | Signatures_unsupported ->
     "Module types and signatures are not yet supported by the type checker"
+  | Signature_missing { kind; name } ->
+    sprintf "The %s %s of the signature is not defined by the module" kind name
+  | Signature_value_mismatch { name; got; expected } ->
+    sprintf
+      "The value %s has type %s, which is not as general as the type %s of the \
+       signature"
+      name
+      got
+      expected
+  | Signature_type_mismatch name ->
+    sprintf
+      "The type %s does not match its declaration in the signature: its \
+       definition must be written the same"
+      name
+  | Signature_immutable name ->
+    sprintf
+      "The variable %s is not mutable outside its module: its signature has \
+       [val], not [val mut]"
+      name
   | Duplicate_type name ->
     sprintf "The type %s is defined more than once in this module" name
   | Duplicate_type_parameter { type_name; param } ->

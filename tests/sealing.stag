@@ -1,0 +1,27 @@
+module type Counter = sig
+  type t
+  val zero : t
+  val incr : t -> t
+  val get : t -> int
+  val mut total : int
+end
+
+module C : Counter = struct
+  type t = int
+
+  let mut total = 0
+  let zero = 0
+
+  let incr t =
+    total <- Int.add total 1;
+    Int.add t 1
+
+  let get t = t
+end
+
+let%expect_test "sealed module" =
+  let c = C.incr (C.incr C.zero) in
+  print_int (C.get c);
+  C.total <- Int.add C.total 10;
+  print_int C.total;
+  [%expect {| 212 |}]

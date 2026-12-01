@@ -1011,6 +1011,118 @@ end
 
 (* What [path] refers to in the program from [t], and the innermost include
    looked past to find its first name. *)
+(* The items of [mty], written at [scope]; [None] if it uses what isn't
+   supported yet. *)
+let rec sig_items (mty : Module_type.t) (scope : t) =
+  match mty.txt with
+  | Sig items -> Some items
+  | With _ -> None
+  | Path path ->
+    (match path with
+     | Path names ->
+       (match (names :> string list) with
+        | [ name ] ->
+          (match find_scope scope (Member Module_type, name) with
+           | Ok { scope = Some found; _ } ->
+             Option.bind
+               (Hashtbl.find found.module_.module_types name)
+               ~f:(fun (mty, scope) -> sig_items mty scope)
+           | Ok { scope = None; _ } | Error _ -> None)
+        | _ -> None)
+     | Root _ | Resolved _ -> None)
+;;
+
+module Seal = struct
+  type nonrec t =
+    { module_ : t
+    ; items : Module_type.Item.t list
+    ; rest : string list
+    }
+end
+
+let sealed_items (t : t) =
+  Option.bind t.module_.seal ~f:(fun (mty, scope) -> sig_items mty scope)
+;;
+
+let crossed_seal t name =
+  let viewpoint = t.module_.path in
+  let root = (root t).module_ in
+  let rec go (module_ : module_) names =
+    match names with
+    | [] | [ _ ] -> None
+    | head :: rest ->
+      Option.bind (Hashtbl.find module_.modules head) ~f:(fun sub ->
+        match sub.seal with
+        | Some (mty, scope)
+          when not
+                 (List.is_prefix viewpoint ~prefix:sub.path ~equal:String.equal)
+          ->
+          Some
+            { Seal.module_ = at_end sub
+            ; items = Option.value (sig_items mty scope) ~default:[]
+            ; rest
+            }
+        | Some _ | None -> go sub rest)
+  in
+  let names = String.split name ~on:'.' in
+  if List.is_prefix names ~prefix:root.path ~equal:String.equal
+  then go root (List.drop names (List.length root.path))
+  else None
+;;
+
+let sig_val (seal : Seal.t) =
+  match seal.rest with
+  | [ name ] ->
+    List.find_map seal.items ~f:(fun item ->
+      match item.txt with
+      | Val { name = name'; mut_; ty } when String.equal name'.txt name ->
+        Some (mut_, ty)
+      | _ -> None)
+  | _ -> None
+;;
+
+let sig_type (seal : Seal.t) name =
+  List.find_map seal.items ~f:(fun item ->
+    match item.txt with
+    | Type decl when String.equal decl.name.txt name -> Some decl
+    | _ -> None)
+;;
+
+let exposes (seal : Seal.t) (namespace : Namespace.t) =
+  match seal.rest with
+  | [ name ] ->
+    (match namespace with
+     | Value -> Option.is_some (sig_val seal)
+     | Type -> Option.is_some (sig_type seal name)
+     | Module_type -> false
+     | Constructor | Field ->
+       List.exists seal.items ~f:(fun item ->
+         match item.txt with
+         | Type { kind = Variant constructors; _ } ->
+           (match namespace with
+            | Constructor ->
+              List.exists constructors ~f:(fun ((c : Name.t), _) ->
+                String.equal c.txt name)
+            | _ -> false)
+         | Type { kind = Record fields; _ } ->
+           (match namespace with
+            | Field ->
+              List.exists fields ~f:(fun ((f : Name.t), _) ->
+                String.equal f.txt name)
+            | _ -> false)
+         | _ -> false))
+  | _ -> false
+;;
+
+let abstract_in_seal t name =
+  match crossed_seal t name with
+  | Some ({ rest = [ type_name ]; _ } as seal) ->
+    (match sig_type seal type_name with
+     | Some { kind = Abstract; _ } -> true
+     | _ -> false)
+  | Some _ | None -> false
+;;
+
 let find_path ?generated t namespace (path : Decl_path.t) ~loc ~unbound =
   let t, names = start t path in
   match (names :> string list) with
@@ -1036,7 +1148,7 @@ let find_path ?generated t namespace (path : Decl_path.t) ~loc ~unbound =
         | Unbound -> Error (Typecheck_error.create ~loc (unbound path))
         | Absent ->
           let%bind.Result module_ = open_module found.module_ head ~path ~loc in
-          let%map.Result name =
+          let%bind.Result name =
             find_member
               ?generated
               module_
@@ -1051,7 +1163,10 @@ let find_path ?generated t namespace (path : Decl_path.t) ~loc ~unbound =
               ~hint:
                 (with_prelude_hint found ~head ~rest:(member :: rest) namespace)
           in
-          Resolved.Found name, blocked))
+          (match crossed_seal t name with
+           | Some seal when not (exposes seal namespace) ->
+             Error (Typecheck_error.create ~loc (unbound path))
+           | Some _ | None -> Ok (Resolved.Found name, blocked))))
 ;;
 
 (* The error for [path], whose first name is not found from [t] past [blocked]. *)
@@ -1354,8 +1469,8 @@ let resolve_in_expansion
       List.fold modules ~init:toplevels ~f:(fun toplevels name ->
         List.find_map_exn toplevels ~f:(fun (toplevel : Toplevel.t) ->
           match toplevel.txt with
-          | Module (name', toplevels) when String.equal name'.txt name ->
-            Some toplevels
+          | (Module (name', toplevels) | Sealed_module (name', _, toplevels))
+            when String.equal name'.txt name -> Some toplevels
           | _ -> None))
     in
     let rec within depth =

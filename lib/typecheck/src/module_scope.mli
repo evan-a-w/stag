@@ -206,3 +206,31 @@ val path_from_splice
     it in [namespace], only one outside the module: the scope of the definition
     of a [let nonrec] or [type nonrec]. Paths through the module still do. *)
 val without : t -> Namespace.t -> string -> t
+
+(** The items of a module type written at a scope; [None] if it uses what isn't
+    supported yet. *)
+val sig_items
+  :  Syntax.Module_type.t
+  -> t
+  -> Syntax.Module_type.Item.t list option
+
+(** The signature of a sealed module, by its scope at its end. *)
+val sealed_items : t -> Syntax.Module_type.Item.t list option
+
+module Seal : sig
+  type nonrec t =
+    { module_ : t (** The sealed module, at its end. *)
+    ; items : Syntax.Module_type.Item.t list
+    ; rest : string list (** The name within it. *)
+    }
+end
+
+(** The outermost sealed module containing the canonical [name] that does not
+    enclose [t], which [t] sees [name] through. *)
+val crossed_seal : t -> string -> Seal.t option
+
+val sig_val : Seal.t -> (bool * Syntax.Type_expr.t) option
+val exposes : Seal.t -> Namespace.t -> bool
+
+(** Whether the type of canonical [name] is abstract as seen from [t]. *)
+val abstract_in_seal : t -> string -> bool
