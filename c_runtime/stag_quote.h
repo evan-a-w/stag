@@ -143,7 +143,10 @@ typedef enum stag_expr_tag {
   STAG_EXPR_EXTERNAL      = 30, /* string symbol */
   STAG_EXPR_TYPE          = 31, /* u32 type_expr_ptr_idx */
   STAG_EXPR_ERROR         = 32, /* u32 count, expr[count] */
-  STAG_EXPR_ADDR          = 33  /* expr place */
+  STAG_EXPR_ADDR          = 33, /* expr place */
+  STAG_EXPR_OFFSET        = 34, /* u32 count, { u8 kind, kind 0: u32 field_ref_ptr_idx,
+                                   kind 1: string label }[count] */
+  STAG_EXPR_AT_OFFSET     = 35  /* expr place, expr offset */
 } stag_expr_tag_t;
 
 /* =========================================================================
@@ -227,6 +230,11 @@ typedef enum stag_lift_lit_case {
   STAG_LIFT_LIT_UNIT   = 4
 } stag_lift_lit_case_t;
 
+typedef enum stag_lift_offset_step_case {
+  STAG_LIFT_OFFSET_STEP_FIELD      = 0,
+  STAG_LIFT_OFFSET_STEP_POLY_FIELD = 1
+} stag_lift_offset_step_case_t;
+
 typedef enum stag_lift_pat_rest_case {
   STAG_LIFT_PAT_REST_CLOSED = 0,
   STAG_LIFT_PAT_REST_OPEN   = 1,
@@ -287,7 +295,9 @@ typedef enum stag_lift_expr_case {
   STAG_LIFT_EXPR_ANNOTATED     = 35,
   STAG_LIFT_EXPR_FORGET        = 36,
   STAG_LIFT_EXPR_ATTRIBUTED    = 37,
-  STAG_LIFT_EXPR_ADDR          = 38
+  STAG_LIFT_EXPR_ADDR          = 38,
+  STAG_LIFT_EXPR_OFFSET        = 39,
+  STAG_LIFT_EXPR_AT_OFFSET     = 40
 } stag_lift_expr_case_t;
 
 /* Diagnostic helper (for unit tests): total live refcounted C AST nodes. */

@@ -295,7 +295,7 @@ struct stag_ast {
     struct {
       stag_ast_t *a;
       stag_ast_t *b;
-    } bin; /* APP, SEQ, INDEX, STORE */
+    } bin; /* APP, SEQ, INDEX, STORE, AT_OFFSET */
     struct {
       stag_ast_t *a;
       stag_ast_t *b;
@@ -397,6 +397,12 @@ struct stag_ast {
       stag_str_t tag;
       stag_ast_t *arg; /* NULL if None */
     } poly_variant;
+    struct {
+      uint8_t *kinds; /* stag_lift_offset_step_case_t */
+      void **field_refs; /* for STAG_LIFT_OFFSET_STEP_FIELD */
+      stag_str_t *labels; /* for STAG_LIFT_OFFSET_STEP_POLY_FIELD */
+      uint32_t count;
+    } offset;
     stag_str_t str; /* EXPECT, EXTERNAL */
     void *type_expr_ptr; /* TYPE */
   } u;
@@ -632,6 +638,7 @@ static void stag_ast_unref(stag_ast_t *ast) {
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
+    case STAG_EXPR_AT_OFFSET:
       stag_ast_unref(ast->u.bin.a);
       stag_ast_unref(ast->u.bin.b);
       break;
@@ -767,6 +774,14 @@ static void stag_ast_unref(stag_ast_t *ast) {
     case STAG_EXPR_POLY_VARIANT:
       str_free(&ast->u.poly_variant.tag);
       stag_ast_unref(ast->u.poly_variant.arg);
+      break;
+    case STAG_EXPR_OFFSET:
+      for (uint32_t i = 0; i < ast->u.offset.count; i++) {
+        str_free(&ast->u.offset.labels[i]);
+      }
+      free(ast->u.offset.kinds);
+      free(ast->u.offset.field_refs);
+      free(ast->u.offset.labels);
       break;
     case STAG_EXPR_EXPECT:
     case STAG_EXPR_EXTERNAL:
@@ -1800,6 +1815,7 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
+    case STAG_EXPR_AT_OFFSET:
       out->u.bin.a = inst_expr(ctx, depth, e->u.bin.a);
       out->u.bin.b = inst_expr(ctx, depth, e->u.bin.b);
       break;
@@ -2053,6 +2069,19 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
         out->u.poly_variant.arg = inst_expr(ctx, depth, e->u.poly_variant.arg);
       }
       break;
+    case STAG_EXPR_OFFSET: {
+      uint32_t n = e->u.offset.count;
+      out->u.offset.count = n;
+      out->u.offset.kinds = (uint8_t *)xcalloc(n, sizeof(uint8_t));
+      out->u.offset.field_refs = (void **)xcalloc(n, sizeof(void *));
+      out->u.offset.labels = (stag_str_t *)xcalloc(n, sizeof(stag_str_t));
+      for (uint32_t i = 0; i < n; i++) {
+        out->u.offset.kinds[i] = e->u.offset.kinds[i];
+        out->u.offset.field_refs[i] = e->u.offset.field_refs[i];
+        out->u.offset.labels[i] = str_clone(e->u.offset.labels[i]);
+      }
+      break;
+    }
     case STAG_EXPR_EXPECT:
     case STAG_EXPR_EXTERNAL:
       out->u.str = str_clone(e->u.str);
@@ -2288,6 +2317,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
+    case STAG_EXPR_AT_OFFSET:
       node->u.bin.a = parse_expr(ctx, depth);
       node->u.bin.b = parse_expr(ctx, depth);
       break;
@@ -2509,6 +2539,32 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       uint8_t has_arg = bin_u8(&ctx->r, where);
       if (has_arg != 0U) {
         node->u.poly_variant.arg = parse_expr(ctx, depth);
+      }
+      break;
+    }
+    case STAG_EXPR_OFFSET: {
+      uint32_t n = bin_count(&ctx->r, where);
+      if (n == 0U) {
+        stag_rt_fatal("%s: empty offset", where);
+      }
+      node->u.offset.count = n;
+      node->u.offset.kinds = (uint8_t *)xcalloc(n, sizeof(uint8_t));
+      node->u.offset.field_refs = (void **)xcalloc(n, sizeof(void *));
+      node->u.offset.labels = (stag_str_t *)xcalloc(n, sizeof(stag_str_t));
+      for (uint32_t i = 0; i < n; i++) {
+        uint8_t kind = bin_u8(&ctx->r, where);
+        node->u.offset.kinds[i] = kind;
+        switch (kind) {
+          case STAG_LIFT_OFFSET_STEP_FIELD:
+            node->u.offset.field_refs[i] = bin_static_ptr(&ctx->r, where);
+            break;
+          case STAG_LIFT_OFFSET_STEP_POLY_FIELD:
+            node->u.offset.labels[i] = bin_str(&ctx->r, where);
+            break;
+          default:
+            stag_rt_fatal("%s: invalid offset step kind %u", where,
+                          (unsigned)kind);
+        }
       }
       break;
     }
@@ -3503,11 +3559,13 @@ static uses_t erase_analyze(erase_ctx_t *ctx, const stag_ast_t *e) {
     case STAG_EXPR_EXPECT:
     case STAG_EXPR_EXTERNAL:
     case STAG_EXPR_TYPE:
+    case STAG_EXPR_OFFSET:
       break;
     case STAG_EXPR_APP:
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
-    case STAG_EXPR_STORE: {
+    case STAG_EXPR_STORE:
+    case STAG_EXPR_AT_OFFSET: {
       uses_t ua = erase_analyze(ctx, e->u.bin.a);
       uses_union_into(&acc, &ua);
       uses_free(&ua);
@@ -4193,6 +4251,19 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
       return lift_var1(STAG_LIFT_EXPR_STORE, lift_ptr(lift_prod2(a, b)));
     }
 
+    case STAG_EXPR_AT_OFFSET: {
+      lift_node_t *a = erase_expr(ctx, e->u.bin.a);
+      if (a == NULL) {
+        return NULL;
+      }
+      lift_node_t *b = erase_expr(ctx, e->u.bin.b);
+      if (b == NULL) {
+        lift_node_free(a);
+        return NULL;
+      }
+      return lift_var1(STAG_LIFT_EXPR_AT_OFFSET, lift_ptr(lift_prod2(a, b)));
+    }
+
     case STAG_EXPR_SEQ: {
       lift_node_t *a = erase_expr(ctx, e->u.bin.a);
       if (a == NULL) {
@@ -4676,6 +4747,22 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
       return lift_var1(STAG_LIFT_EXPR_POLY_VARIANT,
                        lift_ptr(lift_prod2(lift_str(e->u.poly_variant.tag),
                                            arg_opt)));
+    }
+
+    case STAG_EXPR_OFFSET: {
+      uint32_t n = e->u.offset.count;
+      lift_node_t **steps = (lift_node_t **)xcalloc(n, sizeof(lift_node_t *));
+      for (uint32_t i = 0; i < n; i++) {
+        steps[i] =
+            e->u.offset.kinds[i] == STAG_LIFT_OFFSET_STEP_FIELD
+                ? lift_var1(STAG_LIFT_OFFSET_STEP_FIELD,
+                            lift_path_ref(e->u.offset.field_refs[i]))
+                : lift_var1(STAG_LIFT_OFFSET_STEP_POLY_FIELD,
+                            lift_str(e->u.offset.labels[i]));
+      }
+      lift_node_t *list = lift_list_from_array(steps, n);
+      free(steps);
+      return lift_var1(STAG_LIFT_EXPR_OFFSET, list);
     }
 
     case STAG_EXPR_EXPECT:

@@ -597,6 +597,26 @@ let show_expr e =
      | (a, b) ->
        String.append "Seq("
          (String.append (show_expr a) (String.append "," (String.append (show_expr b) ")"))))
+  | Stag.Expr.Deref ptr -> String.append "Deref(" (String.append (show_expr ptr.*) ")")
+  | Stag.Expr.Addr ptr -> String.append "Addr(" (String.append (show_expr ptr.*) ")")
+  | Stag.Expr.Store ptr ->
+    (match ptr.* with
+     | (a, b) ->
+       String.append "Store("
+         (String.append (show_expr a) (String.append "," (String.append (show_expr b) ")"))))
+  | Stag.Expr.Offset steps ->
+    String.append "Offset("
+      (String.append
+         (join_list "," (fun step ->
+            match step with
+            | Stag.Offset_step.Field f -> show_path Stag.Field_ref.name f
+            | Stag.Offset_step.Poly_field l -> String.append "`" l) steps)
+         ")")
+  | Stag.Expr.At_offset ptr ->
+    (match ptr.* with
+     | (a, b) ->
+       String.append "At_offset("
+         (String.append (show_expr a) (String.append "," (String.append (show_expr b) ")"))))
   | _ -> "OtherExpr"
 |}
 ;;
@@ -650,6 +670,74 @@ let _ =
         \nmulti_sub: Fun([a,b],Let(y[]=App(App(Var(Ref(mul)),Var(Name(b))),Int(2));App(App(Var(Ref(add)),Var(Name(a))),Var(Name(y)))))\
         \nimplicit: Fun([x],App(App(Var(Ref(add)),Var(Name(x))),Int(10)))\
         \nspower3: App(App(Var(Ref(mul)),Int(2)),App(App(Var(Ref(mul)),Int(2)),App(App(Var(Ref(mul)),Int(2)),Int(1))))\
+        \n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: offsets in runtime quotes" =
+  let source =
+    stag_ast_printer
+    ^ {|
+let show_code label c =
+  print_string label;
+  print_string ": ";
+  print_endline (show_expr (Stag.Code.erase c))
+
+type t = { a : int; b : int }
+type u = { n : int; t : t }
+type h = { o : offset[t, int] }
+
+let b_offset = (.b)
+
+let persisted =
+  .~(let o = Offset.compose (.t) (.b) in
+     .< fun (p : ptr[u]) -> p.*.@o <- 5 >.)
+
+let persisted_pair =
+  .~(let h = { o = (.a) } in
+     let both = ((.b), Box.make (.a)) in
+     .< fun (p : ptr[t]) ->
+       match both with
+       | (b, a) -> Int.add p.*.@(h.o) (Int.add p.*.@b (p.*.@(a.*))) >.)
+
+let _ =
+  show_code "literal" .< (.b) >.;
+  show_code "poly" .< (.`x.b) >.;
+  show_code "read" .< fun (p : ptr[t]) -> p.*.@(.b) >.;
+  show_code "store" .< fun (p : ptr[t]) -> p.*.@(.b) <- 1 >.;
+  show_code "addr" .< fun (p : ptr[t]) -> &p.*.@(.b) >.;
+  show_code "ptr_at" .< fun (p : ptr[t]) -> Ptr.at p (.a) >.;
+  show_code "toplevel" .< fun (p : ptr[t]) -> p.*.@b_offset >.;
+  let q = Ptr.make { n = 0; t = { a = 1; b = 2 } } in
+  persisted q;
+  print_int q.*.t.b;
+  print_string " ";
+  print_int (persisted_pair (Ptr.make { a = 1; b = 2 }));
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "literal: Offset(Ref(b))\
+        \npoly: Offset(`x,Ref(b))\
+        \nread: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Offset(Ref(b))))))\
+        \nstore: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Store(Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Offset(Ref(b))))),Int(1)))\
+        \naddr: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Addr(Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Offset(Ref(b)))))))\
+        \nptr_at: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],App(App(Var(Ref(at)),Var(Name(p))),Offset(Ref(a))))\
+        \ntoplevel: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Var(Ref(b_offset))))))\
+        \n5 4\
         \n")
        (stderr ""))))
     |}]

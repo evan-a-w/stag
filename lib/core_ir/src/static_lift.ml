@@ -829,11 +829,34 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
     | Addr inner ->
       Bin_writer.write_u8 w 33;
       emit_expr ~depth inner
-    | Offset_base | Offset _ | At_offset _ ->
+    | Offset path ->
+      let rec steps (e : Typed.Expr.t) acc =
+        match e.desc with
+        | Field (inner, field) -> steps inner (`Field field :: acc)
+        | Poly_field (inner, label) -> steps inner (`Poly_field label :: acc)
+        | _ -> acc
+      in
+      let steps = steps path [] in
+      Bin_writer.write_u8 w 34;
+      Bin_writer.write_u32 w (List.length steps);
+      List.iter steps ~f:(function
+        | `Field field ->
+          Bin_writer.write_u8 w 0;
+          emit_ref Field (Typed.Field_ref.name field)
+        | `Poly_field label ->
+          Bin_writer.write_u8 w 1;
+          Bin_writer.write_string w label);
+      Ok ()
+    | Offset_base ->
       Or_error.error_s
-        [%message
-          "An offset in a quote is not yet supported in compiled code"
-            ~loc:(e.loc : Loc.t)]
+        [%message "Static_lift: a bare offset base" ~loc:(e.loc : Loc.t)]
+    | At_offset (pointer, offset) ->
+      (* As [Erase]: [&pointer.*.@offset]. *)
+      Bin_writer.write_u8 w 33;
+      Bin_writer.write_u8 w 35;
+      Bin_writer.write_u8 w 16;
+      let%bind () = emit_expr ~depth pointer in
+      emit_expr ~depth offset
     | Construct (ctor, es) ->
       Bin_writer.write_u8 w 17;
       emit_ref Constructor ctor.name;
@@ -965,6 +988,7 @@ let expected_prelude_constructors =
     ; ( Prelude_path.canonical "Stag.Lit.t"
       , [ "Int"; "Bool"; "String"; "Char"; "Unit" ] )
     ; Prelude_path.canonical "Stag.Pattern.Rest.t", [ "Closed"; "Open"; "Bind" ]
+    ; Prelude_path.canonical "Stag.Offset_step.t", [ "Field"; "Poly_field" ]
     ; ( Prelude_path.canonical "Stag.Pattern.t"
       , [ "Any"
         ; "Var"
