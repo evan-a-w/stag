@@ -548,13 +548,65 @@ remains:
 
 ## Future options
 
-- Go-style mixed layout: lay fields out in declaration order, scalars and
-  pointers interleaved, with a per-type pointer bitmap (and a `ptrdata`-like
-  bound) for the GC instead of separate scalar and pointer parts. Every place
-  would have one address, so `&` would work on any field and `mut`
-  parameters and fat pointers would mostly be unnecessary. The costs are
-  bitmap-driven scanning, bitmaps that `transmute` and copies must respect,
-  and reworking `Layout`, the GC and every backend.
+### Go-style mixed layout
+
+Lay fields out in declaration order, scalars and pointers interleaved, with a
+per-type pointer bitmap (and a `ptrdata`-like bound: where the last pointer
+ends) for the GC, instead of a scalar part and a contiguous run of pointer
+slots from two bases. Every place then has one address. Best done as its own
+section once modules and coroutines settle, as both currently build on the
+two-base model (`mut`, hidden offset words, frame layout).
+
+Changes:
+
+- `Layout`: a place is one byte offset (C-like order and alignment), not
+  `{ scalar_offset; ptr_index }`; each layout carries its pointer bitmap and
+  `ptrdata`; `Element` has one stride; `transmutable` compares bitmaps rather
+  than pointer counts. About 50 call sites, mostly in `runtime_eval`,
+  `runtime` and `core_ir`.
+- Unions: today scalars and pointers never share memory, even across cases,
+  so the GC never needs the current case. Options:
+  - (a) keep that rule: overlay cases' pointer words with each other and
+    their scalar words with each other, never a pointer with a scalar. The
+    bitmap stays fixed per type, and `&` into a case no longer current stays
+    safe (the argument behind `addressable` today), at the cost of larger,
+    less natural union layouts. Preferred.
+  - (b) scan by tag: the GC reads the discriminant to pick the case's
+    bitmap. More precise, but niches make it complicated.
+  - (c) box any case that would overlap a pointer with a scalar.
+- GC and heap (`stag_gc.c`, `stag_heap.c`, the header): the header can no
+  longer say "scan the words after the scalars"; it points to a type
+  descriptor holding the bitmap (or carries a small inline bitmap, with a
+  descriptor as fallback). Every allocation site in every backend passes the
+  descriptor; the mark loop walks the bitmap. Pointer-free and pointer-only
+  blocks stay fast paths.
+- Frames and roots: pointer locals are registered as a contiguous root area
+  today. Either keep values in frames split (re-laid out when stored to the
+  heap), which is cheaper but means `&local.field` needs the local stored in
+  heap format, or give frames bitmaps.
+- Backends, the bulk of the work (wide but mechanical, made safe by the
+  differential tests): every load, store, copy and offset computation in
+  `runtime_eval` (`lower.ml`, `Addr`, the value representation), `core_ir`
+  lowering and LLVM `emit.ml` (one-base GEPs; copies become one `memcpy`
+  plus barriers for the pointer words), and the C boundary marshalling in
+  `stag_quote.c` and `stag_jit.c`. Treewalk barely changes.
+- `repr C` with pointers becomes legal.
+
+What gets simpler: `&` works on any place (`addressable`'s restriction goes);
+`mut` parameters become one-pointer references (keep them for convenience
+and exclusivity; step 4b's `Mut_ref` simplifies); fat pointers and the hidden
+offset words of packages are no longer needed (an unsized value is an address
+plus a descriptor); offsets are one word.
+
+Costs: bitmap-driven scanning of mixed blocks and a larger header or a
+descriptor lookup; copies of mixed values need a barrier per pointer word,
+interleaved rather than over one run; under (a), less compact unions.
+
+Size: comparable to section 1 or larger, as it touches the GC and every
+backend's memory access; the typechecker and surface language barely change.
+
+### Fat pointers
+
 - Fat (two-base) pointers to values that mix scalars and pointers, as a
   lighter alternative to the above.
 
