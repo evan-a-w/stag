@@ -1484,6 +1484,54 @@ let address ctx expected (entry : Env.Entry.t) ~locks ~ty ~name ~loc =
     ~why:(sprintf "it is the address of %s" name)
 ;;
 
+(* A cell holding the part at [modality] of a cell holding [held]: the meet of
+   the two, so that what fits it fits the part, and what is read from the part
+   is read from it. Two variables have no meet: the cell is then [held], which
+   must fit the part's modality. *)
+let part_cell ctx ~(held : Mode_arg.t) (modality : Modality.t) ~loc =
+  let reason = reason ~loc "its address is taken, so its cell holds the part" in
+  let meet (held : Mode_arg.t) (const : Mode_arg.Const.t) : Mode_arg.t =
+    match held with
+    | Fixed held ->
+      Fixed
+        { stage = Mode.Stage.meet held.stage const.stage
+        ; provenance = Mode.Provenance.meet held.provenance const.provenance
+        }
+    | Var var ->
+      let cell = Ctx.fresh ctx in
+      Ctx.add
+        ctx
+        ~loc
+        (Mode_arg.on_axes
+           { f =
+               (fun axis ~get ->
+                 Result.all_unit
+                   [ Mode.Var.submode_on cell var axis reason
+                   ; Mode.Var.at_most cell axis (get const) reason
+                   ; Mode.Var.submode_meet_on var axis (get const) cell reason
+                   ])
+           });
+      Var cell
+  in
+  List.fold modality ~init:held ~f:(fun held (step : Modality.Step.t) ->
+    match step with
+    | Meet const -> meet held (Mode_arg.Const.of_mode const)
+    | Param (Fixed const) -> meet held const
+    | Param (Var param) ->
+      Ctx.add
+        ctx
+        ~loc
+        (Mode_arg.on_axes
+           { f =
+               (fun axis ~get ->
+                 match held with
+                 | Fixed held -> Mode.Var.at_least param axis (get held) reason
+                 | Var var -> Mode.Var.submode_on var param axis reason)
+           });
+      held
+    | Cell _ -> held)
+;;
+
 let use_free ctx expected ~locks ~loc ~why =
   Env.Lock.cancel_splices locks
   |> List.take_while ~f:(fun (lock : Env.Lock.t) ->

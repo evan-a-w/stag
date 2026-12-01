@@ -435,6 +435,15 @@ val address
   -> loc:Loc.t
   -> unit
 
+(** What the cell of [&e] holds, [e] the part at [modality] (of fields) of a
+    cell holding [held]. *)
+val part_cell
+  :  Ctx.t
+  -> held:Mode_arg.t
+  -> Modality.t
+  -> loc:Loc.t
+  -> Mode_arg.t
+
 (** A free variable of the enclosing quote, provided where the code is spliced:
     its mode is unknown. *)
 val use_free

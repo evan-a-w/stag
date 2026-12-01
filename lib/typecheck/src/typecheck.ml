@@ -1591,9 +1591,11 @@ and let_mut_type
     (Let_mut { ident; annot; mode = held_annot; body; in_ })
     in_.ty
 
-(* [&place]: of a [let mut] variable bound in the same quote, a pointer to its
-   cell. *)
+(* [&place]: a pointer to a [let mut] variable's cell, a pointee, an array
+   element, or a field of one of these. *)
 and address_type t (scope : Scope.t) ~at ~loc place =
+  let modes = Scope.modes scope in
+  let node = expr_node ~loc in
   let not_addressable ?(children = []) why =
     expr_fail
       scope
@@ -1601,8 +1603,128 @@ and address_type t (scope : Scope.t) ~at ~loc place =
       ~children
       (Typecheck_error.create ~loc (Not_addressable why))
   in
+  let rec split expr fields =
+    match Source.Expr.view expr with
+    | Field (inner, field) ->
+      split inner (`Field (field, Source.Expr.loc expr) :: fields)
+    | Poly_field (inner, label) ->
+      split inner (`Label (label, Source.Expr.loc expr) :: fields)
+    | _ -> expr, fields
+  in
+  let root, fields = split place [] in
+  let field_step ((inner : Typed.Expr.t), modality) step =
+    match inner.desc, step with
+    | Error _, _ -> inner, modality
+    | _, `Field (field, loc) ->
+      let record =
+        Option.map (Members.Known.unqualified_field field) ~f:(fun _ ->
+          inner.ty)
+      in
+      (match Members.field_type t scope field ~record ~loc with
+       | Error error -> expr_fail scope ~loc ~children:[ inner ] error, modality
+       | Ok (field, record, field_ty) ->
+         if Scope.unifies t scope ~ty1:record ~ty2:inner.ty ~loc:inner.loc
+         then
+           ( expr_node ~loc (Field (inner, field)) field_ty
+           , Modality.compose modality (Uses.field_modality scope field ~record)
+           )
+         else expr_node ~loc (Error [ inner ]) Type.error, modality)
+    | _, `Label (label, loc) ->
+      let ty = Scope.fresh_ty t scope in
+      let row, (_ : Type.row) = Poly_row.open_ t scope [ label, ty ] in
+      if Scope.unifies
+           t
+           scope
+           ~ty1:(Fresh.record t row)
+           ~ty2:inner.ty
+           ~loc:inner.loc
+      then expr_node ~loc (Poly_field (inner, label)) ty, modality
+      else expr_node ~loc (Error [ inner ]) Type.error, modality
+  in
+  (* The pointer to the part at [fields] of [root], a [box] if [held] is [None]. *)
+  let address (root : Typed.Expr.t) ~held =
+    let place, modality =
+      List.fold fields ~init:(root, Modality.id) ~f:field_step
+    in
+    match place.desc with
+    | Error _ -> node (Error [ place ]) Type.error
+    | _ ->
+      let ty =
+        match held with
+        | None -> Type.box place.ty
+        | Some held ->
+          Type.ptr
+            ~held:(Mode_rules.part_cell modes ~held modality ~loc)
+            place.ty
+      in
+      node (Addr place) ty
+  in
+  let base_at = Mode_rules.Expected.nontail at in
+  match Source.Expr.view root with
+  | Deref pointer ->
+    let pointer = expr_type t scope ~at:base_at ~expr:pointer in
+    let root_node = expr_node ~loc:(Source.Expr.loc root) in
+    (match Type.of_box pointer.ty, Type.of_ptr pointer.ty with
+     | Some contents, _ ->
+       address (root_node (Deref pointer) contents) ~held:None
+     | None, Some (pointee, held) ->
+       address (root_node (Deref pointer) pointee) ~held:(Some held)
+     | None, None ->
+       let held = Mode_rules.fresh_held modes in
+       let pointee = Scope.fresh_ty t scope in
+       if Scope.unifies
+            t
+            scope
+            ~ty1:pointer.ty
+            ~ty2:(Type.ptr ~held pointee)
+            ~loc:pointer.loc
+       then address (root_node (Deref pointer) pointee) ~held:(Some held)
+       else node (Error [ pointer ]) Type.error)
+  | Index (arr, idx) ->
+    let elem_ty = Scope.fresh_ty t scope in
+    let arr =
+      check_expr t scope ~at:base_at ~expr:arr ~ty:(Type.array elem_ty)
+    in
+    let idx = check_expr t scope ~at:base_at ~expr:idx ~ty:Type.int in
+    (match
+       Var_layout.layout_of (Type_env.layouts scope.program.type_env) elem_ty
+     with
+     | Pointer_free -> ()
+     | Has_pointers ->
+       Scope.report
+         scope
+         (Typecheck_error.create
+            ~loc
+            (Not_addressable
+               (sprintf
+                  "the array's elements, of type %s, have pointers, which a \
+                   pop or clear zeroes"
+                  (Type.to_string_hum elem_ty))))
+     | Depends layouts ->
+       let reason =
+         Mode.Reason.create
+           ~loc
+           "its address is taken, which a pop or clear could leave pointing at \
+            a zeroed pointer"
+       in
+       List.iter layouts ~f:(fun layout ->
+         match Mode.Layout.bound_by layout reason with
+         | Ok () -> ()
+         | Error error ->
+           Scope.report scope (Typecheck_error.create ~loc (Mode_error error))));
+    address
+      (expr_node ~loc:(Source.Expr.loc root) (Index (arr, idx)) elem_ty)
+      ~held:(Some Mode_arg.gc)
+  | Var _ -> address_var t scope ~at ~loc ~root ~address ~not_addressable
+  | _ ->
+    not_addressable
+      ~children:[ discarded t scope place ]
+      "only a place's address can be taken: a [let mut] variable, a pointee \
+       ([p.*]), an array element ([a.[i]]), or a field of one"
+
+and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
   let entry : (string * Env.Entry.t) option =
-    match Source.Expr.view place with
+    match Source.Expr.view root with
     | Var (Path (Path path, _)) ->
       (match (path :> string list) with
        | [ name ] ->
@@ -1619,12 +1741,8 @@ and address_type t (scope : Scope.t) ~at ~loc place =
   match entry with
   | None ->
     not_addressable
-      ~children:[ discarded t scope place ]
-      (match Source.Expr.view place with
-       | Var _ ->
-         "only a local [let mut] variable's address can be taken, not a \
-          toplevel's"
-       | _ -> "only a [let mut] variable's address can be taken, as [&x]")
+      ~children:[ discarded t scope root ]
+      "only a local [let mut] variable's address can be taken, not a toplevel's"
   | Some (_, { held = None; _ }) ->
     not_addressable "the variable is not mutable: bind it with [let mut]"
   | Some (_, { binder = Toplevel _; _ }) ->
@@ -1638,19 +1756,19 @@ and address_type t (scope : Scope.t) ~at ~loc place =
     then not_addressable "the variable is bound at another stage"
     else (
       let ty = Uses.instantiate_entry t scope entry ~loc in
-      let ptr_ty = Type.ptr ~held:(Var (held :> Mode.Var.t)) ty in
+      let var = expr_node ~loc:(Source.Expr.loc root) (Var (Bound binder)) ty in
+      let (addr : Typed.Expr.t) =
+        address var ~held:(Some (Var (held :> Mode.Var.t)))
+      in
       Mode_rules.address
         (Scope.modes scope)
         at
         entry
         ~locks:scope.locks
-        ~ty:ptr_ty
+        ~ty:addr.ty
         ~name
         ~loc;
-      let var =
-        expr_node ~loc:(Source.Expr.loc place) (Var (Bound binder)) ty
-      in
-      expr_node ~loc (Addr var) ptr_ty)
+      addr)
 
 and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   =
