@@ -253,15 +253,64 @@ sealing position (review items 1–10 and the nits are all done):
   interfaces.
 
 ### Gaps (1b)
-- Inferred interfaces print without
-  modes (constraints `with ...` don't parse in sig items), so mode-polymorphic values are
-  sealed at default modes.
 - `include` items in a `.stagi` aren't counted as declared by `[%%generated]` (their items
   would be generated again).
-- No separate checking: dependents are rechecked with the whole program.
+- Separate checking only in `stag-build build`, at library granularity (see "Part B1").
 - `stag fmt` doesn't format `.stagi`; semantic tokens/document symbols don't parse `.stagi`.
 - A `[%%generated]` block is rewritten only as a whole; its text must match exactly
   (indentation two spaces, closing `]` on its own line).
+
+## Part B1: separate checking (tests: `lib/build/test/test_separate_checking.ml`,
+## `lib/driver/test/test_interface_checking.ml`, `lib/driver/test/cram/build_separate.t`)
+- `Interface_stub` (typecheck): builds a stub module from a `.stagi`: types copied (abstract
+  ones abstract struct types), exceptions, module types, aliases; `val x` becomes
+  `let x = .raise (.Failure "interface stub")` (`val mut` → `let mut`). Handles nested sigs,
+  earlier same-interface module types, `with type`, `include sig ... end`; anything else
+  (`include`/`module` of other module types, `with module`) → `None`, keeping the
+  implementation. The stub is sealed by the interface and marked by an attribute whose name
+  contains a space (unwritable in source); `check_declarations` skips matching stubs.
+- `Driver.Module_group.against_interfaces` swaps in stubs; `Program.against_interfaces` gives
+  the parsed program + absolute paths of left-out implementation files (their parse errors
+  dropped: the library's own check reports them); `Program.check ?parsed`.
+- `stag-build build` (`Action.outcomes`/`Outcome`): each target is checked against stubs of
+  the sealed libraries it uses (a library with `lib.stagi`, or per-file `.stagi`s), after
+  those libraries (skipped if one fails). `Check_cache`: key = MD5 of the stag-build binary,
+  limits, stanzas and files of target + libraries minus hidden implementations, stored in
+  `_stag/checked/<target>`, only for clean runs; none with a checkout prelude. Any error
+  against stubs → recheck as the whole program (so compile-time splices running a stubbed
+  library, which fail on the stub, give today's results). `-explain` prints per target
+  `checked` / `checked without X` / `up to date` / `checked as the whole program`.
+- Not achievable/not done: separate checking of a target's own files (files can be mutually
+  recursive; compile-time evaluation needs every used toplevel checked first). Within one
+  program uses see only the interface's types but are checked in the same run. `exec`,
+  `test`, `bench`, `stag check`, LSP check whole programs.
+- Gaps: a named module type used later in the same `.stagi` (`module X : S`) is "Unbound
+  module type S" (pre-existing); unstubbable interfaces fall back silently; a stub check
+  failing for a real reason checks the program twice; stale cache files never deleted.
+
+## Part B2: modes in signatures (tests: `lib/driver/test/cram/interface_modes.t`,
+## `lib/driver/test/test_sig_modes.ml`, `lib/syntax/test/test_signatures.ml`)
+- Sig `val x : ty [@@ atoms] [with constraints]` (`with` last; `Constrained` inside a top
+  `Modality`). Mode variables and constraints in the type use the annotation path; the value's
+  own modality is atoms only (`@@ 'v` is still `Invalid_mode`).
+- Matching (`match_value`, `with_modes`): the sig type's exact mode printing must be the same
+  before and after unifying with the implementation (so impl modes may not fix or relate the
+  sig's mode vars). Errors show both sides with modes (impl side: generalised scheme).
+- `print-interface`/`-corrected`/`[%%generated]` print full modes; a value's mode prints as
+  `@@` listing what differs from the sig default (`Signature.value_modality`, `lines
+  ~interface`); `interface_lines`/`interface_to_string_hum` lost `?modes`. `stag check` output
+  unchanged.
+- `Ptr.at`/`Box.at` don't exist yet (section 1), so round trips are tested with
+  `ptr['a @@ 'p]` cells, `Ptr.make`, `Box.make`, reads, meets via `@@ gc` fields, `release`,
+  `with` constraints, `compose`, `let mut`, `external`.
+- Behaviour change: `val poly : string @ 'm -> string @ 'm` no longer matches
+  `let poly (x : string @ 'm) : string @ 'm = x` (returning adds
+  `release(locality('m)) <= locality('m)`; the printed interface includes it).
+- Gaps: printing noise (toplevel values print `@@ const`, pointer-free sides `int @ _`; dropping
+  `@ _` would need a `Type.Printer` change and loses exact read-back); mode errors print as two
+  sides, not the missing constraint; `check -modes` on sealed modules prints weak vars in
+  sig-declared arrow fields (pre-existing); untested: `val mut` with mode-polymorphic types,
+  `'a : pointer_free` constraints in sigs.
 
 ## Module aliases (done; tests: `lib/driver/test/test_module_alias.ml`,
 ## `lib/lsp/test/test_module_alias.ml`, alias case in `tests/sealing.stag`)
