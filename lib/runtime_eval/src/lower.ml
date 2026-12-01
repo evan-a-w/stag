@@ -1057,9 +1057,9 @@ let param_ty t subst param =
   Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) info.ty
 ;;
 
-(* A value is evaluated once: it is specialized per instance only if its type is
-   polymorphic (so it is [const]), not for its modes alone. *)
-let has_generic_type_vars scheme =
+(* A value is evaluated once unless it is generalized, and so [const]: then it
+   is specialized per instance, as its closures' code depends on their modes. *)
+let is_generalized scheme =
   let generic (var : _ Type.var) =
     match var.state with
     | Generic -> Error ()
@@ -1069,7 +1069,7 @@ let has_generic_type_vars scheme =
     { ty = (fun ~guarded:_ var -> generic var)
     ; row = (fun ~guarded:_ var -> generic var)
     ; presence = (fun ~guarded:_ var -> generic var)
-    ; mode = (fun _ -> Ok ())
+    ; mode = (fun var -> if Mode.Var.is_generic var then Error () else Ok ())
     }
     scheme
   |> Result.is_error
@@ -1155,7 +1155,7 @@ and specialize_toplevel_global
         ~scheme:top.scheme
         ~owner:(Some owner)
         ~owner_sides:(owner_sides t)
-      || not (has_generic_type_vars top.scheme)
+      || not (is_generalized top.scheme)
     | Function _ -> false
   in
   let instance_ty = if is_canonical_single then None else instance_ty in

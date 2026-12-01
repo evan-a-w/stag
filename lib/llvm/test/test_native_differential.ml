@@ -2947,3 +2947,79 @@ let%expect_test "graph" =
      (native ((exit_code 0) (stdout "100 100 20 50 2 unit\n") (stderr ""))))
     |}]
 ;;
+
+let%expect_test "native parity: a value polymorphic only in modes is \
+                 specialized per mode instance"
+  =
+  (* [k]'s closure, at a local argument, must box it in its caller's region, not
+     on the heap. *)
+  let source =
+    {|
+external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+
+let check (u : unit) =
+  match Unsafe.Raw_ptr.is_null (gc_check_invariants ()) with
+  | true -> print_string "ok "
+  | false -> print_string "broken "
+
+let k = Some (fun (x : ptr[int]) -> exclave_ (Box.make x))
+
+let local_use (u : unit) =
+  match k with
+  | Some f ->
+    let b = f (stack_ (Ptr.make 1)) in
+    check ();
+    b.*.*
+  | None -> 0
+
+let global_box =
+  match k with
+  | Some f -> f (Ptr.make 2)
+  | None -> Box.make (Ptr.make 0)
+
+let _ =
+  print_int (local_use ());
+  print_string " ";
+  print_int global_box.*.*;
+  print_endline ""
+|}
+  in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  print_s [%message (native : Run_result.t)];
+  [%expect {| (native ((exit_code 0) (stdout "ok 1 2\n") (stderr ""))) |}]
+;;
+
+let%expect_test "native parity: a persisted value polymorphic only in modes" =
+  let source =
+    {|
+external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+
+let k = Some (fun (x : ptr[int]) -> exclave_ (Box.make x))
+
+let%expect_test "local and global uses" =
+  let local_result =
+    match k with
+    | Some f ->
+      let b = f (stack_ (Ptr.make 1)) in
+      (match Unsafe.Raw_ptr.is_null (gc_check_invariants ()) with
+       | true -> print_string "ok "
+       | false -> print_string "broken ");
+      b.*.*
+    | None -> 0
+  in
+  let global_box =
+    match k with
+    | Some f -> f (Ptr.make 2)
+    | None -> Box.make (Ptr.make 0)
+  in
+  print_int local_result;
+  print_string " ";
+  print_int global_box.*.*;
+  print_endline ""
+|}
+  in
+  (* The invariant check is native's: the treewalk has no such heap. *)
+  let _, _, native = run_persisted_differential ~run_treewalk:false source in
+  print_s [%message (native : Run_result.t)];
+  [%expect {| (native ((exit_code 0) (stdout "ok 1 2\n") (stderr ""))) |}]
+;;
