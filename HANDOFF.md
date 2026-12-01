@@ -97,11 +97,10 @@ updated yet.
     5. Runs `Llvm.Compile.compile_jit_module` (writes `.ll`, `clang -shared
        -fPIC`, plus `-undefined dynamic_lookup` on macOS) into a temp dir,
        `dlopen`s and `dlsym`s the entry, then deletes the file.
-  - The `.so` statically includes its own `libstag_rt.a`. On Linux, with the
-    host's `-rdynamic`, its calls interpose to the host's copy. Runtime_eval
-    uses its own `stag_rt_create()` instance either way, and the decoder only
-    reads memory. macOS two-level namespaces mean no interposition; that is
-    probably fine but untested.
+  - The `.so` statically includes its own `libstag_rt.a`. It is linked
+    `-Bsymbolic` on Linux, so its calls bind to that copy, as on macOS (two-level
+    namespaces). Runtime_eval uses its own `stag_rt_create()` instance, and
+    the decoder only reads memory.
 
 ## Pieces (all committed)
 
@@ -130,8 +129,14 @@ updated yet.
 
 ## Left to do
 
-- macOS: untested (two-level namespaces vs the runner's own copy of the C
-  runtime; `-undefined dynamic_lookup`). The cram test is not Linux-gated.
+- macOS: untested, but checked by inspection: the host gets `-rdynamic` (no
+  `-ldl`), JIT modules `-undefined dynamic_lookup` (flat lookup finds the
+  host first, then earlier modules), and on Linux the runner .so is now
+  linked `-Bsymbolic` (`lib/jit/runner/dune`) so that, as with macOS's
+  two-level namespace, its own C runtime copy is never interposed by the
+  host's runtime (which shares ~90 symbol names with the Stag runtime). The
+  tests (runtime_codegen.t, the native differential) use nothing
+  Linux-specific, so they are not gated; run them on macOS to confirm.
 - `(runtime_codegen)` stanza field for stag-build: `Stanza` field, plus the
   `Program_source` module-group + harness + `compile_time_c_calls` variants,
   threaded through `Compiled_binary.lower`. bin/stag-build needs the runner
@@ -154,4 +159,4 @@ updated yet.
   `collect_reachable_new` (`already_*` filtering).
 - `emit.ml`: the linkage choices and the `stag_jit_entry_*` registration.
 - Determinism of the re-check (the digest guards it).
-- Interposition of the duplicated C runtime inside the runner `.so`.
+- `-Bsymbolic` on the runner `.so` (Linux) and the duplicated C runtime in it.
