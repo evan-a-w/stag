@@ -272,3 +272,30 @@ let b = M.r.M.f
     ((Unbound_field M.f) @ t.stag:10:12-15)
     |}]
 ;;
+
+let%expect_test "signature names resolve where the signature is written" =
+  check
+    {|
+type u = int
+module type S = sig
+  type t
+  val x : u
+  val y : t
+end
+module M : S = struct
+  type u = bool
+  type t = string
+  let x = 1
+  let y = "y"
+end
+let a = Int.add M.x 1
+module N : S = struct
+  type u = bool
+  type t = string
+  let x = true
+  let y = "y"
+end
+|};
+  [%expect
+    {| ((Signature_value_mismatch (name x) (got bool) (expected u)) @ t.stag:5:2-11) |}]
+;;

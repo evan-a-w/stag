@@ -212,15 +212,17 @@ val without : t -> Namespace.t -> string -> t
 val sig_items
   :  Syntax.Module_type.t
   -> t
-  -> Syntax.Module_type.Item.t list option
+  -> (Syntax.Module_type.Item.t list * t) option
 
-(** The signature of a sealed module, by its scope at its end. *)
-val sealed_items : t -> Syntax.Module_type.Item.t list option
+(** The signature of a sealed module, by its scope at its end, and where its
+    items are written. *)
+val sealed_items : t -> (Syntax.Module_type.Item.t list * t) option
 
 module Seal : sig
   type nonrec t =
     { module_ : t (** The sealed module, at its end. *)
     ; items : Syntax.Module_type.Item.t list
+    ; sig_scope : t (** Where [items] are written. *)
     ; rest : string list (** The name within it. *)
     }
 end

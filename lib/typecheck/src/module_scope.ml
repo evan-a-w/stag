@@ -1015,7 +1015,7 @@ end
    supported yet. *)
 let rec sig_items (mty : Module_type.t) (scope : t) =
   match mty.txt with
-  | Sig items -> Some items
+  | Sig items -> Some (items, scope)
   | With _ -> None
   | Path path ->
     (match path with
@@ -1036,6 +1036,7 @@ module Seal = struct
   type nonrec t =
     { module_ : t
     ; items : Module_type.Item.t list
+    ; sig_scope : t
     ; rest : string list
     }
 end
@@ -1057,11 +1058,10 @@ let crossed_seal t name =
           when not
                  (List.is_prefix viewpoint ~prefix:sub.path ~equal:String.equal)
           ->
-          Some
-            { Seal.module_ = at_end sub
-            ; items = Option.value (sig_items mty scope) ~default:[]
-            ; rest
-            }
+          let items, sig_scope =
+            Option.value (sig_items mty scope) ~default:([], scope)
+          in
+          Some { Seal.module_ = at_end sub; items; sig_scope; rest }
         | Some _ | None -> go sub rest)
   in
   let names = String.split name ~on:'.' in

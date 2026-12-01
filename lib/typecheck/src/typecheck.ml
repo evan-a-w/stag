@@ -153,6 +153,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
         | Some (seal, sig_ty) ->
           let%map.Result sig_ty, (_ : Syntax.Type_expr.t) =
             Type_env.elaborate_viewed
+              ~signature:(seal.items, seal.sig_scope)
               scope.program.type_env
               seal.module_
               (Type_env.Annotation_vars.create
@@ -3194,7 +3195,7 @@ let generate t (program : Program_env.t) splice
 let sig_supported (program : Program_env.t) module_ (mty : Syntax.Module_type.t)
   =
   match Module_scope.sig_items mty module_ with
-  | Some items
+  | Some (items, _)
     when List.for_all items ~f:(fun (item : Syntax.Module_type.Item.t) ->
            match item.txt with
            | Type _ | Val _ -> true
@@ -3416,7 +3417,7 @@ let rec ty_vars (ty : Type.ty) =
   | TRecord _ | TVariant _ -> []
 ;;
 
-let match_value t (program : Program_env.t) module_ ~name ~ty ~loc =
+let match_value t (program : Program_env.t) module_ ~signature ~name ~ty ~loc =
   let scope = toplevel_scope t program module_ ~level:0 ~in_expect_test:false in
   let at = Mode_rules.Expected.fresh (Scope.modes scope) in
   let got = Scope.fresh_ty t scope in
@@ -3432,12 +3433,13 @@ let match_value t (program : Program_env.t) module_ ~name ~ty ~loc =
   in
   let got_string = Type.to_string_hum got in
   match
-    Type_env.elaborate
+    Type_env.elaborate_viewed
+      ~signature
       program.type_env
       module_
       (Type_env.Annotation_vars.create program.type_env ~rank:scope.rank)
       ty
-      ~splices:false
+      ~viewpoint:module_
   with
   | Error _ -> ()
   | Ok (expected, _) ->
@@ -3473,6 +3475,7 @@ let match_value t (program : Program_env.t) module_ ~name ~ty ~loc =
    its signature. *)
 let match_seal t (program : Program_env.t) module_ ~name ~toplevels =
   let sealed = Module_scope.enter module_ name in
+  let signature = Module_scope.sealed_items sealed in
   let defined_type type_name =
     List.find_map toplevels ~f:(fun (toplevel : Syntax.Toplevel.t) ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
@@ -3487,7 +3490,7 @@ let match_seal t (program : Program_env.t) module_ ~name ~toplevels =
          (Signature_missing { kind; name = item_name.txt }))
   in
   List.iter
-    (Option.value (Module_scope.sealed_items sealed) ~default:[])
+    (Option.value_map signature ~f:fst ~default:[])
     ~f:(fun (item : Syntax.Module_type.Item.t) ->
       match item.txt with
       | Val { name = item_name; mut_; ty } ->
@@ -3503,7 +3506,14 @@ let match_seal t (program : Program_env.t) module_ ~name ~toplevels =
                   ~loc:item.loc
                   (Assign_to_immutable item_name.txt))
            else
-             match_value t program sealed ~name:item_name.txt ~ty ~loc:item.loc)
+             match_value
+               t
+               program
+               sealed
+               ~signature:(Option.value_exn signature)
+               ~name:item_name.txt
+               ~ty
+               ~loc:item.loc)
       | Type decl ->
         (match defined_type decl.name.txt with
          | None -> missing ~kind:"type" decl.name

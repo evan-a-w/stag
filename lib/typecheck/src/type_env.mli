@@ -254,9 +254,12 @@ val ensure_types : t -> Type.ty -> unit
 val ensure_expr_types : t -> Typed.Expr.t -> unit
 
 (** As [elaborate] without splices, resolved at [module_] but seen from
-    [viewpoint]: abstract types of sealed modules it is outside of are opaque. *)
+    [viewpoint]: abstract types of sealed modules it is outside of are opaque.
+    With [signature], it is an item of that signature, written at that scope:
+    names other than of the types it declares resolve there. *)
 val elaborate_viewed
-  :  t
+  :  ?signature:Syntax.Module_type.Item.t list * Module_scope.t
+  -> t
   -> Module_scope.t
   -> Annotation_vars.t
   -> Syntax.Type_expr.t
