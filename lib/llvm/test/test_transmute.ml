@@ -166,13 +166,13 @@ let _ = print_int (Char.code (Unsafe.transmute 1 : char))
     {|
     ((interpreted
       (("Unsafe.transmute between types of different layouts" (from int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)) (to_ char)
-        ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))
+        (from_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (to_ char) (to_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0)))
         (loc test.stag:2:30-48))))
      (compiled
       (("Unsafe.transmute between types of different layouts" (from int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)) (to_ char)
-        ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))
+        (from_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (to_ char) (to_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0)))
         (loc test.stag:2:30-48))))
      (treewalk
       (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
@@ -188,13 +188,15 @@ let _ = let b : box[int] = Unsafe.transmute 1 in print_int b.*
     {|
     ((interpreted
       (("Unsafe.transmute between types of different layouts" (from int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)) (to_ box[int])
-        ((scalar_bytes 0) (scalar_align 1) (ptr_words 1))
+        (from_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (to_ box[int])
+        (to_layout ((scalar_bytes 0) (scalar_align 1) (ptr_words 1)))
         (loc test.stag:2:27-45))))
      (compiled
       (("Unsafe.transmute between types of different layouts" (from int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)) (to_ box[int])
-        ((scalar_bytes 0) (scalar_align 1) (ptr_words 1))
+        (from_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (to_ box[int])
+        (to_layout ((scalar_bytes 0) (scalar_align 1) (ptr_words 1)))
         (loc test.stag:2:27-45))))
      (treewalk
       (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
@@ -207,13 +209,13 @@ let _ = print_int (Unsafe.transmute (Box.make 1) : int)
     {|
     ((interpreted
       (("Unsafe.transmute between types of different layouts" (from box[int])
-        ((scalar_bytes 0) (scalar_align 1) (ptr_words 1)) (to_ int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0))
+        (from_layout ((scalar_bytes 0) (scalar_align 1) (ptr_words 1))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
         (loc test.stag:2:19-48))))
      (compiled
       (("Unsafe.transmute between types of different layouts" (from box[int])
-        ((scalar_bytes 0) (scalar_align 1) (ptr_words 1)) (to_ int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0))
+        (from_layout ((scalar_bytes 0) (scalar_align 1) (ptr_words 1))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
         (loc test.stag:2:19-48))))
      (treewalk
       (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
@@ -232,13 +234,15 @@ let _ = let b : bytes8 = Unsafe.transmute 1 in print_int (Char.code b.a)
     {|
     ((interpreted
       (("Unsafe.transmute between types of different layouts" (from int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)) (to_ bytes8)
-        ((scalar_bytes 8) (scalar_align 1) (ptr_words 0))
+        (from_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (to_ bytes8)
+        (to_layout ((scalar_bytes 8) (scalar_align 1) (ptr_words 0)))
         (loc test.stag:4:25-43))))
      (compiled
       (("Unsafe.transmute between types of different layouts" (from int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)) (to_ bytes8)
-        ((scalar_bytes 8) (scalar_align 1) (ptr_words 0))
+        (from_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (to_ bytes8)
+        (to_layout ((scalar_bytes 8) (scalar_align 1) (ptr_words 0)))
         (loc test.stag:4:25-43))))
      (treewalk
       (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
@@ -260,13 +264,13 @@ let _ =
     {|
     ((interpreted
       (("Unsafe.transmute between types of different layouts" (from bool)
-        ((scalar_bytes 1) (scalar_align 1) (ptr_words 0)) (to_ int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0))
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
         (loc test.stag:2:25-43))))
      (compiled
       (("Unsafe.transmute between types of different layouts" (from bool)
-        ((scalar_bytes 1) (scalar_align 1) (ptr_words 0)) (to_ int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0))
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
         (loc test.stag:2:25-43))))
      (treewalk
       (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
@@ -288,13 +292,13 @@ let _ = never false; print_endline "ran"
     {|
     ((interpreted
       (("Unsafe.transmute between types of different layouts" (from char)
-        ((scalar_bytes 1) (scalar_align 1) (ptr_words 0)) (to_ int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0))
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
         (loc test.stag:4:23-43))))
      (compiled
       (("Unsafe.transmute between types of different layouts" (from char)
-        ((scalar_bytes 1) (scalar_align 1) (ptr_words 0)) (to_ int)
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0))
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
         (loc test.stag:4:23-43))))
      (treewalk ()))
     |}]
@@ -314,4 +318,189 @@ let _ =
   print_endline ""
 |};
   [%expect {| 1 1 |}]
+;;
+
+let%expect_test "into an uninhabited type" =
+  reject
+    {|
+type void = |
+
+let _ = let v : void = Unsafe.transmute () in print_endline "ran"
+|};
+  reject
+    {|
+type void = |
+type holds = { n : int; v : void }
+
+let _ = let h : holds = Unsafe.transmute 1 in print_endline "ran"
+|};
+  [%expect
+    {|
+    ((interpreted
+      (("Unsafe.transmute into an uninhabited type" (from unit) (to_ void)
+        (loc test.stag:4:23-42))))
+     (compiled
+      (("Unsafe.transmute into an uninhabited type" (from unit) (to_ void)
+        (loc test.stag:4:23-42))))
+     (treewalk
+      (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
+        @ test.stag:4:23-42))))
+    ((interpreted
+      (("Unsafe.transmute into an uninhabited type" (from int) (to_ holds)
+        (loc test.stag:5:24-42))))
+     (compiled
+      (("Unsafe.transmute into an uninhabited type" (from int) (to_ holds)
+        (loc test.stag:5:24-42))))
+     (treewalk
+      (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
+        @ test.stag:5:24-42))))
+    |}]
+;;
+
+let%expect_test "out of an uninhabited type" =
+  run
+    {|
+type void = |
+
+let absurd (v : void) : unit = Unsafe.transmute v
+let empty (v : void) : void = Unsafe.transmute v
+let _ = print_endline "ran"
+|};
+  [%expect {| ran |}]
+;;
+
+let%expect_test "an unconstrained type" =
+  reject {|
+let _ = let _x = Unsafe.transmute 1 in print_endline "ran"
+|};
+  reject
+    {|
+let f u = let _x = Unsafe.transmute 1 in ()
+let _ = f (); print_endline "ran"
+|};
+  reject {|
+let _ = print_int (Unsafe.transmute (exit 1) : int)
+|};
+  [%expect
+    {|
+    ((interpreted
+      (("Unsafe.transmute's result type is unconstrained: annotate it"
+        (loc test.stag:2:17-35))))
+     (compiled
+      (("Unsafe.transmute's result type is unconstrained: annotate it"
+        (loc test.stag:2:17-35))))
+     (treewalk
+      (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
+        @ test.stag:2:17-35))))
+    ((interpreted
+      (("Unsafe.transmute's result type is unconstrained: annotate it"
+        (loc test.stag:2:19-37))))
+     (compiled
+      (("Unsafe.transmute's result type is unconstrained: annotate it"
+        (loc test.stag:2:19-37))))
+     (treewalk
+      (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
+        @ test.stag:2:19-37))))
+    ((interpreted
+      (("Unsafe.transmute's argument type is unconstrained: annotate it"
+        (loc test.stag:2:19-44))))
+     (compiled
+      (("Unsafe.transmute's argument type is unconstrained: annotate it"
+        (loc test.stag:2:19-44))))
+     (treewalk (("Exited with code 1" @ test.stag:2:36-44))))
+    |}]
+;;
+
+let%expect_test "however the transmute is reached" =
+  reject
+    {|
+let apply f x = f x
+let _ = print_int (apply Unsafe.transmute true : int)
+|};
+  reject
+    {|
+let _ =
+  let cast = Unsafe.transmute in
+  print_int (cast 'a' : int)
+|};
+  reject {|
+let _ = print_int (Unsafe.transmute 1 'a')
+|};
+  reject
+    {|
+let dead (u : unit) = print_int (Unsafe.transmute 'a' : int)
+let _ = print_endline "ran"
+|};
+  reject {|
+let q = .< print_int (Unsafe.transmute 'a' : int) >.
+let _ = .~q
+|};
+  [%expect
+    {|
+    ((interpreted
+      (("Unsafe.transmute between types of different layouts" (from bool)
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (loc test.stag:3:25-41))))
+     (compiled
+      (("Unsafe.transmute between types of different layouts" (from bool)
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (loc test.stag:3:25-41))))
+     (treewalk
+      (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
+        @ test.stag:2:16-19))))
+    ((interpreted
+      (("Unsafe.transmute between types of different layouts" (from char)
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (loc test.stag:3:13-29))))
+     (compiled
+      (("Unsafe.transmute between types of different layouts" (from char)
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (loc test.stag:3:13-29))))
+     (treewalk
+      (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
+        @ test.stag:4:13-21))))
+    ((interpreted
+      (("Unsafe.transmute between types of different layouts" (from int)
+        (from_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (to_ "char -> int")
+        (to_layout ((scalar_bytes 0) (scalar_align 1) (ptr_words 1)))
+        (loc test.stag:2:18-42))))
+     (compiled
+      (("Unsafe.transmute between types of different layouts" (from int)
+        (from_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (to_ "char -> int")
+        (to_layout ((scalar_bytes 0) (scalar_align 1) (ptr_words 1)))
+        (loc test.stag:2:18-42))))
+     (treewalk
+      (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
+        @ test.stag:2:19-37))))
+    ((interpreted
+      (("Unsafe.transmute between types of different layouts" (from char)
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (loc test.stag:2:33-53))))
+     (compiled
+      (("Unsafe.transmute between types of different layouts" (from char)
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (loc test.stag:2:33-53))))
+     (treewalk ()))
+    ((interpreted
+      (("Unsafe.transmute between types of different layouts" (from char)
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (loc test.stag:2:22-42))))
+     (compiled
+      (("Unsafe.transmute between types of different layouts" (from char)
+        (from_layout ((scalar_bytes 1) (scalar_align 1) (ptr_words 0))) (to_ int)
+        (to_layout ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)))
+        (loc test.stag:2:22-42))))
+     (treewalk
+      (("Unsafe.transmute is not supported by Treewalk, whose values have no layout"
+        @ test.stag:2:22-42))))
+    |}]
 ;;

@@ -24,9 +24,13 @@ module Unsafe = struct
   (* The caller vouches that the value outlives every region. *)
   let assume_global = Intrinsic.assume_global
 
-  (* Reinterprets a value's bits as another type, at the same modes. Both types
-     must have the same size, alignment and pointer slots, checked per
-     instance. *)
+  (* Reinterprets a value's bits as another type. Both types must have the same
+     size, alignment and pointer slots, checked per instance and shallowly (of
+     [box[a]] and [box[b]], only the pointer). Only the value's own modes are
+     kept: modes inside the types (of arrows, of what a [ptr] holds) are not
+     checked, so are the caller's to vouch for. Writing through a [ptr] made of
+     a [box] or [string], or reading padding or a union's inactive case, is
+     undefined. *)
   let transmute = Intrinsic.transmute
 
   module Int = struct

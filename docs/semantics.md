@@ -38,18 +38,28 @@ is rejected by the backend (the interpreter supports everything).
   errors, never UB.
 - Strings: literals are `static`, built strings are `gc`.
 - `Unsafe.transmute : 'a -> 'b` reinterprets a value's bits as another
-  type. The two types must have the same layout: the same size, alignment
-  and pointer slots (`Layout.transmutable`), so a pointer and an `int` of
-  the same size don't match, as the GC traces by pointer slot. Fields are
-  where the layout puts them, not in declaration order (`(char * int)` read
-  as `(int * char)` swaps them), and padding bytes are unspecified. Reading
-  a value its type never has (`2` as a `bool`) is undefined. The check is
-  per monomorphised instance, so a mismatch is reported at the
-  `Unsafe.transmute`, when lowering the instance using it: before running
-  in a compiled program, and when Runtime_eval first runs that instance,
-  even through a branch never taken. The result keeps the argument's modes
-  (`Unsafe.assume_global` changes locality). Treewalk, whose values have no
-  layout, doesn't support it.
+  type. The two types must have the same size, the same alignment and the
+  same pointer slots, so a pointer and an `int` of the same size don't
+  match, as the GC traces by pointer slot. The check is shallow: from
+  `box[a]` to `box[b]`, only the pointer is checked, not `a` against
+  `b`. Transmuting a value into a type with no values
+  (`type void = |`) is rejected, as is an argument or result type left
+  unconstrained (as when the result is ignored). Fields are where the
+  layout puts them, not in declaration order (`(char * int)` read as
+  `(int * char)` swaps them). Reading padding bytes, the inactive case
+  of a union, or a value its type never has (`2` as a `bool`) after a
+  transmute is undefined. Writing through a `ptr` obtained from a `box`
+  or a `string` is undefined, as those may be immutable static
+  constants, never traced by the GC. The check is per monomorphised
+  instance, so a mismatch is reported at the `Unsafe.transmute`, when
+  lowering the instance using it:
+  before running in a compiled program, and when Runtime_eval first runs
+  that instance, even through a branch never taken. The result keeps only
+  the argument's own modes (`Unsafe.assume_global` changes locality). Modes
+  inside the types are not checked and are the caller's responsibility:
+  transmuting `ptr[int] -> unit` to `ptr[int] @ local -> unit` launders
+  locality, as does changing the modes of what a `ptr` holds. Treewalk,
+  whose values have no layout, doesn't support it.
 
 ## Recursive types
 

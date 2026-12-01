@@ -599,3 +599,42 @@ let%expect_test "write plans" =
     ((ptr_index 1) (ptr_words 1) (discriminant (((Ptr (ptr_index 1)) 0))))
     |}]
 ;;
+
+let%expect_test "transmutable" =
+  let cases =
+    [ "option[ptr] vs ptr", option ptr, ptr
+    ; "tagged union vs struct of its size", option i64, struct_ [ i64; i64 ]
+    ; ( "tagged union vs struct of its size and alignment"
+      , union [ i32; i16 ]
+      , struct_ [ i32; i32 ] )
+    ; "i8 * i64 vs i64 * i8", struct_ [ i8; i64 ], struct_ [ i64; i8 ]
+    ; "inline array vs struct", array i32 ~length:2, struct_ [ i32; i32 ]
+    ; "array of ptrs vs struct", array ptr ~length:2, struct_ [ ptr; ptr ]
+    ; "same bytes, different alignment", array i8 ~length:8, i64
+    ; "i64 vs ptr", i64, ptr
+    ; "zero-sized", unit, struct_ [ unit; array i8 ~length:0 ]
+    ; ( "zero-sized, different alignment"
+      , unit
+      , struct_ [ unit; array i64 ~length:0 ] )
+    ; "unit vs uninhabited", unit, union []
+    ; "i64 vs struct with uninhabited field", i64, struct_ [ i64; union [] ]
+    ]
+  in
+  List.iter cases ~f:(fun (name, a, b) ->
+    printf "%s: %b\n" name (Layout.transmutable (layout a) (layout b)));
+  [%expect
+    {|
+    option[ptr] vs ptr: true
+    tagged union vs struct of its size: true
+    tagged union vs struct of its size and alignment: true
+    i8 * i64 vs i64 * i8: true
+    inline array vs struct: true
+    array of ptrs vs struct: true
+    same bytes, different alignment: false
+    i64 vs ptr: false
+    zero-sized: true
+    zero-sized, different alignment: false
+    unit vs uninhabited: true
+    i64 vs struct with uninhabited field: true
+    |}]
+;;
