@@ -253,6 +253,7 @@ let test_target project ~mode ~limits ~check (target : Project.Target.t) =
       Test_and_correct.run
         ~mode
         ~cache_dir:(root ^/ compiled_dir)
+        ?program_source:(Program.program_source project target)
         ~limits
         ~report:(fun diagnostic -> report project [ diagnostic ])
         ~write:(fun ({ path; contents } as file) ~corrected ->
@@ -351,6 +352,7 @@ let bench ?compiled ~limits project options ~filters ~phases =
           let%map.Result compiled =
             Compiled_bench.create
               ~files:(files target)
+              ?program_source:(Program.program_source project target)
               compiled
               ~cache_dir:(Project.root project ^/ compiled_dir)
               ~fake_clock:(options : Bench_command.Options.t).fake_clock

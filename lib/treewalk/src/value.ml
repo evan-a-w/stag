@@ -83,6 +83,7 @@ type t =
   | Code of
       { expr : Typed.Expr.t
       ; persistent : t Typed.Ident.Map.t
+      ; level : int
       }
   | Prim of
       { prim : Prim.t
@@ -206,7 +207,7 @@ let sexp_of_t value =
       | Function _ | Prim _ | External _ | Intrinsic _ -> Atom "<fun>"
       | Type ty -> List [ Atom "Type"; Syntax.Type_expr.sexp_of_t ty ]
       | Ref ref_ -> List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
-      | Code { expr; persistent } ->
+      | Code { expr; persistent; level = _ } ->
         List
           (Atom "Code"
            :: Typed.Expr.sexp_of_t expr

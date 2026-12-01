@@ -142,7 +142,7 @@ let error ~loc message =
   Runtime_error.to_error (Runtime_error.create ~loc message)
 ;;
 
-let create ?files options ~cache_dir ~fake_clock ~source driver =
+let create ?files ?program_source options ~cache_dir ~fake_clock ~source driver =
   let benches =
     (Driver.checked driver).program.benches
     |> List.filter ~f:(fun (bench : Typed.Bench.t) ->
@@ -173,23 +173,13 @@ let create ?files options ~cache_dir ~fake_clock ~source driver =
                (sprintf "Two benchmarks are named %S" name))))
     |> Result.all_unit
   in
-  (* Each bench's sessions, by their index in [sessions]. *)
-  let sessions =
-    List.concat_map benches ~f:(fun (bench : Typed.Bench.t) ->
-      match bench.param with
-      | None ->
-        [ { Core_ir.Lower.Harness.Bench_session.param = None
-          ; body = bench.body
-          }
-        ]
-      | Some (ident, args) ->
-        List.map args ~f:(fun arg ->
-          { Core_ir.Lower.Harness.Bench_session.param = Some (ident, arg)
-          ; body = bench.body
-          }))
-  in
   let%map.Result binary =
-    Compiled_binary.build options ~cache_dir driver (Bench_server sessions)
+    Compiled_binary.build
+      options
+      ~cache_dir
+      ?program_source
+      driver
+      (Benches (Option.map files ~f:Set.to_list))
     |> Result.map_error ~f:Diagnostic.of_runtime_error
   in
   let server =

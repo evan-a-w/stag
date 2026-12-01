@@ -33,6 +33,7 @@ let make_prelude_rt () =
     let set_argv t = Treewalk.set_argv t.inner
     let with_output t = Treewalk.with_output t.inner
     let set_limits t = Treewalk.set_limits t.inner
+    let set_check_code t = Treewalk.set_check_code t.inner
     let add_ident_info t = Treewalk.add_ident_info t.inner
 
     let add_type_decl t ~name ~decl =
@@ -1099,6 +1100,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    Runtime_objects.Code.handle_kind
                    { expr = inner_code_expr
                    ; persistent = Typed.Ident.Map.empty
+                   ; level = 1
                    }
                in
                Memory.store_addr dst_p h;
@@ -1167,6 +1169,7 @@ let%expect_test "Lower Part A: Mut and monomorphic Value toplevel \
     let set_argv t = Treewalk.set_argv t.inner
     let with_output t = Treewalk.with_output t.inner
     let set_limits t = Treewalk.set_limits t.inner
+    let set_check_code t = Treewalk.set_check_code t.inner
 
     let add_ident_info t ~ident ~info =
       Lower.add_ident_info t.lower ~ident ~info;

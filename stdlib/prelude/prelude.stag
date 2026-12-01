@@ -547,6 +547,10 @@ module Stag = struct
        to outside it (values, prims, types, constructors and fields) by
        [Path.Ref], so it means the same wherever it is spliced. *)
     let erase = Intrinsic.erase
+
+    (* Evaluates closed code: at run time, or at compile time in a toplevel
+       splice. *)
+    let run = Intrinsic.run
   end
 
   (* [type ty] is the type [ty] as a value, of type [Type.t[ty]]: the

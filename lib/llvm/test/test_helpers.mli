@@ -16,6 +16,7 @@ val run_exe : ?argv:string list -> string -> Run_result.t
 
 val compile_and_run_program
   :  ?opt_level:Llvm.Opt_level.t
+  -> ?runtime_codegen:bool
   -> ?rt_archive:string
   -> ?extra_objects:string list
   -> ?argv:string list

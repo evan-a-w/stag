@@ -41,6 +41,7 @@ type t =
       { expr : Typed.Expr.t
       ; persistent : t Typed.Ident.Map.t
       (** The values of the persistent binders [expr] embeds. *)
+      ; level : int (** Of [expr]: one above where the quote was built. *)
       }
   | Prim of
       { prim : Prim.t

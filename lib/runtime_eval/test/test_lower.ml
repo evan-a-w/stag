@@ -23,6 +23,7 @@ module Lowering_interpreter = struct
   let set_argv t argv = Treewalk.set_argv t.inner argv
   let with_output t output ~f = Treewalk.with_output t.inner output ~f
   let set_limits t limits = Treewalk.set_limits t.inner limits
+  let set_check_code t = Treewalk.set_check_code t.inner
 
   let add_ident_info t ~ident ~info =
     Lower.add_ident_info t.lower ~ident ~info;
@@ -315,7 +316,7 @@ module Pretty = struct
         { intrinsic
         ; args
         ; arg_slots = _
-        ; array_info = _
+        ; intrinsic_info = _
         ; placement = _
         ; loc = _
         } ->
@@ -333,7 +334,7 @@ module Pretty = struct
         { intrinsic
         ; args
         ; arg_slots = _
-        ; array_info = _
+        ; intrinsic_info = _
         ; param_layouts = _
         ; result_layout = _
         ; placement
@@ -347,10 +348,11 @@ module Pretty = struct
           }]
     | Intrinsic_val
         { intrinsic
-        ; array_info = _
+        ; intrinsic_info = _
         ; param_layouts = _
         ; result_layout = _
         ; placement
+        ; loc = _
         } ->
       [%sexp
         Intrinsic_val

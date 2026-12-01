@@ -4,6 +4,7 @@ val of_lower
   :  Eval_lower.t
   -> ?state:Runtime_state.t
   -> ?freestanding:bool
+  -> ?runtime_codegen:Runtime_codegen.t
   -> toplevels:Typed.Ident.t list
   -> ?extra_exprs:(string * Typed.Expr.t) list
   -> unit
@@ -33,6 +34,56 @@ end
 val with_harness
   :  Eval_lower.t
   -> ?state:Runtime_state.t
+  -> ?runtime_codegen:Runtime_codegen.t
   -> toplevels:Typed.Ident.t list
   -> Harness.t
   -> (Program.t * string Located.t list) Or_error.t
+
+(** Lowering code [Stag.Code.run] runs in a program compiled with
+    [runtime_codegen], each into a module linked against the program. *)
+module Jit : sig
+  type t
+
+  (** What [add] lowered. [program] is the program's and every module's so far:
+      only its functions, statics and globals from [first_fn], [first_static]
+      and [first_global] on are new, the rest are defined by the program or an
+      earlier module. *)
+  module Module : sig
+    type t =
+      { program : Program.t
+      ; first_fn : int
+      ; first_static : int
+      ; first_global : int
+      ; entry : Fn_id.t
+      (** Writes the code's result to its two arguments, [dst_s] and [dst_p]. *)
+      }
+  end
+
+  (** Lowers the program exactly as [of_lower] (or [with_harness] if [harness])
+      with [runtime_codegen] did, to know the ids of what it lowered. *)
+  val create
+    :  Eval_lower.t
+    -> state:Runtime_state.t
+    -> toplevels:Typed.Ident.t list
+    -> ?extra_exprs:(string * Typed.Expr.t) list
+    -> ?harness:Harness.t
+    -> Runtime_codegen.t
+    -> t Or_error.t
+
+  (** As [of_lower] lowered it. *)
+  val program : t -> Program.t
+
+  (** The type run site [site] (as passed to [Runtime_fn.Jit_run]) runs code at. *)
+  val run_site_ty : t -> int -> Type.ty option
+
+  (** The type of the value captured with the type id [id] (of
+      [Runtime_fn.Quote_build_captured]). *)
+  val capture_ty : t -> int -> Type.ty option
+
+  (** The static blocks of refs, which erased code refers to. *)
+  val decl_refs : t -> (Static_id.t * Decl_ref.t) list
+
+  (** Lowers a module whose entry runs [unit_]. If it fails, [t] is not usable
+      anymore. *)
+  val add : t -> Compiled.Expr_unit.t -> Module.t Or_error.t
+end

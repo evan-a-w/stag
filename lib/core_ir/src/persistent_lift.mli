@@ -6,7 +6,7 @@ module Callable_chains : sig
     { prim : Prim.t -> (Fn_id.t array * Static_id.t) Or_error.t
     ; intrinsic :
         intrinsic:Intrinsic.t
-        -> array_info:Compiled.Array_info.t option
+        -> intrinsic_info:Compiled.Intrinsic_info.t option
         -> param_layouts:Layout.t array
         -> result_layout:Layout.t
         -> (Fn_id.t array * Static_id.t) Or_error.t

@@ -23,6 +23,9 @@ type t =
   ; compile_time_c_calls : bool
   (** [(compile_time_c_calls)]: whether its externals may be called at compile
       time (see [Compile_time_c_calls]). *)
+  ; runtime_codegen : bool
+  (** [(runtime_codegen)]: whether its compiled tests and benches may
+      [Stag.Code.run] code, compiling it at run time. *)
   ; loc : Loc.t
   }
 [@@deriving sexp_of]

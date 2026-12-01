@@ -46,6 +46,8 @@ static inline void stag_rt_require(const stag_rt_t *rt, const char *fn_name) {
 #define stag_rt_gc_alloc(rt, hdr) ((void)(rt), stag_gc_alloc((hdr)))
 #define stag_rt_shadow_push(rt, n) ((void)(rt), stag_shadow_push((n)))
 #define stag_rt_shadow_pop(rt, n) ((void)(rt), stag_shadow_pop((n)))
+#define stag_rt_register_global_roots(rt, p, n) \
+  ((void)(rt), stag_register_global_roots((p), (n)))
 #define stag_rt_string_alloc(rt, b, l) \
   ((void)(rt), stag_string_alloc((b), (l)))
 #define stag_rt_reached_error(rt, loc) ((void)(rt), stag_reached_error((loc)))
@@ -188,6 +190,16 @@ typedef struct {
   } u;
 } stag_lit_t;
 
+/* A value of the running program that code embeds (a captured local),
+ * boxed as a cell's block: [scalar words][pointer words]. Only built for
+ * Stag.Code.run (stag_quote_build_captured), which passes it to the code it
+ * compiles. A GC root slot holds the box while the capture lives. */
+typedef struct {
+  uint64_t refcount;
+  void **slot;
+  uint64_t type_id;
+} stag_capture_t;
+
 typedef struct {
   stag_var_ref_tag_t tag;
   union {
@@ -195,6 +207,7 @@ typedef struct {
     void *ref_ptr;
     stag_str_t name;
   } u;
+  stag_capture_t *capture; /* Only of PERSISTENT_LOCAL; NULL if none. */
 } stag_var_ref_t;
 
 typedef struct {
@@ -403,7 +416,65 @@ static stag_lit_t lit_clone(const stag_lit_t *lit) {
   return out;
 }
 
+/* GC root slots of captures, in chunks registered once and never freed. */
+enum { CAPTURE_CHUNK_SLOTS = 64 };
+
+static void ***g_capture_free_slots = NULL;
+static size_t g_capture_free_len = 0;
+static size_t g_capture_free_cap = 0;
+static void **g_capture_chunk = NULL;
+static size_t g_capture_chunk_used = CAPTURE_CHUNK_SLOTS;
+
+static void **capture_slot_alloc(stag_rt_t *rt) {
+  if (g_capture_free_len > 0U) {
+    return g_capture_free_slots[--g_capture_free_len];
+  }
+  if (g_capture_chunk_used == CAPTURE_CHUNK_SLOTS) {
+    g_capture_chunk = (void **)calloc(CAPTURE_CHUNK_SLOTS, sizeof(void *));
+    if (g_capture_chunk == NULL) {
+      stag_rt_fatal("stag_quote: out of memory (capture roots)");
+    }
+    stag_rt_register_global_roots(rt, g_capture_chunk, CAPTURE_CHUNK_SLOTS);
+    g_capture_chunk_used = 0U;
+  }
+  return &g_capture_chunk[g_capture_chunk_used++];
+}
+
+static void capture_slot_free(void **slot) {
+  *slot = NULL;
+  if (g_capture_free_len == g_capture_free_cap) {
+    size_t cap = (g_capture_free_cap == 0U) ? 16U : (g_capture_free_cap * 2U);
+    void ***grown =
+        (void ***)realloc(g_capture_free_slots, cap * sizeof(void **));
+    if (grown == NULL) {
+      stag_rt_fatal("stag_quote: out of memory (capture roots)");
+    }
+    g_capture_free_slots = grown;
+    g_capture_free_cap = cap;
+  }
+  g_capture_free_slots[g_capture_free_len++] = slot;
+}
+
+static stag_capture_t *capture_ref(stag_capture_t *cap) {
+  if (cap != NULL) {
+    cap->refcount++;
+  }
+  return cap;
+}
+
+static void capture_unref(stag_capture_t *cap) {
+  if (cap == NULL) {
+    return;
+  }
+  if (--cap->refcount == 0ULL) {
+    capture_slot_free(cap->slot);
+    free(cap);
+  }
+}
+
 static void var_ref_free(stag_var_ref_t *vr) {
+  capture_unref(vr->capture);
+  vr->capture = NULL;
   switch (vr->tag) {
     case STAG_VAR_BOUND_LOCAL:
     case STAG_VAR_PERSISTENT_LOCAL:
@@ -421,6 +492,7 @@ static void var_ref_free(stag_var_ref_t *vr) {
 
 static stag_var_ref_t var_ref_clone(const stag_var_ref_t *vr) {
   stag_var_ref_t out = *vr;
+  capture_ref(out.capture);
   switch (vr->tag) {
     case STAG_VAR_BOUND_LOCAL:
     case STAG_VAR_PERSISTENT_LOCAL:
@@ -1702,6 +1774,7 @@ static stag_var_ref_t inst_var_ref(inst_ctx_t *ctx,
     case STAG_VAR_PERSISTENT_LOCAL:
       out.tag = STAG_VAR_PERSISTENT_LOCAL;
       out.u.ident = inst_rename_local(ctx, true, &vr->u.ident);
+      out.capture = capture_ref(vr->capture);
       return out;
     case STAG_VAR_TOPLEVEL:
     case STAG_VAR_RESOLVED:
@@ -2040,6 +2113,7 @@ static stag_ast_t *splice_code_ast(stag_rt_t *rt,
       infos[i].ident = rt_fresh_ident(rt, name, (int32_t)level);
       infos[i].sub = sub;
       stag_var_ref_t vr;
+      memset(&vr, 0, sizeof(vr));
       vr.tag = STAG_VAR_BOUND_LOCAL;
       vr.u.ident = infos[i].ident;
       str_var_map_insert_first(&entries, name, &vr);
@@ -2083,7 +2157,21 @@ typedef struct {
   uint64_t num_splices;
   int64_t level;
   ident_rename_map_t persist_renames;
+  /* Of stag_quote_build_captured: the captures, by template ident stamp. */
+  const int64_t *capture_stamps;
+  stag_capture_t **captures;
+  uint64_t num_captures;
 } parse_ctx_t;
+
+static stag_capture_t *parse_find_capture(const parse_ctx_t *ctx,
+                                          const stag_ident_t *ident) {
+  for (uint64_t i = 0; i < ctx->num_captures; i++) {
+    if ((uint64_t)ctx->capture_stamps[i] == ident->stamp) {
+      return ctx->captures[i];
+    }
+  }
+  return NULL;
+}
 
 static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth);
 
@@ -2175,6 +2263,8 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       if (ctx->is_build &&
           node->u.var.tag == STAG_VAR_PERSISTENT_LOCAL &&
           (int64_t)node->u.var.u.ident.level <= ctx->level) {
+        node->u.var.capture =
+            capture_ref(parse_find_capture(ctx, &node->u.var.u.ident));
         const stag_ident_t *existing =
             ident_rename_map_find(&ctx->persist_renames, &node->u.var.u.ident);
         stag_ident_t renamed;
@@ -2436,7 +2526,10 @@ static void *quote_build_impl(stag_rt_t *rt,
                               const void *tmpl_bytes, uint64_t tmpl_len,
                               const void *static_ptrs,
                               void *const *splices, uint64_t num_splices,
-                              int64_t level) {
+                              int64_t level,
+                              const int64_t *capture_stamps,
+                              stag_capture_t **captures,
+                              uint64_t num_captures) {
   stag_rt_require(rt, "stag_rt_quote_build");
   if (tmpl_bytes == NULL || tmpl_len == 0ULL) {
     stag_rt_fatal("stag_rt_quote_build: empty template");
@@ -2452,6 +2545,9 @@ static void *quote_build_impl(stag_rt_t *rt,
   ctx.splices = splices;
   ctx.num_splices = num_splices;
   ctx.level = level;
+  ctx.capture_stamps = capture_stamps;
+  ctx.captures = captures;
+  ctx.num_captures = num_captures;
   ident_rename_map_init(&ctx.persist_renames);
 
   stag_ast_t *ast = parse_expr(&ctx, 1);
@@ -2472,7 +2568,7 @@ void *stag_rt_quote_build(stag_rt_t *rt,
                           void *const *splices, uint64_t num_splices,
                           int64_t level) {
   return quote_build_impl(rt, tmpl_bytes, tmpl_len, static_ptrs,
-                          splices, num_splices, level);
+                          splices, num_splices, level, NULL, NULL, 0U);
 }
 #endif
 
@@ -2482,7 +2578,53 @@ void *stag_quote_build(const void *tmpl_bytes, uint64_t tmpl_len,
                        int64_t level) {
   return quote_build_impl(stag_rt_require_default("stag_quote_build"),
                           tmpl_bytes, tmpl_len, static_ptrs,
-                          splices, num_splices, level);
+                          splices, num_splices, level, NULL, NULL, 0U);
+}
+
+void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
+                                const void *static_ptrs,
+                                void *const *splices, uint64_t num_splices,
+                                int64_t level,
+                                const int64_t *capture_desc,
+                                void *const *capture_srcs,
+                                uint64_t num_captures) {
+  stag_rt_t *rt = stag_rt_require_default("stag_quote_build_captured");
+  int64_t *stamps = (int64_t *)xcalloc((size_t)num_captures, sizeof(int64_t));
+  stag_capture_t **captures = (stag_capture_t **)xcalloc(
+      (size_t)num_captures, sizeof(stag_capture_t *));
+  for (uint64_t i = 0; i < num_captures; i++) {
+    const int64_t *desc = &capture_desc[i * 4U];
+    uint32_t scalar_bytes = (uint32_t)desc[2];
+    uint32_t scalar_words = (scalar_bytes + 7U) / 8U;
+    uint32_t ptr_words = (uint32_t)desc[3];
+    stag_capture_t *cap = (stag_capture_t *)xmalloc(sizeof(stag_capture_t));
+    cap->refcount = 1ULL;
+    cap->type_id = (uint64_t)desc[1];
+    cap->slot = capture_slot_alloc(rt);
+    void *box = stag_rt_gc_alloc(
+        rt, stag_header_scanned(scalar_words + ptr_words, scalar_words,
+                                STAG_COLOR_UNMARKED));
+    if (scalar_words > 0U) {
+      memset(box, 0, (size_t)scalar_words * 8U);
+      memcpy(box, capture_srcs[i * 2U], (size_t)scalar_bytes);
+    }
+    if (ptr_words > 0U) {
+      memcpy((char *)box + (size_t)scalar_words * 8U, capture_srcs[i * 2U + 1U],
+             (size_t)ptr_words * 8U);
+    }
+    *cap->slot = box;
+    stamps[i] = desc[0];
+    captures[i] = cap;
+  }
+  void *handle = quote_build_impl(rt, tmpl_bytes, tmpl_len, static_ptrs,
+                                  splices, num_splices, level, stamps,
+                                  captures, num_captures);
+  for (uint64_t i = 0; i < num_captures; i++) {
+    capture_unref(captures[i]);
+  }
+  free(captures);
+  free(stamps);
+  return handle;
 }
 
 static void *quote_deserialize_impl(stag_rt_t *rt,
@@ -3251,7 +3393,31 @@ typedef struct {
   void *annot_none_ptr;
   erase_err_kind_t err_kind;
   char *err_msg;
+  /* For Stag.Code.run: captures become variables stag_capture__<index>. */
+  bool for_run;
+  stag_capture_t **run_caps;
+  size_t run_caps_len;
+  size_t run_caps_cap;
 } erase_ctx_t;
+
+static lift_node_t *erase_capture_path(erase_ctx_t *ctx, stag_capture_t *cap) {
+  size_t index = 0;
+  while (index < ctx->run_caps_len && ctx->run_caps[index] != cap) {
+    index++;
+  }
+  if (index == ctx->run_caps_len) {
+    if (ctx->run_caps_len == ctx->run_caps_cap) {
+      ctx->run_caps_cap = (ctx->run_caps_cap == 0U) ? 4U : ctx->run_caps_cap * 2U;
+      ctx->run_caps = (stag_capture_t **)xrealloc(
+          ctx->run_caps, ctx->run_caps_cap * sizeof(stag_capture_t *));
+    }
+    ctx->run_caps[ctx->run_caps_len++] = cap;
+  }
+  char buf[48];
+  int len = snprintf(buf, sizeof(buf), "stag_capture__%zu", index);
+  stag_str_t name = {buf, (uint32_t)len};
+  return lift_path_name(name);
+}
 
 static void erase_set_reached(erase_ctx_t *ctx) {
   if (ctx->err_kind == ERASE_OK) {
@@ -3726,6 +3892,9 @@ static lift_node_t *erase_var_path(erase_ctx_t *ctx, const stag_var_ref_t *vr) {
   switch (vr->tag) {
     case STAG_VAR_BOUND_LOCAL:
     case STAG_VAR_PERSISTENT_LOCAL: {
+      if (ctx->for_run && vr->capture != NULL) {
+        return erase_capture_path(ctx, vr->capture);
+      }
       const stag_str_t *name = erase_local_name(ctx, &vr->u.ident);
       if (name == NULL) {
         return NULL;
@@ -4526,6 +4695,7 @@ static void erase_ctx_destroy(erase_ctx_t *ctx) {
   ident_str_map_free(&ctx->names);
   str_idents_map_free(&ctx->named);
   free(ctx->err_msg);
+  free(ctx->run_caps);
 }
 
 /* =========================================================================
@@ -4918,17 +5088,19 @@ static void stag_lift_write(stag_rt_t *rt,
   }
 }
 
-static void code_erase_impl(stag_rt_t *rt,
+static void *code_erase_impl(stag_rt_t *rt,
                             void *code_handle,
                             const void *layout_desc, uint64_t layout_desc_len,
                             const void *layout_static_ptrs,
                             const char *loc,
-                            void *dst_s, void **dst_p) {
+                            void *dst_s, void **dst_p,
+                            bool for_run) {
   stag_rt_require(rt, "stag_rt_code_erase");
   stag_ast_t *ast = unwrap_code_handle(code_handle, "stag_rt_code_erase");
 
   erase_ctx_t ctx;
   memset(&ctx, 0, sizeof(ctx));
+  ctx.for_run = for_run;
   str_set_init(&ctx.taken);
   scope_map_init(&ctx.scopes);
   ident_str_map_init(&ctx.names);
@@ -4955,6 +5127,9 @@ static void code_erase_impl(stag_rt_t *rt,
     }
     stag_rt_runtime_error(rt, loc, msg);
   }
+  stag_capture_t **caps = ctx.run_caps;
+  size_t num_caps = ctx.run_caps_len;
+  ctx.run_caps = NULL;
   erase_ctx_destroy(&ctx);
 
   /* Parse layout_desc and lift into shadow-rooted staging buffers. */
@@ -5001,6 +5176,22 @@ static void code_erase_impl(stag_rt_t *rt,
   }
   lift_layout_free(&layout);
   lift_node_free(root);
+
+  void *caps_block = NULL;
+  if (for_run) {
+    /* [count][type ids...] then the boxes; see stag_code_erase_run. */
+    caps_block = stag_rt_gc_alloc(
+        rt, stag_header_scanned((uint32_t)(1U + 2U * num_caps),
+                                (uint32_t)(1U + num_caps), STAG_COLOR_UNMARKED));
+    uint64_t *words = (uint64_t *)caps_block;
+    words[0] = (uint64_t)num_caps;
+    for (size_t i = 0; i < num_caps; i++) {
+      words[1U + i] = caps[i]->type_id;
+      ((void **)caps_block)[1U + num_caps + i] = *caps[i]->slot;
+    }
+  }
+  free(caps);
+  return caps_block;
 }
 
 #ifndef STAG_QUOTE_STANDALONE
@@ -5010,8 +5201,8 @@ void stag_rt_code_erase(stag_rt_t *rt,
                         const void *layout_static_ptrs,
                         const char *loc,
                         void *dst_s, void **dst_p) {
-  code_erase_impl(rt, code_handle, layout_desc, layout_desc_len,
-                  layout_static_ptrs, loc, dst_s, dst_p);
+  (void)code_erase_impl(rt, code_handle, layout_desc, layout_desc_len,
+                        layout_static_ptrs, loc, dst_s, dst_p, false);
 }
 #endif
 
@@ -5020,7 +5211,17 @@ void stag_code_erase(void *code_handle,
                      const void *layout_static_ptrs,
                      const char *loc,
                      void *dst_s, void **dst_p) {
-  code_erase_impl(stag_rt_require_default("stag_code_erase"),
-                  code_handle, layout_desc, layout_desc_len,
-                  layout_static_ptrs, loc, dst_s, dst_p);
+  (void)code_erase_impl(stag_rt_require_default("stag_code_erase"),
+                        code_handle, layout_desc, layout_desc_len,
+                        layout_static_ptrs, loc, dst_s, dst_p, false);
+}
+
+void *stag_code_erase_run(void *code_handle,
+                          const void *layout_desc, uint64_t layout_desc_len,
+                          const void *layout_static_ptrs,
+                          const char *loc,
+                          void *dst_s, void **dst_p) {
+  return code_erase_impl(stag_rt_require_default("stag_code_erase_run"),
+                         code_handle, layout_desc, layout_desc_len,
+                         layout_static_ptrs, loc, dst_s, dst_p, true);
 }

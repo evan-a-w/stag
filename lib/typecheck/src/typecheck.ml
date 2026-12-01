@@ -2922,6 +2922,54 @@ let check_bench t program module_ ~name ~param ~body ~loc ~generated =
     }
 ;;
 
+(* Code run by [Stag.Code.run], checked anew at [ty], the type it is run at, at
+   [level], in [module_]: whatever the code it was built from was checked at,
+   each piece of it is inferred where it is spliced, as a toplevel splice's code
+   is. *)
+let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
+  let unfinished = Stack.length program.unfinished in
+  let checked, errors =
+    Program_env.isolated program ~f:(fun () ->
+      let scope =
+        toplevel_scope t program module_ ~level ~in_expect_test:false
+      in
+      let at = Mode_rules.Expected.fresh (Scope.modes scope) in
+      checking_code t scope (fun () ->
+        match (code : Run_code.t) with
+        | Typed code -> check_expr t scope ~at ~expr:(Generated code) ~ty
+        | Syntax { expr; embedded } ->
+          with_monomorphic_bindings
+            scope
+            (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
+               ( ident
+               , ty
+               , Mode_rules.Binding.embedded
+                   (Scope.modes scope)
+                   ~name:ident.name
+                   ~loc:Loc.none )))
+            ~f:(fun () -> check_expr t scope ~at ~expr:(Syntax expr) ~ty)))
+  in
+  while Stack.length program.unfinished > unfinished do
+    Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
+  done;
+  match errors with
+  | [] when Typed.Expr.has_error checked ->
+    Or_error.error_s [%message "Stag.Code.run: the code did not check"]
+  | [] ->
+    Type_env.ensure_expr_types program.type_env checked;
+    Ok checked
+  | errors ->
+    Error
+      (Error.of_string
+         (String.concat
+            ~sep:"\n"
+            (List.map errors ~f:(fun error ->
+               sprintf
+                 "%s: %s"
+                 (Loc.to_string error.loc)
+                 (Typecheck_error.message error)))))
+;;
+
 let declarations_type =
   Type.TCon
     ( Prelude_path.canonical "list"
@@ -3656,6 +3704,7 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
   in
   let (_ : Module_scope.t), root = prelude_and_root t program_env in
   Module_scope.add root program;
+  Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
   check_module fresh program_env root
 ;;
 

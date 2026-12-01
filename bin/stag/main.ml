@@ -302,10 +302,27 @@ let compile_command =
          ~doc:
            "RUNTIME runtime archive to link: c (default) or stag (ignored with \
             -c/--freestanding)"
+     and runtime_codegen =
+       flag
+         "runtime-codegen"
+         ~aliases:[ "--runtime-codegen" ]
+         no_arg
+         ~doc:
+           " compile the code Stag.Code.run runs when it runs (needs clang at \
+            run time)"
      and limits = Pipeline_config.limits_param ()
      and warnings = Pipeline_config.warnings_param in
      fun () ->
        let object_only = compile_only || freestanding in
+       let fail_with err =
+         write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
+         exit_flushing 1
+       in
+       if runtime_codegen && object_only
+       then (
+         write_stderr
+           "Error: -runtime-codegen can't be used with -c or --freestanding\n";
+         exit_flushing 2);
        let output =
          Option.value output ~default:(if object_only then "a.o" else "a.out")
        in
@@ -324,13 +341,35 @@ let compile_command =
            exit_flushing 2
        in
        let files = read_files paths in
-       let driver =
-         check
-           ~interpreter:Runtime_eval.interpreter
-           (Pipeline_config.create ~warnings ~limits paths)
-           files
-       in
+       let config = Pipeline_config.create ~warnings ~limits paths in
+       let driver = check ~interpreter:Runtime_eval.interpreter config files in
        warn_stale files driver;
+       let runtime_codegen =
+         if not runtime_codegen
+         then None
+         else (
+           let prelude =
+             match config.prelude with
+             | Embedded -> Ok None
+             | Checkout checkout ->
+               Stdlib_checkout.sources checkout
+               |> Result.map ~f:Option.some
+               |> Result.map_error ~f:(fun diagnostic ->
+                 Error.of_string
+                   (Diagnostic.to_string_hum
+                      ~contents:(Fn.const None)
+                      diagnostic))
+           in
+           match Or_error.both prelude (Stag_jit.Jit_lib.find ()) with
+           | Error err -> fail_with err
+           | Ok (prelude, lib) ->
+             Some
+               { Core_ir.Runtime_codegen.program =
+                   Stag_jit.Program_source.to_string
+                     (Stag_jit.Program_source.create ?prelude files)
+               ; lib
+               })
+       in
        let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
        let lowered =
          Exn.protect
@@ -340,6 +379,7 @@ let compile_command =
                (Runtime_eval.lower rt)
                ~state:(Runtime_eval.runtime_state rt)
                ~freestanding
+               ?runtime_codegen
                ~toplevels:(Driver.eval_order driver)
                ())
        in
@@ -376,6 +416,7 @@ let compile_command =
          else
            Llvm.Compile.compile_to_exe
              ~opt_level
+             ~runtime_codegen:(Option.is_some runtime_codegen)
              ?rt_archive:(Compiled_binary.Runtime.rt_archive runtime_kind)
              ?emit_llvm
              program

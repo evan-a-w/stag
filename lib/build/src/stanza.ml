@@ -30,6 +30,7 @@ type t =
   ; name : string Located.t
   ; libraries : string Located.t list
   ; compile_time_c_calls : bool
+  ; runtime_codegen : bool
   ; loc : Loc.t
   }
 [@@deriving sexp_of]
@@ -106,6 +107,7 @@ module Fields = struct
     { mutable name : string Located.t option option
     ; mutable libraries : string Located.t list option
     ; mutable compile_time_c_calls : bool
+    ; mutable runtime_codegen : bool
     }
 end
 
@@ -131,7 +133,8 @@ let field ~path ~error ~kind (fields : Fields.t) (cst : Cst.t) =
   | None ->
     error
       (cst_loc ~path cst)
-      "Expected a field: (name ...), (libraries ...) or (compile_time_c_calls)"
+      "Expected a field: (name ...), (libraries ...), (compile_time_c_calls) \
+       or (runtime_codegen)"
   | Some (({ txt = "name"; _ } as field_name), args) ->
     let name =
       match args with
@@ -151,20 +154,32 @@ let field ~path ~error ~kind (fields : Fields.t) (cst : Cst.t) =
     check_duplicate_libraries ~error libraries;
     once field_name ~given:(Option.is_some fields.libraries) ~set:(fun () ->
       fields.libraries <- Some libraries)
-  | Some (({ txt = "compile_time_c_calls"; _ } as field_name), args) ->
+  | Some
+      ( ({ txt = "compile_time_c_calls" | "runtime_codegen"; _ } as field_name)
+      , args ) ->
     if not (List.is_empty args)
     then
       error
         (cst_loc ~path cst)
-        "The field compile_time_c_calls takes no arguments: \n\
-        \         (compile_time_c_calls)";
-    once field_name ~given:fields.compile_time_c_calls ~set:(fun () ->
-      fields.compile_time_c_calls <- true)
+        (sprintf
+           "The field %s takes no arguments: (%s)"
+           field_name.txt
+           field_name.txt);
+    let given, set =
+      match field_name.txt with
+      | "runtime_codegen" ->
+        fields.runtime_codegen, fun () -> fields.runtime_codegen <- true
+      | _ ->
+        ( fields.compile_time_c_calls
+        , fun () -> fields.compile_time_c_calls <- true )
+    in
+    once field_name ~given ~set
   | Some (field_name, _) ->
     error
       field_name.loc
       (sprintf
-         "Unknown field %s: expected name, libraries or compile_time_c_calls"
+         "Unknown field %s: expected name, libraries, compile_time_c_calls or \
+          runtime_codegen"
          field_name.txt)
 ;;
 
@@ -196,7 +211,11 @@ let stanza ~path ~error (cst : Cst.t) =
        None
      | Some kind ->
        let fields =
-         { Fields.name = None; libraries = None; compile_time_c_calls = false }
+         { Fields.name = None
+         ; libraries = None
+         ; compile_time_c_calls = false
+         ; runtime_codegen = false
+         }
        in
        List.iter field_csts ~f:(field ~path ~error ~kind fields);
        (match fields.name with
@@ -214,6 +233,7 @@ let stanza ~path ~error (cst : Cst.t) =
             ; name
             ; libraries = Option.value fields.libraries ~default:[]
             ; compile_time_c_calls = fields.compile_time_c_calls
+            ; runtime_codegen = fields.runtime_codegen
             ; loc = stanza_loc
             }))
 ;;

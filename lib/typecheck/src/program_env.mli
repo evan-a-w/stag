@@ -90,6 +90,10 @@ val report_use : t -> Quoted_use.t -> Unification_error.t -> unit
 
 val errors : t -> Typecheck_error.t list
 
+(** Runs [f], then forgets the errors and warnings it reported, returning the
+    errors, and the infos it added to [ident_info]. *)
+val isolated : t -> f:(unit -> 'a) -> 'a * Typecheck_error.t list
+
 (** Reports a warning, shown by [warnings] as [report_by]'s errors are by
     [errors]. *)
 val warn : t -> Reporter.t -> ?once:string -> Typecheck_error.t -> unit

@@ -127,6 +127,7 @@ let scalar_words_of_bytes buf =
 type t =
   { prog : Prog_ctx.t
   ; decl_ref_memo : Static_id.t String.Table.t
+  ; decl_refs : Decl_ref.t Static_id.Table.t
   ; type_val_memo : Static_id.t String.Table.t
   ; annot_memo : Static_id.t String.Table.t
   ; mutable emitted_dummy_static : bool
@@ -136,6 +137,7 @@ type t =
 let create prog =
   { prog
   ; decl_ref_memo = String.Table.create ()
+  ; decl_refs = Static_id.Table.create ()
   ; type_val_memo = String.Table.create ()
   ; annot_memo = String.Table.create ()
   ; emitted_dummy_static = false
@@ -250,6 +252,7 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
       Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words
     in
     Hashtbl.set t.decl_ref_memo ~key ~data:sid;
+    Hashtbl.set t.decl_refs ~key:sid ~data:ref_;
     sid
 
 and emit_boxed_node t ~ty (node : Node.t) : Static_id.t =
@@ -1390,3 +1393,6 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
       t.erase_layout_desc <- Some result;
       result)
 ;;
+
+let expr_layout t = Type_layout_util.layout_of_ty_exn (runtime_types t) expr_ty
+let decl_refs t = Hashtbl.to_alist t.decl_refs

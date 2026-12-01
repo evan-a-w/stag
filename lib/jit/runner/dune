@@ -1,0 +1,38 @@
+; The library a program compiled with run-time code generation loads to compile
+; the code it runs: the OCaml runtime and the compiler, entered by
+; [stag_jit_runner_init] and [stag_jit_runner_compile] (stag_jit_runner.c).
+
+(executable
+ (name stag_jit_runner)
+ (modes shared_object)
+ (libraries stag_jit core)
+ (link_flags
+  (:include link_flags.sexp))
+ (foreign_stubs
+  (language c)
+  (names stag_jit_runner)
+  (flags
+   (:standard -std=c11 -Wall -Wextra -Werror -O2))))
+
+(install
+ (section lib)
+ (package stag)
+ (files stag_jit_runner.so))
+
+; The library has its own copy of the C runtime, for the compiler. On Linux,
+; -Bsymbolic binds its references to that copy rather than to the program's
+; runtime (which may be the Stag one), as macOS's two-level namespace does.
+
+(rule
+ (target link_flags.sexp)
+ (enabled_if
+  (= %{system} linux))
+ (action
+  (write-file %{target} "(-ccopt -Wl,-Bsymbolic)")))
+
+(rule
+ (target link_flags.sexp)
+ (enabled_if
+  (<> %{system} linux))
+ (action
+  (write-file %{target} "()")))

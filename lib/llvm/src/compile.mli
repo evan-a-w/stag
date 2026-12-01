@@ -4,7 +4,11 @@ open! Import
     this module, never on textual `.ll` or `clang` directly. *)
 
 (** Renders [program] as textual LLVM IR (for [--emit-llvm] and diagnostics). *)
-val emit_llvm_ir : ?freestanding:bool -> Core_ir.Program.t -> string Or_error.t
+val emit_llvm_ir
+  :  ?freestanding:bool
+  -> ?runtime_codegen:bool
+  -> Core_ir.Program.t
+  -> string Or_error.t
 
 (** Compiles [program] to a native relocatable object file at [output]. *)
 val compile_to_object
@@ -19,9 +23,12 @@ val compile_to_object
     native executable at [output]. [rt_lib] selects an archive file on disk;
     otherwise [rt_archive] supplies the raw `.a` bytes (defaulting to the
     embedded C runtime). When [emit_llvm] is given, also writes the emitted LLVM
-    IR to that path without re-running IR emission. *)
+    IR to that path without re-running IR emission. With [runtime_codegen]
+    (default false), the program exports its definitions for
+    [compile_jit_module]s to link against. *)
 val compile_to_exe
   :  ?opt_level:Opt_level.t
+  -> ?runtime_codegen:bool
   -> ?rt_lib:string
   -> ?rt_archive:string
   -> ?extra_objects:string list
@@ -33,6 +40,7 @@ val compile_to_exe
 (** As [compile_to_exe], from the LLVM IR of [emit_llvm_ir]. *)
 val ir_to_exe
   :  ?opt_level:Opt_level.t
+  -> ?runtime_codegen:bool
   -> ?rt_lib:string
   -> ?rt_archive:string
   -> ?extra_objects:string list
@@ -46,3 +54,11 @@ val exe_toolchain_key : opt_level:Opt_level.t -> string Or_error.t
 
 (** The bytes of the C runtime's archive, linked by default. *)
 val embedded_rt_archive : unit -> string
+
+(** Compiles a module of code run by a program compiled with [runtime_codegen]
+    to a shared library at [output], to load into it. *)
+val compile_jit_module
+  :  ?opt_level:Opt_level.t
+  -> Core_ir.Lower.Jit.Module.t
+  -> output:string
+  -> unit Or_error.t
