@@ -282,3 +282,28 @@ let shown = print_int (Stag.Code.run code { t = { a = 1; b = 2 }; n = 3 })
     12
     |}]
 ;;
+
+let%expect_test "printing the modes of partial applications of [Ptr.at] and \
+                 [Offset.compose]"
+  =
+  check
+    {|
+type t = { a : int; b : string }
+type u = { t : t }
+let store (s : string @ external) p o = (Ptr.at p o).* <- s
+let at p = Ptr.at p
+let at_b (p : ptr[t]) = Ptr.at p
+let compose o = Offset.compose o
+let compose_t (o : offset[u, t]) = Offset.compose o (.b)
+|};
+  [%expect
+    {|
+    type t = { a : int; b : string }
+    type u = { t : t }
+    val store : string @ 'm0 -> (ptr['a @@ 'm3] @ 'm2 -> (offset['a, string @@ 'm5] @ _ -> unit @ _) @ 'm4) @ 'm1 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= 'm5 and 'm0 <= 'm4 and 'm0 <= 'm1 and 'm0 <= global writable and 'm2 <= 'm4 and release(locality('m2)) <= locality('m4) and 'm2 <= writable and stage('m5) <= stage('m6) and stage('m7) <= stage('m3) and stage('m7) <= stage('m6) and meet(stage('m3), stage('m5)) <= stage('m7) and meet(stage('m3), stage('m6)) <= stage('m7) and stage('m6) <= stage('m5)
+    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm2 and stage('m5) <= stage('m1) and provenance('m5) <= provenance('m1) and stage('m5) <= stage('m3) and provenance('m5) <= provenance('m3) and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    val at_b : ptr[t] @ 'm0 -> (offset[t, 'a @@ 'm2] @ _ -> ptr['a @@ 'm4] @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and stage('m2) <= stage('m4) and meet(provenance('m2), gc) <= provenance('m4) and 'm4 <= 'm2 and 'm4 <= gc and gc <= 'm1
+    val compose : offset['a, 'b @@ 'm0] @ _ -> (offset['b, 'c @@ 'm2] -> offset['a, 'c @@ 'm3]) @ 'm1 with 'm3 <= 'm0 and 'm3 <= 'm2 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and nonportable gc <= 'm1
+    val compose_t : offset[u, t] @ _ -> offset[u, string] @ _
+    |}]
+;;

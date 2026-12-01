@@ -402,7 +402,9 @@ let settle t =
   in
   (* Every variable's [const] is [static]. *)
   let implicit =
-    List.map reps ~f:(fun var ->
+    List.filter reps ~f:(fun var ->
+      live var (T Provenance) && live var (T Stage))
+    |> List.map ~f:(fun var ->
       { Mode_model.Edge.lo = { var; axis = T Provenance }
       ; morphism = Mode.Morphism.const_is_static
       ; hi = { var; axis = T Stage }
