@@ -1,0 +1,25 @@
+(library
+ (name stag_jit)
+ (preprocess
+  (pps ppx_jane))
+ (libraries
+  stag_common
+  stag_syntax
+  stag_types
+  stag_ir
+  stag_eval
+  stag_typecheck
+  stag_driver
+  stag_runtime
+  stag_runtime_eval
+  stag_core_ir
+  stag_llvm
+  core
+  core_unix
+  core_unix.sys_unix
+  core_unix.filename_unix)
+ (foreign_stubs
+  (language c)
+  (names stag_jit_stubs)
+  (flags
+   (:standard -std=c11 -Wall -Wextra -Werror -O2))))

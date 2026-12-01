@@ -1,0 +1,27 @@
+open! Core
+module Session = Stag_jit.Session
+
+let session = ref None
+
+let compile program lib site expr_s expr_p =
+  let session =
+    match !session with
+    | Some session -> session
+    | None ->
+      let created = Session.create ~program ~lib in
+      session := Some created;
+      created
+  in
+  match
+    Or_error.bind session ~f:(fun session ->
+      Session.compile session ~site ~expr_s ~expr_p)
+  with
+  | Ok entry -> Ok entry
+  | Error error -> Error (Error.to_string_hum error)
+;;
+
+let () =
+  (Callback.register [@alert "-unsafe_multidomain"])
+    "stag_jit_runner_compile"
+    compile
+;;

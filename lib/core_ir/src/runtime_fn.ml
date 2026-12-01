@@ -50,6 +50,7 @@ type t =
   | Quote_build
   | Quote_deserialize
   | Code_erase
+  | Jit_run
   | Clear_dead_region_ptrs
   | Data_stack_contains
   | Test_start_index
@@ -113,6 +114,7 @@ let c_name = function
   | Quote_build -> "stag_quote_build"
   | Quote_deserialize -> "stag_quote_deserialize"
   | Code_erase -> "stag_code_erase"
+  | Jit_run -> "stag_jit_run"
   | Clear_dead_region_ptrs -> "stag_clear_dead_region_ptrs"
   | Data_stack_contains -> "stag_data_stack_contains"
   | Test_start_index -> "stag_test_start_index"
@@ -175,6 +177,7 @@ let param_tys : t -> Ty.t list = function
   | Quote_build -> [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64 ]
   | Quote_deserialize -> [ Ptr Gc; I64; Ptr Gc ]
   | Code_erase -> [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw ]
+  | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Raw; Ptr Raw ]
   | Clear_dead_region_ptrs -> [ Ptr Raw; I64 ]
 ;;
 
@@ -210,7 +213,7 @@ let ret_ty : t -> Ty.t option = function
   | Take_pending_exn
   | Quote_build
   | Quote_deserialize -> Some (Ptr Gc)
-  | String_data -> Some (Ptr Raw)
+  | String_data | Jit_run -> Some (Ptr Raw)
   | Print_string
   | Print_endline
   | Print_int

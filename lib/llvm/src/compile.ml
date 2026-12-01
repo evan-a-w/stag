@@ -1,7 +1,19 @@
 open! Import
 
-let emit_llvm_ir ?(freestanding = false) program =
-  Emit.emit_text ~freestanding program
+let emit_llvm_ir ?(freestanding = false) ?(runtime_codegen = false) program =
+  Emit.emit_text
+    ~freestanding
+    ~linking:(if runtime_codegen then Exported_program else Program)
+    program
+;;
+
+let is_darwin =
+  lazy (String.equal (Core_unix.uname () |> Core_unix.Utsname.sysname) "Darwin")
+;;
+
+(* Lets modules loaded at run time link against the program. *)
+let runtime_codegen_link_flags () =
+  if force is_darwin then [ "-rdynamic" ] else [ "-rdynamic"; "-ldl" ]
 ;;
 
 let embedded_rt_archive () =
@@ -144,6 +156,7 @@ let compile_to_object
 
 let ir_to_exe
   ?(opt_level = Opt_level.O2)
+  ?(runtime_codegen = false)
   ?rt_lib
   ?rt_archive
   ?(extra_objects = [])
@@ -172,6 +185,7 @@ let ir_to_exe
       @ extra_objects
       @ [ rt_path ]
       @ link_flags
+      @ (if runtime_codegen then runtime_codegen_link_flags () else [])
       @ [ "-o"; output ]
     in
     run_clang ~dir ~args |> Or_error.ignore_m)
@@ -179,6 +193,7 @@ let ir_to_exe
 
 let compile_to_exe
   ?opt_level
+  ?runtime_codegen
   ?rt_lib
   ?rt_archive
   ?extra_objects
@@ -186,7 +201,7 @@ let compile_to_exe
   program
   ~output
   =
-  let%bind.Or_error ir = emit_llvm_ir program in
+  let%bind.Or_error ir = emit_llvm_ir ?runtime_codegen program in
   let%bind.Or_error () =
     match emit_llvm with
     | None -> Ok ()
@@ -197,5 +212,30 @@ let compile_to_exe
        with
        | Sys_error message -> Or_error.error_string message)
   in
-  ir_to_exe ?opt_level ?rt_lib ?rt_archive ?extra_objects ir ~output
+  ir_to_exe
+    ?opt_level
+    ?runtime_codegen
+    ?rt_lib
+    ?rt_archive
+    ?extra_objects
+    ir
+    ~output
+;;
+
+let compile_jit_module
+  ?(opt_level = Opt_level.O2)
+  (m : Core_ir.Lower.Jit.Module.t)
+  ~output
+  =
+  let%bind.Or_error ir = Emit.emit_text ~linking:(Jit_module m) m.program in
+  with_temp_dir ~f:(fun dir ->
+    let ll_path = Filename.concat dir "module.ll" in
+    Out_channel.write_all ll_path ~data:ir;
+    let args =
+      common_clang_flags opt_level
+      @ [ "-shared"; "-fPIC" ]
+      @ (if force is_darwin then [ "-undefined"; "dynamic_lookup" ] else [])
+      @ [ ll_path; "-o"; output ]
+    in
+    run_clang ~dir ~args |> Or_error.ignore_m)
 ;;

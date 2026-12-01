@@ -22,3 +22,12 @@ val gc_collections : t -> int
 val destroy : t -> unit
 val shadow_stack_depth : t -> int
 val live_root_count : t -> int
+
+(** Checks code anew as [Stag.Code.run] does, with the checker of the program
+    being checked ([set_check_code]). *)
+val check_run_code
+  :  t
+  -> Run_code.t
+  -> ty:Type.ty
+  -> level:int
+  -> Typed.Expr.t Or_error.t

@@ -711,11 +711,82 @@ let lower_intrinsic_saturated
     Builder.terminate b Unreachable;
     Ok ()
   | Run ->
-    Or_error.error_string
-      (sprintf
-         "%sStag.Code.run can't be compiled: running generated code needs \
-          run-time code generation, which compiled programs don't support yet"
-         (if String.is_empty loc then "" else loc ^ ": "))
+    (match ctx.prog.runtime_codegen, intrinsic_info with
+     | None, _ ->
+       Or_error.error_string
+         (sprintf
+            "%sStag.Code.run can't be compiled without run-time code \
+             generation (the (runtime_codegen) stanza field, or stag compile \
+             -runtime-codegen)"
+            (if String.is_empty loc then "" else loc ^ ": "))
+     | Some _, (None | Some (Array _)) ->
+       Or_error.error_s
+         [%message "Core_ir.Lower: Stag.Code.run without its result type"]
+     | Some { program; lib }, Some (Run { result_ty }) ->
+       (* The code, erased, is compiled to a function writing its result to
+          [dst_s]/[dst_p]. *)
+       let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
+         Static_lift.emit_erase_layout_desc static_lift
+       in
+       let expr_layout = Static_lift.expr_layout static_lift in
+       let expr_s =
+         let bytes = round_up_word (Layout.scalar_bytes expr_layout) in
+         if bytes > 0
+         then
+           Builder.emit_val
+             b
+             (Ptr Raw)
+             (Scalar_slot_addr (Builder.alloc_scalar_slot b ~bytes ~align:8))
+         else Builder.null_ptr b Raw
+       in
+       let expr_p =
+         let words = Layout.ptr_words expr_layout in
+         if words > 0
+         then
+           Builder.emit_val
+             b
+             (Ptr Raw)
+             (Shadow_slot_addr (Builder.alloc_shadow_slots b words))
+         else Builder.null_ptr b Raw
+       in
+       let code_ptr = Builder.load b ~ptr:args.(0).p ~offset:0 (Ptr Gc) in
+       let static_ptr sid = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
+       let raw_static sid = Builder.emit_val b (Ptr Raw) (Static_addr sid) in
+       let loc_ptr = raw_static (Prog_ctx.intern_cstr ctx.prog loc) in
+       Builder.emit_void
+         b
+         (Runtime_call
+            { fn = Code_erase
+            ; args =
+                [ code_ptr
+                ; static_ptr layout_desc_sid
+                ; Builder.const_int b layout_desc_len
+                ; static_ptr layout_static_ptrs_sid
+                ; loc_ptr
+                ; expr_s
+                ; expr_p
+                ]
+            });
+       let site = Queue.length ctx.prog.run_sites in
+       Queue.enqueue ctx.prog.run_sites result_ty;
+       let fn_ptr =
+         Builder.emit_val
+           b
+           (Ptr Raw)
+           (Runtime_call
+              { fn = Jit_run
+              ; args =
+                  [ raw_static (Prog_ctx.intern_cstr ctx.prog program)
+                  ; raw_static (Prog_ctx.intern_cstr ctx.prog lib)
+                  ; Builder.const_int b site
+                  ; expr_s
+                  ; expr_p
+                  ]
+              })
+       in
+       Builder.emit_void
+         b
+         (Indirect_call { fn_ptr; args = [ dst_s; dst_p ]; ret_ty = None }))
   | Erase ->
     let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
       Static_lift.emit_erase_layout_desc static_lift
@@ -3421,7 +3492,8 @@ let lower_extra_unit
   fid
 ;;
 
-let collect_reachable
+let collect_reachable_new
+  ~visited:(visited_fns, visited_globals)
   (eval_lower : Eval_lower.t)
   ~(persistent_lift : Persistent_lift.t)
   ~root_globals
@@ -3429,8 +3501,8 @@ let collect_reachable
   : (Compiled.Fn.t list * Compiled.Global.t list * Compiled.Fn_id.Hash_set.t)
       Or_error.t
   =
-  let visited_fns = Compiled.Fn_id.Hash_set.create () in
-  let visited_globals = Compiled.Global_id.Hash_set.create () in
+  let already_fns = Hash_set.copy visited_fns in
+  let already_globals = Hash_set.copy visited_globals in
   let closure_used = Compiled.Fn_id.Hash_set.create () in
   let fn_queue = Queue.create () in
   let global_queue = Queue.create () in
@@ -3584,11 +3656,13 @@ let collect_reachable
   let%map () = drain () in
   let fns =
     Hash_set.to_list visited_fns
+    |> List.filter ~f:(fun fid -> not (Hash_set.mem already_fns fid))
     |> List.sort ~compare:Compiled.Fn_id.compare
     |> List.map ~f:(Eval_lower.fn eval_lower)
   in
   let globals =
     Hash_set.to_list visited_globals
+    |> List.filter ~f:(fun gid -> not (Hash_set.mem already_globals gid))
     |> List.sort ~compare:Compiled.Global_id.compare
     |> List.map ~f:(Eval_lower.global eval_lower)
   in
@@ -3916,6 +3990,234 @@ let lower_bench_session
       arg
 ;;
 
+(* Lowers the [compiled_fns] and [compiled_globals] newly reachable. *)
+let lower_reachable
+  (prog : Prog_ctx.t)
+  ~static_lift
+  ~persistent_lift
+  ~(region_summary : Region_summary.t)
+  ~freestanding
+  ~closure_used
+  (compiled_fns : Compiled.Fn.t list)
+  (compiled_globals : Compiled.Global.t list)
+  =
+  (* Pass 1: reserve Core IR Fn_ids, apply wrappers, and static zero-capture
+     closures. *)
+  List.iter compiled_fns ~f:(fun (fn : Compiled.Fn.t) ->
+    let direct_id = Prog_ctx.reserve_fn_id prog in
+    let arity = Array.length fn.params in
+    let emit_closure = (not freestanding) || Hash_set.mem closure_used fn.id in
+    let apply_ids =
+      if emit_closure
+      then Array.init arity ~f:(fun _ -> Prog_ctx.reserve_fn_id prog)
+      else [||]
+    in
+    let has_env = not (is_layout_empty fn.env_layout) in
+    let static_closure =
+      if (not emit_closure) || has_env
+      then None
+      else
+        Some
+          (Prog_ctx.add_static_scanned
+             prog
+             ~scalar_words:[| Static_data.Word.Fn_addr apply_ids.(0) |]
+             ~ptr_words:[||])
+    in
+    let needs_region =
+      Hashtbl.find region_summary.needs_region fn.id
+      |> Option.value ~default:false
+    in
+    let uses_caller_region =
+      Hashtbl.find region_summary.uses_caller_region fn.id
+      |> Option.value ~default:false
+    in
+    Hashtbl.set
+      prog.eval_fn_map
+      ~key:fn.id
+      ~data:
+        { Fn_info.direct_id
+        ; apply_ids
+        ; static_closure
+        ; has_env
+        ; needs_region
+        ; uses_caller_region
+        });
+  (* Reserve Core IR Globals and global init functions. *)
+  let const_global_cache = Compiled.Global_id.Table.create () in
+  let%bind () =
+    List.fold_result
+      compiled_globals
+      ~init:()
+      ~f:(fun () (g : Compiled.Global.t) ->
+        match g.kind with
+        | Function fn_id ->
+          let info = Hashtbl.find_exn prog.eval_fn_map fn_id in
+          Hashtbl.set
+            prog.eval_global_map
+            ~key:g.id
+            ~data:(Static_fn info.static_closure);
+          Ok ()
+        | Value { init; mutable_; _ } ->
+          (match
+             Const_scalar_eval.try_eval_global
+               ~prog
+               ~cache:const_global_cache
+               g
+               ~init
+               ~mutable_
+           with
+           | Some const_init ->
+             let data_g =
+               Prog_ctx.add_global_with_init
+                 prog
+                 ~init:const_init
+                 ~name:g.name
+                 ~scalar_bytes:(Layout.scalar_bytes g.layout)
+                 ~scalar_align:(Layout.scalar_align g.layout)
+                 ~ptr_words:0
+                 ~mutable_
+             in
+             Hashtbl.set
+               prog.eval_global_map
+               ~key:g.id
+               ~data:(Const_scalar { data_g; layout = g.layout });
+             Ok ()
+           | None ->
+             if freestanding
+             then
+               Or_error.error_s
+                 [%message
+                   "Freestanding compilation failed: reachable toplevel global \
+                    requires runtime initialization"
+                     ~name:(g.name : string)]
+             else (
+               let data_g =
+                 Prog_ctx.add_global
+                   prog
+                   ~name:g.name
+                   ~scalar_bytes:(Layout.scalar_bytes g.layout)
+                   ~scalar_align:(Layout.scalar_align g.layout)
+                   ~ptr_words:(Layout.ptr_words g.layout)
+                   ~mutable_
+               in
+               let state_g =
+                 Prog_ctx.add_global
+                   prog
+                   ~name:(sprintf "%s__init_state" g.name)
+                   ~scalar_bytes:1
+                   ~scalar_align:1
+                   ~ptr_words:0
+                   ~mutable_:true
+               in
+               let init_fn = Prog_ctx.reserve_fn_id prog in
+               Hashtbl.set
+                 prog.eval_global_map
+                 ~key:g.id
+                 ~data:(Value { data_g; state_g; init_fn; layout = g.layout });
+               Ok ()))
+        | Persistent _ ->
+          if freestanding
+          then
+            Or_error.error_s
+              [%message
+                "Freestanding compilation failed: reachable persistent global \
+                 requires runtime initialization"
+                  ~name:(g.name : string)]
+          else (
+            let data_g =
+              Prog_ctx.add_global
+                prog
+                ~name:g.name
+                ~scalar_bytes:(Layout.scalar_bytes g.layout)
+                ~scalar_align:(Layout.scalar_align g.layout)
+                ~ptr_words:(Layout.ptr_words g.layout)
+                ~mutable_:false
+            in
+            let state_g =
+              Prog_ctx.add_global
+                prog
+                ~name:(sprintf "%s__init_state" g.name)
+                ~scalar_bytes:1
+                ~scalar_align:1
+                ~ptr_words:0
+                ~mutable_:true
+            in
+            let init_fn = Prog_ctx.reserve_fn_id prog in
+            Hashtbl.set
+              prog.eval_global_map
+              ~key:g.id
+              ~data:(Value { data_g; state_g; init_fn; layout = g.layout });
+            Ok ()))
+  in
+  (* Pass 2: lower all user functions and their apply wrappers. *)
+  let%bind () =
+    List.fold_result compiled_fns ~init:() ~f:(fun () fn ->
+      let%map () = lower_user_fn prog ~static_lift fn in
+      lower_user_fn_apply_wrappers prog fn)
+  in
+  let callable_chains : Persistent_lift.Callable_chains.t =
+    { prim = get_prim_apply_chain prog
+    ; intrinsic =
+        (fun ~intrinsic ~intrinsic_info ~param_layouts ~result_layout ->
+          get_intrinsic_apply_chain
+            prog
+            ~static_lift
+            ~loc:None
+            ~intrinsic
+            ~intrinsic_info
+            ~param_layouts
+            ~result_layout
+            ~placement:Heap)
+    ; extern = get_extern_apply_chain prog
+    }
+  in
+  (* Pass 3: lower all global initializers. *)
+  let%bind () =
+    List.fold_result
+      compiled_globals
+      ~init:()
+      ~f:(fun () (g : Compiled.Global.t) ->
+        match g.kind, Hashtbl.find_exn prog.eval_global_map g.id with
+        | Function _, Static_fn _ -> Ok ()
+        | Value _, Const_scalar _ -> Ok ()
+        | ( Value { init; frame; _ }
+          , Value { data_g; state_g; init_fn; layout = _ } ) ->
+          lower_global_init
+            prog
+            ~static_lift
+            ~region_summary
+            g
+            ~data_g
+            ~state_g
+            ~init_fn
+            ~init_expr:init
+            ~frame
+        | Persistent ident, Value { data_g; state_g; init_fn; layout = _ } ->
+          Persistent_lift.lower_persistent_global
+            persistent_lift
+            ~prog
+            ~static_lift
+            ~callable_chains
+            g
+            ~ident
+            ~data_g
+            ~state_g
+            ~init_fn
+        | _ -> assert false)
+  in
+  Ok ()
+;;
+
+module Lowered = struct
+  type t =
+    { prog : Prog_ctx.t
+    ; static_lift : Static_lift.t
+    ; persistent_lift : Persistent_lift.t
+    ; visited : Compiled.Fn_id.Hash_set.t * Compiled.Global_id.Hash_set.t
+    ; mutable compiled_fns : Compiled.Fn.t list
+    }
+end
+
 let lower_program
   (eval_lower : Eval_lower.t)
   ~(state : Runtime_state.t option)
@@ -3923,11 +4225,15 @@ let lower_program
   ~(toplevels : Typed.Ident.t list)
   ~extra_exprs
   ~(harness : Harness.t option)
-  : (Program.t * string Located.t list) Or_error.t
+  ?runtime_codegen
+  ?(keep = false)
+  ()
+  : (Program.t * string Located.t list * Lowered.t) Or_error.t
   =
   let persistent_lift = Persistent_lift.create ~eval_lower ~state in
   Exn.protect
-    ~finally:(fun () -> Persistent_lift.cleanup persistent_lift)
+    ~finally:(fun () ->
+      if not keep then Persistent_lift.cleanup persistent_lift)
     ~f:(fun () ->
       let exported = Eval_lower.exported_toplevels eval_lower in
       let root_idents =
@@ -3952,11 +4258,16 @@ let lower_program
         Prog_ctx.create
           ~freestanding
           ~expect_points:(Option.is_some harness)
+          ?runtime_codegen
           eval_lower
       in
       let static_lift = Static_lift.create prog in
+      let visited =
+        Compiled.Fn_id.Hash_set.create (), Compiled.Global_id.Hash_set.create ()
+      in
       let%bind compiled_fns, compiled_globals, closure_used =
-        collect_reachable
+        collect_reachable_new
+          ~visited
           eval_lower
           ~persistent_lift
           ~root_globals:toplevel_gids
@@ -3966,213 +4277,16 @@ let lower_program
                "harness", u))
       in
       let region_summary = Region_summary.compute compiled_fns in
-      (* Pass 1: reserve Core IR Fn_ids, apply wrappers, and static zero-capture
-         closures. *)
-      List.iter compiled_fns ~f:(fun (fn : Compiled.Fn.t) ->
-        let direct_id = Prog_ctx.reserve_fn_id prog in
-        let arity = Array.length fn.params in
-        let emit_closure =
-          (not freestanding) || Hash_set.mem closure_used fn.id
-        in
-        let apply_ids =
-          if emit_closure
-          then Array.init arity ~f:(fun _ -> Prog_ctx.reserve_fn_id prog)
-          else [||]
-        in
-        let has_env = not (is_layout_empty fn.env_layout) in
-        let static_closure =
-          if (not emit_closure) || has_env
-          then None
-          else
-            Some
-              (Prog_ctx.add_static_scanned
-                 prog
-                 ~scalar_words:[| Static_data.Word.Fn_addr apply_ids.(0) |]
-                 ~ptr_words:[||])
-        in
-        let needs_region =
-          Hashtbl.find region_summary.needs_region fn.id
-          |> Option.value ~default:false
-        in
-        let uses_caller_region =
-          Hashtbl.find region_summary.uses_caller_region fn.id
-          |> Option.value ~default:false
-        in
-        Hashtbl.set
-          prog.eval_fn_map
-          ~key:fn.id
-          ~data:
-            { Fn_info.direct_id
-            ; apply_ids
-            ; static_closure
-            ; has_env
-            ; needs_region
-            ; uses_caller_region
-            });
-      (* Reserve Core IR Globals and global init functions. *)
-      let const_global_cache = Compiled.Global_id.Table.create () in
       let%bind () =
-        List.fold_result
+        lower_reachable
+          prog
+          ~static_lift
+          ~persistent_lift
+          ~region_summary
+          ~freestanding
+          ~closure_used
+          compiled_fns
           compiled_globals
-          ~init:()
-          ~f:(fun () (g : Compiled.Global.t) ->
-            match g.kind with
-            | Function fn_id ->
-              let info = Hashtbl.find_exn prog.eval_fn_map fn_id in
-              Hashtbl.set
-                prog.eval_global_map
-                ~key:g.id
-                ~data:(Static_fn info.static_closure);
-              Ok ()
-            | Value { init; mutable_; _ } ->
-              (match
-                 Const_scalar_eval.try_eval_global
-                   ~prog
-                   ~cache:const_global_cache
-                   g
-                   ~init
-                   ~mutable_
-               with
-               | Some const_init ->
-                 let data_g =
-                   Prog_ctx.add_global_with_init
-                     prog
-                     ~init:const_init
-                     ~name:g.name
-                     ~scalar_bytes:(Layout.scalar_bytes g.layout)
-                     ~scalar_align:(Layout.scalar_align g.layout)
-                     ~ptr_words:0
-                     ~mutable_
-                 in
-                 Hashtbl.set
-                   prog.eval_global_map
-                   ~key:g.id
-                   ~data:(Const_scalar { data_g; layout = g.layout });
-                 Ok ()
-               | None ->
-                 if freestanding
-                 then
-                   Or_error.error_s
-                     [%message
-                       "Freestanding compilation failed: reachable toplevel \
-                        global requires runtime initialization"
-                         ~name:(g.name : string)]
-                 else (
-                   let data_g =
-                     Prog_ctx.add_global
-                       prog
-                       ~name:g.name
-                       ~scalar_bytes:(Layout.scalar_bytes g.layout)
-                       ~scalar_align:(Layout.scalar_align g.layout)
-                       ~ptr_words:(Layout.ptr_words g.layout)
-                       ~mutable_
-                   in
-                   let state_g =
-                     Prog_ctx.add_global
-                       prog
-                       ~name:(sprintf "%s__init_state" g.name)
-                       ~scalar_bytes:1
-                       ~scalar_align:1
-                       ~ptr_words:0
-                       ~mutable_:true
-                   in
-                   let init_fn = Prog_ctx.reserve_fn_id prog in
-                   Hashtbl.set
-                     prog.eval_global_map
-                     ~key:g.id
-                     ~data:
-                       (Value { data_g; state_g; init_fn; layout = g.layout });
-                   Ok ()))
-            | Persistent _ ->
-              if freestanding
-              then
-                Or_error.error_s
-                  [%message
-                    "Freestanding compilation failed: reachable persistent \
-                     global requires runtime initialization"
-                      ~name:(g.name : string)]
-              else (
-                let data_g =
-                  Prog_ctx.add_global
-                    prog
-                    ~name:g.name
-                    ~scalar_bytes:(Layout.scalar_bytes g.layout)
-                    ~scalar_align:(Layout.scalar_align g.layout)
-                    ~ptr_words:(Layout.ptr_words g.layout)
-                    ~mutable_:false
-                in
-                let state_g =
-                  Prog_ctx.add_global
-                    prog
-                    ~name:(sprintf "%s__init_state" g.name)
-                    ~scalar_bytes:1
-                    ~scalar_align:1
-                    ~ptr_words:0
-                    ~mutable_:true
-                in
-                let init_fn = Prog_ctx.reserve_fn_id prog in
-                Hashtbl.set
-                  prog.eval_global_map
-                  ~key:g.id
-                  ~data:(Value { data_g; state_g; init_fn; layout = g.layout });
-                Ok ()))
-      in
-      (* Pass 2: lower all user functions and their apply wrappers. *)
-      let%bind () =
-        List.fold_result compiled_fns ~init:() ~f:(fun () fn ->
-          let%map () = lower_user_fn prog ~static_lift fn in
-          lower_user_fn_apply_wrappers prog fn)
-      in
-      let callable_chains : Persistent_lift.Callable_chains.t =
-        { prim = get_prim_apply_chain prog
-        ; intrinsic =
-            (fun ~intrinsic ~intrinsic_info ~param_layouts ~result_layout ->
-              get_intrinsic_apply_chain
-                prog
-                ~static_lift
-                ~loc:None
-                ~intrinsic
-                ~intrinsic_info
-                ~param_layouts
-                ~result_layout
-                ~placement:Heap)
-        ; extern = get_extern_apply_chain prog
-        }
-      in
-      (* Pass 3: lower all global initializers. *)
-      let%bind () =
-        List.fold_result
-          compiled_globals
-          ~init:()
-          ~f:(fun () (g : Compiled.Global.t) ->
-            match g.kind, Hashtbl.find_exn prog.eval_global_map g.id with
-            | Function _, Static_fn _ -> Ok ()
-            | Value _, Const_scalar _ -> Ok ()
-            | ( Value { init; frame; _ }
-              , Value { data_g; state_g; init_fn; layout = _ } ) ->
-              lower_global_init
-                prog
-                ~static_lift
-                ~region_summary
-                g
-                ~data_g
-                ~state_g
-                ~init_fn
-                ~init_expr:init
-                ~frame
-            | Persistent ident, Value { data_g; state_g; init_fn; layout = _ }
-              ->
-              Persistent_lift.lower_persistent_global
-                persistent_lift
-                ~prog
-                ~static_lift
-                ~callable_chains
-                g
-                ~ident
-                ~data_g
-                ~state_g
-                ~init_fn
-            | _ -> assert false)
       in
       (* Pass 4: lower any extra expression units. *)
       let%bind extra_fn_ids =
@@ -4235,13 +4349,16 @@ let lower_program
           make_main ~entry_fn ~init_fns;
           Prog_ctx.finalize_program prog ~init_fns ~entry_fn:(Some entry_fn))
       in
-      program, Option.value_map prog.expect_points ~default:[] ~f:Queue.to_list)
+      ( program
+      , Option.value_map prog.expect_points ~default:[] ~f:Queue.to_list
+      , { Lowered.prog; static_lift; persistent_lift; visited; compiled_fns } ))
 ;;
 
 let of_lower
   eval_lower
   ?state
   ?(freestanding = false)
+  ?runtime_codegen
   ~toplevels
   ?(extra_exprs = [])
   ()
@@ -4253,7 +4370,9 @@ let of_lower
     ~toplevels
     ~extra_exprs
     ~harness:None
-  |> Or_error.map ~f:fst
+    ?runtime_codegen
+    ()
+  |> Or_error.map ~f:(fun (program, _, _) -> program)
 ;;
 
 let with_harness eval_lower ?state ~toplevels harness =
@@ -4264,4 +4383,110 @@ let with_harness eval_lower ?state ~toplevels harness =
     ~toplevels
     ~extra_exprs:[]
     ~harness:(Some harness)
+    ()
+  |> Or_error.map ~f:(fun (program, expect_points, _) -> program, expect_points)
 ;;
+
+module Jit = struct
+  module Module = struct
+    type t =
+      { program : Program.t
+      ; first_fn : int
+      ; first_static : int
+      ; first_global : int
+      ; entry : Fn_id.t
+      }
+  end
+
+  type t =
+    { eval_lower : Eval_lower.t
+    ; program : Program.t
+    ; lowered : Lowered.t
+    }
+
+  let create eval_lower ~state ~toplevels runtime_codegen =
+    let%map program, (_ : string Located.t list), lowered =
+      lower_program
+        eval_lower
+        ~state:(Some state)
+        ~freestanding:false
+        ~toplevels
+        ~extra_exprs:[]
+        ~harness:None
+        ~runtime_codegen
+        ~keep:true
+        ()
+    in
+    { eval_lower; program; lowered }
+  ;;
+
+  let program t = t.program
+
+  let run_site_ty t site =
+    let sites = t.lowered.prog.run_sites in
+    if site >= 0 && site < Queue.length sites
+    then Some (Queue.get sites site)
+    else None
+  ;;
+
+  let decl_refs t = Static_lift.decl_refs t.lowered.static_lift
+
+  let add t (unit_ : Compiled.Expr_unit.t) =
+    let { Lowered.prog; static_lift; persistent_lift; visited; _ } =
+      t.lowered
+    in
+    let first_fn = prog.next_fn_id in
+    let first_static = prog.next_static_id in
+    let first_global = Queue.length prog.globals in
+    let%bind compiled_fns, compiled_globals, closure_used =
+      collect_reachable_new
+        ~visited
+        t.eval_lower
+        ~persistent_lift
+        ~root_globals:[]
+        ~extra_units:[ "jit", unit_ ]
+    in
+    t.lowered.compiled_fns <- t.lowered.compiled_fns @ compiled_fns;
+    let region_summary = Region_summary.compute t.lowered.compiled_fns in
+    let%bind () =
+      lower_reachable
+        prog
+        ~static_lift
+        ~persistent_lift
+        ~region_summary
+        ~freestanding:false
+        ~closure_used
+        compiled_fns
+        compiled_globals
+    in
+    let dst = ref None in
+    let%map entry =
+      lower_extra_unit
+        prog
+        ~static_lift
+        ~region_summary
+        ~name:"jit_entry"
+        ~params:[ Ptr Raw; Ptr Raw ]
+        ~prologue:(fun _ params -> dst := Some params)
+        ~epilogue:(fun ctx ~dst_s:src_s ~dst_p:src_p ->
+          match !dst with
+          | Some [ dst_s; dst_p ] ->
+            Builder.copy_layout
+              ctx.b
+              unit_.result_layout
+              ~src_s
+              ~src_p
+              ~dst_s
+              ~dst_p
+          | _ -> assert false)
+        unit_
+    in
+    { Module.program =
+        Prog_ctx.finalize_program prog ~init_fns:[] ~entry_fn:None
+    ; first_fn
+    ; first_static
+    ; first_global
+    ; entry
+    }
+  ;;
+end

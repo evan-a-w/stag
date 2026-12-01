@@ -40,3 +40,4 @@ module Layout = Stag_runtime.Layout
 module Handle_kind = Stag_runtime.Handle_kind
 module Rt = Stag_runtime.Rt
 module Runtime_types = Stag_runtime_types
+module Run_code = Stag_eval.Run_code

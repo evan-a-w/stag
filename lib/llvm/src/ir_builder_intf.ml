@@ -19,6 +19,8 @@ module Linkage = struct
     | External
     | Internal
     | Private
+    | Extern_decl
+    (** Of a global defined elsewhere: its initializer is ignored. *)
   [@@deriving sexp_of, compare, equal]
 end
 

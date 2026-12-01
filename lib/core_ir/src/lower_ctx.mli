@@ -52,9 +52,19 @@ module Prog_ctx : sig
     ; expect_points : string Located.t Queue.t option
     (** With a test harness, the [[%expect]]s lowered, by the index their
         markers name. *)
+    ; runtime_codegen : Runtime_codegen.t option
+    ; run_sites : Type.ty Queue.t
+    (** The type each [Stag.Code.run] lowered runs at, by the index it passes
+        [Runtime_fn.Jit_run]. *)
     }
 
-  val create : ?freestanding:bool -> ?expect_points:bool -> Eval_lower.t -> t
+  val create
+    :  ?freestanding:bool
+    -> ?expect_points:bool
+    -> ?runtime_codegen:Runtime_codegen.t
+    -> Eval_lower.t
+    -> t
+
   val reserve_static_id : t -> Static_id.t
   val define_static : t -> Static_id.t -> Static_data.Kind.t -> unit
   val add_static : t -> Static_data.Kind.t -> Static_id.t

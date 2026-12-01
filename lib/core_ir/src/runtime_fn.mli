@@ -50,6 +50,7 @@ type t =
   | Quote_build
   | Quote_deserialize
   | Code_erase
+  | Jit_run
   | Clear_dead_region_ptrs
   | Data_stack_contains
   | Test_start_index

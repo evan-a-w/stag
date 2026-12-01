@@ -2935,7 +2935,12 @@ let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
       in
       let at = Mode_rules.Expected.fresh (Scope.modes scope) in
       checking_code t scope (fun () ->
-        check_expr t scope ~at ~expr:(Source.Expr.Generated code) ~ty))
+        let expr : Source.Expr.t =
+          match (code : Run_code.t) with
+          | Typed code -> Generated code
+          | Syntax code -> Syntax code
+        in
+        check_expr t scope ~at ~expr ~ty))
   in
   while Stack.length program.unfinished > unfinished do
     Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)

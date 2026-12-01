@@ -64,6 +64,7 @@ exception Bad_arguments
 
 let decode
   (type a)
+  ?decl_ref
   ~state
   ~runtime_types
   ~format_value
@@ -311,10 +312,13 @@ let decode
                | TCon (n, _) when Set.mem ref_type_names n ->
                  let addr = Memory.load_addr c.src_p in
                  (match
-                    Runtime_state.get_handle
-                      state
-                      Runtime_objects.Decl_ref_val.handle_kind
-                      addr
+                    match decl_ref with
+                    | Some decl_ref -> decl_ref addr
+                    | None ->
+                      Runtime_state.get_handle
+                        state
+                        Runtime_objects.Decl_ref_val.handle_kind
+                        addr
                   with
                   | Some { name; kind = _ } -> Resolved name
                   | None -> unexpected ~expected:"a ref" c)

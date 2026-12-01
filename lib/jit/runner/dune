@@ -1,0 +1,13 @@
+; The library a program compiled with run-time code generation loads to compile
+; the code it runs: the OCaml runtime and the compiler, entered by
+; [stag_jit_runner_init] and [stag_jit_runner_compile] (stag_jit_runner.c).
+
+(executable
+ (name stag_jit_runner)
+ (modes shared_object)
+ (libraries stag_jit core)
+ (foreign_stubs
+  (language c)
+  (names stag_jit_runner)
+  (flags
+   (:standard -std=c11 -Wall -Wextra -Werror -O2))))

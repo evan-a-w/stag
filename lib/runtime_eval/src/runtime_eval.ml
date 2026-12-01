@@ -247,8 +247,7 @@ type t =
   ; mutable persistent_roots : Root_table.Id.t list
   ; running_embedded : Typed.Ident_info.t Typed.Ident.Table.t
   ; mutable check_code :
-      (Typed.Expr.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t)
-        option
+      (Run_code.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t) option
   ; pending_exn : Rt.Global.t
   ; expr_unit_cache : Expr_cache_entry.t list Expr_cache_key.Table.t
   ; tail_scratch : Tail_scratch.t
@@ -2616,7 +2615,9 @@ and run_code
             expr
             ~entry:(fun _ -> None)
         in
-        let%bind expr = check_code expr ~ty:result_ty ~level:(level - 1) in
+        let%bind expr =
+          check_code (Typed expr) ~ty:result_ty ~level:(level - 1)
+        in
         (* Code built while it runs instantiates the binders of its quotes. *)
         if has_quote expr then Queue.clear binders;
         Lower.compile_expr
@@ -2946,4 +2947,10 @@ let find t ~ident =
            snap)
     | Some (Poly_fn _ | Poly_value _) | None ->
       Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
+;;
+
+let check_run_code t code ~ty ~level =
+  match t.check_code with
+  | Some check_code -> check_code code ~ty ~level
+  | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
 ;;

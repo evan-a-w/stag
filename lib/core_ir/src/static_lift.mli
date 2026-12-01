@@ -18,3 +18,9 @@ val emit_quote_template
   -> (Static_id.t * int * Static_id.t option) Or_error.t
 
 val emit_erase_layout_desc : t -> (Static_id.t * int * Static_id.t) Or_error.t
+
+(** Of [Stag.Expr.t]. *)
+val expr_layout : t -> Layout.t
+
+(** Each static block emitted for a ref. *)
+val decl_refs : t -> (Static_id.t * Decl_ref.t) list

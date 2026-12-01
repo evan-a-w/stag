@@ -23,3 +23,4 @@ module Builder = Builder
 module Printer = Printer
 module Verify = Verify
 module Lower = Lower
+module Runtime_codegen = Runtime_codegen

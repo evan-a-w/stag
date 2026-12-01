@@ -57,9 +57,18 @@ module Prog_ctx = struct
     ; expect_points : string Located.t Queue.t option
     (** With a test harness, the [[%expect]]s lowered, by the index their
         markers name. *)
+    ; runtime_codegen : Runtime_codegen.t option
+    ; run_sites : Type.ty Queue.t
+    (** The type each [Stag.Code.run] lowered runs at, by the index it passes
+        [Runtime_fn.Jit_run]. *)
     }
 
-  let create ?(freestanding = false) ?(expect_points = false) eval_lower =
+  let create
+    ?(freestanding = false)
+    ?(expect_points = false)
+    ?runtime_codegen
+    eval_lower
+    =
     let exn_names = Queue.create () in
     let exn_id_map = String.Table.create () in
     let register_builtin idx short_name =
@@ -92,6 +101,8 @@ module Prog_ctx = struct
     ; intrinsic_apply_memo = String.Table.create ()
     ; extern_apply_memo = String.Table.create ()
     ; expect_points = Option.some_if expect_points (Queue.create ())
+    ; runtime_codegen
+    ; run_sites = Queue.create ()
     }
   ;;
 
