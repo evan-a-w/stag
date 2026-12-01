@@ -35,20 +35,26 @@
   a "not yet supported" error.
 - Tests: `lib/driver/test/test_mut_param.ml` (every rule above).
 
-## Known gaps (typing)
+## Modes of mut parameters (done, 213220c8)
 
-- `mut a.[i]` of a `read_only` array is accepted: `Mode_rules.array_index`
-  doesn't propagate read_only to the element (`array_index_set` checks
-  `writable` on the array mode). Fix: let `mut_place_type` request a writable
-  array (e.g. a flag threaded to the `Index` case / `array_index`).
-- Modes of copy-out: the place's read mode flows into the argument (copy-in)
-  only. Assigning to a mut param in the callee has `held = None` in
-  `assign_type`, so nothing constrains what is stored (e.g. a local value
-  could escape into the caller's place). Plan: give mut params a held/binding
-  mode equal to the arg mode, and at the call site require the arg mode to
-  fit the place's storable mode (as `Mode_rules.store` / `assign` do).
-- Error for `incr y` (non-mut arg to a mut param) reads
-  "has type mut[int] but expected '_a": add a dedicated unification reason.
+- The arrow's argument mode carries the place's mode (no mode in `mut[τ]`):
+  `Arrow_modes.sub ~invariant_arg` equates it when either arrow's argument
+  is `mut[_]` (unify.ml `sub_ty'`), so instances can't weaken it.
+- Callee: `Mode_rules.Function.mut_param` gives the param's entry a `held`
+  h' with arg ≤borrow h', h' ≤release arg, h' ≤ regional, h' ≥ portable
+  stage. Assignments use it as for `let mut`, so a callee-local value can't
+  be stored (test "modes: the callee stores only what outlives the call").
+- Caller: `mut_place_type` (typecheck.ml) now types the place as root +
+  fields (like `address_type`) and calls `Mode_rules.mut_arg`: the place's
+  read mode joins the argument (copy-in), and `arg_mode` must be storable:
+  `Variable` (let mut / mut param / toplevel, via `assigned`, the core of
+  `assign`, incl. closure/region locks) or `Cell` (pointee/array: writable
+  block, global locality), plus `fits` the path's modality.
+- `mut a.[i]` on a read_only array: rejected (array evaluated, `writable`).
+- `incr y` / `plain (mut y)`: unification reason `Mut_place`, printed as
+  "Only a [mut] parameter takes a place, and it is passed as [(mut place)]."
+  (`plain (mut y)` also still reports "must be complete").
+- Signatures of mut params now show `portable <= 'm0`.
 
 ## Decisions (agreed)
 
@@ -60,7 +66,6 @@ holds `Mut_ref` returns its `{cell; path}`.
 
 ## Next steps
 
-1. Fix the typing gaps above.
-2. Treewalk as above; tests (callee writes visible; field/element/pointee).
-3. Core IR / LLVM; differential tests.
-4. Docs: syntax.md, semantics.md, modes.md; update plans.md §1.
+1. Treewalk (not started) as above; tests (callee writes visible; field/element/pointee).
+2. Core IR / LLVM; differential tests.
+3. Docs: syntax.md, semantics.md, modes.md; update plans.md §1.
