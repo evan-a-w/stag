@@ -34,11 +34,13 @@ val specialize_toplevel
 
 (** Compiles a standalone expression (eg. an expect test, benchmark body, or
     compile-time splice) with optional pre-bound locals and stage [level]
-    (default [0]). *)
+    (default [0]). With [instance], its type variables are instantiated so that
+    it has that concrete type, as is code run by [Stag.Code.run]. *)
 val compile_expr
   :  t
   -> ?bindings:(Typed.Ident.t * Type.ty) list
   -> ?level:int
+  -> ?instance:Type.ty
   -> Typed.Expr.t
   -> Compiled.Expr_unit.t Or_error.t
 

@@ -1177,7 +1177,8 @@ let rec eval_expr
       ~src_p:(slot_p frame.frame_p value_slot)
       ~dst:blk;
     Done
-  | Intrinsic_call { intrinsic; args; arg_slots; array_info; placement; loc } ->
+  | Intrinsic_call
+      { intrinsic; args; arg_slots; intrinsic_info; placement; loc } ->
     eval_args_into_slots t frame args arg_slots;
     let rt = Runtime_state.rt t.state in
     let has_ds_ptr =
@@ -1206,6 +1207,7 @@ let rec eval_expr
          ~runtime_types:(Lower.runtime_types t.lower)
          ~is_compile_time:(Phase.is_compile_time t.phase)
          ~reflect:(Phase.reflect t.phase)
+         ~run_code:(run_code t)
          ~raise_stag_exn:(raise_stag_exn t)
          ~raise_prim_exn:(raise_prim_exn t ~loc)
          ~resolve_box_placement:(fun ~has_ds_ptr ->
@@ -1215,7 +1217,7 @@ let rec eval_expr
              ~tail
              ~has_ds_ptr)
          ~array_placement
-         ~array_info
+         ~intrinsic_info
          ~loc
          intrinsic
          ~args:arg_addrs
@@ -1228,7 +1230,7 @@ let rec eval_expr
       { intrinsic
       ; args
       ; arg_slots
-      ; array_info
+      ; intrinsic_info
       ; param_layouts = _
       ; result_layout = _
       ; placement
@@ -1249,7 +1251,7 @@ let rec eval_expr
       Runtime_objects.Partial_table.intern_intrinsic
         (Runtime_state.partial_table t.state)
         ~intrinsic
-        ~array_info
+        ~intrinsic_info
         ~arg_layouts
     in
     let blk =
@@ -1271,7 +1273,7 @@ let rec eval_expr
     Done
   | Intrinsic_val
       { intrinsic
-      ; array_info
+      ; intrinsic_info
       ; param_layouts = _
       ; result_layout = _
       ; placement = _
@@ -1280,7 +1282,7 @@ let rec eval_expr
       Runtime_state.alloc_handle
         t.state
         Runtime_objects.Callable.handle_kind
-        (Intrinsic { intrinsic; array_info })
+        (Intrinsic { intrinsic; intrinsic_info })
     in
     Memory.store_addr dst_p handle;
     Done
@@ -2120,6 +2122,7 @@ and call_indirect
               ~runtime_types:(Lower.runtime_types t.lower)
               ~is_compile_time:(Phase.is_compile_time t.phase)
               ~reflect:(Phase.reflect t.phase)
+              ~run_code:(run_code t)
               ~raise_stag_exn:(raise_stag_exn t)
               ~raise_prim_exn:(raise_prim_exn t ~loc)
               ~resolve_box_placement:(fun ~has_ds_ptr ->
@@ -2129,7 +2132,7 @@ and call_indirect
                   ~tail
                   ~has_ds_ptr)
               ~array_placement
-              ~array_info:prev_desc.array_info
+              ~intrinsic_info:prev_desc.intrinsic_info
               ~loc
               prev_desc.intrinsic
               ~args
@@ -2164,7 +2167,7 @@ and call_indirect
             Runtime_objects.Partial_table.intern_intrinsic
               (Runtime_state.partial_table t.state)
               ~intrinsic:prev_desc.intrinsic
-              ~array_info:prev_desc.array_info
+              ~intrinsic_info:prev_desc.intrinsic_info
               ~arg_layouts
           in
           let blk =
@@ -2247,7 +2250,7 @@ and call_indirect
          with
          | Ok () -> Done
          | Error err -> raise (Eval_failed err))
-     | Some (Intrinsic { intrinsic; array_info }) ->
+     | Some (Intrinsic { intrinsic; intrinsic_info }) ->
        if 1 < Intrinsic.arity intrinsic
        then (
          let rt = Runtime_state.rt t.state in
@@ -2264,7 +2267,7 @@ and call_indirect
            Runtime_objects.Partial_table.intern_intrinsic
              (Runtime_state.partial_table t.state)
              ~intrinsic
-             ~array_info
+             ~intrinsic_info
              ~arg_layouts:[| arg_slot.layout |]
          in
          let blk =
@@ -2296,6 +2299,7 @@ and call_indirect
              ~runtime_types:(Lower.runtime_types t.lower)
              ~is_compile_time:(Phase.is_compile_time t.phase)
              ~reflect:(Phase.reflect t.phase)
+             ~run_code:(run_code t)
              ~raise_stag_exn:(raise_stag_exn t)
              ~raise_prim_exn:(raise_prim_exn t ~loc)
              ~resolve_box_placement:(fun ~has_ds_ptr ->
@@ -2305,7 +2309,7 @@ and call_indirect
                  ~tail
                  ~has_ds_ptr)
              ~array_placement:Heap
-             ~array_info
+             ~intrinsic_info
              ~loc
              intrinsic
              ~args
@@ -2539,6 +2543,33 @@ and eval_in_fresh_frame
       in
       ignore (eval_expr t frame body ~tail:false ~dst_s ~dst_p : Step_result.t))
 
+(* Runs [code] at [result_ty]: its embedded values become persistent entries, as
+   a splice's do, and it is compiled as a standalone expression whose type
+   variables are those [result_ty] and the embedded values give. *)
+and run_code
+  t
+  ({ expr; persistent; level } : Runtime_objects.Code.t)
+  ~result_ty
+  ~dst_s
+  ~dst_p
+  =
+  if not (Map.is_empty persistent)
+  then (
+    Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
+      if Option.is_none (Lower.persistent_entry t.lower ident)
+      then (
+        root_persistent_entry t entry;
+        Lower.add_persistent t.lower ~ident ~entry));
+    Hashtbl.clear t.expr_unit_cache);
+  let%map unit = Lower.compile_expr t.lower ~level ~instance:result_ty expr in
+  eval_in_fresh_frame
+    t
+    ~frame_layout:unit.frame
+    ~init_frame:(fun ~frame_s:_ ~frame_p:_ -> ())
+    ~body:unit.body
+    ~dst_s
+    ~dst_p
+
 and force_global t gid : unit Or_error.t =
   let entry = global_entry t gid in
   match entry.state with
@@ -2716,7 +2747,7 @@ let splice t ~code ~level ~entry ~reflect =
                 code_addr
             with
             | None -> Or_error.error_s [%message "Spliced a non-code value"]
-            | Some { expr = code_expr; persistent } ->
+            | Some { expr = code_expr; persistent; level = _ } ->
               if not (Map.is_empty persistent)
               then (
                 Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->

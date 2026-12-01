@@ -315,7 +315,7 @@ module Pretty = struct
         { intrinsic
         ; args
         ; arg_slots = _
-        ; array_info = _
+        ; intrinsic_info = _
         ; placement = _
         ; loc = _
         } ->
@@ -333,7 +333,7 @@ module Pretty = struct
         { intrinsic
         ; args
         ; arg_slots = _
-        ; array_info = _
+        ; intrinsic_info = _
         ; param_layouts = _
         ; result_layout = _
         ; placement
@@ -347,7 +347,7 @@ module Pretty = struct
           }]
     | Intrinsic_val
         { intrinsic
-        ; array_info = _
+        ; intrinsic_info = _
         ; param_layouts = _
         ; result_layout = _
         ; placement

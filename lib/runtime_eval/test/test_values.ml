@@ -1130,7 +1130,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       Runtime_state.alloc_handle
         state
         Runtime_objects.Callable.handle_kind
-        (Intrinsic { intrinsic = Intrinsic.Box_make; array_info = None })
+        (Intrinsic { intrinsic = Intrinsic.Box_make; intrinsic_info = None })
     in
     let handles_ok =
       ( Option.is_some
@@ -1217,6 +1217,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
             Typed.Ident.Map.singleton
               { Typed.Ident.name = "none_opt"; stamp = 1 }
               (Runtime_objects.Persistent_entry.Value none_snap)
+        ; level = 1
         }
     in
     let niche_root =
@@ -1335,7 +1336,8 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
      (exn_dedup true) (exn_readback (0 Failure boom true false))
      (strings_ok (true true true true interned))
      (handles_ok
-      (true true ((type M.t)) ((Intrinsic (intrinsic Box_make) (array_info ())))))
+      (true true ((type M.t))
+       ((Intrinsic (intrinsic Box_make) (intrinsic_info ())))))
      (temp_exn (Failure abort)) (shadow_depth_before 0) (shadow_depth_after 0)
      (probe_mark_before ((depth 1) (generation 1)))
      (probe_mark_after ((depth 1) (generation 3))) (temp_unwound_ok true)
@@ -1417,7 +1419,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
       Runtime_state.alloc_handle
         state
         Runtime_objects.Code.handle_kind
-        { expr = dummy_expr; persistent }
+        { expr = dummy_expr; persistent; level = 1 }
     in
     let h_prim =
       Runtime_state.alloc_handle
@@ -2531,7 +2533,7 @@ type node = { tag : int; next : option[ptr[node]] }
           Runtime_state.alloc_handle
             state
             Runtime_objects.Code.handle_kind
-            { expr = dummy_expr; persistent = Typed.Ident.Map.empty }
+            { expr = dummy_expr; persistent = Typed.Ident.Map.empty; level = 1 }
         in
         Memory.store_addr dst_p h)
     in
@@ -2595,7 +2597,7 @@ type node = { tag : int; next : option[ptr[node]] }
             Runtime_state.alloc_handle
               state
               Runtime_objects.Code.handle_kind
-              { expr = dummy_expr; persistent }
+              { expr = dummy_expr; persistent; level = 1 }
           in
           Memory.store_addr dst_p h)
       in
@@ -3049,7 +3051,7 @@ type cyc['a] = { item : option['a]; next : option[ptr[cyc['a]]] }
           Runtime_state.alloc_handle
             state
             Runtime_objects.Callable.handle_kind
-            (Intrinsic { intrinsic = Intrinsic.Box_make; array_info = None })
+            (Intrinsic { intrinsic = Intrinsic.Box_make; intrinsic_info = None })
         in
         Memory.store_addr dst_p h)
     in

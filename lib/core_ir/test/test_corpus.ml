@@ -92,6 +92,8 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
     (tests/*.stag
      (results
       ((arrays.stag "Ok (254 fns)") (basics.stag "Ok (61 fns)")
+       (code_run.stag
+        "ERROR: code_run.stag:63:15-45: Stag.Code.run can't be compiled: running generated code needs run-time code generation, which compiled programs don't support yet")
        (core_basics.stag "Ok (354 fns)") (core_derive_sexp.stag "Ok (2309 fns)")
        (core_exn.stag "Ok (758 fns)") (core_list.stag "Ok (1184 fns)")
        (core_lru.stag "Ok (584 fns)") (core_map.stag "Ok (964 fns)")

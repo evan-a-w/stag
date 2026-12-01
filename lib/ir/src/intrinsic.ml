@@ -9,6 +9,7 @@ type t =
   | Type_decl
   | Value_ref_name
   | Erase
+  | Run
   | Raise
   | Exit
   | Ptr_make
@@ -63,6 +64,7 @@ let arity = function
   | Type_decl
   | Value_ref_name
   | Erase
+  | Run
   | Raise
   | Exit
   | Ptr_make
@@ -117,6 +119,7 @@ let name = function
   | Type_decl -> "type_decl"
   | Value_ref_name -> "value_ref_name"
   | Erase -> "erase"
+  | Run -> "run"
   | Raise -> "raise"
   | Exit -> "exit"
   | Ptr_make -> "ptr_make"
@@ -171,6 +174,7 @@ let public_name = function
   | Type_decl -> "Stag.Type.decl"
   | Value_ref_name -> "Stag.Value_ref.name"
   | Erase -> "Stag.Code.erase"
+  | Run -> "Stag.Code.run"
   | Raise -> "raise"
   | Exit -> "exit"
   | Ptr_make -> "Ptr.make"
@@ -239,6 +243,9 @@ let ty t ~var ~row =
     Type.arrow
       (TCode { inner = var (); context = row () })
       (prelude "Stag.Expr.t")
+  | Run ->
+    let inner = var () in
+    Type.arrow (TCode { inner; context = REmpty }) inner
   | Raise -> Type.arrow Type.exn (var ())
   | Exit -> Type.arrow Type.int (var ())
   | Ptr_make ->

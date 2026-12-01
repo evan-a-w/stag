@@ -1099,6 +1099,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    Runtime_objects.Code.handle_kind
                    { expr = inner_code_expr
                    ; persistent = Typed.Ident.Map.empty
+                   ; level = 1
                    }
                in
                Memory.store_addr dst_p h;

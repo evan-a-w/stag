@@ -645,7 +645,7 @@ let lower_intrinsic_saturated
   ~(loc : string)
   ~(intrinsic : Intrinsic.t)
   ~(args : Lower_prim.Arg_loc.t array)
-  ~(array_info : Compiled.Array_info.t option)
+  ~(intrinsic_info : Compiled.Intrinsic_info.t option)
   ~(placement : Compiled.Placement.t)
   ~dst_s
   ~dst_p
@@ -653,12 +653,12 @@ let lower_intrinsic_saturated
   =
   let b = ctx.b in
   let require_array_info () =
-    match array_info with
-    | Some info -> Ok info
-    | None ->
+    match intrinsic_info with
+    | Some (Compiled.Intrinsic_info.Array info) -> Ok info
+    | Some (Run _) | None ->
       Or_error.error_s
         [%message
-          "Core_ir.Lower: missing array_info for intrinsic"
+          "Core_ir.Lower: missing array info for intrinsic"
             (intrinsic : Intrinsic.t)]
   in
   match intrinsic with
@@ -710,6 +710,12 @@ let lower_intrinsic_saturated
       (Runtime_call { fn = Runtime_error; args = [ loc_ptr; msg_ptr ] });
     Builder.terminate b Unreachable;
     Ok ()
+  | Run ->
+    Or_error.error_string
+      (sprintf
+         "%s: Stag.Code.run can't be compiled: running generated code needs \
+          run-time code generation, which compiled programs don't support yet"
+         loc)
   | Erase ->
     let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
       Static_lift.emit_erase_layout_desc static_lift
@@ -1420,7 +1426,7 @@ let get_intrinsic_apply_chain
   (prog : Prog_ctx.t)
   ~(static_lift : Static_lift.t)
   ~intrinsic
-  ~array_info
+  ~intrinsic_info
   ~param_layouts
   ~result_layout
   ~placement
@@ -1429,7 +1435,7 @@ let get_intrinsic_apply_chain
     Sexp.to_string_mach
       [%message
         (intrinsic : Intrinsic.t)
-          (array_info : Compiled.Array_info.t option)
+          (intrinsic_info : Compiled.Intrinsic_info.t option)
           (param_layouts : Layout.t array)
           (result_layout : Layout.t)
           (placement : Compiled.Placement.t)]
@@ -1450,7 +1456,7 @@ let get_intrinsic_apply_chain
             ~loc:""
             ~intrinsic
             ~args
-            ~array_info
+            ~intrinsic_info
             ~placement
             ~dst_s
             ~dst_p)
@@ -2068,7 +2074,7 @@ let lower_expr
                 integer byte count"
                  ~loc:(Loc.to_string loc : string)])
       | Intrinsic_call
-          { intrinsic; args; arg_slots; array_info; placement; loc } ->
+          { intrinsic; args; arg_slots; intrinsic_info; placement; loc } ->
         let%bind () = lower_args args arg_slots in
         if_live (fun () ->
           let arg_locs =
@@ -2084,19 +2090,23 @@ let lower_expr
             ~loc:(Loc.to_string loc)
             ~intrinsic
             ~args:arg_locs
-            ~array_info
+            ~intrinsic_info
             ~placement
             ~dst_s
             ~dst_p)
       | Intrinsic_val
-          { intrinsic; array_info; param_layouts; result_layout; placement = _ }
-        ->
+          { intrinsic
+          ; intrinsic_info
+          ; param_layouts
+          ; result_layout
+          ; placement = _
+          } ->
         let%map _apply_ids, static_id =
           get_intrinsic_apply_chain
             ctx.prog
             ~static_lift
             ~intrinsic
-            ~array_info
+            ~intrinsic_info
             ~param_layouts
             ~result_layout
             ~placement:Heap
@@ -2107,7 +2117,7 @@ let lower_expr
           { intrinsic
           ; args
           ; arg_slots
-          ; array_info
+          ; intrinsic_info
           ; param_layouts
           ; result_layout
           ; placement
@@ -2120,7 +2130,7 @@ let lower_expr
               ctx.prog
               ~static_lift
               ~intrinsic
-              ~array_info
+              ~intrinsic_info
               ~param_layouts
               ~result_layout
               ~placement:Heap
@@ -4103,12 +4113,12 @@ let lower_program
       let callable_chains : Persistent_lift.Callable_chains.t =
         { prim = get_prim_apply_chain prog
         ; intrinsic =
-            (fun ~intrinsic ~array_info ~param_layouts ~result_layout ->
+            (fun ~intrinsic ~intrinsic_info ~param_layouts ~result_layout ->
               get_intrinsic_apply_chain
                 prog
                 ~static_lift
                 ~intrinsic
-                ~array_info
+                ~intrinsic_info
                 ~param_layouts
                 ~result_layout
                 ~placement:Heap)

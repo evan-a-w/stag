@@ -201,3 +201,14 @@ passes the value to an empty inline asm.
   42!
   $ grep -c 'asm sideeffect ""' opaque.ll
   2
+
+Running generated code is only supported by the interpreters:
+
+  $ cat > run.stag <<'EOF'
+  > let _ = print_int (Stag.Code.run .< Int.add 1 2 >.)
+  > EOF
+  $ stag run run.stag
+  3
+  $ stag compile run.stag -o run
+  Error: run.stag:1:18-51: Stag.Code.run can't be compiled: running generated code needs run-time code generation, which compiled programs don't support yet
+  [1]

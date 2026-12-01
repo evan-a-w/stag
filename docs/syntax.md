@@ -1230,6 +1230,32 @@ prelude's declaration whose root module the program shadows has no syntax and
 is printed `<prelude.Core.Sexp.Atom>`. Generated code may write root paths
 itself too, as names: `Stag.Expr.var ".raise"`, `Stag.Path.Name ".A.M.x"`.
 
+### Running code
+
+```ocaml
+Stag.Code.run : <'a>{} -> 'a
+```
+
+`run c` evaluates closed code (an empty context: its free variables are all
+bound inside it) and returns its value. The code's references to toplevels
+are to the running program's own: a mutable global the code assigns is the
+program's. Values the code embeds are those it was built with, and its type
+variables are those of the type `run` is used at, so polymorphic code runs at
+each type it is used at. Exceptions the code raises escape `run`. In a
+toplevel splice, `run` runs at compile time, as the splice does. The result
+is `nonportable`.
+
+```ocaml
+let power n x =
+  match Int.equal n 0 with
+  | true -> .< 1 >.
+  | false -> .< Int.mul .~x .~(power (Int.sub n 1) x) >.
+let cube = Stag.Code.run .< fun y -> .~(power 3 .< y >.) >.   (* y * (y * (y * 1)) *)
+```
+
+The interpreters run code; compiled programs don't yet (compiling one that
+uses `run` is an error).
+
 ## Files
 
 Files are modules, as in OCaml: `foo_bar.stag` is the module `Foo_bar`,

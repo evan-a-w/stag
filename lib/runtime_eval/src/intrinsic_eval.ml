@@ -61,10 +61,10 @@ let alloc_box_or_ptr
 ;;
 
 let require_array_info ~intrinsic
-  : Compiled.Array_info.t option -> Compiled.Array_info.t
+  : Compiled.Intrinsic_info.t option -> Compiled.Array_info.t
   = function
-  | Some info -> info
-  | None ->
+  | Some (Array info) -> info
+  | Some (Run _) | None ->
     raise_s
       [%message "Intrinsic_eval: missing array info" (intrinsic : Intrinsic.t)]
 ;;
@@ -74,11 +74,12 @@ let eval
   ~runtime_types
   ~is_compile_time
   ~reflect
+  ~run_code
   ~raise_stag_exn
   ~raise_prim_exn
   ~resolve_box_placement
   ~array_placement
-  ~array_info
+  ~intrinsic_info
   ~loc
   (intrinsic : Intrinsic.t)
   ~args
@@ -157,7 +158,7 @@ let eval
   | Array_get ->
     let arr_p = args.(0).Arg.p in
     let idx_s = args.(1).Arg.s in
-    let info = require_array_info ~intrinsic array_info in
+    let info = require_array_info ~intrinsic intrinsic_info in
     let idx = Memory.load_64 idx_s in
     if Array_mem.get ~elem_layout:info.elem_layout ~arr_p ~idx ~dst_s ~dst_p
     then Ok ()
@@ -168,7 +169,7 @@ let eval
     let arr_p = args.(0).Arg.p in
     let idx_s = args.(1).Arg.s in
     let { Arg.s = val_s; p = val_p; layout = _ } = args.(2) in
-    let info = require_array_info ~intrinsic array_info in
+    let info = require_array_info ~intrinsic intrinsic_info in
     let idx = Memory.load_64 idx_s in
     if Array_mem.set ~elem_layout:info.elem_layout ~arr_p ~idx ~val_s ~val_p
     then Ok ()
@@ -178,7 +179,7 @@ let eval
   | Array_make ->
     let len_s = args.(0).Arg.s in
     let { Arg.s = val_s; p = val_p; layout = _ } = args.(1) in
-    let info = require_array_info ~intrinsic array_info in
+    let info = require_array_info ~intrinsic intrinsic_info in
     let len = Memory.load_64 len_s in
     (match
        Array_mem.make
@@ -197,7 +198,7 @@ let eval
   | Array_push ->
     let arr_p = args.(0).Arg.p in
     let { Arg.s = val_s; p = val_p; layout = _ } = args.(1) in
-    let info = require_array_info ~intrinsic array_info in
+    let info = require_array_info ~intrinsic intrinsic_info in
     (match
        Array_mem.push state ~elem_layout:info.elem_layout ~arr_p ~val_s ~val_p
      with
@@ -208,7 +209,7 @@ let eval
        Ok ())
   | Array_pop ->
     let arr_p = args.(0).Arg.p in
-    let info = require_array_info ~intrinsic array_info in
+    let info = require_array_info ~intrinsic intrinsic_info in
     let pop_plan =
       match info.pop_plan with
       | Some plan -> plan
@@ -218,12 +219,12 @@ let eval
     Ok ()
   | Array_clear ->
     let arr_p = args.(0).Arg.p in
-    let info = require_array_info ~intrinsic array_info in
+    let info = require_array_info ~intrinsic intrinsic_info in
     Array_mem.clear ~elem_layout:info.elem_layout ~arr_p;
     Ok ()
   | Array_copy ->
     let arr_p = args.(0).Arg.p in
-    let info = require_array_info ~intrinsic array_info in
+    let info = require_array_info ~intrinsic intrinsic_info in
     Array_mem.copy
       state
       ~placement:array_placement
@@ -369,7 +370,7 @@ let eval
        raise_s
          [%message
            "Intrinsic_eval: expected code handle" (intrinsic : Intrinsic.t)]
-     | Some { expr; persistent = _ } ->
+     | Some { expr; persistent = _; level = _ } ->
        (match Erase.expr expr with
         | Ok syntax_expr ->
           Syntax_lift.write_expr ~state ~runtime_types ~dst_s ~dst_p syntax_expr;
@@ -382,6 +383,19 @@ let eval
                "%s: %s"
                (Intrinsic.public_name intrinsic)
                (Error.to_string_hum error))))
+  | Run ->
+    let addr = Memory.load_addr args.(0).Arg.p in
+    (match
+       ( Runtime_state.get_handle state Runtime_objects.Code.handle_kind addr
+       , intrinsic_info )
+     with
+     | Some code, Some (Run { result_ty }) ->
+       run_code code ~result_ty ~dst_s ~dst_p
+     | _ ->
+       raise_s
+         [%message
+           "Intrinsic_eval: expected code handle and run info"
+             (intrinsic : Intrinsic.t)])
   | Type_decl ->
     let arg_p = args.(0).Arg.p in
     let ref_ = expect_decl_ref ~state ~intrinsic arg_p in

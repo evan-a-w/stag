@@ -593,7 +593,7 @@ let code_of_value (value : Value.t)
   : (Typed.Expr.t * Value.t Typed.Ident.Map.t) Eval_result.t @ local
   = exclave_
   match value with
-  | Code { expr; persistent } -> Eval_result.return (expr, persistent)
+  | Code { expr; persistent; level = _ } -> Eval_result.return (expr, persistent)
   | _ ->
     Eval_result.error_s [%message "Spliced a non-code value" (value : Value.t)]
 ;;
@@ -842,7 +842,8 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
     let embedded = Embedded.create () in
     (match build t ~env ~level ~embedded ~depth:1 body with
      | Ok expr ->
-       Eval_result.return (Value.Code { expr; persistent = embedded.values })
+       Eval_result.return
+         (Value.Code { expr; persistent = embedded.values; level = level + 1 })
      | Error error -> Eval_result.error error)
   | Tuple exprs ->
     let%mapl_fun.Local_result { global = values } =
@@ -1027,6 +1028,16 @@ and apply t (f : Value.t) arg ~loc : Next.t =
     (match args with
      | [] -> exclave_ Eval { env; level; expr = body }
      | _ :: _ -> exclave_ Value (Function { args; body; env; level }))
+  | Intrinsic { intrinsic = Run; applied = [] } ->
+    (match arg with
+     | Code { expr; persistent; level } ->
+       let env = Env.create () in
+       Map.iteri persistent ~f:(fun ~key ~data ->
+         Env.set env ~ident:key ~value:data);
+       exclave_ Eval { env; level; expr }
+     | _ ->
+       raise_s
+         [%message "Intrinsic applied to an ill-typed argument" (arg : Value.t)])
   | _ -> exclave_ Next.of_local_result (apply_non_function t f arg ~loc)
 
 and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
@@ -1264,7 +1275,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           (sprintf
              "%s is only supported in native compilation"
              (Intrinsic.public_name intrinsic))
-      | Erase, [ Code { expr; persistent = _ } ] ->
+      | Erase, [ Code { expr; persistent = _; level = _ } ] ->
         (match Erase.expr expr with
          | Ok expr -> Eval_result.return (Syntax_value.Expr.to_value expr)
          | Error Reached_error -> reached_error ~loc

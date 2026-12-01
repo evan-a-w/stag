@@ -547,20 +547,22 @@ let array_elem_ty t subst ty =
         "Lower: expected array type" ~ty:(Type.to_string_hum expanded : string)]
 ;;
 
-let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
+let info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   let unwrap_arrow ty =
     match expand_ty t subst ty with
     | Type.TArrow (arg, res, _) -> Ok (arg, res)
     | other ->
       Or_error.error_s
         [%message
-          "Lower: expected function type for array intrinsic"
+          "Lower: expected function type for intrinsic"
             (intrinsic : Intrinsic.t)
             ~ty:(Type.to_string_hum other : string)]
   in
   let elem_info elem_ty =
     let%map _, elem_layout = layout_of_ty t subst elem_ty in
-    Some { Compiled.Array_info.elem_layout; pop_plan = None }
+    Some
+      (Compiled.Intrinsic_info.Array
+         { Compiled.Array_info.elem_layout; pop_plan = None })
   in
   match intrinsic with
   | Array_get | Array_set | Array_push | Array_clear | Array_copy ->
@@ -586,9 +588,14 @@ let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
       else None
     in
     Some
-      { Compiled.Array_info.elem_layout
-      ; pop_plan = Some { none_plan; some_plan }
-      }
+      (Compiled.Intrinsic_info.Array
+         { Compiled.Array_info.elem_layout
+         ; pop_plan = Some { none_plan; some_plan }
+         })
+  | Run ->
+    let%bind _, result_ty = unwrap_arrow fn_ty in
+    let%map result_ty, _ = layout_of_ty t subst result_ty in
+    Some (Compiled.Intrinsic_info.Run { result_ty })
   | Type_expr
   | Type_ref_name
   | Type_ref_path
@@ -762,7 +769,8 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
   | Raw_ptr_store_ptr
   | Raw_ptr_memcpy
   | Raw_ptr_memzero
-  | Raw_ptr_static_buf -> Ok ()
+  | Raw_ptr_static_buf
+  | Run -> Ok ()
 ;;
 
 let is_block_app t (expr : Typed.Expr.t) =
@@ -1746,15 +1754,15 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           let%bind () =
             check_intrinsic_instance t ctx.subst intrinsic head.ty ~loc
           in
-          let%bind array_info =
-            array_info_of_intrinsic t ctx.subst intrinsic head.ty
+          let%bind intrinsic_info =
+            info_of_intrinsic t ctx.subst intrinsic head.ty
           in
           let placement = placement_of_made t ctx.subst expr.made.made in
           if given = arity
           then (
             let%map args, arg_slots = lower_args t ctx env args in
             Compiled.Expr.Intrinsic_call
-              { intrinsic; args; arg_slots; array_info; placement; loc })
+              { intrinsic; args; arg_slots; intrinsic_info; placement; loc })
           else if given < arity
           then (
             let%bind param_layouts, result_layout =
@@ -1765,7 +1773,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               { intrinsic
               ; args
               ; arg_slots
-              ; array_info
+              ; intrinsic_info
               ; param_layouts
               ; result_layout
               ; placement
@@ -1780,7 +1788,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
                 { intrinsic
                 ; args = first_args
                 ; arg_slots = first_slots
-                ; array_info
+                ; intrinsic_info
                 ; placement
                 ; loc
                 }
@@ -2238,7 +2246,7 @@ and lower_var
        in
        Compiled.Expr.Intrinsic_val
          { intrinsic = Ptr_make
-         ; array_info = None
+         ; intrinsic_info = None
          ; param_layouts
          ; result_layout
          ; placement
@@ -2250,7 +2258,7 @@ and lower_var
        in
        Compiled.Expr.Intrinsic_val
          { intrinsic = Box_make
-         ; array_info = None
+         ; intrinsic_info = None
          ; param_layouts
          ; result_layout
          ; placement
@@ -2261,15 +2269,20 @@ and lower_var
           let%bind () =
             check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
           in
-          let%bind array_info =
-            array_info_of_intrinsic t ctx.subst intrinsic expr.ty
+          let%bind intrinsic_info =
+            info_of_intrinsic t ctx.subst intrinsic expr.ty
           in
           let%map param_layouts, result_layout =
             intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
           in
           let placement = placement_of_made t ctx.subst expr.made.made in
           Compiled.Expr.Intrinsic_val
-            { intrinsic; array_info; param_layouts; result_layout; placement }
+            { intrinsic
+            ; intrinsic_info
+            ; param_layouts
+            ; result_layout
+            ; placement
+            }
         | None ->
           (match Hashtbl.find t.toplevels ident with
            | Some top ->
@@ -2296,15 +2309,13 @@ and lower_var
     let%bind () =
       check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
     in
-    let%bind array_info =
-      array_info_of_intrinsic t ctx.subst intrinsic expr.ty
-    in
+    let%bind intrinsic_info = info_of_intrinsic t ctx.subst intrinsic expr.ty in
     let%map param_layouts, result_layout =
       intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
     in
     let placement = placement_of_made t ctx.subst expr.made.made in
     Compiled.Expr.Intrinsic_val
-      { intrinsic; array_info; param_layouts; result_layout; placement }
+      { intrinsic; intrinsic_info; param_layouts; result_layout; placement }
 
 and lower_pattern
   t
@@ -3611,9 +3622,50 @@ let specialize_toplevel t ~ident ?ty () =
         ~instance_ty:ty)
 ;;
 
-let compile_expr t ?(bindings = []) ?(level = 0) (expr : Typed.Expr.t) =
+(* The instance of [expr]'s type variables at which it is [instance]: as its
+   type and the types of the values it embeds have them. *)
+let instance_subst t (expr : Typed.Expr.t) ~instance =
+  let match_ ~parent ~scheme ~instance =
+    Mono_type.Subst.match_scheme
+      ~resolver:(resolver t)
+      ~fresh_id:(fresh_id t)
+      ~is_toplevel:false
+      ~inherit_pins:true
+      ~owner:None
+      ~owner_sides:(owner_sides t)
+      ~parent
+      ~scheme
+      ~instance
+  in
+  let rec embedded subst (expr : Typed.Expr.t) =
+    let subst =
+      match expr.desc with
+      | Var (Persistent (Local ident)) ->
+        (match persistent_entry t ident with
+         | Some (Value { ty; _ }) ->
+           match_ ~parent:subst ~scheme:expr.ty ~instance:ty
+         | Some (Poly_fn _ | Poly_value _) | None -> subst)
+      | _ -> subst
+    in
+    Typed.Expr.fold_children expr ~init:subst ~f:(fun subst _ child ->
+      embedded subst child)
+  in
+  embedded
+    (match_ ~parent:Mono_type.Subst.empty_global ~scheme:expr.ty ~instance)
+    expr
+;;
+
+let compile_expr t ?(bindings = []) ?(level = 0) ?instance (expr : Typed.Expr.t)
+  =
   with_transaction t ~f:(fun () ->
     let builder = Frame_layout.Builder.create () in
+    let subst, result_subst =
+      match instance with
+      | None -> Mono_type.Subst.empty_global, Mono_type.Subst.empty
+      | Some instance ->
+        let subst = instance_subst t expr ~instance in
+        subst, subst
+    in
     let%bind bound_pairs =
       List.fold_result bindings ~init:[] ~f:(fun acc (ident, ty) ->
         let%map concrete_ty, layout = layout_of_ty t Mono_type.Subst.empty ty in
@@ -3632,18 +3684,13 @@ let compile_expr t ?(bindings = []) ?(level = 0) (expr : Typed.Expr.t) =
             ~data:(Binding.Local { slot; is_cell = false; ty }))
     in
     let ctx : Frame_ctx.t =
-      { builder
-      ; subst = Mono_type.Subst.empty_global
-      ; owner = None
-      ; scope_id = alloc_scope_id t
-      ; level
-      }
+      { builder; subst; owner = None; scope_id = alloc_scope_id t; level }
     in
     let%bind body = lower_expr t ctx env expr ~tail:false in
     let%map result_ty, result_layout =
       match expr.desc with
       | Error _ -> Ok (Type.unit, Slot.unit_layout)
-      | _ -> layout_of_ty t Mono_type.Subst.empty expr.ty
+      | _ -> layout_of_ty t result_subst expr.ty
     in
     let frame = Frame_layout.Builder.finalize builder in
     { Compiled.Expr_unit.bindings =

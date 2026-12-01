@@ -417,29 +417,12 @@ yield e                 (* e : y; evaluates to the next resume's a *)
 ### Background
 
 Quotes are compiled: a compiled program builds code values (`Quote_build`,
-`c_runtime/stag_quote.c`) and can `Stag.Code.erase` them. But no level can
-*run* code. Code is only ever spliced, and splices outside quotes only run at
-compile time. Run-time code generation needs:
+`c_runtime/stag_quote.c`) and can `Stag.Code.erase` them. But it can't run
+them: that needs something in the compiled binary that can execute code.
 
-- an operation to run code;
-- something in the compiled binary that can execute it.
-
-### `Stag.Code.run`
-
-```ocaml
-Stag.Code.run : <'a>{} -> 'a       (* closed code only: an empty context *)
-```
-
-- **Closed code only:** its free variables are all bound inside it. Toplevels
-  of the program are referenced by refs, as `erase` already gives them.
-- **Modes:** a run value is `nonportable` and as global as anything it
-  makes. The result needs no lifting.
-- **Compile time:** `run` in a toplevel splice runs the code at compile
-  time. It's equivalent to splicing it into a `let`, but useful for
-  generators.
-- **Interpreters:** in Treewalk and Runtime_eval, `run` checks and
-  evaluates the code in the program's environment. This is little more than
-  a splice.
+`Stag.Code.run : <'a>{} -> 'a` (closed code only) runs code in the
+interpreters, and at compile time in toplevel splices (see `docs/syntax.md`,
+Running code). Compiling a program that uses it is an error.
 
 ### Executing it in a compiled binary
 
@@ -501,14 +484,11 @@ process and call it.
 
 ### Steps
 
-1. `Stag.Code.run` in the typechecker, Treewalk and Runtime_eval.
-   Expect tests of run code, generated code calling toplevels, and run at
-   compile time.
-2. The serialised program IR and the toplevel table in compiled binaries.
-3. A: linking Runtime_eval into the binary, shared memory and roots, calls
+1. The serialised program IR and the toplevel table in compiled binaries.
+2. A: linking Runtime_eval into the binary, shared memory and roots, calls
    in both directions. Differential tests: the same run-using program
    interpreted and compiled.
-4. B via clang and `dlopen`, then ORC.
+3. B via clang and `dlopen`, then ORC.
 
 ## Open questions
 
