@@ -36,7 +36,7 @@ end
    value in it to reach the part stored. *)
 module Store_place = struct
   type t =
-    { cell : Value.t Env.Slot.t
+    { cell : Value.cell
     ; path : Value.Field_path.t
     }
 end
@@ -676,9 +676,26 @@ and store_place t ~env ~level (expr : Typed.Expr.t)
       store_place t ~env ~level inner
     in
     Eval_result.return { place with path = place.path @ [ Poly_field label ] }
+  | Index (arr, idx) ->
+    let%bindl.Local_result { global = arr } = eval t ~env ~level arr in
+    let%bindl.Local_result { global = idx } = eval t ~env ~level idx in
+    (match arr, idx with
+     | Array buf, Int index ->
+       if index < 0 || index >= buf.length
+       then
+         raise_exn
+           ~loc:expr.loc
+           (prim_exception (Invalid_argument "index out of bounds"))
+       else
+         Eval_result.return
+           { Store_place.cell = Element { data = buf.data; index }; path = [] }
+     | _ ->
+       Eval_result.error_s
+         [%message "Indexed a non-array" (arr : Value.t) (idx : Value.t)])
   | Var (Bound (Local ident) | Persistent (Local ident)) ->
     (match Env.find_slot env ~fallback:t.env ident with
-     | This cell -> Eval_result.return { Store_place.cell; path = [] }
+     | This cell ->
+       Eval_result.return { Store_place.cell = Slot cell; path = [] }
      | Null ->
        Eval_result.error_s
          [%message "Addressed an unbound ident" (ident : Typed.Ident.t)])
@@ -879,10 +896,15 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
          [%message
            "Field of a non-record" (field : Typed.Field_ref.t) (value : Value.t)])
   | Addr place ->
-    let%bindl.Local_result { global = { cell; path } } =
-      store_place t ~env ~level place
-    in
-    Eval_result.return (Value.Ptr { cell; path })
+    (match Type.of_box expr.ty with
+     | Some _ ->
+       let%bindl.Local_result { global = value } = eval t ~env ~level place in
+       Eval_result.return (Value.Box value)
+     | None ->
+       let%bindl.Local_result { global = { cell; path } } =
+         store_place t ~env ~level place
+       in
+       Eval_result.return (Value.Ptr { cell; path }))
   | Store (target, value) ->
     let%bindl.Local_result { global = place } =
       store_place t ~env ~level target
@@ -1132,11 +1154,11 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
         Value.Array_buf.push buf value ~dummy:Value.Unit;
         Eval_result.return Value.Unit
       | Array_pop, [ Array buf ] ->
-        (match Value.Array_buf.pop buf ~dummy:Value.Unit with
+        (match Value.Array_buf.pop buf with
          | None -> Eval_result.return option_none
          | Some value -> Eval_result.return (option_some value))
       | Array_clear, [ Array buf ] ->
-        Value.Array_buf.clear buf ~dummy:Value.Unit;
+        Value.Array_buf.clear buf;
         Eval_result.return Value.Unit
       | Array_copy, [ Array buf ] ->
         Eval_result.return (Value.Array (Value.Array_buf.copy buf))

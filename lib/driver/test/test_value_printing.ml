@@ -4,8 +4,8 @@ open Value
 
 let ref value : Value.t Treewalk.Env.Slot.t = { value = This value }
 let ( := ) (cell : Value.t Treewalk.Env.Slot.t) value = cell.value <- This value
-let ( ! ) cell = Value.load ~cell ~path:[] |> ok_exn
-let ptr cell = Ptr { cell; path = [] }
+let ( ! ) cell = Value.load ~cell:(Slot cell) ~path:[] |> ok_exn
+let ptr cell = Ptr { cell = Slot cell; path = [] }
 
 let show value =
   print_s (Value.sexp_of_t value);
