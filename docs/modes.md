@@ -595,7 +595,10 @@ value mode is checked against `m` as for any assignment there.
 
 `&x` of a mutable variable is a `local`, `writable` pointer to its cell; stores
 through pointers and arrays need `writable` on the access axis (see
-[The access axis](#the-access-axis)). Later: with mutation, effect purity (eg.
+[The access axis](#the-access-axis)). `&` of a part (`&p.*.f`, `&a.[i]`) is
+typed as reading it from its base, so its locality, access and provenance are
+the base's; the pointer's cell is the base cell's held mode met with the
+fields' modalities along the path (an array element's cell is `gc`). Later: with mutation, effect purity (eg.
 a `const fn` may not assign a global) starts to matter.
 
 ## Implementation plan

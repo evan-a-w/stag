@@ -472,8 +472,13 @@ assigned; `<-` takes a path (`x`, `M.x`). Fields are assigned through a
 pointer (see [Stores](#stores)): records have no mutable fields.
 
 `&x` is a `local`, `writable` `ptr[t]` to the cell of a `let mut` local `x :
-t`, of the same stage: reads and stores through it are of `x`. A toplevel, an
-immutable variable or any other expression has no address to take.
+t`, of the same stage: reads and stores through it are of `x`. `&` also takes
+the address of a field of one (`&x.f.g`), of a pointee or a field of it
+(`&p.*`, `&p.*.f`), and of an array element or a field of it (`&a.[i]`,
+`&a.[i].f`); through a `box`, `&b.*.f` is a `box`. See
+[semantics.md](semantics.md#pointers) for which parts can be addressed. A
+toplevel, an immutable variable or any other expression has no address to
+take.
 
 A closure captures a mutable local by reference: it shares the variable with
 the code that binds it. Mutable locals are values of their level only: a

@@ -11,9 +11,8 @@ independent of them. Names marked *(tentative)* are open.
 
 Mutation today goes only through stores whose destination is a place:
 `x <- v` for a `let mut`, `p.* <- v` and `p.*.f.g <- v` through a pointer, and
-`a.[i] <- v` into an array. `&x` is described in
-[semantics.md](semantics.md#pointers) but not implemented. Nothing gives a
-pointer to a field.
+`a.[i] <- v` into an array. `&place` (below) is implemented: see
+[semantics.md](semantics.md#pointers).
 
 ### Interior pointers: `&place`
 
@@ -37,15 +36,21 @@ let r = &x.b                        (* x on the data stack, r local *)
   each contiguous, from two bases (`lib/runtime/src/layout.mli`). A `ptr[t]`
   is a single address with the pointer part right after the scalars, so
   only a part that is pointer-free or scalar-free can be addressed. This is
-  `Layout.addressable`, which already exists. `&` of a mixed part is an
-  error. A fat (two-base) pointer could lift this restriction later.
+  `Layout.addressable`. `&` of a mixed part is an error, checked when
+  lowering (monomorphised) at the `&`, so not by the tree-walking
+  interpreter. A fat (two-base) pointer could lift this restriction later.
 - **Constructor payloads:** `Layout.addressable` allows fields inside a
   union case. Writing a valid value of a part never changes the
   discriminant, and scalars and pointers never share memory. But reading
   through a pointer into a case that is no longer current can give a scalar
   that is invalid for its type (a `bool` overlapping another case's `int`).
-  If that scalar is a nested tag, that is UB. **Open:** forbid `&` through
-  constructors, or make reads through such pointers tolerate this.
+  **Decided:** allowed, and such reads are memory safe but give an
+  unspecified value; a nested tag out of range takes the match-failure path,
+  never `unreachable` (Core IR's switch defaults already are it, but a
+  freestanding build's match failure is still `unreachable`: make it a trap
+  then), and no backend assumes ranges of values loaded through pointers. Moot until something (patterns by reference, `offset`) can point
+  into a case: `&` goes only through record fields. See
+  [semantics.md](semantics.md#pointers).
 - **Array elements** may move or be removed while a pointer to them is live
   (`push` reallocates, `pop` and `clear` shrink). This is documented, not
   prevented, with Go's semantics for slices after `append`:
@@ -61,6 +66,8 @@ let r = &x.b                        (* x on the data stack, r local *)
     the type says can't exist. So `&a.[i]` is only allowed for pointer-free
     elements, unless pop and clear stop zeroing, which keeps the old values
     alive until overwritten.
+  - The tree-walking interpreter's `pop` and `clear` leave removed elements
+    in place too, so a pointer to such a slot reads the same as compiled.
   - The element's locality is the array's, so a pointer into a
     stack-allocated buffer can't outlive its region, even after a `push`
     moved the buffer to the heap.
@@ -69,7 +76,9 @@ let r = &x.b                        (* x on the data stack, r local *)
 - **GC:** the collector finds an object by any address inside it (arena, then
   span, then object start; see [semantics.md](semantics.md#gc)). An interior
   pointer therefore keeps its object alive with no extra machinery, and
-  pointers into the data stack or static data are ignored as now.
+  pointers into the data stack or static data are ignored as now. A
+  zero-size part's address is its value's start (`Layout.address_offset`),
+  never one past the end of the object.
 - **Modes:**
   - Locality and provenance come from the base. `&x` and anything derived from
     it is `local`, and `&p.*.f` takes `p`'s modes.
@@ -143,19 +152,9 @@ incr (mut p.*.b);          (* a field through a pointer *)
 ### Steps
 
 1. Writable/read-only pointers. Implement `&x` for `let mut`s.
-2. `&place` through fields and pointer-free array elements. GC and LLVM
-   support for interior pointers, which comes for free with Boehm and has to
-   be kept in the precise collector.
-   - Core IR's `Store` currently finds the pointer part from the block
-     header at `-8`, which an interior pointer doesn't have. Addressable
-     parts are scalar-free or pointer-free, so the content layout alone
-     gives the base.
-   - Check that the runtime GC (`c_runtime/stag_gc.c`,
-     `stag_runtime/gc.stag`) maps interior addresses to objects, as
-     semantics.md describes.
-3. `offset`, `(.f)` literals, `Offset.compose`, `Ptr.at`, `Box.at`, the `.@`
+2. `offset`, `(.f)` literals, `Offset.compose`, `Ptr.at`, `Box.at`, the `.@`
    path segment.
-4. `mut` parameters and arrow types, plus the exclusivity check.
+3. `mut` parameters and arrow types, plus the exclusivity check.
 
 Each step: treewalk, Core IR, LLVM, and differential tests.
 

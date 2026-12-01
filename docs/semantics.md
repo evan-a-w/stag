@@ -101,7 +101,7 @@ nullable pointer, unobservably).
 ```ocaml
 Ptr.make e          (* allocate: heap, or data stack under stack_ *)
 Box.make e          (* allocate an immutable box[t]: no stores; covariant *)
-&x                  (* address of a let mut variable: local, writable *)
+&place              (* address of a place: see below *)
 *e   e.*            (* read *)
 e.*.x               (* field of the pointee *)
 *e <- v   e.* <- v  (* write *)
@@ -114,14 +114,57 @@ e.*.x <- v          (* write a field of the pointee *)
   are kept in the fields it doesn't replace: with `q = Ptr.make {x = 0; y = 0}`,
   `q.*.x <- (q.* <- {x = 1; y = 9}; 3)` leaves `{x = 3; y = 9}`.
 
-`&x` is the address of a [`let mut`](syntax.md#mutable-variables) variable
-`x`: a writable `ptr[t]` to its cell, so reads and stores through it are reads
-and stores of `x` (a variable both captured by a closure and addressed shares
-one cell). It is `local`, so cannot escape the variable's region (nor be taken
-in an `exclave_`, whose region has ended), though it may leave a closure or a
-`region_` inside it. Only a variable bound by `let mut` at the same stage can
-be addressed: not an immutable variable, a toplevel, a pointee or a
-variable of another stage (`.< &x >.` of an `x` outside the quote).
+`&place` is the address of a place, a `ptr` to it, so reads and stores through
+it are reads and stores of the place:
+
+```ocaml
+&x                  (* a let mut variable *)
+&x.f.g              (* a field of one *)
+&p.*   &p.*.f       (* a pointee (that is p), or a field of it *)
+&a.[i]   &a.[i].f   (* an array element, or a field of it *)
+&b.*.f              (* through a box[t]: a box, never stored to *)
+```
+
+- `&x` is of a [`let mut`](syntax.md#mutable-variables) variable `x` bound
+  at the same stage: its cell, so a variable both captured by a closure and
+  addressed shares one cell. It is `local`, so cannot escape the variable's
+  region (nor be taken in an `exclave_`, whose region has ended), though it
+  may leave a closure or a `region_` inside it. An immutable variable, a
+  toplevel or a variable of another stage (`.< &x >.` of an `x` outside the
+  quote) has no address.
+- Locality, access and provenance come from the base: `&p.*.f` of a
+  `read_only` `p` can't be stored through, and of a `local` one is `local`.
+  The pointer's cell modality is the base's composed with the fields' along
+  the path.
+- **Contiguity.** A value's scalars and pointers are stored apart, and a
+  pointer is one address, the pointer part right after the scalars. So only
+  a part that is pointer-free or scalar-free has an address (any whole value
+  does). Layouts are only known once monomorphised, so this is checked when
+  the code is compiled (or evaluated), at the `&`: `&p.*.b` with
+  `b : {c : int; d : string}` is an error there, as is `&p.*.f` of a
+  polymorphic `f` used at such a type. The tree-walking interpreter has no
+  layouts and doesn't check it.
+- **Elements** have Go's semantics of slices after `append`. The GC finds an
+  object by any address inside it, so a buffer stays alive while something
+  points into it: after a `push` that reallocates, a pointer to an element
+  reads and writes a stale copy, unseen by the array. A pointer to a popped or
+  cleared slot reads whatever is stored there later. An index out of bounds
+  raises `Invalid_argument`, as `a.[i]` does. Only pointer-free elements can
+  be addressed (an element type variable gets the `pointer_free` bound): `pop`
+  and `clear` zero the pointers of removed elements, which a `ptr`/`box`
+  never is. So every bit pattern such a slot can hold is a valid element, and
+  this is memory safe. The pointer is `gc`-celled with the array's locality,
+  so a pointer into a stack-allocated buffer can't outlive its region, even
+  after a `push` moved the buffer to the heap.
+- **Union cases.** `&` only goes through record fields, so nothing points into
+  a constructor's arguments. If it later can (patterns binding by reference,
+  offsets), reading through such a pointer after the case changed is memory
+  safe, as scalars and pointers never share memory, but gives an unspecified
+  value of the part's scalars. A nested discriminant out of range then takes
+  the match-failure path (the switches' default already is it; in a
+  freestanding build that is still `unreachable`, which would have to become
+  a trap), and no backend may assume more of values loaded through pointers
+  (LLVM `!range`, `noundef`, `bool` as `i1` loads).
 
 - Postfix `e.*` is at the field access level, so it chains (`p.*.next.*`).
 - Prefix `*e` is at the constructor level (`C e`), so it extends over an
@@ -706,6 +749,9 @@ address rather than by header.
   (into `static` data, the data stack, C's memory) is ignored, so no header is
   needed on `static` or `external` data, and `external` values are traced
   safely wherever they are stored.
+- An interior pointer (`&p.*.f`, `&a.[i]`) keeps its whole object alive: the
+  object is found from any address inside it. A pointer to a zero-size part
+  is the address of the value holding it, never one past its end.
 - `static` data is never scanned: by deep provenance it only reaches `static`
   data. Mutable globals are roots (they may be assigned `gc` values), as are
   the machine stacks and the data stack.
