@@ -100,3 +100,16 @@ let reached t x =
       Option.some_if (point > lower t y) y))
   |> List.dedup_and_sort ~compare:Mode_node.compare
 ;;
+
+let raise_many t seeds =
+  Mode.Var.Node.raised
+    (List.map seeds ~f:(fun (n, p) -> solver_node t n, p) @ t.floors)
+  |> Option.map ~f:(fun raised ->
+    let table = Mode_node.Table.create () in
+    List.iter raised ~f:(fun (n, point) ->
+      Hashtbl.update table (of_solver n) ~f:(function
+        | None -> point
+        | Some point' -> Int.max point point'));
+    fun y ->
+      Int.max (lower t y) (Hashtbl.find table y |> Option.value ~default:0))
+;;

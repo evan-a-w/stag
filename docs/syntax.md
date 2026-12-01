@@ -641,9 +641,9 @@ cross modes (see modes.md, crossing).
 
 ```
 constraint := side <= side                     (every axis, or the atoms' axes)
-            | meet('m, 'n) <= 'o               (every axis)
+            | meet('m, 'n, ...) <= 'o          (every axis)
             | left <= right                    (one axis)
-            | meet(axis('m), axis('n)) <= axis('o)  (one axis)
+            | meet(axis('m), axis('n), ...) <= axis('o)  (one axis)
             | 'a : pointer_free
 side       := mode | 'm
 left       := axis('m) | meet(left, atom) | release(left)

@@ -20,8 +20,8 @@ module Item : sig
     | Edges of Edge.t list
     | Lower of Mode_node.t * int
     | Upper of Mode_node.t * int
-    | Meets of (Mode_node.t * Mode_node.t * Mode_node.t) list
-    (** [meet(a, b) <= c] on each axis given. *)
+    | Meets of (Mode_node.t list * Mode_node.t) list
+    (** [meet(args) <= c] on each axis given. *)
 end
 
 (** Drops each of [items], in order, while the rest imply it, as read back with

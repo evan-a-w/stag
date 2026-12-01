@@ -309,8 +309,11 @@ Besides these, `meet('a, 'b) <= 'c` (or on one axis,
 which no edge expresses: the solver keeps it as is (in a scheme too) until
 one side is fixed or exceeds `'c`, when it becomes an edge. It arises from
 the meet of two cells' modes (`&p.*.@o`, `Offset.compose`) and is printed
-exactly; `ptr['a @@ meet('m, 'n)]` is sugar for it (see syntax.md). `join`
-of variables is not supported.
+exactly; a meet of more, as `meet('a, 'b, 'c) <= 'd`, reads back as
+`meet('a, 'b) <= 'p and meet('p, 'c) <= 'd` with a fresh unnamed `'p`, which
+the printer uses rather than naming a variable not in the type.
+`ptr['a @@ meet('m, 'n)]` is sugar for a meet of two (see syntax.md).
+`join` of variables is not supported.
 
 `meet` and `release` apply `m*` on the left of `<=`; `static_if_const` and
 `const_if_static` apply `m` itself on the right, naming the map rather than

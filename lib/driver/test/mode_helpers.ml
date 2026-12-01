@@ -192,6 +192,53 @@ module Positions = struct
   ;;
 end
 
+(* What [projection] gives: the levels at the start, the upper bounds, the
+   levels after raising each seed (a variable's node to a point within its
+   bounds), and after raising each pair of seeds ([None] if they can't both be). *)
+module Projection = struct
+  type t =
+    { base : int list
+    ; uppers : int list
+    ; raises : int list list
+    ; pair_raises : int list option list
+    }
+  [@@deriving equal, sexp_of]
+
+  (* The first component that differs, by its field and position. *)
+  let first_difference a b =
+    let find field sexp_of xs ys =
+      if List.length xs <> List.length ys
+      then
+        Some
+          [%message
+            field
+              "lengths differ"
+              ~expected:(List.length xs : int)
+              ~actual:(List.length ys : int)]
+      else
+        List.find_mapi (List.zip_exn xs ys) ~f:(fun i (x, y) ->
+          let x = sexp_of x
+          and y = sexp_of y in
+          Option.some_if
+            (not (Sexp.equal x y))
+            [%message
+              field (i : int) ~expected:(x : Sexp.t) ~actual:(y : Sexp.t)])
+    in
+    List.find_map
+      [ (fun () -> find "base" Int.sexp_of_t a.base b.base)
+      ; (fun () -> find "uppers" Int.sexp_of_t a.uppers b.uppers)
+      ; (fun () -> find "raises" [%sexp_of: int list] a.raises b.raises)
+      ; (fun () ->
+          find
+            "pair_raises"
+            [%sexp_of: int list option]
+            a.pair_raises
+            b.pair_raises)
+      ]
+      ~f:(fun f -> f ())
+  ;;
+end
+
 (* What the modes' constraints imply of the positions, as a [with] clause reads
    back: each axis's bounds, and how far raising one raises the others, with
    results at least [portable]. A mode argument's locality and access are never
@@ -222,10 +269,9 @@ let projection positions =
       | Some var, true -> Some (node var (T Stage), Mode.Stage.index Portable)
       | _ -> None)
   in
-  let levels seeds =
-    match Mode.Var.Node.raised (seeds @ floors) with
-    | None -> raise_s [%message "a raise within bounds fails"]
-    | Some raised ->
+  let levels_opt seeds =
+    Mode.Var.Node.raised (seeds @ floors)
+    |> Option.map ~f:(fun raised ->
       List.concat_map positions ~f:(fun p ->
         List.filter_map Mode.Axis.Any.all ~f:(fun axis ->
           Option.some_if
@@ -241,42 +287,58 @@ let projection positions =
                    if Mode.Var.Node.var_id n' = Mode.Var.id var
                       && Mode.Axis.Any.equal (Mode.Var.Node.axis n') axis
                    then Int.max acc p
-                   else acc))))
+                   else acc)))))
+  in
+  let levels seeds =
+    match levels_opt seeds with
+    | None -> raise_s [%message "a raise within bounds fails"]
+    | Some levels -> levels
   in
   let base = levels [] in
+  let seeds =
+    List.concat_map positions ~f:(fun p ->
+      List.concat_map Mode.Axis.Any.all ~f:(fun axis ->
+        match on p.side axis with
+        | `Point _ -> []
+        | `Var _ when dead p axis -> []
+        | `Var var ->
+          let n = node var axis in
+          let floor =
+            List.fold
+              (Option.value (Mode.Var.Node.raised floors) ~default:[])
+              ~init:(Mode.Var.Node.lower n)
+              ~f:(fun acc (n', p) ->
+                if Mode.Var.Node.var_id n' = Mode.Var.id var
+                   && Mode.Axis.Any.equal (Mode.Var.Node.axis n') axis
+                then Int.max acc p
+                else acc)
+          in
+          List.range
+            ~start:`exclusive
+            floor
+            ~stop:`inclusive
+            (Mode.Var.Node.upper n)
+          |> List.map ~f:(fun point -> n, point)))
+  in
+  let rec pairs = function
+    | [] -> []
+    | seed :: rest ->
+      List.map rest ~f:(fun seed' -> levels_opt [ seed; seed' ]) @ pairs rest
+  in
   Ok
-    ( base
-    , List.concat_map positions ~f:(fun p ->
-        List.concat_map Mode.Axis.Any.all ~f:(fun axis ->
-          match on p.side axis with
-          | _ when dead p axis -> []
-          | `Point point -> [ point ]
-          | `Var var ->
-            let n = node var axis in
-            [ Mode.Var.Node.upper n ]))
-    , List.concat_map positions ~f:(fun p ->
-        List.concat_map Mode.Axis.Any.all ~f:(fun axis ->
-          match on p.side axis with
-          | `Point _ -> []
-          | `Var _ when dead p axis -> []
-          | `Var var ->
-            let n = node var axis in
-            let floor =
-              List.fold
-                (Option.value (Mode.Var.Node.raised floors) ~default:[])
-                ~init:(Mode.Var.Node.lower n)
-                ~f:(fun acc (n', p) ->
-                  if Mode.Var.Node.var_id n' = Mode.Var.id var
-                     && Mode.Axis.Any.equal (Mode.Var.Node.axis n') axis
-                  then Int.max acc p
-                  else acc)
-            in
-            List.range
-              ~start:`exclusive
-              floor
-              ~stop:`inclusive
-              (Mode.Var.Node.upper n)
-            |> List.map ~f:(fun point -> levels [ n, point ]))) )
+    { Projection.base
+    ; uppers =
+        List.concat_map positions ~f:(fun p ->
+          List.concat_map Mode.Axis.Any.all ~f:(fun axis ->
+            match on p.side axis with
+            | _ when dead p axis -> []
+            | `Point point -> [ point ]
+            | `Var var ->
+              let n = node var axis in
+              [ Mode.Var.Node.upper n ]))
+    ; raises = List.map seeds ~f:(fun seed -> levels [ seed ])
+    ; pair_raises = pairs seeds
+    }
 ;;
 
 let round_trip_diverge =
@@ -303,16 +365,15 @@ let compare_schemes original copy ~name ~printed ~show ~context =
        print_s [%message "not compared" name (error : Sexp.t)])
   | Ok expected ->
     (match project copy with
-     | Ok actual
-       when [%equal: int list * int list * int list list] expected actual -> ()
+     | Ok actual when [%equal: Projection.t] expected actual -> ()
      | Ok actual ->
        print_s
          [%message
            "differs"
              (name : string)
              (context : Sexp.t option)
-             (expected : int list * int list * int list list)
-             (actual : int list * int list * int list list)
+             ~first_difference:
+               (Projection.first_difference expected actual : Sexp.t option)
              (printed : string)]
      | Error error ->
        print_s [%message "differs" (name : string) (error : Sexp.t)])

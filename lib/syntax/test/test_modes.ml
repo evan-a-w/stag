@@ -416,6 +416,38 @@ let f : 'a @ 'm -> 'a @ 'n with stage('n) <= const_if_static(provenance('m)) = f
     |}]
 ;;
 
+let%expect_test "meets of more than two terms" =
+  print
+    {|
+let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet('m, 'n, 'k) <= 'o = f
+let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet(stage('m), stage('n), stage('k), stage('o)) <= stage('o) = f
+|};
+  prog "let f : int with meet('m, 'n, 'k) <= 'o = f";
+  prog
+    "let f : int with meet(stage('m), stage('n), provenance('k)) <= stage('o) \
+     = f";
+  prog "let f : int with meet('m, 'n, gc) <= 'o = f";
+  [%expect
+    {|
+    let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet('m, 'n, 'k) <= 'o = f
+
+    let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o
+          with meet(stage('m), stage('n), stage('k), stage('o)) <= stage('o) =
+      f
+    ((Let f ()
+      ((ty
+        (Constrained (Con int ())
+         ((Submode
+           (lower
+            (Meet_terms (Meet_terms (Mode (Var m)) (Mode (Var n)))
+             (Mode (Var k))))
+           (upper (Mode (Var o))))))))
+      (Var f ())))
+    t.stag:1:17-72: `meet(...)` of terms meets variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`
+    t.stag:1:17-39: `meet(...)` of terms meets variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`
+    |}]
+;;
+
 let%expect_test "printing mode constraints" =
   print
     {|

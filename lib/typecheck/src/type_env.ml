@@ -829,23 +829,34 @@ module Vars = struct
         | Mode { txt = Var name; loc } | Axis (_, { txt = Var name; loc }) ->
           Annotation_vars.related vars name ~loc
         | _ ->
-          error
-            ~loc
-            (Invalid_mode "`meet(...)` of two terms meets two mode variables")
+          error ~loc (Invalid_mode "`meet(...)` of terms meets mode variables")
       in
-      let%bind.Result a = var a in
-      let%bind.Result b = var b in
+      let meets a b c =
+        checked
+          (match upper with
+           | Axis (Stage, _) -> Mode.Var.submode_meets_on a b c Stage reason
+           | Axis (Provenance, _) ->
+             Mode.Var.submode_meets_on a b c Provenance reason
+           | Axis (Locality, _) ->
+             Mode.Var.submode_meets_on a b c Locality reason
+           | Axis (Access, _) -> Mode.Var.submode_meets_on a b c Access reason
+           | _ -> Mode.Var.submode_meets a b c reason)
+      in
+      (* [meet(a, b, c) <= d] holds just when some [p] has [meet(a, b) <= p] and
+         [meet(p, c) <= d]. *)
+      let rec operand : Syntax.Mode_expr.Term.t -> _ = function
+        | Meet_terms (a, b) ->
+          let p = Annotation_vars.fresh_mode vars in
+          let%map.Result () = meet a b p in
+          p
+        | term -> var term
+      and meet a b c =
+        let%bind.Result a = operand a in
+        let%bind.Result b = var b in
+        meets a b c
+      in
       let%bind.Result c = var upper in
-      (match upper with
-       | Axis (Stage, _) ->
-         checked (Mode.Var.submode_meets_on a b c Stage reason)
-       | Axis (Provenance, _) ->
-         checked (Mode.Var.submode_meets_on a b c Provenance reason)
-       | Axis (Locality, _) ->
-         checked (Mode.Var.submode_meets_on a b c Locality reason)
-       | Axis (Access, _) ->
-         checked (Mode.Var.submode_meets_on a b c Access reason)
-       | _ -> checked (Mode.Var.submode_meets a b c reason))
+      meet a b c
     | Annotation vars, lower, upper ->
       let%bind.Result () =
         Syntax.Mode_expr.Constraint.check constraint_

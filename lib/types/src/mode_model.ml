@@ -13,7 +13,7 @@ module Item = struct
     | Edges of Edge.t list
     | Lower of Mode_node.t * int
     | Upper of Mode_node.t * int
-    | Meets of (Mode_node.t * Mode_node.t * Mode_node.t) list
+    | Meets of (Mode_node.t list * Mode_node.t) list
 end
 
 (* The nodes by index, and each item's edges in adjacency lists, with whether
@@ -32,8 +32,8 @@ type t =
   ; backward : (int * Mode.Morphism.t * int) list array
   ; lower : (int * int) list array (* Bounds, as (item, point), by node. *)
   ; upper : (int * int) list array
-  ; meets : (int * int * int * int) list array
-      (* By [a] and [b]: (item, a, b, c) of [meet(a, b) <= c]. *)
+  ; meets : (int * int list * int) list array
+      (* By argument: (item, args, c) of [meet(args) <= c]. *)
   ; over : int array
   ; stamp : int array
   ; mutable generation : int
@@ -80,11 +80,10 @@ let create closure ~nodes ~hidden ~base_lower ~implicit items =
     | Lower (n, p) -> t.lower.(index n) <- (item, p) :: t.lower.(index n)
     | Upper (n, p) -> t.upper.(index n) <- (item, p) :: t.upper.(index n)
     | Meets meets ->
-      List.iter meets ~f:(fun (a, b, c) ->
-        let meet = item, index a, index b, index c in
-        List.iter
-          [ index a; index b ]
-          ~f:(fun i -> t.meets.(i) <- meet :: t.meets.(i))));
+      List.iter meets ~f:(fun (args, c) ->
+        let args = List.map args ~f:index in
+        let meet = item, args, index c in
+        List.iter args ~f:(fun i -> t.meets.(i) <- meet :: t.meets.(i))));
   t, items
 ;;
 
@@ -94,6 +93,10 @@ let bound t bounds ~init ~f =
 ;;
 
 let size t = Array.length t.nodes
+
+let meet_level args ~level =
+  List.fold args ~init:Int.max_value ~f:(fun acc a -> Int.min acc (level a))
+;;
 
 (* The least levels the kept items give, from [init], raised along the kept
    edges until nothing changes. *)
@@ -112,8 +115,8 @@ let fixpoint ?(meets = false) t ~init ~edges ~step ~better =
           Queue.enqueue queue other)));
     if meets
     then
-      List.iter t.meets.(from) ~f:(fun (item, a, b, c) ->
-        let point = Int.min levels.(a) levels.(b) in
+      List.iter t.meets.(from) ~f:(fun (item, args, c) ->
+        let point = meet_level args ~level:(Array.get levels) in
         if t.kept.(item) && point > levels.(c)
         then (
           levels.(c) <- point;
@@ -169,8 +172,8 @@ let raise_ t base x p ~stop =
             if t.stamp.(hi) <> t.generation then touched := hi :: !touched;
             set hi point;
             Queue.enqueue t.queue hi)));
-      List.iter t.meets.(lo) ~f:(fun (item, a, b, c) ->
-        let point = Int.min (level a) (level b) in
+      List.iter t.meets.(lo) ~f:(fun (item, args, c) ->
+        let point = meet_level args ~level in
         if t.kept.(item) && point > level c
         then (
           if t.stamp.(c) <> t.generation then touched := c :: !touched;

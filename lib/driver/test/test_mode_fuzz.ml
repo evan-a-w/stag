@@ -472,3 +472,17 @@ let%expect_test "random allocations are placed as a model says" =
       (!accepted : int) (!rejected : int) ~wrong:(Queue.length wrong : int)];
   [%expect {| ((!accepted 205) (!rejected 95) (wrong 0)) |}]
 ;;
+
+let%expect_test "a meet of a mode argument, raised in pairs" =
+  round_trip
+    "let diverge (u : unit) = diverge u\n\
+     let s : ptr['a @@ 'm0] @ 'm3 -> ptr['a @@ 'm1] @ 'm4 -> ptr['a @@ \
+     meet('m0, 'm1)] @ 'm2 with meet('m4, 'm2) <= 'm0 and 'm3 <= 'm4 and 'm0 \
+     <= portable and 'a : pointer_free = fun x -> diverge ()"
+    ~show:`Signature;
+  [%expect
+    {|
+    val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
+    val s : ptr['a @@ 'm1] @ 'm0 -> ptr['a @@ 'm3] @ 'm2 -> ptr['a @@ 'm5] @ 'm4 with 'a : pointer_free and 'm0 <= 'm2 and 'm1 <= portable and meet('m2, 'm4) <= 'm1 and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    |}]
+;;

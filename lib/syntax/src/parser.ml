@@ -423,8 +423,8 @@ let mode_expr t : Mode_expr.t =
 ;;
 
 (** A side of a constraint: a mode, or a term of a variable on one axis:
-    [axis('m)], or a function of a term, [meet(t, atom)], [release(t)],
-    [static_if_const(t)] or [const_if_static(t)]. *)
+    [axis('m)], or a function of a term, [meet(t, atom)], [meet(t1, ..., tn)],
+    [release(t)], [static_if_const(t)] or [const_if_static(t)]. *)
 let rec constraint_term t : Mode_expr.Term.t =
   match peek t, peek_at t 1 with
   | Lident name, Lparen ->
@@ -452,7 +452,15 @@ let rec constraint_term t : Mode_expr.Term.t =
               advance t;
               Mode_expr.Term.Meet (term, atom)
             | None -> expected t "a mode like `gc`, or a mode variable")
-         | _ -> Mode_expr.Term.Meet_terms (term, constraint_term t))
+         | _ ->
+           let rec more term =
+             if is t Comma
+             then (
+               advance t;
+               more (Mode_expr.Term.Meet_terms (term, constraint_term t)))
+             else term
+           in
+           more (Mode_expr.Term.Meet_terms (term, constraint_term t)))
      | "release", None ->
        call ~f:(fun () -> Mode_expr.Term.Release (constraint_term t))
      | "static_if_const", None ->

@@ -105,13 +105,22 @@ module Term = struct
     | Const_if_static of t
   [@@deriving sexp_of, compare, equal]
 
+  (* The arguments of a meet of terms, nested to the left. *)
+  let rec meet_args = function
+    | Meet_terms (a, b) -> meet_args a @ [ b ]
+    | t -> [ t ]
+  ;;
+
   let rec to_string = function
     | Mode mode -> mode_string mode
     | Axis (axis, mode) ->
       sprintf "%s(%s)" (Axis.to_string axis) (mode_string mode)
     | Meet (t, atom) ->
       sprintf "meet(%s, %s)" (to_string t) (Atom.to_string atom)
-    | Meet_terms (a, b) -> sprintf "meet(%s, %s)" (to_string a) (to_string b)
+    | Meet_terms _ as t ->
+      sprintf
+        "meet(%s)"
+        (String.concat ~sep:", " (List.map (meet_args t) ~f:to_string))
     | Release t -> sprintf "release(%s)" (to_string t)
     | Static_if_const t -> sprintf "static_if_const(%s)" (to_string t)
     | Const_if_static t -> sprintf "const_if_static(%s)" (to_string t)
@@ -189,12 +198,14 @@ module Term = struct
       Atom.axis atom
     | Meet_terms (a, b) ->
       let%bind () = on ~sides:`Left ~name:"meet" in
-      (match a, b with
-       | Axis (axis, { txt = Var _; _ }), Axis (axis', { txt = Var _; _ })
-         when Axis.equal axis axis' -> Ok axis
+      (match meet_args (Meet_terms (a, b)) with
+       | Axis (axis, { txt = Var _; _ }) :: rest
+         when List.for_all rest ~f:(function
+                | Axis (axis', { txt = Var _; _ }) -> Axis.equal axis axis'
+                | _ -> false) -> Ok axis
        | _ ->
          Error
-           "`meet(...)` of two terms meets two variables on one axis, as in \
+           "`meet(...)` of terms meets variables on one axis, as in \
             `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, \
             'n) <= 'o`")
     | Release t ->
@@ -236,8 +247,10 @@ module Constraint = struct
         "a mode constraint relates a mode variable, as in `'m <= 'n` or `'m <= \
          portable`"
     | Mode _, Mode _ -> Ok ()
-    | ( Meet_terms (Mode { txt = Var _; _ }, Mode { txt = Var _; _ })
-      , Mode { txt = Var _; _ } ) -> Ok ()
+    | (Meet_terms _ as meet), Mode { txt = Var _; _ }
+      when List.for_all (Term.meet_args meet) ~f:(function
+             | Mode { txt = Var _; _ } -> true
+             | _ -> false) -> Ok ()
     | Mode mode, term | term, Mode mode ->
       let side = if phys_equal term lower then `Left else `Right in
       (match Term.axis term ~side, mode.txt with

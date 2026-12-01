@@ -23,3 +23,7 @@ val reached : t -> Mode_node.t -> Mode_node.t list
 (** The nodes raising [x] to [p] raises, with their points (others stay at their
     lower bounds). *)
 val raised_alist : t -> Mode_node.t -> int -> (Mode_node.t * int) list
+
+(** The nodes' least points when each of [seeds] is raised to its point (which
+    may be beyond its bounds): [None] if they can't all be. *)
+val raise_many : t -> (Mode_node.t * int) list -> (Mode_node.t -> int) option

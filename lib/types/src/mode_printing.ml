@@ -24,14 +24,15 @@ module Printed = struct
     | Upper of Mode_node.t * int
     | Plain of int * int (** On every axis. *)
     | Relation of Relation.t
-    | Meet of int * int * int * Mode.Axis.Any.t list
+    | Meet of int list * int * Mode.Axis.Any.t list
+    (** [meet(args) <= result] on each axis given. *)
 
   let item : t -> Mode_model.Item.t = function
-    | Meet (a, b, c, axes) ->
+    | Meet (args, c, axes) ->
       Meets
         (List.map axes ~f:(fun axis ->
            let node var = { Mode_node.var; axis } in
-           node a, node b, node c))
+           List.map args ~f:node, node c))
     | Lower (n, p) -> Lower (n, p)
     | Upper (n, p) -> Upper (n, p)
     | Relation r -> Edges [ Relation.edge r ]
@@ -83,7 +84,8 @@ module Guarded = struct
 end
 
 (* [internal] are the nodes, not of the variables counted, in meets with theirs
-   (and so on): kept by their schemes, and named. *)
+   (and so on): kept by their schemes, and named where [Mode_meets.eliminate]
+   can't eliminate them. *)
 type t =
   { vars : Mode.Var.t Int.Table.t
   ; internal : Mode.Var.Node.t Mode_node.Table.t
@@ -247,116 +249,6 @@ let guarded t closure ~ids ~solver_nodes ~is_node =
   |> List.dedup_and_sort ~compare:Guarded.compare
 ;;
 
-(* The meets [meets] over the nodes of the variables [counted] alone, as the
-   closure has them, if their internal nodes can be eliminated. On a chain, meet
-   distributes over join, so a node is at least the meet of its arguments just
-   when it is at least that of each of their terms: the meets of counted nodes
-   below them (a counted node its own). An internal node's terms are the counted
-   nodes it is at least, and those of the meets at most it; a meet with an
-   internal result holds of each counted node that is at least the result.
-   Single nodes and terms with a node at most the result are implied already.
-   Not eliminated if an internal node relates to another node other than as at
-   most or at least it, or has an upper bound the counted ones don't imply (a
-   disjunction), or if a term of more than two nodes remains. *)
-let eliminate_internal closure ~is_internal ~counted meets =
-  let module N = Mode_node in
-  let internal (n : N.t) = is_internal n.var in
-  let le (lo : N.t) (hi : N.t) =
-    N.equal lo hi || holds closure lo.var hi.var lo.axis
-  in
-  let reaches lo hi =
-    List.mem (Mode_closure.reached closure lo) hi ~equal:N.equal
-  in
-  let counted_nodes axis = List.map counted ~f:(fun var -> { N.var; axis }) in
-  let internal_nodes =
-    List.concat_map meets ~f:(fun (a, b, c) -> [ a; b; c ])
-    |> List.filter ~f:internal
-    |> List.dedup_and_sort ~compare:N.compare
-  in
-  (* [meet(term) <= meet(term')], so [term]'s constraint is implied by
-     [term']'s. *)
-  let implied_by term term' =
-    List.for_all term' ~f:(fun y -> List.exists term ~f:(fun x -> le x y))
-  in
-  let prune terms =
-    let terms = List.dedup_and_sort terms ~compare:[%compare: N.t list] in
-    List.filteri terms ~f:(fun i term ->
-      not
-        (List.existsi terms ~f:(fun j term' ->
-           i <> j
-           && implied_by term term'
-           && ((not (implied_by term' term)) || j < i))))
-  in
-  let only_by_le n =
-    List.for_all
-      (counted_nodes n.N.axis @ internal_nodes)
-      ~f:(fun m ->
-        ((not (reaches m n)) || le m n) && ((not (reaches n m)) || le n m))
-  in
-  let upper_implied (c : N.t) =
-    Mode_closure.upper closure c = N.max c.axis
-    || List.exists (counted_nodes c.axis) ~f:(fun hi ->
-      le c hi && Mode_closure.upper closure hi <= Mode_closure.upper closure c)
-  in
-  let results = List.map meets ~f:(fun (_, _, c) -> c) in
-  if not
-       (List.for_all internal_nodes ~f:(fun n ->
-          only_by_le n
-          && ((not (List.exists results ~f:(le n))) || upper_implied n)))
-  then None
-  else (
-    let terms = N.Table.create () in
-    let terms_of n =
-      if internal n then Hashtbl.find_multi terms n else [ [ n ] ]
-    in
-    List.iter internal_nodes ~f:(fun n ->
-      Hashtbl.set
-        terms
-        ~key:n
-        ~data:
-          (List.filter (counted_nodes n.axis) ~f:(fun lo -> le lo n)
-           |> List.map ~f:List.return));
-    let products (a, b, _) =
-      List.concat_map (terms_of a) ~f:(fun ta ->
-        List.map (terms_of b) ~f:(fun tb ->
-          List.dedup_and_sort (ta @ tb) ~compare:N.compare))
-    in
-    let rec settle_terms () =
-      let changed = ref false in
-      List.iter internal_nodes ~f:(fun n ->
-        let current = Hashtbl.find_multi terms n in
-        let next =
-          prune
-            (current
-             @ List.concat_map meets ~f:(fun ((_, _, c) as meet) ->
-               if internal c && le c n then products meet else []))
-        in
-        if not ([%equal: N.t list list] current next)
-        then (
-          changed := true;
-          Hashtbl.set terms ~key:n ~data:next));
-      if !changed then settle_terms ()
-    in
-    settle_terms ();
-    List.concat_map meets ~f:(fun ((_, _, c) as meet) ->
-      let highs =
-        if internal c
-        then List.filter (counted_nodes c.axis) ~f:(le c)
-        else [ c ]
-      in
-      List.concat_map highs ~f:(fun hi ->
-        List.filter_map (products meet) ~f:(fun term ->
-          if List.exists term ~f:(fun x -> le x hi)
-          then None
-          else Some (term, hi))))
-    |> List.map ~f:(fun (term, hi) ->
-      match term with
-      | [ a; b ] -> Some (a, b, hi)
-      | _ -> None)
-    |> Option.all
-    |> Option.map ~f:(List.dedup_and_sort ~compare:[%compare: N.t * N.t * N.t]))
-;;
-
 (* The variables are grouped into classes equal on every axis they read, each
    printed as one. Every relation of the written forms the constraints imply
    between classes (as the greatest form per pair of nodes), or of every axis
@@ -380,9 +272,16 @@ let settle t =
   in
   Hashtbl.clear t.internal;
   let meets = Hash_set.Poly.create () in
+  (* A meet's arguments may be above the variables, and its result below them,
+     through other nodes. *)
   let rec visit node =
-    List.iter (Mode.Var.Node.meets node) ~f:(fun (a, b, c) ->
-      let key = of_solver a, of_solver b, of_solver c in
+    List.concat_map (Mode.Var.Node.above node) ~f:Mode.Var.Node.meets
+    |> List.iter ~f:(fun (a, b, c) ->
+      let key =
+        { Mode_meets.Meet.args = [ of_solver a; of_solver b ]
+        ; result = of_solver c
+        }
+      in
       if not (Hash_set.mem meets key)
       then (
         Hash_set.add meets key;
@@ -404,6 +303,9 @@ let settle t =
   |> List.iter ~f:(fun var ->
     List.iter Mode.Axis.Any.all ~f:(fun (T axis) ->
       visit (Mode.Var.node var axis)));
+  let meets =
+    Hash_set.to_list meets |> List.sort ~compare:Mode_meets.Meet.compare
+  in
   let internal = Int.Hash_set.create () in
   Hashtbl.iter_keys t.internal ~f:(fun (n : Mode_node.t) ->
     Hash_set.add internal n.var);
@@ -431,16 +333,17 @@ let settle t =
   in
   let meets, internal =
     match
-      eliminate_internal
+      Mode_meets.eliminate
         closure
-        ~is_internal:(Hash_set.mem internal)
-        ~counted:(Hashtbl.keys t.vars)
-        (Hash_set.to_list meets)
+        ~counted:
+          (List.concat_map (Hashtbl.keys t.vars) ~f:(fun var ->
+             List.map Mode.Axis.Any.all ~f:(fun axis -> { Mode_node.var; axis })))
+        meets
     with
     | Some meets ->
       Hashtbl.clear t.internal;
       meets, Int.Hash_set.create ()
-    | None -> Hash_set.to_list meets, internal
+    | None -> meets, internal
   in
   let ids =
     List.filter all_ids ~f:(fun id ->
@@ -614,16 +517,21 @@ let settle t =
   in
   let meets =
     meets
-    |> List.map
-         ~f:(fun ((a : Mode_node.t), (b : Mode_node.t), (c : Mode_node.t)) ->
-           (rep_id t a.var, rep_id t b.var, rep_id t c.var), a.axis)
+    |> List.filter_map ~f:(fun { Mode_meets.Meet.args; result } ->
+      let c = rep_id t result.var in
+      let args =
+        List.map args ~f:(fun (a : Mode_node.t) -> rep_id t a.var)
+        |> List.dedup_and_sort ~compare:(Comparable.lift Int.compare ~f:order)
+      in
+      Option.some_if
+        (List.length args >= 2 && not (List.mem args c ~equal:Int.equal))
+        ((args, c), result.axis))
     |> List.sort_and_group ~compare:(fun (k, _) (k', _) ->
-      [%compare: int * int * int] k k')
+      [%compare: int list * int] k k')
     |> List.map ~f:(fun group -> fst (List.hd_exn group), List.map group ~f:snd)
-    |> List.map ~f:(fun ((a, b, c), axes) ->
+    |> List.map ~f:(fun ((args, c), axes) ->
       Printed.Meet
-        ( a
-        , b
+        ( args
         , c
         , List.dedup_and_sort
             axes
@@ -657,7 +565,7 @@ let settle t =
       Hash_set.add related hi.var);
   let bounded = Mode_node.Hash_set.create () in
   List.iter printed ~f:(function
-    | Meet (a, b, c, _) -> List.iter [ a; b; c ] ~f:(Hash_set.add related)
+    | Meet (args, c, _) -> List.iter (c :: args) ~f:(Hash_set.add related)
     | Relation r ->
       Hash_set.add related r.lo.var;
       Hash_set.add related r.hi.var
@@ -706,20 +614,20 @@ let settle t =
   let rank = Int.Table.create () in
   List.iteri reps ~f:(fun i rep -> Hashtbl.set rank ~key:rep ~data:i);
   let rank = Hashtbl.find_exn rank in
-  let key : Printed.t -> int * int * int * int = function
-    | Lower (n, _) -> rank n.var, 0, 0, Mode.Axis.Any.index n.axis
-    | Plain (a, b) -> rank a, 1, rank b, -1
+  let key : Printed.t -> int * int * int list * int = function
+    | Lower (n, _) -> rank n.var, 0, [], Mode.Axis.Any.index n.axis
+    | Plain (a, b) -> rank a, 1, [ rank b ], -1
     | Relation r ->
-      rank r.lo.var, 1, rank r.hi.var, Mode.Axis.Any.index r.lo.axis
-    | Upper (n, _) -> rank n.var, 2, 0, Mode.Axis.Any.index n.axis
-    | Meet (a, b, c, _) -> rank c, 3, (rank a * List.length reps) + rank b, -1
+      rank r.lo.var, 1, [ rank r.hi.var ], Mode.Axis.Any.index r.lo.axis
+    | Upper (n, _) -> rank n.var, 2, [], Mode.Axis.Any.index n.axis
+    | Meet (args, c, _) -> rank c, 3, List.map args ~f:rank, -1
   in
   t.printed
   <- List.filter printed ~f:(function
        | Lower (n, _) | Upper (n, _) -> not (Hashtbl.mem t.atoms n.var)
        | Relation _ | Plain _ | Meet _ -> true)
      |> List.stable_sort ~compare:(fun a b ->
-       [%compare: int * int * int * int] (key a) (key b))
+       [%compare: int * int * int list * int] (key a) (key b))
 ;;
 
 let name t rep =
@@ -747,6 +655,7 @@ let constraints t ~layout_name =
   let on ({ var; axis } : Mode_node.t) =
     sprintf "%s(%s)" (Mode_node.axis_name axis) (name t var)
   in
+  let meet args c = sprintf "meet(%s) <= %s" (String.concat ~sep:", " args) c in
   (* A class's bounds on one side print together. *)
   let rec group (printed : Printed.t list) =
     match printed with
@@ -784,13 +693,13 @@ let constraints t ~layout_name =
       in
       (name t n.var ^ " <= " ^ String.concat ~sep:" " atoms) :: group rest
     | Plain (lo, hi) :: rest -> (name t lo ^ " <= " ^ name t hi) :: group rest
-    | Meet (a, b, c, axes) :: rest ->
+    | Meet (args, c, axes) :: rest ->
       (if List.length axes = List.length Mode.Axis.Any.all
-       then [ sprintf "meet(%s, %s) <= %s" (name t a) (name t b) (name t c) ]
+       then [ meet (List.map args ~f:(name t)) (name t c) ]
        else
          List.map axes ~f:(fun axis ->
            let on var = on { var; axis } in
-           sprintf "meet(%s, %s) <= %s" (on a) (on b) (on c)))
+           meet (List.map args ~f:on) (on c)))
       @ group rest
     | Relation { lo; written; hi } :: rest ->
       (match written with

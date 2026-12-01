@@ -66,7 +66,9 @@ module Term : sig
     | Axis of Axis.t * mode (** A variable on one axis: [stage('m)]. *)
     | Meet of t * Atom.t (** [meet(t, gc)], on the left. *)
     | Meet_terms of t * t
-    (** [meet('m, 'n)] or [meet(stage('m), stage('n))], on the left. *)
+    (** [meet('m, 'n)] or [meet(stage('m), stage('n))], on the left. A meet of
+        more, [meet('a, 'b, 'c)], nests to the left:
+        [Meet_terms (Meet_terms (a, b), c)]. *)
     | Release of t (** [release(t)], on locality, on the left. *)
     | Static_if_const of t
     (** [static_if_const(t)], from stage to provenance, on the right. *)

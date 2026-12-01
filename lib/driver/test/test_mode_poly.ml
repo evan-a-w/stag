@@ -661,14 +661,14 @@ let%expect_test "meets of mode variables" =
     {|
 let diverge (u : unit) = diverge u
 let meet_all : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet('m, 'n) <= 'o = fun x y -> diverge ()
-let meet_stage : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet(stage('m), stage('n)) <= stage('o) = fun x y -> diverge ()
+let meet_stage : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet(stage('m), stage('n)) <= stage('o) = fun x y z -> diverge ()
 let use_meet x = meet_all x 1
 |};
   [%expect
     {|
     let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
     let meet_all_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) = meet_all
-    let meet_stage_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) = meet_stage
+    let meet_stage_copy : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> ('a @ 'm1 -> 'b @ 'm2) @ 'm3 -> ('a @ 'm1 -> 'b @ 'm2) @ 'm4 with 'm0 <= 'm4 and 'm0 <= global gc and 'm3 <= 'm4 and release(locality('m3)) <= locality('m4) and gc <= 'm4 = meet_stage
     let use_meet_copy : int @ _ -> int @ _ = use_meet
     |}];
   let errors source =
@@ -704,8 +704,8 @@ let meet_all : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet('m, 'n) <= 'o = fun x y -
     );
   [%expect
     {|
-    "t.stag:1:34-78: `meet(...)` of two terms meets two variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`"
-    "t.stag:1:34-58: `meet(...)` of two terms meets two variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`"
+    "t.stag:1:34-78: `meet(...)` of terms meets variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`"
+    "t.stag:1:34-58: `meet(...)` of terms meets variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`"
     "t.stag:1:34-52: `meet(...)` is only on the left of `<=`"
     ok
     t.stag:4:87-99: This is nonportable, because it is annotated nonportable (at t.stag:4:52-63), then y is passed to the function (at t.stag:4:87-99), then y is used (at t.stag:4:98-99), then it is passed to a function (at t.stag:4:87-99), then it is annotated meet('m, 'n) <= 'o (at t.stag:3:55-68), then the function returns it, by a tail call (at t.stag:4:87-99), but must be at most portable, because it is annotated portable (at t.stag:4:76-84)
@@ -727,12 +727,40 @@ let fixed (x : string @ portable) (y : string) = meet3 x y x
   [%expect
     {|
     let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
-    let meet3_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet('m4, 'm2) <= 'm3 and meet(stage('m0), stage('m1)) <= stage('m4) and meet(provenance('m0), provenance('m1)) <= provenance('m4) = meet3
+    let meet3_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3) = meet3
     let meet_via_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) = meet_via
     let meet_fn_copy : ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm0 -> ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm4 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and meet('m1, 'm2) <= 'm3 = meet_fn
     let meet_loc_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ _ with 'm0 <= global gc writable and 'm1 <= global gc writable = meet_loc
     let use_meet3_copy : string @ 'm0 -> (string @ 'm2 -> string @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc writable and 'm2 <= global gc writable and gc <= 'm1 = use_meet3
-    let fixed_copy : string @ 'm0 -> (string @ 'm2 -> string @ _) @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc writable and 'm2 <= global gc writable and gc <= 'm1 = fixed
+    let fixed_copy : string @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc writable and 'm2 <= global gc writable and meet(provenance('m0), provenance('m2)) <= provenance('m3) and gc <= 'm1 = fixed
+    |}]
+;;
+
+let%expect_test "meets of more than two variables" =
+  Mode_helpers.round_trip
+    {|
+let diverge (u : unit) = diverge u
+let meet3 : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet('m, 'n, 'k) <= 'o = fun x y z -> diverge ()
+let meet3_stage : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet(stage('m), stage('n), stage('k)) <= stage('o) = fun x y z -> diverge ()
+let meet4 : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'l -> 'a @ 'o with meet('m, 'n, 'k, 'l) <= 'o = fun x y z w -> diverge ()
+let nested : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet(meet('m, 'n), 'k) <= 'o = fun x y z -> diverge ()
+let use x y z = meet3 x y z
+let bounded : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet('m, 'n, 'k) <= 'o and 'o <= static = fun x y z -> diverge ()
+let meet_portable : 'a @ 'm -> 'a @ 'n -> 'a @ 'o -> unit with meet('m, 'n) <= 'p and meet(stage('p), portable) <= stage('o) = fun x y z -> diverge ()
+let disjunction : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet('m, 'n) <= 'p and 'p <= static and 'p <= 'o = fun x y -> diverge ()
+|}
+    ~show:`Signature;
+  [%expect
+    {|
+    val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
+    val meet3 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3)
+    val meet3_stage : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3)
+    val meet4 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4 with 'm0 <= global gc writable and 'm1 <= global gc writable and 'm2 <= global gc writable and meet(stage('m0), stage('m1), stage('m2), stage('m3)) <= stage('m4) and meet(provenance('m0), provenance('m1), provenance('m2), provenance('m3)) <= provenance('m4)
+    val nested : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3)
+    val use : 'a @ 'm0 -> ('a @ 'm2 -> ('a @ 'm4 -> 'a @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm3 and 'm0 <= 'm1 and 'm0 <= global gc writable and 'm2 <= 'm3 and 'm2 <= global gc writable and meet(stage('m0), stage('m2), stage('m4)) <= stage('m5) and meet(provenance('m0), provenance('m2), provenance('m4)) <= provenance('m5) and gc <= 'm3 and gc <= 'm1
+    val bounded : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and 'm3 <= static and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3)
+    val meet_portable : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> unit with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m3), portable) <= stage('m2) and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3)
+    val disjunction : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and stage('m3) <= stage('m2) and 'm3 <= static and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3)
     |}]
 ;;
 

@@ -308,8 +308,7 @@ let compose_t (o : offset[u, t]) = Offset.compose o (.b)
     |}]
 ;;
 
-(* [twice]'s result is below a meet of three: written through a hidden variable,
-   as a meet has two arguments. *)
+(* [twice]'s and [comp3]'s results are below meets of three. *)
 let%expect_test "the meets of hidden variables are eliminated, and read back" =
   Mode_helpers.round_trip
     {|
@@ -317,6 +316,7 @@ type t = { a : int; b : string }
 let store (s : string @ external) p o = (Ptr.at p o).* <- s
 let read p o = (Ptr.at p o).*
 let twice p o o' = Ptr.at (Ptr.at p o) o'
+let comp3 a b c = Offset.compose (Offset.compose a b) c
 let at p = Ptr.at p
 |}
     ~show:`Signature;
@@ -325,7 +325,8 @@ let at p = Ptr.at p
     type t = { a : int; b : string }
     val store : string @ 'm0 -> (ptr['a @@ 'm3] @ 'm2 -> (offset['a, string @@ 'm5] @ _ -> unit @ _) @ 'm4) @ 'm1 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= 'm5 and 'm0 <= 'm4 and 'm0 <= 'm1 and 'm0 <= global writable and 'm2 <= 'm4 and release(locality('m2)) <= locality('m4) and 'm2 <= writable
     val read : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> 'b @ 'm4) @ 'm2 with access('m0) <= access('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and meet(stage('m1), stage('m3)) <= stage('m4) and meet(provenance('m1), provenance('m3)) <= provenance('m4) and gc <= 'm2
-    val twice : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm4] @ 'm3 -> (offset['b, 'c @@ 'm6] @ _ -> ptr['c @@ 'm8] @ 'm7) @ 'm5) @ 'm2 with 'm0 <= 'm7 and 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and gc <= 'm5 and gc <= 'm2 and stage('m9) <= stage('m1) and provenance('m9) <= provenance('m1) and stage('m9) <= stage('m4) and provenance('m9) <= provenance('m4) and meet(stage('m1), stage('m4)) <= stage('m9) and meet(provenance('m1), provenance('m4)) <= provenance('m9) and stage('m8) <= stage('m9) and provenance('m8) <= provenance('m9) and stage('m8) <= stage('m6) and provenance('m8) <= provenance('m6) and meet(stage('m9), stage('m6)) <= stage('m8) and meet(provenance('m9), provenance('m6)) <= provenance('m8)
+    val twice : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm4] @ 'm3 -> (offset['b, 'c @@ 'm6] @ _ -> ptr['c @@ 'm8] @ 'm7) @ 'm5) @ 'm2 with 'm0 <= 'm7 and 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and 'm8 <= 'm1 and 'm8 <= 'm4 and 'm8 <= 'm6 and meet(stage('m1), stage('m4), stage('m6)) <= stage('m8) and meet(provenance('m1), provenance('m4), provenance('m6)) <= provenance('m8) and gc <= 'm5 and gc <= 'm2
+    val comp3 : offset['a, 'b @@ 'm1] @ 'm0 -> (offset['b, 'c @@ 'm4] @ 'm3 -> (offset['c, 'd @@ 'm6] @ _ -> offset['a, 'd @@ 'm7] @ _) @ 'm5) @ 'm2 with 'm0 <= 'm5 and release(locality('m0)) <= locality('m5) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and 'm7 <= 'm1 and 'm7 <= 'm4 and 'm7 <= 'm6 and meet(stage('m1), stage('m4), stage('m6)) <= stage('m7) and meet(provenance('m1), provenance('m4), provenance('m6)) <= provenance('m7) and gc <= 'm5 and gc <= 'm2
     val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5) and gc <= 'm2
     |}]
 ;;
