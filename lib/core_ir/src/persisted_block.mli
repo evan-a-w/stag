@@ -18,8 +18,9 @@ type t
 
 val create : unit -> t
 
-(** [word] counts from the block's start. *)
-val add_leaf : t -> word:int -> Leaf.t -> unit
+(** [word] counts from the block's start. Errs if it has a leaf of another type:
+    [Value]s are as [Type_layout_util.expand_ty] gives them. *)
+val add_leaf : t -> word:int -> Leaf.t -> unit Or_error.t
 
 (** The leaves added since the last call, by word. *)
 val take_pending : t -> (int * Leaf.t) list

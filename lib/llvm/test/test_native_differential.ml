@@ -1337,14 +1337,9 @@ let _ =
    natively. This exercises [Persistent_lift] across all runtime value kinds
    (mutable ptrs, let-mut cells, arrays, cyclic ptrs, intrinsic/external
    partials, Decl_refs) and compares exact stdout against Treewalk. *)
-let run_persisted_differential
-  ?(run_treewalk = true)
-  ?(eval_non_p_toplevels = false)
-  source
-  =
-  let tw_out, tw_err =
-    if run_treewalk then run_treewalk_source source else "", None
-  in
+(* Evaluates [source], persists its [p_*] toplevels, and calls [f] with the
+   expressions of its expect tests, which refer to the persisted ones. *)
+let with_persisted ?(eval_non_p_toplevels = false) source ~f =
   let program =
     match Parser.program ~file:"test.stag" source with
     | Ok p -> p
@@ -1361,60 +1356,77 @@ let run_persisted_differential
   in
   Or_error.ok_exn (Driver.eval rt_driver);
   let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+  Exn.protect
+    ~finally:(fun () -> Runtime_eval.destroy rt)
+    ~f:(fun () ->
+      let checked = Driver.checked rt_driver in
+      let lower = Runtime_eval.lower rt in
+      let all_toplevels = Driver.eval_order rt_driver in
+      let is_persisted (ident : Typed.Ident.t) =
+        String.is_prefix ident.name ~prefix:"p_"
+      in
+      let p_idents, non_p_idents =
+        List.partition_tf all_toplevels ~f:is_persisted
+      in
+      (* Allocate a fresh Ident stamp per [p_*] binding so [Lower.global_memo]
+         never reuses the already-specialized non-persistent toplevel global. *)
+      let next_stamp = ref 1_000_000 in
+      let persist_map =
+        List.fold
+          p_idents
+          ~init:(Map.empty (module Typed.Ident))
+          ~f:(fun acc ident ->
+            let stamp = !next_stamp in
+            incr next_stamp;
+            let fresh = { Typed.Ident.name = ident.name; stamp } in
+            Map.set acc ~key:ident ~data:fresh)
+      in
+      let rooted_vals =
+        List.map p_idents ~f:(fun ident ->
+          let fresh = Map.find_exn persist_map ident in
+          let v = Or_error.ok_exn (Runtime_eval.find rt ~ident) in
+          let snap = Runtime_eval.Value.snapshot v in
+          Runtime_eval.Lower.add_persistent
+            lower
+            ~ident:fresh
+            ~entry:(Value snap);
+          v)
+      in
+      let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =
+        let e =
+          match e.desc with
+          | Var (Bound (Toplevel ident)) | Var (Persistent (Toplevel ident)) ->
+            (match Map.find persist_map ident with
+             | Some fresh -> { e with desc = Var (Persistent (Local fresh)) }
+             | None -> e)
+          | _ -> e
+        in
+        Typed.Expr.map_children e ~f:(fun _ child -> rewrite_expr child)
+      in
+      let extra_exprs =
+        List.mapi checked.program.expect_tests ~f:(fun i t ->
+          sprintf "expect_%d" i, rewrite_expr t.body)
+      in
+      let toplevels = if eval_non_p_toplevels then non_p_idents else [] in
+      let result = f ~rt ~lower ~toplevels ~extra_exprs in
+      (* Keep rooted values alive until lowering completes. *)
+      ignore (Sys.opaque_identity rooted_vals : Runtime_eval.Value.t list);
+      result)
+;;
+
+let run_persisted_differential
+  ?(run_treewalk = true)
+  ?(eval_non_p_toplevels = false)
+  source
+  =
+  let tw_out, tw_err =
+    if run_treewalk then run_treewalk_source source else "", None
+  in
   let prog =
-    Exn.protect
-      ~finally:(fun () -> Runtime_eval.destroy rt)
-      ~f:(fun () ->
-        let checked = Driver.checked rt_driver in
-        let lower = Runtime_eval.lower rt in
-        let all_toplevels = Driver.eval_order rt_driver in
-        let is_persisted (ident : Typed.Ident.t) =
-          String.is_prefix ident.name ~prefix:"p_"
-        in
-        let p_idents, non_p_idents =
-          List.partition_tf all_toplevels ~f:is_persisted
-        in
-        (* Allocate a fresh Ident stamp per [p_*] binding so [Lower.global_memo]
-           never reuses the already-specialized non-persistent toplevel global. *)
-        let next_stamp = ref 1_000_000 in
-        let persist_map =
-          List.fold
-            p_idents
-            ~init:(Map.empty (module Typed.Ident))
-            ~f:(fun acc ident ->
-              let stamp = !next_stamp in
-              incr next_stamp;
-              let fresh = { Typed.Ident.name = ident.name; stamp } in
-              Map.set acc ~key:ident ~data:fresh)
-        in
-        let rooted_vals =
-          List.map p_idents ~f:(fun ident ->
-            let fresh = Map.find_exn persist_map ident in
-            let v = Or_error.ok_exn (Runtime_eval.find rt ~ident) in
-            let snap = Runtime_eval.Value.snapshot v in
-            Runtime_eval.Lower.add_persistent
-              lower
-              ~ident:fresh
-              ~entry:(Value snap);
-            v)
-        in
-        let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =
-          let e =
-            match e.desc with
-            | Var (Bound (Toplevel ident)) | Var (Persistent (Toplevel ident))
-              ->
-              (match Map.find persist_map ident with
-               | Some fresh -> { e with desc = Var (Persistent (Local fresh)) }
-               | None -> e)
-            | _ -> e
-          in
-          Typed.Expr.map_children e ~f:(fun _ child -> rewrite_expr child)
-        in
-        let extra_exprs =
-          List.mapi checked.program.expect_tests ~f:(fun i t ->
-            sprintf "expect_%d" i, rewrite_expr t.body)
-        in
-        let toplevels = if eval_non_p_toplevels then non_p_idents else [] in
+    with_persisted
+      ~eval_non_p_toplevels
+      source
+      ~f:(fun ~rt ~lower ~toplevels ~extra_exprs ->
         let prog =
           Core_ir.Lower.of_lower
             lower
@@ -1424,8 +1436,6 @@ let run_persisted_differential
             ()
           |> Or_error.ok_exn
         in
-        (* Keep rooted values alive until lowering completes. *)
-        ignore (Sys.opaque_identity rooted_vals : Runtime_eval.Value.t list);
         (* Sanity-check: every persisted [p_*] binding must have been lowered
            via [Persistent_lift] ([init_persistent_p_*]), never
            [init_global_p_*]. *)
@@ -3022,4 +3032,111 @@ let%expect_test "local and global uses" =
   let _, _, native = run_persisted_differential ~run_treewalk:false source in
   print_s [%message (native : Run_result.t)];
   [%expect {| (native ((exit_code 0) (stdout "ok 1 2\n") (stderr ""))) |}]
+;;
+
+let%expect_test "[Jit.add] reaching a lifted block at a new word errs" =
+  (* The program reaches only [p_a]: the code added later reaches another word
+     of its block, through [p_b]. *)
+  let source =
+    {|
+type r = { a : string; b : string }
+let p_q = Ptr.make { a = "a"; b = "b" }
+let p_a = &p_q.*.a
+let p_b = &p_q.*.b
+
+let%expect_test "a" = print_string p_a.*
+
+let%expect_test "b" = print_string p_b.*
+|}
+  in
+  with_persisted source ~f:(fun ~rt ~lower ~toplevels ~extra_exprs ->
+    let program_exprs, added =
+      List.partition_tf extra_exprs ~f:(fun (name, _) ->
+        String.equal name "expect_0")
+    in
+    let jit =
+      Core_ir.Lower.Jit.create
+        lower
+        ~state:(Runtime_eval.runtime_state rt)
+        ~toplevels
+        ~extra_exprs:program_exprs
+        { program = ""; lib = "" }
+      |> Or_error.ok_exn
+    in
+    let _, expr = List.hd_exn added in
+    let unit_ = Runtime_eval.Lower.compile_expr lower expr |> Or_error.ok_exn in
+    print_s
+      [%sexp
+        (Core_ir.Lower.Jit.add jit unit_ |> Or_error.map ~f:ignore
+         : unit Or_error.t)]);
+  [%expect
+    {| (Error "Persistent_lift: a block lifted before is reached at new words") |}]
+;;
+
+let%expect_test "native parity: a persisted block's words seen through \
+                 modalities"
+  =
+  let source =
+    {|
+type g = { x : string @@ gc; s : string @@ static; n : int }
+type h = { g : g @@ portable; k : int }
+let p_h = Ptr.make { g = { x = "x"; s = "s"; n = 1 }; k = 2 }
+let p_x = Ptr.at p_h (.g.x)
+let p_s = &p_h.*.g.s
+
+let%expect_test "views" =
+  print_string p_x.*;
+  print_string p_s.*;
+  print_string p_h.*.g.s;
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "xss\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: a persisted array of elements mixing scalars \
+                 and pointers, with spare capacity"
+  =
+  let source =
+    {|
+type e = { s : string; n : int; m : int }
+let p_arr = [| { s = "a"; n = 1; m = 2 }; { s = "b"; n = 3; m = 4 } |]
+let p_grow = Array.push p_arr { s = "c"; n = 5; m = 6 }
+let p_shrink = Array.pop p_arr
+
+(* [&] into these elements is refused: a pop or clear zeroes their pointers. *)
+let%expect_test "elements" =
+  p_arr.[1] <- { s = "b"; n = 30; m = 4 };
+  p_arr.[0] <- { s = "a"; n = 1; m = 20 };
+  Array.push p_arr { s = "d"; n = 7; m = 8 };
+  print_string p_arr.[2].s;
+  print_string p_arr.[1].s;
+  print_int p_arr.[1].n;
+  print_string p_arr.[0].s;
+  print_int p_arr.[0].m;
+  print_int p_arr.[1].m;
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "db30a204\n") (stderr ""))))
+    |}]
 ;;

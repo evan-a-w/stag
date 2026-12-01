@@ -379,8 +379,7 @@ let collect_reachable_fns
         ~src_s
         ~src_p
         ~f:(fun ~ty ~layout:_ at ->
-          add_leaf block ~at (Value ty);
-          Ok ())
+          add_leaf block ~at (Value (Type_layout_util.expand_ty rt_types ty)))
     in
     let rec walk_value ~ty ~layout ~src_s ~src_p : unit Or_error.t =
       if Layout.ptr_words layout = 0
@@ -447,16 +446,20 @@ let collect_reachable_fns
                 Or_error.error_string
                   "Persistent_lift: array header outside the heap"
             in
-            add_leaf
-              hdr_block
-              ~at:(Addr.add hdr Array_mem.data_ptr_offset)
-              Array_buffer;
+            let%bind () =
+              add_leaf
+                hdr_block
+                ~at:(Addr.add hdr Array_mem.data_ptr_offset)
+                Array_buffer
+            in
             let buffer_block =
               if Addr.is_non_pointer data_ptr then None else heap_block data_ptr
             in
             if len = 0 || Layout.ptr_words elem_layout = 0
             then Ok ()
             else (
+              (* Slots past [len] are unreachable: lifted as null. Pointers
+                 can't address elements with pointers, which pop and clear zero. *)
               let rec loop i =
                 if i >= len
                 then Ok ()
@@ -1695,33 +1698,36 @@ let lower_persistent_global
         let pending = Persisted_block.take_pending block in
         match Hashtbl.find t.dyn_nodes node_key with
         | Some (_, ensure_fn) ->
-          (* Views first collected by a later [Jit.add]: unsupported, as the
+          (* Words first reached by a later [Jit.add]: unsupported, as the
              block's node is built already. *)
           if List.is_empty pending
           then Ok ensure_fn
           else
             Or_error.error_string
-              "Persistent_lift: a block lifted before is reached at new types"
+              "Persistent_lift: a block lifted before is reached at new words"
         | None ->
           let hdr = Header.load start in
           (match Header.kind hdr with
-           (* Pointer-free blocks are [Bytes] (the runtime's choice), with no
-              pointer words. *)
+           (* Pointer-free blocks may be [Bytes]: all scalar words, kept with
+              their byte length. Each count is the header's own, so fits. *)
            | Scanned | Bytes ->
              let size_words = Header.size_words hdr in
              let sw = Header.scalar_words hdr in
              let pw = size_words - sw in
+             let header =
+               match Header.kind hdr with
+               | Bytes ->
+                 Int64_u.to_int64
+                   (Header.to_int64
+                      (Header.bytes ~length:(Header.length hdr) Unmarked))
+               | _ -> header_scanned_i64 ~size_words ~scalar_words:sw
+             in
              with_dyn_node ~node_key (fun nb ~node_slot ->
                let blk =
                  Builder.emit_val
                    nb
                    (Ptr Gc)
-                   (Gc_alloc
-                      { header =
-                          Builder.const_i64
-                            nb
-                            (header_scanned_i64 ~size_words ~scalar_words:sw)
-                      })
+                   (Gc_alloc { header = Builder.const_i64 nb header })
                in
                let blk_raw = Builder.as_raw nb blk in
                emit_scalar_copy
@@ -1817,6 +1823,8 @@ let lower_persistent_global
                     ~value:handle
                     (Ptr Gc);
                   Ok ()))
+           (* Boxes, and [ptr]s outside the heap (to a zero-size value): those
+              into it are [ensure_block]'s. *)
            | TCon (name, args)
              when String.equal name Type.box_name
                   || String.equal name Runtime_types.ptr_name ->
