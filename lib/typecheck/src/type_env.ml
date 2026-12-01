@@ -627,16 +627,22 @@ module Vars = struct
 
   let rec term_loc : Syntax.Mode_expr.Term.t -> Loc.t = function
     | Mode mode | Axis (_, mode) -> mode.loc
-    | Meet (t, _) | Release t | Static_if_const t | Const_if_static t ->
-      term_loc t
+    | Meet (t, _)
+    | Meet_terms (t, _)
+    | Release t
+    | Static_if_const t
+    | Const_if_static t -> term_loc t
   ;;
 
   let rec term_var : Syntax.Mode_expr.Term.t -> string option = function
     | Mode { txt = Var name | Var_at (_, name); _ }
     | Axis (_, { txt = Var name | Var_at (_, name); _ }) -> Some name
     | Mode { txt = Atoms _; _ } | Axis (_, { txt = Atoms _; _ }) -> None
-    | Meet (t, _) | Release t | Static_if_const t | Const_if_static t ->
-      term_var t
+    | Meet (t, _)
+    | Meet_terms (t, _)
+    | Release t
+    | Static_if_const t
+    | Const_if_static t -> term_var t
   ;;
 
   (* A term of one variable as [m(var)] on the right of [<=], or, on the left,
@@ -674,7 +680,7 @@ module Vars = struct
         (Typecheck_error.create
            ~loc
            (Invalid_mode Syntax.Mode_expr.var_at_in_constraint))
-    | Mode _ | Axis (_, { txt = Atoms _; _ }) ->
+    | Mode _ | Axis (_, { txt = Atoms _; _ }) | Meet_terms _ ->
       Error
         (Typecheck_error.create
            ~loc
@@ -783,6 +789,33 @@ module Vars = struct
                 { f =
                     (fun axis point -> Mode.Var.at_least var axis point reason)
                 }))
+    | Annotation vars, Meet_terms (a, b), upper ->
+      let%bind.Result () =
+        Syntax.Mode_expr.Constraint.check constraint_
+        |> Result.map_error ~f:(fun message ->
+          Typecheck_error.create ~loc (Invalid_mode message))
+      in
+      let var : Syntax.Mode_expr.Term.t -> _ = function
+        | Mode { txt = Var name; loc } | Axis (_, { txt = Var name; loc }) ->
+          Annotation_vars.related vars name ~loc
+        | _ ->
+          error
+            ~loc
+            (Invalid_mode "`meet(...)` of two terms meets two mode variables")
+      in
+      let%bind.Result a = var a in
+      let%bind.Result b = var b in
+      let%bind.Result c = var upper in
+      (match upper with
+       | Axis (Stage, _) ->
+         checked (Mode.Var.submode_meets_on a b c Stage reason)
+       | Axis (Provenance, _) ->
+         checked (Mode.Var.submode_meets_on a b c Provenance reason)
+       | Axis (Locality, _) ->
+         checked (Mode.Var.submode_meets_on a b c Locality reason)
+       | Axis (Access, _) ->
+         checked (Mode.Var.submode_meets_on a b c Access reason)
+       | _ -> checked (Mode.Var.submode_meets a b c reason))
     | Annotation vars, lower, upper ->
       let%bind.Result () =
         Syntax.Mode_expr.Constraint.check constraint_

@@ -163,7 +163,7 @@ let%expect_test "the prelude's signature" =
         end
         type t = Var of string | Atoms of list[Atom.t] | Var_at of Atom.t * string
         module Term : sig
-          type t = Mode of Mode_expr.t | Axis of Axis.t * Mode_expr.t | Meet of ptr[t * Atom.t] | Release of ptr[t] | Static_if_const of ptr[t] | Const_if_static of ptr[t]
+          type t = Mode of Mode_expr.t | Axis of Axis.t * Mode_expr.t | Meet of ptr[t * Atom.t] | Meet_terms of ptr[t * t] | Release of ptr[t] | Static_if_const of ptr[t] | Const_if_static of ptr[t]
         end
         module Constraint : sig
           type t = Submode of ptr[Term.t * Term.t] | Pointer_free of string
@@ -904,7 +904,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 141)
+    ((constructors 142)
      (reflected
       (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
@@ -920,7 +920,8 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Constraint.Pointer_free
        prelude.Stag.Mode_expr.Term.Axis
        prelude.Stag.Mode_expr.Term.Const_if_static
-       prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Release
+       prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Meet_terms
+       prelude.Stag.Mode_expr.Term.Release
        prelude.Stag.Mode_expr.Term.Static_if_const prelude.Stag.Mode_expr.Var_at
        prelude.Stag.Offset_step.Field prelude.Stag.Offset_step.Poly_field
        prelude.Stag.Pattern.Array prelude.Stag.Pattern.Deref

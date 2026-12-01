@@ -92,6 +92,7 @@ module Term = struct
     | Mode of mode
     | Axis of Axis.t * mode
     | Meet of t * Atom.t
+    | Meet_terms of t * t
     | Release of t
     | Static_if_const of t
     | Const_if_static of t
@@ -103,6 +104,7 @@ module Term = struct
       sprintf "%s(%s)" (Axis.to_string axis) (mode_string mode)
     | Meet (t, atom) ->
       sprintf "meet(%s, %s)" (to_string t) (Atom.to_string atom)
+    | Meet_terms (a, b) -> sprintf "meet(%s, %s)" (to_string a) (to_string b)
     | Release t -> sprintf "release(%s)" (to_string t)
     | Static_if_const t -> sprintf "static_if_const(%s)" (to_string t)
     | Const_if_static t -> sprintf "const_if_static(%s)" (to_string t)
@@ -177,6 +179,16 @@ module Term = struct
           ~rest:(", " ^ Atom.to_string atom)
       in
       Atom.axis atom
+    | Meet_terms (a, b) ->
+      let%bind () = on ~sides:`Left ~name:"meet" in
+      (match a, b with
+       | Axis (axis, { txt = Var _; _ }), Axis (axis', { txt = Var _; _ })
+         when Axis.equal axis axis' -> Ok axis
+       | _ ->
+         Error
+           "`meet(...)` of two terms meets two variables on one axis, as in \
+            `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, \
+            'n) <= 'o`")
     | Release t ->
       let%bind () = on ~sides:`Left ~name:"release" in
       let%map () = inner t ~on:Locality ~name:"release" in
@@ -216,6 +228,8 @@ module Constraint = struct
         "a mode constraint relates a mode variable, as in `'m <= 'n` or `'m <= \
          portable`"
     | Mode _, Mode _ -> Ok ()
+    | ( Meet_terms (Mode { txt = Var _; _ }, Mode { txt = Var _; _ })
+      , Mode { txt = Var _; _ } ) -> Ok ()
     | Mode mode, term | term, Mode mode ->
       let side = if phys_equal term lower then `Left else `Right in
       (match Term.axis term ~side, mode.txt with

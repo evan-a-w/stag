@@ -308,6 +308,7 @@ module Stag = struct
         | Mode of Mode_expr.t
         | Axis of Axis.t * Mode_expr.t
         | Meet of ptr[t * Atom.t]
+        | Meet_terms of ptr[t * t]
         | Release of ptr[t]
         | Static_if_const of ptr[t]
         | Const_if_static of ptr[t]

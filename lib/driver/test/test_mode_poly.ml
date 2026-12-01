@@ -655,3 +655,60 @@ let late (x @ local) =
 |};
   [%expect {| val late : int @ 'm0 -> int @ _ with local <= 'm0 |}]
 ;;
+
+let%expect_test "meets of mode variables" =
+  round_trip
+    {|
+let diverge (u : unit) = diverge u
+let meet_all : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet('m, 'n) <= 'o = fun x y -> diverge ()
+let meet_stage : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet(stage('m), stage('n)) <= stage('o) = fun x y -> diverge ()
+let use_meet x = meet_all x 1
+|};
+  [%expect
+    {|
+    let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
+    let meet_all_copy : 'a @ 'm0 -> 'a @ _ -> 'a @ _ with 'm0 <= global gc writable = meet_all
+    let meet_stage_copy : 'a @ 'm0 -> 'a @ _ -> 'a @ _ with 'm0 <= global gc writable = meet_stage
+    let use_meet_copy : int @ _ -> int @ _ = use_meet
+    |}];
+  let errors source =
+    match Or_error.try_with (fun () -> Mode_helpers.located_errors source) with
+    | Error error -> print_s [%sexp (error : Error.t)]
+    | Ok (Ok ()) -> print_endline "ok"
+    | Ok (Error errors) ->
+      List.iter errors ~f:(fun (loc, message) ->
+        printf "%s: %s\n" (Loc.to_string loc) message)
+  in
+  let meet_all =
+    {|
+let diverge (u : unit) = diverge u
+let meet_all : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet('m, 'n) <= 'o = fun x y -> diverge ()
+|}
+  in
+  errors
+    {|let bad : 'a @ 'm -> 'a @ 'n with meet(stage('m), provenance('n)) <= stage('n) = fun x -> x|};
+  errors
+    {|let bad : 'a @ 'm -> 'a @ 'n with meet('m, 'n) <= portable = fun x -> x|};
+  errors {|let bad : 'a @ 'm -> 'a @ 'n with 'n <= meet('m, 'n) = fun x -> x|};
+  errors
+    (meet_all
+     ^ {|let ok_ (x : string @ nonportable) (y : string @ nonportable) : string @ nonportable = meet_all x y|}
+    );
+  errors
+    (meet_all
+     ^ {|let not_ok (x : string @ nonportable) (y : string @ nonportable) : string @ portable = meet_all x y|}
+    );
+  errors
+    (meet_all
+     ^ {|let ok_one (x : string @ portable) (y : string @ nonportable) : string @ portable = meet_all x y|}
+    );
+  [%expect
+    {|
+    "t.stag:1:34-78: `meet(...)` of two terms meets two variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`"
+    "t.stag:1:34-58: `meet(...)` of two terms meets two variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`"
+    "t.stag:1:34-52: `meet(...)` is only on the left of `<=`"
+    ok
+    t.stag:4:87-99: This is nonportable, because it is annotated nonportable (at t.stag:4:52-63), then y is passed to the function (at t.stag:4:87-99), then y is used (at t.stag:4:98-99), then it is passed to a function (at t.stag:4:87-99), then it is annotated meet('m, 'n) <= 'o (at t.stag:3:55-68), then the function returns it, by a tail call (at t.stag:4:87-99), but must be at most portable, because it is annotated portable (at t.stag:4:76-84)
+    ok
+    |}]
+;;

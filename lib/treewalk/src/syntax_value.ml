@@ -501,6 +501,8 @@ module Of_value = struct
         | "Mode", 1 -> Mode (arg 0 (mode_expr ~loc))
         | "Axis", 2 -> Axis (arg 0 mode_axis, arg 1 (mode_expr ~loc))
         | "Meet", 2 -> Meet (arg 0 (mode_term ~loc), arg 1 mode_atom)
+        | "Meet_terms", 2 ->
+          Meet_terms (arg 0 (mode_term ~loc), arg 1 (mode_term ~loc))
         | "Release", 1 -> Release (arg 0 (mode_term ~loc))
         | "Static_if_const", 1 -> Static_if_const (arg 0 (mode_term ~loc))
         | "Const_if_static", 1 -> Const_if_static (arg 0 (mode_term ~loc))

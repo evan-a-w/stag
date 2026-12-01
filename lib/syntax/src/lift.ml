@@ -15,6 +15,7 @@ let indirect_constructors =
     ; "Type_expr.Modality", 2
     ; "Type_expr.Row.Extend", 3
     ; "Mode_expr.Term.Meet", 2
+    ; "Mode_expr.Term.Meet_terms", 2
     ; "Mode_expr.Term.Release", 1
     ; "Mode_expr.Term.Static_if_const", 1
     ; "Mode_expr.Term.Const_if_static", 1
@@ -137,6 +138,7 @@ module Make (B : Builder) = struct
     | Mode m -> con "Mode" [ mode_expr m ]
     | Axis (axis, m) -> con "Axis" [ mode_axis axis; mode_expr m ]
     | Meet (t, atom) -> con "Meet" [ mode_term t; mode_atom atom ]
+    | Meet_terms (a, b) -> con "Meet_terms" [ mode_term a; mode_term b ]
     | Release t -> con "Release" [ mode_term t ]
     | Static_if_const t -> con "Static_if_const" [ mode_term t ]
     | Const_if_static t -> con "Const_if_static" [ mode_term t ]

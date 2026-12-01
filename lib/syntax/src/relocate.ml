@@ -126,6 +126,10 @@ and mode_term (term : Mode_expr.Term.t) (term' : Mode_expr.Term.t) =
     let* atom = same Mode_expr.Atom.equal atom atom' in
     let+ t = mode_term t t' in
     Mode_expr.Term.Meet (t, atom)
+  | Meet_terms (a, b), Meet_terms (a', b') ->
+    let* a = mode_term a a' in
+    let+ b = mode_term b b' in
+    Mode_expr.Term.Meet_terms (a, b)
   | Release t, Release t' ->
     let+ t = mode_term t t' in
     Mode_expr.Term.Release t
@@ -138,6 +142,7 @@ and mode_term (term : Mode_expr.Term.t) (term' : Mode_expr.Term.t) =
   | ( ( Mode _
       | Axis _
       | Meet _
+      | Meet_terms _
       | Release _
       | Static_if_const _
       | Const_if_static _ )

@@ -434,14 +434,15 @@ let rec constraint_term t : Mode_expr.Term.t =
          let term = constraint_term t in
          if not (is t Comma) then expected t "`,`";
          advance t;
-         match peek t with
-         | (Lident _ | External) as token ->
+         match peek t, peek_at t 1 with
+         | ((Lident _ | External) as token), next
+           when not (Token.equal next Lparen) ->
            (match Mode_expr.Atom.of_string (Token.to_string token) with
             | Some atom ->
               advance t;
               Mode_expr.Term.Meet (term, atom)
-            | None -> expected t "a mode like `gc`")
-         | _ -> expected t "a mode like `gc`")
+            | None -> expected t "a mode like `gc`, or a mode variable")
+         | _ -> Mode_expr.Term.Meet_terms (term, constraint_term t))
      | "release", None ->
        call ~f:(fun () -> Mode_expr.Term.Release (constraint_term t))
      | "static_if_const", None ->
