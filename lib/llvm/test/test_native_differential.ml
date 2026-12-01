@@ -2728,3 +2728,222 @@ let%expect_test "interior" =
      (native ((exit_code 0) (stdout "50 10 50\n") (stderr ""))))
     |}]
 ;;
+
+let print_persisted_differential source =
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)]
+;;
+
+let%expect_test "native parity: persistent interior pointers lift the whole \
+                 block"
+  =
+  (* Only interior pointers into [q]'s block are persisted, the largest at its
+     start being a [ptr[int]]. *)
+  print_persisted_differential
+    {|
+type r =
+  { a : int; b : int; c : int; d : int; e : int; f : int; g : int; h : int
+  ; i : int; j : int; k : int; l : int; m : int; n : int; o : int; y : int
+  ; z : int }
+let q =
+  Ptr.make
+    { a = 1; b = 0; c = 0; d = 0; e = 0; f = 0; g = 0; h = 0; i = 0; j = 0
+    ; k = 0; l = 0; m = 0; n = 0; o = 0; y = 2; z = 3 }
+let p_a = &q.*.a
+let p_z = &q.*.z
+let p_y = &q.*.y
+
+let%expect_test "past the start" =
+  print_int p_z.*;
+  print_string " ";
+  p_z.* <- 30;
+  p_y.* <- 20;
+  p_a.* <- 10;
+  let junk = Ptr.make (Ptr.make 7) in
+  print_int p_a.*;
+  print_string " ";
+  print_int p_y.*;
+  print_string " ";
+  print_int p_z.*;
+  print_string " ";
+  print_int junk.*.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "3 10 20 30 7\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent overlapping interior pointers alias" =
+  print_persisted_differential
+    {|
+type s = { a : int; b : int }
+type r = { x : int; t : s }
+let q = Ptr.make { x = 0; t = { a = 1; b = 2 } }
+let p_t = &q.*.t
+let p_b = &q.*.t.b
+
+let%expect_test "overlap" =
+  p_b.* <- 50;
+  print_int p_t.*.b;
+  print_string " ";
+  p_t.* <- { a = 3; b = 4 };
+  print_int p_b.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "50 4\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent pointers into array elements alias" =
+  print_persisted_differential
+    {|
+let p_arr = [| 1; 2; 3 |]
+let p_e = &p_arr.[1]
+let only = [| 4; 5; 6 |]
+let p_f = &only.[0]
+let p_g = &only.[2]
+let p_g2 = &only.[2]
+
+let%expect_test "elements" =
+  p_e.* <- 50;
+  print_int p_arr.[1];
+  print_string " ";
+  p_arr.[1] <- 60;
+  print_int p_e.*;
+  print_string " ";
+  p_g.* <- 70;
+  print_int p_g2.*;
+  print_string " ";
+  print_int p_f.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "50 60 70 4\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent interior pointers to pointer fields" =
+  (* [q]'s block holds pointers reached only through interior pointers, some
+     into another block. *)
+  print_persisted_differential
+    {|
+type r = { n : int; s : string; inner : ptr[int]; other : ptr[{ `u : int; `v : int }] }
+let o = Ptr.make { `u = 5; `v = 6 }
+let q = Ptr.make { n = 1; s = "hello"; inner = Ptr.make 4; other = o }
+let p_s = &q.*.s
+let p_inner = &q.*.inner
+let p_v = &o.*.`v
+let p_i = q.*.inner
+
+let%expect_test "pointer fields" =
+  print_string p_s.*;
+  print_string " ";
+  p_inner.*.* <- 40;
+  print_int p_i.*;
+  print_string " ";
+  p_v.* <- 60;
+  print_int p_v.*;
+  print_string " ";
+  p_s.* <- "bye";
+  print_string p_s.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "hello 40 60 bye\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent pointers into stale and popped \
+                 array slots"
+  =
+  (* [p_stale] points into a buffer [p_grown] no longer uses; [p_popped] past
+     [p_shrunk]'s length, which a push writes again. *)
+  print_persisted_differential
+    {|
+let p_grown = [| 1 |]
+let p_stale = &p_grown.[0]
+let grow1 = Array.push p_grown 2
+let grow2 = Array.push p_grown 3
+let p_shrunk = [| 1; 2 |]
+let p_popped = &p_shrunk.[1]
+let shrink = Array.pop p_shrunk
+
+let%expect_test "slots" =
+  p_stale.* <- 10;
+  print_int p_grown.[0];
+  print_string " ";
+  print_int p_stale.*;
+  print_string " ";
+  print_int p_popped.*;
+  Array.push p_shrunk 7;
+  print_string " ";
+  print_int p_popped.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "1 10 2 7\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent blocks: cycles, pointer elements, \
+                 cells, boxes and zero-size pointees"
+  =
+  print_persisted_differential
+    {|
+type node = { v : int; next : option[ptr[node]] }
+let n1 = Ptr.make { v = 1; next = None }
+let n2 = Ptr.make { v = 2; next = Some n1 }
+let _ = n1.* <- { v = 1; next = Some n2 }
+let p_v1 = &n1.*.v
+let p_n2 = n2
+let p_ptrs = [| n1; n2 |]
+let p_unit = Ptr.make ()
+let p_box = Box.make { `a = 1; `b = Ptr.make 5 }
+let p_box_b = &p_box.*.`b
+let p_counter =
+  let mut c = 0 in
+  fun (u : unit) -> c <- Int.add c 1; c
+let p_counter2 = p_counter
+
+let%expect_test "graph" =
+  p_v1.* <- 100;
+  (match p_n2.*.next with
+   | Some n -> print_int n.*.v
+   | None -> print_string "none");
+  print_string " ";
+  print_int p_ptrs.[0].*.v;
+  print_string " ";
+  p_ptrs.[1].* <- { v = 20; next = None };
+  print_int p_n2.*.v;
+  print_string " ";
+  p_box_b.*.* <- 50;
+  print_int p_box.*.`b.*;
+  print_string " ";
+  let _ = p_counter () in
+  print_int (p_counter2 ());
+  print_string " ";
+  p_unit.* <- ();
+  print_endline "unit"
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "100 100 20 50 2 unit\n") (stderr ""))))
+    |}]
+;;

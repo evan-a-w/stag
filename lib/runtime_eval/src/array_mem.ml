@@ -7,7 +7,11 @@ let[@inline] [@zero_alloc] capacity hdr =
   Int64_u.to_int (Memory.load_64 (Addr.add hdr 8))
 ;;
 
-let[@inline] [@zero_alloc] data_ptr hdr = Memory.load_addr (Addr.add hdr 16)
+let data_ptr_offset = 16
+
+let[@inline] [@zero_alloc] data_ptr hdr =
+  Memory.load_addr (Addr.add hdr data_ptr_offset)
+;;
 
 let[@inline] buf_scalar_words ~elem_layout ~cap =
   ((cap * Layout.scalar_bytes elem_layout) + 7) / 8

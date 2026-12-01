@@ -17,6 +17,10 @@ open! Import
 val length : Memory.Addr.t -> int [@@zero_alloc]
 val capacity : Memory.Addr.t -> int [@@zero_alloc]
 val data_ptr : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
+
+(** Of [data_ptr] in the header block, in bytes. *)
+val data_ptr_offset : int
+
 val buf_scalar_words : elem_layout:Layout.t -> cap:int -> int
 
 val elem_scalars
