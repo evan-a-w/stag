@@ -37,6 +37,19 @@ is rejected by the backend (the interpreter supports everything).
   `int` is `i64`. Division by zero and overflowing shifts are checked runtime
   errors, never UB.
 - Strings: literals are `static`, built strings are `gc`.
+- `Unsafe.transmute : 'a -> 'b` reinterprets a value's bits as another
+  type. The two types must have the same layout: the same size, alignment
+  and pointer slots (`Layout.transmutable`), so a pointer and an `int` of
+  the same size don't match, as the GC traces by pointer slot. Fields are
+  where the layout puts them, not in declaration order (`(char * int)` read
+  as `(int * char)` swaps them), and padding bytes are unspecified. Reading
+  a value its type never has (`2` as a `bool`) is undefined. The check is
+  per monomorphised instance, so a mismatch is reported at the
+  `Unsafe.transmute`, when lowering the instance using it: before running
+  in a compiled program, and when Runtime_eval first runs that instance,
+  even through a branch never taken. The result keeps the argument's modes
+  (`Unsafe.assume_global` changes locality). Treewalk, whose values have no
+  layout, doesn't support it.
 
 ## Recursive types
 

@@ -339,6 +339,27 @@ let g u = let c = Unsafe.assume_global (fun x -> x) in .<c>.
     |}]
 ;;
 
+let%expect_test "Unsafe.transmute keeps the argument's modes" =
+  locality
+    {|
+let f u = let p = stack_ (Ptr.make (1, 2)) in let q : ptr[int * int] = Unsafe.transmute p in q
+|};
+  [%expect
+    {| This is local, because it is allocated by [stack_] (at t.stag:2:18-42), then it is part of the value (at t.stag:2:18-42), then p is used (at t.stag:2:88-89), then it is passed to a function (at t.stag:2:71-89), then Unsafe.transmute keeps it, then the function returns it (at t.stag:2:71-89), then q is used (at t.stag:2:93-94), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:2:10-94) |}];
+  locality
+    {|
+let f u = let p = stack_ (Ptr.make (1, 2)) in let q : ptr[int * int] = Unsafe.transmute p in q.*
+let g (b : box[int]) : ptr[int] = Unsafe.transmute b
+let h u = let p = Ptr.make (1, 2) in let q : ptr[int * int] = Unsafe.transmute p in q
+|};
+  [%expect
+    {|
+    val f : 'a -> int * int
+    val g : box[int] -> ptr[int]
+    val h : 'a -> ptr[int * int]
+    |}]
+;;
+
 let%expect_test "exceptions' arguments are global" =
   locality
     {|

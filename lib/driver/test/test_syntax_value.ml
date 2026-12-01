@@ -35,6 +35,7 @@ let%expect_test "the prelude's signature" =
     val exit : int -> 'a
     module Unsafe : sig
       val assume_global : 'a @ local -> 'a
+      val transmute : 'a -> 'b
       module Int : sig
         val lsl : int -> int -> int
         val lsr : int -> int -> int

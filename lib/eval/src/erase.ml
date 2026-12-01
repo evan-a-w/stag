@@ -222,7 +222,8 @@ let expr_or_error (expr : Typed.Expr.t) =
          | Raw_ptr_store_ptr
          | Raw_ptr_memcpy
          | Raw_ptr_memzero
-         | Raw_ptr_static_buf ) as intrinsic) ->
+         | Raw_ptr_static_buf
+         | Transmute ) as intrinsic) ->
       Ok (resolved (Prelude_path.canonical (Intrinsic.public_name intrinsic)))
     | Intrinsic intrinsic ->
       Or_error.error_s

@@ -24,6 +24,11 @@ module Unsafe = struct
   (* The caller vouches that the value outlives every region. *)
   let assume_global = Intrinsic.assume_global
 
+  (* Reinterprets a value's bits as another type, at the same modes. Both types
+     must have the same size, alignment and pointer slots, checked per
+     instance. *)
+  let transmute = Intrinsic.transmute
+
   module Int = struct
     let lsl = Intrinsic.int_lsl
     let lsr = Intrinsic.int_lsr

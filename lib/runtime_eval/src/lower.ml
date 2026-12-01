@@ -602,6 +602,7 @@ let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   | Ptr_make
   | Box_make
   | Assume_global
+  | Transmute
   | Array_length
   | Int_lsl
   | Int_lsr
@@ -652,6 +653,40 @@ let intrinsic_sig_layouts t subst (intrinsic : Intrinsic.t) fn_ty =
               ~ty:(Type.to_string_hum other : string)])
   in
   go (Intrinsic.arity intrinsic) fn_ty []
+;;
+
+let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
+  match intrinsic with
+  | Transmute ->
+    (match expand_ty t subst fn_ty with
+     | Type.TArrow (src_ty, dst_ty, _) ->
+       let%bind src_ty, src = layout_of_ty t subst src_ty in
+       let%bind dst_ty, dst = layout_of_ty t subst dst_ty in
+       if Layout.transmutable src dst
+       then Ok ()
+       else (
+         let layout layout =
+           [%message
+             ""
+               ~scalar_bytes:(Layout.scalar_bytes layout : int)
+               ~scalar_align:(Layout.scalar_align layout : int)
+               ~ptr_words:(Layout.ptr_words layout : int)]
+         in
+         Or_error.error_s
+           [%message
+             "Unsafe.transmute between types of different layouts"
+               ~from:(Type.to_string_hum src_ty : string)
+               ~_:(layout src : Sexp.t)
+               ~to_:(Type.to_string_hum dst_ty : string)
+               ~_:(layout dst : Sexp.t)
+               (loc : Loc.t)])
+     | other ->
+       Or_error.error_s
+         [%message
+           "Lower: expected function type for intrinsic"
+             (intrinsic : Intrinsic.t)
+             ~ty:(Type.to_string_hum other : string)])
+  | _ -> Ok ()
 ;;
 
 let is_block_app t (expr : Typed.Expr.t) =
@@ -1632,6 +1667,9 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
         | _, _ :: _ ->
           let arity = Intrinsic.arity intrinsic in
           let given = List.length args in
+          let%bind () =
+            check_intrinsic_instance t ctx.subst intrinsic head.ty ~loc
+          in
           let%bind array_info =
             array_info_of_intrinsic t ctx.subst intrinsic head.ty
           in
@@ -2144,6 +2182,9 @@ and lower_var
      | None ->
        (match resolve_intrinsic t expr with
         | Some intrinsic ->
+          let%bind () =
+            check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
+          in
           let%bind array_info =
             array_info_of_intrinsic t ctx.subst intrinsic expr.ty
           in
@@ -2176,6 +2217,9 @@ and lower_var
     let placement = placement_of_made t ctx.subst expr.made.made in
     Ok (Compiled.Expr.Prim_val { prim; placement })
   | Intrinsic intrinsic ->
+    let%bind () =
+      check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
+    in
     let%bind array_info =
       array_info_of_intrinsic t ctx.subst intrinsic expr.ty
     in

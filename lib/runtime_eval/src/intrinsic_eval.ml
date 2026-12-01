@@ -145,7 +145,7 @@ let eval
       ~arg_p
       ~dst_p;
     Ok ()
-  | Assume_global ->
+  | Assume_global | Transmute ->
     let { Arg.layout = arg_layout; s = arg_s; p = arg_p } = args.(0) in
     Layout_mem.copy arg_layout ~src_s:arg_s ~src_p:arg_p ~dst_s ~dst_p;
     Ok ()

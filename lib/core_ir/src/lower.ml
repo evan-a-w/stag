@@ -753,7 +753,7 @@ let lower_intrinsic_saturated
       ~dst_s:blk_raw
       ~dst_p:blk_p;
     Ok ()
-  | Assume_global ->
+  | Assume_global | Transmute ->
     let a = args.(0) in
     Builder.copy_layout b a.layout ~src_s:a.s ~src_p:a.p ~dst_s ~dst_p;
     Ok ()
