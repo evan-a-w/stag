@@ -48,6 +48,39 @@ An exception fails its bench, and the others still run.
   Error: Benchmark raises failed: Uncaught exception Fib.Boom
   fib/1
 
+A bench that crashes the binary fails, and the others still run in a new one.
+
+  $ cat > crash.stag <<'EOF'
+  > let%bench "crashes" = Unsafe.Raw_ptr.store_i64 (Unsafe.Raw_ptr.of_int 8) 0 1
+  > let%bench "after" = Int.add 1 2
+  > EOF
+  $ bench crash.stag -compiled -samples 3 -no-alloc | grep -v '^ '
+  File "crash.stag", line 1, characters 10-19:
+  1 | let%bench "crashes" = Unsafe.Raw_ptr.store_i64 (Unsafe.Raw_ptr.of_int 8) 0 1
+                ^^^^^^^^^
+  Error: Benchmark crashes failed: Crashed: killed by sigsegv
+  after
+
+A toplevel that fails fails every bench.
+
+  $ cat > toplevel.stag <<'EOF'
+  > exception Early
+  > let unit = print_endline "starting"
+  > let x = raise Early
+  > let%bench "never" = Int.add 1 2
+  > let%bench "nor" = Int.add 1 2
+  > EOF
+  $ bench toplevel.stag -compiled -samples 3 -no-alloc
+  File "toplevel.stag", line 4, characters 10-17:
+  4 | let%bench "never" = Int.add 1 2
+                ^^^^^^^
+  Error: Benchmark never failed: The program's toplevel failed: Uncaught exception Toplevel.Early
+  File "toplevel.stag", line 5, characters 10-15:
+  5 | let%bench "nor" = Int.add 1 2
+                ^^^^^
+  Error: Benchmark nor failed: The program's toplevel failed: Uncaught exception Toplevel.Early
+  [1]
+
 Allocation is measured with the stag runtime's counters.
 
   $ bench fib.stag -compiled -samples 3 -filter list | grep alloc | sed -E 's/[0-9][0-9.]*k?/N/g'
