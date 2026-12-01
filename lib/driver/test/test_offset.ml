@@ -132,7 +132,7 @@ let local_escape (u : unit) = let mut x = { a = 1; b = 2 } in &x.@(.b)
   [%expect
     {|
     t.stag:5:47-56: This is read_only, because it is annotated read_only (at t.stag:5:34-43), then p is passed to the function (at t.stag:5:47-61), then p is used (at t.stag:5:47-48), then it is read from a pointer's cell, which may hold it (at t.stag:5:47-56), then it is dereferenced (at t.stag:5:47-56), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:47-56)
-    t.stag:6:44-61: This is read_only, because it is annotated read_only (at t.stag:6:31-40), then p is passed to the function (at t.stag:6:44-66), then p is used (at t.stag:6:52-53), then it is read from a pointer's cell, which may hold it (at t.stag:6:44-61), then it is dereferenced (at t.stag:6:44-61), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:44-61)
+    t.stag:6:44-61: This is read_only, because it is annotated read_only (at t.stag:6:31-40), then p is passed to the function (at t.stag:6:44-66), then p is used (at t.stag:6:52-53), then it is passed to a function (at t.stag:6:45-53), then p is passed to the function (at <prelude>:107:84-91), then p is used (at <prelude>:107:85-86), then the function returns it (at <prelude>:107:84-91), then the function returns it (at t.stag:6:44-59), then it is read from a pointer's cell, which may hold it (at t.stag:6:44-61), then it is dereferenced (at t.stag:6:44-61), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:44-61)
     t.stag:7:29-43: A box is immutable: only a pointer ([ptr]) can be stored to
     t.stag:8:30-70: This is local, because it is the address of x, which may be in its region (at t.stag:8:63-64), then it is the address of x (at t.stag:8:63-64), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:8:30-70)
     |}];
@@ -208,7 +208,7 @@ let generic p o = Ptr.at p o
     val place : ptr[g] @ 'm0 -> string @ 'm1 with access('m0) <= access('m1) and nonportable gc <= 'm1
     val store : ptr[g] @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= global gc writable and gc <= 'm1
     val annotated : offset[g, string @@ gc] @ 'm0 -> (ptr[g] @ 'm2 -> ptr[string] @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
-    val generic : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm1] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm3 and gc <= 'm2
+    val generic : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm2 and stage('m5) <= stage('m1) and provenance('m5) <= provenance('m1) and stage('m5) <= stage('m3) and provenance('m5) <= provenance('m3) and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
     |}];
   check
     {|

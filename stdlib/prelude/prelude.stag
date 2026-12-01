@@ -104,7 +104,7 @@ end
 
 module Ptr = struct
   let make = Intrinsic.ptr_make
-  let at p o = &p.*.@o
+  let at (p : ptr['s @@ 'm]) (o : offset['s, 'a @@ 'n]) : ptr['a @@ meet('m, 'n)] = &p.*.@o
 end
 
 module Offset = struct
@@ -113,7 +113,7 @@ end
 
 module Box = struct
   let make = Intrinsic.box_make
-  let at (b : box['s]) o = &b.*.@o
+  let at (b : box['s]) (o : offset['s, 'a @@ 'm]) : box['a] = &b.*.@o
 end
 
 module Array = struct

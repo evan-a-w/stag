@@ -58,12 +58,24 @@ in schemes, exact round-tripping printing, delete special typing, tests, docs).
   per-axis meets), which round-trips exactly; no sugar printing.
 - Test "meet as a mode argument" in test_mode_poly.ml.
 
+
+### Commit 5 (prelude, item 3)
+- `Mode_rules.meet_cells` of two variables: fresh `c`, `c <= a`, `c <= b`,
+  `meet(a, b) <= c` (stage, provenance). So `&p.*.@o` and the
+  `Offset_compose` intrinsic are exact.
+- `offset_application`/`compose_type` deleted from typecheck.ml: `Ptr.at`,
+  `Box.at` are annotated prelude functions (`ptr['a @@ meet('m, 'n)]`);
+  `Offset.compose = Intrinsic.offset_compose` stays unannotated (its inferred
+  type is exact). Annotating it as
+  `offset['s, 'a @@ 'm] -> offset['a, 'b @@ 'n] -> offset['s, 'b @@ meet('m, 'n)]`
+  made lib/driver/test/cram/build_runtime_codegen.t's bench too slow
+  (< 3 samples in 3s): cause not investigated (scheme meets re-added on every
+  instantiation? run-time typechecking of the prelude?).
+- `Ptr.at p o` is now a call (test_native_differential, corpus fn counts).
+- Cosmetic: the `at` signatures print `stage('m5) <= stage('m1) and
+  provenance('m5) <= provenance('m1)` where `'m5 <= 'm1` would do.
+
 ## Not done (in order)
-3. Prelude: give `Ptr.at`, `Box.at`, `Offset.compose` plain signatures using
-   meet; delete `offset_application`/`compose_type` in typecheck.ml (~1663-1771)
-   and make `Mode_rules.meet_cells` (mode_rules.ml ~1490) build
-   `Var.submode_meets_on` for the two-variable case instead of `a <= b`.
-   prim_types.ml:147 also uses meet_cells.
 4. Tests: mode fuzz (lib/driver/test/test_mode_fuzz.ml) coverage for meets;
    printing round-trips (`round_trip` in test_mode_poly.ml); first-class
    `Ptr.at` generality; quote with `&`, offset literal and `Ptr.at` run by

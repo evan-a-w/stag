@@ -1491,8 +1491,7 @@ let address ctx expected (entry : Env.Entry.t) ~locks ~ty ~name ~loc =
 ;;
 
 (* The meet of two cells' modes, so that what fits it fits both, and what is
-   read from either is read from it. Two variables have no meet: it is then [a],
-   which must be at most [b]. *)
+   read from either is read from it. *)
 let meet_cells ctx (a : Mode_arg.t) (b : Mode_arg.t) ~loc =
   let reason = reason ~loc "its address is taken, so its cell holds the part" in
   let known (mode : Mode_arg.t) : Mode_arg.t =
@@ -1527,13 +1526,21 @@ let meet_cells ctx (a : Mode_arg.t) (b : Mode_arg.t) ~loc =
   | Fixed top, other when Mode_arg.Const.equal top Mode_arg.Const.top -> other
   | other, Fixed top when Mode_arg.Const.equal top Mode_arg.Const.top -> other
   | a, Fixed b | Fixed b, a -> meet a b
-  | (Var a_var as a), Var b ->
+  | Var a, Var b ->
+    let cell = Ctx.fresh ctx in
     Ctx.add
       ctx
       ~loc
       (Mode_arg.on_axes
-         { f = (fun axis ~get:_ -> Mode.Var.submode_on a_var b axis reason) });
-    a
+         { f =
+             (fun axis ~get:_ ->
+               Result.all_unit
+                 [ Mode.Var.submode_on cell a axis reason
+                 ; Mode.Var.submode_on cell b axis reason
+                 ; Mode.Var.submode_meets_on a b cell axis reason
+                 ])
+         });
+    Var cell
 ;;
 
 let path_modality ctx (modality : Modality.t) ~loc =

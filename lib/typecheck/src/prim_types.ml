@@ -131,8 +131,6 @@ let value_sites ?(alias = false) (scope : Scope.t) (expr : Typed.Expr.t) =
 let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
   match intrinsic with
   | Offset_compose ->
-    (* Exact only once an argument's modality is known: [Offset.compose a b] is
-       checked as a whole where it is written. *)
     let modes = Scope.modes scope in
     let s = Scope.fresh_ty t scope in
     let a = Scope.fresh_ty t scope in
