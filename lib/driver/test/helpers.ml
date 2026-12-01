@@ -23,11 +23,11 @@ let var name = expr (Var (Path (Path.of_string name), Annot.none))
 let app f args = List.fold args ~init:f ~f:(fun f x -> expr (App (f, x)))
 let bindings = List.map ~f:(fun (arg, annot) -> name arg, annot)
 let args = List.map ~f:(fun name -> name, Annot.none)
-let typed name ty = name, { Annot.none with ty = Some ty }
+let typed name ty = name, { Annot.ty = Some ty; mode = None }
 
 let expr_let (name', binds, annot, equal, in_) =
   expr
-    (Let (name name', bindings binds, { Annot.none with ty = annot }, equal, in_))
+    (Let (name name', bindings binds, { ty = annot; mode = None }, equal, in_))
 ;;
 
 let let_ name params equal in_ = expr_let (name, args params, None, equal, in_)
@@ -51,9 +51,7 @@ let tag ?arg tag = expr (Poly_variant (name tag, arg))
 let toplevel desc : Toplevel.t = none desc
 
 let top_let (name', binds, annot, e) =
-  toplevel
-    (Let
-       (name name', bindings binds, { ty = annot; mode = None; mut_ = false }, e))
+  toplevel (Let (name name', bindings binds, { ty = annot; mode = None }, e))
 ;;
 
 let top ?annot name params e = top_let (name, args params, annot, e)

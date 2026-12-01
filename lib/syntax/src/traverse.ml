@@ -240,7 +240,6 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
       Index_set (arr, idx, sub value)
     | Deref e -> Deref (sub e)
     | Addr e -> Addr (sub e)
-    | Mut_arg e -> Mut_arg (sub e)
     | Offset steps ->
       Offset
         (map steps ~f:(fun (step : Offset_step.t) : Offset_step.t ->

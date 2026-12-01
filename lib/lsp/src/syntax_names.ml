@@ -249,7 +249,7 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
       recurse arr;
       recurse idx;
       recurse value
-    | Deref expr | Addr expr | Mut_arg expr -> recurse expr
+    | Deref expr | Addr expr -> recurse expr
     | Offset steps ->
       List.iter steps ~f:(fun (step : Syntax.Offset_step.t) ->
         match step with

@@ -842,8 +842,8 @@ let%expect_test "resolved paths are printed as root paths" =
     [ at
         (Syntax.Toplevel.Let
            ( at "f"
-           , [ at "r", { Syntax.Annot.none with ty = Some option } ]
-           , { ty = Some t; mode = None; mut_ = false }
+           , [ at "r", { ty = Some option; mode = None } ]
+           , { ty = Some t; mode = None }
            , at
                (Syntax.Expr.Match
                   ( at (Syntax.Expr.Field (x, resolved "Gen.M.field"))
@@ -1260,26 +1260,5 @@ let long_pat a =
         |] ->
         first_item
       | [||] -> 0
-    |}]
-;;
-
-let%expect_test "[mut] parameters, arguments and arrow types" =
-  print
-    {|
-let incr (mut n : int) = n <- Int.add n 1
-let swap (mut a) (mut b) x = a <- b
-let f (g : mut int -> unit) = g
-let main p a = incr (mut c); incr (mut p.*.b); incr (mut a.[0])
-|};
-  [%expect
-    {|
-    let incr (mut n : int) = n <- Int.add n 1
-    let swap (mut a) (mut b) x = a <- b
-    let f (g : mut int -> unit) = g
-
-    let main p a =
-      incr (mut c);
-      incr (mut p.*.b);
-      incr (mut a.[0])
     |}]
 ;;

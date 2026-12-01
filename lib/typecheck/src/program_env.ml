@@ -27,8 +27,6 @@ type t =
   ; mutable syntax_errors : bool
   ; splice_starts : int Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
-  ; mut_params : Typed.Ident.Hash_set.t
-  ; mutable pending_checks : (final:bool -> bool) list
   ; modes : Mode.Id_source.t
   ; const_toplevels : bool
   ; compile_time_c_calls : Compile_time_c_calls.t
@@ -118,29 +116,15 @@ let shown reports =
 ;;
 
 let errors t = shown t.reports
-let defer t check = t.pending_checks <- check :: t.pending_checks
-
-let settle t ~final =
-  let checks = t.pending_checks in
-  t.pending_checks <- [];
-  let unsettled = List.filter checks ~f:(fun check -> not (check ~final)) in
-  t.pending_checks <- unsettled @ t.pending_checks
-;;
 
 let isolated t ~f =
   let reports = t.reports
-  and pending_checks = t.pending_checks
   and warnings = t.warnings
   and ident_info = t.ident_info
   and since = t.reported in
   Exn.protect
     ~f:(fun () ->
       let result = f () in
-      t.pending_checks
-      <- List.take
-           t.pending_checks
-           (List.length t.pending_checks - List.length pending_checks);
-      settle t ~final:true;
       ( result
       , shown
           (List.take_while t.reports ~f:(fun { Report.seq; _ } -> seq > since))
@@ -148,8 +132,7 @@ let isolated t ~f =
     ~finally:(fun () ->
       t.reports <- reports;
       t.warnings <- warnings;
-      t.ident_info <- ident_info;
-      t.pending_checks <- pending_checks)
+      t.ident_info <- ident_info)
 ;;
 
 let warnings t = shown t.warnings
@@ -249,8 +232,6 @@ let create
       ; syntax_errors = false
       ; splice_starts = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
-      ; mut_params = Typed.Ident.Hash_set.create ()
-      ; pending_checks = []
       ; modes
       ; const_toplevels
       ; compile_time_c_calls

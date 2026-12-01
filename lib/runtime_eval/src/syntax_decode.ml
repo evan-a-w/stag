@@ -584,7 +584,6 @@ let decode
   and annot cursor : Annot.t =
     { ty = field "ty" (option (type_expr ~at:`Annotation)) cursor
     ; mode = field "mode" (option mode_expr) cursor
-    ; mut_ = false
     }
   and pattern cursor : Pattern.t =
     Located.create

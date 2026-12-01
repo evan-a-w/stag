@@ -119,13 +119,9 @@ let create
     List.fold_right
       (List.zip_exn args results)
       ~init:[ res_ty ]
-      ~f:
-        (fun
-          ((_, arg_ty, (annot : Syntax.Annot.t), arg_mode), (res_mode, curry))
-          tys
-        ->
+      ~f:(fun ((_, arg_ty, _, arg_mode), (res_mode, curry)) tys ->
         Type.TArrow
-          ( (if annot.mut_ then Type.mut_ arg_ty else arg_ty)
+          ( arg_ty
           , List.hd_exn tys
           , { arg = Var arg_mode; res = Var res_mode; curry = Var curry } )
         :: tys)
@@ -134,10 +130,6 @@ let create
   let bound =
     List.map args ~f:(fun (binder, ty, resolved, _) ->
       let ident = Program_env.bind scope.program binder ty ~level:scope.level in
-      if resolved.mut_
-      then (
-        Hash_set.add scope.program.mutable_idents ident;
-        Hash_set.add scope.program.mut_params ident);
       ( (ident, ty)
       , Option.some_if (not (Syntax.Annot.is_none resolved)) (ident, resolved) ))
   in

@@ -136,7 +136,7 @@ module Names = struct
   ;;
 end
 
-let ty_annot ty : Syntax.Annot.t = { ty; mode = None; mut_ = false }
+let ty_annot ty : Syntax.Annot.t = { ty; mode = None }
 let resolved name : Syntax.Decl_path.t = Resolved name
 
 let expr_or_error (expr : Typed.Expr.t) =
@@ -385,9 +385,6 @@ let expr_or_error (expr : Typed.Expr.t) =
     | Addr e ->
       let%bind e = go names e in
       node (Addr e)
-    | Mut_arg e ->
-      let%bind e = go names e in
-      node (Mut_arg e)
     | Offset path ->
       let rec steps (e : Typed.Expr.t) acc =
         match e.desc with

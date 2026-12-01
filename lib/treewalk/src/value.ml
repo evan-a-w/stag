@@ -74,12 +74,6 @@ type t =
       { cell : cell
       ; path : Field_path.t
       }
-  | Mut_ref of
-      { cell : cell
-      ; path : Field_path.t
-      }
-  (** What a [mut] parameter's slot holds: the caller's place, read and written
-      through by the callee. *)
   | Raw_ptr of int64
   | Offset of Field_path.t
   | Box of t
@@ -150,7 +144,6 @@ let to_prim : t -> Prim.Value.t or_null = function
   | Tuple _
   | Array _
   | Ptr _
-  | Mut_ref _
   | Raw_ptr _
   | Offset _
   | Box _
@@ -286,7 +279,6 @@ let sexp_of_t value =
             List
               [ Atom "Ptr"; sexp (depth + 1) (cell :: pointers) arrays value ]
           | Error _ -> Atom "<invalid pointer>")
-      | Mut_ref _ -> Atom "<mut ref>"
       | Raw_ptr addr -> List [ Atom "Raw_ptr"; Atom (sprintf "0x%Lx" addr) ]
       | Offset _ -> Atom "<offset>"
       | Box value -> List [ Atom "Box"; sexp_of_t value ]
@@ -387,7 +379,6 @@ let to_string_hum ?max_length value =
           argument contents;
           pointers := previous
         | Error _ -> add "<invalid pointer>")
-    | Mut_ref _ -> add "<mut ref>"
     | Raw_ptr addr -> add (sprintf "<raw_ptr 0x%Lx>" addr)
     | Offset _ -> add "<offset>"
     | Box value ->

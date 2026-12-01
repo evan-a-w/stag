@@ -270,8 +270,7 @@ module Make (B : Builder) = struct
 
     and binding b = pair name annot b
 
-    and annot ({ ty; mode; mut_ } : Annot.t) =
-      if mut_ then raise_s [%message "Lift: a [mut] parameter"];
+    and annot ({ ty; mode } : Annot.t) =
       B.record [ "ty", option type_expr ty; "mode", option mode_expr mode ]
 
     and expr ({ txt; loc = _ } : Expr.t) =
@@ -316,7 +315,6 @@ module Make (B : Builder) = struct
         con "Index_set" [ expr arr; expr idx; expr value ]
       | Deref e -> con "Deref" [ expr e ]
       | Addr e -> con "Addr" [ expr e ]
-      | Mut_arg _ -> raise_s [%message "Lift: a [mut] argument"]
       | Offset steps -> con "Offset" [ list offset_step steps ]
       | At_offset (e, offset) -> con "At_offset" [ expr e; expr offset ]
       | Construct (p, args) ->

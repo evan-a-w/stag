@@ -3166,10 +3166,6 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       in
       let%map in_ = lower_expr t ctx env' in_ ~tail in
       Compiled.Expr.Let_mut { slot; body; in_ })
-  | Mut_arg _ ->
-    Or_error.error_s
-      [%message
-        "[mut] arguments are not yet supported by the compiled backends"]
   | Addr place ->
     let%bind root, steps = place_path t ctx place in
     let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in

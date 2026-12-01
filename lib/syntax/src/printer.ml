@@ -218,7 +218,6 @@ let level (e : Expr.t) : Level.t =
   | App _ -> App
   | Splice _ -> Splice
   | Addr _ -> Splice
-  | Mut_arg _ -> Atom
   | Type _ -> Construct
   | Deref _ | Index _ | Field _ | Poly_field _ | Poly_restrict _ | At_offset _
     -> Postfix
@@ -353,15 +352,11 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
       (group
          (separate
             (text " ->" ^^ line)
-            (List.mapi tys ~f:(fun i (ty : Type_expr.t) ->
-               match ty.txt with
-               | Mut inner when i < List.length tys - 1 ->
-                 text "mut " ^^ type_expr roots ~prec:1 inner
-               | _ ->
-                 type_expr
-                   roots
-                   ~prec:(if i = List.length tys - 1 then 0 else 1)
-                   ty))))
+            (List.mapi tys ~f:(fun i ty ->
+               type_expr
+                 roots
+                 ~prec:(if i = List.length tys - 1 then 0 else 1)
+                 ty))))
   | Tuple [] -> text "()"
   | Tuple [ t ] -> type_expr roots ~prec t
   | Tuple tys ->
@@ -575,7 +570,7 @@ and or_chain (p : Pattern.t) =
 and pattern_doc roots p = pattern roots ~prec:0 p
 
 (* [ : t @ m], [ : t] or [ @ m]. *)
-and annot_doc roots ({ ty; mode; mut_ = _ } : Annot.t) =
+and annot_doc roots ({ ty; mode } : Annot.t) =
   let mode_doc = Option.value_map mode ~default:empty ~f:mode_doc in
   match ty with
   | None -> mode_doc
@@ -595,11 +590,7 @@ and region roots (ctx : Ctx.t) keyword body =
 and binding roots ((name : Name.t), annot) =
   if Annot.is_none annot
   then text name.txt
-  else
-    parens
-      ((if annot.mut_ then text "mut " else empty)
-       ^^ text name.txt
-       ^^ annot_doc roots annot)
+  else parens (text name.txt ^^ annot_doc roots annot)
 
 and let_lhs roots keyword (name : Name.t) params annot =
   let annot = annot_doc roots annot in
@@ -806,8 +797,6 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     ^^ text "end >."
   | Deref pointer -> postfix roots pointer ^^ text ".*"
   | Addr place -> text "&" ^^ postfix roots place
-  | Mut_arg place ->
-    parens (text "mut " ^^ expr roots { ctx with level = Item } place)
   | Offset steps ->
     parens
       (concat
@@ -1021,7 +1010,7 @@ and toplevel roots ~indent (t : Toplevel.t) =
     text "exception " ^^ constructor_decl roots (name, args)
   | External { name; ty; symbol } ->
     definition
-      (let_lhs roots "external" name [] { Annot.none with ty = Some ty })
+      (let_lhs roots "external" name [] { ty = Some ty; mode = None })
       (text (string_literal symbol.txt))
   | Module (name, []) -> text (module_open ~name:name.txt ^ " " ^ module_close)
   | Module (name, members) ->

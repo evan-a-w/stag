@@ -33,10 +33,7 @@ type t = private
   (** The index each declaration splice being generated began at, innermost
       first. *)
   ; mutable_idents : Typed.Ident.Hash_set.t
-  (** Of the [let mut]s, local and toplevel, and the [mut] parameters. *)
-  ; mut_params : Typed.Ident.Hash_set.t
-  ; mutable pending_checks : (final:bool -> bool) list
-  (** See [defer]. Latest first. *)
+  (** Of the [let mut]s, local and toplevel. *)
   ; modes : Mode.Id_source.t
   ; const_toplevels : bool
   ; compile_time_c_calls : Compile_time_c_calls.t
@@ -93,17 +90,8 @@ val report_use : t -> Quoted_use.t -> Unification_error.t -> unit
 
 val errors : t -> Typecheck_error.t list
 
-(** Defers a check until types are known: [settle] calls it, until it returns
-    that it is done, which it must when [final]. *)
-val defer : t -> (final:bool -> bool) -> unit
-
-(** [~final] when no more is known of the types of the checks deferred, eg. at
-    the end of the program. *)
-val settle : t -> final:bool -> unit
-
-(** Runs [f], settling finally the checks it deferred, then forgets the errors
-    and warnings it reported, returning the errors, and the infos it added to
-    [ident_info]. *)
+(** Runs [f], then forgets the errors and warnings it reported, returning the
+    errors, and the infos it added to [ident_info]. *)
 val isolated : t -> f:(unit -> 'a) -> 'a * Typecheck_error.t list
 
 (** Reports a warning, shown by [warnings] as [report_by]'s errors are by

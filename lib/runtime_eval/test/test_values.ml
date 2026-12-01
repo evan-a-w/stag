@@ -3481,7 +3481,7 @@ f 0
       l
         (Syntax.Expr.annotated
            (l (Syntax.Expr.Lit Unit))
-           { ty = Some te; mode = Some m_var_at; mut_ = false })
+           { ty = Some te; mode = Some m_var_at })
     in
     let constrained_actual =
       check_syntax_parity

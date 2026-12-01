@@ -447,7 +447,6 @@ and check_toplevel_in
     in
     Uses.code_checked t scope;
     Mode_rules.Toplevel.outlives modes rules ~ty ~name ~loc;
-    Program_env.settle program ~final:false;
     if program.reported > reported then Component.fail scc.component;
     (match toplevel.state with
      | In_progress in_progress -> in_progress.body <- Some body
@@ -567,17 +566,7 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
                let mode =
                  Mode_rules.Function.param modes ~arg_mode ~name:ident.name ~loc
                in
-               let held =
-                 Option.some_if (Hash_set.mem scope.program.mut_params ident) ()
-                 |> Option.map ~f:(fun () ->
-                   Mode_rules.Function.mut_param
-                     modes
-                     ~arg_mode
-                     ~ty
-                     ~name:ident.name
-                     ~loc)
-               in
-               ident.name, Scope.entry scope ?held ~ident ~scheme:ty ~mode)
+               ident.name, Scope.entry scope ~ident ~scheme:ty ~mode)
          in
          Env.with_bindings scope.locals params ~f:(fun () ->
            check_expr t scope ~at ~expr:fn.body ~ty:fn.res_ty))
@@ -871,12 +860,6 @@ and expr_type
   | At_offset (place, offset) ->
     deref_type ?expected ~hint t scope ~at ~loc (`Place_offset (place, offset))
   | Addr place -> address_type t scope ~at ~loc place
-  | Mut_arg place ->
-    fail
-      ~children:[ discarded place ]
-      (Typecheck_error.create
-         ~loc
-         (Mut_misuse "a [mut] argument can only be a function's argument"))
   | Offset steps -> offset_type ?expected t scope ~loc steps
   | Ptr_at (pointer, offset) ->
     let pointer = expr_type t scope ~at ~expr:pointer in
@@ -1190,16 +1173,7 @@ and application_type
   let modes = Scope.modes scope in
   let node = expr_node ~loc in
   Mode_rules.runs modes at Portable ~loc ~why:"it applies a function";
-  let mut_spine = (not applied) && Mut_args.in_spine f x in
-  (* The place has to outlive the call. *)
-  let at = if mut_spine then Mode_rules.Expected.nontail at else at in
-  let mut_place, a =
-    match Source.Expr.view x with
-    | Mut_arg place ->
-      let ty = Scope.fresh_ty t scope in
-      Some (place, ty), Type.mut_ ty
-    | _ -> None, Scope.fresh_ty t scope
-  in
+  let a = Scope.fresh_ty t scope in
   let b = Scope.fresh_ty t scope in
   let arg_mode = Scope.arrow_mode scope in
   let res_mode = Scope.arrow_mode scope in
@@ -1279,11 +1253,7 @@ and application_type
         f, allocation)
       ~arg:(fun x_at ->
         result_matches := result_matches_expected ();
-        match mut_place with
-        | None -> check_expr t scope ~at:x_at ~expr:x ~ty:a
-        | Some (place, ty) ->
-          let place = mut_place_type t scope ~at:x_at place ~ty ~arg_mode in
-          expr_node ~loc:(Source.Expr.loc x) (Mut_arg place) a)
+        check_expr t scope ~at:x_at ~expr:x ~ty:a)
   in
   let made =
     let record_partial (head : Typed.Expr.t) ~arity ~args ~include_final =
@@ -1336,163 +1306,8 @@ and application_type
     | (Some _ | None), _, _ -> None
   in
   if !result_matches
-  then (
-    let app = node ~made:{ Typed.Expr.Made.none with made } (App (f, x)) b in
-    if mut_spine
-    then (
-      let report error =
-        Scope.report scope (Typecheck_error.create ~loc (Mut_misuse error))
-      in
-      List.iter (Mut_args.check app) ~f:report;
-      let complete ~final =
-        match Mut_args.complete app ~final with
-        | Ok complete -> complete
-        | Error error ->
-          report error;
-          true
-      in
-      if not (complete ~final:false)
-      then Program_env.defer scope.program complete);
-    app)
+  then node ~made:{ Typed.Expr.Made.none with made } (App (f, x)) b
   else node (Error [ f; x ]) Type.error
-
-(* The place a [mut] argument passes, read as a value of type [ty], which the
-   function may store any value of [arg_mode] to. *)
-and mut_place_type t (scope : Scope.t) ~at place ~ty ~arg_mode =
-  let modes = Scope.modes scope in
-  let loc = Source.Expr.loc place in
-  let misuse why = Typecheck_error.create ~loc (Mut_misuse why) in
-  let rec split expr fields =
-    match Source.Expr.view expr with
-    | Field (inner, field) ->
-      split
-        inner
-        ((Source.Offset_step.Field field, Source.Expr.loc expr) :: fields)
-    | Poly_field (inner, label) ->
-      split
-        inner
-        ((Source.Offset_step.Label label, Source.Expr.loc expr) :: fields)
-    | _ -> expr, fields
-  in
-  let root, fields = split place [] in
-  let root_loc = Source.Expr.loc root in
-  let through (pointer : Typed.Expr.t) =
-    let deref pointee held =
-      ( expr_node ~loc:root_loc (Deref pointer) pointee
-      , Some (Mode_rules.Mut_target.Cell, Modality.of_cell held) )
-    in
-    match pointer.desc, Type.of_box pointer.ty, Type.of_ptr pointer.ty with
-    | Error _, _, _ -> pointer, None
-    | _, Some contents, _ ->
-      Scope.report scope (Typecheck_error.create ~loc Store_into_box);
-      expr_node ~loc:root_loc (Deref pointer) contents, None
-    | _, None, Some (pointee, held) -> deref pointee held
-    | _, None, None ->
-      let held = Mode_rules.fresh_held modes in
-      let pointee = Scope.fresh_ty t scope in
-      if Scope.unifies
-           t
-           scope
-           ~ty1:pointer.ty
-           ~ty2:(Type.ptr ~held pointee)
-           ~loc:pointer.loc
-      then deref pointee held
-      else expr_node ~loc:root_loc (Error [ pointer ]) Type.error, None
-  in
-  let typed_root block_at : Typed.Expr.t * _ =
-    match Source.Expr.view root with
-    | Deref pointer -> through (expr_type t scope ~at:block_at ~expr:pointer)
-    | At_offset (inner, offset) ->
-      through
-        (place_offset_pointer t scope ~at:block_at ~loc:root_loc inner offset)
-    | Index (arr, idx) ->
-      let elem_ty = Scope.fresh_ty t scope in
-      let arr =
-        check_expr t scope ~at:block_at ~expr:arr ~ty:(Type.array elem_ty)
-      in
-      let idx = check_expr t scope ~at:block_at ~expr:idx ~ty:Type.int in
-      ( expr_node ~loc:root_loc (Index (arr, idx)) elem_ty
-      , Some (Mode_rules.Mut_target.Cell, Modality.of_cell Mode_arg.gc) )
-    | Var _ ->
-      let var = expr_type t scope ~at:block_at ~expr:root in
-      let variable name held crossed =
-        Some
-          (Mode_rules.Mut_target.Variable { held; crossed; name }, Modality.id)
-      in
-      (match var.desc with
-       | Var (Bound (Local ident) | Persistent (Local ident))
-         when Program_env.is_mutable scope.program ident ->
-         ( var
-         , (match
-              Env.find_binder scope.locals (Local ident) ~name:ident.name
-            with
-            | Some entry ->
-              variable
-                ident.name
-                entry.held
-                (Env.Entry.crossed entry ~locks:scope.locks)
-            | None -> None) )
-       | Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
-         when Program_env.is_mutable scope.program ident ->
-         ( var
-         , (match (Program_env.toplevel scope.program ident.name).state with
-            | In_progress { held; _ } -> variable ident.name held []
-            | Done { entry; _ } -> variable ident.name entry.held []
-            | Unchecked -> None) )
-       | Var
-           ( Bound (Local ident | Toplevel ident)
-           | Persistent (Local ident | Toplevel ident) ) ->
-         Scope.report
-           scope
-           (misuse
-              (sprintf
-                 "%s is not mutable: only a [let mut] variable or a [mut] \
-                  parameter can be passed [mut]"
-                 ident.name));
-         var, None
-       | Error _ -> var, None
-       | _ ->
-         Scope.report
-           scope
-           (misuse "only a local or toplevel variable can be passed [mut]");
-         var, None)
-    | _ ->
-      ( expr_fail
-          scope
-          ~loc
-          ~children:[ discarded t scope root ]
-          (misuse
-             "a [mut] argument must be a place: a [let mut] variable, a [mut] \
-              parameter, a pointee ([p.*]), an array element ([a.[i]]), or a \
-              field of one")
-      , None )
-  in
-  let (root, target), block =
-    Mode_rules.evaluate
-      modes
-      (Mode_rules.Expected.nontail at)
-      ~loc
-      ~why:"it is passed [mut]"
-      typed_root
-  in
-  let place, fields_modality =
-    List.fold fields ~init:(root, Modality.id) ~f:(place_field_step t scope)
-  in
-  match place.desc, target with
-  | Error _, _ | _, None -> place
-  | _, Some (target, cell) ->
-    if Scope.unifies t scope ~ty1:ty ~ty2:place.ty ~loc
-    then
-      Mode_rules.mut_arg
-        modes
-        at
-        ~block
-        ~modality:(Modality.compose cell fields_modality)
-        ~target
-        ~arg_mode
-        ~ty
-        ~loc;
-    place
 
 and let_type
   ?expected
@@ -2010,9 +1825,6 @@ and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
     not_addressable
       ~children:[ discarded t scope root ]
       "only a local [let mut] variable's address can be taken, not a toplevel's"
-  | Some (_, { binder = Local ident; _ })
-    when Hash_set.mem scope.program.mut_params ident ->
-    not_addressable "a [mut] parameter's address can't be taken"
   | Some (_, { held = None; _ }) ->
     not_addressable "the variable is not mutable: bind it with [let mut]"
   | Some (_, { binder = Toplevel _; _ }) ->
@@ -4073,7 +3885,6 @@ let prelude_signature ({ fresh; stamps; interpreter; _ } as t) =
   in
   let prelude, (_ : Module_scope.t) = prelude_and_root t program_env in
   let (_ : _ list) = check_declarations fresh program_env prelude in
-  Program_env.settle program_env ~final:true;
   match Program_env.errors program_env with
   | [] -> signature program_env prelude ~complete:true
   | error :: _ -> invalid_prelude error
@@ -4103,7 +3914,6 @@ let check_module t (program_env : Program_env.t) module_
         Either.Second bench)
   in
   let expect_tests, benches = List.partition_map checked ~f:Fn.id in
-  Program_env.settle program_env ~final:true;
   let program =
     { Typed.Program.sccs = Queue.to_list program_env.sccs
     ; items = items program_env module_

@@ -408,8 +408,6 @@ module Expr = struct
       | Index_set of 'e * 'e * 'e
       | Deref of 'e
       | Addr of 'e
-      | Mut_arg of 'e
-      (** [(mut e)]: an argument passed by reference, of the place [e]. *)
       | Offset_base
       | Offset of 'e
       | At_offset of 'e * 'e
@@ -591,9 +589,6 @@ module Expr = struct
         | Addr e ->
           let%bindl_fun e = same e in
           M.return (Desc.Addr e)
-        | Mut_arg e ->
-          let%bindl_fun e = same e in
-          M.return (Desc.Mut_arg e)
         | Offset e ->
           let%bindl_fun e = same e in
           M.return (Desc.Offset e)

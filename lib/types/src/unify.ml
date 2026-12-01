@@ -526,15 +526,7 @@ and unify_structure state ~ty1 ~ty2 =
   | _, _ when Type.is_error ty2 -> poison ty1
   | TCon (name1, args1), TCon (name2, args2) ->
     if not (String.equal name1 name2)
-    then
-      Error
-        (Type_mismatch
-           ( ty1
-           , ty2
-           , if String.equal name1 Type.mut_name
-                || String.equal name2 Type.mut_name
-             then Mut_place
-             else Base_types_not_equal (name1, name2) ))
+    then Error (Type_mismatch (ty1, ty2, Base_types_not_equal (name1, name2)))
     else (
       let%bind.Result () = same_length args1 args2 in
       iter2_result args1 args2 ~f:(fun arg1 arg2 ->
@@ -566,11 +558,6 @@ and unify_structure state ~ty1 ~ty2 =
     then Ok ()
     else unify_row' state ~row1 ~row2
   | TVar var1, TVar var2 when phys_equal var1 var2 -> Ok ()
-  | (TVar _, _ | _, TVar _)
-    when Option.is_some (Type.of_mut ty1) || Option.is_some (Type.of_mut ty2) ->
-    (* A [mut] parameter's place is never a value, so polymorphic code can't
-       hold it. *)
-    Error (Type_mismatch (ty1, ty2, Mut_place))
   | TVar var, ty | ty, TVar var ->
     let%bind.Result () = equate_related state var ty in
     let%bind.Result () =
@@ -1126,12 +1113,7 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
   | TArrow (arg1, res1, modes1), TArrow (arg2, res2, modes2) ->
     let%bind.Result () = contra ~lower:arg2 ~upper:arg1 in
     let%bind.Result () = co ~lower:res1 ~upper:res2 in
-    Arrow_modes.sub
-      ~invariant_arg:
-        (Option.is_some (Type.of_mut arg1) || Option.is_some (Type.of_mut arg2))
-      ~lower:modes1
-      ~upper:modes2
-      ()
+    Arrow_modes.sub ~lower:modes1 ~upper:modes2
     |> Result.map_error ~f:modes_error
   | TTuple tys1, TTuple tys2 when List.length tys1 = List.length tys2 ->
     iter2_all tys1 tys2 ~f:(fun lower upper -> co ~lower ~upper)

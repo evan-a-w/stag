@@ -140,7 +140,6 @@ and maybe_modality t : Type_expr.t =
 and annot t : Annot.t =
   { ty = Option.some_if (bool t) (annot_type t)
   ; mode = Option.some_if (int t 3 = 0) (mode_expr t)
-  ; mut_ = false
   }
 
 (* An annotation's type, maybe with mode constraints. *)
@@ -303,8 +302,8 @@ and expr t : Expr.t =
              Var
                ( decl_path t ~last:lident
                , if bool t
-                 then { ty = Some (annot_type t); mode = None; mut_ = false }
-                 else { ty = None; mode = Some (mode_expr t); mut_ = false } ))
+                 then { ty = Some (annot_type t); mode = None }
+                 else { ty = None; mode = Some (mode_expr t) } ))
          ; (fun t -> Construct (loc (decl_path t ~last:uident), []))
          ; (fun t -> Poly_variant (label t, None))
          ; (fun t -> Expect (loc (string t)))
@@ -393,8 +392,8 @@ and expr t : Expr.t =
              Annotated
                ( loc (Expr.App (expr t, expr t))
                , if bool t
-                 then { ty = Some (annot_type t); mode = None; mut_ = false }
-                 else { ty = None; mode = Some (mode_expr t); mut_ = false } ))
+                 then { ty = Some (annot_type t); mode = None }
+                 else { ty = None; mode = Some (mode_expr t) } ))
          ; (fun t -> Forget (list t ~min:1 ~max:3 name, expr t))
          ; (fun t -> Attributed (expr t, attribute t))
          ])

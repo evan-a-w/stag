@@ -308,16 +308,6 @@ module Function : sig
     -> loc:Loc.t
     -> Binding.t
 
-  (** What a [mut] parameter of type [ty], passed at [arg_mode], holds in the
-      body: the argument's mode, borrowed. *)
-  val mut_param
-    :  Ctx.t
-    -> arg_mode:Mode.Var.t
-    -> ty:Type.ty
-    -> name:string
-    -> loc:Loc.t
-    -> Binding.t
-
   (** The body, of type [ty], returned at [res_mode]. *)
   val body
     :  Ctx.t
@@ -376,30 +366,6 @@ val assign
   -> loc:Loc.t
   -> (Expected.t -> 'a)
   -> 'a
-
-module Mut_target : sig
-  type t =
-    | Variable of
-        { held : Binding.t option
-        ; crossed : Env.Lock.t list
-        ; name : string
-        } (** A [let mut] or [mut] parameter, or a field of one. *)
-    | Cell (** A pointee or array element, or a field of one. *)
-end
-
-(** [f (mut place)]: [place], the part at [modality] of a block of mode [block],
-    is read into the argument (at [expected]), and the function may store to it
-    any value of the argument's mode [arg_mode], so that must fit [target]. *)
-val mut_arg
-  :  Ctx.t
-  -> Expected.t
-  -> block:Mode.Var.t
-  -> modality:Modality.t
-  -> target:Mut_target.t
-  -> arg_mode:Mode.Var.t
-  -> ty:Type.ty
-  -> loc:Loc.t
-  -> unit
 
 (** [target := value], [value] being checked at the target's type. [target]
     gives the modality of what it stores into: the cell of the pointer
@@ -588,8 +554,3 @@ val default_mode_arg
     current region if [local]; in the caller's if [local] under [exclave_]
     (whose modes are the caller's) or made by the caller; else on the heap. *)
 val placement : Site.t -> Typed.Allocation.Placement.t
-
-val expected_mode : Expected.t -> Mode.Var.t
-
-(** [mode] is to be writable: [why] is the reason. *)
-val writable : Ctx.t -> Mode.Var.t -> loc:Loc.t -> why:string -> unit

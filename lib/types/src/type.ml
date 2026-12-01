@@ -105,7 +105,6 @@ and type_mismatch_reason =
   | Args_length_mismatch of int * int
   | Mismatch_arg_kind of arg * arg
   | Structural_mismatch
-  | Mut_place
   | Modes of Mode.Error.t
   | Unknown_variances of string * Mode.Error.t
 
@@ -280,15 +279,6 @@ let of_ptr ty =
 
 let box_name = Prelude_path.canonical "box"
 let array_name = "array"
-let mut_name = "mut"
-let mut_ ty = TCon (mut_name, [ ATy ty ])
-
-let of_mut ty =
-  match canonical_ty ty with
-  | TCon (name, [ ATy ty ]) when String.equal name mut_name -> Some ty
-  | _ -> None
-;;
-
 let raw_ptr_name = Prelude_path.canonical "Unsafe.Raw_ptr.t"
 let raw_ptr = TCon (raw_ptr_name, [])
 
@@ -1717,9 +1707,7 @@ module Printer = struct
          |> String.concat ~sep:", ")
     | TArrow (arg, res, modes) ->
       let ty1 =
-        (match of_mut arg with
-         | Some inner -> "mut " ^ ty_to_string t ~prec:1 inner
-         | None -> ty_to_string t ~prec:1 arg)
+        ty_to_string t ~prec:1 arg
         ^ mode_side t modes.arg ~ty:arg ~position:`Arg
       in
       let curried =

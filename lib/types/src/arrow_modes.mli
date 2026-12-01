@@ -69,11 +69,5 @@ val same : t -> t -> bool
 
 (** Constrains the arrow of modes [lower] to be usable as one of modes [upper]:
     its argument takes at least what [upper]'s does, its result is at most
-    [upper]'s. [curry] is equated, and the argument with [invariant_arg] (a
-    [mut] parameter). *)
-val sub
-  :  ?invariant_arg:bool
-  -> lower:t
-  -> upper:t
-  -> unit
-  -> (unit, Mode.Error.t) Result.t
+    [upper]'s. [curry] is equated. *)
+val sub : lower:t -> upper:t -> (unit, Mode.Error.t) Result.t
