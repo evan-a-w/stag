@@ -18,3 +18,5 @@ module Type_layout_util = Stag_runtime_eval.Type_layout_util
 module Core_ir = Stag_core_ir
 module Llvm = Stag_llvm
 module Typecheck = Stag_typecheck.Typecheck
+module Expect_test_runner = Stag_driver.Expect_test_runner
+module Compile_time_c_calls = Stag_ir.Compile_time_c_calls

@@ -34,6 +34,7 @@ end
 val with_harness
   :  Eval_lower.t
   -> ?state:Runtime_state.t
+  -> ?runtime_codegen:Runtime_codegen.t
   -> toplevels:Typed.Ident.t list
   -> Harness.t
   -> (Program.t * string Located.t list) Or_error.t
@@ -58,13 +59,14 @@ module Jit : sig
       }
   end
 
-  (** Lowers the program exactly as [of_lower] with [runtime_codegen] did, to
-      know the ids of what it lowered. *)
+  (** Lowers the program exactly as [of_lower] (or [with_harness] if [harness])
+      with [runtime_codegen] did, to know the ids of what it lowered. *)
   val create
     :  Eval_lower.t
     -> state:Runtime_state.t
     -> toplevels:Typed.Ident.t list
     -> ?extra_exprs:(string * Typed.Expr.t) list
+    -> ?harness:Harness.t
     -> Runtime_codegen.t
     -> t Or_error.t
 

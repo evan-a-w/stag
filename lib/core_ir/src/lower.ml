@@ -4515,7 +4515,7 @@ let of_lower
   |> Or_error.map ~f:(fun (program, _, _) -> program)
 ;;
 
-let with_harness eval_lower ?state ~toplevels harness =
+let with_harness eval_lower ?state ?runtime_codegen ~toplevels harness =
   lower_program
     eval_lower
     ~state
@@ -4523,6 +4523,7 @@ let with_harness eval_lower ?state ~toplevels harness =
     ~toplevels
     ~extra_exprs:[]
     ~harness:(Some harness)
+    ?runtime_codegen
     ()
   |> Or_error.map ~f:(fun (program, expect_points, _) -> program, expect_points)
 ;;
@@ -4544,7 +4545,14 @@ module Jit = struct
     ; lowered : Lowered.t
     }
 
-  let create eval_lower ~state ~toplevels ?(extra_exprs = []) runtime_codegen =
+  let create
+    eval_lower
+    ~state
+    ~toplevels
+    ?(extra_exprs = [])
+    ?harness
+    runtime_codegen
+    =
     let%map program, (_ : string Located.t list), lowered =
       lower_program
         eval_lower
@@ -4552,7 +4560,7 @@ module Jit = struct
         ~freestanding:false
         ~toplevels
         ~extra_exprs
-        ~harness:None
+        ~harness
         ~runtime_codegen
         ~keep:true
         ()

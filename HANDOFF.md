@@ -28,10 +28,14 @@ updated yet.
     `stag_program_digest`: the MD5 of `Core_ir.Printer.program_to_string`.
     `Session.create` compares it with the digest of its own re-lowering, read
     through `dlsym(RTLD_DEFAULT)`, and errs on a mismatch.
-  - **Limits.** Only flat `stag compile` file lists are covered. stag-build
-    module groups, the harness (compiled tests/benches) and
-    `compile_time_c_calls` are not yet in `Program_source`. The harness changes
-    lowering, so the description must also say which harness to rebuild.
+  - **stag-build.** `Program_source.t` also has `modules` (`Module.File` /
+    `Group` of library name; group locs are `Loc.none` on re-check, which the
+    digest accepts), `compile_time_c_calls` (per-module `C_calls_library`
+    list) and `harness` (`Expect_tests of files` / `Benches of files option`,
+    `Harness.lower` rebuilds the `Core_ir.Lower.Harness.t` from the driver;
+    `Compiled_binary.build` now takes this description, not the lowered
+    harness, so host and re-check share the code). `Jit.create ?harness`,
+    `with_harness ?runtime_codegen`.
 - **Symbol export / toplevel identity.** With `Linking.Exported_program`,
   every `stag_fn_*`, `stag_s_*` and `stag_g_*` gets `External` linkage instead
   of internal/private (`emit.ml`, `internal_linkage`). The host must be linked
@@ -137,10 +141,16 @@ updated yet.
   host's runtime (which shares ~90 symbol names with the Stag runtime). The
   tests (runtime_codegen.t, the native differential) use nothing
   Linux-specific, so they are not gated; run them on macOS to confirm.
-- `(runtime_codegen)` stanza field for stag-build: `Stanza` field, plus the
-  `Program_source` module-group + harness + `compile_time_c_calls` variants,
-  threaded through `Compiled_binary.lower`. bin/stag-build needs the runner
-  `.so` dependency.
+- `(runtime_codegen)` stanza field: done (`Stanza`, `Program.program_source`,
+  threaded through `Test_and_correct.run` / `Compiled_bench.create` into
+  `Compiled_binary.build ?program_source`). Cram test
+  `lib/driver/test/cram/build_runtime_codegen.t` (library + executable bench
+  + test target, both runtimes, error without the field). It applies to the
+  stanza of the target being tested/benched (any kind). stag-build has no
+  compiled `exec`, so executables only use it through `bench -compiled`.
+  Untested: a project using `(compile_time_c_calls)` together with
+  `(runtime_codegen)` (the description carries it; add a cram case), and a
+  stdlib-checkout prelude via stag-build.
 - docs (README stanza field; syntax.md "Running code": clang needed at run
   time, `STAG_JIT_LIB`, code is never freed, about 100 ms per run);
 - trim plans.md §4 to engine A + ORC;

@@ -12,6 +12,7 @@
   stag_runtime_eval
   stag_core_ir
   stag_llvm
+  stag_jit
   stag_runtime_archive
   core
   core_unix

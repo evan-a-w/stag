@@ -105,14 +105,23 @@ let error_diagnostic error =
   Diagnostic.create ~loc:Loc.none (Error.to_string_hum error)
 ;;
 
-let run_compiled options ~cache_dir ~limits ~toplevel_output ~tests driver =
+let run_compiled
+  options
+  ~cache_dir
+  ?program_source
+  ~limits
+  ~toplevel_output
+  ~paths
+  ~tests
+  driver
+  =
   let%bind.Or_error binary =
     Compiled_binary.build
       options
       ~cache_dir
+      ?program_source
       driver
-      (Expect_tests
-         (List.map tests ~f:(fun (test : Typed.Expect_test.t) -> test.body)))
+      (Expect_tests (Set.to_list paths))
   in
   Compiled_test_runner.run
     binary
@@ -163,6 +172,7 @@ let difference ~interpreted ~compiled (test : Typed.Expect_test.t) =
 let run
   ?(mode = Mode.Interpreted)
   ~cache_dir
+  ?program_source
   ~limits
   ~report
   ~write
@@ -190,7 +200,15 @@ let run
   let interpreted () = Expect_test_runner.run ~limits ~files:paths driver in
   let compiled options ~toplevel_output =
     match
-      run_compiled options ~cache_dir ~limits ~toplevel_output ~tests driver
+      run_compiled
+        options
+        ~cache_dir
+        ?program_source
+        ~limits
+        ~toplevel_output
+        ~paths
+        ~tests
+        driver
     with
     | Ok results -> Some results
     | Error error ->

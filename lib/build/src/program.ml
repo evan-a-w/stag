@@ -25,7 +25,7 @@ let parse_recovering project (target : Project.Target.t) =
   , List.concat_map parsed ~f:snd )
 ;;
 
-let compile_time_c_calls project (target : Project.Target.t) =
+let c_calls_libraries project (target : Project.Target.t) =
   let modules (target : Project.Target.t) =
     match target.stanza.kind with
     | Library -> [ Stanza.module_name target.stanza ]
@@ -41,6 +41,10 @@ let compile_time_c_calls project (target : Project.Target.t) =
       }
     in
     List.map (modules target) ~f:(fun module_ -> module_, library))
+;;
+
+let compile_time_c_calls project target =
+  c_calls_libraries project target
   |> String.Map.of_alist_reduce ~f:(fun first _ -> first)
   |> Compile_time_c_calls.of_libraries
 ;;
@@ -74,4 +78,44 @@ let check ?load_prelude ?record_references ?output ~limits project target =
     ; warnings = Warning.Settings.default
     }
     (parse_recovering project target)
+;;
+
+let program_source project (target : Project.Target.t) =
+  if not target.stanza.runtime_codegen
+  then None
+  else
+    Some
+      (let module Source = Stag_jit.Program_source in
+      let files (target : Project.Target.t) =
+        List.map target.files ~f:(fun file ->
+          Source.Module.File (Source.File.of_source_file file))
+      in
+      let modules =
+        List.map (Project.closure project target) ~f:(fun library ->
+          Source.Module.Group (Stanza.module_name library.stanza, files library))
+        @
+        match target.stanza.kind with
+        | Library ->
+          [ Source.Module.Group (Stanza.module_name target.stanza, files target)
+          ]
+        | Executable | Test -> files target
+      in
+      let%map.Or_error prelude =
+        match prelude_choice project target with
+        | Embedded -> Ok None
+        | Checkout checkout ->
+          Stdlib_checkout.sources checkout
+          |> Result.map ~f:Option.some
+          |> Result.map_error ~f:(fun diagnostic ->
+            Error.of_string
+              (Diagnostic.to_string_hum ~contents:(Fn.const None) diagnostic))
+      in
+      Source.of_modules
+        ?prelude
+        ~compile_time_c_calls:
+          (List.map
+             (c_calls_libraries project target)
+             ~f:(fun (module_, { name; allowed }) ->
+               { Source.C_calls_library.module_; library = name; allowed }))
+        modules)
 ;;

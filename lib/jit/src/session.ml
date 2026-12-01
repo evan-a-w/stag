@@ -24,6 +24,7 @@ let create ~program ~lib =
       ~state:(Runtime_eval.runtime_state rt)
       ~toplevels:(Driver.eval_order driver)
       ~extra_exprs:(Program_source.extra_exprs source driver)
+      ?harness:(Program_source.harness source driver)
       { program; lib }
   in
   let host_digest =

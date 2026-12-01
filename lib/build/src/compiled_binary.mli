@@ -44,10 +44,12 @@ type t =
 
 (** Builds [driver]'s program, which [Stag_runtime_eval] checked and has not
     evaluated, with [harness] as its [main], into [cache_dir] unless it is there
-    already. *)
+    already. With [program_source], its [Stag.Code.run]s compile code at run
+    time (see [Stag_jit.Program_source]). *)
 val build
   :  Options.t
   -> cache_dir:string
+  -> ?program_source:Stag_jit.Program_source.t Or_error.t
   -> Driver.t
-  -> Core_ir.Lower.Harness.t
+  -> Stag_jit.Program_source.Harness.t
   -> t Or_error.t
