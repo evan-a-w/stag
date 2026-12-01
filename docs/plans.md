@@ -588,9 +588,12 @@ Changes:
   descriptor; the mark loop walks the bitmap. Pointer-free and pointer-only
   blocks stay fast paths.
 - Frames and roots: pointer locals are registered as a contiguous root area
-  today. Either keep values in frames split (re-laid out when stored to the
-  heap), which is cheaper but means `&local.field` needs the local stored in
-  heap format, or give frames bitmaps.
+  today. Frames get bitmaps instead: a frame's root area holds locals in the
+  same layout as the heap, described by a per-frame descriptor, so `&local`
+  and `&local.field` need no conversion and copies between frames and the
+  heap are one `memcpy`. (Rejected: keeping frame values split and
+  re-laying them out when stored, which is cheaper in the GC but needs a
+  conversion at every boundary and makes `&local.field` awkward.)
 - Backends, the bulk of the work (wide but mechanical, made safe by the
   differential tests): every load, store, copy and offset computation in
   `runtime_eval` (`lower.ml`, `Addr`, the value representation), `core_ir`
