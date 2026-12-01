@@ -15,7 +15,9 @@ val create : program:string -> lib:string -> t Or_error.t
     process, and returns the address of its entry, which writes the code's
     result to its first two arguments, given [captures] (of
     [stag_code_erase_run]) as its third, as [Core_ir.Lower.Jit.Module.t]'s
-    [entry]. *)
+    [entry]. Code [compile]d before at the same site, with captures of the same
+    types, reuses its module; with [$STAG_JIT_DEBUG] set, each new module is
+    reported on stderr. *)
 val compile
   :  t
   -> site:int

@@ -48,7 +48,8 @@ Also with the runtime written in Stag:
   11
   23
 
-Each run compiles a new module, here in a loop:
+Running the same code again at the same site reuses its module, with the
+values it captures passed anew; other code there is compiled anew:
 
   $ cat > loop.stag <<'EOF'
   > let mut total = 0
@@ -58,14 +59,36 @@ Each run compiles a new module, here in a loop:
   >   | false ->
   >     total <- Stag.Code.run .< Int.add total 5 >.;
   >     loop (Int.sub n 1)
+  > let add_to k = Stag.Code.run .< Int.add k 100 >.
+  > let times n x =
+  >   match Int.equal n 0 with
+  >   | true -> .< 0 >.
+  >   | false -> .< Int.add .~x .~(times (Int.sub n 1) x) >.
+  > let mul n x = Stag.Code.run .< .~(times n .< x >.) >.
+  > let show n =
+  >   print_int n;
+  >   print_endline ""
   > let main =
   >   loop 3;
-  >   print_int total;
-  >   print_endline ""
+  >   show total;
+  >   show (add_to 1);
+  >   show (add_to 2);
+  >   show (mul 2 5);
+  >   show (mul 3 5);
+  >   show (mul 2 7)
   > EOF
   $ stag compile -runtime-codegen loop.stag -o loop
-  $ ./loop
+  $ STAG_JIT_DEBUG=1 ./loop
+  stag_jit: compiling the code of run site 3
+  stag_jit: compiling the code of run site 4
+  stag_jit: compiling the code of run site 5
+  stag_jit: compiling the code of run site 5
   15
+  101
+  102
+  10
+  15
+  14
 
 The compiler's library is found beside stag, or at $STAG_JIT_LIB:
 

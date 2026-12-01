@@ -43,8 +43,8 @@ A compiled program can only `Stag.Code.run` code (see
 the program's source and exports its toplevels. At its first `run`, it loads
 the code compiler, `stag_jit_runner.so`: `$STAG_JIT_LIB` if set, else the one
 next to the `stag` that built it (`lib/jit/runner/` in the build tree,
-`lib/stag/` beside the install's `bin/`). Each `run` compiles the code with
-`clang`, which must be on `PATH` at run time.
+`lib/stag/` beside the install's `bin/`). Code is compiled with `clang`, which must
+be on `PATH` at run time, once per run site and code value.
 
 A program is a set of files, each a module named after the file
 (`foo_bar.stag` is `Foo_bar`). Errors are reported as OCaml's compiler does:

@@ -1805,7 +1805,39 @@ module Make (B : Ir_builder_intf.S) = struct
       let dst =
         B.define_fn b entry_fn ~param_names:[ "dst_s"; "dst_p"; "captures" ]
       in
-      B.position_at_end b (B.append_block b entry_fn ~name:"entry");
+      let registered =
+        B.declare_global
+          b
+          ~name:(Linking.entry_symbol m ^ "_registered")
+          ~linkage:Internal
+          ~constant:false
+          ~ty:ty_i64
+          ~align:8
+      in
+      B.set_initializer b registered (B.const_int b ty_i64 0L);
+      let entry_block = B.append_block b entry_fn ~name:"entry" in
+      let register_block = B.append_block b entry_fn ~name:"register" in
+      let run_block = B.append_block b entry_fn ~name:"run" in
+      B.position_at_end b entry_block;
+      let flag = B.global_value b registered in
+      let first_run =
+        B.build_icmp
+          b
+          Eq
+          ty_i64
+          (B.build_load b ~volatile:false ~addr_space:0 ty_i64 flag ~name:"reg")
+          (B.const_value (B.const_int b ty_i64 0L))
+          ~name:"first"
+      in
+      B.build_cond_br b ~cond:first_run ~then_:register_block ~else_:run_block;
+      B.position_at_end b register_block;
+      B.build_store
+        b
+        ~volatile:false
+        ~addr_space:0
+        ty_i64
+        ~value:(B.const_value (B.const_int b ty_i64 1L))
+        ~ptr:flag;
       let register callee (table, count) =
         ignore
           (B.build_call
@@ -1847,6 +1879,8 @@ module Make (B : Ir_builder_intf.S) = struct
                ~attrs:[]
                ~name:""
              : B.value option)));
+      B.build_br b run_block;
+      B.position_at_end b run_block;
       ignore
         (B.build_call
            b

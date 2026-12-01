@@ -414,17 +414,20 @@ yield e                 (* e : y; evaluates to the next resume's a *)
 
 ## 4. Running generated code at run time
 
-`Stag.Code.run` works in compiled binaries built with `-runtime-codegen`
-(engine B below: `clang -shared` and `dlopen`, `lib/jit`). What remains:
+`Stag.Code.run` works in compiled binaries built with `-runtime-codegen`, by
+compiling the code with `clang -shared` and `dlopen` (`lib/jit`). What
+remains:
 
-- **Caching:** each `run` compiles a fresh module, even for code it has run
-  before at the same site.
 - **ORC:** LLVM's ORC JIT through its C API, in process, instead of writing
-  `.ll` and running clang (about 100 ms per `run`, and clang at run time).
+  `.ll` and running clang (about 100 ms per new piece of code, and clang at
+  run time).
 - **Lifetime:** compiled code is never freed. Freeing it needs the GC to know
   when no closure points at it.
 - **macOS:** the tests are not gated on Linux, but have not been run on
   macOS yet.
+- **Untested in stag-build:** `(runtime_codegen)` together with
+  `(compile_time_c_calls)` (the embedded description carries it), and with a
+  stdlib-checkout prelude.
 - **Engine A, an embedded interpreter** (Runtime_eval linked into the binary),
   to run code once without compiling it, and compile only hot code. Findings:
   - Runtime_eval already evaluates over the C runtime's memory, so values can

@@ -1258,7 +1258,8 @@ The interpreters run code. A compiled program runs it only if built with
 `stag compile -runtime-codegen` (or stag-build's `(runtime_codegen)` field;
 otherwise compiling one that uses `run` is an error): the binary checks the
 code against its embedded program, compiles it with `clang` (which must be on
-`PATH` at run time; about 100 ms per `run`) and loads it, so the code calls
+`PATH` at run time; about 100 ms per new piece of code: running the same
+code again at the same `run` reuses it) and loads it, so the code calls
 the binary's own functions and reads and writes its globals. Compiled code is
 never freed. The compiler is a shared library, `stag_jit_runner.so`, found
 through `$STAG_JIT_LIB` or next to the `stag` that built the binary.
