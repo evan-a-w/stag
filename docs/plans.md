@@ -2,8 +2,11 @@
 
 Design notes for features not started yet. Sections 1 to 3 should land in
 order (places and offsets, modules, then coroutines), each building on
-the ones before it. Section 4 (running generated code at run time) is
-independent of them. Names marked *(tentative)* are open.
+the ones before it, with the Go-style mixed layout (under future options)
+queued between modules step 3 and step 4: step 4's unsized values and
+hidden offset words, and coroutines' frames and `resume`, would otherwise
+be built on the two-base model and then redone. Section 4 (running
+generated code at run time) is independent of them. Names marked *(tentative)* are open.
 
 ## 1. Places and offsets
 
@@ -341,7 +344,8 @@ let module C = (val b) in resume (mut C.co) x
    the escape check, and the monomorphic-values rule. Treewalk,
    Runtime_eval, Core IR and LLVM, with differential tests.
 4. `unsized`, unsized values in packages with hidden offset words, and
-   `mut` access to them. Needs section 1's place parameters.
+   `mut` access to them. Needs section 1's place parameters. After the
+   mixed layout, which replaces the hidden offset words (redesign then).
 5. `DYN_CO`, after section 3.
 
 Doesn't replace: section 1 (a prerequisite), `Unsafe.transmute`
@@ -530,6 +534,76 @@ remains:
     `stag_rt_t`: the C runtime must dispatch by handle kind first.
   - The embedding, symbol export, toplevel identity (lazy `init_fn`s) and
     captures of engine B carry over.
+
+## Future options
+
+### Go-style mixed layout
+
+Lay fields out in declaration order, scalars and pointers interleaved, with a
+per-type pointer bitmap (and a `ptrdata`-like bound: where the last pointer
+ends) for the GC, instead of a scalar part and a contiguous run of pointer
+slots from two bases. Every place then has one address. Queued after modules
+step 3 and before modules step 4 and coroutines, which it simplifies: a
+coroutine frame is one block, so `resume` can take a plain `ptr`,
+coroutines can sit inline in structs with `&` to them, and packages need no
+hidden offset words. Section 1's two-base `mut` lands first and is
+simplified afterwards.
+
+Changes:
+
+- `Layout`: a place is one byte offset (C-like order and alignment), not
+  `{ scalar_offset; ptr_index }`; each layout carries its pointer bitmap and
+  `ptrdata`; `Element` has one stride; `transmutable` compares bitmaps rather
+  than pointer counts. About 50 call sites, mostly in `runtime_eval`,
+  `runtime` and `core_ir`.
+- Unions: today scalars and pointers never share memory, even across cases,
+  so the GC never needs the current case. Options:
+  - (a) keep that rule: overlay cases' pointer words with each other and
+    their scalar words with each other, never a pointer with a scalar. The
+    bitmap stays fixed per type, and `&` into a case no longer current stays
+    safe (the argument behind `addressable` today), at the cost of larger,
+    less natural union layouts. Preferred.
+  - (b) scan by tag: the GC reads the discriminant to pick the case's
+    bitmap. More precise, but niches make it complicated.
+  - (c) box any case that would overlap a pointer with a scalar.
+- GC and heap (`stag_gc.c`, `stag_heap.c`, the header): the header can no
+  longer say "scan the words after the scalars"; it points to a type
+  descriptor holding the bitmap (or carries a small inline bitmap, with a
+  descriptor as fallback). Every allocation site in every backend passes the
+  descriptor; the mark loop walks the bitmap. Pointer-free and pointer-only
+  blocks stay fast paths.
+- Frames and roots: pointer locals are registered as a contiguous root area
+  today. Frames get bitmaps instead: a frame's root area holds locals in the
+  same layout as the heap, described by a per-frame descriptor, so `&local`
+  and `&local.field` need no conversion and copies between frames and the
+  heap are one `memcpy`. (Rejected: keeping frame values split and
+  re-laying them out when stored, which is cheaper in the GC but needs a
+  conversion at every boundary and makes `&local.field` awkward.)
+- Backends, the bulk of the work (wide but mechanical, made safe by the
+  differential tests): every load, store, copy and offset computation in
+  `runtime_eval` (`lower.ml`, `Addr`, the value representation), `core_ir`
+  lowering and LLVM `emit.ml` (one-base GEPs; copies become one `memcpy`
+  plus barriers for the pointer words), and the C boundary marshalling in
+  `stag_quote.c` and `stag_jit.c`. Treewalk barely changes.
+- `repr C` with pointers becomes legal.
+
+What gets simpler: `&` works on any place (`addressable`'s restriction goes);
+`mut` parameters become one-pointer references (keep them for convenience
+and exclusivity; step 4b's `Mut_ref` simplifies); fat pointers and the hidden
+offset words of packages are no longer needed (an unsized value is an address
+plus a descriptor); offsets are one word.
+
+Costs: bitmap-driven scanning of mixed blocks and a larger header or a
+descriptor lookup; copies of mixed values need a barrier per pointer word,
+interleaved rather than over one run; under (a), less compact unions.
+
+Size: comparable to section 1 or larger, as it touches the GC and every
+backend's memory access; the typechecker and surface language barely change.
+
+### Fat pointers
+
+- Fat (two-base) pointers to values that mix scalars and pointers, as a
+  lighter alternative to the above.
 
 ## Open questions
 
