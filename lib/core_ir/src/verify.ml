@@ -670,6 +670,9 @@ let check_fn (program : Program.t) (fn : Func.t) : unit Or_error.t =
         check_bounds ~what:ctx ~idx:(Exn_slot.to_int slot) ~len:fn.exn_slots
       in
       check_dst ~ctx ins.dst (Some I32)
+    | Opaque v ->
+      let%bind (_ : Ty.t) = use v in
+      check_dst ~ctx ins.dst None
   in
   let check_target_args ~ctx ~bb_idx target args =
     let target_bb = fn.blocks.(Block_id.to_int target) in

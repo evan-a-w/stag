@@ -52,6 +52,15 @@ type t =
   | Code_erase
   | Clear_dead_region_ptrs
   | Data_stack_contains
+  | Test_start_index
+  | Test_marker
+  | Test_marker_exn
+  | Bench_next_session
+  | Bench_next_run
+  | Bench_ready
+  | Bench_start
+  | Bench_stop
+  | Bench_exn
 [@@deriving sexp_of, compare, equal, hash, enumerate]
 
 let c_name = function
@@ -106,6 +115,15 @@ let c_name = function
   | Code_erase -> "stag_code_erase"
   | Clear_dead_region_ptrs -> "stag_clear_dead_region_ptrs"
   | Data_stack_contains -> "stag_data_stack_contains"
+  | Test_start_index -> "stag_test_start_index"
+  | Test_marker -> "stag_test_marker"
+  | Test_marker_exn -> "stag_test_marker_exn"
+  | Bench_next_session -> "stag_bench_next_session"
+  | Bench_next_run -> "stag_bench_next_run"
+  | Bench_ready -> "stag_bench_ready"
+  | Bench_start -> "stag_bench_start"
+  | Bench_stop -> "stag_bench_stop"
+  | Bench_exn -> "stag_bench_exn"
 ;;
 
 let param_tys : t -> Ty.t list = function
@@ -124,6 +142,7 @@ let param_tys : t -> Ty.t list = function
   | Readdir
   | Getenv
   | Exn_id
+  | Bench_exn
   | Data_stack_contains -> [ Ptr Gc ]
   | String_append
   | String_concat
@@ -141,10 +160,17 @@ let param_tys : t -> Ty.t list = function
   | Read_line
   | Read_all_stdin
   | Argv
+  | Test_start_index
+  | Bench_next_session
+  | Bench_next_run
+  | Bench_ready
+  | Bench_start
+  | Bench_stop
   | Take_pending_exn -> []
   | Alloc_exn_string -> [ I64; Ptr Raw ]
   | Alloc_exn_string_len -> [ I64; Ptr Raw; I64 ]
-  | Match_failure | Reached_error -> [ Ptr Raw ]
+  | Match_failure | Reached_error | Test_marker -> [ Ptr Raw ]
+  | Test_marker_exn -> [ Ptr Raw; Ptr Gc ]
   | Runtime_error -> [ Ptr Raw; Ptr Raw ]
   | Quote_build -> [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64 ]
   | Quote_deserialize -> [ Ptr Gc; I64; Ptr Gc ]
@@ -159,6 +185,9 @@ let ret_ty : t -> Ty.t option = function
   | String_len
   | String_compare
   | Int_of_string
+  | Test_start_index
+  | Bench_next_session
+  | Bench_next_run
   | Exn_id -> Some I64
   | String_equal | String_get | Char_of_code | File_exists | Data_stack_contains
     -> Some I8
@@ -200,6 +229,12 @@ let ret_ty : t -> Ty.t option = function
   | Reached_error
   | Runtime_error
   | Code_erase
+  | Test_marker
+  | Test_marker_exn
+  | Bench_ready
+  | Bench_start
+  | Bench_stop
+  | Bench_exn
   | Clear_dead_region_ptrs -> None
 ;;
 

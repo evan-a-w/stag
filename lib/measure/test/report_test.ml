@@ -88,12 +88,13 @@ let measurement ?(alloc = false) per_iteration_us : Measurement.t =
         ; alloc =
             Option.some_if
               alloc
-              { Alloc.minor_words = 12. *. 12_350.
-              ; promoted_words = 12. *. 2.
-              ; major_words = 0.
-              ; minor_collections = 0.12
-              ; major_collections = 0.
-              }
+              (Alloc.Ocaml
+                 { minor_words = 12. *. 12_350.
+                 ; promoted_words = 12. *. 2.
+                 ; major_words = 0.
+                 ; minor_collections = 0.12
+                 ; major_collections = 0.
+                 })
         })
   }
 ;;
@@ -203,11 +204,11 @@ let entries () : Report.Entry.t list =
       ; samples =
           [ { iterations = 4
             ; time = Time_ns.Span.of_int_ns 10
-            ; alloc = Some Alloc.zero
+            ; alloc = Some (Alloc.Ocaml Alloc.Ocaml.zero)
             }
           ; { iterations = 4
             ; time = Time_ns.Span.of_int_ns 14
-            ; alloc = Some Alloc.zero
+            ; alloc = Some (Alloc.Ocaml Alloc.Ocaml.zero)
             }
           ]
       }
@@ -338,20 +339,23 @@ let%expect_test "machine" =
           (samples
            (((iterations 4) (time 10ns)
              (alloc
-              (((minor_words 0) (promoted_words 0) (major_words 0)
-                (minor_collections 0) (major_collections 0)))))
+              ((Ocaml
+                ((minor_words 0) (promoted_words 0) (major_words 0)
+                 (minor_collections 0) (major_collections 0))))))
             ((iterations 4) (time 14ns)
              (alloc
-              (((minor_words 0) (promoted_words 0) (major_words 0)
-                (minor_collections 0) (major_collections 0)))))))))
+              ((Ocaml
+                ((minor_words 0) (promoted_words 0) (major_words 0)
+                 (minor_collections 0) (major_collections 0))))))))))
         (stats
          ((count 2) (mean ((point 3) (lower 2.5) (upper 3.5))) (median 3)
           (min 2.5) (max 3.5) (stddev 0.70710678118654757) (mad 0.7413) (p90 3.4)
           (p99 3.49)
           (outliers ((low_severe 0) (low_mild 0) (high_mild 0) (high_severe 0)))))
         (alloc
-         (((minor_words 0) (promoted_words 0) (major_words 0)
-           (minor_collections 0) (major_collections 0))))))
+         ((Ocaml
+           ((minor_words 0) (promoted_words 0) (major_words 0)
+            (minor_collections 0) (major_collections 0)))))))
       (change
        (Compared
         ((change ((point 0.5) (lower 0.25) (upper 0.75))) (verdict Regressed)))))

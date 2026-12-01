@@ -133,13 +133,21 @@ let human (config : Config.t) ({ result; change } : Entry.t) =
     ; Option.map alloc ~f:(fun (alloc : Alloc.t) ->
         line
           "alloc"
-          (sprintf
-             "%s minor words, %s major words, %s minor GCs, %s major GCs per \
-              iteration"
-             (count alloc.minor_words)
-             (count alloc.major_words)
-             (count alloc.minor_collections)
-             (count alloc.major_collections)))
+          (match alloc with
+           | Ocaml alloc ->
+             sprintf
+               "%s minor words, %s major words, %s minor GCs, %s major GCs per \
+                iteration"
+               (count alloc.minor_words)
+               (count alloc.major_words)
+               (count alloc.minor_collections)
+               (count alloc.major_collections)
+           | Stag alloc ->
+             sprintf
+               "%s heap words, %s stack words, %s GCs per iteration"
+               (count alloc.heap_words)
+               (count alloc.stack_words)
+               (count alloc.collections)))
     ; Some
         (line
            "samples"
@@ -273,13 +281,21 @@ let json_of_entry ({ result; change } : Entry.t) : Json.t =
           ] )
     ; ( "alloc"
       , Option.value_map alloc ~default:Json.Null ~f:(fun (alloc : Alloc.t) ->
-          Object
-            [ "minor_words", Number alloc.minor_words
-            ; "promoted_words", Number alloc.promoted_words
-            ; "major_words", Number alloc.major_words
-            ; "minor_collections", Number alloc.minor_collections
-            ; "major_collections", Number alloc.major_collections
-            ]) )
+          match alloc with
+          | Ocaml alloc ->
+            Object
+              [ "minor_words", Number alloc.minor_words
+              ; "promoted_words", Number alloc.promoted_words
+              ; "major_words", Number alloc.major_words
+              ; "minor_collections", Number alloc.minor_collections
+              ; "major_collections", Number alloc.major_collections
+              ]
+          | Stag alloc ->
+            Object
+              [ "heap_words", Number alloc.heap_words
+              ; "stack_words", Number alloc.stack_words
+              ; "collections", Number alloc.collections
+              ]) )
     ; ( "change"
       , match change with
         | Not_compared -> Json.Null

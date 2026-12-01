@@ -1125,7 +1125,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
             (Runtime_error.to_error { Runtime_error.loc; kind = Exited code })
       | Ptr_make, [ value ] -> Eval_result.return (Value.Ptr (ref value))
       | Box_make, [ value ] -> Eval_result.return (Value.Box value)
-      | Assume_global, [ value ] -> Eval_result.return value
+      | (Assume_global | Opaque_identity), [ value ] -> Eval_result.return value
       | Transmute, [ _ ] ->
         runtime_error
           ~loc

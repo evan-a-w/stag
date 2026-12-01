@@ -549,6 +549,7 @@ let bench_command ~fake_clock =
        if not
             (Bench_command.run
                ~filters
+               ~mode:Measure.Baseline.Mode.Interpreted
                options
                ~baseline_dir
                ~report:(report files)

@@ -108,13 +108,11 @@ module Timed = struct
     ; alloc : Alloc.t option
     }
 
-  let zero ~alloc =
-    { time = Time_ns.Span.zero; alloc = Option.some_if alloc Alloc.zero }
-  ;;
+  let zero = { time = Time_ns.Span.zero; alloc = None }
 
   let add a b =
     { time = Time_ns.Span.( + ) a.time b.time
-    ; alloc = Option.map2 a.alloc b.alloc ~f:Alloc.add
+    ; alloc = Option.merge a.alloc b.alloc ~f:Alloc.add
     }
   ;;
 
@@ -141,6 +139,10 @@ let timed_batch ?alloc clock (routine : Routine.t) n =
       Timed.measure ?alloc clock (fun () -> repeat n ~f:run)
     in
     { Sample.iterations = n; time; alloc }, Time_ns.Span.zero
+  | Self_timed run ->
+    let%map.Or_error time, counted = run n in
+    let alloc = Option.bind alloc ~f:(fun _ -> counted) in
+    { Sample.iterations = n; time; alloc }, Time_ns.Span.zero
   | Batched { setup; run } ->
     let rec chunks (timed : Timed.t) ~setup_time n =
       if n <= 0
@@ -160,10 +162,7 @@ let timed_batch ?alloc clock (routine : Routine.t) n =
         chunks (Timed.add timed chunk_timed) ~setup_time (n - chunk))
     in
     let%map.Or_error { time; alloc }, setup_time =
-      chunks
-        (Timed.zero ~alloc:(Option.is_some alloc))
-        ~setup_time:Time_ns.Span.zero
-        n
+      chunks Timed.zero ~setup_time:Time_ns.Span.zero n
     in
     { Sample.iterations = n; time; alloc }, setup_time
 ;;

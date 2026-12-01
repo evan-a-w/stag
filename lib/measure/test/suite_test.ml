@@ -61,7 +61,7 @@ let%expect_test "run: in order, filtered, errors do not stop the others, and \
   let first = run [ bench "a" 10; failing; bench "b" 10; bench "ab" 20 ] in
   let baseline =
     Baseline.update
-      Baseline.empty
+      (Baseline.empty ~mode:Interpreted)
       (List.filter_map first ~f:(fun outcome ->
          Result.ok outcome.entry
          |> Option.map ~f:(fun entry -> entry.Report.Entry.result)))

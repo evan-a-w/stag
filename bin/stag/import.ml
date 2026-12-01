@@ -26,3 +26,4 @@ module Pipeline = Stag_build.Pipeline
 module Pipeline_config = Stag_build.Pipeline_config
 module Test_and_correct = Stag_build.Test_and_correct
 module Fs = Stag_build.Fs
+module Measure = Stag_measure

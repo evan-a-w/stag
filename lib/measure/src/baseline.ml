@@ -1,30 +1,58 @@
 open! Import
 
+module Mode = struct
+  type t =
+    | Interpreted
+    | Compiled
+  [@@deriving sexp, equal]
+
+  let to_string t = String.lowercase (Sexp.to_string (sexp_of_t t))
+end
+
 module Serialized = struct
   type t =
     { version : int
+    ; mode : Mode.t [@default Interpreted]
     ; benches : (string * float array) list
     }
   [@@deriving sexp]
 end
 
-type t = float array String.Map.t
+type t =
+  { mode : Mode.t
+  ; benches : float array String.Map.t
+  }
 
-let version = 1
-let sexp_of_t t = Serialized.sexp_of_t { version; benches = Map.to_alist t }
+(* Version 1 had no mode: its benches were all interpreted. *)
+let version = 2
 
-let t_of_sexp sexp =
-  let { Serialized.version = v; benches } = Serialized.t_of_sexp sexp in
-  if v <> version
-  then raise_s [%message "unsupported baseline version" ~version:(v : int)];
-  String.Map.of_alist_exn benches
+let sexp_of_t { mode; benches } =
+  Serialized.sexp_of_t { version; mode; benches = Map.to_alist benches }
 ;;
 
-let empty = String.Map.empty
+let t_of_sexp sexp =
+  let { Serialized.version = v; mode; benches } = Serialized.t_of_sexp sexp in
+  if v < 1 || v > version
+  then raise_s [%message "unsupported baseline version" ~version:(v : int)];
+  { mode; benches = String.Map.of_alist_exn benches }
+;;
+
+let empty ~mode = { mode; benches = String.Map.empty }
+let mode t = t.mode
+let find t name = Map.find t.benches name
 
 let update t results =
-  List.fold results ~init:t ~f:(fun t (result : Bench_result.t) ->
-    Map.set t ~key:result.name ~data:(Bench_result.per_iteration_ns result))
+  { t with
+    benches =
+      List.fold
+        results
+        ~init:t.benches
+        ~f:(fun benches (result : Bench_result.t) ->
+          Map.set
+            benches
+            ~key:result.name
+            ~data:(Bench_result.per_iteration_ns result))
+  }
 ;;
 
 let validate_name name =

@@ -24,17 +24,20 @@ let result name times =
 
 let%expect_test "update and find" =
   let t =
-    Baseline.update Baseline.empty [ result "b" [ 20; 30 ]; result "a" [ 3 ] ]
+    Baseline.update
+      (Baseline.empty ~mode:Interpreted)
+      [ result "b" [ 20; 30 ]; result "a" [ 3 ] ]
   in
   print_s [%sexp (t : Baseline.t)];
-  [%expect {| ((version 1) (benches ((a (1.5)) (b (10 15))))) |}];
+  [%expect
+    {| ((version 2) (mode Interpreted) (benches ((a (1.5)) (b (10 15))))) |}];
   let t = Baseline.update t [ result "b" [ 40 ]; result "c" [ 2; 4; 6 ] ] in
   print_s [%sexp (t : Baseline.t)];
   List.iter [ "a"; "b"; "c"; "d" ] ~f:(fun name ->
-    print_s [%message name ~_:(Map.find t name : float array option)]);
+    print_s [%message name ~_:(Baseline.find t name : float array option)]);
   [%expect
     {|
-    ((version 1) (benches ((a (1.5)) (b (20)) (c (1 2 3)))))
+    ((version 2) (mode Interpreted) (benches ((a (1.5)) (b (20)) (c (1 2 3)))))
     (a ((1.5)))
     (b ((20)))
     (c ((1 2 3)))
@@ -60,7 +63,7 @@ let%expect_test "save and load" =
     print_endline (String.chop_prefix_exn path ~prefix:dir);
     let t =
       Baseline.update
-        Baseline.empty
+        (Baseline.empty ~mode:Interpreted)
         [ result "fib/20" [ 2469; 2481 ]; result "alloc" [ 1; 3 ] ]
     in
     print_s [%sexp (Baseline.save t ~path : unit Or_error.t)];
@@ -81,10 +84,13 @@ let%expect_test "save and load" =
     {|
     /nested/baselines/main.sexp
     (Ok ())
-    ((version 1) (benches ((alloc (0.5 1.5)) (fib/20 (1234.5 1240.5)))))
+    ((version 2) (mode Interpreted)
+     (benches ((alloc (0.5 1.5)) (fib/20 (1234.5 1240.5)))))
     ((round_trips true) (files (main.sexp)))
     (Ok ())
-    (Ok (((version 1) (benches ((alloc (2.5)) (fib/20 (1234.5 1240.5)))))))
+    (Ok
+     (((version 2) (mode Interpreted)
+       (benches ((alloc (2.5)) (fib/20 (1234.5 1240.5)))))))
     |}]
 ;;
 
@@ -107,7 +113,7 @@ let%expect_test "loading a missing or malformed file" =
     load "wrong_shape.sexp" (Some "(benches ())");
     load "bad_time.sexp" (Some "((version 1) (benches ((a (1 x)))))");
     load "duplicate.sexp" (Some "((version 1) (benches ((a (1)) (a (2)))))");
-    load "version.sexp" (Some "((version 2) (benches ()))");
+    load "version.sexp" (Some "((version 3) (benches ()))");
     load "ok.sexp" (Some "((version 1) (benches ((a (1 2.5)))))"));
   [%expect
     {|
@@ -135,8 +141,8 @@ let%expect_test "loading a missing or malformed file" =
      (exn ("Map.of_alist_exn: duplicate key" a)))
     ("malformed baseline"
      $DIR/version.sexp
-     (exn ("unsupported baseline version" (version 2))))
-    (loaded (t (((version 1) (benches ((a (1 2.5))))))))
+     (exn ("unsupported baseline version" (version 3))))
+    (loaded (t (((version 2) (mode Interpreted) (benches ((a (1 2.5))))))))
     |}]
 ;;
 

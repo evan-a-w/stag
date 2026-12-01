@@ -58,6 +58,26 @@ val run
   -> Driver.t
   -> Test_result.t list
 
+(** The tests [run] runs, in order. *)
+val tests : ?files:String.Set.t -> Driver.t -> Typed.Expect_test.t list
+
+(** Collects the output of one test, and checks it as [run] does, for runners
+    that run the test elsewhere (eg. compiled, see [Compiled_test_runner]). *)
+module Recorder : sig
+  type t
+
+  val create : unit -> t
+  val output : t -> string -> unit
+  val expect : t -> string Located.t -> unit
+
+  (** The result of [test], given whether it raised. *)
+  val finish
+    :  t
+    -> Typed.Expect_test.t
+    -> (unit, Error.t) result
+    -> Test_result.t
+end
+
 (** Without leading and trailing blank lines, trailing whitespace on each line
     and the leading whitespace common to all lines (a common prefix, so a tab
     and spaces are different). *)

@@ -49,9 +49,12 @@ module Prog_ctx : sig
     ; prim_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
     ; intrinsic_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
     ; extern_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; expect_points : string Located.t Queue.t option
+    (** With a test harness, the [[%expect]]s lowered, by the index their
+        markers name. *)
     }
 
-  val create : ?freestanding:bool -> Eval_lower.t -> t
+  val create : ?freestanding:bool -> ?expect_points:bool -> Eval_lower.t -> t
   val reserve_static_id : t -> Static_id.t
   val define_static : t -> Static_id.t -> Static_data.Kind.t -> unit
   val add_static : t -> Static_data.Kind.t -> Static_id.t

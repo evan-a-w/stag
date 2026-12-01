@@ -324,7 +324,7 @@ let%expect_test "errors stop the run" =
 
 let%expect_test "allocation counters" =
   let clock = Clock.Fake.create () in
-  let counters = ref Alloc.zero in
+  let counters = ref (Alloc.Ocaml Alloc.Ocaml.zero) in
   let alloc () = !counters in
   let routine =
     Routine.Plain
@@ -333,12 +333,13 @@ let%expect_test "allocation counters" =
         counters
         := Alloc.add
              !counters
-             { minor_words = 3.
-             ; promoted_words = 1.
-             ; major_words = 0.5
-             ; minor_collections = 0.01
-             ; major_collections = 0.
-             };
+             (Ocaml
+                { minor_words = 3.
+                ; promoted_words = 1.
+                ; major_words = 0.5
+                ; minor_collections = 0.01
+                ; major_collections = 0.
+                });
         Ok ())
   in
   let measurement =
@@ -356,14 +357,17 @@ let%expect_test "allocation counters" =
     {|
     (((iterations 500) (time 5us)
       (alloc
-       (((minor_words 1500) (promoted_words 500) (major_words 250)
-         (minor_collections 4.9999999999999094) (major_collections 0)))))
+       ((Ocaml
+         ((minor_words 1500) (promoted_words 500) (major_words 250)
+          (minor_collections 4.9999999999999094) (major_collections 0))))))
      ((iterations 500) (time 5us)
       (alloc
-       (((minor_words 1500) (promoted_words 500) (major_words 250)
-         (minor_collections 4.9999999999998934) (major_collections 0))))))
-    (((minor_words 3) (promoted_words 1) (major_words 0.5)
-      (minor_collections 0.0099999999999998024) (major_collections 0)))
+       ((Ocaml
+         ((minor_words 1500) (promoted_words 500) (major_words 250)
+          (minor_collections 4.9999999999998934) (major_collections 0)))))))
+    ((Ocaml
+      ((minor_words 3) (promoted_words 1) (major_words 0.5)
+       (minor_collections 0.0099999999999998024) (major_collections 0))))
     |}]
 ;;
 
@@ -376,6 +380,10 @@ let%expect_test "Alloc.read" =
     [%message
       ""
         ~length:(List.length list : int)
-        ~at_least_3000_minor_words:(Float.( >= ) diff.minor_words 3000. : bool)];
+        ~at_least_3000_minor_words:
+          ((match diff with
+            | Ocaml diff -> Float.( >= ) diff.minor_words 3000.
+            | Stag _ -> false)
+           : bool)];
   [%expect {| ((length 1000) (at_least_3000_minor_words true)) |}]
 ;;

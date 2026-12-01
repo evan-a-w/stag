@@ -83,80 +83,107 @@ let rec ends_in_match (expr : Typed.Expr.t) =
   | _ -> false
 ;;
 
-let run_test ~limits driver (test : Typed.Expect_test.t) =
-  let interpreter = Driver.interpreter driver in
-  let buffer = Buffer.create 64 in
-  let take_output () =
-    let output = normalize (Buffer.contents buffer) in
-    Buffer.clear buffer;
+module Recorder = struct
+  type t =
+    { buffer : Buffer.t
+    ; in_order : Reached.t Queue.t
+    ; by_loc : Reached.t String.Table.t
+    }
+
+  let create () =
+    { buffer = Buffer.create 64
+    ; in_order = Queue.create ()
+    ; by_loc = String.Table.create ()
+    }
+  ;;
+
+  let output t string = Buffer.add_string t.buffer string
+
+  let take_output t =
+    let output = normalize (Buffer.contents t.buffer) in
+    Buffer.clear t.buffer;
     output
-  in
-  let in_order = Queue.create () in
-  let by_loc = String.Table.create () in
-  let on_expect ({ txt; loc } : string Located.t) =
-    let output = take_output () in
+  ;;
+
+  let expect t ({ txt; loc } : string Located.t) =
+    let output = take_output t in
     let reached =
-      Hashtbl.find_or_add by_loc (Loc.to_string loc) ~default:(fun () ->
+      Hashtbl.find_or_add t.by_loc (Loc.to_string loc) ~default:(fun () ->
         let reached = { Reached.loc; expected = txt; outputs = [] } in
-        Queue.enqueue in_order reached;
+        Queue.enqueue t.in_order reached;
         reached)
     in
     reached.outputs <- output :: reached.outputs
-  in
+  ;;
+
+  let finish t (test : Typed.Expect_test.t) result =
+    let mismatches = Queue.create () in
+    let different_outputs = Queue.create () in
+    Queue.iter t.in_order ~f:(fun { loc; expected; outputs } ->
+      match List.rev outputs |> List.stable_dedup ~compare:String.compare with
+      | [ actual ] ->
+        if not (String.equal actual (normalize expected))
+        then
+          Queue.enqueue
+            mismatches
+            { Mismatch.loc
+            ; expected = Some expected
+            ; actual
+            ; parenthesize = None
+            }
+      | outputs ->
+        Queue.enqueue different_outputs { Different_outputs.loc; outputs });
+    let output_before_error =
+      match result with
+      | Ok () ->
+        let actual = take_output t in
+        if not (String.is_empty actual)
+        then (
+          let stop = test.body.loc.stop in
+          Queue.enqueue
+            mismatches
+            { Mismatch.loc = { test.body.loc with start = stop }
+            ; expected = None
+            ; actual
+            ; parenthesize =
+                Option.some_if (ends_in_match test.body) test.body.loc
+            });
+        ""
+      | Error _ -> take_output t
+    in
+    { Test_result.name = test.name
+    ; mismatches = Queue.to_list mismatches
+    ; different_outputs = Queue.to_list different_outputs
+    ; error = Result.error result
+    ; output_before_error
+    ; generated = test.generated
+    }
+  ;;
+end
+
+let run_test ~limits driver (test : Typed.Expect_test.t) =
+  let interpreter = Driver.interpreter driver in
+  let recorder = Recorder.create () in
   Interpreter.set_limits interpreter limits;
   let result =
-    Interpreter.with_output interpreter (Buffer.add_string buffer) ~f:(fun () ->
-      Interpreter.run_expect_test interpreter test ~on_expect)
+    Interpreter.with_output interpreter (Recorder.output recorder) ~f:(fun () ->
+      Interpreter.run_expect_test
+        interpreter
+        test
+        ~on_expect:(Recorder.expect recorder))
   in
-  let mismatches = Queue.create () in
-  let different_outputs = Queue.create () in
-  Queue.iter in_order ~f:(fun { loc; expected; outputs } ->
-    match List.rev outputs |> List.stable_dedup ~compare:String.compare with
-    | [ actual ] ->
-      if not (String.equal actual (normalize expected))
-      then
-        Queue.enqueue
-          mismatches
-          { Mismatch.loc
-          ; expected = Some expected
-          ; actual
-          ; parenthesize = None
-          }
-    | outputs ->
-      Queue.enqueue different_outputs { Different_outputs.loc; outputs });
-  let output_before_error =
-    match result with
-    | Ok () ->
-      let actual = take_output () in
-      if not (String.is_empty actual)
-      then (
-        let stop = test.body.loc.stop in
-        Queue.enqueue
-          mismatches
-          { Mismatch.loc = { test.body.loc with start = stop }
-          ; expected = None
-          ; actual
-          ; parenthesize =
-              Option.some_if (ends_in_match test.body) test.body.loc
-          });
-      ""
-    | Error _ -> take_output ()
-  in
-  { Test_result.name = test.name
-  ; mismatches = Queue.to_list mismatches
-  ; different_outputs = Queue.to_list different_outputs
-  ; error = Result.error result
-  ; output_before_error
-  ; generated = test.generated
-  }
+  Recorder.finish recorder test result
 ;;
 
-let run ?(limits = Limits.unlimited) ?files driver =
+let tests ?files driver =
   (Driver.checked driver).program.expect_tests
   |> List.filter ~f:(fun (test : Typed.Expect_test.t) ->
     Option.for_all files ~f:(fun files ->
       Set.mem files (Loc.file_name test.name.loc)))
-  |> List.map ~f:(run_test ~limits driver)
+;;
+
+let run ?(limits = Limits.unlimited) ?files driver =
+  tests ?files driver |> List.map ~f:(run_test ~limits driver)
 ;;
 
 (* The indentation of what starts at [offset]: that of its line, deeper if

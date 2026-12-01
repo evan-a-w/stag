@@ -358,6 +358,7 @@ let bench ~limits project options ~filters ~phases =
   let ok =
     Bench_command.run
       ~filters
+      ~mode:Measure.Baseline.Mode.Interpreted
       options
       ~baseline_dir:(Project.root project ^/ bench_dir)
       ~report:(fun diagnostic -> report project [ diagnostic ])

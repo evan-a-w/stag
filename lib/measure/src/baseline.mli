@@ -1,10 +1,23 @@
 open! Import
 
-(** The per-iteration times of the samples of benches, by name, saved to compare
-    later runs with. *)
-type t = float array String.Map.t [@@deriving sexp]
+(** How benches were run: only runs of the same mode can be compared. *)
+module Mode : sig
+  type t =
+    | Interpreted
+    | Compiled
+  [@@deriving sexp, equal]
 
-val empty : t
+  (** [interpreted] or [compiled]. *)
+  val to_string : t -> string
+end
+
+(** The per-iteration times of the samples of benches, by name, saved to compare
+    later runs with, and the mode of the runs that made them. *)
+type t [@@deriving sexp]
+
+val empty : mode:Mode.t -> t
+val mode : t -> Mode.t
+val find : t -> string -> float array option
 
 (** [t] with the times of [results], replacing those of the same names. *)
 val update : t -> Bench_result.t list -> t

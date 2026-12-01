@@ -327,6 +327,12 @@ void *stag_gc_alloc(uint64_t header);
 void stag_gc_collect(void);
 const char *stag_gc_check_invariants(void);
 stag_gc_stats_t stag_gc_stats(void);
+
+/* Heap words, data stack words allocated and collections, since start-up. */
+void stag_alloc_counters(int64_t *out);
+
+/* Prints [Uncaught exception ...] and a newline to the [FILE *] [out]. */
+void stag_fprint_uncaught_exn(void *out, void *exn_block);
 void *stag_heap_block_start(const void *addr);
 bool stag_heap_owns(const void *addr);
 

@@ -33,6 +33,9 @@ let%expect_test "the prelude's signature" =
     exception Sys_error of string
     val raise : exn -> 'a
     val exit : int -> 'a
+    module Sys : sig
+      val opaque_identity : 'a -> 'a
+    end
     module Unsafe : sig
       val assume_global : 'a @ local -> 'a
       val transmute : 'a -> 'b

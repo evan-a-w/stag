@@ -63,7 +63,7 @@ let run
         match baseline with
         | None -> Not_compared
         | Some baseline ->
-          (match Map.find baseline name with
+          (match Baseline.find baseline name with
            | None -> Not_in_baseline
            | Some baseline ->
              Compared
