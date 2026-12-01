@@ -494,101 +494,57 @@ yield e                 (* e : y; evaluates to the next resume's a *)
 
 ## 4. Running generated code at run time
 
-### Background
+`Stag.Code.run` works in compiled binaries built with `-runtime-codegen`, by
+compiling the code with `clang -shared` and `dlopen` (`lib/jit`). What
+remains:
 
-Quotes are compiled: a compiled program builds code values (`Quote_build`,
-`c_runtime/stag_quote.c`) and can `Stag.Code.erase` them. But no level can
-*run* code. Code is only ever spliced, and splices outside quotes only run at
-compile time. Run-time code generation needs:
-
-- an operation to run code;
-- something in the compiled binary that can execute it.
-
-### `Stag.Code.run`
-
-```ocaml
-Stag.Code.run : <'a>{} -> 'a       (* closed code only: an empty context *)
-```
-
-- **Closed code only:** its free variables are all bound inside it. Toplevels
-  of the program are referenced by refs, as `erase` already gives them.
-- **Modes:** a run value is `nonportable` and as global as anything it
-  makes. The result needs no lifting.
-- **Compile time:** `run` in a toplevel splice runs the code at compile
-  time. It's equivalent to splicing it into a `let`, but useful for
-  generators.
-- **Interpreters:** in Treewalk and Runtime_eval, `run` checks and
-  evaluates the code in the program's environment. This is little more than
-  a splice.
-
-### Executing it in a compiled binary
-
-Two engines, behind the same `run`, so a program can use either or both
-(interpret first, compile hot code later).
-
-**A. Embedded interpreter.** Link Runtime_eval (OCaml) into the binary.
-
-- **Shared memory:** Runtime_eval already evaluates over the real C
-  runtime's memory (`lib/runtime` links `c_runtime/stag_rt`: the same arenas,
-  data stack, shadow stack and GC). So interpreted and compiled code can share
-  values by pointer, with no marshalling.
-- **Linking:** the OCaml runtime and the stag libraries go into the binary,
-  started from the C `main`, or lazily on the first `run`. This needs the C
-  runtime: `--runtime=stag` has its own state, which Runtime_eval doesn't
-  know, unless Runtime_eval is taught to work over it.
-- **The program's definitions:** run code refers to toplevels by ref. The
-  binary embeds the program's checked, monomorphisable IR (serialised), so
-  the interpreter can resolve refs and instantiate polymorphic toplevels at
-  new types.
-- **Toplevel identity:** a ref to a toplevel *value* must resolve to the
-  host binary's own instance, not a re-evaluation. This matters for mutable
-  globals and for computed constants with allocation identity. So the binary
-  exports a table from refs to the addresses of its toplevels' storage, and
-  the interpreter reads and writes there.
-- **Calls between interpreted and compiled code:**
-  - Interpreted code calling a compiled function at an instance the binary
-    has goes through its C-ABI entry point, generalising how Runtime_eval
-    calls C (`c_call.ml`, ctypes).
-  - At an instance the binary lacks, the interpreter runs its own copy.
-  - Compiled code calling an interpreted closure needs a trampoline closure
-    whose code pointer enters the interpreter. Closures from `run` are
-    exactly these.
-- **GC roots:** the interpreter's roots (`root_table.ml`) and the compiled
-  code's shadow stack are both visible to the one collector.
-- **Cost:** binary size (the OCaml runtime and the compiler libraries) and
-  start-up. It is opt-in per program, e.g. a `(runtime_codegen)` stanza
-  field, or automatic when `Stag.Code.run` is reachable.
-
-**B. Embedded compiler (JIT).** Compile the code to machine code in the
-process and call it.
-
-- **The pipeline** is the existing one from Typed onwards: monomorphise,
-  closure conversion, Core IR, LLVM IR. It runs in the process, so it needs
-  A's embedded program IR and the toplevel table.
-- **Generating machine code:**
-  - *Simple:* write `.ll`, run `clang -shared`, `dlopen` it. This needs clang
-    at run time and costs about 100 ms per compilation. A good first step,
-    and enough for code generated once at start-up.
-  - *Proper:* LLVM's ORC JIT through its C API, in process.
-- **Symbols:** generated code calls the host's toplevels and runtime
-  functions. The binary exports them (`-rdynamic`, or the table above),
-  and the JIT module links against them. Instances the host lacks are
-  compiled into the JIT module.
-- **Captures:** values a run quote captures (`Quote_capture`) become
-  arguments of the generated entry point, not static data.
-- **Lifetime:** JIT'd code is never freed at first. Freeing it later needs
-  the GC to know when no closure points at it.
-
-### Steps
-
-1. `Stag.Code.run` in the typechecker, Treewalk and Runtime_eval.
-   Expect tests of run code, generated code calling toplevels, and run at
-   compile time.
-2. The serialised program IR and the toplevel table in compiled binaries.
-3. A: linking Runtime_eval into the binary, shared memory and roots, calls
-   in both directions. Differential tests: the same run-using program
-   interpreted and compiled.
-4. B via clang and `dlopen`, then ORC.
+- **ORC:** LLVM's ORC JIT through its C API, in process, instead of writing
+  `.ll` and running clang (about 100 ms per new piece of code, and clang at
+  run time).
+- **Lifetime:** compiled code is never freed. Freeing it needs the GC to know
+  when no closure points at it.
+- **macOS:** the tests are not gated on Linux, but have not been run on
+  macOS yet.
+- **Untested in stag-build:** `(runtime_codegen)` together with
+  `(compile_time_c_calls)` (the embedded description carries it), and with a
+  stdlib-checkout prelude.
+- **Captures:** code capturing a polymorphic local (`Generic_fn`,
+  `Generic_value`), a persistent value or a cell is rejected at compile time;
+  supporting them means re-instantiating them (and their own captures) in the
+  session.
+- **Per-call overhead:** about 0.55 ms per `run` even when the module is
+  reused (3000 runs: 1.75 s). The static-ref map is now built once per
+  session; still to do: pass the program and lib only at init rather than
+  copying them each call, and key the cache without decoding and
+  re-serialising the expression.
+- **Docs:** note that a capture/code cycle leaks, that the binary re-runs the
+  program's compile-time code (including allowed compile-time C calls) on its
+  first `run`, and that `-runtime-codegen` loses internal-linkage
+  optimisations.
+- **Tests still wanted:** a GC-stress run (allocating heavily, capturing many
+  pointers), a module reusing functions/globals first lowered by an earlier
+  module, `-runtime stag` on the capture cases, and the digest-mismatch error
+  (no deterministic trigger found yet).
+- **Engine A, an embedded interpreter** (Runtime_eval linked into the binary),
+  to run code once without compiling it, and compile only hot code. Findings:
+  - Runtime_eval already evaluates over the C runtime's memory, so values can
+    be shared by pointer; `--runtime=stag` has its own state, which it would
+    have to learn.
+  - A dune `(modes shared_object)` executable over `stag_runtime_eval` builds
+    an `.so` (about 50 MB) which a C `main` can `caml_startup`; `(modes
+    object)` fails (it wants static `libffi` and `libpthread`).
+  - Interpreted code calls compiled functions through their C-ABI entry
+    points (generalising `c_call.ml`), and runs its own copy of instances the
+    binary lacks. Compiled code calling an interpreted closure needs a
+    trampoline per calling-convention class (`Core_ir.Calling_conv`), and
+    Runtime_eval must allocate closures in the compiled format, use the
+    binary's exception tags (not its own interned ones) and convert or reject
+    handles that cross. Exceptions cross by `setjmp`/`longjmp` one way and
+    OCaml exceptions the other.
+  - `Rt`'s custom handle finalizer must not mix with C quote handles on one
+    `stag_rt_t`: the C runtime must dispatch by handle kind first.
+  - The embedding, symbol export, toplevel identity (lazy `init_fn`s) and
+    captures of engine B carry over.
 
 ## Open questions
 
@@ -601,5 +557,3 @@ process and call it.
   pointers.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
-- Run-time codegen: which engine first (embedded interpreter or clang and
-  `dlopen`), and how a program opts in.

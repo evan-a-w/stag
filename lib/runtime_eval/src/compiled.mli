@@ -186,6 +186,15 @@ module Array_info : sig
   [@@deriving sexp_of]
 end
 
+(** What an intrinsic needs of the types it is applied at. *)
+module Intrinsic_info : sig
+  type t =
+    | Array of Array_info.t
+    | Run of { result_ty : Mono_type.Mono_ty.t }
+    (** The concrete type the code is run at. *)
+  [@@deriving sexp_of]
+end
+
 module Pattern : sig
   module Variant_remap : sig
     type t =
@@ -318,7 +327,7 @@ module Expr : sig
         { intrinsic : Intrinsic.t
         ; args : t array
         ; arg_slots : Slot.t array
-        ; array_info : Array_info.t option
+        ; intrinsic_info : Intrinsic_info.t option
         ; placement : Placement.t
         ; loc : Loc.t
         }
@@ -326,7 +335,7 @@ module Expr : sig
         { intrinsic : Intrinsic.t
         ; args : t array
         ; arg_slots : Slot.t array
-        ; array_info : Array_info.t option
+        ; intrinsic_info : Intrinsic_info.t option
         ; param_layouts : Layout.t array
         ; result_layout : Layout.t
         ; placement : Placement.t
@@ -334,10 +343,11 @@ module Expr : sig
         }
     | Intrinsic_val of
         { intrinsic : Intrinsic.t
-        ; array_info : Array_info.t option
+        ; intrinsic_info : Intrinsic_info.t option
         ; param_layouts : Layout.t array
         ; result_layout : Layout.t
         ; placement : Placement.t
+        ; loc : Loc.t
         }
     | External_call of
         { symbol : string

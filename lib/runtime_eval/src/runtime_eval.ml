@@ -245,6 +245,9 @@ type t =
   ; default_global_ids : Compiled.Global_id.t Typed.Ident.Table.t
   ; global_slots : Global_entry.t Compiled.Global_id.Table.t
   ; mutable persistent_roots : Root_table.Id.t list
+  ; running_embedded : Typed.Ident_info.t Typed.Ident.Table.t
+  ; mutable check_code :
+      (Run_code.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t) option
   ; pending_exn : Rt.Global.t
   ; expr_unit_cache : Expr_cache_entry.t list Expr_cache_key.Table.t
   ; tail_scratch : Tail_scratch.t
@@ -268,6 +271,8 @@ let create_with_config ?gc_config ~stamps () =
   ; default_global_ids = Typed.Ident.Table.create ()
   ; global_slots = Compiled.Global_id.Table.create ()
   ; persistent_roots = []
+  ; running_embedded = Typed.Ident.Table.create ()
+  ; check_code = None
   ; pending_exn
   ; expr_unit_cache = Expr_cache_key.Table.create ()
   ; tail_scratch = Tail_scratch.create ()
@@ -302,6 +307,7 @@ let with_output t output ~f =
 ;;
 
 let set_limits t limits = Budget.set_limits t.budget limits
+let set_check_code t check = t.check_code <- Some check
 
 let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info;
@@ -332,10 +338,21 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
 ;;
 
 let global_info t ~ident =
-  if Hash_set.mem t.known_toplevels ident
-     || Option.is_some (Lower.persistent_entry t.lower ident)
-  then Hashtbl.find t.ident_info ident
-  else None
+  match Hashtbl.find t.running_embedded ident with
+  | Some _ as info -> info
+  | None ->
+    if Hash_set.mem t.known_toplevels ident
+       || Option.is_some (Lower.persistent_entry t.lower ident)
+    then Hashtbl.find t.ident_info ident
+    else None
+;;
+
+let rec has_quote (expr : Typed.Expr.t) =
+  match expr.desc with
+  | Quote _ -> true
+  | _ ->
+    Typed.Expr.fold_children expr ~init:false ~f:(fun found _ child ->
+      found || has_quote child)
 ;;
 
 let[@inline] slot_s frame_s (slot : Slot.t) =
@@ -1177,7 +1194,8 @@ let rec eval_expr
       ~src_p:(slot_p frame.frame_p value_slot)
       ~dst:blk;
     Done
-  | Intrinsic_call { intrinsic; args; arg_slots; array_info; placement; loc } ->
+  | Intrinsic_call
+      { intrinsic; args; arg_slots; intrinsic_info; placement; loc } ->
     eval_args_into_slots t frame args arg_slots;
     let rt = Runtime_state.rt t.state in
     let has_ds_ptr =
@@ -1206,6 +1224,7 @@ let rec eval_expr
          ~runtime_types:(Lower.runtime_types t.lower)
          ~is_compile_time:(Phase.is_compile_time t.phase)
          ~reflect:(Phase.reflect t.phase)
+         ~run_code:(run_code t)
          ~raise_stag_exn:(raise_stag_exn t)
          ~raise_prim_exn:(raise_prim_exn t ~loc)
          ~resolve_box_placement:(fun ~has_ds_ptr ->
@@ -1215,7 +1234,7 @@ let rec eval_expr
              ~tail
              ~has_ds_ptr)
          ~array_placement
-         ~array_info
+         ~intrinsic_info
          ~loc
          intrinsic
          ~args:arg_addrs
@@ -1228,7 +1247,7 @@ let rec eval_expr
       { intrinsic
       ; args
       ; arg_slots
-      ; array_info
+      ; intrinsic_info
       ; param_layouts = _
       ; result_layout = _
       ; placement
@@ -1249,7 +1268,7 @@ let rec eval_expr
       Runtime_objects.Partial_table.intern_intrinsic
         (Runtime_state.partial_table t.state)
         ~intrinsic
-        ~array_info
+        ~intrinsic_info
         ~arg_layouts
     in
     let blk =
@@ -1271,16 +1290,17 @@ let rec eval_expr
     Done
   | Intrinsic_val
       { intrinsic
-      ; array_info
+      ; intrinsic_info
       ; param_layouts = _
       ; result_layout = _
       ; placement = _
+      ; loc = _
       } ->
     let handle =
       Runtime_state.alloc_handle
         t.state
         Runtime_objects.Callable.handle_kind
-        (Intrinsic { intrinsic; array_info })
+        (Intrinsic { intrinsic; intrinsic_info })
     in
     Memory.store_addr dst_p handle;
     Done
@@ -2120,6 +2140,7 @@ and call_indirect
               ~runtime_types:(Lower.runtime_types t.lower)
               ~is_compile_time:(Phase.is_compile_time t.phase)
               ~reflect:(Phase.reflect t.phase)
+              ~run_code:(run_code t)
               ~raise_stag_exn:(raise_stag_exn t)
               ~raise_prim_exn:(raise_prim_exn t ~loc)
               ~resolve_box_placement:(fun ~has_ds_ptr ->
@@ -2129,7 +2150,7 @@ and call_indirect
                   ~tail
                   ~has_ds_ptr)
               ~array_placement
-              ~array_info:prev_desc.array_info
+              ~intrinsic_info:prev_desc.intrinsic_info
               ~loc
               prev_desc.intrinsic
               ~args
@@ -2164,7 +2185,7 @@ and call_indirect
             Runtime_objects.Partial_table.intern_intrinsic
               (Runtime_state.partial_table t.state)
               ~intrinsic:prev_desc.intrinsic
-              ~array_info:prev_desc.array_info
+              ~intrinsic_info:prev_desc.intrinsic_info
               ~arg_layouts
           in
           let blk =
@@ -2247,7 +2268,7 @@ and call_indirect
          with
          | Ok () -> Done
          | Error err -> raise (Eval_failed err))
-     | Some (Intrinsic { intrinsic; array_info }) ->
+     | Some (Intrinsic { intrinsic; intrinsic_info }) ->
        if 1 < Intrinsic.arity intrinsic
        then (
          let rt = Runtime_state.rt t.state in
@@ -2264,7 +2285,7 @@ and call_indirect
            Runtime_objects.Partial_table.intern_intrinsic
              (Runtime_state.partial_table t.state)
              ~intrinsic
-             ~array_info
+             ~intrinsic_info
              ~arg_layouts:[| arg_slot.layout |]
          in
          let blk =
@@ -2296,6 +2317,7 @@ and call_indirect
              ~runtime_types:(Lower.runtime_types t.lower)
              ~is_compile_time:(Phase.is_compile_time t.phase)
              ~reflect:(Phase.reflect t.phase)
+             ~run_code:(run_code t)
              ~raise_stag_exn:(raise_stag_exn t)
              ~raise_prim_exn:(raise_prim_exn t ~loc)
              ~resolve_box_placement:(fun ~has_ds_ptr ->
@@ -2305,7 +2327,7 @@ and call_indirect
                  ~tail
                  ~has_ds_ptr)
              ~array_placement:Heap
-             ~array_info
+             ~intrinsic_info
              ~loc
              intrinsic
              ~args
@@ -2539,6 +2561,95 @@ and eval_in_fresh_frame
       in
       ignore (eval_expr t frame body ~tail:false ~dst_s ~dst_p : Step_result.t))
 
+(* Runs [code] at [result_ty], checked anew at it. Its embedded values are
+   locals of the frame it runs in, but polymorphic ones become persistent
+   entries, as a splice's do. *)
+and run_code
+  t
+  ({ expr; persistent; level } : Runtime_objects.Code.t)
+  ~result_ty
+  ~dst_s
+  ~dst_p
+  =
+  let%bind check_code =
+    match t.check_code with
+    | Some check_code -> Ok check_code
+    | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
+  in
+  let embedded =
+    Map.filter_map persistent ~f:(function
+      | Runtime_objects.Persistent_entry.Value snap -> Some snap
+      | Poly_fn _ | Poly_value _ -> None)
+  in
+  Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
+    match entry with
+    | Value _ -> ()
+    | Poly_fn _ | Poly_value _ ->
+      if Option.is_none (Lower.persistent_entry t.lower ident)
+      then (
+        root_persistent_entry t entry;
+        Lower.add_persistent t.lower ~ident ~entry));
+  let binders = Queue.create () in
+  let%map unit =
+    Exn.protect
+      ~f:(fun () ->
+        Map.iteri embedded ~f:(fun ~key:ident ~data:snap ->
+          let level =
+            Hashtbl.find t.ident_info ident
+            |> Option.value_map
+                 ~default:0
+                 ~f:(fun (info : Typed.Ident_info.t) -> info.level)
+          in
+          Hashtbl.set
+            t.running_embedded
+            ~key:ident
+            ~data:{ Typed.Ident_info.ty = snap.ty; level });
+        let%bind expr =
+          Quote_eval.instantiate
+            ~stamps:t.stamps
+            ~budget:t.budget
+            ~find_ident_info:(fun ident -> Hashtbl.find_exn t.ident_info ident)
+            ~add_ident_info:(fun ~ident ~info ->
+              Queue.enqueue binders ident;
+              add_ident_info t ~ident ~info)
+            expr
+            ~entry:(fun _ -> None)
+        in
+        let%bind expr =
+          check_code (Typed expr) ~ty:result_ty ~level:(level - 1)
+        in
+        (* Code built while it runs instantiates the binders of its quotes. *)
+        if has_quote expr then Queue.clear binders;
+        Lower.compile_expr
+          t.lower
+          ~level
+          ~bindings:
+            (Map.to_alist embedded
+             |> List.map
+                  ~f:(fun (ident, (snap : Runtime_objects.Value_snapshot.t)) ->
+                    ident, snap.ty))
+          expr)
+      ~finally:(fun () ->
+        Map.iter_keys embedded ~f:(Hashtbl.remove t.running_embedded);
+        Queue.iter binders ~f:(fun ident ->
+          Hashtbl.remove t.ident_info ident;
+          Lower.remove_ident_info t.lower ident))
+  in
+  let snaps = Map.data embedded in
+  eval_in_fresh_frame
+    t
+    ~frame_layout:unit.frame
+    ~init_frame:(fun ~frame_s ~frame_p ->
+      List.iteri snaps ~f:(fun i snap ->
+        let _, slot = unit.bindings.(i) in
+        Runtime_objects.Value_snapshot.write_to_memory
+          snap
+          ~dst_s:(slot_s frame_s slot)
+          ~dst_p:(slot_p frame_p slot)))
+    ~body:unit.body
+    ~dst_s
+    ~dst_p
+
 and force_global t gid : unit Or_error.t =
   let entry = global_entry t gid in
   match entry.state with
@@ -2716,13 +2827,10 @@ let splice t ~code ~level ~entry ~reflect =
                 code_addr
             with
             | None -> Or_error.error_s [%message "Spliced a non-code value"]
-            | Some { expr = code_expr; persistent } ->
-              if not (Map.is_empty persistent)
-              then (
-                Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->
-                  root_persistent_entry t p_entry;
-                  Lower.add_persistent t.lower ~ident ~entry:p_entry);
-                Hashtbl.clear t.expr_unit_cache);
+            | Some { expr = code_expr; persistent; level = _ } ->
+              Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->
+                root_persistent_entry t p_entry;
+                Lower.add_persistent t.lower ~ident ~entry:p_entry);
               Ok code_expr)
       in
       Quote_eval.instantiate
@@ -2839,4 +2947,18 @@ let find t ~ident =
            snap)
     | Some (Poly_fn _ | Poly_value _) | None ->
       Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
+;;
+
+let check_run_code t code ~ty ~level =
+  match t.check_code with
+  | Some check_code -> check_code code ~ty ~level
+  | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
+;;
+
+let add_embedded t ~name ~ty =
+  let ident = Typed.Ident.fresh t.stamps name in
+  let info = { Typed.Ident_info.ty; level = 0 } in
+  add_ident_info t ~ident ~info;
+  Hashtbl.set t.running_embedded ~key:ident ~data:info;
+  ident
 ;;

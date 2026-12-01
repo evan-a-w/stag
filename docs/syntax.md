@@ -1230,6 +1230,40 @@ prelude's declaration whose root module the program shadows has no syntax and
 is printed `<prelude.Core.Sexp.Atom>`. Generated code may write root paths
 itself too, as names: `Stag.Expr.var ".raise"`, `Stag.Path.Name ".A.M.x"`.
 
+### Running code
+
+```ocaml
+Stag.Code.run : <'a>{} -> 'a
+```
+
+`run c` evaluates closed code (an empty context: its free variables are all
+bound inside it) and returns its value. The code's references to toplevels
+are to the running program's own: a mutable global the code assigns is the
+program's. Values the code embeds are those it was built with. The code is
+inferred anew at the type `run` is used at, as a toplevel splice's code is, so
+polymorphic code runs at each type it is used at, and each piece of code
+spliced into it at its own instance. Exceptions the code raises escape `run`. In a
+toplevel splice, `run` runs at compile time, as the splice does. The result
+is `nonportable`.
+
+```ocaml
+let power n x =
+  match Int.equal n 0 with
+  | true -> .< 1 >.
+  | false -> .< Int.mul .~x .~(power (Int.sub n 1) x) >.
+let cube = Stag.Code.run .< fun y -> .~(power 3 .< y >.) >.   (* y * (y * (y * 1)) *)
+```
+
+The interpreters run code. A compiled program runs it only if built with
+`stag compile -runtime-codegen` (or stag-build's `(runtime_codegen)` field;
+otherwise compiling one that uses `run` is an error): the binary checks the
+code against its embedded program, compiles it with `clang` (which must be on
+`PATH` at run time; about 100 ms per new piece of code: running the same
+code again at the same `run` reuses it) and loads it, so the code calls
+the binary's own functions and reads and writes its globals. Compiled code is
+never freed. The compiler is a shared library, `stag_jit_runner.so`, found
+through `$STAG_JIT_LIB` or next to the `stag` that built the binary.
+
 ## Files
 
 Files are modules, as in OCaml: `foo_bar.stag` is the module `Foo_bar`,

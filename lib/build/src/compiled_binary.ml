@@ -79,11 +79,12 @@ let rec mkdir_p dir =
     | Core_unix.Unix_error (EEXIST, _, _) -> ())
 ;;
 
-let lower driver harness =
+let lower ?runtime_codegen driver harness =
   let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
   Core_ir.Lower.with_harness
     (Runtime_eval.lower rt)
     ~state:(Runtime_eval.runtime_state rt)
+    ?runtime_codegen
     ~toplevels:(Driver.eval_order driver)
     harness
 ;;
@@ -91,15 +92,38 @@ let lower driver harness =
 let build
   ({ runtime; opt_level } as options : Options.t)
   ~cache_dir
+  ?program_source
   driver
   harness
   =
-  let%bind.Or_error program, expect_points = lower driver harness in
+  let%bind.Or_error runtime_codegen =
+    match program_source with
+    | None -> Ok None
+    | Some program_source ->
+      let%bind.Or_error program_source in
+      let%map.Or_error lib = Stag_jit.Jit_lib.find () in
+      Some
+        { Core_ir.Runtime_codegen.program =
+            Stag_jit.Program_source.to_string
+              (Stag_jit.Program_source.with_harness program_source harness)
+        ; lib
+        }
+  in
+  let%bind.Or_error program, expect_points =
+    lower
+      ?runtime_codegen
+      driver
+      (Stag_jit.Program_source.Harness.lower harness driver)
+  in
   let%bind.Or_error () =
     Core_ir.Verify.check_program program
     |> Or_error.tag ~tag:"Internal error: the compiled program is malformed"
   in
-  let%bind.Or_error ir = Llvm.Compile.emit_llvm_ir program in
+  let%bind.Or_error ir =
+    Llvm.Compile.emit_llvm_ir
+      ~runtime_codegen:(Option.is_some runtime_codegen)
+      program
+  in
   let rt_archive = Runtime.rt_archive runtime in
   let%bind.Or_error toolchain = Llvm.Compile.exe_toolchain_key ~opt_level in
   let digest =
@@ -128,7 +152,12 @@ let build
       in
       let built =
         let%bind.Or_error () =
-          Llvm.Compile.ir_to_exe ~opt_level ?rt_archive ir ~output:tmp
+          Llvm.Compile.ir_to_exe
+            ~opt_level
+            ~runtime_codegen:(Option.is_some runtime_codegen)
+            ?rt_archive
+            ir
+            ~output:tmp
         in
         Or_error.try_with (fun () ->
           Core_unix.chmod tmp ~perm:0o755;

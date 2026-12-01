@@ -120,6 +120,7 @@ let linkage_prefix = function
   | Linkage.External -> ""
   | Internal -> "internal "
   | Private -> "private "
+  | Extern_decl -> "external "
 ;;
 
 let binop_to_string = function
@@ -554,9 +555,10 @@ let finish t =
   Queue.iter t.globals ~f:(fun g ->
     let kind = if g.constant then "constant" else "global" in
     let init =
-      match g.init with
-      | Some c -> sprintf "%s %s" c.ty c.repr
-      | None -> sprintf "%s zeroinitializer" g.ty
+      match g.linkage, g.init with
+      | Extern_decl, _ -> g.ty
+      | _, Some c -> sprintf "%s %s" c.ty c.repr
+      | _, None -> sprintf "%s zeroinitializer" g.ty
     in
     bprintf
       buf

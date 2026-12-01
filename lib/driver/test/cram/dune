@@ -9,13 +9,15 @@
   build_inline
   build_errors
   build_limits
+  build_runtime_codegen
   test_compiled
   bench_compiled)
  (deps
   %{bin:stag-build}
   %{bin:stag}
   (source_tree ../../../../examples)
-  (source_tree ../../../../bench)))
+  (source_tree ../../../../bench)
+  ../../../jit/runner/stag_jit_runner.so))
 
 (cram
  (applies_to stdlib)

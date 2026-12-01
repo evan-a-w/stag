@@ -140,6 +140,7 @@ let run_exe ?(argv = []) exe =
 
 let compile_and_run_program
   ?(opt_level = Llvm.Opt_level.O2)
+  ?runtime_codegen
   ?rt_archive
   ?extra_objects
   ?argv
@@ -151,6 +152,7 @@ let compile_and_run_program
     Or_error.ok_exn
       (Llvm.Compile.compile_to_exe
          ~opt_level
+         ?runtime_codegen
          ?rt_archive
          ?extra_objects
          program

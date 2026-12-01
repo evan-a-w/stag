@@ -16,6 +16,7 @@ type t
     [fake_clock], the binary's clock is fake, moving by it at each read. *)
 val create
   :  ?files:String.Set.t
+  -> ?program_source:Stag_jit.Program_source.t Or_error.t
   -> Compiled_binary.Options.t
   -> cache_dir:string
   -> fake_clock:Time_ns.Span.t option

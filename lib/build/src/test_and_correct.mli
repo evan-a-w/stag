@@ -56,6 +56,7 @@ end
 val run
   :  ?mode:Mode.t
   -> cache_dir:string
+  -> ?program_source:Stag_jit.Program_source.t Or_error.t
   -> limits:Limits.t
   -> report:(Diagnostic.t -> unit)
   -> write:

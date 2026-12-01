@@ -52,3 +52,10 @@ val check
   -> ( Pipeline_config.Loaded_prelude.t * Pipeline.Checked.t
        , Diagnostic.t )
        Result.t
+
+(** With [(runtime_codegen)], the sources of [target]'s program for
+    [Compiled_binary.build]. *)
+val program_source
+  :  Project.t
+  -> Project.Target.t
+  -> Stag_jit.Program_source.t Or_error.t option

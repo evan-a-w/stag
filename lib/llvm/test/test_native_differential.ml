@@ -3,6 +3,7 @@ open Test_helpers
 
 let tests_dir = "../../../tests"
 let bench_dir = "../../../bench/programs"
+let jit_lib = "../../jit/runner/stag_jit_runner.so"
 
 let corpus_limits =
   { Limits.fuel = Some 100_000_000
@@ -18,12 +19,19 @@ let sorted_stag_files dir =
   |> List.sort ~compare:String.compare
 ;;
 
-let compile_and_run_both_programs ?(opt_level = Llvm.Opt_level.O2) ?argv program
+let compile_and_run_both_programs
+  ?(opt_level = Llvm.Opt_level.O2)
+  ?runtime_codegen
+  ?argv
+  program
   =
-  let c_res = compile_and_run_program ~opt_level ?argv program in
+  let c_res =
+    compile_and_run_program ~opt_level ?runtime_codegen ?argv program
+  in
   let stag_res =
     compile_and_run_program
       ~opt_level
+      ?runtime_codegen
       ~rt_archive:Stag_runtime_archive.content
       ?argv
       program
@@ -46,6 +54,20 @@ let diff_file ~expect_only ~dir filename =
   let full_path = Filename.concat dir filename in
   let source_file =
     { Source_file.path = filename; contents = In_channel.read_all full_path }
+  in
+  let runtime_codegen =
+    if String.is_substring source_file.contents ~substring:"Code.run"
+    then (
+      let source =
+        Stag_jit.Program_source.create ~expect_tests:true [ source_file ]
+      in
+      Some
+        ( source
+        , { Core_ir.Runtime_codegen.program =
+              Stag_jit.Program_source.to_string source
+          ; lib = Filename_unix.realpath jit_lib
+          } ))
+    else None
   in
   (* 1. Run Treewalk reference *)
   let tw_out = Buffer.create 256 in
@@ -90,14 +112,19 @@ let diff_file ~expect_only ~dir filename =
           if expect_only then [] else Driver.eval_order rt_driver
         in
         let expect_exprs =
-          List.mapi checked.program.expect_tests ~f:(fun i t ->
-            sprintf "expect_%d" i, t.body)
+          match runtime_codegen with
+          | Some (source, _) ->
+            Stag_jit.Program_source.extra_exprs source rt_driver
+          | None ->
+            List.mapi checked.program.expect_tests ~f:(fun i t ->
+              sprintf "expect_%d" i, t.body)
         in
         Core_ir.Lower.of_lower
           (Runtime_eval.lower rt)
           ~state:(Runtime_eval.runtime_state rt)
           ~toplevels
           ~extra_exprs:expect_exprs
+          ?runtime_codegen:(Option.map runtime_codegen ~f:snd)
           ())
   in
   let prog =
@@ -107,7 +134,12 @@ let diff_file ~expect_only ~dir filename =
     | Ok prog -> prog
   in
   Or_error.ok_exn (Core_ir.Verify.check_program prog);
-  let res = compile_and_run_both_programs ~opt_level:O2 prog in
+  let res =
+    compile_and_run_both_programs
+      ~opt_level:O2
+      ~runtime_codegen:(Option.is_some runtime_codegen)
+      prog
+  in
   if res.exit_code <> 0 || not (String.is_empty res.stderr)
   then
     raise_s
@@ -175,7 +207,7 @@ let%expect_test "native differential parity: all tests/*.stag" =
     ("tests/*.stag native parity"
      (results
       ((arrays.stag (Matched (9 501))) (basics.stag (Matched (12 223)))
-       (core_basics.stag (Matched (5 941)))
+       (code_run.stag (Matched (13 122))) (core_basics.stag (Matched (5 941)))
        (core_derive_sexp.stag (Matched (26 3915)))
        (core_exn.stag (Matched (4 1088))) (core_list.stag (Matched (18 1112)))
        (core_lru.stag (Matched (8 273))) (core_map.stag (Matched (10 544)))
@@ -928,7 +960,8 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
     (type_decl_first_class (tw_failed true)
      (native
       ((exit_code 2) (stdout "")
-       (stderr "Fatal error: Stag.Type.decl is only available at compile time\n"))))
+       (stderr
+        "Fatal error: test.stag:2:21-35: Stag.Type.decl is only available at compile time\n"))))
     (erase_outer_local (tw_failed true)
      (native
       ((exit_code 2) (stdout "")
@@ -938,7 +971,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
      (native
       ((exit_code 2) (stdout "")
        (stderr
-        "Fatal error: Stag.Code.erase: the code embeds k, a local from outside it, which nothing names where the code is spliced\n"))))
+        "Fatal error: test.stag:2:21-36: Stag.Code.erase: the code embeds k, a local from outside it, which nothing names where the code is spliced\n"))))
     (erase_external (tw_failed true)
      (native
       ((exit_code 2) (stdout "")
@@ -948,7 +981,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
      (native
       ((exit_code 2) (stdout "")
        (stderr
-        "Fatal error: Stag.Code.erase: (\"An external is not code\" (symbol abs))\n"))))
+        "Fatal error: test.stag:2:21-36: Stag.Code.erase: (\"An external is not code\" (symbol abs))\n"))))
     |}]
 ;;
 

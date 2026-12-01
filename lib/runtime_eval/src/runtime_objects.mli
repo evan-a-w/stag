@@ -51,7 +51,7 @@ module Intrinsic_partial_desc : sig
   type t =
     { id : int
     ; intrinsic : Intrinsic.t
-    ; array_info : Compiled.Array_info.t option
+    ; intrinsic_info : Compiled.Intrinsic_info.t option
     ; arg_layouts : Layout.t array
     ; arg_slots : Slot.t array
     ; payload_layout : Frame_layout.t
@@ -86,7 +86,7 @@ module Partial_table : sig
   val intern_intrinsic
     :  t
     -> intrinsic:Intrinsic.t
-    -> array_info:Compiled.Array_info.t option
+    -> intrinsic_info:Compiled.Intrinsic_info.t option
     -> arg_layouts:Layout.t array
     -> Intrinsic_partial_desc.t
 
@@ -139,7 +139,7 @@ module Callable : sig
         }
     | Intrinsic of
         { intrinsic : Intrinsic.t
-        ; array_info : Compiled.Array_info.t option
+        ; intrinsic_info : Compiled.Intrinsic_info.t option
         }
     | External of
         { symbol : string
@@ -180,6 +180,7 @@ module Code : sig
   type t =
     { expr : Typed.Expr.t
     ; persistent : Persistent_entry.t Typed.Ident.Map.t
+    ; level : int (** Of [expr]: one above where the quote was built. *)
     }
   [@@deriving sexp_of]
 

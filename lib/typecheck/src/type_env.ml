@@ -2148,7 +2148,7 @@ let ensure_types t ty =
 ;;
 
 let ensure_expr_types t root =
-  let walk_ty, _ = ensure_with t ~visited:(Int.Hash_set.create ()) in
+  let walk_ty, ensure_con = ensure_with t ~visited:(Int.Hash_set.create ()) in
   let rec walk_pattern (pattern : Typed.Pattern.t) =
     walk_ty pattern.ty;
     match pattern.desc with
@@ -2168,6 +2168,8 @@ let ensure_expr_types t root =
      | Match { scrutinee = _; cases; exception_cases } ->
        List.iter cases ~f:(fun (pattern, _) -> walk_pattern pattern);
        List.iter exception_cases ~f:(fun (pattern, _) -> walk_pattern pattern)
+     (* Compiled, [run] erases the code it runs. *)
+     | Var (Intrinsic Run) -> ensure_con (Prelude_path.canonical "Stag.Expr.t")
      | _ -> ());
     Typed.Expr.iter_children expr ~f:(fun _ child -> walk_expr child)
   in

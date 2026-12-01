@@ -163,6 +163,8 @@ let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info
 ;;
 
+let remove_ident_info t ident = Hashtbl.remove t.ident_info ident
+
 let add_persistent t ~ident ~entry =
   Hashtbl.set t.persistent ~key:ident ~data:entry
 ;;
@@ -547,20 +549,22 @@ let array_elem_ty t subst ty =
         "Lower: expected array type" ~ty:(Type.to_string_hum expanded : string)]
 ;;
 
-let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
+let info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   let unwrap_arrow ty =
     match expand_ty t subst ty with
     | Type.TArrow (arg, res, _) -> Ok (arg, res)
     | other ->
       Or_error.error_s
         [%message
-          "Lower: expected function type for array intrinsic"
+          "Lower: expected function type for intrinsic"
             (intrinsic : Intrinsic.t)
             ~ty:(Type.to_string_hum other : string)]
   in
   let elem_info elem_ty =
     let%map _, elem_layout = layout_of_ty t subst elem_ty in
-    Some { Compiled.Array_info.elem_layout; pop_plan = None }
+    Some
+      (Compiled.Intrinsic_info.Array
+         { Compiled.Array_info.elem_layout; pop_plan = None })
   in
   match intrinsic with
   | Array_get | Array_set | Array_push | Array_clear | Array_copy ->
@@ -586,9 +590,14 @@ let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
       else None
     in
     Some
-      { Compiled.Array_info.elem_layout
-      ; pop_plan = Some { none_plan; some_plan }
-      }
+      (Compiled.Intrinsic_info.Array
+         { Compiled.Array_info.elem_layout
+         ; pop_plan = Some { none_plan; some_plan }
+         })
+  | Run ->
+    let%bind _, result_ty = unwrap_arrow fn_ty in
+    let%map result_ty, _ = layout_of_ty t subst result_ty in
+    Some (Compiled.Intrinsic_info.Run { result_ty })
   | Type_expr
   | Type_ref_name
   | Type_ref_path
@@ -762,7 +771,8 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
   | Raw_ptr_store_ptr
   | Raw_ptr_memcpy
   | Raw_ptr_memzero
-  | Raw_ptr_static_buf -> Ok ()
+  | Raw_ptr_static_buf
+  | Run -> Ok ()
 ;;
 
 let is_block_app t (expr : Typed.Expr.t) =
@@ -1746,15 +1756,15 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           let%bind () =
             check_intrinsic_instance t ctx.subst intrinsic head.ty ~loc
           in
-          let%bind array_info =
-            array_info_of_intrinsic t ctx.subst intrinsic head.ty
+          let%bind intrinsic_info =
+            info_of_intrinsic t ctx.subst intrinsic head.ty
           in
           let placement = placement_of_made t ctx.subst expr.made.made in
           if given = arity
           then (
             let%map args, arg_slots = lower_args t ctx env args in
             Compiled.Expr.Intrinsic_call
-              { intrinsic; args; arg_slots; array_info; placement; loc })
+              { intrinsic; args; arg_slots; intrinsic_info; placement; loc })
           else if given < arity
           then (
             let%bind param_layouts, result_layout =
@@ -1765,7 +1775,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               { intrinsic
               ; args
               ; arg_slots
-              ; array_info
+              ; intrinsic_info
               ; param_layouts
               ; result_layout
               ; placement
@@ -1780,7 +1790,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
                 { intrinsic
                 ; args = first_args
                 ; arg_slots = first_slots
-                ; array_info
+                ; intrinsic_info
                 ; placement
                 ; loc
                 }
@@ -2238,10 +2248,11 @@ and lower_var
        in
        Compiled.Expr.Intrinsic_val
          { intrinsic = Ptr_make
-         ; array_info = None
+         ; intrinsic_info = None
          ; param_layouts
          ; result_layout
          ; placement
+         ; loc = expr.loc
          }
      | Some `Box ->
        let placement = placement_of_made t ctx.subst expr.made.made in
@@ -2250,10 +2261,11 @@ and lower_var
        in
        Compiled.Expr.Intrinsic_val
          { intrinsic = Box_make
-         ; array_info = None
+         ; intrinsic_info = None
          ; param_layouts
          ; result_layout
          ; placement
+         ; loc = expr.loc
          }
      | None ->
        (match resolve_intrinsic t expr with
@@ -2261,15 +2273,21 @@ and lower_var
           let%bind () =
             check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
           in
-          let%bind array_info =
-            array_info_of_intrinsic t ctx.subst intrinsic expr.ty
+          let%bind intrinsic_info =
+            info_of_intrinsic t ctx.subst intrinsic expr.ty
           in
           let%map param_layouts, result_layout =
             intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
           in
           let placement = placement_of_made t ctx.subst expr.made.made in
           Compiled.Expr.Intrinsic_val
-            { intrinsic; array_info; param_layouts; result_layout; placement }
+            { intrinsic
+            ; intrinsic_info
+            ; param_layouts
+            ; result_layout
+            ; placement
+            ; loc = expr.loc
+            }
         | None ->
           (match Hashtbl.find t.toplevels ident with
            | Some top ->
@@ -2296,15 +2314,19 @@ and lower_var
     let%bind () =
       check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
     in
-    let%bind array_info =
-      array_info_of_intrinsic t ctx.subst intrinsic expr.ty
-    in
+    let%bind intrinsic_info = info_of_intrinsic t ctx.subst intrinsic expr.ty in
     let%map param_layouts, result_layout =
       intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
     in
     let placement = placement_of_made t ctx.subst expr.made.made in
     Compiled.Expr.Intrinsic_val
-      { intrinsic; array_info; param_layouts; result_layout; placement }
+      { intrinsic
+      ; intrinsic_info
+      ; param_layouts
+      ; result_layout
+      ; placement
+      ; loc = expr.loc
+      }
 
 and lower_pattern
   t

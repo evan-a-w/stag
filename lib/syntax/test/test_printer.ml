@@ -728,6 +728,7 @@ let%expect_test "the project's sources round trip and are formatted" =
     {|
     (../../../tests/arrays.stag (formatted true) (long_lines 0))
     (../../../tests/basics.stag (formatted true) (long_lines 0))
+    (../../../tests/code_run.stag (formatted true) (long_lines 0))
     (../../../tests/core_basics.stag (formatted true) (long_lines 0))
     (../../../tests/core_derive_sexp.stag (formatted true) (long_lines 13))
     (../../../tests/core_exn.stag (formatted true) (long_lines 1))

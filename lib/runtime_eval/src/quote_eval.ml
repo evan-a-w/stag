@@ -405,7 +405,7 @@ let eval_quote
       incr pushed_roots;
       let%bind () = eval_splice idx ~dst_p:slot in
       let code_addr = Memory.load_addr slot in
-      let%bind ({ expr = code_expr; persistent = code_persistent }
+      let%bind ({ expr = code_expr; persistent = code_persistent; level = _ }
                  : Runtime_objects.Code.t)
         =
         match
@@ -449,7 +449,7 @@ let eval_quote
         Runtime_state.alloc_handle
           state
           Runtime_objects.Code.handle_kind
-          { expr = built; persistent = !persistent }
+          { expr = built; persistent = !persistent; level = level + 1 }
       in
       Memory.store_addr dst_p handle)
 ;;

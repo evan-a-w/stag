@@ -8,7 +8,7 @@ module Callable_chains = struct
     { prim : Prim.t -> (Fn_id.t array * Static_id.t) Or_error.t
     ; intrinsic :
         intrinsic:Intrinsic.t
-        -> array_info:Compiled.Array_info.t option
+        -> intrinsic_info:Compiled.Intrinsic_info.t option
         -> param_layouts:Layout.t array
         -> result_layout:Layout.t
         -> (Fn_id.t array * Static_id.t) Or_error.t
@@ -1049,7 +1049,7 @@ let lower_persistent_global
                  ~apply_fn_id:apply_ids.(List.length applied)
                  ~arg_tys
                  ~applied)
-           | Some (Intrinsic { intrinsic; array_info }) ->
+           | Some (Intrinsic { intrinsic; intrinsic_info }) ->
              let%bind param_tys, result_ty =
                peel_arrows rt_types ~count:(Intrinsic.arity intrinsic) ty
              in
@@ -1065,7 +1065,7 @@ let lower_persistent_global
              let%map _apply_ids, static_closure =
                callable_chains.intrinsic
                  ~intrinsic
-                 ~array_info
+                 ~intrinsic_info
                  ~param_layouts
                  ~result_layout
              in
@@ -1175,7 +1175,7 @@ let lower_persistent_global
               let%bind apply_ids, _ =
                 callable_chains.intrinsic
                   ~intrinsic:desc.intrinsic
-                  ~array_info:desc.array_info
+                  ~intrinsic_info:desc.intrinsic_info
                   ~param_layouts
                   ~result_layout
               in
@@ -1878,7 +1878,7 @@ let lower_persistent_global
               let%bind apply_ids, _ =
                 callable_chains.intrinsic
                   ~intrinsic:desc.intrinsic
-                  ~array_info:desc.array_info
+                  ~intrinsic_info:desc.intrinsic_info
                   ~param_layouts
                   ~result_layout
               in

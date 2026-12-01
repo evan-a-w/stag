@@ -48,8 +48,11 @@ type t =
   | Reached_error
   | Runtime_error
   | Quote_build
+  | Quote_build_captured
   | Quote_deserialize
   | Code_erase
+  | Code_erase_run
+  | Jit_run
   | Clear_dead_region_ptrs
   | Data_stack_contains
   | Test_start_index
@@ -111,8 +114,11 @@ let c_name = function
   | Reached_error -> "stag_reached_error"
   | Runtime_error -> "stag_runtime_error"
   | Quote_build -> "stag_quote_build"
+  | Quote_build_captured -> "stag_quote_build_captured"
   | Quote_deserialize -> "stag_quote_deserialize"
   | Code_erase -> "stag_code_erase"
+  | Code_erase_run -> "stag_code_erase_run"
+  | Jit_run -> "stag_jit_run"
   | Clear_dead_region_ptrs -> "stag_clear_dead_region_ptrs"
   | Data_stack_contains -> "stag_data_stack_contains"
   | Test_start_index -> "stag_test_start_index"
@@ -173,8 +179,12 @@ let param_tys : t -> Ty.t list = function
   | Test_marker_exn -> [ Ptr Raw; Ptr Gc ]
   | Runtime_error -> [ Ptr Raw; Ptr Raw ]
   | Quote_build -> [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64 ]
+  | Quote_build_captured ->
+    [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64; Ptr Gc; Ptr Raw; I64 ]
   | Quote_deserialize -> [ Ptr Gc; I64; Ptr Gc ]
-  | Code_erase -> [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw ]
+  | Code_erase | Code_erase_run ->
+    [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw ]
+  | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Raw; Ptr Raw; Ptr Gc ]
   | Clear_dead_region_ptrs -> [ Ptr Raw; I64 ]
 ;;
 
@@ -209,8 +219,10 @@ let ret_ty : t -> Ty.t option = function
   | Alloc_exn_string_len
   | Take_pending_exn
   | Quote_build
+  | Quote_build_captured
+  | Code_erase_run
   | Quote_deserialize -> Some (Ptr Gc)
-  | String_data -> Some (Ptr Raw)
+  | String_data | Jit_run -> Some (Ptr Raw)
   | Print_string
   | Print_endline
   | Print_int

@@ -116,6 +116,25 @@ let shown reports =
 ;;
 
 let errors t = shown t.reports
+
+let isolated t ~f =
+  let reports = t.reports
+  and warnings = t.warnings
+  and ident_info = t.ident_info
+  and since = t.reported in
+  Exn.protect
+    ~f:(fun () ->
+      let result = f () in
+      ( result
+      , shown
+          (List.take_while t.reports ~f:(fun { Report.seq; _ } -> seq > since))
+      ))
+    ~finally:(fun () ->
+      t.reports <- reports;
+      t.warnings <- warnings;
+      t.ident_info <- ident_info)
+;;
+
 let warnings t = shown t.warnings
 let fresh_ident t name = Typed.Ident.fresh t.stamps name
 let find_toplevel t name = Hashtbl.find t.toplevels name |> Option.map ~f:force

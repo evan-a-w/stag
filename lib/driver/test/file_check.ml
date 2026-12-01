@@ -1,6 +1,11 @@
 open! Import
 
-let check_files ?(run = false) ?(filter_diagnostic = Fn.id) files =
+let check_files
+  ?(interpreter = Treewalk.interpreter)
+  ?(run = false)
+  ?(filter_diagnostic = Fn.id)
+  files
+  =
   let files =
     List.map files ~f:(fun (path, contents) -> { Source_file.path; contents })
   in
@@ -12,7 +17,7 @@ let check_files ?(run = false) ?(filter_diagnostic = Fn.id) files =
     print_string
       (filter_diagnostic (Diagnostic.to_string_hum ~contents diagnostic))
   in
-  match Driver.check_files ~interpreter:Treewalk.interpreter files with
+  match Driver.check_files ~interpreter files with
   | Error error ->
     List.iter error ~f:(fun error ->
       print_diagnostic (Diagnostic.of_driver_error error))
@@ -42,8 +47,8 @@ let check_files ?(run = false) ?(filter_diagnostic = Fn.id) files =
           ~f:(printf "--- corrected ---\n%s")))
 ;;
 
-let check ?run ?filter_diagnostic contents =
-  check_files ?run ?filter_diagnostic [ "a.stag", contents ]
+let check ?interpreter ?run ?filter_diagnostic contents =
+  check_files ?interpreter ?run ?filter_diagnostic [ "a.stag", contents ]
 ;;
 
 let without_core_location diagnostic =

@@ -100,7 +100,7 @@ module Intrinsic_partial_desc = struct
   type t =
     { id : int
     ; intrinsic : Intrinsic.t
-    ; array_info : Compiled.Array_info.t option
+    ; intrinsic_info : Compiled.Intrinsic_info.t option
     ; arg_layouts : Layout.t array
     ; arg_slots : Slot.t array
     ; payload_layout : Frame_layout.t
@@ -181,12 +181,12 @@ module Partial_table = struct
       desc
   ;;
 
-  let intern_intrinsic t ~intrinsic ~array_info ~arg_layouts =
+  let intern_intrinsic t ~intrinsic ~intrinsic_info ~arg_layouts =
     let key =
       Sexp.to_string_mach
         [%sexp
           (intrinsic : Intrinsic.t)
-          , (array_info : Compiled.Array_info.t option)
+          , (intrinsic_info : Compiled.Intrinsic_info.t option)
           , (arg_layouts : Layout.t array)]
     in
     match Hashtbl.find t.by_intrinsic key with
@@ -202,7 +202,7 @@ module Partial_table = struct
       let desc =
         { Intrinsic_partial_desc.id
         ; intrinsic
-        ; array_info
+        ; intrinsic_info
         ; arg_layouts
         ; arg_slots
         ; payload_layout
@@ -311,7 +311,7 @@ module Callable = struct
         }
     | Intrinsic of
         { intrinsic : Intrinsic.t
-        ; array_info : Compiled.Array_info.t option
+        ; intrinsic_info : Compiled.Intrinsic_info.t option
         }
     | External of
         { symbol : string
@@ -366,10 +366,11 @@ module Code = struct
   type t =
     { expr : Typed.Expr.t
     ; persistent : Persistent_entry.t Typed.Ident.Map.t
+    ; level : int
     }
   [@@deriving sexp_of]
 
-  let refs { expr = _; persistent } =
+  let refs { expr = _; persistent; level = _ } =
     let arrays =
       Map.fold persistent ~init:[] ~f:(fun ~key:_ ~data:entry acc ->
         Persistent_entry.collect_arrays acc entry)

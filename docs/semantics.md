@@ -662,7 +662,11 @@ compares the two.
   and check the static modes dynamically, as a test oracle for mode
   soundness.
 - **Compiled**: `stag compile` emits Core IR and LLVM IR, either runtime
-  (`--runtime=c` or `stag`). The differential tests run every program under
+  (`--runtime=c` or `stag`). With `-runtime-codegen`, `Stag.Code.run`
+  re-checks the program's embedded sources in the binary (a digest of the
+  lowered program checks that the ids agree), lowers the code into a new
+  module linked against the binary's exported toplevels, and loads it with
+  `clang -shared` and `dlopen` (`lib/jit`). The differential tests run every program under
   the interpreter, both runtimes' compiled binaries and Treewalk, and require
 them to agree.
   `stag test -compiled` and `stag bench -compiled` build the program with a

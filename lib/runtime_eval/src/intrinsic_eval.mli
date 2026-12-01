@@ -16,11 +16,17 @@ val eval
   -> runtime_types:Runtime_types.t
   -> is_compile_time:bool
   -> reflect:(string -> Reflected_decl.Reflection.t Or_error.t) option
+  -> run_code:
+       (Runtime_objects.Code.t
+        -> result_ty:Type.ty
+        -> dst_s:Memory.Addr.t
+        -> dst_p:Memory.Addr.t
+        -> unit Or_error.t)
   -> raise_stag_exn:(loc:Loc.t -> Memory.Addr.t -> unit)
   -> raise_prim_exn:(Prim.Exception.t -> unit)
   -> resolve_box_placement:(has_ds_ptr:bool -> Compiled.Placement.t)
   -> array_placement:Compiled.Placement.t
-  -> array_info:Compiled.Array_info.t option
+  -> intrinsic_info:Compiled.Intrinsic_info.t option
   -> loc:Loc.t
   -> Intrinsic.t
   -> args:Arg.t array

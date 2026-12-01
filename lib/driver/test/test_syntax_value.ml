@@ -225,6 +225,7 @@ let%expect_test "the prelude's signature" =
       end
       module Code : sig
         val erase : <'a>{..'b} -> Expr.t
+        val run : <'a>{} -> 'a
       end
       module Type : sig
         type t['a]

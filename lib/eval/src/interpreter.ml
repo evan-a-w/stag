@@ -24,6 +24,7 @@ let set_output (T ((module I), t)) output = I.set_output t output
 let set_argv (T ((module I), t)) argv = I.set_argv t argv
 let with_output (T ((module I), t)) output ~f = I.with_output t output ~f
 let set_limits (T ((module I), t)) limits = I.set_limits t limits
+let set_check_code (T ((module I), t)) check = I.set_check_code t check
 
 let add_ident_info (T ((module I), t)) ~ident ~info =
   I.add_ident_info t ~ident ~info

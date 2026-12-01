@@ -195,6 +195,13 @@ module Array_info = struct
   [@@deriving sexp_of]
 end
 
+module Intrinsic_info = struct
+  type t =
+    | Array of Array_info.t
+    | Run of { result_ty : Mono_type.Mono_ty.t }
+  [@@deriving sexp_of]
+end
+
 module Pattern = struct
   module Variant_remap = struct
     type t =
@@ -321,7 +328,7 @@ module Expr = struct
         { intrinsic : Intrinsic.t
         ; args : t array
         ; arg_slots : Slot.t array
-        ; array_info : Array_info.t option
+        ; intrinsic_info : Intrinsic_info.t option
         ; placement : Placement.t
         ; loc : Loc.t
         }
@@ -329,7 +336,7 @@ module Expr = struct
         { intrinsic : Intrinsic.t
         ; args : t array
         ; arg_slots : Slot.t array
-        ; array_info : Array_info.t option
+        ; intrinsic_info : Intrinsic_info.t option
         ; param_layouts : Layout.t array
         ; result_layout : Layout.t
         ; placement : Placement.t
@@ -337,10 +344,11 @@ module Expr = struct
         }
     | Intrinsic_val of
         { intrinsic : Intrinsic.t
-        ; array_info : Array_info.t option
+        ; intrinsic_info : Intrinsic_info.t option
         ; param_layouts : Layout.t array
         ; result_layout : Layout.t
         ; placement : Placement.t
+        ; loc : Loc.t
         }
     | External_call of
         { symbol : string
