@@ -126,16 +126,36 @@ Status: builds; full suite passes (except the timing-flaky bench line in
 ## Review fixes to the seal model (done; tests: `lib/driver/test/test_sealing_nested.ml`)
 Every seal on the way applies, and signatures are matched against a module as seen from the
 sealing position (review items 1–10 and the nits are all done):
-- `Module_scope.crossed_seals ?inside t name` (was `crossed_seal`) returns all seals crossed,
-  outermost first; `seen_seals` = seals on the written path to the alias @ seals of the target
-  path from the alias's parent. `Value.Toplevel` carries `seals`: a value's type is the
-  outermost `sig_val`'s, it is assignable only if no seal says `val`; `abstract_in_seal` and
-  `view_member` check every seal.
-- `seal_at` returns a list: past a sig `module J = I` naming a module inside the same seal it
-  continues at `I` (the sibling is seen through the sig); a submodule implemented by an alias
-  is followed (`followed`), and a hidden module `J` is also seen through the sig items of the
-  modules aliasing it (its canonical names are reached that way: `M.I.x : M.J.t` stays
-  abstract).
+- The seal rule (C1 review fix, replaces `seal_at`/`seen_seals`/`hidden_module`/`Crossed.hides`;
+  tests `lib/driver/test/test_seal_review_aliases.ml`), all on canonical modules:
+  - `levels`: for a seal S, every `module X : sig … end` of S's signature (any depth) describes
+    the module implementing it (aliases followed, `Level.described`); its items are elaborated
+    in `Level.scope` (the described module, except a sealed alias: the alias module itself, so
+    `N.t` is N's own type). A sig `module J = P` with P outside S shows all of P
+    (`items = None`). `Level.path` is the sig module's path (named in `Hidden_by_signature`).
+  - `seals_on` + `seal_views ?through t module_ name` (`sealed_views` also gives the sig
+    path): the seals on the member's canonical module path and on every alias crossed to reach
+    it (`alias.through`, recorded by `alias_target`), minus those enclosing the viewpoint;
+    per seal, the `Seal.t`s (`{module_; items; name}`) of the levels describing the module.
+  - Visible (`hides`, `hiding_seal`): for every seal, some level declares it. Each module step
+    of a written path is checked the same way (top of `open_module`; a hidden submodule is
+    `Unbound_module`, as in OCaml).
+  - `abstract_in_seal`: some seal declares it, only abstractly, in every describing level.
+    A manifest wins; a type no sig declares stays transparent (it can't be named past the seal).
+  - `sig_manifest` / `Type_env.seen_decl`: past a seal declaring a type manifest (outermost),
+    the type is the sig's declaration elaborated in the level's scope from the viewpoint:
+    alias bodies in `elaborate_con`, constructor args / fields in `viewed_kind`. So
+    `type pq = P.q` (impl `type pq = int`) is the abstract `P.q` outside.
+  - `Value.Toplevel.seals` = `path_seals` (the seal views of the found name through the
+    crossed aliases): a value's type is the outermost `sig_val`'s, it is assignable only if no
+    seal says `val`. `find_seen` gives a constructor's path seals (`view_exception ~seals`,
+    so `N.E` of a sealed alias takes N's sig args).
+  - `match_items ~path`: values are looked up by `find_value` of the written path from the
+    viewpoint (sealed aliases: the alias's written target, from where it is written,
+    `alias_source`/`member_path`), and their canonical name comes from that lookup. A sig
+    `module` item implemented by a sealed alias is matched against the alias module (its own
+    types), others against the followed module. Items brought by `include` are located at the
+    include item (`included_at`).
 - `Module_scope.view t path` (`Hidden | Members | Signature seal`); `match_items ~viewpoint
   target` looks definitions up through `Seen` (declarations, or the items of the seal they are
   seen through), values through `find_value` of the root path from the viewpoint. Viewpoint:
@@ -155,6 +175,49 @@ sealing position (review items 1–10 and the nits are all done):
   `Type_expr.Mode`. `_stag/` is gitignored.
 - Left: error messages name a type by its canonical path (`M.J.t` where OCaml says `M.I.t`);
   `runtime_types/resolver.ml` ignores `implementation`.
+
+## Review round 2, Part A (done; tests: `lib/driver/test/test_seal_review_aliases.ml`,
+## `test_seal_review_printing.ml`, `test_seal_review_exn.ml`, cram `interfaces_review.t`,
+## `sealed_alias_exceptions.t`)
+- C1, SF4, SF5, O2 leak, sealed alias implementing a sig module: the seal rule above.
+- C2/SF3 (types printed by name): expanding an alias gives a link tagged with the alias
+  (`Type.abbreviation` on type-variable links, `Fresh.abbreviation`); link following doesn't
+  compress past it; unification/subtyping bind variables to the tagged link
+  (`Unify.link ?bound_to`), watchers see the expansion. The printer prints a tagged link by
+  name when its `abbreviations` predicate allows (declared in the printed signature, or
+  prelude; `Signature.declares_type`); generated blocks also need the `.stagi` to declare it
+  (`Signature.interface_lines ~abbreviation`). Manifest types of a sealed module print the
+  sig's declaration as seen from outside (`sig_viewed_decl` in typecheck.ml).
+- SF6: `Duplicate_signature_item` (same `Item_namespace` + name, at the second, or the
+  include bringing it). `[%%generated]`: named blocks hold that name's items not declared
+  elsewhere; a hand `val x` + `[%%generated x]` is an error; a second unnamed block is an
+  error; `[%%generated nope]` is an error. `Interface_file.corrections` also returns
+  diagnostics. CRLF tolerated (corrections keep the file's line endings).
+- SF7: unknown pointer modes print as `ptr['a @@ 'm0]`.
+- SF1/SF2: exceptions of sealed aliases take the alias's sig args (`find_seen`,
+  `view_exception ~seals`), `sealed_signature ?exceptions_in` prints them.
+- SF8: `Program_env.at_compile_time ~viewpoint` (splice's module): `Stag.Type.decl` of a type
+  abstract there gives no declaration. New `Hidden_by_signature { error; module_ }` (message
+  "Unbound value M.x (the signature of M.J hides it)", `module_` = the sig module's path,
+  `Module_scope.hiding_seal`) for hand-written and spliced code.
+  `In_generated_declaration.generated` is an option: the declaration note is shown once.
+- Nits: nested `module type` prints prelude types bare; `print-interface -corrected` exits 1
+  when the implementation or the hand part of the `.stagi` has errors (a stale block alone:
+  0); a `.stagi` with a parse error seals with the items before the error
+  (`Parser.interface_recovering`, `Source_file.parse_interface_recovering`); `Item_namespace`
+  (lib/types) replaces stringly namespaces.
+
+### Gaps (Part A)
+- Error messages name types by canonical path (`M.I.Sub.t`, not `M.J.t`), and
+  `Hidden_by_signature` may name a canonical module that differs from the written path.
+- Two sig modules describing the same module and disagreeing on a type (`I : sig type t end`,
+  `J : sig type t = int end`, both `I`): the manifest wins (OCaml would keep two types).
+- A sig `module J : sig type t end` implemented by `module J = O` with `O` outside the seal
+  doesn't make `M.J.t` abstract (it is `O.t`); only a sealed alias gives a fresh type.
+- Several modules describing a member: `sig_val`, `view`, `sig_manifest` take the first.
+- Aliases can still print expanded on some inference paths (`let a (x : t) = id x` prints
+  `t -> int`); subtyping copies with their own modes drop the alias name.
+- Reflection checks `abstract_in_seal` only for the reflected type itself.
 
 ## Remaining
 - Steps 1a and 1b done (docs: syntax.md "Signatures and sealing", "Interface files";
@@ -190,7 +253,7 @@ sealing position (review items 1–10 and the nits are all done):
   interfaces.
 
 ### Gaps (1b)
-- Inferred interfaces print types with aliases expanded (`type t = int` → `int`), and without
+- Inferred interfaces print without
   modes (constraints `with ...` don't parse in sig items), so mode-polymorphic values are
   sealed at default modes.
 - `include` items in a `.stagi` aren't counted as declared by `[%%generated]` (their items
@@ -212,7 +275,7 @@ sealing position (review items 1–10 and the nits are all done):
   found `Resolving`; errors are reported once (by whoever resolves first, normally
   `check_declarations` via `resolve_alias`), later uses get `already_reported`.
 - Seals: an alias module inside a sealed module is hidden unless the sig has it
-  (`hidden_module`, checked when opening an alias); `sig_module` treats a `module N = M` sig
+  (the step check in `open_module`); `sig_module` treats a `module N = M` sig
   item as exposed. A sealed alias's sig is checked along the written path (`Crossed`), for
   members (`exposes`) and modules.
 - Sig item `module N = P`: elaborated to `Resolved "canonical"`; `N.x` paths later in the
@@ -226,14 +289,12 @@ sealing position (review items 1–10 and the nits are all done):
   `S`'s items: types of `S` as declared (abstract ones new, `N.t`), constructors/fields of
   manifest types, and values resolving to `M`'s bindings with `S`'s types (`Value.Toplevel`
   carries the `seal` it is seen through). Members `S` doesn't declare are looked up in the
-  target (`find_written`, `Crossed.sealed`).
-- Unsealed aliases set `Crossed.followed`; `seen_seals`: see "Review fixes" above.
+  target (`find_written`).
+- Unsealed aliases: see the seal rule in "Review fixes" above.
 - Aliases in splice-generated code: `Generated.find` returns `Through_alias`, falling back to
   the module scope. Lift/decode: `Stag.Toplevel.Module_alias (name, path)` (prelude).
 - `stag check` prints `module N = M.Path` (`Signature.Item.Module_alias`), sealed aliases as
   their sig.
 
 ### Gaps
-- `hidden_module` for an alias is checked on its canonical path (an alias reached through an
-  earlier alias could be wrongly hidden; untested edge).
 - `Unbound_module X.N` is located at the whole written path.
