@@ -652,10 +652,57 @@ type void = |                          (* empty variant *)
 type t                                 (* abstract *)
 type nonrec t = list[t]                (* the t on the right is the outer t *)
 module M = struct ... end
+module M : S = struct ... end          (* sealed, see below *)
+module N = M                           (* an alias *)
 module M = .~e                         (* declaration splices, see below *)
 include .~e
 external labs : int -> int = "labs"   (* a C function, see below *)
 ```
+
+### Signatures and sealing
+
+```ocaml
+module type ORD = sig
+  type t                              (* abstract *)
+  type box['a] = Box of 'a            (* must match the definition exactly *)
+  val compare : t -> t -> int
+  val mut count : int                 (* a mutable global, writable outside *)
+  val k : int @@ const                (* modalities on items *)
+  exception Bad of string
+  module Inner : sig type u end
+  module Alias = M                    (* an alias of M, see below *)
+  module type S = sig ... end
+  include OTHER
+end
+
+module M : ORD = struct ... end
+module N : ORD with type t = int = struct ... end
+module O : ORD with type Inner.u = int = struct ... end
+module P : sig module K : KEY end with module K = Key = struct ... end
+
+module A = M                          (* aliases *)
+module B = M.Inner
+module C : ORD = M                    (* a sealed view of M *)
+```
+
+- A signature restricts what is visible from outside a module: items it
+  doesn't declare are hidden, and its abstract types are distinct from their
+  definitions outside. Inside the module, everything is as written.
+- Declarations stay order independent, signature items included.
+- `with type T = ty` defines an abstract type `T` (possibly of a nested module,
+  `M.t`); `with module M = P` makes the abstract types of `M` (recursively)
+  aliases of `P`'s.
+- A `let mut` exported by a plain `val` is read-only outside; `val mut` keeps
+  it writable.
+- `module N = M` makes `N` another name for `M`: `N.t` is `M.t`, `N.A` is the
+  constructor `M.A`, and `M`'s own seal applies through `N`. A cycle of
+  aliases is an error. In a signature, `module N = M` requires the module's
+  `N` to be an alias of `M`.
+- `module N : S = M` checks `M` against `S`, and `N` is a fresh sealed view of
+  `M`: through `N`, only `S`'s items are visible, with `S`'s types (so `N.t` is
+  abstract when `S` declares `type t`, and distinct from `M.t`).
+- `stag check` prints the signature of each module, with its aliases and
+  module types.
 
 ### External functions
 

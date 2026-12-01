@@ -633,6 +633,30 @@ generalised `let`s, containers and cells of closures, `region_`, `exclave_`
 and tail calls, at `global` and at `local`, never do; with placements that
 ignore their instance, many do.
 
+## Modules
+
+Modules, signatures and aliases exist for the typechecker only. Each
+declaration has a canonical name, its module path joined with `.`, which
+every later stage uses.
+
+- **Sealing** hides names and abstracts types when seen from outside the
+  sealed module. Monomorphisation and codegen see the real definitions, so a
+  sealed module costs nothing at run time. A use from outside takes the
+  signature's type and mode for a value (the definition may be more general
+  or more permissive than its `val`), and is checked against the definition when
+  the module is matched.
+- **Matching** follows OCaml: types with constructors or fields must match
+  their definitions up to parameter renaming (field and constructor
+  modalities included), values match by instantiation, and mode signatures
+  must be at least as permissive.
+- **Aliases** are resolved to their target modules once, lazily: a path
+  through `N` where `module N = M` names `M`'s declarations, so there is no
+  alias at run time and identities are shared. The seals on the way are those
+  of the written path up to the alias, then those of the target and its
+  submodules. A sealed alias `module N : S = M` has its own names for `S`'s
+  items, which stand for `M`'s definitions: abstract types of `S` are new
+  types outside, and values keep `M`'s bindings.
+
 ## Pipeline
 
 ```

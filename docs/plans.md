@@ -350,9 +350,9 @@ let module C = (val b) in resume (mut C.co) x
 
 ### Steps
 
-1. Signatures, `module type`, sealing, `with type`/`with module`, `val mut`,
-   module aliases (`module N = M`, strengthened),
-   `.stagi` files (files and libraries), `stag print-interface`, and
+1. *(1a, done)* Signatures, `module type`, sealing, `with type`/`with module`,
+   `val mut`, module aliases (`module N = M`, strengthened), sealed aliases.
+   *(1b)* `.stagi` files (files and libraries), `stag print-interface`, and
    `[%%generated]` with promotion. LSP support (hover and go-to-definition
    through interfaces).
 2. Functors.
