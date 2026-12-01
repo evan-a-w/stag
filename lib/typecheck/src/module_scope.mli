@@ -213,8 +213,9 @@ module Seal : sig
 end
 
 (** The outermost sealed module containing the canonical [name] that does not
-    enclose [t], which [t] sees [name] through. *)
-val crossed_seal : t -> string -> Seal.t option
+    enclose [t], which [t] sees [name] through; with [below], only of modules
+    within the module of path [below]. *)
+val crossed_seal : ?below:string list -> t -> string -> Seal.t option
 
 val sig_val : Seal.t -> Sig_val.t option
 val exposes : Seal.t -> Namespace.t -> bool

@@ -4099,8 +4099,7 @@ let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
                match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
                | Module (name', _)
                | Sealed_module (name', _, _)
-               | Module_alias (name', Some _, _) ->
-                 String.equal name'.txt name.txt
+               | Module_alias (name', _, _) -> String.equal name'.txt name.txt
                | _ -> false) ->
         Some
           (Module

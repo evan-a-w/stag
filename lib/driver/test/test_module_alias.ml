@@ -400,3 +400,50 @@ let y = Int.add N.Sub.u 1
      @ t.stag:4:16-23)
     |}]
 ;;
+
+let%expect_test "an alias listed in a signature, of a hidden module" =
+  check
+    {|
+module X : sig
+  module N : sig val x : int end
+end = struct
+  module Hidden = struct let x = 1 let y = 2 end
+  module N = Hidden
+end
+let a = X.N.x
+|};
+  [%expect {|
+    module X : sig
+      module N : sig
+        val x : int
+      end
+    end
+    val a : int
+    |}];
+  check
+    {|
+module X : sig
+  module N : sig val x : int end
+end = struct
+  module Hidden = struct let x = 1 let y = 2 end
+  module N = Hidden
+end
+let b = X.N.y
+let c = X.Hidden.x
+|};
+  [%expect {|
+    ((Not_in_scope X.N.y) @ t.stag:8:8-13)
+    ((Not_in_scope X.Hidden.x) @ t.stag:9:8-18)
+    |}];
+  check
+    {|
+module X : sig
+  module N : sig val x : int end
+end = struct
+  module Hidden : sig end = struct let x = 1 end
+  module N = Hidden
+end
+let a = X.N.x
+|};
+  [%expect {| ((Not_in_scope X.N.x) @ t.stag:8:8-13) |}]
+;;
