@@ -514,7 +514,7 @@ let rec declarations
 let rec files ~prefix (group : Driver.Module_group.t) =
   match group with
   | File toplevel -> [ prefix, toplevel ]
-  | Group (name, members) ->
+  | Group (name, _, members) ->
     List.concat_map members ~f:(files ~prefix:(prefix @ [ name.txt ]))
 ;;
 

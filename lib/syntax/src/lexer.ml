@@ -437,6 +437,8 @@ and token_or_skip (t : State.t) : Located.t =
        | '[', Some '|' -> simple 2 Lbracket_bar
        | '[', Some '%' when is_word_at t ~pos:1 "%expect" ->
          simple 8 Expect_open
+       | '[', Some '%' when is_word_at t ~pos:1 "%%generated" ->
+         simple 12 Generated_open
        | '[', _ -> simple 1 Lbracket
        | ']', _ -> simple 1 Rbracket
        | '{', _ ->

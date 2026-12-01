@@ -45,6 +45,16 @@ let of_source_file_error (error : Source_file.Error.t) =
     { (create ~loc:(Source_file.Error.loc error) message) with
       whole_file = true
     }
+  | No_implementation path ->
+    { (create
+         ~loc:(Source_file.Error.loc error)
+         (sprintf
+            "The interface %s has no implementation: %s is not given"
+            (Filename.basename path)
+            (Filename.basename (String.chop_suffix_exn path ~suffix:"i"))))
+      with
+      whole_file = true
+    }
 ;;
 
 let max_source_lines = 12

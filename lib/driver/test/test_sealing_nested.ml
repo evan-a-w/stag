@@ -116,7 +116,7 @@ let set (_ : unit) = M.n <- 2
         val make : int -> t
         val get : t -> int
       end
-      val n : int
+      val mut n : int
     end
     val x : int
     val set : unit -> unit

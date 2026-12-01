@@ -127,17 +127,60 @@ let check t =
       |> Result.map_error ~f:(fun error ->
         diagnostics_error [ Diagnostic.of_source_file_error error ])
   in
-  let rec parse : Module.t -> Driver.Module_group.t Or_error.t = function
-    | File file ->
-      Source_file.parse (File.to_source_file file)
-      |> Result.map ~f:(fun toplevel -> Driver.Module_group.File toplevel)
-      |> Result.map_error ~f:(fun error ->
-        diagnostics_error [ Diagnostic.of_source_file_error error ])
-    | Group (name, members) ->
-      let%map.Or_error members = List.map members ~f:parse |> Or_error.all in
-      Driver.Module_group.Group (Located.create ~loc:Loc.none name, members)
+  (* Each file sealed by its interface, and a group by the interface of its name
+     without an implementation, as [Stag_build.Pipeline.parse_library]. *)
+  let rec parse ?library (modules : Module.t list) =
+    let files =
+      List.filter_map modules ~f:(function
+        | File file -> Some (File.to_source_file file)
+        | Group _ -> None)
+    in
+    let parsed = Source_file.parse_all_recovering files in
+    let interface, orphans =
+      List.partition_tf parsed.orphans ~f:(fun (file, _) ->
+        Option.exists library ~f:(fun library ->
+          match Source_file.module_name file.path with
+          | Ok name -> String.equal name library
+          | Error _ -> false))
+    in
+    let errors =
+      parsed.errors @ List.map orphans ~f:Source_file.no_implementation
+    in
+    let%bind.Or_error () =
+      if List.is_empty errors
+      then Ok ()
+      else
+        Error
+          (diagnostics_error
+             (List.map errors ~f:Diagnostic.of_source_file_error))
+    in
+    let files = ref (List.filter_opt parsed.modules) in
+    let%map.Or_error members =
+      List.filter_map modules ~f:(function
+        | File file when Source_file.is_interface file.path -> None
+        | File _ ->
+          (match !files with
+           | toplevel :: rest ->
+             files := rest;
+             Some (Ok (Driver.Module_group.File toplevel))
+           | [] -> None)
+        | Group (name, members) ->
+          Some
+            (let%map.Or_error interface, members =
+               parse ~library:name members
+             in
+             Driver.Module_group.Group
+               (Located.create ~loc:Loc.none name, interface, members)))
+      |> Or_error.all
+    in
+    ( List.hd interface
+      |> Option.map ~f:(fun ((file : Source_file.t), interface) ->
+        Interface.module_type interface ~file:file.path)
+    , members )
   in
-  let%bind.Or_error modules = List.map t.modules ~f:parse |> Or_error.all in
+  let%bind.Or_error (_ : Syntax.Module_type.t option), modules =
+    parse t.modules
+  in
   let compile_time_c_calls =
     Option.map t.compile_time_c_calls ~f:(fun libraries ->
       List.map

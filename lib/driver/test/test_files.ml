@@ -295,7 +295,7 @@ let%expect_test "groups of files are ordered as files are" =
               Sexp.to_string [%sexp (error : Source_file.Error.t)])))
   in
   let group name members =
-    Driver.Module_group.Group (Located.create ~loc:Loc.none name, members)
+    Driver.Module_group.Group (Located.create ~loc:Loc.none name, None, members)
   in
   match
     Driver.check_modules

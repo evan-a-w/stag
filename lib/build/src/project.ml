@@ -58,6 +58,7 @@ let read_targets ~root ~error ~contents =
   let must_read name =
     String.equal name "stag"
     || String.is_suffix name ~suffix:Source_file.extension
+    || Source_file.is_interface name
   in
   let rec walk dir =
     let entries = Fs.read_dir ~must_read ~error ~root dir in
@@ -80,9 +81,9 @@ let read_targets ~root ~error ~contents =
         | Ok None -> None
         | Ok (Some stanza) ->
           let files =
-            List.filter
-              files
-              ~f:(String.is_suffix ~suffix:Source_file.extension)
+            List.filter files ~f:(fun name ->
+              String.is_suffix name ~suffix:Source_file.extension
+              || Source_file.is_interface name)
             |> List.filter_map ~f:(fun name ->
               let path = Fs.relative ~dir name in
               let%map.Option contents = read path in

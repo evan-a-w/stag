@@ -7,6 +7,7 @@ open! Import
 module Value : sig
   type t =
     { name : string
+    ; mut_ : bool [@sexp.bool] (** A [let mut], or [val mut]: assignable. *)
     ; scheme : Type.ty
     ; stage : Stag_mode.Stage.t
     (** Its least, so whether it may be used in quotes. *)
@@ -95,3 +96,19 @@ type t = Item.t list [@@deriving sexp_of]
     program's are, relative to its root. With [~modes], as
     [Type.Printer.create ~modes]. *)
 val to_string_hum : ?of_prelude:bool -> ?modes:bool -> t -> string
+
+(** The items of the root module [name] of [t], as [to_string_hum] prints them
+    within it: the interface of a file. [None] if [t] has no module [name]. *)
+val interface_to_string_hum : ?modes:bool -> t -> name:string -> string option
+
+(** The lines of [interface_to_string_hum], of the items satisfying [only]. *)
+val interface_lines
+  :  ?modes:bool
+  -> ?only:(Item.t -> bool)
+  -> t
+  -> name:string
+  -> string list option
+
+(** Its namespace ("value", "type", "exception", "module" or "module type") and
+    name, as [Stag_syntax.Interface.declared_name]. *)
+val declared_name : Item.t -> string * string

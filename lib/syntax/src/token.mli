@@ -44,6 +44,7 @@ type t =
   | Lbracket
   | Lbracket_bar (** [[|] *)
   | Expect_open (** [[%expect] *)
+  | Generated_open (** [[%%generated] *)
   | Rbracket
   | Bar_rbracket (** [|]] *)
   | Lbrace

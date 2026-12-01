@@ -49,10 +49,12 @@ val check_files
 module Module_group : sig
   type t =
     | File of Syntax.Toplevel.t
-    (** A [Toplevel.Module], as [Source_file.parse] makes. *)
-    | Group of Syntax.Name.t * t list
+    (** A [Toplevel.Module], as [Source_file.parse] makes, or a [Sealed_module]
+        by its interface. *)
+    | Group of Syntax.Name.t * Syntax.Module_type.t option * t list
     (** The module of these, eg. a library of files, which are ordered among
-        themselves as the files of [check_files] are. *)
+        themselves as the files of [check_files] are, sealed by the interface,
+        if any. *)
 end
 
 (** As [check_files], for modules already parsed. With [record_references], as

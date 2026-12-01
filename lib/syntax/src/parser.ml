@@ -1933,7 +1933,7 @@ let next_toplevel t ~from ~col =
 
 let closer : Token.t -> Token.t option = function
   | Lparen -> Some Rparen
-  | Lbracket | Expect_open | Dot_lbracket -> Some Rbracket
+  | Lbracket | Expect_open | Generated_open | Dot_lbracket -> Some Rbracket
   | Lbracket_bar -> Some Bar_rbracket
   | Lbrace | Dot_lbrace -> Some Rbrace
   | Quote_open -> Some Quote_close
@@ -2484,3 +2484,34 @@ let recover ~steps ~file source =
 let program_recovering ?(steps = ref 0) ~file source =
   recover ~steps ~file source
 ;;
+
+let interface_parts t : Interface.t =
+  let rec go acc =
+    match peek t with
+    | Eof -> List.rev acc
+    | Generated_open ->
+      let start = loc t in
+      advance t;
+      let name =
+        match peek t with
+        | Uident _ -> Some (uident t ~what:"a module name")
+        | Lident _ -> Some (lident t ~what:"a value or type name")
+        | _ -> None
+      in
+      let rec items acc =
+        match peek t with
+        | Rbracket | Eof -> List.rev acc
+        | _ -> items (sig_item t :: acc)
+      in
+      let items = items [] in
+      close t Rbracket ~opener:Generated_open ~open_loc:start;
+      let block =
+        { Interface.Generated.name; items; loc = Loc.merge start (prev_loc t) }
+      in
+      go (Interface.Part.Generated block :: acc)
+    | _ -> go (Interface.Part.Item (sig_item t) :: acc)
+  in
+  go []
+;;
+
+let interface ~file source = run ~file source interface_parts

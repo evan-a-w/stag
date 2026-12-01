@@ -44,6 +44,7 @@ type t =
   | Lbracket
   | Lbracket_bar (** [[|] *)
   | Expect_open (** [[%expect] *)
+  | Generated_open (** [[%%generated] *)
   | Rbracket
   | Bar_rbracket (** [|]] *)
   | Lbrace
@@ -146,6 +147,7 @@ let to_string = function
   | Lbracket -> "["
   | Lbracket_bar -> "[|"
   | Expect_open -> "[%expect"
+  | Generated_open -> "[%%generated"
   | Rbracket -> "]"
   | Bar_rbracket -> "|]"
   | Lbrace -> "{"
@@ -226,6 +228,7 @@ let ends_atom : t -> bool = function
   | Lbracket
   | Lbracket_bar
   | Expect_open
+  | Generated_open
   | Lbrace
   | Comma
   | Semi
@@ -258,6 +261,7 @@ let ends_code : t -> bool = function
   | Dot_lbrace
   | Dot_lbracket
   | Expect_open
+  | Generated_open
   | Quote_open
   | Splice
   | Equal

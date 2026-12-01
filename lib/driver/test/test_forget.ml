@@ -991,7 +991,7 @@ let h (u : unit) =
   [%expect
     {|
     val ident : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val g : ptr[int]
+    val mut g : ptr[int]
     val h : unit @ _ -> <ptr[int] @ 'm0 -> (ptr[int] @ 'm2 -> unit @ _) @ 'm1>{..'a} @ _ with local <= 'm0 and 'm0 <= 'm1 and 'm2 <= global and nonportable gc <= 'm1
     This expression has type ptr[int] @ regional -> ptr[int] @ local but an expression was expected of type ptr[int] @ regional -> ptr[int]
     Their modes differ: This is local, because it is annotated local (at t.stag:6:25-30), then q is passed to the function (at t.stag:6:5-77), then q is used (at t.stag:6:62-63), then it is passed to a function (at t.stag:6:58-63), then x is passed to the function (at t.stag:2:27-54), then x is used (at t.stag:2:49-50), then the function returns it (at t.stag:2:27-54), but must be at most global, because g is a toplevel (at t.stag:3:12-22), then g holds it (at t.stag:3:12-22), then it is assigned to g (at t.stag:6:67-77), then the function returns it (at t.stag:6:72-77)

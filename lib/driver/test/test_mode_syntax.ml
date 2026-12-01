@@ -29,7 +29,7 @@ let var = (summed @ local)
     val pair : 'a @ local -> 'a * ('b -> 'a @ local) @ local
     val apply : (int @ local -> int @ local) -> int
     val annotated : int @ local -> (int -> int) @ local
-    val counter : int
+    val mut counter : int
     val record : int
     val constructed : t
     val applied : int

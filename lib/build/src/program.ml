@@ -3,15 +3,12 @@ open! Import
 let files (target : Project.Target.t) = Pipeline.parse_files target.files
 
 let wrapped (library : Project.Target.t) =
-  let files, errors = files library in
-  ( Option.map files ~f:(fun files ->
-      [ Driver.Module_group.Group
-          ( Located.create
-              ~loc:library.stanza.name.loc
-              (Stanza.module_name library.stanza)
-          , files )
-      ])
-  , errors )
+  Pipeline.parse_library
+    ~name:
+      (Located.create
+         ~loc:library.stanza.name.loc
+         (Stanza.module_name library.stanza))
+    library.files
 ;;
 
 let parse_recovering project (target : Project.Target.t) =

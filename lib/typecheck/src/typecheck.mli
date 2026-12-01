@@ -34,6 +34,9 @@ module Checked : sig
     { signature : Signature.t
     (** The signature of the program, mirroring it item by item, without its
         expect tests. *)
+    ; implementations : Signature.t
+    (** Of each root module sealed (eg. by its interface file), its module as
+        its implementation defines it, unsealed. *)
     ; program : Typed.Program.t
     ; expansions : Expansion.t list
     (** Of each [include%inline] and [module%inline], in source order. *)

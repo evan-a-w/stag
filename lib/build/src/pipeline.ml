@@ -15,6 +15,30 @@ module Checked = struct
     | None -> Error t.diagnostics
   ;;
 
+  let with_interfaces t ~files =
+    let corrections =
+      Option.value_map t.checked ~default:[] ~f:(fun checked ->
+        Interface_file.corrections ~files checked)
+    in
+    let stale = List.concat_map corrections ~f:(fun c -> c.stale) in
+    let within (loc : Loc.t) =
+      List.exists stale ~f:(fun (block : Loc.t) ->
+        Loc.File.equal loc.file block.file
+        && loc.start.#offset >= block.start.#offset
+        && loc.stop.#offset <= block.stop.#offset)
+    in
+    if List.is_empty stale
+    then t, corrections
+    else (
+      let diagnostics =
+        Diagnostic.sort
+          (List.filter t.diagnostics ~f:(fun (d : Diagnostic.t) ->
+             not (within d.loc))
+           @ List.map stale ~f:Interface_file.stale_diagnostic)
+      in
+      { t with driver = None; diagnostics }, corrections)
+  ;;
+
   let of_result ~groups ~errors result =
     let driver, checked, type_errors =
       match result with
@@ -38,13 +62,41 @@ module Checked = struct
   ;;
 end
 
-let parse_files files =
-  let parsed = List.map files ~f:Source_file.parse_recovering in
-  ( List.map parsed ~f:(fun (file, _) ->
+let parse_group ?library files =
+  let parsed = Source_file.parse_all_recovering files in
+  let interface, orphans =
+    match library with
+    | None -> None, parsed.orphans
+    | Some (name : Syntax.Name.t) ->
+      (match
+         List.partition_tf parsed.orphans ~f:(fun (file, _) ->
+           match Source_file.module_name file.path with
+           | Ok module_name -> String.equal module_name name.txt
+           | Error _ -> false)
+       with
+       | (file, interface) :: _, orphans ->
+         Some (Interface.module_type interface ~file:file.path), orphans
+       | [], orphans -> None, orphans)
+  in
+  ( interface
+  , List.map parsed.modules ~f:(fun file ->
       Option.map file ~f:(fun file -> Driver.Module_group.File file))
     |> Option.all
-  , List.concat_map parsed ~f:(fun (_, errors) ->
-      List.map errors ~f:Diagnostic.of_source_file_error) )
+  , List.map
+      (parsed.errors @ List.map orphans ~f:Source_file.no_implementation)
+      ~f:Diagnostic.of_source_file_error )
+;;
+
+let parse_files files =
+  let (_ : Syntax.Module_type.t option), groups, errors = parse_group files in
+  groups, errors
+;;
+
+let parse_library ~(name : Syntax.Name.t) files =
+  let interface, members, errors = parse_group ~library:name files in
+  ( Option.map members ~f:(fun members ->
+      [ Driver.Module_group.Group (name, interface, members) ])
+  , errors )
 ;;
 
 let check_sources
@@ -107,6 +159,7 @@ let check_prelude ?record_references ?warnings ?output ~limits prelude =
          (Some
             [ Driver.Module_group.Group
                 ( Located.create ~loc:Loc.none Prelude_path.root
+                , None
                 , List.map prelude ~f:(fun toplevel ->
                     Driver.Module_group.File toplevel) )
             ])

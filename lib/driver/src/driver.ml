@@ -72,10 +72,11 @@ let check
 module Module_group = struct
   type t =
     | File of Syntax.Toplevel.t
-    | Group of Syntax.Name.t * t list
+    | Group of Syntax.Name.t * Syntax.Module_type.t option * t list
 
   let name = function
-    | File { txt = Module (name, _); _ } | Group (name, _) -> name.txt
+    | File { txt = Module (name, _) | Sealed_module (name, _, _); _ }
+    | Group (name, _, _) -> name.txt
     | File
         { txt =
             ( Let _
@@ -87,7 +88,6 @@ module Module_group = struct
             | Malformed_exception _
             | Module_splice _
             | Module_alias _
-            | Sealed_module _
             | Module_type _
             | Include _
             | Expect_test _
@@ -100,10 +100,13 @@ module Module_group = struct
 
   let rec to_toplevel = function
     | File toplevel -> toplevel
-    | Group (name, members) ->
+    | Group (name, interface, members) ->
+      let members = List.map members ~f:to_toplevel in
       Located.create
         ~loc:name.loc
-        (Syntax.Toplevel.Module (name, List.map members ~f:to_toplevel))
+        (match interface with
+         | None -> Syntax.Toplevel.Module (name, members)
+         | Some mty -> Syntax.Toplevel.Sealed_module (name, mty, members))
   ;;
 end
 
@@ -160,7 +163,7 @@ let rec group_order
   |> List.concat_map ~f:(fun i ->
     match members.(i) with
     | File _ -> member_toplevels.(i)
-    | Group (_, members) -> group_order ~references member_items.(i) members)
+    | Group (_, _, members) -> group_order ~references member_items.(i) members)
 ;;
 
 let check_modules
@@ -214,12 +217,12 @@ let check_files
   ?prelude
   files
   =
-  let parsed = List.map files ~f:Source_file.parse_recovering in
+  let parsed = Source_file.parse_all_recovering files in
   let source_errors =
-    List.concat_map parsed ~f:snd
+    parsed.errors @ List.map parsed.orphans ~f:Source_file.no_implementation
     |> List.map ~f:(fun error -> Error.Source error)
   in
-  match Option.all (List.map parsed ~f:fst) with
+  match Option.all parsed.modules with
   | None -> Result.Error (Loc.sort_by source_errors ~f:Error.loc)
   | Some modules ->
     (match

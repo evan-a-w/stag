@@ -569,7 +569,7 @@ end
       type u = A | B
       val k : string
       val p : string -> string
-      val m : int
+      val mut m : int
       val x : t
     end
     |}]

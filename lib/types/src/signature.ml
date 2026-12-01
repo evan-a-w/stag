@@ -3,6 +3,7 @@ open! Import
 module Value = struct
   type t =
     { name : string
+    ; mut_ : bool [@sexp.bool]
     ; scheme : Type.ty
     ; stage : Stag_mode.Stage.t
     (** Its least, so whether it may be used in quotes. *)
@@ -247,6 +248,27 @@ module Scope = struct
          ~f:(String.concat ~sep:".")
   ;;
 
+  (* The shortest suffix of the canonical module path [target] naming it from
+     the innermost of [enclosing], else its root path. *)
+  let module_name enclosing target =
+    let path = String.split target ~on:'.' in
+    let names_target written =
+      match written with
+      | [] -> false
+      | first :: rest ->
+        List.find_map enclosing ~f:(fun t ->
+          if Map.mem t.modules first
+          then Some (t, Map.find_exn t.modules first)
+          else None)
+        |> Option.exists ~f:(fun (_, (module_path, _)) ->
+          [%equal: string list] (module_path @ rest) path)
+    in
+    List.init (List.length path) ~f:(fun dropped ->
+      List.drop path (List.length path - 1 - dropped))
+    |> List.find ~f:names_target
+    |> Option.value_map ~default:("." ^ target) ~f:(String.concat ~sep:".")
+  ;;
+
   let relative_name ~of_prelude enclosing canonical_name =
     match Prelude_path.relative canonical_name with
     | Some relative when of_prelude -> program_name enclosing relative
@@ -269,7 +291,7 @@ let rec lines ~of_prelude ~modes enclosing : Item.t -> _ =
     [ line ^ Type.Printer.where printer ]
   in
   function
-  | Value { name; scheme; stage = _; provenance } ->
+  | Value { name; mut_; scheme; stage = _; provenance } ->
     line (fun printer ->
       let external_ =
         match provenance with
@@ -277,7 +299,12 @@ let rec lines ~of_prelude ~modes enclosing : Item.t -> _ =
         | Static | Gc -> false
       in
       let ty = Type.Printer.ty printer scheme ~atomic:external_ in
-      sprintf "val %s : %s%s" name ty (if external_ then " @ external" else ""))
+      sprintf
+        "val %s%s : %s%s"
+        (if mut_ then "mut " else "")
+        name
+        ty
+        (if external_ then " @ external" else ""))
   | Type decl ->
     line ~declaration:true (fun printer ->
       Type_decl.to_string_hum
@@ -288,7 +315,8 @@ let rec lines ~of_prelude ~modes enclosing : Item.t -> _ =
   | Exception { name; args; modalities } ->
     line ~declaration:true (fun printer ->
       "exception " ^ constructor_args printer name args ~modalities ~params:[])
-  | Module_alias { name; target } -> [ sprintf "module %s = %s" name target ]
+  | Module_alias { name; target } ->
+    [ sprintf "module %s = %s" name (Scope.module_name enclosing target) ]
   | Module_type { name = _; lines } -> lines
   | Module { name; implementation = _; items = [] } ->
     [ sprintf "module %s : sig end" name ]
@@ -312,4 +340,29 @@ let to_string_hum ?(of_prelude = false) ?(modes = false) t =
   List.concat_map t ~f:(lines ~of_prelude ~modes [ Scope.create [] t ])
   |> List.map ~f:(fun line -> line ^ "\n")
   |> String.concat
+;;
+
+let declared_name : Item.t -> string * string = function
+  | Value { name; _ } -> "value", name
+  | Type decl -> "type", decl.name
+  | Exception { name; _ } -> "exception", name
+  | Module { name; _ } | Module_alias { name; _ } -> "module", name
+  | Module_type { name; _ } -> "module type", name
+;;
+
+let interface_lines ?(modes = false) ?(only = Fn.const true) t ~name =
+  List.find_map t ~f:(function
+    | Item.Module { name = name'; implementation = None; items }
+      when String.equal name name' ->
+      let enclosing = [ Scope.create [ name ] items; Scope.create [] t ] in
+      Some
+        (List.filter items ~f:only
+         |> List.concat_map ~f:(lines ~of_prelude:false ~modes enclosing))
+    | _ -> None)
+;;
+
+let interface_to_string_hum ?modes t ~name =
+  interface_lines ?modes t ~name
+  |> Option.map ~f:(fun lines ->
+    List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

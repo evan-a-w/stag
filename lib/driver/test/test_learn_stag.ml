@@ -487,7 +487,7 @@ let%expect_test "learn_stag.md" =
     module Doc : sig
       val count_to : int -> int
       val c : int
-      val counter : int
+      val mut counter : int
       val tick : 'a -> unit
       val ticked : int
     end

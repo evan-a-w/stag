@@ -16,12 +16,28 @@ module Checked : sig
     }
 
   val to_result : t -> (Driver.t, Diagnostic.t list) Result.t
+
+  (** With the [[%%generated]] blocks of the interfaces among [files] checked
+      ([Interface_file.corrections]): each stale one an error, and the errors
+      within it dropped, as they follow from it. *)
+  val with_interfaces
+    :  t
+    -> files:Source_file.t list
+    -> t * Interface_file.Correction.t list
 end
 
 (** The files as the modules of a program, as far as they parse
-    ([Source_file.parse_recovering]), and their errors. *)
+    ([Source_file.parse_all_recovering]: each [.stag] sealed by its [.stagi]),
+    and their errors, including an interface without an implementation. *)
 val parse_files
   :  Source_file.t list
+  -> Driver.Module_group.t list option * Diagnostic.t list
+
+(** As [parse_files], as the library module [name], sealed by the interface of
+    its name without an implementation (eg. [math.stagi] for [Math]), if any. *)
+val parse_library
+  :  name:Syntax.Name.t
+  -> Source_file.t list
   -> Driver.Module_group.t list option * Diagnostic.t list
 
 (** Checks the program [groups], if it parsed, with [errors] (its parse errors),

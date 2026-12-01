@@ -2864,6 +2864,7 @@ and provides_assigned t ~name ~assigned ~mutable_ ~loc =
 module Checked = struct
   type t =
     { signature : Signature.t
+    ; implementations : Signature.t
     ; program : Typed.Program.t
     ; expansions : Expansion.t list
     ; references : (Loc.t * Name_reference.t) list option
@@ -4174,6 +4175,7 @@ let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
            Some
              (Value
                 { name = name.txt
+                ; mut_ = sig_val.mut_
                 ; scheme
                 ; stage = Sig_val.stage sig_val
                 ; provenance = Sig_val.provenance sig_val
@@ -4298,6 +4300,10 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
            Some
              (Value
                 { name
+                ; mut_ =
+                    (match toplevel.kind with
+                     | Mut -> true
+                     | Value | Function _ | External _ -> false)
                 ; scheme
                 ; stage = (Mode.Var.lower (mode :> Mode.Var.t)).stage
                 ; provenance =
@@ -4498,6 +4504,22 @@ let check_module t (program_env : Program_env.t) module_
   let checked =
     { Checked.signature =
         signature t program_env module_ ~complete:(List.is_empty errors)
+    ; implementations =
+        List.filter_map (Module_scope.declarations module_) ~f:(fun toplevel ->
+          match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+          | Sealed_module (name, _, _) ->
+            Some
+              (Signature.Item.Module
+                 { name = name.txt
+                 ; implementation = None
+                 ; items =
+                     signature
+                       t
+                       program_env
+                       (Module_scope.enter module_ name.txt)
+                       ~complete:false
+                 })
+          | _ -> None)
     ; program
     ; expansions = expansions module_
     ; references = Type_env.references program_env.type_env

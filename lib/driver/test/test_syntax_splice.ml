@@ -435,10 +435,10 @@ let main =
     {|
     module A : sig
       val counted : int
-      val total : int
+      val mut total : int
       val add_to_total : int -> unit
       module Generated : sig
-        val count : int
+        val mut count : int
       end
       val main : unit
     end

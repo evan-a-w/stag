@@ -321,13 +321,13 @@ let fixed = weak <- [true]; weak
 |};
   [%expect
     {|
-    val counter : int
+    val mut counter : int
     val incr : 'a -> unit
     val after : int
-    val log : list[string]
+    val mut log : list[string]
     val push : string -> unit
     val logged : list[string]
-    val weak : list[bool]
+    val mut weak : list[bool]
     val fixed : list[bool]
     -- evaluated at compile time
     -- evaluated
@@ -352,7 +352,7 @@ let late = counter
   [%expect
     {|
     val early : int
-    val counter : int
+    val mut counter : int
     val late : int
     -- evaluated at compile time
     -- evaluated
@@ -387,7 +387,7 @@ let still = count 5
     ((Toplevel_initialization_cycle (x x)) @ t.stag:2:20-21)
     ((Toplevel_initialization_cycle (x x)) @ t.stag:2:22-23)
     ((Toplevel_initialization_cycle (y x y)) @ t.stag:3:8-9)
-    val count : int -> int
+    val mut count : int -> int
     val three : int
     val replaced : unit
     val still : int
@@ -413,7 +413,7 @@ let read = M.x
   [%expect
     {|
     module M : sig
-      val x : int
+      val mut x : int
       val get : 'a -> int
     end
     val set : int
@@ -438,7 +438,7 @@ let bumped_again = bump ()
 |};
   [%expect
     {|
-    val counter : int
+    val mut counter : int
     val incr_code : <unit>{..'a}
     val bump : 'a -> int
     val bumped : int
@@ -540,7 +540,7 @@ let uses = .~(builds ()); .~(.<counter <- Int.add counter 1>.); counter
 |};
   [%expect
     {|
-    val counter : int
+    val mut counter : int
     val builds : 'a -> <unit>{..'b}
     val pure : 'a -> int
     val at_compile_time : bool
@@ -679,7 +679,7 @@ let ran = .~d; x
   [%expect
     {|
     val v : '_a -> int
-    val x : int
+    val mut x : int
     val d : <unit>{..'a}
     val ran : int
     -- evaluated at compile time
@@ -781,7 +781,7 @@ let spliced
     val generator : <int>{..'a} -> <unit>{y : mut int; ..'b} where ..'a <= {y : mut int; ..'b}
     val twice : <int * int>{}
     val twice_value : int * int
-    val global : int
+    val mut global : int
     val global_incr : <int>{..'a}
     val global_value : int
     val explicit : <int * int>{..'a}
@@ -1003,7 +1003,7 @@ let value_once =
     val incr : <unit>{x : mut int; ..'a}
     val read : <'a -> 'b>{x : 'b; ..'c}
     val pair : <'a * 'b>{a : 'a; b : 'b; ..'c}
-    val g : int
+    val mut g : int
     val renamed : int
     val same_name : int
     val global : int
@@ -1101,7 +1101,7 @@ let bad (u : unit) =
   [%expect
     {|
     val local_first : unit -> int
-    val top : string -> int
+    val mut top : string -> int
     val set_top : unit -> unit
     val global_first : unit -> int
     val after : int * unit * int
