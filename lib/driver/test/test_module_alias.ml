@@ -435,7 +435,7 @@ let c = X.Hidden.x
   [%expect
     {|
     ((Not_in_scope X.N.y) @ t.stag:8:8-13)
-    ((Not_in_scope X.Hidden.x) @ t.stag:9:8-18)
+    ((Unbound_module X.Hidden) @ t.stag:9:8-18)
     |}];
   check
     {|

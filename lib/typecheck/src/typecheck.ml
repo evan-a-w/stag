@@ -3820,8 +3820,15 @@ end
 
 (* Checks the signature [items] of [target], seen from [viewpoint] (which sees
    through every seal on the way but the one being checked), against what
-   [target] defines as seen from there. *)
-let rec match_items t (program : Program_env.t) ~viewpoint target ~items =
+   [target] defines as seen from there, where [path] names it. *)
+let rec match_items
+  t
+  (program : Program_env.t)
+  ~viewpoint
+  ~path:target_path
+  target
+  ~items
+  =
   let view = Module_scope.view viewpoint (Module_scope.path target) in
   let missing ~kind (item_name : Syntax.Name.t) =
     Program_env.report
@@ -3854,9 +3861,9 @@ let rec match_items t (program : Program_env.t) ~viewpoint target ~items =
       (match
          ( Seen.value view item_name.txt
          , Program_env.find_toplevel program canonical
-         , Module_scope.root_path viewpoint canonical )
+         , Module_scope.member_path target_path item_name.txt )
        with
-       | Some (_, (), defined_at), Some toplevel, Some path ->
+       | Some (_, (), defined_at), Some toplevel, path ->
          let seals =
            match Module_scope.find_value viewpoint path ~loc:item.loc with
            | Ok (Toplevel { seals; _ }) -> seals
@@ -3947,6 +3954,7 @@ let rec match_items t (program : Program_env.t) ~viewpoint target ~items =
            t
            program
            ~viewpoint
+           ~path:(Module_scope.member_path target_path module_name.txt)
            (match Module_scope.resolve_alias target module_name.txt with
             | Ok (Some sub) -> sub
             | Ok None | Error _ -> Module_scope.enter target module_name.txt)
@@ -3993,10 +4001,25 @@ let rec match_items t (program : Program_env.t) ~viewpoint target ~items =
 let match_seal t program module_ ~name =
   let sealed = Module_scope.enter module_ name in
   Option.iter (Module_scope.sealed_items sealed) ~f:(fun items ->
-    match Module_scope.resolve_alias module_ name with
-    | Ok None -> match_items t program ~viewpoint:sealed sealed ~items
-    | Ok (Some target) -> match_items t program ~viewpoint:module_ target ~items
-    | Error _ -> ())
+    match
+      ( Module_scope.resolve_alias module_ name
+      , Module_scope.alias_source module_ name )
+    with
+    | Ok None, _ ->
+      Option.iter
+        (Module_scope.root_path
+           sealed
+           (String.concat ~sep:"." (Module_scope.path sealed)))
+        ~f:(fun path ->
+          match_items t program ~viewpoint:sealed ~path sealed ~items)
+    | Ok (Some target), Some (from, path) ->
+      Option.iter
+        (match path with
+         | Resolved name -> Module_scope.root_path from name
+         | Path _ | Root _ -> Some path)
+        ~f:(fun path ->
+          match_items t program ~viewpoint:from ~path target ~items)
+    | Ok (Some _), None | Error _, _ -> ())
 ;;
 
 let check_declarations t (program : Program_env.t) module_ =

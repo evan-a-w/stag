@@ -253,7 +253,7 @@ seals the library, hiding its internal files.
   File "app/main.stag", line 1, characters 8-27:
   1 | let a = Math.Helpers.double 3
               ^^^^^^^^^^^^^^^^^^^
-  Error: Unbound value Math.Helpers.double
+  Error: Unbound module Math.Helpers
   File "app/main.stag", line 2, characters 8-23:
   2 | let b = Math.Ops.of_int 3
               ^^^^^^^^^^^^^^^

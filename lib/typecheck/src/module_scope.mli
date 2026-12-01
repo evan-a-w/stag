@@ -206,19 +206,23 @@ val sealed_items : t -> Syntax.Module_type.Item.t list option
 module Seal : sig
   type nonrec t =
     { module_ : t
-    (** The sealed module, or the submodule of it [rest] is in, at its end. *)
+    (** The module of a seal's signature describing the member's module, at its
+        end. *)
     ; items : Syntax.Module_type.Item.t list (** Of [module_]. *)
-    ; rest : string list (** The name within it. *)
+    ; name : string (** The member's. *)
     }
 end
 
-(** The sealed modules containing the canonical [name] that enclose neither [t]
-    nor a module of path in [inside], which [t] sees [name] through, outermost
-    first. *)
-val crossed_seals : ?inside:string list list -> t -> string -> Seal.t list
+(** The modules of signatures describing the module of the member of canonical
+    [name], for each seal crossed to reach it from [t] (enclosing it but not
+    [t]), outermost first. *)
+val crossed_seals : t -> string -> Seal.t list
+
+(** Whether a seal crossed to reach the member of canonical [name] from [t]
+    hides it. *)
+val hidden : t -> string -> Namespace.t -> bool
 
 val sig_val : Seal.t -> Sig_val.t option
-val exposes : Seal.t -> Namespace.t -> bool
 
 (** Whether the type of canonical [name] is abstract as seen from [t]. *)
 val abstract_in_seal : t -> string -> bool
@@ -232,8 +236,7 @@ module Value : sig
     | Toplevel of
         { name : string (** Canonical. *)
         ; seals : Seal.t list
-        (** The seals it is seen through, outermost first: of the sealed aliases
-            its path crosses, then [crossed_seals]. *)
+        (** As [crossed_seals], with the seals of the aliases its path crosses. *)
         }
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t (** Found only from within the prelude. *)
@@ -274,6 +277,13 @@ val view : t -> string list -> View.t
 
 (** The root path naming the canonical [name] from [t], if one does. *)
 val root_path : t -> string -> Syntax.Decl_path.t option
+
+(** [path] followed by the member [name]. *)
+val member_path : Syntax.Decl_path.t -> string -> Syntax.Decl_path.t
+
+(** Where the module alias [name] of [t]'s module is written, and its target's
+    path from there, if it is an alias. *)
+val alias_source : t -> string -> (t * Syntax.Decl_path.t) option
 
 (** The abstract [decl] of canonical [name] as an alias of the type itself, as
     [type t = M.t] for [M]'s [type t]. *)
