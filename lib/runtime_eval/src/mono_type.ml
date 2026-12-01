@@ -531,6 +531,18 @@ module Subst = struct
       ty
   ;;
 
+  let unconstrained t ty =
+    match Type.canonical_ty ty with
+    | TVar { id; state = Unbound _; _ } ->
+      (match Map.find t.ty_map id with
+       | None -> true
+       | Some bound ->
+         (match Type.canonical_ty bound with
+          | TVar _ -> true
+          | _ -> false))
+    | _ -> false
+  ;;
+
   let sorted_concrete_row_entries (row : Type.row) =
     let rec go seen acc (row : Type.row) =
       match Type.canonical_row row with

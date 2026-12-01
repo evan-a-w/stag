@@ -339,6 +339,52 @@ let g u = let c = Unsafe.assume_global (fun x -> x) in .<c>.
     |}]
 ;;
 
+let%expect_test "Unsafe.transmute keeps the argument's modes" =
+  locality
+    {|
+let f u = let p = stack_ (Ptr.make (1, 2)) in let q : ptr[int * int] = Unsafe.transmute p in q
+|};
+  [%expect
+    {| This is local, because it is allocated by [stack_] (at t.stag:2:18-42), then it is part of the value (at t.stag:2:18-42), then p is used (at t.stag:2:88-89), then it is passed to a function (at t.stag:2:71-89), then Unsafe.transmute keeps it, then the function returns it (at t.stag:2:71-89), then q is used (at t.stag:2:93-94), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:2:10-94) |}];
+  locality
+    {|
+let f u = let p = stack_ (Ptr.make (1, 2)) in let q : ptr[int * int] = Unsafe.transmute p in q.*
+let g (p : ptr[int * int]) : ptr[int] = Unsafe.transmute p
+let h u = let p = Ptr.make (1, 2) in let q : ptr[int * int] = Unsafe.transmute p in q
+|};
+  [%expect
+    {|
+    val f : 'a -> int * int
+    val g : ptr[int * int] -> ptr[int]
+    val h : 'a -> ptr[int * int]
+    |}]
+;;
+
+let%expect_test "Unsafe.transmute doesn't check modes inside types" =
+  locality
+    {|
+let cell = Ptr.make (Ptr.make 0)
+let stash (p : ptr[int]) = cell.* <- p
+let direct u = let p = stack_ (Ptr.make 1) in stash p [@nontail]
+|};
+  [%expect
+    {| This is local, because it is allocated by [stack_] (at t.stag:4:23-42), then it is part of the value (at t.stag:4:23-42), then p is used (at t.stag:4:52-53), then it is passed to a function (at t.stag:4:46-53), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:3:37-38), then p is used (at t.stag:3:37-38), then p is passed to the function (at t.stag:3:27-38) |}];
+  locality
+    {|
+let cell = Ptr.make (Ptr.make 0)
+let stash (p : ptr[int]) = cell.* <- p
+let launder (f : ptr[int] -> unit) : ptr[int] @ local -> unit = Unsafe.transmute f
+let laundered u = let p = stack_ (Ptr.make 1) in launder stash p [@nontail]
+|};
+  [%expect
+    {|
+    val cell : ptr[ptr[int]]
+    val stash : ptr[int] -> unit
+    val launder : (ptr[int] -> unit) -> ptr[int] @ local -> unit
+    val laundered : 'a -> unit
+    |}]
+;;
+
 let%expect_test "exceptions' arguments are global" =
   locality
     {|

@@ -138,6 +138,12 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) =
       ( ty
       , ty
       , { arg = Var arg; res = Var res; curry = Arrow_modes.default_curry } )
+  | Transmute ->
+    let arg, res = Mode_rules.transmute (Scope.modes scope) in
+    Type.TArrow
+      ( Scope.fresh_ty t scope
+      , Scope.fresh_ty t scope
+      , { arg = Var arg; res = Var res; curry = Arrow_modes.default_curry } )
   | Ptr_make ->
     let pointee = Scope.fresh_ty t scope in
     let arg, res, held = Mode_rules.ptr_make (Scope.modes scope) in

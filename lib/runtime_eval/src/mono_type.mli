@@ -83,6 +83,9 @@ module Subst : sig
       [Stag_runtime_types.layout]. *)
   val concretize : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty
 
+  (** Whether [ty] is a type variable that [concretize] defaults to [unit]. *)
+  val unconstrained : t -> Type.ty -> bool
+
   (** Structural key of an already-concrete type. *)
   val key_of_concrete_ty : Type.ty -> Key.t
 

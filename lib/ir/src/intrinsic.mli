@@ -19,6 +19,8 @@ type t =
   | Ptr_make (** ['a -> ptr['a]] *)
   | Box_make (** ['a -> box['a]] *)
   | Assume_global (** ['a @ local -> 'a] *)
+  | Transmute
+  (** ['a -> 'b] of the same layout, the result at the argument's modes *)
   | Array_length (** [array['a] @ local -> int] *)
   | Array_get (** [array['a] @ local -> int -> 'a] *)
   | Array_set (** [array['a] @ local -> int -> 'a -> unit] *)

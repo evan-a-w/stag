@@ -14,6 +14,7 @@ type t =
   | Ptr_make
   | Box_make
   | Assume_global
+  | Transmute
   | Array_length
   | Array_get
   | Array_set
@@ -66,6 +67,7 @@ let arity = function
   | Ptr_make
   | Box_make
   | Assume_global
+  | Transmute
   | Array_length
   | Array_pop
   | Array_clear
@@ -118,6 +120,7 @@ let name = function
   | Ptr_make -> "ptr_make"
   | Box_make -> "box_make"
   | Assume_global -> "assume_global"
+  | Transmute -> "transmute"
   | Array_length -> "array_length"
   | Array_get -> "array_get"
   | Array_set -> "array_set"
@@ -170,6 +173,7 @@ let public_name = function
   | Ptr_make -> "Ptr.make"
   | Box_make -> "Box.make"
   | Assume_global -> "Unsafe.assume_global"
+  | Transmute -> "Unsafe.transmute"
   | Array_length -> "Array.length"
   | Array_get -> "Array.get"
   | Array_set -> "Array.set"
@@ -248,6 +252,7 @@ let ty t ~var ~row =
         ; res = Fixed Arrow_modes.default_const
         ; curry = Arrow_modes.default_curry
         } )
+  | Transmute -> Type.arrow (var ()) (var ())
   | Array_length ->
     let elem = var () in
     Type.arrow (Type.array elem) Type.int

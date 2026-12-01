@@ -167,7 +167,7 @@ let compile_and_run_source ?opt_level ?rt_archive ?argv ?env source =
     (lower_source_exn source)
 ;;
 
-let run_treewalk_source ?(argv = []) source =
+let run_interpreted_source ~interpreter ~destroy ?(argv = []) source =
   let program =
     match Parser.program ~file:"test.stag" source with
     | Ok p -> p
@@ -175,12 +175,7 @@ let run_treewalk_source ?(argv = []) source =
   in
   let out = Buffer.create 128 in
   let driver =
-    match
-      Driver.check
-        ~interpreter:Treewalk.interpreter
-        ~output:(Buffer.add_string out)
-        program
-    with
+    match Driver.check ~interpreter ~output:(Buffer.add_string out) program with
     | Ok d -> d
     | Error failed ->
       raise_s
@@ -189,25 +184,39 @@ let run_treewalk_source ?(argv = []) source =
             (failed.errors : Stag_typecheck.Typecheck_error.t list)]
   in
   Buffer.clear out;
-  let err =
-    match Driver.eval ~argv driver with
-    | Error e -> Some e
-    | Ok () ->
-      List.fold_until
-        (Driver.checked driver).program.expect_tests
-        ~init:()
-        ~finish:(fun () -> None)
-        ~f:(fun () t ->
-          match
-            Interpreter.run_expect_test
-              (Driver.interpreter driver)
-              t
-              ~on_expect:(fun _ -> ())
-          with
-          | Ok () -> Continue ()
-          | Error e -> Stop (Some e))
-  in
-  Buffer.contents out, err
+  Exn.protect
+    ~finally:(fun () -> destroy (Driver.interpreter driver))
+    ~f:(fun () ->
+      let err =
+        match Driver.eval ~argv driver with
+        | Error e -> Some e
+        | Ok () ->
+          List.fold_until
+            (Driver.checked driver).program.expect_tests
+            ~init:()
+            ~finish:(fun () -> None)
+            ~f:(fun () t ->
+              match
+                Interpreter.run_expect_test
+                  (Driver.interpreter driver)
+                  t
+                  ~on_expect:(fun _ -> ())
+              with
+              | Ok () -> Continue ()
+              | Error e -> Stop (Some e))
+      in
+      Buffer.contents out, err)
+;;
+
+let run_treewalk_source =
+  run_interpreted_source ~interpreter:Treewalk.interpreter ~destroy:ignore
+;;
+
+let run_runtime_eval_source =
+  run_interpreted_source
+    ~interpreter:Runtime_eval.interpreter
+    ~destroy:(fun interpreter ->
+      Runtime_eval.destroy (Runtime_eval.of_interpreter interpreter))
 ;;
 
 let check_zero_clang_warnings ~opt_level program =

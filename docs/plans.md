@@ -1,11 +1,11 @@
 # Plans
 
-Design notes for features not started yet. Sections 1 to 4 should land in
-order (places and offsets, existentials, `Unsafe.transmute`, then
-coroutines), each building on the ones before it. Sections 5 (testing and
-benchmarking compiled code) and 6 (running generated code at run time) are
-independent of them. Section 5 is worth doing first, since every later
-feature can then be tested compiled. Names marked *(tentative)* are open.
+Design notes for features not started yet. Sections 1 to 3 should land in
+order (places and offsets, existentials, then coroutines), each building on
+the ones before it. Sections 4 (testing and benchmarking compiled code) and 5
+(running generated code at run time) are independent of them. Section 4 is
+worth doing first, since every later feature can then be tested compiled.
+Names marked *(tentative)* are open.
 
 ## 1. Places and offsets
 
@@ -178,7 +178,7 @@ box[exists 'k. t['k]]     ptr[exists 'k. t['k]]
   known, and carried with it as a vtable (as Rust's `dyn Trait`).
   - At first, only existentials whose operations are built in are allowed.
     For a coroutine `'k`, those are `resume`, the size and the copy; see
-    section 4.
+    section 3.
   - User-declared operation sets (interfaces or traits) come later, as their
     own design.
   - An unpacked value may be passed on as a pointer, and that needs no
@@ -188,6 +188,8 @@ box[exists 'k. t['k]]     ptr[exists 'k. t['k]]
   value. **Open:** which.
 - An erased boxed closure (`a -> b`) is an existential the language already
   has. This is the general form of it.
+- Unpacking can't recover `τ`, but code that knows it (say, through a tag)
+  can `Unsafe.transmute` the pointer back.
 
 ### Alternative: first-class modules (undecided)
 
@@ -279,32 +281,12 @@ let module C = (val b) in resume (mut C.co) x
   for all unsized types (they are all a base pair), so it can't call
   anything that needs the layout.
 
-Doesn't replace: section 1 (a prerequisite), section 3 (reinterpreting a
-layout is separate), the coroutine `'k` and lambda sets (static identity,
-unboxed), or section 6 (but the two fit: running a struct quote could give a
-`box[(module S)]`).
+Doesn't replace: section 1 (a prerequisite), `Unsafe.transmute`
+(reinterpreting a layout is separate), the coroutine `'k` and lambda sets
+(static identity, unboxed), or section 5 (but the two fit: running a struct
+quote could give a `box[(module S)]`).
 
-## 3. `Unsafe.transmute`
-
-```ocaml
-Unsafe.transmute : 'a -> 'b
-```
-
-- **Reinterprets a value's bits** as another type of the same layout.
-- **Checked after monomorphisation,** per instance. Layouts are only known
-  then, so a mismatch is a compile error reported at the call site, as late as
-  a monomorphisation error.
-- **"Same layout" means** the same size, the same alignment *and* the same
-  pointer bitmap. The precise GC scans by bitmap, so swapping a pointer and an
-  `int` of the same size is still an error.
-- **Modes are not changed;** the result has the argument's modes. Use
-  `Unsafe.assume_global` and its kin for modes.
-- **The interpreter** checks the same layout relation at run time on the
-  monomorphised instance, so differential tests agree.
-- Pairs with section 2: unpacking can't recover `τ`, but code that knows it
-  (say, through a tag) can `transmute` the pointer back.
-
-## 4. Coroutines
+## 3. Coroutines
 
 ### Type
 
@@ -432,7 +414,7 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   `yield` rejected, recursive frames rejected, and differential tests between
   the treewalk, Core IR and LLVM.
 
-## 5. Testing and benchmarking compiled code
+## 4. Testing and benchmarking compiled code
 
 ### Background
 
@@ -507,7 +489,7 @@ logic are shared with the interpreter.
    timing-out tests compiled, and of `stag bench -compiled -fake-clock`
    output. The fake clock has to be passed to the binary.
 
-## 6. Running generated code at run time
+## 5. Running generated code at run time
 
 ### Background
 

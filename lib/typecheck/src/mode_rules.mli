@@ -481,6 +481,10 @@ end
 (** The argument and result modes of [Unsafe.assume_global]. *)
 val assume_global : Ctx.t -> Mode.Var.t * Mode.Var.t
 
+(** The argument and result modes of [Unsafe.transmute]: the result keeps the
+    argument's modes. *)
+val transmute : Ctx.t -> Mode.Var.t * Mode.Var.t
+
 (** The argument and result modes of [Ptr.make], and what its cell may hold: the
     pointer is allocated at run time, and its cell holds the argument. *)
 val ptr_make : Ctx.t -> Mode.Var.t * Mode.Var.t * Mode_arg.t

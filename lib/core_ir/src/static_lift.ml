@@ -597,7 +597,8 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
          | Raw_ptr_store_ptr
          | Raw_ptr_memcpy
          | Raw_ptr_memzero
-         | Raw_ptr_static_buf ) as intrinsic) ->
+         | Raw_ptr_static_buf
+         | Transmute ) as intrinsic) ->
       Bin_writer.write_u8 w 4;
       emit_ref Value (Prelude_path.canonical (Intrinsic.public_name intrinsic));
       Ok ()

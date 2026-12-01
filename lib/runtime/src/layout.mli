@@ -28,6 +28,10 @@ val ptr_words : t -> int
     size), nor a non-empty array of such. *)
 val inhabited : t -> bool
 
+(** Of the same size, alignment and pointer slots, so a value of one can be
+    copied as the other: [Unsafe.transmute] between them is allowed. *)
+val transmutable : t -> t -> bool
+
 module Path : sig
   module Step : sig
     type t =

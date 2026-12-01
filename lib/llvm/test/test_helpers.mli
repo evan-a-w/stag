@@ -33,6 +33,11 @@ val compile_and_run_source
 
 val run_treewalk_source : ?argv:string list -> string -> string * Error.t option
 
+val run_runtime_eval_source
+  :  ?argv:string list
+  -> string
+  -> string * Error.t option
+
 (** Compiles [program] with clang [-Werror] to verify the emitted LLVM IR
     produces zero warnings at [opt_level]. *)
 val check_zero_clang_warnings

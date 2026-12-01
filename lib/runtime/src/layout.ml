@@ -157,6 +157,13 @@ let scalar_bytes t = t.scalar_bytes
 let scalar_align t = t.scalar_align
 let ptr_words t = t.ptr_words
 let inhabited t = t.inhabited
+
+let transmutable a b =
+  a.scalar_bytes = b.scalar_bytes
+  && a.scalar_align = b.scalar_align
+  && a.ptr_words = b.ptr_words
+;;
+
 let niche t = t.niche
 let size t = t.scalar_bytes + (8 * t.ptr_words)
 let at_start layout = { scalar_offset = 0; ptr_index = 0; layout }

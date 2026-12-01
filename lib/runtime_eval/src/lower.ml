@@ -602,6 +602,7 @@ let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   | Ptr_make
   | Box_make
   | Assume_global
+  | Transmute
   | Array_length
   | Int_lsl
   | Int_lsr
@@ -652,6 +653,114 @@ let intrinsic_sig_layouts t subst (intrinsic : Intrinsic.t) fn_ty =
               ~ty:(Type.to_string_hum other : string)])
   in
   go (Intrinsic.arity intrinsic) fn_ty []
+;;
+
+let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
+  match intrinsic with
+  | Transmute ->
+    let%bind src_ty, dst_ty =
+      match Type.canonical_ty fn_ty with
+      | TArrow (src_ty, dst_ty, _) -> Ok (src_ty, dst_ty)
+      | _ ->
+        (match expand_ty t subst fn_ty with
+         | TArrow (src_ty, dst_ty, _) -> Ok (src_ty, dst_ty)
+         | other ->
+           Or_error.error_s
+             [%message
+               "Lower: expected function type for intrinsic"
+                 (intrinsic : Intrinsic.t)
+                 ~ty:(Type.to_string_hum other : string)])
+    in
+    let unconstrained ~what ty =
+      if Mono_type.Subst.unconstrained subst ty
+      then
+        Or_error.error_s
+          [%message
+            (sprintf
+               "Unsafe.transmute's %s type is unconstrained: annotate it"
+               what)
+              (loc : Loc.t)]
+      else Ok ()
+    in
+    let%bind () = unconstrained ~what:"argument" src_ty in
+    let%bind () = unconstrained ~what:"result" dst_ty in
+    let%bind src_ty, src = layout_of_ty t subst src_ty in
+    let%bind dst_ty, dst = layout_of_ty t subst dst_ty in
+    let summary layout =
+      [%message
+        ""
+          ~scalar_bytes:(Layout.scalar_bytes layout : int)
+          ~scalar_align:(Layout.scalar_align layout : int)
+          ~ptr_words:(Layout.ptr_words layout : int)]
+    in
+    if not (Layout.transmutable src dst)
+    then
+      Or_error.error_s
+        [%message
+          "Unsafe.transmute between types of different layouts"
+            ~from:(Type.to_string_hum src_ty : string)
+            ~from_layout:(summary src : Sexp.t)
+            ~to_:(Type.to_string_hum dst_ty : string)
+            ~to_layout:(summary dst : Sexp.t)
+            (loc : Loc.t)]
+    else if Layout.inhabited src && not (Layout.inhabited dst)
+    then
+      Or_error.error_s
+        [%message
+          "Unsafe.transmute into an uninhabited type"
+            ~from:(Type.to_string_hum src_ty : string)
+            ~to_:(Type.to_string_hum dst_ty : string)
+            (loc : Loc.t)]
+    else Ok ()
+  | Type_expr
+  | Type_ref_name
+  | Type_ref_path
+  | Constructor_ref_name
+  | Field_ref_name
+  | Type_decl
+  | Value_ref_name
+  | Erase
+  | Raise
+  | Exit
+  | Ptr_make
+  | Box_make
+  | Assume_global
+  | Array_make
+  | Array_get
+  | Array_set
+  | Array_push
+  | Array_pop
+  | Array_clear
+  | Array_copy
+  | Array_length
+  | Int_lsl
+  | Int_lsr
+  | Int_asr
+  | Int_udiv
+  | Int_urem
+  | Int_sdiv
+  | Int_srem
+  | Raw_ptr_of_int
+  | Raw_ptr_to_int
+  | Raw_ptr_is_null
+  | Raw_ptr_equal
+  | Raw_ptr_lt
+  | Raw_ptr_le
+  | Raw_ptr_add
+  | Raw_ptr_sub
+  | Raw_ptr_load_u8
+  | Raw_ptr_store_u8
+  | Raw_ptr_load_u16
+  | Raw_ptr_store_u16
+  | Raw_ptr_load_u32
+  | Raw_ptr_store_u32
+  | Raw_ptr_load_i64
+  | Raw_ptr_store_i64
+  | Raw_ptr_load_ptr
+  | Raw_ptr_store_ptr
+  | Raw_ptr_memcpy
+  | Raw_ptr_memzero
+  | Raw_ptr_static_buf -> Ok ()
 ;;
 
 let is_block_app t (expr : Typed.Expr.t) =
@@ -1632,6 +1741,9 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
         | _, _ :: _ ->
           let arity = Intrinsic.arity intrinsic in
           let given = List.length args in
+          let%bind () =
+            check_intrinsic_instance t ctx.subst intrinsic head.ty ~loc
+          in
           let%bind array_info =
             array_info_of_intrinsic t ctx.subst intrinsic head.ty
           in
@@ -2144,6 +2256,9 @@ and lower_var
      | None ->
        (match resolve_intrinsic t expr with
         | Some intrinsic ->
+          let%bind () =
+            check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
+          in
           let%bind array_info =
             array_info_of_intrinsic t ctx.subst intrinsic expr.ty
           in
@@ -2176,6 +2291,9 @@ and lower_var
     let placement = placement_of_made t ctx.subst expr.made.made in
     Ok (Compiled.Expr.Prim_val { prim; placement })
   | Intrinsic intrinsic ->
+    let%bind () =
+      check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
+    in
     let%bind array_info =
       array_info_of_intrinsic t ctx.subst intrinsic expr.ty
     in

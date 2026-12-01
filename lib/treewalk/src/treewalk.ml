@@ -1126,6 +1126,11 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
       | Ptr_make, [ value ] -> Eval_result.return (Value.Ptr (ref value))
       | Box_make, [ value ] -> Eval_result.return (Value.Box value)
       | Assume_global, [ value ] -> Eval_result.return value
+      | Transmute, [ _ ] ->
+        runtime_error
+          ~loc
+          "Unsafe.transmute is not supported by Treewalk, whose values have no \
+           layout"
       | Array_length, [ Array buf ] -> Eval_result.return (Value.Int buf.length)
       | Array_get, [ Array buf; Int i ] ->
         (match Value.Array_buf.get buf i with

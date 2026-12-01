@@ -1676,6 +1676,15 @@ let assume_global ctx =
   arg, res
 ;;
 
+let transmute ctx =
+  let arg = Ctx.fresh ctx in
+  let res = Ctx.fresh ctx in
+  Mode.Var.submode arg res (Mode.Reason.create "Unsafe.transmute keeps it")
+  |> Result.iter_error ~f:(fun error ->
+    raise_s [%message "Unsafe.transmute" (error : Mode.Error.t)]);
+  arg, res
+;;
+
 let default_mode_arg var (position : Mode_arg_position.t option) ~name =
   if not (Mode.Var.is_generic var)
   then (
