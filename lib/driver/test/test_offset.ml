@@ -208,7 +208,7 @@ let generic p o = Ptr.at p o
     val place : ptr[g] @ 'm0 -> string @ 'm1 with access('m0) <= access('m1) and nonportable gc <= 'm1
     val store : ptr[g] @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= global gc writable and gc <= 'm1
     val annotated : offset[g, string @@ gc] @ 'm0 -> (ptr[g] @ 'm2 -> ptr[string] @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
-    val generic : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm2 and stage('m5) <= stage('m1) and provenance('m5) <= provenance('m1) and stage('m5) <= stage('m3) and provenance('m5) <= provenance('m3) and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    val generic : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5) and gc <= 'm2
     |}];
   check
     {|
@@ -246,7 +246,7 @@ let applied (p : ptr[g]) = passed Ptr.at p
     {|
     type g = { x : string @@ gc; s : string @@ static }
     type h = { g : g @@ portable; k : int }
-    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm2 and stage('m5) <= stage('m1) and provenance('m5) <= provenance('m1) and stage('m5) <= stage('m3) and provenance('m5) <= provenance('m3) and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5) and gc <= 'm2
     val compose : offset['a, 'b @@ 'm0] -> offset['b, 'c @@ 'm1] -> offset['a, 'c @@ 'm2] with 'm2 <= 'm0 and 'm2 <= 'm1 and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2)
     val both : ptr[g] @ 'm0 -> ptr[string] * ptr[string @@ static] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
     val composed : offset[h, string @@ portable gc]
@@ -300,10 +300,32 @@ let compose_t (o : offset[u, t]) = Offset.compose o (.b)
     {|
     type t = { a : int; b : string }
     type u = { t : t }
-    val store : string @ 'm0 -> (ptr['a @@ 'm3] @ 'm2 -> (offset['a, string @@ 'm5] @ _ -> unit @ _) @ 'm4) @ 'm1 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= 'm5 and 'm0 <= 'm4 and 'm0 <= 'm1 and 'm0 <= global writable and 'm2 <= 'm4 and release(locality('m2)) <= locality('m4) and 'm2 <= writable and stage('m5) <= stage('m6) and stage('m7) <= stage('m3) and stage('m7) <= stage('m6) and meet(stage('m3), stage('m5)) <= stage('m7) and meet(stage('m3), stage('m6)) <= stage('m7) and stage('m6) <= stage('m5)
-    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm2 and stage('m5) <= stage('m1) and provenance('m5) <= provenance('m1) and stage('m5) <= stage('m3) and provenance('m5) <= provenance('m3) and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    val store : string @ 'm0 -> (ptr['a @@ 'm3] @ 'm2 -> (offset['a, string @@ 'm5] @ _ -> unit @ _) @ 'm4) @ 'm1 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= 'm5 and 'm0 <= 'm4 and 'm0 <= 'm1 and 'm0 <= global writable and 'm2 <= 'm4 and release(locality('m2)) <= locality('m4) and 'm2 <= writable
+    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5) and gc <= 'm2
     val at_b : ptr[t] @ 'm0 -> (offset[t, 'a @@ 'm2] @ _ -> ptr['a @@ 'm4] @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and stage('m2) <= stage('m4) and meet(provenance('m2), gc) <= provenance('m4) and 'm4 <= 'm2 and 'm4 <= gc and gc <= 'm1
     val compose : offset['a, 'b @@ 'm0] @ _ -> (offset['b, 'c @@ 'm2] -> offset['a, 'c @@ 'm3]) @ 'm1 with 'm3 <= 'm0 and 'm3 <= 'm2 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and nonportable gc <= 'm1
     val compose_t : offset[u, t] @ _ -> offset[u, string] @ _
+    |}]
+;;
+
+(* [twice]'s result is below a meet of three: written through a hidden variable,
+   as a meet has two arguments. *)
+let%expect_test "the meets of hidden variables are eliminated, and read back" =
+  Mode_helpers.round_trip
+    {|
+type t = { a : int; b : string }
+let store (s : string @ external) p o = (Ptr.at p o).* <- s
+let read p o = (Ptr.at p o).*
+let twice p o o' = Ptr.at (Ptr.at p o) o'
+let at p = Ptr.at p
+|}
+    ~show:`Signature;
+  [%expect
+    {|
+    type t = { a : int; b : string }
+    val store : string @ 'm0 -> (ptr['a @@ 'm3] @ 'm2 -> (offset['a, string @@ 'm5] @ _ -> unit @ _) @ 'm4) @ 'm1 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= 'm5 and 'm0 <= 'm4 and 'm0 <= 'm1 and 'm0 <= global writable and 'm2 <= 'm4 and release(locality('m2)) <= locality('m4) and 'm2 <= writable
+    val read : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> 'b @ 'm4) @ 'm2 with access('m0) <= access('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and meet(stage('m1), stage('m3)) <= stage('m4) and meet(provenance('m1), provenance('m3)) <= provenance('m4) and gc <= 'm2
+    val twice : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm4] @ 'm3 -> (offset['b, 'c @@ 'm6] @ _ -> ptr['c @@ 'm8] @ 'm7) @ 'm5) @ 'm2 with 'm0 <= 'm7 and 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and gc <= 'm5 and gc <= 'm2 and stage('m9) <= stage('m1) and provenance('m9) <= provenance('m1) and stage('m9) <= stage('m4) and provenance('m9) <= provenance('m4) and meet(stage('m1), stage('m4)) <= stage('m9) and meet(provenance('m1), provenance('m4)) <= provenance('m9) and stage('m8) <= stage('m9) and provenance('m8) <= provenance('m9) and stage('m8) <= stage('m6) and provenance('m8) <= provenance('m6) and meet(stage('m9), stage('m6)) <= stage('m8) and meet(provenance('m9), provenance('m6)) <= provenance('m8)
+    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5) and gc <= 'm2
     |}]
 ;;

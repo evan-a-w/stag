@@ -728,7 +728,7 @@ let fixed (x : string @ portable) (y : string) = meet3 x y x
     {|
     let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
     let meet3_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet('m4, 'm2) <= 'm3 and meet(stage('m0), stage('m1)) <= stage('m4) and meet(provenance('m0), provenance('m1)) <= provenance('m4) = meet3
-    let meet_via_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with 'm0 <= global gc writable and 'm1 <= global gc writable and stage('m3) <= stage('m2) and provenance('m3) <= provenance('m2) and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3) = meet_via
+    let meet_via_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) = meet_via
     let meet_fn_copy : ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm0 -> ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm4 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and meet('m1, 'm2) <= 'm3 = meet_fn
     let meet_loc_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ _ with 'm0 <= global gc writable and 'm1 <= global gc writable = meet_loc
     let use_meet3_copy : string @ 'm0 -> (string @ 'm2 -> string @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc writable and 'm2 <= global gc writable and gc <= 'm1 = use_meet3
@@ -748,7 +748,7 @@ let pair (p : ptr['a @@ 'm]) (q : ptr['a @@ 'n]) : ptr['a @@ meet('m, 'n)] * ptr
   [%expect
     {|
     val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
-    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm2 and stage('m5) <= stage('m1) and provenance('m5) <= provenance('m1) and stage('m5) <= stage('m3) and provenance('m5) <= provenance('m3) and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5) and gc <= 'm2
     val at2 : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5) and gc <= 'm2
     val pair : ptr['a @@ 'm1] @ 'm0 -> (ptr['a @@ 'm3] @ _ -> ptr['a @@ 'm4] * ptr['a @@ 'm4] @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm4 <= 'm1 and 'm4 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m4) and meet(provenance('m1), provenance('m3)) <= provenance('m4) and gc <= 'm2
     |}];
