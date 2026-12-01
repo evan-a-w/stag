@@ -1403,6 +1403,15 @@ let rec eval_expr
       dst_p
       (Addr.add (Memory.load_addr (slot_p frame.frame_p base_slot)) offset);
     Done
+  | Interior_at { base; base_slot; offset; offset_slot } ->
+    eval_into_slot t frame base base_slot;
+    eval_into_slot t frame offset offset_slot;
+    Memory.store_addr
+      dst_p
+      (Addr.add
+         (Memory.load_addr (slot_p frame.frame_p base_slot))
+         (Int64_u.to_int (Memory.load_64 (slot_s frame.frame_s offset_slot))));
+    Done
   | Array_index_set
       { arr; arr_slot; idx; idx_slot; value; value_slot; elem_layout; loc } ->
     eval_into_slot t frame arr arr_slot;

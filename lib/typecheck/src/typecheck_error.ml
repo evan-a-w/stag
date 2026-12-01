@@ -111,6 +111,9 @@ module Kind = struct
     (** A [Store] whose target is not a dereference, or a field of one. *)
     | Store_into_box (** A [Store] through a [box], which is immutable. *)
     | Not_addressable of string (** [&e] of what has no address, and why. *)
+    | Offset_through_modality of string
+    (** An offset literal through the field of this name, which has a modality:
+        an offset carries none. *)
     | Exclave_not_in_tail_position
     (** [exclave_ e] other than as the result of a function body. *)
     | Stack_not_on_allocation (** [stack_ e] where [e] allocates nothing. *)
@@ -675,6 +678,13 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | Store_into_box ->
     "A box is immutable: only a pointer ([ptr]) can be stored to"
   | Not_addressable why -> sprintf "This has no address to take: %s" why
+  | Offset_through_modality field ->
+    sprintf
+      "An offset can't pass through field %s, which has a modality: an offset \
+       carries none, so a store through it could break it. Take the field's \
+       address directly, as [&p.*.%s]"
+      field
+      field
   | Store_not_through_pointer ->
     "Only a pointer can be stored to: [p.* <- v], or a field of it, as in \
      [p.*.x <- v]. Records are values, so a field is stored through a pointer \

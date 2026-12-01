@@ -212,6 +212,7 @@ let expr_or_error (expr : Typed.Expr.t) =
          | Raw_ptr_le
          | Raw_ptr_add
          | Raw_ptr_sub
+         | Offset_compose
          | Raw_ptr_load_u8
          | Raw_ptr_store_u8
          | Raw_ptr_load_u16
@@ -384,6 +385,25 @@ let expr_or_error (expr : Typed.Expr.t) =
     | Addr e ->
       let%bind e = go names e in
       node (Addr e)
+    | Offset path ->
+      let rec steps (e : Typed.Expr.t) acc =
+        match e.desc with
+        | Field (inner, f) ->
+          steps inner (Syntax.Offset_step.Field (field_path f) :: acc)
+        | Poly_field (inner, l) -> steps inner (Poly_field (label l) :: acc)
+        | _ -> acc
+      in
+      node (Offset (steps path []))
+    | Offset_base -> Or_error.error_s [%message "A bare offset base"]
+    | At_offset (pointer, offset) ->
+      let%bind pointer = go names pointer in
+      let%bind offset = go names offset in
+      node
+        (Addr
+           (located
+              loc
+              (Syntax.Expr.At_offset
+                 (located loc (Syntax.Expr.Deref pointer), offset))))
     | Construct (c, es) ->
       let%bind es = all es in
       node (Construct (located loc (resolved c.name), es))

@@ -905,6 +905,33 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
          store_place t ~env ~level place
        in
        Eval_result.return (Value.Ptr { cell; path }))
+  | Offset path ->
+    let rec steps (e : Typed.Expr.t) acc : Value.Field_path.t =
+      match e.desc with
+      | Field (inner, field) ->
+        steps inner (Value.Field_path.Step.Field field.index :: acc)
+      | Poly_field (inner, label) -> steps inner (Poly_field label :: acc)
+      | _ -> acc
+    in
+    Eval_result.return (Value.Offset (steps path []))
+  | Offset_base -> Eval_result.error_s [%message "Evaluated a bare offset base"]
+  | At_offset (pointer, offset) ->
+    let%bindl.Local_result { global = pointer } = eval t ~env ~level pointer in
+    let%bindl.Local_result { global = offset } = eval t ~env ~level offset in
+    (match pointer, offset with
+     | Ptr { cell; path }, Offset steps ->
+       Eval_result.return (Value.Ptr { cell; path = path @ steps })
+     | Box value, Offset steps ->
+       let%bindl.Local_result { global = part } =
+         Eval_result.of_or_error (Value.project value steps)
+       in
+       Eval_result.return (Value.Box part)
+     | _ ->
+       Eval_result.error_s
+         [%message
+           "Moved a non-pointer by an offset"
+             (pointer : Value.t)
+             (offset : Value.t)])
   | Store (target, value) ->
     let%bindl.Local_result { global = place } =
       store_place t ~env ~level target
@@ -1243,6 +1270,8 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
               <= 0))
       | Raw_ptr_add, [ Raw_ptr p; Int off ] ->
         Eval_result.return (Value.Raw_ptr (Int64.( + ) p (Int64.of_int off)))
+      | Offset_compose, [ Offset outer; Offset inner ] ->
+        Eval_result.return (Value.Offset (outer @ inner))
       | Raw_ptr_sub, [ Raw_ptr a; Raw_ptr b ] ->
         Eval_result.return (Value.Int (Int64.to_int_trunc (Int64.( - ) a b)))
       | ( ( Raw_ptr_load_u8

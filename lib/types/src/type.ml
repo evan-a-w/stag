@@ -297,6 +297,16 @@ let of_box ty =
   | _ -> None
 ;;
 
+let offset_name = Prelude_path.canonical "offset"
+let offset whole part = TCon (offset_name, [ ATy whole; ATy part ])
+
+let of_offset ty =
+  match canonical_ty ty with
+  | TCon (name, [ ATy whole; ATy part ]) when String.equal name offset_name ->
+    Some (whole, part)
+  | _ -> None
+;;
+
 let array elem = TCon (array_name, [ ATy elem ])
 
 let of_array ty =

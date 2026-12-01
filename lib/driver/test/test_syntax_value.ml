@@ -24,6 +24,7 @@ let%expect_test "the prelude's signature" =
   [%expect
     {|
     type box['a]
+    type offset['a, 'b]
     type list['a] = Nil | Cons of box['a * list['a]]
     type option['a] = None | Some of 'a
     type result['a, 'b] = Ok of 'a | Error of 'b
@@ -92,9 +93,14 @@ let%expect_test "the prelude's signature" =
     end
     module Ptr : sig
       val make : 'a -> ptr['a]
+      val at : ptr['a] -> offset['a, 'b] -> ptr['b]
+    end
+    module Offset : sig
+      val compose : offset['a, 'b] -> offset['b, 'c] -> offset['a, 'c]
     end
     module Box : sig
       val make : 'a -> box['a]
+      val at : box['a] -> offset['a, 'b] -> box['b]
     end
     module Array : sig
       val length : array['a] @ local external read_only -> int
@@ -203,8 +209,11 @@ let%expect_test "the prelude's signature" =
         val list : list[t] -> t
         val tuple : list[t] -> t
       end
+      module Offset_step : sig
+        type t = Field of Path.t[Field_ref.t] | Poly_field of string
+      end
       module Expr : sig
-        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} | App of ptr[t * t] | Let of ptr[string * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * {`name : string; `payload : option[string]}] | Addr of ptr[t]
+        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} | App of ptr[t * t] | Let of ptr[string * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * {`name : string; `payload : option[string]}] | Addr of ptr[t] | Offset of list[Offset_step.t] | At_offset of ptr[t * t]
         val var : string -> t
         val construct : string -> list[t] -> t
         val int : int -> t
@@ -895,13 +904,13 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 137)
+    ((constructors 141)
      (reflected
-      (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array
+      (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
        prelude.Stag.Expr.Forget prelude.Stag.Expr.Index
        prelude.Stag.Expr.Index_set prelude.Stag.Expr.Let_nonrec
-       prelude.Stag.Expr.Region prelude.Stag.Expr.Store
+       prelude.Stag.Expr.Offset prelude.Stag.Expr.Region prelude.Stag.Expr.Store
        prelude.Stag.Mode_expr.Atom.External
        prelude.Stag.Mode_expr.Atom.Nonportable
        prelude.Stag.Mode_expr.Atom.Read_only prelude.Stag.Mode_expr.Atom.Regional
@@ -913,6 +922,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Term.Const_if_static
        prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Release
        prelude.Stag.Mode_expr.Term.Static_if_const prelude.Stag.Mode_expr.Var_at
+       prelude.Stag.Offset_step.Field prelude.Stag.Offset_step.Poly_field
        prelude.Stag.Pattern.Array prelude.Stag.Pattern.Deref
        prelude.Stag.Pattern.Or prelude.Stag.Toplevel.Attribute
        prelude.Stag.Toplevel.Attributed prelude.Stag.Toplevel.External

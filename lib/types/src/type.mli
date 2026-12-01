@@ -250,6 +250,13 @@ val is_pointer_name : string -> bool
 val box : ty -> ty
 
 val of_box : ty -> ty option
+val offset_name : string
+
+(** [offset[whole, part]]: a path from a [whole] to a [part] inside it, a byte
+    offset once monomorphised. *)
+val offset : ty -> ty -> ty
+
+val of_offset : ty -> (ty * ty) option
 
 (** [array[elem]]: a mutable, resizable array holding global elements. *)
 val array : ty -> ty

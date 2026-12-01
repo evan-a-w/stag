@@ -122,9 +122,8 @@ let%expect_test "adjacent punctuation" =
     (Quote_open t.stag:1:12-14 .<)
     (Quote_close t.stag:1:14-16 >.)
     (Splice t.stag:1:16-18 .~)
-    (Dot t.stag:1:18-19 .)
-    (At_at t.stag:1:19-21 @@)
-    (At t.stag:1:21-22 @)
+    (Dot_at t.stag:1:18-20 .@)
+    (At_at t.stag:1:20-22 @@)
     (Eof t.stag:1:22-22 "")
     |}];
   lex "r.x M.N.x r.`x r.M.x";

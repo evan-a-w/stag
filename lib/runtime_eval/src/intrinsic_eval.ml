@@ -332,7 +332,7 @@ let eval
     in
     Memory.store_8 dst_s (Int8_u.of_int (if r then 1 else 0));
     Ok ()
-  | Raw_ptr_add ->
+  | Raw_ptr_add | Offset_compose ->
     let a = Int64_u.to_int64 (Memory.load_64 args.(0).Arg.s) in
     let off = Int64_u.to_int64 (Memory.load_64 args.(1).Arg.s) in
     Memory.store_64 dst_s (Int64_u.of_int64 (Int64.( + ) a off));

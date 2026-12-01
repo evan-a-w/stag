@@ -1748,6 +1748,7 @@ let pointer_free' t ~check root =
        | TVar _ | TArrow _ | TCode _ -> false
        | TCon (("int" | "bool" | "char" | "unit"), []) -> true
        | TCon (name, []) when String.equal name Type.raw_ptr_name -> true
+       | TCon (name, _) when String.equal name Type.offset_name -> true
        | TCon (name, _) when Type.is_pointer_name name -> false
        | TCon (name, args) ->
          (match Hashtbl.find t.types name with
@@ -2345,6 +2346,7 @@ let reaches_no_cell t ty =
       Map.find_exn params id
     | TVar _ -> false
     | TArrow _ | TCode _ -> true
+    | TCon (name, _) when String.equal name Type.offset_name -> true
     | TCon (name, [ ATy contents ]) when String.equal name Type.box_name ->
       ty_ params contents
     | TCon (name, _) when Type.is_pointer_name name -> false

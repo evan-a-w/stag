@@ -338,6 +338,8 @@ and builtin ~name ~args : (Shape.t, Error.t) Result.t option =
   | "string" | "exn" -> with_arity 0 Ptr
   | _ when String.equal name Type.raw_ptr_name ->
     with_arity 0 (scalar Scalar.I64)
+  | _ when String.equal name Type.offset_name ->
+    with_arity 2 (scalar Scalar.I64)
   | _ when String.equal name stag_type_name -> with_arity 1 Ptr
   | _ when Set.mem nullary_meta_names name -> with_arity 0 Ptr
   | _ -> None

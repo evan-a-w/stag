@@ -401,6 +401,9 @@ module Pretty = struct
           }]
     | Interior { base; base_slot = _; offset } ->
       [%sexp Interior { base : Sexp.t = expr base; offset : int }]
+    | Interior_at { base; base_slot = _; offset; offset_slot = _ } ->
+      [%sexp
+        Interior_at { base : Sexp.t = expr base; offset : Sexp.t = expr offset }]
     | Array_index_set
         { arr
         ; arr_slot = _

@@ -105,6 +105,9 @@ module Region_summary = struct
         go ~region_depth ~exited_fn_region arr;
         go ~region_depth ~exited_fn_region idx
       | Interior { base; _ } -> go ~region_depth ~exited_fn_region base
+      | Interior_at { base; offset; _ } ->
+        go ~region_depth ~exited_fn_region base;
+        go ~region_depth ~exited_fn_region offset
       | Array_index_set { arr; idx; value; _ } ->
         go ~region_depth ~exited_fn_region arr;
         go ~region_depth ~exited_fn_region idx;
@@ -337,7 +340,8 @@ module Const_scalar_eval = struct
              if Int64.(b <> 0L) && not Int64.(a = min_value && b = -1L)
              then Some (Int64.rem a b)
              else None))
-       | Raw_ptr_add, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.( + )
+       | (Raw_ptr_add | Offset_compose), [| a; b |] ->
+         Option.map2 (go a) (go b) ~f:Int64.( + )
        | Raw_ptr_sub, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.( - )
        | _ -> None)
     | _ -> None
@@ -995,6 +999,12 @@ let lower_intrinsic_saturated
     let a = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
     let c = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
     let r = Builder.binop b I64 Sub a c in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64;
+    Ok ()
+  | Offset_compose ->
+    let a = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let c = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let r = Builder.binop b I64 Add a c in
     Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64;
     Ok ()
   | Raw_ptr_load_u8 ->
@@ -2332,6 +2342,23 @@ let lower_expr
             ~ptr:dst_p
             ~offset:0
             ~value:(Builder.ptr_add_const b Gc blk offset)
+            (Ptr Gc);
+          Ok ())
+      | Interior_at { base; base_slot; offset; offset_slot } ->
+        let%bind () = lower_into_slot base base_slot in
+        let%bind () = lower_into_slot offset offset_slot in
+        if_live (fun () ->
+          let blk =
+            Builder.load b ~ptr:(Fn_ctx.slot_p ctx base_slot) ~offset:0 (Ptr Gc)
+          in
+          let off =
+            Builder.load b ~ptr:(Fn_ctx.slot_s ctx offset_slot) ~offset:0 I64
+          in
+          Builder.store
+            b
+            ~ptr:dst_p
+            ~offset:0
+            ~value:(Builder.ptr_add b Gc blk off)
             (Ptr Gc);
           Ok ())
       | Array_index_set
@@ -3744,6 +3771,9 @@ let collect_reachable_new
       go arr;
       go idx
     | Interior { base; _ } -> go base
+    | Interior_at { base; offset; _ } ->
+      go base;
+      go offset
     | Array_index_set { arr; idx; value; _ } ->
       go arr;
       go idx;

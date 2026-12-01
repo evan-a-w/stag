@@ -75,6 +75,7 @@ type t =
       ; path : Field_path.t
       }
   | Raw_ptr of int64
+  | Offset of Field_path.t
   | Box of t
   | Construct of Typed.Constructor_ref.t * t list
   | Record of Typed.Record_type.t * t array
@@ -144,6 +145,7 @@ let to_prim : t -> Prim.Value.t or_null = function
   | Array _
   | Ptr _
   | Raw_ptr _
+  | Offset _
   | Box _
   | Record _
   | Poly_record _
@@ -278,6 +280,7 @@ let sexp_of_t value =
               [ Atom "Ptr"; sexp (depth + 1) (cell :: pointers) arrays value ]
           | Error _ -> Atom "<invalid pointer>")
       | Raw_ptr addr -> List [ Atom "Raw_ptr"; Atom (sprintf "0x%Lx" addr) ]
+      | Offset path -> List [ Atom "Offset"; Field_path.sexp_of_t path ]
       | Box value -> List [ Atom "Box"; sexp_of_t value ]
       | Construct ({ name; _ }, [ Box (Tuple [ _; _ ] as cell) ])
         when String.equal name (Prelude_path.canonical "Cons") ->
@@ -377,6 +380,7 @@ let to_string_hum ?max_length value =
           pointers := previous
         | Error _ -> add "<invalid pointer>")
     | Raw_ptr addr -> add (sprintf "<raw_ptr 0x%Lx>" addr)
+    | Offset _ -> add "<offset>"
     | Box value ->
       add "Box.make ";
       argument value

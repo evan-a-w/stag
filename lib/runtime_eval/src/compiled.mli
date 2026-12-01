@@ -391,6 +391,12 @@ module Expr : sig
         ; base_slot : Slot.t
         ; offset : int
         }
+    | Interior_at of
+        { base : t (** A pointer. *)
+        ; base_slot : Slot.t
+        ; offset : t (** An [offset]: a byte offset. *)
+        ; offset_slot : Slot.t
+        }
     | Array_index_set of
         { arr : t
         ; arr_slot : Slot.t

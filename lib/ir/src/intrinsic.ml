@@ -40,6 +40,7 @@ type t =
   | Raw_ptr_le
   | Raw_ptr_add
   | Raw_ptr_sub
+  | Offset_compose
   | Raw_ptr_load_u8
   | Raw_ptr_store_u8
   | Raw_ptr_load_u16
@@ -94,6 +95,7 @@ let arity = function
   | Raw_ptr_lt
   | Raw_ptr_le
   | Raw_ptr_add
+  | Offset_compose
   | Raw_ptr_sub
   | Raw_ptr_load_u8
   | Raw_ptr_load_u16
@@ -150,6 +152,7 @@ let name = function
   | Raw_ptr_le -> "raw_ptr_le"
   | Raw_ptr_add -> "raw_ptr_add"
   | Raw_ptr_sub -> "raw_ptr_sub"
+  | Offset_compose -> "offset_compose"
   | Raw_ptr_load_u8 -> "raw_ptr_load_u8"
   | Raw_ptr_store_u8 -> "raw_ptr_store_u8"
   | Raw_ptr_load_u16 -> "raw_ptr_load_u16"
@@ -205,6 +208,7 @@ let public_name = function
   | Raw_ptr_le -> "Unsafe.Raw_ptr.le"
   | Raw_ptr_add -> "Unsafe.Raw_ptr.add"
   | Raw_ptr_sub -> "Unsafe.Raw_ptr.sub"
+  | Offset_compose -> "Offset.compose"
   | Raw_ptr_load_u8 -> "Unsafe.Raw_ptr.load_u8"
   | Raw_ptr_store_u8 -> "Unsafe.Raw_ptr.store_u8"
   | Raw_ptr_load_u16 -> "Unsafe.Raw_ptr.load_u16"
@@ -302,6 +306,13 @@ let ty t ~var ~row =
     Type.arrow Type.raw_ptr (Type.arrow Type.raw_ptr Type.bool)
   | Raw_ptr_add -> Type.arrow Type.raw_ptr (Type.arrow Type.int Type.raw_ptr)
   | Raw_ptr_sub -> Type.arrow Type.raw_ptr (Type.arrow Type.raw_ptr Type.int)
+  | Offset_compose ->
+    let s = var () in
+    let a = var () in
+    let b = var () in
+    Type.arrow
+      (Type.offset s a)
+      (Type.arrow (Type.offset a b) (Type.offset s b))
   | Raw_ptr_load_u8 | Raw_ptr_load_u16 | Raw_ptr_load_u32 | Raw_ptr_load_i64 ->
     Type.arrow Type.raw_ptr (Type.arrow Type.int Type.int)
   | Raw_ptr_store_u8 | Raw_ptr_store_u16 | Raw_ptr_store_u32 | Raw_ptr_store_i64

@@ -592,6 +592,7 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
          | Raw_ptr_le
          | Raw_ptr_add
          | Raw_ptr_sub
+         | Offset_compose
          | Raw_ptr_load_u8
          | Raw_ptr_store_u8
          | Raw_ptr_load_u16
@@ -828,6 +829,11 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
     | Addr inner ->
       Bin_writer.write_u8 w 33;
       emit_expr ~depth inner
+    | Offset_base | Offset _ | At_offset _ ->
+      Or_error.error_s
+        [%message
+          "An offset in a quote is not yet supported in compiled code"
+            ~loc:(e.loc : Loc.t)]
     | Construct (ctor, es) ->
       Bin_writer.write_u8 w 17;
       emit_ref Constructor ctor.name;
@@ -1013,6 +1019,8 @@ let expected_prelude_constructors =
         ; "Forget"
         ; "Attributed"
         ; "Addr"
+        ; "Offset"
+        ; "At_offset"
         ] )
     ]
 ;;

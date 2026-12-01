@@ -29,6 +29,12 @@ module Field = struct
     | Ref of Typed.Field_ref.t
 end
 
+module Offset_step = struct
+  type t =
+    | Field of Field.t
+    | Label of string
+end
+
 module Pattern = struct
   type t =
     | Syntax of Syntax.Pattern.t
@@ -208,6 +214,9 @@ module Expr = struct
       | Index_set of t * t * t
       | Deref of t
       | Addr of t
+      | Offset of (Offset_step.t * Loc.t) list
+      | At_offset of t * t
+      | Ptr_at of t * t
       | Construct of Constructor.t * t list
       | Record of (Field.t * t) list
       | Field of t * Field.t
@@ -303,6 +312,13 @@ module Expr = struct
     | Index_set (arr, idx, value) -> Index_set (sub arr, sub idx, sub value)
     | Deref expr -> Deref (sub expr)
     | Addr expr -> Addr (sub expr)
+    | Offset steps ->
+      Offset
+        (List.map steps ~f:(fun (step : Syntax.Offset_step.t) ->
+           match step with
+           | Field path -> Offset_step.Field (Path path), path.loc
+           | Poly_field label -> Label label.txt, label.loc))
+    | At_offset (place, offset) -> At_offset (sub place, sub offset)
     | Construct (path, exprs) -> Construct (Path path, subs exprs)
     | Record fields' ->
       Record
@@ -401,6 +417,18 @@ module Expr = struct
     | Index_set (arr, idx, value) -> Index_set (sub arr, sub idx, sub value)
     | Deref expr -> Deref (sub expr)
     | Addr expr -> Addr (sub expr)
+    | Offset path ->
+      let rec steps (expr : Typed.Expr.t) acc =
+        match expr.desc with
+        | Field (inner, field) ->
+          steps inner ((Offset_step.Field (Ref field), expr.loc) :: acc)
+        | Poly_field (inner, label) ->
+          steps inner ((Offset_step.Label label, expr.loc) :: acc)
+        | _ -> acc
+      in
+      Offset (steps path [])
+    | Offset_base -> raise_s [%message "Generated code has a bare offset base"]
+    | At_offset (pointer, offset) -> Ptr_at (sub pointer, sub offset)
     | Construct (constructor, exprs) -> Construct (Ref constructor, subs exprs)
     | Record { fields = fields'; record = _ } ->
       Record

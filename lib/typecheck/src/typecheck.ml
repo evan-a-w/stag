@@ -856,49 +856,18 @@ and expr_type
   | Splice { code; subs } ->
     splice_type ?expected ~hint t scope ~at ~loc ~expr ~code ~subs
   | Deref pointer ->
-    (* What a pointer points to is global, as it is stored global. A box's
-       contents are a part of it, read at most at its mode. *)
-    let pointee, pointer, held =
-      Mode_rules.project modes at ~loc ~why:"it is dereferenced" (fun at ->
-        let fresh_held = Mode_rules.fresh_held modes in
-        let pointer =
-          expr_type
-            t
-            scope
-            ~at
-            ~expr:pointer
-            ?expected:(Option.map expected ~f:(Type.ptr ~held:fresh_held))
-            ~hint:Hint
-        in
-        match Type.of_box pointer.ty with
-        | Some contents -> (contents, pointer, None), Modality.id, None
-        | None ->
-          let held =
-            Option.value_map (Type.of_ptr pointer.ty) ~default:fresh_held ~f:snd
-          in
-          let pointee =
-            match expected with
-            | Some expected when Expectation.is_required hint -> expected
-            | Some _ | None -> Scope.fresh_ty t scope
-          in
-          (pointee, pointer, Some held), Modality.of_cell held, None)
-    in
-    (match held with
-     | None -> node (Deref pointer) pointee
-     | Some held ->
-       if Scope.unifies
-            t
-            scope
-            ~ty1:pointer.ty
-            ~ty2:(Type.ptr ~held pointee)
-            ~loc
-       then node (Deref pointer) pointee
-       else node (Error [ pointer ]) Type.error)
+    deref_type ?expected ~hint t scope ~at ~loc (`Pointer pointer)
+  | At_offset (place, offset) ->
+    deref_type ?expected ~hint t scope ~at ~loc (`Place_offset (place, offset))
   | Addr place -> address_type t scope ~at ~loc place
+  | Offset steps -> offset_type ?expected t scope ~loc steps
+  | Ptr_at (pointer, offset) ->
+    let pointer = expr_type t scope ~at ~expr:pointer in
+    offset_pointer t scope ~at ~loc pointer offset
   | Store (target, value) ->
     let rec under_deref (expr : Source.Expr.t) =
       match Source.Expr.view expr with
-      | Deref _ -> true
+      | Deref _ | At_offset _ -> true
       | Field (inner, _) | Poly_field (inner, _) -> under_deref inner
       | _ -> false
     in
@@ -1593,6 +1562,137 @@ and let_mut_type
 
 (* [&place]: a pointer to a [let mut] variable's cell, a pointee, an array
    element, or a field of one of these. *)
+(* What a pointer points to is global, as it is stored global. A box's contents
+   are a part of it, read at most at its mode. *)
+and deref_type ?expected ~hint t (scope : Scope.t) ~at ~loc pointer =
+  let modes = Scope.modes scope in
+  let node = expr_node ~loc in
+  let pointee, pointer, held =
+    Mode_rules.project modes at ~loc ~why:"it is dereferenced" (fun at ->
+      let fresh_held = Mode_rules.fresh_held modes in
+      let pointer =
+        match pointer with
+        | `Place_offset (place, offset) ->
+          place_offset_pointer t scope ~at ~loc place offset
+        | `Pointer pointer ->
+          expr_type
+            t
+            scope
+            ~at
+            ~expr:pointer
+            ?expected:(Option.map expected ~f:(Type.ptr ~held:fresh_held))
+            ~hint:Hint
+      in
+      match Type.of_box pointer.ty with
+      | Some contents -> (contents, pointer, None), Modality.id, None
+      | None ->
+        let held =
+          Option.value_map (Type.of_ptr pointer.ty) ~default:fresh_held ~f:snd
+        in
+        let pointee =
+          match expected with
+          | Some expected when Expectation.is_required hint -> expected
+          | Some _ | None -> Scope.fresh_ty t scope
+        in
+        (pointee, pointer, Some held), Modality.of_cell held, None)
+  in
+  match held with
+  | None -> node (Deref pointer) pointee
+  | Some held ->
+    if Scope.unifies t scope ~ty1:pointer.ty ~ty2:(Type.ptr ~held pointee) ~loc
+    then node (Deref pointer) pointee
+    else node (Error [ pointer ]) Type.error
+
+and place_field_step t (scope : Scope.t) ((inner : Typed.Expr.t), modality) step
+  =
+  match inner.desc, step with
+  | Error _, _ -> inner, modality
+  | _, (Source.Offset_step.Field field, loc) ->
+    let record =
+      Option.map (Members.Known.unqualified_field field) ~f:(fun _ -> inner.ty)
+    in
+    (match Members.field_type t scope field ~record ~loc with
+     | Error error -> expr_fail scope ~loc ~children:[ inner ] error, modality
+     | Ok (field, record, field_ty) ->
+       if Scope.unifies t scope ~ty1:record ~ty2:inner.ty ~loc:inner.loc
+       then
+         ( expr_node ~loc (Field (inner, field)) field_ty
+         , Modality.compose modality (Uses.field_modality scope field ~record) )
+       else expr_node ~loc (Error [ inner ]) Type.error, modality)
+  | _, (Label label, loc) ->
+    let ty = Scope.fresh_ty t scope in
+    let row, (_ : Type.row) = Poly_row.open_ t scope [ label, ty ] in
+    if Scope.unifies
+         t
+         scope
+         ~ty1:(Fresh.record t row)
+         ~ty2:inner.ty
+         ~loc:inner.loc
+    then expr_node ~loc (Poly_field (inner, label)) ty, modality
+    else expr_node ~loc (Error [ inner ]) Type.error, modality
+
+and offset_type ?expected t (scope : Scope.t) ~loc steps =
+  let whole =
+    match Option.bind expected ~f:Type.of_offset with
+    | Some (whole, _) -> whole
+    | None -> Scope.fresh_ty t scope
+  in
+  let base = expr_node ~loc Offset_base whole in
+  let path, (_ : Modality.t) =
+    List.fold steps ~init:(base, Modality.id) ~f:(fun (inner, modality) step ->
+      let (((part : Typed.Expr.t), part_modality) as next) =
+        place_field_step t scope (inner, Modality.id) step
+      in
+      match part.desc, part_modality with
+      | Field (_, field), _ :: _ ->
+        ( expr_fail
+            scope
+            ~loc:part.loc
+            ~children:[ part ]
+            (Typecheck_error.create
+               ~loc:part.loc
+               (Offset_through_modality (Typed.Field_ref.name field)))
+        , modality )
+      | _ -> next)
+  in
+  match path.desc with
+  | Error _ -> expr_node ~loc (Error [ path ]) Type.error
+  | _ -> expr_node ~loc (Offset path) (Type.offset whole path.ty)
+
+(* [pointer], a [ptr] or [box], moved by [offset] to a part of what it points
+   to. *)
+and offset_pointer t (scope : Scope.t) ~at ~loc (pointer : Typed.Expr.t) offset =
+  let whole, make =
+    match Type.of_box pointer.ty, Type.of_ptr pointer.ty with
+    | Some contents, _ -> Some contents, Type.box
+    | None, Some (pointee, held) -> Some pointee, Type.ptr ~held
+    | None, None ->
+      let held = Mode_rules.fresh_held (Scope.modes scope) in
+      let pointee = Scope.fresh_ty t scope in
+      if Scope.unifies
+           t
+           scope
+           ~ty1:pointer.ty
+           ~ty2:(Type.ptr ~held pointee)
+           ~loc:pointer.loc
+      then Some pointee, Type.ptr ~held
+      else None, Type.ptr ~held
+  in
+  match pointer.desc, whole with
+  | Error _, _ | _, None ->
+    expr_node ~loc (Error [ pointer; discarded t scope offset ]) Type.error
+  | _, Some whole ->
+    let part = Scope.fresh_ty t scope in
+    let offset =
+      check_expr t scope ~at ~expr:offset ~ty:(Type.offset whole part)
+    in
+    expr_node ~loc (At_offset (pointer, offset)) (make part)
+
+(* The pointer [&place.@offset]. *)
+and place_offset_pointer t scope ~at ~loc place offset =
+  let pointer = address_type t scope ~at ~loc:(Source.Expr.loc place) place in
+  offset_pointer t scope ~at ~loc pointer offset
+
 and address_type t (scope : Scope.t) ~at ~loc place =
   let modes = Scope.modes scope in
   let node = expr_node ~loc in
@@ -1606,45 +1706,20 @@ and address_type t (scope : Scope.t) ~at ~loc place =
   let rec split expr fields =
     match Source.Expr.view expr with
     | Field (inner, field) ->
-      split inner (`Field (field, Source.Expr.loc expr) :: fields)
+      split
+        inner
+        ((Source.Offset_step.Field field, Source.Expr.loc expr) :: fields)
     | Poly_field (inner, label) ->
-      split inner (`Label (label, Source.Expr.loc expr) :: fields)
+      split
+        inner
+        ((Source.Offset_step.Label label, Source.Expr.loc expr) :: fields)
     | _ -> expr, fields
   in
   let root, fields = split place [] in
-  let field_step ((inner : Typed.Expr.t), modality) step =
-    match inner.desc, step with
-    | Error _, _ -> inner, modality
-    | _, `Field (field, loc) ->
-      let record =
-        Option.map (Members.Known.unqualified_field field) ~f:(fun _ ->
-          inner.ty)
-      in
-      (match Members.field_type t scope field ~record ~loc with
-       | Error error -> expr_fail scope ~loc ~children:[ inner ] error, modality
-       | Ok (field, record, field_ty) ->
-         if Scope.unifies t scope ~ty1:record ~ty2:inner.ty ~loc:inner.loc
-         then
-           ( expr_node ~loc (Field (inner, field)) field_ty
-           , Modality.compose modality (Uses.field_modality scope field ~record)
-           )
-         else expr_node ~loc (Error [ inner ]) Type.error, modality)
-    | _, `Label (label, loc) ->
-      let ty = Scope.fresh_ty t scope in
-      let row, (_ : Type.row) = Poly_row.open_ t scope [ label, ty ] in
-      if Scope.unifies
-           t
-           scope
-           ~ty1:(Fresh.record t row)
-           ~ty2:inner.ty
-           ~loc:inner.loc
-      then expr_node ~loc (Poly_field (inner, label)) ty, modality
-      else expr_node ~loc (Error [ inner ]) Type.error, modality
-  in
   (* The pointer to the part at [fields] of [root], a [box] if [held] is [None]. *)
   let address (root : Typed.Expr.t) ~held =
     let place, modality =
-      List.fold fields ~init:(root, Modality.id) ~f:field_step
+      List.fold fields ~init:(root, Modality.id) ~f:(place_field_step t scope)
     in
     match place.desc with
     | Error _ -> node (Error [ place ]) Type.error
@@ -1660,26 +1735,37 @@ and address_type t (scope : Scope.t) ~at ~loc place =
       node (Addr place) ty
   in
   let base_at = Mode_rules.Expected.nontail at in
-  match Source.Expr.view root with
-  | Deref pointer ->
-    let pointer = expr_type t scope ~at:base_at ~expr:pointer in
+  let through (pointer : Typed.Expr.t) =
     let root_node = expr_node ~loc:(Source.Expr.loc root) in
-    (match Type.of_box pointer.ty, Type.of_ptr pointer.ty with
-     | Some contents, _ ->
-       address (root_node (Deref pointer) contents) ~held:None
-     | None, Some (pointee, held) ->
-       address (root_node (Deref pointer) pointee) ~held:(Some held)
-     | None, None ->
-       let held = Mode_rules.fresh_held modes in
-       let pointee = Scope.fresh_ty t scope in
-       if Scope.unifies
-            t
-            scope
-            ~ty1:pointer.ty
-            ~ty2:(Type.ptr ~held pointee)
-            ~loc:pointer.loc
-       then address (root_node (Deref pointer) pointee) ~held:(Some held)
-       else node (Error [ pointer ]) Type.error)
+    match pointer.desc, Type.of_box pointer.ty, Type.of_ptr pointer.ty with
+    | Error _, _, _ -> node (Error [ pointer ]) Type.error
+    | _, Some contents, _ ->
+      address (root_node (Deref pointer) contents) ~held:None
+    | _, None, Some (pointee, held) ->
+      address (root_node (Deref pointer) pointee) ~held:(Some held)
+    | _, None, None ->
+      let held = Mode_rules.fresh_held modes in
+      let pointee = Scope.fresh_ty t scope in
+      if Scope.unifies
+           t
+           scope
+           ~ty1:pointer.ty
+           ~ty2:(Type.ptr ~held pointee)
+           ~loc:pointer.loc
+      then address (root_node (Deref pointer) pointee) ~held:(Some held)
+      else node (Error [ pointer ]) Type.error
+  in
+  match Source.Expr.view root with
+  | Deref pointer -> through (expr_type t scope ~at:base_at ~expr:pointer)
+  | At_offset (inner, offset) ->
+    through
+      (place_offset_pointer
+         t
+         scope
+         ~at:base_at
+         ~loc:(Source.Expr.loc root)
+         inner
+         offset)
   | Index (arr, idx) ->
     let elem_ty = Scope.fresh_ty t scope in
     let arr =

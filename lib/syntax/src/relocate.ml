@@ -333,6 +333,26 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
   | Addr e, Addr e' ->
     let+ e = expr e e' in
     Expr.Addr e
+  | Offset steps, Offset steps' ->
+    let+ steps =
+      list
+        (fun (g : Offset_step.t) (w : Offset_step.t) ->
+          match g, w with
+          | Field p, Field p' ->
+            let+ p = decl_path p p' in
+            Offset_step.Field p
+          | Poly_field n, Poly_field n' ->
+            let+ n = name n n' in
+            Offset_step.Poly_field n
+          | (Field _ | Poly_field _), _ -> None)
+        steps
+        steps'
+    in
+    Expr.Offset steps
+  | At_offset (e, o), At_offset (e', o') ->
+    let* e = expr e e' in
+    let+ o = expr o o' in
+    Expr.At_offset (e, o)
   | Construct (p, es), Construct (p', es') ->
     let* p = decl_path p p' in
     let+ es = list expr es es' in
@@ -426,6 +446,8 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Index_set _
       | Deref _
       | Addr _
+      | Offset _
+      | At_offset _
       | Construct _
       | Record _
       | Field _

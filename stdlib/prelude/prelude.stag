@@ -5,6 +5,10 @@
    pattern [*x]. Unlike a [ptr], it is covariant in its contents' modes. *)
 type box['a]
 
+(* A path from an ['s] to an ['a] inside it: [(.a.b)], a byte offset once
+   compiled. Moves a pointer with [Ptr.at] or [p.*.@o]. *)
+type offset['s, 'a]
+
 type list['a] = Nil | Cons of box['a * list['a]]
 type option['a] = None | Some of 'a
 type result['a, 'e] = Ok of 'a | Error of 'e
@@ -98,10 +102,16 @@ end
 
 module Ptr = struct
   let make = Intrinsic.ptr_make
+  let at p o = &p.*.@o
+end
+
+module Offset = struct
+  let compose = Intrinsic.offset_compose
 end
 
 module Box = struct
   let make = Intrinsic.box_make
+  let at (b : box['s]) o = &b.*.@o
 end
 
 module Array = struct
@@ -429,6 +439,11 @@ module Stag = struct
       | _ -> Tuple ps
   end
 
+  (* A step of an offset literal [(.a.`b)]. *)
+  module Offset_step = struct
+    type t = Field of Path.t[Field_ref.t] | Poly_field of string
+  end
+
   module Expr = struct
     type t =
       | Lit of Lit.t
@@ -476,6 +491,10 @@ module Stag = struct
       | Attributed of ptr[t * Attribute.t]
       (* [&e], [e] a place. *)
       | Addr of ptr[t]
+      (* [(.a.`b)], of a non-empty path. *)
+      | Offset of list[Offset_step.t]
+      (* [e.@o], [e] a place. *)
+      | At_offset of ptr[t * t]
 
     let var name = Var (Path.Name name, Annot.none)
     let construct name args = Construct (Path.Name name, args)

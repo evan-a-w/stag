@@ -627,6 +627,7 @@ let info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   | Raw_ptr_equal
   | Raw_ptr_lt
   | Raw_ptr_le
+  | Offset_compose
   | Raw_ptr_add
   | Raw_ptr_sub
   | Raw_ptr_load_u8
@@ -3219,6 +3220,31 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
            Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
          in
          Compiled.Expr.Interior { base; base_slot; offset }))
+  | Offset path ->
+    let%bind root, steps = place_path t ctx path in
+    let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in
+    (match Layout.address_offset root_layout steps with
+     | Some offset -> Ok (Compiled.Expr.Lit (Int offset))
+     | None ->
+       let%bind part_ty, _ = layout_of_ty t ctx.subst path.ty in
+       Error
+         (Runtime_error.to_error
+            (Runtime_error.create
+               ~loc:expr.loc
+               (sprintf
+                  "This offset is to no address: its part's type %s has both \
+                   scalars and pointers, which are stored apart"
+                  (Type.to_string_hum part_ty)))))
+  | Offset_base ->
+    Or_error.error_s
+      [%message "Lower: a bare offset base" ~loc:(expr.loc : Loc.t)]
+  | At_offset (base, offset) ->
+    let base_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+    let%bind base = lower_expr t ctx env base ~tail:false in
+    let%bind _, offset_layout = layout_of_ty t ctx.subst offset.ty in
+    let offset_slot = Frame_layout.Builder.alloc ctx.builder offset_layout in
+    let%map offset = lower_expr t ctx env offset ~tail:false in
+    Compiled.Expr.Interior_at { base; base_slot; offset; offset_slot }
   | Assign (var_ref, value_expr) ->
     let%bind _, value_layout = layout_of_ty t ctx.subst value_expr.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder value_layout in

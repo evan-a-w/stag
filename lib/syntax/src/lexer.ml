@@ -464,6 +464,7 @@ and token_or_skip (t : State.t) : Located.t =
        | '.', Some '*' -> simple 2 Dot_star
        | '.', Some '{' -> simple 2 Dot_lbrace
        | '.', Some '[' -> simple 2 Dot_lbracket
+       | '.', Some '@' -> simple 2 Dot_at
        | '.', Some c when is_ident_start c && not (after_atom t ~glued) ->
          simple 1 Root
        | '.', _ -> simple 1 Dot

@@ -1260,7 +1260,7 @@ and assignment t ~seq : Expr.t =
 and store_target (target : Expr.t) : Expr.t -> Expr.desc =
   let rec under_deref (e : Expr.t) =
     match e.txt with
-    | Deref _ -> true
+    | Deref _ | At_offset _ -> true
     | Field (inner, _) | Poly_field (inner, _) -> under_deref inner
     | _ -> false
   in
@@ -1268,7 +1268,7 @@ and store_target (target : Expr.t) : Expr.t -> Expr.desc =
   | Var (path, annot) when Annot.is_none annot ->
     fun value -> Assign (located ~loc:target.loc path, value)
   | Index (arr, idx) -> fun value -> Index_set (arr, idx, value)
-  | (Deref _ | Field _ | Poly_field _) when under_deref target ->
+  | (Deref _ | At_offset _ | Field _ | Poly_field _) when under_deref target ->
     fun value -> Store (target, value)
   | Field _ | Poly_field _ ->
     fail
@@ -1547,6 +1547,10 @@ and postfix t : Expr.t =
        | _ ->
          let field = lowercase_path t ~what:"a field name" in
          loop (expr_since t e.loc (Field (e, field))))
+    | Dot_at ->
+      advance t;
+      let offset = atom t in
+      loop (expr_since t e.loc (At_offset (e, offset)))
     | Backslash ->
       advance t;
       let label = label t ~what:"a polymorphic record label like `x" in
@@ -1554,6 +1558,61 @@ and postfix t : Expr.t =
     | _ -> e
   in
   loop (atom t)
+
+(* At [(]: [(.a.`b)], field paths and labels after [.]s, then [)]. A root path
+   alone in parentheses, [(.x)], is one too. *)
+and is_offset_literal t =
+  let rec name i =
+    match peek_at t i, peek_at t (i + 1) with
+    | Uident _, Dot -> name (i + 2)
+    | Lident _, _ -> Some (i + 1)
+    | _ -> None
+  in
+  let step i =
+    match peek_at t i, peek_at t (i + 1) with
+    | Label _, _ -> Some (i + 1)
+    | Lparen, Root ->
+      (match name (i + 2) with
+       | Some j when Token.equal (peek_at t j) Rparen -> Some (j + 1)
+       | Some _ | None -> None)
+    | _ -> name i
+  in
+  let rec steps i =
+    match step i with
+    | None -> false
+    | Some j ->
+      (match peek_at t j with
+       | Dot -> steps (j + 1)
+       | Rparen -> true
+       | _ -> false)
+  in
+  match peek_at t 1 with
+  | Root | Dot -> steps 2
+  | _ -> false
+
+and offset_literal t =
+  let start = loc t in
+  advance t;
+  let rec steps acc =
+    advance t;
+    let step : Offset_step.t =
+      match peek t with
+      | Label _ -> Poly_field (label t ~what:"")
+      | Lparen ->
+        let open_loc = loc t in
+        advance t;
+        let field = lowercase_path t ~what:"a field name" in
+        close t Rparen ~opener:Lparen ~open_loc;
+        Field field
+      | _ -> Field (lowercase_path t ~what:"a field name")
+    in
+    match peek t with
+    | Dot -> steps (step :: acc)
+    | _ -> List.rev (step :: acc)
+  in
+  let steps = steps [] in
+  close t Rparen ~opener:Lparen ~open_loc:start;
+  expr_since t start (Offset steps)
 
 and atom t : Expr.t =
   let start = loc t in
@@ -1574,6 +1633,7 @@ and atom t : Expr.t =
   | Label tag ->
     advance t;
     expr_since t start (Poly_variant (located ~loc:start tag, None))
+  | Lparen when is_offset_literal t -> offset_literal t
   | Lparen ->
     advance t;
     if is t Rparen

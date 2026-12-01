@@ -67,7 +67,7 @@ let%expect_test "Lift.indirect_arity matches the prelude's declarations" =
      (Stag.Expr.Poly_variant 2) (Stag.Expr.Stack 1) (Stag.Expr.Exclave 1)
      (Stag.Expr.Region 1) (Stag.Expr.Nontail 1) (Stag.Expr.Annotated 2)
      (Stag.Expr.Forget 2) (Stag.Expr.Attributed 2) (Stag.Expr.Addr 1)
-     (Stag.Toplevel.Attributed 2))
+     (Stag.Expr.At_offset 2) (Stag.Toplevel.Attributed 2))
     (equal true)
     |}]
 ;;

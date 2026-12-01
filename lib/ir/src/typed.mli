@@ -341,6 +341,13 @@ module Expr : sig
       | Index_set of 'e * 'e * 'e
       | Deref of 'e
       | Addr of 'e (** [&e], [e] a place: a [let mut] variable. *)
+      | Offset_base
+      (** Within an [Offset] only: the record its path starts from. *)
+      | Offset of 'e
+      (** [(.a.`b)]: [Field]s and [Poly_field]s of an [Offset_base]. *)
+      | At_offset of 'e * 'e
+      (** A [ptr] or [box] moved by an offset, to a part of what it points to:
+          [Ptr.at p o], and how [p.*.] is a place. *)
       | Construct of Constructor_ref.t * 'e list
       | Record of
           { record : Record_type.t

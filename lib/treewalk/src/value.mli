@@ -46,6 +46,7 @@ type t =
       ; path : Field_path.t
       }
   | Raw_ptr of int64
+  | Offset of Field_path.t (** What [(.a.`b)] is: a path into a record. *)
   | Box of t (** Immutable: what [Box.make] makes. *)
   | Construct of Typed.Constructor_ref.t * t list
   | Record of Typed.Record_type.t * t array (** By field index. *)
@@ -99,6 +100,9 @@ val same_cell : cell -> cell -> bool
 
 (** A pointer to a new cell holding [value]. *)
 val ptr : t -> t
+
+(** The part of [value] at [path]. *)
+val project : t -> Field_path.t -> t Or_error.t
 
 val load : cell:cell -> path:Field_path.t -> t Or_error.t
 
