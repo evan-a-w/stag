@@ -55,6 +55,12 @@ module Module_group : sig
     (** The module of these, eg. a library of files, which are ordered among
         themselves as the files of [check_files] are, sealed by the interface,
         if any. *)
+
+  (** [t] (a library) for checking its dependents against its interfaces only:
+      sealed by an interface, its [Interface_stub], else each of its files
+      sealed by one, where they can be stubbed, and the names of the modules
+      stubbed ([t]'s, or its members'). A program with stubs can't be run. *)
+  val against_interfaces : t -> t * string list
 end
 
 (** As [check_files], for modules already parsed. With [record_references], as

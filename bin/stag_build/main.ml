@@ -28,8 +28,11 @@ let build_command =
   Command.basic
     ~summary:"Typecheck every library, executable and test"
     ~readme:(fun () -> Pipeline_config.limits_readme ~phases:"compile time")
-    (let%map_open.Command limits = Pipeline_config.limits_param () in
-     fun () -> exit_unless (Action.build ~limits (load ())))
+    (let%map_open.Command limits = Pipeline_config.limits_param ()
+     and explain =
+       flag "-explain" no_arg ~doc:" print how each target is checked"
+     in
+     fun () -> exit_unless (Action.build ~explain ~limits (load ())))
 ;;
 
 let exec_command =

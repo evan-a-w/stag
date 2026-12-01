@@ -75,7 +75,12 @@ Names are unique in the project. Library `foo` is the module `Foo`, with its
 files as submodules (`Foo.A`), which refer to each other directly (`A.x`).
 A file's `.stagi` seals it, and the library's `foo.stagi` (with no `foo.stag`)
 seals `Foo`, hiding internal files (see
-[docs/syntax.md](docs/syntax.md#interface-files)).
+[docs/syntax.md](docs/syntax.md#interface-files)). `build` checks a stanza
+against the interfaces of the libraries it uses, leaving their sealed
+implementations out, and not again while those interfaces and its own files are
+unchanged (recorded in `_stag/checked`; `-explain` prints what it checks). If
+that fails, eg. as its compile-time code runs a library, it is checked as the
+whole program. Other commands check whole programs.
 The files of an executable or test are modules of the program themselves. A
 program is its libraries, closed transitively, then its own files. Every
 library of that closure is visible by name, not only those listed (so no file
@@ -95,7 +100,7 @@ The field `(runtime_codegen)` lets the target's compiled binary (`test
 `stag compile -runtime-codegen` does (see above).
 
 ```
-stag-build build             # typecheck every stanza
+stag-build build [-explain]  # typecheck every stanza
 stag-build exec NAME         # typecheck and evaluate an executable
 stag-build test [NAME...]    # run the expect tests of libraries and tests
 stag-build promote           # accept the corrections of failed tests and

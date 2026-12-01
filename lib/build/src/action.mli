@@ -10,8 +10,10 @@ val corrections_dir : string
     [Program.config]. Output at compile time is discarded. An expect test in an
     executable is warned about, as it is never run. *)
 
-(** Checks every target. *)
-val build : limits:Limits.t -> Project.t -> bool
+(** Checks every target, each against the interfaces of the libraries it depends
+    on, and not again while they and its own sources are unchanged
+    ([Check_cache]). With [explain], prints how each was checked. *)
+val build : ?explain:bool -> limits:Limits.t -> Project.t -> bool
 
 (** Checks and evaluates the executable [name]. *)
 val exec : limits:Limits.t -> Project.t -> string -> bool

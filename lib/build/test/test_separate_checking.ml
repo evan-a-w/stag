@@ -1,0 +1,341 @@
+open! Import
+open Stag_build
+
+(* Prints how [target] checks against the interfaces of the libraries it depends
+   on: the implementations left out, then its signature or errors. With [whole],
+   then also how it checks as the whole program, if differently. *)
+let check ?(whole = true) files ~target =
+  Helpers.with_dir (("stag-project", "") :: files) ~f:(fun root ->
+    match Project.load ~root () with
+    | Error diagnostics -> Helpers.print_diagnostics ~root diagnostics
+    | Ok project ->
+      let target = Option.value_exn (Project.find project target) in
+      let outcome parsed =
+        match
+          Program.check ~parsed ~limits:Limits.unlimited project target
+          |> Result.map_error ~f:List.return
+          |> Result.bind ~f:(fun (_, checked) ->
+            Pipeline.Checked.to_result checked)
+        with
+        | Error diagnostics -> Helpers.diagnostics_to_string ~root diagnostics
+        | Ok driver -> Signature.to_string_hum (Driver.checked driver).signature
+      in
+      let parsed, hidden = Program.against_interfaces project target in
+      print_s
+        [%sexp
+          (List.map (Set.to_list hidden) ~f:(fun path ->
+             String.chop_prefix_exn path ~prefix:(root ^ "/"))
+           : string list)];
+      let against = outcome parsed in
+      print_string against;
+      if whole
+      then (
+        let whole = outcome (Program.parse_recovering project target) in
+        if String.equal whole against
+        then print_endline "(the same as the whole program)"
+        else (
+          print_endline "As the whole program:";
+          print_string whole)))
+;;
+
+let math
+  ?(ops =
+    {|type t = int
+let make (n : int) : t = n
+let add (a : t) (b : t) = Int.add a b
+let to_int (a : t) = a
+let mut count = 0
+exception Overflow of t
+type shape = Circle of int | Square of int
+|})
+  ()
+  =
+  [ "math/stag", "(library (name math))"
+  ; "math/ops.stag", ops
+  ; ( "math/math.stagi"
+    , {|module Ops : sig
+  type t
+  val make : int -> t
+  val add : t -> t -> t
+  val to_int : t -> int
+  val mut count : int
+  exception Overflow of t
+  type shape = Circle of int | Square of int
+end|}
+    )
+  ; "bin/stag", "(executable (name main) (libraries math))"
+  ]
+;;
+
+let%expect_test "a dependent is checked against the library's interface" =
+  check
+    (math ()
+     @ [ ( "bin/main.stag"
+         , {|let total = Math.Ops.to_int (Math.Ops.add (Math.Ops.make 1) (Math.Ops.make 2))
+let bump (u : unit) = Math.Ops.count <- Int.add Math.Ops.count 1
+let area (s : Math.Ops.shape) = match s with | Math.Ops.Circle r -> r | Math.Ops.Square n -> n
+let fail (x : Math.Ops.t) = raise (Math.Ops.Overflow x)|}
+         )
+       ])
+    ~target:"main";
+  [%expect
+    {|
+    (math/ops.stag)
+    module Math : sig
+      module Ops : sig
+        type t
+        val make : int -> t
+        val add : t -> t -> t
+        val to_int : t -> int
+        val mut count : int
+        exception Overflow of t
+        type shape = Circle of int | Square of int
+      end
+    end
+    module Main : sig
+      val total : int
+      val bump : unit -> unit
+      val area : Math.Ops.shape -> int
+      val fail : Math.Ops.t -> 'a
+    end
+    (the same as the whole program)
+    |}]
+;;
+
+let%expect_test "the implementation is not seen: its errors don't matter" =
+  let files =
+    math
+      ~ops:
+        {|type t = int
+let make (n : int) : t = "not an int"
+let add (a : t) (b : t) = Int.add a b
+let to_int (a : t) = a
+let mut count = 0
+exception Overflow of t
+type shape = Circle of int | Square of int
+let broken = (|}
+      ()
+    @ [ "bin/main.stag", {|let total = Math.Ops.to_int (Math.Ops.make 1)|} ]
+  in
+  check files ~target:"main";
+  [%expect
+    {|
+    (math/ops.stag)
+    module Math : sig
+      module Ops : sig
+        type t
+        val make : int -> t
+        val add : t -> t -> t
+        val to_int : t -> int
+        val mut count : int
+        exception Overflow of t
+        type shape = Circle of int | Square of int
+      end
+    end
+    module Main : sig
+      val total : int
+    end
+    As the whole program:
+    File "math/ops.stag", line 2, characters 25-37:
+    2 | let make (n : int) : t = "not an int"
+                                 ^^^^^^^^^^^^
+    Error: This expression has type string but an expression was expected of type int
+    File "math/ops.stag", line 8, characters 14-14:
+    8 | let broken = (
+                      ^
+    Error: Expected an expression, found end of file
+    |}]
+;;
+
+let%expect_test "abstract types stay abstract, hidden members unbound" =
+  check
+    (math ()
+     @ [ ( "bin/main.stag"
+         , {|let forge (n : int) : Math.Ops.t = n
+let peek = Math.Ops.secret|} )
+       ])
+    ~target:"main";
+  [%expect
+    {|
+    (math/ops.stag)
+    File "bin/main.stag", line 1, characters 35-36:
+    1 | let forge (n : int) : Math.Ops.t = n
+                                           ^
+    Error: This expression has type int but an expression was expected of type Math.Ops.t
+    File "bin/main.stag", line 2, characters 11-26:
+    2 | let peek = Math.Ops.secret
+                   ^^^^^^^^^^^^^^^
+    Error: Unbound value Math.Ops.secret
+    (the same as the whole program)
+    |}]
+;;
+
+let%expect_test "compile-time uses of a stubbed module fail" =
+  check
+    (math ()
+     @ [ "bin/main.stag", {|let n = .~(let _ = Math.Ops.make 1 in .<1>.)|} ])
+    ~target:"main";
+  [%expect
+    {|
+    (math/ops.stag)
+    File "bin/main.stag", line 1, characters 8-44:
+    1 | let n = .~(let _ = Math.Ops.make 1 in .<1>.)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This toplevel splice failed at compile time: ("Lower: cannot compute layout" (ty Math.Ops.t)
+     (error (Abstract_type Math.Ops.t)))
+    As the whole program:
+    module Math : sig
+      module Ops : sig
+        type t
+        val make : int -> t
+        val add : t -> t -> t
+        val to_int : t -> int
+        val mut count : int
+        exception Overflow of t
+        type shape = Circle of int | Square of int
+      end
+    end
+    module Main : sig
+      val n : int
+    end
+    |}]
+;;
+
+let%expect_test "files of a library without an interface, by their own" =
+  check
+    [ "util/stag", "(library (name util))"
+    ; "util/hidden.stag", {|type t = int
+let zero : t = 0
+let secret = 1|}
+    ; "util/hidden.stagi", {|type t
+val zero : t|}
+    ; "util/open.stag", {|let one = 1
+let z = Hidden.zero|}
+    ; "bin/stag", "(executable (name main) (libraries util))"
+    ; ( "bin/main.stag"
+      , {|let a = Util.Open.one
+let b = Util.Hidden.zero
+let c = Util.Open.z|} )
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (util/hidden.stag)
+    module Util : sig
+      module Hidden : sig
+        type t
+        val zero : t
+      end
+      module Open : sig
+        val one : int
+        val z : Hidden.t
+      end
+    end
+    module Main : sig
+      val a : int
+      val b : Util.Hidden.t
+      val c : Util.Hidden.t
+    end
+    (the same as the whole program)
+    |}]
+;;
+
+let%expect_test "every kind of signature item" =
+  check
+    [ "lib/stag", "(library (name lib))"
+    ; ( "lib/a.stag"
+      , {|module type S = sig type t val v : t end
+module X = struct type t = int let v = 1 end
+module Y = struct type t = string let v = "y" end
+module Z = X
+module W = struct type t = int let v = 2 end
+let id x = x|}
+      )
+    ; ( "lib/a.stagi"
+      , {|module type S = sig type t val v : t end
+module X : sig type t val v : t end
+module Y : sig type t val v : t end with type t = string
+module Z = X
+module W : sig include sig type t = int end val v : t end
+val id : 'a -> 'a|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; ( "bin/main.stag"
+      , {|let a = Lib.A.X.v
+let b = Lib.A.Y.v
+let c : Lib.A.X.t = Lib.A.Z.v
+let d = Lib.A.id 1
+let e = Lib.A.id "e"
+let f : int = Lib.A.W.v|}
+      )
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (lib/a.stag)
+    module Lib : sig
+      module A : sig
+        module type S = sig
+          type t
+          val v : t
+        end
+        module X : sig
+          type t
+          val v : t
+        end
+        module Y : sig
+          type t = string
+          val v : t
+        end
+        module Z = X
+        module W : sig
+          type t = int
+          val v : t
+        end
+        val id : 'a -> 'a
+      end
+    end
+    module Main : sig
+      val a : Lib.A.X.t
+      val b : Lib.A.Y.t
+      val c : Lib.A.X.t
+      val d : int
+      val e : string
+      val f : int
+    end
+    (the same as the whole program)
+    |}]
+;;
+
+let%expect_test "an interface that can't be stubbed leaves the implementation" =
+  check
+    [ "base/stag", "(library (name base))"
+    ; "base/sigs.stag", {|module type S = sig val v : int end|}
+    ; "lib/stag", "(library (name lib) (libraries base))"
+    ; "lib/a.stag", {|let v = 1|}
+    ; "lib/a.stagi", {|include Base.Sigs.S|}
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; "bin/main.stag", {|let a = Lib.A.v|}
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    ()
+    module Base : sig
+      module Sigs : sig
+        module type S = sig
+          val v : int
+        end
+      end
+    end
+    module Lib : sig
+      module A : sig
+        val v : int
+      end
+    end
+    module Main : sig
+      val a : int
+    end
+    (the same as the whole program)
+    |}]
+;;

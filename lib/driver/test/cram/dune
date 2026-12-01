@@ -8,6 +8,7 @@
   build_checkout
   build_inline
   build_errors
+  build_separate
   build_limits
   build_runtime_codegen
   interfaces

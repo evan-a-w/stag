@@ -11,15 +11,61 @@ let wrapped (library : Project.Target.t) =
     library.files
 ;;
 
+let own (target : Project.Target.t) =
+  match target.stanza.kind with
+  | Library -> wrapped target
+  | Executable | Test -> files target
+;;
+
 let parse_recovering project (target : Project.Target.t) =
-  let own =
-    match target.stanza.kind with
-    | Library -> wrapped target
-    | Executable | Test -> files target
+  let parsed =
+    List.map (Project.closure project target) ~f:wrapped @ [ own target ]
   in
-  let parsed = List.map (Project.closure project target) ~f:wrapped @ [ own ] in
   ( List.map parsed ~f:fst |> Option.all |> Option.map ~f:List.concat
   , List.concat_map parsed ~f:snd )
+;;
+
+let against_interfaces project (target : Project.Target.t) =
+  let libraries =
+    List.map (Project.closure project target) ~f:(fun library ->
+      let groups, errors = wrapped library in
+      match groups with
+      | None -> (None, errors), String.Set.empty
+      | Some groups ->
+        let groups, stubbed =
+          List.map groups ~f:Driver.Module_group.against_interfaces
+          |> List.unzip
+        in
+        let stubbed = String.Set.of_list (List.concat stubbed) in
+        let whole = Set.mem stubbed (Stanza.module_name library.stanza) in
+        let hidden =
+          List.filter_map library.files ~f:(fun (file : Source_file.t) ->
+            Option.some_if
+              ((not (Source_file.is_interface file.path))
+               && (whole
+                   ||
+                   match Source_file.module_name file.path with
+                   | Ok name -> Set.mem stubbed name
+                   | Error (_ : string) -> false))
+              (Project.root project ^/ file.path))
+          |> String.Set.of_list
+        in
+        let errors =
+          List.filter errors ~f:(fun (error : Diagnostic.t) ->
+            not
+              (let file = Loc.file_name error.loc in
+               Set.mem
+                 hidden
+                 (if Filename.is_absolute file
+                  then file
+                  else Project.root project ^/ file)))
+        in
+        (Some groups, errors), hidden)
+  in
+  let parsed = List.map libraries ~f:fst @ [ own target ] in
+  ( ( List.map parsed ~f:fst |> Option.all |> Option.map ~f:List.concat
+    , List.concat_map parsed ~f:snd )
+  , String.Set.union_list (List.map libraries ~f:snd) )
 ;;
 
 let c_calls_libraries project (target : Project.Target.t) =
@@ -64,7 +110,15 @@ let prelude_choice project target =
   Pipeline_config.Prelude_choice.of_paths (paths project target)
 ;;
 
-let check ?load_prelude ?record_references ?output ~limits project target =
+let check
+  ?load_prelude
+  ?record_references
+  ?output
+  ?parsed
+  ~limits
+  project
+  target
+  =
   Pipeline.check
     ~compile_time_c_calls:(compile_time_c_calls project target)
     ?load_prelude
@@ -74,7 +128,9 @@ let check ?load_prelude ?record_references ?output ~limits project target =
     ; limits
     ; warnings = Warning.Settings.default
     }
-    (parse_recovering project target)
+    (match parsed with
+     | Some parsed -> parsed
+     | None -> parse_recovering project target)
 ;;
 
 let program_source project (target : Project.Target.t) =

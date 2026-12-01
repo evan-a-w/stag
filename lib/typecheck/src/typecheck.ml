@@ -4041,7 +4041,7 @@ let check_declarations t (program : Program_env.t) module_ =
   Module_scope.iter_declarations
     module_
     ~f:(fun module_ (toplevel : Syntax.Toplevel.t) ~generated_by ->
-      let toplevel, _ = Syntax.Toplevel.unattributed toplevel in
+      let toplevel, attributes = Syntax.Toplevel.unattributed toplevel in
       let defer (kind : Deferred.t) =
         let generated =
           Option.map generated_by ~f:(fun splice ->
@@ -4078,7 +4078,9 @@ let check_declarations t (program : Program_env.t) module_ =
       | Expect_test { name; body } -> defer (Deferred.Expect_test (name, body))
       | Bench { name; param; body } ->
         defer (Deferred.Bench (name, param, body))
-      | Sealed_module (name, _, _) -> Queue.enqueue seals (module_, name.txt)
+      | Sealed_module (name, _, _) ->
+        if not (Interface_stub.is_stub attributes)
+        then Queue.enqueue seals (module_, name.txt)
       | Module_alias (name, mty, _) ->
         (match Module_scope.resolve_alias module_ name.txt with
          | Error error -> Program_env.report program error

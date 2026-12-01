@@ -19,6 +19,7 @@ module Interpreter_intf = Stag_eval.Interpreter_intf
 module Runtime_error = Stag_eval.Runtime_error
 module Typecheck = Stag_typecheck.Typecheck
 module Typecheck_error = Stag_typecheck.Typecheck_error
+module Interface_stub = Stag_typecheck.Interface_stub
 module Prelude = Stag_eval.Prelude
 module Measure = Stag_measure
 module Expansion = Stag_typecheck.Expansion

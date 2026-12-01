@@ -354,8 +354,13 @@ let module C = (val b) in resume (mut C.co) x
    `val mut`, module aliases (`module N = M`, strengthened), sealed aliases.
    *(1b, done)* `.stagi` files (files and libraries), `stag print-interface`,
    and `[%%generated]` with promotion. LSP support (hover and go-to-definition
-   through interfaces). Dependents are still rechecked with the whole program
-   (see "Checking" above: separate checking is not done yet).
+   through interfaces). Separate checking: `stag-build build` checks a stanza
+   against the libraries it uses with their sealed implementations replaced by
+   stubs made from their interfaces, caching the result by what it saw (so an
+   implementation-only change doesn't recheck dependents); compile-time code
+   running a stubbed library falls back to the whole program. Within one
+   program (and for `stag check`, `test`, `exec`, the LSP) uses of a sealed
+   file see only its interface, but are checked in the same run.
 2. Functors.
 3. First-class modules over sized values: packing, `(val e)`, `let module`,
    the escape check, and the monomorphic-values rule. Treewalk,

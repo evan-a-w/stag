@@ -1,0 +1,16 @@
+open! Import
+
+(** A module checked against its interface only: its implementation is made of
+    the interface's items, a [val] bound to code raising [Failure] (an
+    initialization error if run at compile time), and it is not matched against
+    the interface. Code using it from outside sees only the interface, so it is
+    checked as it would be against the real implementation, but can't be run.
+
+    [sealed name mty] is the stub of the module [name] sealed by [mty], or
+    [None] if [mty] has items it can't stub: [include] or [module] of module
+    types other than [sig ... end] and those declared earlier in it (by a single
+    name), and [with module]. *)
+val sealed : Syntax.Name.t -> Syntax.Module_type.t -> Syntax.Toplevel.t option
+
+(** Whether a sealed module with these attributes is a stub. *)
+val is_stub : Syntax.Attribute.t list -> bool

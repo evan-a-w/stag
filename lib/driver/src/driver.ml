@@ -74,9 +74,10 @@ module Module_group = struct
     | File of Syntax.Toplevel.t
     | Group of Syntax.Name.t * Syntax.Module_type.t option * t list
 
-  let name = function
+  let rec name = function
     | File { txt = Module (name, _) | Sealed_module (name, _, _); _ }
     | Group (name, _, _) -> name.txt
+    | File { txt = Attributed (toplevel, _); _ } -> name (File toplevel)
     | File
         { txt =
             ( Let _
@@ -92,10 +93,34 @@ module Module_group = struct
             | Include _
             | Expect_test _
             | Bench _
-            | Attributed _
             | Attribute _ )
         ; _
         } -> raise_s [%message "Driver.check_modules: a file is not a module"]
+  ;;
+
+  let stub name mty =
+    Option.map (Interface_stub.sealed name mty) ~f:(fun stub -> File stub)
+  ;;
+
+  let against_interfaces t =
+    match t with
+    | Group (name, Some mty, _) ->
+      (match stub name mty with
+       | Some stub -> stub, [ name.txt ]
+       | None -> t, [])
+    | Group (name, None, members) ->
+      let members, stubbed =
+        List.map members ~f:(fun member ->
+          match member with
+          | File { txt = Sealed_module (name, mty, _); _ } ->
+            (match stub name mty with
+             | Some stub -> stub, Some name.txt
+             | None -> member, None)
+          | File _ | Group _ -> member, None)
+        |> List.unzip
+      in
+      Group (name, None, members), List.filter_opt stubbed
+    | File _ -> t, []
   ;;
 
   let rec to_toplevel = function

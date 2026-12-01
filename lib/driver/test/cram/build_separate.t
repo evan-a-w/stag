@@ -1,0 +1,115 @@
+stag-build build checks each target against the interfaces of the libraries
+it depends on: their implementations are left out, so a dependent is checked
+again only when an interface (or its own sources) changes. -explain prints how
+each target is checked.
+
+  $ touch stag-project
+  $ mkdir math bin
+  $ echo '(library (name math))' > math/stag
+  $ cat > math/ops.stag <<'X'
+  > type t = int
+  > let make (n : int) : t = n
+  > let to_int (x : t) = x
+  > X
+  $ cat > math/math.stagi <<'X'
+  > module Ops : sig
+  >   type t
+  >   val make : int -> t
+  >   val to_int : t -> int
+  > end
+  > X
+  $ echo '(executable (name main) (libraries math))' > bin/stag
+  $ cat > bin/main.stag <<'X'
+  > let main = print_int (Math.Ops.to_int (Math.Ops.make 3))
+  > X
+  $ stag-build build -explain
+  math: checked
+  main: checked without math/ops.stag
+
+Checked again, nothing changed, so main isn't checked:
+
+  $ stag-build build -explain
+  math: checked
+  main: up to date
+
+An implementation-only change rechecks the library, not its dependents:
+
+  $ cat > math/ops.stag <<'X'
+  > type t = int
+  > let make (n : int) : t = Int.mul n 2
+  > let to_int (x : t) = x
+  > X
+  $ stag-build build -explain
+  math: checked
+  main: up to date
+  $ stag-build exec main
+  6
+
+A broken implementation is reported once, by the library, and its dependents
+aren't checked:
+
+  $ cat > math/ops.stag <<'X'
+  > type t = int
+  > let make (n : int) : t = "n"
+  > let to_int (x : t) = x
+  > X
+  $ stag-build build -explain
+  math: checked
+  File "math/ops.stag", line 2, characters 25-28:
+  2 | let make (n : int) : t = "n"
+                               ^^^
+  Error: This expression has type string but an expression was expected of type int
+  [1]
+
+Changing the interface rechecks the dependents:
+
+  $ cat > math/ops.stag <<'X'
+  > type t = int
+  > let make (n : int) : t = n
+  > let to_int (x : t) = x
+  > let zero : t = 0
+  > X
+  $ cat > math/math.stagi <<'X'
+  > module Ops : sig
+  >   type t
+  >   val make : int -> t
+  >   val to_int : t -> int
+  >   val zero : t
+  > end
+  > X
+  $ stag-build build -explain
+  math: checked
+  main: checked without math/ops.stag
+
+Dependents see only the interface: the abstract type can't be forged.
+
+  $ cat > bin/main.stag <<'X'
+  > let forge : Math.Ops.t = 1
+  > X
+  $ stag-build build -explain
+  math: checked
+  main: checked as the whole program
+  File "bin/main.stag", line 1, characters 25-26:
+  1 | let forge : Math.Ops.t = 1
+                               ^
+  Error: This expression has type int but an expression was expected of type Math.Ops.t
+  [1]
+
+Code a dependent runs at compile time needs the implementation, so it is
+checked as the whole program:
+
+  $ cat > bin/main.stag <<'X'
+  > let n = .~(let _ = Math.Ops.to_int (Math.Ops.make 1) in .<1>.)
+  > X
+  $ stag-build build -explain
+  math: checked
+  main: checked as the whole program
+  $ stag-build build -explain
+  math: checked
+  main: checked as the whole program
+
+What it records is in _stag/checked, which promote leaves alone:
+
+  $ ls _stag/checked
+  main
+  $ stag-build promote

@@ -302,3 +302,4 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
   ]
   $ stag-build build
   $ ls _stag
+  checked

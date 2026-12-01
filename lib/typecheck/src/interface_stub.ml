@@ -1,0 +1,103 @@
+open! Import
+
+let attribute_name = "interface stub"
+
+let is_stub (attributes : Syntax.Attribute.t list) =
+  List.exists attributes ~f:(fun attribute ->
+    String.equal attribute.name.txt attribute_name)
+;;
+
+let raising =
+  lazy
+    (match
+       Stag_syntax.Parser.expr
+         ~file:"<interface stub>"
+         {|.raise (.Failure "interface stub")|}
+     with
+     | Ok expr -> expr
+     | Error error ->
+       raise_s
+         [%message
+           "Interface_stub: template" (error : Stag_syntax.Parser.Error.t)])
+;;
+
+let rec items ~module_types (sig_items : Syntax.Module_type.Item.t list) =
+  let module_types = ref module_types in
+  List.map sig_items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+    let toplevel (desc : Syntax.Toplevel.desc) =
+      Some [ Located.create ~loc:item.loc desc ]
+    in
+    match item.txt with
+    | Type decl -> toplevel (Syntax.Toplevel.Type decl)
+    | Val { name; mut_ = false; ty = _ } ->
+      toplevel (Let (name, [], Syntax.Annot.none, force raising))
+    | Val { name; mut_ = true; ty = _ } ->
+      toplevel (Let_mut (name, Syntax.Annot.none, force raising))
+    | Exception (name, args) -> toplevel (Exception (name, args))
+    | Module_alias (name, target) ->
+      toplevel (Module_alias (name, None, target))
+    | Module_type (name, mty) ->
+      module_types := (name.txt, mty) :: !module_types;
+      toplevel (Module_type (name, mty))
+    | Module (name, mty) ->
+      Option.map
+        (of_module_type ~module_types:!module_types mty)
+        ~f:(fun body ->
+          [ Located.create ~loc:item.loc (Syntax.Toplevel.Module (name, body)) ])
+    | Include mty -> of_module_type ~module_types:!module_types mty)
+  |> Option.all
+  |> Option.map ~f:List.concat
+
+and of_module_type ~module_types (mty : Syntax.Module_type.t) =
+  match mty.txt with
+  | Sig sig_items -> items ~module_types sig_items
+  | Path (Path path) ->
+    (match (path :> string list) with
+     | [ name ] ->
+       Option.bind
+         (List.Assoc.find module_types name ~equal:String.equal)
+         ~f:(of_module_type ~module_types)
+     | _ -> None)
+  | Path (Root _ | Resolved _) | With (_, With_module _) -> None
+  | With (inner, With_type (modules, (decl : Syntax.Type_decl.t))) ->
+    Option.bind (of_module_type ~module_types inner) ~f:(with_type modules decl)
+
+(* The stub of [S with type M.t = ...]: [M.t]'s declaration replaced. *)
+and with_type
+  modules
+  (decl : Syntax.Type_decl.t)
+  (toplevels : Syntax.Toplevel.t list)
+  =
+  let replaced = ref false in
+  let toplevels =
+    List.map toplevels ~f:(fun (toplevel : Syntax.Toplevel.t) ->
+      match modules, toplevel.txt with
+      | [], Type existing when String.equal existing.name.txt decl.name.txt ->
+        replaced := true;
+        { toplevel with
+          txt = Syntax.Toplevel.Type { decl with name = existing.name }
+        }
+      | module_ :: modules, Module (name, body)
+        when String.equal name.txt module_.txt ->
+        (match with_type modules decl body with
+         | Some body ->
+           replaced := true;
+           { toplevel with txt = Module (name, body) }
+         | None -> toplevel)
+      | _ -> toplevel)
+  in
+  Option.some_if !replaced toplevels
+;;
+
+let sealed (name : Syntax.Name.t) (mty : Syntax.Module_type.t) =
+  Option.map (of_module_type ~module_types:[] mty) ~f:(fun body ->
+    Located.create
+      ~loc:name.loc
+      (Syntax.Toplevel.Attributed
+         ( Located.create
+             ~loc:name.loc
+             (Syntax.Toplevel.Sealed_module (name, mty, body))
+         , { name = Located.create ~loc:name.loc attribute_name
+           ; payload = None
+           } )))
+;;
