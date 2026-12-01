@@ -107,7 +107,10 @@ end
 module N = M
 let c = N.hidden
 |};
-  [%expect {| ((Not_in_scope N.hidden) @ t.stag:8:8-16) |}];
+  [%expect {|
+    ((Hidden_by_signature (error (Not_in_scope N.hidden)) (module_ M)) @
+     t.stag:8:8-16)
+    |}];
   check
     {|
 module M : sig type t val x : t end = struct
@@ -262,7 +265,10 @@ module M = struct type t = int let hidden = 2 end
 module N : sig type t end = M
 let y = N.hidden
 |};
-  [%expect {| ((Not_in_scope N.hidden) @ t.stag:4:8-16) |}];
+  [%expect {|
+    ((Hidden_by_signature (error (Not_in_scope N.hidden)) (module_ N)) @
+     t.stag:4:8-16)
+    |}];
   check
     {|
 module M = struct type t = int end
@@ -434,7 +440,8 @@ let c = X.Hidden.x
 |};
   [%expect
     {|
-    ((Not_in_scope X.N.y) @ t.stag:8:8-13)
+    ((Hidden_by_signature (error (Not_in_scope X.N.y)) (module_ X.N)) @
+     t.stag:8:8-13)
     ((Unbound_module X.Hidden) @ t.stag:9:8-18)
     |}];
   check
@@ -450,6 +457,7 @@ let a = X.N.x
   [%expect
     {|
     ((Signature_missing (kind value) (name x)) @ t.stag:3:21-22)
-    ((Not_in_scope X.N.x) @ t.stag:8:8-13)
+    ((Hidden_by_signature (error (Not_in_scope X.N.x)) (module_ X.Hidden)) @
+     t.stag:8:8-13)
     |}]
 ;;

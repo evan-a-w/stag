@@ -239,6 +239,10 @@ module Kind = struct
         ; splice_kind : Splice_kind.t
         ; after : bool
         }
+    | Hidden_by_signature of
+        { error : t
+        ; module_ : string
+        }
     | Shadowed_prelude_module of
         { error : t
         ; module_ : string
@@ -246,7 +250,7 @@ module Kind = struct
         }
     | In_generated_declaration of
         { declaration : string
-        ; generated : Syntax.Toplevel.t [@sexp.opaque]
+        ; generated : Syntax.Toplevel.t option [@sexp.opaque]
         ; error : t
         }
     | Already_reported
@@ -959,6 +963,11 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | Generated_after_include { error; _ }
   | Maybe_generated_by_running_include { error; _ } ->
     kind_message error ~show_type
+  | Hidden_by_signature { error; module_ } ->
+    sprintf
+      "%s (the signature of %s hides it)"
+      (kind_message error ~show_type)
+      module_
   | Shadowed_prelude_module { error; module_; shadowed_by = _ } ->
     sprintf
       "%s (the prelude's module %s is shadowed by the program's %s)"

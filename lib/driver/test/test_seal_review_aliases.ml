@@ -325,7 +325,8 @@ let i = M.I.Sub.x
       (Type_mismatch (TCon M.I.Sub.t ()) (TCon int ())
        (Base_types_not_equal M.I.Sub.t int)))
      @ t.stag:28:28-29)
-    ((Not_in_scope Z.hidden) @ t.stag:29:8-16)
+    ((Hidden_by_signature (error (Not_in_scope Z.hidden)) (module_ M.K.J)) @
+     t.stag:29:8-16)
     ((Unbound_module M.L) @ t.stag:30:8-13)
     ((Unbound_module M.I) @ t.stag:31:8-17)
     |}]
@@ -390,7 +391,9 @@ let c = Y.y
 |};
   [%expect
     {|
-    ((Not_in_scope M.J.y) @ t.stag:16:8-13)
-    ((Not_in_scope Y.y) @ t.stag:18:8-11)
+    ((Hidden_by_signature (error (Not_in_scope M.J.y)) (module_ M.J)) @
+     t.stag:16:8-13)
+    ((Hidden_by_signature (error (Not_in_scope Y.y)) (module_ M.J)) @
+     t.stag:18:8-11)
     |}]
 ;;

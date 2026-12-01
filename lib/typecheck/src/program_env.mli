@@ -117,10 +117,13 @@ val is_mutable : t -> Typed.Ident.t -> bool
     through toplevels in its component, so it is left to be forced again. *)
 exception Uses_unfinished
 
-(** Evaluates at compile time, reflecting on the program's types. Why reflection
-    failed, eg. a cycle, is the error of the evaluation. *)
+(** Evaluates at compile time, reflecting on the program's types as [viewpoint]
+    sees them (abstract types of the seals it is outside of have no
+    declaration). Why reflection failed, eg. a cycle, is the error of the
+    evaluation. *)
 val at_compile_time
   :  t
+  -> viewpoint:Module_scope.t
   -> (reflect:(string -> (Reflected_decl.Reflection.t, Error.t) Result.t)
       -> ('a, Error.t) Result.t)
   -> loc:Loc.t

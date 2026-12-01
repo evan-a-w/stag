@@ -173,7 +173,10 @@ let of_typecheck_error ?warning (error : Typecheck_error.t) =
               ^ indented_source (Printer.expr ~width:78 ?root_modules generated)
           }
         ]
-    | In_generated_declaration { generated; error; declaration = _ } ->
+    | In_generated_declaration { generated = None; error; declaration = _ } ->
+      notes error
+    | In_generated_declaration
+        { generated = Some generated; error; declaration = _ } ->
       notes error
       @ [ { Note.loc = Loc.none
           ; message =

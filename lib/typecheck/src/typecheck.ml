@@ -2335,6 +2335,7 @@ and splice_syntax ?expected ~hint t (scope : Scope.t) ~at ~code ~loc =
   Type_env.ensure_expr_types program.type_env code;
   let%bind.Result value =
     Program_env.at_compile_time
+      ~viewpoint:scope.module_
       ~loc
       program
       (fun ~reflect ->
@@ -2429,6 +2430,7 @@ and expand
   Type_env.ensure_expr_types program.type_env code;
   let%bind.Result generated =
     Program_env.at_compile_time
+      ~viewpoint:scope.module_
       ~loc
       program
       (fun ~reflect ->
@@ -3092,6 +3094,7 @@ let run_at_compile_time t (program : Program_env.t) scope ~expr ~ty ~loc ~error 
     Type_env.ensure_expr_types program.type_env expr;
     let%map.Result value =
       Program_env.at_compile_time
+        ~viewpoint:scope.module_
         ~loc
         program
         (fun ~reflect ->
@@ -4172,7 +4175,16 @@ let module_type_item scope ~(loc : Loc.t) ~name items : Signature.Item.t =
   Module_type { name; lines = String.split_lines printed }
 ;;
 
-let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
+(* [exceptions_in]: the module holding [sealed]'s exceptions, when [sealed] is a
+   sealed alias. *)
+let rec sealed_signature
+  ?exceptions_in
+  t
+  (program_env : Program_env.t)
+  outside
+  sealed
+  ~items
+  =
   let declared type_name =
     List.exists (Module_scope.declarations sealed) ~f:(fun toplevel ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
@@ -4223,7 +4235,11 @@ let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
             | _ -> Some (Type decl))
          | Error _ -> None)
       | Exception (name, tys) ->
-        let canonical = Module_scope.canonical_name sealed name.txt in
+        let canonical =
+          Module_scope.canonical_name
+            (Option.value exceptions_in ~default:sealed)
+            name.txt
+        in
         (match
            if Type_env.has_exception program_env.type_env canonical
            then
@@ -4307,11 +4323,23 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
          | Ok None | Error _ -> None)
       | Module_alias ({ txt = name; loc = _ }, Some _, _) ->
         let sealed = Module_scope.enter module_ name in
+        let exceptions_in =
+          match Module_scope.resolve_alias module_ name with
+          | Ok target -> target
+          | Error _ -> None
+        in
         Option.map (Module_scope.sealed_items sealed) ~f:(fun items ->
           Signature.Item.Module
             { name
             ; implementation = None
-            ; items = sealed_signature t program_env module_ sealed ~items
+            ; items =
+                sealed_signature
+                  ?exceptions_in
+                  t
+                  program_env
+                  module_
+                  sealed
+                  ~items
             })
       | Let ({ txt = name; loc = _ }, _, _, _)
       | Let_nonrec ({ txt = name; loc = _ }, _, _, _)

@@ -91,6 +91,8 @@ module Field : sig
   val name : t -> string
 end
 
+(** As seen from the module (see [view_constructor]); an exception's arguments
+    are those of the outermost signature the path sees it through. *)
 val find_constructor
   :  t
   -> Module_scope.t

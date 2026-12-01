@@ -218,9 +218,19 @@ end
     [t]), outermost first. *)
 val crossed_seals : t -> string -> Seal.t list
 
-(** Whether a seal crossed to reach the member of canonical [name] from [t]
-    hides it. *)
-val hidden : t -> string -> Namespace.t -> bool
+(** The sealed module whose signature hides the member of canonical [name] from
+    [t], if one does. *)
+val hiding_seal : t -> string -> Namespace.t -> string option
+
+(** As [find], with the seals [path] sees the member through, outermost first
+    (as [Value.Toplevel]'s). *)
+val find_seen
+  :  t
+  -> Namespace.t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> (string * Seal.t list, Typecheck_error.t) Result.t
 
 val sig_val : Seal.t -> Sig_val.t option
 
