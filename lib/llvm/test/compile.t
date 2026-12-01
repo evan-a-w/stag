@@ -185,3 +185,19 @@ Invalid --runtime fails cleanly with exit code 2:
 --runtime is ignored harmlessly with --freestanding/-c:
 
   $ stag compile --freestanding -c --runtime=stag -o fs_mod_rt.o fs_mod.stag
+
+Sys.opaque_identity is the identity, which the optimiser can't see through: it
+passes the value to an empty inline asm.
+
+  $ cat > opaque.stag <<'EOF'
+  > let _ =
+  >   print_int (Int.add (Sys.opaque_identity 40) 2);
+  >   print_endline (Sys.opaque_identity "!")
+  > EOF
+  $ stag run opaque.stag
+  42!
+  $ stag compile opaque.stag -o opaque --emit-llvm opaque.ll
+  $ ./opaque
+  42!
+  $ grep -c 'asm sideeffect ""' opaque.ll
+  2
