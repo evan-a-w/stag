@@ -5,9 +5,9 @@ open! Import
     see [c_runtime/stag_harness.c]. *)
 type t
 
-(** Runs [prog] with [env] added to the environment, its stdout and stderr
-    written to those files, and its stdin a pipe written by [write] if
-    [stdin_pipe], else empty. *)
+(** Runs [prog], in a process group of its own, with [env] added to the
+    environment, its stdout and stderr written to those files, and its stdin a
+    pipe written by [write] if [stdin_pipe], else empty. *)
 val spawn
   :  prog:string
   -> env:(string * string) list
@@ -26,11 +26,18 @@ val read_line
 (** Writes to its stdin. False if it closed it, eg. by exiting. *)
 val write : t -> string -> bool
 
-(** Kills it, if it hasn't exited. *)
+(** Kills its process group, unless it has been waited for. *)
 val kill : t -> unit
 
-(** Waits for it to exit, closing the pipes. *)
+(** Waits for it to exit, closing the pipes, unless it has been already. *)
 val wait : t -> Core_unix.Exit_or_signal.t
+
+(** Closes its stdin and waits for it to exit, killing it if it hasn't within
+    [grace]. *)
+val stop : t -> grace:Time_ns.Span.t -> Core_unix.Exit_or_signal.t
+
+(** Runs [f], then kills it and waits for it, however [f] returns. *)
+val protect : t -> f:(unit -> 'a) -> 'a
 
 (** Why it stopped, from how it exited and what it wrote to stderr since, as the
     interpreter would say it. *)

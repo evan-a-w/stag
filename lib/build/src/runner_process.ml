@@ -5,11 +5,11 @@ let host_fd = 3
 type t =
   { pid : Pid.t
   ; replies : Core_unix.File_descr.t
-  ; stdin : Core_unix.File_descr.t option
+  ; mutable stdin : Core_unix.File_descr.t option
   ; buffer : Buffer.t
   ; chunk : Bytes.t
   ; mutable eof : bool
-  ; mutable exited : bool
+  ; mutable status : Core_unix.Exit_or_signal.t option
   }
 
 let open_out path =
@@ -19,9 +19,22 @@ let open_out path =
     ~perm:0o600
 ;;
 
+(* In the child: moves each source onto its destination. Sources are first
+   copied above [host_fd], since any of them may be a destination if the host
+   started with some of 0 to 2 closed; the copies at or below it are
+   overwritten. *)
+let install_fds child_fds =
+  let rec above_host_fd fd =
+    let copy = Core_unix.dup ~close_on_exec:true fd in
+    if Core_unix.File_descr.to_int copy > host_fd
+    then copy
+    else above_host_fd fd
+  in
+  List.map child_fds ~f:(fun (src, dst) -> above_host_fd src, dst)
+  |> List.iter ~f:(fun (src, dst) -> Core_unix.dup2 ~src ~dst ())
+;;
+
 let spawn ~prog ~env ~stdin_pipe ~stdout ~stderr =
-  (* A runner that exits between our writes would otherwise kill us. *)
-  Signal.ignore Signal.pipe;
   let replies_r, replies_w = Core_unix.pipe ~close_on_exec:true () in
   let stdin_r, stdin_w =
     if stdin_pipe
@@ -43,12 +56,10 @@ let spawn ~prog ~env ~stdin_pipe ~stdout ~stderr =
     match Core_unix.fork () with
     | `In_the_child ->
       (try
-         (* The sources are above 2, so only the last, onto [host_fd], can
-            overwrite one, which is copied by then. *)
-         List.iter child_fds ~f:(fun (src, dst) ->
-           if Core_unix.File_descr.equal src dst
-           then Core_unix.clear_close_on_exec dst
-           else Core_unix.dup2 ~src ~dst ());
+         let self = Core_unix.getpid () in
+         Core_unix.setpgid ~of_:self ~to_:self;
+         Signal.Expert.set Signal.pipe Default;
+         install_fds child_fds;
          never_returns
            (Core_unix.exec
               ~prog
@@ -60,7 +71,11 @@ let spawn ~prog ~env ~stdin_pipe ~stdout ~stderr =
        | exn ->
          eprintf "Failed to execute %s: %s\n%!" prog (Exn.to_string exn);
          Core_unix.exit_immediately 127)
-    | `In_the_parent pid -> pid
+    | `In_the_parent pid ->
+      (* Also here, so that it is in its group before we may kill the group. *)
+      (try Core_unix.setpgid ~of_:pid ~to_:pid with
+       | Core_unix.Unix_error _ -> ());
+      pid
   in
   List.iter child_fds ~f:(fun (fd, _) -> Core_unix.close fd);
   { pid
@@ -69,7 +84,7 @@ let spawn ~prog ~env ~stdin_pipe ~stdout ~stderr =
   ; buffer = Buffer.create 64
   ; chunk = Bytes.create 4096
   ; eof = false
-  ; exited = false
+  ; status = None
   }
 ;;
 
@@ -118,25 +133,61 @@ let rec read_line t ~deadline =
       read_line t ~deadline)
 ;;
 
+(* A runner that exits between our writes would otherwise kill us with SIGPIPE,
+   which is only ignored for the write so as not to change it for the rest of
+   the host. *)
 let write t string =
   match t.stdin with
   | None -> false
   | Some fd ->
-    (match
-       Core_unix.write_substring fd ~buf:string |> (ignore : int -> unit)
-     with
-     | () -> true
-     | exception Core_unix.Unix_error (EPIPE, _, _) -> false)
+    let previous = Signal.Expert.signal Signal.pipe Ignore in
+    Exn.protect
+      ~finally:(fun () -> Signal.Expert.set Signal.pipe previous)
+      ~f:(fun () ->
+        match
+          Core_unix.write_substring fd ~buf:string |> (ignore : int -> unit)
+        with
+        | () -> true
+        | exception Core_unix.Unix_error (EPIPE, _, _) -> false)
 ;;
 
-let kill t = if not t.exited then Signal_unix.send_i Signal.kill (`Pid t.pid)
+let kill t =
+  if Option.is_none t.status then Signal_unix.send_i Signal.kill (`Group t.pid)
+;;
+
+let close_stdin t =
+  Option.iter t.stdin ~f:Core_unix.close;
+  t.stdin <- None
+;;
 
 let wait t =
-  Option.iter t.stdin ~f:Core_unix.close;
-  Core_unix.close t.replies;
-  let status = Core_unix.waitpid t.pid in
-  t.exited <- true;
-  status
+  match t.status with
+  | Some status -> status
+  | None ->
+    close_stdin t;
+    Core_unix.close t.replies;
+    let status = Core_unix.waitpid t.pid in
+    t.status <- Some status;
+    status
+;;
+
+let stop t ~grace =
+  close_stdin t;
+  let deadline = Time_ns.add (Time_ns.now ()) grace in
+  let rec drain () =
+    match read_line t ~deadline:(Some deadline) with
+    | `Line _ -> drain ()
+    | `Eof -> ()
+    | `Timeout -> kill t
+  in
+  if Option.is_none t.status then drain ();
+  wait t
+;;
+
+let protect t ~f =
+  Exn.protect ~f ~finally:(fun () ->
+    kill t;
+    ignore (wait t : Core_unix.Exit_or_signal.t))
 ;;
 
 let stop_message ~(status : Core_unix.Exit_or_signal.t) ~stderr =

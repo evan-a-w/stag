@@ -112,6 +112,8 @@ with its output up to then, and the tests after it run in a new binary. -fuel
 and -max-depth don't apply to compiled tests.
 
   $ cat > crash.stag <<'EOF'
+  > let unit = print_endline "toplevel, printed once"
+  > 
   > let%expect_test "first" =
   >   print_endline "one";
   >   [%expect {| one |}]
@@ -143,20 +145,21 @@ and -max-depth don't apply to compiled tests.
   >   [%expect {| 4999950000 |}]
   > EOF
   $ stag test -compiled -time-limit 1s -fuel 1000 crash.stag
-  File "crash.stag", line 5, characters 16-25:
-  5 | let%expect_test "crashes" =
+  toplevel, printed once
+  File "crash.stag", line 7, characters 16-25:
+  7 | let%expect_test "crashes" =
                       ^^^^^^^^^
   Error: Expect test "crashes" failed: Crashed: killed by sigsegv
   Output since the last [%expect]:
     about to crash
-  File "crash.stag", line 10, characters 16-23:
-  10 | let%expect_test "exits" =
+  File "crash.stag", line 12, characters 16-23:
+  12 | let%expect_test "exits" =
                        ^^^^^^^
   Error: Expect test "exits" failed: Exited with code 3
   Output since the last [%expect]:
     bye
-  File "crash.stag", line 16, characters 16-23:
-  16 | let%expect_test "loops" =
+  File "crash.stag", line 18, characters 16-23:
+  18 | let%expect_test "loops" =
                        ^^^^^^^
   Error: Expect test "loops" failed: Time limit exceeded: evaluation took more than 1s
   Output since the last [%expect]:
@@ -179,6 +182,132 @@ A toplevel that fails fails the run.
   starting
   Error: Uncaught exception Toplevel.Early
   [1]
+
+So does one that takes longer than -time-limit, as interpreted.
+
+  $ cat > slow_toplevel.stag <<'EOF'
+  > let spin n = spin n
+  > 
+  > let unit = print_endline "starting"
+  > 
+  > let x = spin 0
+  > 
+  > let%expect_test "never" = [%expect {| |}]
+  > EOF
+  $ stag test -time-limit 1s slow_toplevel.stag
+  starting
+  File "slow_toplevel.stag", line 1, characters 13-19:
+  1 | let spin n = spin n
+                   ^^^^^^
+  Error: Time limit exceeded: evaluation took more than 1s
+  [1]
+  $ stag test -compiled -time-limit 1s slow_toplevel.stag
+  starting
+  Error: Time limit exceeded: evaluation took more than 1s
+  [1]
+
+Output without a newline is taken by the next [%expect], and an [%expect] run
+several times takes each output, as interpreted.
+
+  $ cat > points.stag <<'EOF'
+  > let%expect_test "no newline" =
+  >   print_string "partial";
+  >   [%expect {| |}];
+  >   print_string "a";
+  >   print_string "b";
+  >   [%expect {| ab |}]
+  > 
+  > let%expect_test "in a loop" =
+  >   let go i = match Int.equal i 3 with
+  >     | true -> ()
+  >     | false ->
+  >       print_int i;
+  >       [%expect {| 0 |}];
+  >       go (Int.add i 1)
+  >   in
+  >   go 0
+  > 
+  > let mut saved = fun (_ : unit) -> ()
+  > 
+  > let%expect_test "saves an [%expect]" =
+  >   saved <- (fun (_ : unit) -> print_endline "saved"; [%expect {| |}])
+  > 
+  > let%expect_test "runs another test's [%expect]" =
+  >   saved ();
+  >   print_endline "after"
+  > EOF
+  $ stag test points.stag
+  File "points.stag", line 13, characters 15-22:
+  13 |       [%expect {| 0 |}];
+                      ^^^^^^^
+  Error: Expect test "in a loop": this [%expect] was reached with different outputs:
+  Output 1:
+    0
+  Output 2:
+    1
+  Output 3:
+    2
+  --- points.stag
+  +++ points.stag.corrected
+  @@ -1,6 +1,6 @@
+   let%expect_test "no newline" =
+     print_string "partial";
+  -  [%expect {| |}];
+  +  [%expect {| partial |}];
+     print_string "a";
+     print_string "b";
+     [%expect {| ab |}]
+  @@ -18,8 +18,9 @@
+   let mut saved = fun (_ : unit) -> ()
+   
+   let%expect_test "saves an [%expect]" =
+  -  saved <- (fun (_ : unit) -> print_endline "saved"; [%expect {| |}])
+  +  saved <- (fun (_ : unit) -> print_endline "saved"; [%expect {| saved |}])
+   
+   let%expect_test "runs another test's [%expect]" =
+     saved ();
+  -  print_endline "after"
+  +  print_endline "after";
+  +  [%expect {| after |}]
+  3 of 4 test(s) failed
+  [1]
+  $ mv points.stag.corrected interpreted.corrected
+  $ stag test -compiled points.stag
+  File "points.stag", line 13, characters 15-22:
+  13 |       [%expect {| 0 |}];
+                      ^^^^^^^
+  Error: Expect test "in a loop": this [%expect] was reached with different outputs:
+  Output 1:
+    0
+  Output 2:
+    1
+  Output 3:
+    2
+  --- points.stag
+  +++ points.stag.corrected
+  @@ -1,6 +1,6 @@
+   let%expect_test "no newline" =
+     print_string "partial";
+  -  [%expect {| |}];
+  +  [%expect {| partial |}];
+     print_string "a";
+     print_string "b";
+     [%expect {| ab |}]
+  @@ -18,8 +18,9 @@
+   let mut saved = fun (_ : unit) -> ()
+   
+   let%expect_test "saves an [%expect]" =
+  -  saved <- (fun (_ : unit) -> print_endline "saved"; [%expect {| |}])
+  +  saved <- (fun (_ : unit) -> print_endline "saved"; [%expect {| saved |}])
+   
+   let%expect_test "runs another test's [%expect]" =
+     saved ();
+  -  print_endline "after"
+  +  print_endline "after";
+  +  [%expect {| after |}]
+  3 of 4 test(s) failed
+  [1]
+  $ cmp points.stag.corrected interpreted.corrected
 
 With -differential, the tests run both interpreted and compiled, corrected as
 interpreted, and where they differ is an error, eg. as -fuel limits only the

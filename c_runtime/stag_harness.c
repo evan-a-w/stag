@@ -6,8 +6,8 @@
    - STAG_HOST_FD: the file descriptor markers and replies are written to
      (stderr if unset);
    - STAG_TEST_START: the index of the first test to run (0 if unset);
-   - STAG_BENCH_FAKE_TICK_NS: makes the bench clock fake, moving by this many
-     nanoseconds at each read. */
+   - STAG_BENCH_FAKE_TICK_NS: unless 0, makes the bench clock fake, moving by
+     this many nanoseconds at each read. */
 
 #define _POSIX_C_SOURCE 200809L
 
@@ -91,7 +91,7 @@ void stag_test_marker_exn(const char *text, void *exn) {
      (a bench, with its argument evaluated), replying [ready] or [exn ...];
    - [run N]: in a session, runs [N] iterations, replying
      [ok NS HEAP_WORDS STACK_WORDS COLLECTIONS] or [exn ...];
-   - [quit], or the end of stdin, ends the server. */
+   - the end of stdin ends the server. */
 
 static int64_t g_start_ns = 0;
 static int64_t g_start_counters[3];
@@ -135,7 +135,7 @@ static bool next_line(void) {
 
 int64_t stag_bench_next_session(void) {
   for (;;) {
-    if (!next_line() || strncmp(g_line, "quit", 4) == 0) {
+    if (!next_line()) {
       return -1;
     }
     long long session = 0;
@@ -155,7 +155,7 @@ int64_t stag_bench_next_run(void) {
     if (sscanf(g_line, "run %lld", &iterations) == 1 && iterations >= 0) {
       return (int64_t)iterations;
     }
-    if (strncmp(g_line, "session", 7) == 0 || strncmp(g_line, "quit", 4) == 0) {
+    if (strncmp(g_line, "session", 7) == 0) {
       g_pending = 1;
       return -1;
     }

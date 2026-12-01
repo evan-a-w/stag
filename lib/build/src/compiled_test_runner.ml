@@ -50,19 +50,54 @@ module Marker = struct
   ;;
 end
 
-(* The bytes of [path] in [pos, stop), or to its end without [stop]. *)
-let slice path ~pos ~stop =
-  In_channel.with_file path ~f:(fun ic ->
-    let length = Int64.to_int_exn (In_channel.length ic) in
+(* A file the runner writes, read back by byte offsets. Not through a channel,
+   whose buffer could be stale once a rerun truncates the file. *)
+module Output_file = struct
+  type t =
+    { path : string
+    ; mutable fd : Core_unix.File_descr.t option
+    }
+
+  let create path = { path; fd = None }
+
+  let fd t =
+    match t.fd with
+    | Some fd -> fd
+    | None ->
+      let fd = Core_unix.openfile t.path ~mode:[ O_RDONLY; O_CLOEXEC ] in
+      t.fd <- Some fd;
+      fd
+  ;;
+
+  (* The bytes in [pos, stop), or to its end without [stop]. *)
+  let slice t ~pos ~stop =
+    let fd = fd t in
+    let length = Int64.to_int_exn (Core_unix.fstat fd).st_size in
     let stop = Option.value_map stop ~default:length ~f:(Int.min length) in
     if stop <= pos
     then ""
     else (
       let buf = Bytes.create (stop - pos) in
-      In_channel.seek ic (Int64.of_int pos);
-      In_channel.really_input_exn ic ~buf ~pos:0 ~len:(stop - pos);
-      Bytes.to_string buf))
-;;
+      ignore (Core_unix.lseek fd (Int64.of_int pos) ~mode:SEEK_SET : int64);
+      let rec fill off =
+        if off < Bytes.length buf
+        then (
+          let n =
+            Core_unix.read fd ~buf ~pos:off ~len:(Bytes.length buf - off)
+          in
+          if n > 0 then fill (off + n) else off)
+        else off
+      in
+      Bytes.To_string.sub buf ~pos:0 ~len:(fill 0))
+  ;;
+
+  let close t =
+    Option.iter t.fd ~f:Core_unix.close;
+    t.fd <- None;
+    try Core_unix.unlink t.path with
+    | Core_unix.Unix_error _ -> ()
+  ;;
+end
 
 module Running = struct
   type t =
@@ -89,8 +124,14 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
   let tests = Array.of_list tests in
   let results = Array.map tests ~f:(fun _ -> None) in
   let dir = Filename_unix.temp_dir "stag_test" "" in
-  let stdout_path = dir ^/ "stdout" in
-  let stderr_path = dir ^/ "stderr" in
+  let stdout_file = Output_file.create (dir ^/ "stdout") in
+  let stderr_file = Output_file.create (dir ^/ "stderr") in
+  let time_limit_message =
+    lazy
+      (sprintf
+         "Time limit exceeded: evaluation took more than %s"
+         (Time_ns.Span.to_string_hum (Option.value_exn time_limit)))
+  in
   (* Runs the tests from [start] on, in a runner of its own. *)
   let run_from start ~first =
     let process =
@@ -98,8 +139,8 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
         ~prog:binary.path
         ~env:[ "STAG_TEST_START", Int.to_string start ]
         ~stdin_pipe:false
-        ~stdout:stdout_path
-        ~stderr:stderr_path
+        ~stdout:stdout_file.path
+        ~stderr:stderr_file.path
     in
     let running = ref None in
     let new_deadline () =
@@ -108,7 +149,7 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
     let output_to (r : Running.t) offset =
       Expect_test_runner.Recorder.output
         r.recorder
-        (slice stdout_path ~pos:r.stdout ~stop:offset);
+        (Output_file.slice stdout_file ~pos:r.stdout ~stop:offset);
       Option.iter offset ~f:(fun offset -> r.stdout <- offset)
     in
     let finish (r : Running.t) result =
@@ -116,38 +157,40 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
       <- Some (Expect_test_runner.Recorder.finish r.recorder r.test result);
       running := None
     in
+    let toplevel_failed ~status =
+      if first
+      then toplevel_output (Output_file.slice stdout_file ~pos:0 ~stop:None);
+      let stderr = Output_file.slice stderr_file ~pos:0 ~stop:None in
+      Outcome.Toplevel_failed (Runner_process.stop_message ~status ~stderr)
+    in
     let rec loop ~deadline ~ready =
       match Runner_process.read_line process ~deadline with
       | `Timeout ->
         Runner_process.kill process;
         ignore (Runner_process.wait process : Core_unix.Exit_or_signal.t);
         (match !running with
-         | None -> Ok (Outcome.Toplevel_failed "Time limit exceeded")
+         | None ->
+           if first
+           then
+             toplevel_output (Output_file.slice stdout_file ~pos:0 ~stop:None);
+           Ok (Outcome.Toplevel_failed (force time_limit_message))
          | Some r ->
            output_to r None;
-           finish
-             r
-             (Error
-                (error
-                   r.test
-                   (sprintf
-                      "Time limit exceeded: evaluation took more than %s"
-                      (Time_ns.Span.to_string_hum (Option.value_exn time_limit)))));
+           finish r (Error (error r.test (force time_limit_message)));
            Ok (Stopped_in r.index))
       | `Eof ->
         let status = Runner_process.wait process in
         (match !running with
          | Some r ->
            output_to r None;
-           let stderr = slice stderr_path ~pos:r.stderr ~stop:None in
+           let stderr =
+             Output_file.slice stderr_file ~pos:r.stderr ~stop:None
+           in
            finish
              r
              (Error (error r.test (Runner_process.stop_message ~status ~stderr)));
            Ok (Stopped_in r.index)
-         | None when not ready ->
-           if first then toplevel_output (slice stdout_path ~pos:0 ~stop:None);
-           let stderr = slice stderr_path ~pos:0 ~stop:None in
-           Ok (Toplevel_failed (Runner_process.stop_message ~status ~stderr))
+         | None when not ready -> Ok (toplevel_failed ~status)
          | None -> Ok Finished)
       | `Line line ->
         let%bind.Or_error { stdout; stderr; kind } = Marker.parse line in
@@ -164,8 +207,10 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
         (match kind with
          | Ready ->
            if first
-           then toplevel_output (slice stdout_path ~pos:0 ~stop:(Some stdout));
-           loop ~deadline ~ready:true
+           then
+             toplevel_output
+               (Output_file.slice stdout_file ~pos:0 ~stop:(Some stdout));
+           loop ~deadline:None ~ready:true
          | Start index ->
            let%bind.Or_error test = test index in
            running
@@ -204,12 +249,8 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
            loop ~deadline:None ~ready
          | Done -> loop ~deadline:None ~ready)
     in
-    let outcome = loop ~deadline:None ~ready:false in
-    if Result.is_error outcome
-    then (
-      Runner_process.kill process;
-      ignore (Runner_process.wait process : Core_unix.Exit_or_signal.t));
-    outcome
+    Runner_process.protect process ~f:(fun () ->
+      loop ~deadline:(new_deadline ()) ~ready:false)
   in
   let rec run_all start ~first =
     if start >= Array.length tests && not first
@@ -228,9 +269,8 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
     Exn.protect
       ~f:(fun () -> run_all 0 ~first:true)
       ~finally:(fun () ->
-        List.iter [ stdout_path; stderr_path ] ~f:(fun path ->
-          try Core_unix.unlink path with
-          | Core_unix.Unix_error _ -> ());
+        Output_file.close stdout_file;
+        Output_file.close stderr_file;
         try Core_unix.rmdir dir with
         | Core_unix.Unix_error _ -> ())
   in

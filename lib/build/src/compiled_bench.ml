@@ -20,9 +20,9 @@ module Server = struct
 
   let stop t =
     Option.iter t.process ~f:(fun { process; _ } ->
-      ignore (Runner_process.write process "quit\n" : bool);
-      Runner_process.kill process;
-      ignore (Runner_process.wait process : Core_unix.Exit_or_signal.t));
+      ignore
+        (Runner_process.stop process ~grace:(Time_ns.Span.of_int_sec 1)
+         : Core_unix.Exit_or_signal.t));
     t.process <- None
   ;;
 
@@ -42,10 +42,10 @@ module Server = struct
       Runner_process.spawn
         ~prog:t.binary.path
         ~env:
-          (Option.value_map t.fake_clock ~default:[] ~f:(fun tick ->
-             [ ( "STAG_BENCH_FAKE_TICK_NS"
-               , Int.to_string (Time_ns.Span.to_int_ns tick) )
-             ]))
+          [ ( "STAG_BENCH_FAKE_TICK_NS"
+            , Option.value_map t.fake_clock ~default:"0" ~f:(fun tick ->
+                Int.to_string (Time_ns.Span.to_int_ns tick)) )
+          ]
         ~stdin_pipe:true
         ~stdout:"/dev/null"
         ~stderr:(stderr_path t)
