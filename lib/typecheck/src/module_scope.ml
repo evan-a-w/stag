@@ -1492,10 +1492,17 @@ let find_path
   =
   (* Members a seal hides are unbound, however they are reached. *)
   let sealed_check name ~blocked =
-    if List.for_all (seen_seals t name ~crossed) ~f:(fun seal ->
-         exposes seal namespace)
-    then Ok (Resolved.Found name, blocked)
-    else Error (Typecheck_error.create ~loc (unbound path))
+    match
+      List.find (seen_seals t name ~crossed) ~f:(fun seal ->
+        not (exposes seal namespace))
+    with
+    | None -> Ok (Resolved.Found name, blocked)
+    | Some seal ->
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Hidden_by_signature
+              { error = unbound path; module_ = join seal.module_.module_.path }))
   in
   let t, names = start t path in
   match (names :> string list) with
@@ -2141,6 +2148,23 @@ end
 
 let not_in_scope path = Typecheck_error.Kind.Not_in_scope path
 
+(* The seals of the path [crossed] records to [name], outermost first: those of
+   the sealed aliases it went through, then those it crosses. *)
+let path_seals t name ~(crossed : Crossed.t) =
+  List.concat_map (List.rev crossed.sealed) ~f:(fun (module_, items, rest) ->
+    seal_at module_ items rest)
+  @ seen_seals t name ~crossed
+;;
+
+let find_seen t namespace path ~loc ~unbound =
+  let crossed = Crossed.create () in
+  match%bind.Result find_path ~crossed t namespace path ~loc ~unbound with
+  | Found name, None -> Ok (name, path_seals t name ~crossed)
+  | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
+  | Unbound, blocked ->
+    Error (unbound_head t namespace path ~loc ~unbound ~blocked)
+;;
+
 (* Prims are outside the root module, so found only where the program has
    nothing of their name: no value, or no module for a path. The prelude also
    names them as [Prim.<prim>] (eg. [Prim.String.length], as [Core.String] hides
@@ -2165,13 +2189,7 @@ let find_value t path ~loc : (Value.t, _) Result.t =
        find_path ~crossed t Value path ~loc ~unbound:not_in_scope
      with
      | Found name, None ->
-       let seals =
-         List.concat_map
-           (List.rev crossed.sealed)
-           ~f:(fun (module_, items, rest) -> seal_at module_ items rest)
-         @ seen_seals t name ~crossed
-       in
-       Ok (Value.Toplevel { name; seals })
+       Ok (Value.Toplevel { name; seals = path_seals t name ~crossed })
      | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
      | Unbound, blocked ->
        let intrinsic =

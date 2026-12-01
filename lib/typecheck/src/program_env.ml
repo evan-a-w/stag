@@ -112,7 +112,23 @@ let shown reports =
           not (List.exists explained ~f:(Component.same component))))
     && Option.for_all once ~f:(fun key ->
       Hash_set.strict_add shown key |> Hash_set.Ok_or_duplicate.is_ok))
-  |> List.rev_map ~f:(fun { Report.error; _ } -> error)
+  |> List.map ~f:(fun { Report.error; _ } -> error)
+  |> List.map ~f:(fun (error : Typecheck_error.t) ->
+    match error.kind with
+    | In_generated_declaration ({ declaration; generated = Some _; _ } as kind)
+      when not
+             (Hash_set.strict_add
+                shown
+                (Sexp.to_string
+                   [%sexp
+                     "generated", (error.loc : Loc.t), (declaration : string)])
+              |> Hash_set.Ok_or_duplicate.is_ok) ->
+      (* An earlier error shows the declaration. *)
+      { error with
+        kind = In_generated_declaration { kind with generated = None }
+      }
+    | _ -> error)
+  |> List.rev
 ;;
 
 let errors t = shown t.reports
@@ -168,11 +184,15 @@ let is_mutable t ident = Hash_set.mem t.mutable_idents ident
 
 exception Uses_unfinished
 
-let at_compile_time (program : t) f ~loc ~error =
+let at_compile_time (program : t) ~viewpoint f ~loc ~error =
   let reflection_failed = ref None in
   let reflect name =
     let reflected =
-      let%bind.Result decl = Type_env.reflect program.type_env name in
+      let%bind.Result decl =
+        if Module_scope.abstract_in_seal viewpoint name
+        then Ok None
+        else Type_env.reflect program.type_env name
+      in
       let decl_type_name = Prelude_path.canonical "Stag.Type.Decl.t" in
       let%map.Result decl_type =
         Type_env.record_type program.type_env decl_type_name

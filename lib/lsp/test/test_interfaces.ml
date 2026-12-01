@@ -99,7 +99,7 @@ let%expect_test "hover and definitions through a library's interface" =
       [%expect
         {|
         diagnostics app/main.stag (version 1):
-          1:8-1:26 error: Unbound value Lib.Counter.hidden
+          1:8-1:26 error: Unbound value Lib.Counter.hidden (the signature of Lib.Counter hides it)
         0:21 0:8-0:24 ```stag Lib.Counter.make : int -> int ```
         0:21 -> lib/counter.stag 0:4-0:8
         1:7 1:6-1:10 ```stag Lib.Counter.make : int -> int ```

@@ -42,6 +42,9 @@ let wrap_error t (error : Typecheck_error.t) =
       loc = t.splice
     ; kind =
         In_generated_declaration
-          { declaration = t.declaration; generated = t.generated; error = kind }
+          { declaration = t.declaration
+          ; generated = Some t.generated
+          ; error = kind
+          }
     }
 ;;

@@ -2304,24 +2304,6 @@ let field t name ~loc =
     ~unbound:(fun path -> Unbound_field path)
 ;;
 
-let find_constructor t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
-  match path with
-  | Resolved name -> constructor t name ~loc
-  | Path _ | Root _ ->
-    let%map.Result constructor =
-      find_resolved
-        t
-        module_
-        Constructor
-        path
-        ~loc
-        ~unbound:(fun path -> Unbound_constructor path)
-        ~find:constructor
-    in
-    record_member_reference t constructor.name ~loc;
-    constructor
-;;
-
 let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
   match path with
   | Resolved name -> field t name ~loc
@@ -2362,17 +2344,20 @@ let viewed_kind t (decl : Decl.t) ~viewpoint =
 (* A member of canonical name [name], of type [type_name], as seen from
    [module_]: unbound if a seal hides it. *)
 let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
-  match Module_scope.crossed_seals module_ name with
-  | [] -> Ok None
-  | seals
-    when not
-           (List.for_all seals ~f:(fun seal ->
-              Module_scope.exposes seal namespace)) ->
+  let seals = Module_scope.crossed_seals module_ name in
+  match
+    List.find seals ~f:(fun seal -> not (Module_scope.exposes seal namespace))
+  with
+  | Some seal ->
     Error
       (Typecheck_error.create
          ~loc
-         (unbound (Decl_path.Path (Path.of_string name))))
-  | _ :: _ ->
+         (Hidden_by_signature
+            { error = unbound (Decl_path.Path (Path.of_string name))
+            ; module_ = String.concat ~sep:"." (Module_scope.path seal.module_)
+            }))
+  | None when List.is_empty seals -> Ok None
+  | None ->
     Ok
       (Option.bind (Hashtbl.find t.types type_name) ~f:(fun decl ->
          Option.bind (viewed_kind t decl ~viewpoint:module_) ~f))
@@ -2380,9 +2365,8 @@ let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
 
 (* An exception's arguments are those of the outermost signature declaring it,
    as seen from [module_]. *)
-let view_exception t module_ (constructor : Constructor.t) =
-  let name = constructor.name in
-  List.find_map (Module_scope.crossed_seals module_ name) ~f:(fun seal ->
+let view_exception t module_ ~seals (constructor : Constructor.t) =
+  List.find_map seals ~f:(fun (seal : Module_scope.Seal.t) ->
     match seal.rest with
     | [ short ] ->
       List.find_map seal.items ~f:(fun (item : Syntax.Module_type.Item.t) ->
@@ -2403,9 +2387,15 @@ let view_exception t module_ (constructor : Constructor.t) =
     { constructor with args })
 ;;
 
-let view_constructor t module_ (constructor : Constructor.t) ~loc =
+let view_seen_constructor ?seals t module_ (constructor : Constructor.t) ~loc =
   if Hashtbl.mem t.exceptions constructor.name
-  then Ok (view_exception t module_ constructor)
+  then (
+    let seals =
+      match seals with
+      | Some seals -> seals
+      | None -> Module_scope.crossed_seals module_ constructor.name
+    in
+    Ok (view_exception t module_ ~seals constructor))
   else (
     let%map.Result viewed =
       view_member
@@ -2425,6 +2415,25 @@ let view_constructor t module_ (constructor : Constructor.t) ~loc =
           | Record _ | Alias _ | Abstract -> None)
     in
     Option.value viewed ~default:constructor)
+;;
+
+let find_constructor t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
+  match path with
+  | Resolved name ->
+    let%bind.Result constructor = constructor t name ~loc in
+    view_seen_constructor t module_ constructor ~loc
+  | Path _ | Root _ ->
+    let%bind.Result name, seals =
+      Module_scope.find_seen module_ Constructor path ~loc ~unbound:(fun path ->
+        Unbound_constructor path)
+    in
+    let%bind.Result constructor = constructor t name ~loc in
+    record_member_reference t constructor.name ~loc;
+    view_seen_constructor ~seals t module_ constructor ~loc
+;;
+
+let view_constructor t module_ constructor ~loc =
+  view_seen_constructor t module_ constructor ~loc
 ;;
 
 let view_field t module_ (field : Field.t) ~loc =

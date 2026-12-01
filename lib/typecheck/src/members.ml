@@ -78,19 +78,17 @@ let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
          ~loc:path.loc
          ~missing:(fun ~type_name constructor ->
            No_such_constructor { type_name; constructor })
-       |> Result.map ~f:(fun (constructor : Type_env.Constructor.t) ->
+       |> Result.bind ~f:(fun (constructor : Type_env.Constructor.t) ->
          Type_env.record_member_reference
            scope.program.type_env
            constructor.name
            ~loc:path.loc;
-         constructor)
+         Type_env.view_constructor
+           scope.program.type_env
+           scope.module_
+           constructor
+           ~loc:path.loc)
      | _ -> Type_env.find_constructor scope.program.type_env scope.module_ path)
-    |> Result.bind
-         ~f:
-           (Type_env.view_constructor
-              scope.program.type_env
-              scope.module_
-              ~loc:path.loc)
   | Ref { name; _ } -> Type_env.constructor scope.program.type_env name ~loc
 ;;
 

@@ -67,8 +67,10 @@ let z = M.A
 |};
   [%expect
     {|
-    ((Not_in_scope M.hidden) @ t.stag:9:8-16)
-    ((Unbound_constructor M.A) @ t.stag:10:8-11)
+    ((Hidden_by_signature (error (Not_in_scope M.hidden)) (module_ M)) @
+     t.stag:9:8-16)
+    ((Hidden_by_signature (error (Unbound_constructor M.A)) (module_ M)) @
+     t.stag:10:8-11)
     |}]
 ;;
 
@@ -279,8 +281,10 @@ let b = M.r.M.f
 |};
   [%expect
     {|
-    ((Unbound_field M.f) @ t.stag:9:12-13)
-    ((Unbound_field M.f) @ t.stag:10:12-15)
+    ((Hidden_by_signature (error (Unbound_field M.f)) (module_ M)) @
+     t.stag:9:12-13)
+    ((Hidden_by_signature (error (Unbound_field M.f)) (module_ M)) @
+     t.stag:10:12-15)
     |}]
 ;;
 
@@ -942,7 +946,8 @@ let b = M.Sub.hidden
       (Type_mismatch (TCon int ()) (TCon M.Sub.t ())
        (Base_types_not_equal int M.Sub.t)))
      @ t.stag:14:16-30)
-    ((Not_in_scope M.Sub.hidden) @ t.stag:15:8-20)
+    ((Hidden_by_signature (error (Not_in_scope M.Sub.hidden)) (module_ M.Sub)) @
+     t.stag:15:8-20)
     |}]
 ;;
 

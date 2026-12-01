@@ -217,6 +217,16 @@ end
     first. *)
 val crossed_seals : ?inside:string list list -> t -> string -> Seal.t list
 
+(** As [find], with the seals [path] sees the member through, outermost first
+    (as [Value.Toplevel]'s). *)
+val find_seen
+  :  t
+  -> Namespace.t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> (string * Seal.t list, Typecheck_error.t) Result.t
+
 val sig_val : Seal.t -> Sig_val.t option
 val exposes : Seal.t -> Namespace.t -> bool
 

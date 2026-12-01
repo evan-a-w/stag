@@ -44,7 +44,7 @@ Abstract types are opaque and other values hidden.
   File "bad.stag", line 2, characters 8-22:
   2 | let b = Counter.secret
               ^^^^^^^^^^^^^^
-  Error: Unbound value Counter.secret
+  Error: Unbound value Counter.secret (the signature of Counter hides it)
   [1]
 
 Mismatches are located in the interface, with a note at the definition.
@@ -253,11 +253,11 @@ seals the library, hiding its internal files.
   File "app/main.stag", line 1, characters 8-27:
   1 | let a = Math.Helpers.double 3
               ^^^^^^^^^^^^^^^^^^^
-  Error: Unbound value Math.Helpers.double
+  Error: Unbound value Math.Helpers.double (the signature of Math hides it)
   File "app/main.stag", line 2, characters 8-23:
   2 | let b = Math.Ops.of_int 3
               ^^^^^^^^^^^^^^^
-  Error: Unbound value Math.Ops.of_int
+  Error: Unbound value Math.Ops.of_int (the signature of Math.Ops hides it)
   [1]
 
 A stale [%%generated] block fails the build, its correction written to

@@ -28,8 +28,10 @@ let set (_ : unit) = A.m <- 4
       (Type_mismatch (TCon int ()) (TCon M.I.t ())
        (Base_types_not_equal int M.I.t)))
      @ t.stag:16:14-17)
-    ((Not_in_scope A.hidden) @ t.stag:17:8-16)
-    ((Not_in_scope A.m) @ t.stag:18:21-29)
+    ((Hidden_by_signature (error (Not_in_scope A.hidden)) (module_ M.I)) @
+     t.stag:17:8-16)
+    ((Hidden_by_signature (error (Not_in_scope A.m)) (module_ M.I)) @
+     t.stag:18:21-29)
     |}]
 ;;
 
@@ -78,7 +80,8 @@ let set (_ : unit) = M.I.x <- 3
     {|
     ((Signature_missing (kind value) (name secret)) @ t.stag:4:8-14)
     ((Signature_not_mutable (name x) (defined_at t.stag:9:4-15)) @ t.stag:5:4-19)
-    ((Not_in_scope M.I.secret) @ t.stag:15:8-18)
+    ((Hidden_by_signature (error (Not_in_scope M.I.secret)) (module_ M.I)) @
+     t.stag:15:8-18)
     ((Signature_immutable M.I.x) @ t.stag:16:21-31)
     |}]
 ;;
@@ -348,7 +351,8 @@ let d = M.J.hidden
       (Type_mismatch (TCon int ()) (TCon M.I.t ())
        (Base_types_not_equal int M.I.t)))
      @ t.stag:20:14-19)
-    ((Not_in_scope M.J.hidden) @ t.stag:21:8-18)
+    ((Hidden_by_signature (error (Not_in_scope M.J.hidden)) (module_ M.I)) @
+     t.stag:21:8-18)
     |}];
   check
     {|
