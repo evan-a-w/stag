@@ -24,14 +24,17 @@ evaluation (compile time, evaluation, each test); they are unlimited by default.
 `stag test -compiled` (and `stag-build test -compiled`) runs the tests in a
 native binary instead, linked with `-runtime c|stag` (default `c`) and built
 with `-O 0..3` (default 2), cached in `_stag/compiled/` by the digest of the
-program and those options. The program's toplevels run in the binary too. Its
-output and corrections are as interpreted, though a test's uncaught exception
-is located at the test, not where it was raised. A test that crashes the
+program, those options and the clang. The program's toplevels run in the
+binary too. Its output and corrections are as interpreted, except that a
+test's uncaught exception is located at the test, not where it was raised, and
+its payload is only printed if it is a single string. A test that crashes the
 binary, exits or takes longer than `-time-limit` fails, with its output up to
-then, and the tests after it run in a new binary; `-fuel` and `-max-depth`
-don't apply. `-differential` runs the tests both interpreted (correcting by
-its results) and compiled, and reports where they, or the toplevels' output,
-differ, failing.
+then, and the tests after it run in a new binary, whose toplevels are evaluated
+again (their output not shown again): state that earlier tests changed is not
+seen by later ones. A toplevel that takes longer than `-time-limit` fails the
+run. `-fuel` and `-max-depth` don't apply. `-differential` runs the tests both
+interpreted (correcting by its results) and compiled, and reports where they,
+or the toplevels' output, differ, failing.
 
 A program is a set of files, each a module named after the file
 (`foo_bar.stag` is `Foo_bar`). Errors are reported as OCaml's compiler does:
@@ -155,9 +158,12 @@ fib/15
   itself, with `CLOCK_MONOTONIC` (or the fake clock), and counts what they
   allocate with the stag runtime's counters (heap and data stack words,
   collections), not comparable with interpreted runs: baselines record
-  whether they were compiled, and comparing or saving across the two is an
-  error. Each iteration's result goes through `Sys.opaque_identity`, so the
-  optimiser can't drop the work. A parameterised bench's labels are the
+  whether they were compiled, and with which `-runtime` and `-O`, and
+  comparing or saving across them is an error. Each iteration's result goes
+  through `Sys.opaque_identity`, as do the constants and globals the bench
+  expression reads and a parameterised bench's argument, so the optimiser
+  can't precompute or drop the work. (Constants within the functions it
+  calls are not, as they are part of what is measured.) A parameterised bench's labels are the
   source text of its arguments, which the binary evaluates. A bench that
   raises fails; one that crashes the binary fails, and the next starts a new
   one.
