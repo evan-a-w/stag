@@ -16,6 +16,14 @@ let runtime_codegen_link_flags () =
   if force is_darwin then [ "-rdynamic" ] else [ "-rdynamic"; "-ldl" ]
 ;;
 
+(* So that every runtime function a module loaded at run time may call is the
+   program's own. *)
+let whole_archive path =
+  if force is_darwin
+  then [ "-Wl,-force_load," ^ path ]
+  else [ "-Wl,--whole-archive"; path; "-Wl,--no-whole-archive" ]
+;;
+
 let embedded_rt_archive () =
   match List.Assoc.find Rt_archive.files ~equal:String.equal "libstag_rt.a" with
   | Some contents -> contents
@@ -183,7 +191,7 @@ let ir_to_exe
       common_clang_flags opt_level
       @ [ ll_path ]
       @ extra_objects
-      @ [ rt_path ]
+      @ (if runtime_codegen then whole_archive rt_path else [ rt_path ])
       @ link_flags
       @ (if runtime_codegen then runtime_codegen_link_flags () else [])
       @ [ "-o"; output ]

@@ -120,3 +120,30 @@ Values the code captures are passed to it, closures included:
   21
   7seven
   7seven
+
+The code calls the program's own runtime, even functions the program doesn't
+otherwise use (here, of the test harness):
+
+  $ cat > ext.stag <<'EOF'
+  > external start_index : unit -> int = "stag_test_start_index"
+  > let main =
+  >   print_int (Stag.Code.run .< start_index () >.);
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen ext.stag -o ext
+  $ STAG_TEST_START=7 ./ext
+  7
+
+Code capturing a polymorphic local can't be compiled:
+
+  $ cat > poly.stag <<'EOF'
+  > let g (u @ portable) =
+  >   let id (y @ portable) = y in
+  >   Stag.Code.run .< id u >.
+  > let main = print_int (g 5)
+  > EOF
+  $ stag run poly.stag
+  5
+  $ stag compile -runtime-codegen poly.stag -o poly
+  Error: poly.stag:3:19-23: code capturing the polymorphic local id can't be compiled with run-time code generation
+  [1]

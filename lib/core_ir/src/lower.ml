@@ -2858,9 +2858,18 @@ let lower_expr
           | None -> Ok []
           | Some _ ->
             Array.to_list captures
-            |> List.filter_map ~f:(fun (cap : Compiled.Quote_capture.t) ->
+            |> List.map ~f:(fun (cap : Compiled.Quote_capture.t) ->
               let value (expr : Compiled.Expr.t) ty layout =
-                Some (cap.ident, expr, ty, layout)
+                Ok (cap.ident, expr, ty, layout)
+              in
+              let unsupported what =
+                Or_error.error_string
+                  (sprintf
+                     "%s: code capturing %s %s can't be compiled with run-time \
+                      code generation"
+                     (Loc.to_string body.loc)
+                     what
+                     cap.ident.name)
               in
               match cap.kind with
               | Value { src = Local slot; is_cell = false; ty } ->
@@ -2879,41 +2888,48 @@ let lower_expr
                      })
                   ty
                   Eval_slot.ptr_layout
-              | Value { is_cell = true; _ }
-              | Generic_fn _ | Generic_value _ | Persistent _ -> None)
-            |> List.map ~f:(fun ((ident : Typed.Ident.t), expr, ty, layout) ->
-              let src_s =
-                let bytes = round_up_word (Layout.scalar_bytes layout) in
-                if bytes > 0
-                then
-                  Builder.emit_val
-                    b
-                    (Ptr Raw)
-                    (Scalar_slot_addr
-                       (Builder.alloc_scalar_slot b ~bytes ~align:8))
-                else Builder.null_ptr b Raw
-              in
-              let src_p =
-                let words = Layout.ptr_words layout in
-                if words > 0
-                then
-                  Builder.emit_val
-                    b
-                    (Ptr Raw)
-                    (Shadow_slot_addr (Builder.alloc_shadow_slots b words))
-                else Builder.null_ptr b Raw
-              in
-              let%map () =
-                lower_expr
-                  ctx
-                  expr
-                  ~tail:false
-                  ~dst_layout:layout
-                  ~dst_s:src_s
-                  ~dst_p:src_p
-              in
-              ident.stamp, ty, layout, src_s, src_p)
+              | Value { is_cell = true; _ } ->
+                unsupported "the mutable variable"
+              | Generic_fn _ | Generic_value _ ->
+                unsupported "the polymorphic local"
+              | Persistent _ -> unsupported "the persistent value")
             |> Or_error.all
+            |> Or_error.bind ~f:(fun caps ->
+              List.map
+                caps
+                ~f:(fun ((ident : Typed.Ident.t), expr, ty, layout) ->
+                  let src_s =
+                    let bytes = round_up_word (Layout.scalar_bytes layout) in
+                    if bytes > 0
+                    then
+                      Builder.emit_val
+                        b
+                        (Ptr Raw)
+                        (Scalar_slot_addr
+                           (Builder.alloc_scalar_slot b ~bytes ~align:8))
+                    else Builder.null_ptr b Raw
+                  in
+                  let src_p =
+                    let words = Layout.ptr_words layout in
+                    if words > 0
+                    then
+                      Builder.emit_val
+                        b
+                        (Ptr Raw)
+                        (Shadow_slot_addr (Builder.alloc_shadow_slots b words))
+                    else Builder.null_ptr b Raw
+                  in
+                  let%map () =
+                    lower_expr
+                      ctx
+                      expr
+                      ~tail:false
+                      ~dst_layout:layout
+                      ~dst_s:src_s
+                      ~dst_p:src_p
+                  in
+                  ident.stamp, ty, layout, src_s, src_p)
+              |> Or_error.all)
         in
         if_live (fun () ->
           let%map tmpl_sid, tmpl_len, static_ptrs_opt =

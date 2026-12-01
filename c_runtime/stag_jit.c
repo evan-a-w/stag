@@ -33,7 +33,7 @@ static stag_jit_compile_fn stag_jit_compile = NULL;
 static void stag_jit_load(const char *lib) {
   const char *env = getenv("STAG_JIT_LIB");
   const char *path = (env != NULL && env[0] != '\0') ? env : lib;
-  void *handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+  void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
   if (handle == NULL) {
     jit_fatal("Stag.Code.run: can't load %s: %s", path, dlerror());
   }
