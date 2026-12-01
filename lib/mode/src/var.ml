@@ -171,6 +171,19 @@ let submode_meet_on a axis point b reason =
   Graph.atomically (fun () -> meet_on a axis point b reason)
 ;;
 
+let meets_on a b c axis reason =
+  Graph.add_meet (node a axis) (node b axis) (node c axis) [ reason ]
+;;
+
+let submode_meets a b c reason =
+  Graph.atomically (fun () ->
+    all_axes (fun (T axis) -> meets_on a b c axis reason))
+;;
+
+let submode_meets_on a b c axis reason =
+  Graph.atomically (fun () -> meets_on a b c axis reason)
+;;
+
 let equate a b reason =
   Graph.atomically (fun () ->
     let%bind.Result () = submode a b reason in

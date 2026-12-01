@@ -165,6 +165,18 @@ val submode_meet_on
   -> Reason.t
   -> (unit, Mode_error.t) Result.t
 
+(** [submode_meets a b c]: [meet(a, b) <= c], on every axis. *)
+val submode_meets : t -> t -> t -> Reason.t -> (unit, Mode_error.t) Result.t
+
+(** [submode_meets a b c] on [axis] only. *)
+val submode_meets_on
+  :  t
+  -> t
+  -> t
+  -> _ Axis.t
+  -> Reason.t
+  -> (unit, Mode_error.t) Result.t
+
 val equate : t -> t -> Reason.t -> (unit, Mode_error.t) Result.t
 val at_least : t -> 'a Axis.t -> 'a -> Reason.t -> (unit, Mode_error.t) Result.t
 

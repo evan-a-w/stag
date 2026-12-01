@@ -20,6 +20,11 @@ val atomically
 (** [lo <= m(hi)]. *)
 val add_edge : t -> Morphism.t -> t -> Reason.t -> (unit, Mode_error.t) Result.t
 
+(** [meet(a, b) <= c], all on one axis: as each axis is a chain, [a <= c] or
+    [b <= c]. Lower bounds propagate as the meet of [a]'s and [b]'s; it is an
+    edge once one side can't hold or [a] or [b] is fixed. Schemes keep it. *)
+val add_meet : t -> t -> t -> Reason.t list -> (unit, Mode_error.t) Result.t
+
 val at_least : t -> int -> Reason.t -> (unit, Mode_error.t) Result.t
 val at_most : t -> int -> Reason.t -> (unit, Mode_error.t) Result.t
 

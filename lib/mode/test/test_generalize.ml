@@ -1170,3 +1170,147 @@ let%expect_test "guarded bounds along a chain of nested schemes take linear \
      (growth ((allocated_words Linear) (mode.graph Linear))))
     |}]
 ;;
+
+let%expect_test "meet of variables: bounds, resolution, schemes" =
+  let ids = Id_source.create () in
+  let loc v = Var.node v Locality in
+  let bounds vs =
+    List.iter vs ~f:(fun v ->
+      print_s
+        [%sexp
+          (Var.id v : int), (Var.lower v : Const.t), (Var.upper v : Const.t)])
+  in
+  ignore loc;
+  (* [let f p o = Ptr.at p o]: [meet(a, b) <= c]. *)
+  let a = Var.create ids ~rank:1
+  and b = Var.create ids ~rank:1
+  and c = Var.create ids ~rank:1 in
+  ok (Var.submode_meets a b c (reason "meet"));
+  ok (Var.at_least a Stage Portable (reason "a"));
+  bounds [ c ];
+  ok (Var.at_least b Stage Nonportable (reason "b"));
+  (* Both at least portable: so is [c]. *)
+  bounds [ c ];
+  [%expect
+    {|
+    (2 ((stage Const) (provenance Static) (locality Global) (access Writable))
+     ((stage Nonportable) (provenance External) (locality Local)
+      (access Read_only)))
+    (2 ((stage Portable) (provenance Static) (locality Global) (access Writable))
+     ((stage Nonportable) (provenance External) (locality Local)
+      (access Read_only)))
+    |}];
+  Var.generalize [ a; b; c ] ~rank:0;
+  show [ c ];
+  let instance () =
+    let instance = Var.Instance.create ids ~rank:0 in
+    let i v = Var.Instance.instantiate instance v in
+    i a, i b, i c
+  in
+  let a1, b1, c1 = instance () in
+  (* [c1] is below [b1]: then [a1 <= c1]. *)
+  ok (Var.at_most c1 Provenance Static (reason "c1 static"));
+  ok (Var.at_least b1 Provenance Gc (reason "b1 gc"));
+  bounds [ a1; b1; c1 ];
+  print_result (Var.at_least a1 Provenance Gc (reason "a1 gc"));
+  let a2, b2, c2 = instance () in
+  (* A known side resolves it: [meet(gc, b2) <= c2]. *)
+  ok (Var.at_least a2 Provenance External (reason "a2 external"));
+  ok (Var.at_most a2 Provenance External (reason "a2 external"));
+  ok (Var.at_most c2 Provenance Gc (reason "c2 at most gc"));
+  bounds [ a2; b2; c2 ];
+  [%expect
+    {|
+    ((m2.stage Portable..Nonportable (generic))
+     (m2.provenance Static..External
+      (generic (m2.provenance <= (const_is_static m2.stage))))
+     (m2.locality Global..Local (generic))
+     (m2.access Writable..Read_only (generic)))
+    (5 ((stage Portable) (provenance Static) (locality Global) (access Writable))
+     ((stage Nonportable) (provenance Static) (locality Local)
+      (access Read_only)))
+    (4 ((stage Nonportable) (provenance Gc) (locality Global) (access Writable))
+     ((stage Nonportable) (provenance External) (locality Local)
+      (access Read_only)))
+    (3 ((stage Portable) (provenance Static) (locality Global) (access Writable))
+     ((stage Nonportable) (provenance Static) (locality Local)
+      (access Read_only)))
+    (Error
+     ("Mode mismatch" (var m5) (axis provenance) (lower Gc) (upper Static)
+      (lower_because ("a1 gc")) (upper_because ("c1 static" meet))))
+    (8
+     ((stage Portable) (provenance External) (locality Global) (access Writable))
+     ((stage Nonportable) (provenance External) (locality Local)
+      (access Read_only)))
+    (7
+     ((stage Nonportable) (provenance Static) (locality Global)
+      (access Writable))
+     ((stage Nonportable) (provenance Gc) (locality Local) (access Read_only)))
+    (6 ((stage Portable) (provenance Static) (locality Global) (access Writable))
+     ((stage Nonportable) (provenance Gc) (locality Local) (access Read_only)))
+    |}]
+;;
+
+let%expect_test "a meet through an internal variable keeps it" =
+  let ids = Id_source.create () in
+  (* [x <= e], [meet(e, y) <= r]: [e] is internal, but is kept. *)
+  let x = Var.create ids ~rank:1
+  and e = Var.create ids ~rank:1
+  and y = Var.create ids ~rank:1
+  and r = Var.create ids ~rank:1 in
+  ok (Var.submode x e (reason "x <= e"));
+  ok (Var.submode_meets_on e y r Stage (reason "meet"));
+  Var.generalize [ x; y; r ] ~rank:0;
+  show [ x; y; r; e ];
+  let instance = Var.Instance.create ids ~rank:0 in
+  let i v = Var.Instance.instantiate instance v in
+  let x1 = i x
+  and y1 = i y
+  and r1 = i r in
+  ok (Var.at_least x1 Stage Nonportable (reason "x1"));
+  ok (Var.at_least y1 Stage Nonportable (reason "y1"));
+  print_s [%sexp (Var.lower r1 : Const.t)];
+  [%expect
+    {|
+    ((m0.stage Const..Nonportable (generic (m0.stage <= m1.stage)))
+     (m0.provenance Static..External
+      (generic (m0.provenance <= (const_is_static m0.stage))))
+     (m0.locality Global..Local (generic))
+     (m0.access Writable..Read_only (generic)))
+    ((m2.stage Const..Nonportable (generic))
+     (m2.provenance Static..External
+      (generic (m2.provenance <= (const_is_static m2.stage))))
+     (m2.locality Global..Local (generic))
+     (m2.access Writable..Read_only (generic)))
+    ((m3.stage Const..Nonportable (generic))
+     (m3.provenance Static..External
+      (generic (m3.provenance <= (const_is_static m3.stage))))
+     (m3.locality Global..Local (generic))
+     (m3.access Writable..Read_only (generic)))
+    ((m1.stage Const..Nonportable
+      (generic ((meet m1.stage m2.stage) <= m3.stage)))
+     (m1.provenance Static..External) (m1.locality Global..Local)
+     (m1.access Writable..Read_only))
+    ((stage Nonportable) (provenance Static) (locality Global) (access Writable))
+    |}]
+;;
+
+let%expect_test "weak variables: defaulting then checking" =
+  let ids = Id_source.create () in
+  let a = Var.create ids ~rank:0
+  and b = Var.create ids ~rank:0
+  and c = Var.create ids ~rank:0 in
+  ok (Var.submode_meets a b c (reason "meet"));
+  ok (Var.at_least a Stage Nonportable (reason "a nonportable"));
+  ok (Var.at_most c Stage Portable (reason "c portable"));
+  (* [a <= c] can't hold: [b <= c] must. *)
+  print_s [%sexp (Var.upper b : Const.t)];
+  print_result (Var.at_least b Stage Nonportable (reason "b nonportable"));
+  [%expect
+    {|
+    ((stage Portable) (provenance External) (locality Local) (access Read_only))
+    (Error
+     ("Mode mismatch" (var m1) (axis stage) (lower Nonportable) (upper Portable)
+      (lower_because ("b nonportable")) (upper_because ("c portable" meet))))
+    |}]
+;;
