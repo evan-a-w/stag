@@ -288,3 +288,49 @@ let fixed (p : ptr[g @@ nonportable external]) = &p.*.x
     val fixed : ptr[g @@ external] @ 'm0 -> ptr[string] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     |}]
 ;;
+
+(* What [mut] parameters were for: the callee writes the caller's [let mut]
+   through a local pointer, which can't escape it. *)
+let%expect_test "a local pointer parameter writes the caller's variable" =
+  check
+    {|
+type r = { a : int; b : int }
+let incr (p : ptr[int] @ local) = p.* <- Int.add p.* 1
+let count (u : unit) = let mut c = 0 in incr (&c); incr (&c); c
+let field (u : unit) = let mut x = { a = 1; b = 2 } in incr (&x.b); x
+|};
+  [%expect
+    {|
+    type r = { a : int; b : int }
+    val incr : ptr[int] @ 'm0 -> unit @ _ with local <= 'm0 and 'm0 <= writable
+    val count : unit @ _ -> int @ _
+    val field : unit @ _ -> r @ _
+    |}];
+  Source_helpers.run
+    ~eval:true
+    {|
+type r = { a : int; b : int }
+let incr (p : ptr[int] @ local) = p.* <- Int.add p.* 1
+let count = let mut c = 0 in incr (&c); incr (&c); c
+let field = let mut x = { a = 1; b = 2 } in incr (&x.b); x
+|};
+  [%expect
+    {|
+    type r = { a : int; b : int }
+    val incr : ptr[int] @ local -> unit
+    val count : int
+    val field : r
+    -- evaluated at compile time
+    -- evaluated
+    (incr <fun>)
+    (count 2)
+    (field (r (a 1) (b 3)))
+    |}];
+  check
+    {|
+let stash = Ptr.make (Ptr.make 0)
+let keep (p : ptr[int] @ local) = stash.* <- p
+|};
+  [%expect
+    {| t.stag:3:34-46: This is regional, because it is annotated local (at t.stag:3:25-30), then p is passed to the function (at t.stag:3:34-46), then p is used (at t.stag:3:45-46), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:3:45-46) |}]
+;;
