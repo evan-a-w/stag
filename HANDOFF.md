@@ -27,21 +27,34 @@
     `(x : ty)` in the sealed module's end scope, then unifying with a fresh elaboration and
     requiring its vars to stay distinct and unbound (`Signature_value_mismatch`); missing items
     (`Signature_missing`); types: abstract → same arity, otherwise the declarations must be
-    syntactically equal ignoring locations (`Signature_type_mismatch`; params must have the
-    same names, and `Int.t` vs `int` differ — should compare elaborated types instead).
+    syntactically equal ignoring locations (`Signature_type_mismatch`).
   - Backends: `items`/`signature` in typecheck.ml treat a sealed module like a module, so the
-    runtime resolver and `stag check` output see the real module (the printed signature shows
-    the implementation, not the sig — fix when doing `.stagi`/print-interface).
+    runtime resolver and `stag check` output see the real module.
+
+## Fixed since (this branch, tests in test_sealing.ml)
+- Abstraction is airtight across aliases (alias expansion keeps `Type_env.t.viewpoint`, via
+  `Type_env.viewed`), record fields and constructor args (`Type_env.view_constructor` /
+  `view_field`, applied in `Members.find_*` incl. type-directed lookup: re-elaborate the
+  declaration's kind from the use site, cached in `viewed_kinds` by decl + viewpoint path; also
+  hides members of abstract types found by type-directed disambiguation). `prepare` clears the
+  viewpoint so cached kinds are viewpoint-free.
+- Sig names resolve where the sig is written (`Seal.sig_scope`, `sealed_items` returns the
+  scope; `Type_env.sig_resolution` used by `elaborate_con`: single names of types the sig
+  declares resolve in the sealed module, everything else at the sig scope).
+- Non-abstract type items compare up to alias expansion and parameter renaming
+  (`matches_type_decl` in typecheck.ml: same constructor/field names in order, same
+  mut/immut/modality wrappers, then elaborate both sides and unify, params staying distinct
+  vars). Row/mode params fall back to syntactic equality.
+- `val` matching: polymorphic values now match (the old check instantiated through an
+  annotation and counted duplicate vars).
 
 ## Known gaps / bugs
-- Type opacity leak: alias bodies expand at their declaring scope, so `type v = t list` inside
-  M is seen as `int list` outside (not `M.t list`); record field/constructor types cached per
-  declaration leak too. Fix: keep the viewpoint when expanding alias bodies (design 3 below).
-- Sig `val` types resolve at the end of the sealed module, so a sig name that M shadows (a
-  non-sig-local type) resolves to M's. Should resolve non-local names at the sig's definition
-  scope (design 1).
+- Mode subsumption/modalities in `val` (`ty @@ m`) not checked against the implementation;
+  outside uses still take modes from the real binding (next item to do).
+- `stag check` output prints the sealed module's contents, not its signature (`items` /
+  `signature` in typecheck.ml treat a sealed module as a module).
 - Single-name paths reaching a sealed module's members (none today: no `open`) aren't filtered.
-- Mode subsumption/modalities in `val` (`ty @@ m`) not checked against the implementation.
+- Mutable record field syntax in sig items untested (could not find the syntax quickly).
 
 ## Remaining (design decided)
 1. **Sig elaboration** to a flat item tree: non-local type paths → `Decl_path.Resolved` at the
@@ -53,5 +66,5 @@
    Implement as an alias in `Module_scope` (lookups through N resolve to M's canonical names, so
    types/values keep M's identity and `crossed_seal` applies to M's seals); `with module` and
    alias sig items strengthen to `Resolved "M.t"`.
-4. Viewpoint kept through alias expansion (gap above); mode subsumption in matching.
+4. Mode subsumption in matching; print the sig in `stag check`.
 5. Docs (syntax.md/semantics.md), then mark step 1A done in plans.md.
