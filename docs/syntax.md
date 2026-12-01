@@ -309,6 +309,9 @@ stated by the destination: `p.*.x <- v` stores `v` in the `x` of the record `p`
 points to, as does a longer path (`p.*.a.b <- v`), which copies the records
 along the path. Records are values, so a store to one is not seen by holders
 of a previous copy; it is seen through every pointer to the same pointee.
+Stores need a `writable` pointer (or array): one that is `read_only`, or read
+out of a `read_only` one, can only be read (see
+[semantics.md](semantics.md#modes)).
 
 The destination is evaluated once, before the value. `<-` binds as in
 [`let mut`](#mutable-variables): `p.*.x <- v; e` and `f (p.*.x <- v)`
@@ -468,6 +471,10 @@ has a weak type, fixed by its uses). Only a variable bound by `let mut` can be
 assigned; `<-` takes a path (`x`, `M.x`). Fields are assigned through a
 pointer (see [Stores](#stores)): records have no mutable fields.
 
+`&x` is a `local`, `writable` `ptr[t]` to the cell of a `let mut` local `x :
+t`, of the same stage: reads and stores through it are of `x`. A toplevel, an
+immutable variable or any other expression has no address to take.
+
 A closure captures a mutable local by reference: it shares the variable with
 the code that binds it. Mutable locals are values of their level only: a
 quote can't use one bound outside it, nor can compile-time code use a runtime
@@ -533,14 +540,15 @@ expression's annotation `(e @ m)` (on any expression) only checks: it bounds
 
 A mode, after `@`, is a mode variable (`'m`, standing for every axis), or one
 or more of `const portable nonportable` (stage), `static gc external`
-(provenance) and `global regional local` (locality), at most one per axis:
+(provenance), `global regional local` (locality) and `writable read_only`
+(access), at most one per axis:
 `@ local portable`, or a locality then a mode variable, `@ local 'm`, the
 variable giving the stage and provenance (only on a type or binding: a `with`
 constraint relates whole variables or axes).
 
 A function type's side written without a mode, or the axes its mode doesn't
-name, are the default, `global nonportable gc`, in an annotation as in a
-declaration: `(f : int -> int)` takes and returns global values, and
+name, are the default, `global nonportable gc writable`, in an annotation as
+in a declaration: `(f : int -> int)` takes and returns global values, and
 `int @ local -> int` is `int @ local nonportable gc -> int`. A mode variable
 keeps a side polymorphic: `(f : int @ 'm -> int @ 'n)`.
 

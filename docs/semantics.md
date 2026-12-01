@@ -101,7 +101,7 @@ nullable pointer, unobservably).
 ```ocaml
 Ptr.make e          (* allocate: heap, or data stack under stack_ *)
 Box.make e          (* allocate an immutable box[t]: no stores; covariant *)
-&x                  (* address of a variable: local *)
+&x                  (* address of a let mut variable: local, writable *)
 *e   e.*            (* read *)
 e.*.x               (* field of the pointee *)
 *e <- v   e.* <- v  (* write *)
@@ -113,6 +113,15 @@ e.*.x <- v          (* write a field of the pointee *)
   in them, and writes the result back. So stores made while evaluating `v`
   are kept in the fields it doesn't replace: with `q = Ptr.make {x = 0; y = 0}`,
   `q.*.x <- (q.* <- {x = 1; y = 9}; 3)` leaves `{x = 3; y = 9}`.
+
+`&x` is the address of a [`let mut`](syntax.md#mutable-variables) variable
+`x`: a writable `ptr[t]` to its cell, so reads and stores through it are reads
+and stores of `x` (a variable both captured by a closure and addressed shares
+one cell). It is `local`, so cannot escape the variable's region (nor be taken
+in an `exclave_`, whose region has ended), though it may leave a closure or a
+`region_` inside it. Only a variable bound by `let mut` at the same stage can
+be addressed: not an immutable variable, a toplevel, a pointee or a
+variable of another stage (`.< &x >.` of an `x` outside the quote).
 
 - Postfix `e.*` is at the field access level, so it chains (`p.*.next.*`).
 - Prefix `*e` is at the constructor level (`C e`), so it extends over an
@@ -221,6 +230,16 @@ Modes are a product of independent axes, each a small lattice:
     [GC](#gc)), but they may dangle, and C may not expect them to be retained.
 - **Locality**: `global ≤ regional ≤ local`, as OxCaml's regionality. See
   [Locality](#locality).
+- **Access**: `writable ≤ read_only`. Whether a store may be made through a
+  value: `p.* <- v`, `p.*.f <- v` and `a.[i] <- v` need `p` or `a`
+  `writable`. Deep: what is read out of a `read_only` pointer's or array's
+  cell is `read_only` too, so `p.*.* <- v` of a `read_only` `p` is rejected,
+  while reads through it are not. Storing through an argument constrains it to be
+  at most `writable` (`incr : ptr[int] @ 'm0 -> unit @ _ with 'm0 <= writable`);
+  one annotated `read_only` cannot be stored through. A type reaching no `ptr` or `array` (other than
+  through a closure or code) crosses access, as a pointer-free one crosses
+  every axis: no store can be made through it, so its access is never
+  printed.
 
 The axes are independent except for two links between stage and provenance:
 `const` implies `static` (a value known at compile time is emitted as static

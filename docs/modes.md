@@ -96,6 +96,18 @@ fails, the rest are dropped with it, rather than each reported. Records,
 tuples and variants are values, not allocations: what is local in a local
 `(p, 1)` is `p`.
 
+## The access axis
+
+Separate from the stage axis, a value's access is `writable ≤ read_only`. A
+store through a pointer or array (`p.* <- v`, `p.*.f <- v`, `a.[i] <- v`)
+needs it `writable`; reads need nothing. It is deep: what is read out of a
+`read_only` pointer's or array's cell is `read_only`. Arrow sides default to
+`writable`, so an unannotated function is unchanged; one may take
+`ptr[t] @ read_only` to promise not to store through it. `&x` is `writable`.
+A type reaching no `ptr` or `array` (other than through a closure or code)
+crosses the axis, so its access is never constrained or printed; a printed
+`'m0 <= 'm1` holds on access too, where it is observable.
+
 ## Expression modes
 
 | expression                 | mode                                        |
@@ -581,9 +593,10 @@ the splice's level. Modes don't change this: the entry is a variable of the
 level the code is spliced at, never one crossing a lock, so the provider's
 value mode is checked against `m` as for any assignment there.
 
-Later: `&x` of a mutable variable, and writes through pointers, need a
-writable/read-only distinction on pointers; and with mutation, effect purity
-(eg. a `const fn` may not assign a global) starts to matter.
+`&x` of a mutable variable is a `local`, `writable` pointer to its cell; stores
+through pointers and arrays need `writable` on the access axis (see
+[The access axis](#the-access-axis)). Later: with mutation, effect purity (eg.
+a `const fn` may not assign a global) starts to matter.
 
 ## Implementation plan
 
