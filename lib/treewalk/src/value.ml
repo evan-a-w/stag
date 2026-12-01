@@ -280,7 +280,7 @@ let sexp_of_t value =
               [ Atom "Ptr"; sexp (depth + 1) (cell :: pointers) arrays value ]
           | Error _ -> Atom "<invalid pointer>")
       | Raw_ptr addr -> List [ Atom "Raw_ptr"; Atom (sprintf "0x%Lx" addr) ]
-      | Offset path -> List [ Atom "Offset"; Field_path.sexp_of_t path ]
+      | Offset _ -> Atom "<offset>"
       | Box value -> List [ Atom "Box"; sexp_of_t value ]
       | Construct ({ name; _ }, [ Box (Tuple [ _; _ ] as cell) ])
         when String.equal name (Prelude_path.canonical "Cons") ->

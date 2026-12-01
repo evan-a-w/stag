@@ -224,3 +224,73 @@ let%expect_test "a box's field is a box" =
   print_string name.*;
   print_endline "";
   [%expect {| {2, 3} a |}]
+
+let to_y = (.y)
+let seg_to_y = Offset.compose (.to_) to_y
+
+let%expect_test "an offset reads, stores and addresses through a pointer" =
+  let p = Ptr.make {from = {x = 1; y = 2}; to_ = {x = 3; y = 4}} in
+  print_int p.*.@seg_to_y;
+  p.*.@seg_to_y <- 7;
+  p.*.@(.from.x) <- 5;
+  let q = &p.*.@(.from) in
+  incr &q.*.@to_y;
+  incr (Ptr.at p (.to_.x));
+  print_string " ";
+  print_point p.*.from;
+  print_string " ";
+  print_point p.*.to_;
+  print_endline "";
+  [%expect {| 4 {5, 3} {4, 7} |}]
+
+let%expect_test "Ptr.at is the field's address" =
+  let p = Ptr.make {from = {x = 1; y = 2}; to_ = {x = 3; y = 4}} in
+  let a = Ptr.at p seg_to_y in
+  let b = &p.*.to_.y in
+  b.* <- 9;
+  print_int a.*;
+  a.* <- 8;
+  print_string " ";
+  print_int b.*;
+  print_endline "";
+  [%expect {| 9 8 |}]
+
+let pick (o : offset[point, int]) (p : point) =
+  let mut v = p in
+  v.@o <- 0;
+  v
+
+let%expect_test "an offset into a variable, chosen at run time" =
+  let offsets = [|(.x); (.y)|] in
+  print_point (pick offsets.[0] {x = 1; y = 2});
+  print_string " ";
+  print_point (pick offsets.[1] {x = 1; y = 2});
+  print_endline "";
+  [%expect {| {0, 2} {1, 0} |}]
+
+let%expect_test "offsets to pointer parts and into boxes" =
+  let p = Ptr.make {n = 1; at = {x = 2; y = 3}; name = "a"; note = "b"} in
+  p.*.@(.note) <- "c";
+  let name = Ptr.at p (.name) in
+  name.* <- "d";
+  print_string p.*.name;
+  print_string p.*.note;
+  let b = Box.make {n = 1; at = {x = 2; y = 3}; name = "e"; note = "f"} in
+  print_string " ";
+  print_string (Box.at b (.note)).*;
+  print_string " ";
+  print_int (Box.at b (Offset.compose (.at) (.y))).*;
+  print_string " ";
+  print_int b.*.@(.at.x);
+  print_endline "";
+  [%expect {| dc f 3 2 |}]
+
+let%expect_test "an offset into a polymorphic record" =
+  let p = Ptr.make {`a = 1; `b = {x = 2; y = 3}} in
+  p.*.@(.`b.y) <- 4;
+  incr (Ptr.at p (.`a));
+  print_int p.*.`a;
+  print_string " ";
+  print_point p.*.`b;
+  print_endline "";
+  [%expect {| 2 {2, 4} |}]
