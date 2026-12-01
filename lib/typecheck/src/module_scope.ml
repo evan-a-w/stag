@@ -1319,7 +1319,7 @@ and find_written
      | [] -> Ok (join (module_.path @ [ name ]))
      | next :: rest ->
        let%bind.Result module_ =
-         open_module ~crossed module_ name ~rest ~viewpoint ~path ~loc
+         open_module ~crossed module_ name ~rest:(next :: rest) ~viewpoint ~path ~loc
        in
        find_member
          ?generated

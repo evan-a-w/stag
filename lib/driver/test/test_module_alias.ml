@@ -144,7 +144,7 @@ end
 module M = struct let x = 1 end
 let y = X.N.x
 |};
-  [%expect {| ((Unbound_module X.N.x) @ t.stag:6:8-13) |}]
+  [%expect {| ((Unbound_module X.N) @ t.stag:6:8-13) |}]
 ;;
 
 let%expect_test "cycles" =
