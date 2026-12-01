@@ -167,6 +167,14 @@ and -max-depth don't apply to compiled tests.
   3 of 5 test(s) failed
   [1]
 
+The same if the host starts with stdin and stdout closed, which the runner's
+descriptors then take.
+
+  $ stag test -compiled -time-limit 1s crash.stag 2>&1 <&- >&- | grep Error
+  Error: Expect test "crashes" failed: Crashed: killed by sigsegv
+  Error: Expect test "exits" failed: Exited with code 3
+  Error: Expect test "loops" failed: Time limit exceeded: evaluation took more than 1s
+
 A toplevel that fails fails the run.
 
   $ cat > toplevel.stag <<'EOF'
