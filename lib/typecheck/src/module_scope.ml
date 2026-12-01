@@ -1076,6 +1076,7 @@ module Generated = struct
       | Found of string
       | Absent (* Its first name is not declared. *)
       | Unbound
+      | Through_alias (* Found through an alias, once added. *)
   end
 
   let rec find toplevels ~path namespace names : Found.t =
@@ -1099,7 +1100,9 @@ module Generated = struct
           | _ :: _, Module (_, toplevels) ->
             (match find toplevels ~path:(path @ [ name ]) namespace rest with
              | Found name -> Found name
+             | Through_alias -> Through_alias
              | Absent | Unbound -> Unbound)
+          | _ :: _, Module_alias _ -> Through_alias
           | _ :: _, _ -> Unbound))
   ;;
 
@@ -1118,6 +1121,7 @@ module Generated = struct
                && List.equal String.equal (module_.path @ [ head ]) t.path ->
           (match find t.toplevels ~path:t.path namespace rest with
            | Found name -> Found name
+           | Through_alias -> Through_alias
            | Absent | Unbound -> Unbound)
         | _ -> Absent)
   ;;
@@ -1143,7 +1147,7 @@ let rec find_member
   match Generated.find_from generated module_ namespace (name :: rest) with
   | Found name -> Ok name
   | Unbound -> Error (Typecheck_error.create ~loc (unbound path))
-  | Absent ->
+  | Absent | Through_alias ->
     find_written
       ?generated
       module_
@@ -1295,7 +1299,7 @@ let find_path ?generated t namespace (path : Decl_path.t) ~loc ~unbound =
         with
         | Found name -> Ok (Resolved.Found name, blocked)
         | Unbound -> Error (Typecheck_error.create ~loc (unbound path))
-        | Absent ->
+        | Absent | Through_alias ->
           let viewpoint = t in
           let crossed = ref [] in
           let%bind.Result module_ =
@@ -2063,6 +2067,7 @@ let resolve_in_expansion
             names
         with
         | Found name -> Some name
+        | Through_alias -> from_splice path
         | Unbound -> None
         | Absent -> within (depth - 1))
     in

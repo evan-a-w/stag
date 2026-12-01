@@ -521,6 +521,8 @@ module Stag = struct
       | Exception of string * list[Type_expr.t]
       | External of {`name : string; `ty : Type_expr.t; `symbol : string}
       | Module of string * list[t]
+      (* [module N = M.Sub]: the name, and the written path. *)
+      | Module_alias of string * string
       | Module_splice of string * Expr.t
       | Include of Expr.t
       | Expect_test of {`name : string; `body : Expr.t}

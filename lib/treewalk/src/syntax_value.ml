@@ -825,6 +825,11 @@ module Of_value = struct
                  })
            | "Module", 2 ->
              Module (arg 0 (name Upper ~loc), arg 1 (list (toplevel ~loc)))
+           | "Module_alias", 2 ->
+             Module_alias
+               ( arg 0 (name Upper ~loc)
+               , None
+               , Located.create ~loc (arg 1 (path Upper)) )
            | "Module_splice", 2 ->
              Module_splice (arg 0 (name Upper ~loc), arg 1 (expr ~loc), None)
            | "Include", 1 -> Include (arg 0 (expr ~loc), None)

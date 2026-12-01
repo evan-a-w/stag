@@ -356,7 +356,15 @@ module Make (B : Builder) = struct
           ]
       | Module (module_name, items) ->
         con "Module" [ name module_name; program items ]
-      | Sealed_module _ | Module_type _ | Module_alias _ ->
+      | Module_alias (alias_name, None, target) ->
+        let target =
+          match target.txt with
+          | Path p -> Path.to_string p
+          | Root p -> "." ^ Path.to_string p
+          | Resolved name -> name
+        in
+        con "Module_alias" [ name alias_name; B.string target ]
+      | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
       | Module_splice (module_name, e, _) ->
         (match A.antiquote Item e with

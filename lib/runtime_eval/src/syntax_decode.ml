@@ -765,6 +765,11 @@ let decode
                      Located.create ~loc (field "symbol" string external_)
                  })
            | "Module", 2 -> Module (arg 0 (name Upper), arg 1 (list toplevel))
+           | "Module_alias", 2 ->
+             Module_alias
+               ( arg 0 (name Upper)
+               , None
+               , Located.create ~loc (arg 1 (path Upper)) )
            | "Module_splice", 2 ->
              Module_splice (arg 0 (name Upper), arg 1 expr, None)
            | "Include", 1 -> Include (arg 0 expr, None)
