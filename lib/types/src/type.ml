@@ -105,6 +105,7 @@ and type_mismatch_reason =
   | Args_length_mismatch of int * int
   | Mismatch_arg_kind of arg * arg
   | Structural_mismatch
+  | Mut_place
   | Modes of Mode.Error.t
   | Unknown_variances of string * Mode.Error.t
 

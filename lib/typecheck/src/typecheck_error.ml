@@ -404,6 +404,10 @@ let unification_message (error : Unification_error.t) ~show_type =
       let reason =
         match reason with
         | Base_types_not_equal _ | Structural_mismatch -> ""
+        | Mut_place ->
+          "\n\
+           Only a [mut] parameter takes a place, and it is passed as [(mut \
+           place)]."
         | Args_length_mismatch (a, b) ->
           sprintf "\nThey have different numbers of arguments: %d and %d." a b
         | Mismatch_arg_kind (a, b) ->

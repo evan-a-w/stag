@@ -887,6 +887,41 @@ module Function = struct
     Binding.of_mode mode
   ;;
 
+  let mut_param ctx ~arg_mode ~ty ~name ~loc =
+    let held =
+      stage_at_least
+        ctx
+        Portable
+        ~loc
+        ~why:(sprintf "%s is a parameter, which may differ between calls" name)
+    in
+    let why = sprintf "%s is a [mut] parameter, of the caller's place" name in
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Result.all_unit
+        [ Mode.Var.submode
+            ~crossing
+            ~locality:Mode.Locality_map.borrow
+            arg_mode
+            held
+            (reason ~loc why)
+        ; Mode.Var.submode
+            ~crossing
+            ~locality:Mode.Locality_map.release
+            held
+            arg_mode
+            (reason ~loc why)
+        ; Mode.Var.at_most
+            ~crossing
+            held
+            Locality
+            Regional
+            (reason
+               ~loc
+               (sprintf "%s is a [mut] parameter, which outlives the call" name))
+        ]);
+    Binding.of_mode held
+  ;;
+
   let result_curry ctx ~loc =
     let curry = Ctx.fresh ctx in
     Mode.Error.ok_exn
@@ -1103,10 +1138,12 @@ let is_closure (lock : Env.Lock.t) =
   | Quote _ | Splice | Exclave | Region -> false
 ;;
 
-let assign ctx expected ~held ~crossed ~ty ~name ~loc f =
-  let value = Expected.fresh ctx in
-  let result = f value in
-  evaluated ctx expected value.mode ~loc ~why:"it is assigned";
+let writable ctx mode ~loc ~why =
+  Ctx.add ctx ~loc (Mode.Var.at_most mode Access Writable (reason ~loc why))
+;;
+
+(* [value] is stored to a variable holding [held], across [crossed]. *)
+let assigned ctx ~held ~crossed ~ty ~name ~loc (value : Expected.t) =
   Option.iter held ~f:(fun held ->
     let held = (held : Binding.t :> Mode.Var.t) in
     (* A closure may be called from a region shorter than the variable's, so may
@@ -1154,12 +1191,55 @@ let assign ctx expected ~held ~crossed ~ty ~name ~loc f =
         ~locality:(locality_map ~assign:true crossed)
         value.mode
         held
-        (reason ~loc (sprintf "it is assigned to %s" name))));
+        (reason ~loc (sprintf "it is assigned to %s" name))))
+;;
+
+let assign ctx expected ~held ~crossed ~ty ~name ~loc f =
+  let value = Expected.fresh ctx in
+  let result = f value in
+  evaluated ctx expected value.mode ~loc ~why:"it is assigned";
+  assigned ctx ~held ~crossed ~ty ~name ~loc value;
   result
 ;;
 
-let writable ctx mode ~loc ~why =
-  Ctx.add ctx ~loc (Mode.Var.at_most mode Access Writable (reason ~loc why))
+module Mut_target = struct
+  type t =
+    | Variable of
+        { held : Binding.t option
+        ; crossed : Env.Lock.t list
+        ; name : string
+        }
+    | Cell
+end
+
+let mut_arg ctx expected ~block ~modality ~target ~arg_mode ~ty ~loc =
+  let why = "it is passed [mut]" in
+  joins ~ty ctx expected (read ctx block modality ~loc ~why) ~loc ~why;
+  (match (target : Mut_target.t) with
+   | Variable { held; crossed; name } ->
+     assigned ctx ~held ~crossed ~ty ~name ~loc (Expected.of_mode arg_mode)
+   | Cell ->
+     writable
+       ctx
+       block
+       ~loc
+       ~why:
+         "it is passed [mut], so the pointer it is reached through is writable";
+     locality_at_most
+       ~report_loc:loc
+       ctx
+       arg_mode
+       ~ty
+       Global
+       ~loc
+       ~why:"it is passed [mut] and stored to through a pointer");
+  fits
+    ~ty
+    ctx
+    arg_mode
+    (Modality.from_last_cell modality)
+    ~loc
+    ~why:"it is passed [mut], so what the function stores to it must fit it"
 ;;
 
 let store ctx expected ~loc ~target ~value =

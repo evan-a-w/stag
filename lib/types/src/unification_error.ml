@@ -6,6 +6,7 @@ module Type_mismatch_reason = struct
     | Args_length_mismatch of int * int
     | Mismatch_arg_kind of Type.arg * Type.arg
     | Structural_mismatch
+    | Mut_place
     | Modes of Mode.Error.t
     | Unknown_variances of string * Mode.Error.t
     (** The arguments of a type whose definition is not known yet, so are

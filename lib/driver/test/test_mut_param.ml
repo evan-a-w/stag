@@ -29,9 +29,9 @@ let main (u : unit) =
 |};
   [%expect
     {|
-    val incr : mut int @ _ -> unit @ _
-    val twice : mut int @ _ -> unit @ _
-    val swap : mut int @ 'm0 -> (mut int @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val incr : mut int @ 'm0 -> unit @ _ with portable <= 'm0
+    val twice : mut int @ 'm0 -> unit @ _ with portable <= 'm0
+    val swap : mut int @ 'm0 -> (mut int @ 'm2 -> unit @ _) @ 'm1 with portable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and portable <= 'm2 and gc <= 'm1
     val main : unit @ _ -> int @ _
     |}]
 ;;
@@ -54,9 +54,9 @@ let main (p : ptr[r]) (arr : array[int]) (o : offset[r, int]) =
   [%expect
     {|
     type r = { a : int; b : int }
-    val incr : mut int @ _ -> unit @ _
+    val incr : mut int @ 'm0 -> unit @ _ with portable <= 'm0
     val g : int
-    val main : ptr[r] @ 'm0 -> (array[int] @ 'm2 -> (offset[r, int] @ _ -> r @ _) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm3 and gc <= 'm1
+    val main : ptr[r] @ 'm0 -> (array[int] @ 'm2 -> (offset[r, int] @ _ -> r @ _) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm2 <= writable and gc <= 'm3 and gc <= 'm1
     |}]
 ;;
 
@@ -73,8 +73,8 @@ let k = set
   [%expect
     {|
     val apply : (mut int -> unit) @ _ -> int @ _
-    val set : mut int @ 'm0 -> (int @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
-    val k : mut int @ 'm0 -> (int @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val set : mut int @ 'm0 -> (int @ _ -> unit @ _) @ 'm1 with portable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val k : mut int @ 'm0 -> (int @ _ -> unit @ _) @ 'm1 with portable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     |}]
 ;;
 
@@ -94,6 +94,7 @@ let main (y : int) (b : box[int]) =
     t.stag:5:12-13: a [mut] argument must be a place: a [let mut] variable, a [mut] parameter, a pointee ([p.*]), an array element ([a.[i]]), or a field of one
     t.stag:6:12-15: A box is immutable: only a pointer ([ptr]) can be stored to
     t.stag:7:2-6: This expression has type mut[int] but an expression was expected of type '_a
+    Only a [mut] parameter takes a place, and it is passed as [(mut place)].
     |}]
 ;;
 
@@ -120,7 +121,9 @@ let main (u : unit) =
   [%expect
     {|
     t.stag:6:2-12: This expression has type '_b but an expression was expected of type mut['_a]
+    Only a [mut] parameter takes a place, and it is passed as [(mut place)].
     t.stag:6:8-12: This expression has type mut[int] but an expression was expected of type '_a
+    Only a [mut] parameter takes a place, and it is passed as [(mut place)].
     |}]
 ;;
 
@@ -160,7 +163,10 @@ let f (p : ptr[int] @ read_only) = incr (mut p.*)
 let g (a : array[int] @ read_only) = incr (mut a.[0])
 |};
   [%expect
-    {| t.stag:3:45-48: This is read_only, because it is annotated read_only (at t.stag:3:22-31), then p is passed to the function (at t.stag:3:35-49), then p is used (at t.stag:3:45-46), then it is read from a pointer's cell, which may hold it (at t.stag:3:45-48), then it is dereferenced (at t.stag:3:45-48), but must be at most writable, because it is passed [mut], so the pointer it is reached through is writable (at t.stag:3:45-48) |}]
+    {|
+    t.stag:3:45-48: This is read_only, because it is annotated read_only (at t.stag:3:22-31), then p is passed to the function (at t.stag:3:35-49), then p is used (at t.stag:3:45-46), but must be at most writable, because it is passed [mut], so the pointer it is reached through is writable (at t.stag:3:45-48)
+    t.stag:4:47-52: This is read_only, because it is annotated read_only (at t.stag:4:24-33), then a is passed to the function (at t.stag:4:37-53), then a is used (at t.stag:4:47-48), but must be at most writable, because it is passed [mut], so the pointer it is reached through is writable (at t.stag:4:47-52)
+    |}]
 ;;
 
 let%expect_test "exclusivity" =
@@ -200,5 +206,82 @@ let bad (p : ptr[r]) (arr : array[int]) (i : int) =
     t.stag:22:2-31: x is passed [mut], and another argument accesses an overlapping place
     t.stag:23:2-23: p is passed [mut], and another argument accesses an overlapping place
     t.stag:24:2-28: c is passed [mut], and another argument accesses an overlapping place
+    |}]
+;;
+
+let%expect_test "modes: the callee stores only what outlives the call" =
+  check
+    {|
+let leak (mut n : box[int]) = n <- stack_ (Box.make 1)
+let ok (mut n : box[int]) (b : box[int] @ local) = n <- b
+let fine (mut n : box[int]) = n <- Box.make 1
+|};
+  [%expect
+    {| t.stag:2:30-54: This is local, because it is allocated by [stack_] (at t.stag:2:35-54), then it is part of the value (at t.stag:2:35-54), then it is assigned to n (at t.stag:2:30-54), but must be at most regional, because n is a [mut] parameter, which outlives the call (at t.stag:2:30-54) |}]
+;;
+
+let%expect_test "modes: the place must hold what the callee may store" =
+  check
+    {|
+let set_local (mut n : box[int]) (b : box[int] @ local) = n <- b
+let set (mut n : box[int]) (b : box[int]) = n <- b
+let keep (mut n : box[int]) = ()
+let local_ok (u : unit) =
+  let mut x = stack_ (Box.make 1) in
+  set_local (mut x) (stack_ (Box.make 2));
+  x.*
+let global_cell (p : ptr[box[int]]) (b : box[int] @ local) = set_local (mut p.*) b
+let global_array (a : array[box[int]]) = keep (mut a.[0])
+let in_closure (u : unit) =
+  let mut x = stack_ (Box.make 1) in
+  let f (b : box[int] @ local) = set_local (mut x) b in
+  f (stack_ (Box.make 2));
+  x.*
+let passed_on (mut n : box[int]) (b : box[int] @ local) = set_local (mut n) b
+let passed_on_ok (mut n : box[int]) (b : box[int]) = set (mut n) b
+let global_cell_ok (p : ptr[box[int]]) (b : box[int]) = set (mut p.*) b
+let global_array_ok (a : array[box[int]]) = set (mut a.[0]) (Box.make 1)
+|};
+  [%expect
+    {|
+    t.stag:9:76-79: This is local, because it is annotated local (at t.stag:2:49-54), then b is passed to the function (at t.stag:2:58-64), then b is used (at t.stag:2:63-64), then it is assigned to n (at t.stag:2:58-64), then n is a [mut] parameter, of the caller's place (at t.stag:2:58-64), then a [mut] parameter's mode is both read and stored to, but must be at most global, because it is passed [mut] and stored to through a pointer (at t.stag:9:76-79)
+    t.stag:13:48-49: This is local, because it is annotated local (at t.stag:2:49-54), then b is passed to the function (at t.stag:2:58-64), then b is used (at t.stag:2:63-64), then it is assigned to n (at t.stag:2:58-64), then n is a [mut] parameter, of the caller's place (at t.stag:2:58-64), then a [mut] parameter's mode is both read and stored to, but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region (at t.stag:13:48-49)
+    t.stag:16:73-74: This is local, because it is annotated local (at t.stag:2:49-54), then b is passed to the function (at t.stag:2:58-64), then b is used (at t.stag:2:63-64), then it is assigned to n (at t.stag:2:58-64), then n is a [mut] parameter, of the caller's place (at t.stag:2:58-64), then a [mut] parameter's mode is both read and stored to, then it is assigned to n (at t.stag:16:73-74), but must be at most regional, because n is a [mut] parameter, which outlives the call (at t.stag:16:58-77)
+    |}]
+;;
+
+let%expect_test "stage: a [let mut] holding a portable value" =
+  check
+    {|
+let set (mut n : int -> int) (f : int -> int) = n <- f
+let main (k : int) =
+  let mut g = fun (x : int) -> x in
+  set (mut g) (fun (x : int) -> Int.add x k);
+  g 1
+|};
+  [%expect
+    {|
+    val set : mut (int -> int) @ 'm0 -> ((int -> int) @ 'm2 -> unit @ _) @ 'm1 with portable <= 'm0 and release(locality('m0)) <= locality('m0) and 'm0 <= 'm1 and 'm2 <= 'm0 and gc <= 'm1
+    val main : int @ _ -> int @ _
+    |}]
+;;
+
+let%expect_test "[mut] and plain arguments don't mix" =
+  check
+    {|
+let incr (mut n : int) = n <- Int.add n 1
+let plain (n : int) = n
+let main (u : unit) =
+  let mut y = 0 in
+  incr y;
+  plain (mut y)
+|};
+  [%expect
+    {|
+    t.stag:6:2-6: This expression has type mut[int] but an expression was expected of type '_a
+    Only a [mut] parameter takes a place, and it is passed as [(mut place)].
+    t.stag:7:2-7: This expression has type int but an expression was expected of type mut['_a]
+    Only a [mut] parameter takes a place, and it is passed as [(mut place)].
+    t.stag:7:2-15: a call with a [mut] argument must be complete: its result can't be a function
     |}]
 ;;

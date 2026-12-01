@@ -198,8 +198,16 @@ let sub_side (lower : Side.t) (upper : Side.t) =
     on Access
 ;;
 
-let sub ~lower ~upper =
-  let%bind.Result () = sub_side upper.arg lower.arg in
+let mut_arg_reason =
+  Mode.Reason.create "a [mut] parameter's mode is both read and stored to"
+;;
+
+let sub ?(invariant_arg = false) ~lower ~upper () =
+  let%bind.Result () =
+    if invariant_arg
+    then equate_side upper.arg lower.arg ~reason:mut_arg_reason
+    else sub_side upper.arg lower.arg
+  in
   let%bind.Result () = sub_side lower.res upper.res in
   equate_side lower.curry upper.curry ~reason:curry_reason
 ;;
