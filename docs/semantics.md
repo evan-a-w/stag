@@ -156,14 +156,15 @@ it are reads and stores of the place:
   this is memory safe. The pointer is `gc`-celled with the array's locality,
   so a pointer into a stack-allocated buffer can't outlive its region, even
   after a `push` moved the buffer to the heap.
-- **Union cases.** `&` only goes through record fields, so nothing points into
-  a constructor's arguments. If it later can (patterns binding by reference,
-  offsets), reading through such a pointer after the case changed is memory
+- **Union cases.** `&` and offset literals only go through record fields (of a
+  variable, a pointee, an array element or a `.@` place), so nothing points
+  into a constructor's arguments. If it later can (patterns binding by
+  reference), reading through such a pointer after the case changed is memory
   safe, as scalars and pointers never share memory, but gives an unspecified
   value of the part's scalars. A nested discriminant out of range then takes
   the match-failure path (the switches' default already is it; in a
-  freestanding build that is still `unreachable`, which would have to become
-  a trap), and no backend may assume more of values loaded through pointers
+  freestanding build match failure stays `unreachable`, by decision), and no
+  backend may assume more of values loaded through pointers
   (LLVM `!range`, `noundef`, `bool` as `i1` loads).
 
 - Postfix `e.*` is at the field access level, so it chains (`p.*.next.*`).

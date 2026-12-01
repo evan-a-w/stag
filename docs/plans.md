@@ -49,10 +49,11 @@ let r = &x.b                        (* x on the data stack, r local *)
   that is invalid for its type (a `bool` overlapping another case's `int`).
   **Decided:** allowed, and such reads are memory safe but give an
   unspecified value; a nested tag out of range takes the match-failure path,
-  never `unreachable` (Core IR's switch defaults already are it, but a
-  freestanding build's match failure is still `unreachable`: make it a trap
-  then), and no backend assumes ranges of values loaded through pointers. Moot until something (patterns by reference) can point
-  into a case: `&` goes only through record fields. See
+  where Core IR's switch defaults are (in a freestanding build, match
+  failure stays `unreachable`, by decision), and no backend assumes ranges of
+  values loaded through pointers. Moot for now: `&` and offset literals go
+  only through record fields (of a variable, a pointee, an array element or a
+  `.@` place), never into a constructor's arguments. See
   [semantics.md](semantics.md#pointers).
 - **Array elements** may move or be removed while a pointer to them is live
   (`push` reallocates, `pop` and `clear` shrink). This is documented, not
@@ -103,9 +104,9 @@ Implemented: see [semantics.md](semantics.md#offsets). Decisions taken:
   `&`'s contiguity rule, checked when lowering. Composition is addition.
 - No deepening literal (OxCaml's `(.idx_mut(i).c)`): `Offset.compose`.
 - Offsets carry the meet of their fields' modalities (`offset['s, 'a @@ m]`),
-  composed exactly into `Ptr.at`'s cell; full applications of `Ptr.at`,
-  `Box.at` and `Offset.compose` are checked specially, as the constraint
-  language has no meet of two variables.
+  composed exactly into `Ptr.at`'s cell: `Ptr.at`, `Box.at` and
+  `Offset.compose` are ordinary functions whose signatures use meets
+  (`meet(m, n)`), so partial applications are exact too.
 - `place.@o` elaborates to `(Ptr.at &place o).*`, so reads, stores and `&`
   follow the `&` rules.
 
