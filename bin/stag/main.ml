@@ -46,8 +46,9 @@ let with_interfaces paths =
     else [ path ])
 ;;
 
-let read_files paths =
-  dedup (with_interfaces paths)
+(* With [interfaces], each [.stag]'s [.stagi] too. *)
+let read_files ?(interfaces = true) paths =
+  dedup (if interfaces then with_interfaces paths else paths)
   |> List.map ~f:(fun path ->
     match In_channel.read_all path with
     | contents -> { Source_file.path; contents }
@@ -781,7 +782,7 @@ let fmt_command =
          ]
      in
      fun () ->
-       let files = read_files paths in
+       let files = read_files ~interfaces:false paths in
        match mode, files with
        | `Print, [ file ] ->
          (match Format.file file with
@@ -816,7 +817,7 @@ let dump_tokens_command =
        per token and comment.")
     (let%map_open.Command path = anon ("FILE" %: string) in
      fun () ->
-       match read_files [ path ] with
+       match read_files ~interfaces:false [ path ] with
        | [ file ] -> Dump_tokens.print file.contents
        | _ -> assert false)
 ;;
