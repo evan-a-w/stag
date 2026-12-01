@@ -88,6 +88,13 @@ let parse_interface { path; contents } =
   |> Result.map_error ~f:(fun e -> Error.Parse e)
 ;;
 
+(* With a syntax error, the items before it, so that what it hides stays hidden. *)
+let parse_interface_recovering { path; contents } =
+  let%map.Result (_ : string) = name path in
+  let interface, error = Parser.interface_recovering ~file:path contents in
+  interface, Option.map error ~f:(fun e -> Error.Parse e)
+;;
+
 let sealed (toplevel : Syntax.Toplevel.t) interface ~path : Syntax.Toplevel.t =
   match toplevel.txt with
   | Module (name, toplevels) ->
@@ -120,7 +127,7 @@ let parse_all_recovering files =
   in
   let interfaces =
     List.map interfaces ~f:(fun file ->
-      without_extension file.path, (file, parse_interface file))
+      without_extension file.path, (file, parse_interface_recovering file))
   in
   let interface_of path =
     List.Assoc.find interfaces (without_extension path) ~equal:String.equal
@@ -130,7 +137,7 @@ let parse_all_recovering files =
       let module_, errors = parse_recovering file in
       match interface_of file.path with
       | None | Some (_, Error _) -> module_, errors
-      | Some (interface_file, Ok interface) ->
+      | Some (interface_file, Ok (interface, _)) ->
         ( Option.map module_ ~f:(fun module_ ->
             sealed module_ interface ~path:interface_file.path)
         , errors ))
@@ -143,12 +150,14 @@ let parse_all_recovering files =
   ; orphans =
       List.filter_map interfaces ~f:(fun (path, (file, interface)) ->
         match interface with
-        | Ok interface when not (implemented path) -> Some (file, interface)
+        | Ok (interface, None) when not (implemented path) -> Some (file, interface)
         | Ok _ | Error _ -> None)
   ; errors =
       List.concat_map parsed ~f:snd
       @ List.filter_map interfaces ~f:(fun (_, (_, interface)) ->
-        Result.error interface)
+        match interface with
+        | Error error | Ok (_, Some error) -> Some error
+        | Ok (_, None) -> None)
   }
 ;;
 

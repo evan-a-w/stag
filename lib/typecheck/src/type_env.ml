@@ -1185,7 +1185,8 @@ and elaborate_con
           then error ~loc (Non_regular_recursive_alias decl.name)
           else
             viewed t ~viewpoint (fun () -> expand t decl ~args ~expansions body)
-            |> Result.map ~f:fst
+            |> Result.map ~f:(fun (target, _) ->
+              Fresh.abbreviation t.fresh { name = decl.name; args } ~target)
             |> Result.map_error ~f:(fun (error : Typecheck_error.t) ->
               (* Only a [mut] argument gets a record assigned entries. *)
               match error.kind with

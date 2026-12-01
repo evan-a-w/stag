@@ -10,13 +10,18 @@ module Correction : sig
     }
 end
 
-(** The [[%%generated]] block of each [.stagi] in [files] regenerated from the
-    inferred signature of its implementation in [checked]: those of the files
-    with a stale block. *)
+(** The [[%%generated]] blocks of each [.stagi] in [files] regenerated from the
+    inferred signature of its implementation in [checked]: the corrections of
+    the files with a stale block, and the errors of blocks that can't be
+    generated (a second unnamed block, or a named block without items to
+    hold), whose files get no correction. An unnamed block holds the items not
+    declared elsewhere in the interface, nor named by a named block; a named
+    block those of its name not declared elsewhere. Types are printed by the
+    aliases they are written as if the interface declares them. *)
 val corrections
   :  files:Source_file.t list
   -> Typecheck.Checked.t
-  -> Correction.t list
+  -> Correction.t list * Diagnostic.t list
 
 (** The error of a stale block at [loc]. *)
 val stale_diagnostic : Loc.t -> Diagnostic.t

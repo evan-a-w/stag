@@ -94,21 +94,27 @@ type t = Item.t list [@@deriving sexp_of]
 
     With [~of_prelude], [t] is the prelude's, so its names are named as the
     program's are, relative to its root. With [~modes], as
-    [Type.Printer.create ~modes]. *)
+    [Type.Printer.create ~modes].
+
+    A type written as an alias [t] declares is printed as it, rather than
+    expanded. *)
 val to_string_hum : ?of_prelude:bool -> ?modes:bool -> t -> string
 
 (** The items of the root module [name] of [t], as [to_string_hum] prints them
     within it: the interface of a file. [None] if [t] has no module [name]. *)
 val interface_to_string_hum : ?modes:bool -> t -> name:string -> string option
 
-(** The lines of [interface_to_string_hum], of the items satisfying [only]. *)
+(** The lines of [interface_to_string_hum], of the items satisfying [only].
+    Types are named by the aliases they were written as, if [t] declares them
+    and they satisfy [abbreviation] (given their canonical names), else
+    expanded. *)
 val interface_lines
   :  ?modes:bool
   -> ?only:(Item.t -> bool)
+  -> ?abbreviation:(string -> bool)
   -> t
   -> name:string
   -> string list option
 
-(** Its namespace ("value", "type", "exception", "module" or "module type") and
-    name, as [Stag_syntax.Interface.declared_name]. *)
-val declared_name : Item.t -> string * string
+(** Its namespace and name, as [Stag_syntax.Interface.declared_name]. *)
+val declared_name : Item.t -> Item_namespace.Name.t

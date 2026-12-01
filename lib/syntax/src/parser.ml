@@ -2485,8 +2485,9 @@ let program_recovering ?(steps = ref 0) ~file source =
   recover ~steps ~file source
 ;;
 
-let interface_parts t : Interface.t =
+let interface_parts ?(parsed = ref []) t : Interface.t =
   let rec go acc =
+    parsed := acc;
     match peek t with
     | Eof -> List.rev acc
     | Generated_open ->
@@ -2514,4 +2515,11 @@ let interface_parts t : Interface.t =
   go []
 ;;
 
-let interface ~file source = run ~file source interface_parts
+let interface ~file source = run ~file source (interface_parts ?parsed:None)
+
+let interface_recovering ~file source =
+  let parsed = ref [] in
+  match run ~file source (interface_parts ~parsed) with
+  | Ok interface -> interface, None
+  | Error error -> List.rev !parsed, Some error
+;;

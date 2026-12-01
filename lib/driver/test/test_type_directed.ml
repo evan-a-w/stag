@@ -462,8 +462,8 @@ let ran = (via_alias alias_built, param {v = true; w = 2}, (param_updated {v = 1
     module P : sig
       type p['a] = { v : 'a; w : int }
     end
-    val via_alias : N.r -> bool
-    val alias_built : N.r
+    val via_alias : alias -> bool
+    val alias_built : alias
     val param : P.p[bool] -> bool
     val param_built : P.p[string]
     val param_updated : P.p[int] -> P.p[int]

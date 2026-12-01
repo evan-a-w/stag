@@ -510,6 +510,8 @@ let rec unify_ty' state ~ty1 ~ty2 : (unit, Unification_error.t) Result.t =
   | _ -> unify_structure state ~ty1 ~ty2
 
 and unify_structure state ~ty1 ~ty2 =
+  let written1 = ty1 in
+  let written2 = ty2 in
   let ty1 = Type.canonical_ty ty1 in
   let ty2 = Type.canonical_ty ty2 in
   let same_length xs ys : (unit, Unification_error.t) Result.t =
@@ -570,7 +572,12 @@ and unify_structure state ~ty1 ~ty2 =
         ~occurs:(ATy (TVar var))
         (ATy ty)
     in
-    link var ty ~failed:Type.error
+    let%map.Result () = link var ty ~failed:Type.error in
+    (* Through an abbreviation, kept for printing. *)
+    (match if phys_equal ty ty2 then written2 else written1 with
+     | TVar { abbreviation = Some _; _ } as written ->
+       Type.Var.set_state var (Link written)
+     | _ -> ())
   | _ -> Error (Type_mismatch (ty1, ty2, Structural_mismatch))
 
 (* What is to have [var]'s structure ([Sub_edge.related]) and is in [ty] is made

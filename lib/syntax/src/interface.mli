@@ -34,7 +34,7 @@ val module_type : t -> file:string -> Syntax.Module_type.t
 
 (** The names [item] declares in its namespace: values, types, exceptions,
     modules and module types are each named apart. *)
-val declared_name : Syntax.Module_type.Item.t -> (string * string) option
+val declared_name : Syntax.Module_type.Item.t -> Item_namespace.Name.t option
 
 (** A block's source, as the build writes it: [[%%generated], the name if
     any, then [items] indented by two, each on its own lines, then [\]]. *)

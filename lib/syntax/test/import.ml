@@ -20,3 +20,4 @@ module Traverse = Stag_syntax.Traverse
 module Antiquote = Stag_syntax.Antiquote
 module Work = Stag_common.Work
 module Interface = Stag_syntax.Interface
+module Item_namespace = Stag_types.Item_namespace

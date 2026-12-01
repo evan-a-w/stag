@@ -89,6 +89,7 @@ module Kind : sig
     | Duplicate_module of string
     | Unbound_module_type of Syntax.Decl_path.t
     | Invalid_constraint of string
+    | Duplicate_signature_item of Item_namespace.Name.t
     | Signature_missing of
         { kind : string
         ; name : string

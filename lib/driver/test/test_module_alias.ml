@@ -40,7 +40,7 @@ let e : N.Sub.u = S.g 1
     val b : int
     val c : M.r
     val d : int
-    val e : int
+    val e : S.u
     |}]
 ;;
 
@@ -201,7 +201,7 @@ let a : int = Int.add X.N.x X.y
     end
     module X : sig
       module N = M
-      val y : int
+      val y : M.t
     end
     val a : int
     |}];
@@ -332,7 +332,7 @@ let d : N.Sub.u = N.Sub.u
       type box['a] = Box of 'a
       val x : int
       val mut count : int
-      val show : int -> int
+      val show : t -> int
       module Sub : sig
         type u = int
         val u : int
@@ -346,11 +346,11 @@ let d : N.Sub.u = N.Sub.u
       val show : t -> int
       module Sub : sig
         type u
-        val u : int
+        val u : u
       end
     end
     val a : int
-    val b : M.box[int]
+    val b : N.box[int]
     val c : M.box[int]
     val set : unit -> unit
     val d : N.Sub.u

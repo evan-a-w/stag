@@ -6,7 +6,7 @@ let parse source =
     List.iter interface ~f:(function
       | Item item ->
         print_s
-          [%sexp (Interface.declared_name item : (string * string) option)]
+          [%sexp (Interface.declared_name item : Item_namespace.Name.t option)]
       | Generated { name; items; loc } ->
         print_s
           [%message
@@ -14,7 +14,7 @@ let parse source =
               ~name:(Option.map name ~f:(fun name -> name.txt) : string option)
               ~items:
                 (List.filter_map items ~f:Interface.declared_name
-                 : (string * string) list)
+                 : Item_namespace.Name.t list)
               (Loc.to_string loc)])
   | Error error -> print_endline (Parser.Error.to_string error)
 ;;
@@ -38,14 +38,14 @@ module type S = sig end
 |};
   [%expect
     {|
-    ((type t))
-    ((value x))
-    ((exception E))
-    ((module M))
-    ((module N))
-    (("module type" S))
-    (generated (name ()) (items ((value a) (type u))) t.stagi:7:0-10:1)
-    (generated (name (M2)) (items ((module M2))) t.stagi:11:0-13:1)
+    ((Type t))
+    ((Value x))
+    ((Exception E))
+    ((Module M))
+    ((Module N))
+    ((Module_type S))
+    (generated (name ()) (items ((Value a) (Type u))) t.stagi:7:0-10:1)
+    (generated (name (M2)) (items ((Module M2))) t.stagi:11:0-13:1)
     (generated (name ()) (items ()) t.stagi:14:0-13)
     |}];
   parse "[%%generated\n  val a : int\n";

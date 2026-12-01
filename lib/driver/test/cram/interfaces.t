@@ -125,7 +125,7 @@ it as the .stagi then matches.
   val code : <int>{..'a}
   module Inner : sig
     type t = shape
-    val unit_circle : shape
+    val unit_circle : t
   end
   module Same = Inner
   module type S = sig
@@ -278,8 +278,8 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
   +  end
   +  module Ops : sig
   +    type t = int
-  +    val of_int : int -> int
-  +    val quadruple : int -> int
+  +    val of_int : int -> t
+  +    val quadruple : t -> int
   +  end
   +]
   File "math/math.stagi", line 1, characters 0-13:
@@ -296,8 +296,8 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
     end
     module Ops : sig
       type t = int
-      val of_int : int -> int
-      val quadruple : int -> int
+      val of_int : int -> t
+      val quadruple : t -> int
     end
   ]
   $ stag-build build

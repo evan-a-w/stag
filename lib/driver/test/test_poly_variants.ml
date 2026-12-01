@@ -218,14 +218,14 @@ type dup = [`A of int | `A of bool]
     {|
     type ab = [`A of int | `B]
     type with_c[{..'a}] = [`C of bool; ..'a]
-    type wrapper = W of [`A of int | `B]
-    val a : [`A of int | `B]
-    val c : [`C of bool | `D]
+    type wrapper = W of ab
+    val a : ab
+    val c : with_c[{`D : unit}]
     val w : wrapper
-    val open_param : [`C of bool; ..'a] -> [`C of bool; ..'a]
+    val open_param : with_c[{..'a}] -> [`C of bool; ..'a]
     ((Unification_error
       (Row_mismatch REmpty
-       (RExtend C Present (TCon unit ()) (RVar (Unbound 32 1)))
+       (RExtend C Present (TCon unit ()) (RVar (Unbound 33 1)))
        (Missing_label C)))
      @ t.stag:3:15-17)
     ((Duplicate_row_entry A) @ t.stag:2:24-26)
@@ -410,7 +410,7 @@ let repeated_tag (v : t[{`A : bool}]) = match v with `A n -> 1 | `A b -> 2
   [%expect
     {|
     type t[{..'a}] = [`A of int; ..'a]
-    val residual : [`A of int | `A of bool] -> int
+    val residual : t[{`A : bool}] -> int
     ((Unification_error
       (Row_mismatch REmpty (RExtend A Present (TCon bool ()) REmpty)
        (Missing_label A)))
@@ -534,7 +534,7 @@ let%expect_test "empty matches on empty nominal types" =
     val absurd : M.void -> 'a
     type void = |
     type empty = void
-    val absurd : void -> 'a
+    val absurd : empty -> 'a
     |}];
   check_program [ Decl.variant "t" [ "A", [] ]; absurd (Ty.con "t") ];
   check_program [ absurd Ty.int ];

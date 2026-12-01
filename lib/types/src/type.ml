@@ -22,6 +22,12 @@ type ('a, 'bound) var =
   ; mutable in_record : bool
   ; mutable watchers : ('a, unification_error) Watcher.t list
   ; mutable frontier : 'a frontier
+  ; mutable abbreviation : abbreviation option
+  }
+
+and abbreviation =
+  { name : string
+  ; args : arg list
   }
 
 (** What is cached of a [Link]'s target: see [Type.frontier]. *)
@@ -133,6 +139,7 @@ module Var = struct
     ; mutable in_record : bool
     ; mutable watchers : ('a, unification_error) Watcher.t list
     ; mutable frontier : 'a frontier
+    ; mutable abbreviation : abbreviation option
     }
 
   let create id state =
@@ -144,7 +151,14 @@ module Var = struct
     ; in_record = false
     ; watchers = []
     ; frontier = Not_computed
+    ; abbreviation = None
     }
+  ;;
+
+  let abbreviation id abbreviation ~target =
+    let var = create id (Link target) in
+    var.abbreviation <- Some abbreviation;
+    var
   ;;
 
   let change ~undo f = Mode.Private.Undo.change ~undo f
@@ -234,7 +248,9 @@ let[@zero_alloc] rec canonical_ty ty =
   match ty with
   | TVar ({ state = Link target; _ } as var) ->
     let canonical = canonical_ty target in
-    if not (phys_equal canonical target) then relink var canonical;
+    (match target with
+     | TVar { abbreviation = Some _; _ } -> ()
+     | _ -> if not (phys_equal canonical target) then relink var canonical);
     canonical
   | TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _ ->
     ty
@@ -898,13 +914,21 @@ let mapper (f : Mapper.t) =
     Work.incr work;
     match ty with
     | TVar ({ state = Link target; _ } as var) ->
-      link
-        tys
-        var
-        ~unchanged:ty
-        ~changes:(fst (Changes.ty changes ty))
-        ~wrap:(fun var -> TVar var)
-        ~map_target:(fun () -> map_ty target)
+      let copy =
+        link
+          tys
+          var
+          ~unchanged:ty
+          ~changes:(fst (Changes.ty changes ty))
+          ~wrap:(fun var -> TVar var)
+          ~map_target:(fun () -> map_ty target)
+      in
+      (match var.abbreviation, copy with
+       | Some { name; args }, TVar ({ abbreviation = None; _ } as var')
+         when not (phys_equal var var') ->
+         var'.abbreviation <- Some { name; args = List.map args ~f:map_arg }
+       | _ -> ());
+      copy
     | TVar var -> if f.keeps var then ty else f.ty var
     | TCon (name, args) ->
       let args' = List.map args ~f:map_arg in
@@ -1110,6 +1134,7 @@ module Sexper = struct
         ]
     | TRecord { id; row = r } -> node t id ~name:"TRecord" r
     | TVariant { id; row = r } -> node t id ~name:"TVariant" r
+    | TVar { state = Link target; abbreviation = Some _; _ } -> ty t target
     | TVar v ->
       let structural target =
         match canonical_ty target with
@@ -1217,6 +1242,10 @@ module Printer = struct
     ; declaration : bool
     (* Whether this prints a declaration, whose mode variables are its
        parameters. *)
+    ; abbreviations : string -> bool
+    ; abbreviating : Int.Hash_set.t
+        (* The abbreviations being printed, by id: reached again, they are
+           printed as their expansion. *)
     }
 
   let create
@@ -1224,9 +1253,12 @@ module Printer = struct
     ?(modes = false)
     ?(name_mode_args = false)
     ?(declaration = false)
+    ?(abbreviations = fun _ -> false)
     ()
     =
     { type_name
+    ; abbreviations
+    ; abbreviating = Int.Hash_set.create ()
     ; names = Int.Table.create ()
     ; next_index = 0
     ; cycle_names = Int.Table.create ()
@@ -1578,7 +1610,7 @@ module Printer = struct
       then atom External
       else if Mode.Provenance.equal (Mode.Var.upper var).provenance Static
       then atom Static
-      else if t.name_mode_args
+      else if t.name_mode_args || t.declaration
       then Some (mode_var_name t var)
       else None
   ;;
@@ -1613,11 +1645,23 @@ module Printer = struct
     | Var_at _, None -> not t.declaration
   ;;
 
+  (* The first [Link] with an abbreviation printed by name, on the way to the
+     canonical type. *)
+  let rec abbreviation t ty =
+    match ty with
+    | TVar ({ state = Link _; abbreviation = Some abbreviation; _ } as var)
+      when t.abbreviations abbreviation.name
+           && not (Hash_set.mem t.abbreviating var.id) -> Some (var, abbreviation)
+    | TVar { state = Link target; _ } -> abbreviation t target
+    | _ -> None
+  ;;
+
   let rec ty_to_string ?curried t ~prec ty =
     let canonical = canonical_ty ty in
-    match canonical, t.recursive with
-    | ty, Some (body, name) when phys_equal ty body -> name
-    | (TRecord { id; _ } | TVariant { id; _ }), _ ->
+    match canonical, t.recursive, abbreviation t ty with
+    | ty, Some (body, name), _ when phys_equal ty body -> name
+    | _, _, Some (var, abbreviation) -> abbreviated t ~prec var abbreviation
+    | (TRecord { id; _ } | TVariant { id; _ }), _, None ->
       render_cycle
         t
         id
@@ -1632,6 +1676,12 @@ module Printer = struct
            ~name:(fun () -> cycle_name t id canonical)
            ~render:(fun () -> structure ?curried t ~prec canonical)
        | _ -> structure ?curried t ~prec canonical)
+
+  and abbreviated t ~prec (var : _ Var.t) { name; args } =
+    Hash_set.add t.abbreviating var.id;
+    let printed = structure t ~prec (TCon (name, args)) in
+    Hash_set.remove t.abbreviating var.id;
+    printed
 
   and structure ?(curried = Mode.Locality.Global) t ~prec ty =
     let parens_if cond s = if cond then "(" ^ s ^ ")" else s in
@@ -1916,7 +1966,11 @@ module Printer = struct
       Hashtbl.clear t.introduced;
       let body = canonical_ty ty in
       t.recursive <- Some (body, name);
-      let printed = structure t ~prec:0 body in
+      let printed =
+        match abbreviation t ty with
+        | Some (var, abbreviation) -> abbreviated t ~prec:0 var abbreviation
+        | None -> structure t ~prec:0 body
+      in
       t.recursive <- None;
       printed)
   ;;
