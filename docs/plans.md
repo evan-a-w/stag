@@ -456,11 +456,41 @@ Two engines, behind the same `run`, so a program can use either or both
   - Compiled code calling an interpreted closure needs a trampoline closure
     whose code pointer enters the interpreter. Closures from `run` are
     exactly these.
+- **Linking (checked):** a dune executable in `(modes shared_object)` over
+  `stag_runtime_eval` builds an `.so` (about 50 MB) with the OCaml runtime,
+  which a clang-linked C `main` can `caml_startup` and call through
+  `caml_named_value`. `(modes object)` (`-output-complete-obj`) fails: it
+  wants static `libffi` and `libpthread`.
+- **Code values:** a compiled quote (`stag_rt_quote_build`) is an untyped C
+  AST, and keeps an embedded value only as its ident
+  (`STAG_VAR_PERSISTENT_LOCAL`), not the value. Running it needs the values
+  (a capture node holding a GC pointer, which the GC must then scan through
+  the handle) and the types: either the quote site's index, so the
+  interpreter rebuilds the code from its own checked copy of the quote as
+  `Quote_eval` does, with the captures' concrete types; or, for code without
+  captures, `stag_rt_code_erase` to `Stag.Expr.t`, `Syntax_decode`, and
+  checking it in the program's environment at the run site's type.
+- **Representations to unify:** Runtime_eval's closures, code and types are
+  handles with OCaml payloads, while compiled closures are blocks with code
+  pointers and compiled code is the C AST; Runtime_eval interns its own
+  exception tags, while the binary's are static. On the shared runtime,
+  Runtime_eval must allocate closures in the compiled format (the code
+  pointer a trampoline per calling-convention class, see
+  `Core_ir.Calling_conv`), use the binary's exception tags, and convert or
+  reject handles that cross. Exceptions cross by `setjmp`/`longjmp` one way
+  and OCaml exceptions the other, caught at each boundary.
+- **Handle finalizers:** `Rt` sets a custom handle finalizer, which
+  `stag_rt.h` says not to mix with C quote handles on one `stag_rt_t`; the
+  C runtime must dispatch by handle kind first.
+- **Toplevel initialisation:** compiled toplevels are initialised lazily
+  (`data_g`, `state_g`, `init_fn`), so the table also gives each one's init
+  function, which the interpreter calls before reading it.
 - **GC roots:** the interpreter's roots (`root_table.ml`) and the compiled
   code's shadow stack are both visible to the one collector.
 - **Cost:** binary size (the OCaml runtime and the compiler libraries) and
-  start-up. It is opt-in per program, e.g. a `(runtime_codegen)` stanza
-  field, or automatic when `Stag.Code.run` is reachable.
+  start-up. It is opt-in per program: a `(runtime_codegen)` stanza field
+  in stag-build and an equivalent `stag compile` flag. Without it, compiling
+  a program where `Stag.Code.run` is reachable is an error, as now.
 
 **B. Embedded compiler (JIT).** Compile the code to machine code in the
 process and call it.
