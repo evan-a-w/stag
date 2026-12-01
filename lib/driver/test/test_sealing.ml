@@ -21,7 +21,7 @@ let y = M.show M.x
     module type S = sig
       type t
       val x : t
-      val show : t -> .int
+      val show : t -> int
     end
     module M : sig
       type t
@@ -559,7 +559,7 @@ let z = Int.add M.u 1
     module type S = sig
       type t
       val x : t
-      val u : .u
+      val u : u
     end
     module M : sig
       type t
@@ -592,7 +592,7 @@ let y = Int.add M.x 1
     module A : sig
       type t = int
       module type S = sig
-        val x : .A.t
+        val x : t
       end
     end
     type t = string
@@ -627,7 +627,7 @@ let z : list[int] = M.box
       type t
       type box['a]
       val x : t
-      val box : box[.int]
+      val box : box[int]
     end
     module M : sig
       type t = int
@@ -826,7 +826,7 @@ let d = X.v
       end
       exception E of int
       module type S = sig
-        val v : .int
+        val v : int
       end
     end
     module X : sig

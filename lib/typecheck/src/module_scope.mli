@@ -249,3 +249,10 @@ val find_value
 
 (** The error for the name [path] that [find_value] finds [Unbound]. *)
 val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
+
+(** Elaborated signature items with their resolved paths written as found from
+    [t]'s module, for printing. *)
+val printable_items
+  :  t
+  -> Syntax.Module_type.Item.t list
+  -> Syntax.Module_type.Item.t list

@@ -4023,7 +4023,8 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
 
 (* The items of the sealed module [sealed], of [signature], as [outside] sees
    them. *)
-let module_type_item ~(loc : Loc.t) ~name items : Signature.Item.t =
+let module_type_item scope ~(loc : Loc.t) ~name items : Signature.Item.t =
+  let items = Module_scope.printable_items scope items in
   let printed =
     Stag_syntax.Printer.toplevel
       { txt =
@@ -4115,7 +4116,7 @@ let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
       | Module_alias (name, { txt = Resolved target; _ }) ->
         Some (Module_alias { name = name.txt; target })
       | Module_type (name, { txt = Sig items; _ }) ->
-        Some (module_type_item ~loc:name.loc ~name:name.txt items)
+        Some (module_type_item outside ~loc:name.loc ~name:name.txt items)
       | Module _ | Module_alias _ | Module_type _ | Include _ -> None)
 ;;
 
@@ -4135,6 +4136,7 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
       | Module_type (name, mty) ->
         Some
           (module_type_item
+             module_
              ~loc:name.loc
              ~name:name.txt
              (Module_scope.elaborate_signature

@@ -2216,3 +2216,35 @@ let resolve_alias t name =
     Result.map (alias_target module_ alias) ~f:(fun target ->
       Some (at_end target))
 ;;
+
+let printable_items t items =
+  let prefix = join t.module_.path ^ "." in
+  let unresolve (path : Decl_path.t Located.t) =
+    match path.txt with
+    | Resolved name ->
+      let shown =
+        match Prelude_path.relative name with
+        | Some _ -> Prelude_path.to_string_hum name
+        | None -> String.chop_prefix name ~prefix |> Option.value ~default:name
+      in
+      { path with txt = Decl_path.Path (Path.of_string shown) }
+    | Path _ | Root _ -> path
+  in
+  let rec items_ items = List.map items ~f:item
+  and item (item : Module_type.Item.t) =
+    let txt : Module_type.Item.desc =
+      match item.txt with
+      | Type decl -> Type (map_decl_paths decl ~f:unresolve)
+      | Val { name; mut_; ty } ->
+        Val { name; mut_; ty = map_type_paths ty ~f:unresolve }
+      | Exception (name, tys) ->
+        Exception (name, List.map tys ~f:(map_type_paths ~f:unresolve))
+      | Module (name, ({ txt = Sig sub; _ } as mty)) ->
+        Module (name, { mty with txt = Sig (items_ sub) })
+      | Module_alias (name, target) -> Module_alias (name, unresolve target)
+      | (Module _ | Module_type _ | Include _) as txt -> txt
+    in
+    { item with txt }
+  in
+  items_ items
+;;
