@@ -128,6 +128,14 @@ module Item = struct
         { name : string
         ; items : t list
         }
+    | Module_alias of
+        { name : string
+        ; target : string (** Canonical. *)
+        }
+    | Module_type of
+        { name : string
+        ; lines : string list (** Of [module type name = ...], printed. *)
+        }
   [@@deriving sexp_of]
 end
 
@@ -143,12 +151,13 @@ module Scope = struct
     ; types =
         List.filter_map items ~f:(function
           | Type { name; _ } -> Some name
-          | Value _ | Exception _ | Module _ -> None)
+          | Value _ | Exception _ | Module _ | Module_alias _ | Module_type _ ->
+            None)
         |> String.Set.of_list
     ; modules =
         List.filter_map items ~f:(function
-          | Module { name; _ } -> Some name
-          | Value _ | Type _ | Exception _ -> None)
+          | Module { name; _ } | Module_alias { name; _ } -> Some name
+          | Value _ | Type _ | Exception _ | Module_type _ -> None)
         |> String.Set.of_list
     }
   ;;
@@ -243,6 +252,8 @@ let rec lines ~of_prelude ~modes enclosing : Item.t -> _ =
   | Exception { name; args; modalities } ->
     line ~declaration:true (fun printer ->
       "exception " ^ constructor_args printer name args ~modalities ~params:[])
+  | Module_alias { name; target } -> [ sprintf "module %s = %s" name target ]
+  | Module_type { name = _; lines } -> lines
   | Module { name; items = [] } -> [ sprintf "module %s : sig end" name ]
   | Module { name; items } ->
     let enclosing = Scope.create (scope.path @ [ name ]) items :: enclosing in

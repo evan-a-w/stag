@@ -34,6 +34,8 @@ let e : N.Sub.u = S.g 1
         val g : int -> int
       end
     end
+    module N = M
+    module S = M.Sub
     val a : M.t
     val b : int
     val c : M.r
@@ -56,6 +58,7 @@ end
   [%expect
     {|
     module A : sig
+      module B = C.D
       val y : int
     end
     module C : sig
@@ -90,6 +93,7 @@ let b = N.show M.x
       val x : t
       val show : t -> int
     end
+    module N = M
     val a : M.t
     val b : int
     |}];
@@ -196,6 +200,7 @@ let a : int = Int.add X.N.x X.y
       val x : int
     end
     module X : sig
+      module N = M
       val y : int
     end
     val a : int
@@ -245,7 +250,11 @@ let y = N.x
       val x : int
       val hidden : int
     end
-    val y : int
+    module N : sig
+      type t
+      val x : t
+    end
+    val y : N.t
     |}];
   check
     {|
@@ -281,10 +290,113 @@ let w = Int.add N.x S.K.x
     module M : sig
       val x : int
     end
+    module N = M
     val y : int
     module S : sig
+      module K = M
       val z : int
     end
     val w : int
+    |}]
+;;
+
+let%expect_test "a sealed alias is a fresh abstraction" =
+  check
+    {|
+module M = struct
+  type t = int
+  type box['a] = Box of 'a
+  let x = 1
+  let mut count = 0
+  let show (t : t) = t
+  module Sub = struct type u = int let u = 2 end
+end
+module N : sig
+  type t
+  type box['a] = Box of 'a
+  val x : t
+  val mut count : int
+  val show : t -> int
+  module Sub : sig type u val u : u end
+end = M
+let a = N.show N.x
+let b : N.box[int] = N.Box 1
+let c : M.box[int] = b
+let set (_ : unit) = N.count <- 3
+let d : N.Sub.u = N.Sub.u
+|};
+  [%expect
+    {|
+    module M : sig
+      type t = int
+      type box['a] = Box of 'a
+      val x : int
+      val count : int
+      val show : int -> int
+      module Sub : sig
+        type u = int
+        val u : int
+      end
+    end
+    module N : sig
+      type t
+      type box['a] = M.box['a]
+      val x : t
+      val count : int
+      val show : t -> int
+      module Sub : sig
+        type u
+        val u : u
+      end
+    end
+    val a : int
+    val b : M.box[int]
+    val c : M.box[int]
+    val set : unit -> unit
+    val d : N.Sub.u
+    |}];
+  check
+    {|
+module M = struct type t = int let x = 1 end
+module N : sig type t val x : t end = M
+let y = Int.add N.x 1
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon N.t ()) (Base_types_not_equal int N.t)))
+     @ t.stag:4:16-19)
+    |}];
+  check
+    {|
+module M = struct type t = int let x = 1 end
+module N : sig type t val x : t end = M
+let y : M.t = N.x
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon N.t ()) (Base_types_not_equal int N.t)))
+     @ t.stag:4:14-17)
+    |}];
+  check
+    {|
+module M = struct let x = 1 end
+module N : sig val x : int end = M
+let set (_ : unit) = N.x <- 2
+|};
+  [%expect {| ((Signature_immutable N.x) @ t.stag:4:21-29) |}];
+  check
+    {|
+module M = struct module Sub = struct type u = int let u = 2 end end
+module N : sig module Sub : sig type u val u : u end end = M
+let y = Int.add N.Sub.u 1
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon N.Sub.u ())
+       (Base_types_not_equal int N.Sub.u)))
+     @ t.stag:4:16-23)
     |}]
 ;;

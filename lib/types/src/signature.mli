@@ -65,6 +65,14 @@ module Item : sig
         { name : string
         ; items : t list
         }
+    | Module_alias of
+        { name : string
+        ; target : string (** Canonical. *)
+        }
+    | Module_type of
+        { name : string
+        ; lines : string list (** Of [module type name = ...], printed. *)
+        }
   [@@deriving sexp_of]
 end
 

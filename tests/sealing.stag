@@ -123,3 +123,22 @@ let%expect_test "module aliases" =
    | Alias_target.A n -> print_int n
    | Holder.H.B -> print_int 0);
   [%expect {| 38 |}]
+
+module Counter_impl = struct
+  type t = int
+
+  let make n = n
+  let get t = Int.add t 1
+end
+
+module Counter : sig
+  type t
+  val make : int -> t
+  val get : t -> int
+end = Counter_impl
+
+module Counter_again = Counter
+
+let%expect_test "sealed module aliases" =
+  print_int (Counter.get (Counter_again.make 41));
+  [%expect {| 42 |}]

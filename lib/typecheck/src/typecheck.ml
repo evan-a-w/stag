@@ -133,14 +133,12 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
      | None -> error ~loc (Forgotten name))
   | Some (_, Unbound) | None ->
     (match%bind.Result Module_scope.find_value scope.module_ path ~loc with
-     | Toplevel name ->
+     | Toplevel { name; seal } ->
        let toplevel = Program_env.toplevel scope.program name in
        (match
-          Option.bind
-            (Module_scope.crossed_seal scope.module_ name)
-            ~f:(fun seal ->
-              Option.map (Module_scope.sig_val seal) ~f:(fun sig_val ->
-                seal, sig_val))
+          Option.bind seal ~f:(fun seal ->
+            Option.map (Module_scope.sig_val seal) ~f:(fun sig_val ->
+              seal, sig_val))
         with
         | None -> toplevel_type t scope ~at toplevel ~loc
         | Some (seal, sig_val) ->
@@ -1663,11 +1661,15 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   let assignable : Typed.Var_ref.t -> _ = function
     | (Bound binder | Persistent binder) as var_ref ->
       let (Local ident | Toplevel ident) = binder in
-      let sealed =
-        Option.bind
-          (Module_scope.crossed_seal scope.module_ ident.name)
-          ~f:Module_scope.sig_val
+      let seal =
+        match var, binder with
+        | Path (((Path _ | Root _) as path), _), Toplevel _ ->
+          (match Module_scope.find_value scope.module_ path ~loc with
+           | Ok (Toplevel { seal; _ }) -> seal
+           | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
+        | _ -> Module_scope.crossed_seal scope.module_ ident.name
       in
+      let sealed = Option.bind seal ~f:Module_scope.sig_val in
       (match sealed with
        | Some { mut_ = false; _ } -> error ~loc (Signature_immutable name)
        | Some { mut_ = true; _ } | None ->
@@ -4021,6 +4023,18 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
 
 (* The items of the sealed module [sealed], of [signature], as [outside] sees
    them. *)
+let module_type_item ~(loc : Loc.t) ~name items : Signature.Item.t =
+  let printed =
+    Stag_syntax.Printer.toplevel
+      { txt =
+          Module_type
+            ({ txt = name; loc }, { txt = Syntax.Module_type.Sig items; loc })
+      ; loc
+      }
+  in
+  Module_type { name; lines = String.split_lines printed }
+;;
+
 let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
   let declared type_name =
     List.exists (Module_scope.declarations sealed) ~f:(fun toplevel ->
@@ -4082,7 +4096,9 @@ let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
       | Module (name, { txt = Sig items; _ })
         when List.exists (Module_scope.declarations sealed) ~f:(fun toplevel ->
                match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-               | Module (name', _) | Sealed_module (name', _, _) ->
+               | Module (name', _)
+               | Sealed_module (name', _, _)
+               | Module_alias (name', Some _, _) ->
                  String.equal name'.txt name.txt
                | _ -> false) ->
         Some
@@ -4096,6 +4112,10 @@ let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
                    (Module_scope.enter sealed name.txt)
                    ~items
              })
+      | Module_alias (name, { txt = Resolved target; _ }) ->
+        Some (Module_alias { name = name.txt; target })
+      | Module_type (name, { txt = Sig items; _ }) ->
+        Some (module_type_item ~loc:name.loc ~name:name.txt items)
       | Module _ | Module_alias _ | Module_type _ | Include _ -> None)
 ;;
 
@@ -4111,13 +4131,33 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
     (Module_scope.declarations module_)
     ~f:(fun (toplevel : Syntax.Toplevel.t) : Signature.Item.t option ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-      | Expect_test _
-      | Bench _
-      | Include _
-      | Attributed _
-      | Module_alias _
-      | Attribute _
-      | Module_type _ -> None
+      | Expect_test _ | Bench _ | Include _ | Attributed _ | Attribute _ -> None
+      | Module_type (name, mty) ->
+        Some
+          (module_type_item
+             ~loc:name.loc
+             ~name:name.txt
+             (Module_scope.elaborate_signature
+                module_
+                mty
+                ~self:(Module_scope.path module_ @ [ name.txt ])
+                ~report:ignore))
+      | Module_alias ({ txt = name; loc = _ }, None, _) ->
+        (match Module_scope.resolve_alias module_ name with
+         | Ok (Some target) ->
+           Some
+             (Module_alias
+                { name
+                ; target = String.concat ~sep:"." (Module_scope.path target)
+                })
+         | Ok None | Error _ -> None)
+      | Module_alias ({ txt = name; loc = _ }, Some _, _) ->
+        let sealed = Module_scope.enter module_ name in
+        Option.map (Module_scope.sealed_items sealed) ~f:(fun items ->
+          Signature.Item.Module
+            { name
+            ; items = sealed_signature t program_env module_ sealed ~items
+            })
       | Let ({ txt = name; loc = _ }, _, _, _)
       | Let_nonrec ({ txt = name; loc = _ }, _, _, _)
       | Let_mut ({ txt = name; loc = _ }, _, _)

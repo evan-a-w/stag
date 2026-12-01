@@ -18,6 +18,11 @@ let y = M.show M.x
 |};
   [%expect
     {|
+    module type S = sig
+      type t
+      val x : t
+      val show : t -> .int
+    end
     module M : sig
       type t
       val x : t
@@ -551,6 +556,11 @@ let z = Int.add M.u 1
   [%expect
     {|
     type u = int
+    module type S = sig
+      type t
+      val x : t
+      val u : .u
+    end
     module M : sig
       type t
       val x : t
@@ -581,6 +591,9 @@ let y = Int.add M.x 1
     {|
     module A : sig
       type t = int
+      module type S = sig
+        val x : .A.t
+      end
     end
     type t = string
     module M : sig
@@ -610,6 +623,12 @@ let z : list[int] = M.box
 |};
   [%expect
     {|
+    module type S = sig
+      type t
+      type box['a]
+      val x : t
+      val box : box[.int]
+    end
     module M : sig
       type t = int
       type box['a] = list['a]
@@ -806,6 +825,9 @@ let d = X.v
         val get : t -> int
       end
       exception E of int
+      module type S = sig
+        val v : .int
+      end
     end
     module X : sig
       val v : int

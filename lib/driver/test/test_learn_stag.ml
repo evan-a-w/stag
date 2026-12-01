@@ -99,7 +99,7 @@ let values driver signature =
               ]
             | Error _ -> []))
       | Module { name; items = inner } -> walk (prefix ^ name ^ ".") inner
-      | Type _ | Exception _ -> [])
+      | Type _ | Exception _ | Module_alias _ | Module_type _ -> [])
   in
   walk "" signature
 ;;
