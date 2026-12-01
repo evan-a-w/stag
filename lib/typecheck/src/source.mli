@@ -152,6 +152,7 @@ module Expr : sig
       | Index_set of t * t * t
       | Deref of t
       | Addr of t
+      | Mut_arg of t
       | Offset of (Offset_step.t * Loc.t) list (** Non-empty. *)
       | At_offset of t * t (** [e.@o], [e] a place. *)
       | Ptr_at of t * t

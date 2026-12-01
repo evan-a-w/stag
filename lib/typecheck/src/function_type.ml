@@ -83,6 +83,13 @@ let create
   in
   let args_with_c =
     List.map args ~f:(fun (binder, (annot : Syntax.Annot.t)) ->
+      if annot.mut_
+      then
+        Scope.report
+          scope
+          (Typecheck_error.create
+             ~loc:(Source.Binder.loc binder ~enclosing:loc)
+             (Mut_unsupported "[mut] parameters"));
       let ty, resolved, c_int = annot_type annot.ty in
       let mode = moded annot.mode in
       Hashtbl.set

@@ -156,10 +156,13 @@ and mode_constraint
     Some generated
   | (Submode _ | Pointer_free _), _ -> None
 
-and annot ({ ty; mode } : Annot.t) ({ ty = ty'; mode = mode' } : Annot.t) =
+and annot
+  ({ ty; mode; mut_ } : Annot.t)
+  ({ ty = ty'; mode = mode'; mut_ = _ } : Annot.t)
+  =
   let* ty = option type_expr ty ty' in
   let+ mode = option mode_expr mode mode' in
-  { Annot.ty; mode }
+  { Annot.ty; mode; mut_ }
 
 and row g w = located row_desc g w
 
@@ -330,6 +333,9 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
   | Deref e, Deref e' ->
     let+ e = expr e e' in
     Expr.Deref e
+  | Mut_arg e, Mut_arg e' ->
+    let+ e = expr e e' in
+    Expr.Mut_arg e
   | Addr e, Addr e' ->
     let+ e = expr e e' in
     Expr.Addr e
@@ -446,6 +452,7 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Index_set _
       | Deref _
       | Addr _
+      | Mut_arg _
       | Offset _
       | At_offset _
       | Construct _

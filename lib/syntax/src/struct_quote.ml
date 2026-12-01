@@ -54,7 +54,7 @@ module Bound = struct
       (Expr.Let
          ( Located.create ~loc t.name
          , []
-         , { ty = Some (type_ t.antiquote.kind ~loc); mode = None }
+         , { Annot.none with ty = Some (type_ t.antiquote.kind ~loc) }
          , t.antiquote.expr
          , in_ ))
   ;;

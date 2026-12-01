@@ -624,6 +624,7 @@ module Of_value = struct
   and annot value ~loc : Annot.t =
     { ty = field "ty" (option (type_expr ~at:Annotation ~loc)) value
     ; mode = field "mode" (option (mode_expr ~loc)) value
+    ; mut_ = false
     }
 
   and pattern value ~loc : Pattern.t =

@@ -816,6 +816,8 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
   | Splice _ ->
     Eval_result.error_s [%message "Splice outside a quote evaluated"]
   | Error _ -> reached_error ~loc:expr.loc
+  | Mut_arg _ ->
+    Eval_result.error_s [%message "[mut] arguments are not yet supported"]
   | Quote body ->
     let embedded = Embedded.create () in
     (match build t ~env ~level ~embedded ~depth:1 body with

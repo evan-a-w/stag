@@ -341,6 +341,9 @@ module Expr : sig
       | Index_set of 'e * 'e * 'e
       | Deref of 'e
       | Addr of 'e (** [&e], [e] a place: a [let mut] variable. *)
+      | Mut_arg of 'e
+      (** [(mut e)], [e] a place: an argument at a [mut] parameter, passed by
+          reference. *)
       | Offset_base
       (** Within an [Offset] only: the record its path starts from. *)
       | Offset of 'e

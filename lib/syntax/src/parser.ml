@@ -516,7 +516,17 @@ let rec type_expr t : Type_expr.t =
 
 (* A type, or [t @ m] that is an annotation's type and mode. *)
 and moded_type_expr t : Type_expr.t =
-  let domain = arrow_operand t in
+  let domain =
+    match peek t with
+    | Mut ->
+      let start = loc t in
+      advance t;
+      let ty = arrow_operand t in
+      if not (is t Arrow)
+      then fail (loc t) "a `mut` type is only a function type's parameter";
+      since t start (Type_expr.Mut ty)
+    | _ -> arrow_operand t
+  in
   if is t Arrow
   then (
     advance t;
@@ -1111,7 +1121,7 @@ let annot t : Annot.t =
           (Type_expr.Constrained (ty, constraints)))
       else ty
     in
-    { ty = Some ty; mode }
+    { ty = Some ty; mode; mut_ = false }
   | At ->
     advance t;
     let mode = mode_expr t in
@@ -1121,7 +1131,7 @@ let annot t : Annot.t =
         (loc t)
         "mode constraints follow an annotation's type, as in `(x : t @ 'm with \
          'm <= portable)`";
-    { ty = None; mode = Some mode }
+    { ty = None; mode = Some mode; mut_ = false }
   | _ -> Annot.none
 ;;
 
@@ -1138,14 +1148,18 @@ let param t : Binding.t =
   match peek t with
   | Lparen ->
     let open_loc = loc t in
-    (match peek_at t 1, peek_at t 2 with
-     | (Lident _ | Underscore), (Colon | At) -> ()
-     | _ -> fail open_loc pattern_parameter);
+    let mut_ =
+      match peek_at t 1, peek_at t 2, peek_at t 3 with
+      | Mut, (Lident _ | Underscore), (Colon | At | Rparen) -> true
+      | (Lident _ | Underscore), (Colon | At), _ -> false
+      | _ -> fail open_loc pattern_parameter
+    in
     advance t;
+    if mut_ then advance t;
     let name = binder t in
     let annot = annot t in
     close t Rparen ~opener:Lparen ~open_loc;
-    name, annot
+    name, { annot with mut_ }
   | _ -> binder t, Annot.none
 ;;
 
@@ -1634,6 +1648,12 @@ and atom t : Expr.t =
     advance t;
     expr_since t start (Poly_variant (located ~loc:start tag, None))
   | Lparen when is_offset_literal t -> offset_literal t
+  | Lparen when [%equal: Token.t] (peek_at t 1) Mut ->
+    advance t;
+    advance t;
+    let place = expr t in
+    close t Rparen ~opener:Lparen ~open_loc:start;
+    expr_since t start (Mut_arg place)
   | Lparen ->
     advance t;
     if is t Rparen

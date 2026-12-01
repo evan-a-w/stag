@@ -742,7 +742,7 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
           let%map () = emit_ident arg in
           emit_annot annot)
       in
-      emit_annot { Syntax.Annot.ty = result_annot; mode };
+      emit_annot { Syntax.Annot.ty = result_annot; mode; mut_ = false };
       let%bind () = emit_expr ~depth body in
       emit_expr ~depth in_
     | Seq (first, second) ->
@@ -752,7 +752,7 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
     | Let_mut { ident; annot; mode; body; in_ } ->
       Bin_writer.write_u8 w 5;
       let%bind () = emit_ident ident in
-      emit_annot { Syntax.Annot.ty = annot; mode };
+      emit_annot { Syntax.Annot.ty = annot; mode; mut_ = false };
       let%bind () = emit_expr ~depth body in
       emit_expr ~depth in_
     | Assign (vr, value) ->
@@ -826,6 +826,10 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
     | Deref inner ->
       Bin_writer.write_u8 w 16;
       emit_expr ~depth inner
+    | Mut_arg _ ->
+      Or_error.error_s
+        [%message
+          "[mut] arguments are not yet supported by the compiled backends"]
     | Addr inner ->
       Bin_writer.write_u8 w 33;
       emit_expr ~depth inner

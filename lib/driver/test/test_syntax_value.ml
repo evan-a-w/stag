@@ -1606,9 +1606,11 @@ let%expect_test "modes and modalities only where the parser puts them" =
     Malformed syntax: expected a type without a mode: a mode is only on a function type's argument or result, got Stag.Type_expr.Moded (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil))))), within Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 0
     Malformed syntax: expected a type without a modality: a modality is only on a type argument, a record field or a constructor's argument, as in [ptr[t @@ external]], got Stag.Type_expr.Modality (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Global, Nil)))))
     |}];
-  program (var { ty = Some (moded int); mode = None });
-  program (var { ty = Some (moded int); mode = Some local });
-  program (var { ty = Some (arrow int (moded int)); mode = Some local });
+  program (var { Syntax.Annot.none with ty = Some (moded int) });
+  program
+    (var { Syntax.Annot.none with ty = Some (moded int); mode = Some local });
+  program
+    (var { ty = Some (arrow int (moded int)); mode = Some local; mut_ = false });
   [%expect
     {|
     Malformed syntax: expected a type without a mode: a mode is only on a function type's argument or result, got Stag.Type_expr.Moded (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil))))), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty
@@ -1642,12 +1644,18 @@ let%expect_test "modes and modalities only where the parser puts them" =
       (Syntax.Type_expr.Constrained
          (ty, [ Submode { lower = Mode lower; upper = Mode upper } ]))
   in
-  program (var { ty = Some (constrained int); mode = Some m });
-  program (var { ty = Some (constrained ~lower:local int); mode = None });
-  program (var { ty = Some (arrow int (constrained int)); mode = None });
+  program (var { ty = Some (constrained int); mode = Some m; mut_ = false });
   program
     (var
-       { ty = Some (at (Syntax.Type_expr.Constrained (int, []))); mode = None });
+       { ty = Some (constrained ~lower:local int); mode = None; mut_ = false });
+  program
+    (var { ty = Some (arrow int (constrained int)); mode = None; mut_ = false });
+  program
+    (var
+       { ty = Some (at (Syntax.Type_expr.Constrained (int, [])))
+       ; mode = None
+       ; mut_ = false
+       });
   type_expr (constrained int);
   program (type_decl (Alias (constrained int)));
   [%expect

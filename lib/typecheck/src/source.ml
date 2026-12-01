@@ -214,6 +214,7 @@ module Expr = struct
       | Index_set of t * t * t
       | Deref of t
       | Addr of t
+      | Mut_arg of t
       | Offset of (Offset_step.t * Loc.t) list
       | At_offset of t * t
       | Ptr_at of t * t
@@ -312,6 +313,7 @@ module Expr = struct
     | Index_set (arr, idx, value) -> Index_set (sub arr, sub idx, sub value)
     | Deref expr -> Deref (sub expr)
     | Addr expr -> Addr (sub expr)
+    | Mut_arg expr -> Mut_arg (sub expr)
     | Offset steps ->
       Offset
         (List.map steps ~f:(fun (step : Syntax.Offset_step.t) ->
@@ -417,6 +419,7 @@ module Expr = struct
     | Index_set (arr, idx, value) -> Index_set (sub arr, sub idx, sub value)
     | Deref expr -> Deref (sub expr)
     | Addr expr -> Addr (sub expr)
+    | Mut_arg expr -> Mut_arg (sub expr)
     | Offset path ->
       let rec steps (expr : Typed.Expr.t) acc =
         match expr.desc with

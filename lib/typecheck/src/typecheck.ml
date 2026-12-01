@@ -860,6 +860,8 @@ and expr_type
   | At_offset (place, offset) ->
     deref_type ?expected ~hint t scope ~at ~loc (`Place_offset (place, offset))
   | Addr place -> address_type t scope ~at ~loc place
+  | Mut_arg _ ->
+    fail (Typecheck_error.create ~loc (Mut_unsupported "[mut] arguments"))
   | Offset steps -> offset_type ?expected t scope ~loc steps
   | Ptr_at (pointer, offset) ->
     let pointer = expr_type t scope ~at ~expr:pointer in

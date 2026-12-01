@@ -149,7 +149,7 @@ module Syntax_at = struct
       Option.iter
         subs
         ~f:(List.iter ~f:(fun (_, e) -> Option.iter e ~f:recurse))
-    | Deref e | Addr e | Quote e -> recurse e
+    | Deref e | Addr e | Mut_arg e | Quote e -> recurse e
     | Offset _ -> ()
     | At_offset (e, offset) ->
       recurse e;
@@ -423,6 +423,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
    | Quote _
    | Deref _
    | Addr _
+   | Mut_arg _
    | Offset_base
    | Offset _
    | At_offset _

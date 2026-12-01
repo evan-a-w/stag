@@ -1141,6 +1141,7 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
        Obj { obj with payload = Ptr cell }
      | _ -> unsupported "addressing a non-cell")
   | Addr _ -> unsupported "an address of a non-variable"
+  | Mut_arg _ -> unsupported "a [mut] argument"
   | Offset_base | Offset _ | At_offset _ -> unsupported "an offset"
   | Fun { args; body; _ } ->
     closure

@@ -275,6 +275,8 @@ module Defs = struct
   and annot =
     { ty : type_expr option [@sexp.option]
     ; mode : Mode_expr.t option [@sexp.option]
+    ; mut_ : bool [@sexp.bool]
+    (** [(mut x : t)]: only of a function's parameter, passed as a place. *)
     }
 
   and binding = Name.t * annot
@@ -339,6 +341,8 @@ module Defs = struct
     | Index_set of expr * expr * expr (** [a.[i] <- v] *)
     | Deref of expr
     | Addr of expr (** [&e], [e] a place. *)
+    | Mut_arg of expr
+    (** [(mut e)], [e] a place: only as an argument, at a [mut] parameter. *)
     | Offset of Offset_step.t list
     (** [(.a.`b)], a path into a record: non-empty. *)
     | At_offset of expr * expr (** [e.@o], [e] a place, [o] an offset. *)
@@ -504,16 +508,17 @@ module Annot = struct
   type t = annot =
     { ty : Type_expr.t option
     ; mode : Mode_expr.t option
+    ; mut_ : bool
     }
 
-  let none = { ty = None; mode = None }
+  let none = { ty = None; mode = None; mut_ = false }
 
   let is_none = function
-    | { ty = None; mode = None } -> true
+    | { ty = None; mode = None; mut_ = false } -> true
     | _ -> false
   ;;
 
-  let map { ty; mode } ~f = { ty = Option.map ty ~f; mode }
+  let map t ~f = { t with ty = Option.map t.ty ~f }
   let sexp_of_t = sexp_of_annot
   let compare = compare_annot
   let equal = equal_annot
@@ -592,6 +597,7 @@ module Expr = struct
     | Index_set of t * t * t
     | Deref of t
     | Addr of t
+    | Mut_arg of t
     | Offset of Offset_step.t list
     | At_offset of t * t
     | Construct of Decl_path.t Located.t * t list
