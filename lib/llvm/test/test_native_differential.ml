@@ -215,7 +215,7 @@ let%expect_test "native differential parity: all tests/*.stag" =
        (core_sexp_conv.stag (Matched (10 1003)))
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
-       (list_literals.stag (Matched (4 86))))))
+       (list_literals.stag (Matched (4 86))) (places.stag (Matched (7 47))))))
     |}]
 ;;
 

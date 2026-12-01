@@ -560,7 +560,9 @@ module Vars = struct
       | Params params ->
         (match Map.find params name with
          | Some (AMode (Fixed { stage; provenance })) ->
-           Ok (Arrow_modes.Side.Fixed { stage; provenance; locality })
+           Ok
+             (Arrow_modes.Side.Fixed
+                { stage; provenance; locality; access = Writable })
          | Some (AMode (Var var)) -> Ok (Var_at { var; locality; why = why () })
          | Some (ATy _ | ARow _) ->
            error ~loc (Type_variable_kind_mismatch name)
@@ -600,7 +602,7 @@ module Vars = struct
     | _, Atoms atoms ->
       if List.exists atoms ~f:(fun atom ->
            match Syntax.Mode_expr.Atom.axis atom with
-           | Locality -> true
+           | Locality | Access -> true
            | Stage | Provenance -> false)
       then error ~loc Locality_in_mode_argument
       else (
@@ -608,7 +610,7 @@ module Vars = struct
         let%map.Result const =
           Mode_atoms.declared
             atoms
-            ~default:{ stage; provenance; locality = Global }
+            ~default:{ stage; provenance; locality = Global; access = Writable }
             ~loc
         in
         Mode_arg.Fixed (Mode_arg.Const.of_mode const))
@@ -636,6 +638,7 @@ module Vars = struct
       | Stage -> T Stage
       | Provenance -> T Provenance
       | Locality -> T Locality
+      | Access -> T Access
     in
     (* [m1] applied after [m2]'s left adjoint, on the left; [m1] of [m2], on the
        right: [Morphism.compose m2 m1] and [compose m1 m2]. *)
@@ -1393,7 +1396,9 @@ let prepare_kind t (decl : Decl.t) =
                  | Nonportable
                  | Static
                  | Gc
-                 | External -> false) ->
+                 | External
+                 | Writable
+                 | Read_only -> false) ->
           Error
             (Typecheck_error.create ~loc:mode.loc Relative_locality_modality)
         | Atoms atoms ->
@@ -2318,6 +2323,96 @@ let field_modality t name ~record =
 
 let layout_of t ty : Var_layout.Layout_of.t =
   layout_of' t ~check:(check t) (`Ty ty)
+;;
+
+let reaches_no_cell t ty =
+  (* A conjunction over what is reachable, keyed by what is known of the
+     arguments: a state seen before adds nothing. *)
+  let seen = Hash_set.Poly.create () in
+  let seen_ids = Int.Hash_set.create () in
+  let rec ty_ params (ty : Type.ty) =
+    match ty with
+    | TVar { id; state = Link target; _ } ->
+      let key = `Link id, Map.to_alist params in
+      Hash_set.mem seen key
+      ||
+      (Hash_set.add seen key;
+       ty_ params target)
+    | _ -> ty_canonical params (Type.canonical_ty ty)
+  and ty_canonical params (ty : Type.ty) =
+    match ty with
+    | TVar { id; state = Generic; _ } when Map.mem params id ->
+      Map.find_exn params id
+    | TVar _ -> false
+    | TArrow _ | TCode _ -> true
+    | TCon (name, [ ATy contents ]) when String.equal name Type.box_name ->
+      ty_ params contents
+    | TCon (name, _) when Type.is_pointer_name name -> false
+    | TCon (name, args) -> nominal name (List.map args ~f:(arg params))
+    | TTuple tys -> List.for_all tys ~f:(ty_ params)
+    | TRecord { id; row } | TVariant { id; row } ->
+      if Map.is_empty params
+      then
+        Hash_set.mem seen_ids id
+        ||
+        (Hash_set.add seen_ids id;
+         row_ params row)
+      else row_ params row
+  and row_ params (row : Type.row) =
+    match Type.canonical_row row with
+    | REmpty -> true
+    | RVar { id; state = Generic; _ } when Map.mem params id ->
+      Map.find_exn params id
+    | RVar _ -> false
+    | RExtend (_, presence, _, entry, rest) ->
+      (match Type.canonical_presence presence with
+       | Absent -> true
+       | Present | PVar _ -> ty_ params entry)
+      && row_ params rest
+  and arg params : Type.arg -> bool = function
+    | ATy entry -> ty_ params entry
+    | ARow entry -> row_ params entry
+    | AMode _ -> true
+  and nominal name args =
+    Hash_set.mem seen (`Nominal (name, args), [])
+    ||
+    match
+      match Hashtbl.find t.types name with
+      | None -> None
+      | Some { checked = Some checked; _ } -> Some checked
+      | Some { decl = { kind = Splice _; _ }; _ } -> None
+      | Some _ -> Result.ok (check t name)
+    with
+    | Some decl ->
+      Hash_set.add seen (`Nominal (name, args), []);
+      let params =
+        List.zip_exn decl.params args
+        |> List.filter_map ~f:(fun (param, holds) ->
+          match param with
+          | ATy (TVar v) -> Some (v.id, holds)
+          | ARow (RVar v) -> Some (v.id, holds)
+          | _ -> None)
+        |> Int.Map.of_alist_exn
+      in
+      (match decl.kind with
+       | Abstract -> false
+       | Alias body -> ty_ params body
+       | Record fields ->
+         List.for_all fields ~f:(fun (field : Signature.Field.t) ->
+           ty_ params field.ty)
+       | Variant constructors ->
+         List.for_all constructors ~f:(fun (ctor : Signature.Constructor.t) ->
+           List.for_all ctor.args ~f:(ty_ params)))
+    | None -> false
+  in
+  ty_ Int.Map.empty ty
+;;
+
+let crosses_access t ty =
+  match layout_of t ty with
+  | Pointer_free -> true
+  | Has_pointers -> reaches_no_cell t ty
+  | Depends _ -> false
 ;;
 
 let create

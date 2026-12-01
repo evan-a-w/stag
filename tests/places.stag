@@ -1,0 +1,96 @@
+(* Places and pointers to them. *)
+
+type point = {x : int; y : int}
+
+let print_point p =
+  print_char '{';
+  print_int p.x;
+  print_string ", ";
+  print_int p.y;
+  print_char '}'
+
+let incr (p : ptr[int]) = p.* <- Int.add p.* 1
+
+let%expect_test "the address of a variable reads and writes it" =
+  let mut n = 1 in
+  let p = &n in
+  incr p;
+  incr &n;
+  print_int n;
+  print_string " ";
+  n <- 10;
+  print_int p.*;
+  print_endline "";
+  [%expect {| 3 10 |}]
+
+let%expect_test "stores through it to a field leave the other fields" =
+  let mut r = {x = 1; y = 2} in
+  let p = &r in
+  p.*.y <- 7;
+  print_point r;
+  r <- {x = 3; y = r.y};
+  print_string " ";
+  print_point p.*;
+  print_endline "";
+  [%expect {| {1, 7} {3, 7} |}]
+
+let%expect_test "a captured and addressed variable shares one cell" =
+  let mut n = 0 in
+  let bump u = n <- Int.add n 1 in
+  let p = &n in
+  bump ();
+  incr p;
+  bump ();
+  print_int n;
+  print_string " ";
+  print_int p.*;
+  print_endline "";
+  [%expect {| 3 3 |}]
+
+let%expect_test "in a loop, each iteration's variable is its own" =
+  let go i acc =
+    match Int.lt i 3 with
+    | false -> acc
+    | true ->
+      let mut v = i in
+      let p = &v in
+      incr p;
+      go (Int.add i 1) (Int.add (Int.mul acc 10) p.*)
+  in
+  print_int (go 0 0);
+  print_endline "";
+  [%expect {| 123 |}]
+
+let%expect_test "pointers to pointers" =
+  let mut a = 1 in
+  let mut b = 2 in
+  let mut p = &a in
+  let pp = &p in
+  incr pp.*;
+  p <- &b;
+  incr pp.*;
+  print_int a;
+  print_string " ";
+  print_int b;
+  print_endline "";
+  [%expect {| 2 3 |}]
+
+let%expect_test "in a region" =
+  let mut n = 5 in
+  (region_ let p = &n in incr p);
+  print_int n;
+  print_endline "";
+  [%expect {| 6 |}]
+
+type segment = {from : point; to_ : point}
+
+let%expect_test "stores through it to a nested field" =
+  let mut s = {from = {x = 1; y = 2}; to_ = {x = 3; y = 4}} in
+  let p = &s in
+  p.*.to_.x <- 9;
+  p.*.from.y <- 8;
+  print_point s.from;
+  print_string " ";
+  print_point s.to_;
+  print_endline "";
+  [%expect {| {1, 8} {9, 4} |}]

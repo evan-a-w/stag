@@ -2000,7 +2000,8 @@ let%expect_test "joins settle through each other, the binding unification \
     (Error
      (Type_mismatch (TArrow (TCon int ()) (TCon string ()))
       (TArrow (TCon int ()) (TCon string ())
-       (res ((stage Nonportable) (provenance Gc) (locality Local))))
+       (res
+        ((stage Nonportable) (provenance Gc) (locality Local) (access Writable))))
       (Modes
        ("Mode mismatch" (var m2) (axis locality) (lower Local) (upper Global)
         (lower_because
@@ -2232,7 +2233,8 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
     (Error
      (Type_mismatch (TArrow (TCon int ()) (TCon string ()))
       (TArrow (TCon int ()) (TCon string ())
-       (res ((stage Nonportable) (provenance Gc) (locality Local))))
+       (res
+        ((stage Nonportable) (provenance Gc) (locality Local) (access Writable))))
       (Modes
        ("Mode exceeds" (axis locality) (lower Local) (upper Global)
         (because "a function is used at a type with other modes")))))
@@ -2241,7 +2243,9 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
       (TCon unknown
        ((ATy
          (TArrow (TCon int ()) (TCon string ())
-          (res ((stage Nonportable) (provenance Gc) (locality Local)))))))
+          (res
+           ((stage Nonportable) (provenance Gc) (locality Local)
+            (access Writable)))))))
       (TCon unknown ((ATy (TArrow (TCon int ()) (TCon string ())))))
       (Unknown_variances unknown
        ("Modes unequal" (axis locality) (first Local) (second Global)
@@ -2252,7 +2256,9 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
       (TCon unknown
        ((ATy
          (TArrow (TCon int ()) (TCon string ())
-          (res ((stage Nonportable) (provenance Gc) (locality Local)))))))
+          (res
+           ((stage Nonportable) (provenance Gc) (locality Local)
+            (access Writable)))))))
       (Unknown_variances unknown
        ("Modes unequal" (axis locality) (first Global) (second Local)
         (because "the function types are unified")))))
@@ -2261,7 +2267,9 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
       (TCon box2
        ((ATy
          (TArrow (TCon int ()) (TCon string ())
-          (res ((stage Nonportable) (provenance Gc) (locality Local)))))))
+          (res
+           ((stage Nonportable) (provenance Gc) (locality Local)
+            (access Writable)))))))
       (TCon box2 ((ATy (TArrow (TCon int ()) (TCon string ())))))
       (Args_length_mismatch 2 1)))
     (Error
@@ -2269,7 +2277,9 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
       (TCon box2
        ((ATy
          (TArrow (TCon int ()) (TCon string ())
-          (res ((stage Nonportable) (provenance Gc) (locality Local)))))))
+          (res
+           ((stage Nonportable) (provenance Gc) (locality Local)
+            (access Writable)))))))
       (Args_length_mismatch 2 1)))
     |}]
 ;;

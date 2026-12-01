@@ -642,6 +642,7 @@ static void stag_ast_unref(stag_ast_t *ast) {
       break;
     case STAG_EXPR_QUOTE:
     case STAG_EXPR_DEREF:
+    case STAG_EXPR_ADDR:
       stag_ast_unref(ast->u.unary);
       break;
     case STAG_EXPR_LET:
@@ -1808,6 +1809,7 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
       out->u.tern.c = inst_expr(ctx, depth, e->u.tern.c);
       break;
     case STAG_EXPR_DEREF:
+    case STAG_EXPR_ADDR:
       out->u.unary = inst_expr(ctx, depth, e->u.unary);
       break;
     case STAG_EXPR_QUOTE:
@@ -2295,6 +2297,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       node->u.tern.c = parse_expr(ctx, depth);
       break;
     case STAG_EXPR_DEREF:
+    case STAG_EXPR_ADDR:
       node->u.unary = parse_expr(ctx, depth);
       break;
     case STAG_EXPR_QUOTE:
@@ -3526,7 +3529,8 @@ static uses_t erase_analyze(erase_ctx_t *ctx, const stag_ast_t *e) {
       break;
     }
     case STAG_EXPR_QUOTE:
-    case STAG_EXPR_DEREF: {
+    case STAG_EXPR_DEREF:
+    case STAG_EXPR_ADDR: {
       uses_t u = erase_analyze(ctx, e->u.unary);
       uses_union_into(&acc, &u);
       uses_free(&u);
@@ -4484,6 +4488,14 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
         return NULL;
       }
       return lift_var1(STAG_LIFT_EXPR_DEREF, lift_ptr(inner));
+    }
+
+    case STAG_EXPR_ADDR: {
+      lift_node_t *inner = erase_expr(ctx, e->u.unary);
+      if (inner == NULL) {
+        return NULL;
+      }
+      return lift_var1(STAG_LIFT_EXPR_ADDR, lift_ptr(inner));
     }
 
     case STAG_EXPR_CONSTRUCT: {

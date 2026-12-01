@@ -54,6 +54,7 @@ type t =
   | Arrow
   | Larrow
   | Star
+  | Amp
   | Dot
   | Dot_star
   | Root (** [.] starting a path from the root scope, as [.M.x] *)

@@ -249,7 +249,7 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
       recurse arr;
       recurse idx;
       recurse value
-    | Deref expr -> recurse expr
+    | Deref expr | Addr expr -> recurse expr
     | Construct (path, args) ->
       decl_path ~add ~kind:Kind.Constructor ~loc:path.loc path.txt;
       List.iter args ~f:recurse

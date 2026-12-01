@@ -5,9 +5,10 @@ type t =
   ; stage : Graph.t
   ; provenance : Graph.t
   ; locality : Graph.t
+  ; access : Graph.t
   }
 
-let nodes t = [ t.stage; t.provenance; t.locality ]
+let nodes t = [ t.stage; t.provenance; t.locality; t.access ]
 let sexp_of_t t = [%sexp (nodes t : Graph.t list)]
 
 let node (type a) t (axis : a Axis.t) =
@@ -15,6 +16,7 @@ let node (type a) t (axis : a Axis.t) =
   | Stage -> t.stage
   | Provenance -> t.provenance
   | Locality -> t.locality
+  | Access -> t.access
 ;;
 
 let index (type a) (axis : a Axis.t) (point : a) =
@@ -24,8 +26,8 @@ let index (type a) (axis : a Axis.t) (point : a) =
 
 let const_is_static = Reason.create "const implies static"
 
-let of_nodes ~id ~stage ~provenance ~locality =
-  let t = { id; stage; provenance; locality } in
+let of_nodes ~id ~stage ~provenance ~locality ~access =
+  let t = { id; stage; provenance; locality; access } in
   Graph.atomically (fun () ->
     Graph.add_edge t.provenance Morphism.const_is_static t.stage const_is_static)
   |> Mode_error.ok_exn;
@@ -39,6 +41,7 @@ let create ids ~rank =
     ~stage:(Graph.create ~var_id:id (T Stage) ~rank)
     ~provenance:(Graph.create ~var_id:id (T Provenance) ~rank)
     ~locality:(Graph.create ~var_id:id (T Locality) ~rank)
+    ~access:(Graph.create ~var_id:id (T Access) ~rank)
 ;;
 
 let id t = t.id
@@ -52,6 +55,7 @@ let get t =
     { stage = point Stage f
     ; provenance = point Provenance f
     ; locality = point Locality f
+    ; access = point Access f
     }
 ;;
 
@@ -82,6 +86,7 @@ let crosses (type a) (crossing : Crossing.t) (axis : a Axis.t) =
   | Stage -> crossing.stage
   | Provenance -> crossing.provenance
   | Locality -> crossing.locality
+  | Access -> crossing.access
 ;;
 
 (* What [crossed] (a value that crosses) and [full] (one that doesn't) add, with
@@ -101,7 +106,7 @@ let submode_axis (type a) ~crossing ~locality t1 t2 (axis : a Axis.t) reason =
     | Locality ->
       Option.map (Locality_map.morphism locality) ~f:(fun morphism ->
         t1.locality, morphism, t2.locality)
-    | Stage | Provenance ->
+    | Stage | Provenance | Access ->
       Some (node t1 axis, Morphism.identity (T axis), node t2 axis)
   in
   with_crossing
@@ -110,7 +115,7 @@ let submode_axis (type a) ~crossing ~locality t1 t2 (axis : a Axis.t) reason =
     ~crossed:(fun () ->
       match axis with
       | Stage -> Graph.add_edge t1.stage Morphism.cross_portable t2.stage reason
-      | Provenance | Locality -> Ok ())
+      | Provenance | Locality | Access -> Ok ())
     ~full:(fun () ->
       match full with
       | None -> Ok ()
@@ -188,7 +193,7 @@ let at_most' (type a) ~crossing t (axis : a Axis.t) (point : a) reason =
           t.stage
           (Morphism.right Morphism.cross_portable point)
           reason
-      | Provenance | Locality -> Ok ())
+      | Provenance | Locality | Access -> Ok ())
     ~full:(fun () -> Graph.at_most (node t axis) point reason)
     ~guard:(fun layout ->
       Graph.Layout.guard_upper (node t axis) point ~guards:[ layout ] reason)
@@ -236,7 +241,7 @@ let create_generic ids =
   let node =
     Graph.create_generic
       ~var_id:id
-      [ T Stage; T Provenance; T Locality ]
+      [ T Stage; T Provenance; T Locality; T Access ]
       ~edges:(fun node ->
         [ ( node (T Provenance)
           , Morphism.const_is_static
@@ -248,6 +253,7 @@ let create_generic ids =
   ; stage = node (T Stage)
   ; provenance = node (T Provenance)
   ; locality = node (T Locality)
+  ; access = node (T Access)
   }
 ;;
 
@@ -275,7 +281,8 @@ module Instance = struct
         let stage = instantiate var.stage in
         let provenance = instantiate var.provenance in
         let locality = instantiate var.locality in
-        let copy = { id; stage; provenance; locality } in
+        let access = instantiate var.access in
+        let copy = { id; stage; provenance; locality; access } in
         Undo.atomically_exn (fun () ->
           Hashtbl.set t.vars ~key:var.id ~data:copy;
           Undo.record (fun () -> Hashtbl.remove t.vars var.id));

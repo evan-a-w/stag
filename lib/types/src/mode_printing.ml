@@ -82,6 +82,7 @@ type t =
   ; counts : int Int.Table.t
   ; results : Int.Hash_set.t
   ; on_arrows : Int.Hash_set.t
+  ; access_read : Int.Hash_set.t
   ; rep : int Int.Table.t
   ; atoms : (Mode.Axis.Any.t * int) list Int.Table.t
   ; names : string Int.Table.t
@@ -96,6 +97,7 @@ let create () =
   ; counts = Int.Table.create ()
   ; results = Int.Hash_set.create ()
   ; on_arrows = Int.Hash_set.create ()
+  ; access_read = Int.Hash_set.create ()
   ; rep = Int.Table.create ()
   ; atoms = Int.Table.create ()
   ; names = Int.Table.create ()
@@ -105,9 +107,10 @@ let create () =
   }
 ;;
 
-let count t var ~(side : [ `Arg | `Res | `Res_at | `Mode_arg ]) =
+let count t var ~(side : [ `Arg | `Res | `Res_at | `Mode_arg ]) ~reads_access =
   let id = Mode.Var.id var in
   Hashtbl.set t.vars ~key:id ~data:var;
+  if reads_access then Hash_set.add t.access_read id;
   (match side with
    | `Arg -> Hash_set.add t.on_arrows id
    | `Res ->
@@ -244,12 +247,13 @@ let guarded t closure ~ids ~axes ~is_node =
    on every axis), prints as the atoms of its fixed axes.
 
    A mode argument reads only stage and provenance, so a variable only of mode
-   arguments has a locality no position reads: its node is eliminated, the
-   closure composing the relations through it, and neither bounded nor related
-   on its own. Equal on stage and provenance to a variable whose locality is
-   read, it is printed as that one. Plain relations still relate it as read
-   back, so it is a hidden node of the reduction, and they are kept only where
-   the localities they relate through it are related. *)
+   arguments has a locality and access no position reads: their nodes are
+   eliminated, the closure composing the relations through them, and neither
+   bounded nor related on their own. Equal on stage and provenance to a variable
+   whose locality and access are read, it is printed as that one. Plain
+   relations still relate it as read back, so they are hidden nodes of the
+   reduction, and they are kept only where the localities and accesses they
+   relate through it are related. *)
 let settle t =
   let ids =
     Hashtbl.keys t.vars
@@ -265,13 +269,15 @@ let settle t =
              (Hash_set.mem t.results id)
              ({ Mode_node.var = id; axis = T Stage }, portable)))
   in
+  let hideable = [ Mode.Axis.Any.T Locality; T Access ] in
   let live var (Mode.Axis.Any.T axis) =
     match axis with
     | Locality -> Hash_set.mem t.on_arrows var
+    | Access -> Hash_set.mem t.access_read var
     | Stage | Provenance -> true
   in
   let axes var = List.filter Mode.Axis.Any.all ~f:(live var) in
-  let unread var = not (live var (T Locality)) in
+  let hidden var = List.filter hideable ~f:(Fn.non (live var)) in
   (* Candidates to be equal share their bounds, so are found by them. *)
   let signature var =
     List.fold
@@ -285,8 +291,8 @@ let settle t =
   in
   let equal a b =
     List.for_all (axes a) ~f:(fun axis ->
-      (not (live b axis))
-      ||
+      live b axis
+      &&
       let node var = { Mode_node.var; axis } in
       Mode_closure.lower closure (node a) = Mode_closure.lower closure (node b)
       && Mode_closure.upper closure (node a)
@@ -299,10 +305,11 @@ let settle t =
   let reps = Queue.create () in
   let members = Int.Table.create () in
   (* A class's representative reads every axis a member does: the variables
-     whose locality is read are grouped first, and one whose locality isn't
-     joins any class equal on the axes it reads. *)
-  let read, unread_ids = List.partition_tf ids ~f:(Fn.non unread) in
-  List.iter (read @ unread_ids) ~f:(fun id ->
+     reading more axes are grouped first, and one joins only a class reading
+     every axis it does. *)
+  List.stable_sort ids ~compare:(fun a b ->
+    Int.compare (List.length (hidden a)) (List.length (hidden b)))
+  |> List.iter ~f:(fun id ->
     let key = signature id in
     let candidates = Hashtbl.find_multi classes key in
     let rep =
@@ -330,7 +337,7 @@ let settle t =
     match axis with
     | T Stage when List.exists (members var) ~f:(Hash_set.mem t.results) ->
       portable
-    | T (Stage | Provenance | Locality) -> 0
+    | T (Stage | Provenance | Locality | Access) -> 0
   in
   (* Every variable's [const] is [static]. *)
   let implicit =
@@ -357,38 +364,38 @@ let settle t =
       [%compare: int * int] (order a, order b) (order a', order b'))
     |> List.filter ~f:(fun (a, b) -> plain_valid a b)
   in
-  (* Read back, a pair relates the localities no position reads too, and so the
-     localities at either end of a path of pairs through them: kept only where
-     the closure has that. *)
-  let through_unread = Queue.create () in
-  let ends start ~step =
+  (* Read back, a pair relates the axes no position reads too, and so on each
+     such axis the variables at either end of a path of pairs through those not
+     reading it: kept only where the closure has that. *)
+  let kept = Queue.create () in
+  let ends axis start ~step =
+    let unread var = not (live var axis) in
     let seen = Int.Hash_set.create () in
     let rec go var =
       if not (Hash_set.mem seen var)
       then (
         Hash_set.add seen var;
         if unread var
-        then
-          Queue.iter through_unread ~f:(fun pair ->
-            Option.iter (step pair var) ~f:go))
+        then Queue.iter kept ~f:(fun pair -> Option.iter (step pair var) ~f:go))
     in
     go start;
     Hash_set.filter seen ~f:(Fn.non unread) |> Hash_set.to_list
   in
   let plain_pairs =
     List.filter plain_pairs ~f:(fun (a, b) ->
-      (not (unread a || unread b))
-      ||
-      let lows =
-        ends a ~step:(fun (lo, hi) var -> Option.some_if (hi = var) lo)
-      in
-      let highs =
-        ends b ~step:(fun (lo, hi) var -> Option.some_if (lo = var) hi)
-      in
-      List.for_all lows ~f:(fun lo ->
-        List.for_all highs ~f:(fun hi -> holds closure lo hi (T Locality)))
+      List.for_all hideable ~f:(fun axis ->
+        (live a axis && live b axis)
+        ||
+        let lows =
+          ends axis a ~step:(fun (lo, hi) var -> Option.some_if (hi = var) lo)
+        in
+        let highs =
+          ends axis b ~step:(fun (lo, hi) var -> Option.some_if (lo = var) hi)
+        in
+        List.for_all lows ~f:(fun lo ->
+          List.for_all highs ~f:(fun hi -> holds closure lo hi axis)))
       &&
-      (Queue.enqueue through_unread (a, b);
+      (Queue.enqueue kept (a, b);
        true))
   in
   let plain_set = Int.Table.create () in
@@ -415,8 +422,8 @@ let settle t =
       closure
       ~nodes
       ~hidden:
-        (List.filter_map reps ~f:(fun var ->
-           Option.some_if (unread var) { Mode_node.var; axis = T Locality }))
+        (List.concat_map reps ~f:(fun var ->
+           List.map (hidden var) ~f:(fun axis -> { Mode_node.var; axis })))
       ~base_lower
       ~implicit
       (List.rev_map

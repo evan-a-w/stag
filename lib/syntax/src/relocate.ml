@@ -330,6 +330,9 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
   | Deref e, Deref e' ->
     let+ e = expr e e' in
     Expr.Deref e
+  | Addr e, Addr e' ->
+    let+ e = expr e e' in
+    Expr.Addr e
   | Construct (p, es), Construct (p', es') ->
     let* p = decl_path p p' in
     let+ es = list expr es es' in
@@ -422,6 +425,7 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Index _
       | Index_set _
       | Deref _
+      | Addr _
       | Construct _
       | Record _
       | Field _

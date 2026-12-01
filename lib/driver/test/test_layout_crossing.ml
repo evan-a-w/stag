@@ -53,12 +53,12 @@ let%expect_test "instances at a pointer-free type cross everywhere" =
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val mk : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     val get : box['a] @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val put : 'a @ 'm0 -> (('a -> unit) @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc and gc <= 'm1
+    val put : 'a @ 'm0 -> (('a -> unit) @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc writable and gc <= 'm1
     val pair : 'a * 'a @ 'm0 -> 'a * 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val g_ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val g_mk : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     val g_get : box['a] @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val g_put : 'a @ 'm0 -> (('a -> unit) @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc and gc <= 'm1
+    val g_put : 'a @ 'm0 -> (('a -> unit) @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc writable and gc <= 'm1
     val g_pair : 'a * 'a @ 'm0 -> 'a * 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val use_ident : int @ 'm0 -> int @ _ with local <= 'm0
     val use_mk : int @ 'm0 -> int @ _ with local <= 'm0
@@ -185,7 +185,7 @@ let keep : 'a @ 'm -> 'a @ global = fun x -> x
     val local_int : int @ 'm0 -> int @ _ with local <= 'm0
     let keep_copy : 'a @ _ -> 'a with 'a : pointer_free = keep
     This type has pointers, because its type turned out to be string, which has pointers (at t.stag:3:13-16), but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:2:11-56)
-    val keep : 'a @ 'm0 -> 'a with 'm0 <= global gc
+    val keep : 'a @ 'm0 -> 'a with 'm0 <= global gc writable
     |}]
 ;;
 
@@ -363,7 +363,7 @@ let g (x @ local) = p.* <- x
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val p : ptr['_a]
-    val g : '_a @ 'm0 -> unit @ _ with local <= 'm0 and 'm0 <= global unless pointer_free('_a)
+    val g : '_a @ 'm0 -> unit @ _ with local <= 'm0 and 'm0 <= global unless pointer_free('_a) and 'm0 <= writable unless pointer_free('_a)
     |}];
   round_trip
     {|
@@ -376,8 +376,8 @@ let f2 = f 1
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val r : '_a
-    val f : 'a @ 'm0 -> ('_b @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and local <= 'm2 and gc <= 'm1 and 'm2 <= global unless pointer_free('_b)
-    val f2 : '_a @ '_m0 -> unit @ '_m1 with local <= '_m0 and '_m0 <= global unless pointer_free('_a)
+    val f : 'a @ 'm0 -> ('_b @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and local <= 'm2 and gc <= 'm1 and 'm2 <= global unless pointer_free('_b) and 'm2 <= writable unless pointer_free('_b)
+    val f2 : '_a @ '_m0 -> unit @ '_m1 with local <= '_m0 and '_m0 <= global unless pointer_free('_a) and '_m0 <= writable unless pointer_free('_a)
     |}];
   (* Once the layout has pointers, the constraint is added. *)
   round_trip
@@ -391,7 +391,7 @@ let s = p.* <- "s"
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val p : ptr[string]
-    val g : string @ 'm0 -> unit @ _ with 'm0 <= global gc
+    val g : string @ 'm0 -> unit @ _ with 'm0 <= global gc writable
     val s : unit
     |}];
   (* A scheme keeps its guarded constraints, its instances adding them once the
@@ -408,9 +408,9 @@ let f3 = f 1
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val r : string
-    val f : 'a @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= global and gc <= 'm1
+    val f : 'a @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= global writable and gc <= 'm1
     val s : string
-    val f3 : string @ '_m0 -> unit @ '_m1 with '_m0 <= global
+    val f3 : string @ '_m0 -> unit @ '_m1 with '_m0 <= global writable
     |}]
 ;;
 

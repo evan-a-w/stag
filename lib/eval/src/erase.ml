@@ -381,6 +381,9 @@ let expr_or_error (expr : Typed.Expr.t) =
     | Deref e ->
       let%bind e = go names e in
       node (Deref e)
+    | Addr e ->
+      let%bind e = go names e in
+      node (Addr e)
     | Construct (c, es) ->
       let%bind es = all es in
       node (Construct (located loc (resolved c.name), es))

@@ -340,6 +340,7 @@ module Expr : sig
       | Index of 'e * 'e
       | Index_set of 'e * 'e * 'e
       | Deref of 'e
+      | Addr of 'e (** [&e], [e] a place: a [let mut] variable. *)
       | Construct of Constructor_ref.t * 'e list
       | Record of
           { record : Record_type.t

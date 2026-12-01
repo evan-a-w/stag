@@ -217,6 +217,7 @@ let level (e : Expr.t) : Level.t =
   | _ when is_construct e -> Construct
   | App _ -> App
   | Splice _ -> Splice
+  | Addr _ -> Splice
   | Type _ -> Construct
   | Deref _ | Index _ | Field _ | Poly_field _ | Poly_restrict _ -> Postfix
   | Lit _
@@ -793,6 +794,7 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     ^^ hardline
     ^^ text "end >."
   | Deref pointer -> postfix roots pointer ^^ text ".*"
+  | Addr place -> text "&" ^^ postfix roots place
   | Index (arr, idx) ->
     postfix roots arr ^^ text ".[" ^^ flat roots idx ^^ text "]"
   | Field (record, p) ->

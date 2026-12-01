@@ -333,7 +333,7 @@ let mode_expr t : Mode_expr.t =
                "a locality comes before the mode variable, as in `%s %s`"
                name
                (Mode_expr.var_to_string var)
-           | (Stage | Provenance), _ ->
+           | (Stage | Provenance | Access), _ ->
              sprintf
                "the mode variable `%s` already gives the %s"
                (Mode_expr.var_to_string var)
@@ -1015,6 +1015,7 @@ let expr_since t start (desc : Expr.desc) : Expr.t = since t start desc
 let starts_atom : Token.t -> bool = function
   | Int _
   | Star
+  | Amp
   | Char _
   | String _
   | Lident _
@@ -1471,6 +1472,11 @@ and attributes ?(in_argument = false) t (e : Expr.t) : Expr.t =
 
 and splice t : Expr.t =
   match peek t with
+  | Amp ->
+    let start = loc t in
+    advance t;
+    let place = postfix t in
+    expr_since t start (Addr place)
   | Star ->
     let start = loc t in
     advance t;

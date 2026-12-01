@@ -451,6 +451,7 @@ and token_or_skip (t : State.t) : Located.t =
        | '|', Some ']' -> simple 2 Bar_rbracket
        | '|', _ -> simple 1 Bar
        | '*', _ -> simple 1 Star
+       | '&', _ -> simple 1 Amp
        | '\\', _ -> simple 1 Backslash
        | '-', Some '>' -> simple 2 Arrow
        | '>', Some '.' -> simple 2 Quote_close

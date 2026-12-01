@@ -45,9 +45,14 @@ let%expect_test "axes are chains" =
 ;;
 
 let%expect_test "constant modes are ordered axis by axis" =
-  let a : Const.t = { stage = Const; provenance = Gc; locality = Local }
+  let a : Const.t =
+    { stage = Const; provenance = Gc; locality = Local; access = Read_only }
   and b : Const.t =
-    { stage = Portable; provenance = Static; locality = Global }
+    { stage = Portable
+    ; provenance = Static
+    ; locality = Global
+    ; access = Writable
+    }
   in
   print_s
     [%message
@@ -63,11 +68,16 @@ let%expect_test "constant modes are ordered axis by axis" =
         ~locality_of_a:(Const.get a Locality : Locality.t)];
   [%expect
     {|
-    ((min ((stage Const) (provenance Static) (locality Global)))
-     (max ((stage Nonportable) (provenance External) (locality Local)))
+    ((min
+      ((stage Const) (provenance Static) (locality Global) (access Writable)))
+     (max
+      ((stage Nonportable) (provenance External) (locality Local)
+       (access Read_only)))
      (a_le_b false) (b_le_a false) (a_le_join true) (meet_le_b true)
-     (join ((stage Portable) (provenance Gc) (locality Local)))
-     (meet ((stage Const) (provenance Static) (locality Global)))
+     (join
+      ((stage Portable) (provenance Gc) (locality Local) (access Read_only)))
+     (meet
+      ((stage Const) (provenance Static) (locality Global) (access Writable)))
      (locality_of_a Local))
     |}]
 ;;

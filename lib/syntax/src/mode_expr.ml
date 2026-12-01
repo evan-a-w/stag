@@ -5,18 +5,21 @@ module Axis = struct
     | Stage
     | Provenance
     | Locality
+    | Access
   [@@deriving sexp_of, compare, equal]
 
   let to_string = function
     | Stage -> "stage"
     | Provenance -> "provenance"
     | Locality -> "locality"
+    | Access -> "access"
   ;;
 
   let of_string = function
     | "stage" -> Some Stage
     | "provenance" -> Some Provenance
     | "locality" -> Some Locality
+    | "access" -> Some Access
     | _ -> None
   ;;
 end
@@ -32,12 +35,15 @@ module Atom = struct
     | Global
     | Regional
     | Local
+    | Writable
+    | Read_only
   [@@deriving sexp, compare, equal, enumerate]
 
   let axis : t -> Axis.t = function
     | Const | Portable | Nonportable -> Stage
     | Static | Gc | External -> Provenance
     | Global | Regional | Local -> Locality
+    | Writable | Read_only -> Access
   ;;
 
   let to_string t = String.lowercase (Sexp.to_string (sexp_of_t t))

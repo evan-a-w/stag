@@ -894,6 +894,7 @@ and expr_type
             ~loc
        then node (Deref pointer) pointee
        else node (Error [ pointer ]) Type.error)
+  | Addr place -> address_type t scope ~at ~loc place
   | Store (target, value) ->
     let rec under_deref (expr : Source.Expr.t) =
       match Source.Expr.view expr with
@@ -1589,6 +1590,67 @@ and let_mut_type
     ~made:{ Typed.Expr.Made.none with made }
     (Let_mut { ident; annot; mode = held_annot; body; in_ })
     in_.ty
+
+(* [&place]: of a [let mut] variable bound in the same quote, a pointer to its
+   cell. *)
+and address_type t (scope : Scope.t) ~at ~loc place =
+  let not_addressable ?(children = []) why =
+    expr_fail
+      scope
+      ~loc
+      ~children
+      (Typecheck_error.create ~loc (Not_addressable why))
+  in
+  let entry : (string * Env.Entry.t) option =
+    match Source.Expr.view place with
+    | Var (Path (Path path, _)) ->
+      (match (path :> string list) with
+       | [ name ] ->
+         (match Env.lookup scope.locals name ~level:scope.level with
+          | Bound entry -> Some (name, entry)
+          | Forgotten | Unbound -> None)
+       | _ -> None)
+    | Var (Ref (Bound (Local ident as binder))) ->
+      Option.map
+        (Env.find_binder scope.locals binder ~name:ident.name)
+        ~f:(fun entry -> ident.name, entry)
+    | _ -> None
+  in
+  match entry with
+  | None ->
+    not_addressable
+      ~children:[ discarded t scope place ]
+      (match Source.Expr.view place with
+       | Var _ ->
+         "only a local [let mut] variable's address can be taken, not a \
+          toplevel's"
+       | _ -> "only a [let mut] variable's address can be taken, as [&x]")
+  | Some (_, { held = None; _ }) ->
+    not_addressable "the variable is not mutable: bind it with [let mut]"
+  | Some (_, { binder = Toplevel _; _ }) ->
+    not_addressable "a toplevel's address can't be taken"
+  | Some (name, ({ binder = Local _ as binder; held = Some held; _ } as entry))
+    ->
+    if List.exists (Env.Entry.crossed entry ~locks:scope.locks) ~f:(fun lock ->
+         match lock.kind with
+         | Quote _ | Splice -> true
+         | Closure _ | Exclave | Region -> false)
+    then not_addressable "the variable is bound at another stage"
+    else (
+      let ty = Uses.instantiate_entry t scope entry ~loc in
+      let ptr_ty = Type.ptr ~held:(Var (held :> Mode.Var.t)) ty in
+      Mode_rules.address
+        (Scope.modes scope)
+        at
+        entry
+        ~locks:scope.locks
+        ~ty:ptr_ty
+        ~name
+        ~loc;
+      let var =
+        expr_node ~loc:(Source.Expr.loc place) (Var (Bound binder)) ty
+      in
+      expr_node ~loc (Addr var) ptr_ty)
 
 and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   =
@@ -2810,6 +2872,7 @@ module Checked = struct
     ; program : Typed.Program.t
     ; expansions : Expansion.t list
     ; references : (Loc.t * Name_reference.t) list option
+    ; crosses_access : Type.ty -> bool
     ; warnings : Typecheck_error.t list
     }
 end
@@ -3683,6 +3746,7 @@ let check_module t (program_env : Program_env.t) module_
     ; program
     ; expansions = expansions module_
     ; references = Type_env.references program_env.type_env
+    ; crosses_access = Type_env.crosses_access program_env.type_env
     ; warnings = sorted_errors (Program_env.warnings program_env) ~root:module_
     }
   in

@@ -370,12 +370,14 @@ module Printer : sig
       a constant is written by its atoms other than the default, as both
       declarations and annotations read an unwritten mode back. [declaration]
       prints the body of a type's declaration, whose mode variables are its
-      parameters. *)
+      parameters. With [modes], the access of an arrow side whose type
+      [crosses_access] (by default none) is unobservable, so left unprinted. *)
   val create
     :  ?type_name:(string -> string)
     -> ?modes:bool
     -> ?name_mode_args:bool
     -> ?declaration:bool
+    -> ?crosses_access:(ty -> bool)
     -> unit
     -> t
 

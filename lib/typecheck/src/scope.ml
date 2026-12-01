@@ -111,11 +111,14 @@ let enter_closure ids t mode =
 
 (* Plain data may be used at any locality and provenance, and at a stage up to
    [portable]: a copy of it is as good. Of a type not yet known, until it is
-   found to have pointers. *)
+   found to have pointers. What reaches no cell may be used at any access. *)
 let mode_crossing t ty =
   match Type_env.layout_of t.program.type_env ty with
   | Pointer_free -> Mode.Crossing.immediate
-  | Has_pointers -> Mode.Crossing.none
+  | Has_pointers ->
+    if Type_env.reaches_no_cell t.program.type_env ty
+    then { Mode.Crossing.none with access = Always }
+    else Mode.Crossing.none
   | Depends [ layout ] -> Mode.Crossing.while_pointer_free layout
   | Depends layouts ->
     Mode.Crossing.while_pointer_free

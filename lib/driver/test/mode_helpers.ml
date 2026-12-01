@@ -14,7 +14,11 @@ let typecheck_source source =
 let typecheck source =
   let prelude = program ~prelude:true "" in
   match typecheck_source source with
-  | Ok checked -> Ok (List.drop checked.signature (List.length prelude))
+  | Ok checked ->
+    Ok
+      { checked with
+        signature = List.drop checked.signature (List.length prelude)
+      }
   | Error { errors; partial = _ } -> Error errors
 ;;
 
@@ -30,9 +34,14 @@ let located_errors source =
          error.loc, Typecheck_error.message error))
 ;;
 
-let signature source =
-  Result.map (checked source) ~f:(Signature.to_string_hum ~modes:true)
+let signature_string (checked : Typecheck.Checked.t) =
+  Signature.to_string_hum
+    ~modes:true
+    ~crosses_access:checked.crosses_access
+    checked.signature
 ;;
+
+let signature source = Result.map (checked source) ~f:signature_string
 
 let placement_lines (checked : Typecheck.Checked.t) =
   let placement = function
@@ -98,7 +107,9 @@ let placements source =
     Error (List.map errors ~f:Typecheck_error.message)
   | Ok checked ->
     Ok
-      ( List.drop checked.signature (List.length prelude)
+      ( { checked with
+          signature = List.drop checked.signature (List.length prelude)
+        }
       , placement_lines checked )
 ;;
 
@@ -118,8 +129,8 @@ let allocations_despite_errors source =
 let allocations source =
   match placements source with
   | Error errors -> List.iter errors ~f:print_endline
-  | Ok (signature, lines) ->
-    print_string (Signature.to_string_hum ~modes:true signature);
+  | Ok (checked, lines) ->
+    print_string (signature_string checked);
     List.iter lines ~f:(fun (loc, line) ->
       printf "%s %s\n" (Loc.to_string loc) line)
 ;;
@@ -131,12 +142,15 @@ module Positions = struct
     { side : Arrow_modes.Side.t
     ; result : bool
     ; mode_arg : bool
+    ; crosses_access : bool
     }
 
-  let of_ty ty =
+  let of_ty ty ~crosses_access =
     let positions = Queue.create () in
-    let add side ~result ~mode_arg =
-      Queue.enqueue positions { side; result; mode_arg }
+    let add ?(ty = Type.TTuple []) side ~result ~mode_arg =
+      Queue.enqueue
+        positions
+        { side; result; mode_arg; crosses_access = crosses_access ty }
     in
     let rec ty_ (ty : Type.ty) ~seen =
       match Type.canonical_ty ty with
@@ -147,15 +161,15 @@ module Positions = struct
           | AMode (Fixed { stage; provenance }) ->
             (* Its locality is unread. *)
             add
-              (Fixed { stage; provenance; locality = Global })
+              (Fixed { stage; provenance; locality = Global; access = Writable })
               ~result:false
               ~mode_arg:true
           | AMode (Var var) -> add (Var var) ~result:false ~mode_arg:true)
       | TArrow (ty1, ty2, modes) ->
         ty_ ty1 ~seen;
-        add modes.arg ~result:false ~mode_arg:false;
+        add modes.arg ~ty:ty1 ~result:false ~mode_arg:false;
         ty_ ty2 ~seen;
-        add modes.res ~result:true ~mode_arg:false
+        add modes.res ~ty:ty2 ~result:true ~mode_arg:false
       | TTuple tys -> List.iter tys ~f:(ty_ ~seen)
       | TCode { inner; context } ->
         ty_ inner ~seen;
@@ -180,14 +194,16 @@ end
 
 (* What the modes' constraints imply of the positions, as a [with] clause reads
    back: each axis's bounds, and how far raising one raises the others, with
-   results at least [portable]. A mode argument's locality is never compared: a
-   variable's is where it is an arrow's. A weak variable is compared as it is at
-   the end of the program. *)
+   results at least [portable]. A mode argument's locality and access are never
+   compared (a variable's are where it is an arrow's), nor the access of a side
+   whose type crosses it, which no use observes. A weak variable is compared as
+   it is at the end of the program. *)
 let projection positions =
   let open Positions in
   let dead (p : position) (Mode.Axis.Any.T axis) =
     match axis with
     | Locality -> p.mode_arg
+    | Access -> p.mode_arg || p.crosses_access
     | Stage | Provenance -> false
   in
   let on (side : Arrow_modes.Side.t) (Mode.Axis.Any.T axis)
@@ -267,14 +283,16 @@ let round_trip_diverge =
   "let round_trip_diverge (u : unit) = round_trip_diverge u"
 ;;
 
-let find_scheme items name =
-  List.find_map items ~f:(function
+let find_scheme (checked : Typecheck.Checked.t) name =
+  List.find_map checked.signature ~f:(function
     | Signature.Item.Value { name = name'; scheme; _ }
-      when String.equal name name' -> Some scheme
+      when String.equal name name' -> Some (scheme, checked.crosses_access)
     | _ -> None)
 ;;
 
-let project scheme = Result.bind (Positions.of_ty scheme) ~f:projection
+let project (scheme, crosses_access) =
+  Result.bind (Positions.of_ty scheme ~crosses_access) ~f:projection
+;;
 
 let compare_schemes original copy ~name ~printed ~show ~context =
   match project original with
@@ -537,7 +555,7 @@ let round_trip_weak source ~name ~ty ~show =
       with
       | Error _, Error _ -> ()
       | Ok instantiated, Ok alone ->
-        let find items name = Option.value_exn (find_scheme items name) in
+        let find checked name = Option.value_exn (find_scheme checked name) in
         compare_schemes
           (find instantiated name)
           (find alone (name ^ "_alone"))
@@ -558,8 +576,8 @@ let round_trip_weak source ~name ~ty ~show =
 let round_trip source ~show =
   match checked source with
   | Error errors -> List.iter errors ~f:print_endline
-  | Ok items ->
-    let printed = Signature.to_string_hum ~modes:true items in
+  | Ok original ->
+    let printed = signature_string original in
     let annotated =
       String.split_lines printed
       |> List.filter_map ~f:(fun line ->

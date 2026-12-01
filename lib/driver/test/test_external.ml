@@ -14,6 +14,7 @@ let modes ?(const_toplevels = false) source =
     print_string
       (Signature.to_string_hum
          ~modes:true
+         ~crosses_access:checked.crosses_access
          (List.drop checked.signature (List.length prelude)))
   | Error { errors; partial = _ } ->
     List.iter errors ~f:(fun error ->
@@ -664,7 +665,7 @@ external r : int -> C.int8 = "r"
   [%expect
     {|
     val strlen : string @ local -> int @ portable
-    val f : string @ 'm0 -> int @ _ with local <= 'm0 and 'm0 <= gc
+    val f : string @ 'm0 -> int @ _ with local <= 'm0 and 'm0 <= gc writable
     val r : int -> int
     |}];
   modes {|external c : C.int -> string = "c"|};

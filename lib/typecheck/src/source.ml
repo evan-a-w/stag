@@ -207,6 +207,7 @@ module Expr = struct
       | Index of t * t
       | Index_set of t * t * t
       | Deref of t
+      | Addr of t
       | Construct of Constructor.t * t list
       | Record of (Field.t * t) list
       | Field of t * Field.t
@@ -301,6 +302,7 @@ module Expr = struct
     | Index (arr, idx) -> Index (sub arr, sub idx)
     | Index_set (arr, idx, value) -> Index_set (sub arr, sub idx, sub value)
     | Deref expr -> Deref (sub expr)
+    | Addr expr -> Addr (sub expr)
     | Construct (path, exprs) -> Construct (Path path, subs exprs)
     | Record fields' ->
       Record
@@ -398,6 +400,7 @@ module Expr = struct
     | Index (arr, idx) -> Index (sub arr, sub idx)
     | Index_set (arr, idx, value) -> Index_set (sub arr, sub idx, sub value)
     | Deref expr -> Deref (sub expr)
+    | Addr expr -> Addr (sub expr)
     | Construct (constructor, exprs) -> Construct (Ref constructor, subs exprs)
     | Record { fields = fields'; record = _ } ->
       Record

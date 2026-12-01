@@ -144,6 +144,7 @@ module Expr : sig
       | Index of t * t
       | Index_set of t * t * t
       | Deref of t
+      | Addr of t
       | Construct of Constructor.t * t list
       | Record of (Field.t * t) list
       | Field of t * Field.t

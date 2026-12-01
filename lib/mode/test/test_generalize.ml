@@ -31,13 +31,15 @@ let%expect_test "constraints through internal variables are kept, instances \
      (m0.provenance Static..Gc
       (generic (m0.provenance <= m2.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
-     (m0.locality Global..Local (generic (m0.locality <= m2.locality))))
+     (m0.locality Global..Local (generic (m0.locality <= m2.locality)))
+     (m0.access Writable..Read_only (generic (m0.access <= m2.access))))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global..Local))
+     (m1.locality Global..Local) (m1.access Writable..Read_only))
     ((m2.stage Const..Nonportable (generic))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
-     (m2.locality Global..Local (generic)))
+     (m2.locality Global..Local (generic))
+     (m2.access Writable..Read_only (generic)))
     |}];
   let instance () =
     let instance = Var.Instance.create ids ~rank:0 in
@@ -50,38 +52,40 @@ let%expect_test "constraints through internal variables are kept, instances \
   [%expect
     {|
     ((m3.stage Const..Nonportable) (m3.provenance Static..Gc)
-     (m3.locality Global..Local))
+     (m3.locality Global..Local) (m3.access Writable..Read_only))
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Global..Local))
+     (m4.locality Global..Local) (m4.access Writable..Read_only))
     ((m5.stage Const..Nonportable) (m5.provenance Static..Gc)
-     (m5.locality Global..Local))
+     (m5.locality Global..Local) (m5.access Writable..Read_only))
     ((m6.stage Const..Nonportable) (m6.provenance Static..External)
-     (m6.locality Global..Local))
+     (m6.locality Global..Local) (m6.access Writable..Read_only))
     |}];
   ok (Var.at_least x1 Locality Local (reason "local argument"));
   ok (Var.at_most result2 Stage Portable (reason "result in a quote"));
   show [ x1; result1; x2; result2; x; y; result ];
   [%expect
     {|
-    ((m3.stage Const..Nonportable) (m3.provenance Static..Gc)
-     (m3.locality Local))
+    ((m3.stage Const..Nonportable) (m3.provenance Static..Gc) (m3.locality Local)
+     (m3.access Writable..Read_only))
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Local))
+     (m4.locality Local) (m4.access Writable..Read_only))
     ((m5.stage Const..Portable) (m5.provenance Static..Gc)
-     (m5.locality Global..Local))
+     (m5.locality Global..Local) (m5.access Writable..Read_only))
     ((m6.stage Const..Portable) (m6.provenance Static..External)
-     (m6.locality Global..Local))
+     (m6.locality Global..Local) (m6.access Writable..Read_only))
     ((m0.stage Const..Nonportable (generic (m0.stage <= m2.stage)))
      (m0.provenance Static..Gc
       (generic (m0.provenance <= m2.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
-     (m0.locality Global..Local (generic (m0.locality <= m2.locality))))
+     (m0.locality Global..Local (generic (m0.locality <= m2.locality)))
+     (m0.access Writable..Read_only (generic (m0.access <= m2.access))))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global..Local))
+     (m1.locality Global..Local) (m1.access Writable..Read_only))
     ((m2.stage Const..Nonportable (generic))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
-     (m2.locality Global..Local (generic)))
+     (m2.locality Global..Local (generic))
+     (m2.access Writable..Read_only (generic)))
     |}];
   print_result (Var.at_most result1 Locality Global (reason "result returned"));
   [%expect
@@ -114,11 +118,13 @@ let%expect_test "constraints with outer variables" =
        (m2.provenance <= (const_is_static m2.stage))
        (m0.provenance <= m2.provenance)))
      (m2.locality Global..Local
-      (generic (m2.locality <= m1.locality) (m0.locality <= m2.locality))))
+      (generic (m2.locality <= m1.locality) (m0.locality <= m2.locality)))
+     (m2.access Writable..Read_only
+      (generic (m2.access <= m1.access) (m0.access <= m2.access))))
     ((m0.stage Const..Nonportable) (m0.provenance Static..External)
-     (m0.locality Global..Local))
+     (m0.locality Global..Local) (m0.access Writable..Read_only))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global..Local))
+     (m1.locality Global..Local) (m1.access Writable..Read_only))
     |}];
   let k1 = Var.Instance.instantiate (Var.Instance.create ids ~rank:0) k in
   ok (Var.at_least outer_in Locality Regional (reason "outer_in is regional"));
@@ -128,9 +134,9 @@ let%expect_test "constraints with outer variables" =
   [%expect
     {|
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Regional..Local))
+     (m4.locality Regional..Local) (m4.access Writable..Read_only))
     ((m1.stage Nonportable) (m1.provenance Static..External)
-     (m1.locality Regional..Local))
+     (m1.locality Regional..Local) (m1.access Writable..Read_only))
     |}];
   print_result (Var.at_most k1 Locality Global (reason "k1 is returned"));
   [%expect
@@ -157,11 +163,13 @@ let%expect_test "morphisms compose along paths" =
       (generic (m0.stage <= (cross_portable m2.stage))))
      (m0.provenance Static..External
       (generic (m0.provenance <= (const_is_static m0.stage))))
-     (m0.locality Global..Local (generic)))
+     (m0.locality Global..Local (generic))
+     (m0.access Writable..Read_only (generic)))
     ((m2.stage Const..Nonportable (generic))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
-     (m2.locality Global..Local (generic)))
+     (m2.locality Global..Local (generic))
+     (m2.access Writable..Read_only (generic)))
     |}];
   let instance = Var.Instance.create ids ~rank:0 in
   let a1 = Var.Instance.instantiate instance a
@@ -170,9 +178,10 @@ let%expect_test "morphisms compose along paths" =
   show [ a1; b1 ];
   [%expect
     {|
-    ((m3.stage Nonportable) (m3.provenance External) (m3.locality Local))
+    ((m3.stage Nonportable) (m3.provenance External) (m3.locality Local)
+     (m3.access Read_only))
     ((m4.stage Portable..Nonportable) (m4.provenance Static..External)
-     (m4.locality Global..Local))
+     (m4.locality Global..Local) (m4.access Writable..Read_only))
     |}]
 ;;
 
@@ -190,14 +199,16 @@ let%expect_test "cycles, sharing within an instance, and non-generic variables" 
     {|
     ((m0.stage Const..Nonportable (generic (m0.stage <= m1.stage)))
      (m0.provenance Static..External (generic (m0.provenance <= m1.provenance)))
-     (m0.locality Global..Local (generic (m0.locality <= m1.locality))))
+     (m0.locality Global..Local (generic (m0.locality <= m1.locality)))
+     (m0.access Writable..Read_only (generic (m0.access <= m1.access))))
     ((m1.stage Const..Nonportable (generic (m1.stage <= m0.stage)))
      (m1.provenance Static..External
       (generic (m1.provenance <= m0.provenance)
        (m1.provenance <= (const_is_static m1.stage))))
-     (m1.locality Global..Local (generic (m1.locality <= m0.locality))))
+     (m1.locality Global..Local (generic (m1.locality <= m0.locality)))
+     (m1.access Writable..Read_only (generic (m1.access <= m0.access))))
     ((m2.stage Const..Nonportable) (m2.provenance Static..External)
-     (m2.locality Global..Local))
+     (m2.locality Global..Local) (m2.access Writable..Read_only))
     (c_is_generic false)
     |}];
   let instance = Var.Instance.create ids ~rank:0 in
@@ -217,9 +228,9 @@ let%expect_test "cycles, sharing within an instance, and non-generic variables" 
     {|
     ((same_copy true) (c_unchanged true) (a1_is_generic false))
     ((m3.stage Const..Nonportable) (m3.provenance Static..External)
-     (m3.locality Local))
+     (m3.locality Local) (m3.access Writable..Read_only))
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Local))
+     (m4.locality Local) (m4.access Writable..Read_only))
     |}]
 ;;
 
@@ -245,7 +256,9 @@ let%expect_test "nested generalization: an older scheme's variables are \
        (m2.provenance <= (const_is_static m2.stage))
        (m0.provenance <= m2.provenance)))
      (m2.locality Global..Local
-      (generic (m2.locality <= m1.locality) (m0.locality <= m2.locality))))
+      (generic (m2.locality <= m1.locality) (m0.locality <= m2.locality)))
+     (m2.access Writable..Read_only
+      (generic (m2.access <= m1.access) (m0.access <= m2.access))))
     |}];
   Var.generalize [ p; q ] ~rank:0;
   show [ p; q ];
@@ -255,11 +268,13 @@ let%expect_test "nested generalization: an older scheme's variables are \
      (m0.provenance Static..External
       (generic (m0.provenance <= m1.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
-     (m0.locality Global..Local (generic (m0.locality <= m1.locality))))
+     (m0.locality Global..Local (generic (m0.locality <= m1.locality)))
+     (m0.access Writable..Read_only (generic (m0.access <= m1.access))))
     ((m1.stage Const..Nonportable (generic))
      (m1.provenance Static..External
       (generic (m1.provenance <= (const_is_static m1.stage))))
-     (m1.locality Global..Local (generic)))
+     (m1.locality Global..Local (generic))
+     (m1.access Writable..Read_only (generic)))
     |}]
 ;;
 
@@ -281,9 +296,10 @@ let%expect_test "instances of the template carry later raised bounds of outer \
      (m1.provenance Static..External
       (generic (m1.provenance <= (const_is_static m1.stage))
        (m0.provenance <= m1.provenance)))
-     (m1.locality Global..Local (generic (m0.locality <= m1.locality))))
+     (m1.locality Global..Local (generic (m0.locality <= m1.locality)))
+     (m1.access Writable..Read_only (generic (m0.access <= m1.access))))
     ((m2.stage Portable..Nonportable) (m2.provenance Static..External)
-     (m2.locality Global..Local))
+     (m2.locality Global..Local) (m2.access Writable..Read_only))
     (Error
      ("Mode mismatch" (var m2) (axis stage) (lower Portable) (upper Const)
       (lower_because ("outer is computed" captured))
@@ -311,16 +327,17 @@ let%expect_test "instantiating nested schemes together links the copies" =
   [%expect
     {|
     ((m3.stage Const..Nonportable) (m3.provenance Static..External)
-     (m3.locality Local))
+     (m3.locality Local) (m3.access Writable..Read_only))
     ((m5.stage Const..Nonportable) (m5.provenance Static..External)
-     (m5.locality Local))
+     (m5.locality Local) (m5.access Writable..Read_only))
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Local))
+     (m4.locality Local) (m4.access Writable..Read_only))
     ((m0.stage Const..Nonportable (generic (m0.stage <= m1.stage)))
      (m0.provenance Static..External
       (generic (m0.provenance <= m1.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
-     (m0.locality Global..Local (generic (m0.locality <= m1.locality))))
+     (m0.locality Global..Local (generic (m0.locality <= m1.locality)))
+     (m0.access Writable..Read_only (generic (m0.access <= m1.access))))
     ((m2.stage Const..Nonportable
       (generic (m2.stage <= m1.stage) (m0.stage <= m2.stage)))
      (m2.provenance Static..External
@@ -328,7 +345,9 @@ let%expect_test "instantiating nested schemes together links the copies" =
        (m2.provenance <= (const_is_static m2.stage))
        (m0.provenance <= m2.provenance)))
      (m2.locality Global..Local
-      (generic (m2.locality <= m1.locality) (m0.locality <= m2.locality))))
+      (generic (m2.locality <= m1.locality) (m0.locality <= m2.locality)))
+     (m2.access Writable..Read_only
+      (generic (m2.access <= m1.access) (m0.access <= m2.access))))
     |}]
 ;;
 
@@ -352,9 +371,10 @@ let%expect_test "constraints from outer variables compose morphisms" =
        (m0.provenance <= (const_is_static m2.stage))))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
-     (m2.locality Global..Local (generic)))
+     (m2.locality Global..Local (generic))
+     (m2.access Writable..Read_only (generic)))
     ((m3.stage Portable..Nonportable) (m3.provenance Static..External)
-     (m3.locality Global..Local))
+     (m3.locality Global..Local) (m3.access Writable..Read_only))
     |}]
 ;;
 
@@ -370,7 +390,8 @@ let%expect_test "cycles through internal variables leave no self constraint" =
     ((m0.stage Const..Nonportable (generic))
      (m0.provenance Static..External
       (generic (m0.provenance <= (const_is_static m0.stage))))
-     (m0.locality Global..Local (generic)))
+     (m0.locality Global..Local (generic))
+     (m0.access Writable..Read_only (generic)))
     |}]
 ;;
 
@@ -397,12 +418,14 @@ let%expect_test "implied constraints are dropped" =
      (m0.provenance Static..External
       (generic (m0.provenance <= m1.provenance)
        (m0.provenance <= (const_is_static m0.stage))))
-     (m0.locality Global..Local (generic (m0.locality <= m1.locality))))
+     (m0.locality Global..Local (generic (m0.locality <= m1.locality)))
+     (m0.access Writable..Read_only (generic (m0.access <= m1.access))))
     ((m1.stage Const..Nonportable (generic (m1.stage <= m2.stage)))
      (m1.provenance Static..External
       (generic (m1.provenance <= m2.provenance)
        (m1.provenance <= (const_is_static m1.stage))))
-     (m1.locality Global..Local (generic (m1.locality <= m2.locality))))
+     (m1.locality Global..Local (generic (m1.locality <= m2.locality)))
+     (m1.access Writable..Read_only (generic (m1.access <= m2.access))))
     |}]
 ;;
 
@@ -422,10 +445,12 @@ let%expect_test "defaulting an outer variable after generalization" =
   show [ k1 ];
   [%expect
     {|
-    ((m0.stage Const) (m0.provenance Static) (m0.locality Regional))
-    ((m1.stage Nonportable) (m1.provenance External) (m1.locality Local))
+    ((m0.stage Const) (m0.provenance Static) (m0.locality Regional)
+     (m0.access Writable))
+    ((m1.stage Nonportable) (m1.provenance External) (m1.locality Local)
+     (m1.access Read_only))
     ((m3.stage Const..Nonportable) (m3.provenance Static..External)
-     (m3.locality Regional..Local))
+     (m3.locality Regional..Local) (m3.access Writable..Read_only))
     |}]
 ;;
 
@@ -449,9 +474,9 @@ let%expect_test "constraints implied only through outer variables are kept, as \
   [%expect
     {|
     ((m4.stage Const..Nonportable) (m4.provenance Static..External)
-     (m4.locality Local))
+     (m4.locality Local) (m4.access Writable..Read_only))
     ((m3.stage Const..Nonportable) (m3.provenance Static..External)
-     (m3.locality Local))
+     (m3.locality Local) (m3.access Writable..Read_only))
     |}]
 ;;
 
@@ -467,7 +492,7 @@ let%expect_test "generalize is not allowed under atomically" =
     {|
     ("cannot be undone, so not allowed under atomically" generalize)
     ((m0.stage Const..Nonportable) (m0.provenance Static..External)
-     (m0.locality Global..Local))
+     (m0.locality Global..Local) (m0.access Writable..Read_only))
     |}]
 ;;
 
@@ -494,7 +519,7 @@ let%expect_test "instances made under a failed atomically are forgotten" =
      ("Mode mismatch" (var m1) (axis locality) (lower Local) (upper Global)
       (lower_because ("x1 is local")) (upper_because ("x1 is global"))))
     ((m1.stage Const..Nonportable) (m1.provenance Static..External)
-     (m1.locality Global))
+     (m1.locality Global) (m1.access Writable..Read_only))
     |}]
 ;;
 
@@ -524,14 +549,18 @@ let%expect_test "guarded constraints are added once their layout has pointers, \
   run ~raise_first:false;
   [%expect
     {|
-    (before (y ((stage Const) (provenance Static) (locality Global))))
-    (after (y ((stage Const) (provenance Static) (locality Local))))
+    (before
+     (y ((stage Const) (provenance Static) (locality Global) (access Writable))))
+    (after
+     (y ((stage Const) (provenance Static) (locality Local) (access Writable))))
     |}];
   run ~raise_first:true;
   [%expect
     {|
-    (before (y ((stage Const) (provenance Static) (locality Local))))
-    (after (y ((stage Const) (provenance Static) (locality Local))))
+    (before
+     (y ((stage Const) (provenance Static) (locality Local) (access Writable))))
+    (after
+     (y ((stage Const) (provenance Static) (locality Local) (access Writable))))
     |}];
   (* A pointer-free layout never adds them; a layout above another has pointers
      once it does. *)
@@ -553,7 +582,7 @@ let%expect_test "guarded constraints are added once their layout has pointers, \
   [%expect
     {|
     (("Layout.has_pointers upper" true)
-     (y ((stage Const) (provenance Static) (locality Local))))
+     (y ((stage Const) (provenance Static) (locality Local) (access Writable))))
     |}];
   let annotated = Layout.create layouts in
   ok (Layout.bound_by annotated (reason "annotated pointer_free"));
@@ -590,11 +619,14 @@ let%expect_test "a scheme keeps constraints guarded by a layout not \
       (generic (m0.provenance <= (const_is_static m0.stage))
        (m0.provenance <= m2.provenance unless (l5))))
      (m0.locality Global..Local
-      (generic (m0.locality <= m2.locality unless (l5)))))
+      (generic (m0.locality <= m2.locality unless (l5))))
+     (m0.access Writable..Read_only
+      (generic (m0.access <= m2.access unless (l5)))))
     ((m2.stage Const..Nonportable (generic))
      (m2.provenance Static..External
       (generic (m2.provenance <= (const_is_static m2.stage))))
-     (m2.locality Global..Local (generic)))
+     (m2.locality Global..Local (generic))
+     (m2.access Writable..Read_only (generic)))
     |}];
   let instance () =
     let instance = Var.Instance.create ids ~rank:0 in
@@ -606,14 +638,19 @@ let%expect_test "a scheme keeps constraints guarded by a layout not \
   let before = instance () in
   print_s [%message (Var.lower before : Const.t)];
   [%expect
-    {| ("Var.lower before" ((stage Const) (provenance Static) (locality Global))) |}];
+    {|
+    ("Var.lower before"
+     ((stage Const) (provenance Static) (locality Global) (access Writable)))
+    |}];
   ok (Layout.raise layout ~because:[ reason "'a is string" ]);
   let after = instance () in
   print_s [%message (Var.lower before : Const.t) (Var.lower after : Const.t)];
   [%expect
     {|
-    (("Var.lower before" ((stage Const) (provenance Static) (locality Local)))
-     ("Var.lower after" ((stage Const) (provenance Static) (locality Local))))
+    (("Var.lower before"
+      ((stage Const) (provenance Static) (locality Local) (access Writable)))
+     ("Var.lower after"
+      ((stage Const) (provenance Static) (locality Local) (access Writable))))
     |}]
 ;;
 
@@ -655,7 +692,7 @@ let%expect_test "a guarded constraint that failed in an attempt is dropped" =
     {|
     (Ok ())
     (("Layout.has_pointers both" true)
-     (y ((stage Const) (provenance Static) (locality Global))))
+     (y ((stage Const) (provenance Static) (locality Global) (access Writable))))
     |}];
   (* Under a failed atomically, the drop is undone with the rest. *)
   let third = Layout.create layouts
@@ -724,9 +761,9 @@ let%expect_test "what a failed layout guards is dropped together" =
       (upper_because ("y2 is global"))))
     (Ok ())
     ("List.map uppers ~f:Var.lower"
-     (((stage Const) (provenance Static) (locality Global))
-      ((stage Const) (provenance Static) (locality Global))
-      ((stage Const) (provenance Static) (locality Global))))
+     (((stage Const) (provenance Static) (locality Global) (access Writable))
+      ((stage Const) (provenance Static) (locality Global) (access Writable))
+      ((stage Const) (provenance Static) (locality Global) (access Writable))))
     |}]
 ;;
 
@@ -808,10 +845,10 @@ let%expect_test "what a layout raised in a failed attempt guards is dropped" =
      ("Mode mismatch" (var m2) (axis locality) (lower Local) (upper Global)
       (lower_because ("x is local" "x is z" "'a turned out to be string"))
       (upper_because ("z is global"))))
-    (y ((stage Const) (provenance Static) (locality Global)))
+    (y ((stage Const) (provenance Static) (locality Global) (access Writable)))
     (Ok ())
     (("Layout.has_pointers fine" true)
-     (y ((stage Const) (provenance Static) (locality Global))))
+     (y ((stage Const) (provenance Static) (locality Global) (access Writable))))
     |}]
 ;;
 
@@ -906,8 +943,8 @@ let%expect_test "a scheme's bounds include what holds of its guarded \
   print ();
   [%expect
     {|
-    ((scheme_lower 0) (instance_lower Global) (raised (((2 1) (3 1)))))
-    ((scheme_lower 2) (instance_lower Local) (raised (((2 2) (3 2)))))
+    ((scheme_lower 0) (instance_lower Global) (raised (((3 1) (2 1)))))
+    ((scheme_lower 2) (instance_lower Local) (raised (((3 2) (2 2)))))
     |}]
 ;;
 

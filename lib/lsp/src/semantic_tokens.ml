@@ -97,6 +97,7 @@ let of_lexical : Stag_syntax.Token.t -> Token_type.t option = function
   | Arrow
   | Larrow
   | Star
+  | Amp
   | Bar
   | Equal
   | Less

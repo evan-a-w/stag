@@ -7,6 +7,7 @@ module Axis : sig
     | Stage
     | Provenance
     | Locality
+    | Access
   [@@deriving sexp_of, compare, equal]
 
   val to_string : t -> string
@@ -24,6 +25,8 @@ module Atom : sig
     | Global
     | Regional
     | Local
+    | Writable
+    | Read_only
   [@@deriving sexp, compare, equal, enumerate]
 
   val axis : t -> Axis.t

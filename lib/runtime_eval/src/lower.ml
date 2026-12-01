@@ -805,6 +805,13 @@ let extend_owner
   | Some _, None | None, _ -> None
 ;;
 
+let rec is_addressed ident (expr : Typed.Expr.t) =
+  match expr.desc with
+  | Addr { desc = Var (Bound (Local id) | Persistent (Local id)); _ } ->
+    Typed.Ident.equal id ident
+  | _ -> List.exists (Typed.Expr.sub_exprs expr) ~f:(is_addressed ident)
+;;
+
 let is_captured_in_closure ident (expr : Typed.Expr.t) =
   let rec go ~in_closure (e : Typed.Expr.t) =
     let own =
@@ -3105,7 +3112,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Let_mut { ident; body; in_; _ } ->
     let%bind concrete_ty, content_layout = layout_of_ty t ctx.subst body.ty in
     let%bind body = lower_expr t ctx env body ~tail:false in
-    if is_captured_in_closure ident in_
+    if is_captured_in_closure ident in_ || is_addressed ident in_
     then (
       let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
       let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
@@ -3129,6 +3136,18 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       in
       let%map in_ = lower_expr t ctx env' in_ ~tail in
       Compiled.Expr.Let_mut { slot; body; in_ })
+  | Addr { desc = Var (Bound (Local ident) | Persistent (Local ident)); _ } ->
+    (match Map.find env ident with
+     | Some (Local { slot; is_cell = true; _ }) -> Ok (Compiled.Expr.Local slot)
+     | Some (Capture { place; is_cell = true; _ }) ->
+       Ok (Compiled.Expr.Capture place)
+     | _ ->
+       Or_error.error_s
+         [%message
+           "Address of a variable not in a cell" (ident : Typed.Ident.t)])
+  | Addr _ ->
+    Or_error.error_s
+      [%message "Address of an unsupported place" ~loc:(expr.loc : Loc.t)]
   | Assign (var_ref, value_expr) ->
     let%bind _, value_layout = layout_of_ty t ctx.subst value_expr.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder value_layout in

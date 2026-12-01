@@ -40,6 +40,9 @@ module Checked : sig
     ; references : (Loc.t * Name_reference.t) list option
     (** The names of types, constructors and fields in the source, by location,
         and what they resolved to, if [create]d to record them. *)
+    ; crosses_access : Type.ty -> bool
+    (** Whether a type crosses the access axis, as checked: for
+        [Signature.to_string_hum]. *)
     ; warnings : Typecheck_error.t list
     (** Each once, by location. Those [create]'s [warnings] make errors are
         among [Failed.errors] instead. *)

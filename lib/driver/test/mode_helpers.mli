@@ -15,7 +15,11 @@ val signature : string -> (string, string list) Result.t
     those it can't compare). *)
 val round_trip : string -> show:[ `Signature | `Copies | `Quiet ] -> unit
 
-val checked : string -> (Signature.Item.t list, string list) Result.t
+(** Its toplevels past the prelude's, or its errors. *)
+val checked : string -> (Typecheck.Checked.t, string list) Result.t
+
+(** The signature of a checked program, with modes. *)
+val signature_string : Typecheck.Checked.t -> string
 
 (** Its errors, each where it is. *)
 val located_errors : string -> (unit, (Loc.t * string) list) Result.t
@@ -27,7 +31,7 @@ val allocations : string -> unit
 (** As [allocations], each with where it is in the source. *)
 val placements
   :  string
-  -> (Signature.Item.t list * (Loc.t * string) list, string list) Result.t
+  -> (Typecheck.Checked.t * (Loc.t * string) list, string list) Result.t
 
 (** Prints the errors of [source], if any, then where each allocation of what
     checked of its toplevels is made, as [allocations] does. *)

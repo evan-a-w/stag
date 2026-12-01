@@ -407,6 +407,7 @@ module Expr = struct
       | Index of 'e * 'e
       | Index_set of 'e * 'e * 'e
       | Deref of 'e
+      | Addr of 'e
       | Construct of Constructor_ref.t * 'e list
       | Record of
           { record : Record_type.t
@@ -581,6 +582,9 @@ module Expr = struct
         | Deref e ->
           let%bindl_fun e = same e in
           M.return (Desc.Deref e)
+        | Addr e ->
+          let%bindl_fun e = same e in
+          M.return (Desc.Addr e)
         | Construct (c, es) ->
           let%bindl_fun es = all es ~f:same in
           M.return (Desc.Construct (c, es))

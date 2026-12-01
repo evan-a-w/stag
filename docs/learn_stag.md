@@ -773,7 +773,7 @@ With modes printed, each arrow side gets a variable, `'m0`, `'m1`, ... and a
 `with` clause lists the constraints between them. A variable written
 once and constrained by nothing prints as `_`, which reads back as any mode. Read `a <= b` as "a flows
 into b". A plain `'m0 <= 'm1` holds on every axis; `stage(..)`, `provenance(..)`,
-`locality(..)` pick one axis; `meet(x, c)` caps by a modality `c`; `release(x)`
+`locality(..)`, `access(..)` pick one axis; `meet(x, c)` caps by a modality `c`; `release(x)`
 is a regional value seen once its region ends (it becomes `local`);
 `static_if_const(..)` / `const_if_static(..)` are the links between stage and
 provenance (a `const` value is `static`; a value allocated at run time is
@@ -785,7 +785,7 @@ let id x = x
 
 type r = { x : string @@ gc; y : string }
 let get_x (r : r) = r.x
-(* val get_x : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) *)
+(* val get_x : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) and access('m0) <= access('m1) *)
 
 let embed (x @ portable) = .< x >.
 (* val embed : 'a @ 'm0 -> <'a>{..'b} @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1 *)

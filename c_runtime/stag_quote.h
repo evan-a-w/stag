@@ -142,7 +142,8 @@ typedef enum stag_expr_tag {
   STAG_EXPR_EXPECT        = 29, /* string expected */
   STAG_EXPR_EXTERNAL      = 30, /* string symbol */
   STAG_EXPR_TYPE          = 31, /* u32 type_expr_ptr_idx */
-  STAG_EXPR_ERROR         = 32  /* u32 count, expr[count] */
+  STAG_EXPR_ERROR         = 32, /* u32 count, expr[count] */
+  STAG_EXPR_ADDR          = 33  /* expr place */
 } stag_expr_tag_t;
 
 /* =========================================================================
@@ -285,7 +286,8 @@ typedef enum stag_lift_expr_case {
   STAG_LIFT_EXPR_NONTAIL       = 34,
   STAG_LIFT_EXPR_ANNOTATED     = 35,
   STAG_LIFT_EXPR_FORGET        = 36,
-  STAG_LIFT_EXPR_ATTRIBUTED    = 37
+  STAG_LIFT_EXPR_ATTRIBUTED    = 37,
+  STAG_LIFT_EXPR_ADDR          = 38
 } stag_lift_expr_case_t;
 
 /* Diagnostic helper (for unit tests): total live refcounted C AST nodes. */

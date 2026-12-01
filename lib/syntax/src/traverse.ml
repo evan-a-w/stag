@@ -239,6 +239,7 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
       let idx = sub idx in
       Index_set (arr, idx, sub value)
     | Deref e -> Deref (sub e)
+    | Addr e -> Addr (sub e)
     | Construct (c, es) ->
       let c = decl_path Constructor c in
       Construct (c, map es ~f:sub)

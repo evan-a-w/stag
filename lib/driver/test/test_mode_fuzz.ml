@@ -105,7 +105,7 @@ let%expect_test "a mode argument's fixed locality isn't compared" =
   round_trip
     "let diverge (u : unit) = diverge u\n\
      let s : 'a @ 'm1 -> ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with 'm1 <= 'm2 and \
-     'm2 <= regional and 'm1 <= const and 'm2 <= external and \
+     'm2 <= regional and 'm1 <= const writable and 'm2 <= external and \
      release(locality('m1)) <= locality('m2) = fun x -> diverge ()"
     ~show:`Signature;
   [%expect

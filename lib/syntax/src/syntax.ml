@@ -330,6 +330,7 @@ module Defs = struct
     | Index of expr * expr (** [a.[i]] *)
     | Index_set of expr * expr * expr (** [a.[i] <- v] *)
     | Deref of expr
+    | Addr of expr (** [&e], [e] a place. *)
     | Construct of Decl_path.t Located.t * expr list
     | Record of (Decl_path.t Located.t * expr) list
     | Field of expr * Decl_path.t Located.t
@@ -579,6 +580,7 @@ module Expr = struct
     | Index of t * t
     | Index_set of t * t * t
     | Deref of t
+    | Addr of t
     | Construct of Decl_path.t Located.t * t list
     | Record of (Decl_path.t Located.t * t) list
     | Field of t * Decl_path.t Located.t

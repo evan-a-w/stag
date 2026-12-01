@@ -54,6 +54,7 @@ type t =
   | Arrow
   | Larrow
   | Star
+  | Amp
   | Dot
   | Dot_star
   | Root
@@ -152,6 +153,7 @@ let to_string = function
   | Arrow -> "->"
   | Larrow -> "<-"
   | Star -> "*"
+  | Amp -> "&"
   | Dot -> "."
   | Dot_star -> ".*"
   | Root -> "."
@@ -227,6 +229,7 @@ let ends_atom : t -> bool = function
   | Arrow
   | Larrow
   | Star
+  | Amp
   | Dot
   | Root
   | Dot_lbrace
@@ -259,6 +262,7 @@ let ends_code : t -> bool = function
   | Bar
   | Of
   | Star
+  | Amp
   | Dot
   | Root
   | Backslash

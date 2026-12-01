@@ -16,6 +16,18 @@ module Array_buf : sig
   val clear : 'a t -> dummy:'a -> unit
 end
 
+(** The fields from a pointer's cell to the part it points to. *)
+module Field_path : sig
+  module Step : sig
+    type t =
+      | Field of int
+      | Poly_field of string
+    [@@deriving sexp_of]
+  end
+
+  type t = Step.t list [@@deriving sexp_of]
+end
+
 type t =
   | Int of int
   | Bool of bool
@@ -24,7 +36,11 @@ type t =
   | Unit
   | Tuple of t list
   | Array of t Array_buf.t
-  | Ptr of t ref
+  | Ptr of
+      { cell : t Env.Slot.t
+      (** A [Ptr.make] block, or the variable [&x] is of. Always set. *)
+      ; path : Field_path.t
+      }
   | Raw_ptr of int64
   | Box of t (** Immutable: what [Box.make] makes. *)
   | Construct of Typed.Constructor_ref.t * t list
@@ -62,6 +78,15 @@ type t =
   | Ref of Decl_ref.t
   (** A [Stag.Type_ref.t], [Stag.Constructor_ref.t], [Stag.Field_ref.t] or
       [Stag.Value_ref.t]. *)
+
+(** A pointer to a new cell holding [value]. *)
+val ptr : t -> t
+
+val load : cell:t Env.Slot.t -> path:Field_path.t -> t Or_error.t
+
+(** Replaces the part of the cell's contents at [path], copying the records on
+    the way, so other holders of them are unchanged. *)
+val store : cell:t Env.Slot.t -> path:Field_path.t -> value:t -> unit Or_error.t
 
 val to_prim : t -> Prim.Value.t or_null
 val of_lit : Syntax.Lit.t -> t

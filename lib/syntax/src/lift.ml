@@ -34,6 +34,7 @@ let indirect_constructors =
     ; "Expr.Splice", 1
     ; "Expr.Quote", 1
     ; "Expr.Deref", 1
+    ; "Expr.Addr", 1
     ; "Expr.Index", 2
     ; "Expr.Index_set", 3
     ; "Expr.Field", 2
@@ -304,6 +305,7 @@ module Make (B : Builder) = struct
       | Index_set (arr, idx, value) ->
         con "Index_set" [ expr arr; expr idx; expr value ]
       | Deref e -> con "Deref" [ expr e ]
+      | Addr e -> con "Addr" [ expr e ]
       | Construct (p, args) ->
         con "Construct" [ decl_path Constructor p; list expr args ]
       | Record record_fields ->

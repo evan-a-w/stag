@@ -1215,8 +1215,9 @@ module Printer = struct
         (* Without [modes], whether a mode argument not known is named rather
            than left out as if the default. *)
     ; declaration : bool
-    (* Whether this prints a declaration, whose mode variables are its
-       parameters. *)
+        (* Whether this prints a declaration, whose mode variables are its
+           parameters. *)
+    ; crosses_access : ty -> bool
     }
 
   let create
@@ -1224,6 +1225,7 @@ module Printer = struct
     ?(modes = false)
     ?(name_mode_args = false)
     ?(declaration = false)
+    ?(crosses_access = fun _ -> false)
     ()
     =
     { type_name
@@ -1243,6 +1245,7 @@ module Printer = struct
     ; mode_names = Int.Table.create ()
     ; name_mode_args
     ; declaration
+    ; crosses_access
     }
   ;;
 
@@ -1414,6 +1417,15 @@ module Printer = struct
         const.provenance
         ~default:
           (Option.map default ~f:(fun (d : Mode.Const.t) -> d.provenance))
+    @ axis_atom
+        Access
+        const.access
+        ~default:
+          (Some
+             (Option.value_map
+                default
+                ~default:Mode.Access.Writable
+                ~f:(fun (d : Mode.Const.t) -> d.access)))
   ;;
 
   let locality_atom locality =
@@ -1427,9 +1439,12 @@ module Printer = struct
     (if Mode.Locality.equal locality Global
      then []
      else [ locality_atom locality ])
+    @ (if Mode.Provenance.equal (Mode.Var.lower var).provenance External
+       then [ "external" ]
+       else [])
     @
-    if Mode.Provenance.equal (Mode.Var.lower var).provenance External
-    then [ "external" ]
+    if Mode.Access.equal (Mode.Var.lower var).access Read_only
+    then [ "read_only" ]
     else []
   ;;
 
@@ -1458,6 +1473,7 @@ module Printer = struct
                 | Var_at { locality; _ } -> locality
                 | Fixed _ | Var _ ->
                   Mode.Locality.of_index_exn (point (T Locality)))
+           ; access = Mode.Access.of_index_exn (point (T Access))
            })
     | (Some _ | None), _, _ -> side
   ;;
@@ -1483,7 +1499,7 @@ module Printer = struct
       sprintf "'m%d" (Hashtbl.length t.mode_names))
   ;;
 
-  let mode_side t side ~position =
+  let mode_side t side ~ty ~position =
     match effective t side with
     | Fixed const ->
       (match const_atoms const ~default:(Some Arrow_modes.default_const) with
@@ -1502,7 +1518,8 @@ module Printer = struct
            ~side:
              (match position with
               | `Arg -> `Arg
-              | `Res -> `Res);
+              | `Res -> `Res)
+           ~reads_access:(not (t.crosses_access ty));
          " @ _"
        | Some modes, None ->
          (match Mode_printing.side modes var with
@@ -1530,7 +1547,8 @@ module Printer = struct
            ~side:
              (match position with
               | `Arg -> `Mode_arg
-              | `Res -> `Res_at);
+              | `Res -> `Res_at)
+           ~reads_access:(not (t.crosses_access ty));
          at "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
@@ -1559,7 +1577,7 @@ module Printer = struct
     | Var var, _, Some modes ->
       (match t.counting with
        | Some _ ->
-         Mode_printing.count modes var ~side:`Mode_arg;
+         Mode_printing.count modes var ~side:`Mode_arg ~reads_access:false;
          Some "_"
        | None ->
          (match Mode_printing.side modes var with
@@ -1657,12 +1675,13 @@ module Printer = struct
            | ARow row -> record_to_string t row
            | AMode mode -> mode_arg_to_string t mode)
          |> String.concat ~sep:", ")
-    | TArrow (ty1, ty2, modes) ->
+    | TArrow (arg, res, modes) ->
       let ty1 =
-        ty_to_string t ~prec:1 ty1 ^ mode_side t modes.arg ~position:`Arg
+        ty_to_string t ~prec:1 arg
+        ^ mode_side t modes.arg ~ty:arg ~position:`Arg
       in
       let curried =
-        match canonical_ty ty2 with
+        match canonical_ty res with
         | TArrow _ ->
           (* As read back: a named argument adds nothing to the default. *)
           (match effective t modes.arg, t.modes with
@@ -1677,10 +1696,10 @@ module Printer = struct
           t
           ~curried
           ~prec:(if is_default_side t modes.res && not global then 0 else 1)
-          ty2
+          res
       in
       let res =
-        match mode_side t modes.res ~position:`Res, global with
+        match mode_side t modes.res ~ty:res ~position:`Res, global with
         | side, false -> side
         | "", true -> " @ global"
         | side, true when String.is_prefix side ~prefix:" @ '" -> side

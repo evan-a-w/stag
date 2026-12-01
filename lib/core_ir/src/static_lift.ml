@@ -825,6 +825,9 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
     | Deref inner ->
       Bin_writer.write_u8 w 16;
       emit_expr ~depth inner
+    | Addr inner ->
+      Bin_writer.write_u8 w 33;
+      emit_expr ~depth inner
     | Construct (ctor, es) ->
       Bin_writer.write_u8 w 17;
       emit_ref Constructor ctor.name;
@@ -1009,6 +1012,7 @@ let expected_prelude_constructors =
         ; "Annotated"
         ; "Forget"
         ; "Attributed"
+        ; "Addr"
         ] )
     ]
 ;;

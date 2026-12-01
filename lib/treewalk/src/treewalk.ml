@@ -33,60 +33,12 @@ module Embedded = struct
 end
 
 (* A place that a [Store] writes to: a pointer's cell, and the fields of the
-   value in it to reach the part stored. Fields are copied on the way, so a
-   record is never mutated in place: [p.*.x <- v] leaves other holders of the
-   record's value unchanged. *)
+   value in it to reach the part stored. *)
 module Store_place = struct
-  type step =
-    | Field of int
-    | Poly_field of string
-
   type t =
-    { cell : Value.t ref
-    ; path : step list
+    { cell : Value.t Env.Slot.t
+    ; path : Value.Field_path.t
     }
-
-  let rec update (value : Value.t) (path : step list) ~value_to_store
-    : Value.t Or_error.t
-    =
-    match path with
-    | [] -> Ok value_to_store
-    | Field index :: path ->
-      (match value with
-       | Record (record_type, values) when index < Array.length values ->
-         let values = Array.copy values in
-         (match update values.(index) path ~value_to_store with
-          | Error _ as error -> error
-          | Ok inner ->
-            values.(index) <- inner;
-            Ok (Value.Record (record_type, values)))
-       | _ ->
-         Or_error.error_s
-           [%message "Field of a non-record" (index : int) (value : Value.t)])
-    | Poly_field label :: path ->
-      (match value with
-       | Poly_record fields ->
-         (match Map.find fields label with
-          | None ->
-            Or_error.error_s
-              [%message "No such polymorphic record field" (label : string)]
-          | Some field ->
-            (match update field path ~value_to_store with
-             | Error _ as error -> error
-             | Ok field ->
-               Ok (Poly_record (Map.set fields ~key:label ~data:field))))
-       | _ ->
-         Or_error.error_s
-           [%message "Field of a non-polymorphic-record" (label : string)])
-  ;;
-
-  let store ({ cell; path } : t) ~value =
-    match update !cell path ~value_to_store:value with
-    | Error _ as error -> error
-    | Ok content ->
-      cell := content;
-      Ok ()
-  ;;
 end
 
 (* What a step evaluates to: a value, or an expression in tail position, to
@@ -490,7 +442,10 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
     if if open_ then buf.length < n else buf.length <> n
     then Eval_result.return false
     else match_all env pattern items (List.init n ~f:(fun i -> buf.data.(i)))
-  | Deref inner, Ptr cell -> match_pattern env inner !cell
+  | Deref inner, Ptr { cell; path } ->
+    (match Value.load ~cell ~path with
+     | Ok value -> match_pattern env inner value
+     | Error error -> Eval_result.error error)
   | Deref inner, Box value -> match_pattern env inner value
   | Construct (constructor, patterns), Construct (constructor', values) ->
     if constructor.index = constructor'.index
@@ -707,7 +662,7 @@ and store_place t ~env ~level (expr : Typed.Expr.t)
   | Deref pointer ->
     let%bindl.Local_result { global = pointer } = eval t ~env ~level pointer in
     (match pointer with
-     | Ptr cell -> Eval_result.return { Store_place.cell; path = [] }
+     | Ptr { cell; path } -> Eval_result.return { Store_place.cell; path }
      | _ ->
        Eval_result.error_s
          [%message "Dereferenced a non-pointer" (pointer : Value.t)])
@@ -715,13 +670,18 @@ and store_place t ~env ~level (expr : Typed.Expr.t)
     let%bindl.Local_result { global = place } =
       store_place t ~env ~level inner
     in
-    Eval_result.return
-      { place with path = Store_place.Field field.index :: place.path }
+    Eval_result.return { place with path = place.path @ [ Field field.index ] }
   | Poly_field (inner, label) ->
     let%bindl.Local_result { global = place } =
       store_place t ~env ~level inner
     in
-    Eval_result.return { place with path = Poly_field label :: place.path }
+    Eval_result.return { place with path = place.path @ [ Poly_field label ] }
+  | Var (Bound (Local ident) | Persistent (Local ident)) ->
+    (match Env.find_slot env ~fallback:t.env ident with
+     | This cell -> Eval_result.return { Store_place.cell; path = [] }
+     | Null ->
+       Eval_result.error_s
+         [%message "Addressed an unbound ident" (ident : Typed.Ident.t)])
   | _ ->
     Eval_result.error_s
       [%message "Not a place to store to" (expr : Typed.Expr.t)]
@@ -904,7 +864,7 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
   | Deref pointer ->
     let%bindl.Local_result { global = pointer } = eval t ~env ~level pointer in
     (match pointer with
-     | Ptr cell -> Eval_result.return !cell
+     | Ptr { cell; path } -> Eval_result.of_or_error (Value.load ~cell ~path)
      | Box value -> Eval_result.return value
      | _ ->
        Eval_result.error_s
@@ -918,13 +878,19 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
        Eval_result.error_s
          [%message
            "Field of a non-record" (field : Typed.Field_ref.t) (value : Value.t)])
+  | Addr place ->
+    let%bindl.Local_result { global = { cell; path } } =
+      store_place t ~env ~level place
+    in
+    Eval_result.return (Value.Ptr { cell; path })
   | Store (target, value) ->
     let%bindl.Local_result { global = place } =
       store_place t ~env ~level target
     in
     let%bindl.Local_result { global = value } = eval t ~env ~level value in
     let%bindl.Local_result (_ : unit Global.t) =
-      Store_place.store place ~value |> Eval_result.of_or_error
+      Value.store ~cell:place.cell ~path:place.path ~value
+      |> Eval_result.of_or_error
     in
     Eval_result.return Value.Unit
   | Record_update { expr; fields; record = _ } ->
@@ -1135,7 +1101,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
         else
           Eval_result.error
             (Runtime_error.to_error { Runtime_error.loc; kind = Exited code })
-      | Ptr_make, [ value ] -> Eval_result.return (Value.Ptr (ref value))
+      | Ptr_make, [ value ] -> Eval_result.return (Value.ptr value)
       | Box_make, [ value ] -> Eval_result.return (Value.Box value)
       | (Assume_global | Opaque_identity), [ value ] -> Eval_result.return value
       | Transmute, [ _ ] ->

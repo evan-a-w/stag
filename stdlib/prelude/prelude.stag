@@ -267,7 +267,7 @@ module Stag = struct
      locality and a variable for the other axes. *)
   module Mode_expr = struct
     module Axis = struct
-      type t = Stage | Provenance | Locality
+      type t = Stage | Provenance | Locality | Access
     end
 
     module Atom = struct
@@ -281,6 +281,8 @@ module Stag = struct
         | Global
         | Regional
         | Local
+        | Writable
+        | Read_only
     end
 
     type t = Var of string | Atoms of list[Atom.t] | Var_at of Atom.t * string
@@ -472,6 +474,8 @@ module Stag = struct
       | Forget of ptr[list[string] * t]
       (* [e [@name "payload"]], of an attribute but [[@nontail]]. *)
       | Attributed of ptr[t * Attribute.t]
+      (* [&e], [e] a place. *)
+      | Addr of ptr[t]
 
     let var name = Var (Path.Name name, Annot.none)
     let construct name args = Construct (Path.Name name, args)

@@ -424,6 +424,17 @@ val use
   -> loc:Loc.t
   -> unit
 
+(** [&x], of the [let mut] [entry]: a pointer of type [ty] to its cell. *)
+val address
+  :  Ctx.t
+  -> Expected.t
+  -> Env.Entry.t
+  -> locks:Env.Lock.t list
+  -> ty:Type.ty
+  -> name:string
+  -> loc:Loc.t
+  -> unit
+
 (** A free variable of the enclosing quote, provided where the code is spliced:
     its mode is unknown. *)
 val use_free
