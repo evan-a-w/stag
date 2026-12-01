@@ -255,6 +255,7 @@ module Fn_ctx = struct
     ; ret_out : (Vreg.t * Vreg.t) option
     ; ret_dst_s_slot : Scalar_slot.t option
     ; ret_dst_p_slot : Shadow_slot.t option
+    ; opaque_constants : bool
     }
 
   let slot_s t (slot : Eval_slot.t) =

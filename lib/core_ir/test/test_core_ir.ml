@@ -1,6 +1,6 @@
 open! Import
 
-let lower_source source =
+let with_driver source ~f =
   let program =
     match Parser.program ~file:"test.stag" source with
     | Ok p -> p
@@ -23,16 +23,21 @@ let lower_source source =
       let toplevels =
         List.concat_map checked.program.items ~f:Typed.Program.Item.toplevels
       in
-      let extra_exprs =
-        List.map checked.program.expect_tests ~f:(fun t ->
-          sprintf "expect_%s" t.name.txt, t.body)
-      in
-      Core_ir.Lower.of_lower
-        (Runtime_eval.lower rt)
-        ~state:(Runtime_eval.runtime_state rt)
-        ~toplevels
-        ~extra_exprs
-        ())
+      f rt checked ~toplevels)
+;;
+
+let lower_source source =
+  with_driver source ~f:(fun rt checked ~toplevels ->
+    let extra_exprs =
+      List.map checked.program.expect_tests ~f:(fun t ->
+        sprintf "expect_%s" t.name.txt, t.body)
+    in
+    Core_ir.Lower.of_lower
+      (Runtime_eval.lower rt)
+      ~state:(Runtime_eval.runtime_state rt)
+      ~toplevels
+      ~extra_exprs
+      ())
 ;;
 
 let lower_and_verify_exn source =
@@ -1654,4 +1659,107 @@ let f (arr : array[t]) =
   let has_blocks = Array.length fn.blocks > 0 in
   print_s [%message (has_blocks : bool)];
   [%expect {| (has_blocks true) |}]
+;;
+
+let%expect_test "a bench's constants and argument are opaque to the optimiser" =
+  let prog =
+    with_driver
+      {|
+let sq x = Int.mul x x
+let k = 7
+let%bench "sq" = sq 5
+let%bench "sqk" = sq k
+let%bench "sqn" n in [5] = sq n
+|}
+      ~f:(fun rt checked ~toplevels ->
+        Core_ir.Lower.with_harness
+          (Runtime_eval.lower rt)
+          ~state:(Runtime_eval.runtime_state rt)
+          ~toplevels
+          (Bench_server
+             (List.concat_map checked.program.benches ~f:(fun bench ->
+                match bench.param with
+                | None ->
+                  [ { Core_ir.Lower.Harness.Bench_session.param = None
+                    ; body = bench.body
+                    }
+                  ]
+                | Some (ident, args) ->
+                  List.map args ~f:(fun arg ->
+                    { Core_ir.Lower.Harness.Bench_session.param =
+                        Some (ident, arg)
+                    ; body = bench.body
+                    }))))
+        |> Or_error.ok_exn
+        |> fst)
+  in
+  Or_error.ok_exn (Core_ir.Verify.check_program prog);
+  List.iter [ "bench_body_0"; "bench_body_1"; "bench_body_2" ] ~f:(fun name ->
+    print_fn prog name);
+  [%expect
+    {|
+    fn @bench_body_0(fn2) () -> void [scalars=[ss0:8@8, ss1:8@8]] {
+      bb0:
+        v0: ptr = scalar_slot_addr ss1
+        v1: ptr = null.raw
+        v2: ptr = null.raw
+        v3: ptr = scalar_slot_addr ss0
+        v4: i64 = const.i64 5
+        store.i64 [v3 + 0], v4
+        opaque v3
+        v5: ptr = null.raw
+        v6: ptr = scalar_slot_addr ss0
+        v7: i64 = load.i64 [v6 + 0]
+        v8: i64 = call @sq(fn0)(v7)
+        store.i64 [v0 + 0], v8
+        opaque v0
+        ret
+    }
+    fn @bench_body_1(fn4) () -> void [scalars=[ss0:8@8, ss1:8@8]] {
+      bb0:
+        v0: ptr = scalar_slot_addr ss1
+        v1: ptr = null.raw
+        v2: ptr = null.raw
+        v3: ptr = scalar_slot_addr ss0
+        v4: ptr = global_scalar_addr $k(g0)
+        v5: ptr = null.raw
+        v6: i64 = load.i64 [v4 + 0]
+        store.i64 [v3 + 0], v6
+        opaque v3
+        v7: ptr = null.raw
+        v8: ptr = scalar_slot_addr ss0
+        v9: i64 = load.i64 [v8 + 0]
+        v10: i64 = call @sq(fn0)(v9)
+        store.i64 [v0 + 0], v10
+        opaque v0
+        ret
+    }
+    fn @bench_body_2(fn6) (v0: ptr, v1: ptr) -> void [scalars=[ss0:16@8, ss1:8@8]] {
+      bb0:
+        v2: ptr = scalar_slot_addr ss0
+        v3: ptr = null.raw
+        v4: i64 = load.i64 [v0 + 0]
+        store.i64 [v2 + 0], v4
+        opaque v2
+        v5: ptr = scalar_slot_addr ss1
+        v6: ptr = null.raw
+        v7: ptr = null.raw
+        v8: ptr = scalar_slot_addr ss0
+        v9: i64 = const.i64 8
+        v10: ptr = ptr_add v8, v9
+        v11: ptr = null.raw
+        v12: ptr = scalar_slot_addr ss0
+        v13: i64 = load.i64 [v12 + 0]
+        store.i64 [v10 + 0], v13
+        v14: ptr = null.raw
+        v15: ptr = scalar_slot_addr ss0
+        v16: i64 = const.i64 8
+        v17: ptr = ptr_add v15, v16
+        v18: i64 = load.i64 [v17 + 0]
+        v19: i64 = call @sq(fn0)(v18)
+        store.i64 [v5 + 0], v19
+        opaque v5
+        ret
+    }
+    |}]
 ;;

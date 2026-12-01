@@ -123,6 +123,7 @@ module Fn_ctx : sig
     ; ret_out : (Vreg.t * Vreg.t) option
     ; ret_dst_s_slot : Scalar_slot.t option
     ; ret_dst_p_slot : Shadow_slot.t option
+    ; opaque_constants : bool
     }
 
   val slot_s : t -> Eval_slot.t -> Vreg.t

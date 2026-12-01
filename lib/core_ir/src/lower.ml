@@ -1131,6 +1131,7 @@ let make_simple_fn_ctx ~prog ~b ~ret_layout ~ret_out ~alloc_ret_dst : Fn_ctx.t =
   ; ret_out
   ; ret_dst_s_slot
   ; ret_dst_p_slot
+  ; opaque_constants = false
   }
 ;;
 
@@ -1651,6 +1652,12 @@ let lower_expr
            let sid = Prog_ctx.intern_bytes ctx.prog s in
            let ptr = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
            Builder.store b ~ptr:dst_p ~offset:0 ~value:ptr (Ptr Gc));
+        if ctx.opaque_constants
+        then (
+          match lit with
+          | Unit -> ()
+          | Int _ | Bool _ | Char _ -> Builder.emit_void b (Opaque dst_s)
+          | String _ -> Builder.emit_void b (Opaque dst_p));
         Ok ()
       | Local slot ->
         Builder.copy_layout
@@ -1697,6 +1704,7 @@ let lower_expr
              ~src_p:(Builder.null_ptr b Raw)
              ~dst_s
              ~dst_p;
+           if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
            Ok ()
          | Value { data_g; state_g; init_fn; layout } ->
            ensure_global_initialized ctx ~state_g ~init_fn;
@@ -1711,6 +1719,7 @@ let lower_expr
              else Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g)
            in
            Builder.copy_layout b layout ~src_s ~src_p ~dst_s ~dst_p;
+           if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
            Ok ())
       | Free_var { name; loc } ->
         let loc_cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
@@ -2901,6 +2910,7 @@ let lower_user_fn
     ; ret_out
     ; ret_dst_s_slot
     ; ret_dst_p_slot
+    ; opaque_constants = false
     }
   in
   Builder.switch_to b entry_bb;
@@ -3220,6 +3230,7 @@ let lower_global_init
     ; ret_out = None
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
+    ; opaque_constants = false
     }
   in
   Builder.switch_to b entry_bb;
@@ -3282,6 +3293,7 @@ let lower_extra_unit
   ~(static_lift : Static_lift.t)
   ~(region_summary : Region_summary.t)
   ~name
+  ?(opaque_constants = false)
   ?(params = [])
   ?(prologue = fun (_ : Fn_ctx.t) (_ : Vreg.t list) -> ())
   ?(epilogue = fun (_ : Fn_ctx.t) ~dst_s:(_ : Vreg.t) ~dst_p:(_ : Vreg.t) -> ())
@@ -3348,6 +3360,7 @@ let lower_extra_unit
     ; ret_out = None
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
+    ; opaque_constants
     }
   in
   Builder.switch_to b entry_bb;
@@ -3833,7 +3846,11 @@ let lower_bench_session
   match arg with
   | None ->
     let%map body_fid =
-      lower_unit ~name:(sprintf "bench_body_%d" index) ~epilogue body
+      lower_unit
+        ~name:(sprintf "bench_body_%d" index)
+        ~opaque_constants:true
+        ~epilogue
+        body
     in
     let fid = Prog_ctx.reserve_fn_id prog in
     let b =
@@ -3851,18 +3868,16 @@ let lower_bench_session
       match params with
       | [ src_s; src_p ] ->
         Array.iter body.bindings ~f:(fun (_, slot) ->
-          Builder.copy_layout
-            ctx.b
-            slot.layout
-            ~src_s
-            ~src_p
-            ~dst_s:(Fn_ctx.slot_s ctx slot)
-            ~dst_p:(Fn_ctx.slot_p ctx slot))
+          let dst_s = Fn_ctx.slot_s ctx slot
+          and dst_p = Fn_ctx.slot_p ctx slot in
+          Builder.copy_layout ctx.b slot.layout ~src_s ~src_p ~dst_s ~dst_p;
+          opaque_layout ctx.b slot.layout ~dst_s ~dst_p)
       | _ -> assert false
     in
     let%bind body_fid =
       lower_unit
         ~name:(sprintf "bench_body_%d" index)
+        ~opaque_constants:true
         ~params:[ Ptr Raw; Ptr Raw ]
         ~prologue
         ~epilogue
