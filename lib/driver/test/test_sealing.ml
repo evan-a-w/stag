@@ -761,3 +761,132 @@ end
     ((Unbound_module_type Nope2) @ t.stag:13:10-15)
     |}]
 ;;
+
+let%expect_test "nested modules, exceptions and module types from outside" =
+  check
+    {|
+module M : sig
+  module Sub : sig
+    type t
+    val make : int -> t
+    val get : t -> int
+  end
+  exception E of int
+  module type S = sig
+    val v : int
+  end
+end = struct
+  module Sub = struct
+    type t = int
+    let make x = x
+    let get x = x
+    let hidden = 1
+  end
+  exception E of int
+  module type S = sig
+    val v : int
+  end
+end
+module X : M.S = struct
+  let v = 3
+end
+let a = M.Sub.get (M.Sub.make 1)
+let b = raise (M.E 1)
+let c = match () with
+  | () -> 1
+  | exception M.E n -> n
+let d = X.v
+|};
+  [%expect
+    {|
+    module M : sig
+      module Sub : sig
+        type t
+        val make : int -> t
+        val get : t -> int
+      end
+      exception E of int
+    end
+    module X : sig
+      val v : int
+    end
+    val a : int
+    val b : '_a
+    val c : int
+    val d : int
+    |}];
+  check
+    {|
+module M : sig
+  module Sub : sig
+    type t
+    val make : int -> t
+  end
+end = struct
+  module Sub = struct
+    type t = int
+    let make x = x
+    let hidden = 1
+  end
+end
+let a = Int.add (M.Sub.make 1) 1
+let b = M.Sub.hidden
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.Sub.t ())
+       (Base_types_not_equal int M.Sub.t)))
+     @ t.stag:14:16-30)
+    ((Not_in_scope M.Sub.hidden) @ t.stag:15:8-20)
+    |}]
+;;
+
+let%expect_test "missing and mismatched nested items" =
+  check
+    {|
+module M : sig
+  module Sub : sig
+    val x : int
+  end
+  module Gone : sig end
+  exception E of int
+  exception F
+  exception G of int
+  module type S = sig val v : int end
+  module type T = sig val v : int end
+end = struct
+  module Sub = struct
+    let x = true
+  end
+  exception E of bool
+  exception G of int * int
+  module type S = sig val v : bool end
+end
+|};
+  [%expect
+    {|
+    ((Signature_value_mismatch (name x) (got bool) (expected int)) @
+     t.stag:4:4-15)
+    ((Signature_missing (kind module) (name Gone)) @ t.stag:6:9-13)
+    ((Signature_exception_mismatch E) @ t.stag:7:2-20)
+    ((Signature_missing (kind exception) (name F)) @ t.stag:8:12-13)
+    ((Signature_exception_mismatch G) @ t.stag:9:2-20)
+    ((Signature_module_type_mismatch S) @ t.stag:10:2-37)
+    ((Signature_missing (kind "module type") (name T)) @ t.stag:11:14-15)
+    |}]
+;;
+
+let%expect_test "a signature naming its own module sees it sealed" =
+  check
+    {|
+module M : sig
+  type t
+  val x : M.t
+end = struct
+  type t = int
+  let x = 1
+end
+|};
+  [%expect {| ((Unbound_module M) @ t.stag:4:10-11) |}]
+;;

@@ -4017,10 +4017,11 @@ let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
             | _ -> Some (Type decl))
          | Error _ -> None)
       | Exception (name, _) ->
+        let canonical = Module_scope.canonical_name sealed name.txt in
         (match
-           Type_env.check_exception
-             program_env.type_env
-             (Module_scope.canonical_name sealed name.txt)
+           if Type_env.has_exception program_env.type_env canonical
+           then Type_env.check_exception program_env.type_env canonical
+           else Error Typecheck_error.already_reported
          with
          | Ok { args; _ } ->
            Some

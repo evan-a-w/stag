@@ -104,6 +104,8 @@ val find_field
   -> (Field.t, Typecheck_error.t) Result.t
 
 (** The exception of canonical name [name], checking it. *)
+val has_exception : t -> string -> bool
+
 val check_exception : t -> string -> (Constructor.t, Typecheck_error.t) Result.t
 
 (** By canonical name, erring at [loc]. *)

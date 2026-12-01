@@ -1371,6 +1371,8 @@ let declare_exception
       { Exception_decl.args; malformed; module_; wrap_error; checked = None }
 ;;
 
+let has_exception t name = Hashtbl.mem t.exceptions name
+
 (* Its arguments have no type variables, which nothing would bind. *)
 let check_exception t name =
   let decl = Hashtbl.find_exn t.exceptions name in
