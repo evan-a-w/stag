@@ -3311,6 +3311,10 @@ let declare
     in
     add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
+  | (Sealed_module _ | Module_type _), _ ->
+    Program_env.report
+      program
+      (Typecheck_error.create ~loc:toplevel.loc Signatures_unsupported)
   | External { name; ty; symbol }, _ ->
     (match Hashtbl.find program.exports symbol.txt with
      | Some other_loc ->
@@ -3398,8 +3402,13 @@ let check_declarations t (program : Program_env.t) module_ =
       | Expect_test { name; body } -> defer (Deferred.Expect_test (name, body))
       | Bench { name; param; body } ->
         defer (Deferred.Bench (name, param, body))
-      | Module _ | Module_splice _ | Include _ | Attributed _ | Attribute _ ->
-        ());
+      | Module _
+      | Sealed_module _
+      | Module_type _
+      | Module_splice _
+      | Include _
+      | Attributed _
+      | Attribute _ -> ());
   Queue.to_list deferred
 ;;
 
@@ -3437,7 +3446,9 @@ let rec items (program_env : Program_env.t) module_ =
       | Bench _
       | Include _
       | Attributed _
-      | Attribute _ -> None)
+      | Attribute _
+      | Sealed_module _
+      | Module_type _ -> None)
 ;;
 
 let invalid_prelude error =
@@ -3483,7 +3494,13 @@ let rec signature (program_env : Program_env.t) module_ ~complete =
     (Module_scope.declarations module_)
     ~f:(fun (toplevel : Syntax.Toplevel.t) : Signature.Item.t option ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-      | Expect_test _ | Bench _ | Include _ | Attributed _ | Attribute _ -> None
+      | Expect_test _
+      | Bench _
+      | Include _
+      | Attributed _
+      | Attribute _
+      | Sealed_module _
+      | Module_type _ -> None
       | Let ({ txt = name; loc = _ }, _, _, _)
       | Let_nonrec ({ txt = name; loc = _ }, _, _, _)
       | Let_mut ({ txt = name; loc = _ }, _, _)

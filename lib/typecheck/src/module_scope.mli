@@ -113,6 +113,7 @@ module Namespace : sig
     | Type
     | Constructor
     | Field
+    | Module_type
 end
 
 (** The canonical name the written path [path] refers to from [t], or from the

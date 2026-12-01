@@ -512,6 +512,14 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
     let* n = name n n' in
     let+ ts = toplevels ts ts' in
     Toplevel.Module (n, ts)
+  | Sealed_module (n, s, ts), Sealed_module (n', s', ts')
+    when Module_type.equal s s' ->
+    let* n = name n n' in
+    let+ ts = toplevels ts ts' in
+    Toplevel.Sealed_module (n, s, ts)
+  | Module_type (n, s), Module_type (n', s') when Module_type.equal s s' ->
+    let+ n = name n n' in
+    Toplevel.Module_type (n, s)
   | Module_splice (n, e, x), Module_splice (n', e', x') ->
     let* n = name n n' in
     let* e = expr e e' in
@@ -555,6 +563,8 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
       | External _
       | Malformed_exception _
       | Module _
+      | Sealed_module _
+      | Module_type _
       | Module_splice _
       | Include _
       | Expect_test _

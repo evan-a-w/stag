@@ -505,7 +505,7 @@ let rec declarations
         ~values
         ~prefix
         (up_to_date_expansion ~up_to_date toplevel)
-    | Expect_test _ | Bench _ -> ()
+    | Expect_test _ | Bench _ | Sealed_module _ | Module_type _ -> ()
   in
   List.iter toplevels ~f:item
 ;;
@@ -585,10 +585,15 @@ let create
         Hashtbl.set bench_params ~key:(Span.of_loc toplevel.loc) ~data:name;
         List.iter args ~f:(Syntax_at.expr syntax));
       Syntax_at.expr syntax body
-    | Module (_, toplevels) -> List.iter toplevels ~f:syntax_of_toplevel
+    | Module (_, toplevels) | Sealed_module (_, _, toplevels) ->
+      List.iter toplevels ~f:syntax_of_toplevel
     | Attributed (toplevel, _) -> syntax_of_toplevel toplevel
-    | Type _ | Exception _ | External _ | Malformed_exception _ | Attribute _ ->
-      ()
+    | Type _
+    | Exception _
+    | External _
+    | Malformed_exception _
+    | Attribute _
+    | Module_type _ -> ()
   in
   List.iter files ~f:(fun (_, toplevel) -> syntax_of_toplevel toplevel);
   List.iter files ~f:(fun (_, toplevel) ->

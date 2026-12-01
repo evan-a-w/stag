@@ -73,6 +73,7 @@ module Kind = struct
     | Infinite_type_layout of string
     | Non_regular_recursive_alias of string
     | Duplicate_module of string
+    | Signatures_unsupported
     | Duplicate_type of string
     | Duplicate_type_parameter of
         { type_name : string
@@ -580,6 +581,8 @@ let rec kind_message (kind : Kind.t) ~show_type =
       name
   | Duplicate_module name ->
     sprintf "The module %s is defined more than once" name
+  | Signatures_unsupported ->
+    "Module types and signatures are not yet supported by the type checker"
   | Duplicate_type name ->
     sprintf "The type %s is defined more than once in this module" name
   | Duplicate_type_parameter { type_name; param } ->

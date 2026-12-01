@@ -32,6 +32,8 @@ type t =
   | Of
   | Module
   | Struct
+  | Sig
+  | Val
   | Include
   | End
   | Module_inline (** [module%inline] *)
@@ -94,6 +96,8 @@ let keyword = function
   | "of" -> Some Of
   | "module" -> Some Module
   | "struct" -> Some Struct
+  | "sig" -> Some Sig
+  | "val" -> Some Val
   | "include" -> Some Include
   | "end" -> Some End
   | _ -> None
@@ -130,6 +134,8 @@ let to_string = function
   | Of -> "of"
   | Module -> "module"
   | Struct -> "struct"
+  | Sig -> "sig"
+  | Val -> "val"
   | Include -> "include"
   | End -> "end"
   | Module_inline -> "module%inline"
@@ -209,6 +215,8 @@ let ends_atom : t -> bool = function
   | Of
   | Module
   | Struct
+  | Sig
+  | Val
   | Include
   | End
   | Module_inline
@@ -298,6 +306,8 @@ let ends_code : t -> bool = function
   | In
   | With
   | Struct
+  | Sig
+  | Val
   | End
   | End_inline
   | Rparen

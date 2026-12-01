@@ -105,7 +105,7 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
         List.iter args ~f:expr);
       expr body
     | Attributed (toplevel, _) -> walk_toplevel ~quoted toplevel
-    | Attribute _ -> ()
+    | Attribute _ | Sealed_module _ | Module_type _ -> ()
   and expansion_toplevels = function
     | Some (expansion : Syntax.Toplevel.t list Located.t)
       when walk_expansion expansion -> walk_toplevels expansion.txt

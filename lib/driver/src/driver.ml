@@ -86,6 +86,8 @@ module Module_group = struct
             | External _
             | Malformed_exception _
             | Module_splice _
+            | Sealed_module _
+            | Module_type _
             | Include _
             | Expect_test _
             | Bench _

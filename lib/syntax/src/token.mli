@@ -32,6 +32,8 @@ type t =
   | Of
   | Module
   | Struct
+  | Sig
+  | Val
   | Include
   | End
   | Module_inline (** [module%inline] *)

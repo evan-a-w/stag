@@ -7,6 +7,7 @@ module Namespace = struct
     | Type
     | Constructor
     | Field
+    | Module_type
   [@@deriving sexp_of, compare, equal, hash]
 end
 
@@ -23,6 +24,7 @@ module Member_kind = struct
     | Member Type -> Duplicate_type name
     | Member Constructor -> Duplicate_constructor name
     | Member Field -> Duplicate_field name
+    | Member Module_type -> Duplicate_module name
     | Module -> Duplicate_module name
   ;;
 end
@@ -64,6 +66,9 @@ type module_ =
   ; loc : Loc.t
   ; enclosing : t option
   ; splice : splice option (* Of a spliced module. *)
+  ; mutable seal : (Module_type.t * t) option
+      (* Its signature, and where the module is declared. *)
+  ; module_types : (Module_type.t * t) String.Table.t
   ; program : program
   ; warnings : Warning.Settings.t (* At its start. *)
   }
@@ -155,6 +160,8 @@ let create ~path ~loc ~enclosing ~splice ~program ~warnings =
   ; loc
   ; enclosing
   ; splice
+  ; seal = None
+  ; module_types = String.Table.create ()
   ; program
   ; warnings
   }
@@ -221,8 +228,9 @@ let rec members (toplevel : Toplevel.t) : (Member.t * Name.t) list =
      kind_members kind)
   | Exception (name, _) | Malformed_exception (name, _) ->
     [ member Constructor name ]
-  | Module (name, _) | Module_splice (name, _, _) ->
-    [ (Module, name.txt), name ]
+  | Module (name, _) | Sealed_module (name, _, _) | Module_splice (name, _, _)
+    -> [ (Module, name.txt), name ]
+  | Module_type (name, _) -> [ member Module_type name ]
   | Expect_test _ | Bench _ | Include _ | Attribute _ -> []
 ;;
 
@@ -257,6 +265,8 @@ let rec unique_among ~path taken toplevels ~report =
       | External _
       | Malformed_exception _
       | Module _
+      | Sealed_module _
+      | Module_type _
       | Module_splice _
       | Expect_test _
       | Bench _
@@ -306,6 +316,8 @@ let rec unique_among ~path taken toplevels ~report =
         | External _
         | Malformed_exception _
         | Module _
+        | Sealed_module _
+        | Module_type _
         | Module_splice _
         | Expect_test _
         | Bench _
@@ -330,6 +342,18 @@ let rec unique_among ~path taken toplevels ~report =
                        toplevels
                        ~report )
              }
+           | Sealed_module (name, mty, toplevels) ->
+             { toplevel with
+               txt =
+                 Toplevel.Sealed_module
+                   ( name
+                   , mty
+                   , unique_among
+                       ~path:(path @ [ name.txt ])
+                       (Member.Hash_set.create ())
+                       toplevels
+                       ~report )
+             }
            | Let _
            | Let_nonrec _
            | Let_mut _
@@ -337,6 +361,7 @@ let rec unique_among ~path taken toplevels ~report =
            | Exception _
            | External _
            | Malformed_exception _
+           | Module_type _
            | Module_splice _
            | Expect_test _
            | Bench _
@@ -416,6 +441,8 @@ let rec register module_ toplevels ~parent ~generated_by =
        | Expect_test _
        | Bench _
        | Module _
+       | Sealed_module _
+       | Module_type _
        | Module_splice _
        | Attributed _ ->
          module_.program.declare scope written ~generated_by;
@@ -428,6 +455,12 @@ let rec register module_ toplevels ~parent ~generated_by =
           | Module (name, toplevels) ->
             let module_ = submodule scope name ~splice:None in
             register module_ toplevels ~parent:None ~generated_by
+          | Sealed_module (name, mty, toplevels) ->
+            let module_ = submodule scope name ~splice:None in
+            module_.seal <- Some (mty, scope);
+            register module_ toplevels ~parent:None ~generated_by
+          | Module_type (name, mty) ->
+            Hashtbl.set module_.module_types ~key:name.txt ~data:(mty, scope)
           | Module_splice (name, expr, expansion) ->
             ignore
               (submodule
@@ -644,7 +677,7 @@ let is_before (splice : splice) position =
 let may_generate (splice : splice) ((kind, _) : Member.t) =
   match splice.into, kind with
   | Into_type _, Member (Constructor | Field) -> true
-  | Into_type _, (Member (Value | Type) | Module) -> false
+  | Into_type _, (Member (Value | Type | Module_type) | Module) -> false
   | (Into_include _ | Into_module _), _ -> true
 ;;
 
@@ -1221,7 +1254,9 @@ let iter_declarations t ~f =
       | Written { toplevel; scope; generated_by } ->
         f scope toplevel ~generated_by;
         (match (fst (Toplevel.unattributed toplevel)).txt with
-         | Module (name, _) | Module_splice (name, _, _) ->
+         | Module (name, _)
+         | Sealed_module (name, _, _)
+         | Module_splice (name, _, _) ->
            iter_module (Hashtbl.find_exn scope.module_.modules name.txt)
          | Let _
          | Let_nonrec _
@@ -1232,6 +1267,7 @@ let iter_declarations t ~f =
          | Malformed_exception _
          | Expect_test _
          | Bench _
+         | Module_type _
          | Include _
          | Attributed _
          | Attribute _ -> ()))

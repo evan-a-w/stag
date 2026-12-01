@@ -20,7 +20,9 @@ let create splice (toplevel : Syntax.Toplevel.t) =
     | Exception (name, _) | Malformed_exception (name, _) ->
       "exception " ^ name.txt
     | External { name; _ } -> "external " ^ name.txt
-    | Module (name, _) | Module_splice (name, _, _) -> "module " ^ name.txt
+    | Module (name, _) | Sealed_module (name, _, _) | Module_splice (name, _, _)
+      -> "module " ^ name.txt
+    | Module_type (name, _) -> "module type " ^ name.txt
     | Include _ -> "include"
     | Expect_test { name; _ } -> sprintf "let%%expect_test %S" name.txt
     | Bench { name; _ } -> sprintf "let%%bench %S" name.txt

@@ -12,7 +12,7 @@ let constructor_refs =
      in
      let rec add ~path (item : Syntax.Toplevel.t) =
        match item.txt with
-       | Module (name, items) ->
+       | Module (name, items) | Sealed_module (name, _, items) ->
          List.iter items ~f:(add ~path:(path @ [ name.txt ]))
        | Attributed (item, _) -> add ~path item
        | Type { name; kind = Variant constructors; params = _; nonrec_ = _ } ->
@@ -33,6 +33,7 @@ let constructor_refs =
        | Expect_test _
        | Bench _
        | Module_splice _
+       | Module_type _
        | Include _
        | Attribute _ -> ()
      in

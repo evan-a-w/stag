@@ -87,6 +87,8 @@ module Kind : sig
     | Infinite_type_layout of string
     | Non_regular_recursive_alias of string
     | Duplicate_module of string
+    | Signatures_unsupported
+    (** A module type or sealed module, not yet checked. *)
     | Duplicate_type of string
     | Duplicate_type_parameter of
         { type_name : string

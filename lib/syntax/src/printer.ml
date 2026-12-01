@@ -322,7 +322,12 @@ module Kind = struct
     | Module_splice _ -> Module_splice
     | Include _ -> Include
     | Attributed (t, _) -> of_toplevel t
-    | Module _ | Expect_test _ | Bench _ | Attribute _ -> Other
+    | Module _
+    | Sealed_module _
+    | Module_type _
+    | Expect_test _
+    | Bench _
+    | Attribute _ -> Other
   ;;
 end
 
@@ -1002,6 +1007,18 @@ and toplevel roots ~indent (t : Toplevel.t) =
     ^^ nest 2 (hardline ^^ toplevels roots ~indent:(indent + 2) members)
     ^^ hardline
     ^^ text module_close
+  | Sealed_module (name, mty, members) ->
+    text ("module " ^ name.txt ^ " : ")
+    ^^ module_type roots ~indent mty
+    ^^ text " = struct"
+    ^^ (match members with
+        | [] -> text " "
+        | _ ->
+          nest 2 (hardline ^^ toplevels roots ~indent:(indent + 2) members)
+          ^^ hardline)
+    ^^ text module_close
+  | Module_type (name, mty) ->
+    text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
   | Module_splice (name, e, expansion) ->
     splice_toplevel
       roots
@@ -1030,6 +1047,44 @@ and toplevel roots ~indent (t : Toplevel.t) =
   | Attributed (item, a) ->
     toplevel roots ~indent item ^^ group (nest 2 (line ^^ attribute Item a))
   | Attribute a -> attribute Floating a
+
+and module_type roots ~indent (t : Module_type.t) =
+  match t.txt with
+  | Path p -> text (Decl_path.to_string p)
+  | Sig [] -> text "sig end"
+  | Sig items ->
+    text "sig"
+    ^^ nest
+         2
+         (concat
+            (List.map items ~f:(fun item ->
+               hardline ^^ sig_item roots ~indent:(indent + 2) item)))
+    ^^ hardline
+    ^^ text "end"
+  | With (t, c) ->
+    module_type roots ~indent t
+    ^^ text " with "
+    ^^
+      (match c with
+      | With_type decl -> type_decl roots decl
+      | With_module (name, p) ->
+        text ("module " ^ name.txt ^ " = " ^ Decl_path.to_string p.txt))
+
+and sig_item roots ~indent (item : Module_type.Item.t) =
+  match item.txt with
+  | Type decl -> type_decl roots decl
+  | Val { name; mut_; ty } ->
+    definition
+      ~sep:" :"
+      (text ((if mut_ then "val mut " else "val ") ^ name.txt))
+      (type_expr_doc roots ty)
+  | Exception (name, args) ->
+    text "exception " ^^ constructor_decl roots (name, args)
+  | Module (name, mty) ->
+    text ("module " ^ name.txt ^ " : ") ^^ module_type roots ~indent mty
+  | Module_type (name, mty) ->
+    text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
+  | Include mty -> text "include " ^^ module_type roots ~indent mty
 
 and splice_toplevel roots ~indent ~keyword ~prefix e expansion =
   match (expansion : _ Located.t option) with
