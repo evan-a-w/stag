@@ -482,7 +482,7 @@ let rec declarations
       Hashtbl.set values ~key:(canonical name) ~data:(name, [], body)
     | Type _ | Exception _ | Malformed_exception _ -> ()
     | External { name; _ } -> set t.values name
-    | Module (name, toplevels) ->
+    | Module (name, toplevels) | Sealed_module (name, _, toplevels) ->
       declarations
         t
         ~up_to_date
@@ -505,10 +505,78 @@ let rec declarations
         ~values
         ~prefix
         (up_to_date_expansion ~up_to_date toplevel)
-    | Expect_test _ | Bench _ | Sealed_module _ | Module_alias _ | Module_type _
-      -> ()
+    | Expect_test _ | Bench _ | Module_alias _ | Module_type _ -> ()
   in
   List.iter toplevels ~f:item
+;;
+
+(* The [val]s of the signatures sealing modules, as their uses: of the type the
+   signature gives, defined by the implementation. *)
+let sig_items t ~(signature : Signature.t) ~prefix items =
+  let rec find (items : Signature.t) path =
+    match path with
+    | [] -> None
+    | [ name ] ->
+      List.find_map items ~f:(function
+        | Value value when String.equal value.name name -> Some value.scheme
+        | _ -> None)
+    | module_name :: rest ->
+      List.find_map items ~f:(function
+        | Module { name; items; _ } when String.equal name module_name ->
+          find items rest
+        | _ -> None)
+  in
+  let rec sig_items ~prefix (items : Syntax.Module_type.Item.t list) =
+    List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+      match item.txt with
+      | Val { name; _ } ->
+        let path = prefix @ [ name.txt ] in
+        let canonical = String.concat ~sep:"." path in
+        add
+          t
+          { loc = name.loc
+          ; label = Some canonical
+          ; ty = find signature path
+          ; target = Some (Value canonical)
+          }
+      | Module (name, { txt = Sig items; _ }) ->
+        sig_items ~prefix:(prefix @ [ name.txt ]) items
+      | _ -> ())
+  in
+  sig_items ~prefix items
+;;
+
+let rec sig_vals t ~signature ~prefix (toplevels : Syntax.Toplevel.t list) =
+  let sig_items = sig_items t ~signature in
+  List.iter toplevels ~f:(fun (toplevel : Syntax.Toplevel.t) ->
+    match toplevel.txt with
+    | Sealed_module (name, mty, toplevels) ->
+      let prefix = prefix @ [ name.txt ] in
+      (match mty.txt with
+       | Sig items -> sig_items ~prefix items
+       | Path _ | With _ -> ());
+      sig_vals t ~signature ~prefix toplevels
+    | Module (name, toplevels) ->
+      sig_vals t ~signature ~prefix:(prefix @ [ name.txt ]) toplevels
+    | _ -> ())
+;;
+
+(* The interfaces of the groups, as [Module_type] toplevels, with the paths of
+   their modules. *)
+let rec group_interfaces ~prefix (group : Driver.Module_group.t) =
+  match group with
+  | File _ -> []
+  | Group (name, interface, members) ->
+    let prefix = prefix @ [ name.txt ] in
+    (match interface with
+     | Some mty ->
+       [ ( prefix
+         , { Located.txt = Syntax.Toplevel.Module_type (name, mty)
+           ; loc = mty.loc
+           } )
+       ]
+     | None -> [])
+    @ List.concat_map members ~f:(group_interfaces ~prefix)
 ;;
 
 let rec files ~prefix (group : Driver.Module_group.t) =
@@ -534,11 +602,13 @@ let create
     |> Span.Hash_set.of_list
   in
   let files = List.concat_map groups ~f:(files ~prefix:[]) in
+  let interfaces = List.concat_map groups ~f:(group_interfaces ~prefix:[]) in
   let rec toplevel_files (toplevel : Syntax.Toplevel.t) =
     toplevel.loc.file
     ::
     (match toplevel.txt with
-     | Module (_, members) -> List.concat_map members ~f:toplevel_files
+     | Module (_, members) | Sealed_module (_, _, members) ->
+       List.concat_map members ~f:toplevel_files
      | _ -> [])
   in
   let t =
@@ -598,7 +668,7 @@ let create
     | Module_type _ -> ()
   in
   List.iter files ~f:(fun (_, toplevel) -> syntax_of_toplevel toplevel);
-  List.iter files ~f:(fun (_, toplevel) ->
+  List.iter (files @ interfaces) ~f:(fun (_, toplevel) ->
     List.iter
       (Syntax_names.of_toplevels
          ~walk_expansion:(fun expansion ->
@@ -662,6 +732,13 @@ let create
                  | Function args -> Nonempty_list.to_list args
                  | Value | Mut -> [])));
       expr t ~syntax ~program body));
+  List.iter files ~f:(fun (prefix, toplevel) ->
+    sig_vals t ~signature:checked.signature ~prefix [ toplevel ]);
+  List.iter interfaces ~f:(fun (prefix, (toplevel : Syntax.Toplevel.t)) ->
+    match toplevel.txt with
+    | Module_type (_, { txt = Sig items; _ }) ->
+      sig_items t ~signature:checked.signature ~prefix items
+    | _ -> ());
   List.iter program.declaration_splices ~f:(expr t ~syntax ~program);
   List.iter program.expect_tests ~f:(fun test ->
     expr t ~syntax ~program test.body);

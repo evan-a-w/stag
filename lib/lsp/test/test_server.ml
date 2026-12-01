@@ -953,23 +953,24 @@ let%expect_test "files changed on disk, project errors, closing" =
     (fun client ->
       [%expect
         {|
-         request client/registerCapability
-         {
-           "registrations": [
-             {
-               "id": "stag-files",
-               "method": "workspace/didChangeWatchedFiles",
-               "registerOptions": {
-                 "watchers": [
-                   { "globPattern": "**/*.stag" },
-                   { "globPattern": "**/stag" },
-                   { "globPattern": "**/stag-project" }
-                 ]
-               }
-             }
-           ]
-         }
-         |}];
+        request client/registerCapability
+        {
+          "registrations": [
+            {
+              "id": "stag-files",
+              "method": "workspace/didChangeWatchedFiles",
+              "registerOptions": {
+                "watchers": [
+                  { "globPattern": "**/*.stag" },
+                  { "globPattern": "**/*.stagi" },
+                  { "globPattern": "**/stag" },
+                  { "globPattern": "**/stag-project" }
+                ]
+              }
+            }
+          ]
+        }
+        |}];
       Client.did_open client "lib/a.stag";
       [%expect
         {|

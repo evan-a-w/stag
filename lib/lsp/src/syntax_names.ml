@@ -53,15 +53,9 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
     let toplevels = walk_toplevels ~quoted:true in
     let rec type_expr ty = walk_type_expr ~add ~expr ty
     and expr e = walk_expr ~add ~type_expr ~toplevels e in
-    match toplevel.txt with
-    | Let (binder, bindings, annot, body)
-    | Let_nonrec (binder, bindings, annot, body) ->
-      let_ ~add ~type_expr binder bindings annot body;
-      expr body
-    | Let_mut (binder, annot, body) ->
-      let_ ~add ~type_expr binder [] annot body;
-      expr body
-    | Type { name = type_name; params = _; kind; nonrec_ = _ } ->
+    let type_decl
+      ({ name = type_name; params = _; kind; nonrec_ = _ } : Syntax.Type_decl.t)
+      =
       name ~declaration:true Type type_name;
       let rec decl_kind : Syntax.Type_decl.Kind.t -> unit = function
         | Variant constructors ->
@@ -78,6 +72,47 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
         | Malformed kind -> decl_kind kind
       in
       decl_kind kind
+    in
+    let rec module_type (mty : Syntax.Module_type.t) =
+      match mty.txt with
+      | Path _ -> ()
+      | Sig items -> List.iter items ~f:sig_item
+      | With (mty, constraint_) ->
+        module_type mty;
+        (match constraint_ with
+         | With_type (_, decl) -> type_decl decl
+         | With_module (_, path) ->
+           decl_path ~add ~kind:Module ~loc:path.loc path.txt)
+    and sig_item (item : Syntax.Module_type.Item.t) =
+      match item.txt with
+      | Type decl -> type_decl decl
+      | Val { name = val_name; mut_ = _; ty } ->
+        add
+          ~declaration:true
+          ~kind:(Kind.Let { is_function = false })
+          ~loc:val_name.loc
+          [ val_name.txt ];
+        type_expr ty
+      | Exception (exn, args) ->
+        name ~declaration:true Constructor exn;
+        List.iter args ~f:type_expr
+      | Module (module_name, mty) ->
+        name ~declaration:true Module module_name;
+        module_type mty
+      | Module_alias (module_name, target) ->
+        name ~declaration:true Module module_name;
+        decl_path ~add ~kind:Module ~loc:target.loc target.txt
+      | Module_type (_, mty) | Include mty -> module_type mty
+    in
+    match toplevel.txt with
+    | Let (binder, bindings, annot, body)
+    | Let_nonrec (binder, bindings, annot, body) ->
+      let_ ~add ~type_expr binder bindings annot body;
+      expr body
+    | Let_mut (binder, annot, body) ->
+      let_ ~add ~type_expr binder [] annot body;
+      expr body
+    | Type decl -> type_decl decl
     | Exception (exn, args) | Malformed_exception (exn, args) ->
       name ~declaration:true Constructor exn;
       List.iter args ~f:type_expr
@@ -105,7 +140,16 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
         List.iter args ~f:expr);
       expr body
     | Attributed (toplevel, _) -> walk_toplevel ~quoted toplevel
-    | Attribute _ | Sealed_module _ | Module_alias _ | Module_type _ -> ()
+    | Sealed_module (module_name, mty, toplevels) ->
+      name ~declaration:true Module module_name;
+      module_type mty;
+      walk_toplevels ~quoted toplevels
+    | Module_alias (module_name, mty, target) ->
+      name ~declaration:true Module module_name;
+      Option.iter mty ~f:module_type;
+      decl_path ~add ~kind:Module ~loc:target.loc target.txt
+    | Module_type (_, mty) -> module_type mty
+    | Attribute _ -> ()
   and expansion_toplevels = function
     | Some (expansion : Syntax.Toplevel.t list Located.t)
       when walk_expansion expansion -> walk_toplevels expansion.txt
