@@ -117,9 +117,12 @@ field's.
 
 Separate from the stage axis, a value's access is `writable ≤ read_only`. A
 store through a pointer or array (`p.* <- v`, `p.*.f <- v`, `a.[i] <- v`)
-needs it `writable`; reads need nothing. It is deep: what is read out of a
-`read_only` pointer's or array's cell is `read_only`. Arrow sides default to
-`writable`, so an unannotated function is unchanged; one may take
+needs it `writable`; reads need nothing. It is deep: anything projected out of a
+`read_only` value is `read_only`: a pointee or array element (`p.*`, `a.[i]`,
+`Array.get`, iteration), a field, a constructor's or tuple's argument (by
+matching), `&` of a part, `.@` and `Ptr.at`, and `Array.copy` (the copy shares
+the elements). A `read_only` closure's result is as its type says: it is not
+part of the closure. Arrow sides default to `writable`, so an unannotated function is unchanged; one may take
 `ptr[t] @ read_only` to promise not to store through it. `&x` is `writable`.
 A type reaching no `ptr` or `array` (other than through a closure or code)
 crosses the axis, so its access is never constrained or printed; a printed

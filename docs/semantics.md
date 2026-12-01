@@ -319,9 +319,11 @@ Modes are a product of independent axes, each a small lattice:
   [Locality](#locality).
 - **Access**: `writable ≤ read_only`. Whether a store may be made through a
   value: `p.* <- v`, `p.*.f <- v` and `a.[i] <- v` need `p` or `a`
-  `writable`. Deep: what is read out of a `read_only` pointer's or array's
-  cell is `read_only` too, so `p.*.* <- v` of a `read_only` `p` is rejected,
-  while reads through it are not. Storing through an argument constrains it to be
+  `writable`. Deep: anything projected out of a `read_only` value (pointee,
+  array element, also by `Array.get`, iteration or `Array.copy`, field,
+  constructor or tuple argument, `&` of a part, `.@`) is `read_only` too, so
+  `p.*.* <- v` of a `read_only` `p` is rejected, while reads through it are
+  not. A `read_only` closure's result is as its type says. Storing through an argument constrains it to be
   at most `writable` (`incr : ptr[int] @ 'm0 -> unit @ _ with 'm0 <= writable`);
   one annotated `read_only` cannot be stored through. A type reaching no `ptr` or `array` (other than
   through a closure or code) crosses access, as a pointer-free one crosses

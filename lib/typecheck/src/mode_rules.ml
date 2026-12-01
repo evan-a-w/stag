@@ -1740,19 +1740,38 @@ let array_length _ctx = array_local_arrow ~access:Read_only ~res:global_side
 let array_pop _ctx = array_local_arrow ~access:Writable ~res:global_side
 let array_clear _ctx = array_local_arrow ~access:Writable ~res:global_side
 
+(* [read_only] is deep: what is read out of [arr] (or a copy of it) is as
+   [read_only] as it. *)
+let as_read_only_as res ~arr =
+  Mode.Var.submode_on
+    arr
+    res
+    Access
+    (Mode.Reason.create "it is read out of an array")
+  |> Result.iter_error ~f:(fun error ->
+    raise_s [%message "as_read_only_as" (error : Mode.Error.t)])
+;;
+
 let array_copy ctx =
+  let arr = array_local_arg ctx in
   let res = array_alloc_result ctx ~why:"Array.copy allocates it at run time" in
-  array_local_arrow ~access:Read_only ~res:(Var res)
+  as_read_only_as res ~arr;
+  { Arrow_modes.arg = Var arr
+  ; res = Var res
+  ; curry = Arrow_modes.default_curry
+  }
 ;;
 
 let array_get ctx =
   let arr = array_local_arg ctx in
   let partial = array_partial ctx ~held:[ arr ] in
+  let elem = array_alloc_result ctx ~why:"an array's element is gc" in
+  as_read_only_as elem ~arr;
   [ { Arrow_modes.arg = Var arr
     ; res = Var partial
     ; curry = Arrow_modes.default_curry
     }
-  ; { arg = local_side; res = global_side; curry = Arrow_modes.default_curry }
+  ; { arg = local_side; res = Var elem; curry = Arrow_modes.default_curry }
   ]
 ;;
 

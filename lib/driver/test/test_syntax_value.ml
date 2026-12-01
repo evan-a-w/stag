@@ -110,7 +110,7 @@ let%expect_test "the prelude's signature" =
       val push : array['a] -> 'a -> unit
       val pop : array['a] @ local external -> option['a]
       val clear : array['a] @ local external -> unit
-      val copy : array['a] @ local external read_only -> array['a]
+      val copy : array['a] -> array['a]
       val empty : unit -> array['a]
       val init : int -> (int -> 'a) -> array['a]
       val of_list : list['a] -> array['a]
