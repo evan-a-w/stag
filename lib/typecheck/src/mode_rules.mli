@@ -431,6 +431,7 @@ val address
   -> Env.Entry.t
   -> locks:Env.Lock.t list
   -> ty:Type.ty
+  -> held_ty:Type.ty
   -> name:string
   -> loc:Loc.t
   -> unit

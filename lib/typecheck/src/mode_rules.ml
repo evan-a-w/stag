@@ -1439,9 +1439,19 @@ let use
 
 (* The pointer is at least as local as the cell, which may be in the region the
    variable is bound in. *)
-let address ctx expected (entry : Env.Entry.t) ~locks ~ty ~name ~loc =
+let address ctx expected (entry : Env.Entry.t) ~locks ~ty ~held_ty ~name ~loc =
   let reason what = reason ~loc (sprintf what name) in
   let cell = (entry.mode :> Mode.Var.t) in
+  Option.iter entry.held ~f:(fun held ->
+    let held = (held : Binding.t :> Mode.Var.t) in
+    let why =
+      reason "the address of %s is taken, so it holds what a pointer's cell may"
+    in
+    Ctx.add_crossing ~ty:held_ty ctx ~loc (fun crossing ->
+      Result.all_unit
+        [ Mode.Var.at_most ~crossing held Locality Global why
+        ; Mode.Var.at_most ~crossing held Access Writable why
+        ]));
   let pointer = Ctx.fresh ctx in
   Ctx.add
     ctx

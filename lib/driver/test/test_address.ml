@@ -334,3 +334,46 @@ let keep (p : ptr[int] @ local) = stash.* <- p
   [%expect
     {| t.stag:3:34-46: This is regional, because it is annotated local (at t.stag:3:25-30), then p is passed to the function (at t.stag:3:34-46), then p is used (at t.stag:3:45-46), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:3:45-46) |}]
 ;;
+
+let%expect_test "[&x] needs [x] to hold what a pointer's cell may" =
+  check
+    {|
+type r = { a : ptr[int]; b : int }
+let local (u : unit) = let mut x = stack_ (Ptr.make 1) in let p = &x in p.*
+let local_field (u : unit) =
+  let mut x = { a = stack_ (Ptr.make 1); b = 2 } in
+  let p = &x.a in
+  p.*
+let local_offset (u : unit) =
+  let mut x = { a = stack_ (Ptr.make 1); b = 2 } in
+  x.@(.a)
+let read_only (p : ptr[int] @ read_only) = let mut x = p in (&x).*.* <- 1
+let read_only_field (p : ptr[int] @ read_only) =
+  let mut x = { a = p; b = 2 } in
+  (&x.a).*.* <- 1
+let read_only_offset (p : ptr[int] @ read_only) =
+  let mut x = { a = p; b = 2 } in
+  x.@(.a).* <- 1
+|};
+  [%expect
+    {|
+    t.stag:3:66-68: This is local, because it is allocated by [stack_] (at t.stag:3:35-54), then it is part of the value (at t.stag:3:35-54), then it initializes x (at t.stag:3:23-75), but must be at most global, because the address of x is taken, so it holds what a pointer's cell may (at t.stag:3:66-68)
+    t.stag:6:10-14: This is local, because it is allocated by [stack_] (at t.stag:5:20-39), then it is part of the value (at t.stag:5:20-39), then it is held (at t.stag:5:20-39), then it initializes x (at t.stag:5:2-7:5), but must be at most global, because the address of x is taken, so it holds what a pointer's cell may (at t.stag:6:10-14)
+    t.stag:10:2-3: This is local, because it is allocated by [stack_] (at t.stag:9:20-39), then it is part of the value (at t.stag:9:20-39), then it is held (at t.stag:9:20-39), then it initializes x (at t.stag:9:2-10:9), but must be at most global, because the address of x is taken, so it holds what a pointer's cell may (at t.stag:10:2-3)
+    t.stag:11:60-64: This is read_only, because it is annotated read_only (at t.stag:11:30-39), then p is passed to the function (at t.stag:11:43-73), then p is used (at t.stag:11:55-56), then it initializes x (at t.stag:11:43-73), but must be at most writable, because the address of x is taken, so it holds what a pointer's cell may (at t.stag:11:60-64)
+    t.stag:14:2-8: This is read_only, because it is annotated read_only (at t.stag:12:36-45), then p is passed to the function (at t.stag:13:2-14:17), then p is used (at t.stag:13:20-21), then it is held (at t.stag:13:20-21), then it initializes x (at t.stag:13:2-14:17), but must be at most writable, because the address of x is taken, so it holds what a pointer's cell may (at t.stag:14:2-8)
+    t.stag:17:2-3: This is read_only, because it is annotated read_only (at t.stag:15:37-46), then p is passed to the function (at t.stag:16:2-17:16), then p is used (at t.stag:16:20-21), then it is held (at t.stag:16:20-21), then it initializes x (at t.stag:16:2-17:16), but must be at most writable, because the address of x is taken, so it holds what a pointer's cell may (at t.stag:17:2-3)
+    |}];
+  check
+    {|
+type r = { a : ptr[int]; b : int }
+let global (q : ptr[int]) = let mut x = q in let p = &x in p.*
+let field (q : ptr[int]) = let mut x = { a = q; b = 2 } in x.@(.a).* <- 1; (&x.b).*
+|};
+  [%expect
+    {|
+    type r = { a : ptr[int]; b : int }
+    val global : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global writable and nonportable <= 'm1
+    val field : ptr[int] @ 'm0 -> int @ _ with 'm0 <= global writable
+    |}]
+;;

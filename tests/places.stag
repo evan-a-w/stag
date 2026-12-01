@@ -62,16 +62,16 @@ let%expect_test "in a loop, each iteration's variable is its own" =
   [%expect {| 123 |}]
 
 let%expect_test "pointers to pointers" =
-  let mut a = 1 in
-  let mut b = 2 in
-  let mut p = &a in
+  let a = Ptr.make 1 in
+  let b = Ptr.make 2 in
+  let mut p = a in
   let pp = &p in
   incr pp.*;
-  p <- &b;
+  p <- b;
   incr pp.*;
-  print_int a;
+  print_int a.*;
   print_string " ";
-  print_int b;
+  print_int b.*;
   print_endline "";
   [%expect {| 2 3 |}]
 

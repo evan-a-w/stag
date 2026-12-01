@@ -1848,6 +1848,7 @@ and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
         entry
         ~locks:scope.locks
         ~ty:addr.ty
+        ~held_ty:ty
         ~name
         ~loc;
       addr)
