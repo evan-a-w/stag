@@ -597,7 +597,7 @@ type u = [`U of ptr[M.l[u]]]
     type b['a] = [`End | `More of ptr[a['a]]]
     type c = a[int]
     val a : 'a -> a['a]
-    val more : {`b : [`End | `More of ptr[{`b : b[int]; `v : int}]]; `v : int}
+    val more : {`b : [`End | `More of ptr[a[int]]]; `v : int}
     val c : c
     module M : sig
       type l['a] = [`Cons of 'a * ptr[l['a]] | `Nil]
@@ -837,7 +837,7 @@ type b = [`A of a]
     type f['a] = {`x : ptr['a]}
     type f['a] = [`A of ptr['a]]
     type g = f[g]
-    val v : g -> ([`A of ptr[f['a]]] as 'a)
+    val v : g -> g
     val a : g -> g
     type a = b * int
     type b = [`A of ptr[a]]
@@ -1029,10 +1029,10 @@ let h (z : t%d[int]) = g z
   [%expect
     {|
     f : _ -> int ((records_and_variants 40) (links 82) (vars 1))
-    g : _ -> int ((records_and_variants 40) (links 81) (vars 1))
+    g : _ -> int ((records_and_variants 40) (links 82) (vars 1))
     h : _ -> int ((records_and_variants 40) (links 81) (vars 0))
     f : _ -> int ((records_and_variants 0) (links 82) (vars 1))
-    g : _ -> int ((records_and_variants 0) (links 81) (vars 1))
+    g : _ -> int ((records_and_variants 0) (links 82) (vars 1))
     h : _ -> int ((records_and_variants 0) (links 81) (vars 0))
     |}]
 ;;

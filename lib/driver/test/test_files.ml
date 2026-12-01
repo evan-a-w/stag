@@ -76,12 +76,12 @@ let g = A.f
     module A : sig
       val x : int
       type t = B.u
-      val f : t -> int
+      val f : t -> t
     end
     module B : sig
       type u = int
       val y : int
-      val g : A.t -> int
+      val g : A.t -> A.t
     end
     ---
     |}]

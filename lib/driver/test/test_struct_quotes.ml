@@ -816,7 +816,7 @@ let f (x : r) = x.v
       type r = { v : n }
       val c : r
       val d : r
-      val f : r -> int
+      val f : r -> n
     end
     --- output ---
     |}]

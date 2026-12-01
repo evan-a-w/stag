@@ -52,10 +52,13 @@ let print_generated ~name ~lines =
     | None -> "[%%generated"
     | Some name -> "[%%generated " ^ name
   in
-  String.concat
-    ~sep:"\n"
-    ((head
-      :: List.map lines ~f:(fun line ->
-        if String.is_empty line then line else "  " ^ line))
-     @ [ "]" ])
+  match lines with
+  | [] -> head ^ "]"
+  | lines ->
+    String.concat
+      ~sep:"\n"
+      ((head
+        :: List.map lines ~f:(fun line ->
+          if String.is_empty line then line else "  " ^ line))
+       @ [ "]" ])
 ;;

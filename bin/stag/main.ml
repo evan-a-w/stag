@@ -363,8 +363,7 @@ let print_interface_command =
               exit_flushing 2);
            (* Stale blocks are what the output corrects. *)
            let stale =
-             List.concat_map corrections ~f:(fun correction ->
-               correction.stale)
+             List.concat_map corrections ~f:(fun correction -> correction.stale)
            in
            (match
               List.filter checked.diagnostics ~f:(fun diagnostic ->

@@ -49,7 +49,4 @@ val interface : file:string -> string -> (Interface.t, Error.t) Result.t
 
 (** A [.stagi] file, and if it has a syntax error, the error, with the parts
     before the one it is in. *)
-val interface_recovering
-  :  file:string
-  -> string
-  -> Interface.t * Error.t option
+val interface_recovering : file:string -> string -> Interface.t * Error.t option

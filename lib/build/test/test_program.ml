@@ -64,7 +64,7 @@ let%expect_test "libraries are wrapped; executables are not" =
       module B : sig
         val y : int
         type u = int
-        val f : int -> int
+        val f : A.t -> int
       end
     end
     module Lib : sig
@@ -104,7 +104,7 @@ let%expect_test "a library is checked with those it depends on" =
       module B : sig
         val y : int
         type u = int
-        val f : int -> int
+        val f : A.t -> int
       end
     end
     ---
@@ -119,7 +119,7 @@ let%expect_test "a library is checked with those it depends on" =
       module B : sig
         val y : int
         type u = int
-        val f : int -> int
+        val f : A.t -> int
       end
     end
     module Lib : sig

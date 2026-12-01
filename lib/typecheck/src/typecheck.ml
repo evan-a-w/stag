@@ -4179,7 +4179,8 @@ let sig_viewed_decl
         match arg with
         | ATy ty -> Type_env.Annotation_vars.bind vars name (Ty ty)
         | ARow row -> Type_env.Annotation_vars.bind vars name (Row row)
-        | AMode (Var mode) -> Type_env.Annotation_vars.bind vars name (Mode mode)
+        | AMode (Var mode) ->
+          Type_env.Annotation_vars.bind vars name (Mode mode)
         | AMode (Fixed _) -> ());
       (match sig_decl.kind, decl.kind with
        | Alias body, Alias _ ->
@@ -4258,12 +4259,7 @@ let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
             | _ ->
               Some
                 (Type
-                   (sig_viewed_decl
-                      program_env
-                      ~sealed
-                      ~outside
-                      sig_decl
-                      decl)))
+                   (sig_viewed_decl program_env ~sealed ~outside sig_decl decl)))
          | Error _ -> None)
       | Exception (name, tys) ->
         let canonical = Module_scope.canonical_name sealed name.txt in

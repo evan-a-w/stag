@@ -1240,12 +1240,12 @@ module Printer = struct
         (* Without [modes], whether a mode argument not known is named rather
            than left out as if the default. *)
     ; declaration : bool
-    (* Whether this prints a declaration, whose mode variables are its
-       parameters. *)
+        (* Whether this prints a declaration, whose mode variables are its
+           parameters. *)
     ; abbreviations : string -> bool
     ; abbreviating : Int.Hash_set.t
-        (* The abbreviations being printed, by id: reached again, they are
-           printed as their expansion. *)
+    (* The abbreviations being printed, by id: reached again, they are printed
+       as their expansion. *)
     }
 
   let create
@@ -1651,7 +1651,8 @@ module Printer = struct
     match ty with
     | TVar ({ state = Link _; abbreviation = Some abbreviation; _ } as var)
       when t.abbreviations abbreviation.name
-           && not (Hash_set.mem t.abbreviating var.id) -> Some (var, abbreviation)
+           && not (Hash_set.mem t.abbreviating var.id) ->
+      Some (var, abbreviation)
     | TVar { state = Link target; _ } -> abbreviation t target
     | _ -> None
   ;;

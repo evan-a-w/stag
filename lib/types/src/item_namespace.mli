@@ -1,7 +1,7 @@
 open! Import
 
-(** What a signature item declares a name in: values, types, exceptions,
-    modules and module types are each named apart. *)
+(** What a signature item declares a name in: values, types, exceptions, modules
+    and module types are each named apart. *)
 type t =
   | Value
   | Type

@@ -332,7 +332,7 @@ let d : N.Sub.u = N.Sub.u
       type box['a] = Box of 'a
       val x : int
       val mut count : int
-      val show : t -> int
+      val show : t -> t
       module Sub : sig
         type u = int
         val u : int

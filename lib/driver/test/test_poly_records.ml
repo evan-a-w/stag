@@ -226,7 +226,7 @@ type point = {`x : int; `y : int}
       type r = {`f : t}
       type v[{..'a}] = [`A of t | `B; ..'a]
     end
-    val m : {`f : M.t} -> {`f : M.t}
+    val m : M.r -> M.r
     ((Unification_error
       (Row_mismatch (RExtend y Present (TCon int ()) REmpty) REmpty
        (Missing_label y)))

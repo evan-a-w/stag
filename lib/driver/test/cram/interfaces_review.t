@@ -1,0 +1,233 @@
+Generated items name types by the aliases they were written as, so a
+hand-written abstract type stays abstract.
+
+  $ cat > a.stag <<'X'
+  > type t = int
+  > type pair['a] = 'a * 'a
+  > let mk (x : int) : t = x
+  > let get (x : t) : int = x
+  > let both (p : pair[t]) = p
+  > X
+  $ cat > a.stagi <<'X'
+  > type t
+  > [%%generated]
+  > X
+  $ stag check a.stag
+  --- a.stagi
+  +++ a.stagi.corrected
+  @@ -1,2 +1,7 @@
+   type t
+  -[%%generated]
+  +[%%generated
+  +  type pair['a] = 'a * 'a
+  +  val mk : int -> t
+  +  val get : t -> int
+  +  val both : pair[t] -> pair[t]
+  +]
+  File "a.stagi", line 2, characters 0-13:
+  2 | [%%generated]
+      ^^^^^^^^^^^^^
+  Error: This [%%generated] block is out of date: its correction is written to the .corrected file
+  [1]
+  $ mv a.stagi.corrected a.stagi
+  $ cat a.stagi
+  type t
+  [%%generated
+    type pair['a] = 'a * 'a
+    val mk : int -> t
+    val get : t -> int
+    val both : pair[t] -> pair[t]
+  ]
+  $ stag check a.stag
+  module A : sig
+    type t
+    type pair['a] = 'a * 'a
+    val mk : int -> t
+    val get : t -> int
+    val both : pair[t] -> pair[t]
+  end
+  $ cat > use_a.stag <<'X'
+  > let forge (n : int) : A.t = n
+  > X
+  $ stag check a.stag use_a.stag
+  File "use_a.stag", line 1, characters 28-29:
+  1 | let forge (n : int) : A.t = n
+                                  ^
+  Error: This expression has type int but an expression was expected of type A.t
+  [1]
+
+Blocks: a second unnamed block is an error, as is a named block with nothing
+to hold (as when all items of its name are written by hand). A named block
+holds the items of its name the rest of the interface doesn't declare, and an
+unnamed one the rest.
+
+  $ cat > b.stag <<'X'
+  > let x = 1
+  > let y = 2
+  > X
+  $ cat > b.stagi <<'X'
+  > val x : int
+  > [%%generated x]
+  > [%%generated]
+  > [%%generated]
+  > [%%generated nope]
+  > X
+  $ stag check b.stag
+  File "b.stagi", line 2, characters 0-15:
+  2 | [%%generated x]
+      ^^^^^^^^^^^^^^^
+  Error: Every item named x is declared elsewhere in the interface
+  File "b.stagi", line 4, characters 0-13:
+  4 | [%%generated]
+      ^^^^^^^^^^^^^
+  Error: An interface can have only one unnamed [%%generated] block
+  File "b.stagi", line 5, characters 0-18:
+  5 | [%%generated nope]
+      ^^^^^^^^^^^^^^^^^^
+  Error: The implementation has no item named nope to generate
+  [1]
+  $ cat > b.stagi <<'X'
+  > val x : int
+  > [%%generated y]
+  > [%%generated]
+  > X
+  $ stag check b.stag
+  --- b.stagi
+  +++ b.stagi.corrected
+  @@ -1,3 +1,5 @@
+   val x : int
+  -[%%generated y]
+  +[%%generated y
+  +  val y : int
+  +]
+   [%%generated]
+  File "b.stagi", line 2, characters 0-15:
+  2 | [%%generated y]
+      ^^^^^^^^^^^^^^^
+  Error: This [%%generated] block is out of date: its correction is written to the .corrected file
+  [1]
+  $ cat b.stagi.corrected
+  val x : int
+  [%%generated y
+    val y : int
+  ]
+  [%%generated]
+
+A .stagi with CRLF line ends compares as if it had LF ones.
+
+  $ printf 'val x : int\r\n[%%%%generated\r\n  val y : int\r\n]\r\n' > b.stagi
+  $ stag check b.stag
+  module B : sig
+    val x : int
+    val y : int
+  end
+
+print-interface -corrected exits nonzero if the implementation or the
+hand-written interface has errors, though it still prints the .stagi (corrected
+if the implementation checks). A stale block alone is what it corrects.
+
+  $ printf 'val x : string\n[%%%%generated]\n' > b.stagi
+  $ stag print-interface -corrected b.stag
+  val x : string
+  [%%generated
+    val y : int
+  ]
+  File "b.stagi", line 1, characters 0-14:
+  1 | val x : string
+      ^^^^^^^^^^^^^^
+  Error: The value x has type int, which is not as general as the type string of the signature
+  File "b.stag", line 1, characters 0-9:
+  1 | let x = 1
+      ^^^^^^^^^
+  Note: The module defines it here
+  [1]
+  $ printf 'val x : int\n[%%%%generated]\n' > b.stagi
+  $ stag print-interface -corrected b.stag
+  val x : int
+  [%%generated
+    val y : int
+  ]
+  $ cat > c.stag <<'X'
+  > let x : int = true
+  > X
+  $ printf '[%%%%generated]\n' > c.stagi
+  $ stag print-interface -corrected c.stag
+  [%%generated]
+  File "c.stag", line 1, characters 14-18:
+  1 | let x : int = true
+                    ^^^^
+  Error: This expression has type bool but an expression was expected of type int
+  [1]
+
+A .stagi with a syntax error still seals its module with the items before the
+error, so dependents don't see what it would hide.
+
+  $ cat > d.stag <<'X'
+  > type t = int
+  > let mk (x : int) : t = x
+  > let secret = 5
+  > X
+  $ cat > d.stagi <<'X'
+  > type t
+  > val mk : int -> t
+  > val oops :
+  > X
+  $ cat > use_d.stag <<'X'
+  > let forge (n : int) : D.t = n
+  > let s = D.secret
+  > let m = D.mk 1
+  > X
+  $ stag check d.stag use_d.stag
+  File "d.stagi", line 4, characters 0-0:
+  4 | 
+      ^
+  Error: Expected a type, found end of file
+  File "use_d.stag", line 1, characters 28-29:
+  1 | let forge (n : int) : D.t = n
+                                  ^
+  Error: This expression has type int but an expression was expected of type D.t
+  File "use_d.stag", line 2, characters 8-16:
+  2 | let s = D.secret
+              ^^^^^^^^
+  Error: Unbound value D.secret
+  [1]
+
+print-interface output round-trips: modalities of pointers in declarations,
+and manifest types of a sealed submodule named as the signature writes them.
+
+  $ cat > e.stag <<'X'
+  > type cell['a, 'p : mode] = { v : ptr['a @@ 'p] }
+  > type c2['p : mode] = C of ptr[int @@ 'p]
+  > let get (c : cell[int, external]) = c.v
+  > module O : sig
+  >   module P : sig type q val v : q end
+  >   type pq = P.q
+  > end = struct
+  >   module P = struct type q = int let v = 1 end
+  >   type pq = P.q
+  > end
+  > X
+  $ stag print-interface e.stag | tee e.stagi
+  type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
+  type c2['m0 : mode] = C of ptr[int @@ 'm0]
+  val get : cell[int, external] -> ptr[int @@ external]
+  module O : sig
+    module P : sig
+      type q
+      val v : q
+    end
+    type pq = P.q
+  end
+  $ stag check e.stag
+  module E : sig
+    type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
+    type c2['m0 : mode] = C of ptr[int @@ 'm0]
+    val get : cell[int, external] -> ptr[int @@ external]
+    module O : sig
+      module P : sig
+        type q
+        val v : q
+      end
+      type pq = P.q
+    end
+  end

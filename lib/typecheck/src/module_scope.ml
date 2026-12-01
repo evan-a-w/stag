@@ -1803,8 +1803,8 @@ let rec elaborate_sig
 
 and elaborate_items items scope ~self ~outer ~report =
   let declared = ref Item_namespace.Name.Set.empty in
-  (* A later item declaring a name again is an error, at it (or its
-     [include]), and dropped. *)
+  (* A later item declaring a name again is an error, at it (or its [include]),
+     and dropped. *)
   let first ~(loc : Loc.t) (item : Module_type.Item.t) =
     match Stag_syntax.Interface.declared_name item with
     | None -> true
@@ -1825,7 +1825,9 @@ and elaborate_items items scope ~self ~outer ~report =
             Option.some_if
               (first ~loc:item.loc elaborated)
               (`Elaborated elaborated))
-      | _ -> Option.to_list (Option.some_if (first ~loc:item.loc item) (`Written item)))
+      | _ ->
+        Option.to_list
+          (Option.some_if (first ~loc:item.loc item) (`Written item)))
   in
   let names f =
     List.filter_map items ~f:(fun (`Elaborated item | `Written item) ->

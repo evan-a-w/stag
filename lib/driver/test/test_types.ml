@@ -519,9 +519,9 @@ let bad : pair[int] = (1, true)
     type int_pair = pair[int]
     type unused['a] = bool
     type t = A of int_pair
-    val f : int * int -> int_pair
+    val f : int_pair -> int_pair
     val a : t
-    val g : <int>{x : int; ..'a} -> code[{`x : int; ..'a}]
+    val g : code[{`x : int; ..'a}] -> code[{`x : int; ..'a}]
     val h : unused[int]
     ((Unification_error
       (Type_mismatch (TCon int ()) (TCon bool ())

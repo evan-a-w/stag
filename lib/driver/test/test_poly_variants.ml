@@ -222,7 +222,7 @@ type dup = [`A of int | `A of bool]
     val a : ab
     val c : with_c[{`D : unit}]
     val w : wrapper
-    val open_param : with_c[{..'a}] -> [`C of bool; ..'a]
+    val open_param : with_c[{..'a}] -> with_c[{..'a}]
     ((Unification_error
       (Row_mismatch REmpty
        (RExtend C Present (TCon unit ()) (RVar (Unbound 33 1)))

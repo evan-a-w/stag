@@ -32,7 +32,9 @@ let blocks items interface ~written =
       Option.map block.name ~f:(fun name -> name.txt))
   in
   let undeclared item = not (Set.mem written (Signature.declared_name item)) in
-  let named name item = String.equal (snd (Signature.declared_name item)) name in
+  let named name item =
+    String.equal (snd (Signature.declared_name item)) name
+  in
   let unnamed_seen = ref false in
   List.map blocks ~f:(fun (block : Interface.Generated.t) ->
     let error message =
@@ -55,9 +57,14 @@ let blocks items interface ~written =
       else if not (List.exists items ~f:(named name.txt))
       then
         error
-          (sprintf "The implementation has no item named %s to generate" name.txt)
+          (sprintf
+             "The implementation has no item named %s to generate"
+             name.txt)
       else (
-        match List.filter items ~f:(fun item -> named name.txt item && undeclared item) with
+        match
+          List.filter items ~f:(fun item ->
+            named name.txt item && undeclared item)
+        with
         | [] ->
           error
             (sprintf
@@ -73,9 +80,7 @@ let correction implementation (file : Source_file.t) =
         when String.equal name module_name -> Some items
       | _ -> None)
   in
-  match
-    Source_file.parse_interface file, Source_file.module_name file.path
-  with
+  match Source_file.parse_interface file, Source_file.module_name file.path with
   | Error _, _ | _, Error _ -> None, []
   | Ok interface, Ok module_name ->
     (match module_items module_name with
