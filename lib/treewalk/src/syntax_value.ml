@@ -32,6 +32,7 @@ let constructor_refs =
        | Let_mut _
        | Expect_test _
        | Bench _
+       | Module_alias _
        | Module_splice _
        | Module_type _
        | Include _

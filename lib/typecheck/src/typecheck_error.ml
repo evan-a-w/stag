@@ -87,6 +87,11 @@ module Kind = struct
     | Signature_type_mismatch of string
     | Signature_exception_mismatch of string
     | Signature_module_type_mismatch of string
+    | Signature_module_alias_mismatch of
+        { name : string
+        ; expected : string
+        }
+    | Module_alias_cycle of string
     | Signature_immutable of string
     | Duplicate_type of string
     | Duplicate_type_parameter of
@@ -621,6 +626,13 @@ let rec kind_message (kind : Kind.t) ~show_type =
       "The module type %s does not match its declaration in the signature: it \
        must be written the same"
       name
+  | Signature_module_alias_mismatch { name; expected } ->
+    sprintf
+      "The module %s does not match its declaration in the signature: it must \
+       be an alias of %s"
+      name
+      expected
+  | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
   | Signature_immutable name ->
     sprintf
       "The variable %s is not mutable outside its module: its signature has \

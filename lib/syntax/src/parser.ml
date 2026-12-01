@@ -2062,11 +2062,16 @@ and item t : Toplevel.t =
     expect t Colon;
     let mty = module_type t in
     expect t Equal;
-    let struct_loc = loc t in
-    expect t Struct;
-    let toplevels = toplevels t ~in_struct:true in
-    close_recovering t Token.End ~opener:Token.Struct ~open_loc:struct_loc;
-    since t start (Toplevel.Sealed_module (name, mty, toplevels))
+    (match peek t with
+     | Uident _ ->
+       let target = uppercase_path t ~what:"a module" in
+       since t start (Toplevel.Module_alias (name, Some mty, target))
+     | _ ->
+       let struct_loc = loc t in
+       expect t Struct;
+       let toplevels = toplevels t ~in_struct:true in
+       close_recovering t Token.End ~opener:Token.Struct ~open_loc:struct_loc;
+       since t start (Toplevel.Sealed_module (name, mty, toplevels)))
   | (Module | Module_inline) as keyword ->
     advance t;
     let name = uident t ~what:"a module name" in
@@ -2077,6 +2082,9 @@ and item t : Toplevel.t =
        let expr = declaration_splice t in
        let expansion = expansion t ~keyword ~open_loc:start in
        since t start (Toplevel.Module_splice (name, expr, expansion))
+     | Uident _, Module ->
+       let target = uppercase_path t ~what:"a module" in
+       since t start (Toplevel.Module_alias (name, None, target))
      | _, Module ->
        let struct_loc = loc t in
        expect t Struct;
@@ -2272,8 +2280,14 @@ and sig_item t : Module_type.Item.t =
   | Module ->
     advance t;
     let name = uident t ~what:"a module name" in
-    expect t Colon;
-    since t start (Module_type.Item.Module (name, module_type t))
+    (match peek t with
+     | Equal ->
+       advance t;
+       let target = uppercase_path t ~what:"a module" in
+       since t start (Module_type.Item.Module_alias (name, target))
+     | _ ->
+       expect t Colon;
+       since t start (Module_type.Item.Module (name, module_type t)))
   | Include ->
     advance t;
     since t start (Module_type.Item.Include (module_type t))

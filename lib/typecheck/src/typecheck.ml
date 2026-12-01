@@ -3394,6 +3394,7 @@ let declare
     in
     add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
+  | Module_alias (name, Some mty, _), _
   | (Sealed_module (name, mty, _) | Module_type (name, mty)), _ ->
     check_signature program module_ ~name mty
   | External { name; ty; symbol }, _ ->
@@ -3418,13 +3419,9 @@ let declare
       name
       Syntax.Annot.none
       (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))
-  | ( ( Module _
-      | Module_splice _
-      | Include _
-      | Expect_test _
-      | Bench _
-      | Attributed _
-      | Attribute _ )
+  | ( ( Module _ | Module_splice _
+      | Module_alias (_, None, _)
+      | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ )
     , _ ) -> ()
 ;;
 
@@ -3784,6 +3781,11 @@ let rec match_items t (program : Program_env.t) sealed ~items ~toplevels =
          defined (function
            | (Module (name, toplevels) | Sealed_module (name, _, toplevels))
              when String.equal name.txt module_name.txt -> Some toplevels
+           | Module_alias (name, _, _)
+             when String.equal name.txt module_name.txt ->
+             (match Module_scope.resolve_alias sealed name.txt with
+              | Ok (Some target) -> Some (Module_scope.declarations target)
+              | Ok None | Error _ -> None)
            | _ -> None)
        with
        | None -> missing ~kind:"module" module_name
@@ -3796,7 +3798,9 @@ let rec match_items t (program : Program_env.t) sealed ~items ~toplevels =
          match_items
            t
            program
-           (Module_scope.enter sealed module_name.txt)
+           (match Module_scope.resolve_alias sealed module_name.txt with
+            | Ok (Some target) -> target
+            | Ok None | Error _ -> Module_scope.enter sealed module_name.txt)
            ~items
            ~toplevels)
     | Module_type (mty_name, mty) ->
@@ -3830,6 +3834,35 @@ let rec match_items t (program : Program_env.t) sealed ~items ~toplevels =
              (Typecheck_error.create
                 ~loc:item.loc
                 (Signature_module_type_mismatch mty_name.txt)))
+    | Module_alias (alias_name, { txt = expected; _ }) ->
+      let expected =
+        match expected with
+        | Resolved name -> name
+        | Path _ | Root _ -> Syntax.Decl_path.to_string expected
+      in
+      (match
+         defined (function
+           | Module (name, _)
+           | Sealed_module (name, _, _)
+           | Module_alias (name, _, _)
+             when String.equal name.txt alias_name.txt -> Some ()
+           | _ -> None)
+       with
+       | None -> missing ~kind:"module" alias_name
+       | Some () ->
+         (match Module_scope.resolve_alias sealed alias_name.txt with
+          | Error _ -> ()
+          | Ok (Some target)
+            when String.equal
+                   (String.concat ~sep:"." (Module_scope.path target))
+                   expected -> ()
+          | Ok _ ->
+            Program_env.report
+              program
+              (Typecheck_error.create
+                 ~loc:item.loc
+                 (Signature_module_alias_mismatch
+                    { name = alias_name.txt; expected }))))
     | Include _ -> ())
 ;;
 
@@ -3838,7 +3871,16 @@ let rec match_items t (program : Program_env.t) sealed ~items ~toplevels =
 let match_seal t program module_ ~name ~toplevels =
   let sealed = Module_scope.enter module_ name in
   Option.iter (Module_scope.sealed_items sealed) ~f:(fun items ->
-    match_items t program sealed ~items ~toplevels)
+    match Module_scope.resolve_alias module_ name with
+    | Ok None -> match_items t program sealed ~items ~toplevels
+    | Ok (Some target) ->
+      match_items
+        t
+        program
+        target
+        ~items
+        ~toplevels:(Module_scope.declarations target)
+    | Error _ -> ())
 ;;
 
 let check_declarations t (program : Program_env.t) module_ =
@@ -3890,6 +3932,11 @@ let check_declarations t (program : Program_env.t) module_ =
         defer (Deferred.Bench (name, param, body))
       | Sealed_module (name, _, toplevels) ->
         Queue.enqueue seals (module_, name.txt, toplevels)
+      | Module_alias (name, mty, _) ->
+        (match Module_scope.resolve_alias module_ name.txt with
+         | Error error -> Program_env.report program error
+         | Ok _ -> ());
+        if Option.is_some mty then Queue.enqueue seals (module_, name.txt, [])
       | Module _
       | Module_type _
       | Module_splice _
@@ -3936,6 +3983,7 @@ let rec items (program_env : Program_env.t) module_ =
       | Bench _
       | Include _
       | Attributed _
+      | Module_alias _
       | Attribute _
       | Module_type _ -> None)
 ;;
@@ -4048,7 +4096,7 @@ let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
                    (Module_scope.enter sealed name.txt)
                    ~items
              })
-      | Module _ | Module_type _ | Include _ -> None)
+      | Module _ | Module_alias _ | Module_type _ | Include _ -> None)
 ;;
 
 (* Without [complete], what did not check is left out. *)
@@ -4067,6 +4115,7 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
       | Bench _
       | Include _
       | Attributed _
+      | Module_alias _
       | Attribute _
       | Module_type _ -> None
       | Let ({ txt = name; loc = _ }, _, _, _)

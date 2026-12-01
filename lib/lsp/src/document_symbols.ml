@@ -99,7 +99,7 @@ let of_toplevels text toplevels =
       [ symbol ~detail:"bench" ~kind:Event ~loc ~name_loc:name.loc name.txt ]
     | Include (_, expansion) -> of_expansion expansion
     | Attributed (toplevel, _) -> of_toplevel toplevel
-    | Attribute _ | Sealed_module _ | Module_type _ -> []
+    | Attribute _ | Sealed_module _ | Module_alias _ | Module_type _ -> []
   and of_expansion expansion =
     Option.value_map expansion ~default:[] ~f:(fun expansion ->
       List.concat_map expansion.txt ~f:of_toplevel)

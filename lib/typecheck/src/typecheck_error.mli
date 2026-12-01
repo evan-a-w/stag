@@ -101,6 +101,11 @@ module Kind : sig
     | Signature_type_mismatch of string
     | Signature_exception_mismatch of string
     | Signature_module_type_mismatch of string
+    | Signature_module_alias_mismatch of
+        { name : string
+        ; expected : string
+        }
+    | Module_alias_cycle of string
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)
     | Duplicate_type of string

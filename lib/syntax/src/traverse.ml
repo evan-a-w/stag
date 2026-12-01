@@ -339,6 +339,7 @@ and toplevel (v : _ Visitor_type.t) ctx (t : Toplevel.t) : Toplevel.t =
     | Module (n, ts) ->
       Module
         (n, members v ctx ts { Child.same with members = Some (Module n.txt) })
+    | Module_alias _ as alias -> alias
     | Sealed_module (n, s, ts) ->
       Sealed_module
         ( n

@@ -505,7 +505,8 @@ let rec declarations
         ~values
         ~prefix
         (up_to_date_expansion ~up_to_date toplevel)
-    | Expect_test _ | Bench _ | Sealed_module _ | Module_type _ -> ()
+    | Expect_test _ | Bench _ | Sealed_module _ | Module_alias _ | Module_type _
+      -> ()
   in
   List.iter toplevels ~f:item
 ;;
@@ -592,6 +593,7 @@ let create
     | Exception _
     | External _
     | Malformed_exception _
+    | Module_alias _
     | Attribute _
     | Module_type _ -> ()
   in

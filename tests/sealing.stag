@@ -88,3 +88,38 @@ let%expect_test "include, with type, nested modules, with module, exceptions" =
    | () -> print_int 0
    | exception Outer.Found n -> print_int n);
   [%expect {| 1124237 |}]
+
+module Alias_target = struct
+  type t = A of int | B
+
+  let mut count = 0
+  let bump (_ : unit) = count <- Int.add count 1
+
+  module Sub = struct
+    let twice x = Int.add x x
+  end
+end
+
+module Al = Alias_target
+
+module Al_sub = Al.Sub
+
+module Al_sealed : sig
+  val bump : unit -> unit
+end = Alias_target
+
+module Holder : sig
+  module H = Alias_target
+end = struct
+  module H = Alias_target
+end
+
+let%expect_test "module aliases" =
+  Al.bump ();
+  Al_sealed.bump ();
+  Holder.H.bump ();
+  print_int Alias_target.count;
+  (match Al.A (Al_sub.twice 4) with
+   | Alias_target.A n -> print_int n
+   | Holder.H.B -> print_int 0);
+  [%expect {| 38 |}]

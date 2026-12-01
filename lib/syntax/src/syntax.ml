@@ -387,6 +387,8 @@ module Defs = struct
     | Module of Name.t * toplevel list
     | Sealed_module of Name.t * module_type * toplevel list
     (** [module M : S = struct ... end] *)
+    | Module_alias of Name.t * module_type option * Decl_path.t Located.t
+    (** [module N = M.Sub], or [module N : S = M]. *)
     | Module_type of Name.t * module_type (** [module type S = ...] *)
     | Module_splice of Name.t * expr * toplevel list Located.t option
     (** [module M = .~e], or with its expansion
@@ -433,6 +435,7 @@ module Defs = struct
         } (** [val x : t], [val mut x : t]; [t @@ m] gives modalities. *)
     | Exception of Name.t * type_expr list
     | Module of Name.t * module_type (** [module M : S] *)
+    | Module_alias of Name.t * Decl_path.t Located.t (** [module N = M] *)
     | Module_type of Name.t * module_type (** [module type S = ...] *)
     | Include of module_type
   [@@deriving sexp_of, compare, equal]
@@ -665,6 +668,7 @@ module Module_type = struct
           }
       | Exception of Name.t * Type_expr.t list
       | Module of Name.t * module_type
+      | Module_alias of Name.t * Decl_path.t Located.t
       | Module_type of Name.t * module_type
       | Include of module_type
 
@@ -711,6 +715,7 @@ module Toplevel = struct
     | Malformed_exception of Name.t * Type_expr.t list
     | Module of Name.t * t list
     | Sealed_module of Name.t * module_type * t list
+    | Module_alias of Name.t * module_type option * Decl_path.t Located.t
     | Module_type of Name.t * module_type
     | Module_splice of Name.t * Expr.t * t list Located.t option
     | Include of Expr.t * t list Located.t option

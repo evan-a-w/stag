@@ -517,6 +517,10 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
     let* n = name n n' in
     let+ ts = toplevels ts ts' in
     Toplevel.Sealed_module (n, s, ts)
+  | Module_alias (n, s, p), Module_alias (n', s', p')
+    when Option.equal Module_type.equal s s' && Decl_path.equal p.txt p'.txt ->
+    let+ n = name n n' in
+    Toplevel.Module_alias (n, s, p)
   | Module_type (n, s), Module_type (n', s') when Module_type.equal s s' ->
     let+ n = name n n' in
     Toplevel.Module_type (n, s)
@@ -563,6 +567,7 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
       | External _
       | Malformed_exception _
       | Module _
+      | Module_alias _
       | Sealed_module _
       | Module_type _
       | Module_splice _

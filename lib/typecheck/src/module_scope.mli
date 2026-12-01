@@ -240,3 +240,7 @@ val exposes : Seal.t -> Namespace.t -> bool
 
 (** Whether the type of canonical [name] is abstract as seen from [t]. *)
 val abstract_in_seal : t -> string -> bool
+
+(** The end of the module that the member module [name] of [t]'s module is an
+    alias of, aliases followed, if it is an alias. *)
+val resolve_alias : t -> string -> (t option, Typecheck_error.t) Result.t

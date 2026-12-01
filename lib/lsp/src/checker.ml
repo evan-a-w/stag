@@ -68,6 +68,7 @@ let rec relocated ~relocate (toplevels : Syntax.Toplevel.t list) =
     | Malformed_exception _
     | Module_splice _
     | Module_type _
+    | Module_alias _
     | Sealed_module _
     | Include _
     | Expect_test _

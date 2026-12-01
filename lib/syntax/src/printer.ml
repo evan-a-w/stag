@@ -322,6 +322,7 @@ module Kind = struct
     | Module_splice _ -> Module_splice
     | Include _ -> Include
     | Attributed (t, _) -> of_toplevel t
+    | Module_alias _
     | Module _
     | Sealed_module _
     | Module_type _
@@ -1007,6 +1008,13 @@ and toplevel roots ~indent (t : Toplevel.t) =
     ^^ nest 2 (hardline ^^ toplevels roots ~indent:(indent + 2) members)
     ^^ hardline
     ^^ text module_close
+  | Module_alias (name, None, target) ->
+    text ("module " ^ name.txt ^ " = ") ^^ decl_path roots target
+  | Module_alias (name, Some mty, target) ->
+    text ("module " ^ name.txt ^ " : ")
+    ^^ module_type roots ~indent mty
+    ^^ text " = "
+    ^^ decl_path roots target
   | Sealed_module (name, mty, members) ->
     text ("module " ^ name.txt ^ " : ")
     ^^ module_type roots ~indent mty
@@ -1082,6 +1090,8 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
     text "exception " ^^ constructor_decl roots (name, args)
   | Module (name, mty) ->
     text ("module " ^ name.txt ^ " : ") ^^ module_type roots ~indent mty
+  | Module_alias (name, target) ->
+    text ("module " ^ name.txt ^ " = ") ^^ decl_path roots target
   | Module_type (name, mty) ->
     text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
   | Include mty -> text "include " ^^ module_type roots ~indent mty
