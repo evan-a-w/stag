@@ -277,7 +277,35 @@ module Scope = struct
   ;;
 end
 
-let rec lines ~of_prelude ~modes ~abbreviations enclosing : Item.t -> _ =
+(* A value's mode as a signature's [val] reads it: [@@] and the atoms other than
+   [nonportable gc] ([static] with [const]). *)
+let value_modality
+  ~(stage : Stag_mode.Stage.t)
+  ~(provenance : Stag_mode.Provenance.t)
+  =
+  let stage_atom, default_provenance =
+    match stage with
+    | Const -> [ "const" ], Stag_mode.Provenance.Static
+    | Portable -> [ "portable" ], Gc
+    | Nonportable -> [], Gc
+  in
+  let provenance_atom =
+    if Stag_mode.Provenance.equal provenance default_provenance
+    then []
+    else (
+      match provenance with
+      | Static -> [ "static" ]
+      | Gc -> [ "gc" ]
+      | External -> [ "external" ])
+  in
+  match stage_atom @ provenance_atom with
+  | [] -> ""
+  | atoms -> " @@ " ^ String.concat ~sep:" " atoms
+;;
+
+let rec lines ~of_prelude ~modes ?(interface = false) ~abbreviations enclosing
+  : Item.t -> _
+  =
   let scope = List.hd_exn enclosing in
   let line ?(declaration = false) f =
     let printer =
@@ -292,6 +320,15 @@ let rec lines ~of_prelude ~modes ~abbreviations enclosing : Item.t -> _ =
     [ line ^ Type.Printer.where printer ]
   in
   function
+  | Value { name; mut_; scheme; stage; provenance } when interface ->
+    line (fun printer ->
+      let ty = Type.Printer.ty printer scheme in
+      sprintf
+        "val %s%s : %s%s"
+        (if mut_ then "mut " else "")
+        name
+        ty
+        (value_modality ~stage ~provenance))
   | Value { name; mut_; scheme; stage = _; provenance } ->
     line (fun printer ->
       let external_ =
@@ -331,7 +368,7 @@ let rec lines ~of_prelude ~modes ~abbreviations enclosing : Item.t -> _ =
     (sprintf "module %s : sig" name
      :: List.concat_map items ~f:(fun item ->
        List.map
-         (lines ~of_prelude ~modes ~abbreviations enclosing item)
+         (lines ~of_prelude ~modes ~interface ~abbreviations enclosing item)
          ~f:(fun line -> "  " ^ line)))
     @ [ "end" ]
 ;;
@@ -379,7 +416,6 @@ let declared_name : Item.t -> Item_namespace.Name.t = function
 ;;
 
 let interface_lines
-  ?(modes = false)
   ?(only = Fn.const true)
   ?(abbreviation = Fn.const true)
   t
@@ -395,15 +431,16 @@ let interface_lines
               ~f:
                 (lines
                    ~of_prelude:false
-                   ~modes
+                   ~modes:true
+                   ~interface:true
                    ~abbreviations:(fun type_name ->
                      declares_type t type_name && abbreviation type_name)
                    enclosing))
     | _ -> None)
 ;;
 
-let interface_to_string_hum ?modes t ~name =
-  interface_lines ?modes t ~name
+let interface_to_string_hum t ~name =
+  interface_lines t ~name
   |> Option.map ~f:(fun lines ->
     List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

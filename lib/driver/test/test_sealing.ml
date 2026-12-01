@@ -535,7 +535,7 @@ end
     ((Invalid_mode "a signature item's modality can't be a variable") @
      t.stag:6:20-22)
     ((Mode_error
-      ("Mode mismatch" (var m138) (axis stage) (lower Portable) (upper Const)
+      ("Mode mismatch" (var m132) (axis stage) (lower Portable) (upper Const)
        (lower_because
         (("it is annotated portable" t.stag:9:14-22)
          ("the values n holds are read at the signature's mode" t.stag:7:2-29)))

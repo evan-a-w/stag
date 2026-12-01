@@ -3466,6 +3466,12 @@ let still_general tys =
           if Type.same_ty a b then 0 else 1))
 ;;
 
+let with_modes ty =
+  let printer = Type.Printer.create ~modes:true () in
+  let printed = Type.Printer.ty printer ty in
+  printed ^ Type.Printer.where printer
+;;
+
 (* Whether the type [defined] of [sealed] is the non-abstract [decl] of its
    signature: the same up to alias expansion and renaming of parameters. *)
 let matches_type_decl
@@ -3677,6 +3683,11 @@ let match_value
           ~held
           ~why:(sprintf "the signature lets %s be assigned values of its mode")));
   let got_string = Type.to_string_hum got in
+  let got_moded =
+    match toplevel.state with
+    | Done { entry; _ } -> with_modes entry.scheme
+    | In_progress _ | Unchecked -> with_modes got
+  in
   let elaborate ~rank =
     Type_env.elaborate_viewed
       program.type_env
@@ -3688,29 +3699,38 @@ let match_value
   match elaborate ~rank:scope.rank with
   | Error _ -> ()
   | Ok (expected, _) ->
-    let expected_string =
+    let expected_printed ~print =
       match elaborate ~rank:1 with
       | Ok (printed, _) ->
         Scheme.generalize t ~rank:0 [ printed ];
-        Type.to_string_hum printed
-      | Error _ -> Type.to_string_hum expected
+        print printed
+      | Error _ -> print expected
     in
     let vars =
       List.dedup_and_sort (ty_vars expected) ~compare:(fun a b ->
         Type.Id.compare a.id b.id)
     in
+    (* The signature's modes are as general as written if unifying adds no
+       constraint between them: their exact printing is unchanged. *)
+    let expected_moded = with_modes expected in
     let general =
       Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
       && still_general (List.map vars ~f:(fun var -> Type.TVar var))
+      && String.equal expected_moded (with_modes expected)
     in
     if not general
-    then
+    then (
+      let expected_string = expected_printed ~print:Type.to_string_hum in
+      let got, expected =
+        if String.equal got_string expected_string
+        then got_moded, expected_printed ~print:with_modes
+        else got_string, expected_string
+      in
       Program_env.report
         program
         (Typecheck_error.create
            ~loc
-           (Signature_value_mismatch
-              { name; got = got_string; expected = expected_string; defined_at }))
+           (Signature_value_mismatch { name; got; expected; defined_at })))
 ;;
 
 (* What a module defines, as seen from where a signature is matched against it:

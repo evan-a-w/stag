@@ -694,6 +694,13 @@ module C : ORD = M                    (* a sealed view of M *)
   aliases of `P`'s.
 - A `let mut` exported by a plain `val` is read-only outside; `val mut` keeps
   it writable.
+- A `val`'s type is written as an annotation's (see [Modes](#modes)): mode
+  variables keep its sides polymorphic, and `with` constraints may follow it,
+  after its modality: `val get : r @ 'm -> string @ 'n @@ const with 'm <= 'n`.
+  The modality (atoms only) is the value's own mode from outside, `nonportable
+  gc` on the axes it doesn't name (`static` with `const`). The module's value
+  must be at least as general, modes included: unifying it with the `val`'s
+  type may relate the `val`'s mode variables only as its constraints do.
 - `module N = M` makes `N` another name for `M`: `N.t` is `M.t`, `N.A` is the
   constructor `M.A`, and `M`'s own seal applies through `N`. A cycle of
   aliases is an error. In a signature, `module N = M` requires the module's
@@ -735,8 +742,9 @@ end
 
 `stag print-interface foo.stag [OTHER...]` prints the inferred interface of
 `foo.stag` (ignoring its `.stagi`), as a starting point; checking the printed
-text as the `.stagi` matches. Types print without their modes, so a
-mode-polymorphic value is sealed at the default modes.
+text as the `.stagi` matches. Modes print in full (mode variables, `with`
+constraints, values' modalities), so the printed interface seals the file at
+exactly its inferred modes.
 
 `[%%generated]` holds generated items, which need no hand-written interface:
 the build keeps its contents equal to the inferred interface of everything the

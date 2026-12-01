@@ -1,0 +1,209 @@
+Interfaces carry exact modes: print-interface prints mode variables, `with`
+constraints and values' modalities, and the printed interface seals the file
+at exactly its inferred modes.
+
+  $ cat > a.stag <<'X'
+  > type cell['a, 'p : mode] = {v : ptr['a @@ 'p]}
+  > type r2 = {s : string @@ gc; t : string}
+  > type f = {run : int -> int @@ portable}
+  > let id (x : string @ 'm) : string @ 'm = x
+  > let stage_only (x : string @ 'm) : string @ 'n with stage('m) <= stage('n) = x
+  > let get (c : cell['a, 'p]) = c.v.*
+  > let make_cell (x : string) = {v = Ptr.make x}
+  > let deref (p : ptr[string]) = p.*
+  > let boxed (s : string) = Box.make s
+  > let unbox (b : box[string]) = b.*
+  > let field (r : r2) = r.s
+  > let borrow (x @ local) = x
+  > let run (f : f) (n : int) = f.run n
+  > let compose f g x = f (g x)
+  > let mut count = 0
+  > external ext : int -> int = "ext"
+  > let k @ const = 3
+  > let portable_s @ portable = "x"
+  > X
+  $ stag print-interface a.stag > a.stagi
+  $ cat a.stagi
+  type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
+  type r2 = { s : string @@ gc; t : string }
+  type f = { run : (int -> int) @@ portable }
+  val id : string @ 'm0 -> string @ 'm0 @@ const with release(locality('m0)) <= locality('m0)
+  val stage_only : string @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val get : cell['a, 'm0] @ _ -> 'a @ 'm1 @@ const with 'm0 <= 'm1
+  val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 @@ const with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
+  val deref : ptr[string] @ _ -> string @ 'm0 @@ const with nonportable gc <= 'm0
+  val boxed : string @ 'm0 -> box[string] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
+  val unbox : box[string] @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val field : r2 @ 'm0 -> string @ 'm1 @@ const with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+  val borrow : 'a @ 'm0 -> 'a @ 'm1 @@ const with local <= 'm0 and 'm0 <= 'm1
+  val run : f @ 'm0 -> (int @ _ -> int @ _) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 @@ const with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and gc <= 'm7 and gc <= 'm3
+  val mut count : int @@ static
+  val ext : int -> int @@ const
+  val k : int @@ const
+  val portable_s : string @@ portable static
+  $ stag check -modes a.stag
+  module A : sig
+    type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
+    type r2 = { s : string @@ gc; t : string }
+    type f = { run : (int @ '_m0 -> int @ '_m1) @@ portable }
+    val id : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)
+    val stage_only : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val get : cell['a, 'm0] @ _ -> 'a @ 'm1 with 'm0 <= 'm1
+    val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
+    val deref : ptr[string] @ _ -> string @ 'm0 with nonportable gc <= 'm0
+    val boxed : string @ 'm0 -> box[string] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
+    val unbox : box[string] @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val field : r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+    val borrow : 'a @ 'm0 -> 'a @ 'm1 with local <= 'm0 and 'm0 <= 'm1
+    val run : f @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and gc <= 'm7 and gc <= 'm3
+    val mut count : int
+    val ext : int -> int
+    val k : int
+    val portable_s : string
+  end
+
+The printed interface is its own correction, as a [%%generated] block too.
+
+  $ stag print-interface -corrected a.stag | diff a.stagi -
+  $ printf '[%%%%generated]\n' > a.stagi
+  $ stag print-interface -corrected a.stag > a.stagi.corrected
+  $ mv a.stagi.corrected a.stagi
+  $ stag check a.stag > /dev/null
+  $ stag print-interface -corrected a.stag | diff a.stagi -
+
+Uses from outside get the interface's modes: `id` keeps a local argument
+local, `stage_only` relates only stages, a `const` value is usable at
+`const`, and `field` meets the provenance with the field's `gc`.
+
+  $ cat > b.stag <<'X'
+  > let keep_local (s @ local) = exclave_ A.id s
+  > let c @ const = A.k
+  > let field_of (r : A.r2) = A.field r
+  > let in_quote = .< A.k >.
+  > X
+  $ stag check -modes a.stag b.stag | sed -n '/^module B/,$p'
+  module B : sig
+    val keep_local : string @ 'm0 -> string @ 'm1 with local <= 'm0 and 'm0 <= 'm1
+    val c : int
+    val field_of : A.r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+    val in_quote : <int>{..'a}
+  end
+  $ cat > c.stag <<'X'
+  > let escape (s @ local) = let r @ global = A.id s in r
+  > let not_const @ const = A.portable_s
+  > X
+  $ stag check a.stag c.stag
+  File "c.stag", line 1, characters 33-39:
+  1 | let escape (s @ local) = let r @ global = A.id s in r
+                                       ^^^^^^
+  Error: This is local, because it is annotated local (at c.stag:1:16-21), then s is passed to the function (at c.stag:1:25-53), then s is used (at c.stag:1:47-48), then its type turned out to be string, which has pointers, then it is passed to a function (at c.stag:1:42-48), then it is annotated release(locality('m0)) <= locality('m0) (at a.stagi:5:71-92), then the function returns it (at c.stag:1:42-48), then it is bound by an annotated let (at c.stag:1:33-39), but must be at most global, because it is annotated global (at c.stag:1:33-39)
+  File "c.stag", line 2, characters 24-36:
+  2 | let not_const @ const = A.portable_s
+                              ^^^^^^^^^^^^
+  Error: This is portable, because the signature gives A.portable_s mode portable (at a.stagi:19:29-44), then A.portable_s is used (at c.stag:2:24-36), but must be at most const, because it is annotated const (at c.stag:2:16-21), then it is bound by an annotated let (at c.stag:2:16-21)
+  [1]
+
+Sealing checks the implementation's modes against the interface's: a value
+whose modes are less general than the interface's is an error, whether a side
+is fixed (`only_global`) or two sides the interface leaves unrelated are
+related (`related`, `stage_only`); a more general one is fine (`poly`). A
+value's modality must hold of it.
+
+  $ cat > e.stag <<'X'
+  > let only_global (x : string @ global) : string @ global = x
+  > let related (x : string @ 'm) : string @ 'm = x
+  > let stage_only (x : string @ 'm) : string @ 'n with stage('m) <= stage('n) = x
+  > let poly (x : string @ 'm) : string @ 'm = x
+  > let nonconst = Ptr.make 1
+  > X
+  $ cat > e.stagi <<'X'
+  > val only_global : string @ 'm -> string @ 'm
+  > val related : string @ 'm -> string @ 'n
+  > val stage_only : string @ 'm -> string @ 'n with stage('m) <= stage('n)
+  > val poly : string @ local -> string @ local
+  > val nonconst : ptr[int] @@ const
+  > X
+  $ stag check e.stag
+  File "e.stagi", line 1, characters 0-44:
+  1 | val only_global : string @ 'm -> string @ 'm
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: The value only_global has type string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm1 <= global, which is not as general as the type string @ 'm0 -> string @ 'm0 of the signature
+  File "e.stag", line 1, characters 0-59:
+  1 | let only_global (x : string @ global) : string @ global = x
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Note: The module defines it here
+  File "e.stagi", line 2, characters 0-40:
+  2 | val related : string @ 'm -> string @ 'n
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: The value related has type string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0), which is not as general as the type string @ _ -> string @ _ of the signature
+  File "e.stag", line 2, characters 0-47:
+  2 | let related (x : string @ 'm) : string @ 'm = x
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Note: The module defines it here
+  File "e.stagi", line 3, characters 0-71:
+  3 | val stage_only : string @ 'm -> string @ 'n with stage('m) <= stage('n)
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: The value stage_only has type string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1), which is not as general as the type string @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) of the signature
+  File "e.stag", line 3, characters 0-78:
+  3 | let stage_only (x : string @ 'm) : string @ 'n with stage('m) <= stage('n) = x
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Note: The module defines it here
+  File "e.stagi", line 5, characters 27-32:
+  5 | val nonconst : ptr[int] @@ const
+                                 ^^^^^
+  Error: This is nonportable, because Ptr.make allocates it at run time, then the function returns it (at e.stag:5:15-25), then E.nonconst is used (at e.stagi:5:0-32), but must be at most const, because the signature gives nonconst mode const (at e.stagi:5:27-32)
+  File "e.stagi", line 5, characters 27-32:
+  5 | val nonconst : ptr[int] @@ const
+                                 ^^^^^
+  Error: This is gc, because Ptr.make allocates it at run time, then the function returns it (at e.stag:5:15-25), then E.nonconst is used (at e.stagi:5:0-32), but must be at most static, because the signature gives nonconst mode static (at e.stagi:5:27-32)
+  [1]
+
+Constraints are read as an annotation's, and a value's modality can't be a
+variable.
+
+  $ cat > e.stagi <<'X'
+  > val related : string @ 'm -> string @ 'n with stage('m) <= locality('n)
+  > X
+  $ stag check e.stag
+  File "e.stagi", line 1, characters 46-71:
+  1 | val related : string @ 'm -> string @ 'n with stage('m) <= locality('n)
+                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: The sides of `<=` are on different axes, stage and locality
+  [1]
+  $ cat > e.stagi <<'X'
+  > val poly : string @ local -> string @ local @@ 'v
+  > X
+  $ stag check e.stag
+  File "e.stagi", line 1, characters 47-49:
+  1 | val poly : string @ local -> string @ local @@ 'v
+                                                     ^^
+  Error: This mode is invalid: a signature item's modality can't be a variable
+  [1]
+
+A `val` written with the type a function is annotated with may still be more
+general than the function: returning `x` relates the result's locality to
+the argument's by `release` (a regional argument is local once returned), so
+`string @ 'm -> string @ 'm` claims too much.
+
+  $ cat > e.stagi <<'X'
+  > val poly : string @ 'm -> string @ 'm
+  > X
+  $ stag check e.stag
+  File "e.stagi", line 1, characters 0-37:
+  1 | val poly : string @ 'm -> string @ 'm
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: The value poly has type string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0), which is not as general as the type string @ 'm0 -> string @ 'm0 of the signature
+  File "e.stag", line 4, characters 0-44:
+  4 | let poly (x : string @ 'm) : string @ 'm = x
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Note: The module defines it here
+  [1]
+  $ cat > e.stagi <<'X'
+  > val poly : string @ 'm -> string @ 'm with release(locality('m)) <= locality('m)
+  > X
+  $ stag check e.stag
+  module E : sig
+    val poly : string -> string
+  end
