@@ -391,6 +391,33 @@ end
     |}]
 ;;
 
+
+let%expect_test "field and constructor modalities match up to renaming" =
+  check
+    {|
+module M : sig
+  type b['a, 'm : mode] = Wrap of 'a @@ 'm
+  type r['m : mode] = { r : int @@ 'm }
+  type p = { p : int @@ portable global }
+end = struct
+  type b['x, 'n : mode] = Wrap of 'x @@ 'n
+  type r['k : mode] = { r : int @@ 'k }
+  type p = { p : int @@ global portable }
+end
+module N : sig
+  type r['m : mode, 'n : mode] = { r : int @@ 'm }
+  type p = { p : int @@ portable }
+end = struct
+  type r['a : mode, 'b : mode] = { r : int @@ 'b }
+  type p = { p : int @@ global }
+end
+|};
+  [%expect {|
+    ((Signature_type_mismatch r) @ t.stag:12:2-50)
+    ((Signature_type_mismatch p) @ t.stag:13:2-34)
+    |}]
+;;
+
 let%expect_test "outside uses take modes from the signature" =
   check
     {|

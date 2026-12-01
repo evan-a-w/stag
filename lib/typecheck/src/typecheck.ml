@@ -3475,11 +3475,30 @@ let matches_type_decl
     Queue.enqueue pairs (a, b);
     true
   in
+  (* The impl's mode parameters renamed to the sig's, atoms in any order. *)
+  let same_modality (m : Syntax.Mode_expr.t) (n : Syntax.Mode_expr.t) =
+    let renamed var =
+      (match List.zip decl.params defined.params with
+       | Ok pairs -> pairs
+       | Unequal_lengths -> [])
+      |> List.find_map ~f:(fun (a, b) ->
+        match a.txt, b.txt with
+        | Mode a, Mode b when String.equal b var -> Some a
+        | _ -> None)
+      |> Option.value ~default:var
+    in
+    let atoms = List.sort ~compare:Syntax.Mode_expr.Atom.compare in
+    match m.txt, n.txt with
+    | Var a, Var b -> String.equal a (renamed b)
+    | Atoms a, Atoms b -> List.equal Syntax.Mode_expr.Atom.equal (atoms a) (atoms b)
+    | Var_at (a, v), Var_at (b, w) ->
+      Syntax.Mode_expr.Atom.equal a b && String.equal v (renamed w)
+    | (Var _ | Atoms _ | Var_at _), _ -> false
+  in
   let rec member (a : Syntax.Type_expr.t) (b : Syntax.Type_expr.t) =
     match a.txt, b.txt with
     | Mut a, Mut b | Immut a, Immut b -> member a b
-    | Modality (a, m), Modality (b, n) ->
-      Syntax.Mode_expr.equal m n && member a b
+    | Modality (a, m), Modality (b, n) -> same_modality m n && member a b
     | (Mut _ | Immut _ | Modality _), _ | _, (Mut _ | Immut _ | Modality _) ->
       false
     | _ -> pair a b
