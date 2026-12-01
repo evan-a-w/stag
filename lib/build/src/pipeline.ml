@@ -18,7 +18,8 @@ module Checked = struct
   let with_interfaces t ~files =
     let implementation_failed =
       List.exists t.diagnostics ~f:(fun (d : Diagnostic.t) ->
-        Loc.is_none d.loc || not (Source_file.is_interface (Loc.file_name d.loc)))
+        Loc.is_none d.loc
+        || not (Source_file.is_interface (Loc.file_name d.loc)))
     in
     let corrections =
       match t.checked with

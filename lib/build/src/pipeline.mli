@@ -19,8 +19,8 @@ module Checked : sig
 
   (** With the [[%%generated]] blocks of the interfaces among [files] checked
       ([Interface_file.corrections]), unless there are errors outside
-      interfaces: each stale one an error, and the errors within it dropped,
-      as they follow from it. *)
+      interfaces: each stale one an error, and the errors within it dropped, as
+      they follow from it. *)
   val with_interfaces
     :  t
     -> files:Source_file.t list

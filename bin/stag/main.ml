@@ -98,16 +98,22 @@ let warn_stale files driver =
 
 (* Prints the diff of each correction of an interface, writing it beside its
    source if [write]. *)
-let correct_interfaces ~write (corrections : Interface_file.Correction.t list) =
+let correct_interfaces
+  ~write
+  ~print_diffs
+  (corrections : Interface_file.Correction.t list)
+  =
   List.iter corrections ~f:(fun { file; corrected; stale = _ } ->
     let corrected_path = file.path ^ ".corrected" in
-    Option.iter
-      (Text_diff.unified
-         ~old_name:file.path
-         ~new_name:corrected_path
-         ~old:file.contents
-         ~new_:corrected)
-      ~f:print_string;
+    if print_diffs
+    then
+      Option.iter
+        (Text_diff.unified
+           ~old_name:file.path
+           ~new_name:corrected_path
+           ~old:file.contents
+           ~new_:corrected)
+        ~f:print_string;
     if write then Out_channel.write_all corrected_path ~data:corrected)
 ;;
 
@@ -118,6 +124,7 @@ let check_with_prelude
   ?interpreter
   ?output
   ?(write_corrections = false)
+  ?(print_interface_diffs = true)
   config
   files
   =
@@ -131,7 +138,10 @@ let check_with_prelude
     let checked, corrections =
       Pipeline.Checked.with_interfaces checked ~files
     in
-    correct_interfaces ~write:write_corrections corrections;
+    correct_interfaces
+      ~write:write_corrections
+      ~print_diffs:print_interface_diffs
+      corrections;
     report_all files (checked : Pipeline.Checked.t).warnings;
     (match Pipeline.Checked.to_result checked with
      | Ok driver -> driver, prelude
@@ -140,8 +150,22 @@ let check_with_prelude
        exit_flushing 1)
 ;;
 
-let check ?interpreter ?output ?write_corrections config files =
-  fst (check_with_prelude ?interpreter ?output ?write_corrections config files)
+let check
+  ?interpreter
+  ?output
+  ?write_corrections
+  ?print_interface_diffs
+  config
+  files
+  =
+  fst
+    (check_with_prelude
+       ?interpreter
+       ?output
+       ?write_corrections
+       ?print_interface_diffs
+       config
+       files)
 ;;
 
 let eval ?argv ~limits files driver =
@@ -579,13 +603,23 @@ let test_command =
      and test_mode = Test_and_correct.Mode.param in
      fun () ->
        let files = read_files paths in
-       (match mode, files with
+       let implementations =
+         List.filter files ~f:(fun (file : Source_file.t) ->
+           not (Source_file.is_interface file.path))
+       in
+       (match mode, implementations with
         | `Print_corrected, _ :: _ :: _ ->
           eprintf "Error: -print-corrected takes one FILE\n%!";
           exit 2
         | _ -> ());
        let driver =
-         check (Pipeline_config.create ~warnings ~limits paths) files
+         check
+           ~print_interface_diffs:
+             (match mode with
+              | `Print_corrected -> false
+              | `Promote | `Write_corrected -> true)
+           (Pipeline_config.create ~warnings ~limits paths)
+           files
        in
        let outcome =
          Test_and_correct.run
@@ -618,7 +652,7 @@ let test_command =
                     remove_corrected ()
                   | `Write_corrected ->
                     Out_channel.write_all corrected_path ~data:corrected)))
-           ~files
+           ~files:implementations
            driver
        in
        Test_and_correct.Outcome.print_summary

@@ -153,8 +153,10 @@ let correct_interfaces project (target : Project.Target.t) corrections =
   List.filter target.files ~f:(fun file -> Source_file.is_interface file.path)
   |> List.map ~f:(fun (file : Source_file.t) ->
     match
-      List.find corrections ~f:(fun (correction : Interface_file.Correction.t) ->
-        String.equal correction.file.path file.path)
+      List.find
+        corrections
+        ~f:(fun (correction : Interface_file.Correction.t) ->
+          String.equal correction.file.path file.path)
     with
     | None -> Correction.remove ~root file.path
     | Some { corrected; _ } ->

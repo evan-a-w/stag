@@ -2,8 +2,8 @@ open! Import
 
 (** Formatting source files with [Stag_syntax.Formatter.format]. *)
 
-(** [file]'s contents formatted, or its parse error. Interfaces ([.stagi])
-    are left as they are. *)
+(** [file]'s contents formatted, or its parse error. Interfaces ([.stagi]) are
+    left as they are. *)
 val file : Source_file.t -> (string, Diagnostic.t) Result.t
 
 module Mode : sig

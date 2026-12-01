@@ -3,7 +3,8 @@
 
 (rule
  (deps
-  (glob_files ../*.stag))
+  (glob_files ../*.stag)
+  (glob_files ../*.stagi))
  (action
   (with-stdout-to
    dune.inc
