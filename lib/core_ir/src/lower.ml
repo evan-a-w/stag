@@ -3671,15 +3671,15 @@ let lower_test_main (prog : Prog_ctx.t) ~entry_fn ~init_fns ~test_fns =
   let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
   let entry_bb, _ = Builder.new_block b () in
   Builder.switch_to b entry_bb;
+  let start =
+    Builder.emit_val b I64 (Runtime_call { fn = Test_start_index; args = [] })
+  in
   call_init_fns b init_fns;
   runtime_call b Test_marker [ cstr_arg prog b "ready" ];
   let exn_slot = Builder.alloc_exn_slot b in
   List.iteri test_fns ~f:(fun i fid ->
     let next_bb, _ = Builder.new_block b () in
     let run_bb, _ = Builder.new_block b () in
-    let start =
-      Builder.emit_val b I64 (Runtime_call { fn = Test_start_index; args = [] })
-    in
     Builder.terminate
       b
       (Branch

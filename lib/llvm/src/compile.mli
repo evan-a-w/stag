@@ -29,3 +29,16 @@ val compile_to_exe
   -> Core_ir.Program.t
   -> output:string
   -> unit Or_error.t
+
+(** As [compile_to_exe], from the LLVM IR of [emit_llvm_ir]. *)
+val ir_to_exe
+  :  ?opt_level:Opt_level.t
+  -> ?rt_lib:string
+  -> ?rt_archive:string
+  -> ?extra_objects:string list
+  -> string
+  -> output:string
+  -> unit Or_error.t
+
+(** The bytes of the C runtime's archive, linked by default. *)
+val embedded_rt_archive : unit -> string

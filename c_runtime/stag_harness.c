@@ -56,7 +56,10 @@ static void flush_all(void) {
   fflush(stderr);
 }
 
+/* Called first, so that output up to a crash, which kills the runner, is
+   flushed by then, unless the crash interrupts a line. */
 int64_t stag_test_start_index(void) {
+  setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
   return env_int("STAG_TEST_START");
 }
 

@@ -262,27 +262,6 @@ let run_command =
        exit_flushing 0)
 ;;
 
-module Runtime_kind = struct
-  type t =
-    | C
-    | Stag
-  [@@deriving sexp_of, compare, equal]
-
-  let of_string = function
-    | "c" -> Ok C
-    | "stag" -> Ok Stag
-    | runtime ->
-      Or_error.error_s
-        [%message
-          "Invalid runtime (expected \"c\" or \"stag\")" (runtime : string)]
-  ;;
-
-  let rt_archive = function
-    | C -> None
-    | Stag -> Some Stag_runtime_archive.content
-  ;;
-end
-
 let compile_command =
   Command.basic
     ~summary:"Compile the program of the files to a native executable or object"
@@ -338,7 +317,7 @@ let compile_command =
            exit_flushing 2
        in
        let runtime_kind =
-         match Runtime_kind.of_string runtime with
+         match Compiled_binary.Runtime.of_string runtime with
          | Ok kind -> kind
          | Error err ->
            write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
@@ -397,7 +376,7 @@ let compile_command =
          else
            Llvm.Compile.compile_to_exe
              ~opt_level
-             ?rt_archive:(Runtime_kind.rt_archive runtime_kind)
+             ?rt_archive:(Compiled_binary.Runtime.rt_archive runtime_kind)
              ?emit_llvm
              program
              ~output
@@ -410,6 +389,8 @@ let compile_command =
        exit_flushing 0)
 ;;
 
+let compiled_dir = "_stag/compiled"
+
 let test_command =
   Command.basic
     ~summary:"Run the expect tests of the program of the files"
@@ -420,6 +401,8 @@ let test_command =
        without writing any file, eg. for a dune rule diffing it with FILE. "
       ^ "Stale inline expansions ([include%inline] and [module%inline]) are \
          corrected likewise. "
+      ^ Test_and_correct.Mode.readme ~cache_dir:compiled_dir
+      ^ " "
       ^ Pipeline_config.limits_readme
           ~phases:"compile time, evaluation and each test")
     (let%map_open.Command paths = files_param
@@ -438,7 +421,7 @@ let test_command =
              (no_arg_some `Print_corrected)
              ~doc:" print the corrected FILE to stdout"
          ]
-     in
+     and test_mode = Test_and_correct.Mode.param in
      fun () ->
        let files = read_files paths in
        (match mode, files with
@@ -451,6 +434,8 @@ let test_command =
        in
        let outcome =
          Test_and_correct.run
+           ~mode:test_mode
+           ~cache_dir:compiled_dir
            ~limits
            ~report:(report files)
            ~write:(fun { path; contents } ~corrected ->

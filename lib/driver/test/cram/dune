@@ -8,7 +8,8 @@
   build_checkout
   build_inline
   build_errors
-  build_limits)
+  build_limits
+  test_compiled)
  (deps
   %{bin:stag-build}
   %{bin:stag}

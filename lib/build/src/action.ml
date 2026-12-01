@@ -237,7 +237,9 @@ module Correction = struct
   ;;
 end
 
-let test_target project ~limits ~check (target : Project.Target.t) =
+let compiled_dir = corrections_dir ^/ "compiled"
+
+let test_target project ~mode ~limits ~check (target : Project.Target.t) =
   let root = Project.root project in
   match check target with
   | None ->
@@ -249,6 +251,8 @@ let test_target project ~limits ~check (target : Project.Target.t) =
     Interpreter.set_output (Driver.interpreter driver) print_string;
     let outcome =
       Test_and_correct.run
+        ~mode
+        ~cache_dir:(root ^/ compiled_dir)
         ~limits
         ~report:(fun diagnostic -> report project [ diagnostic ])
         ~write:(fun ({ path; contents } as file) ~corrected ->
@@ -282,7 +286,7 @@ let corrections_dir_exists project =
 
 let not_a_directory () = error (sprintf "%s is not a directory" corrections_dir)
 
-let test ~limits project names =
+let test ?(mode = Test_and_correct.Mode.Interpreted) ~limits project names =
   let has_tests (target : Project.Target.t) =
     match target.stanza.kind with
     | Library | Test -> true
@@ -312,6 +316,7 @@ let test ~limits project names =
       ~f:
         (test_target
            project
+           ~mode
            ~limits
            ~check:(checker ~stale_are_errors:true ~limits project))
 ;;

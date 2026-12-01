@@ -129,26 +129,14 @@ let compile_to_object
     run_clang ~dir ~args)
 ;;
 
-let compile_to_exe
+let ir_to_exe
   ?(opt_level = Opt_level.O2)
   ?rt_lib
   ?rt_archive
   ?(extra_objects = [])
-  ?emit_llvm
-  program
+  ir
   ~output
   =
-  let%bind.Or_error ir = emit_llvm_ir program in
-  let%bind.Or_error () =
-    match emit_llvm with
-    | None -> Ok ()
-    | Some path ->
-      (try
-         Out_channel.write_all path ~data:ir;
-         Ok ()
-       with
-       | Sys_error message -> Or_error.error_string message)
-  in
   with_temp_dir ~f:(fun dir ->
     let ll_path = Filename.concat dir "module.ll" in
     Out_channel.write_all ll_path ~data:ir;
@@ -172,4 +160,27 @@ let compile_to_exe
       @ [ rt_path; "-lm"; "-o"; output ]
     in
     run_clang ~dir ~args)
+;;
+
+let compile_to_exe
+  ?opt_level
+  ?rt_lib
+  ?rt_archive
+  ?extra_objects
+  ?emit_llvm
+  program
+  ~output
+  =
+  let%bind.Or_error ir = emit_llvm_ir program in
+  let%bind.Or_error () =
+    match emit_llvm with
+    | None -> Ok ()
+    | Some path ->
+      (try
+         Out_channel.write_all path ~data:ir;
+         Ok ()
+       with
+       | Sys_error message -> Or_error.error_string message)
+  in
+  ir_to_exe ?opt_level ?rt_lib ?rt_archive ?extra_objects ir ~output
 ;;

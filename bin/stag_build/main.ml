@@ -62,11 +62,14 @@ let test_command =
          moves them over the sources."
         Action.corrections_dir
       ^ " "
+      ^ Test_and_correct.Mode.readme ~cache_dir:Action.compiled_dir
+      ^ " "
       ^ Pipeline_config.limits_readme
           ~phases:"compile time, evaluation and each test")
     (let%map_open.Command names = anon (sequence ("NAME" %: string))
-     and limits = Pipeline_config.limits_param () in
-     fun () -> exit_unless (Action.test ~limits (load ()) names))
+     and limits = Pipeline_config.limits_param ()
+     and mode = Test_and_correct.Mode.param in
+     fun () -> exit_unless (Action.test ~mode ~limits (load ()) names))
 ;;
 
 let promote_command =

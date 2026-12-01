@@ -9,7 +9,13 @@
   stag_eval
   stag_driver
   stag_measure
+  stag_runtime_eval
+  stag_core_ir
+  stag_llvm
+  stag_runtime_archive
   core
   core_unix
   core_unix.sys_unix
+  core_unix.filename_unix
+  core_unix.signal_unix
   parsexp))
