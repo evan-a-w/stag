@@ -13,10 +13,13 @@ val create : program:string -> lib:string -> t Or_error.t
 (** Compiles the code at [expr_s] and [expr_p], a [Stag.Expr.t] that
     [Stag.Code.run] at run site [site] erased, into a module loaded into the
     process, and returns the address of its entry, which writes the code's
-    result to its two arguments, as [Core_ir.Lower.Jit.Module.t]'s [entry]. *)
+    result to its first two arguments, given [captures] (of
+    [stag_code_erase_run]) as its third, as [Core_ir.Lower.Jit.Module.t]'s
+    [entry]. *)
 val compile
   :  t
   -> site:int
   -> expr_s:Nativeint.t
   -> expr_p:Nativeint.t
+  -> captures:Nativeint.t
   -> Nativeint.t Or_error.t

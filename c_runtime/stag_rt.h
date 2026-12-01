@@ -376,6 +376,16 @@ void *stag_quote_build(const void *tmpl_bytes, uint64_t tmpl_len,
                        const void *static_ptrs,
                        void *const *splices, uint64_t num_splices,
                        int64_t level);
+/* As stag_quote_build, with the values the code captures, for Stag.Code.run:
+   [capture_desc] holds { template ident stamp, type id, scalar bytes, pointer
+   words } for each, [capture_srcs] { scalars, pointers } addresses. */
+void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
+                                const void *static_ptrs,
+                                void *const *splices, uint64_t num_splices,
+                                int64_t level,
+                                const int64_t *capture_desc,
+                                void *const *capture_srcs,
+                                uint64_t num_captures);
 void *stag_quote_deserialize(const void *tmpl_bytes, uint64_t tmpl_len,
                              const void *static_ptrs);
 void stag_code_erase(void *code_handle,
@@ -383,13 +393,21 @@ void stag_code_erase(void *code_handle,
                      const void *layout_static_ptrs,
                      const char *loc,
                      void *dst_s, void **dst_p);
+/* As stag_code_erase, but the values the code captures become variables
+   stag_capture__<i>. Returns a block of [count][type id of each], then the boxed
+   value of each. */
+void *stag_code_erase_run(void *code_handle,
+                          const void *layout_desc, uint64_t layout_desc_len,
+                          const void *layout_static_ptrs,
+                          const char *loc,
+                          void *dst_s, void **dst_p);
 
 /* Compiles the erased code [expr_s, expr_p] run at [site] of [program] (a
    [Stag_jit.Program_source.t] sexp) with the stag_jit_runner library [lib]
-   (or $STAG_JIT_LIB), and returns its entry,
-   void (*)(void *dst_s, void *dst_p). */
+   (or $STAG_JIT_LIB), capturing [captures] (of stag_code_erase_run), and
+   returns its entry, void (*)(void *dst_s, void *dst_p, void *captures). */
 void *stag_jit_run(const char *program, const char *lib, int64_t site,
-                   void *expr_s, void *expr_p);
+                   void *expr_s, void *expr_p, void *captures);
 
 /* =========================================================================
  * Integer Primitives (64-bit signed, trap-free)

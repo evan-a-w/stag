@@ -62,3 +62,29 @@ The compiler's library is found beside stag, or at $STAG_JIT_LIB:
 
   $ (STAG_JIT_LIB=$PWD/missing.so ./run) 2>&1 | grep -o "fatal error: Stag.Code.run: can.t load"
   fatal error: Stag.Code.run: can't load
+
+Values the code captures are passed to it, closures included:
+
+  $ cat > captures.stag <<'EOF'
+  > let add_to k = Stag.Code.run .< fun x -> Int.add k x >.
+  > let twice (f @ portable) = Stag.Code.run .< fun x -> f (f x) >.
+  > let identity (x : 'a @ portable) : 'a = Stag.Code.run .< x >.
+  > let lift (x @ portable) = .< x >.
+  > let main =
+  >   print_int (add_to 3 4);
+  >   print_endline "";
+  >   print_int (twice (fun x -> Int.add x 10) 1);
+  >   print_endline "";
+  >   print_int (identity 7);
+  >   print_endline (identity "seven");
+  >   (match Stag.Code.run .< (.~(lift 7), .~(lift "seven")) >. with
+  >    | n, s ->
+  >      print_int n;
+  >      print_endline s)
+  > EOF
+  $ stag compile -runtime-codegen captures.stag -o captures
+  $ ./captures
+  7
+  21
+  7seven
+  7seven

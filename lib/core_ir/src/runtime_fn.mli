@@ -48,8 +48,10 @@ type t =
   | Reached_error
   | Runtime_error
   | Quote_build
+  | Quote_build_captured
   | Quote_deserialize
   | Code_erase
+  | Code_erase_run
   | Jit_run
   | Clear_dead_region_ptrs
   | Data_stack_contains

@@ -73,6 +73,10 @@ module Jit : sig
   (** The type run site [site] (as passed to [Runtime_fn.Jit_run]) runs code at. *)
   val run_site_ty : t -> int -> Type.ty option
 
+  (** The type of the value captured with the type id [id] (of
+      [Runtime_fn.Quote_build_captured]). *)
+  val capture_ty : t -> int -> Type.ty option
+
   (** The static blocks of refs, which erased code refers to. *)
   val decl_refs : t -> (Static_id.t * Decl_ref.t) list
 

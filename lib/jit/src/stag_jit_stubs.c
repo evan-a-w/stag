@@ -33,3 +33,7 @@ value stag_jit_read_cstring(value addr) {
   CAMLparam1(addr);
   CAMLreturn(caml_copy_string((const char *)(uintptr_t)Nativeint_val(addr)));
 }
+
+value stag_jit_read_int(value addr) {
+  return Val_long(*(const int64_t *)(uintptr_t)Nativeint_val(addr));
+}

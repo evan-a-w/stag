@@ -753,20 +753,30 @@ let lower_intrinsic_saturated
        let static_ptr sid = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
        let raw_static sid = Builder.emit_val b (Ptr Raw) (Static_addr sid) in
        let loc_ptr = raw_static (Prog_ctx.intern_cstr ctx.prog loc) in
-       Builder.emit_void
-         b
-         (Runtime_call
-            { fn = Code_erase
-            ; args =
-                [ code_ptr
-                ; static_ptr layout_desc_sid
-                ; Builder.const_int b layout_desc_len
-                ; static_ptr layout_static_ptrs_sid
-                ; loc_ptr
-                ; expr_s
-                ; expr_p
-                ]
-            });
+       let caps =
+         Builder.emit_val
+           b
+           (Ptr Gc)
+           (Runtime_call
+              { fn = Code_erase_run
+              ; args =
+                  [ code_ptr
+                  ; static_ptr layout_desc_sid
+                  ; Builder.const_int b layout_desc_len
+                  ; static_ptr layout_static_ptrs_sid
+                  ; loc_ptr
+                  ; expr_s
+                  ; expr_p
+                  ]
+              })
+       in
+       let caps_slot =
+         Builder.emit_val
+           b
+           (Ptr Raw)
+           (Shadow_slot_addr (Builder.alloc_shadow_slots b 1))
+       in
+       Builder.store b ~ptr:caps_slot ~offset:0 ~value:caps (Ptr Gc);
        let site = Queue.length ctx.prog.run_sites in
        Queue.enqueue ctx.prog.run_sites result_ty;
        let fn_ptr =
@@ -781,12 +791,23 @@ let lower_intrinsic_saturated
                   ; Builder.const_int b site
                   ; expr_s
                   ; expr_p
+                  ; Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc)
                   ]
               })
        in
        Builder.emit_void
          b
-         (Indirect_call { fn_ptr; args = [ dst_s; dst_p ]; ret_ty = None }))
+         (Indirect_call
+            { fn_ptr
+            ; args =
+                [ dst_s
+                ; dst_p
+                ; Builder.as_raw
+                    b
+                    (Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc))
+                ]
+            ; ret_ty = None
+            }))
   | Erase ->
     let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
       Static_lift.emit_erase_layout_desc static_lift
@@ -2823,12 +2844,76 @@ let lower_expr
               ~join_bb_ref
           in
           Option.iter !join_bb_ref ~f:(Builder.switch_to b))
-      | Quote { body; splices; captures = _; placement = _; level } ->
+      | Quote { body; splices; captures; placement = _; level } ->
         let k = Array.length splices in
         let%bind () =
           Array.fold splices ~init:(Ok ()) ~f:(fun acc (sub, slot) ->
             let%bind () = acc in
             lower_into_slot sub slot)
+        in
+        (* With run-time code generation, the values the code captures are built
+           into it, for [Stag.Code.run] to pass to the code it compiles. *)
+        let%bind caps =
+          match ctx.prog.runtime_codegen with
+          | None -> Ok []
+          | Some _ ->
+            Array.to_list captures
+            |> List.filter_map ~f:(fun (cap : Compiled.Quote_capture.t) ->
+              let value (expr : Compiled.Expr.t) ty layout =
+                Some (cap.ident, expr, ty, layout)
+              in
+              match cap.kind with
+              | Value { src = Local slot; is_cell = false; ty } ->
+                value (Compiled.Expr.Local slot) ty slot.layout
+              | Value { src = Outer_capture place; is_cell = false; ty } ->
+                value (Capture place) ty place.layout
+              | Value { src = Self_closure; is_cell = false; ty } ->
+                value Self_closure ty Eval_slot.ptr_layout
+              | Fn { fn_id; ty } ->
+                value
+                  (Make_closure
+                     { fn = fn_id
+                     ; placement = Heap
+                     ; env_layout = Eval_slot.unit_layout
+                     ; captures = [||]
+                     })
+                  ty
+                  Eval_slot.ptr_layout
+              | Value { is_cell = true; _ }
+              | Generic_fn _ | Generic_value _ | Persistent _ -> None)
+            |> List.map ~f:(fun ((ident : Typed.Ident.t), expr, ty, layout) ->
+              let src_s =
+                let bytes = round_up_word (Layout.scalar_bytes layout) in
+                if bytes > 0
+                then
+                  Builder.emit_val
+                    b
+                    (Ptr Raw)
+                    (Scalar_slot_addr
+                       (Builder.alloc_scalar_slot b ~bytes ~align:8))
+                else Builder.null_ptr b Raw
+              in
+              let src_p =
+                let words = Layout.ptr_words layout in
+                if words > 0
+                then
+                  Builder.emit_val
+                    b
+                    (Ptr Raw)
+                    (Shadow_slot_addr (Builder.alloc_shadow_slots b words))
+                else Builder.null_ptr b Raw
+              in
+              let%map () =
+                lower_expr
+                  ctx
+                  expr
+                  ~tail:false
+                  ~dst_layout:layout
+                  ~dst_s:src_s
+                  ~dst_p:src_p
+              in
+              ident.stamp, ty, layout, src_s, src_p)
+            |> Or_error.all
         in
         if_live (fun () ->
           let%map tmpl_sid, tmpl_len, static_ptrs_opt =
@@ -2874,21 +2959,76 @@ let lower_expr
               done;
               arr_ptr)
           in
+          let args =
+            [ tmpl_ptr
+            ; tmpl_len_v
+            ; static_ptrs_v
+            ; splices_ptr
+            ; Builder.const_int b k
+            ; Builder.const_int b level
+            ]
+          in
           let handle =
-            Builder.emit_val
-              b
-              (Ptr Gc)
-              (Runtime_call
-                 { fn = Quote_build
-                 ; args =
-                     [ tmpl_ptr
-                     ; tmpl_len_v
-                     ; static_ptrs_v
-                     ; splices_ptr
-                     ; Builder.const_int b k
-                     ; Builder.const_int b level
-                     ]
-                 })
+            match
+              if Option.is_some ctx.prog.runtime_codegen then caps else []
+            with
+            | [] ->
+              Builder.emit_val
+                b
+                (Ptr Gc)
+                (Runtime_call { fn = Quote_build; args })
+            | caps ->
+              let n = List.length caps in
+              let desc =
+                List.concat_map caps ~f:(fun (stamp, ty, layout, _, _) ->
+                  let type_id = Queue.length ctx.prog.capture_tys in
+                  Queue.enqueue ctx.prog.capture_tys ty;
+                  [ stamp
+                  ; type_id
+                  ; Layout.scalar_bytes layout
+                  ; Layout.ptr_words layout
+                  ])
+              in
+              let desc_sid =
+                Prog_ctx.intern_bytes
+                  ctx.prog
+                  (String.concat
+                     (List.map desc ~f:(fun i ->
+                        let buf = Bytes.create 8 in
+                        Stdlib.Bytes.set_int64_le buf 0 (Int64.of_int i);
+                        Bytes.to_string buf)))
+              in
+              let srcs_slot =
+                Builder.alloc_scalar_slot b ~bytes:(n * 16) ~align:8
+              in
+              let srcs =
+                Builder.emit_val b (Ptr Raw) (Scalar_slot_addr srcs_slot)
+              in
+              List.iteri caps ~f:(fun i (_, _, _, src_s, src_p) ->
+                Builder.store
+                  b
+                  ~ptr:srcs
+                  ~offset:(i * 16)
+                  ~value:src_s
+                  (Ptr Raw);
+                Builder.store
+                  b
+                  ~ptr:srcs
+                  ~offset:((i * 16) + 8)
+                  ~value:src_p
+                  (Ptr Raw));
+              Builder.emit_val
+                b
+                (Ptr Gc)
+                (Runtime_call
+                   { fn = Quote_build_captured
+                   ; args =
+                       args
+                       @ [ Builder.emit_val b (Ptr Gc) (Static_addr desc_sid)
+                         ; srcs
+                         ; Builder.const_int b n
+                         ]
+                   })
           in
           Builder.store b ~ptr:dst_p ~offset:0 ~value:handle (Ptr Gc))
       | Type_val ty_expr ->
@@ -4431,6 +4571,11 @@ module Jit = struct
 
   let decl_refs t = Static_lift.decl_refs t.lowered.static_lift
 
+  let capture_ty t id =
+    let tys = t.lowered.prog.capture_tys in
+    if id >= 0 && id < Queue.length tys then Some (Queue.get tys id) else None
+  ;;
+
   let add t (unit_ : Compiled.Expr_unit.t) =
     let { Lowered.prog; static_lift; persistent_lift; visited; _ } =
       t.lowered
@@ -4466,11 +4611,42 @@ module Jit = struct
         ~static_lift
         ~region_summary
         ~name:"jit_entry"
-        ~params:[ Ptr Raw; Ptr Raw ]
-        ~prologue:(fun _ params -> dst := Some params)
+        ~params:[ Ptr Raw; Ptr Raw; Ptr Raw ]
+        ~prologue:(fun ctx params ->
+          dst := Some params;
+          match params with
+          | [ _; _; caps ] ->
+            (* [caps] is of [stag_code_erase_run]: [count][type ids], then
+               boxes, each [scalar words][pointer words]. *)
+            let n = Array.length unit_.bindings in
+            Array.iteri unit_.bindings ~f:(fun i (_, slot) ->
+              let box =
+                Builder.as_raw
+                  ctx.b
+                  (Builder.load
+                     ctx.b
+                     ~ptr:caps
+                     ~offset:((1 + n + i) * 8)
+                     (Ptr Gc))
+              in
+              let src_p =
+                Builder.ptr_add_const
+                  ctx.b
+                  Raw
+                  box
+                  (round_up_word (Layout.scalar_bytes slot.layout))
+              in
+              Builder.copy_layout
+                ctx.b
+                slot.layout
+                ~src_s:box
+                ~src_p
+                ~dst_s:(Fn_ctx.slot_s ctx slot)
+                ~dst_p:(Fn_ctx.slot_p ctx slot))
+          | _ -> assert false)
         ~epilogue:(fun ctx ~dst_s:src_s ~dst_p:src_p ->
           match !dst with
-          | Some [ dst_s; dst_p ] ->
+          | Some [ dst_s; dst_p; _ ] ->
             Builder.copy_layout
               ctx.b
               unit_.result_layout

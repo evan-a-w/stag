@@ -56,6 +56,9 @@ module Prog_ctx : sig
     ; run_sites : Type.ty Queue.t
     (** The type each [Stag.Code.run] lowered runs at, by the index it passes
         [Runtime_fn.Jit_run]. *)
+    ; capture_tys : Type.ty Queue.t
+    (** The type of each value code captures, by the index it passes
+        [Runtime_fn.Quote_build_captured]. *)
     }
 
   val create

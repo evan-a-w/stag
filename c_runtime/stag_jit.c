@@ -6,6 +6,7 @@
 typedef void (*stag_jit_init_fn)(void);
 typedef void *(*stag_jit_compile_fn)(const char *program, const char *lib,
                                      int64_t site, void *expr_s, void *expr_p,
+                                     void *captures,
                                      char **error);
 
 static stag_jit_compile_fn stag_jit_compile = NULL;
@@ -29,12 +30,13 @@ static void stag_jit_load(const char *lib) {
 }
 
 void *stag_jit_run(const char *program, const char *lib, int64_t site,
-                   void *expr_s, void *expr_p) {
+                   void *expr_s, void *expr_p, void *captures) {
   if (stag_jit_compile == NULL) {
     stag_jit_load(lib);
   }
   char *error = NULL;
-  void *entry = stag_jit_compile(program, lib, site, expr_s, expr_p, &error);
+  void *entry = stag_jit_compile(program, lib, site, expr_s, expr_p, captures,
+                                 &error);
   if (entry == NULL) {
     stag_rt_fatal("Stag.Code.run: %s",
                   error != NULL ? error : "out of memory");

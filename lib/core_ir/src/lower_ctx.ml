@@ -61,6 +61,9 @@ module Prog_ctx = struct
     ; run_sites : Type.ty Queue.t
     (** The type each [Stag.Code.run] lowered runs at, by the index it passes
         [Runtime_fn.Jit_run]. *)
+    ; capture_tys : Type.ty Queue.t
+    (** The type of each value code captures, by the index it passes
+        [Runtime_fn.Quote_build_captured]. *)
     }
 
   let create
@@ -103,6 +106,7 @@ module Prog_ctx = struct
     ; expect_points = Option.some_if expect_points (Queue.create ())
     ; runtime_codegen
     ; run_sites = Queue.create ()
+    ; capture_tys = Queue.create ()
     }
   ;;
 

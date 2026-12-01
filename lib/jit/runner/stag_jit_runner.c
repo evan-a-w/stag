@@ -17,9 +17,10 @@ void stag_jit_runner_init(void) {
    [*error] a malloc'd message. */
 void *stag_jit_runner_compile(const char *program, const char *lib,
                               int64_t site, void *expr_s, void *expr_p,
+                              void *captures,
                               char **error) {
   CAMLparam0();
-  CAMLlocalN(args, 5);
+  CAMLlocalN(args, 6);
   CAMLlocal1(result);
   const value *compile = caml_named_value("stag_jit_runner_compile");
   args[0] = caml_copy_string(program);
@@ -27,7 +28,8 @@ void *stag_jit_runner_compile(const char *program, const char *lib,
   args[2] = Val_long(site);
   args[3] = caml_copy_nativeint((intnat)(uintptr_t)expr_s);
   args[4] = caml_copy_nativeint((intnat)(uintptr_t)expr_p);
-  result = caml_callbackN(*compile, 5, args);
+  args[5] = caml_copy_nativeint((intnat)(uintptr_t)captures);
+  result = caml_callbackN(*compile, 6, args);
   value payload = Field(result, 0);
   void *entry = NULL;
   if (Tag_val(result) == 0) {

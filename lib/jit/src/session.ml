@@ -4,6 +4,7 @@ module Jit = Core_ir.Lower.Jit
 external dlsym_default : string -> Nativeint.t = "stag_jit_dlsym_default"
 external dlopen : string -> string -> Nativeint.t = "stag_jit_dlopen"
 external read_cstring : Nativeint.t -> string = "stag_jit_read_cstring"
+external read_int : Nativeint.t -> int = "stag_jit_read_int"
 
 type t =
   { rt : Runtime_eval.t
@@ -81,7 +82,7 @@ let load (m : Jit.Module.t) =
       Or_error.try_with (fun () -> dlopen path (Llvm.Linking.entry_symbol m)))
 ;;
 
-let compile t ~site ~expr_s ~expr_p =
+let compile t ~site ~expr_s ~expr_p ~captures =
   let open Or_error.Let_syntax in
   let%bind () =
     if t.broken
@@ -94,11 +95,31 @@ let compile t ~site ~expr_s ~expr_p =
     | None -> Or_error.error_s [%message "Unknown run site" (site : int)]
   in
   let%bind expr = decode t ~expr_s ~expr_p in
+  let%bind embedded =
+    List.init (read_int captures) ~f:(fun i ->
+      let type_id =
+        read_int (Nativeint.( + ) captures (Nativeint.of_int ((1 + i) * 8)))
+      in
+      match Jit.capture_ty t.jit type_id with
+      | None -> Or_error.error_s [%message "Unknown capture" (type_id : int)]
+      | Some ty ->
+        Ok
+          ( Runtime_eval.add_embedded
+              t.rt
+              ~name:(sprintf "stag_capture__%d" i)
+              ~ty
+          , ty ))
+    |> Or_error.all
+  in
   let%bind typed =
-    Runtime_eval.check_run_code t.rt (Syntax expr) ~ty ~level:0
+    Runtime_eval.check_run_code t.rt (Syntax { expr; embedded }) ~ty ~level:0
   in
   let%bind unit_ =
-    Runtime_eval.Lower.compile_expr (Runtime_eval.lower t.rt) ~level:1 typed
+    Runtime_eval.Lower.compile_expr
+      (Runtime_eval.lower t.rt)
+      ~bindings:embedded
+      ~level:1
+      typed
   in
   let%bind m =
     match Jit.add t.jit unit_ with

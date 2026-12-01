@@ -2935,12 +2935,19 @@ let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
       in
       let at = Mode_rules.Expected.fresh (Scope.modes scope) in
       checking_code t scope (fun () ->
-        let expr : Source.Expr.t =
-          match (code : Run_code.t) with
-          | Typed code -> Generated code
-          | Syntax code -> Syntax code
-        in
-        check_expr t scope ~at ~expr ~ty))
+        match (code : Run_code.t) with
+        | Typed code -> check_expr t scope ~at ~expr:(Generated code) ~ty
+        | Syntax { expr; embedded } ->
+          with_monomorphic_bindings
+            scope
+            (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
+               ( ident
+               , ty
+               , Mode_rules.Binding.embedded
+                   (Scope.modes scope)
+                   ~name:ident.name
+                   ~loc:Loc.none )))
+            ~f:(fun () -> check_expr t scope ~at ~expr:(Syntax expr) ~ty)))
   in
   while Stack.length program.unfinished > unfinished do
     Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)

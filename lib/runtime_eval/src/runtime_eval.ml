@@ -2954,3 +2954,11 @@ let check_run_code t code ~ty ~level =
   | Some check_code -> check_code code ~ty ~level
   | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
 ;;
+
+let add_embedded t ~name ~ty =
+  let ident = Typed.Ident.fresh t.stamps name in
+  let info = { Typed.Ident_info.ty; level = 0 } in
+  add_ident_info t ~ident ~info;
+  Hashtbl.set t.running_embedded ~key:ident ~data:info;
+  ident
+;;

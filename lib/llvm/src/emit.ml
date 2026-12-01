@@ -1798,11 +1798,13 @@ module Make (B : Ir_builder_intf.S) = struct
           b
           ~name:(Linking.entry_symbol m)
           ~linkage:External
-          ~params:[ ty_raw, None; ty_raw, None ]
+          ~params:[ ty_raw, None; ty_raw, None; ty_raw, None ]
           ~ret:(ty_void, None)
           ~attrs:[]
       in
-      let dst = B.define_fn b entry_fn ~param_names:[ "dst_s"; "dst_p" ] in
+      let dst =
+        B.define_fn b entry_fn ~param_names:[ "dst_s"; "dst_p"; "captures" ]
+      in
       B.position_at_end b (B.append_block b entry_fn ~name:"entry");
       let register callee (table, count) =
         ignore
