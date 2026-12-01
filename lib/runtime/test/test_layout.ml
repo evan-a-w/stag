@@ -642,3 +642,19 @@ let%expect_test "transmutable" =
     i64 vs struct with uninhabited field: true
     |}]
 ;;
+
+let%expect_test "a zero-size part's address is the value's, not its end" =
+  let t = layout (struct_ [ i64; struct_ [] ]) in
+  print_s
+    [%sexp
+      (Layout.place t [ Field 1 ] : Layout.Place.t)
+      , (Layout.address_offset t [ Field 1 ] : int option)];
+  [%expect
+    {|
+    (((scalar_offset 8) (ptr_index 0)
+      (layout
+       ((scalar_bytes 0) (scalar_align 1) (ptr_words 0) (inhabited true)
+        (desc (Struct (repr Default) (places ()) (reserved 0))))))
+     (0))
+    |}]
+;;

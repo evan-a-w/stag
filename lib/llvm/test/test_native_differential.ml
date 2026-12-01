@@ -1122,6 +1122,71 @@ let persisted =
     |}]
 ;;
 
+let%expect_test "native parity: objects kept alive only by interior pointers \
+                 across collections"
+  =
+  let source =
+    {|
+external gc_set_config : C.size_t -> C.size_t -> unit = "stag_gc_set_config"
+external gc_collect : unit -> unit = "stag_gc_collect"
+
+type r = { a : int; b : int; s : string; t : string }
+
+let make n =
+  Ptr.make
+    { a = n; b = Int.mul n 10; s = Int.to_string n; t = String.concat "" ["t"; Int.to_string n] }
+
+let churn n =
+  match Int.le n 0 with
+  | true -> ()
+  | false ->
+    let _ = make n in
+    let _ = [| n; n; n |] in
+    churn (Int.sub n 1)
+
+let fill bs ts es n =
+  match Int.le n 0 with
+  | true -> ()
+  | false ->
+    let p = make n in
+    let arr = [| n; Int.add n 1 |] in
+    Array.push bs (&p.*.b);
+    Array.push ts (&p.*.t);
+    Array.push es (&arr.[1]);
+    fill bs ts es (Int.sub n 1)
+
+let sum bs ts es i acc =
+  match Int.lt i (Array.length bs) with
+  | false -> acc
+  | true ->
+    let b = bs.[i] in
+    b.* <- Int.add b.* 1;
+    gc_collect ();
+    sum bs ts es (Int.add i 1)
+      (String.concat "" [acc; " "; Int.to_string b.*; ts.[i].*; Int.to_string es.[i].*])
+
+let _ =
+  gc_set_config 0 0;
+  let bs = [| &(make 0).*.b |] in
+  let ts = [| &(make 0).*.t |] in
+  let es = [| &[| 0; 0 |].[0] |] in
+  fill bs ts es 5;
+  churn 200;
+  gc_collect ();
+  churn 200;
+  gc_collect ();
+  print_endline (sum bs ts es 0 "")
+|}
+  in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  print_s [%message (native : Run_result.t)];
+  [%expect
+    {|
+    (native
+     ((exit_code 0) (stdout " 1t00 51t56 41t45 31t34 21t23 11t12\n") (stderr "")))
+    |}]
+;;
+
 let%expect_test "aggressive GC stress (stag_gc_set_config 0 0) over runtime \
                  quotes, deep spower splicing, and erase"
   =
