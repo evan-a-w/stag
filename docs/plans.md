@@ -200,6 +200,9 @@ module N : ORD with type t = int = struct ... end
   exported by a plain `val` is read-only outside.
 - **`with type t = ...`** and `with module M = ...` constraints, and
   strengthening of module aliases, as in OCaml.
+- **Module aliases:** `module N = M` and `module N = M.Sub`, also as a
+  signature item `module N = M`, with OCaml strengthening: `N.t` is `M.t`
+  (the same identity, abstract or not).
 - Declarations stay order independent inside a `struct`. A signature only
   restricts what is visible from outside.
 
@@ -348,6 +351,7 @@ let module C = (val b) in resume (mut C.co) x
 ### Steps
 
 1. Signatures, `module type`, sealing, `with type`/`with module`, `val mut`,
+   module aliases (`module N = M`, strengthened),
    `.stagi` files (files and libraries), `stag print-interface`, and
    `[%%generated]` with promotion. LSP support (hover and go-to-definition
    through interfaces).

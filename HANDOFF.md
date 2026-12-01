@@ -1,57 +1,57 @@
 # Handoff: plans.md §2 step 1A (signatures and sealing)
 
 ## Done (committed)
-- Syntax (`lib/syntax/src/syntax.ml`): `Toplevel.Sealed_module (name, mty, body)`,
-  `Toplevel.Module_type (name, mty)`, and `Syntax.Module_type` (`Path`, `Sig items`,
-  `With (mty, With_type decl | With_module (name, path))`), items `Type`, `Val {name; mut_; ty}`
-  (modalities as `ty @@ m`, i.e. `Type_expr.Modality`), `Exception`, `Module`,
-  `Module_type`, `Include`. Keywords `sig`, `val`.
-- Parser (`module_type`, `constraints`, `sig_item` in the toplevel rec group), printer
-  (`module_type`, `sig_item`), relocate/traverse cases. Tests: `lib/syntax/test/test_signatures.ml`.
-- Lift (struct quotes) raises on signatures: they are not representable in `Stag.Toplevel` yet.
-  TODO: reject them with a proper type error in struct quotes instead.
-- Module_scope: `Namespace.Module_type`; sealed modules register as modules with
-  `module_.seal = Some (mty, declaring scope)`; module types stored in `module_.module_types`.
-  Nothing reads these yet.
-- Typechecker: both constructs report `Signatures_unsupported` (test
-  `lib/driver/test/test_sealing.ml`). The body of a sealed module is still registered/checked as
-  an ordinary module. LSP/driver/treewalk just handle the new constructors.
+- Syntax/parser/printer for signatures (see `lib/syntax/test/test_signatures.ml`):
+  `Toplevel.Sealed_module`, `Toplevel.Module_type`, `Syntax.Module_type` (`Path`, `Sig`, `With`),
+  items `Type`, `Val {name; mut_; ty}`, `Exception`, `Module`, `Module_type`, `Include`.
+- Lift (struct quotes) still raises on signatures. TODO: proper type error.
+- **Sealing, core case** (tests: `lib/driver/test/test_sealing.ml`, `tests/sealing.stag`, which
+  runs in every backend via the differential corpus tests):
+  - `Module_scope.sig_items` resolves a module type: `sig ... end` or a single-name `S`
+    (found via `module_types` from the declaring scope). `With`, multi-name paths, and sig items
+    other than `type`/`val` report `Signatures_unsupported` (`sig_supported` in typecheck.ml).
+  - Visibility: `Module_scope.crossed_seal t name` = outermost sealed ancestor of canonical
+    `name` not enclosing `t` (by module path prefix). `find_path` (multi-name branch) rejects
+    members not `exposes`d by the sig (values: `val`; types: `type`; constructors/fields: a
+    variant/record sig item listing them; anything inside a submodule: hidden) as unbound.
+  - Opacity: `Type_env.elaborate_con` (Alias branch) returns `TCon (name, args)` when
+    `Module_scope.abstract_in_seal viewpoint name`; viewpoint = `Type_env.t.viewpoint`
+    (mutable, set by `Type_env.elaborate_viewed`) else the resolution scope. Abstract
+    variant/record types are already nominal; their constructors are hidden.
+  - Values from outside (`var_type`, Toplevel branch): type = sig `val` type elaborated at the
+    sealed module's end with viewpoint = use site, fresh vars (= instantiation). The var_ref /
+    mode handling still come from the real binding (modes of the sig are ignored).
+  - `val mut`: assignment from outside needs `val mut` (`Signature_immutable`); `val mut` of a
+    non-`let mut` is `Assign_to_immutable` at the sig item.
+  - Matching (`match_seal`, after `check_declarations`' iteration): values by checking
+    `(x : ty)` in the sealed module's end scope, then unifying with a fresh elaboration and
+    requiring its vars to stay distinct and unbound (`Signature_value_mismatch`); missing items
+    (`Signature_missing`); types: abstract → same arity, otherwise the declarations must be
+    syntactically equal ignoring locations (`Signature_type_mismatch`; params must have the
+    same names, and `Int.t` vs `int` differ — should compare elaborated types instead).
+  - Backends: `items`/`signature` in typecheck.ml treat a sealed module like a module, so the
+    runtime resolver and `stag check` output see the real module (the printed signature shows
+    the implementation, not the sig — fix when doing `.stagi`/print-interface).
 
-## Design decided (not yet implemented)
-1. **Sig elaboration** (new module, e.g. `Module_sig`): resolve a module type to a flat item tree.
-   Type paths not naming a sig-local item are rewritten to `Decl_path.Resolved canonical` (resolved
-   at the sig's definition scope); sig-local names stay relative. `include S` splices items;
-   `with type t = ty` replaces abstract `t` by an alias (ty resolved at the `with` site);
-   `with module M = P` replaces `M`'s abstract types with `Resolved "P.t"` (strengthening).
-   There are no module aliases (`module N = M`) in the language yet, so alias strengthening
-   only arises via `with module`.
-2. **Visibility rule:** for a member with canonical name N, seen from scope σ, the view is the
-   sig of the *outermost* sealed ancestor module of N's module that does not enclose σ.
-   Implement as a post-filter in `Module_scope.find_path` (multi-name branch): while descending
-   via `open_module`, find the first module with `seal <> None` that σ is not inside; check the
-   remaining relative path is exposed by its sig (values: `val`; types: `type`; constructors /
-   fields: a non-abstract variant/record item; exceptions; modules; module types). Needs a
-   callback from the typechecker (sig elaboration lives there).
-3. **Type opacity:** in `Type_env` elaboration (Alias branch around `type_env.ml:1134`), thread a
-   *viewpoint* scope separate from the resolution scope; if N is abstract in the crossed sig,
-   produce `TCon (N, args)` instead of expanding. Expanding an alias body keeps the viewpoint, so
-   `type v = t list` inside M is seen as `M.t list` outside. Known leak: constructor/field types are
-   cached per declaration, so a record field of a sealed-alias type leaks the real type outside.
-4. **Value schemes from outside:** the sig's `val` type, elaborated with resolution scope = end of
-   the sealed module and viewpoint = use site, generalized. `val mut` controls assignment outside.
-5. **Matching** (inside view, at the end of the sealed module): values by checking
-   `(x : ty)` as an annotated variable use (reuses instantiation + mode subsumption), then checking
-   the annotation's type variables stay distinct and unbound; types by arity, alias equality via
-   unification, variants/records constructor-by-constructor (rename params positionally);
-   exceptions by args; submodules recursively (the viewpoint makes nested sealed types opaque).
-   Errors: missing item, type mismatch, mode mismatch, abstract type exposure.
-6. **Codegen:** sealed alias types reach the typed program as `TCon "M.t"`; the signature handed to
-   the runtime resolver keeps the real `Alias` decl. Downstream partially expands aliases
-   (`Mono_type.expand_aliases`, `Stag_runtime_types` shape). If backends fail, add a pass after
-   checking that relinks/expands these TCons in `Typed.Program` (types live in only 4 fields:
-   pattern/expr `ty`, toplevel `scheme`, ident info `ty`).
+## Known gaps / bugs
+- Type opacity leak: alias bodies expand at their declaring scope, so `type v = t list` inside
+  M is seen as `int list` outside (not `M.t list`); record field/constructor types cached per
+  declaration leak too. Fix: keep the viewpoint when expanding alias bodies (design 3 below).
+- Sig `val` types resolve at the end of the sealed module, so a sig name that M shadows (a
+  non-sig-local type) resolves to M's. Should resolve non-local names at the sig's definition
+  scope (design 1).
+- Single-name paths reaching a sealed module's members (none today: no `open`) aren't filtered.
+- Mode subsumption/modalities in `val` (`ty @@ m`) not checked against the implementation.
 
-## Next steps
-Implement 1-6, replace `Signatures_unsupported`, add expect tests (abstraction, `with type`,
-every mismatch, `val mut`, modes) and a differential `tests/*.stag` across backends, then document
-in syntax.md/semantics.md and mark step 1A done in plans.md.
+## Remaining (design decided)
+1. **Sig elaboration** to a flat item tree: non-local type paths → `Decl_path.Resolved` at the
+   sig's definition scope; `include S` splices items; `with type t = ty` replaces abstract `t`
+   by an alias; `with module M = P` replaces `M`'s abstract types with `Resolved "P.t"`.
+2. Nested `module M : S` items, `module type` items, `exception` items, multi-name sig paths.
+3. **Module aliases** (user request): `module N = M` and `module N = M.Sub`, also as a sig item
+   `module N = M`, with OCaml strengthening (`N.t` *is* `M.t`, same identity, abstract or not).
+   Implement as an alias in `Module_scope` (lookups through N resolve to M's canonical names, so
+   types/values keep M's identity and `crossed_seal` applies to M's seals); `with module` and
+   alias sig items strengthen to `Resolved "M.t"`.
+4. Viewpoint kept through alias expansion (gap above); mode subsumption in matching.
+5. Docs (syntax.md/semantics.md), then mark step 1A done in plans.md.
