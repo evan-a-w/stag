@@ -215,7 +215,7 @@ let%expect_test "native differential parity: all tests/*.stag" =
        (core_sexp_conv.stag (Matched (10 1003)))
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
-       (list_literals.stag (Matched (4 86))) (places.stag (Matched (21 207))))))
+       (list_literals.stag (Matched (4 86))) (places.stag (Matched (22 216))))))
     |}]
 ;;
 
@@ -735,7 +735,7 @@ let _ =
         \nread: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Offset(Ref(b))))))\
         \nstore: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Store(Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Offset(Ref(b))))),Int(1)))\
         \naddr: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Addr(Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Offset(Ref(b)))))))\
-        \nptr_at: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],App(App(Var(Ref(at)),Var(Name(p))),Offset(Ref(a))))\
+        \nptr_at: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Addr(At_offset(Deref(Var(Name(p))),Offset(Ref(a)))))\
         \ntoplevel: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Var(Ref(b_offset))))))\
         \n5 4\
         \n")

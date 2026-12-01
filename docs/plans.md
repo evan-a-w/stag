@@ -99,8 +99,10 @@ Implemented: see [semantics.md](semantics.md#offsets). Decisions taken:
 - Literals are record fields only (`` (.`a.b) `` for structural records), with
   `&`'s contiguity rule, checked when lowering. Composition is addition.
 - No deepening literal (OxCaml's `(.idx_mut(i).c)`): `Offset.compose`.
-- No modalities: a literal through a field with a modality is an error,
-  since `Ptr.at` keeps the base cell's modality.
+- Offsets carry the meet of their fields' modalities (`offset['s, 'a @@ m]`),
+  composed exactly into `Ptr.at`'s cell; full applications of `Ptr.at`,
+  `Box.at` and `Offset.compose` are checked specially, as the constraint
+  language has no meet of two variables.
 - `place.@o` elaborates to `(Ptr.at &place o).*`, so reads, stores and `&`
   follow the `&` rules.
 

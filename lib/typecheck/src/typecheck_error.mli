@@ -126,9 +126,6 @@ module Kind : sig
     (** A [Store] whose target is not a dereference, or a field of one. *)
     | Store_into_box (** A [Store] through a [box], which is immutable. *)
     | Not_addressable of string (** [&e] of what has no address, and why. *)
-    | Offset_through_modality of string
-    (** An offset literal through the field of this name, which has a modality:
-        an offset carries none. *)
     | Exclave_not_in_tail_position
     (** [exclave_ e] other than as the result of a function body. *)
     | Stack_not_on_allocation (** [stack_ e] where [e] allocates nothing. *)

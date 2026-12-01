@@ -8,6 +8,7 @@ module Const = struct
   [@@deriving sexp_of, equal]
 
   let default = { stage = Nonportable; provenance = Gc }
+  let top = { stage = Nonportable; provenance = External }
 
   let of_mode ({ stage; provenance; locality = _ } : Mode.Const.t) =
     { stage; provenance }

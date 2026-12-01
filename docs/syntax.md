@@ -485,7 +485,9 @@ dot: `(.b)`, `(.a.b)`, `` (.`x.b) `` (a structural record's field),
 `(.M.f)`, `(.(.M.f))` (a root path). `e.@o`, with `o` an atom (a variable,
 literal or parenthesized expression), is the part of the place `e` at offset
 `o`: `p.*.@o`, `p.*.@(.a.b) <- v`, `&p.*.@o.c`, `x.@o` of a `let mut` `x`.
-`.@` lexes as one token. See [semantics.md](semantics.md#offsets).
+`.@` lexes as one token. Its type is `offset[s, t]`, or `offset[s, t @@ m]`
+through fields with modalities (as `ptr[t @@ m]`, `m` a mode argument). See
+[semantics.md](semantics.md#offsets).
 
 A closure captures a mutable local by reference: it shares the variable with
 the code that binds it. Mutable locals are values of their level only: a

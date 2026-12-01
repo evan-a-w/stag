@@ -1484,12 +1484,16 @@ let address ctx expected (entry : Env.Entry.t) ~locks ~ty ~name ~loc =
     ~why:(sprintf "it is the address of %s" name)
 ;;
 
-(* A cell holding the part at [modality] of a cell holding [held]: the meet of
-   the two, so that what fits it fits the part, and what is read from the part
-   is read from it. Two variables have no meet: the cell is then [held], which
-   must fit the part's modality. *)
-let part_cell ctx ~(held : Mode_arg.t) (modality : Modality.t) ~loc =
+(* The meet of two cells' modes, so that what fits it fits both, and what is
+   read from either is read from it. Two variables have no meet: it is then [a],
+   which must be at most [b]. *)
+let meet_cells ctx (a : Mode_arg.t) (b : Mode_arg.t) ~loc =
   let reason = reason ~loc "its address is taken, so its cell holds the part" in
+  let known (mode : Mode_arg.t) : Mode_arg.t =
+    match Mode_arg.known mode with
+    | Some const -> Fixed const
+    | None -> mode
+  in
   let meet (held : Mode_arg.t) (const : Mode_arg.Const.t) : Mode_arg.t =
     match held with
     | Fixed held ->
@@ -1513,23 +1517,33 @@ let part_cell ctx ~(held : Mode_arg.t) (modality : Modality.t) ~loc =
            });
       Var cell
   in
-  List.fold modality ~init:held ~f:(fun held (step : Modality.Step.t) ->
-    match step with
-    | Meet const -> meet held (Mode_arg.Const.of_mode const)
-    | Param (Fixed const) -> meet held const
-    | Param (Var param) ->
-      Ctx.add
-        ctx
-        ~loc
-        (Mode_arg.on_axes
-           { f =
-               (fun axis ~get ->
-                 match held with
-                 | Fixed held -> Mode.Var.at_least param axis (get held) reason
-                 | Var var -> Mode.Var.submode_on var param axis reason)
-           });
-      held
-    | Cell _ -> held)
+  match known a, known b with
+  | Fixed top, other when Mode_arg.Const.equal top Mode_arg.Const.top -> other
+  | other, Fixed top when Mode_arg.Const.equal top Mode_arg.Const.top -> other
+  | a, Fixed b | Fixed b, a -> meet a b
+  | (Var a_var as a), Var b ->
+    Ctx.add
+      ctx
+      ~loc
+      (Mode_arg.on_axes
+         { f = (fun axis ~get:_ -> Mode.Var.submode_on a_var b axis reason) });
+    a
+;;
+
+let path_modality ctx (modality : Modality.t) ~loc =
+  List.fold
+    modality
+    ~init:(Mode_arg.Fixed Mode_arg.Const.top)
+    ~f:(fun cell (step : Modality.Step.t) ->
+      match step with
+      | Meet const ->
+        meet_cells ctx cell (Fixed (Mode_arg.Const.of_mode const)) ~loc
+      | Param param -> meet_cells ctx cell param ~loc
+      | Cell _ -> cell)
+;;
+
+let part_cell ctx ~held modality ~loc =
+  meet_cells ctx held (path_modality ctx modality ~loc) ~loc
 ;;
 
 let use_free ctx expected ~locks ~loc ~why =

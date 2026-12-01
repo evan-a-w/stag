@@ -132,7 +132,7 @@ let local_escape (u : unit) = let mut x = { a = 1; b = 2 } in &x.@(.b)
   [%expect
     {|
     t.stag:5:47-56: This is read_only, because it is annotated read_only (at t.stag:5:34-43), then p is passed to the function (at t.stag:5:47-61), then p is used (at t.stag:5:47-48), then it is read from a pointer's cell, which may hold it (at t.stag:5:47-56), then it is dereferenced (at t.stag:5:47-56), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:47-56)
-    t.stag:6:44-61: This is read_only, because it is annotated read_only (at t.stag:6:31-40), then p is passed to the function (at t.stag:6:44-66), then p is used (at t.stag:6:52-53), then it is passed to a function (at t.stag:6:45-53), then p is passed to the function (at <prelude>:90:15-22), then p is used (at <prelude>:90:16-17), then its type turned out to be ptr['_a], which has pointers, then the function returns it (at <prelude>:90:15-22), then the function returns it (at t.stag:6:44-59), then it is read from a pointer's cell, which may hold it (at t.stag:6:44-61), then it is dereferenced (at t.stag:6:44-61), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:44-61)
+    t.stag:6:44-61: This is read_only, because it is annotated read_only (at t.stag:6:31-40), then p is passed to the function (at t.stag:6:44-66), then p is used (at t.stag:6:52-53), then it is read from a pointer's cell, which may hold it (at t.stag:6:44-61), then it is dereferenced (at t.stag:6:44-61), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:44-61)
     t.stag:7:29-43: A box is immutable: only a pointer ([ptr]) can be stored to
     t.stag:8:30-70: This is local, because it is the address of x, which may be in its region (at t.stag:8:63-64), then it is the address of x (at t.stag:8:63-64), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:8:30-70)
     |}];
@@ -169,10 +169,62 @@ let not_offset (p : ptr[u]) = p.*.@1
     );
   [%expect
     {|
-    t.stag:7:17-18: An offset can't pass through field x, which has a modality: an offset carries none, so a store through it could break it. Take the field's address directly, as [&p.*.x]
-    t.stag:8:24-25: An offset can't pass through field x, which has a modality: an offset carries none, so a store through it could break it. Take the field's address directly, as [&p.*.x]
     t.stag:9:55-56: This has no address to take: the variable is not mutable: bind it with [let mut]
     t.stag:10:32-33: The record type u has no field b
-    t.stag:11:35-36: This expression has type int but an expression was expected of type offset[u, '_a]
+    t.stag:11:35-36: This expression has type int but an expression was expected of type offset[u, '_a @@ 'm0]
+    |}]
+;;
+
+let%expect_test "offsets through modalities" =
+  check
+    {|
+type g = { x : string @@ gc; s : string @@ static; n : int }
+type h = { g : g @@ portable; k : int }
+let x = (.x)
+let deep = (.g.s)
+let composed = Offset.compose (.g) (.x)
+let at (p : ptr[h]) = Ptr.at p (.g.x)
+let addr (p : ptr[h]) = &p.*.g.x
+let at_static (p : ptr[g]) = Ptr.at p (.s)
+let addr_static (p : ptr[g]) = &p.*.s
+let box_at (b : box[g]) = Box.at b (.x)
+let place (p : ptr[g]) = p.*.@(.x)
+let store (p : ptr[g]) (s : string) = p.*.@(.x) <- s
+let annotated (o : offset[g, string @@ gc]) (p : ptr[g]) = &p.*.@o
+let generic p o = Ptr.at p o
+|};
+  [%expect
+    {|
+    type g = { x : string @@ gc; s : string @@ static; n : int }
+    type h = { g : g @@ portable; k : int }
+    val x : offset[g, string @@ gc]
+    val deep : offset[h, string @@ portable static]
+    val composed : offset[h, string @@ portable gc]
+    val at : ptr[h] @ 'm0 -> ptr[string @@ portable] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val addr : ptr[h] @ 'm0 -> ptr[string @@ portable] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val at_static : ptr[g] @ 'm0 -> ptr[string @@ static] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val addr_static : ptr[g] @ 'm0 -> ptr[string @@ static] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val box_at : box[g] @ 'm0 -> box[string] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val place : ptr[g] @ 'm0 -> string @ 'm1 with access('m0) <= access('m1) and nonportable gc <= 'm1
+    val store : ptr[g] @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= global gc writable and gc <= 'm1
+    val annotated : offset[g, string @@ gc] @ 'm0 -> (ptr[g] @ 'm2 -> ptr[string] @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
+    val generic : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm1] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm3 and gc <= 'm2
+    |}];
+  check
+    {|
+type g = { x : string @@ gc; s : string @@ static }
+let store_static (p : ptr[g]) (s : string @ gc) = p.*.@(.s) <- s
+let read_static (p : ptr[g]) = let v @ static = p.*.@(.x) in v
+let drop (o : offset[g, string @@ static]) = (o : offset[g, string])
+let wrong_annot : offset[g, string] = (.x)
+|};
+  [%expect
+    {|
+    t.stag:3:63-64: This is gc, because it is annotated gc (at t.stag:3:44-46), then s is passed to the function (at t.stag:3:50-64), then s is used (at t.stag:3:63-64), but must be at most static, because it is stored into a cell, which holds only what fits its modality (at t.stag:3:63-64)
+    t.stag:4:39-45: This is gc, because it is read from a pointer's cell, which may hold it (at t.stag:4:48-57), then it is dereferenced (at t.stag:4:48-57), then it is bound by an annotated let (at t.stag:4:39-45), but must be at most static, because it is annotated static (at t.stag:4:39-45)
+    t.stag:5:45-68: This expression has type offset[g, string @@ static] but an expression was expected of type offset[g, string]
+    Their modes differ: The modes external and static must be equal, because the types are unified
+    t.stag:6:38-42: This expression has type offset[g, string @@ gc] but an expression was expected of type offset[g, string]
+    Their modes differ: The modes external and gc must be equal, because the types are unified
     |}]
 ;;

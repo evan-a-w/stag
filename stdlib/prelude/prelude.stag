@@ -6,8 +6,10 @@
 type box['a]
 
 (* A path from an ['s] to an ['a] inside it: [(.a.b)], a byte offset once
-   compiled. Moves a pointer with [Ptr.at] or [p.*.@o]. *)
-type offset['s, 'a]
+   compiled, through fields whose modalities compose to ['m] (written
+   [offset['s, 'a @@ 'm]], and [offset['s, 'a]] through none). Moves a pointer
+   with [Ptr.at] or [p.*.@o]. *)
+type offset['s, 'a, 'm : mode]
 
 type list['a] = Nil | Cons of box['a * list['a]]
 type option['a] = None | Some of 'a

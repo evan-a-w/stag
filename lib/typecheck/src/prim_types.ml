@@ -128,8 +128,25 @@ let value_sites ?(alias = false) (scope : Scope.t) (expr : Typed.Expr.t) =
   | _ -> expr
 ;;
 
-let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) =
+let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
   match intrinsic with
+  | Offset_compose ->
+    (* Exact only once an argument's modality is known: [Offset.compose a b] is
+       checked as a whole where it is written. *)
+    let modes = Scope.modes scope in
+    let s = Scope.fresh_ty t scope in
+    let a = Scope.fresh_ty t scope in
+    let b = Scope.fresh_ty t scope in
+    let first = Mode_rules.fresh_held modes in
+    let second = Mode_rules.fresh_held modes in
+    Type.arrow
+      (Type.offset ~modality:first s a)
+      (Type.arrow
+         (Type.offset ~modality:second a b)
+         (Type.offset
+            ~modality:(Mode_rules.meet_cells modes first second ~loc)
+            s
+            b))
   | Assume_global ->
     (* Only its locality is assumed. *)
     let ty = Scope.fresh_ty t scope in

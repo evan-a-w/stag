@@ -138,7 +138,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
      | Prim prim -> Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim)
      | Intrinsic intrinsic ->
        Ok
-         ( Prim_types.intrinsic_type t scope intrinsic
+         ( Prim_types.intrinsic_type t scope intrinsic ~loc
          , Typed.Var_ref.Intrinsic intrinsic )
      | Unbound ->
        (match scope.quote with
@@ -184,7 +184,7 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
   match var_ref with
   | Prim prim -> Ok (Prim_types.prim_type scope prim, var_ref)
   | Intrinsic intrinsic ->
-    Ok (Prim_types.intrinsic_type t scope intrinsic, var_ref)
+    Ok (Prim_types.intrinsic_type t scope intrinsic ~loc, var_ref)
   | Free name ->
     (match scope.quote with
      | Some quote ->
@@ -1170,144 +1170,153 @@ and application_type
   f
   x
   =
-  let modes = Scope.modes scope in
-  let node = expr_node ~loc in
-  Mode_rules.runs modes at Portable ~loc ~why:"it applies a function";
-  let a = Scope.fresh_ty t scope in
-  let b = Scope.fresh_ty t scope in
-  let arg_mode = Scope.arrow_mode scope in
-  let res_mode = Scope.arrow_mode scope in
-  let curry = Scope.arrow_mode scope in
-  let curried =
-    match Source.Expr.view f with
-    | App _ -> true
-    | _ -> false
-  in
-  (* The expected result is known before the argument, which may need it:
-     [Ptr.make (C x)] resolves [C] in the expected pointee type. A clash is left
-     to whoever expects the result to report. A hint is only taken once the
-     result is known to be of its form, as a variable may become another type: a
-     toplevel splice's code may be syntax. *)
-  let result_matches_expected () =
-    match expected with
-    | Some expected
-      when (not (Unify.clash expected b))
-           && not
-                ((not (Expectation.is_required hint))
-                 &&
-                 match Type.canonical_ty b with
-                 | TVar _ -> true
-                 | _ -> false) ->
-      Scope.subtypes t scope ~lower:b ~upper:expected ~loc
-    | Some _ | None -> true
-  in
-  let result_matches = ref true in
-  let f, x, allocation =
-    Mode_rules.apply
-      modes
-      at
-      ~loc
-      ~curried
-      ~arg_mode
-      ~res_mode
-      ~curry
-      ~arg_ty:a
-      ~res_ty:b
-      ~callee:(fun at ->
-        let (f : Typed.Expr.t) =
-          check_expr
-            ~applied:true
-            t
-            scope
-            ~at
-            ~expr:f
-            ~ty:
-              (TArrow
-                 ( a
-                 , b
-                 , { arg = Var arg_mode; res = Var res_mode; curry = Var curry }
-                 ))
-        in
-        let allocation : Typed.Allocation.Kind.t option =
-          match
-            f.desc, Prim_types.prim_head f, Prim_types.intrinsic_head scope f
-          with
-          | _, Some (prim, _, args), _
-            when (not applied) && args + 1 < Prim.arity prim ->
-            Some Partial_application
-          | _, _, Some (intrinsic, _, args) ->
-            let given = args + 1 in
-            let arity = Intrinsic.arity intrinsic in
-            if given < arity
-            then
-              Option.some_if
-                (not applied)
-                Typed.Allocation.Kind.Partial_application
-            else if given = arity
-            then Prim_types.intrinsic_result_allocation intrinsic
-            else None
-          | Var (Prim _), _, _ -> None
-          | Var var, _, _ -> Prim_types.value_allocation scope var
-          | _ -> None
-        in
-        f, allocation)
-      ~arg:(fun x_at ->
-        result_matches := result_matches_expected ();
-        check_expr t scope ~at:x_at ~expr:x ~ty:a)
-  in
-  let made =
-    let record_partial (head : Typed.Expr.t) ~arity ~args ~include_final =
-      let given = args + 1 in
-      let last = if include_final then arity else arity - 1 in
-      let remaining =
-        List.init
-          (Int.max 0 (last - given))
-          ~f:(fun i -> Prim_types.prim_partial head.ty ~args:(given + 1 + i))
-        |> List.filter_opt
-      in
-      Option.bind
-        (Prim_types.prim_partial head.ty ~args:given)
-        ~f:(fun partial ->
-          let made =
-            Mode_rules.Alloc.pointer
-              modes
-              at
-              ~loc
-              ~kind:Partial_application
-              partial
-          in
-          if not (List.is_empty remaining)
-          then
-            ignore
-              (Mode_rules.Alloc.on_heap
-                 ~held:
-                   (List.map remaining ~f:(fun mode ->
-                      Arrow_modes.Side.Var mode, None))
-                 modes
-                 ~loc
-                 ~kind:Partial_application
-               : Typed.Allocation.Id.t option);
-          made)
+  match offset_application t scope f with
+  | Some (`At pointer) ->
+    let pointer = expr_type t scope ~at ~expr:pointer in
+    offset_pointer t scope ~at ~loc pointer x
+  | Some (`Compose (head_loc, first)) ->
+    compose_type t scope ~at ~loc ~head_loc first x
+  | None ->
+    let modes = Scope.modes scope in
+    let node = expr_node ~loc in
+    Mode_rules.runs modes at Portable ~loc ~why:"it applies a function";
+    let a = Scope.fresh_ty t scope in
+    let b = Scope.fresh_ty t scope in
+    let arg_mode = Scope.arrow_mode scope in
+    let res_mode = Scope.arrow_mode scope in
+    let curry = Scope.arrow_mode scope in
+    let curried =
+      match Source.Expr.view f with
+      | App _ -> true
+      | _ -> false
     in
-    match
-      allocation, Prim_types.prim_head f, Prim_types.intrinsic_head scope f
-    with
-    | Some Partial_application, Some (prim, head, args), _ ->
-      record_partial head ~arity:(Prim.arity prim) ~args ~include_final:false
-    | Some Partial_application, _, Some (intrinsic, head, args) ->
-      record_partial
-        head
-        ~arity:(Intrinsic.arity intrinsic)
-        ~args
-        ~include_final:
-          (Option.is_some (Prim_types.intrinsic_result_allocation intrinsic))
-    | Some ((Box | Pointer | Array) as kind), _, _ ->
-      Mode_rules.Alloc.pointer modes at ~loc ~kind res_mode
-    | (Some _ | None), _, _ -> None
-  in
-  if !result_matches
-  then node ~made:{ Typed.Expr.Made.none with made } (App (f, x)) b
-  else node (Error [ f; x ]) Type.error
+    (* The expected result is known before the argument, which may need it:
+       [Ptr.make (C x)] resolves [C] in the expected pointee type. A clash is
+       left to whoever expects the result to report. A hint is only taken once
+       the result is known to be of its form, as a variable may become another
+       type: a toplevel splice's code may be syntax. *)
+    let result_matches_expected () =
+      match expected with
+      | Some expected
+        when (not (Unify.clash expected b))
+             && not
+                  ((not (Expectation.is_required hint))
+                   &&
+                   match Type.canonical_ty b with
+                   | TVar _ -> true
+                   | _ -> false) ->
+        Scope.subtypes t scope ~lower:b ~upper:expected ~loc
+      | Some _ | None -> true
+    in
+    let result_matches = ref true in
+    let f, x, allocation =
+      Mode_rules.apply
+        modes
+        at
+        ~loc
+        ~curried
+        ~arg_mode
+        ~res_mode
+        ~curry
+        ~arg_ty:a
+        ~res_ty:b
+        ~callee:(fun at ->
+          let (f : Typed.Expr.t) =
+            check_expr
+              ~applied:true
+              t
+              scope
+              ~at
+              ~expr:f
+              ~ty:
+                (TArrow
+                   ( a
+                   , b
+                   , { arg = Var arg_mode
+                     ; res = Var res_mode
+                     ; curry = Var curry
+                     } ))
+          in
+          let allocation : Typed.Allocation.Kind.t option =
+            match
+              f.desc, Prim_types.prim_head f, Prim_types.intrinsic_head scope f
+            with
+            | _, Some (prim, _, args), _
+              when (not applied) && args + 1 < Prim.arity prim ->
+              Some Partial_application
+            | _, _, Some (intrinsic, _, args) ->
+              let given = args + 1 in
+              let arity = Intrinsic.arity intrinsic in
+              if given < arity
+              then
+                Option.some_if
+                  (not applied)
+                  Typed.Allocation.Kind.Partial_application
+              else if given = arity
+              then Prim_types.intrinsic_result_allocation intrinsic
+              else None
+            | Var (Prim _), _, _ -> None
+            | Var var, _, _ -> Prim_types.value_allocation scope var
+            | _ -> None
+          in
+          f, allocation)
+        ~arg:(fun x_at ->
+          result_matches := result_matches_expected ();
+          check_expr t scope ~at:x_at ~expr:x ~ty:a)
+    in
+    let made =
+      let record_partial (head : Typed.Expr.t) ~arity ~args ~include_final =
+        let given = args + 1 in
+        let last = if include_final then arity else arity - 1 in
+        let remaining =
+          List.init
+            (Int.max 0 (last - given))
+            ~f:(fun i -> Prim_types.prim_partial head.ty ~args:(given + 1 + i))
+          |> List.filter_opt
+        in
+        Option.bind
+          (Prim_types.prim_partial head.ty ~args:given)
+          ~f:(fun partial ->
+            let made =
+              Mode_rules.Alloc.pointer
+                modes
+                at
+                ~loc
+                ~kind:Partial_application
+                partial
+            in
+            if not (List.is_empty remaining)
+            then
+              ignore
+                (Mode_rules.Alloc.on_heap
+                   ~held:
+                     (List.map remaining ~f:(fun mode ->
+                        Arrow_modes.Side.Var mode, None))
+                   modes
+                   ~loc
+                   ~kind:Partial_application
+                 : Typed.Allocation.Id.t option);
+            made)
+      in
+      match
+        allocation, Prim_types.prim_head f, Prim_types.intrinsic_head scope f
+      with
+      | Some Partial_application, Some (prim, head, args), _ ->
+        record_partial head ~arity:(Prim.arity prim) ~args ~include_final:false
+      | Some Partial_application, _, Some (intrinsic, head, args) ->
+        record_partial
+          head
+          ~arity:(Intrinsic.arity intrinsic)
+          ~args
+          ~include_final:
+            (Option.is_some (Prim_types.intrinsic_result_allocation intrinsic))
+      | Some ((Box | Pointer | Array) as kind), _, _ ->
+        Mode_rules.Alloc.pointer modes at ~loc ~kind res_mode
+      | (Some _ | None), _, _ -> None
+    in
+    if !result_matches
+    then node ~made:{ Typed.Expr.Made.none with made } (App (f, x)) b
+    else node (Error [ f; x ]) Type.error
 
 and let_type
   ?expected
@@ -1634,40 +1643,106 @@ and place_field_step t (scope : Scope.t) ((inner : Typed.Expr.t), modality) step
 and offset_type ?expected t (scope : Scope.t) ~loc steps =
   let whole =
     match Option.bind expected ~f:Type.of_offset with
-    | Some (whole, _) -> whole
+    | Some (whole, _, _) -> whole
     | None -> Scope.fresh_ty t scope
   in
   let base = expr_node ~loc Offset_base whole in
-  let path, (_ : Modality.t) =
-    List.fold steps ~init:(base, Modality.id) ~f:(fun (inner, modality) step ->
-      let (((part : Typed.Expr.t), part_modality) as next) =
-        place_field_step t scope (inner, Modality.id) step
-      in
-      match part.desc, part_modality with
-      | Field (_, field), _ :: _ ->
-        ( expr_fail
-            scope
-            ~loc:part.loc
-            ~children:[ part ]
-            (Typecheck_error.create
-               ~loc:part.loc
-               (Offset_through_modality (Typed.Field_ref.name field)))
-        , modality )
-      | _ -> next)
+  let path, modality =
+    List.fold steps ~init:(base, Modality.id) ~f:(place_field_step t scope)
   in
   match path.desc with
   | Error _ -> expr_node ~loc (Error [ path ]) Type.error
-  | _ -> expr_node ~loc (Offset path) (Type.offset whole path.ty)
+  | _ ->
+    let modality = Mode_rules.path_modality (Scope.modes scope) modality ~loc in
+    expr_node ~loc (Offset path) (Type.offset ~modality whole path.ty)
+
+(* [Ptr.at p o], [Box.at b o] and [Offset.compose o1 o2], applied in full, are
+   checked as [&p.*.@o] is, so their modalities compose exactly: the prelude's
+   definitions can't say so (two variables have no meet). *)
+and offset_application t (scope : Scope.t) f =
+  ignore t;
+  match Source.Expr.view f with
+  | App (head, first) ->
+    let name =
+      match Source.Expr.view head with
+      | Var (Ref (Bound (Toplevel ident) | Persistent (Toplevel ident))) ->
+        Some ident.name
+      | Var (Path (Resolved name, _)) -> Some name
+      | Var (Path (path, _)) ->
+        let local =
+          match path with
+          | Path names ->
+            (match (names :> string list) with
+             | [ name ] ->
+               (match Env.lookup scope.locals name ~level:scope.level with
+                | Unbound -> false
+                | Bound _ | Forgotten -> true)
+             | _ -> false)
+          | Root _ | Resolved _ -> false
+        in
+        if local
+        then None
+        else (
+          match
+            Module_scope.find_value
+              scope.module_
+              path
+              ~loc:(Source.Expr.loc head)
+          with
+          | Ok (Toplevel name) -> Some name
+          | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
+      | _ -> None
+    in
+    let is name' =
+      Option.exists name ~f:(String.equal (Prelude_path.canonical name'))
+    in
+    if is "Ptr.at" || is "Box.at"
+    then Some (`At first)
+    else if is "Offset.compose"
+    then Some (`Compose (Source.Expr.loc head, first))
+    else None
+  | _ -> None
+
+and compose_type t (scope : Scope.t) ~at ~loc ~head_loc first second =
+  let modes = Scope.modes scope in
+  let first = expr_type t scope ~at ~expr:first in
+  let second = expr_type t scope ~at ~expr:second in
+  let s = Scope.fresh_ty t scope in
+  let a = Scope.fresh_ty t scope in
+  let b = Scope.fresh_ty t scope in
+  let m1 = Mode_rules.fresh_held modes in
+  let m2 = Mode_rules.fresh_held modes in
+  let first_ty = Type.offset ~modality:m1 s a in
+  let second_ty = Type.offset ~modality:m2 a b in
+  if Scope.unifies t scope ~ty1:first.ty ~ty2:first_ty ~loc:first.loc
+     && Scope.unifies t scope ~ty1:second.ty ~ty2:second_ty ~loc:second.loc
+  then (
+    let result =
+      Type.offset ~modality:(Mode_rules.meet_cells modes m1 m2 ~loc) s b
+    in
+    let partial = Type.arrow second_ty result in
+    let head =
+      expr_node
+        ~loc:head_loc
+        (Var (Intrinsic Offset_compose))
+        (Type.arrow first_ty partial)
+    in
+    expr_node
+      ~loc
+      (App (expr_node ~loc:first.loc (App (head, first)) partial, second))
+      result)
+  else expr_node ~loc (Error [ first; second ]) Type.error
 
 (* [pointer], a [ptr] or [box], moved by [offset] to a part of what it points
-   to. *)
+   to. A pointer's cell holds what both its and the offset's modality allow. *)
 and offset_pointer t (scope : Scope.t) ~at ~loc (pointer : Typed.Expr.t) offset =
+  let modes = Scope.modes scope in
   let whole, make =
     match Type.of_box pointer.ty, Type.of_ptr pointer.ty with
-    | Some contents, _ -> Some contents, Type.box
-    | None, Some (pointee, held) -> Some pointee, Type.ptr ~held
+    | Some contents, _ -> Some contents, `Box
+    | None, Some (pointee, held) -> Some pointee, `Ptr held
     | None, None ->
-      let held = Mode_rules.fresh_held (Scope.modes scope) in
+      let held = Mode_rules.fresh_held modes in
       let pointee = Scope.fresh_ty t scope in
       if Scope.unifies
            t
@@ -1675,18 +1750,25 @@ and offset_pointer t (scope : Scope.t) ~at ~loc (pointer : Typed.Expr.t) offset 
            ~ty1:pointer.ty
            ~ty2:(Type.ptr ~held pointee)
            ~loc:pointer.loc
-      then Some pointee, Type.ptr ~held
-      else None, Type.ptr ~held
+      then Some pointee, `Ptr held
+      else None, `Ptr held
   in
   match pointer.desc, whole with
   | Error _, _ | _, None ->
     expr_node ~loc (Error [ pointer; discarded t scope offset ]) Type.error
   | _, Some whole ->
     let part = Scope.fresh_ty t scope in
+    let modality = Mode_rules.fresh_held modes in
     let offset =
-      check_expr t scope ~at ~expr:offset ~ty:(Type.offset whole part)
+      check_expr t scope ~at ~expr:offset ~ty:(Type.offset ~modality whole part)
     in
-    expr_node ~loc (At_offset (pointer, offset)) (make part)
+    let ty =
+      match make with
+      | `Box -> Type.box part
+      | `Ptr held ->
+        Type.ptr ~held:(Mode_rules.meet_cells modes held modality ~loc) part
+    in
+    expr_node ~loc (At_offset (pointer, offset)) ty
 
 (* The pointer [&place.@offset]. *)
 and place_offset_pointer t scope ~at ~loc place offset =

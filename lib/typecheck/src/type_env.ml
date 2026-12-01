@@ -434,29 +434,38 @@ let arg_loc : Type_expr.arg -> Loc.t = function
   | Ty { loc; _ } | Row { loc; _ } | Mode { loc; _ } -> loc
 ;;
 
-(* [ptr[t @@ m]] is [ptr[t, m]], and [ptr[t]] is [ptr[t, nonportable gc]]. *)
+(* [ptr[t @@ m]] is [ptr[t, m]], and [ptr[t]] is [ptr[t, nonportable gc]].
+   Likewise [offset[s, t @@ m]] is [offset[s, t, m]], and [offset[s, t]] is
+   [offset[s, t, nonportable external]]: the modality of no field. *)
 module Ptr_sugar = struct
   type t =
     | Modality of Loc.t
     | Default
     | Args
 
-  let desugar (args : Type_expr.arg list) ~loc =
-    match args with
-    | [ Ty { txt = Modality (ty, mode); loc } ] ->
-      [ Type_expr.Ty ty; Mode mode ], Modality loc
-    | [ ((Ty _ | Row _) as arg) ] ->
-      ( [ arg; Mode (Located.create ~loc (Mode_expr.Atoms [ Nonportable; Gc ])) ]
-      , Default )
-    | args -> args, Args
+  let desugar (args : Type_expr.arg list) ~arity ~default ~loc =
+    if List.length args <> arity - 1
+    then args, Args
+    else (
+      match List.rev args with
+      | Ty { txt = Modality (ty, mode); loc } :: rest ->
+        List.rev_append rest [ Type_expr.Ty ty; Mode mode ], Modality loc
+      | ((Ty _ | Row _) as arg) :: rest ->
+        ( List.rev_append
+            rest
+            [ arg; Mode (Located.create ~loc (Mode_expr.Atoms default)) ]
+        , Default )
+      | _ -> args, Args)
   ;;
 
   let resugar t (args : Type_expr.arg list) =
-    match t, args with
-    | Modality loc, [ Ty ty; Mode mode ] ->
-      [ Type_expr.Ty (Located.create ~loc (Type_expr.Modality (ty, mode))) ]
-    | Default, [ arg; Mode _ ] -> [ arg ]
-    | (Modality _ | Default | Args), args -> args
+    match t, List.rev args with
+    | Modality loc, Mode mode :: Ty ty :: rest ->
+      List.rev
+        (Type_expr.Ty (Located.create ~loc (Type_expr.Modality (ty, mode)))
+         :: rest)
+    | Default, Mode _ :: rest -> List.rev rest
+    | (Modality _ | Default | Args), _ -> args
   ;;
 end
 
@@ -1084,9 +1093,13 @@ and elaborate_con
   let%bind.Result () =
     if decl.failed then Error Typecheck_error.already_reported else Ok ()
   in
-  let ptr_sugar = String.equal decl.name Type.ptr_name in
   let args, sugar =
-    if ptr_sugar then Ptr_sugar.desugar args ~loc else args, Ptr_sugar.Args
+    match decl.name with
+    | name when String.equal name Type.ptr_name ->
+      Ptr_sugar.desugar args ~arity:2 ~default:[ Nonportable; Gc ] ~loc
+    | name when String.equal name Type.offset_name ->
+      Ptr_sugar.desugar args ~arity:3 ~default:[ Nonportable; External ] ~loc
+    | _ -> args, Ptr_sugar.Args
   in
   let expected = List.length decl.decl.params in
   let got = List.length args in

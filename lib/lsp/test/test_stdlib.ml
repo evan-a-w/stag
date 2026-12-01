@@ -63,8 +63,8 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
     at client list "let length" ~offset:4 ~f:Client.print_hover;
     [%expect
       {|
-      21:12 21:12-21:27 ```stag raise : exn -> 'a ```
-      21:22 21:12-21:27 ```stag raise : exn -> 'a ```
+      23:12 23:12-23:27 ```stag raise : exn -> 'a ```
+      23:22 23:12-23:27 ```stag raise : exn -> 'a ```
       15:36 15:32-15:40 ```stag Core.Int.succ : int -> int ```
       15:36 -> stag/stdlib/core/int.stag 22:4-22:8
       11:4 11:4-11:10 ```stag Core.List.length : list['a] -> int ```
@@ -225,7 +225,7 @@ let%expect_test "programs in a checkout: prims are the prelude's, definitions \
       [%expect
         {|
         0:18 -> stag/stdlib/core/list.stag 11:4-11:10
-        1:8 -> stag/stdlib/prelude/prelude.stag 12:25-12:29
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         0:18 no definition
         1:8 no definition
         |}])
@@ -265,7 +265,7 @@ let%expect_test "programs outside a checkout: definitions are in the server's \
       [%expect
         {|
         0:18 -> stag/stdlib/core/list.stag 11:4-11:10
-        1:8 -> stag/stdlib/prelude/prelude.stag 12:25-12:29
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         |}];
       let list = "stag/stdlib/core/list.stag" in
       Client.did_open client list;
@@ -275,7 +275,7 @@ let%expect_test "programs outside a checkout: definitions are in the server's \
       [%expect
         {|
         0:18 no definition
-        1:8 -> stag/stdlib/prelude/prelude.stag 12:25-12:29
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         |}];
       Client.did_change client list ~version:3 (contents list);
       [%expect {| |}];
@@ -283,7 +283,7 @@ let%expect_test "programs outside a checkout: definitions are in the server's \
       [%expect
         {|
         0:18 -> stag/stdlib/core/list.stag 11:4-11:10
-        1:8 -> stag/stdlib/prelude/prelude.stag 12:25-12:29
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         |}]);
   Client.with_server
     ~files:
@@ -301,7 +301,7 @@ let%expect_test "programs outside a checkout: definitions are in the server's \
       [%expect
         {|
         0:18 no definition
-        1:8 -> stag/stdlib/prelude/prelude.stag 12:25-12:29
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         |}])
 ;;
 
@@ -500,7 +500,7 @@ let%expect_test "definitions of the prelude's types, constructors and fields" =
       [%expect
         {|
         0:11 0:11-0:17 ```stag type option ```
-        0:11 -> stag/stdlib/prelude/prelude.stag 12:5-12:11
+        0:11 -> stag/stdlib/prelude/prelude.stag 14:5-14:11
         1:30 1:8-1:31 ```stag type Core.Sexp.Parse_error.t ```
         1:30 -> stag/stdlib/core/sexp.stag 17:7-17:8
         1:36 1:36-1:43 ```stag prelude.Core.Sexp.Parse_error.message : string ```

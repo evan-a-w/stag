@@ -195,21 +195,22 @@ let sum p =
 
 ### Offsets
 
-An `offset['s, 'a]` is a path from an `'s` to an `'a` inside it, with no
-base. It is written as a field path in parentheses, and moves a pointer:
+An `offset['s, 'a @@ m]` is a path from an `'s` to an `'a` inside it, with no
+base, through fields whose modalities meet to `m` (`offset['s, 'a]` through
+none). It is written as a field path in parentheses, and moves a pointer:
 
 ```ocaml
 (.b)   (.a.b)   (.`x.b)   (.M.f)      (* literals: record fields only *)
-Offset.compose : offset['s, 'a] -> offset['a, 'b] -> offset['s, 'b]
-Ptr.at         : ptr['s] -> offset['s, 'a] -> ptr['a]    (* &p.*.@o *)
-Box.at         : box['s] -> offset['s, 'a] -> box['a]    (* &b.*.@o *)
+Offset.compose : offset['s, 'a @@ m1] -> offset['a, 'b @@ m2] -> offset['s, 'b @@ m1 ⊓ m2]
+Ptr.at         : ptr['s @@ c] -> offset['s, 'a @@ m] -> ptr['a @@ c ⊓ m]   (* &p.*.@o *)
+Box.at         : box['s] -> offset['s, 'a @@ m] -> box['a]                (* &b.*.@o *)
 place.@o                                  (* the part of place at o *)
 ```
 
 - `place.@o` is a place, like `place.f`: it is read (`p.*.@o`), stored to
   (`p.*.@o <- v`) and addressed (`&p.*.@o`, `&x.@o` of a `let mut` `x`) with
   the rules of `&` above, so `Ptr.at p (.b)` is `&p.*.b`, with the same modes
-  (locality, access and provenance of the base, the base cell's modality). An
+  (locality, access and provenance of the base; its cell composes the offset's modality). An
   immutable value has no `.@` (`r.@o` is "no address to take").
 - Once monomorphised an offset is a byte offset (one word), and
   `Offset.compose` adds them. The [contiguity](#pointers) rule is the `&`
@@ -219,10 +220,14 @@ place.@o                                  (* the part of place at o *)
   field path instead.
 - An offset is pointer-free, so it crosses every mode axis (see
   [modes.md](modes.md#the-mode-axis)); a literal is `const`.
-- **No modalities.** An offset carries none: a literal through a field with a
-  modality (`{ x : string @@ gc }`) is an error, as `Ptr.at` keeps the base
-  cell's modality and a store through the result could break the field's.
-  Take the field's address directly (`&p.*.x`).
+- **Modalities.** A literal through `{ x : string @@ gc }` is an
+  `offset[r, string @@ gc]`; through `g : r @@ portable` then `x`,
+  `@@ portable gc`. The pointer `Ptr.at p o` holds exactly the meet of `p`'s
+  cell and the offset's modality, as `&p.*.f` does, so stores through it fit
+  the field and reads see what it holds; `Ptr.at p (.x)` and `&p.*.x` have the
+  same type. The modality is invariant: an `offset[r, string @@ gc]` is not an
+  `offset[r, string]`. See [modes.md](modes.md#the-mode-axis) for how the meet
+  is checked.
 - There is no literal for deepening an offset (OxCaml's `(.idx(i).c)`):
   use `Offset.compose`. Array elements have no offset, as theirs depends on
   the capacity.

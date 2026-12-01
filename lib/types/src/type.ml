@@ -298,12 +298,15 @@ let of_box ty =
 ;;
 
 let offset_name = Prelude_path.canonical "offset"
-let offset whole part = TCon (offset_name, [ ATy whole; ATy part ])
+
+let offset ?(modality = Mode_arg.Fixed Mode_arg.Const.top) whole part =
+  TCon (offset_name, [ ATy whole; ATy part; AMode modality ])
+;;
 
 let of_offset ty =
   match canonical_ty ty with
-  | TCon (name, [ ATy whole; ATy part ]) when String.equal name offset_name ->
-    Some (whole, part)
+  | TCon (name, [ ATy whole; ATy part; AMode modality ])
+    when String.equal name offset_name -> Some (whole, part, modality)
   | _ -> None
 ;;
 
@@ -1566,15 +1569,14 @@ module Printer = struct
           | `Atoms _ -> assert false))
   ;;
 
-  (* A mode argument, unless the default ([ptr[t]]'s [nonportable gc]). *)
-  let held_mode t (held : Mode_arg.t) =
+  (* A mode argument, unless [default] ([ptr[t]]'s [nonportable gc]). *)
+  let held_mode ?(default = Mode_arg.Const.default) t (held : Mode_arg.t) =
     let atom provenance =
       Some
         (Sexp.to_string (Mode.Provenance.sexp_of_t provenance)
          |> String.lowercase)
     in
     let const_atoms ({ stage; provenance } : Mode_arg.Const.t) =
-      let default = Mode_arg.Const.default in
       match
         axis_atom Stage stage ~default:(Some default.stage)
         @ axis_atom Provenance provenance ~default:(Some default.provenance)
@@ -1603,6 +1605,7 @@ module Printer = struct
               }))
     | Var var, None, None ->
       if Mode.Provenance.equal (Mode.Var.lower var).provenance External
+         && not (Mode.Provenance.equal default.provenance External)
       then atom External
       else if Mode.Provenance.equal (Mode.Var.upper var).provenance Static
       then atom Static
@@ -1675,6 +1678,23 @@ module Printer = struct
            "%s[%s @@ %s]"
            (t.type_name name)
            (ty_to_string t ~prec:1 pointee)
+           mode)
+    | TCon (name, [ ATy whole; ATy part; AMode modality ])
+      when String.equal name offset_name ->
+      let whole = ty_to_string t ~prec:0 whole in
+      (match held_mode ~default:Mode_arg.Const.top t modality with
+       | None ->
+         sprintf
+           "%s[%s, %s]"
+           (t.type_name name)
+           whole
+           (ty_to_string t ~prec:0 part)
+       | Some mode ->
+         sprintf
+           "%s[%s, %s @@ %s]"
+           (t.type_name name)
+           whole
+           (ty_to_string t ~prec:1 part)
            mode)
     | TCon (name, args) ->
       sprintf

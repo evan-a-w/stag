@@ -294,3 +294,18 @@ let%expect_test "an offset into a polymorphic record" =
   print_point p.*.`b;
   print_endline "";
   [%expect {| 2 {2, 4} |}]
+
+type moded = {label : string @@ gc; inner : point @@ portable; count : int}
+
+let%expect_test "offsets through fields with modalities" =
+  let p = Ptr.make {label = "a"; inner = {x = 1; y = 2}; count = 3} in
+  let label = Ptr.at p (.label) in
+  label.* <- "b";
+  p.*.@(.inner.y) <- 5;
+  let x = Ptr.at p (Offset.compose (.inner) (.x)) in
+  x.* <- 2;
+  print_string p.*.@(.label);
+  print_string " ";
+  print_point p.*.inner;
+  print_endline "";
+  [%expect {| b {2, 5} |}]

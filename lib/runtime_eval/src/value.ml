@@ -173,7 +173,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
           List [ Atom ("`" ^ label); sub ~ty:payload_ty ~place ])
       | TCon ("int", []) ->
         Atom (Int.to_string (Int64_u.to_int (Memory.load_64 src_s)))
-      | TCon (name, [ _; _ ]) when String.equal name Type.offset_name ->
+      | TCon (name, _) when String.equal name Type.offset_name ->
         Atom "<offset>"
       | TCon (name, []) when String.equal name Type.raw_ptr_name ->
         List
@@ -529,8 +529,7 @@ let to_string_hum_mem
           (Addr.add src_p (place.ptr_index * 8)))
     | TCon ("int", []) ->
       add (Int.to_string (Int64_u.to_int (Memory.load_64 src_s)))
-    | TCon (name, [ _; _ ]) when String.equal name Type.offset_name ->
-      add "<offset>"
+    | TCon (name, _) when String.equal name Type.offset_name -> add "<offset>"
     | TCon (name, []) when String.equal name Type.raw_ptr_name ->
       add (sprintf "<raw_ptr 0x%Lx>" (Int64_u.to_int64 (Memory.load_64 src_s)))
     | TCon ("bool", []) ->

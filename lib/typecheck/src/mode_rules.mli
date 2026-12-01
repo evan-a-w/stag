@@ -435,6 +435,14 @@ val address
   -> loc:Loc.t
   -> unit
 
+(** The meet of two cells' modes (or of offsets' modalities): exact, but when
+    both are unknown variables, the first, constrained to be at most the second. *)
+val meet_cells : Ctx.t -> Mode_arg.t -> Mode_arg.t -> loc:Loc.t -> Mode_arg.t
+
+(** An offset's modality, through fields of [modality]: [Mode_arg.Const.top] for
+    none. *)
+val path_modality : Ctx.t -> Modality.t -> loc:Loc.t -> Mode_arg.t
+
 (** What the cell of [&e] holds, [e] the part at [modality] (of fields) of a
     cell holding [held]. *)
 val part_cell

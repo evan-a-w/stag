@@ -57,7 +57,7 @@ a function performs no side effects) would be a separate property of arrows,
 needing a small effect system; deferred until the language has effects.
 
 Mode crossing by layout: a value of a pointer-free by-value type (`int`,
-`bool`, `char`, `unit`, `offset[_, _]`, and records, tuples and variants of pointer-free
+`bool`, `char`, `unit`, `offset[_, _ @@ _]`, and records, tuples and variants of pointer-free
 types) holds nothing a mode could restrict. It crosses locality and
 provenance entirely, and stage up to `portable` (it can always be lifted into
 code, but `const` stays a promise about how it was computed). A constraint on a
@@ -96,13 +96,23 @@ fails, the rest are dropped with it, rather than each reported. Records,
 tuples and variants are values, not allocations: what is local in a local
 `(p, 1)` is `p`.
 
-An `offset['s, 'a]` (see [semantics.md](semantics.md#offsets)) is
+An `offset['s, 'a @@ m]` (see [semantics.md](semantics.md#offsets)) is
 pointer-free whatever `'s` and `'a` are, so it crosses as above and the access
-axis too, and a literal is `const`. It carries no modality: the pointer
-`Ptr.at p o` (or `&p.*.@o`) has `p`'s modes and `p`'s cell modality, so an
-offset through a field with a modality would let a store break it. Such a
-literal is an error (take `&p.*.f` instead, whose cell modality composes the
-field's). A modality parameter on `offset` could lift this later.
+axis too, and a literal is `const`. Its modality `m` is the meet of the
+modalities of the fields its path goes through (`offset['s, 'a]`, the default,
+is through none: `nonportable external`, the meet's identity; a written `@@ m`
+defaults unwritten axes as any mode argument does). It is part of the type, so
+unified exactly. `Ptr.at p o` (and `&p.*.@o`) has `p`'s modes, and as cell the
+meet of `p`'s cell and `m`, exactly as `&p.*.f` composes the field's: a store
+through it fits the fields, and a read from it is what they hold.
+`Offset.compose` meets its arguments' modalities the same way. The meet is
+exact when either side is known; two unknown variables have no meet in the
+constraint language, so the result is then the first, which must be at most
+the second (sound, but less general). So `Ptr.at`, `Box.at` and
+`Offset.compose` applied in full are checked where they are written, as
+`&p.*.@o` is, rather than through their prelude types (which take the
+two-variable case). A `box` is immutable, so `Box.at` ignores `m`, as
+`&b.*.f` ignores the field's.
 
 ## The access axis
 

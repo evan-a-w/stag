@@ -252,11 +252,12 @@ val box : ty -> ty
 val of_box : ty -> ty option
 val offset_name : string
 
-(** [offset[whole, part]]: a path from a [whole] to a [part] inside it, a byte
-    offset once monomorphised. *)
-val offset : ty -> ty -> ty
+(** [offset[whole, part @@ modality]]: a path from a [whole] to a [part] inside
+    it, through fields whose modalities compose to [modality] ([Const.top], the
+    default, for none), a byte offset once monomorphised. *)
+val offset : ?modality:Mode_arg.t -> ty -> ty -> ty
 
-val of_offset : ty -> (ty * ty) option
+val of_offset : ty -> (ty * ty * Mode_arg.t) option
 
 (** [array[elem]]: a mutable, resizable array holding global elements. *)
 val array : ty -> ty

@@ -24,7 +24,7 @@ let%expect_test "the prelude's signature" =
   [%expect
     {|
     type box['a]
-    type offset['a, 'b]
+    type offset['a, 'b, 'm0 : mode]
     type list['a] = Nil | Cons of box['a * list['a]]
     type option['a] = None | Some of 'a
     type result['a, 'b] = Ok of 'a | Error of 'b
