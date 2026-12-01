@@ -151,10 +151,9 @@ incr (mut p.*.b);          (* a field through a pointer *)
 
 ### Steps
 
-1. Writable/read-only pointers. Implement `&x` for `let mut`s.
-2. `offset`, `(.f)` literals, `Offset.compose`, `Ptr.at`, `Box.at`, the `.@`
+1. `offset`, `(.f)` literals, `Offset.compose`, `Ptr.at`, `Box.at`, the `.@`
    path segment.
-3. `mut` parameters and arrow types, plus the exclusivity check.
+2. `mut` parameters and arrow types, plus the exclusivity check.
 
 Each step: treewalk, Core IR, LLVM, and differential tests.
 
