@@ -490,7 +490,8 @@ let bench_command ~fake_clock =
        without), or with -phases benchmarks the interpreter on the program: \
        parsing, typechecking and evaluating it. Output of the program is \
        discarded. Baselines are saved in -baseline-dir. Benchmarks are \
-       unlimited; limits apply to compile time and evaluation.")
+       unlimited; limits apply to compile time and evaluation. "
+      ^ Compiled_bench.readme ~cache_dir:compiled_dir)
     (let%map_open.Command paths = files_param
      and limits = Pipeline_config.limits_param ()
      and warnings = Pipeline_config.warnings_param
@@ -502,12 +503,15 @@ let bench_command ~fake_clock =
          ~doc:"SUBSTRING run only the benchmarks whose names contain it"
      and phases =
        flag "phases" no_arg ~doc:" benchmark the phases of the interpreter"
+     and compiled = Compiled_bench.param
      and baseline_dir =
        flag
          "baseline-dir"
          (optional_with_default "_stag/bench" string)
          ~doc:"DIR where baselines are saved (default: _stag/bench)"
      in
+     if phases && Option.is_some compiled
+     then failwith "-phases and -compiled are exclusive";
      fun () ->
        let files = read_files paths in
        let driver, prelude =
@@ -517,29 +521,50 @@ let bench_command ~fake_clock =
            files
        in
        warn_stale files driver;
-       let benches =
-         if phases
-         then
-           Phase_bench.benches
-             ~prelude:(Pipeline_config.Loaded_prelude.toplevels prelude)
-             (Phase_bench.parse_files files)
-         else (
-           eval ~limits files driver;
-           match Bench_runner.benches driver with
-           | Ok benches -> benches
-           | Error diagnostic ->
-             report files diagnostic;
-             exit 1)
+       let or_exit = function
+         | Ok benches -> benches
+         | Error diagnostic ->
+           report files diagnostic;
+           exit 1
        in
-       if not
-            (Bench_command.run
-               ~filters
-               ~mode:Measure.Baseline.Mode.Interpreted
-               options
-               ~baseline_dir
-               ~report:(report files)
-               benches)
-       then exit 1)
+       let benches, mode, close =
+         match phases, compiled with
+         | true, _ ->
+           ( Phase_bench.benches
+               ~prelude:(Pipeline_config.Loaded_prelude.toplevels prelude)
+               (Phase_bench.parse_files files)
+           , Measure.Baseline.Mode.Interpreted
+           , Fn.id )
+         | false, None ->
+           eval ~limits files driver;
+           ( or_exit (Bench_runner.benches driver)
+           , Measure.Baseline.Mode.Interpreted
+           , Fn.id )
+         | false, Some compiled ->
+           let compiled =
+             or_exit
+               (Compiled_bench.create
+                  compiled
+                  ~cache_dir:compiled_dir
+                  ~fake_clock:options.fake_clock
+                  ~source:(Compiled_bench.read_source ~root:".")
+                  driver)
+           in
+           ( Compiled_bench.benches compiled
+           , Measure.Baseline.Mode.Compiled
+           , fun () -> Compiled_bench.close compiled )
+       in
+       let ok =
+         Exn.protect ~finally:close ~f:(fun () ->
+           Bench_command.run
+             ~filters
+             ~mode
+             options
+             ~baseline_dir
+             ~report:(report files)
+             benches)
+       in
+       if not ok then exit 1)
 ;;
 
 let fmt_command =

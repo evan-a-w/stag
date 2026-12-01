@@ -78,17 +78,6 @@ let error (test : Typed.Expect_test.t) message =
   Runtime_error.to_error (Runtime_error.create ~loc:test.name.loc message)
 ;;
 
-(* Why the runner stopped in a test, from how it exited and what it wrote to
-   stderr since the test started, as the interpreter would say it. *)
-let crash_message ~(status : Core_unix.Exit_or_signal.t) ~stderr =
-  match String.strip stderr, status with
-  | "", Ok () -> "Exited with code 0"
-  | "", Error (`Exit_non_zero code) -> sprintf "Exited with code %d" code
-  | "", Error (`Signal signal) ->
-    sprintf "Crashed: killed by %s" (Signal.to_string signal)
-  | stderr, _ -> stderr
-;;
-
 module Outcome = struct
   type t =
     | Finished
@@ -151,12 +140,14 @@ let run (binary : Compiled_binary.t) ~time_limit ~toplevel_output tests =
          | Some r ->
            output_to r None;
            let stderr = slice stderr_path ~pos:r.stderr ~stop:None in
-           finish r (Error (error r.test (crash_message ~status ~stderr)));
+           finish
+             r
+             (Error (error r.test (Runner_process.stop_message ~status ~stderr)));
            Ok (Stopped_in r.index)
          | None when not ready ->
            if first then toplevel_output (slice stdout_path ~pos:0 ~stop:None);
            let stderr = slice stderr_path ~pos:0 ~stop:None in
-           Ok (Toplevel_failed (crash_message ~status ~stderr))
+           Ok (Toplevel_failed (Runner_process.stop_message ~status ~stderr))
          | None -> Ok Finished)
       | `Line line ->
         let%bind.Or_error { stdout; stderr; kind } = Marker.parse line in

@@ -9,7 +9,8 @@
   build_inline
   build_errors
   build_limits
-  test_compiled)
+  test_compiled
+  bench_compiled)
  (deps
   %{bin:stag-build}
   %{bin:stag}

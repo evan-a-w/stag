@@ -31,3 +31,7 @@ val kill : t -> unit
 
 (** Waits for it to exit, closing the pipes. *)
 val wait : t -> Core_unix.Exit_or_signal.t
+
+(** Why it stopped, from how it exited and what it wrote to stderr since, as the
+    interpreter would say it. *)
+val stop_message : status:Core_unix.Exit_or_signal.t -> stderr:string -> string

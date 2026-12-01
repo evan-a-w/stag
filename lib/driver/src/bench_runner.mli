@@ -16,3 +16,7 @@ val benches
   :  ?files:String.Set.t
   -> Driver.t
   -> (Measure.Suite.Bench.t list, Diagnostic.t) Result.t
+
+(** [string], truncated with [...] past 40 characters, as the labels of
+    [benches] are. *)
+val label : string -> string

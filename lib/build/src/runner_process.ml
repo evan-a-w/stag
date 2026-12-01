@@ -138,3 +138,12 @@ let wait t =
   t.exited <- true;
   status
 ;;
+
+let stop_message ~(status : Core_unix.Exit_or_signal.t) ~stderr =
+  match String.strip stderr, status with
+  | "", Ok () -> "Exited with code 0"
+  | "", Error (`Exit_non_zero code) -> sprintf "Exited with code %d" code
+  | "", Error (`Signal signal) ->
+    sprintf "Crashed: killed by %s" (Signal.to_string signal)
+  | stderr, _ -> stderr
+;;

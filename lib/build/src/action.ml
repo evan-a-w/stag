@@ -323,7 +323,8 @@ let test ?(mode = Test_and_correct.Mode.Interpreted) ~limits project names =
 
 let bench_dir = corrections_dir ^/ "bench"
 
-let bench ~limits project options ~filters ~phases =
+let bench ?compiled ~limits project options ~filters ~phases =
+  let closers = ref [] in
   let load_prelude = prelude_loader project in
   let check = checker ~load_prelude ~limits project in
   let benches (target : Project.Target.t) =
@@ -345,11 +346,25 @@ let bench ~limits project options ~filters ~phases =
       let%bind.Option driver = check target in
       Interpreter.set_output (Driver.interpreter driver) ignore;
       match
-        let%bind.Result () =
-          Driver.eval ~limits driver
-          |> Result.map_error ~f:Diagnostic.of_runtime_error
-        in
-        Bench_runner.benches ~files:(files target) driver
+        match compiled with
+        | Some compiled ->
+          let%map.Result compiled =
+            Compiled_bench.create
+              ~files:(files target)
+              compiled
+              ~cache_dir:(Project.root project ^/ compiled_dir)
+              ~fake_clock:(options : Bench_command.Options.t).fake_clock
+              ~source:(Compiled_bench.read_source ~root:(Project.root project))
+              driver
+          in
+          closers := (fun () -> Compiled_bench.close compiled) :: !closers;
+          Compiled_bench.benches compiled
+        | None ->
+          let%bind.Result () =
+            Driver.eval ~limits driver
+            |> Result.map_error ~f:Diagnostic.of_runtime_error
+          in
+          Bench_runner.benches ~files:(files target) driver
       with
       | Ok benches ->
         Some
@@ -359,15 +374,22 @@ let bench ~limits project options ~filters ~phases =
         report project [ diagnostic ];
         None)
   in
-  let benches = List.map (Project.targets project) ~f:benches in
-  let ok =
-    Bench_command.run
-      ~filters
-      ~mode:Measure.Baseline.Mode.Interpreted
-      options
-      ~baseline_dir:(Project.root project ^/ bench_dir)
-      ~report:(fun diagnostic -> report project [ diagnostic ])
-      (List.concat_map benches ~f:(Option.value ~default:[]))
+  let ok, benches =
+    Exn.protect
+      ~finally:(fun () -> List.iter !closers ~f:(fun close -> close ()))
+      ~f:(fun () ->
+        let benches = List.map (Project.targets project) ~f:benches in
+        ( Bench_command.run
+            ~filters
+            ~mode:
+              (if Option.is_some compiled
+               then Measure.Baseline.Mode.Compiled
+               else Interpreted)
+            options
+            ~baseline_dir:(Project.root project ^/ bench_dir)
+            ~report:(fun diagnostic -> report project [ diagnostic ])
+            (List.concat_map benches ~f:(Option.value ~default:[]))
+        , benches ))
   in
   ok && List.for_all benches ~f:Option.is_some
 ;;
