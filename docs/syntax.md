@@ -1254,8 +1254,14 @@ let power n x =
 let cube = Stag.Code.run .< fun y -> .~(power 3 .< y >.) >.   (* y * (y * (y * 1)) *)
 ```
 
-The interpreters run code; compiled programs don't yet (compiling one that
-uses `run` is an error).
+The interpreters run code. A compiled program runs it only if built with
+`stag compile -runtime-codegen` (or stag-build's `(runtime_codegen)` field;
+otherwise compiling one that uses `run` is an error): the binary checks the
+code against its embedded program, compiles it with `clang` (which must be on
+`PATH` at run time; about 100 ms per `run`) and loads it, so the code calls
+the binary's own functions and reads and writes its globals. Compiled code is
+never freed. The compiler is a shared library, `stag_jit_runner.so`, found
+through `$STAG_JIT_LIB` or next to the `stag` that built the binary.
 
 ## Files
 

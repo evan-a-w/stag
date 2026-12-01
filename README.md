@@ -36,6 +36,16 @@ run. `-fuel` and `-max-depth` don't apply. `-differential` runs the tests both
 interpreted (correcting by its results) and compiled, and reports where they,
 or the toplevels' output, differ, failing.
 
+A compiled program can only `Stag.Code.run` code (see
+[docs/syntax.md](docs/syntax.md#running-code)) if built with
+`stag compile -runtime-codegen` (or, in stag-build, the stanza field
+`(runtime_codegen)`); otherwise compiling it is an error. Such a binary embeds
+the program's source and exports its toplevels. At its first `run`, it loads
+the code compiler, `stag_jit_runner.so`: `$STAG_JIT_LIB` if set, else the one
+next to the `stag` that built it (`lib/jit/runner/` in the build tree,
+`lib/stag/` beside the install's `bin/`). Each `run` compiles the code with
+`clang`, which must be on `PATH` at run time.
+
 A program is a set of files, each a module named after the file
 (`foo_bar.stag` is `Foo_bar`). Errors are reported as OCaml's compiler does:
 all of them, by location (the first 50, then how many more), each once, and
@@ -72,6 +82,10 @@ it declares be called at compile time (see
 [docs/syntax.md](docs/syntax.md#external-functions)). Without it, calling one of them
 while running compile-time code is an error. The editor uses the same
 configuration.
+
+The field `(runtime_codegen)` lets the target's compiled binary (`test
+-compiled`, `bench -compiled`) run code with `Stag.Code.run`, as
+`stag compile -runtime-codegen` does (see above).
 
 ```
 stag-build build             # typecheck every stanza
