@@ -408,6 +408,28 @@ module Annotation_vars = struct
         ~default:(fun () -> fresh_mode t)
   ;;
 
+  module Param_var = struct
+    type t =
+      | Ty of Type.ty
+      | Row of Type.row
+      | Mode of Mode.Var.t
+  end
+
+  let param t (param : Syntax.Type_decl.Param.t) ~loc =
+    match param with
+    | Ty name -> ty t name ~loc |> Result.map ~f:(fun ty -> Param_var.Ty ty)
+    | Row name ->
+      row t name ~loc |> Result.map ~f:(fun row -> Param_var.Row row)
+    | Mode name ->
+      mode t name ~loc |> Result.map ~f:(fun mode -> Param_var.Mode mode)
+  ;;
+
+  let bind t name : Param_var.t -> unit = function
+    | Ty ty -> Hashtbl.set t.tys ~key:name ~data:ty
+    | Row row -> Hashtbl.set t.rows ~key:name ~data:row
+    | Mode mode -> Hashtbl.set t.modes ~key:name ~data:mode
+  ;;
+
   (* In a constraint, [_] would relate nothing else. *)
   let related t name ~loc =
     if String.equal name "_"

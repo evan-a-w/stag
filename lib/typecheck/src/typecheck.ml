@@ -3488,22 +3488,14 @@ let matches_type_decl
   let same_names (a : Syntax.Name.t) (b : Syntax.Name.t) =
     String.equal a.txt b.txt
   in
-  let var (param : Syntax.Type_decl.Param.t Located.t) =
-    Located.create
-      ~loc:param.loc
-      (Var (Syntax.Type_decl.Param.name param.txt) : Syntax.Type_expr.desc)
-  in
-  let all_ty (params : Syntax.Type_decl.Param.t Located.t list) =
-    List.for_all params ~f:(fun param ->
-      match param.txt with
-      | Ty _ -> true
-      | Row _ | Mode _ -> false)
-  in
-  let shapes () =
+  let same_kinds =
     List.length decl.params = List.length defined.params
     && List.for_all2_exn decl.params defined.params ~f:(fun a b ->
-      pair (var a) (var b))
-    &&
+      match a.txt, b.txt with
+      | Ty _, Ty _ | Row _, Row _ | Mode _, Mode _ -> true
+      | (Ty _ | Row _ | Mode _), _ -> false)
+  in
+  let shapes () =
     match decl.kind, defined.kind with
     | Alias a, Alias b -> pair a b
     | Variant cs, Variant ds ->
@@ -3518,9 +3510,7 @@ let matches_type_decl
         same_names f g && member fty gty)
     | _ -> false
   in
-  if not (all_ty decl.params && all_ty defined.params)
-  then [%equal: Syntax.Type_decl.t] decl defined
-  else if not (shapes ())
+  if not (same_kinds && shapes ())
   then false
   else (
     let env = program.type_env in
@@ -3530,24 +3520,70 @@ let matches_type_decl
       Type_env.elaborate_viewed env sealed vars ty ~viewpoint:sealed
       |> Result.map ~f:fst
     in
+    let params =
+      List.map2_exn decl.params defined.params ~f:(fun a b ->
+        let%map.Result var =
+          Type_env.Annotation_vars.param sig_vars a.txt ~loc:a.loc
+        in
+        Type_env.Annotation_vars.bind
+          impl_vars
+          (Syntax.Type_decl.Param.name b.txt)
+          var;
+        var)
+      |> Result.all
+    in
     match
+      let%bind.Result params in
       Queue.to_list pairs
       |> List.map ~f:(fun (a, b) ->
         let%bind.Result a = elaborate sig_vars a in
         let%map.Result b = elaborate impl_vars b in
         a, b)
       |> Result.all
+      |> Result.map ~f:(fun pairs -> params, pairs)
     with
     | Error error ->
       Program_env.report program error;
       true
-    | Ok pairs ->
-      let params =
-        List.take pairs (List.length decl.params) |> List.map ~f:fst
+    | Ok (params, pairs) ->
+      let tys, rows, modes =
+        List.partition3_map params ~f:(function
+          | Ty ty -> `Fst ty
+          | Row row -> `Snd row
+          | Mode mode -> `Trd mode)
+      in
+      let bounds =
+        List.map modes ~f:(fun mode -> Mode.Var.lower mode, Mode.Var.upper mode)
+      in
+      let rows_general () =
+        let ids =
+          List.map rows ~f:(fun row ->
+            match Type.canonical_row row with
+            | RVar { state = Unbound _; id; _ } -> Some id
+            | _ -> None)
+        in
+        List.for_all ids ~f:Option.is_some
+        && not
+             (List.contains_dup (List.filter_opt ids) ~compare:Type.Id.compare)
+      in
+      (* Unconstrained: their bounds kept, and none below another. *)
+      let modes_general () =
+        let ids = List.map modes ~f:Mode.Var.id in
+        List.for_all2_exn modes bounds ~f:(fun mode (lower, upper) ->
+          Mode.Const.equal (Mode.Var.lower mode) lower
+          && Mode.Const.equal (Mode.Var.upper mode) upper
+          && List.for_all Mode.Axis.Any.all ~f:(fun (T axis) ->
+            List.for_all
+              (Mode.Var.Node.above (Mode.Var.node mode axis))
+              ~f:(fun node ->
+                let id = Mode.Var.Node.var_id node in
+                id = Mode.Var.id mode || not (List.mem ids id ~equal:Int.equal))))
       in
       List.for_all pairs ~f:(fun (a, b) ->
         Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b))
-      && still_general params)
+      && still_general tys
+      && rows_general ()
+      && modes_general ())
 ;;
 
 let match_value
@@ -3620,7 +3656,20 @@ let match_value
   with
   | Error _ -> ()
   | Ok (expected, _) ->
-    let expected_string = Type.to_string_hum expected in
+    let expected_string =
+      match
+        Type_env.elaborate_viewed
+          program.type_env
+          module_
+          (Type_env.Annotation_vars.create program.type_env ~rank:1)
+          ty
+          ~viewpoint:module_
+      with
+      | Ok (printed, _) ->
+        Scheme.generalize t ~rank:0 [ printed ];
+        Type.to_string_hum printed
+      | Error _ -> Type.to_string_hum expected
+    in
     let vars =
       List.dedup_and_sort (ty_vars expected) ~compare:(fun a b ->
         Type.Id.compare a.id b.id)

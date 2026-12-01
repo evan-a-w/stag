@@ -88,7 +88,7 @@ end
     ((Signature_type_mismatch v) @ t.stag:4:2-16)
     ((Signature_missing (kind value) (name x)) @ t.stag:5:6-7)
     ((Signature_value_mismatch (name id) (got "int -> int")
-      (expected "'_a -> '_a"))
+      (expected "'a -> 'a"))
      @ t.stag:6:2-19)
     ((Signature_value_mismatch (name s) (got int) (expected string)) @
      t.stag:7:2-16)
@@ -349,6 +349,43 @@ end
     |}]
 ;;
 
+let%expect_test "row and mode parameters match up to renaming" =
+  check
+    {|
+type i = int
+module M : sig
+  type x[{..'r}] = {`x : i; ..'r}
+  type f['p : mode] = { f : i @ local 'p -> i }
+  type g['p : mode, 'q : mode] = { g : i @ 'p -> i @ 'q }
+end = struct
+  type x[{..'s}] = {`x : int; ..'s}
+  type f['m : mode] = { f : int @ local 'm -> int }
+  type g['a : mode, 'b : mode] = { g : int @ 'a -> int @ 'b }
+end
+module N : sig
+  type x[{..'r}] = {`x : i; ..'r}
+  type y[{..'r}, {..'s}] = {`x : i; ..'r}
+  type f['p : mode] = { f : i @ local 'p -> i }
+  type g['p : mode, 'q : mode] = { g : i @ 'p -> i @ 'q }
+  type h['p : mode] = { h : i @ 'p -> i }
+end = struct
+  type x[{..'s}] = {`x : bool; ..'s}
+  type y[{..'r}, {..'s}] = {`x : int; ..'s}
+  type f['m : mode] = { f : int @ local -> int }
+  type g['a : mode, 'b : mode] = { g : int @ 'a -> int @ 'a }
+  type h['p : mode] = { h : int @ local -> int }
+end
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch x) @ t.stag:13:2-33)
+    ((Signature_type_mismatch y) @ t.stag:14:2-41)
+    ((Signature_type_mismatch f) @ t.stag:15:2-47)
+    ((Signature_type_mismatch g) @ t.stag:16:2-57)
+    ((Signature_type_mismatch h) @ t.stag:17:2-41)
+    |}]
+;;
+
 let%expect_test "outside uses take modes from the signature" =
   check
     {|
@@ -446,7 +483,7 @@ end
     ((Invalid_mode "a signature item's modality can't be a variable") @
      t.stag:6:20-22)
     ((Mode_error
-      ("Mode mismatch" (var m132) (axis stage) (lower Portable) (upper Const)
+      ("Mode mismatch" (var m138) (axis stage) (lower Portable) (upper Const)
        (lower_because
         (("it is annotated portable" t.stag:9:14-22)
          ("the values n holds are read at the signature's mode" t.stag:7:2-29)))

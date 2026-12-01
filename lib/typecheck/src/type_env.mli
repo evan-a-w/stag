@@ -171,6 +171,23 @@ module Annotation_vars : sig
     -> string
     -> loc:Loc.t
     -> (Mode.Var.t, Typecheck_error.t) Result.t
+
+  module Param_var : sig
+    type t =
+      | Ty of Type.ty
+      | Row of Type.row
+      | Mode of Mode.Var.t
+  end
+
+  (** The variable a declaration's parameter names, created if new. *)
+  val param
+    :  t
+    -> Syntax.Type_decl.Param.t
+    -> loc:Loc.t
+    -> (Param_var.t, Typecheck_error.t) Result.t
+
+  (** Makes [name] stand for the variable, of its kind. *)
+  val bind : t -> string -> Param_var.t -> unit
 end
 
 (** The type, and the syntax with each type it names by its canonical name
