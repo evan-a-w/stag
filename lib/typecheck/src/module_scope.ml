@@ -1502,6 +1502,22 @@ let abstract_in_seal t name =
         | _ -> false))
 ;;
 
+(* Past a seal whose signature declares a type manifest, the type is as the
+   signature writes it, in the scope of the signature's module: the outermost
+   such seal. *)
+let sig_manifest t name =
+  let path, type_name = split_name name in
+  match module_at t path with
+  | None -> None
+  | Some module_ ->
+    List.find_map (seal_views t module_ type_name) ~f:(fun seals ->
+      List.find_map seals ~f:(fun seal ->
+        match sig_type seal with
+        | Some ({ kind = Alias _ | Variant _ | Record _; _ } as decl) ->
+          Some (seal.module_, decl)
+        | Some { kind = Abstract | Splice _ | Malformed _; _ } | None -> None))
+;;
+
 (* What [path] refers to in the program from [t], and the innermost include
    looked past to find its first name. *)
 let find_path

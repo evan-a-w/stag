@@ -397,3 +397,73 @@ let c = Y.y
      t.stag:18:8-11)
     |}]
 ;;
+
+let%expect_test "a manifest type is seen as its signature writes it" =
+  let m =
+    {|
+module O2 : sig
+  module P : sig type q end
+  type pq = P.q
+  type r = A of P.q
+  type s = { f : P.q }
+end = struct
+  module P = struct type q = int end
+  type pq = int
+  type r = A of int
+  type s = { f : int }
+end
+|}
+  in
+  check m;
+  [%expect {|
+    module O2 : sig
+      module P : sig
+        type q
+      end
+      type pq = P.q
+      type r = A of P.q
+      type s = { f : P.q }
+    end
+    |}];
+  check
+    (m
+     ^ {|
+let forge (n : int) : O2.pq = n
+let forge_r (n : int) = O2.A n
+let forge_s (n : int) : O2.s = { f = n }
+|});
+  [%expect {|
+    ((Unification_error
+      (Type_mismatch (TCon O2.P.q ()) (TCon int ())
+       (Base_types_not_equal O2.P.q int)))
+     @ t.stag:14:30-31)
+    ((Unification_error
+      (Type_mismatch (TCon O2.P.q ()) (TCon int ())
+       (Base_types_not_equal O2.P.q int)))
+     @ t.stag:15:29-30)
+    ((Unification_error
+      (Type_mismatch (TCon O2.P.q ()) (TCon int ())
+       (Base_types_not_equal O2.P.q int)))
+     @ t.stag:16:37-38)
+    |}];
+  check
+    (m
+     ^ {|
+let same (x : O2.pq) : O2.P.q = x
+let unwrap (r : O2.r) : O2.P.q = match r with O2.A x -> x
+let field (s : O2.s) : O2.pq = s.f
+|});
+  [%expect {|
+    module O2 : sig
+      module P : sig
+        type q
+      end
+      type pq = P.q
+      type r = A of P.q
+      type s = { f : P.q }
+    end
+    val same : O2.pq -> O2.P.q
+    val unwrap : O2.r -> O2.P.q
+    val field : O2.s -> O2.pq
+    |}]
+;;

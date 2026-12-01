@@ -933,6 +933,19 @@ let viewed t ~viewpoint f =
   Exn.protect ~f ~finally:(fun () -> t.viewpoint <- outer)
 ;;
 
+(* [decl] as [viewpoint] sees it: as a signature crossed to reach it writes it,
+   if one declares it manifest. *)
+let seen_decl (decl : Decl.t) ~viewpoint =
+  match Module_scope.sig_manifest viewpoint decl.name with
+  | Some (module_, sig_decl)
+    when List.length sig_decl.params = List.length decl.decl.params ->
+    (match sig_decl.kind, decl.decl.kind with
+     | Alias _, Alias _ | Variant _, Variant _ | Record _, Record _ ->
+       { decl with decl = { sig_decl with name = decl.decl.name }; module_ }
+     | _ -> decl)
+  | Some _ | None -> decl
+;;
+
 (* Each elaborates to the type and the syntax with each type it names by its
    canonical name ([Resolved]), so that it names the same types wherever it is. *)
 let rec elaborate'
@@ -1183,8 +1196,13 @@ and elaborate_con
         | None ->
           if List.exists instances ~f:(fun expansion -> not expansion.expanded)
           then error ~loc (Non_regular_recursive_alias decl.name)
-          else
-            viewed t ~viewpoint (fun () -> expand t decl ~args ~expansions body)
+          else (
+            let decl, body =
+              match seen_decl decl ~viewpoint with
+              | { decl = { kind = Alias body; _ }; _ } as seen -> seen, body
+              | _ -> decl, body
+            in
+            viewed t ~viewpoint (fun () -> expand t decl ~args ~expansions body))
             |> Result.map ~f:(fun (target, _) ->
               Fresh.abbreviation t.fresh { name = decl.name; args } ~target)
             |> Result.map_error ~f:(fun (error : Typecheck_error.t) ->
@@ -2334,7 +2352,8 @@ let viewed_kind t (decl : Decl.t) ~viewpoint =
   | None ->
     (match
        Undo.permanent (fun () ->
-         viewed t ~viewpoint (fun () -> prepare_kind t decl))
+         viewed t ~viewpoint (fun () ->
+           prepare_kind t (seen_decl decl ~viewpoint)))
      with
      | Ok (kind, _) ->
        Hashtbl.set t.viewed_kinds ~key ~data:kind;
