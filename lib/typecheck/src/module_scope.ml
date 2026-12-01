@@ -1124,15 +1124,23 @@ let abstract_in_seal t name =
 ;;
 
 let find_path ?generated t namespace (path : Decl_path.t) ~loc ~unbound =
+  (* Members a seal hides are unbound, however they are reached. *)
+  let sealed_check name ~blocked =
+    match crossed_seal t name with
+    | Some seal when not (exposes seal namespace) ->
+      Error (Typecheck_error.create ~loc (unbound path))
+    | Some _ | None -> Ok (Resolved.Found name, blocked)
+  in
   let t, names = start t path in
   match (names :> string list) with
   | [] -> assert false
   | [ name ] ->
-    let%map.Result { scope; blocked } = find_scope t (Member namespace, name) in
-    ( (match scope with
-       | Some scope -> Resolved.Found (canonical_name scope name)
-       | None -> Unbound)
-    , blocked )
+    let%bind.Result { scope; blocked } =
+      find_scope t (Member namespace, name)
+    in
+    (match scope with
+     | Some scope -> sealed_check (canonical_name scope name) ~blocked
+     | None -> Ok (Resolved.Unbound, blocked))
   | head :: member :: rest ->
     (match%bind.Result find_scope t (Module, head) with
      | { scope = None; blocked } -> Ok (Resolved.Unbound, blocked)
@@ -1163,10 +1171,7 @@ let find_path ?generated t namespace (path : Decl_path.t) ~loc ~unbound =
               ~hint:
                 (with_prelude_hint found ~head ~rest:(member :: rest) namespace)
           in
-          (match crossed_seal t name with
-           | Some seal when not (exposes seal namespace) ->
-             Error (Typecheck_error.create ~loc (unbound path))
-           | Some _ | None -> Ok (Resolved.Found name, blocked))))
+          sealed_check name ~blocked))
 ;;
 
 (* The error for [path], whose first name is not found from [t] past [blocked]. *)

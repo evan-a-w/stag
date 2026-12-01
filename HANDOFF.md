@@ -19,8 +19,8 @@
     (mutable, set by `Type_env.elaborate_viewed`) else the resolution scope. Abstract
     variant/record types are already nominal; their constructors are hidden.
   - Values from outside (`var_type`, Toplevel branch): type = sig `val` type elaborated at the
-    sealed module's end with viewpoint = use site, fresh vars (= instantiation). The var_ref /
-    mode handling still come from the real binding (modes of the sig are ignored).
+    sealed module's end with viewpoint = use site, fresh vars (= instantiation). The var_ref
+    comes from the real binding; the mode from the sig (see below).
   - `val mut`: assignment from outside needs `val mut` (`Signature_immutable`); `val mut` of a
     non-`let mut` is `Assign_to_immutable` at the sig item.
   - Matching (`match_seal`, after `check_declarations`' iteration): values by checking
@@ -28,8 +28,10 @@
     requiring its vars to stay distinct and unbound (`Signature_value_mismatch`); missing items
     (`Signature_missing`); types: abstract → same arity, otherwise the declarations must be
     syntactically equal ignoring locations (`Signature_type_mismatch`).
-  - Backends: `items`/`signature` in typecheck.ml treat a sealed module like a module, so the
-    runtime resolver and `stag check` output see the real module.
+  - Backends: `items` in typecheck.ml treats a sealed module like a module (the runtime resolver
+    sees the real module); `signature` (`stag check` output) prints the sig as seen from outside
+    (`sealed_signature`: vals elaborated from outside and generalized, sig types abstract or the
+    real decl).
 
 ## Fixed since (this branch, tests in test_sealing.ml)
 - Abstraction is airtight across aliases (alias expansion keeps `Type_env.t.viewpoint`, via
@@ -47,13 +49,22 @@
   vars). Row/mode params fall back to syntactic equality.
 - `val` matching: polymorphic values now match (the old check instantiated through an
   annotation and counted duplicate vars).
+- **Val modes** (`Sig_val`: a `val`'s type without its modality, and its mode: the written atoms,
+  else `nonportable gc global`, provenance `static` with `const`; mode variables are
+  `Invalid_mode`, in `sig_supported`). Outside uses (`var_type`) replace the entry's mode (or a
+  `let mut`'s held mode) by the sig's, exactly (`Mode_rules.annotated`). Matching
+  (`match_value`): immutable values are checked as `(x @ mode)` (`Mode_rules.annotated_use`);
+  for a `let mut`, held <= sig mode (reads), and with `val mut` also sig <= held (writes), via
+  `Mode_rules.initializes` (crossing by type). Reasons name the signature (`?why` on
+  `annotate`/`annotated`/`annotated_use`/`initializes`).
+- Single-name paths: `Module_scope.find_path` applies the seal check (`sealed_check`) to both
+  branches (unreachable today: no `open`, `include` takes only splices).
 
 ## Known gaps / bugs
-- Mode subsumption/modalities in `val` (`ty @@ m`) not checked against the implementation;
-  outside uses still take modes from the real binding (next item to do).
-- `stag check` output prints the sealed module's contents, not its signature (`items` /
-  `signature` in typecheck.ml treat a sealed module as a module).
-- Single-name paths reaching a sealed module's members (none today: no `open`) aren't filtered.
+- Assignments from outside to a `val mut` are checked against the real held mode, not the
+  sig's (sound, as matching makes sig <= held, but more permissive than the sig says).
+- `stag check` output: `Signature.Value` printing ignores `stage` and has no `mut` flag, so
+  `@@ const` and `val mut` don't show (pre-existing for all values).
 - Mutable record field syntax in sig items untested (could not find the syntax quickly).
 
 ## Remaining (design decided)
@@ -66,5 +77,5 @@
    Implement as an alias in `Module_scope` (lookups through N resolve to M's canonical names, so
    types/values keep M's identity and `crossed_seal` applies to M's seals); `with module` and
    alias sig items strengthen to `Resolved "M.t"`.
-4. Mode subsumption in matching; print the sig in `stag check`.
+4. (done: val modes, sig output)
 5. Docs (syntax.md/semantics.md), then mark step 1A done in plans.md.
