@@ -22,8 +22,8 @@
     argument's expected mode). A spine with a `mut` arg is typed `nontail`
     (always, conservatively, not only for caller-local places).
   - `Mut_arg` anywhere else: error. Saturation and exclusivity:
-    `Mut_args.check` at the spine top (`Mut_args.in_spine`): result must not be
-    an arrow or unresolved var; places = root ident + steps
+    `Mut_args.check` at the spine top (`Mut_args.in_spine`); result must not be
+    an arrow (`Mut_args.complete`, deferred while a type variable); places = root ident + steps
     (Field/Deref/Any for index and offset), overlap = prefix; mut vs mut and
     mut vs any place accessed by another argument (incl. indices of mut
     places). Aliasing via pointers/closures unchecked.
@@ -67,9 +67,12 @@
 - By reference: a callee's write before it raises is seen by the caller
   (test `written_before_raise`); backends should match.
 - Tests: the `eval:` tests at the end of `test_mut_param.ml`.
-- Typing limitation found: a recursive call with a `mut` arg needs the
-  function's result annotated (else the spine's result is an unresolved var,
-  rejected by `Mut_args.check` as possibly a function).
+- Saturation of a spine whose result is still a type variable (eg. a
+  recursive call) is deferred: `Program_env.defer`/`settle` (settled after
+  each toplevel, finally at the end of `check_module`, the prelude, and within
+  `isolated`); a variable still unknown at the end is an error. Note: the
+  recursive mut functions in the tests infer `nonportable <= 'm0` on the
+  param (non-recursive: `portable <= 'm0`); not investigated.
 - Differential corpus candidates (once Runtime_eval/native support it): the
   programs of the `eval:` tests (each place kind, passing on, recursion via
   a pointee field, swap, write-before-raise, out-of-bounds element raising

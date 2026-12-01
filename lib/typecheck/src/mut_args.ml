@@ -87,14 +87,6 @@ let check (app : Typed.Expr.t) =
     | _ -> acc
   in
   let args = args app [] in
-  let partial =
-    match Type.canonical_ty app.ty with
-    | TArrow _ | TVar _ ->
-      [ "a call with a [mut] argument must be complete: its result can't be a \
-         function"
-      ]
-    | _ -> []
-  in
   (* Each argument's place passed [mut], and the other places it accesses. *)
   let args =
     List.map args ~f:(fun (arg : Typed.Expr.t) ->
@@ -132,5 +124,19 @@ let check (app : Typed.Expr.t) =
                  (name mut_place))
           else None))
   in
-  partial @ overlapping
+  overlapping
+;;
+
+let complete (app : Typed.Expr.t) ~final =
+  match Type.canonical_ty app.ty with
+  | TArrow _ ->
+    Error
+      "a call with a [mut] argument must be complete: its result can't be a \
+       function"
+  | TVar _ when final ->
+    Error
+      "a call with a [mut] argument must be complete: its result can't be of \
+       an unknown type, which could be a function"
+  | TVar _ -> Ok false
+  | _ -> Ok true
 ;;

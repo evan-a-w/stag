@@ -140,6 +140,60 @@ let main (u : unit) =
     {| t.stag:5:10-21: a call with a [mut] argument must be complete: its result can't be a function |}]
 ;;
 
+let%expect_test "recursion: the result's type is known after the call" =
+  check
+    {|
+let incr (mut n : int) = n <- Int.add n 1
+let count_to (mut n : int) (k : int) =
+  match Int.lt n k with
+  | true -> incr (mut n); count_to (mut n) k
+  | false -> ()
+let down (mut n : int) =
+  match Int.lt 0 n with
+  | true -> n <- Int.sub n 1; up (mut n)
+  | false -> 0
+let up (mut n : int) = down (mut n)
+let main (u : unit) =
+  let local (mut n : int) =
+    match Int.lt n 10 with
+    | true -> incr (mut n); local (mut n)
+    | false -> n
+  in
+  let mut c = 0 in
+  local (mut c)
+|};
+  [%expect
+    {|
+    val incr : mut int @ 'm0 -> unit @ _ with portable <= 'm0
+    val count_to : mut int @ 'm0 -> (int @ 'm2 -> unit @ _) @ 'm1 with nonportable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and portable <= 'm2 and gc <= 'm1
+    val down : mut int @ 'm0 -> int @ _ with nonportable <= 'm0
+    val up : mut int @ 'm0 -> int @ _ with nonportable <= 'm0
+    val main : unit @ _ -> int @ _
+    |}]
+;;
+
+let%expect_test "recursion: the result turns out a function, or stays unknown" =
+  check
+    {|
+let returns_fun (mut n : int) =
+  let g = returns_fun (mut n) in
+  fun (k : int) -> k
+let unknown (mut n : int) = unknown (mut n)
+let main (u : unit) =
+  let local (mut n : int) =
+    let g = local (mut n) in
+    fun (k : int) -> g k
+  in
+  ()
+|};
+  [%expect
+    {|
+    t.stag:3:10-29: a call with a [mut] argument must be complete: its result can't be a function
+    t.stag:5:28-43: a call with a [mut] argument must be complete: its result can't be of an unknown type, which could be a function
+    t.stag:8:12-25: a call with a [mut] argument must be complete: its result can't be a function
+    |}]
+;;
+
 let%expect_test "capture" =
   check
     {|
@@ -282,7 +336,7 @@ let main (u : unit) =
     Only a [mut] parameter takes a place, and it is passed as [(mut place)].
     t.stag:7:2-7: This expression has type int but an expression was expected of type mut['_a]
     Only a [mut] parameter takes a place, and it is passed as [(mut place)].
-    t.stag:7:2-15: a call with a [mut] argument must be complete: its result can't be a function
+    t.stag:7:2-15: a call with a [mut] argument must be complete: its result can't be of an unknown type, which could be a function
     |}]
 ;;
 
@@ -344,7 +398,7 @@ let%expect_test "eval: passing on, reads, recursion" =
 type r = { a : int; b : int }
 let incr (mut n : int) = n <- Int.add n 1
 let twice (mut n) = incr (mut n); incr (mut n)
-let count_to (mut n : int) (k : int) : unit =
+let count_to (mut n : int) (k : int) =
   match Int.lt n k with
   | true -> incr (mut n); count_to (mut n) k
   | false -> ()

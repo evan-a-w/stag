@@ -447,6 +447,7 @@ and check_toplevel_in
     in
     Uses.code_checked t scope;
     Mode_rules.Toplevel.outlives modes rules ~ty ~name ~loc;
+    Program_env.settle program ~final:false;
     if program.reported > reported then Component.fail scc.component;
     (match toplevel.state with
      | In_progress in_progress -> in_progress.body <- Some body
@@ -1338,9 +1339,20 @@ and application_type
   then (
     let app = node ~made:{ Typed.Expr.Made.none with made } (App (f, x)) b in
     if mut_spine
-    then
-      List.iter (Mut_args.check app) ~f:(fun error ->
-        Scope.report scope (Typecheck_error.create ~loc (Mut_misuse error)));
+    then (
+      let report error =
+        Scope.report scope (Typecheck_error.create ~loc (Mut_misuse error))
+      in
+      List.iter (Mut_args.check app) ~f:report;
+      let complete ~final =
+        match Mut_args.complete app ~final with
+        | Ok complete -> complete
+        | Error error ->
+          report error;
+          true
+      in
+      if not (complete ~final:false)
+      then Program_env.defer scope.program complete);
     app)
   else node (Error [ f; x ]) Type.error
 
@@ -4061,6 +4073,7 @@ let prelude_signature ({ fresh; stamps; interpreter; _ } as t) =
   in
   let prelude, (_ : Module_scope.t) = prelude_and_root t program_env in
   let (_ : _ list) = check_declarations fresh program_env prelude in
+  Program_env.settle program_env ~final:true;
   match Program_env.errors program_env with
   | [] -> signature program_env prelude ~complete:true
   | error :: _ -> invalid_prelude error
@@ -4090,6 +4103,7 @@ let check_module t (program_env : Program_env.t) module_
         Either.Second bench)
   in
   let expect_tests, benches = List.partition_map checked ~f:Fn.id in
+  Program_env.settle program_env ~final:true;
   let program =
     { Typed.Program.sccs = Queue.to_list program_env.sccs
     ; items = items program_env module_
