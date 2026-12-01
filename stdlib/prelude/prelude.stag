@@ -108,7 +108,7 @@ module Ptr = struct
 end
 
 module Offset = struct
-  let compose = Intrinsic.offset_compose
+  let compose : offset['s, 'a @@ 'm] -> offset['a, 'b @@ 'n] -> offset['s, 'b @@ meet('m, 'n)] = Intrinsic.offset_compose
 end
 
 module Box = struct

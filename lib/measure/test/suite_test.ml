@@ -83,34 +83,34 @@ let%expect_test "run: in order, filtered, errors do not stop the others, and \
       time:      [10.00 ns 10.00 ns 10.00 ns] (mean, 95% CI)
       median:    10.00 ns   stddev: 0.000 ns   MADN: 0.000 ns
       range:     [10.00 ns 10.00 ns]   p90: 10.00 ns   p99: 10.00 ns
-      samples:   3 x 100 iterations (warm-up: 127 iterations in 1.270 us)
+      samples:   3 x 100 iterations (warm-up: 128 iterations in 1.280 us)
       outliers:  none
     (fails (error boom))
     ab
       time:      [20.00 ns 20.00 ns 20.00 ns] (mean, 95% CI)
       median:    20.00 ns   stddev: 0.000 ns   MADN: 0.000 ns
       range:     [20.00 ns 20.00 ns]   p90: 20.00 ns   p99: 20.00 ns
-      samples:   3 x 50 iterations (warm-up: 63 iterations in 1.260 us)
+      samples:   3 x 50 iterations (warm-up: 64 iterations in 1.280 us)
       outliers:  none
     a
       time:      [20.00 ns 20.00 ns 20.00 ns] (mean, 95% CI)
       median:    20.00 ns   stddev: 0.000 ns   MADN: 0.000 ns
       range:     [20.00 ns 20.00 ns]   p90: 20.00 ns   p99: 20.00 ns
-      samples:   3 x 50 iterations (warm-up: 63 iterations in 1.260 us)
+      samples:   3 x 50 iterations (warm-up: 64 iterations in 1.280 us)
       outliers:  none
       change:    [+100.000% +100.000% +100.000%] (95% CI) Performance has regressed.
     ab
       time:      [20.00 ns 20.00 ns 20.00 ns] (mean, 95% CI)
       median:    20.00 ns   stddev: 0.000 ns   MADN: 0.000 ns
       range:     [20.00 ns 20.00 ns]   p90: 20.00 ns   p99: 20.00 ns
-      samples:   3 x 50 iterations (warm-up: 63 iterations in 1.260 us)
+      samples:   3 x 50 iterations (warm-up: 64 iterations in 1.280 us)
       outliers:  none
       change:    [+0.000% +0.000% +0.000%] (95% CI) No change in performance detected.
     new a
       time:      [1.000 ns 1.000 ns 1.000 ns] (mean, 95% CI)
       median:    1.000 ns   stddev: 0.000 ns   MADN: 0.000 ns
       range:     [1.000 ns 1.000 ns]   p90: 1.000 ns   p99: 1.000 ns
-      samples:   3 x 1000 iterations (warm-up: 1023 iterations in 1.023 us)
+      samples:   3 x 1000 iterations (warm-up: 1024 iterations in 1.024 us)
       outliers:  none
       change:    not in the baseline
     |}]

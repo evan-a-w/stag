@@ -128,12 +128,13 @@ let%expect_test "a routine of constant time" =
        (fun () ->
          Clock.Fake.advance clock (ns 10);
          Ok ()));
-  (* Warm-up: batches of 1, 2, ..., 64 iterations, 127 in all, reach 1us at
-     1270ns. Samples should take 10us / 5 = 2us, which is 200 iterations. *)
+  (* Warm-up: a cold iteration, then batches of 1, 2, ..., 64 iterations, 128 in
+     all, reach 1us at 1280ns. Samples should take 10us / 5 = 2us, which is 200
+     iterations. *)
   [%expect
     {|
     (Ok
-     ((warm_up_iterations 127) (warm_up_time 1.27us)
+     ((warm_up_iterations 128) (warm_up_time 1.28us)
       (plan ((iterations 200) (samples 5) (expected_time 10us)))
       (samples
        (((iterations 200) (time 2us) (alloc ()))
@@ -157,14 +158,14 @@ let%expect_test "a routine of varying time" =
   [%expect
     {|
     (Ok
-     ((warm_up_iterations 63) (warm_up_time 1.26us)
+     ((warm_up_iterations 64) (warm_up_time 1.27us)
       (plan ((iterations 100) (samples 5) (expected_time 10us)))
       (samples
-       (((iterations 100) (time 1.99us) (alloc ()))
-        ((iterations 100) (time 2us) (alloc ()))
+       (((iterations 100) (time 2us) (alloc ()))
         ((iterations 100) (time 2.01us) (alloc ()))
         ((iterations 100) (time 1.99us) (alloc ()))
-        ((iterations 100) (time 2us) (alloc ()))))))
+        ((iterations 100) (time 2us) (alloc ()))
+        ((iterations 100) (time 2.01us) (alloc ()))))))
     |}]
 ;;
 
@@ -181,7 +182,7 @@ let%expect_test "slow iterations take fewer samples" =
   [%expect
     {|
     (Ok
-     ((warm_up_iterations 1) (warm_up_time 3us)
+     ((warm_up_iterations 2) (warm_up_time 6us)
       (plan ((iterations 1) (samples 3) (expected_time 9us)))
       (samples
        (((iterations 1) (time 3us) (alloc ()))
@@ -202,7 +203,7 @@ let%expect_test "the clock's ticks" =
   [%expect
     {|
     (Ok
-     ((warm_up_iterations 15) (warm_up_time 1.504us)
+     ((warm_up_iterations 16) (warm_up_time 1.605us)
       (plan ((iterations 20) (samples 5) (expected_time 10us)))
       (samples
        (((iterations 20) (time 2.001us) (alloc ()))
@@ -229,8 +230,8 @@ let%expect_test "a routine faster than the clock" =
     {|
     (Error
      ("the clock did not move while timing a batch of iterations, so it cannot time them"
-      (iterations 65536)))
-    (calls 131071)
+      (iterations 32768)))
+    (calls 65536)
     |}]
 ;;
 
@@ -265,13 +266,13 @@ let%expect_test "batched routines make their inputs outside of the timing" =
   [%expect
     {|
     (Ok
-     ((warm_up_iterations 15) (warm_up_time 150ns)
+     ((warm_up_iterations 16) (warm_up_time 160ns)
       (plan ((iterations 100) (samples 3) (expected_time 303us)))
       (samples
        (((iterations 100) (time 1us) (alloc ()))
         ((iterations 100) (time 1us) (alloc ()))
         ((iterations 100) (time 1us) (alloc ()))))))
-    ((inputs 315) (used_in_order true))
+    ((inputs 316) (used_in_order true))
     |}]
 ;;
 
@@ -318,7 +319,7 @@ let%expect_test "errors stop the run" =
   print_s [%message (calls : int ref)];
   [%expect {|
     (Error (failed (call 3)))
-    (calls 1)
+    (calls 2)
     |}]
 ;;
 
@@ -386,4 +387,30 @@ let%expect_test "Alloc.read" =
             | Stag _ -> false)
            : bool)];
   [%expect {| ((length 1000) (at_least_3000_minor_words true)) |}]
+;;
+
+let%expect_test "a slow first iteration does not set the cost of the rest" =
+  let clock = Clock.Fake.create () in
+  let first = ref true in
+  print_run
+    clock
+    (Plain
+       (fun () ->
+         Clock.Fake.advance
+           clock
+           (if !first then Time_ns.Span.second else ns 10);
+         first := false;
+         Ok ()));
+  [%expect
+    {|
+    (Ok
+     ((warm_up_iterations 2) (warm_up_time 1.00000001s)
+      (plan ((iterations 200) (samples 5) (expected_time 10us)))
+      (samples
+       (((iterations 200) (time 2us) (alloc ()))
+        ((iterations 200) (time 2us) (alloc ()))
+        ((iterations 200) (time 2us) (alloc ()))
+        ((iterations 200) (time 2us) (alloc ()))
+        ((iterations 200) (time 2us) (alloc ()))))))
+    |}]
 ;;

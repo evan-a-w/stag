@@ -27,13 +27,13 @@ is discarded.
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   5 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   5 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
   fib/3
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   5 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   5 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
 
 Allocation is measured with the GC's counters (numbers left out here).
@@ -47,7 +47,7 @@ Machine readable formats.
   (((result
      ((name fib/1)
       (measurement
-       ((warm_up_iterations 1023) (warm_up_time 1us)
+       ((warm_up_iterations 512) (warm_up_time 1us)
         (plan ((iterations 1000) (samples 3) (expected_time 3us)))
         (samples
          (((iterations 1000) (time 100ns) (alloc ()))
@@ -99,18 +99,18 @@ Baselines are saved in _stag/bench, and compared with.
   before.sexp
   $ stag bench -warm-up 1us -time 1us -fake-clock 200ns fib.stag -samples 5 -no-alloc -baseline before -filter fib/3
   fib/3
-    time:      [2.597 ns 2.597 ns 2.597 ns] (mean, 95% CI)
-    median:    2.597 ns   stddev: 0.000 ns   MADN: 0.000 ns
-    range:     [2.597 ns 2.597 ns]   p90: 2.597 ns   p99: 2.597 ns
-    samples:   5 x 77 iterations (warm-up: 31 iterations in 1.000 us)
+    time:      [5.000 ns 5.000 ns 5.000 ns] (mean, 95% CI)
+    median:    5.000 ns   stddev: 0.000 ns   MADN: 0.000 ns
+    range:     [5.000 ns 5.000 ns]   p90: 5.000 ns   p99: 5.000 ns
+    samples:   5 x 40 iterations (warm-up: 16 iterations in 1.000 us)
     outliers:  none
-    change:    [+2497.403% +2497.403% +2497.403%] (95% CI) Performance has regressed.
+    change:    [+4900.000% +4900.000% +4900.000%] (95% CI) Performance has regressed.
   $ bench fib.stag -samples 5 -no-alloc -baseline before -filter fib/3
   fib/3
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   5 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   5 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
     change:    [+0.000% +0.000% +0.000%] (95% CI) No change in performance detected.
   $ bench fib.stag -samples 3 -no-alloc -filter fib/1 -baseline missing
@@ -119,7 +119,7 @@ Baselines are saved in _stag/bench, and compared with.
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   3 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   3 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
   $ bench fib.stag -save-baseline ../x
   Error parsing command line:
@@ -160,7 +160,7 @@ Benchmarks not in the baseline are noted.
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   3 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   3 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
     change:    not in the baseline
 
@@ -200,7 +200,7 @@ iterations, and fails the benchmark.
 
   $ stag bench -warm-up 1s -time 1s -fake-clock 0ns fib.stag -samples 3 -no-alloc -filter fib/1
   Error: Benchmark fib/1 failed: ("the clock did not move while timing a batch of iterations, so it cannot time them"
-   (iterations 65536))
+   (iterations 32768))
   [1]
 
 Benchmarks are not limited by -fuel, which applies to evaluating the program.
@@ -237,7 +237,7 @@ A failing benchmark is reported, and the others still run.
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   5 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   5 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
   [1]
 
@@ -268,7 +268,7 @@ before their arguments are evaluated, so the arguments of the others are not.
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   1 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   1 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
 
 Errors in benchmarks are type errors of the program.
@@ -297,17 +297,17 @@ program.
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   3 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   3 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
   typecheck
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   3 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   3 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
   eval
     time:      [1.600 ns 1.600 ns 1.600 ns] (mean, 95% CI)
     median:    1.600 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [1.600 ns 1.600 ns]   p90: 1.600 ns   p99: 1.600 ns
-    samples:   3 x 500 iterations (warm-up: 511 iterations in 1.300 us)
+    samples:   3 x 500 iterations (warm-up: 256 iterations in 1.000 us)
     outliers:  none

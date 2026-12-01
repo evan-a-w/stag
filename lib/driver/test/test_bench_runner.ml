@@ -257,7 +257,7 @@ let%bench "after" n in [1; 2] = n
       time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
       median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
       range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-      samples:   5 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+      samples:   5 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
       outliers:  none
     |}]
 ;;
