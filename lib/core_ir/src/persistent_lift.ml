@@ -36,6 +36,10 @@ type t =
   ; temp_roots : Stag_runtime_eval.Root_table.Id.t Queue.t
   ; static_visited : Static_id.t Static_visit_key.Table.t
   ; dyn_nodes : (Global_id.t * Fn_id.t) Static_visit_key.Table.t
+  ; ptr_blocks : (Type.ty * int) Nativeint.Table.t
+  (** The type of the [ptr]s to the start of each heap block a persisted one
+      points to, with the pointee's size, so a pointer into one is lifted into
+      the lifted block. *)
   ; mutable next_dyn_node_id : int
   }
 
@@ -46,6 +50,7 @@ let create ~eval_lower ~state =
   ; temp_roots = Queue.create ()
   ; static_visited = Static_visit_key.Table.create ()
   ; dyn_nodes = Static_visit_key.Table.create ()
+  ; ptr_blocks = Nativeint.Table.create ()
   ; next_dyn_node_id = 0
   }
 ;;
@@ -294,6 +299,24 @@ let collect_reachable_fns
             let%bind elem_layout =
               Type_layout_util.layout_of_ty rt_types elem_ty
             in
+            (* Of the types a pointer to the start of a block is seen at, the
+               largest is the block's: the others point to its first field. *)
+            let size =
+              Layout.scalar_bytes elem_layout
+              + (8 * Layout.ptr_words elem_layout)
+            in
+            if String.equal name Runtime_types.ptr_name
+               && Addr.equal
+                    (Rt.heap_block_start (Runtime_state.rt state) addr)
+                    addr
+            then
+              Hashtbl.update
+                t.ptr_blocks
+                (Type_layout_util.addr_to_nativeint addr)
+                ~f:(function
+                | Some (_, recorded) as existing when recorded >= size ->
+                  Option.value_exn existing
+                | Some _ | None -> ty, size);
             walk_value
               ~ty:elem_ty
               ~layout:elem_layout
@@ -1470,6 +1493,25 @@ let lower_persistent_global
           Prog_ctx.define_fn prog (Builder.finalize nb ~entry:entry_bb);
           ensure_fn
       in
+      let enclosing_ptr_block ~ty ~addr =
+        match Type_layout_util.expand_ty rt_types ty with
+        | TCon (name, _) as ty when String.equal name Runtime_types.ptr_name ->
+          let start = Rt.heap_block_start (Runtime_state.rt state) addr in
+          if Addr.is_null start
+          then None
+          else (
+            let start = Type_layout_util.addr_to_nativeint start in
+            match Hashtbl.find t.ptr_blocks start with
+            | Some (block_ty, _)
+              when not
+                     (Addr.equal (Type_layout_util.addr_of_nativeint start) addr
+                      && Mono_type.Key.equal
+                           (Mono_type.Subst.key_of_concrete_ty block_ty)
+                           (Mono_type.Subst.key_of_concrete_ty ty)) ->
+              Some (start, block_ty)
+            | Some _ | None -> None)
+        | _ -> None
+      in
       let rec emit_dyn_ptr_val b ~ty ~layout ~src_s ~src_p : Vreg.t Or_error.t =
         let addr = Memory.load_addr src_p in
         if Addr.is_non_pointer addr
@@ -1497,17 +1539,45 @@ let lower_persistent_global
           let%map sid = emit_static_ptr_val ~ty ~addr in
           Builder.emit_val b (Ptr Gc) (Static_addr sid))
         else (
-          (* By type too, as [static_visited]. *)
-          let node_key =
-            ( Type_layout_util.addr_to_nativeint addr
-            , Mono_type.Subst.key_of_concrete_ty
-                (Type_layout_util.expand_ty rt_types ty) )
-          in
-          let%map ensure_fn = ensure_dyn_node ~ty ~addr ~node_key in
-          Builder.emit_val
-            b
-            (Ptr Gc)
-            (Direct_call { callee = ensure_fn; args = [] }))
+          match enclosing_ptr_block ~ty ~addr with
+          | Some (start, block_ty) ->
+            let node_key =
+              ( start
+              , Mono_type.Subst.key_of_concrete_ty
+                  (Type_layout_util.expand_ty rt_types block_ty) )
+            in
+            let%map ensure_fn =
+              ensure_dyn_node
+                ~ty:block_ty
+                ~addr:(Type_layout_util.addr_of_nativeint start)
+                ~node_key
+            in
+            let block =
+              Builder.emit_val
+                b
+                (Ptr Gc)
+                (Direct_call { callee = ensure_fn; args = [] })
+            in
+            Builder.ptr_add_const
+              b
+              Gc
+              block
+              (Nativeint.to_int_exn
+                 (Nativeint.( - )
+                    (Type_layout_util.addr_to_nativeint addr)
+                    start))
+          | None ->
+            (* By type too, as [static_visited]. *)
+            let node_key =
+              ( Type_layout_util.addr_to_nativeint addr
+              , Mono_type.Subst.key_of_concrete_ty
+                  (Type_layout_util.expand_ty rt_types ty) )
+            in
+            let%map ensure_fn = ensure_dyn_node ~ty ~addr ~node_key in
+            Builder.emit_val
+              b
+              (Ptr Gc)
+              (Direct_call { callee = ensure_fn; args = [] }))
       and ensure_dyn_node ~ty ~addr ~node_key : Fn_id.t Or_error.t =
         match Hashtbl.find t.dyn_nodes node_key with
         | Some (_g_node, ensure_fn) -> Ok ensure_fn

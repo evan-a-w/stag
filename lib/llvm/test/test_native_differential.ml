@@ -2696,3 +2696,35 @@ let _ =
       (stderr "")))
     |}]
 ;;
+
+let%expect_test "native parity: persistent interior pointers alias their block" =
+  let source =
+    {|
+type r = { a : int; b : int }
+let p_p = Ptr.make { a = 1; b = 2 }
+let p_q = &p_p.*.b
+let p_z = &p_p.*.a
+
+let%expect_test "interior" =
+  p_q.* <- 50;
+  p_z.* <- 10;
+  print_int p_p.*.b;
+  print_string " ";
+  print_int p_p.*.a;
+  print_string " ";
+  print_int p_q.*;
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "50 10 50\n") (stderr ""))))
+    |}]
+;;
