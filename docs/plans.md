@@ -428,6 +428,23 @@ remains:
 - **Untested in stag-build:** `(runtime_codegen)` together with
   `(compile_time_c_calls)` (the embedded description carries it), and with a
   stdlib-checkout prelude.
+- **Captures:** code capturing a polymorphic local (`Generic_fn`,
+  `Generic_value`), a persistent value or a cell is rejected at compile time;
+  supporting them means re-instantiating them (and their own captures) in the
+  session.
+- **Per-call overhead:** about 0.55 ms per `run` even when the module is
+  reused (3000 runs: 1.75 s). The static-ref map is now built once per
+  session; still to do: pass the program and lib only at init rather than
+  copying them each call, and key the cache without decoding and
+  re-serialising the expression.
+- **Docs:** note that a capture/code cycle leaks, that the binary re-runs the
+  program's compile-time code (including allowed compile-time C calls) on its
+  first `run`, and that `-runtime-codegen` loses internal-linkage
+  optimisations.
+- **Tests still wanted:** a GC-stress run (allocating heavily, capturing many
+  pointers), a module reusing functions/globals first lowered by an earlier
+  module, `-runtime stag` on the capture cases, and the digest-mismatch error
+  (no deterministic trigger found yet).
 - **Engine A, an embedded interpreter** (Runtime_eval linked into the binary),
   to run code once without compiling it, and compile only hot code. Findings:
   - Runtime_eval already evaluates over the C runtime's memory, so values can
