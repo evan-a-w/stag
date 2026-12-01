@@ -40,3 +40,25 @@ let create ~mut_ (ty : Syntax.Type_expr.t) =
   ; mode = Located.create ~loc (Syntax.Mode_expr.Atoms (atoms @ defaults))
   }
 ;;
+
+let atom t ~f =
+  match t.mode.txt with
+  | Atoms atoms -> List.find_map_exn atoms ~f
+  | Var _ | Var_at _ -> assert false
+;;
+
+let stage t : Mode.Stage.t =
+  atom t ~f:(function
+    | Const -> Some Mode.Stage.Const
+    | Portable -> Some Mode.Stage.Portable
+    | Nonportable -> Some Mode.Stage.Nonportable
+    | _ -> None)
+;;
+
+let provenance t : Mode.Provenance.t =
+  atom t ~f:(function
+    | Static -> Some Mode.Provenance.Static
+    | Gc -> Some Mode.Provenance.Gc
+    | External -> Some Mode.Provenance.External
+    | _ -> None)
+;;

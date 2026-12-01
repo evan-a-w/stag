@@ -11,3 +11,5 @@ type t =
   }
 
 val create : mut_:bool -> Syntax.Type_expr.t -> t
+val stage : t -> Mode.Stage.t
+val provenance : t -> Mode.Provenance.t

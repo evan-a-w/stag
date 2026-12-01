@@ -19,9 +19,9 @@ let y = M.show M.x
   [%expect
     {|
     module M : sig
-      type t = int
-      val x : int
-      val show : int -> int
+      type t
+      val x : t
+      val show : t -> int
     end
     val y : int
     |}]
@@ -237,12 +237,12 @@ let c = M.show { M.f = M.make 2 }.f
   [%expect
     {|
     module M : sig
-      type t = int
+      type t
       type v = list[int]
       type r = { f : int }
       type c = C of int
-      val make : 'a -> 'a
-      val show : 'a -> 'a
+      val make : int -> t
+      val show : t -> int
       val id : 'a -> 'a
     end
     val a : list[M.t]
@@ -445,5 +445,40 @@ end
          ("the values n holds are read at the signature's mode" t.stag:7:2-29)))
        (upper_because (("the signature gives n mode const" t.stag:7:24-29)))))
      @ t.stag:7:2-29)
+    |}]
+;;
+
+let%expect_test "the signature output shows a sealed module as seen from \
+                 outside"
+  =
+  check
+    {|
+module M : sig
+  type t
+  type u = A | B
+  val k : string @@ const
+  val p : string -> string @@ portable
+  val mut m : int
+  val x : t
+end = struct
+  type t = string
+  type u = A | B
+  let k = "k"
+  let p s = s
+  let mut m = 0
+  let x = "x"
+  let hidden = 1
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      type t
+      type u = A | B
+      val k : string
+      val p : string -> string
+      val m : int
+      val x : t
+    end
     |}]
 ;;

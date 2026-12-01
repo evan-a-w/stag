@@ -3849,8 +3849,58 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
   prelude
 ;;
 
+(* The items of the sealed module [sealed], of [signature], as [outside] sees
+   them. *)
+let sealed_signature t (program_env : Program_env.t) outside sealed ~signature =
+  let items, _ = signature in
+  let declared type_name =
+    List.exists (Module_scope.declarations sealed) ~f:(fun toplevel ->
+      match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+      | Type decl -> String.equal decl.name.txt type_name
+      | _ -> false)
+  in
+  List.filter_map
+    items
+    ~f:(fun (item : Syntax.Module_type.Item.t) : Signature.Item.t option ->
+      match item.txt with
+      | Val { name; mut_; ty } ->
+        let sig_val = Sig_val.create ~mut_ ty in
+        (match
+           Type_env.elaborate_viewed
+             ~signature
+             program_env.type_env
+             sealed
+             (Type_env.Annotation_vars.create program_env.type_env ~rank:1)
+             sig_val.ty
+             ~viewpoint:outside
+         with
+         | Ok (scheme, _) ->
+           Scheme.generalize t ~rank:0 [ scheme ];
+           Some
+             (Value
+                { name = name.txt
+                ; scheme
+                ; stage = Sig_val.stage sig_val
+                ; provenance = Sig_val.provenance sig_val
+                })
+         | Error _ -> None)
+      | Type sig_decl when not (declared sig_decl.name.txt) -> None
+      | Type sig_decl ->
+        (match
+           Type_env.check
+             program_env.type_env
+             (Module_scope.canonical_name sealed sig_decl.name.txt)
+         with
+         | Ok decl ->
+           (match sig_decl.kind with
+            | Abstract -> Some (Type { decl with kind = Abstract })
+            | _ -> Some (Type decl))
+         | Error _ -> None)
+      | Exception _ | Module _ | Module_type _ | Include _ -> None)
+;;
+
 (* Without [complete], what did not check is left out. *)
-let rec signature (program_env : Program_env.t) module_ ~complete =
+let rec signature t (program_env : Program_env.t) module_ ~complete =
   let canonical_name = Module_scope.canonical_name module_ in
   let missing what sexp =
     if complete
@@ -3912,14 +3962,25 @@ let rec signature (program_env : Program_env.t) module_ ~complete =
          | Error error when Typecheck_error.is_already_reported error -> None
          | Error error ->
            missing "exception" [%sexp (error : Typecheck_error.t)])
+      | Sealed_module ({ txt = name; loc = _ }, _, _) ->
+        let sealed = Module_scope.enter module_ name in
+        Some
+          (Module
+             { name
+             ; items =
+                 (match Module_scope.sealed_items sealed with
+                  | None -> signature t program_env sealed ~complete
+                  | Some signature ->
+                    sealed_signature t program_env module_ sealed ~signature)
+             })
       | Module ({ txt = name; loc = _ }, _)
-      | Sealed_module ({ txt = name; loc = _ }, _, _)
       | Module_splice ({ txt = name; loc = _ }, _, _) ->
         Some
           (Module
              { name
              ; items =
                  signature
+                   t
                    program_env
                    (Module_scope.enter module_ name)
                    ~complete
@@ -4007,7 +4068,7 @@ let prelude_signature ({ fresh; stamps; interpreter; _ } as t) =
   let prelude, (_ : Module_scope.t) = prelude_and_root t program_env in
   let (_ : _ list) = check_declarations fresh program_env prelude in
   match Program_env.errors program_env with
-  | [] -> signature program_env prelude ~complete:true
+  | [] -> signature t.fresh program_env prelude ~complete:true
   | error :: _ -> invalid_prelude error
 ;;
 
@@ -4063,7 +4124,7 @@ let check_module t (program_env : Program_env.t) module_
   in
   let checked =
     { Checked.signature =
-        signature program_env module_ ~complete:(List.is_empty errors)
+        signature t program_env module_ ~complete:(List.is_empty errors)
     ; program
     ; expansions = expansions module_
     ; references = Type_env.references program_env.type_env
