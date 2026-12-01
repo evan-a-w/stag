@@ -384,6 +384,13 @@ void stag_code_erase(void *code_handle,
                      const char *loc,
                      void *dst_s, void **dst_p);
 
+/* Compiles the erased code [expr_s, expr_p] run at [site] of [program] (a
+   [Stag_jit.Program_source.t] sexp) with the stag_jit_runner library [lib]
+   (or $STAG_JIT_LIB), and returns its entry,
+   void (*)(void *dst_s, void *dst_p). */
+void *stag_jit_run(const char *program, const char *lib, int64_t site,
+                   void *expr_s, void *expr_p);
+
 /* =========================================================================
  * Integer Primitives (64-bit signed, trap-free)
  * ========================================================================= */

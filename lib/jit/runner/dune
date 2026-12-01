@@ -11,3 +11,8 @@
   (names stag_jit_runner)
   (flags
    (:standard -std=c11 -Wall -Wextra -Werror -O2))))
+
+(install
+ (section lib)
+ (package stag)
+ (files stag_jit_runner.so))

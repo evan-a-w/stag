@@ -13,6 +13,7 @@
   stag_llvm
   stag_runtime_archive
   stag_build
+  stag_jit
   core
   core_unix
   core_unix.command_unix

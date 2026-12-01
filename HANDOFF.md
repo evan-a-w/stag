@@ -1,10 +1,10 @@
 # Handoff: `Stag.Code.run` in compiled binaries, engine B (clang + dlopen)
 
-Branch `plans-code-run`. Earlier commits: `run` works in Treewalk and
-Runtime_eval; compiling it errs. Everything below is **uncommitted**. The last
-`dune build` (default target, including `lib/jit/runner/stag_jit_runner.so`)
-passed. `dune build @runtest` has **not** been run, ocamlformat has **not** been
-run, and **no** tests were written. Engine A's findings stay in
+
+Branch `plans-code-run`. **First milestone done and committed**: `stag compile
+-runtime-codegen` works for closed `run` code calling host toplevels and
+reading/writing host mutable globals (`lib/llvm/test/runtime_codegen.t`; the
+full `dune build @runtest` passes). Engine A's findings stay in
 `docs/plans.md` §4. The docs (README, syntax.md, semantics, plans.md) are not
 updated yet.
 
@@ -88,83 +88,40 @@ updated yet.
     reads memory. macOS two-level namespaces mean no interposition; that is
     probably fine but untested.
 
-## Uncommitted changes, by piece
+## Pieces (all committed)
 
-All of this builds (last `dune build` was clean); none of it is tested.
+- Everything listed under "Design chosen".
+- `c_runtime/stag_jit.c`: `stag_jit_run` (dlopen of `$STAG_JIT_LIB` or the
+  embedded `lib` path, `RTLD_NOW | RTLD_GLOBAL`; fatal error on failure). Its
+  own archive member, declared in `stag_rt.h`. The `-runtime stag` archive
+  (`Compiled_binary.Runtime`) does **not** define it; untested there.
+- `Stag_jit.Jit_lib.find`: `$STAG_JIT_LIB`, else
+  `realpath(exe)/../../lib/jit/runner/stag_jit_runner.so` (build tree), else
+  `<bin>/../lib/stag/stag_jit_runner.so` (install stanza in
+  `lib/jit/runner/dune`).
+- `stag compile -runtime-codegen` (bin/stag/main.ml); rejected with
+  `-c`/`--freestanding`.
+- `Type_env.ensure_expr_types` ensures `Stag.Expr.t` (and what it reaches)
+  where the program uses the `Run` intrinsic: lowering `Run` needs its layout,
+  and nothing else in a program that only `run`s declares it.
 
-- `lib/eval/src/run_code.ml{,i}` (new): `Typed | Syntax`. The `set_check_code`
-  hook now takes `Run_code.t` (`interpreter_intf.ml`, `interpreter.mli`,
-  `runtime_eval.ml`, `typecheck.ml` `check_run_code`, both `import.ml`s).
-  `Runtime_eval.check_run_code` was added.
-- `syntax_decode.ml{,i}`: `?decl_ref` reader.
-- `lib/core_ir/src`:
-  - `runtime_codegen.ml{,i}` (new).
-  - `runtime_fn` gains `Jit_run`.
-  - `lower_ctx` gains `runtime_codegen` and `run_sites`.
-  - `static_lift` gains `expr_layout` and `decl_refs`.
-  - `lower.ml`: `collect_reachable_new ~visited` returns only new fns/globals;
-    passes 1–3 moved into `lower_reachable`; there is a `Lowered.t` record;
-    `lower_program` gets `?runtime_codegen ?keep ()` and returns `Lowered.t`;
-    `of_lower ?runtime_codegen`; new `module Jit` (`create`, `program`,
-    `run_site_ty`, `decl_refs`, `add`).
-  - `lower.mli` exposes these.
-- `lib/llvm/src`:
-  - `linking.ml{,i}` (new): `Program | Exported_program | Jit_module`,
-    `entry_symbol`, `digest_symbol`, `program_digest`, `static_symbol`.
-  - `emit.ml`/`emit_intf.ml`/`emit.mli`: `?linking`.
-  - `ir_builder_intf`/`text_builder`: `Extern_decl`.
-  - `compile.ml{,i}`: `?runtime_codegen` on `emit_llvm_ir`, `ir_to_exe` and
-    `compile_to_exe`; new `compile_jit_module`.
-  - `stag_llvm.ml{,i}` export `Linking`.
-- `lib/jit/src` (new library `stag_jit`): `program_source`, `session`,
-  `stag_jit_stubs.c` (`dlsym_default`, `dlopen`, `read_cstring`).
-- `lib/jit/runner` (new): the shared object described above.
+## Left to do
 
-## Left to do, in order (first milestone)
-
-1. **`c_runtime/stag_jit.c`**: add it to `c_runtime/dune` names. It is a
-   separate archive member, so only `run`-using binaries pull in `dlopen`.
-   - Define `void *stag_jit_run(const char *program, const char *lib,
-     int64_t site, void *expr_s, void *expr_p)`.
-   - On first use, `dlopen(getenv("STAG_JIT_LIB") ?: lib, RTLD_NOW |
-     RTLD_GLOBAL)`, `dlsym` both runner functions, and call `init`.
-   - On error, `stag_rt_fatal("Stag.Code.run: %s")`.
-   - Check that `Runtime_fn.Jit_run`'s signature in `runtime_fn.ml`
-     (`[Ptr Raw; Ptr Raw; I64; Ptr Raw; Ptr Raw] -> Ptr Raw`) matches and
-     that emit declares it.
-   - Also check `stag_rt.h`.
-2. **Locate the runner `.so` (`Stag_jit.Jit_lib.find`).** Order:
-   - `STAG_JIT_LIB`;
-   - `realpath(Sys.executable_name)/../../lib/jit/runner/stag_jit_runner.so`
-     (build tree);
-   - `<bin>/../lib/stag/stag_jit_runner.so` (install; add an install stanza).
-
-   bin/stag's dune needs a dep on the `.so`.
-3. **`stag compile -runtime-codegen`** (bin/stag/main.ml, `compile_command`):
-   - Build `Program_source.create ?prelude files`. For the prelude, use
-     `Prelude_choice.Checkout` → `Stdlib_checkout.sources`, else None.
-   - Pass `~runtime_codegen:{program = to_string; lib}` to `of_lower`, and
-     `~runtime_codegen:true` to `compile_to_exe`.
-   - Reject the flag together with `-c`/`--freestanding`.
-4. **First-milestone test** (a closed `run` returning an int that calls a
-   toplevel): cram test in `lib/llvm/test` (see `compile.t`) for the opt-in
-   error and a compiled run. clang is already needed there. Debug the digest
-   match first: if it differs, diff the two `Printer` outputs (the re-check
-   must mirror `Pipeline.check`: parse_recovering vs parse, warnings).
-5. Update the old-message expectations (test_corpus, compile.t). Run
-   ocamlformat, then `nix develop -c timeout 2400 dune build @runtest`.
-   Commit "😊".
-6. Then:
-   - un-skip `code_run.stag` in `test_native_differential.ml:167` (needs
-     captures if that file uses them; check);
-   - captures (entry arguments);
-   - `(runtime_codegen)` stanza field: `Stanza` field, plus the
-     `Program_source` module-group + harness + `compile_time_c_calls`
-     variants, threaded through `Compiled_binary.lower`;
-   - docs (README stanza field; syntax.md "Running code": clang needed at run
-     time, `STAG_JIT_LIB`, code is never freed, about 100 ms per run);
-   - trim plans.md §4 to engine A + ORC;
-   - consider caching modules per code value.
+- macOS: untested (two-level namespaces vs the runner's own copy of the C
+  runtime; `-undefined dynamic_lookup`). The cram test is not Linux-gated.
+- un-skip `code_run.stag` in `test_native_differential.ml:167` (it uses
+  captures, eg. `add_to`/`twice`, so needs captures first).
+- captures (entry arguments).
+- `(runtime_codegen)` stanza field for stag-build: `Stanza` field, plus the
+  `Program_source` module-group + harness + `compile_time_c_calls` variants,
+  threaded through `Compiled_binary.lower`. bin/stag-build needs the runner
+  `.so` dependency.
+- `-runtime stag` archive: add `stag_jit_run` or reject the combination.
+- docs (README stanza field; syntax.md "Running code": clang needed at run
+  time, `STAG_JIT_LIB`, code is never freed, about 100 ms per run);
+- trim plans.md §4 to engine A + ORC;
+- caching modules per code value (each `run` currently compiles a fresh
+  module).
 
 ## Review focus (when done)
 
