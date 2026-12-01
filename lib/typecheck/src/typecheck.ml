@@ -4175,6 +4175,65 @@ let module_type_item scope ~(loc : Loc.t) ~name items : Signature.Item.t =
   Module_type { name; lines = String.split_lines printed }
 ;;
 
+(* [decl], the declaration of a type the signature item [sig_decl] declares
+   manifest, with the member types [sig_decl] writes, as [outside] sees them,
+   rather than the module's. *)
+let sig_viewed_decl
+  (program_env : Program_env.t)
+  ~sealed
+  ~outside
+  (sig_decl : Syntax.Type_decl.t)
+  (decl : Signature.Type_decl.t)
+  =
+  let env = program_env.type_env in
+  let vars = Type_env.Annotation_vars.create env ~rank:1 in
+  let rec bare (ty : Syntax.Type_expr.t) =
+    match ty.txt with
+    | Mut ty | Immut ty | Modality (ty, _) -> bare ty
+    | _ -> ty
+  in
+  let elaborate ty =
+    Type_env.elaborate_viewed env sealed vars (bare ty) ~viewpoint:outside
+    |> Result.map ~f:fst
+  in
+  let kind : (Signature.Type_decl.Kind.t, _) Result.t =
+    match List.zip sig_decl.params decl.params with
+    | Unequal_lengths -> Error Typecheck_error.already_reported
+    | Ok params ->
+      List.iter params ~f:(fun (param, arg) ->
+        let name = Syntax.Type_decl.Param.name param.txt in
+        match arg with
+        | ATy ty -> Type_env.Annotation_vars.bind vars name (Ty ty)
+        | ARow row -> Type_env.Annotation_vars.bind vars name (Row row)
+        | AMode (Var mode) ->
+          Type_env.Annotation_vars.bind vars name (Mode mode)
+        | AMode (Fixed _) -> ());
+      (match sig_decl.kind, decl.kind with
+       | Alias body, Alias _ ->
+         Result.map (elaborate body) ~f:(fun body ->
+           Signature.Type_decl.Kind.Alias body)
+       | Variant written, Variant constructors
+         when List.length written = List.length constructors ->
+         List.map2_exn written constructors ~f:(fun (_, tys) constructor ->
+           let%map.Result args = List.map tys ~f:elaborate |> Result.all in
+           { constructor with Signature.Constructor.args })
+         |> Result.all
+         |> Result.map ~f:(fun constructors ->
+           Signature.Type_decl.Kind.Variant constructors)
+       | Record written, Record fields
+         when List.length written = List.length fields ->
+         List.map2_exn written fields ~f:(fun (_, ty) field ->
+           let%map.Result ty = elaborate ty in
+           { field with Signature.Field.ty })
+         |> Result.all
+         |> Result.map ~f:(fun fields -> Signature.Type_decl.Kind.Record fields)
+       | _ -> Error Typecheck_error.already_reported)
+  in
+  match kind with
+  | Ok kind -> { decl with kind }
+  | Error _ -> decl
+;;
+
 (* [exceptions_in]: the module holding [sealed]'s exceptions, when [sealed] is a
    sealed alias. *)
 let rec sealed_signature
@@ -4232,7 +4291,10 @@ let rec sealed_signature
             | _ when Module_scope.abstract_in_seal outside canonical ->
               Some
                 (Type { decl with kind = Alias (TCon (canonical, decl.params)) })
-            | _ -> Some (Type decl))
+            | _ ->
+              Some
+                (Type
+                   (sig_viewed_decl program_env ~sealed ~outside sig_decl decl)))
          | Error _ -> None)
       | Exception (name, tys) ->
         let canonical =

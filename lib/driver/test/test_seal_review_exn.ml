@@ -29,7 +29,7 @@ let same (e : exn) = match e with
     module M : sig
       type t = int
       val x : int
-      exception E of int
+      exception E of t
     end
     module N : sig
       type t
@@ -38,7 +38,7 @@ let same (e : exn) = match e with
     end
     val raise_n : unit -> 'a
     val caught : exn -> option[N.t]
-    val same : exn -> option[int]
+    val same : exn -> option[M.t]
     |}];
   Source_helpers.check (source ^ {|
 let forged (y : int) = raise (N.E y)
@@ -69,7 +69,7 @@ let%expect_test "caught" =
       module M : sig
         type t = int
         val x : int
-        exception E of int
+        exception E of t
       end
       module N : sig
         type t
@@ -78,7 +78,7 @@ let%expect_test "caught" =
       end
       val raise_n : unit -> 'a
       val caught : exn -> option[N.t]
-      val same : exn -> option[int]
+      val same : exn -> option[M.t]
     end
     --- output ---
     ((name (caught @ a.stag:20:16-24))

@@ -831,8 +831,8 @@ let leak (u : unit) = let g = bad in g|}
     This is local, because the function's type fixes its locality (at t.stag:4:49-52), but must be at most global, because it is made by a function used as a value (at t.stag:4:49-52)
     ----
     type f = int @ local -> box[int] @ local
-    val ok : int @ local -> box[int] @ local
-    val apply : (int @ local -> box[int] @ local) @ 'm0 -> (int @ 'm2 -> box[int] @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and local <= 'm2 and local nonportable gc <= 'm3 and gc <= 'm1
+    val ok : f
+    val apply : f @ 'm0 -> (int @ 'm2 -> box[int] @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and local <= 'm2 and local nonportable gc <= 'm3 and gc <= 'm1
     val use : int @ 'm0 -> box[int] @ 'm1 with local <= 'm0 and local nonportable gc <= 'm1
     t.stag:2:13-21 Box in ok: heap
     t.stag:3:38-50 Partial_application in apply: heap, caller's region if res is local

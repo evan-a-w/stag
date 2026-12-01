@@ -251,14 +251,14 @@ let c = M.show { M.f = M.make 2 }.f
     {|
     module M : sig
       type t
-      type v = list[int]
-      type r = { f : int }
-      type c = C of int
+      type v = list[t]
+      type r = { f : t }
+      type c = C of t
       val make : int -> t
       val show : t -> int
       val id : 'a -> 'a
     end
-    val a : list[M.t]
+    val a : M.v
     val b : int
     val c : int
     |}]
@@ -611,7 +611,7 @@ let z = Int.add M.u 1
     module M : sig
       type t
       val x : t
-      val u : int
+      val u : u
       val show : t -> int
     end
     val y : int
@@ -644,7 +644,7 @@ let y = Int.add M.x 1
     end
     type t = string
     module M : sig
-      val x : int
+      val x : A.t
     end
     val y : int
     |}]
@@ -679,8 +679,8 @@ let z : list[int] = M.box
     module M : sig
       type t = int
       type box['a] = list['a]
-      val x : int
-      val box : list[int]
+      val x : t
+      val box : box[int]
     end
     val y : int
     val z : list[int]

@@ -215,10 +215,10 @@ type point = {`x : int; `y : int}
     type point = {`x : int; `y : int}
     type with_x[{..'a}] = {`x : int; ..'a}
     type box['a] = {`contents : 'a}
-    type holder = { p : {`x : int; `y : int} }
-    val origin : {`x : int; `y : int}
-    val get : {`contents : int} -> int
-    val x_of : {`x : int; ..'a} -> int
+    type holder = { p : point }
+    val origin : point
+    val get : box[int] -> int
+    val x_of : with_x[{..'a}] -> int
     val x_of_origin : int
     val hold : holder
     module M : sig
@@ -226,7 +226,7 @@ type point = {`x : int; `y : int}
       type r = {`f : t}
       type v[{..'a}] = [`A of t | `B; ..'a]
     end
-    val m : {`f : M.t} -> {`f : M.t}
+    val m : M.r -> M.r
     ((Unification_error
       (Row_mismatch (RExtend y Present (TCon int ()) REmpty) REmpty
        (Missing_label y)))
@@ -475,8 +475,8 @@ let deref t = match t with T r -> r.`next.*
     ((Infinite_type_layout t) @ t.stag:2:5-6)
     val occurs : ({`x : ptr['a]; ..'b} as 'a) -> 'a
     type t = {`next : ptr[t]}
-    type a = {`b : [`A of ptr[a]]}
-    type b = [`A of ptr[{`b : b}]]
+    type a = {`b : b}
+    type b = [`A of ptr[a]]
     type t = T of {`next : ptr[t]}
     val deref : t -> t
     |}]

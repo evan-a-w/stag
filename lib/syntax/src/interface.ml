@@ -38,11 +38,11 @@ let module_type t ~file =
 
 let declared_name (item : Module_type.Item.t) =
   match item.txt with
-  | Val { name; _ } -> Some ("value", name.txt)
-  | Type decl -> Some ("type", decl.name.txt)
-  | Exception (name, _) -> Some ("exception", name.txt)
-  | Module (name, _) | Module_alias (name, _) -> Some ("module", name.txt)
-  | Module_type (name, _) -> Some ("module type", name.txt)
+  | Val { name; _ } -> Some (Item_namespace.Value, name.txt)
+  | Type decl -> Some (Type, decl.name.txt)
+  | Exception (name, _) -> Some (Exception, name.txt)
+  | Module (name, _) | Module_alias (name, _) -> Some (Module, name.txt)
+  | Module_type (name, _) -> Some (Module_type, name.txt)
   | Include _ -> None
 ;;
 
@@ -52,10 +52,13 @@ let print_generated ~name ~lines =
     | None -> "[%%generated"
     | Some name -> "[%%generated " ^ name
   in
-  String.concat
-    ~sep:"\n"
-    ((head
-      :: List.map lines ~f:(fun line ->
-        if String.is_empty line then line else "  " ^ line))
-     @ [ "]" ])
+  match lines with
+  | [] -> head ^ "]"
+  | lines ->
+    String.concat
+      ~sep:"\n"
+      ((head
+        :: List.map lines ~f:(fun line ->
+          if String.is_empty line then line else "  " ^ line))
+       @ [ "]" ])
 ;;

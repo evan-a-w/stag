@@ -183,7 +183,7 @@ external nothing : unit -> unit = "nothing"
     {|
     type t = int
     val all : int -> bool -> char -> unit
-    val aliased : int -> int
+    val aliased : t -> int
     val bools : bool -> bool
     val chars : char -> char
     val nothing : unit -> unit

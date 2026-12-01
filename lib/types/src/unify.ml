@@ -48,10 +48,11 @@ let on_conflict result ~error =
    would decide is never decided, nor what failed added later, so the error is
    reported once. Join edges settled by the binding are restored unsettled, and
    classes and edge lists merged apart. *)
-let link (var : (_, _) Type.Var.t) target ~failed =
+(* The watchers see [bound_to], what [target] stands for, by default itself. *)
+let link ?bound_to (var : (_, _) Type.Var.t) target ~failed =
   Mode.Layout.attempt (fun () ->
     Type.Var.set_state var (Link target);
-    Watcher.bind var.watchers target)
+    Watcher.bind var.watchers (Option.value bound_to ~default:target))
   |> Result.map_error ~f:(fun error ->
     Type.Var.set_state var (Link failed);
     error)
@@ -510,6 +511,8 @@ let rec unify_ty' state ~ty1 ~ty2 : (unit, Unification_error.t) Result.t =
   | _ -> unify_structure state ~ty1 ~ty2
 
 and unify_structure state ~ty1 ~ty2 =
+  let written1 = ty1 in
+  let written2 = ty2 in
   let ty1 = Type.canonical_ty ty1 in
   let ty2 = Type.canonical_ty ty2 in
   let same_length xs ys : (unit, Unification_error.t) Result.t =
@@ -570,7 +573,17 @@ and unify_structure state ~ty1 ~ty2 =
         ~occurs:(ATy (TVar var))
         (ATy ty)
     in
-    link var ty ~failed:Type.error
+    (* Through an abbreviation, kept for printing. *)
+    let rec abbreviation : Type.ty -> _ = function
+      | TVar { abbreviation = Some _; _ } as abbreviation -> Some abbreviation
+      | TVar { state = Link target; _ } -> abbreviation target
+      | _ -> None
+    in
+    let target =
+      abbreviation (if phys_equal ty ty2 then written2 else written1)
+      |> Option.value ~default:ty
+    in
+    link var target ~bound_to:ty ~failed:Type.error
   | _ -> Error (Type_mismatch (ty1, ty2, Structural_mismatch))
 
 (* What is to have [var]'s structure ([Sub_edge.related]) and is in [ty] is made
@@ -1060,7 +1073,7 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
       then None
       else fresh_modes_copy state.fresh ~rank:(Type.Var.rank_exn var) ty
     with
-    | None -> unify_ty ~lower:ty1 ~upper:ty2
+    | None -> unify_ty ~lower ~upper
     | Some copy ->
       let%bind.Result () = unify_ty' state ~ty1:(TVar var) ~ty2:copy in
       co ~lower:ty1 ~upper:ty2
@@ -1071,7 +1084,7 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
   | ( TVar ({ state = Unbound _; _ } as var1)
     , TVar ({ state = Unbound _; _ } as var2) )
     when join -> Ok (add_edge state.fresh var1 var2)
-  | TVar _, TVar _ -> unify_ty ~lower:ty1 ~upper:ty2
+  | TVar _, TVar _ -> unify_ty ~lower ~upper
   | TVar ({ state = Unbound _; _ } as var), _ when join -> bind_copy var ty2
   | _, TVar ({ state = Unbound _; _ } as var) when join -> bind_copy var ty1
   | TCon (name1, args1), TCon (name2, args2)
@@ -1123,7 +1136,7 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
     (match side with
      | Lower -> unify_row' state ~row1 ~row2
      | Upper -> unify_row' state ~row1:row2 ~row2:row1)
-  | _ -> unify_ty ~lower:ty1 ~upper:ty2
+  | _ -> unify_ty ~lower ~upper
 
 (* [lower <= upper], kept on both until either is bound to a structure, then
    settled as [sub_ty]. *)

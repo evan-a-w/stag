@@ -75,6 +75,7 @@ module Kind = struct
     | Duplicate_module of string
     | Unbound_module_type of Syntax.Decl_path.t
     | Invalid_constraint of string
+    | Duplicate_signature_item of Item_namespace.Name.t
     | Signature_missing of
         { kind : string
         ; name : string
@@ -621,6 +622,11 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | Unbound_module_type path ->
     sprintf "Unbound module type %s" (decl_path path)
   | Invalid_constraint message -> message
+  | Duplicate_signature_item (namespace, name) ->
+    sprintf
+      "The signature already declares the %s %s"
+      (Item_namespace.to_string namespace)
+      name
   | Signature_missing { kind; name } ->
     sprintf "The %s %s of the signature is not defined by the module" kind name
   | Signature_value_mismatch { name; got; expected; defined_at = _ } ->

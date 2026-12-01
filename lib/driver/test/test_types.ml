@@ -139,7 +139,7 @@ let bad = Succ_even Zero
   [%expect
     {|
     val tree : tree
-    type tree = Leaf | Node of list[tree]
+    type tree = Leaf | Node of forest
     type forest = list[tree]
     type list['a] = Nil | Cons of ptr['a * list['a]]
     ((No_such_constructor (type_name odd) (constructor Zero)) @ t.stag:5:20-24)
@@ -516,13 +516,13 @@ let bad : pair[int] = (1, true)
     {|
     type pair['a] = 'a * 'a
     type code[{..'a}] = <int>{..'a}
-    type int_pair = int * int
+    type int_pair = pair[int]
     type unused['a] = bool
-    type t = A of (int * int)
-    val f : int * int -> int * int
+    type t = A of int_pair
+    val f : int_pair -> int_pair
     val a : t
-    val g : <int>{x : mut?'a int; ..'b} -> <int>{x : mut?'a int; ..'b}
-    val h : bool
+    val g : code[{`x : int; ..'a}] -> code[{`x : int; ..'a}]
+    val h : unused[int]
     ((Unification_error
       (Type_mismatch (TCon int ()) (TCon bool ())
        (Base_types_not_equal int bool)))
@@ -561,7 +561,7 @@ let ok = U Nil
     ((Infinite_type_layout t) @ t.stag:2:5-6)
     type list['a] = Nil | Cons of ptr['a * list['a]]
     type t = list[u]
-    type u = U of list[u]
+    type u = U of t
     val ok : u
     |}]
 ;;

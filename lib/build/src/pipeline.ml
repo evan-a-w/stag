@@ -21,11 +21,11 @@ module Checked = struct
         Loc.is_none d.loc
         || not (Source_file.is_interface (Loc.file_name d.loc)))
     in
-    let corrections =
+    let corrections, errors =
       match t.checked with
       | Some checked when not implementation_failed ->
         Interface_file.corrections ~files checked
-      | Some _ | None -> []
+      | Some _ | None -> [], []
     in
     let stale = List.concat_map corrections ~f:(fun c -> c.stale) in
     let within (loc : Loc.t) =
@@ -34,14 +34,15 @@ module Checked = struct
         && loc.start.#offset >= block.start.#offset
         && loc.stop.#offset <= block.stop.#offset)
     in
-    if List.is_empty stale
+    if List.is_empty stale && List.is_empty errors
     then t, corrections
     else (
       let diagnostics =
         Diagnostic.sort
           (List.filter t.diagnostics ~f:(fun (d : Diagnostic.t) ->
              not (within d.loc))
-           @ List.map stale ~f:Interface_file.stale_diagnostic)
+           @ List.map stale ~f:Interface_file.stale_diagnostic
+           @ errors)
       in
       { t with driver = None; diagnostics }, corrections)
   ;;

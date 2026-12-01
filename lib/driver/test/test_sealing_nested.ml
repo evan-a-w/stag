@@ -184,7 +184,7 @@ let x = N.get (M.make 1)
     end
     module N : sig
       type t = M.t
-      val get : M.t -> int
+      val get : t -> int
     end
     val x : int
     |}]

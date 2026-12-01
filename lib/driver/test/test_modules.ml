@@ -460,7 +460,7 @@ let pair : B.trees = (A.Leaf, tree)
       type forest = Nil | Cons of box[A.tree * forest]
       type trees = A.tree * A.tree
     end
-    val pair : A.tree * A.tree
+    val pair : B.trees
     |}]
 ;;
 
@@ -487,11 +487,11 @@ let x : u = 1
     {|
     ((Infinite_type_layout A.t) @ t.stag:3:7-8)
     module A : sig
-      type t = int
+      type t = u
       type u = int
     end
-    type u = int
-    val x : int
+    type u = A.t
+    val x : u
     |}]
 ;;
 
@@ -537,7 +537,7 @@ end
       type unit = U
       type int = bool
       val u : unit
-      val i : bool
+      val i : int
       module N : sig
         val nested : unit
       end

@@ -1850,14 +1850,31 @@ let rec elaborate_sig
     constrain items constraint_ scope ~outer ~report ~loc:mty.loc
 
 and elaborate_items items scope ~self ~outer ~report =
+  let declared = ref Item_namespace.Name.Set.empty in
+  (* A later item declaring a name again is an error, at it (or its [include]),
+     and dropped. *)
+  let first ~(loc : Loc.t) (item : Module_type.Item.t) =
+    match Stag_syntax.Interface.declared_name item with
+    | None -> true
+    | Some name when Set.mem !declared name ->
+      report (Typecheck_error.create ~loc (Duplicate_signature_item name));
+      false
+    | Some name ->
+      declared := Set.add !declared name;
+      true
+  in
   let items =
     List.concat_map items ~f:(fun (item : Module_type.Item.t) ->
       match item.txt with
       | Include mty ->
-        List.map
+        List.filter_map
           (elaborate_sig mty scope ~self ~outer ~report)
-          ~f:(fun included -> `Elaborated (included_at included ~loc:item.loc))
-      | _ -> [ `Written item ])
+          ~f:(fun included ->
+            let included = included_at included ~loc:item.loc in
+            Option.some_if (first ~loc:item.loc included) (`Elaborated included))
+      | _ ->
+        Option.to_list
+          (Option.some_if (first ~loc:item.loc item) (`Written item)))
   in
   let names f =
     List.filter_map items ~f:(fun (`Elaborated item | `Written item) ->
@@ -2466,6 +2483,8 @@ let printable_items t items =
         Exception (name, List.map tys ~f:(map_type_paths ~f:unresolve))
       | Module (name, ({ txt = Sig sub; _ } as mty)) ->
         Module (name, { mty with txt = Sig (items_ sub) })
+      | Module_type (name, ({ txt = Sig sub; _ } as mty)) ->
+        Module_type (name, { mty with txt = Sig (items_ sub) })
       | Module_alias (name, target) -> Module_alias (name, unresolve target)
       | (Module _ | Module_type _ | Include _) as txt -> txt
     in

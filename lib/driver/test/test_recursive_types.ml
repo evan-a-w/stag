@@ -528,12 +528,12 @@ let open : l[int] = `Other
     {|
     type l['a] = [`Cons of 'a * ptr[l['a]] | `Nil]
     val len : ([`Cons of 'a * ptr['b] | `Nil] as 'b) -> int
-    val len_ints : ([`Cons of int * ptr['a] | `Nil] as 'a) -> int
-    val len_any : ([`Cons of 'a * ptr['b] | `Nil] as 'b) -> int
-    val nil : ([`Cons of bool * ptr['a] | `Nil] as 'a)
-    val one : ([`Cons of int * ptr['a] | `Nil] as 'a)
-    type ints = [`Cons of int * ptr[ints] | `Nil]
-    type n = N of ([`Cons of int * ptr['a] | `Nil] as 'a)
+    val len_ints : l[int] -> int
+    val len_any : l['a] -> int
+    val nil : l[bool]
+    val one : l[int]
+    type ints = l[int]
+    type n = N of l[int]
     val wrapped : n
     ((Unification_error
       (Type_mismatch (TCon int ()) (TCon bool ())
@@ -541,7 +541,7 @@ let open : l[int] = `Other
      @ t.stag:3:19-48)
     ((Unification_error
       (Row_mismatch REmpty
-       (RExtend Other Present (TCon unit ()) (RVar (Unbound 33 1)))
+       (RExtend Other Present (TCon unit ()) (RVar (Unbound 34 1)))
        (Missing_label Other)))
      @ t.stag:3:20-26)
     |}]
@@ -567,10 +567,10 @@ let leaf (t : tree) = match t with `Leaf n -> n | _ -> 0
     type tree = [`Leaf of int | `Node of list[tree]]
     type pair = [`A of ptr[pair]] * int
     type id['a] = 'a
-    type through_id = [`A of ptr[through_id]]
+    type through_id = id[through_id]
     type rows[{..'a}] = {`x : ptr[rows[{..'a}]]; ..'a}
-    val heads : ({`head : int; `tail : unit -> ptr['a]} as 'a) -> int * int
-    val leaf : ([`Leaf of int | `Node of list['a]] as 'a) -> int
+    val heads : stream[int] -> int * int
+    val leaf : tree -> int
     |}]
 ;;
 
@@ -593,16 +593,16 @@ type u = [`U of ptr[M.l[u]]]
 |};
   [%expect
     {|
-    type a['a] = {`b : [`End | `More of ptr[a['a]]]; `v : 'a}
-    type b['a] = [`End | `More of ptr[{`b : b['a]; `v : 'a}]]
-    type c = {`b : [`End | `More of ptr[c]]; `v : int}
-    val a : 'a -> ({`b : [`End | `More of ptr['b]]; `v : 'a} as 'b)
-    val more : {`b : [`End | `More of ptr[({`b : [`End | `More of ptr['a]]; `v : int} as 'a)]]; `v : int}
-    val c : ({`b : [`End | `More of ptr['a]]; `v : int} as 'a)
+    type a['a] = {`b : b['a]; `v : 'a}
+    type b['a] = [`End | `More of ptr[a['a]]]
+    type c = a[int]
+    val a : 'a -> a['a]
+    val more : {`b : [`End | `More of ptr[a[int]]]; `v : int}
+    val c : c
     module M : sig
       type l['a] = [`Cons of 'a * ptr[l['a]] | `Nil]
     end
-    type u = [`U of ptr[([`Cons of u * ptr['a] | `Nil] as 'a)]]
+    type u = [`U of ptr[M.l[u]]]
     |}]
 ;;
 
@@ -758,9 +758,9 @@ let%expect_test "mutually recursive alias cliques expand each alias once" =
   check (clique 3);
   [%expect
     {|
-    type a0 = [`T0 of ptr[a0] | `T1 of ptr[([`T0 of ptr[a0] | `T1 of ptr['a] | `T2 of ptr[([`T0 of ptr[a0] | `T1 of ptr['a] | `T2 of ptr['b]] as 'b)]] as 'a)] | `T2 of ptr['b]]
-    type a1 = [`T0 of ptr[([`T0 of ptr['a] | `T1 of ptr[a1] | `T2 of ptr[([`T0 of ptr['a] | `T1 of ptr[a1] | `T2 of ptr['b]] as 'b)]] as 'a)] | `T1 of ptr[a1] | `T2 of ptr['b]]
-    type a2 = [`T0 of ptr[([`T0 of ptr['a] | `T1 of ptr[([`T0 of ptr['a] | `T1 of ptr['b] | `T2 of ptr[a2]] as 'b)] | `T2 of ptr[a2]] as 'a)] | `T1 of ptr['b] | `T2 of ptr[a2]]
+    type a0 = [`T0 of ptr[a0] | `T1 of ptr[a1] | `T2 of ptr[([`T0 of ptr[a0] | `T1 of ptr[([`T0 of ptr[a0] | `T1 of ptr['a] | `T2 of ptr[a2]] as 'a)] | `T2 of ptr['b]] as 'b)]]
+    type a1 = [`T0 of ptr[a0] | `T1 of ptr[a1] | `T2 of ptr[([`T0 of ptr[([`T0 of ptr['a] | `T1 of ptr[a1] | `T2 of ptr[a2]] as 'a)] | `T1 of ptr[a1] | `T2 of ptr['b]] as 'b)]]
+    type a2 = [`T0 of ptr[a0] | `T1 of ptr[([`T0 of ptr[([`T0 of ptr['a] | `T1 of ptr[a1] | `T2 of ptr[a2]] as 'a)] | `T1 of ptr['b] | `T2 of ptr[a2]] as 'b)] | `T2 of ptr[a2]]
     |}];
   (* Each declaration shows each of the 10 aliases' variants once. *)
   Option.iter
@@ -828,19 +828,19 @@ type b = [`A of a]
   [%expect
     {|
     type f['a] = [`A of ptr['a]]
-    type g = [`A of ptr[g]]
-    type g = [`A of ptr[g]]
+    type g = f[g]
+    type g = f[g]
     type f['a] = [`A of ptr['a]]
     type f['a] = {`x : ptr['a]}
-    type g = {`x : ptr[g]}
-    type g = {`x : ptr[g]}
+    type g = f[g]
+    type g = f[g]
     type f['a] = {`x : ptr['a]}
     type f['a] = [`A of ptr['a]]
-    type g = [`A of ptr[g]]
-    val v : ([`A of ptr['a]] as 'a) -> 'a
-    val a : ([`A of ptr['a]] as 'a) -> ([`A of ptr['b]] as 'b)
-    type a = [`A of ptr[a]] * int
-    type b = [`A of ptr[b * int]]
+    type g = f[g]
+    val v : g -> g
+    val a : g -> g
+    type a = b * int
+    type b = [`A of ptr[a]]
     ((Infinite_type_layout g) @ t.stag:3:5-6)
     ((Infinite_type_layout a) @ t.stag:2:5-6)
     |}];
@@ -875,7 +875,7 @@ type t = [`A of t] * id[t]
     ((Infinite_type_layout g) @ t.stag:3:5-6)
     type list['a] = Nil | Cons of box['a * list['a]]
     type f['a] = list['a]
-    type g = list[g]
+    type g = f[g]
     ((Infinite_type_layout g) @ t.stag:3:5-6)
     ((Cyclic_type_alias a) @ t.stag:2:5-6)
     ((Infinite_type_layout t) @ t.stag:3:5-6)
@@ -1028,12 +1028,12 @@ let h (z : t%d[int]) = g z
   check ~step:(fun t -> sprintf "%s * %s" t t);
   [%expect
     {|
-    f : _ -> int ((records_and_variants 40) (links 41) (vars 1))
-    g : _ -> int ((records_and_variants 40) (links 41) (vars 1))
-    h : _ -> int ((records_and_variants 40) (links 41) (vars 0))
-    f : _ -> int ((records_and_variants 0) (links 41) (vars 1))
-    g : _ -> int ((records_and_variants 0) (links 41) (vars 1))
-    h : _ -> int ((records_and_variants 0) (links 41) (vars 0))
+    f : _ -> int ((records_and_variants 40) (links 82) (vars 1))
+    g : _ -> int ((records_and_variants 40) (links 82) (vars 1))
+    h : _ -> int ((records_and_variants 40) (links 81) (vars 0))
+    f : _ -> int ((records_and_variants 0) (links 82) (vars 1))
+    g : _ -> int ((records_and_variants 0) (links 82) (vars 1))
+    h : _ -> int ((records_and_variants 0) (links 81) (vars 0))
     |}]
 ;;
 
@@ -1048,9 +1048,9 @@ let pair (x : l['a] * l['a]) = x
   [%expect
     {|
     type l['a] = [`Cons of 'a * ptr[l['a]] | `Nil]
-    type s['a] = { c : ([`Cons of 'a * ptr['b] | `Nil] as 'b); d : ([`Cons of 'a * ptr['b] | `Nil] as 'b) }
-    type v['a] = V of ([`Cons of 'a * ptr['b] | `Nil] as 'b) * 'b
-    val pair : ([`Cons of 'a * ptr['b] | `Nil] as 'b) * 'b -> 'b * 'b
+    type s['a] = { c : l['a]; d : ([`Cons of 'a * ptr['b] | `Nil] as 'b) }
+    type v['a] = V of l['a] * ([`Cons of 'a * ptr['b] | `Nil] as 'b)
+    val pair : l['a] * ([`Cons of 'a * ptr['b] | `Nil] as 'b) -> l['a] * 'b
     |}]
 ;;
 

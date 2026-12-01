@@ -967,7 +967,7 @@ let f (c : <unit>{..'r}) = let _ = (c : <unit>{y : mut int}) in fun (r : {..'r})
         (RExtend a Present Assigned (TCon int ()) REmpty))))
      @ t.stag:3:11-33)
     type ctx[{..'a}] = <unit>{..'a}
-    val fine : <unit>{x : mut int}
+    val fine : ctx[{`x : mut int}]
     ((Unification_error
       (Assigned_in_record y
        (RVar

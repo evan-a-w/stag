@@ -40,7 +40,7 @@ let code c = .<.~c>.
       end
       val id : 'a -> 'a
       val code : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
-      type t = bool * int
+      type t = pair[int, bool]
     end
     val weak : '_a -> '_a
     val code : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}

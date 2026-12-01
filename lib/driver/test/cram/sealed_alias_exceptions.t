@@ -17,7 +17,7 @@ signature gives them.
   module M : sig
     type t = int
     val x : int
-    exception E of int
+    exception E of t
   end
   module N : sig
     type t

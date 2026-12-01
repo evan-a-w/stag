@@ -344,7 +344,7 @@ let print_interface_command =
            report [] diagnostic;
            exit_flushing 1
          | Ok (_, checked) ->
-           let _, corrections =
+           let checked, corrections =
              Pipeline.Checked.with_interfaces
                checked
                ~files:
@@ -360,7 +360,19 @@ let print_interface_command =
             | [], Some file -> print_string file.contents
             | [], None ->
               write_stderr (sprintf "Error: %s does not exist\n" interface);
-              exit_flushing 2))
+              exit_flushing 2);
+           (* Stale blocks are what the output corrects. *)
+           let stale =
+             List.concat_map corrections ~f:(fun correction -> correction.stale)
+           in
+           (match
+              List.filter checked.diagnostics ~f:(fun diagnostic ->
+                not (List.mem stale diagnostic.loc ~equal:Loc.equal))
+            with
+            | [] -> ()
+            | errors ->
+              report_all files errors;
+              exit_flushing 1))
        else (
          let driver = check config files in
          let checked = Driver.checked driver in

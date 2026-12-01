@@ -232,15 +232,15 @@ let z : M.J.t = 3
     module M : sig
       module I : sig
         type t = int
-        val x : int
+        val x : t
       end
       module J : sig
         type t = int
-        val x : int
+        val x : t
       end
     end
     val y : int
-    val z : int
+    val z : M.I.t
     |}];
   check
     {|
@@ -268,11 +268,11 @@ let z : int = M.I.x
     module M : sig
       module I : sig
         type t
-        val x : int
+        val x : t
       end
       module J : sig
         type t = int
-        val x : int
+        val x : t
       end
     end
     val y : int

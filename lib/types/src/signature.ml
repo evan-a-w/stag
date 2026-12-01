@@ -277,7 +277,7 @@ module Scope = struct
   ;;
 end
 
-let rec lines ~of_prelude ~modes enclosing : Item.t -> _ =
+let rec lines ~of_prelude ~modes ~abbreviations enclosing : Item.t -> _ =
   let scope = List.hd_exn enclosing in
   let line ?(declaration = false) f =
     let printer =
@@ -285,6 +285,7 @@ let rec lines ~of_prelude ~modes enclosing : Item.t -> _ =
         ~type_name:(Scope.relative_name ~of_prelude enclosing)
         ~modes
         ~declaration
+        ~abbreviations
         ()
     in
     let line = f printer in
@@ -329,35 +330,75 @@ let rec lines ~of_prelude ~modes enclosing : Item.t -> _ =
     let enclosing = Scope.create path items :: enclosing in
     (sprintf "module %s : sig" name
      :: List.concat_map items ~f:(fun item ->
-       List.map (lines ~of_prelude ~modes enclosing item) ~f:(fun line ->
-         "  " ^ line)))
+       List.map
+         (lines ~of_prelude ~modes ~abbreviations enclosing item)
+         ~f:(fun line -> "  " ^ line)))
     @ [ "end" ]
 ;;
 
 type t = Item.t list [@@deriving sexp_of]
 
+(* Whether the type of canonical name [name] is declared by [t], so can be named
+   where [t] is. *)
+let declares_type t name =
+  let rec declares (items : Item.t list) = function
+    | [] -> false
+    | [ name ] ->
+      List.exists items ~f:(function
+        | Type decl -> String.equal decl.name name
+        | _ -> false)
+    | sub :: rest ->
+      List.exists items ~f:(function
+        | Module { name; implementation = None; items } ->
+          String.equal name sub && declares items rest
+        | _ -> false)
+  in
+  Option.is_some (Prelude_path.relative name)
+  || declares t (String.split name ~on:'.')
+;;
+
 let to_string_hum ?(of_prelude = false) ?(modes = false) t =
-  List.concat_map t ~f:(lines ~of_prelude ~modes [ Scope.create [] t ])
+  List.concat_map
+    t
+    ~f:
+      (lines
+         ~of_prelude
+         ~modes
+         ~abbreviations:(declares_type t)
+         [ Scope.create [] t ])
   |> List.map ~f:(fun line -> line ^ "\n")
   |> String.concat
 ;;
 
-let declared_name : Item.t -> string * string = function
-  | Value { name; _ } -> "value", name
-  | Type decl -> "type", decl.name
-  | Exception { name; _ } -> "exception", name
-  | Module { name; _ } | Module_alias { name; _ } -> "module", name
-  | Module_type { name; _ } -> "module type", name
+let declared_name : Item.t -> Item_namespace.Name.t = function
+  | Value { name; _ } -> Value, name
+  | Type decl -> Type, decl.name
+  | Exception { name; _ } -> Exception, name
+  | Module { name; _ } | Module_alias { name; _ } -> Module, name
+  | Module_type { name; _ } -> Module_type, name
 ;;
 
-let interface_lines ?(modes = false) ?(only = Fn.const true) t ~name =
+let interface_lines
+  ?(modes = false)
+  ?(only = Fn.const true)
+  ?(abbreviation = Fn.const true)
+  t
+  ~name
+  =
   List.find_map t ~f:(function
     | Item.Module { name = name'; implementation = None; items }
       when String.equal name name' ->
       let enclosing = [ Scope.create [ name ] items; Scope.create [] t ] in
       Some
         (List.filter items ~f:only
-         |> List.concat_map ~f:(lines ~of_prelude:false ~modes enclosing))
+         |> List.concat_map
+              ~f:
+                (lines
+                   ~of_prelude:false
+                   ~modes
+                   ~abbreviations:(fun type_name ->
+                     declares_type t type_name && abbreviation type_name)
+                   enclosing))
     | _ -> None)
 ;;
 

@@ -105,3 +105,7 @@ let variant t row =
   mark_in_record row;
   Type.TVariant { id = id t; row }
 ;;
+
+let abbreviation t abbreviation ~target =
+  Type.TVar (Type.Var.abbreviation (id t) abbreviation ~target)
+;;
