@@ -1,7 +1,7 @@
 # Plans
 
 Design notes for features not started yet. Sections 1 to 3 should land in
-order (places and offsets, existentials, then coroutines), each building on
+order (places and offsets, modules, then coroutines), each building on
 the ones before it. Section 4 (running generated code at run time) is
 independent of them. Names marked *(tentative)* are open.
 
@@ -159,130 +159,210 @@ incr (mut p.*.b);          (* a field through a pointer *)
 
 Each step: treewalk, Core IR, LLVM, and differential tests.
 
-## 2. Existential types behind a pointer
+## 2. Modules: signatures, interfaces, functors and first-class modules
+
+Today a module is a namespace (`module M = struct ... end`, `include`,
+declaration splices). This section adds signatures and sealing, `.stagi`
+interface files, functors, and first-class modules. First-class modules
+replace a separate existential type: a package is an existential that
+carries its own operations, so coroutine erasure becomes a library and users
+can declare their own operation sets.
+
+Steps 1 and 2 are independent of section 1. Steps 3 and 4 need it.
+
+### Signatures and sealing
 
 ```ocaml
-box[exists 'k. t['k]]     ptr[exists 'k. t['k]]
-```
-
-- **Packing:** coercing a `box[t[τ]]` to `box[exists 'k. t['k]]` forgets `τ`.
-  **Unpacking:** a `match`/`let` scope binds `'k` as a fresh abstract type,
-  which can't escape.
-- **Why it has to be behind a pointer:** a value whose type is unknown has an
-  unknown size, so it can only be held by reference.
-- **Monomorphisation is the main problem.** Everything is monomorphised, so
-  code using the unpacked `'k` can't be specialised to it. The operations
-  available on an unpacked value must be fixed when it is packed, where `τ` is
-  known, and carried with it as a vtable (as Rust's `dyn Trait`).
-  - At first, only existentials whose operations are built in are allowed.
-    For a coroutine `'k`, those are `resume`, the size and the copy; see
-    section 3.
-  - User-declared operation sets (interfaces or traits) come later, as their
-    own design.
-  - An unpacked value may be passed on as a pointer, and that needs no
-    operations.
-- **Representation:** a pointer to the value plus a pointer to a static
-  vtable (a fat pointer), or the vtable stored inside the box ahead of the
-  value. **Open:** which.
-- An erased boxed closure (`a -> b`) is an existential the language already
-  has. This is the general form of it.
-- Unpacking can't recover `τ`, but code that knows it (say, through a tag)
-  can `Unsafe.transmute` the pointer back.
-
-### Alternative: first-class modules (undecided)
-
-Instead of bare existentials, packed modules behind a pointer. A package is
-an existential that carries its own operations: `exists 'k. T['k]` is
-`(module sig type k val v : T[k] end)`, and the signature is the vtable. That
-removes the weak point above, the built-in operation sets.
-
-```ocaml
-module type Dyn_co = sig
-  type a  type y  type r
-  type k : unsized                          (* the frame *)
-  val co : (a =[y]=> r)[k]
-  val resume : mut (a =[y]=> r)[k] -> a -> step[y, r]
+module type ORD = sig
+  type t
+  val compare : t -> t -> int
+  val mut count : int                 (* a mutable global, writable outside *)
+  val k : int @@ const                (* modalities on items *)
+  exception Bad of string
+  module Inner : sig ... end
+  module type S = sig ... end
+  include OTHER
 end
 
-let pack (c : (a =[y]=> r)['k]) : box[(module Dyn_co with ...)] =
-  Box.make (module struct
-    type k = 'k
-    let co = c
-    let resume = resume                     (* monomorphised here: 'k known *)
-  end)
+module M : ORD = struct ... end
+module N : ORD with type t = int = struct ... end
+```
+
+- **Sealing is for the typechecker only.** Outside, `M.t` is abstract, but
+  monomorphisation and codegen see the real type, so sealing costs nothing at
+  run time.
+- **Matching** follows OCaml: types with constructors or fields must match
+  exactly, values match by instantiation, and mode signatures must be at
+  least as permissive. The printed `with` constraints of mode signatures are
+  exact (see [modes.md](modes.md)), so a printed type is a valid signature
+  item.
+- **Mutable globals:** `val mut x : t` exports `x` writable. A `let mut`
+  exported by a plain `val` is read-only outside.
+- **`with type t = ...`** and `with module M = ...` constraints, and
+  strengthening of module aliases, as in OCaml.
+- Declarations stay order independent inside a `struct`. A signature only
+  restricts what is visible from outside.
+
+### Interface files: `.stagi`
+
+- `foo.stagi` is the signature of `foo.stag`, in `sig ... end` item syntax.
+  A file without one exports everything, as now.
+- **Libraries:** a stag-build library may have an interface for its root
+  module (`lib.stagi`), to hide internal files. It's optional, but idiomatic
+  libraries are expected to have one.
+- **Checking:** dependents are checked against the interface only, so
+  changing an implementation without changing its interface doesn't recheck
+  them. Codegen stays whole program.
+- **`stag print-interface foo.stag`** prints the inferred signature, as
+  `ocaml -i`, as a starting point for a `.stagi`.
+- **Generated items:** modules made by declaration splices shouldn't need a
+  hand-written interface. A `[%%generated]` block in a `.stagi` holds the
+  inferred signature of what isn't declared elsewhere in the interface (or
+  `[%%generated M]` of a named item). When it is out of date, `stag check`
+  and `stag-build` report a diff and write `foo.stagi.corrected`, and
+  `promote` accepts it, as for `[%expect]`.
+
+  ```ocaml
+  (* foo.stagi *)
+  val handwritten : int -> int
+
+  [%%generated
+    val to_sexp : t -> Sexp.t
+    val of_sexp : Sexp.t -> t
+  ]
+  ```
+- **Later:** declaration splices in signatures (`include .~e` in a `.stagi`
+  or `sig`), and typed `<sig ... end>` quotes. `[%%generated]` blocks can then
+  be replaced by splices where that is cleaner.
+
+### Functors
+
+```ocaml
+module Make (O : ORD) : SET with type elt = O.t = struct ... end
+module S = Make (Int)
+```
+
+- **Applicative**, as OCaml: `Make(Int).t` is the same type wherever it is
+  written.
+- Programs are monomorphised, so a functor application is expanded at
+  compile time, like a polymorphic function's instance. Functors cost nothing
+  at run time.
+- Functor types in signatures (`module Make (O : ORD) : SET`), and anonymous
+  functors (`functor (O : ORD) -> ...`).
+
+### First-class modules
+
+```ocaml
+module type SHOW = sig
+  type t
+  val x : t
+  val show : t -> string
+end
+
+let p : (module SHOW) = (module struct type t = int let x = 3 let show = Int.to_string end)
+let q : (module SHOW with type t = int) = (module Int_show)
+let module S = (val p) in S.show S.x
+```
+
+- **Syntax:** OCaml's `(module M : S)`, `(val e : S)` and `let module`.
+- **Representation:** a package is a pointer to a heap block (as a closure),
+  so `(module S)` is one word. It has the usual modes. A `local` package can be
+  stack-allocated (`stack_ (module M)`), as closures.
+- **Monomorphisation:** a package's values are compiled where it is packed,
+  where the hidden types are known. That is the vtable. Code that unpacks it
+  only loads and calls.
+- **Monomorphic values only:** the unpack site can't create instances the
+  pack site didn't, so every value in a package signature must be monomorphic
+  apart from the signature's own abstract types. A signature that isn't is
+  rejected when packing.
+- **Mode polymorphism:** a mode-polymorphic value is compiled once, at the
+  most general modes its signature allows. A signature where there is no such
+  instance is rejected when packing.
+- **Scope:** `let module S = (val e) in body` binds `S.t` as a fresh abstract
+  type that can't escape `body`.
+- **Beyond bare existentials:** binary operations
+  (`val eq : t -> t -> bool`) and checked downcasts (a `Stag.Type.t[t]` in the
+  signature, compared at run time).
+
+### Unsized types
+
+- After unpacking, the layout of `S.t` is unknown, so code using it can't be
+  monomorphised to it. Abstract types of a package's signature are
+  therefore `unsized` once unpacked. `type t : unsized` can also be written
+  in signatures.
+- A value of an unsized type can:
+  - be held behind `box`, `ptr` or in a package (`list[box[S.t]]` has a
+    pointer layout);
+  - be passed as a `mut` place parameter (section 1).
+
+  It can't be copied, read by value, returned, or stored by value outside its
+  package.
+- **Generic code over unsized types:** code polymorphic in an `unsized` type
+  variable can only move values by address. It is monomorphised once for all
+  unsized types (they are all a base pair), so it can't call anything that
+  needs the layout.
+- **Later:** layout kinds (`type t : immediate`, `type t : boxed`), so an
+  unpacked type with a known layout can be used by value.
+
+### Package layout
+
+- **One block:** values whose layout is known at the unpack site (functions,
+  sized types) are at fixed offsets, the same for every package of the
+  signature. Values of unsized types go after them, inline.
+- **Hidden offset words:** the offsets of unsized values depend on the hidden
+  sizes, so the pack site writes, for each unsized value, its scalar offset
+  and pointer index into the block header. Unpacked code reads them instead
+  of using static offsets.
+- **Split layout:** values have a scalar part and a pointer part
+  (`lib/runtime/src/layout.mli`), and in a heap block the pointer part follows
+  all the scalars. So an unsized value in a package has its scalars at one
+  offset and its pointers at another.
+  - A value mixing both (a coroutine frame) isn't `Layout.addressable`, so
+    `&S.co` can't be a first-class `ptr`.
+  - A `mut` place parameter is second-class and can pass both bases
+    internally. So place parameters are the way into a mixed unsized value:
+    `resume (mut S.co) x`.
+  - First-class pointers to mixed unsized values would need fat (two-base)
+    pointers.
+- **GC:** the block's pointer bitmap depends on the hidden types. The pack
+  site knows it, so it writes the header as for any allocation. The GC
+  doesn't need to know about packages.
+- **Copying** a package's unsized value needs its size and bitmap, which
+  come from the header.
+
+### Coroutine erasure
+
+Once coroutines (section 3) exist, erasure is a library signature:
+
+```ocaml
+module type DYN_CO = sig
+  type a  type y  type r
+  type k : unsized
+  val mut co : (a =[y]=> r)[k]
+  val resume : mut (a =[y]=> r)[k] -> a -> step[y, r]
+end
 
 let module C = (val b) in resume (mut C.co) x
 ```
 
-- **Monomorphisation:** a package's values are compiled where it is packed,
-  where the hidden type is known. Code that unpacks it only calls them.
-  Coroutine erasure becomes a library `Dyn_co`, with nothing built in.
-- **Beyond bare existentials:**
-  - Binary operations (`val eq : box[t] -> box[t] -> bool`), which the
-    closure encoding can't express either.
-  - User-defined operation sets from the start.
-  - Checked downcasts: a `Stag.Type.t[t]` in the signature, compared at run
-    time.
-- **What it needs, beyond this section:**
-  - Signatures (module types).
-  - `let module` and unpacking, with the abstract type unable to escape its
-    scope.
-  - `with type` constraints.
-  - An `unsized` kind.
-  - Signatures and `let module` are planned anyway (interface files,
-    `<sig ... end>` quotes; see syntax.md's "Later"), so much of the cost is
-    shared with them.
-- **Unsized abstract types:** after unpacking, `M.k`'s layout is unknown, so
-  it can't be monomorphised. A type of kind `unsized` can:
-  - appear behind `box`/`ptr` (`list[box[M.k]]` has a pointer layout);
-  - be passed as a `mut` place parameter.
+### Steps
 
-  It can't be copied, read by value, returned, or stored by value outside its
-  package.
-- **Syntax:** OCaml's `(module M : S)` and `(val e : S)`, unless something
-  better comes up.
-
-#### Layout: the hard part
-
-- **Package block:** a package is one heap block holding the module's values.
-  - Values whose layout is known at the unpack site (functions, sized types)
-    are at fixed offsets, the same for every package of the signature.
-  - Values of unsized types go after them. When there is more than one,
-    their offsets depend on the hidden sizes. So the pack site writes hidden
-    offset words (for each unsized value, its scalar offset and pointer
-    index) into the block header. Unpacked code reads them, rather than
-    using static offsets.
-  - The alternative is to require unsized values to be behind their own
-    pointers in signatures (`val co : box[...]`). That is simpler, but costs
-    an extra allocation per value.
-- **Split layout:** values have a scalar part and a pointer part
-  (`lib/runtime/src/layout.mli`).
-  - In a heap block, the block's pointer part follows all its scalars. So an
-    unsized value inside the package has its scalars at one offset and its
-    pointers at another.
-  - A coroutine frame mixes both, so it isn't `Layout.addressable`, and
-    `&C.co` can't be a first-class `ptr`.
-  - A `mut` place parameter is second-class, so it can pass both bases
-    internally. `layout.mli` already allows the two to be apart. So place
-    parameters (section 1) are a prerequisite, and they are the only way
-    into a mixed unsized value.
-  - First-class pointers to mixed unsized values would need fat
-    (two-base) pointers.
-- **GC:** the block's pointer bitmap depends on the hidden types. The pack
-  site knows it, so it writes the header as for any allocation. The GC
-  doesn't need to know about packages.
-- **Copying a package** (`box` is immutable, but a `ptr` package may be
-  copied into another) needs the size and bitmap. These come from the header,
-  or from a `copy` value in the signature.
-- **Generic code over unsized types:** code polymorphic in an `unsized`
-  type variable can only move it around by address. It is monomorphised once
-  for all unsized types (they are all a base pair), so it can't call
-  anything that needs the layout.
+1. Signatures, `module type`, sealing, `with type`/`with module`, `val mut`,
+   `.stagi` files (files and libraries), `stag print-interface`, and
+   `[%%generated]` with promotion. LSP support (hover and go-to-definition
+   through interfaces).
+2. Functors.
+3. First-class modules over sized values: packing, `(val e)`, `let module`,
+   the escape check, and the monomorphic-values rule. Treewalk,
+   Runtime_eval, Core IR and LLVM, with differential tests.
+4. `unsized`, unsized values in packages with hidden offset words, and
+   `mut` access to them. Needs section 1's place parameters.
+5. `DYN_CO`, after section 3.
 
 Doesn't replace: section 1 (a prerequisite), `Unsafe.transmute`
 (reinterpreting a layout is separate), the coroutine `'k` and lambda sets
-(static identity, unboxed), or section 4 (but the two fit: running a struct
-quote could give a `box[(module S)]`).
+(static identity, unboxed), or section 4 (but they fit together: running a
+struct quote could give a package).
 
 ## 3. Coroutines
 
@@ -305,7 +385,7 @@ resume : mut (a =[y]=> r)['k] -> a -> step[y, r]
   (`type t['k] = { gen : (unit =[int]=> unit)['k] }`).
 - **Identity:** each literal gets a fresh `'k`.
   - **Initially:** unifying two different `'k`s is an error, as with Rust's
-    closure types. Pack into an existential (section 2) to mix them.
+    closure types. Pack into a first-class module (section 2) to mix them.
   - **Later:** unify into a lambda set (a tagged union of the frames), as in
     Roc.
   - **Open:** whether the initial restriction is acceptable.
@@ -383,8 +463,8 @@ yield e                 (* e : y; evaluates to the next resume's a *)
     this check runs there, not at declaration time.
 - **Tail calls:** a call in tail position of a coroutine body is not a tail
   call, as its result is wrapped in `Return` and the state set to done.
-- **Erasure:** `box[exists 'k. (a =[y]=> r)['k]]`, whose vtable is `resume`,
-  the size and the copy (section 2). Without existentials,
+- **Erasure:** a first-class module of signature `DYN_CO` (section 2).
+  Without modules,
   `let mut c = co in fun x -> resume (mut c) x` erases into a boxed `->`
   closure.
 - **Staging:** what a frame captures follows the closure rules on the stage
@@ -519,10 +599,6 @@ process and call it.
   `yield_from`, and the `a => b` shorthand.
 - Exclusivity of `mut` places: static only, or dynamic checks through
   pointers.
-- Section 2: bare existentials or first-class modules. For bare
-  existentials, the representation: fat pointer or vtable in the box. For
-  modules, the package layout: hidden offset words, or unsized values behind
-  their own pointers.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
 - Run-time codegen: which engine first (embedded interpreter or clang and

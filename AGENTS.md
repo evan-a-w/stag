@@ -2,7 +2,10 @@ You should prefer defining types as a [type t] inside a module with the name of
 the type. Eg. [type undo_entry = ...] should be [module Undo_entry = struct type
 t = ... end].
 
-Always run ocamlformat after you finish (eg. ocamlformat --inplace bin/*/*.ml lib/*/*/*.ml lib/*/*/*.mli).
+The toolchain (dune, ocamlformat, clang, ...) is only available in the flake's
+dev shell: run commands through it, eg. `nix develop -c dune build`.
+
+Always run ocamlformat after you finish (eg. nix develop -c ocamlformat --inplace bin/*/*.ml lib/*/*/*.ml lib/*/*/*.mli).
 
 Prefer to write explicit interfaces for new files in the mli, rather than just
 creating an ml file. If the mli and the ml file duplicate definitions of module
