@@ -11,7 +11,17 @@ type t =
   ; jit : Jit.t
   ; mutable broken : bool
   ; entries : Nativeint.t String.Table.t
+  ; mutable refs : Stag_syntax.Decl_ref.t Nativeint.Map.t
   }
+
+let static_refs jit =
+  Jit.decl_refs jit
+  |> List.filter_map ~f:(fun (sid, decl_ref) ->
+    match dlsym_default (Llvm.Linking.static_symbol sid) with
+    | 0n -> None
+    | addr -> Some (Nativeint.(addr + 8n), decl_ref))
+  |> Nativeint.Map.of_alist_reduce ~f:(fun first _ -> first)
+;;
 
 let create ~program ~lib =
   let%bind.Or_error source =
@@ -35,7 +45,14 @@ let create ~program ~lib =
   in
   let digest = Llvm.Linking.program_digest (Jit.program jit) in
   if Option.equal String.equal host_digest (Some digest)
-  then Ok { rt; jit; broken = false; entries = String.Table.create () }
+  then
+    Ok
+      { rt
+      ; jit
+      ; broken = false
+      ; entries = String.Table.create ()
+      ; refs = static_refs jit
+      }
   else
     Or_error.error_s
       [%message
@@ -47,14 +64,7 @@ let create ~program ~lib =
 let expr_ty = Type.TCon (Prelude_path.canonical "Stag.Expr.t", [])
 
 let decode t ~expr_s ~expr_p =
-  let refs =
-    Jit.decl_refs t.jit
-    |> List.filter_map ~f:(fun (sid, decl_ref) ->
-      match dlsym_default (Llvm.Linking.static_symbol sid) with
-      | 0n -> None
-      | addr -> Some (Nativeint.(addr + 8n), decl_ref))
-    |> Nativeint.Map.of_alist_reduce ~f:(fun first _ -> first)
-  in
+  let refs = t.refs in
   let lower = Runtime_eval.lower t.rt in
   let runtime_types = Runtime_eval.Lower.runtime_types lower in
   Syntax_decode.decode
@@ -87,7 +97,7 @@ let load (m : Jit.Module.t) =
 
 let debug = Option.is_some (Sys.getenv "STAG_JIT_DEBUG")
 
-let compile t ~site ~expr_s ~expr_p ~captures =
+let compile_unprotected t ~site ~expr_s ~expr_p ~captures =
   let open Or_error.Let_syntax in
   let%bind () =
     if t.broken
@@ -137,14 +147,24 @@ let compile t ~site ~expr_s ~expr_p ~captures =
         typed
     in
     let%bind m =
-      match Jit.add t.jit unit_ with
+      match Or_error.try_with_join (fun () -> Jit.add t.jit unit_) with
       | Ok m -> Ok m
       | Error _ as error ->
         t.broken <- true;
         error
     in
     if debug then eprintf "stag_jit: compiling the code of run site %d\n%!" site;
-    let%map entry = load m in
-    Hashtbl.set t.entries ~key ~data:entry;
-    entry
+    (match load m with
+     | Ok entry ->
+       Hashtbl.set t.entries ~key ~data:entry;
+       t.refs <- static_refs t.jit;
+       Ok entry
+     | Error _ as error ->
+       t.broken <- true;
+       error)
+;;
+
+let compile t ~site ~expr_s ~expr_p ~captures =
+  Or_error.try_with_join (fun () ->
+    compile_unprotected t ~site ~expr_s ~expr_p ~captures)
 ;;

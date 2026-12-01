@@ -8,7 +8,9 @@ let compile program lib site expr_s expr_p captures =
     match !session with
     | Some session -> session
     | None ->
-      let created = Session.create ~program ~lib in
+      let created =
+        Or_error.try_with_join (fun () -> Session.create ~program ~lib)
+      in
       session := Some created;
       created
   in
