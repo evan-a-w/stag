@@ -57,7 +57,7 @@ a function performs no side effects) would be a separate property of arrows,
 needing a small effect system; deferred until the language has effects.
 
 Mode crossing by layout: a value of a pointer-free by-value type (`int`,
-`bool`, `char`, `unit`, and records, tuples and variants of pointer-free
+`bool`, `char`, `unit`, `offset[_, _]`, and records, tuples and variants of pointer-free
 types) holds nothing a mode could restrict. It crosses locality and
 provenance entirely, and stage up to `portable` (it can always be lifted into
 code, but `const` stays a promise about how it was computed). A constraint on a
@@ -95,6 +95,14 @@ turning out to have pointers adds every constraint it guards at once: if one
 fails, the rest are dropped with it, rather than each reported. Records,
 tuples and variants are values, not allocations: what is local in a local
 `(p, 1)` is `p`.
+
+An `offset['s, 'a]` (see [semantics.md](semantics.md#offsets)) is
+pointer-free whatever `'s` and `'a` are, so it crosses as above and the access
+axis too, and a literal is `const`. It carries no modality: the pointer
+`Ptr.at p o` (or `&p.*.@o`) has `p`'s modes and `p`'s cell modality, so an
+offset through a field with a modality would let a store break it. Such a
+literal is an error (take `&p.*.f` instead, whose cell modality composes the
+field's). A modality parameter on `offset` could lift this later.
 
 ## The access axis
 

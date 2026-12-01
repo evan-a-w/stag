@@ -138,7 +138,7 @@ Precedence, loosest first:
 | `C e`, `` `A e ``, `type t`               | right (`C D x`)    |
 | application `f x`                          | left               |
 | splice `.~e`, `.~e.{...}`                  | prefix             |
-| `e.x`, `e.M.x`, `e.(.M.x)`, `` e.`x ``, `` e \ `x ``, `e.*`, `e.[i]` | left, postfix |
+| `e.x`, `e.M.x`, `e.(.M.x)`, `` e.`x ``, `` e \ `x ``, `e.*`, `e.[i]`, `e.@o` | left, postfix |
 
 `let`, `match` and `fun` may also start a tuple component (`a, let x = 1 in x, y` is
 `(a, let x = 1 in (x, y))`), but not an argument (`f (fun x -> x)`). Restriction is postfix like field access, so
@@ -479,6 +479,13 @@ the address of a field of one (`&x.f.g`), of a pointee or a field of it
 [semantics.md](semantics.md#pointers) for which parts can be addressed. A
 toplevel, an immutable variable or any other expression has no address to
 take.
+
+An offset literal is a non-empty field path in parentheses starting with a
+dot: `(.b)`, `(.a.b)`, `` (.`x.b) `` (a structural record's field),
+`(.M.f)`, `(.(.M.f))` (a root path). `e.@o`, with `o` an atom (a variable,
+literal or parenthesized expression), is the part of the place `e` at offset
+`o`: `p.*.@o`, `p.*.@(.a.b) <- v`, `&p.*.@o.c`, `x.@o` of a `let mut` `x`.
+`.@` lexes as one token. See [semantics.md](semantics.md#offsets).
 
 A closure captures a mutable local by reference: it shares the variable with
 the code that binds it. Mutable locals are values of their level only: a

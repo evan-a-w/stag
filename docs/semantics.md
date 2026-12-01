@@ -193,6 +193,44 @@ let sum p =
   | *Cons (x, tl) -> Int.add x (sum tl)
 ```
 
+### Offsets
+
+An `offset['s, 'a]` is a path from an `'s` to an `'a` inside it, with no
+base. It is written as a field path in parentheses, and moves a pointer:
+
+```ocaml
+(.b)   (.a.b)   (.`x.b)   (.M.f)      (* literals: record fields only *)
+Offset.compose : offset['s, 'a] -> offset['a, 'b] -> offset['s, 'b]
+Ptr.at         : ptr['s] -> offset['s, 'a] -> ptr['a]    (* &p.*.@o *)
+Box.at         : box['s] -> offset['s, 'a] -> box['a]    (* &b.*.@o *)
+place.@o                                  (* the part of place at o *)
+```
+
+- `place.@o` is a place, like `place.f`: it is read (`p.*.@o`), stored to
+  (`p.*.@o <- v`) and addressed (`&p.*.@o`, `&x.@o` of a `let mut` `x`) with
+  the rules of `&` above, so `Ptr.at p (.b)` is `&p.*.b`, with the same modes
+  (locality, access and provenance of the base, the base cell's modality). An
+  immutable value has no `.@` (`r.@o` is "no address to take").
+- Once monomorphised an offset is a byte offset (one word), and
+  `Offset.compose` adds them. The [contiguity](#pointers) rule is the `&`
+  one: a literal to a part with both scalars and pointers is an error when
+  compiled (or evaluated), at the literal. Composition is then sound, as each
+  part is pointer-free or scalar-free. The tree-walking interpreter keeps the
+  field path instead.
+- An offset is pointer-free, so it crosses every mode axis (see
+  [modes.md](modes.md#the-mode-axis)); a literal is `const`.
+- **No modalities.** An offset carries none: a literal through a field with a
+  modality (`{ x : string @@ gc }`) is an error, as `Ptr.at` keeps the base
+  cell's modality and a store through the result could break the field's.
+  Take the field's address directly (`&p.*.x`).
+- There is no literal for deepening an offset (OxCaml's `(.idx(i).c)`):
+  use `Offset.compose`. Array elements have no offset, as theirs depends on
+  the capacity.
+- Quotes: offset literals and `.@` work in quotes at every stage, including
+  compiled runtime quotes (`Stag.Code.erase` gives `Stag.Expr.Offset` and
+  `At_offset` nodes), and offsets persist from compile time like other
+  pointer-free values. A value printed shows as `<offset>`.
+
 ## Functions
 
 There is one arrow type, `a -> b`. Every function value is a closure, boxed,

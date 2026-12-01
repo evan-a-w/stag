@@ -48,7 +48,7 @@ let r = &x.b                        (* x on the data stack, r local *)
   unspecified value; a nested tag out of range takes the match-failure path,
   never `unreachable` (Core IR's switch defaults already are it, but a
   freestanding build's match failure is still `unreachable`: make it a trap
-  then), and no backend assumes ranges of values loaded through pointers. Moot until something (patterns by reference, `offset`) can point
+  then), and no backend assumes ranges of values loaded through pointers. Moot until something (patterns by reference) can point
   into a case: `&` goes only through record fields. See
   [semantics.md](semantics.md#pointers).
 - **Array elements** may move or be removed while a pointer to them is live
@@ -91,31 +91,18 @@ let r = &x.b                        (* x on the data stack, r local *)
 
 ### First-class field paths: `offset`
 
-Following OxCaml's block indices, a path into a record is a value with no
-base:
+Implemented: see [semantics.md](semantics.md#offsets). Decisions taken:
 
-```ocaml
-offset['s, 'a]                      (* a path from an 's to an 'a inside it *)
-
-(.b)          : offset[t, int]
-(.a.b)        : offset[{`a : t; ..'r}, int]   (* deep paths *)
-
-Offset.compose : offset['s, 'a] -> offset['a, 'b] -> offset['s, 'b]
-Ptr.at         : ptr['s] -> offset['s, 'a] -> ptr['a]    (* &p.*.@o *)
-Box.at         : box['s] -> offset['s, 'a] -> box['a]
-```
-
-- An `offset` is a byte offset once monomorphised: one word, `static`, `const`
-  and free to copy. Record fields only, with the same contiguity rule as
-  `&`. Array element offsets depend on the capacity, so they aren't static.
-- **Place syntax:** `p.*.@o` *(tentative)* is the field path of `o` inside a
-  place. So `p.*.@o <- v`, `&p.*.@o`, and reads `p.*.@o` all work, and
-  `&p.*.b` is `Ptr.at p (.b)`.
-- Stag's GC can find an object from an interior address, so an interior
-  pointer is just a `ptr`. OxCaml needs a separate base-plus-index type for
-  this; stag doesn't.
-- **Open:** whether to add a literal for deepening
-  (OxCaml's `(.idx_mut(i).c)`) or rely on `Offset.compose`.
+- Following OxCaml's block indices, but an interior pointer is just a `ptr`
+  (the GC finds objects by interior address), so there is no base-plus-index
+  type.
+- Literals are record fields only (`` (.`a.b) `` for structural records), with
+  `&`'s contiguity rule, checked when lowering. Composition is addition.
+- No deepening literal (OxCaml's `(.idx_mut(i).c)`): `Offset.compose`.
+- No modalities: a literal through a field with a modality is an error,
+  since `Ptr.at` keeps the base cell's modality.
+- `place.@o` elaborates to `(Ptr.at &place o).*`, so reads, stores and `&`
+  follow the `&` rules.
 
 ### Place parameters: `mut` *(tentative)*
 
@@ -151,9 +138,7 @@ incr (mut p.*.b);          (* a field through a pointer *)
 
 ### Steps
 
-1. `offset`, `(.f)` literals, `Offset.compose`, `Ptr.at`, `Box.at`, the `.@`
-   path segment.
-2. `mut` parameters and arrow types, plus the exclusivity check.
+1. `mut` parameters and arrow types, plus the exclusivity check.
 
 Each step: treewalk, Core IR, LLVM, and differential tests.
 
@@ -549,7 +534,7 @@ remains:
 - `&` through constructor payloads (see section 1).
 - `&a.[i]` of elements with pointers: disallow, or stop zeroing on
   `pop`/`clear`.
-- Syntax: `.@` path segments, explicit `mut` at call sites, `=>>`,
+- Syntax: explicit `mut` at call sites, `=>>`,
   `yield_from`, and the `a => b` shorthand.
 - Exclusivity of `mut` places: static only, or dynamic checks through
   pointers.
