@@ -92,21 +92,33 @@ Implemented (expect tests promoted: last 7 tests of test_sealing.ml; no tests/se
   reports elaboration errors at declaration.
 - `Signature_value_mismatch.expected` now prints the elaborated type (`Type.to_string_hum`).
 
-Status: builds; full suite passes.
-Next steps:
-1. Regression: polymorphic `expected` prints `'_a -> '_a` (was `'a -> 'a`), promoted in the
-   "implementations must match" test: print with generic names (generalize a copy first).
-2. Add tests/sealing.stag cases (include, with type, with
-   module, nested module, exception).
-3. Gaps / missing tests: `matches_type_decl`'s fallback (row/mode params) is syntactic equality,
-   now against `Resolved` sig paths (will mostly fail); `with type` takes only single names
-   (syntax); untested: `module X : M.S` with `module type` sig items, hidden submodule members,
-   nested abstract types from outside, exceptions constructed/matched outside, missing nested
-   module / exception / module type errors, cache recursion (`module M : sig val x : M.t end`);
-   `with module` mismatch errors are located in the sig, not at the seal.
+Status: builds; full suite passes (except the timing-flaky bench line in
+`lib/driver/test/cram/build_runtime_codegen.t`, "Unable to take 3 samples in 3s", unrelated).
 
+## Done since (commits 7cc15616, 1461a5ea)
+- `Signature_value_mismatch.expected` prints generalised vars (`'a -> 'a`): `match_value`
+  elaborates the sig type a second time at rank 1 and generalises it for printing.
+- `matches_type_decl`: parameters of all kinds compared semantically. Kinds must match
+  positionally; the impl's param names are bound to the sig's variables
+  (`Type_env.Annotation_vars.param`/`bind`, `Param_var`), then pairs are unified; afterwards
+  ty params must be distinct unbound vars (`still_general`), row params likewise, mode params
+  keep their bounds and none is `Node.above` another (`modes_general`). Test "row and mode
+  parameters match up to renaming". Remaining syntactic bit: `@@` modalities on fields /
+  constructor args are compared with `Syntax.Mode_expr.equal` (renamed mode params in a
+  modality would mismatch).
+- `sealed_signature` no longer crashes on a sig exception missing from the module
+  (`Type_env.has_exception`).
+- Tests: nested modules/exceptions/module types used from outside, `module X : M.S`, hidden
+  submodule members, nested abstract types, all nested missing/mismatch errors, a sig naming
+  its own module (`Unbound_module`, as in OCaml). `tests/sealing.stag` covers include,
+  `with type`, `with module`, nested modules, exceptions (all backends).
+
+## Known gaps (still open)
+- `module type` sig items are not shown in `stag check` output (`sealed_signature`).
+- `with type` takes only single names (syntax); `with module` mismatch errors are located in
+  the sig, not at the seal.
 ## Remaining (design decided)
-3. **Module aliases** (user request): `module N = M` and `module N = M.Sub`, also as a sig item
+3. **Module aliases — NEXT** (user request): `module N = M` and `module N = M.Sub`, also as a sig item
    `module N = M`, with OCaml strengthening (`N.t` *is* `M.t`, same identity, abstract or not).
    Implement as an alias in `Module_scope` (lookups through N resolve to M's canonical names, so
    types/values keep M's identity and `crossed_seal` applies to M's seals); `with module` and
