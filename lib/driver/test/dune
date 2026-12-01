@@ -27,3 +27,26 @@
   stag_driver
   stag_build
   stag_syntax_round_trip))
+
+; Tests tagged "disabled" are too slow for @runtest: @runtest-long runs them.
+
+(rule
+ (alias runtest-long)
+ (deps
+  (sandbox always)
+  %{project_root}/docs/learn_stag.md
+  %{project_root}/stdlib/core/map.stag
+  %{project_root}/stdlib/core/lru.stag)
+ (action
+  (progn
+   (run
+    %{dep:.test_driver.inline-tests/inline-test-runner.exe}
+    inline-test-runner
+    test_driver
+    -require-tag
+    disabled
+    -partition
+    test_region_fuzz.ml
+    -diff-cmd
+    -)
+   (diff? test_region_fuzz.ml test_region_fuzz.ml.corrected))))

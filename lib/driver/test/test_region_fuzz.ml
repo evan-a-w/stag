@@ -554,7 +554,83 @@ let fuzz ?override ?tail_calls_end_regions ~seed ~runs () =
   , !regions )
 ;;
 
-let%expect_test "no allocation is used after its region ends" =
+(* The tests tagged "disabled" are too slow for @runtest: @runtest-long runs them.
+   These run fewer programs. *)
+
+let%expect_test "a few programs: no allocation is used after its region ends" =
+  let failures, outcomes, regions = fuzz ~seed:1 ~runs:30 () in
+  Queue.iter failures ~f:print_endline;
+  print_s [%message (outcomes : (string * int) list) (regions : int)];
+  [%expect {| ((outcomes ((ran 68) (rejected 82))) (regions 288)) |}]
+;;
+
+let%expect_test "a few programs: with placements that ignore their instance, some are"
+  =
+  let override (allocation : Typed.Allocation.t) =
+    match allocation.follows with
+    | Some { if_local; _ } ->
+      { allocation with placement = if_local; follows = None }
+    | None -> allocation
+  in
+  let failures, outcomes, _ = fuzz ~override ~seed:1 ~runs:30 () in
+  print_s [%message (outcomes : (string * int) list)];
+  print_endline (Option.value_exn (Queue.peek failures));
+  [%expect {|
+    (outcomes
+     (("heap to region" 6) (ran 36) (rejected 82) ("use after free" 26)))
+
+    let keep : ptr[box[int]] = Ptr.make (Box.make 0)
+    let keepc : ptr[int -> box[int]] = Ptr.make (fun (y : int) -> Box.make y)
+    let sum (b : box[int]) = match b with *n -> n
+    let mk2 (a : int) (b : int) = Box.make (Int.add a b)
+    let wrap (x : int) = Box.make x
+    let via (x : int) = wrap x
+    let count (n : int) (x : int) =
+      match Int.equal n 0 with true -> Box.make x | false -> count (Int.sub n 1) (Int.add x 1)
+    let pick (n : int) (b : box[int]) =
+      match Int.equal n 0 with true -> b | false -> pick (Int.sub n 1) b
+    let ev (n : int) = match Int.equal n 0 with true -> Box.make 1 | false -> od (Int.sub n 1)
+    let od (n : int) = match Int.equal n 0 with true -> Box.make 0 | false -> ev (Int.sub n 1)
+    let h (y : int) = Box.make y
+    let k (j : int -> box[int]) = sum (j 1)
+    let m (a : int) (b : int) = Box.make (Int.add a b)
+    let f h k m (x : int) = (m x (Int.add 1 x))
+    let s (u : unit) = let r @ local = f (fun (y : int) -> let b = Box.make y in keep.* <- b; b) (fun j -> keepc.* <- j; 0) (fun (a : int) -> keepc.* <- mk2 a; fun (b : int) -> Box.make b) 1 in sum r [@nontail]
+    a pointer, from the Pointer at t.stag:3:35-73 on the heap, to the Partial_application at t.stag:5:30-52, made in the region of a call of Closure at t.stag:18:120-184
+    |}]
+;;
+
+let%expect_test "a few programs: with tail calls not ending their region" =
+  let failures, outcomes, _ =
+    fuzz ~tail_calls_end_regions:false ~seed:1 ~runs:30 ()
+  in
+  print_s [%message (outcomes : (string * int) list)];
+  Option.iter (Queue.peek failures) ~f:print_endline;
+  [%expect {|
+    (outcomes ((ran 63) (rejected 82) ("use after free" 5)))
+
+    let keep : ptr[box[int]] = Ptr.make (Box.make 0)
+    let keepc : ptr[int -> box[int]] = Ptr.make (fun (y : int) -> Box.make y)
+    let sum (b : box[int]) = match b with *n -> n
+    let mk2 (a : int) (b : int) = Box.make (Int.add a b)
+    let wrap (x : int) = Box.make x
+    let via (x : int) = wrap x
+    let count (n : int) (x : int) =
+      match Int.equal n 0 with true -> Box.make x | false -> count (Int.sub n 1) (Int.add x 1)
+    let pick (n : int) (b : box[int]) =
+      match Int.equal n 0 with true -> b | false -> pick (Int.sub n 1) b
+    let ev (n : int) = match Int.equal n 0 with true -> Box.make 1 | false -> od (Int.sub n 1)
+    let od (n : int) = match Int.equal n 0 with true -> Box.make 0 | false -> ev (Int.sub n 1)
+    let h (y : int) = Box.make y
+    let k (j : int -> box[int]) = sum (j 1)
+    let m (a : int) (b : int) = Box.make (Int.add a b)
+    let f h k m (x : int) = (m x (Int.add 1 x))
+    let t (u : unit) = let r @ local = f (fun (y : int) -> exclave_ Box.make y) (fun j -> let b @ local = j 1 in sum b [@nontail]) (fun (a : int) -> exclave_ fun (b : int) -> exclave_ Box.make (Int.add a b)) 1 in sum r [@nontail]
+    a reference, from the result of a call of toplevel f, of the Box at t.stag:18:180-202, made in the region of a call of toplevel f, after it ended
+    |}]
+;;
+
+let%expect_test ("no allocation is used after its region ends" [@tags "disabled"]) =
   List.iter [ 7; 8; 9 ] ~f:(fun seed ->
     let failures, outcomes, regions = fuzz ~seed ~runs:300 () in
     Queue.iter failures ~f:print_endline;
@@ -570,7 +646,9 @@ let%expect_test "no allocation is used after its region ends" =
 
 (* The same programs, with what follows a side made as if the side were always
    [local]: what the review found the placements did. *)
-let%expect_test "with placements that ignore their instance, some are" =
+let%expect_test ("with placements that ignore their instance, some are"
+  [@tags "disabled"])
+  =
   let override (allocation : Typed.Allocation.t) =
     match allocation.follows with
     | Some { if_local; _ } ->
@@ -610,7 +688,7 @@ let%expect_test "with placements that ignore their instance, some are" =
 (* The same programs, run as if a tail call didn't end the region of the
    function making it: what the callee makes in its caller's region is then
    freed when that function returns. *)
-let%expect_test "with tail calls not ending their region" =
+let%expect_test ("with tail calls not ending their region" [@tags "disabled"]) =
   let failures, outcomes, _ =
     fuzz ~tail_calls_end_regions:false ~seed:7 ~runs:300 ()
   in

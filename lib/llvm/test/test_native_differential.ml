@@ -192,50 +192,92 @@ let diff_file ~expect_only ~dir filename =
   `Matched (List.length tw_tests, String.length res.stdout)
 ;;
 
-let%expect_test "native differential parity: all tests/*.stag" =
-  let results =
-    sorted_stag_files tests_dir
-    |> List.map ~f:(fun file ->
-      file, diff_file ~expect_only:false ~dir:tests_dir file)
-  in
+(* Too slow for @runtest: run by the tests tagged "disabled", which
+   @runtest-long runs. *)
+let long_tests =
+  [ "code_run.stag"
+  ; "core_derive_sexp.stag"
+  ; "core_exn.stag"
+  ; "core_list.stag"
+  ; "core_lru.stag"
+  ; "core_map.stag"
+  ; "core_sexp.stag"
+  ; "core_sexp_conv.stag"
+  ]
+;;
+
+let long_bench = [ "loops.stag" ]
+
+let diff_corpus ~long ~long_files dir =
+  sorted_stag_files dir
+  |> List.filter ~f:(fun file ->
+    Bool.equal long (List.mem long_files file ~equal:String.equal))
+  |> List.map ~f:(fun file -> file, diff_file ~expect_only:false ~dir file)
+;;
+
+let print_tests_corpus ~long =
+  let results = diff_corpus ~long ~long_files:long_tests tests_dir in
   print_s
     [%message
       "tests/*.stag native parity"
-        (results : (string * [ `Matched of int * int ]) list)];
-  [%expect
-    {|
+        (results : (string * [ `Matched of int * int ]) list)]
+;;
+
+let print_bench_corpus ~long =
+  let results = diff_corpus ~long ~long_files:long_bench bench_dir in
+  print_s
+    [%message
+      "bench/programs/*.stag native parity"
+        (results : (string * [ `Matched of int * int ]) list)]
+;;
+
+let%expect_test "native differential parity: tests/*.stag" =
+  print_tests_corpus ~long:false;
+  [%expect {|
     ("tests/*.stag native parity"
      (results
       ((arrays.stag (Matched (9 501))) (basics.stag (Matched (12 223)))
-       (code_run.stag (Matched (13 122))) (core_basics.stag (Matched (5 941)))
-       (core_derive_sexp.stag (Matched (26 3915)))
-       (core_exn.stag (Matched (4 1088))) (core_list.stag (Matched (18 1112)))
-       (core_lru.stag (Matched (8 273))) (core_map.stag (Matched (10 544)))
-       (core_option.stag (Matched (8 423))) (core_sexp.stag (Matched (15 4441)))
-       (core_sexp_conv.stag (Matched (10 1003)))
+       (core_basics.stag (Matched (5 941))) (core_option.stag (Matched (8 423)))
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
        (list_literals.stag (Matched (4 86))))))
     |}]
 ;;
 
-let%expect_test "native differential parity: all bench/programs/*.stag" =
-  let results =
-    sorted_stag_files bench_dir
-    |> List.map ~f:(fun file ->
-      file, diff_file ~expect_only:false ~dir:bench_dir file)
-  in
-  print_s
-    [%message
-      "bench/programs/*.stag native parity"
-        (results : (string * [ `Matched of int * int ]) list)];
-  [%expect
-    {|
+let%expect_test ("native differential parity: long tests/*.stag"
+  [@tags "disabled"])
+  =
+  print_tests_corpus ~long:true;
+  [%expect {|
+    ("tests/*.stag native parity"
+     (results
+      ((code_run.stag (Matched (13 122)))
+       (core_derive_sexp.stag (Matched (26 3915)))
+       (core_exn.stag (Matched (4 1088))) (core_list.stag (Matched (18 1112)))
+       (core_lru.stag (Matched (8 273))) (core_map.stag (Matched (10 544)))
+       (core_sexp.stag (Matched (15 4441)))
+       (core_sexp_conv.stag (Matched (10 1003))))))
+    |}]
+;;
+
+let%expect_test "native differential parity: bench/programs/*.stag" =
+  print_bench_corpus ~long:false;
+  [%expect {|
     ("bench/programs/*.stag native parity"
      (results
-      ((fib.stag (Matched (1 4))) (loops.stag (Matched (1 15)))
-       (matching.stag (Matched (1 10))) (power.stag (Matched (1 17)))
-       (sort.stag (Matched (1 11))) (strings.stag (Matched (1 18))))))
+      ((fib.stag (Matched (1 4))) (matching.stag (Matched (1 10)))
+       (power.stag (Matched (1 17))) (sort.stag (Matched (1 11)))
+       (strings.stag (Matched (1 18))))))
+    |}]
+;;
+
+let%expect_test ("native differential parity: long bench/programs/*.stag"
+  [@tags "disabled"])
+  =
+  print_bench_corpus ~long:true;
+  [%expect {|
+    ("bench/programs/*.stag native parity"
+     (results ((loops.stag (Matched (1 15))))))
     |}]
 ;;
 

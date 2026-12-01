@@ -36,3 +36,27 @@
 (cram
  (applies_to runtime_codegen)
  (deps %{bin:stag} ../../jit/runner/stag_jit_runner.so))
+
+; Tests tagged "disabled" are too slow for @runtest: @runtest-long runs them.
+
+(rule
+ (alias runtest-long)
+ (deps
+  (sandbox always)
+  (glob_files ../../../tests/*.stag)
+  (glob_files ../../../stdlib/core/*.stag)
+  (glob_files ../../../bench/programs/*.stag)
+  ../../jit/runner/stag_jit_runner.so)
+ (action
+  (progn
+   (run
+    %{dep:.test_llvm.inline-tests/inline-test-runner.exe}
+    inline-test-runner
+    test_llvm
+    -require-tag
+    disabled
+    -partition
+    test_native_differential.ml
+    -diff-cmd
+    -)
+   (diff? test_native_differential.ml test_native_differential.ml.corrected))))

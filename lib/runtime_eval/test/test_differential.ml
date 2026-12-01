@@ -271,10 +271,29 @@ let run_file_diff ?rt_interpreter ~dir filename =
         `Ok (List.length rt_tests, tops_compared))
 ;;
 
-let%expect_test "differential corpus: all tests/*.stag" =
-  let files = sorted_stag_files tests_dir in
+(* Too slow for @runtest: run by the tests tagged "disabled", which
+   @runtest-long runs. *)
+let long_tests =
+  [ "core_derive_sexp.stag"
+  ; "core_list.stag"
+  ; "core_lru.stag"
+  ; "core_map.stag"
+  ; "core_sexp.stag"
+  ; "core_sexp_conv.stag"
+  ]
+;;
+
+let long_bench = [ "loops.stag" ]
+
+let corpus_files ~long ~long_files dir =
+  sorted_stag_files dir
+  |> List.filter ~f:(fun file ->
+    Bool.equal long (List.mem long_files file ~equal:String.equal))
+;;
+
+let print_tests_corpus ~long =
   let summaries =
-    List.map files ~f:(fun file ->
+    List.map (corpus_files ~long ~long_files:long_tests tests_dir) ~f:(fun file ->
       match Or_error.try_with (fun () -> run_file_diff ~dir:tests_dir file) with
       | Ok (`Ok (expect_tests, toplevels)) -> file, Ok (expect_tests, toplevels)
       | Ok (`Check_error n) ->
@@ -285,19 +304,30 @@ let%expect_test "differential corpus: all tests/*.stag" =
     [%message
       "tests/*.stag differential"
         ~files:(List.length summaries : int)
-        (summaries : (string * (int * int) Or_error.t) list)];
-  [%expect
-    {|
-    ("tests/*.stag differential" (files 16)
+        (summaries : (string * (int * int) Or_error.t) list)]
+;;
+
+let%expect_test "differential corpus: tests/*.stag" =
+  print_tests_corpus ~long:false;
+  [%expect {|
+    ("tests/*.stag differential" (files 10)
      (summaries
       ((arrays.stag (Ok (9 7))) (basics.stag (Ok (12 8)))
        (code_run.stag (Ok (13 15))) (core_basics.stag (Ok (5 4)))
-       (core_derive_sexp.stag (Ok (26 103))) (core_exn.stag (Ok (4 5)))
-       (core_list.stag (Ok (18 9))) (core_lru.stag (Ok (8 13)))
-       (core_map.stag (Ok (10 27))) (core_option.stag (Ok (8 8)))
-       (core_sexp.stag (Ok (15 8))) (core_sexp_conv.stag (Ok (10 50)))
+       (core_exn.stag (Ok (4 5))) (core_option.stag (Ok (8 8)))
        (core_shadowing.stag (Ok (2 3))) (core_string.stag (Ok (10 7)))
        (evaluation.stag (Ok (9 35))) (list_literals.stag (Ok (4 3))))))
+    |}]
+;;
+
+let%expect_test ("differential corpus: long tests/*.stag" [@tags "disabled"]) =
+  print_tests_corpus ~long:true;
+  [%expect {|
+    ("tests/*.stag differential" (files 6)
+     (summaries
+      ((core_derive_sexp.stag (Ok (26 103))) (core_list.stag (Ok (18 9)))
+       (core_lru.stag (Ok (8 13))) (core_map.stag (Ok (10 27)))
+       (core_sexp.stag (Ok (15 8))) (core_sexp_conv.stag (Ok (10 50))))))
     |}]
 ;;
 
@@ -425,10 +455,9 @@ let run_bench_file_diff ~iterations filename =
       filename, List.length rt_tests, !cases)
 ;;
 
-let%expect_test "differential corpus: all bench/programs/*.stag" =
-  let files = sorted_stag_files bench_dir in
+let print_bench_corpus ~long =
   let summaries =
-    List.map files ~f:(fun file ->
+    List.map (corpus_files ~long ~long_files:long_bench bench_dir) ~f:(fun file ->
       let iterations = if String.equal file "loops.stag" then 2 else 5 in
       run_bench_file_diff ~iterations file)
   in
@@ -436,13 +465,26 @@ let%expect_test "differential corpus: all bench/programs/*.stag" =
     [%message
       "bench/programs/*.stag differential"
         ~files:(List.length summaries : int)
-        (summaries : (string * int * int) list)];
-  [%expect
-    {|
-    ("bench/programs/*.stag differential" (files 6)
+        (summaries : (string * int * int) list)]
+;;
+
+let%expect_test "differential corpus: bench/programs/*.stag" =
+  print_bench_corpus ~long:false;
+  [%expect {|
+    ("bench/programs/*.stag differential" (files 5)
      (summaries
-      ((fib.stag 1 3) (loops.stag 1 2) (matching.stag 1 3) (power.stag 1 3)
-       (sort.stag 1 3) (strings.stag 1 3))))
+      ((fib.stag 1 3) (matching.stag 1 3) (power.stag 1 3) (sort.stag 1 3)
+       (strings.stag 1 3))))
+    |}]
+;;
+
+let%expect_test ("differential corpus: long bench/programs/*.stag"
+  [@tags "disabled"])
+  =
+  print_bench_corpus ~long:true;
+  [%expect {|
+    ("bench/programs/*.stag differential" (files 1)
+     (summaries ((loops.stag 1 2))))
     |}]
 ;;
 

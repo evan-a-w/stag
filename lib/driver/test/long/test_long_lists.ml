@@ -50,7 +50,7 @@ let k =
 |}
 ;;
 
-let%expect_test "a million elements" =
+let%expect_test ("a million elements" [@tags "disabled"]) =
   let source =
     String.substr_replace_all program ~pattern:"LENGTH" ~with_:(Int.to_string n)
   in

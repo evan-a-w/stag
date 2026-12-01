@@ -83,7 +83,7 @@ let interpreters =
   [ "treewalk", Treewalk.interpreter; "runtime_eval", Runtime_eval.interpreter ]
 ;;
 
-let%expect_test "tail calls run in constant memory" =
+let%expect_test ("tail calls run in constant memory" [@tags "disabled"]) =
   let loops n =
     [%string
       {|

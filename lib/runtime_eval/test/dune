@@ -22,3 +22,26 @@
   stag_runtime
   stag_runtime_types
   stag_runtime_eval))
+
+; Tests tagged "disabled" are too slow for @runtest: @runtest-long runs them.
+
+(rule
+ (alias runtest-long)
+ (deps
+  (sandbox always)
+  (glob_files ../../../tests/*.stag)
+  (glob_files ../../../stdlib/core/*.stag)
+  (glob_files ../../../bench/programs/*.stag))
+ (action
+  (progn
+   (run
+    %{dep:.test_runtime_eval.inline-tests/inline-test-runner.exe}
+    inline-test-runner
+    test_runtime_eval
+    -require-tag
+    disabled
+    -partition
+    test_differential.ml
+    -diff-cmd
+    -)
+   (diff? test_differential.ml test_differential.ml.corrected))))

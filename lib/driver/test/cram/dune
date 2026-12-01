@@ -5,6 +5,7 @@
  (applies_to
   build
   build_bench
+  build_bench_interpreter
   build_checkout
   build_inline
   build_errors
@@ -25,3 +26,10 @@
   ../../../../stag-stdlib
   (source_tree ../../../../stdlib/core)
   (source_tree ../../../../stdlib/prelude)))
+
+; Too slow for @runtest: @runtest-long runs it.
+
+(cram
+ (applies_to build_bench_interpreter)
+ (runtest_alias false)
+ (alias runtest-long))

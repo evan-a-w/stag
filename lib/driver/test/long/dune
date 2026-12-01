@@ -6,3 +6,24 @@
   (pps ppx_jane))
  (inline_tests)
  (libraries core stag_common stag_syntax stag_driver))
+
+; Its tests are tagged "disabled": too slow for @runtest, @runtest-long runs
+; them.
+
+(rule
+ (alias runtest-long)
+ (deps
+  (sandbox always))
+ (action
+  (progn
+   (run
+    %{dep:.test_long.inline-tests/inline-test-runner.exe}
+    inline-test-runner
+    test_long
+    -require-tag
+    disabled
+    -partition
+    test_long_lists.ml
+    -diff-cmd
+    -)
+   (diff? test_long_lists.ml test_long_lists.ml.corrected))))
