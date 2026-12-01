@@ -1904,3 +1904,5 @@ let placement (site : Site.t) : Typed.Allocation.Placement.t =
   | (Exclaved | Caller), Local -> Caller_region
   | (Here | Exclaved | Caller), Regional | _, Global -> Heap
 ;;
+
+let expected_mode (expected : Expected.t) = expected.mode

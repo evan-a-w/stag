@@ -12,18 +12,193 @@ let check source =
      | Error errors -> List.iter errors ~f:print_endline)
 ;;
 
-let%expect_test "[mut] parameters and arguments are not yet typed" =
+let%expect_test "[mut] parameters and arguments" =
   check
     {|
 let incr (mut n : int) = n <- Int.add n 1
+let twice (mut n) = incr (mut n); incr (mut n)
+let swap (mut a : int) (mut b : int) =
+  let t = a in
+  a <- b;
+  b <- t
 let main (u : unit) =
   let mut c = 0 in
-  incr (mut c)
+  incr (mut c);
+  twice (mut c);
+  c
 |};
   [%expect
     {|
-    t.stag:2:14-15: [mut] parameters are not yet supported
-    t.stag:2:25-41: The variable n is not mutable: only one bound by [let mut] can be assigned to
-    t.stag:5:7-14: [mut] arguments are not yet supported
+    val incr : mut int @ _ -> unit @ _
+    val twice : mut int @ _ -> unit @ _
+    val swap : mut int @ 'm0 -> (mut int @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val main : unit @ _ -> int @ _
+    |}]
+;;
+
+let%expect_test "places" =
+  check
+    {|
+type r = { a : int; b : int }
+let incr (mut n : int) = n <- Int.add n 1
+let mut g = 0
+let main (p : ptr[r]) (arr : array[int]) (o : offset[r, int]) =
+  let mut x = { a = 1; b = 2 } in
+  incr (mut g);
+  incr (mut x.a);
+  incr (mut p.*.b);
+  incr (mut arr.[0]);
+  incr (mut p.*.@o);
+  x
+|};
+  [%expect
+    {|
+    type r = { a : int; b : int }
+    val incr : mut int @ _ -> unit @ _
+    val g : int
+    val main : ptr[r] @ 'm0 -> (array[int] @ 'm2 -> (offset[r, int] @ _ -> r @ _) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm3 and gc <= 'm1
+    |}]
+;;
+
+let%expect_test "arrow types" =
+  check
+    {|
+let apply (f : mut int -> unit) =
+  let mut c = 0 in
+  f (mut c);
+  c
+let set (mut n : int) (v : int) = n <- v
+let k = set
+|};
+  [%expect
+    {|
+    val apply : (mut int -> unit) @ _ -> int @ _
+    val set : mut int @ 'm0 -> (int @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val k : mut int @ 'm0 -> (int @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    |}]
+;;
+
+let%expect_test "not places" =
+  check
+    {|
+let incr (mut n : int) = n <- Int.add n 1
+let main (y : int) (b : box[int]) =
+  incr (mut y);
+  incr (mut 1);
+  incr (mut b.*);
+  incr y
+|};
+  [%expect
+    {|
+    t.stag:4:12-13: y is not mutable: only a [let mut] variable or a [mut] parameter can be passed [mut]
+    t.stag:5:12-13: a [mut] argument must be a place: a [let mut] variable, a [mut] parameter, a pointee ([p.*]), an array element ([a.[i]]), or a field of one
+    t.stag:6:12-15: A box is immutable: only a pointer ([ptr]) can be stored to
+    t.stag:7:2-6: This expression has type mut[int] but an expression was expected of type '_a
+    |}]
+;;
+
+let%expect_test "misplaced [mut] argument" =
+  check {|
+let main (u : unit) =
+  let mut c = 0 in
+  let d = (mut c) in
+  d
+|};
+  [%expect
+    {| t.stag:4:10-17: a [mut] argument can only be a function's argument |}]
+;;
+
+let%expect_test "a type variable can't be [mut]" =
+  check
+    {|
+let apply (f : 'a -> 'b) (x : 'a) = f x
+let incr (mut n : int) = n <- Int.add n 1
+let main (u : unit) =
+  let mut c = 0 in
+  apply incr (mut c)
+|};
+  [%expect
+    {|
+    t.stag:6:2-12: This expression has type '_b but an expression was expected of type mut['_a]
+    t.stag:6:8-12: This expression has type mut[int] but an expression was expected of type '_a
+    |}]
+;;
+
+let%expect_test "partial application" =
+  check
+    {|
+let set (mut n : int) (v : int) = n <- v
+let main (u : unit) =
+  let mut c = 0 in
+  let f = set (mut c) in
+  f 1
+|};
+  [%expect
+    {| t.stag:5:10-21: a call with a [mut] argument must be complete: its result can't be a function |}]
+;;
+
+let%expect_test "capture" =
+  check
+    {|
+let f (mut n : int) =
+  let g (u : unit) = n in
+  g ()
+let h (mut n : int) = &n
+|};
+  [%expect
+    {|
+    t.stag:3:21-22: the [mut] parameter n can't be used in a closure or quote
+    t.stag:5:22-24: This has no address to take: a [mut] parameter's address can't be taken
+    |}]
+;;
+
+let%expect_test "read_only pointers" =
+  check
+    {|
+let incr (mut n : int) = n <- Int.add n 1
+let f (p : ptr[int] @ read_only) = incr (mut p.*)
+let g (a : array[int] @ read_only) = incr (mut a.[0])
+|};
+  [%expect
+    {| t.stag:3:45-48: This is read_only, because it is annotated read_only (at t.stag:3:22-31), then p is passed to the function (at t.stag:3:35-49), then p is used (at t.stag:3:45-46), then it is read from a pointer's cell, which may hold it (at t.stag:3:45-48), then it is dereferenced (at t.stag:3:45-48), but must be at most writable, because it is passed [mut], so the pointer it is reached through is writable (at t.stag:3:45-48) |}]
+;;
+
+let%expect_test "exclusivity" =
+  check
+    {|
+type r = { a : int; b : int }
+let swap (mut a : int) (mut b : int) =
+  let t = a in
+  a <- b;
+  b <- t
+let set (mut n : int) (v : int) = n <- v
+let setr (mut n : r) (v : int) = n <- { a = v; b = v }
+let ok (p : ptr[r]) (arr : array[int]) =
+  let mut x = { a = 1; b = 2 } in
+  swap (mut x.a) (mut x.b);
+  swap (mut p.*.a) (mut p.*.b);
+  set (mut x.a) x.b
+let bad (p : ptr[r]) (arr : array[int]) (i : int) =
+  let mut x = { a = 1; b = 2 } in
+  let mut c = 0 in
+  swap (mut c) (mut c);
+  swap (mut x.a) (mut x.a);
+  swap (mut arr.[0]) (mut arr.[1]);
+  set (mut c) c;
+  setr (mut x) x.a;
+  set (mut x.a) (Int.add x.a 1);
+  set (mut p.*.a) p.*.a;
+  swap (mut c) (mut arr.[c])
+|};
+  [%expect
+    {|
+    t.stag:17:2-22: c is passed [mut] twice, at overlapping places
+    t.stag:18:2-26: x is passed [mut] twice, at overlapping places
+    t.stag:19:2-34: arr is passed [mut] twice, at overlapping places
+    t.stag:20:2-15: c is passed [mut], and another argument accesses an overlapping place
+    t.stag:21:2-18: x is passed [mut], and another argument accesses an overlapping place
+    t.stag:22:2-31: x is passed [mut], and another argument accesses an overlapping place
+    t.stag:23:2-23: p is passed [mut], and another argument accesses an overlapping place
+    t.stag:24:2-28: c is passed [mut], and another argument accesses an overlapping place
     |}]
 ;;

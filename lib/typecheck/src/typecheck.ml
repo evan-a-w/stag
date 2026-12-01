@@ -860,8 +860,12 @@ and expr_type
   | At_offset (place, offset) ->
     deref_type ?expected ~hint t scope ~at ~loc (`Place_offset (place, offset))
   | Addr place -> address_type t scope ~at ~loc place
-  | Mut_arg _ ->
-    fail (Typecheck_error.create ~loc (Mut_unsupported "[mut] arguments"))
+  | Mut_arg place ->
+    fail
+      ~children:[ discarded place ]
+      (Typecheck_error.create
+         ~loc
+         (Mut_misuse "a [mut] argument can only be a function's argument"))
   | Offset steps -> offset_type ?expected t scope ~loc steps
   | Ptr_at (pointer, offset) ->
     let pointer = expr_type t scope ~at ~expr:pointer in
@@ -1175,7 +1179,16 @@ and application_type
   let modes = Scope.modes scope in
   let node = expr_node ~loc in
   Mode_rules.runs modes at Portable ~loc ~why:"it applies a function";
-  let a = Scope.fresh_ty t scope in
+  let mut_spine = (not applied) && Mut_args.in_spine f x in
+  (* The place has to outlive the call. *)
+  let at = if mut_spine then Mode_rules.Expected.nontail at else at in
+  let mut_place, a =
+    match Source.Expr.view x with
+    | Mut_arg place ->
+      let ty = Scope.fresh_ty t scope in
+      Some (place, ty), Type.mut_ ty
+    | _ -> None, Scope.fresh_ty t scope
+  in
   let b = Scope.fresh_ty t scope in
   let arg_mode = Scope.arrow_mode scope in
   let res_mode = Scope.arrow_mode scope in
@@ -1255,7 +1268,11 @@ and application_type
         f, allocation)
       ~arg:(fun x_at ->
         result_matches := result_matches_expected ();
-        check_expr t scope ~at:x_at ~expr:x ~ty:a)
+        match mut_place with
+        | None -> check_expr t scope ~at:x_at ~expr:x ~ty:a
+        | Some (place, ty) ->
+          let place = mut_place_type t scope ~at:x_at place ~ty in
+          expr_node ~loc:(Source.Expr.loc x) (Mut_arg place) a)
   in
   let made =
     let record_partial (head : Typed.Expr.t) ~arity ~args ~include_final =
@@ -1308,8 +1325,85 @@ and application_type
     | (Some _ | None), _, _ -> None
   in
   if !result_matches
-  then node ~made:{ Typed.Expr.Made.none with made } (App (f, x)) b
+  then (
+    let app = node ~made:{ Typed.Expr.Made.none with made } (App (f, x)) b in
+    if mut_spine
+    then
+      List.iter (Mut_args.check app) ~f:(fun error ->
+        Scope.report scope (Typecheck_error.create ~loc (Mut_misuse error)));
+    app)
   else node (Error [ f; x ]) Type.error
+
+(* The place a [mut] argument passes, read as a value of type [ty]. *)
+and mut_place_type t (scope : Scope.t) ~at place ~ty =
+  let loc = Source.Expr.loc place in
+  let not_a_place why =
+    expr_fail
+      scope
+      ~loc
+      ~children:[ discarded t scope place ]
+      (Typecheck_error.create ~loc (Mut_misuse why))
+  in
+  let rec root (expr : Source.Expr.t) =
+    match Source.Expr.view expr with
+    | Field (inner, _) | Poly_field (inner, _) -> root inner
+    | Var _ -> `Var
+    | Deref _ | At_offset _ | Index _ -> `Through
+    | _ -> `Other
+  in
+  match root place with
+  | `Other ->
+    not_a_place
+      "a [mut] argument must be a place: a [let mut] variable, a [mut] \
+       parameter, a pointee ([p.*]), an array element ([a.[i]]), or a field of \
+       one"
+  | (`Var | `Through) as root ->
+    let (typed : Typed.Expr.t) = check_expr t scope ~at ~expr:place ~ty in
+    let rec typed_root (expr : Typed.Expr.t) =
+      match expr.desc with
+      | Field (inner, _) | Poly_field (inner, _) -> typed_root inner
+      | _ -> expr
+    in
+    (match root, (typed_root typed).desc with
+     | ( `Var
+       , Var
+           ( Bound (Local ident | Toplevel ident)
+           | Persistent (Local ident | Toplevel ident) ) ) ->
+       if not (Program_env.is_mutable scope.program ident)
+       then
+         Scope.report
+           scope
+           (Typecheck_error.create
+              ~loc
+              (Mut_misuse
+                 (sprintf
+                    "%s is not mutable: only a [let mut] variable or a [mut] \
+                     parameter can be passed [mut]"
+                    ident.name)))
+     | `Var, Error _ -> ()
+     | `Var, _ ->
+       Scope.report
+         scope
+         (Typecheck_error.create
+            ~loc
+            (Mut_misuse "only a local or toplevel variable can be passed [mut]"))
+     | `Through, _ ->
+       let rec through_box (expr : Typed.Expr.t) =
+         match expr.desc with
+         | Deref pointer -> Option.is_some (Type.of_box pointer.ty)
+         | Field (inner, _) | Poly_field (inner, _) -> through_box inner
+         | _ -> false
+       in
+       if through_box typed
+       then Scope.report scope (Typecheck_error.create ~loc Store_into_box);
+       Mode_rules.writable
+         (Scope.modes scope)
+         (Mode_rules.expected_mode at)
+         ~loc
+         ~why:
+           "it is passed [mut], so the pointer it is reached through is \
+            writable");
+    typed
 
 and let_type
   ?expected
@@ -1827,6 +1921,9 @@ and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
     not_addressable
       ~children:[ discarded t scope root ]
       "only a local [let mut] variable's address can be taken, not a toplevel's"
+  | Some (_, { binder = Local ident; _ })
+    when Hash_set.mem scope.program.mut_params ident ->
+    not_addressable "a [mut] parameter's address can't be taken"
   | Some (_, { held = None; _ }) ->
     not_addressable "the variable is not mutable: bind it with [let mut]"
   | Some (_, { binder = Toplevel _; _ }) ->

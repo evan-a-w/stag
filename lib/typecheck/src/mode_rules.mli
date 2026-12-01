@@ -554,3 +554,8 @@ val default_mode_arg
     current region if [local]; in the caller's if [local] under [exclave_]
     (whose modes are the caller's) or made by the caller; else on the heap. *)
 val placement : Site.t -> Typed.Allocation.Placement.t
+
+val expected_mode : Expected.t -> Mode.Var.t
+
+(** [mode] is to be writable: [why] is the reason. *)
+val writable : Ctx.t -> Mode.Var.t -> loc:Loc.t -> why:string -> unit

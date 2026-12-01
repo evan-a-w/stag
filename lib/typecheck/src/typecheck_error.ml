@@ -112,6 +112,7 @@ module Kind = struct
     | Store_into_box (** A [Store] through a [box], which is immutable. *)
     | Not_addressable of string (** [&e] of what has no address, and why. *)
     | Mut_unsupported of string
+    | Mut_misuse of string
     (** A [mut] parameter or argument, which is not yet typed: what it is. *)
     | Exclave_not_in_tail_position
     (** [exclave_ e] other than as the result of a function body. *)
@@ -678,6 +679,7 @@ let rec kind_message (kind : Kind.t) ~show_type =
     "A box is immutable: only a pointer ([ptr]) can be stored to"
   | Not_addressable why -> sprintf "This has no address to take: %s" why
   | Mut_unsupported what -> sprintf "%s are not yet supported" what
+  | Mut_misuse message -> message
   | Store_not_through_pointer ->
     "Only a pointer can be stored to: [p.* <- v], or a field of it, as in \
      [p.*.x <- v]. Records are values, so a field is stored through a pointer \

@@ -1008,7 +1008,13 @@ let rec elaborate'
           elaborated, Vars.unwritten vars ~default ~loc:ty.loc, syntax
       in
       let default = Arrow_modes.default_const in
-      let%bind.Result ty1, side1, syntax1 = side ty1 ~default ~elaborate in
+      let%bind.Result ty1, side1, syntax1 =
+        match ty1.txt with
+        | Mut inner ->
+          let%map.Result ty, side, syntax = side inner ~default ~elaborate in
+          Type.mut_ ty, side, { ty1 with txt = Type_expr.Mut syntax }
+        | _ -> side ty1 ~default ~elaborate
+      in
       (* A curried declaration's partial applications hold its arguments so far,
          so are as local as they are, as in OxCaml. *)
       let%bind.Result ty2, side2, syntax2 =
@@ -1646,6 +1652,7 @@ let variances t =
       Some [ Variance.Invariant; Invariant ]
     | name when String.equal name Type.box_name -> Some [ Variance.Covariant ]
     | name when String.equal name Type.array_name -> Some [ Variance.Invariant ]
+    | name when String.equal name Type.mut_name -> Some [ Variance.Invariant ]
     | _ -> Option.bind (Hashtbl.find t.types name) ~f:of_decl
   and of_decl (decl : Decl.t) =
     match decl.variances with

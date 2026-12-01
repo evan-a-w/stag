@@ -27,6 +27,7 @@ type t =
   ; mutable syntax_errors : bool
   ; splice_starts : int Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
+  ; mut_params : Typed.Ident.Hash_set.t
   ; modes : Mode.Id_source.t
   ; const_toplevels : bool
   ; compile_time_c_calls : Compile_time_c_calls.t
@@ -232,6 +233,7 @@ let create
       ; syntax_errors = false
       ; splice_starts = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
+      ; mut_params = Typed.Ident.Hash_set.create ()
       ; modes
       ; const_toplevels
       ; compile_time_c_calls

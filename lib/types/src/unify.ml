@@ -558,6 +558,11 @@ and unify_structure state ~ty1 ~ty2 =
     then Ok ()
     else unify_row' state ~row1 ~row2
   | TVar var1, TVar var2 when phys_equal var1 var2 -> Ok ()
+  | (TVar _, _ | _, TVar _)
+    when Option.is_some (Type.of_mut ty1) || Option.is_some (Type.of_mut ty2) ->
+    (* A [mut] parameter's place is never a value, so polymorphic code can't
+       hold it. *)
+    Error (Type_mismatch (ty1, ty2, Structural_mismatch))
   | TVar var, ty | ty, TVar var ->
     let%bind.Result () = equate_related state var ty in
     let%bind.Result () =

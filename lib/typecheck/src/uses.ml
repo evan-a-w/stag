@@ -97,6 +97,22 @@ let use_entry
   ~name
   ~loc
   =
+  (match entry.binder with
+   | Local ident when Hash_set.mem scope.program.mut_params ident ->
+     if List.exists (Env.Entry.crossed entry ~locks:scope.locks) ~f:(fun lock ->
+          match lock.kind with
+          | Closure _ | Quote _ | Splice -> true
+          | Exclave | Region -> false)
+     then
+       Scope.report
+         scope
+         (Typecheck_error.create
+            ~loc
+            (Mut_misuse
+               (sprintf
+                  "the [mut] parameter %s can't be used in a closure or quote"
+                  name)))
+   | Local _ | Toplevel _ -> ());
   Mode_rules.use
     ?embedding
     (Scope.modes scope)

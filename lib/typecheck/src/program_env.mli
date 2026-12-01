@@ -33,7 +33,8 @@ type t = private
   (** The index each declaration splice being generated began at, innermost
       first. *)
   ; mutable_idents : Typed.Ident.Hash_set.t
-  (** Of the [let mut]s, local and toplevel. *)
+  (** Of the [let mut]s, local and toplevel, and the [mut] parameters. *)
+  ; mut_params : Typed.Ident.Hash_set.t
   ; modes : Mode.Id_source.t
   ; const_toplevels : bool
   ; compile_time_c_calls : Compile_time_c_calls.t

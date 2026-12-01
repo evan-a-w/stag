@@ -83,13 +83,6 @@ let create
   in
   let args_with_c =
     List.map args ~f:(fun (binder, (annot : Syntax.Annot.t)) ->
-      if annot.mut_
-      then
-        Scope.report
-          scope
-          (Typecheck_error.create
-             ~loc:(Source.Binder.loc binder ~enclosing:loc)
-             (Mut_unsupported "[mut] parameters"));
       let ty, resolved, c_int = annot_type annot.ty in
       let mode = moded annot.mode in
       Hashtbl.set
@@ -126,9 +119,13 @@ let create
     List.fold_right
       (List.zip_exn args results)
       ~init:[ res_ty ]
-      ~f:(fun ((_, arg_ty, _, arg_mode), (res_mode, curry)) tys ->
+      ~f:
+        (fun
+          ((_, arg_ty, (annot : Syntax.Annot.t), arg_mode), (res_mode, curry))
+          tys
+        ->
         Type.TArrow
-          ( arg_ty
+          ( (if annot.mut_ then Type.mut_ arg_ty else arg_ty)
           , List.hd_exn tys
           , { arg = Var arg_mode; res = Var res_mode; curry = Var curry } )
         :: tys)
@@ -137,6 +134,10 @@ let create
   let bound =
     List.map args ~f:(fun (binder, ty, resolved, _) ->
       let ident = Program_env.bind scope.program binder ty ~level:scope.level in
+      if resolved.mut_
+      then (
+        Hash_set.add scope.program.mutable_idents ident;
+        Hash_set.add scope.program.mut_params ident);
       ( (ident, ty)
       , Option.some_if (not (Syntax.Annot.is_none resolved)) (ident, resolved) ))
   in

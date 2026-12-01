@@ -127,6 +127,7 @@ module Kind : sig
     | Store_into_box (** A [Store] through a [box], which is immutable. *)
     | Not_addressable of string (** [&e] of what has no address, and why. *)
     | Mut_unsupported of string
+    | Mut_misuse of string
     (** A [mut] parameter or argument, which is not yet typed: what it is. *)
     | Exclave_not_in_tail_position
     (** [exclave_ e] other than as the result of a function body. *)

@@ -239,6 +239,13 @@ val of_ptr : ty -> (ty * Mode_arg.t) option
 
 val box_name : string
 val array_name : string
+
+(** [mut[a]]: only the argument of an arrow, [mut a -> b], whose parameter is a
+    place. *)
+val mut_name : string
+
+val mut_ : ty -> ty
+val of_mut : ty -> ty option
 val raw_ptr_name : string
 val raw_ptr : ty
 
