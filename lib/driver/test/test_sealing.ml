@@ -341,3 +341,109 @@ end
     ((Signature_type_mismatch p) @ t.stag:20:2-26)
     |}]
 ;;
+
+let%expect_test "outside uses take modes from the signature" =
+  check
+    {|
+module M : sig
+  val k : string @@ const
+  val s : string
+  val f : string -> string @@ portable
+end = struct
+  let k = "k"
+  let s = "s"
+  let f x = x
+end
+let a @ const = M.k
+let b @ const = M.s
+let c @ const = M.f
+let d @ portable = M.f
+let mut cell = "c"
+module N : sig
+  val mut w : string @@ const
+end = struct
+  let mut w @ const = "w"
+end
+let set u = N.w <- cell
+let set_ok u = N.w <- "ok"
+|};
+  [%expect
+    {|
+    ((Mode_error
+      ("Mode mismatch" (var m81) (axis stage) (lower Nonportable) (upper Const)
+       (lower_because
+        (("the signature gives M.s mode nonportable" t.stag:4:10-16)
+         ("M.s is used" t.stag:12:16-19)))
+       (upper_because
+        (("it is annotated const" t.stag:12:8-13)
+         ("it is bound by an annotated let" t.stag:12:8-13)))))
+     @ t.stag:12:16-19)
+    ((Mode_error
+      ("Mode mismatch" (var m85) (axis stage) (lower Portable) (upper Const)
+       (lower_because
+        (("the signature gives M.f mode portable" t.stag:5:30-38)
+         ("M.f is used" t.stag:13:16-19)))
+       (upper_because
+        (("it is annotated const" t.stag:13:8-13)
+         ("it is bound by an annotated let" t.stag:13:8-13)))))
+     @ t.stag:13:16-19)
+    ((Mode_error
+      ("Mode mismatch" (var m110) (axis stage) (lower Nonportable) (upper Const)
+       (lower_because
+        (("cell is mutable" t.stag:21:19-23)
+         ("it is assigned to N.w" t.stag:21:12-23)))
+       (upper_because (("it is annotated const" t.stag:19:14-19)))))
+     @ t.stag:21:12-23)
+    |}]
+;;
+
+let%expect_test "implementations must be at least as permissive as the \
+                 signature"
+  =
+  check
+    {|
+module M : sig
+  val f : string -> string @@ const
+  val g : string -> string @@ const
+  val mut m : string @@ portable
+  val v : string @@ 'm
+  val mut n : string @@ const
+end = struct
+  let mut n @ portable = "n"
+  let mut cnt = "a"
+  let f = let c = cnt in fun x -> String.append x c
+  let g x = x
+  let mut m = "a"
+  let v = "v"
+end
+|};
+  [%expect
+    {|
+    ((Mode_error
+      ("Mode mismatch" (var m112) (axis stage) (lower Nonportable) (upper Const)
+       (lower_because
+        (("M.cnt is mutable" t.stag:11:18-21) ("c is bound" t.stag:11:10-51)
+         ("M.f is used" t.stag:3:2-35)))
+       (upper_because (("the signature gives f mode const" t.stag:3:30-35)))))
+     @ t.stag:3:30-35)
+    ((Mode_error
+      ("Mode mismatch" (var m112) (axis provenance) (lower Gc) (upper Static)
+       (lower_because
+        (("M.cnt is mutable" t.stag:11:18-21)
+         ("c is captured by a closure" t.stag:11:50-51)
+         ("the closure is made at run time, unless it is [const]"
+          t.stag:11:25-51)
+         ("the closure is made" t.stag:11:25-51) ("M.f is used" t.stag:3:2-35)))
+       (upper_because (("the signature gives f mode static" t.stag:3:30-35)))))
+     @ t.stag:3:30-35)
+    ((Invalid_mode "a signature item's modality can't be a variable") @
+     t.stag:6:20-22)
+    ((Mode_error
+      ("Mode mismatch" (var m132) (axis stage) (lower Portable) (upper Const)
+       (lower_because
+        (("it is annotated portable" t.stag:9:14-22)
+         ("the values n holds are read at the signature's mode" t.stag:7:2-29)))
+       (upper_because (("the signature gives n mode const" t.stag:7:24-29)))))
+     @ t.stag:7:2-29)
+    |}]
+;;

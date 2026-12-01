@@ -287,14 +287,17 @@ let locality_at_most ~report_loc ctx mode ~ty locality ~loc ~why =
 let arrow_mode = Ctx.fresh
 let fresh_held ctx = Mode_arg.Var (Ctx.fresh ctx)
 
-let annotate ?(exact = false) ctx mode (annot : Syntax.Mode_expr.t option) ~var =
+let annotate
+  ?(exact = false)
+  ?(why = sprintf "it is annotated %s")
+  ctx
+  mode
+  (annot : Syntax.Mode_expr.t option)
+  ~var
+  =
   Option.iter annot ~f:(fun { txt; loc } ->
     let fix_atom atom =
-      let reason =
-        reason
-          ~loc
-          (sprintf "it is annotated %s" (Syntax.Mode_expr.Atom.to_string atom))
-      in
+      let reason = reason ~loc (why (Syntax.Mode_expr.Atom.to_string atom)) in
       let (T (axis, point)) = Mode_atoms.point atom in
       Ctx.add
         ctx
@@ -313,16 +316,12 @@ let annotate ?(exact = false) ctx mode (annot : Syntax.Mode_expr.t option) ~var 
           else Mode.Var.submode ?crossing:None ?locality:None)
            mode
            (var name ~loc)
-           (reason ~loc (sprintf "it is annotated '%s" name)))
+           (reason ~loc (why ("'" ^ name))))
     | Var_at (locality, name) ->
       fix_atom locality;
       let annotated = var name ~loc in
       let reason =
-        reason
-          ~loc
-          (sprintf
-             "it is annotated %s"
-             (Syntax.Mode_expr.to_string { txt; loc }))
+        reason ~loc (why (Syntax.Mode_expr.to_string { txt; loc }))
       in
       List.iter [ Mode.Axis.Any.T Stage; T Provenance ] ~f:(fun (T axis) ->
         Ctx.add
@@ -339,13 +338,13 @@ let annotate ?(exact = false) ctx mode (annot : Syntax.Mode_expr.t option) ~var 
        | None -> List.iter atoms ~f:fix_atom))
 ;;
 
-let annotated ctx annot ~var =
+let annotated ?why ctx annot ~var =
   let mode = Ctx.fresh ctx in
-  annotate ~exact:true ctx mode annot ~var;
+  annotate ~exact:true ?why ctx mode annot ~var;
   mode
 ;;
 
-let annotated_use ctx (expected : Expected.t) ~annot ~var ~loc f =
+let annotated_use ?why ctx (expected : Expected.t) ~annot ~var ~loc f =
   match annot with
   | None -> f expected
   | Some _ ->
@@ -363,10 +362,10 @@ let annotated_use ctx (expected : Expected.t) ~annot ~var ~loc f =
     let result = f used in
     Result.iter result ~f:(fun (used_expr : Typed.Expr.t) ->
       joins ctx expected used.mode ~ty:used_expr.ty ~loc ~why:"it is used";
-      annotate ctx used.mode annot ~var;
+      annotate ?why ctx used.mode annot ~var;
       match expected.region with
       | Returns result | Ends result ->
-        annotate ctx given_to annot ~var;
+        annotate ?why ctx given_to annot ~var;
         Ctx.add_crossing ~ty:used_expr.ty ctx ~loc (fun crossing ->
           Mode.Var.submode
             ~crossing
@@ -546,13 +545,17 @@ let project ctx expected ~loc ~why f =
   result
 ;;
 
-let initializes ?ty ctx ~value ~held ~name ~loc =
+let initializes
+  ?ty
+  ?(why = sprintf "it initializes %s")
+  ctx
+  ~value
+  ~held
+  ~name
+  ~loc
+  =
   Ctx.add_crossing ?ty ctx ~loc (fun crossing ->
-    Mode.Var.submode
-      ~crossing
-      value
-      held
-      (reason ~loc (sprintf "it initializes %s" name)))
+    Mode.Var.submode ~crossing value held (reason ~loc (why name)))
 ;;
 
 module Binding = struct

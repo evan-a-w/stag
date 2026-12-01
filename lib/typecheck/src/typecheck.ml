@@ -134,23 +134,41 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
   | Some (_, Unbound) | None ->
     (match%bind.Result Module_scope.find_value scope.module_ path ~loc with
      | Toplevel name ->
-       let%bind.Result ty, var_ref =
-         toplevel_type
-           t
-           scope
-           ~at
-           (Program_env.toplevel scope.program name)
-           ~loc
-       in
+       let toplevel = Program_env.toplevel scope.program name in
        (match
           Option.bind
             (Module_scope.crossed_seal scope.module_ name)
             ~f:(fun seal ->
-              Option.map (Module_scope.sig_val seal) ~f:(fun (_, ty) ->
-                seal, ty))
+              Option.map (Module_scope.sig_val seal) ~f:(fun sig_val ->
+                seal, sig_val))
         with
-        | None -> Ok (ty, var_ref)
-        | Some (seal, sig_ty) ->
+        | None -> toplevel_type t scope ~at toplevel ~loc
+        | Some (seal, sig_val) ->
+          let%bind.Result (entry : Env.Entry.t) =
+            toplevel_entry t scope toplevel ~loc
+          in
+          let mode =
+            Mode_rules.Binding.closure
+              (Mode_rules.annotated
+                 ~why:(sprintf "the signature gives %s mode %s" name)
+                 (Scope.modes scope)
+                 (Some sig_val.mode)
+                 ~var:(Scope.mode_var scope))
+          in
+          let entry : Env.Entry.t =
+            match entry.held with
+            | None -> { entry with mode }
+            | Some _ -> { entry with held = Some mode }
+          in
+          let%bind.Result (_ : Type.ty), var_ref =
+            Uses.resolution_type
+              t
+              scope
+              ~at
+              ~name:toplevel.ident.name
+              ~loc
+              (Resolution.of_entry scope ~name:toplevel.ident.name (Some entry))
+          in
           let%map.Result sig_ty, (_ : Syntax.Type_expr.t) =
             Type_env.elaborate_viewed
               ~signature:(seal.items, seal.sig_scope)
@@ -159,7 +177,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
               (Type_env.Annotation_vars.create
                  scope.program.type_env
                  ~rank:scope.rank)
-              sig_ty
+              sig_val.ty
               ~viewpoint:scope.module_
           in
           sig_ty, var_ref)
@@ -1652,8 +1670,8 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
           ~f:Module_scope.sig_val
       in
       (match sealed with
-       | Some (false, _) -> error ~loc (Signature_immutable name)
-       | Some (true, _) | None ->
+       | Some { mut_ = false; _ } -> error ~loc (Signature_immutable name)
+       | Some { mut_ = true; _ } | None ->
          if Program_env.is_mutable scope.program ident
          then Ok var_ref
          else error ~loc (Assign_to_immutable name))
@@ -3194,6 +3212,18 @@ let generate t (program : Program_env.t) splice
 (* Declares the types and toplevels of declarations as they are added. *)
 let sig_supported (program : Program_env.t) module_ (mty : Syntax.Module_type.t)
   =
+  Option.iter (Module_scope.sig_items mty module_) ~f:(fun (items, _) ->
+    List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+      match item.txt with
+      | Val
+          { ty = { txt = Modality (_, { txt = Var _ | Var_at _; loc }); _ }; _ }
+        ->
+        Program_env.report
+          program
+          (Typecheck_error.create
+             ~loc
+             (Invalid_mode "a signature item's modality can't be a variable"))
+      | _ -> ()));
   match Module_scope.sig_items mty module_ with
   | Some (items, _)
     when List.for_all items ~f:(fun (item : Syntax.Module_type.Item.t) ->
@@ -3518,9 +3548,20 @@ let matches_type_decl
       && still_general params)
 ;;
 
-let match_value t (program : Program_env.t) module_ ~signature ~name ~ty ~loc =
+let match_value
+  t
+  (program : Program_env.t)
+  module_
+  ~signature
+  ~name
+  ~(sig_val : Sig_val.t)
+  ~toplevel
+  ~loc
+  =
+  let ty = sig_val.ty in
   let scope = toplevel_scope t program module_ ~level:0 ~in_expect_test:false in
-  let at = Mode_rules.Expected.fresh (Scope.modes scope) in
+  let modes = Scope.modes scope in
+  let at = Mode_rules.Expected.fresh modes in
   let got = Scope.fresh_ty t scope in
   let expr : Syntax.Expr.t =
     Located.create
@@ -3528,10 +3569,45 @@ let match_value t (program : Program_env.t) module_ ~signature ~name ~ty ~loc =
       (Syntax.Expr.Var
          (Path (Syntax.Path.of_list_exn [ name ]), Syntax.Annot.none))
   in
-  let (_ : Typed.Expr.t) =
-    checking_code t scope (fun () ->
-      check_expr t scope ~at ~expr:(Source.Expr.Syntax expr) ~ty:got)
+  let why mode = sprintf "the signature gives %s mode %s" name mode in
+  let sig_mode () =
+    Mode_rules.annotated
+      ~why
+      modes
+      (Some sig_val.mode)
+      ~var:(Scope.mode_var scope)
   in
+  let assignable ~value ~held ~why =
+    Mode_rules.initializes ~ty:got ~why modes ~value ~held ~name ~loc
+  in
+  checking_code t scope (fun () ->
+    let held =
+      match toplevel_entry t scope toplevel ~loc with
+      | Ok { held; _ } -> (held :> Mode.Var.t option)
+      | Error _ -> None
+    in
+    let (_ : (Typed.Expr.t, Nothing.t) Result.t) =
+      Mode_rules.annotated_use
+        ~why
+        modes
+        at
+        ~annot:(Option.some_if (Option.is_none held) sig_val.mode)
+        ~var:(Scope.mode_var scope)
+        ~loc
+        (fun at ->
+          Ok (check_expr t scope ~at ~expr:(Source.Expr.Syntax expr) ~ty:got))
+    in
+    Option.iter held ~f:(fun held ->
+      assignable
+        ~value:held
+        ~held:(sig_mode ())
+        ~why:(sprintf "the values %s holds are read at the signature's mode");
+      if sig_val.mut_
+      then
+        assignable
+          ~value:(sig_mode ())
+          ~held
+          ~why:(sprintf "the signature lets %s be assigned values of its mode")));
   let got_string = Type.to_string_hum got in
   match
     Type_env.elaborate_viewed
@@ -3606,7 +3682,8 @@ let match_seal t (program : Program_env.t) module_ ~name ~toplevels =
                sealed
                ~signature:(Option.value_exn signature)
                ~name:item_name.txt
-               ~ty
+               ~sig_val:(Sig_val.create ~mut_ ty)
+               ~toplevel
                ~loc:item.loc)
       | Type decl ->
         (match defined_type decl.name.txt with

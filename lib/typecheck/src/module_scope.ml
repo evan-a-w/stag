@@ -1076,7 +1076,7 @@ let sig_val (seal : Seal.t) =
     List.find_map seal.items ~f:(fun item ->
       match item.txt with
       | Val { name = name'; mut_; ty } when String.equal name'.txt name ->
-        Some (mut_, ty)
+        Some (Sig_val.create ~mut_ ty)
       | _ -> None)
   | _ -> None
 ;;

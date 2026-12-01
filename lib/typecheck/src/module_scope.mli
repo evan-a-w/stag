@@ -231,7 +231,7 @@ end
     enclose [t], which [t] sees [name] through. *)
 val crossed_seal : t -> string -> Seal.t option
 
-val sig_val : Seal.t -> (bool * Syntax.Type_expr.t) option
+val sig_val : Seal.t -> Sig_val.t option
 val exposes : Seal.t -> Namespace.t -> bool
 
 (** Whether the type of canonical [name] is abstract as seen from [t]. *)
