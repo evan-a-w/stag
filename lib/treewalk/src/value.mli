@@ -45,6 +45,12 @@ type t =
       { cell : cell
       ; path : Field_path.t
       }
+  | Mut_ref of
+      { cell : cell
+      ; path : Field_path.t
+      }
+  (** What a [mut] parameter's slot holds: the caller's place, read and written
+      through by the callee. *)
   | Raw_ptr of int64
   | Offset of Field_path.t (** What [(.a.`b)] is: a path into a record. *)
   | Box of t (** Immutable: what [Box.make] makes. *)

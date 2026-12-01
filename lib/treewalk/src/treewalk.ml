@@ -595,6 +595,8 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
 (* A filled slot's toplevel is [Evaluated], so needs no [force]. *)
 and lookup t env ident ~loc : Value.t Eval_result.t @ local = exclave_
   match Env.find_slot env ~fallback:t.env ident with
+  | This { value = This (Mut_ref { cell; path }) } ->
+    Eval_result.of_or_error (Value.load ~cell ~path)
   | This { value = This value } -> Eval_result.return value
   | This { value = Null } | Null -> lookup_forcing t env ident ~loc
 
@@ -692,8 +694,13 @@ and store_place t ~env ~level (expr : Typed.Expr.t)
      | _ ->
        Eval_result.error_s
          [%message "Indexed a non-array" (arr : Value.t) (idx : Value.t)])
-  | Var (Bound (Local ident) | Persistent (Local ident)) ->
+  | Var
+      ( Bound (Local ident | Toplevel ident)
+      | Persistent (Local ident | Toplevel ident) ) ->
+    let%bindl.Local_result { global = () } = force t ident in
     (match Env.find_slot env ~fallback:t.env ident with
+     | This { value = This (Mut_ref { cell; path }) } ->
+       Eval_result.return { Store_place.cell; path }
      | This cell ->
        Eval_result.return { Store_place.cell = Slot cell; path = [] }
      | Null ->
@@ -793,6 +800,11 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
      | Persistent (Local ident | Toplevel ident) ->
        let%bindl.Local_result { global = () } = force t ident in
        (match Env.find_slot env ~fallback:t.env ident with
+        | This { value = This (Mut_ref { cell; path }) } ->
+          let%bindl.Local_result (_ : unit Global.t) =
+            Eval_result.of_or_error (Value.store ~cell ~path ~value)
+          in
+          Eval_result.return Value.Unit
         | This slot ->
           slot.value <- This value;
           Eval_result.return Value.Unit
@@ -816,8 +828,11 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
   | Splice _ ->
     Eval_result.error_s [%message "Splice outside a quote evaluated"]
   | Error _ -> reached_error ~loc:expr.loc
-  | Mut_arg _ ->
-    Eval_result.error_s [%message "[mut] arguments are not yet supported"]
+  | Mut_arg place ->
+    let%bindl.Local_result { global = { cell; path } } =
+      store_place t ~env ~level place
+    in
+    Eval_result.return (Value.Mut_ref { cell; path })
   | Quote body ->
     let embedded = Embedded.create () in
     (match build t ~env ~level ~embedded ~depth:1 body with

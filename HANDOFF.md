@@ -31,8 +31,8 @@
     Closure/Quote/Splice lock. `&n` of a mut param rejected in `address_var`.
   - New error kind `Mut_misuse of string`; `Mut_unsupported` now unused by
     the typechecker (still exists).
-- Treewalk, `runtime_eval/lower.ml`, `core_ir/static_lift.ml`: `Mut_arg` gives
-  a "not yet supported" error.
+- `runtime_eval/lower.ml`, `core_ir/static_lift.ml`: `Mut_arg` gives a "not
+  yet supported" error.
 - Tests: `lib/driver/test/test_mut_param.ml` (every rule above).
 
 ## Modes of mut parameters (done, 213220c8)
@@ -56,16 +56,26 @@
   (`plain (mut y)` also still reports "must be complete").
 - Signatures of mut params now show `portable <= 'm0`.
 
-## Decisions (agreed)
+## Treewalk (done)
 
-See plans.md §1. Treewalk plan: add `Value.Mut_ref of { cell; path }` (what a
-mut param's slot holds). `Mut_arg place` evaluates `store_place` to a
-`Mut_ref`; `lookup` of a slot holding `Mut_ref` loads through it;
-`Assign` to such a slot stores through it; `store_place` of `Var` whose slot
-holds `Mut_ref` returns its `{cell; path}`.
+- `Value.Mut_ref { cell; path }` is what a mut param's slot holds.
+  `Mut_arg place` evaluates `store_place` (bounds-checking `a.[i]` at the
+  call) to a `Mut_ref`; `lookup` of such a slot loads through it, `Assign`
+  stores through it, and `store_place` of its `Var` returns its cell/path (so
+  passing on and `mut x.f` of a mut param work). `store_place` now also takes
+  toplevel vars (forcing them).
+- By reference: a callee's write before it raises is seen by the caller
+  (test `written_before_raise`); backends should match.
+- Tests: the `eval:` tests at the end of `test_mut_param.ml`.
+- Typing limitation found: a recursive call with a `mut` arg needs the
+  function's result annotated (else the spine's result is an unresolved var,
+  rejected by `Mut_args.check` as possibly a function).
+- Differential corpus candidates (once Runtime_eval/native support it): the
+  programs of the `eval:` tests (each place kind, passing on, recursion via
+  a pointee field, swap, write-before-raise, out-of-bounds element raising
+  before the callee runs).
 
 ## Next steps
 
-1. Treewalk (not started) as above; tests (callee writes visible; field/element/pointee).
-2. Core IR / LLVM; differential tests.
-3. Docs: syntax.md, semantics.md, modes.md; update plans.md §1.
+1. Core IR / LLVM; differential tests.
+2. Docs: syntax.md, semantics.md, modes.md; update plans.md §1.

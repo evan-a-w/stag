@@ -285,3 +285,146 @@ let main (u : unit) =
     t.stag:7:2-15: a call with a [mut] argument must be complete: its result can't be a function
     |}]
 ;;
+
+(* Evaluated by [Treewalk]: the values of the toplevels, then any error. *)
+let eval source =
+  match Source_helpers.typecheck source with
+  | None -> ()
+  | Some checked -> Source_helpers.eval_and_print_values checked
+;;
+
+let%expect_test "eval: callee writes are seen by the caller, for each place" =
+  eval
+    {|
+type r = { a : int; b : int }
+type s = { inner : r; c : int }
+let incr (mut n : int) = n <- Int.add n 1
+let mut g = 10
+let top = incr (mut g); incr (mut g); g
+let local =
+  let mut c = 0 in
+  incr (mut c);
+  incr (mut c);
+  c
+let field =
+  let mut x = { inner = { a = 1; b = 2 }; c = 3 } in
+  incr (mut x.inner.b);
+  incr (mut x.c);
+  x
+let pointee =
+  let p = Ptr.make { a = 1; b = 2 } in
+  incr (mut p.*.b);
+  p
+let element =
+  let arr = [| 1; 2; 3 |] in
+  incr (mut arr.[1]);
+  arr
+let at_offset =
+  let p = Ptr.make { a = 1; b = 2 } in
+  let o = (.a) in
+  incr (mut p.*.@o);
+  p
+|};
+  [%expect
+    {|
+    (incr <fun>)
+    (g 12)
+    (top 12)
+    (local 2)
+    (field (s (inner (r (a 1) (b 3))) (c 4)))
+    (pointee (Ptr (r (a 1) (b 3))))
+    (element (Array 1 3 3))
+    (at_offset (Ptr (r (a 2) (b 2))))
+    |}]
+;;
+
+let%expect_test "eval: passing on, reads, recursion" =
+  eval
+    {|
+type r = { a : int; b : int }
+let incr (mut n : int) = n <- Int.add n 1
+let twice (mut n) = incr (mut n); incr (mut n)
+let count_to (mut n : int) (k : int) : unit =
+  match Int.lt n k with
+  | true -> incr (mut n); count_to (mut n) k
+  | false -> ()
+let swap (mut a : int) (mut b : int) =
+  let t = a in
+  a <- b;
+  b <- t
+let set_b (mut x : r) = incr (mut x.b)
+let read (n : int) = n
+let passed_on =
+  let mut c = 0 in
+  twice (mut c);
+  c
+let counted =
+  let mut c = 3 in
+  count_to (mut c) 10;
+  c
+let swapped =
+  let mut x = 1 in
+  let mut y = 2 in
+  swap (mut x) (mut y);
+  (x, y)
+let field_of_param =
+  let mut x = { a = 1; b = 2 } in
+  set_b (mut x);
+  x
+let read_through (mut n : int) = incr (mut n); read n
+let seen =
+  let mut c = 5 in
+  let r = read_through (mut c) in
+  (r, c)
+let counted_field =
+  let p = Ptr.make { a = 0; b = 0 } in
+  count_to (mut p.*.b) 4;
+  p
+exception Stop
+let incr_then_fail (mut n : int) : unit = incr (mut n); raise Stop
+let written_before_raise =
+  let mut c = 0 in
+  match incr_then_fail (mut c) with
+  | () -> c
+  | exception Stop -> c
+|};
+  [%expect
+    {|
+    (incr <fun>)
+    (twice <fun>)
+    (count_to <fun>)
+    (swap <fun>)
+    (set_b <fun>)
+    (read <fun>)
+    (passed_on 2)
+    (counted 10)
+    (swapped (Tuple 2 1))
+    (field_of_param (r (a 1) (b 3)))
+    (read_through <fun>)
+    (seen (Tuple 6 6))
+    (counted_field (Ptr (r (a 0) (b 4))))
+    (incr_then_fail <fun>)
+    (written_before_raise 1)
+    |}]
+;;
+
+let%expect_test "eval: an element out of bounds raises at the call" =
+  eval
+    {|
+let calls = Ptr.make 0
+let incr (mut n : int) = calls.* <- Int.add calls.* 1; n <- Int.add n 1
+let out =
+  let arr = [| 1 |] in
+  match incr (mut arr.[1]) with
+  | () -> "returned"
+  | exception Invalid_argument s -> s
+let calls_made = calls.*
+|};
+  [%expect
+    {|
+    (calls (Ptr 0))
+    (incr <fun>)
+    (out (String "index out of bounds"))
+    (calls_made 0)
+    |}]
+;;
