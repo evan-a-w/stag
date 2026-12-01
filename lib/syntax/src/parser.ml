@@ -2274,6 +2274,24 @@ and sig_item t : Module_type.Item.t =
     let name = lident t ~what:"a value name" in
     expect t Colon;
     let ty = maybe_modality t ~ty:type_expr in
+    let ty =
+      if is t With
+      then (
+        advance t;
+        let constraints = mode_constraints t in
+        let constrained (inner : Type_expr.t) =
+          located
+            ~loc:(Loc.merge inner.loc (prev_loc t))
+            (Type_expr.Constrained (inner, constraints))
+        in
+        match ty.txt with
+        | Modality (inner, mode) ->
+          located
+            ~loc:(Loc.merge ty.loc (prev_loc t))
+            (Type_expr.Modality (constrained inner, mode))
+        | _ -> constrained ty)
+      else ty
+    in
     since t start (Module_type.Item.Val { name; mut_; ty })
   | Exception ->
     advance t;

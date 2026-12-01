@@ -4,10 +4,10 @@ val of_int : int -> t
 val to_int : t -> int
 
 [%%generated
-  val mut readings : int
-  val record_reading : unit -> unit
-  val internal_scale : int
+  val mut readings : int @@ static
+  val record_reading : unit @ _ -> unit @ _ @@ const
+  val internal_scale : int @@ const
   module Convert : sig
-    val to_fahrenheit : t -> int
+    val to_fahrenheit : t @ _ -> int @ _ @@ const
   end
 ]

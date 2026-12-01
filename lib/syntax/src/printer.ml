@@ -1092,7 +1092,12 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
     definition
       ~sep:" :"
       (text ((if mut_ then "val mut " else "val ") ^ name.txt))
-      (type_expr_doc roots ty)
+      (match ty.txt with
+       | Modality ({ txt = Constrained (inner, constraints); _ }, mode) ->
+         type_expr roots ~prec:1 inner
+         ^^ text (" @@ " ^ Mode_expr.to_string mode)
+         ^^ constraints_doc constraints
+       | _ -> type_expr_doc roots ty)
   | Exception (name, args) ->
     text "exception " ^^ constructor_decl roots (name, args)
   | Module (name, mty) ->

@@ -120,3 +120,27 @@ let%expect_test "errors" =
     t.stag:1:20-23: expected a signature item, found `let`
     |}]
 ;;
+
+let%expect_test "vals with mode variables, constraints and modalities" =
+  print
+    {|
+module type S = sig
+  val id : string @ 'm -> string @ 'n with 'm <= 'n
+  val k : string @ 'm -> string @ 'n @@ const with stage('m) <= stage('n) and meet(provenance('m), gc) <= provenance('n)
+  val c : cell[string, 'p] @ _ -> string @@ portable
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      val id : string @ 'm -> string @ 'n with 'm <= 'n
+      val k :
+        (string @ 'm -> string @ 'n) @@ const
+          with stage('m) <= stage('n) and meet(provenance('m), gc) <= provenance('n)
+      val c : (cell[string, 'p] @ _ -> string) @@ portable
+    end
+    |}];
+  print_error "module type S = sig val x : int with 'm <= 'n @@ const end";
+  [%expect
+    {| t.stag:1:46-48: a modality (`@@`) is only written on a type argument, as in `ptr[t @@ external]` |}]
+;;

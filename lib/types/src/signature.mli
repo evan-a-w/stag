@@ -101,16 +101,17 @@ type t = Item.t list [@@deriving sexp_of]
 val to_string_hum : ?of_prelude:bool -> ?modes:bool -> t -> string
 
 (** The items of the root module [name] of [t], as [to_string_hum] prints them
-    within it: the interface of a file. [None] if [t] has no module [name]. *)
-val interface_to_string_hum : ?modes:bool -> t -> name:string -> string option
+    within it: the interface of a file. [None] if [t] has no module [name].
+    Modes are printed in full, values' modes as [@@] modalities, so the text
+    reads back as a signature of exactly these items. *)
+val interface_to_string_hum : t -> name:string -> string option
 
 (** The lines of [interface_to_string_hum], of the items satisfying [only].
     Types are named by the aliases they were written as, if [t] declares them
     and they satisfy [abbreviation] (given their canonical names), else
     expanded. *)
 val interface_lines
-  :  ?modes:bool
-  -> ?only:(Item.t -> bool)
+  :  ?only:(Item.t -> bool)
   -> ?abbreviation:(string -> bool)
   -> t
   -> name:string
