@@ -86,7 +86,7 @@ let run_clang ~dir ~args =
   let stdout_out = In_channel.read_all stdout_path in
   let stderr_out = In_channel.read_all stderr_path in
   match status with
-  | Ok () -> Ok ()
+  | Ok () -> Ok stdout_out
   | Error exit_or_signal ->
     Or_error.error_s
       [%message
@@ -102,6 +102,19 @@ let common_clang_flags opt_level =
   ; "-Wno-override-module"
   ; "-Wno-unused-command-line-argument"
   ]
+;;
+
+let link_flags = [ "-lm" ]
+
+let clang_version =
+  lazy (with_temp_dir ~f:(fun dir -> run_clang ~dir ~args:[ "--version" ]))
+;;
+
+let exe_toolchain_key ~opt_level =
+  let%map.Or_error version = force clang_version in
+  String.concat
+    ~sep:"\000"
+    ((version :: common_clang_flags opt_level) @ link_flags)
 ;;
 
 let compile_to_object
@@ -126,29 +139,17 @@ let compile_to_object
     let ll_path = Filename.concat dir "module.ll" in
     Out_channel.write_all ll_path ~data:ir;
     let args = common_clang_flags opt_level @ [ "-c"; ll_path; "-o"; output ] in
-    run_clang ~dir ~args)
+    run_clang ~dir ~args |> Or_error.ignore_m)
 ;;
 
-let compile_to_exe
+let ir_to_exe
   ?(opt_level = Opt_level.O2)
   ?rt_lib
   ?rt_archive
   ?(extra_objects = [])
-  ?emit_llvm
-  program
+  ir
   ~output
   =
-  let%bind.Or_error ir = emit_llvm_ir program in
-  let%bind.Or_error () =
-    match emit_llvm with
-    | None -> Ok ()
-    | Some path ->
-      (try
-         Out_channel.write_all path ~data:ir;
-         Ok ()
-       with
-       | Sys_error message -> Or_error.error_string message)
-  in
   with_temp_dir ~f:(fun dir ->
     let ll_path = Filename.concat dir "module.ll" in
     Out_channel.write_all ll_path ~data:ir;
@@ -169,7 +170,32 @@ let compile_to_exe
       common_clang_flags opt_level
       @ [ ll_path ]
       @ extra_objects
-      @ [ rt_path; "-lm"; "-o"; output ]
+      @ [ rt_path ]
+      @ link_flags
+      @ [ "-o"; output ]
     in
-    run_clang ~dir ~args)
+    run_clang ~dir ~args |> Or_error.ignore_m)
+;;
+
+let compile_to_exe
+  ?opt_level
+  ?rt_lib
+  ?rt_archive
+  ?extra_objects
+  ?emit_llvm
+  program
+  ~output
+  =
+  let%bind.Or_error ir = emit_llvm_ir program in
+  let%bind.Or_error () =
+    match emit_llvm with
+    | None -> Ok ()
+    | Some path ->
+      (try
+         Out_channel.write_all path ~data:ir;
+         Ok ()
+       with
+       | Sys_error message -> Or_error.error_string message)
+  in
+  ir_to_exe ?opt_level ?rt_lib ?rt_archive ?extra_objects ir ~output
 ;;

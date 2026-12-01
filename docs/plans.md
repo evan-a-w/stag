@@ -2,10 +2,8 @@
 
 Design notes for features not started yet. Sections 1 to 3 should land in
 order (places and offsets, existentials, then coroutines), each building on
-the ones before it. Sections 4 (testing and benchmarking compiled code) and 5
-(running generated code at run time) are independent of them. Section 4 is
-worth doing first, since every later feature can then be tested compiled.
-Names marked *(tentative)* are open.
+the ones before it. Section 4 (running generated code at run time) is
+independent of them. Names marked *(tentative)* are open.
 
 ## 1. Places and offsets
 
@@ -283,7 +281,7 @@ let module C = (val b) in resume (mut C.co) x
 
 Doesn't replace: section 1 (a prerequisite), `Unsafe.transmute`
 (reinterpreting a layout is separate), the coroutine `'k` and lambda sets
-(static identity, unboxed), or section 5 (but the two fit: running a struct
+(static identity, unboxed), or section 4 (but the two fit: running a struct
 quote could give a `box[(module S)]`).
 
 ## 3. Coroutines
@@ -414,82 +412,7 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   `yield` rejected, recursive frames rejected, and differential tests between
   the treewalk, Core IR and LLVM.
 
-## 4. Testing and benchmarking compiled code
-
-### Background
-
-`stag test`, `stag bench` and their `stag-build` equivalents all run
-Runtime_eval, the interpreter over the real runtime's memory. Compiled code is
-only exercised by `stag compile` and the OCaml-side differential tests
-(`lib/llvm/test/test_native_differential.ml`). Users can't run their own
-expect tests or benchmarks compiled.
-
-### Expect tests
-
-`stag test -compiled` and `stag-build test -compiled` *(tentative flag)*
-compile the program with a generated test runner as `main`. The host (the
-`stag` process) runs the binary and builds `.corrected` files from its output
-with the existing `Test_and_correct` code, so the output and the correction
-logic are shared with the interpreter.
-
-- **Expect points:**
-  - Each `[%expect]` lowers to a runtime call that flushes stdout and writes
-    a marker naming the point.
-  - Each test starts and ends with a marker too, so the host splits stdout
-    into per-point chunks.
-  - The markers go to a separate file descriptor passed to the runner, so
-    the program's own output can't forge them.
-- **Uncaught exceptions** end the test: the runner reports them as the
-  interpreter does, then goes on to the next test.
-- **Crashes:** a crash (segfault, abort, a runtime error that kills the
-  process) or a timeout kills the runner. The host reports it against the
-  test that was running, then restarts the runner from the next test. The
-  runner takes the index of the test to start from.
-- **Limits:** `-fuel` and `-max-depth` don't apply to compiled code. Only
-  `-time-limit` does, enforced by the host killing the runner.
-- **Options:** `-runtime c|stag` and `-O` as `stag compile`. Binaries are
-  cached in `_stag/` by the digest of the program and options.
-- **`-differential`** runs the tests both interpreted and compiled, and
-  reports where their outputs differ. This turns every user test suite into
-  a differential test of the backend.
-
-### Benchmarks
-
-`stag bench -compiled` and `stag-build bench -compiled`.
-
-- **Protocol:** the binary is a bench server, with a small command protocol
-  on stdin and stdout. Given a bench (and its argument index) and an
-  iteration count, it runs that many iterations and replies with the elapsed
-  time and the runtime's allocation counters. The host keeps the warm-up,
-  sampling, statistics, baselines and report as they are, and only swaps how
-  a batch of iterations is timed. One process serves all samples, so process
-  start-up isn't measured.
-- **The clock:** `CLOCK_MONOTONIC` read in the binary, around the batch.
-- **Keeping work from being optimised away:** the result of each iteration
-  goes through a `Sys.opaque_identity` *(tentative)* prim, which the
-  optimiser can't see through (an empty inline `asm` taking the value).
-  Interpreted benches don't need it.
-- **Parameterised benches** (`let%bench "n" x in [...]`): the arguments are
-  evaluated once in the binary at start-up, as the interpreter does.
-- **Allocation counters** come from the stag runtime (bytes on the heap,
-  data stack high-water mark, collections), not OCaml's GC. They aren't
-  comparable with interpreted runs. Baselines record which mode made them,
-  and comparing across modes is an error.
-
-### Steps
-
-1. The expect-point and test markers, as a runtime function, Core IR
-   lowering of `Expect`, and a generated runner `main`.
-2. The host side: run, split output, correct, restart after crashes, cache
-   binaries. Do both `stag` and `stag-build`.
-3. `-differential`.
-4. `Sys.opaque_identity`, the bench server, and allocation counters in both
-   runtimes.
-5. Tests: cram tests of passing, failing (with corrections), crashing and
-   timing-out tests compiled, and of `stag bench -compiled -fake-clock`
-   output. The fake clock has to be passed to the binary.
-
-## 5. Running generated code at run time
+## 4. Running generated code at run time
 
 ### Background
 
@@ -602,7 +525,5 @@ process and call it.
   their own pointers.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
-- Compiled tests: the marker channel (a separate fd, or framed stdout), and
-  whether crashes restart the runner or run each test in its own process.
 - Run-time codegen: which engine first (embedded interpreter or clang and
   `dlopen`), and how a program opts in.

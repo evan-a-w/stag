@@ -468,6 +468,12 @@ let build_memset_zero t ~volatile ~dst ~bytes =
        vol)
 ;;
 
+let build_opaque t ty v =
+  emit_instr
+    t
+    (sprintf "  call void asm sideeffect \"\", \"r,~{memory}\"(%s %s)" ty v)
+;;
+
 let format_call_args args =
   List.map args ~f:(fun (ty, attr, v) ->
     match attr with

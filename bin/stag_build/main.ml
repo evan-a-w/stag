@@ -62,11 +62,14 @@ let test_command =
          moves them over the sources."
         Action.corrections_dir
       ^ " "
+      ^ Test_and_correct.Mode.readme ~cache_dir:Action.compiled_dir
+      ^ " "
       ^ Pipeline_config.limits_readme
           ~phases:"compile time, evaluation and each test")
     (let%map_open.Command names = anon (sequence ("NAME" %: string))
-     and limits = Pipeline_config.limits_param () in
-     fun () -> exit_unless (Action.test ~limits (load ()) names))
+     and limits = Pipeline_config.limits_param ()
+     and mode = Test_and_correct.Mode.param in
+     fun () -> exit_unless (Action.test ~mode ~limits (load ()) names))
 ;;
 
 let promote_command =
@@ -87,15 +90,20 @@ let bench_command ~fake_clock =
          target: TARGET/parse, TARGET/typecheck and TARGET/eval. Baselines are \
          saved in %s/. Benchmarks are unlimited. "
         Action.bench_dir
+      ^ Compiled_bench.readme ~cache_dir:Action.compiled_dir
+      ^ " "
       ^ Pipeline_config.limits_readme ~phases:"compile time and evaluation")
     (let%map_open.Command filters = anon (sequence ("FILTER" %: string))
      and options = Bench_command.Options.param ~fake_clock
      and limits = Pipeline_config.limits_param ()
      and phases =
        flag "phases" no_arg ~doc:" benchmark the phases of the interpreter"
-     in
+     and compiled = Compiled_bench.param in
+     if phases && Option.is_some compiled
+     then failwith "-phases and -compiled are exclusive";
      fun () ->
-       exit_unless (Action.bench ~limits (load ()) options ~filters ~phases))
+       exit_unless
+         (Action.bench ?compiled ~limits (load ()) options ~filters ~phases))
 ;;
 
 let fmt_command =

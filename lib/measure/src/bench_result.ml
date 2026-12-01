@@ -19,7 +19,7 @@ let create config ~name (measurement : Measurement.t) =
     Stats.summarize config (per_iteration_ns_of_measurement measurement)
   in
   let alloc =
-    let%map.Option allocs =
+    let%bind.Option allocs =
       Option.all
         (List.map measurement.samples ~f:(fun (sample : Sample.t) ->
            sample.alloc))
@@ -27,9 +27,8 @@ let create config ~name (measurement : Measurement.t) =
     let iterations =
       List.sum (module Int) measurement.samples ~f:(fun s -> s.iterations)
     in
-    Alloc.div
-      (List.fold allocs ~init:Alloc.zero ~f:Alloc.add)
-      ~by:(Float.of_int iterations)
+    let%map.Option total = List.reduce allocs ~f:Alloc.add in
+    Alloc.div total ~by:(Float.of_int iterations)
   in
   { name; measurement; stats; alloc }
 ;;

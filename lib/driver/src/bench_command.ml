@@ -9,6 +9,7 @@ module Options = struct
     ; baseline : string option
     ; save_baseline : string option
     ; clock : Clock.t
+    ; fake_clock : Time_ns.Span.t option
     }
 
   let baseline_name =
@@ -84,7 +85,14 @@ module Options = struct
       | None -> Clock.monotonic ()
       | Some tick -> Clock.Fake.clock (Clock.Fake.create ~tick ())
     in
-    { config; format; alloc = not no_alloc; baseline; save_baseline; clock }
+    { config
+    ; format
+    ; alloc = not no_alloc
+    ; baseline
+    ; save_baseline
+    ; clock
+    ; fake_clock
+    }
   ;;
 end
 
@@ -124,21 +132,53 @@ let load_baseline ~baseline_dir name =
   |> Or_error.tag_s ~tag:[%message "delete the baseline or save it again" path]
 ;;
 
+let check_mode ~mode name (baseline : Baseline.t) =
+  if Baseline.Mode.equal (Baseline.mode baseline) mode
+  then Ok ()
+  else
+    Or_error.error_string
+      (sprintf
+         "the baseline %s is of %s benchmarks, not %s ones"
+         name
+         (Baseline.Mode.to_string (Baseline.mode baseline))
+         (Baseline.Mode.to_string mode))
+;;
+
 let run
   ?filters
-  { Options.config; format; alloc; baseline; save_baseline; clock }
+  ~mode
+  { Options.config
+  ; format
+  ; alloc
+  ; baseline
+  ; save_baseline
+  ; clock
+  ; fake_clock = _
+  }
   ~baseline_dir
   ~report
   benches
   =
   let baseline =
     let%bind.Or_error () = Config.validate config in
+    let%bind.Or_error () =
+      match save_baseline with
+      | None -> Ok ()
+      | Some name ->
+        (match load_baseline ~baseline_dir name with
+         | Ok (Some saved) -> check_mode ~mode name saved
+         | Ok None | Error _ -> Ok ())
+    in
     match baseline with
     | None -> Ok None
     | Some name ->
-      let%map.Or_error baseline = load_baseline ~baseline_dir name in
-      if Option.is_none baseline
-      then warn (sprintf "no baseline %s to compare with" name);
+      let%bind.Or_error baseline = load_baseline ~baseline_dir name in
+      (match baseline with
+       | None -> warn (sprintf "no baseline %s to compare with" name)
+       | Some _ -> ());
+      let%map.Or_error () =
+        Option.value_map baseline ~default:(Ok ()) ~f:(check_mode ~mode name)
+      in
       baseline
   in
   match baseline with
@@ -185,13 +225,13 @@ let run
       | Some name ->
         let previous =
           match load_baseline ~baseline_dir name with
-          | Ok previous -> Option.value previous ~default:Baseline.empty
+          | Ok previous -> Option.value previous ~default:(Baseline.empty ~mode)
           | Error error ->
             warn
               (sprintf
                  "overwriting a malformed baseline: %s"
                  (Error.to_string_hum error));
-            Baseline.empty
+            Baseline.empty ~mode
         in
         (match
            Baseline.save

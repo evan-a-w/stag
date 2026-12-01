@@ -12,6 +12,9 @@ module Outcome : sig
     ; errors : int
     (** Of [failed], those with a runtime error or different outputs at an
         [[%expect]], which correcting can't fix. *)
+    ; differ : int
+    (** Tests, and the toplevel's output, which differ compiled and interpreted,
+        with [-differential]. *)
     ; stale : int (** Stale inline expansions. *)
     ; corrected : int (** Files with a correction. *)
     ; write_failed : bool
@@ -21,18 +24,39 @@ module Outcome : sig
       prefixed by [target], saying they are promoted if [promoted]. *)
   val print_summary : ?target:string -> ?promoted:bool -> t -> unit
 
-  (** It evaluated, its errors are none, its corrections were written and, if
-      [mismatches_fail], it has no correction. *)
+  (** It evaluated, its errors and differences are none, its corrections were
+      written and, if [mismatches_fail], it has no correction. *)
   val passed : mismatches_fail:bool -> t -> bool
 end
 
+(** How the tests run. *)
+module Mode : sig
+  type t =
+    | Interpreted
+    | Compiled of Compiled_binary.Options.t
+    (** By a binary, see [Compiled_test_runner], and the program's toplevel by
+        its [main], whose output is printed to stdout. *)
+    | Differential of Compiled_binary.Options.t
+    (** Both, correcting by the interpreter's results, and reporting where the
+        compiled results, or the toplevel's output, differ. *)
+
+  (** [-compiled] or [-differential], with [Compiled_binary.Options.param]. *)
+  val param : t Command.Param.t
+
+  (** Says what the modes do, for [-help]. *)
+  val readme : cache_dir:string -> string
+end
+
 (** Evaluates [driver], whose interpreter's output is as set, then runs the
-    tests in [files], within [limits]. Its diagnostics (stale expansions, a
-    runtime error, failed tests) are given to [report], then each file's
-    correction, or [None] if it has none, to [write], whose error is reported
-    too. *)
+    tests in [files], within [limits], as [mode] says (interpreted by default).
+    Compiled, [driver] must be of [Stag_runtime_eval], and binaries are cached
+    in [cache_dir]. Its diagnostics (stale expansions, a runtime error, failed
+    tests, differences) are given to [report], then each file's correction, or
+    [None] if it has none, to [write], whose error is reported too. *)
 val run
-  :  limits:Limits.t
+  :  ?mode:Mode.t
+  -> cache_dir:string
+  -> limits:Limits.t
   -> report:(Diagnostic.t -> unit)
   -> write:
        (Source_file.t

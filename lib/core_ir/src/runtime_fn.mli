@@ -52,6 +52,15 @@ type t =
   | Code_erase
   | Clear_dead_region_ptrs
   | Data_stack_contains
+  | Test_start_index
+  | Test_marker
+  | Test_marker_exn
+  | Bench_next_session
+  | Bench_next_run
+  | Bench_ready
+  | Bench_start
+  | Bench_stop
+  | Bench_exn
 [@@deriving sexp_of, compare, equal, hash, enumerate]
 
 val c_name : t -> string

@@ -54,9 +54,12 @@ module Prog_ctx = struct
     ; prim_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
     ; intrinsic_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
     ; extern_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; expect_points : string Located.t Queue.t option
+    (** With a test harness, the [[%expect]]s lowered, by the index their
+        markers name. *)
     }
 
-  let create ?(freestanding = false) eval_lower =
+  let create ?(freestanding = false) ?(expect_points = false) eval_lower =
     let exn_names = Queue.create () in
     let exn_id_map = String.Table.create () in
     let register_builtin idx short_name =
@@ -88,6 +91,7 @@ module Prog_ctx = struct
     ; prim_apply_memo = String.Table.create ()
     ; intrinsic_apply_memo = String.Table.create ()
     ; extern_apply_memo = String.Table.create ()
+    ; expect_points = Option.some_if expect_points (Queue.create ())
     }
   ;;
 
@@ -251,6 +255,7 @@ module Fn_ctx = struct
     ; ret_out : (Vreg.t * Vreg.t) option
     ; ret_dst_s_slot : Scalar_slot.t option
     ; ret_dst_p_slot : Shadow_slot.t option
+    ; opaque_constants : bool
     }
 
   let slot_s t (slot : Eval_slot.t) =

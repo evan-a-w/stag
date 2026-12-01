@@ -140,6 +140,53 @@ let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
        let _ = Os.c_fputc 62 err in
        ())
 
+let fprint_uncaught (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
+  let invalid =
+    match Unsafe.Raw_ptr.is_null exn_block with
+    | true -> true
+    | false -> Header.is_non_pointer exn_block
+  in
+  (match invalid with
+   | true -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception <invalid>\n")
+   | false ->
+     let id = exn_id exn_block in
+     fprint_exn_name err id;
+     let h = Header.load exn_block in
+     let has_single_ptr =
+       match Int.equal (Header.kind h) Header.kind_scanned with
+       | false -> false
+       | true ->
+         (match Int.equal (Header.size_words h) 2 with
+          | false -> false
+          | true -> Int.equal (Header.scalar_words h) 1)
+     in
+     (match has_single_ptr with
+      | false -> ()
+      | true ->
+        let payload = Header.load_ptr exn_block 1 in
+        (match Header.is_non_pointer payload with
+         | true -> ()
+         | false ->
+           let valid_base =
+             match Unsafe.Raw_ptr.equal payload (Header.empty_bytes ()) with
+             | true -> true
+             | false ->
+               (match Unsafe.Raw_ptr.equal (Heap.block_start payload) payload with
+                | true -> true
+                | false -> Heap.is_registered_static_block payload)
+           in
+           (match valid_base with
+            | false -> ()
+            | true ->
+              let ph = Header.load payload in
+              (match Int.equal (Header.kind ph) Header.kind_bytes with
+               | false -> ()
+               | true ->
+                 let _ = Os.c_fputc 32 err in
+                 Cstr.fprint_escaped_bytes err payload (Header.bytes_len ph)))));
+     let _ = Os.c_fputc 10 err in
+     ())
+
 let raise_exn (exn_block : Unsafe.Raw_ptr.t) : unit =
   State.require_init ();
   match Unsafe.Raw_ptr.is_null g_exn_top with
@@ -158,51 +205,7 @@ let raise_exn (exn_block : Unsafe.Raw_ptr.t) : unit =
   | true ->
     let _ = Os.c_fflush (Os.os_stdout ()) in
     let err = Os.os_stderr () in
-    let invalid =
-      match Unsafe.Raw_ptr.is_null exn_block with
-      | true -> true
-      | false -> Header.is_non_pointer exn_block
-    in
-    (match invalid with
-     | true -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception <invalid>\n")
-     | false ->
-       let id = exn_id exn_block in
-       fprint_exn_name err id;
-       let h = Header.load exn_block in
-       let has_single_ptr =
-         match Int.equal (Header.kind h) Header.kind_scanned with
-         | false -> false
-         | true ->
-           (match Int.equal (Header.size_words h) 2 with
-            | false -> false
-            | true -> Int.equal (Header.scalar_words h) 1)
-       in
-       (match has_single_ptr with
-        | false -> ()
-        | true ->
-          let payload = Header.load_ptr exn_block 1 in
-          (match Header.is_non_pointer payload with
-           | true -> ()
-           | false ->
-             let valid_base =
-               match Unsafe.Raw_ptr.equal payload (Header.empty_bytes ()) with
-               | true -> true
-               | false ->
-                 (match Unsafe.Raw_ptr.equal (Heap.block_start payload) payload with
-                  | true -> true
-                  | false -> Heap.is_registered_static_block payload)
-             in
-             (match valid_base with
-              | false -> ()
-              | true ->
-                let ph = Header.load payload in
-                (match Int.equal (Header.kind ph) Header.kind_bytes with
-                 | false -> ()
-                 | true ->
-                   let _ = Os.c_fputc 32 err in
-                   Cstr.fprint_escaped_bytes err payload (Header.bytes_len ph)))));
-       let _ = Os.c_fputc 10 err in
-       ());
+    fprint_uncaught err exn_block;
     let _ = Os.c_fflush err in
     Os.c_exit 2
 

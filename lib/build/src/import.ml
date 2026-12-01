@@ -24,3 +24,6 @@ module Syntax = Stag_syntax.Syntax
 module Warning = Stag_syntax.Warning
 module Typecheck = Stag_typecheck.Typecheck
 module Prelude_path = Stag_types.Prelude_path
+module Runtime_eval = Stag_runtime_eval
+module Core_ir = Stag_core_ir
+module Llvm = Stag_llvm

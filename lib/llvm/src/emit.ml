@@ -1303,6 +1303,7 @@ module Make (B : Ir_builder_intf.S) = struct
                ~attrs:[]
                ~name:""
              : B.value option)
+        | Opaque v -> B.build_opaque b (llvm_ty b (get_ty v)) (get_val v)
         | Exn_setjmp slot ->
           let r =
             B.build_call

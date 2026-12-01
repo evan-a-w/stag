@@ -10,6 +10,8 @@ module Options : sig
     ; baseline : string option (** To compare with. *)
     ; save_baseline : string option
     ; clock : Measure.Clock.t
+    ; fake_clock : Time_ns.Span.t option
+    (** The tick of the fake [clock], if it is one. *)
     }
 
   (** [-quick], [-samples N], [-warm-up SPAN], [-time SPAN],
@@ -33,6 +35,7 @@ val take_fake_clock : string list -> string list * Time_ns.Span.t option
     failed. *)
 val run
   :  ?filters:string list
+  -> mode:Measure.Baseline.Mode.t
   -> Options.t
   -> baseline_dir:string
   -> report:(Diagnostic.t -> unit)

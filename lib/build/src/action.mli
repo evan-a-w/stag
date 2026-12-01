@@ -20,8 +20,17 @@ val exec : limits:Limits.t -> Project.t -> string -> bool
     them. A file whose tests fail has its corrected version written to
     [corrections_dir], mirroring its path, with the digest of the version it
     corrects, and the diff printed. A file whose tests pass, or whose target
-    doesn't check or evaluate, has its stale correction removed. *)
-val test : limits:Limits.t -> Project.t -> string list -> bool
+    doesn't check or evaluate, has its stale correction removed. Run as [mode]
+    says, compiled binaries cached in [compiled_dir]. *)
+val test
+  :  ?mode:Test_and_correct.Mode.t
+  -> limits:Limits.t
+  -> Project.t
+  -> string list
+  -> bool
+
+(** Where compiled tests and benches are cached. *)
+val compiled_dir : string
 
 (** Where [-save-baseline] saves baselines. *)
 val bench_dir : string
@@ -29,9 +38,11 @@ val bench_dir : string
 (** Measures the [let%bench]es of every target, each in its own program and
     named [TARGET/NAME], or with [phases] the interpreter's phases on the
     program of each target ([TARGET/parse], etc., see [Phase_bench]), those
-    containing any of [filters] (all without). Output is discarded. *)
+    containing any of [filters] (all without). Output is discarded. With
+    [compiled], benches are measured compiled, see [Compiled_bench]. *)
 val bench
-  :  limits:Limits.t
+  :  ?compiled:Compiled_binary.Options.t
+  -> limits:Limits.t
   -> Project.t
   -> Bench_command.Options.t
   -> filters:string list

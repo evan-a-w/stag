@@ -40,6 +40,7 @@ let print_benches ?files source =
          | Ok () -> "ok"
          | Error error -> Error.to_string_hum error)
       | Batched _ -> "batched"
+      | Self_timed _ -> "self-timed"
     in
     print_s [%message name (outcome : string)]
   in

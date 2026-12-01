@@ -262,27 +262,6 @@ let run_command =
        exit_flushing 0)
 ;;
 
-module Runtime_kind = struct
-  type t =
-    | C
-    | Stag
-  [@@deriving sexp_of, compare, equal]
-
-  let of_string = function
-    | "c" -> Ok C
-    | "stag" -> Ok Stag
-    | runtime ->
-      Or_error.error_s
-        [%message
-          "Invalid runtime (expected \"c\" or \"stag\")" (runtime : string)]
-  ;;
-
-  let rt_archive = function
-    | C -> None
-    | Stag -> Some Stag_runtime_archive.content
-  ;;
-end
-
 let compile_command =
   Command.basic
     ~summary:"Compile the program of the files to a native executable or object"
@@ -338,7 +317,7 @@ let compile_command =
            exit_flushing 2
        in
        let runtime_kind =
-         match Runtime_kind.of_string runtime with
+         match Compiled_binary.Runtime.of_string runtime with
          | Ok kind -> kind
          | Error err ->
            write_stderr (sprintf "Error: %s\n" (Error.to_string_hum err));
@@ -397,7 +376,7 @@ let compile_command =
          else
            Llvm.Compile.compile_to_exe
              ~opt_level
-             ?rt_archive:(Runtime_kind.rt_archive runtime_kind)
+             ?rt_archive:(Compiled_binary.Runtime.rt_archive runtime_kind)
              ?emit_llvm
              program
              ~output
@@ -410,6 +389,8 @@ let compile_command =
        exit_flushing 0)
 ;;
 
+let compiled_dir = "_stag/compiled"
+
 let test_command =
   Command.basic
     ~summary:"Run the expect tests of the program of the files"
@@ -420,6 +401,8 @@ let test_command =
        without writing any file, eg. for a dune rule diffing it with FILE. "
       ^ "Stale inline expansions ([include%inline] and [module%inline]) are \
          corrected likewise. "
+      ^ Test_and_correct.Mode.readme ~cache_dir:compiled_dir
+      ^ " "
       ^ Pipeline_config.limits_readme
           ~phases:"compile time, evaluation and each test")
     (let%map_open.Command paths = files_param
@@ -438,7 +421,7 @@ let test_command =
              (no_arg_some `Print_corrected)
              ~doc:" print the corrected FILE to stdout"
          ]
-     in
+     and test_mode = Test_and_correct.Mode.param in
      fun () ->
        let files = read_files paths in
        (match mode, files with
@@ -451,6 +434,8 @@ let test_command =
        in
        let outcome =
          Test_and_correct.run
+           ~mode:test_mode
+           ~cache_dir:compiled_dir
            ~limits
            ~report:(report files)
            ~write:(fun { path; contents } ~corrected ->
@@ -505,7 +490,8 @@ let bench_command ~fake_clock =
        without), or with -phases benchmarks the interpreter on the program: \
        parsing, typechecking and evaluating it. Output of the program is \
        discarded. Baselines are saved in -baseline-dir. Benchmarks are \
-       unlimited; limits apply to compile time and evaluation.")
+       unlimited; limits apply to compile time and evaluation. "
+      ^ Compiled_bench.readme ~cache_dir:compiled_dir)
     (let%map_open.Command paths = files_param
      and limits = Pipeline_config.limits_param ()
      and warnings = Pipeline_config.warnings_param
@@ -517,12 +503,15 @@ let bench_command ~fake_clock =
          ~doc:"SUBSTRING run only the benchmarks whose names contain it"
      and phases =
        flag "phases" no_arg ~doc:" benchmark the phases of the interpreter"
+     and compiled = Compiled_bench.param
      and baseline_dir =
        flag
          "baseline-dir"
          (optional_with_default "_stag/bench" string)
          ~doc:"DIR where baselines are saved (default: _stag/bench)"
      in
+     if phases && Option.is_some compiled
+     then failwith "-phases and -compiled are exclusive";
      fun () ->
        let files = read_files paths in
        let driver, prelude =
@@ -532,28 +521,50 @@ let bench_command ~fake_clock =
            files
        in
        warn_stale files driver;
-       let benches =
-         if phases
-         then
-           Phase_bench.benches
-             ~prelude:(Pipeline_config.Loaded_prelude.toplevels prelude)
-             (Phase_bench.parse_files files)
-         else (
-           eval ~limits files driver;
-           match Bench_runner.benches driver with
-           | Ok benches -> benches
-           | Error diagnostic ->
-             report files diagnostic;
-             exit 1)
+       let or_exit = function
+         | Ok benches -> benches
+         | Error diagnostic ->
+           report files diagnostic;
+           exit 1
        in
-       if not
-            (Bench_command.run
-               ~filters
-               options
-               ~baseline_dir
-               ~report:(report files)
-               benches)
-       then exit 1)
+       let benches, mode, close =
+         match phases, compiled with
+         | true, _ ->
+           ( Phase_bench.benches
+               ~prelude:(Pipeline_config.Loaded_prelude.toplevels prelude)
+               (Phase_bench.parse_files files)
+           , Measure.Baseline.Mode.Interpreted
+           , Fn.id )
+         | false, None ->
+           eval ~limits files driver;
+           ( or_exit (Bench_runner.benches driver)
+           , Measure.Baseline.Mode.Interpreted
+           , Fn.id )
+         | false, Some compiled_options ->
+           let compiled =
+             or_exit
+               (Compiled_bench.create
+                  compiled_options
+                  ~cache_dir:compiled_dir
+                  ~fake_clock:options.fake_clock
+                  ~source:(Compiled_bench.read_source ~root:".")
+                  driver)
+           in
+           ( Compiled_bench.benches compiled
+           , Compiled_binary.Options.baseline_mode compiled_options
+           , fun () -> Compiled_bench.close compiled )
+       in
+       let ok =
+         Exn.protect ~finally:close ~f:(fun () ->
+           Bench_command.run
+             ~filters
+             ~mode
+             options
+             ~baseline_dir
+             ~report:(report files)
+             benches)
+       in
+       if not ok then exit 1)
 ;;
 
 let fmt_command =

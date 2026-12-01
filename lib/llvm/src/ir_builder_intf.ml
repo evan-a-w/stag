@@ -225,6 +225,10 @@ module type S = sig
 
   val build_memset_zero : t -> volatile:bool -> dst:value -> bytes:value -> unit
 
+  (** An empty inline [asm] using [value], which the optimiser has to compute
+      and can't see through, and which may read and write any memory. *)
+  val build_opaque : t -> ty -> value -> unit
+
   (* Calls *)
   val build_call
     :  t

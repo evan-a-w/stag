@@ -250,6 +250,7 @@ void *stag_rt_region_alloc(stag_rt_t *rt, uint64_t header) {
   }
   void *block = ds->top + 8U;
   ds->top += bytes;
+  rt->gc.total_stack_words += words + 1ULL;
   stag_header_store(block, stag_header_with_color(header, STAG_COLOR_UNMARKED));
   memset(block, 0, (size_t)(words * 8ULL));
   return block;

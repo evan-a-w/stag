@@ -654,6 +654,8 @@ initially.
 - **Runtime_eval** (on `Compiled`): monomorphises `Typed` and evaluates over
 the real runtime's memory (arenas, data stack, shadow stack, GC). It is the
 default: `stag check`, `run`, `test` and `bench` all use it.
+`test` and `bench` run compiled with `-compiled`, and `test -differential`
+compares the two.
 - **Treewalk** (on `Typed`): uses the OCaml GC, ignores modes at runtime, and
   is the reference the differential tests compare the others against. Later,
   optionally: tag pointers with their actual provenance and locality
@@ -663,6 +665,11 @@ default: `stag check`, `run`, `test` and `bench` all use it.
   (`--runtime=c` or `stag`). The differential tests run every program under
   the interpreter, both runtimes' compiled binaries and Treewalk, and require
 them to agree.
+  `stag test -compiled` and `stag bench -compiled` build the program with a
+  generated `main`: a test runner, writing a marker for each test's start and
+  end, each `[%expect]` reached and each uncaught exception, with the offsets
+  of stdout and stderr then, to a descriptor the host passes
+  (`STAG_HOST_FD`), or a bench server (see `c_runtime/stag_harness.c`).
 
 ## GC
 

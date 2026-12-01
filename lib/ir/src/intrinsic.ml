@@ -15,6 +15,7 @@ type t =
   | Box_make
   | Assume_global
   | Transmute
+  | Opaque_identity
   | Array_length
   | Array_get
   | Array_set
@@ -68,6 +69,7 @@ let arity = function
   | Box_make
   | Assume_global
   | Transmute
+  | Opaque_identity
   | Array_length
   | Array_pop
   | Array_clear
@@ -121,6 +123,7 @@ let name = function
   | Box_make -> "box_make"
   | Assume_global -> "assume_global"
   | Transmute -> "transmute"
+  | Opaque_identity -> "opaque_identity"
   | Array_length -> "array_length"
   | Array_get -> "array_get"
   | Array_set -> "array_set"
@@ -174,6 +177,7 @@ let public_name = function
   | Box_make -> "Box.make"
   | Assume_global -> "Unsafe.assume_global"
   | Transmute -> "Unsafe.transmute"
+  | Opaque_identity -> "Sys.opaque_identity"
   | Array_length -> "Array.length"
   | Array_get -> "Array.get"
   | Array_set -> "Array.set"
@@ -243,6 +247,9 @@ let ty t ~var ~row =
   | Box_make ->
     let contents = var () in
     Type.arrow contents (Type.box contents)
+  | Opaque_identity ->
+    let ty = var () in
+    Type.arrow ty ty
   | Assume_global ->
     let ty = var () in
     TArrow

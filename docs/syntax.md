@@ -777,6 +777,8 @@ exception Failure of string
 exception Sys_error of string
 val raise : exn -> 'a
 val exit : int -> 'a              (* ends the program with that code, in 0..255 *)
+module Sys = struct val opaque_identity : 'a -> 'a end
+                                  (* [x], whose computation compiled code can't optimise away *)
 module C = struct type int8 ... end   (* C's integer types, for externals *)
 module Stag = struct ... end      (* the syntax as data, see below *)
 module Core = struct ... end      (* the core library, see below *)
@@ -1304,7 +1306,8 @@ any type; its value is discarded. `let%bench "name" x in [a; b; ...] = e` (at
 least one argument, all of one type, written as a list literal) is a bench
 per argument, named
 `name/A` after the argument's value as printed (`sort/100`, `str/"a"`,
-truncated with `...` past 40 characters), with `x` bound to it in `e` only.
+truncated with `...` past 40 characters; compiled, with `stag bench
+-compiled`, after its source text), with `x` bound to it in `e` only.
 Bodies and arguments are checked at level 0 as toplevel lets are, and like
 expect tests are evaluated only when benchmarking (`stag bench`, `stag-build
 bench`), after the program's toplevels, each argument just before its bench

@@ -229,6 +229,42 @@ static void fprint_escaped_bytes(FILE *out, const char *data, size_t len) {
   fputc('"', out);
 }
 
+static void stag_rt_fprint_uncaught_exn(stag_rt_t *rt, FILE *out, void *exn_block) {
+  if (exn_block == NULL || stag_is_non_pointer(exn_block)) {
+    fprintf(out, "Uncaught exception <invalid>\n");
+    return;
+  }
+  int64_t id = stag_exn_id(exn_block);
+  const char *name = lookup_exn_name(rt, id);
+  if (name != NULL) {
+    fprintf(out, "Uncaught exception %s", name);
+  } else {
+    fprintf(out, "Uncaught exception <exn#%" PRId64 ">", id);
+  }
+  uint64_t h = stag_header_load(exn_block);
+  if (stag_header_kind(h) == STAG_KIND_SCANNED &&
+      stag_header_size_words(h) == 2ULL &&
+      stag_header_scalar_words(h) == 1ULL) {
+    void *payload = stag_load_ptr(exn_block, 1U);
+    if (!stag_is_non_pointer(payload) &&
+        (payload == stag_empty_bytes() ||
+         stag_rt_heap_block_start(rt, payload) == payload ||
+         stag_static_is_block_base_rt(rt, payload)) &&
+        stag_header_kind(stag_header_load(payload)) == STAG_KIND_BYTES) {
+      fputc(' ', out);
+      fprint_escaped_bytes(out,
+                           stag_string_data(payload),
+                           stag_string_len(payload));
+    }
+  }
+  fputc('\n', out);
+}
+
+void stag_fprint_uncaught_exn(void *out, void *exn_block) {
+  stag_rt_fprint_uncaught_exn(
+      stag_rt_require_default("stag_fprint_uncaught_exn"), (FILE *)out, exn_block);
+}
+
 STAG_NORETURN void stag_rt_raise(stag_rt_t *rt, void *exn_block) {
   stag_rt_require(rt, "stag_rt_raise");
   if (rt->exn.top != NULL) {
@@ -246,34 +282,7 @@ STAG_NORETURN void stag_rt_raise(stag_rt_t *rt, void *exn_block) {
   }
 
   fflush(stdout);
-  if (exn_block == NULL || stag_is_non_pointer(exn_block)) {
-    fprintf(stderr, "Uncaught exception <invalid>\n");
-  } else {
-    int64_t id = stag_exn_id(exn_block);
-    const char *name = lookup_exn_name(rt, id);
-    if (name != NULL) {
-      fprintf(stderr, "Uncaught exception %s", name);
-    } else {
-      fprintf(stderr, "Uncaught exception <exn#%" PRId64 ">", id);
-    }
-    uint64_t h = stag_header_load(exn_block);
-    if (stag_header_kind(h) == STAG_KIND_SCANNED &&
-        stag_header_size_words(h) == 2ULL &&
-        stag_header_scalar_words(h) == 1ULL) {
-      void *payload = stag_load_ptr(exn_block, 1U);
-      if (!stag_is_non_pointer(payload) &&
-          (payload == stag_empty_bytes() ||
-           stag_rt_heap_block_start(rt, payload) == payload ||
-           stag_static_is_block_base_rt(rt, payload)) &&
-          stag_header_kind(stag_header_load(payload)) == STAG_KIND_BYTES) {
-        fputc(' ', stderr);
-        fprint_escaped_bytes(stderr,
-                             stag_string_data(payload),
-                             stag_string_len(payload));
-      }
-    }
-    fputc('\n', stderr);
-  }
+  stag_rt_fprint_uncaught_exn(rt, stderr, exn_block);
   fflush(stderr);
   exit(2);
 }

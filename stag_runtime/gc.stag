@@ -9,6 +9,7 @@ let mut g_space_overhead = 120
 let mut g_min_words = 32768
 let mut g_live_footprint_words = 0
 let mut g_allocated_words = 0
+let mut g_total_heap_words = 0
 
 let mut g_collections = 0
 let mut g_marked_blocks = 0
@@ -258,6 +259,7 @@ let alloc (header : int) : Unsafe.Raw_ptr.t =
    | false -> ());
   let block = Heap.alloc header in
   g_allocated_words <- Int.add g_allocated_words fp;
+  g_total_heap_words <- Int.add g_total_heap_words fp;
   block
 
 (* Shared helper for allocating a Bytes block from raw C bytes. *)

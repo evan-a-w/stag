@@ -1,0 +1,191 @@
+/* The runtime side of [stag test -compiled] and [stag bench -compiled], shared
+   by both runtimes: it only uses stdio, POSIX and the runtime's exported
+   [stag_fprint_uncaught_exn] and [stag_alloc_counters].
+
+   The host passes, in the environment:
+   - STAG_HOST_FD: the file descriptor markers and replies are written to
+     (stderr if unset);
+   - STAG_TEST_START: the index of the first test to run (0 if unset);
+   - STAG_BENCH_FAKE_TICK_NS: unless 0, makes the bench clock fake, moving by
+     this many nanoseconds at each read. */
+
+#define _POSIX_C_SOURCE 200809L
+
+#include "stag_rt.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static FILE *g_host = NULL;
+
+static FILE *host(void) {
+  if (g_host == NULL) {
+    const char *fd = getenv("STAG_HOST_FD");
+    if (fd != NULL && *fd != '\0') {
+      g_host = fdopen(atoi(fd), "w");
+      if (g_host == NULL) {
+        fprintf(stderr, "Fatal error: STAG_HOST_FD=%s: %s\n", fd,
+                strerror(errno));
+        exit(2);
+      }
+    } else {
+      g_host = stderr;
+    }
+  }
+  return g_host;
+}
+
+static int64_t env_int(const char *name) {
+  const char *value = getenv(name);
+  return (value == NULL) ? 0 : (int64_t)strtoll(value, NULL, 10);
+}
+
+/* The offset of the next byte written to [fd], or -1 if it is not a file. */
+static int64_t offset(int fd) {
+  off_t off = lseek(fd, 0, SEEK_CUR);
+  return (off < 0) ? -1 : (int64_t)off;
+}
+
+static void flush_all(void) {
+  fflush(stdout);
+  fflush(stderr);
+}
+
+/* Called first, so that output up to a crash, which kills the runner, is
+   flushed by then, unless the crash interrupts a line. */
+int64_t stag_test_start_index(void) {
+  setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
+  return env_int("STAG_TEST_START");
+}
+
+static void marker_prefix(const char *text) {
+  flush_all();
+  fprintf(host(), "%" PRId64 " %" PRId64 " %s", offset(STDOUT_FILENO),
+          offset(STDERR_FILENO), text);
+}
+
+void stag_test_marker(const char *text) {
+  marker_prefix(text);
+  fputc('\n', host());
+  fflush(host());
+}
+
+void stag_test_marker_exn(const char *text, void *exn) {
+  marker_prefix(text);
+  fputc(' ', host());
+  stag_fprint_uncaught_exn(host(), exn);
+  fflush(host());
+}
+
+/* =========================================================================
+ * Bench server
+ * ========================================================================= */
+
+/* Commands, one per line on stdin:
+   - [session K]: ends the current session, if any, and starts session [K]
+     (a bench, with its argument evaluated), replying [ready] or [exn ...];
+   - [run N]: in a session, runs [N] iterations, replying
+     [ok NS HEAP_WORDS STACK_WORDS COLLECTIONS] or [exn ...];
+   - the end of stdin ends the server. */
+
+static int64_t g_start_ns = 0;
+static int64_t g_start_counters[3];
+static int64_t g_fake_tick = -1;
+static int64_t g_fake_now = 0;
+static int g_pending = 0;
+static char g_line[128];
+
+static int64_t now_ns(void) {
+  if (g_fake_tick < 0) {
+    g_fake_tick = env_int("STAG_BENCH_FAKE_TICK_NS");
+    if (g_fake_tick <= 0) {
+      g_fake_tick = 0;
+    }
+  }
+  if (g_fake_tick > 0) {
+    int64_t now = g_fake_now;
+    g_fake_now += g_fake_tick;
+    return now;
+  }
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000000000 + (int64_t)ts.tv_nsec;
+}
+
+static void reply(const char *text) {
+  flush_all();
+  fputs(text, host());
+  fflush(host());
+}
+
+/* The next command in [g_line], or [false] at the end of stdin. */
+static bool next_line(void) {
+  if (g_pending) {
+    g_pending = 0;
+    return true;
+  }
+  flush_all();
+  return fgets(g_line, (int)sizeof(g_line), stdin) != NULL;
+}
+
+int64_t stag_bench_next_session(void) {
+  for (;;) {
+    if (!next_line()) {
+      return -1;
+    }
+    long long session = 0;
+    if (sscanf(g_line, "session %lld", &session) == 1 && session >= 0) {
+      return (int64_t)session;
+    }
+    reply("error expected a session\n");
+  }
+}
+
+int64_t stag_bench_next_run(void) {
+  for (;;) {
+    if (!next_line()) {
+      return -1;
+    }
+    long long iterations = 0;
+    if (sscanf(g_line, "run %lld", &iterations) == 1 && iterations >= 0) {
+      return (int64_t)iterations;
+    }
+    if (strncmp(g_line, "session", 7) == 0) {
+      g_pending = 1;
+      return -1;
+    }
+    reply("error malformed command\n");
+  }
+}
+
+void stag_bench_ready(void) { reply("ready\n"); }
+
+void stag_bench_start(void) {
+  stag_alloc_counters(g_start_counters);
+  g_start_ns = now_ns();
+}
+
+void stag_bench_stop(void) {
+  int64_t stop_ns = now_ns();
+  int64_t counters[3];
+  stag_alloc_counters(counters);
+  flush_all();
+  fprintf(host(), "ok %" PRId64 " %" PRId64 " %" PRId64 " %" PRId64 "\n",
+          stop_ns - g_start_ns, counters[0] - g_start_counters[0],
+          counters[1] - g_start_counters[1],
+          counters[2] - g_start_counters[2]);
+  fflush(host());
+}
+
+void stag_bench_exn(void *exn) {
+  flush_all();
+  fputs("exn ", host());
+  stag_fprint_uncaught_exn(host(), exn);
+  fflush(host());
+}
+

@@ -157,6 +157,8 @@ typedef struct {
   uint64_t live_footprint_words;
   uint64_t allocated_words;
   stag_gc_stats_t stats;
+  uint64_t total_heap_words;
+  uint64_t total_stack_words;
 
   void **mark_stack;
   size_t mark_top;

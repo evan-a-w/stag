@@ -186,6 +186,8 @@ let expr_or_error (expr : Typed.Expr.t) =
     | Intrinsic Box_make -> Ok (resolved (Prelude_path.canonical "Box.make"))
     | Intrinsic Assume_global ->
       Ok (resolved (Prelude_path.canonical "Unsafe.assume_global"))
+    | Intrinsic Opaque_identity ->
+      Ok (resolved (Prelude_path.canonical "Sys.opaque_identity"))
     | Intrinsic
         (( Array_length
          | Array_get

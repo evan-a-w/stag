@@ -623,6 +623,11 @@ module Const_scalar_eval = struct
   ;;
 end
 
+let opaque_layout b (layout : Layout.t) ~dst_s ~dst_p =
+  if Layout.scalar_bytes layout > 0 then Builder.emit_void b (Opaque dst_s);
+  if Layout.ptr_words layout > 0 then Builder.emit_void b (Opaque dst_p)
+;;
+
 let partial_payload_layout ~env_layout (arg_layouts : Layout.t array) =
   let fb = Frame_layout.Builder.create () in
   let env_slot = Frame_layout.Builder.alloc fb env_layout in
@@ -756,6 +761,11 @@ let lower_intrinsic_saturated
   | Assume_global | Transmute ->
     let a = args.(0) in
     Builder.copy_layout b a.layout ~src_s:a.s ~src_p:a.p ~dst_s ~dst_p;
+    Ok ()
+  | Opaque_identity ->
+    let a = args.(0) in
+    Builder.copy_layout b a.layout ~src_s:a.s ~src_p:a.p ~dst_s ~dst_p;
+    opaque_layout b a.layout ~dst_s ~dst_p;
     Ok ()
   | Array_length ->
     Lower_array.lower_length ctx ~arr_p:args.(0).p ~dst_s;
@@ -1121,6 +1131,7 @@ let make_simple_fn_ctx ~prog ~b ~ret_layout ~ret_out ~alloc_ret_dst : Fn_ctx.t =
   ; ret_out
   ; ret_dst_s_slot
   ; ret_dst_p_slot
+  ; opaque_constants = false
   }
 ;;
 
@@ -1641,6 +1652,12 @@ let lower_expr
            let sid = Prog_ctx.intern_bytes ctx.prog s in
            let ptr = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
            Builder.store b ~ptr:dst_p ~offset:0 ~value:ptr (Ptr Gc));
+        if ctx.opaque_constants
+        then (
+          match lit with
+          | Unit -> ()
+          | Int _ | Bool _ | Char _ -> Builder.emit_void b (Opaque dst_s)
+          | String _ -> Builder.emit_void b (Opaque dst_p));
         Ok ()
       | Local slot ->
         Builder.copy_layout
@@ -1687,6 +1704,7 @@ let lower_expr
              ~src_p:(Builder.null_ptr b Raw)
              ~dst_s
              ~dst_p;
+           if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
            Ok ()
          | Value { data_g; state_g; init_fn; layout } ->
            ensure_global_initialized ctx ~state_g ~init_fn;
@@ -1701,6 +1719,7 @@ let lower_expr
              else Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g)
            in
            Builder.copy_layout b layout ~src_s ~src_p ~dst_s ~dst_p;
+           if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
            Ok ())
       | Free_var { name; loc } ->
         let loc_cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
@@ -2783,7 +2802,20 @@ let lower_expr
         let p = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
         Builder.store b ~ptr:dst_p ~offset:0 ~value:p (Ptr Gc);
         Ok ()
-      | Expect _ -> Ok ()
+      | Expect point ->
+        (match ctx.prog.expect_points with
+         | None -> ()
+         | Some points ->
+           let index = Queue.length points in
+           Queue.enqueue points point;
+           let cstr =
+             Prog_ctx.intern_cstr ctx.prog (sprintf "expect %d" index)
+           in
+           let ptr = Builder.emit_val b (Ptr Raw) (Static_addr cstr) in
+           Builder.emit_void
+             b
+             (Runtime_call { fn = Test_marker; args = [ ptr ] }));
+        Ok ()
       | Error loc ->
         let cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
         let ptr = Builder.emit_val b (Ptr Raw) (Static_addr cstr) in
@@ -2878,6 +2910,7 @@ let lower_user_fn
     ; ret_out
     ; ret_dst_s_slot
     ; ret_dst_p_slot
+    ; opaque_constants = false
     }
   in
   Builder.switch_to b entry_bb;
@@ -3197,6 +3230,7 @@ let lower_global_init
     ; ret_out = None
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
+    ; opaque_constants = false
     }
   in
   Builder.switch_to b entry_bb;
@@ -3259,11 +3293,16 @@ let lower_extra_unit
   ~(static_lift : Static_lift.t)
   ~(region_summary : Region_summary.t)
   ~name
+  ?(opaque_constants = false)
+  ?(params = [])
+  ?(prologue = fun (_ : Fn_ctx.t) (_ : Vreg.t list) -> ())
+  ?(epilogue = fun (_ : Fn_ctx.t) ~dst_s:(_ : Vreg.t) ~dst_p:(_ : Vreg.t) -> ())
   (unit_ : Compiled.Expr_unit.t)
   : Fn_id.t Or_error.t
   =
   let fid = Prog_ctx.reserve_fn_id prog in
   let b = Builder.create ~id:fid ~name ~ret:None in
+  let params = List.map params ~f:(Builder.add_param b) in
   let frame_scalar_slot =
     if unit_.frame.scalar_bytes > 0
     then
@@ -3321,6 +3360,7 @@ let lower_extra_unit
     ; ret_out = None
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
+    ; opaque_constants
     }
   in
   Builder.switch_to b entry_bb;
@@ -3328,6 +3368,7 @@ let lower_extra_unit
     let mark = Builder.emit_val b I64 Region_enter in
     let addr = Builder.emit_val b (Ptr Raw) (Scalar_slot_addr slot) in
     Builder.store b ~ptr:addr ~offset:0 ~value:mark I64);
+  prologue ctx params;
   let dst_s =
     match res_s_slot with
     | Some s -> Builder.emit_val b (Ptr Raw) (Scalar_slot_addr s)
@@ -3350,6 +3391,7 @@ let lower_extra_unit
   in
   if not (Builder.is_terminated b)
   then (
+    epilogue ctx ~dst_s ~dst_p;
     Fn_ctx.exit_fn_region ctx;
     Builder.terminate b (Return None));
   Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb);
@@ -3540,14 +3582,325 @@ let dedup_idents idents =
       true))
 ;;
 
-let of_lower
+module Harness = struct
+  module Bench_session = struct
+    type t =
+      { param : (Typed.Ident.t * Typed.Expr.t) option
+      ; body : Typed.Expr.t
+      }
+  end
+
+  type t =
+    | Expect_tests of Typed.Expr.t list
+    | Bench_server of Bench_session.t list
+end
+
+module Harness_units = struct
+  type t =
+    | No_harness
+    | Tests of Compiled.Expr_unit.t list
+    | Benches of (Compiled.Expr_unit.t option * Compiled.Expr_unit.t) list
+
+  let compile eval_lower : Harness.t option -> t Or_error.t = function
+    | None -> Ok No_harness
+    | Some (Expect_tests tests) ->
+      let%map units =
+        List.map tests ~f:(Eval_lower.compile_expr eval_lower) |> Or_error.all
+      in
+      Tests units
+    | Some (Bench_server sessions) ->
+      let%map units =
+        List.map sessions ~f:(fun { param; body } ->
+          match param with
+          | None ->
+            let%map body = Eval_lower.compile_expr eval_lower body in
+            None, body
+          | Some (ident, arg) ->
+            let%bind arg_unit = Eval_lower.compile_expr eval_lower arg in
+            let%map body =
+              Eval_lower.compile_expr
+                eval_lower
+                ~bindings:[ ident, arg.ty ]
+                body
+            in
+            Some arg_unit, body)
+        |> Or_error.all
+      in
+      Benches units
+  ;;
+
+  let all = function
+    | No_harness -> []
+    | Tests units -> units
+    | Benches units ->
+      List.concat_map units ~f:(fun (arg, body) ->
+        Option.to_list arg @ [ body ])
+  ;;
+end
+
+let runtime_call b fn args = Builder.emit_void b (Runtime_call { fn; args })
+
+let cstr_arg (prog : Prog_ctx.t) b text =
+  Builder.emit_val b (Ptr Raw) (Static_addr (Prog_ctx.intern_cstr prog text))
+;;
+
+let take_pending_exn b =
+  Builder.emit_val
+    b
+    (Ptr Gc)
+    (Runtime_call { fn = Take_pending_exn; args = [] })
+;;
+
+(* Pushes [slot] and continues in the block where it was not raised to, after
+   calling [on_raise] in the block it was. *)
+let with_exn_frame b slot ~on_raise =
+  Builder.emit_void b (Exn_push slot);
+  let sj = Builder.emit_val b I32 (Exn_setjmp slot) in
+  let is_normal = Builder.icmp b Eq sj (Builder.const_i32 b 0l) in
+  let normal_bb, _ = Builder.new_block b () in
+  let raised_bb, _ = Builder.new_block b () in
+  Builder.terminate
+    b
+    (Branch
+       { cond = is_normal
+       ; then_ = normal_bb
+       ; then_args = []
+       ; else_ = raised_bb
+       ; else_args = []
+       });
+  Builder.switch_to b raised_bb;
+  on_raise ();
+  Builder.switch_to b normal_bb
+;;
+
+let call_init_fns b init_fns =
+  List.iter init_fns ~f:(fun fid ->
+    Builder.emit_void b (Direct_call { callee = fid; args = [] }))
+;;
+
+(* Runs the tests from the index [Test_start_index] on, each between markers,
+   reporting an exception it raises, see [c_runtime/stag_harness.c]. *)
+let lower_test_main (prog : Prog_ctx.t) ~entry_fn ~init_fns ~test_fns =
+  let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
+  let entry_bb, _ = Builder.new_block b () in
+  Builder.switch_to b entry_bb;
+  let start =
+    Builder.emit_val b I64 (Runtime_call { fn = Test_start_index; args = [] })
+  in
+  call_init_fns b init_fns;
+  runtime_call b Test_marker [ cstr_arg prog b "ready" ];
+  let exn_slot = Builder.alloc_exn_slot b in
+  List.iteri test_fns ~f:(fun i fid ->
+    let next_bb, _ = Builder.new_block b () in
+    let run_bb, _ = Builder.new_block b () in
+    Builder.terminate
+      b
+      (Branch
+         { cond = Builder.icmp b Sle start (Builder.const_int b i)
+         ; then_ = run_bb
+         ; then_args = []
+         ; else_ = next_bb
+         ; else_args = []
+         });
+    Builder.switch_to b run_bb;
+    runtime_call b Test_marker [ cstr_arg prog b (sprintf "start %d" i) ];
+    with_exn_frame b exn_slot ~on_raise:(fun () ->
+      let exn = take_pending_exn b in
+      runtime_call
+        b
+        Test_marker_exn
+        [ cstr_arg prog b (sprintf "exn %d" i); exn ];
+      Builder.terminate b (Jump { target = next_bb; args = [] }));
+    Builder.emit_void b (Direct_call { callee = fid; args = [] });
+    Builder.emit_void b (Exn_pop exn_slot);
+    runtime_call b Test_marker [ cstr_arg prog b (sprintf "end %d" i) ];
+    Builder.terminate b (Jump { target = next_bb; args = [] });
+    Builder.switch_to b next_bb);
+  runtime_call b Test_marker [ cstr_arg prog b "done" ];
+  Builder.terminate b (Return None);
+  Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb)
+;;
+
+(* Replies [ready], then runs batches of iterations of [call_body] until the
+   next command is not [run]. *)
+let lower_session_loop b ~call_body =
+  runtime_call b Bench_ready [];
+  let loop_bb, _ = Builder.new_block b () in
+  let run_bb, _ = Builder.new_block b () in
+  let iter_bb, iter_params = Builder.new_block b ~params:[ I64 ] () in
+  let body_bb, body_params = Builder.new_block b ~params:[ I64 ] () in
+  let stop_bb, _ = Builder.new_block b () in
+  let exit_bb, _ = Builder.new_block b () in
+  Builder.terminate b (Jump { target = loop_bb; args = [] });
+  Builder.switch_to b loop_bb;
+  let n =
+    Builder.emit_val b I64 (Runtime_call { fn = Bench_next_run; args = [] })
+  in
+  Builder.terminate
+    b
+    (Branch
+       { cond = Builder.icmp b Slt n (Builder.const_int b 0)
+       ; then_ = exit_bb
+       ; then_args = []
+       ; else_ = run_bb
+       ; else_args = []
+       });
+  Builder.switch_to b run_bb;
+  runtime_call b Bench_start [];
+  Builder.terminate
+    b
+    (Jump { target = iter_bb; args = [ Builder.const_int b 0 ] });
+  Builder.switch_to b iter_bb;
+  let i = List.hd_exn iter_params in
+  Builder.terminate
+    b
+    (Branch
+       { cond = Builder.icmp b Slt i n
+       ; then_ = body_bb
+       ; then_args = [ i ]
+       ; else_ = stop_bb
+       ; else_args = []
+       });
+  Builder.switch_to b body_bb;
+  let i = List.hd_exn body_params in
+  call_body ();
+  Builder.terminate
+    b
+    (Jump
+       { target = iter_bb
+       ; args = [ Builder.binop b I64 Add i (Builder.const_int b 1) ]
+       });
+  Builder.switch_to b stop_bb;
+  runtime_call b Bench_stop [];
+  Builder.terminate b (Jump { target = loop_bb; args = [] });
+  Builder.switch_to b exit_bb
+;;
+
+(* Serves the sessions [session_fns] by index, reporting an exception one
+   raises, see [c_runtime/stag_harness.c]. *)
+let lower_bench_main (prog : Prog_ctx.t) ~entry_fn ~init_fns ~session_fns =
+  let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
+  let entry_bb, _ = Builder.new_block b () in
+  Builder.switch_to b entry_bb;
+  call_init_fns b init_fns;
+  runtime_call b Bench_ready [];
+  let exn_slot = Builder.alloc_exn_slot b in
+  let loop_bb, _ = Builder.new_block b () in
+  let dispatch_bb, _ = Builder.new_block b () in
+  let exit_bb, _ = Builder.new_block b () in
+  Builder.terminate b (Jump { target = loop_bb; args = [] });
+  Builder.switch_to b loop_bb;
+  let k =
+    Builder.emit_val b I64 (Runtime_call { fn = Bench_next_session; args = [] })
+  in
+  Builder.terminate
+    b
+    (Branch
+       { cond = Builder.icmp b Slt k (Builder.const_int b 0)
+       ; then_ = exit_bb
+       ; then_args = []
+       ; else_ = dispatch_bb
+       ; else_args = []
+       });
+  Builder.switch_to b dispatch_bb;
+  with_exn_frame b exn_slot ~on_raise:(fun () ->
+    runtime_call b Bench_exn [ take_pending_exn b ];
+    Builder.terminate b (Jump { target = loop_bb; args = [] }));
+  List.iteri session_fns ~f:(fun i fid ->
+    let call_bb, _ = Builder.new_block b () in
+    let next_bb, _ = Builder.new_block b () in
+    Builder.terminate
+      b
+      (Branch
+         { cond = Builder.icmp b Eq k (Builder.const_int b i)
+         ; then_ = call_bb
+         ; then_args = []
+         ; else_ = next_bb
+         ; else_args = []
+         });
+    Builder.switch_to b call_bb;
+    Builder.emit_void b (Direct_call { callee = fid; args = [] });
+    Builder.emit_void b (Exn_pop exn_slot);
+    Builder.terminate b (Jump { target = loop_bb; args = [] });
+    Builder.switch_to b next_bb);
+  Builder.emit_void b (Exn_pop exn_slot);
+  Builder.terminate b (Jump { target = loop_bb; args = [] });
+  Builder.switch_to b exit_bb;
+  Builder.terminate b (Return None);
+  Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb)
+;;
+
+(* A session's function: evaluates the argument, if any, in its frame, then
+   serves batches of iterations of the body, which is given the argument. *)
+let lower_bench_session
+  (prog : Prog_ctx.t)
+  ~static_lift
+  ~region_summary
+  ~index
+  (arg, (body : Compiled.Expr_unit.t))
+  =
+  let lower_unit = lower_extra_unit prog ~static_lift ~region_summary in
+  let epilogue (ctx : Fn_ctx.t) ~dst_s ~dst_p =
+    opaque_layout ctx.b body.result_layout ~dst_s ~dst_p
+  in
+  match arg with
+  | None ->
+    let%map body_fid =
+      lower_unit
+        ~name:(sprintf "bench_body_%d" index)
+        ~opaque_constants:true
+        ~epilogue
+        body
+    in
+    let fid = Prog_ctx.reserve_fn_id prog in
+    let b =
+      Builder.create ~id:fid ~name:(sprintf "bench_session_%d" index) ~ret:None
+    in
+    let entry_bb, _ = Builder.new_block b () in
+    Builder.switch_to b entry_bb;
+    lower_session_loop b ~call_body:(fun () ->
+      Builder.emit_void b (Direct_call { callee = body_fid; args = [] }));
+    Builder.terminate b (Return None);
+    Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb);
+    fid
+  | Some (arg : Compiled.Expr_unit.t) ->
+    let prologue (ctx : Fn_ctx.t) params =
+      match params with
+      | [ src_s; src_p ] ->
+        Array.iter body.bindings ~f:(fun (_, slot) ->
+          let dst_s = Fn_ctx.slot_s ctx slot
+          and dst_p = Fn_ctx.slot_p ctx slot in
+          Builder.copy_layout ctx.b slot.layout ~src_s ~src_p ~dst_s ~dst_p;
+          opaque_layout ctx.b slot.layout ~dst_s ~dst_p)
+      | _ -> assert false
+    in
+    let%bind body_fid =
+      lower_unit
+        ~name:(sprintf "bench_body_%d" index)
+        ~opaque_constants:true
+        ~params:[ Ptr Raw; Ptr Raw ]
+        ~prologue
+        ~epilogue
+        body
+    in
+    lower_unit
+      ~name:(sprintf "bench_session_%d" index)
+      ~epilogue:(fun ctx ~dst_s ~dst_p ->
+        lower_session_loop ctx.b ~call_body:(fun () ->
+          Builder.emit_void
+            ctx.b
+            (Direct_call { callee = body_fid; args = [ dst_s; dst_p ] })))
+      arg
+;;
+
+let lower_program
   (eval_lower : Eval_lower.t)
-  ?(state : Runtime_state.t option)
-  ?(freestanding = false)
+  ~(state : Runtime_state.t option)
+  ~freestanding
   ~(toplevels : Typed.Ident.t list)
-  ?(extra_exprs = [])
-  ()
-  : Program.t Or_error.t
+  ~extra_exprs
+  ~(harness : Harness.t option)
+  : (Program.t * string Located.t list) Or_error.t
   =
   let persistent_lift = Persistent_lift.create ~eval_lower ~state in
   Exn.protect
@@ -3571,14 +3924,23 @@ let of_lower
           (name, u) :: acc)
         >>| List.rev
       in
-      let prog = Prog_ctx.create ~freestanding eval_lower in
+      let%bind harness_units = Harness_units.compile eval_lower harness in
+      let prog =
+        Prog_ctx.create
+          ~freestanding
+          ~expect_points:(Option.is_some harness)
+          eval_lower
+      in
       let static_lift = Static_lift.create prog in
       let%bind compiled_fns, compiled_globals, closure_used =
         collect_reachable
           eval_lower
           ~persistent_lift
           ~root_globals:toplevel_gids
-          ~extra_units
+          ~extra_units:
+            (extra_units
+             @ List.map (Harness_units.all harness_units) ~f:(fun u ->
+               "harness", u))
       in
       let region_summary = Region_summary.compute compiled_fns in
       (* Pass 1: reserve Core IR Fn_ids, apply wrappers, and static zero-capture
@@ -3789,7 +4151,7 @@ let of_lower
             | _ -> assert false)
       in
       (* Pass 4: lower any extra expression units. *)
-      let%map extra_fn_ids =
+      let%bind extra_fn_ids =
         List.fold_result extra_units ~init:[] ~f:(fun acc (name, u) ->
           let%map fid =
             lower_extra_unit prog ~static_lift ~region_summary ~name u
@@ -3797,24 +4159,85 @@ let of_lower
           fid :: acc)
         >>| List.rev
       in
-      if freestanding
-      then Prog_ctx.finalize_program prog ~init_fns:[] ~entry_fn:None
-      else (
-        let init_fns =
-          List.filter_map toplevel_gids ~f:(fun gid ->
-            match Hashtbl.find prog.eval_global_map gid with
-            | Some (Value { init_fn; _ }) -> Some init_fn
-            | Some (Static_fn _ | Const_scalar _) | None -> None)
-        in
-        let entry_fn = Prog_ctx.reserve_fn_id prog in
-        let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
-        let entry_bb, _ = Builder.new_block b () in
-        Builder.switch_to b entry_bb;
-        List.iter init_fns ~f:(fun fid ->
-          Builder.emit_void b (Direct_call { callee = fid; args = [] }));
-        List.iter extra_fn_ids ~f:(fun fid ->
-          Builder.emit_void b (Direct_call { callee = fid; args = [] }));
-        Builder.terminate b (Return None);
-        Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb);
-        Prog_ctx.finalize_program prog ~init_fns ~entry_fn:(Some entry_fn)))
+      let%map make_main =
+        match harness_units with
+        | No_harness ->
+          Ok
+            (fun ~entry_fn ~init_fns ->
+              let b = Builder.create ~id:entry_fn ~name:"stag_main" ~ret:None in
+              let entry_bb, _ = Builder.new_block b () in
+              Builder.switch_to b entry_bb;
+              call_init_fns b (init_fns @ extra_fn_ids);
+              Builder.terminate b (Return None);
+              Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb))
+        | Tests units ->
+          let%map test_fns =
+            List.mapi units ~f:(fun i u ->
+              lower_extra_unit
+                prog
+                ~static_lift
+                ~region_summary
+                ~name:(sprintf "expect_test_%d" i)
+                u)
+            |> Or_error.all
+          in
+          fun ~entry_fn ~init_fns ->
+            lower_test_main prog ~entry_fn ~init_fns ~test_fns
+        | Benches sessions ->
+          let%map session_fns =
+            List.mapi sessions ~f:(fun index session ->
+              lower_bench_session
+                prog
+                ~static_lift
+                ~region_summary
+                ~index
+                session)
+            |> Or_error.all
+          in
+          fun ~entry_fn ~init_fns ->
+            lower_bench_main prog ~entry_fn ~init_fns ~session_fns
+      in
+      let program =
+        if freestanding
+        then Prog_ctx.finalize_program prog ~init_fns:[] ~entry_fn:None
+        else (
+          let init_fns =
+            List.filter_map toplevel_gids ~f:(fun gid ->
+              match Hashtbl.find prog.eval_global_map gid with
+              | Some (Value { init_fn; _ }) -> Some init_fn
+              | Some (Static_fn _ | Const_scalar _) | None -> None)
+          in
+          let entry_fn = Prog_ctx.reserve_fn_id prog in
+          make_main ~entry_fn ~init_fns;
+          Prog_ctx.finalize_program prog ~init_fns ~entry_fn:(Some entry_fn))
+      in
+      program, Option.value_map prog.expect_points ~default:[] ~f:Queue.to_list)
+;;
+
+let of_lower
+  eval_lower
+  ?state
+  ?(freestanding = false)
+  ~toplevels
+  ?(extra_exprs = [])
+  ()
+  =
+  lower_program
+    eval_lower
+    ~state
+    ~freestanding
+    ~toplevels
+    ~extra_exprs
+    ~harness:None
+  |> Or_error.map ~f:fst
+;;
+
+let with_harness eval_lower ?state ~toplevels harness =
+  lower_program
+    eval_lower
+    ~state
+    ~freestanding:false
+    ~toplevels
+    ~extra_exprs:[]
+    ~harness:(Some harness)
 ;;

@@ -21,6 +21,9 @@ type t =
   | Assume_global (** ['a @ local -> 'a] *)
   | Transmute
   (** ['a -> 'b] of the same layout, the result at the argument's modes *)
+  | Opaque_identity
+  (** ['a -> 'a], which compiled code computes and the optimiser can't see
+      through *)
   | Array_length (** [array['a] @ local -> int] *)
   | Array_get (** [array['a] @ local -> int -> 'a] *)
   | Array_set (** [array['a] @ local -> int -> 'a -> unit] *)

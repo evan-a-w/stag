@@ -122,6 +122,7 @@ let op_to_string ?program (op : Instr.Op.t) =
   | Exn_push s -> sprintf "exn_push %s" (exn_slot s)
   | Exn_pop s -> sprintf "exn_pop %s" (exn_slot s)
   | Exn_setjmp s -> sprintf "exn_setjmp %s" (exn_slot s)
+  | Opaque v -> sprintf "opaque %s" (vreg v)
 ;;
 
 let term_to_string ?program (term : Terminator.t) =

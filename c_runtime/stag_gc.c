@@ -265,6 +265,7 @@ void *stag_rt_gc_alloc(stag_rt_t *rt, uint64_t header) {
   }
   void *block = stag_heap_alloc_rt(rt, header);
   rt->gc.allocated_words += footprint;
+  rt->gc.total_heap_words += footprint;
   return block;
 }
 
@@ -650,4 +651,11 @@ stag_gc_stats_t stag_gc_stats(void) {
 
 const char *stag_gc_check_invariants(void) {
   return stag_rt_gc_check_invariants(stag_rt_default());
+}
+
+void stag_alloc_counters(int64_t *out) {
+  stag_rt_t *rt = stag_rt_require_default("stag_alloc_counters");
+  out[0] = (int64_t)rt->gc.total_heap_words;
+  out[1] = (int64_t)rt->gc.total_stack_words;
+  out[2] = (int64_t)rt->gc.stats.collections;
 }

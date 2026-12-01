@@ -161,6 +161,9 @@ module Op : sig
     | Exn_push of Exn_slot.t
     | Exn_pop of Exn_slot.t
     | Exn_setjmp of Exn_slot.t
+    | Opaque of Vreg.t
+    (** Uses the value, so it is computed, in a way the optimiser can't see
+        through, which may read and write any memory. *)
   [@@deriving sexp_of, compare, equal]
 
   val iter_uses : t -> f:(Vreg.t -> unit) -> unit

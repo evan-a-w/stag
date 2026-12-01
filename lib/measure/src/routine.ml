@@ -7,3 +7,4 @@ type t =
       ; run : 'input -> unit Or_error.t
       }
       -> t
+  | Self_timed of (int -> (Time_ns.Span.t * Alloc.t option) Or_error.t)

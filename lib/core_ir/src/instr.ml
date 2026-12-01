@@ -182,6 +182,9 @@ module Op = struct
     | Exn_push of Exn_slot.t
     | Exn_pop of Exn_slot.t
     | Exn_setjmp of Exn_slot.t
+    | Opaque of Vreg.t
+    (** Uses the value, so it is computed, in a way the optimiser can't see
+        through, which may read and write any memory. *)
   [@@deriving sexp_of, compare, equal]
 
   let iter_uses t ~f =
@@ -209,6 +212,7 @@ module Op = struct
     | Binop { op = _; lhs; rhs } | Icmp { pred = _; lhs; rhs } ->
       f lhs;
       f rhs
+    | Opaque v
     | Neg v
     | Not v
     | Trunc { value = v; to_ = _ }

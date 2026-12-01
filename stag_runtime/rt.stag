@@ -319,3 +319,18 @@ let stag_getenv (name : C.ptr) : C.ptr = Prims.getenv_prim name
 
 let stag_argv (_ : unit) : C.ptr = Prims.argv_prim ()
 [@@export "stag_argv"]
+
+(* =========================================================================
+ * Compiled tests and benchmarks (c_runtime/stag_harness.c)
+ * ========================================================================= *)
+
+let stag_fprint_uncaught_exn (out : C.ptr) (exn_block : C.ptr) : unit =
+  Exn.fprint_uncaught out exn_block
+[@@export "stag_fprint_uncaught_exn"]
+
+let stag_alloc_counters (out : C.ptr) : unit =
+  State.require_init ();
+  Unsafe.Raw_ptr.store_i64 out 0 Gc.g_total_heap_words;
+  Unsafe.Raw_ptr.store_i64 out 8 Stack.g_total_stack_words;
+  Unsafe.Raw_ptr.store_i64 out 16 Gc.g_collections
+[@@export "stag_alloc_counters"]

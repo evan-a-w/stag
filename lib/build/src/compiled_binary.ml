@@ -1,0 +1,144 @@
+open! Import
+
+module Runtime = struct
+  type t =
+    | C
+    | Stag
+  [@@deriving sexp_of, equal, enumerate]
+
+  let of_string = function
+    | "c" -> Ok C
+    | "stag" -> Ok Stag
+    | runtime ->
+      Or_error.error_s
+        [%message
+          "Invalid runtime (expected \"c\" or \"stag\")" (runtime : string)]
+  ;;
+
+  let rt_archive = function
+    | C -> None
+    | Stag -> Some Stag_runtime_archive.content
+  ;;
+end
+
+module Options = struct
+  type t =
+    { runtime : Runtime.t
+    ; opt_level : Llvm.Opt_level.t
+    }
+  [@@deriving sexp_of]
+
+  let default = { runtime = C; opt_level = O2 }
+
+  let baseline_mode { runtime; opt_level } : Measure.Baseline.Mode.t =
+    Compiled
+      { runtime =
+          (match runtime with
+           | C -> "c"
+           | Stag -> "stag")
+      ; opt_level = Llvm.Opt_level.to_int opt_level
+      }
+  ;;
+
+  let param =
+    let%map_open.Command runtime =
+      flag
+        "runtime"
+        (optional
+           (Arg_type.create (fun string ->
+              Runtime.of_string string |> Or_error.ok_exn)))
+        ~doc:"RUNTIME runtime to link with -compiled: c (default) or stag"
+    and opt_level =
+      flag
+        "O"
+        (optional
+           (Arg_type.create (fun string ->
+              Llvm.Opt_level.of_int (Int.of_string string) |> Or_error.ok_exn)))
+        ~doc:"LEVEL optimization level 0..3 with -compiled (default: 2)"
+    in
+    if Option.is_none runtime && Option.is_none opt_level
+    then None
+    else
+      Some
+        { runtime = Option.value runtime ~default:default.runtime
+        ; opt_level = Option.value opt_level ~default:default.opt_level
+        }
+  ;;
+end
+
+type t =
+  { path : string
+  ; expect_points : string Located.t array
+  }
+
+let rec mkdir_p dir =
+  if not (Stdlib.Sys.file_exists dir)
+  then (
+    mkdir_p (Filename.dirname dir);
+    try Core_unix.mkdir dir ~perm:0o755 with
+    | Core_unix.Unix_error (EEXIST, _, _) -> ())
+;;
+
+let lower driver harness =
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+  Core_ir.Lower.with_harness
+    (Runtime_eval.lower rt)
+    ~state:(Runtime_eval.runtime_state rt)
+    ~toplevels:(Driver.eval_order driver)
+    harness
+;;
+
+let build
+  ({ runtime; opt_level } as options : Options.t)
+  ~cache_dir
+  driver
+  harness
+  =
+  let%bind.Or_error program, expect_points = lower driver harness in
+  let%bind.Or_error () =
+    Core_ir.Verify.check_program program
+    |> Or_error.tag ~tag:"Internal error: the compiled program is malformed"
+  in
+  let%bind.Or_error ir = Llvm.Compile.emit_llvm_ir program in
+  let rt_archive = Runtime.rt_archive runtime in
+  let%bind.Or_error toolchain = Llvm.Compile.exe_toolchain_key ~opt_level in
+  let digest =
+    Md5.digest_string
+      (String.concat
+         ~sep:"\000"
+         [ ir
+         ; Sexp.to_string (Options.sexp_of_t options)
+         ; toolchain
+         ; Md5.to_hex
+             (Md5.digest_string
+                (Option.value_or_thunk
+                   rt_archive
+                   ~default:Llvm.Compile.embedded_rt_archive))
+         ])
+  in
+  let path = cache_dir ^/ Md5.to_hex digest in
+  let%map.Or_error () =
+    if Stdlib.Sys.file_exists path
+    then Ok ()
+    else (
+      let%bind.Or_error tmp =
+        Or_error.try_with (fun () ->
+          mkdir_p cache_dir;
+          Filename_unix.temp_file ~in_dir:cache_dir "build" ".tmp")
+      in
+      let built =
+        let%bind.Or_error () =
+          Llvm.Compile.ir_to_exe ~opt_level ?rt_archive ir ~output:tmp
+        in
+        Or_error.try_with (fun () ->
+          Core_unix.chmod tmp ~perm:0o755;
+          Core_unix.rename ~src:tmp ~dst:path)
+      in
+      if Result.is_error built
+      then (
+        try Core_unix.unlink tmp with
+        | Core_unix.Unix_error _ -> ());
+      built)
+  in
+  { path; expect_points = Array.of_list expect_points }
+;;

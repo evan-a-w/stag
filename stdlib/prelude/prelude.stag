@@ -20,6 +20,12 @@ let raise = Intrinsic.raise
 (* Ends the program with [code], after flushing its output. *)
 let exit = Intrinsic.exit
 
+(* [Sys.opaque_identity x] is [x], which compiled code computes, and whose
+   computation the optimiser can't see through, eg. to benchmark it. *)
+module Sys = struct
+  let opaque_identity = Intrinsic.opaque_identity
+end
+
 module Unsafe = struct
   (* The caller vouches that the value outlives every region. *)
   let assume_global = Intrinsic.assume_global

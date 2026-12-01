@@ -237,7 +237,9 @@ module Correction = struct
   ;;
 end
 
-let test_target project ~limits ~check (target : Project.Target.t) =
+let compiled_dir = corrections_dir ^/ "compiled"
+
+let test_target project ~mode ~limits ~check (target : Project.Target.t) =
   let root = Project.root project in
   match check target with
   | None ->
@@ -249,6 +251,8 @@ let test_target project ~limits ~check (target : Project.Target.t) =
     Interpreter.set_output (Driver.interpreter driver) print_string;
     let outcome =
       Test_and_correct.run
+        ~mode
+        ~cache_dir:(root ^/ compiled_dir)
         ~limits
         ~report:(fun diagnostic -> report project [ diagnostic ])
         ~write:(fun ({ path; contents } as file) ~corrected ->
@@ -282,7 +286,7 @@ let corrections_dir_exists project =
 
 let not_a_directory () = error (sprintf "%s is not a directory" corrections_dir)
 
-let test ~limits project names =
+let test ?(mode = Test_and_correct.Mode.Interpreted) ~limits project names =
   let has_tests (target : Project.Target.t) =
     match target.stanza.kind with
     | Library | Test -> true
@@ -312,13 +316,15 @@ let test ~limits project names =
       ~f:
         (test_target
            project
+           ~mode
            ~limits
            ~check:(checker ~stale_are_errors:true ~limits project))
 ;;
 
 let bench_dir = corrections_dir ^/ "bench"
 
-let bench ~limits project options ~filters ~phases =
+let bench ?compiled ~limits project options ~filters ~phases =
+  let closers = ref [] in
   let load_prelude = prelude_loader project in
   let check = checker ~load_prelude ~limits project in
   let benches (target : Project.Target.t) =
@@ -340,11 +346,25 @@ let bench ~limits project options ~filters ~phases =
       let%bind.Option driver = check target in
       Interpreter.set_output (Driver.interpreter driver) ignore;
       match
-        let%bind.Result () =
-          Driver.eval ~limits driver
-          |> Result.map_error ~f:Diagnostic.of_runtime_error
-        in
-        Bench_runner.benches ~files:(files target) driver
+        match compiled with
+        | Some compiled ->
+          let%map.Result compiled =
+            Compiled_bench.create
+              ~files:(files target)
+              compiled
+              ~cache_dir:(Project.root project ^/ compiled_dir)
+              ~fake_clock:(options : Bench_command.Options.t).fake_clock
+              ~source:(Compiled_bench.read_source ~root:(Project.root project))
+              driver
+          in
+          closers := (fun () -> Compiled_bench.close compiled) :: !closers;
+          Compiled_bench.benches compiled
+        | None ->
+          let%bind.Result () =
+            Driver.eval ~limits driver
+            |> Result.map_error ~f:Diagnostic.of_runtime_error
+          in
+          Bench_runner.benches ~files:(files target) driver
       with
       | Ok benches ->
         Some
@@ -354,14 +374,23 @@ let bench ~limits project options ~filters ~phases =
         report project [ diagnostic ];
         None)
   in
-  let benches = List.map (Project.targets project) ~f:benches in
-  let ok =
-    Bench_command.run
-      ~filters
-      options
-      ~baseline_dir:(Project.root project ^/ bench_dir)
-      ~report:(fun diagnostic -> report project [ diagnostic ])
-      (List.concat_map benches ~f:(Option.value ~default:[]))
+  let ok, benches =
+    Exn.protect
+      ~finally:(fun () -> List.iter !closers ~f:(fun close -> close ()))
+      ~f:(fun () ->
+        let benches = List.map (Project.targets project) ~f:benches in
+        ( Bench_command.run
+            ~filters
+            ~mode:
+              (Option.value_map
+                 compiled
+                 ~default:Measure.Baseline.Mode.Interpreted
+                 ~f:Compiled_binary.Options.baseline_mode)
+            options
+            ~baseline_dir:(Project.root project ^/ bench_dir)
+            ~report:(fun diagnostic -> report project [ diagnostic ])
+            (List.concat_map benches ~f:(Option.value ~default:[]))
+        , benches ))
   in
   ok && List.for_all benches ~f:Option.is_some
 ;;

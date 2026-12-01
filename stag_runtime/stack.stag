@@ -46,6 +46,7 @@ let mut g_ds_depth = 0
 let mut g_ds_region_cap = 0
 let mut g_ds_positions = Unsafe.Raw_ptr.null
 let mut g_ds_generations = Unsafe.Raw_ptr.null
+let mut g_total_stack_words = 0
 
 let ds_seg_base (i : int) : Unsafe.Raw_ptr.t =
   Unsafe.Raw_ptr.load_ptr g_ds_segs (Int.mul i 32)
@@ -295,6 +296,7 @@ let region_alloc (header : int) : Unsafe.Raw_ptr.t =
      | false -> ());
     let block = Unsafe.Raw_ptr.add g_ds_top 8 in
     g_ds_top <- Unsafe.Raw_ptr.add g_ds_top bytes;
+    g_total_stack_words <- Int.add g_total_stack_words (Int.add words 1);
     Header.store block (Header.with_color header Header.color_unmarked);
     Unsafe.Raw_ptr.memzero block (Int.mul words 8);
     block

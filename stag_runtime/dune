@@ -36,6 +36,24 @@
    %{target})))
 
 (rule
+ (target stag_harness.o)
+ (deps ../c_runtime/stag_harness.c ../c_runtime/stag_rt.h)
+ (action
+  (run
+   cc
+   -std=c11
+   -fPIC
+   -Wall
+   -Wextra
+   -Werror
+   -O2
+   -I../c_runtime
+   -c
+   ../c_runtime/stag_harness.c
+   -o
+   %{target})))
+
+(rule
  (target stag_rt_stag.o)
  (deps
   os.stag
@@ -57,7 +75,7 @@
 
 (rule
  (target libstag_rt_stag.a)
- (deps stag_rt_stag.o stag_os_shim.o stag_quote_standalone.o)
+ (deps stag_rt_stag.o stag_os_shim.o stag_quote_standalone.o stag_harness.o)
  (action
   (run ar rcs %{target} %{deps})))
 

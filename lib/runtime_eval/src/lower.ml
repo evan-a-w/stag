@@ -603,6 +603,7 @@ let array_info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   | Box_make
   | Assume_global
   | Transmute
+  | Opaque_identity
   | Array_length
   | Int_lsl
   | Int_lsr
@@ -725,6 +726,7 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
   | Ptr_make
   | Box_make
   | Assume_global
+  | Opaque_identity
   | Array_make
   | Array_get
   | Array_set

@@ -561,6 +561,10 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
       Bin_writer.write_u8 w 4;
       emit_ref Value (Prelude_path.canonical "Unsafe.assume_global");
       Ok ()
+    | Intrinsic Opaque_identity ->
+      Bin_writer.write_u8 w 4;
+      emit_ref Value (Prelude_path.canonical "Sys.opaque_identity");
+      Ok ()
     | Intrinsic
         (( Array_length
          | Array_get

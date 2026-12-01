@@ -6,6 +6,7 @@ module Outcome = struct
     ; tests : int
     ; failed : int
     ; errors : int
+    ; differ : int
     ; stale : int
     ; corrected : int
     ; write_failed : bool
@@ -30,18 +31,144 @@ module Outcome = struct
         prefix
         t.failed
         t.tests
-        (if promoted && t.corrected > 0 then " (expectations promoted)" else "")
+        (if promoted && t.corrected > 0 then " (expectations promoted)" else "");
+    if t.differ > 0
+    then
+      eprintf
+        "%s%d difference(s) between compiled and interpreted\n%!"
+        prefix
+        t.differ
   ;;
 
   let passed ~mismatches_fail t =
     t.evaluated
     && t.errors = 0
+    && t.differ = 0
     && (not t.write_failed)
     && ((not mismatches_fail) || (t.failed = 0 && t.stale = 0))
   ;;
 end
 
-let run ~limits ~report ~write ~files driver =
+module Mode = struct
+  type t =
+    | Interpreted
+    | Compiled of Compiled_binary.Options.t
+    | Differential of Compiled_binary.Options.t
+
+  let param =
+    let%map_open.Command mode =
+      choose_one
+        ~if_nothing_chosen:Return_none
+        [ flag
+            "compiled"
+            (no_arg_some `Compiled)
+            ~doc:" run the tests compiled to a native binary"
+        ; flag
+            "differential"
+            (no_arg_some `Differential)
+            ~doc:
+              " run the tests both interpreted and compiled, failing where \
+               they differ"
+        ]
+    and options = Compiled_binary.Options.param in
+    let compiled_options () =
+      Option.value options ~default:Compiled_binary.Options.default
+    in
+    match mode with
+    | Some `Compiled -> Compiled (compiled_options ())
+    | Some `Differential -> Differential (compiled_options ())
+    | None ->
+      if Option.is_some options
+      then failwith "-runtime and -O need -compiled or -differential";
+      Interpreted
+  ;;
+
+  let readme ~cache_dir =
+    sprintf
+      "With -compiled, the tests run in a native binary, built (see -runtime \
+       and -O) and cached in %s/. A test crashing it, or taking longer than \
+       -time-limit, fails, and the tests after it run in a new one. -fuel and \
+       -max-depth don't apply to them. With -differential, the tests run both \
+       interpreted and compiled, and differences between them are errors."
+      cache_dir
+  ;;
+end
+
+let indented text =
+  String.split_lines text
+  |> List.map ~f:(fun line ->
+    if String.is_empty line then line else "  " ^ line)
+  |> String.concat ~sep:"\n"
+;;
+
+let error_diagnostic error =
+  Diagnostic.create ~loc:Loc.none (Error.to_string_hum error)
+;;
+
+let run_compiled options ~cache_dir ~limits ~toplevel_output ~tests driver =
+  let%bind.Or_error binary =
+    Compiled_binary.build
+      options
+      ~cache_dir
+      driver
+      (Expect_tests
+         (List.map tests ~f:(fun (test : Typed.Expect_test.t) -> test.body)))
+  in
+  Compiled_test_runner.run
+    binary
+    ~time_limit:limits.Limits.time_limit
+    ~toplevel_output
+    tests
+;;
+
+(* What [-differential] compares of a test's result. *)
+let comparable
+  ({ mismatches; different_outputs; error; output_before_error; _ } :
+    Expect_test_runner.Test_result.t)
+  =
+  let line (loc : Loc.t) = sprintf "line %d" loc.start.#line in
+  let error =
+    Option.map error ~f:(fun error ->
+      match Stag_eval.Runtime_error.of_error error with
+      | Some error -> Stag_eval.Runtime_error.message error
+      | None -> Error.to_string_hum error)
+  in
+  [%sexp
+    { mismatches =
+        (List.map mismatches ~f:(fun { loc; actual; _ } -> line loc, actual)
+         : (string * string) list)
+    ; different_outputs =
+        (List.map different_outputs ~f:(fun { loc; outputs } ->
+           line loc, outputs)
+         : (string * string list) list)
+    ; error : string option
+    ; output_before_error : string
+    }]
+;;
+
+let difference ~interpreted ~compiled (test : Typed.Expect_test.t) =
+  let interpreted = comparable interpreted
+  and compiled = comparable compiled in
+  Option.some_if
+    (not (Sexp.equal interpreted compiled))
+    (Diagnostic.create
+       ~loc:test.name.loc
+       (sprintf
+          "Expect test %S differs compiled:\nInterpreted:\n%s\nCompiled:\n%s"
+          test.name.txt
+          (Sexp.to_string_hum interpreted)
+          (Sexp.to_string_hum compiled)))
+;;
+
+let run
+  ?(mode = Mode.Interpreted)
+  ~cache_dir
+  ~limits
+  ~report
+  ~write
+  ~files
+  driver
+  =
   let paths =
     List.map files ~f:(fun (file : Source_file.t) -> file.path)
     |> String.Set.of_list
@@ -52,18 +179,84 @@ let run ~limits ~report ~write ~files driver =
   in
   List.iter expansions ~f:(fun expansion ->
     report (Inline_expansion.diagnostic expansion));
-  let evaluated =
+  let tests = Expect_test_runner.tests ~files:paths driver in
+  let eval () =
     match Driver.eval ~limits driver with
     | Ok () -> true
     | Error error ->
       report (Diagnostic.of_runtime_error error);
       false
   in
-  let results =
-    if evaluated then Expect_test_runner.run ~limits ~files:paths driver else []
+  let interpreted () = Expect_test_runner.run ~limits ~files:paths driver in
+  let compiled options ~toplevel_output =
+    match
+      run_compiled options ~cache_dir ~limits ~toplevel_output ~tests driver
+    with
+    | Ok results -> Some results
+    | Error error ->
+      report (error_diagnostic error);
+      None
+  in
+  let evaluated, results, differences =
+    match mode with
+    | Interpreted ->
+      let evaluated = eval () in
+      evaluated, (if evaluated then interpreted () else []), []
+    | Compiled options ->
+      (match compiled options ~toplevel_output:print_string with
+       | Some results -> true, results, []
+       | None -> false, [], [])
+    | Differential options ->
+      (* Compiled first, as the program isn't evaluated yet. *)
+      let compiled_toplevel = Buffer.create 64 in
+      let compiled_results =
+        compiled options ~toplevel_output:(Buffer.add_string compiled_toplevel)
+      in
+      let interpreted_toplevel = Buffer.create 64 in
+      let evaluated =
+        Interpreter.with_output
+          (Driver.interpreter driver)
+          (Buffer.add_string interpreted_toplevel)
+          ~f:eval
+      in
+      print_string (Buffer.contents interpreted_toplevel);
+      let results = if evaluated then interpreted () else [] in
+      (match compiled_results with
+       | None -> false, results, []
+       | Some compiled_results ->
+         let toplevel =
+           let interpreted = Buffer.contents interpreted_toplevel
+           and compiled = Buffer.contents compiled_toplevel in
+           Option.some_if
+             (evaluated && not (String.equal interpreted compiled))
+             (Diagnostic.create
+                ~loc:Loc.none
+                (sprintf
+                   "The toplevel's output differs compiled:\n\
+                    Interpreted:\n\
+                    %s\n\
+                    Compiled:\n\
+                    %s"
+                   (indented interpreted)
+                   (indented compiled)))
+         in
+         let differences =
+           if not evaluated
+           then []
+           else
+             List.map3_exn
+               tests
+               results
+               compiled_results
+               ~f:(fun test interpreted compiled ->
+                 difference ~interpreted ~compiled test)
+             |> List.filter_opt
+         in
+         evaluated, results, Option.to_list toplevel @ differences)
   in
   List.iter results ~f:(fun result ->
     List.iter (Diagnostic.of_test_result result) ~f:report);
+  List.iter differences ~f:report;
   let written =
     List.map files ~f:(fun ({ path; contents } as file) ->
       let corrected =
@@ -84,6 +277,7 @@ let run ~limits ~report ~write ~files driver =
       List.count results ~f:(fun result ->
         Option.is_some result.error
         || not (List.is_empty result.different_outputs))
+  ; differ = List.length differences
   ; stale = List.length expansions
   ; corrected =
       List.count written ~f:(fun written ->
