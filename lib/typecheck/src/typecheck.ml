@@ -3417,6 +3417,107 @@ let rec ty_vars (ty : Type.ty) =
   | TRecord _ | TVariant _ -> []
 ;;
 
+(* Whether [tys], variables before unification, are still distinct variables. *)
+let still_general tys =
+  let tys = List.map tys ~f:Type.canonical_ty in
+  List.for_all tys ~f:(function
+    | TVar { state = Unbound _; _ } -> true
+    | _ -> false)
+  && not
+       (List.contains_dup tys ~compare:(fun a b ->
+          if Type.same_ty a b then 0 else 1))
+;;
+
+(* Whether the type [defined] of [sealed] is the non-abstract [decl] of its
+   signature: the same up to alias expansion and renaming of parameters. *)
+let matches_type_decl
+  t
+  (program : Program_env.t)
+  sealed
+  ~signature
+  ~rank
+  (decl : Syntax.Type_decl.t)
+  (defined : Syntax.Type_decl.t)
+  =
+  let pairs = Queue.create () in
+  let pair a b =
+    Queue.enqueue pairs (a, b);
+    true
+  in
+  let rec member (a : Syntax.Type_expr.t) (b : Syntax.Type_expr.t) =
+    match a.txt, b.txt with
+    | Mut a, Mut b | Immut a, Immut b -> member a b
+    | Modality (a, m), Modality (b, n) ->
+      Syntax.Mode_expr.equal m n && member a b
+    | (Mut _ | Immut _ | Modality _), _ | _, (Mut _ | Immut _ | Modality _) ->
+      false
+    | _ -> pair a b
+  in
+  let same_names (a : Syntax.Name.t) (b : Syntax.Name.t) =
+    String.equal a.txt b.txt
+  in
+  let var (param : Syntax.Type_decl.Param.t Located.t) =
+    Located.create
+      ~loc:param.loc
+      (Var (Syntax.Type_decl.Param.name param.txt) : Syntax.Type_expr.desc)
+  in
+  let all_ty (params : Syntax.Type_decl.Param.t Located.t list) =
+    List.for_all params ~f:(fun param ->
+      match param.txt with
+      | Ty _ -> true
+      | Row _ | Mode _ -> false)
+  in
+  let shapes () =
+    List.length decl.params = List.length defined.params
+    && List.for_all2_exn decl.params defined.params ~f:(fun a b ->
+      pair (var a) (var b))
+    &&
+    match decl.kind, defined.kind with
+    | Alias a, Alias b -> pair a b
+    | Variant cs, Variant ds ->
+      List.length cs = List.length ds
+      && List.for_all2_exn cs ds ~f:(fun (c, cargs) (d, dargs) ->
+        same_names c d
+        && List.length cargs = List.length dargs
+        && List.for_all2_exn cargs dargs ~f:member)
+    | Record fs, Record gs ->
+      List.length fs = List.length gs
+      && List.for_all2_exn fs gs ~f:(fun (f, fty) (g, gty) ->
+        same_names f g && member fty gty)
+    | _ -> false
+  in
+  if not (all_ty decl.params && all_ty defined.params)
+  then [%equal: Syntax.Type_decl.t] decl defined
+  else if not (shapes ())
+  then false
+  else (
+    let env = program.type_env in
+    let sig_vars = Type_env.Annotation_vars.create env ~rank in
+    let impl_vars = Type_env.Annotation_vars.create env ~rank in
+    let elaborate ?signature vars ty =
+      Type_env.elaborate_viewed ?signature env sealed vars ty ~viewpoint:sealed
+      |> Result.map ~f:fst
+    in
+    match
+      Queue.to_list pairs
+      |> List.map ~f:(fun (a, b) ->
+        let%bind.Result a = elaborate ~signature sig_vars a in
+        let%map.Result b = elaborate impl_vars b in
+        a, b)
+      |> Result.all
+    with
+    | Error error ->
+      Program_env.report program error;
+      true
+    | Ok pairs ->
+      let params =
+        List.take pairs (List.length decl.params) |> List.map ~f:fst
+      in
+      List.for_all pairs ~f:(fun (a, b) ->
+        Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b))
+      && still_general params)
+;;
+
 let match_value t (program : Program_env.t) module_ ~signature ~name ~ty ~loc =
   let scope = toplevel_scope t program module_ ~level:0 ~in_expect_test:false in
   let at = Mode_rules.Expected.fresh (Scope.modes scope) in
@@ -3449,14 +3550,7 @@ let match_value t (program : Program_env.t) module_ ~signature ~name ~ty ~loc =
     in
     let general =
       Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
-      &&
-      let vars = List.map vars ~f:(fun var -> Type.canonical_ty (TVar var)) in
-      List.for_all vars ~f:(function
-        | TVar { state = Unbound _; _ } -> true
-        | _ -> false)
-      && not
-           (List.contains_dup vars ~compare:(fun a b ->
-              if Type.same_ty a b then 0 else 1))
+      && still_general (List.map vars ~f:(fun var -> Type.TVar var))
     in
     if not general
     then
@@ -3521,7 +3615,22 @@ let match_seal t (program : Program_env.t) module_ ~name ~toplevels =
            let matches =
              match decl.kind with
              | Abstract -> List.length decl.params = List.length defined.params
-             | _ -> [%equal: Syntax.Type_decl.t] decl defined
+             | _ ->
+               matches_type_decl
+                 t
+                 program
+                 sealed
+                 ~signature:(Option.value_exn signature)
+                 ~rank:
+                   (toplevel_scope
+                      t
+                      program
+                      sealed
+                      ~level:0
+                      ~in_expect_test:false)
+                     .rank
+                 decl
+                 defined
            in
            if not matches
            then

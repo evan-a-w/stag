@@ -299,3 +299,45 @@ end
   [%expect
     {| ((Signature_value_mismatch (name x) (got bool) (expected u)) @ t.stag:5:2-11) |}]
 ;;
+
+let%expect_test "type items match up to aliases and renaming" =
+  check
+    {|
+type i = int
+module M : sig
+  type t = i
+  type l['a] = list['a]
+  type c['a] = A of 'a | B of t
+  type r['a] = { f : 'a; g : t }
+end = struct
+  type t = int
+  type l['b] = list['b]
+  type c['b] = A of 'b | B of i
+  type r['b] = { f : 'b; g : int }
+end
+module N : sig
+  type t = i
+  type l['a] = list['a]
+  type c['a] = A of 'a | B of t
+  type d['a] = A of 'a | C of t
+  type r['a] = { f : 'a; g : t }
+  type p['a, 'b] = 'a * 'b
+end = struct
+  type t = bool
+  type l['b] = list[int]
+  type c['b] = A of 'b | B of 'b
+  type d['b] = D of 'b | F of t
+  type r['b] = { f : 'b; h : t }
+  type p['a, 'b] = 'b * 'a
+end
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch t) @ t.stag:15:2-12)
+    ((Signature_type_mismatch l) @ t.stag:16:2-23)
+    ((Signature_type_mismatch c) @ t.stag:17:2-31)
+    ((Signature_type_mismatch d) @ t.stag:18:2-31)
+    ((Signature_type_mismatch r) @ t.stag:19:2-32)
+    ((Signature_type_mismatch p) @ t.stag:20:2-26)
+    |}]
+;;
