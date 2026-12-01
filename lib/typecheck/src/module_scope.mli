@@ -278,3 +278,6 @@ val root_path : t -> string -> Syntax.Decl_path.t option
 (** The abstract [decl] of canonical [name] as an alias of the type itself, as
     [type t = M.t] for [M]'s [type t]. *)
 val strengthened : Syntax.Type_decl.t -> name:string -> Syntax.Type_decl.t
+
+(** The path of the module of canonical [name], aliases followed. *)
+val followed_path : t -> string -> string list option

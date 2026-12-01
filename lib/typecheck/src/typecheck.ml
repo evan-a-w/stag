@@ -3975,9 +3975,9 @@ let rec match_items t (program : Program_env.t) ~viewpoint target ~items =
          (match Module_scope.resolve_alias target alias_name.txt with
           | Error _ -> ()
           | Ok (Some sub)
-            when String.equal
-                   (String.concat ~sep:"." (Module_scope.path sub))
-                   expected -> ()
+            when [%equal: string list option]
+                   (Some (Module_scope.path sub))
+                   (Module_scope.followed_path target expected) -> ()
           | Ok _ ->
             mismatch
               ~loc:item.loc

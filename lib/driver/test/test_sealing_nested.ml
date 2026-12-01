@@ -298,3 +298,77 @@ let z : M.I.t = M.I.x
      @ t.stag:14:14-19)
     |}]
 ;;
+
+let%expect_test "mode arguments in a signature's values" =
+  check
+    {|
+type u['m : mode] = { f : int -> int @@ 'm }
+module M : sig
+  val x : u[portable]
+end = struct
+  let x : u[portable] = { f = fun y -> y }
+end
+|};
+  [%expect
+    {|
+    type u['m0 : mode] = { f : (int -> int) @@ 'm0 }
+    module M : sig
+      val x : u[portable]
+    end
+    |}]
+;;
+
+let%expect_test "a signature's alias of a sibling module" =
+  check
+    {|
+module M : sig
+  module I : sig
+    type t
+    val x : t
+  end
+  module J = I
+  module K = J
+end = struct
+  module I = struct
+    type t = int
+    let x = 1
+    let hidden = 2
+  end
+  module J = I
+  module K = I
+end
+let a : M.I.t = M.J.x
+let b : M.K.t = M.I.x
+let c : int = M.K.x
+let d = M.J.hidden
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.I.t ())
+       (Base_types_not_equal int M.I.t)))
+     @ t.stag:20:14-19)
+    ((Not_in_scope M.J.hidden) @ t.stag:21:8-18)
+    |}];
+  check
+    {|
+module M : sig
+  module I : sig
+    type t
+    val x : t
+  end
+  module J = I
+end = struct
+  module I = struct
+    type t = int
+    let x = 1
+  end
+  module J = struct
+    type t = int
+    let x = 1
+  end
+end
+|};
+  [%expect
+    {| ((Signature_module_alias_mismatch (name J) (expected M.I)) @ t.stag:7:2-14) |}]
+;;

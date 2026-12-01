@@ -897,41 +897,56 @@ let followed (module_ : module_) =
      | Error _ -> module_)
 ;;
 
-(* The seals of [module_], of [items], seen at [rest] within it: none past an
-   alias the signature declares, which shows all of its target. A submodule is
-   seen through its item, if any, else hidden, and also through the items of the
-   signature's modules that the module implements by aliases of it: its
-   canonical names may be reached through them. *)
-let rec seal_at (module_ : module_) items rest =
+(* The seals of [module_], of [items], seen at [rest] within it: past an alias
+   the signature declares, those of its target if the seal encloses it (the
+   target is then seen through the signature), else none: the target's own seals
+   apply. A submodule is seen through its item, if any, else hidden, and also
+   through the items of the signature's modules that the module implements by
+   aliases of it: its canonical names may be reached through them. *)
+let rec seal_at ?(followed_aliases = []) (module_ : module_) items rest =
   match rest with
   | sub :: (_ :: _ as rest') ->
-    if List.exists items ~f:(fun (item : Module_type.Item.t) ->
+    (match
+       List.find_map items ~f:(fun (item : Module_type.Item.t) ->
          match item.txt with
-         | Module_alias (name, _) -> String.equal name.txt sub
-         | _ -> false)
-    then []
-    else (
-      let direct =
-        match sig_module items sub, Hashtbl.find module_.modules sub with
-        | Some items, Some sub -> seal_at (followed sub) items rest'
-        | _ -> [ { Seal.module_ = at_end module_; items = []; rest } ]
-      in
-      let via_aliases =
-        match Hashtbl.find module_.modules sub with
-        | None -> []
-        | Some target ->
-          List.concat_map items ~f:(fun (item : Module_type.Item.t) ->
-            match item.txt with
-            | Module (name, { txt = Sig sub_items; _ })
-              when not (String.equal name.txt sub) ->
-              (match Hashtbl.find module_.modules name.txt with
-               | Some ({ alias = Some _; _ } as alias)
-                 when phys_equal (followed alias) target ->
-                 seal_at target sub_items rest'
-               | _ -> [])
-            | _ -> [])
-      in
-      direct @ via_aliases)
+         | Module_alias (name, target) when String.equal name.txt sub ->
+           Some target.txt
+         | _ -> None)
+     with
+     | Some (Resolved target) ->
+       let target = String.split target ~on:'.' in
+       if List.is_prefix target ~prefix:module_.path ~equal:String.equal
+          && not (List.mem followed_aliases sub ~equal:String.equal)
+       then
+         seal_at
+           ~followed_aliases:(sub :: followed_aliases)
+           module_
+           items
+           (List.drop target (List.length module_.path) @ rest')
+       else []
+     | Some (Path _ | Root _) -> []
+     | None ->
+       let direct =
+         match sig_module items sub, Hashtbl.find module_.modules sub with
+         | Some items, Some sub -> seal_at (followed sub) items rest'
+         | _ -> [ { Seal.module_ = at_end module_; items = []; rest } ]
+       in
+       let via_aliases =
+         match Hashtbl.find module_.modules sub with
+         | None -> []
+         | Some target ->
+           List.concat_map items ~f:(fun (item : Module_type.Item.t) ->
+             match item.txt with
+             | Module (name, { txt = Sig sub_items; _ })
+               when not (String.equal name.txt sub) ->
+               (match Hashtbl.find module_.modules name.txt with
+                | Some ({ alias = Some _; _ } as alias)
+                  when phys_equal (followed alias) target ->
+                  seal_at target sub_items rest'
+                | _ -> [])
+             | _ -> [])
+       in
+       direct @ via_aliases)
   | _ -> [ { Seal.module_ = at_end module_; items; rest } ]
 ;;
 
@@ -1680,6 +1695,13 @@ let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
            ( f path
            , List.map args ~f:(fun (arg : Type_expr.arg) : Type_expr.arg ->
                match arg with
+               | Ty { txt = Con ({ txt = Path names; _ }, []); _ }
+                 when match (names :> string list) with
+                      | [ name ] ->
+                        Option.is_some (Mode_expr.Atom.of_string name)
+                      | _ -> false ->
+                 (* A mode argument, read as one by the parameter's kind. *)
+                 arg
                | Ty ty -> Ty (go ty)
                | Row r -> Row (row r)
                | Mode _ -> arg) )
@@ -1828,7 +1850,9 @@ and elaborate_items items scope ~self ~outer ~report =
              match target.txt with
              | Resolved name ->
                Option.value_map
-                 (module_at scope (String.split name ~on:'.'))
+                 (Option.map
+                    (module_at scope (String.split name ~on:'.'))
+                    ~f:followed)
                  ~default:(Error Typecheck_error.already_reported)
                  ~f:Result.return
              | Path _ | Root _ -> find_module scope target.txt ~loc:target.loc
@@ -1872,6 +1896,15 @@ and elaborate_items items scope ~self ~outer ~report =
          | Exception (name, tys) ->
            Exception (name, List.map tys ~f:(map_type_paths ~f:resolve))
          | Module (name, mty) -> Module (name, nested name.txt mty)
+         | Module_alias (name, ({ txt = Path names; _ } as target))
+           when let first = List.hd_exn (names :> string list) in
+                List.mem modules first ~equal:String.equal
+                || List.Assoc.mem aliases first ~equal:String.equal ->
+           Module_alias
+             ( name
+             , { target with
+                 txt = Resolved (join (self @ (names :> string list)))
+               } )
          | Module_alias (name, target) ->
            (match find_module scope target.txt ~loc:target.loc with
             | Ok module_ ->
@@ -2434,4 +2467,10 @@ let strengthened (decl : Type_decl.t) ~name : Type_decl.t =
            (Type_expr.Con
               (Located.create ~loc:decl.name.loc (Decl_path.Resolved name), args)))
   }
+;;
+
+let followed_path t name =
+  Option.map
+    (module_at t (String.split name ~on:'.'))
+    ~f:(fun module_ -> (followed module_).path)
 ;;

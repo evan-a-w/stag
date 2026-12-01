@@ -651,9 +651,17 @@ every later stage uses.
   must be at least as permissive.
 - **Aliases** are resolved to their target modules once, lazily: a path
   through `N` where `module N = M` names `M`'s declarations, so there is no
-  alias at run time and identities are shared. The seals on the way are those
-  of the written path up to the alias, then those of the target and its
-  submodules. A sealed alias `module N : S = M` has its own names for `S`'s
+  alias at run time and identities are shared. Every seal on the way applies:
+  those the written path crosses up to the alias, then those the target's
+  path crosses from the alias's position (so an alias of a submodule of a
+  sealed module sees it through that seal, and a nested seal can't be
+  bypassed by an enclosing signature). A signature's `module J = I` naming
+  a sibling sees `I` through the signature. A signature is matched against a
+  module as seen from where it is sealed: through the module's own seals and
+  those of its submodules, so an enclosing or aliasing signature can restate
+  but never widen them. An abstract type matches a manifest one only by
+  strengthening: `type t = M.t` for `M`'s abstract `t`. An exception's
+  arguments are its signature's. A sealed alias `module N : S = M` has its own names for `S`'s
   items, which stand for `M`'s definitions: abstract types of `S` are new
   types outside, and values keep `M`'s bindings.
 

@@ -123,6 +123,39 @@ Status: builds; full suite passes (except the timing-flaky bench line in
 - Field/constructor `@@` modalities compare up to mode-param renaming, atoms in any order
   (`same_modality` in `matches_type_decl`).
 
+## Review fixes to the seal model (done; tests: `lib/driver/test/test_sealing_nested.ml`)
+Every seal on the way applies, and signatures are matched against a module as seen from the
+sealing position (review items 1–10 and the nits are all done):
+- `Module_scope.crossed_seals ?inside t name` (was `crossed_seal`) returns all seals crossed,
+  outermost first; `seen_seals` = seals on the written path to the alias @ seals of the target
+  path from the alias's parent. `Value.Toplevel` carries `seals`: a value's type is the
+  outermost `sig_val`'s, it is assignable only if no seal says `val`; `abstract_in_seal` and
+  `view_member` check every seal.
+- `seal_at` returns a list: past a sig `module J = I` naming a module inside the same seal it
+  continues at `I` (the sibling is seen through the sig); a submodule implemented by an alias
+  is followed (`followed`), and a hidden module `J` is also seen through the sig items of the
+  modules aliasing it (its canonical names are reached that way: `M.I.x : M.J.t` stays
+  abstract).
+- `Module_scope.view t path` (`Hidden | Members | Signature seal`); `match_items ~viewpoint
+  target` looks definitions up through `Seen` (declarations, or the items of the seal they are
+  seen through), values through `find_value` of the root path from the viewpoint. Viewpoint:
+  the sealed module itself for `module M : S = struct`, the parent for `module N : S = M`.
+  Abstract impl types are strengthened (`Module_scope.strengthened`), so `type t = M.t`
+  matches `M`'s abstract `t`.
+- Exceptions: `Type_env.view_exception` gives an exception's args from the outermost sig
+  declaring it; `stag check` prints the sig's args.
+- Abstract type items check parameter kinds. Mismatch errors carry `defined_at` (note "The
+  module defines it here"); `Signature_not_mutable` for `val mut` against an immutable value.
+- `Signature.Item.Module.implementation`: the canonical path of an alias-implemented module,
+  so its types print by their sig names.
+- Struct quotes holding a signature, `module type` or sealed module: an error, not a crash.
+  Mode args in sig `val` types are left for the parameter's kind (`map_type_paths`). Sig
+  `module J = I` resolves a sibling (`self @ names`); alias matching compares targets with
+  aliases followed (`followed_path`). `with module` strengthening passes mode params as
+  `Type_expr.Mode`. `_stag/` is gitignored.
+- Left: error messages name a type by its canonical path (`M.J.t` where OCaml says `M.I.t`);
+  `runtime_types/resolver.ml` ignores `implementation`.
+
 ## Remaining
 - Step 1a done (docs in syntax.md "Signatures and sealing", semantics.md "Modules"; plans.md
   marks 1a done). Next: step 1b (`.stagi`, `stag print-interface`, `[%%generated]`, LSP).
@@ -154,17 +187,13 @@ Status: builds; full suite passes (except the timing-flaky bench line in
   manifest types, and values resolving to `M`'s bindings with `S`'s types (`Value.Toplevel`
   carries the `seal` it is seen through). Members `S` doesn't declare are looked up in the
   target (`find_written`, `Crossed.sealed`).
-- Unsealed aliases set `Crossed.followed`; `seen_seals` checks the seals of the written path
-  up to the alias, then the target's own (`crossed_seal ~below`), so an alias the sig lists
-  stays visible though its target is hidden. `seal_at` is `None` past a sig alias item.
+- Unsealed aliases set `Crossed.followed`; `seen_seals`: see "Review fixes" above.
 - Aliases in splice-generated code: `Generated.find` returns `Through_alias`, falling back to
   the module scope. Lift/decode: `Stag.Toplevel.Module_alias (name, path)` (prelude).
 - `stag check` prints `module N = M.Path` (`Signature.Item.Module_alias`), sealed aliases as
   their sig.
 
 ### Gaps
-- If a target's own seal and the alias's enclosing seal both apply, a value's `sig_val` comes
-  from the enclosing one (`List.hd seen_seals`).
 - `hidden_module` for an alias is checked on its canonical path (an alias reached through an
   earlier alias could be wrongly hidden; untested edge).
 - `Unbound_module X.N` is located at the whole written path.

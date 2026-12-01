@@ -154,6 +154,12 @@ let check_no_expansions toplevels =
                  ( toplevel.loc
                  , "A struct quote can't hold an inline expansion: generated \
                     declarations have none" ))
+          | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->
+            raise
+              (Error
+                 ( toplevel.loc
+                 , "A struct quote can't hold a signature or sealed module yet"
+                 ))
           | Attributed ({ txt = Include _; _ }, _) ->
             raise
               (Error

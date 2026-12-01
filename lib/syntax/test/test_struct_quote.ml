@@ -105,6 +105,13 @@ let%expect_test "expansion" =
   expand {|.< struct include%inline .~e end%inline end >.|};
   [%expect
     {| A struct quote can't hold an inline expansion: generated declarations have none |}];
+  expand
+    {|.< struct module M : sig val x : int end = struct let x = 1 end end >.|};
+  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  expand {|.< struct module N = struct module type S = sig end end end >.|};
+  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  expand {|.< struct module N : sig end = M end >.|};
+  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
   expand {|.< struct let x = .~e.{y} end >.|};
   [%expect
     {| An antiquote of a struct quote takes no substitutions: write `.~e`, of a `Stag.Expr.t` |}]
