@@ -85,6 +85,12 @@ let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
            ~loc:path.loc;
          constructor)
      | _ -> Type_env.find_constructor scope.program.type_env scope.module_ path)
+    |> Result.bind
+         ~f:
+           (Type_env.view_constructor
+              scope.program.type_env
+              scope.module_
+              ~loc:path.loc)
   | Ref { name; _ } -> Type_env.constructor scope.program.type_env name ~loc
 ;;
 
@@ -112,6 +118,12 @@ let find_field (scope : Scope.t) ~loc ~known (field : Source.Field.t) =
            ~loc:path.loc;
          field)
      | _ -> Type_env.find_field scope.program.type_env scope.module_ path)
+    |> Result.bind
+         ~f:
+           (Type_env.view_field
+              scope.program.type_env
+              scope.module_
+              ~loc:path.loc)
   | Ref field ->
     Type_env.field scope.program.type_env (Typed.Field_ref.name field) ~loc
 ;;

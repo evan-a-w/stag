@@ -115,6 +115,22 @@ val constructor
 
 val field : t -> string -> loc:Loc.t -> (Field.t, Typecheck_error.t) Result.t
 
+(** A member as seen from a module: unbound if a seal hides it, its types
+    keeping the abstract types of the seals crossed opaque. *)
+val view_constructor
+  :  t
+  -> Module_scope.t
+  -> Constructor.t
+  -> loc:Loc.t
+  -> (Constructor.t, Typecheck_error.t) Result.t
+
+val view_field
+  :  t
+  -> Module_scope.t
+  -> Field.t
+  -> loc:Loc.t
+  -> (Field.t, Typecheck_error.t) Result.t
+
 (** The fields of the type of canonical name [name], in order, if it is a
     nominal record, checking its declaration. *)
 val record_fields

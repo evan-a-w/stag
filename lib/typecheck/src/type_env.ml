@@ -163,6 +163,9 @@ type t =
   ; mutable viewpoint : Module_scope.t option
   (** Where types are seen from, if not where they are resolved: a sealed
       module's abstract types are opaque outside it. *)
+  ; viewed_kinds : Signature.Type_decl.Kind.t String.Table.t
+  (** Kinds of declarations as seen from outside a seal, by declaration and
+      viewpoint. *)
   }
 
 let create_tables
@@ -190,6 +193,7 @@ let create_tables
   ; layouts = Set_once.create ()
   ; link_layouts = Int.Table.create ()
   ; viewpoint = None
+  ; viewed_kinds = String.Table.create ()
   }
 ;;
 
@@ -901,6 +905,12 @@ let mode_args_at_floors (decl : Decl.t) args ~loc =
       | _ -> Ok ())
 ;;
 
+let viewed t ~viewpoint f =
+  let outer = t.viewpoint in
+  t.viewpoint <- Some viewpoint;
+  Exn.protect ~f ~finally:(fun () -> t.viewpoint <- outer)
+;;
+
 (* Each elaborates to the type and the syntax with each type it names by its
    canonical name ([Resolved]), so that it names the same types wherever it is. *)
 let rec elaborate'
@@ -1136,9 +1146,8 @@ and elaborate_con
     | Variant _ | Record _ | Abstract | Splice _ | Malformed _ ->
       Ok (Type.TCon (decl.name, args))
     | Alias body ->
-      if Module_scope.abstract_in_seal
-           (Option.value t.viewpoint ~default:module_)
-           decl.name
+      let viewpoint = Option.value t.viewpoint ~default:module_ in
+      if Module_scope.abstract_in_seal viewpoint decl.name
       then Ok (Type.TCon (decl.name, args))
       else (
         let instances = Hashtbl.find_multi expansions decl.name in
@@ -1153,7 +1162,7 @@ and elaborate_con
           if List.exists instances ~f:(fun expansion -> not expansion.expanded)
           then error ~loc (Non_regular_recursive_alias decl.name)
           else
-            expand t decl ~args ~expansions body
+            viewed t ~viewpoint (fun () -> expand t decl ~args ~expansions body)
             |> Result.map ~f:fst
             |> Result.map_error ~f:(fun (error : Typecheck_error.t) ->
               (* Only a [mut] argument gets a record assigned entries. *)
@@ -2301,6 +2310,84 @@ let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
     field
 ;;
 
+(* The kind of [decl] seen from [viewpoint], outside a seal around it: its
+   member types keep the seal's abstract types opaque. *)
+let viewed_kind t (decl : Decl.t) ~viewpoint =
+  let key =
+    decl.name ^ " " ^ String.concat ~sep:"." (Module_scope.path viewpoint)
+  in
+  match Hashtbl.find t.viewed_kinds key with
+  | Some kind -> Some kind
+  | None ->
+    (match
+       Undo.permanent (fun () ->
+         viewed t ~viewpoint (fun () -> prepare_kind t decl))
+     with
+     | Ok (kind, _) ->
+       Hashtbl.set t.viewed_kinds ~key ~data:kind;
+       Some kind
+     | Error _ -> None)
+;;
+
+(* A member of canonical name [name], of type [type_name], as seen from
+   [module_]: unbound if a seal hides it. *)
+let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
+  match Module_scope.crossed_seal module_ name with
+  | None -> Ok None
+  | Some seal when not (Module_scope.exposes seal namespace) ->
+    Error
+      (Typecheck_error.create
+         ~loc
+         (unbound (Decl_path.Path (Path.of_string name))))
+  | Some _ ->
+    Ok
+      (Option.bind (Hashtbl.find t.types type_name) ~f:(fun decl ->
+         Option.bind (viewed_kind t decl ~viewpoint:module_) ~f))
+;;
+
+let view_constructor t module_ (constructor : Constructor.t) ~loc =
+  if Hashtbl.mem t.exceptions constructor.name
+  then Ok constructor
+  else (
+    let%map.Result viewed =
+      view_member
+        t
+        module_
+        ~namespace:Constructor
+        ~type_name:constructor.type_name
+        constructor.name
+        ~loc
+        ~unbound:(fun path -> Unbound_constructor path)
+        ~f:(function
+          | Variant constructors ->
+            let { Signature.Constructor.args; modalities; name = _ } =
+              List.nth_exn constructors constructor.index
+            in
+            Some { constructor with args; modalities }
+          | Record _ | Alias _ | Abstract -> None)
+    in
+    Option.value viewed ~default:constructor)
+;;
+
+let view_field t module_ (field : Field.t) ~loc =
+  let%map.Result viewed =
+    view_member
+      t
+      module_
+      ~namespace:Field
+      ~type_name:field.record_type.name
+      (Field.name field)
+      ~loc
+      ~unbound:(fun path -> Unbound_field path)
+      ~f:(function
+        | Record fields ->
+          let { Signature.Field.ty; _ } = List.nth_exn fields field.index in
+          Some { field with ty }
+        | Variant _ | Alias _ | Abstract -> None)
+  in
+  Option.value viewed ~default:field
+;;
+
 let reflect t name =
   let%map.Result (_ : Signature.Type_decl.t) = check t name in
   (Hashtbl.find_exn t.types name).reflected
@@ -2359,8 +2446,5 @@ let create
 ;;
 
 let elaborate_viewed t module_ vars expr ~viewpoint =
-  t.viewpoint <- Some viewpoint;
-  Exn.protect
-    ~f:(fun () -> elaborate t module_ vars expr ~splices:false)
-    ~finally:(fun () -> t.viewpoint <- None)
+  viewed t ~viewpoint (fun () -> elaborate t module_ vars expr ~splices:false)
 ;;

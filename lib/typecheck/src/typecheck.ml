@@ -3424,7 +3424,7 @@ let match_value t (program : Program_env.t) module_ ~name ~ty ~loc =
     Located.create
       ~loc
       (Syntax.Expr.Var
-         (Path (Syntax.Path.of_list_exn [ name ]), { ty = Some ty; mode = None }))
+         (Path (Syntax.Path.of_list_exn [ name ]), Syntax.Annot.none))
   in
   let (_ : Typed.Expr.t) =
     checking_code t scope (fun () ->
@@ -3441,7 +3441,10 @@ let match_value t (program : Program_env.t) module_ ~name ~ty ~loc =
   with
   | Error _ -> ()
   | Ok (expected, _) ->
-    let vars = ty_vars expected in
+    let vars =
+      List.dedup_and_sort (ty_vars expected) ~compare:(fun a b ->
+        Type.Id.compare a.id b.id)
+    in
     let general =
       Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
       &&
