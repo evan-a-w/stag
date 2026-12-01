@@ -81,3 +81,26 @@ let%expect_test "constant modes are ordered axis by axis" =
      (locality_of_a Local))
     |}]
 ;;
+
+(* [Graph] stores a node's bounds as indices and resolves a meet
+   [meet(a, b) <= c] into [a <= c] or [b <= c], so every axis must be a total
+   order. *)
+let%expect_test "every axis is total, ordered by index" =
+  List.iter Axis.Any.all ~f:(fun (T axis) ->
+    let module C = (val Axis.chain axis) in
+    let total =
+      List.for_all C.all ~f:(fun x ->
+        List.for_all C.all ~f:(fun y ->
+          Bool.equal (C.le x y) (C.index x <= C.index y)
+          && (C.le x y || C.le y x)
+          && C.equal (C.meet x y) (if C.le x y then x else y)))
+    in
+    print_s [%message "" ~axis:(Axis.Any.T axis : Axis.Any.t) (total : bool)]);
+  [%expect
+    {|
+    ((axis stage) (total true))
+    ((axis provenance) (total true))
+    ((axis locality) (total true))
+    ((axis access) (total true))
+    |}]
+;;

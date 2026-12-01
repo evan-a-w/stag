@@ -327,6 +327,11 @@ let add_meet a b c reasons =
   assert (Axis.Any.equal a.axis c.axis && Axis.Any.equal b.axis c.axis);
   if phys_equal a b
   then add_edge' a (Morphism.identity c.axis) c reasons
+  else if List.exists a.meets ~f:(fun meet ->
+            phys_equal meet.c c
+            && ((phys_equal meet.a a && phys_equal meet.b b)
+                || (phys_equal meet.a b && phys_equal meet.b a)))
+  then Ok ()
   else (
     let meet = { a; b; c; meet_reasons = reasons; resolved = false } in
     let nodes =

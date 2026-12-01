@@ -1314,3 +1314,15 @@ let%expect_test "weak variables: defaulting then checking" =
       (lower_because ("b nonportable")) (upper_because ("c portable" meet))))
     |}]
 ;;
+
+let%expect_test "an identical meet is added once" =
+  let ids = Id_source.create () in
+  let a = Var.create ids ~rank:0
+  and b = Var.create ids ~rank:0
+  and c = Var.create ids ~rank:0 in
+  ok (Var.submode_meets_on a b c Stage (reason "meet"));
+  ok (Var.submode_meets_on a b c Stage (reason "again"));
+  ok (Var.submode_meets_on b a c Stage (reason "swapped"));
+  print_s [%sexp (List.length (Var.Node.meets (Var.node a Stage)) : int)];
+  [%expect {| 1 |}]
+;;
