@@ -59,9 +59,24 @@ updated yet.
   addresses), registers the GC roots of the module's new globals, then calls
   the lowered unit, whose epilogue `copy_layout`s the result to dst. Each
   `run` call compiles a fresh module (no cache yet), so the entry runs once.
-- **Captures: not done.** `stag_code_erase` handles only closed code. Plan
-  (plans.md B): captured values become extra entry arguments. That needs a
-  quote-site index instead of erase, or a capture wire node.
+- **Captures (committed 1dfee8d2).** A quote with `Quote_capture`s lowers
+  to `stag_quote_build_captured` (core_ir lower.ml, `Quote` case). For each
+  capture it passes a descriptor (template ident stamp, type id, scalar
+  bytes, pointer words) and its source memory. Each type id indexes
+  `Prog_ctx.capture_tys` (`Lower.Jit.capture_ty`). The C side boxes each
+  value in a GC block that a `stag_capture_t` holds through a
+  `stag_register_global_roots` slot (refcounted, so it lives as long as any
+  AST refers to it). `stag_var_ref_t.capture` points at it on
+  `PERSISTENT_LOCAL`, and instantiate/clone/free keep it. `Run` calls
+  `stag_code_erase_run`, which erases the capture variables to
+  `stag_capture__<i>`. It returns a GC block `[n][type ids][boxes]`, which
+  stays in a shadow slot during the call and is passed to `stag_jit_run`
+  and to the entry's new third parameter `captures`. `Session.compile`
+  reads the type ids, binds `stag_capture__<i>` as embedded values (via
+  `Runtime_eval.add_embedded` and `Run_code.Syntax { expr; embedded }`)
+  whose storage is the box, so the code reads the live value. Tested in
+  runtime_codegen.t (closures, polymorphic values, lifted values).
+  Splices/lifts are unaffected (they were already handled by erase).
 - **In-process compiler.** `lib/jit/runner` is an `(executable (modes
   shared_object))`, `stag_jit_runner.so` (~60 MB). It contains `Stag_jit`
   (OCaml) plus C stubs:
@@ -109,9 +124,14 @@ updated yet.
 
 - macOS: untested (two-level namespaces vs the runner's own copy of the C
   runtime; `-undefined dynamic_lookup`). The cram test is not Linux-gated.
-- un-skip `code_run.stag` in `test_native_differential.ml:167` (it uses
-  captures, eg. `add_to`/`twice`, so needs captures first).
-- captures (entry arguments).
+- un-skip `code_run.stag` in `test_native_differential.ml:167`. Captures
+  now work, but the differential helper doesn't pass `-runtime-codegen` or
+  the runner `.so` yet, and it hasn't been run against the interpreters.
+  Captured values are copied into the box when the quote is built, so if
+  someone assigns a captured `let mut` after the quote is built, the code
+  won't see it. Mutable locals probably can't be captured anyway, but check.
+  Also check that `-runtime stag` compiles `stag_quote_build_captured`
+  (in standalone mode it calls `stag_register_global_roots`).
 - `(runtime_codegen)` stanza field for stag-build: `Stanza` field, plus the
   `Program_source` module-group + harness + `compile_time_c_calls` variants,
   threaded through `Compiled_binary.lower`. bin/stag-build needs the runner
@@ -124,6 +144,12 @@ updated yet.
   module).
 
 ## Review focus (when done)
+
+- Captures: lifetime/refcount of `stag_capture_t` in stag_quote.c
+  (var_ref clone/instantiate/free, `parse_find_capture`), the GC-visibility
+  of the `[n][ids][boxes]` block across `stag_jit_run` + the entry call
+  (shadow slot in lower.ml `Run`), and the box layout (scalar words rounded
+  up, then pointers) matching `Session.compile`'s storage.
 
 - `lower.ml`: the pass split into `lower_reachable` and incremental
   `collect_reachable_new` (`already_*` filtering).
