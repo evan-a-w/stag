@@ -3490,7 +3490,8 @@ let matches_type_decl
     let atoms = List.sort ~compare:Syntax.Mode_expr.Atom.compare in
     match m.txt, n.txt with
     | Var a, Var b -> String.equal a (renamed b)
-    | Atoms a, Atoms b -> List.equal Syntax.Mode_expr.Atom.equal (atoms a) (atoms b)
+    | Atoms a, Atoms b ->
+      List.equal Syntax.Mode_expr.Atom.equal (atoms a) (atoms b)
     | Var_at (a, v), Var_at (b, w) ->
       Syntax.Mode_expr.Atom.equal a b && String.equal v (renamed w)
     | (Var _ | Atoms _ | Var_at _), _ -> false

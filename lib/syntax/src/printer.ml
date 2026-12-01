@@ -1074,7 +1074,14 @@ and module_type roots ~indent (t : Module_type.t) =
     ^^ text " with "
     ^^
       (match c with
-      | With_type decl -> type_decl roots decl
+      | With_type (modules, decl) ->
+        let prefix =
+          String.concat
+            (List.map modules ~f:(fun (name : Name.t) -> name.txt ^ "."))
+        in
+        type_decl
+          roots
+          { decl with name = { decl.name with txt = prefix ^ decl.name.txt } }
       | With_module (name, p) ->
         text ("module " ^ name.txt ^ " = " ^ Decl_path.to_string p.txt))
 

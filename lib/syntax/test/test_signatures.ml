@@ -33,7 +33,7 @@ module type ORD = sig
   exception Bad of string
   module Inner : sig type w end
   module type S = sig end
-  include OTHER with type t = int
+  include OTHER with type t = int with type A.B.u = int
 end
 module M : ORD with type t = int with module Inner = N.I = struct
   type t = int
@@ -58,7 +58,7 @@ module P : A.S = struct let x = 1 end
         type w
       end
       module type S = sig end
-      include OTHER with type t = int
+      include OTHER with type t = int with type A.B.u = int
     end
 
     module M : ORD with type t = int with module Inner = N.I = struct
@@ -86,7 +86,7 @@ module type S = sig val mut x : int end|}
     {|
     (((Sealed_module (M @ t.stag:1:7-8)
        ((With ((Path S) @ t.stag:1:11-12)
-         (With_type
+         (With_type ()
           ((name (t @ t.stag:1:23-24)) (params (((Ty a) @ t.stag:1:25-27)))
            (kind
             (Alias

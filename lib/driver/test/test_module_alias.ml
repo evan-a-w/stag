@@ -412,7 +412,8 @@ end = struct
 end
 let a = X.N.x
 |};
-  [%expect {|
+  [%expect
+    {|
     module X : sig
       module N : sig
         val x : int
@@ -431,7 +432,8 @@ end
 let b = X.N.y
 let c = X.Hidden.x
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Not_in_scope X.N.y) @ t.stag:8:8-13)
     ((Not_in_scope X.Hidden.x) @ t.stag:9:8-18)
     |}];

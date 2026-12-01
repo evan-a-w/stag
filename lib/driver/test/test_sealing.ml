@@ -391,7 +391,6 @@ end
     |}]
 ;;
 
-
 let%expect_test "field and constructor modalities match up to renaming" =
   check
     {|
@@ -412,7 +411,8 @@ end = struct
   type p = { p : int @@ global }
 end
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Signature_type_mismatch r) @ t.stag:12:2-50)
     ((Signature_type_mismatch p) @ t.stag:13:2-34)
     |}]
@@ -667,6 +667,42 @@ let z : list[int] = M.box
     |}]
 ;;
 
+let%expect_test "with type on a nested module's type" =
+  check
+    {|
+module type S = sig
+  module Inner : sig
+    type t
+    val x : t
+  end
+end
+module M : S with type Inner.t = int = struct
+  module Inner = struct
+    type t = int
+    let x = 1
+  end
+end
+let y = Int.add M.Inner.x 1
+module N : S with type Nope.t = int = struct
+  module Inner = struct
+    type t = int
+    let x = 1
+  end
+end
+module O : S with type Inner.t = string = struct
+  module Inner = struct
+    type t = int
+    let x = 1
+  end
+end
+|};
+  [%expect
+    {|
+    ((Invalid_constraint "The signature has no module Nope") @ t.stag:15:11-35)
+    ((Signature_type_mismatch t) @ t.stag:21:11-39)
+    |}]
+;;
+
 let%expect_test "with type errors" =
   check
     {|
@@ -697,7 +733,6 @@ end
 |};
   [%expect
     {|
-    ((Signature_type_mismatch t) @ t.stag:3:2-8)
     ((Invalid_constraint "The signature has no type v") @ t.stag:6:11-30)
     ((Invalid_constraint
       "The type u can't be constrained: the signature already defines it")
@@ -705,6 +740,7 @@ end
     ((Invalid_constraint "The type t has 0 parameters in the signature, not 1") @
      t.stag:14:11-34)
     ((Unbound_type nope) @ t.stag:18:27-31)
+    ((Signature_type_mismatch t) @ t.stag:22:11-33)
     |}]
 ;;
 
@@ -777,9 +813,9 @@ end
 |};
   [%expect
     {|
-    ((Signature_type_mismatch t) @ t.stag:7:4-10)
     ((Invalid_constraint "The signature has no module J") @ t.stag:10:11-32)
     ((Unbound_module Nope) @ t.stag:15:29-33)
+    ((Signature_type_mismatch t) @ t.stag:20:11-32)
     |}]
 ;;
 

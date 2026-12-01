@@ -2237,11 +2237,20 @@ and constraints t ~start mty =
       match peek t with
       | Type ->
         advance t;
+        let rec modules acc =
+          match peek t, peek_at t 1 with
+          | Uident _, Dot ->
+            let name = uident t ~what:"a module name" in
+            advance t;
+            modules (name :: acc)
+          | _ -> List.rev acc
+        in
+        let modules = modules [] in
         let decl = type_decl t ~salvage:ignore in
         (match decl.kind with
          | Alias _ -> ()
          | _ -> fail (prev_loc t) "expected `type t = ty` after `with`");
-        With_type decl
+        With_type (modules, decl)
       | Module ->
         advance t;
         let name = uident t ~what:"a module name" in

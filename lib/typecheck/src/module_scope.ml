@@ -1319,7 +1319,14 @@ and find_written
      | [] -> Ok (join (module_.path @ [ name ]))
      | next :: rest ->
        let%bind.Result module_ =
-         open_module ~crossed module_ name ~rest:(next :: rest) ~viewpoint ~path ~loc
+         open_module
+           ~crossed
+           module_
+           name
+           ~rest:(next :: rest)
+           ~viewpoint
+           ~path
+           ~loc
        in
        find_member
          ?generated
@@ -1878,11 +1885,40 @@ and constrain
       match item.txt with
       | Type decl when String.equal decl.name.txt name ->
         replaced := true;
-        { item with txt = Module_type.Item.Type (f decl) }
+        Located.create ~loc (Module_type.Item.Type (f decl))
       | _ -> item)
   in
   match constraint_ with
-  | With_type with_decl ->
+  | With_type (module_ :: modules, with_decl) ->
+    let found = ref false in
+    let items =
+      List.map items ~f:(fun (item : Module_type.Item.t) ->
+        match item.txt with
+        | Module (name, ({ txt = Sig sub; _ } as mty))
+          when String.equal name.txt module_.txt ->
+          found := true;
+          let sub =
+            constrain
+              sub
+              (With_type (modules, with_decl))
+              scope
+              ~outer
+              ~report
+              ~loc
+          in
+          { item with
+            txt = Module_type.Item.Module (name, { mty with txt = Sig sub })
+          }
+        | _ -> item)
+    in
+    if not !found
+    then
+      report
+        (invalid_constraint
+           ~loc
+           (sprintf "The signature has no module %s" module_.txt));
+    items
+  | With_type ([], with_decl) ->
     let name = with_decl.name.txt in
     (match map_decl_paths with_decl ~f:resolve with
      | exception Unresolved_sig_path -> items
@@ -1962,13 +1998,12 @@ and constrain
                     | Mode name -> Type_expr.Ty { param with txt = Var name })
                 in
                 Some
-                  { item with
-                    txt =
-                      Module_type.Item.Type
+                  (Located.create
+                     ~loc
+                     (Module_type.Item.Type
                         { decl with
                           kind = Alias { path with txt = Con (path, args) }
-                        }
-                  })
+                        })))
            | Module (sub, ({ txt = Sig sub_items; _ } as mty)) ->
              Some
                { item with

@@ -420,8 +420,8 @@ module Defs = struct
     | With of module_type * module_constraint (** [S with ...] *)
 
   and module_constraint =
-    | With_type of type_decl
-    (** [with type t['a] = ty], of an [Alias] declaration. *)
+    | With_type of Name.t list * type_decl
+    (** [with type M.t['a] = ty]: the modules [M], and an [Alias] declaration. *)
     | With_module of Name.t * Decl_path.t Located.t (** [with module M = P] *)
 
   and sig_item = sig_item_desc Located.t
@@ -650,7 +650,7 @@ end
 module Module_type = struct
   module Constraint = struct
     type t = module_constraint =
-      | With_type of Type_decl.t
+      | With_type of Name.t list * Type_decl.t
       | With_module of Name.t * Decl_path.t Located.t
 
     let sexp_of_t = sexp_of_module_constraint
