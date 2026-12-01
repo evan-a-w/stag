@@ -15,6 +15,8 @@ let shapes =
   ; "box['m3] @ 'm2 -> 'a @ 'm0 -> 'a @ 'm4"
   ; "('a @ 'm0 -> 'a @ 'm1) @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4"
   ; "ptr['a @@ 'm0] @ 'm1 -> ('a @ 'm2 -> unit @ 'm3) @ 'm4"
+  ; "ptr['a @@ 'm0] @ 'm3 -> ptr['a @@ 'm1] @ 'm4 -> ptr['a @@ meet('m0, 'm1)] \
+     @ 'm2"
   ]
 ;;
 
@@ -39,7 +41,7 @@ let constraint_ random vars =
   let axis () = Random.State.int random 3 in
   let atom axis = atoms.(axis).(Random.State.int random 3) in
   let on axis v = sprintf "%s(%s)" axes.(axis) v in
-  match Random.State.int random 8 with
+  match Random.State.int random 10 with
   | 0 -> sprintf "%s <= %s" (var ()) (var ())
   | 1 ->
     let a = axis () in
@@ -50,6 +52,10 @@ let constraint_ random vars =
     let a = axis () in
     sprintf "meet(%s, %s) <= %s" (on a (var ())) (atom a) (on a (var ()))
   | 5 -> sprintf "release(locality(%s)) <= locality(%s)" (var ()) (var ())
+  | 8 -> sprintf "meet(%s, %s) <= %s" (var ()) (var ()) (var ())
+  | 9 ->
+    let a = axis () in
+    sprintf "meet(%s, %s) <= %s" (on a (var ())) (on a (var ())) (on a (var ()))
   | 6 ->
     sprintf "provenance(%s) <= static_if_const(stage(%s))" (var ()) (var ())
   | _ ->
@@ -96,7 +102,7 @@ let%expect_test "random [with] clauses read back exactly" =
   print_s
     [%message
       (!accepted : int) (!rejected : int) ~wrong:(Queue.length wrong : int)];
-  [%expect {| ((!accepted 394) (!rejected 6) (wrong 0)) |}]
+  [%expect {| ((!accepted 392) (!rejected 8) (wrong 0)) |}]
 ;;
 
 let%expect_test "a mode argument's fixed locality isn't compared" =
