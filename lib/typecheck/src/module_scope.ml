@@ -882,8 +882,26 @@ let sig_module items name =
     | _ -> None)
 ;;
 
-(* The seal of [module_], of [items], seen at [rest] within it: none past an
-   alias the signature declares, which shows all of its target. *)
+let follow_alias
+  : (module_ -> alias -> (module_, Typecheck_error.t) Result.t) ref
+  =
+  ref (fun _ _ -> Error Typecheck_error.already_reported)
+;;
+
+let followed (module_ : module_) =
+  match module_.alias with
+  | None -> module_
+  | Some alias ->
+    (match !follow_alias module_ alias with
+     | Ok target -> target
+     | Error _ -> module_)
+;;
+
+(* The seals of [module_], of [items], seen at [rest] within it: none past an
+   alias the signature declares, which shows all of its target. A submodule is
+   seen through its item, if any, else hidden, and also through the items of the
+   signature's modules that the module implements by aliases of it: its
+   canonical names may be reached through them. *)
 let rec seal_at (module_ : module_) items rest =
   match rest with
   | sub :: (_ :: _ as rest') ->
@@ -891,38 +909,63 @@ let rec seal_at (module_ : module_) items rest =
          match item.txt with
          | Module_alias (name, _) -> String.equal name.txt sub
          | _ -> false)
-    then None
+    then []
     else (
-      match sig_module items sub, Hashtbl.find module_.modules sub with
-      | Some items, Some sub -> seal_at sub items rest'
-      | _ -> Some { Seal.module_ = at_end module_; items = []; rest })
-  | _ -> Some { Seal.module_ = at_end module_; items; rest }
+      let direct =
+        match sig_module items sub, Hashtbl.find module_.modules sub with
+        | Some items, Some sub -> seal_at (followed sub) items rest'
+        | _ -> [ { Seal.module_ = at_end module_; items = []; rest } ]
+      in
+      let via_aliases =
+        match Hashtbl.find module_.modules sub with
+        | None -> []
+        | Some target ->
+          List.concat_map items ~f:(fun (item : Module_type.Item.t) ->
+            match item.txt with
+            | Module (name, { txt = Sig sub_items; _ })
+              when not (String.equal name.txt sub) ->
+              (match Hashtbl.find module_.modules name.txt with
+               | Some ({ alias = Some _; _ } as alias)
+                 when phys_equal (followed alias) target ->
+                 seal_at target sub_items rest'
+               | _ -> [])
+            | _ -> [])
+      in
+      direct @ via_aliases)
+  | _ -> [ { Seal.module_ = at_end module_; items; rest } ]
 ;;
 
-let crossed_seal ?(below = []) t name =
-  let viewpoint = t.module_.path in
+(* The sealed modules containing the canonical [name] that enclose neither [t]
+   nor any module of path in [inside], outermost first, each seen at [name]. *)
+let crossed_seals ?(inside = []) t name =
+  let viewpoints = t.module_.path :: inside in
   let root = (root t).module_ in
   let rec go (module_ : module_) names =
     match names with
-    | [] | [ _ ] -> None
+    | [] | [ _ ] -> []
     | head :: rest ->
-      Option.bind (Hashtbl.find module_.modules head) ~f:(fun sub ->
-        match sub.seal with
-        | Some _
-          when (not
-                  (List.is_prefix
-                     viewpoint
-                     ~prefix:sub.path
-                     ~equal:String.equal))
-               && List.is_prefix sub.path ~prefix:below ~equal:String.equal ->
-          let items = Option.value (sealed_items (at_end sub)) ~default:[] in
-          seal_at sub items rest
-        | Some _ | None -> go sub rest)
+      (match Hashtbl.find module_.modules head with
+       | None -> []
+       | Some sub ->
+         let here =
+           match sub.seal with
+           | Some _
+             when not
+                    (List.exists viewpoints ~f:(fun viewpoint ->
+                       List.is_prefix
+                         viewpoint
+                         ~prefix:sub.path
+                         ~equal:String.equal)) ->
+             let items = Option.value (sealed_items (at_end sub)) ~default:[] in
+             seal_at sub items rest
+           | Some _ | None -> []
+         in
+         here @ go sub rest)
   in
   let names = String.split name ~on:'.' in
   if List.is_prefix names ~prefix:root.path ~equal:String.equal
   then go root (List.drop names (List.length root.path))
-  else None
+  else []
 ;;
 
 let sig_val (seal : Seal.t) =
@@ -984,9 +1027,12 @@ let open_module_here module_ name ~path ~loc =
 
 (* Whether a seal hides the module of canonical path [path] from [t]. *)
 let hidden_module t path =
-  match crossed_seal t (join (path @ [ "" ])) with
-  | Some { rest = _ :: _ :: _; _ } -> true
-  | Some _ | None -> false
+  List.exists
+    (crossed_seals t (join (path @ [ "" ])))
+    ~f:(fun seal ->
+      match seal.rest with
+      | _ :: _ :: _ -> true
+      | _ -> false)
 ;;
 
 (* The sealed aliases a path crosses, with their signatures and the rest of the
@@ -1003,7 +1049,7 @@ module Crossed = struct
   let hides (t : t) ~hidden =
     List.exists t.sealed ~f:(fun (module_, items, rest) ->
       (not (List.is_empty rest))
-      && Option.exists (seal_at module_ items rest) ~f:hidden)
+      && List.exists (seal_at module_ items rest) ~f:hidden)
   ;;
 end
 
@@ -1166,6 +1212,8 @@ and find_module (t : t) (path : Decl_path.t) ~loc =
           in
           go found.module_ head rest))
 ;;
+
+let () = follow_alias := alias_target
 
 (* The declarations a splice generates, which are, or will be, those of the
    module [path] or in it, which is the spliced module if [spliced]. *)
@@ -1396,26 +1444,26 @@ end
 (* What [path] refers to in the program from [t], and the innermost include
    looked past to find its first name. *)
 let abstract_in_seal t name =
-  match crossed_seal t name with
-  | Some ({ rest = [ type_name ]; _ } as seal) ->
-    (match sig_type seal type_name with
-     | Some { kind = Abstract; _ } -> true
-     | _ -> false)
-  | Some _ | None -> false
+  List.exists (crossed_seals t name) ~f:(fun seal ->
+    match seal.rest with
+    | [ type_name ] ->
+      (match sig_type seal type_name with
+       | Some { kind = Abstract; _ } -> true
+       | _ -> false)
+    | _ -> false)
 ;;
 
-(* The seals hiding or exposing the member of canonical name [name] from [t], as
-   reached through the last unsealed alias [crossed] followed: the alias's
-   enclosing seal's, then the target's own. *)
+(* The seals hiding or exposing the member of canonical name [name] from [t],
+   outermost first, as reached through the last unsealed alias [crossed]
+   followed: those on the path to the alias, then those of the target's
+   enclosing neither [t] nor the alias. *)
 let seen_seals t name ~(crossed : Crossed.t) =
   match crossed.followed with
-  | None -> Option.to_list (crossed_seal t name)
+  | None -> crossed_seals t name
   | Some (alias, target) ->
     let names = String.split name ~on:'.' in
-    List.filter_opt
-      [ crossed_seal t (join (alias @ List.drop names (List.length target)))
-      ; crossed_seal ~below:target t name
-      ]
+    crossed_seals t (join (alias @ List.drop names (List.length target)))
+    @ crossed_seals ~inside:[ List.drop_last_exn alias ] t name
 ;;
 
 let find_path
@@ -1995,7 +2043,7 @@ and constrain
                     | Row name ->
                       Type_expr.Row
                         { param with txt = Var { param with txt = name } }
-                    | Mode name -> Type_expr.Ty { param with txt = Var name })
+                    | Mode name -> Type_expr.Mode { param with txt = Var name })
                 in
                 Some
                   (Located.create
@@ -2051,7 +2099,7 @@ module Value = struct
   type t =
     | Toplevel of
         { name : string
-        ; seal : Seal.t option
+        ; seals : Seal.t list
         }
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t
@@ -2084,12 +2132,13 @@ let find_value t path ~loc : (Value.t, _) Result.t =
        find_path ~crossed t Value path ~loc ~unbound:not_in_scope
      with
      | Found name, None ->
-       let seal =
-         match List.last crossed.sealed with
-         | Some (module_, items, rest) -> seal_at module_ items rest
-         | None -> List.hd (seen_seals t name ~crossed)
+       let seals =
+         List.concat_map
+           (List.rev crossed.sealed)
+           ~f:(fun (module_, items, rest) -> seal_at module_ items rest)
+         @ seen_seals t name ~crossed
        in
-       Ok (Value.Toplevel { name; seal })
+       Ok (Value.Toplevel { name; seals })
      | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
      | Unbound, blocked ->
        let intrinsic =
@@ -2328,4 +2377,61 @@ let printable_items t items =
     { item with txt }
   in
   items_ items
+;;
+
+module View = struct
+  type nonrec t =
+    | Hidden
+    | Members of t
+    | Signature of Seal.t
+end
+
+let rec view t path : View.t =
+  match module_at t path with
+  | None -> Hidden
+  | Some module_ ->
+    let seals = crossed_seals t (join (path @ [ "" ])) in
+    if List.exists seals ~f:(fun seal ->
+         match seal.rest with
+         | _ :: _ :: _ -> true
+         | _ -> false)
+    then Hidden
+    else (
+      match seals, module_.alias with
+      | seal :: _, _ -> Signature seal
+      | [], Some alias ->
+        (match alias_target module_ alias with
+         | Ok target -> view t target.path
+         | Error _ -> Hidden)
+      | [], None -> Members (at_end module_))
+;;
+
+let root_path t name =
+  let root = (root t).module_ in
+  let names = String.split name ~on:'.' in
+  if List.is_prefix names ~prefix:root.path ~equal:String.equal
+  then (
+    match List.drop names (List.length root.path) with
+    | [] -> None
+    | names -> Some (Decl_path.Root (Path.of_list_exn names)))
+  else None
+;;
+
+let strengthened (decl : Type_decl.t) ~name : Type_decl.t =
+  let args =
+    List.map decl.params ~f:(fun param ->
+      match param.txt with
+      | Ty var -> Type_expr.Ty { param with txt = Var var }
+      | Row var ->
+        Type_expr.Row { param with txt = Var { param with txt = var } }
+      | Mode var -> Type_expr.Mode { param with txt = Var var })
+  in
+  { decl with
+    kind =
+      Alias
+        (Located.create
+           ~loc:decl.name.loc
+           (Type_expr.Con
+              (Located.create ~loc:decl.name.loc (Decl_path.Resolved name), args)))
+  }
 ;;

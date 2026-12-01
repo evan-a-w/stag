@@ -97,10 +97,24 @@ module Kind : sig
         { name : string
         ; got : string
         ; expected : string
+        ; defined_at : Loc.t
         }
-    | Signature_type_mismatch of string
-    | Signature_exception_mismatch of string
-    | Signature_module_type_mismatch of string
+    | Signature_type_mismatch of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_exception_mismatch of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_module_type_mismatch of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_not_mutable of
+        { name : string
+        ; defined_at : Loc.t
+        }
     | Signature_module_alias_mismatch of
         { name : string
         ; expected : string

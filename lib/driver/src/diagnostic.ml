@@ -171,6 +171,13 @@ let of_typecheck_error ?warning (error : Typecheck_error.t) =
               ^ declaration_source ?root_modules generated
           }
         ]
+    | Signature_value_mismatch { defined_at; _ }
+    | Signature_type_mismatch { defined_at; _ }
+    | Signature_exception_mismatch { defined_at; _ }
+    | Signature_module_type_mismatch { defined_at; _ }
+    | Signature_not_mutable { defined_at; _ }
+      when not (Loc.is_none defined_at) ->
+      [ { Note.loc = defined_at; message = "The module defines it here" } ]
     | _ -> []
   in
   create

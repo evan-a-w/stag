@@ -212,10 +212,10 @@ module Seal : sig
     }
 end
 
-(** The outermost sealed module containing the canonical [name] that does not
-    enclose [t], which [t] sees [name] through; with [below], only of modules
-    within the module of path [below]. *)
-val crossed_seal : ?below:string list -> t -> string -> Seal.t option
+(** The sealed modules containing the canonical [name] that enclose neither [t]
+    nor a module of path in [inside], which [t] sees [name] through, outermost
+    first. *)
+val crossed_seals : ?inside:string list list -> t -> string -> Seal.t list
 
 val sig_val : Seal.t -> Sig_val.t option
 val exposes : Seal.t -> Namespace.t -> bool
@@ -231,9 +231,9 @@ module Value : sig
   type t =
     | Toplevel of
         { name : string (** Canonical. *)
-        ; seal : Seal.t option
-        (** The seal it is seen through: of the outermost sealed alias its path
-            crosses, else [crossed_seal]'s. *)
+        ; seals : Seal.t list
+        (** The seals it is seen through, outermost first: of the sealed aliases
+            its path crosses, then [crossed_seals]. *)
         }
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t (** Found only from within the prelude. *)
@@ -257,3 +257,24 @@ val printable_items
   :  t
   -> Syntax.Module_type.Item.t list
   -> Syntax.Module_type.Item.t list
+
+(** How a module is seen from a position. *)
+module View : sig
+  type nonrec t =
+    | Hidden (** A seal hides it, or it is not found. *)
+    | Members of t (** All its members, at its end. *)
+    | Signature of Seal.t
+    (** Through the outermost seal crossed: the items of its signature for the
+        module. *)
+end
+
+(** The module of canonical path [path] as seen from [t], unsealed aliases
+    followed. *)
+val view : t -> string list -> View.t
+
+(** The root path naming the canonical [name] from [t], if one does. *)
+val root_path : t -> string -> Syntax.Decl_path.t option
+
+(** The abstract [decl] of canonical [name] as an alias of the type itself, as
+    [type t = M.t] for [M]'s [type t]. *)
+val strengthened : Syntax.Type_decl.t -> name:string -> Syntax.Type_decl.t

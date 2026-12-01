@@ -126,6 +126,7 @@ module Item = struct
     | Exception of Constructor.t
     | Module of
         { name : string
+        ; implementation : string option [@sexp.option]
         ; items : t list
         }
     | Module_alias of
@@ -141,9 +142,10 @@ end
 
 module Scope = struct
   type t =
-    { path : string list
+    { path : string list (** Canonical. *)
     ; types : String.Set.t
-    ; modules : String.Set.t
+    ; modules : (string list * Item.t list option) String.Map.t
+    (** To their canonical paths, and their items, unless aliases. *)
     }
 
   let create path (items : Item.t list) =
@@ -156,9 +158,14 @@ module Scope = struct
         |> String.Set.of_list
     ; modules =
         List.filter_map items ~f:(function
-          | Module { name; _ } | Module_alias { name; _ } -> Some name
+          | Module { name; implementation = None; items } ->
+            Some (name, (path @ [ name ], Some items))
+          | Module { name; implementation = Some target; items } ->
+            Some (name, (String.split target ~on:'.', Some items))
+          | Module_alias { name; target } ->
+            Some (name, (String.split target ~on:'.', None))
           | Value _ | Type _ | Exception _ | Module_type _ -> None)
-        |> String.Set.of_list
+        |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
     }
   ;;
 
@@ -175,11 +182,9 @@ module Scope = struct
       List.find enclosing ~f:(fun t -> is_target t || Set.mem t.types name)
       |> Option.exists ~f:is_target
     | first :: rest ->
-      List.find enclosing ~f:(fun t -> Set.mem t.modules first)
-      |> Option.exists ~f:(fun t ->
-        [%equal: string list]
-          (t.path @ (first :: List.drop_last_exn rest))
-          target)
+      List.find_map enclosing ~f:(fun t -> Map.find t.modules first)
+      |> Option.exists ~f:(fun (path, _) ->
+        [%equal: string list] (path @ List.drop_last_exn rest) target)
   ;;
 
   (* The program's scopes are within the prelude, never inside its modules, so a
@@ -192,19 +197,50 @@ module Scope = struct
       ~shadowed:(fun relative ->
         Prelude_path.shadowed relative ~has:(fun kind name ->
           List.exists enclosing ~f:(fun t ->
-            Set.mem
-              (match kind with
-               | `Type -> t.types
-               | `Module -> t.modules)
-              name)))
-      ~root_modules:(List.last_exn enclosing).modules
+            match kind with
+            | `Type -> Set.mem t.types name
+            | `Module -> Map.mem t.modules name)))
+      ~root_modules:(Map.key_set (List.last_exn enclosing).modules)
   ;;
 
+  (* Whether [items] (all of an alias's, if [None]) have the type of path
+     [rest]. *)
+  let rec declares (items : Item.t list option) rest =
+    match items, rest with
+    | None, _ -> true
+    | Some _, [] -> false
+    | Some items, [ name ] ->
+      List.exists items ~f:(function
+        | Type decl -> String.equal decl.name name
+        | _ -> false)
+    | Some items, sub :: rest ->
+      List.exists items ~f:(function
+        | Module { name; items = sub_items; _ } when String.equal name sub ->
+          declares (Some sub_items) rest
+        | Module_alias { name; _ } -> String.equal name sub
+        | _ -> false)
+  ;;
+
+  (* The shortest written path naming it: a suffix of its path, or through a
+     module whose path is a prefix of it, eg. an alias. *)
   let program_name enclosing canonical_name =
     let path = String.split canonical_name ~on:'.' in
     let target = List.drop_last_exn path in
+    let through_modules =
+      List.concat_map enclosing ~f:(fun t ->
+        Map.to_alist t.modules
+        |> List.filter_map ~f:(fun (name, (module_path, items)) ->
+          let rest = List.drop path (List.length module_path) in
+          if List.is_prefix target ~prefix:module_path ~equal:String.equal
+             && declares items rest
+          then Some (name :: rest)
+          else None))
+    in
     List.init (List.length path) ~f:(fun dropped ->
       List.drop path (List.length path - 1 - dropped))
+    @ through_modules
+    |> List.stable_sort ~compare:(fun a b ->
+      Int.compare (List.length a) (List.length b))
     |> List.find ~f:(resolves enclosing ~target)
     |> Option.value_map
          ~default:("." ^ canonical_name)
@@ -254,9 +290,15 @@ let rec lines ~of_prelude ~modes enclosing : Item.t -> _ =
       "exception " ^ constructor_args printer name args ~modalities ~params:[])
   | Module_alias { name; target } -> [ sprintf "module %s = %s" name target ]
   | Module_type { name = _; lines } -> lines
-  | Module { name; items = [] } -> [ sprintf "module %s : sig end" name ]
-  | Module { name; items } ->
-    let enclosing = Scope.create (scope.path @ [ name ]) items :: enclosing in
+  | Module { name; implementation = _; items = [] } ->
+    [ sprintf "module %s : sig end" name ]
+  | Module { name; implementation; items } ->
+    let path =
+      match implementation with
+      | Some path -> String.split path ~on:'.'
+      | None -> scope.path @ [ name ]
+    in
+    let enclosing = Scope.create path items :: enclosing in
     (sprintf "module %s : sig" name
      :: List.concat_map items ~f:(fun item ->
        List.map (lines ~of_prelude ~modes enclosing item) ~f:(fun line ->

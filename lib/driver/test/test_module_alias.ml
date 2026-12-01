@@ -346,7 +346,7 @@ let d : N.Sub.u = N.Sub.u
       val show : t -> int
       module Sub : sig
         type u
-        val u : u
+        val u : int
       end
     end
     val a : int
@@ -447,5 +447,9 @@ end = struct
 end
 let a = X.N.x
 |};
-  [%expect {| ((Not_in_scope X.N.x) @ t.stag:8:8-13) |}]
+  [%expect
+    {|
+    ((Signature_missing (kind value) (name x)) @ t.stag:3:21-22)
+    ((Not_in_scope X.N.x) @ t.stag:8:8-13)
+    |}]
 ;;

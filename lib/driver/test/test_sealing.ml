@@ -90,13 +90,15 @@ end
   [%expect
     {|
     ((Signature_missing (kind type) (name t)) @ t.stag:3:7-8)
-    ((Signature_type_mismatch v) @ t.stag:4:2-16)
+    ((Signature_type_mismatch (name v) (defined_at t.stag:9:2-16)) @
+     t.stag:4:2-16)
     ((Signature_missing (kind value) (name x)) @ t.stag:5:6-7)
-    ((Signature_value_mismatch (name id) (got "int -> int")
-      (expected "'a -> 'a"))
+    ((Signature_value_mismatch (name id) (got "int -> int") (expected "'a -> 'a")
+      (defined_at t.stag:10:2-24))
      @ t.stag:6:2-19)
-    ((Signature_value_mismatch (name s) (got int) (expected string)) @
-     t.stag:7:2-16)
+    ((Signature_value_mismatch (name s) (got int) (expected string)
+      (defined_at t.stag:11:2-11))
+     @ t.stag:7:2-16)
     |}]
 ;;
 
@@ -307,8 +309,9 @@ end
 |};
   [%expect
     {|
-    ((Signature_value_mismatch (name x) (got bool) (expected int)) @
-     t.stag:5:2-11)
+    ((Signature_value_mismatch (name x) (got bool) (expected int)
+      (defined_at t.stag:18:2-14))
+     @ t.stag:5:2-11)
     |}]
 ;;
 
@@ -345,12 +348,18 @@ end
 |};
   [%expect
     {|
-    ((Signature_type_mismatch t) @ t.stag:15:2-12)
-    ((Signature_type_mismatch l) @ t.stag:16:2-23)
-    ((Signature_type_mismatch c) @ t.stag:17:2-31)
-    ((Signature_type_mismatch d) @ t.stag:18:2-31)
-    ((Signature_type_mismatch r) @ t.stag:19:2-32)
-    ((Signature_type_mismatch p) @ t.stag:20:2-26)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:22:2-15)) @
+     t.stag:15:2-12)
+    ((Signature_type_mismatch (name l) (defined_at t.stag:23:2-24)) @
+     t.stag:16:2-23)
+    ((Signature_type_mismatch (name c) (defined_at t.stag:24:2-32)) @
+     t.stag:17:2-31)
+    ((Signature_type_mismatch (name d) (defined_at t.stag:25:2-31)) @
+     t.stag:18:2-31)
+    ((Signature_type_mismatch (name r) (defined_at t.stag:26:2-32)) @
+     t.stag:19:2-32)
+    ((Signature_type_mismatch (name p) (defined_at t.stag:27:2-26)) @
+     t.stag:20:2-26)
     |}]
 ;;
 
@@ -383,11 +392,16 @@ end
 |};
   [%expect
     {|
-    ((Signature_type_mismatch x) @ t.stag:13:2-33)
-    ((Signature_type_mismatch y) @ t.stag:14:2-41)
-    ((Signature_type_mismatch f) @ t.stag:15:2-47)
-    ((Signature_type_mismatch g) @ t.stag:16:2-57)
-    ((Signature_type_mismatch h) @ t.stag:17:2-41)
+    ((Signature_type_mismatch (name x) (defined_at t.stag:19:2-36)) @
+     t.stag:13:2-33)
+    ((Signature_type_mismatch (name y) (defined_at t.stag:20:2-43)) @
+     t.stag:14:2-41)
+    ((Signature_type_mismatch (name f) (defined_at t.stag:21:2-48)) @
+     t.stag:15:2-47)
+    ((Signature_type_mismatch (name g) (defined_at t.stag:22:2-61)) @
+     t.stag:16:2-57)
+    ((Signature_type_mismatch (name h) (defined_at t.stag:23:2-48)) @
+     t.stag:17:2-41)
     |}]
 ;;
 
@@ -413,8 +427,10 @@ end
 |};
   [%expect
     {|
-    ((Signature_type_mismatch r) @ t.stag:12:2-50)
-    ((Signature_type_mismatch p) @ t.stag:13:2-34)
+    ((Signature_type_mismatch (name r) (defined_at t.stag:15:2-50)) @
+     t.stag:12:2-50)
+    ((Signature_type_mismatch (name p) (defined_at t.stag:16:2-32)) @
+     t.stag:13:2-34)
     |}]
 ;;
 
@@ -699,7 +715,8 @@ end
   [%expect
     {|
     ((Invalid_constraint "The signature has no module Nope") @ t.stag:15:11-35)
-    ((Signature_type_mismatch t) @ t.stag:21:11-39)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:23:4-16)) @
+     t.stag:21:11-39)
     |}]
 ;;
 
@@ -740,7 +757,8 @@ end
     ((Invalid_constraint "The type t has 0 parameters in the signature, not 1") @
      t.stag:14:11-34)
     ((Unbound_type nope) @ t.stag:18:27-31)
-    ((Signature_type_mismatch t) @ t.stag:22:11-33)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:23:2-14)) @
+     t.stag:22:11-33)
     |}]
 ;;
 
@@ -815,7 +833,8 @@ end
     {|
     ((Invalid_constraint "The signature has no module J") @ t.stag:10:11-32)
     ((Unbound_module Nope) @ t.stag:15:29-33)
-    ((Signature_type_mismatch t) @ t.stag:20:11-32)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:22:4-19)) @
+     t.stag:20:11-32)
     |}]
 ;;
 
@@ -951,13 +970,17 @@ end
 |};
   [%expect
     {|
-    ((Signature_value_mismatch (name x) (got bool) (expected int)) @
-     t.stag:4:4-15)
+    ((Signature_value_mismatch (name x) (got bool) (expected int)
+      (defined_at t.stag:14:4-16))
+     @ t.stag:4:4-15)
     ((Signature_missing (kind module) (name Gone)) @ t.stag:6:9-13)
-    ((Signature_exception_mismatch E) @ t.stag:7:2-20)
+    ((Signature_exception_mismatch (name E) (defined_at t.stag:16:2-21)) @
+     t.stag:7:2-20)
     ((Signature_missing (kind exception) (name F)) @ t.stag:8:12-13)
-    ((Signature_exception_mismatch G) @ t.stag:9:2-20)
-    ((Signature_module_type_mismatch S) @ t.stag:10:2-37)
+    ((Signature_exception_mismatch (name G) (defined_at t.stag:17:2-26)) @
+     t.stag:9:2-20)
+    ((Signature_module_type_mismatch (name S) (defined_at t.stag:18:2-38)) @
+     t.stag:10:2-37)
     ((Signature_missing (kind "module type") (name T)) @ t.stag:11:14-15)
     |}]
 ;;

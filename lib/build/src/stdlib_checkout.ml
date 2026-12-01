@@ -126,6 +126,7 @@ let signature_of_source t (signature : Signature.t) path =
         Some
           (Signature.Item.Module
              { name = "Core"
+             ; implementation = None
              ; items =
                  List.filter items ~f:(function
                    | Module { name; _ } -> String.equal name module_name

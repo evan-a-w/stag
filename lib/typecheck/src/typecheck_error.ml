@@ -83,10 +83,24 @@ module Kind = struct
         { name : string
         ; got : string
         ; expected : string
+        ; defined_at : Loc.t
         }
-    | Signature_type_mismatch of string
-    | Signature_exception_mismatch of string
-    | Signature_module_type_mismatch of string
+    | Signature_type_mismatch of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_exception_mismatch of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_module_type_mismatch of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_not_mutable of
+        { name : string
+        ; defined_at : Loc.t
+        }
     | Signature_module_alias_mismatch of
         { name : string
         ; expected : string
@@ -605,26 +619,27 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | Invalid_constraint message -> message
   | Signature_missing { kind; name } ->
     sprintf "The %s %s of the signature is not defined by the module" kind name
-  | Signature_value_mismatch { name; got; expected } ->
+  | Signature_value_mismatch { name; got; expected; defined_at = _ } ->
     sprintf
       "The value %s has type %s, which is not as general as the type %s of the \
        signature"
       name
       got
       expected
-  | Signature_type_mismatch name ->
-    sprintf
-      "The type %s does not match its declaration in the signature: its \
-       definition must be written the same"
-      name
-  | Signature_exception_mismatch name ->
+  | Signature_type_mismatch { name; defined_at = _ } ->
+    sprintf "The type %s does not match its declaration in the signature" name
+  | Signature_exception_mismatch { name; defined_at = _ } ->
     sprintf
       "The exception %s does not match its declaration in the signature"
       name
-  | Signature_module_type_mismatch name ->
+  | Signature_module_type_mismatch { name; defined_at = _ } ->
     sprintf
-      "The module type %s does not match its declaration in the signature: it \
-       must be written the same"
+      "The module type %s does not match its declaration in the signature"
+      name
+  | Signature_not_mutable { name; defined_at = _ } ->
+    sprintf
+      "The signature has [val mut %s], but the module's %s is not mutable"
+      name
       name
   | Signature_module_alias_mismatch { name; expected } ->
     sprintf

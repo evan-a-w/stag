@@ -2362,22 +2362,50 @@ let viewed_kind t (decl : Decl.t) ~viewpoint =
 (* A member of canonical name [name], of type [type_name], as seen from
    [module_]: unbound if a seal hides it. *)
 let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
-  match Module_scope.crossed_seal module_ name with
-  | None -> Ok None
-  | Some seal when not (Module_scope.exposes seal namespace) ->
+  match Module_scope.crossed_seals module_ name with
+  | [] -> Ok None
+  | seals
+    when not
+           (List.for_all seals ~f:(fun seal ->
+              Module_scope.exposes seal namespace)) ->
     Error
       (Typecheck_error.create
          ~loc
          (unbound (Decl_path.Path (Path.of_string name))))
-  | Some _ ->
+  | _ :: _ ->
     Ok
       (Option.bind (Hashtbl.find t.types type_name) ~f:(fun decl ->
          Option.bind (viewed_kind t decl ~viewpoint:module_) ~f))
 ;;
 
+(* An exception's arguments are those of the outermost signature declaring it,
+   as seen from [module_]. *)
+let view_exception t module_ (constructor : Constructor.t) =
+  let name = constructor.name in
+  List.find_map (Module_scope.crossed_seals module_ name) ~f:(fun seal ->
+    match seal.rest with
+    | [ short ] ->
+      List.find_map seal.items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+        match item.txt with
+        | Exception (exn, tys) when String.equal exn.txt short ->
+          Some (seal, tys)
+        | _ -> None)
+    | _ -> None)
+  |> Option.bind ~f:(fun ((seal : Module_scope.Seal.t), tys) ->
+    let vars = Annotation_vars.create t ~rank:1 in
+    List.map tys ~f:(fun ty ->
+      viewed t ~viewpoint:module_ (fun () ->
+        elaborate t seal.module_ vars ty ~splices:false)
+      |> Result.map ~f:fst)
+    |> Result.all
+    |> Result.ok)
+  |> Option.value_map ~default:constructor ~f:(fun args ->
+    { constructor with args })
+;;
+
 let view_constructor t module_ (constructor : Constructor.t) ~loc =
   if Hashtbl.mem t.exceptions constructor.name
-  then Ok constructor
+  then Ok (view_exception t module_ constructor)
   else (
     let%map.Result viewed =
       view_member

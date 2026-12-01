@@ -63,6 +63,9 @@ module Item : sig
     | Exception of Constructor.t
     | Module of
         { name : string
+        ; implementation : string option
+        (** The canonical path of the module whose items these are, if not the
+            module of this name's: of an alias's target. *)
         ; items : t list
         }
     | Module_alias of
