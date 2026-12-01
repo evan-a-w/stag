@@ -81,9 +81,10 @@ in schemes, exact round-tripping printing, delete special typing, tests, docs).
   of instances, passing `Ptr.at` as an argument) and "offsets in run code"
   (`&`, offset literals, `Ptr.at`, `Offset.compose` under `Stag.Code.run`).
 
+
+### Commit 7 (docs, items 5–6)
+- docs/modes.md, docs/syntax.md describe meets; `join` documented as unsupported.
+
 ## Not done (in order)
 4. Remaining tests: mode fuzz (lib/driver/test/test_mode_fuzz.ml) coverage
    for meets (`with meet(...)` and `@@ meet(...)` in generated signatures).
-5. `join`: not implemented (task allows only-as-sugar if not cheap).
-6. Docs: docs/modes.md (Offsets paragraph ~line 100 describes the old
-   two-variable fallback; the `with` constraint table ~290-330), docs/syntax.md.

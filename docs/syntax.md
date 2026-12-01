@@ -270,6 +270,13 @@ whatever the pointer's own mode, but at least `portable`, as the cell may
 change between evaluations. `Ptr.make e` infers `m` from `e` and the
 cell's uses.
 
+In an annotation, a mode argument may be the meet of two variables,
+`ptr['a @@ meet('m, 'n)]`: a fresh variable at most both, and at least their
+meet (`meet('m, 'n) <= 'o` below), as in
+`Ptr.at : ptr['s @@ 'm] -> offset['s, 'a @@ 'n] -> ptr['a @@ meet('m, 'n)]`.
+It is not a mode of a value, a side of a `with` constraint, or in a
+declaration. There is no `join`.
+
 Recursive data types must cross a pointer or another indirection (such
 as a function) before returning to the same type. For example:
 
@@ -634,7 +641,9 @@ cross modes (see modes.md, crossing).
 
 ```
 constraint := side <= side                     (every axis, or the atoms' axes)
+            | meet('m, 'n) <= 'o               (every axis)
             | left <= right                    (one axis)
+            | meet(axis('m), axis('n)) <= axis('o)  (one axis)
             | 'a : pointer_free
 side       := mode | 'm
 left       := axis('m) | meet(left, atom) | release(left)
@@ -645,6 +654,9 @@ axis       := stage | locality | provenance
 `release` takes a locality term, `static_if_const` a stage term (giving a
 provenance one) and `const_if_static` a provenance term (giving a stage one);
 `meet`'s atom is of its term's axis, and both sides end on the same axis.
+`meet` of two variables (or of the same axis of two) bounds their meet,
+which the other forms can't express: it is only on the left, of whole
+variables or of plain axis terms.
 modes.md (Printed constraints) says what each means and where it arises.
 Printed types use the same syntax, and read back as exactly themselves:
 

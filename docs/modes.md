@@ -106,13 +106,12 @@ unified exactly. `Ptr.at p o` (and `&p.*.@o`) has `p`'s modes, and as cell the
 meet of `p`'s cell and `m`, exactly as `&p.*.f` composes the field's: a store
 through it fits the fields, and a read from it is what they hold.
 `Offset.compose` meets its arguments' modalities the same way. The meet is
-exact when either side is known; two unknown variables have no meet in the
-constraint language, so the result is then the first, which must be at most
-the second (sound, but less general). So `Ptr.at`, `Box.at` and
-`Offset.compose` applied in full are checked where they are written, as
-`&p.*.@o` is, rather than through their prelude types (which take the
-two-variable case). A `box` is immutable, so `Box.at` ignores `m`, as
-`&b.*.f` ignores the field's.
+exact: of two variables it is a fresh variable `'o` with
+`meet('m, 'n) <= 'o` (see Printed constraints), so `Ptr.at`, `Box.at` and
+`Offset.compose` are ordinary prelude functions, e.g.
+`Ptr.at : ptr['s @@ 'm] -> offset['s, 'a @@ 'n] -> ptr['a @@ meet('m, 'n)]`.
+A `box` is immutable, so `Box.at` ignores `m`, as `&b.*.f` ignores the
+field's.
 
 ## The access axis
 
@@ -301,6 +300,14 @@ each written in one form:
 | `release(locality('a)) <= locality('b)` | `release` | global, local, local | a regional value seen from the enclosing region: a result, `exclave_` |
 | `provenance('a) <= static_if_const(stage('b))` | `const_is_static` (stage to provenance: const ↦ static, else external) | static ↦ const, else portable | a `const` value is `static` |
 | `stage('a) <= const_if_static(provenance('b))` | `runtime_is_gc` (provenance to stage: static ↦ const, else nonportable) | const ↦ static, else gc | a value allocated at run time is `gc` |
+
+Besides these, `meet('a, 'b) <= 'c` (or on one axis,
+`meet(stage('a), stage('b)) <= stage('c)`) bounds the meet of two variables,
+which no edge expresses: the solver keeps it as is (in a scheme too) until
+one side is fixed or exceeds `'c`, when it becomes an edge. It arises from
+the meet of two cells' modes (`&p.*.@o`, `Offset.compose`) and is printed
+exactly; `ptr['a @@ meet('m, 'n)]` is sugar for it (see syntax.md). `join`
+of variables is not supported.
 
 `meet` and `release` apply `m*` on the left of `<=`; `static_if_const` and
 `const_if_static` apply `m` itself on the right, naming the map rather than
