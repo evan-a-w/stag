@@ -21,6 +21,18 @@ tokens around them) and blank lines between toplevels.
 nothing. `-fuel N`, `-max-depth N` and `-time-limit SPAN` bound each phase of
 evaluation (compile time, evaluation, each test); they are unlimited by default.
 
+`stag test -compiled` (and `stag-build test -compiled`) runs the tests in a
+native binary instead, linked with `-runtime c|stag` (default `c`) and built
+with `-O 0..3` (default 2), cached in `_stag/compiled/` by the digest of the
+program and those options. The program's toplevels run in the binary too. Its
+output and corrections are as interpreted, though a test's uncaught exception
+is located at the test, not where it was raised. A test that crashes the
+binary, exits or takes longer than `-time-limit` fails, with its output up to
+then, and the tests after it run in a new binary; `-fuel` and `-max-depth`
+don't apply. `-differential` runs the tests both interpreted (correcting by
+its results) and compiled, and reports where they, or the toplevels' output,
+differ, failing.
+
 A program is a set of files, each a module named after the file
 (`foo_bar.stag` is `Foo_bar`). Errors are reported as OCaml's compiler does:
 all of them, by location (the first 50, then how many more), each once, and
@@ -137,6 +149,18 @@ fib/15
   unstaged power): `cd bench && stag-build bench`.
 - The hidden `-fake-clock SPAN` replaces the clock with a fake one moving by
   `SPAN` at each read, for reproducible output in tests.
+- `-compiled` (with `-runtime` and `-O`, as for tests) measures the benches
+  in a native binary, a server the host sends commands to on its stdin, one
+  process for all of a program's benches. It times batches of iterations
+  itself, with `CLOCK_MONOTONIC` (or the fake clock), and counts what they
+  allocate with the stag runtime's counters (heap and data stack words,
+  collections), not comparable with interpreted runs: baselines record
+  whether they were compiled, and comparing or saving across the two is an
+  error. Each iteration's result goes through `Sys.opaque_identity`, so the
+  optimiser can't drop the work. A parameterised bench's labels are the
+  source text of its arguments, which the binary evaluates. A bench that
+  raises fails; one that crashes the binary fails, and the next starts a new
+  one.
 
 The engine is the library `stag_measure` ([lib/measure/src](lib/measure/src)),
 independent of stag, with an injectable `Clock`.
