@@ -60,6 +60,14 @@ val get
   -> dst_p:Memory.Addr.t
   -> bool
 
+(** The address of a pointer-free element, null if out of bounds. A zero-size
+    element has no storage: its address is the array's header. *)
+val element_addr
+  :  elem_layout:Layout.t
+  -> arr_p:Memory.Addr.t
+  -> idx:Int64_u.t
+  -> Memory.Addr.t
+
 val set
   :  elem_layout:Layout.t
   -> arr_p:Memory.Addr.t

@@ -94,3 +94,133 @@ let%expect_test "stores through it to a nested field" =
   print_point s.to_;
   print_endline "";
   [%expect {| {1, 8} {9, 4} |}]
+
+type labelled = {n : int; at : point; name : string; note : string}
+
+let%expect_test "the address of a field of a variable" =
+  let mut l = {n = 1; at = {x = 2; y = 3}; name = "a"; note = "t"} in
+  let n = &l.n in
+  let y = &l.at.y in
+  let at = &l.at in
+  let name = &l.name in
+  incr n;
+  incr y;
+  at.*.x <- 20;
+  name.* <- "b";
+  print_int l.n;
+  print_string " ";
+  print_point l.at;
+  print_string " ";
+  print_string l.name;
+  l <- {n = 7; at = {x = 8; y = 9}; name = "c"; note = ""};
+  print_string " ";
+  print_int n.*;
+  print_string " ";
+  print_point at.*;
+  print_string " ";
+  print_string name.*;
+  print_endline "";
+  [%expect {| 2 {20, 4} b 7 {8, 9} c |}]
+
+let%expect_test "the address of a field through a pointer" =
+  let p = Ptr.make {n = 1; at = {x = 2; y = 3}; name = "a"; note = "t"} in
+  let y = &p.*.at.y in
+  let note = &p.*.note in
+  incr y;
+  note.* <- "u";
+  print_point p.*.at;
+  print_string " ";
+  print_string p.*.note;
+  p.* <- {n = 0; at = {x = 5; y = 6}; name = ""; note = ""};
+  print_string " ";
+  print_int y.*;
+  print_string " ";
+  print_string note.*;
+  print_endline "";
+  [%expect {| {2, 4} u 6 |}]
+
+let%expect_test "through a pointer to a pointer, or to a field" =
+  let inner = Ptr.make {x = 1; y = 2} in
+  let pp = Ptr.make inner in
+  let x = &pp.*.*.x in
+  incr x;
+  let mut s = {from = {x = 1; y = 2}; to_ = {x = 3; y = 4}} in
+  let to_ = &s.to_ in
+  let to_y = &to_.*.y in
+  incr to_y;
+  print_point inner.*;
+  print_string " ";
+  print_point s.to_;
+  print_endline "";
+  [%expect {| {2, 2} {3, 5} |}]
+
+let second (p : ptr[{`a : int; `b : 'b}]) = &p.*.`b
+
+let%expect_test "a polymorphic field's address" =
+  let p = Ptr.make {`a = 1; `b = "s"} in
+  let q = Ptr.make {`a = 1; `b = {x = 1; y = 2}} in
+  (second p).* <- "t";
+  (second q).*.y <- 5;
+  print_string p.*.`b;
+  print_string " ";
+  print_point q.*.`b;
+  print_endline "";
+  [%expect {| t {1, 5} |}]
+
+let%expect_test "the address of an array element" =
+  let a = [|1; 2; 3|] in
+  let e = &a.[1] in
+  incr e;
+  a.[1] <- Int.add a.[1] 10;
+  print_int e.*;
+  let ps = [|{x = 1; y = 2}; {x = 3; y = 4}|] in
+  let py = &ps.[1].y in
+  incr py;
+  print_string " ";
+  print_point ps.[1];
+  print_endline "";
+  [%expect {| 13 {3, 5} |}]
+
+let%expect_test "an element's address out of bounds raises" =
+  let a = [|1; 2; 3|] in
+  (match &a.[3] with
+   | p -> print_int p.*
+   | exception Invalid_argument m -> print_string m);
+  print_endline "";
+  [%expect {| index out of bounds |}]
+
+let%expect_test "after a push that reallocates, a stale copy" =
+  let a = [|1|] in
+  let e = &a.[0] in
+  Array.push a 2;
+  Array.push a 3;
+  e.* <- 10;
+  print_int a.[0];
+  print_string " ";
+  print_int e.*;
+  print_endline "";
+  [%expect {| 1 10 |}]
+
+let%expect_test "a popped slot reads what is stored there later" =
+  let a = [|1; 2|] in
+  let e = &a.[1] in
+  let _ = Array.pop a in
+  print_int e.*;
+  Array.push a 7;
+  print_string " ";
+  print_int e.*;
+  Array.clear a;
+  print_string " ";
+  print_int e.*;
+  print_endline "";
+  [%expect {| 2 7 7 |}]
+
+let%expect_test "a box's field is a box" =
+  let b = Box.make {n = 1; at = {x = 2; y = 3}; name = "a"; note = ""} in
+  let at = &b.*.at in
+  let name = &b.*.name in
+  print_point at.*;
+  print_string " ";
+  print_string name.*;
+  print_endline "";
+  [%expect {| {2, 3} a |}]

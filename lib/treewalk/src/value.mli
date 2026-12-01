@@ -12,6 +12,7 @@ module Array_buf : sig
   val get : 'a t -> int -> 'a option
   val set : 'a t -> int -> 'a -> bool
   val push : 'a t -> 'a -> dummy:'a -> unit
+
   (** [pop] and [clear] leave the removed elements in the buffer, as compiled
       code leaves the scalars of an element: a pointer to the element still
       reads them until a [push] overwrites them. *)

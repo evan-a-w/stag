@@ -35,7 +35,7 @@ type t =
   ; prepared : Runtime_objects.Value_snapshot.t Compiled.Global_id.Table.t
   ; temp_roots : Stag_runtime_eval.Root_table.Id.t Queue.t
   ; static_visited : Static_id.t Static_visit_key.Table.t
-  ; dyn_nodes : (Global_id.t * Fn_id.t) Nativeint.Table.t
+  ; dyn_nodes : (Global_id.t * Fn_id.t) Static_visit_key.Table.t
   ; mutable next_dyn_node_id : int
   }
 
@@ -45,7 +45,7 @@ let create ~eval_lower ~state =
   ; prepared = Compiled.Global_id.Table.create ()
   ; temp_roots = Queue.create ()
   ; static_visited = Static_visit_key.Table.create ()
-  ; dyn_nodes = Nativeint.Table.create ()
+  ; dyn_nodes = Static_visit_key.Table.create ()
   ; next_dyn_node_id = 0
   }
 ;;
@@ -251,9 +251,14 @@ let collect_reachable_fns
     let%bind state = require_state t ~what:(sprintf "scan %s" g.name) in
     let rt_types = runtime_types t in
     let resolver = Runtime_types.resolver rt_types in
-    let visited = Nativeint.Hash_set.create () in
-    let visit_addr addr =
-      let w = Type_layout_util.addr_to_nativeint addr in
+    (* By type too: an interior [box] can be at the address of its block, or of
+       another part of it. *)
+    let visited = Static_visit_key.Hash_set.create () in
+    let visit_addr ~ty addr =
+      let w =
+        ( Type_layout_util.addr_to_nativeint addr
+        , Mono_type.Subst.key_of_concrete_ty ty )
+      in
       if Hash_set.mem visited w
       then false
       else (
@@ -280,7 +285,7 @@ let collect_reachable_fns
           when String.equal name Type.box_name
                || String.equal name Runtime_types.ptr_name ->
           let addr = Memory.load_addr src_p in
-          if Addr.is_non_pointer addr || not (visit_addr addr)
+          if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
             let elem_ty =
@@ -296,7 +301,7 @@ let collect_reachable_fns
               ~src_p:(Layout_mem.block_ptrs elem_layout addr))
         | TCon (name, args) when String.equal name Type.array_name ->
           let hdr = Memory.load_addr src_p in
-          if Addr.is_non_pointer hdr || not (visit_addr hdr)
+          if Addr.is_non_pointer hdr || not (visit_addr ~ty hdr)
           then Ok ()
           else (
             let elem_ty =
@@ -329,7 +334,7 @@ let collect_reachable_fns
               loop 0))
         | TCon ("exn", []) ->
           let addr = Memory.load_addr src_p in
-          if Addr.is_non_pointer addr || not (visit_addr addr)
+          if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
             let exn_id = Runtime_objects.exn_id addr in
@@ -352,7 +357,7 @@ let collect_reachable_fns
                 ~src_p:(Addr.add p_p (place.ptr_index * 8))))
         | TArrow _ ->
           let addr = Memory.load_addr src_p in
-          if Addr.is_non_pointer addr || not (visit_addr addr)
+          if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
             match Header.kind (Header.load addr) with
@@ -540,7 +545,7 @@ let collect_reachable_fns
 
 let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p =
   let resolver = Runtime_types.resolver rt_types in
-  let visited = Nativeint.Hash_set.create () in
+  let visited = Static_visit_key.Hash_set.create () in
   let rec go ~ty ~layout ~src_s ~src_p : bool =
     if Layout.ptr_words layout = 0
     then true
@@ -566,7 +571,10 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
         if Addr.is_non_pointer addr
         then true
         else (
-          let w = Type_layout_util.addr_to_nativeint addr in
+          let w =
+            ( Type_layout_util.addr_to_nativeint addr
+            , Mono_type.Subst.key_of_concrete_ty ty )
+          in
           if Hash_set.mem visited w
           then true
           else (
@@ -587,7 +595,10 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
         if Addr.is_non_pointer addr
         then true
         else (
-          let w = Type_layout_util.addr_to_nativeint addr in
+          let w =
+            ( Type_layout_util.addr_to_nativeint addr
+            , Mono_type.Subst.key_of_concrete_ty ty )
+          in
           if Hash_set.mem visited w
           then true
           else (
@@ -613,7 +624,10 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
         if Addr.is_non_pointer addr
         then true
         else (
-          let w = Type_layout_util.addr_to_nativeint addr in
+          let w =
+            ( Type_layout_util.addr_to_nativeint addr
+            , Mono_type.Subst.key_of_concrete_ty ty )
+          in
           if Hash_set.mem visited w
           then true
           else (
@@ -1406,8 +1420,8 @@ let lower_persistent_global
          memoisation in [t.dyn_nodes] across all persistent globals preserves
          cross-global mutable aliasing (shared ptrs, let-mut cells, arrays,
          closures) and cyclic graphs. --- *)
-      let with_dyn_node ~addr_word f : Fn_id.t Or_error.t =
-        match Hashtbl.find t.dyn_nodes addr_word with
+      let with_dyn_node ~node_key f : Fn_id.t Or_error.t =
+        match Hashtbl.find t.dyn_nodes node_key with
         | Some (_g_node, ensure_fn) -> Ok ensure_fn
         | None ->
           let node_idx = t.next_dyn_node_id in
@@ -1422,7 +1436,7 @@ let lower_persistent_global
               ~mutable_:true
           in
           let ensure_fn = Prog_ctx.reserve_fn_id prog in
-          Hashtbl.set t.dyn_nodes ~key:addr_word ~data:(g_node, ensure_fn);
+          Hashtbl.set t.dyn_nodes ~key:node_key ~data:(g_node, ensure_fn);
           let nb =
             Builder.create
               ~id:ensure_fn
@@ -1483,14 +1497,19 @@ let lower_persistent_global
           let%map sid = emit_static_ptr_val ~ty ~addr in
           Builder.emit_val b (Ptr Gc) (Static_addr sid))
         else (
-          let addr_word = Type_layout_util.addr_to_nativeint addr in
-          let%map ensure_fn = ensure_dyn_node ~ty ~addr ~addr_word in
+          (* By type too, as [static_visited]. *)
+          let node_key =
+            ( Type_layout_util.addr_to_nativeint addr
+            , Mono_type.Subst.key_of_concrete_ty
+                (Type_layout_util.expand_ty rt_types ty) )
+          in
+          let%map ensure_fn = ensure_dyn_node ~ty ~addr ~node_key in
           Builder.emit_val
             b
             (Ptr Gc)
             (Direct_call { callee = ensure_fn; args = [] }))
-      and ensure_dyn_node ~ty ~addr ~addr_word : Fn_id.t Or_error.t =
-        match Hashtbl.find t.dyn_nodes addr_word with
+      and ensure_dyn_node ~ty ~addr ~node_key : Fn_id.t Or_error.t =
+        match Hashtbl.find t.dyn_nodes node_key with
         | Some (_g_node, ensure_fn) -> Ok ensure_fn
         | None ->
           let ty = Type_layout_util.expand_ty rt_types ty in
@@ -1511,7 +1530,7 @@ let lower_persistent_global
                     ~for_quote:false
                     expr
                 in
-                with_dyn_node ~addr_word (fun nb ~node_slot ->
+                with_dyn_node ~node_key (fun nb ~node_slot ->
                   let tmpl_ptr =
                     Builder.emit_val nb (Ptr Gc) (Static_addr tmpl_sid)
                   in
@@ -1553,7 +1572,7 @@ let lower_persistent_global
              let sw = round_up_word sb / 8 in
              let pw = Layout.ptr_words elem_layout in
              let src_p = Layout_mem.block_ptrs elem_layout addr in
-             with_dyn_node ~addr_word (fun nb ~node_slot ->
+             with_dyn_node ~node_key (fun nb ~node_slot ->
                let hdr =
                  Builder.const_i64
                    nb
@@ -1591,7 +1610,7 @@ let lower_persistent_global
              let data_ptr = Array_mem.data_ptr addr in
              let scalar_stride = Layout.scalar_bytes elem_layout in
              let ptr_stride = Layout.ptr_words elem_layout in
-             with_dyn_node ~addr_word (fun nb ~node_slot ->
+             with_dyn_node ~node_key (fun nb ~node_slot ->
                let hdr_word =
                  Builder.const_i64
                    nb
@@ -1712,7 +1731,7 @@ let lower_persistent_global
              let sb = Layout.scalar_bytes desc.payload_layout in
              let sw = round_up_word sb / 8 in
              let pw = Layout.ptr_words desc.payload_layout in
-             with_dyn_node ~addr_word (fun nb ~node_slot ->
+             with_dyn_node ~node_key (fun nb ~node_slot ->
                let hdr =
                  Builder.const_i64
                    nb
@@ -1752,13 +1771,13 @@ let lower_persistent_global
                         Raw
                         dst_p_base
                         (place.ptr_index * 8))))
-           | TArrow _ -> ensure_dyn_arrow ~ty ~addr ~addr_word
+           | TArrow _ -> ensure_dyn_arrow ~ty ~addr ~node_key
            | other ->
              Or_error.error_s
                [%message
                  "Persistent_lift: cannot emit dynamic block for type"
                    ~ty:(Type.to_string_hum other : string)])
-      and ensure_dyn_arrow ~ty ~addr ~addr_word : Fn_id.t Or_error.t =
+      and ensure_dyn_arrow ~ty ~addr ~node_key : Fn_id.t Or_error.t =
         match Header.kind (Header.load addr) with
         | Handle ->
           (* Prim.Base_type.t and C_signature.Arg.t only permit immutable/static
@@ -1779,7 +1798,7 @@ let lower_persistent_global
             let sb = Layout.scalar_bytes fn.env_layout in
             let sw = round_up_word sb / 8 in
             let pw = Layout.ptr_words fn.env_layout in
-            with_dyn_node ~addr_word (fun nb ~node_slot ->
+            with_dyn_node ~node_key (fun nb ~node_slot ->
               let hdr =
                 Builder.const_i64
                   nb
@@ -1815,7 +1834,7 @@ let lower_persistent_global
               let sb = desc.payload_layout.scalar_bytes in
               let sw = sb / 8 in
               let pw = desc.payload_layout.ptr_words in
-              with_dyn_node ~addr_word (fun nb ~node_slot ->
+              with_dyn_node ~node_key (fun nb ~node_slot ->
                 let hdr =
                   Builder.const_i64
                     nb
@@ -1891,7 +1910,7 @@ let lower_persistent_global
               let sb = desc.payload_layout.scalar_bytes in
               let sw = sb / 8 in
               let pw = desc.payload_layout.ptr_words in
-              with_dyn_node ~addr_word (fun nb ~node_slot ->
+              with_dyn_node ~node_key (fun nb ~node_slot ->
                 let hdr =
                   Builder.const_i64
                     nb

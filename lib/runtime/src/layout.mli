@@ -68,6 +68,12 @@ val place : t -> Path.t -> Place.t
     can't make a pointer of an integer. *)
 val addressable : t -> Path.t -> bool
 
+(** The byte offset of [&] of the part at [path] from where a [t] is stored (its
+    scalars, then its pointers from the next word): its scalars' if it is
+    pointer-free, else its pointers'. [None] if not [addressable], but the whole
+    value ([[]]) always is. *)
+val address_offset : t -> Path.t -> int option
+
 (** Of an [Array], for indices known only at run time. *)
 module Element : sig
   type nonrec t =

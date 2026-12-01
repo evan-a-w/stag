@@ -215,7 +215,7 @@ let%expect_test "native differential parity: all tests/*.stag" =
        (core_sexp_conv.stag (Matched (10 1003)))
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
-       (list_literals.stag (Matched (4 86))) (places.stag (Matched (7 47))))))
+       (list_literals.stag (Matched (4 86))) (places.stag (Matched (16 155))))))
     |}]
 ;;
 
@@ -1082,6 +1082,43 @@ let persisted_test =
         \nboom:123\
         \n")
        (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent interior boxes at their block's \
+                 address"
+  =
+  let source =
+    {|
+type w = { s : string; t : string; f : int -> int }
+
+let persisted =
+  .~(
+    let k = 3 in
+    let bx = Box.make { s = "x"; t = "y"; f = fun i -> Int.add i k } in
+    let s = &bx.*.s in
+    let t = &bx.*.t in
+    .<
+      print_string s.*;
+      print_string t.*;
+      print_string bx.*.s;
+      print_string bx.*.t;
+      print_int (bx.*.f 1);
+      print_endline ""
+    >.)
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "xyxy4\n") (stderr ""))))
     |}]
 ;;
 

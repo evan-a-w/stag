@@ -29,6 +29,15 @@ val lower_set
   -> val_p:Vreg.t
   -> unit
 
+(** The address of a pointer-free element; the header's if it is zero-size. *)
+val lower_element_addr
+  :  Fn_ctx.t
+  -> elem_layout:Layout.t
+  -> arr_p:Vreg.t
+  -> idx_s:Vreg.t
+  -> dst_p:Vreg.t
+  -> unit
+
 val lower_make
   :  Fn_ctx.t
   -> placement:Compiled.Placement.t

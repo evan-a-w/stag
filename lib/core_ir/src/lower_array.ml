@@ -212,7 +212,8 @@ let lower_length (ctx : Fn_ctx.t) ~arr_p ~dst_s =
   Builder.store b ~ptr:dst_s ~offset:0 ~value:len I64
 ;;
 
-let lower_get (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~idx_s ~dst_s ~dst_p =
+(* The array's header and the index, raising unless it is in bounds. *)
+let checked_index (ctx : Fn_ctx.t) ~arr_p ~idx_s =
   let b = ctx.b in
   let hdr = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
   let hdr_raw = Builder.as_raw b hdr in
@@ -236,48 +237,55 @@ let lower_get (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~idx_s ~dst_s ~dst_p =
     ~exn_id:invalid_arg_exn_id
     ~msg:"index out of bounds";
   Builder.switch_to b ok_bb;
-  let cap = Builder.load b ~ptr:hdr_raw ~offset:8 I64 in
-  let buf = Builder.load b ~ptr:hdr_raw ~offset:16 (Ptr Gc) in
-  let buf_raw = Builder.as_raw b buf in
-  let elem_s, elem_p = emit_elem_addrs ctx ~elem_layout ~cap ~buf_raw ~idx in
-  Builder.copy_layout b elem_layout ~src_s:elem_s ~src_p:elem_p ~dst_s ~dst_p
+  hdr, hdr_raw, idx
 ;;
 
-let lower_set (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~idx_s ~val_s ~val_p =
+let elem_addrs (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~idx_s =
   let b = ctx.b in
-  let hdr = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
-  let hdr_raw = Builder.as_raw b hdr in
-  let len = Builder.load b ~ptr:hdr_raw ~offset:0 I64 in
-  let idx = Builder.load b ~ptr:idx_s ~offset:0 I64 in
-  let in_bounds = Builder.icmp b Ult idx len in
-  let ok_bb, _ = Builder.new_block b () in
-  let oob_bb, _ = Builder.new_block b () in
-  Builder.terminate
-    b
-    (Branch
-       { cond = in_bounds
-       ; then_ = ok_bb
-       ; then_args = []
-       ; else_ = oob_bb
-       ; else_args = []
-       });
-  Builder.switch_to b oob_bb;
-  Fn_ctx.raise_exn_string
-    ctx
-    ~exn_id:invalid_arg_exn_id
-    ~msg:"index out of bounds";
-  Builder.switch_to b ok_bb;
+  let _, hdr_raw, idx = checked_index ctx ~arr_p ~idx_s in
   let cap = Builder.load b ~ptr:hdr_raw ~offset:8 I64 in
   let buf = Builder.load b ~ptr:hdr_raw ~offset:16 (Ptr Gc) in
   let buf_raw = Builder.as_raw b buf in
-  let elem_s, elem_p = emit_elem_addrs ctx ~elem_layout ~cap ~buf_raw ~idx in
+  emit_elem_addrs ctx ~elem_layout ~cap ~buf_raw ~idx
+;;
+
+let lower_get ctx ~elem_layout ~arr_p ~idx_s ~dst_s ~dst_p =
+  let elem_s, elem_p = elem_addrs ctx ~elem_layout ~arr_p ~idx_s in
   Builder.copy_layout
-    b
+    ctx.b
+    elem_layout
+    ~src_s:elem_s
+    ~src_p:elem_p
+    ~dst_s
+    ~dst_p
+;;
+
+let lower_set ctx ~elem_layout ~arr_p ~idx_s ~val_s ~val_p =
+  let elem_s, elem_p = elem_addrs ctx ~elem_layout ~arr_p ~idx_s in
+  Builder.copy_layout
+    ctx.b
     elem_layout
     ~src_s:val_s
     ~src_p:val_p
     ~dst_s:elem_s
     ~dst_p:elem_p
+;;
+
+let lower_element_addr (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~idx_s ~dst_p =
+  let b = ctx.b in
+  let hdr, hdr_raw, idx = checked_index ctx ~arr_p ~idx_s in
+  let addr =
+    match Layout.scalar_bytes elem_layout with
+    | 0 -> hdr
+    | stride ->
+      let buf = Builder.load b ~ptr:hdr_raw ~offset:16 (Ptr Gc) in
+      Builder.ptr_add
+        b
+        Gc
+        buf
+        (Builder.binop b I64 Mul idx (Builder.const_int b stride))
+  in
+  Builder.store b ~ptr:dst_p ~offset:0 ~value:addr (Ptr Gc)
 ;;
 
 let lower_make

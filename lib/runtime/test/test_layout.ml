@@ -34,12 +34,15 @@ let%expect_test "point, meta, node: scalars before pointers, nested split" =
     ; [ Field 2 ]
     ; [ Field 2; Field 0 ]
     ; [ Field 3 ]
+    ; []
     ]
     ~f:(fun path ->
       printf
-        "%s addressable: %b\n"
+        "%s addressable: %b, address offset: %s\n"
         (path_to_string path)
-        (Layout.addressable (layout node) path));
+        (Layout.addressable (layout node) path)
+        (Sexp.to_string
+           ([%sexp_of: int option] (Layout.address_offset (layout node) path))));
   [%expect
     {|
     scalar 32 (align 8), 2 ptrs, niche ptr #0 from 0 (4096)
@@ -49,10 +52,11 @@ let%expect_test "point, meta, node: scalars before pointers, nested split" =
       .2.0  I64 @24
       .2.1  ptr #0
       .3    ptr #1
-    .1 addressable: true
-    .2 addressable: false
-    .2.0 addressable: true
-    .3 addressable: true
+    .1 addressable: true, address offset: (8)
+    .2 addressable: false, address offset: ()
+    .2.0 addressable: true, address offset: (24)
+    .3 addressable: true, address offset: (40)
+    . addressable: false, address offset: (0)
     |}]
 ;;
 

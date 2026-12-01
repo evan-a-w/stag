@@ -1383,6 +1383,26 @@ let rec eval_expr
             ~dst_p)
     then raise_prim_exn t ~loc (Invalid_argument "index out of bounds");
     Done
+  | Element_addr { arr; arr_slot; idx; idx_slot; elem_layout; loc } ->
+    eval_into_slot t frame arr arr_slot;
+    eval_into_slot t frame idx idx_slot;
+    let i = Memory.load_64 (slot_s frame.frame_s idx_slot) in
+    let addr =
+      Array_mem.element_addr
+        ~elem_layout
+        ~arr_p:(slot_p frame.frame_p arr_slot)
+        ~idx:i
+    in
+    if Addr.is_null addr
+    then raise_prim_exn t ~loc (Invalid_argument "index out of bounds");
+    Memory.store_addr dst_p addr;
+    Done
+  | Interior { base; base_slot; offset } ->
+    eval_into_slot t frame base base_slot;
+    Memory.store_addr
+      dst_p
+      (Addr.add (Memory.load_addr (slot_p frame.frame_p base_slot)) offset);
+    Done
   | Array_index_set
       { arr; arr_slot; idx; idx_slot; value; value_slot; elem_layout; loc } ->
     eval_into_slot t frame arr arr_slot;
@@ -1527,7 +1547,7 @@ let rec eval_expr
     let blk = Memory.load_addr (slot_p frame.frame_p ptr_slot) in
     Layout_mem.copy_from_block content_layout ~src:blk ~dst_s ~dst_p;
     Done
-  | Store { ptr; ptr_slot; place; value; value_slot } ->
+  | Store { ptr; ptr_slot; root_layout; place; value; value_slot } ->
     eval_into_slot t frame ptr ptr_slot;
     eval_into_slot t frame value value_slot;
     let blk = Memory.load_addr (slot_p frame.frame_p ptr_slot) in
@@ -1535,9 +1555,7 @@ let rec eval_expr
     let target_p =
       if Layout.ptr_words place.layout > 0
       then (
-        let ptr_base =
-          Addr.add blk (Header.scalar_words (Header.load blk) * 8)
-        in
+        let ptr_base = Layout_mem.block_ptrs root_layout blk in
         Addr.add ptr_base (place.ptr_index * 8))
       else Addr.null ()
     in
