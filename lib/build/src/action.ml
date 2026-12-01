@@ -95,6 +95,81 @@ let prelude_loader project =
         loaded)
 ;;
 
+(* The correction of [source] is [corrections_dir/source.corrected], beside the
+   digest of the version of [source] it corrects. *)
+module Correction = struct
+  let path source = corrections_dir ^/ source ^ ".corrected"
+  let digest_path source = corrections_dir ^/ source ^ ".digest"
+  let digest contents = Md5.to_hex (Md5.digest_string contents)
+
+  let source_of_path path =
+    let%bind.Option path =
+      String.chop_prefix path ~prefix:(corrections_dir ^ "/")
+    in
+    String.chop_suffix path ~suffix:".corrected"
+  ;;
+
+  let rec remove_empty_dirs ~root dir =
+    if String.is_prefix dir ~prefix:(corrections_dir ^ "/")
+    then (
+      match Sys_unix.readdir (root ^/ dir) with
+      | [||] ->
+        Core_unix.rmdir (root ^/ dir);
+        remove_empty_dirs ~root (Filename.dirname dir)
+      | _ | (exception _) -> ())
+  ;;
+
+  let remove ~root source =
+    Fs.try_ ~path:(path source) (fun () ->
+      List.iter
+        [ path source; digest_path source ]
+        ~f:(fun path ->
+          if Sys_unix.file_exists_exn (root ^/ path)
+          then Sys_unix.remove (root ^/ path));
+      remove_empty_dirs ~root (Filename.dirname (path source)))
+  ;;
+
+  let write ~root ({ path = source; contents } : Source_file.t) ~corrected =
+    Fs.try_ ~path:(path source) (fun () ->
+      Core_unix.mkdir_p (root ^/ Filename.dirname (path source));
+      Out_channel.write_all (root ^/ path source) ~data:corrected;
+      Out_channel.write_all
+        (root ^/ digest_path source)
+        ~data:(digest contents ^ "\n"))
+  ;;
+
+  (* Whether [contents] is the version of [source] the correction corrects. *)
+  let corrects ~root source ~contents =
+    match In_channel.read_all (root ^/ digest_path source) with
+    | recorded -> String.equal (String.strip recorded) (digest contents)
+    | exception _ -> false
+  ;;
+end
+
+(* Writes the correction of each interface of [target] with a stale
+   [[%%generated]] block, printing its diff, and removes those of the others. *)
+let correct_interfaces project (target : Project.Target.t) corrections =
+  let root = Project.root project in
+  List.filter target.files ~f:(fun file -> Source_file.is_interface file.path)
+  |> List.map ~f:(fun (file : Source_file.t) ->
+    match
+      List.find corrections ~f:(fun (correction : Interface_file.Correction.t) ->
+        String.equal correction.file.path file.path)
+    with
+    | None -> Correction.remove ~root file.path
+    | Some { corrected; _ } ->
+      Option.iter
+        (Text_diff.unified
+           ~old_name:file.path
+           ~new_name:(Correction.path file.path)
+           ~old:file.contents
+           ~new_:corrected)
+        ~f:print_string;
+      Correction.write ~root file ~corrected)
+  |> Result.combine_errors_unit
+  |> Result.iter_error ~f:(report project)
+;;
+
 (* The program of a target, checked once, reporting its errors once, and its
    stale expansions as warnings unless [stale_are_errors]. A target is not
    checked if a library it depends on fails. Output at compile time is
@@ -126,6 +201,10 @@ let checker ?(stale_are_errors = false) ?load_prelude ~limits project =
             (* The prelude's, which [load_prelude] reported. *)
             None
           | Ok ((_ : Pipeline_config.Loaded_prelude.t), checked) ->
+            let checked, corrections =
+              Pipeline.Checked.with_interfaces checked ~files:target.files
+            in
+            correct_interfaces project target corrections;
             let files = files target in
             let warnings =
               List.filter
@@ -186,64 +265,15 @@ let exec ~limits project name =
          (Stanza.Kind.to_string_with_article kind))
 ;;
 
-(* The correction of [source] is [corrections_dir/source.corrected], beside the
-   digest of the version of [source] it corrects. *)
-module Correction = struct
-  let path source = corrections_dir ^/ source ^ ".corrected"
-  let digest_path source = corrections_dir ^/ source ^ ".digest"
-  let digest contents = Md5.to_hex (Md5.digest_string contents)
-
-  let source_of_path path =
-    let%bind.Option path =
-      String.chop_prefix path ~prefix:(corrections_dir ^ "/")
-    in
-    String.chop_suffix path ~suffix:".corrected"
-  ;;
-
-  let rec remove_empty_dirs ~root dir =
-    if String.is_prefix dir ~prefix:(corrections_dir ^ "/")
-    then (
-      match Sys_unix.readdir (root ^/ dir) with
-      | [||] ->
-        Core_unix.rmdir (root ^/ dir);
-        remove_empty_dirs ~root (Filename.dirname dir)
-      | _ | (exception _) -> ())
-  ;;
-
-  let remove ~root source =
-    Fs.try_ ~path:(path source) (fun () ->
-      List.iter
-        [ path source; digest_path source ]
-        ~f:(fun path ->
-          if Sys_unix.file_exists_exn (root ^/ path)
-          then Sys_unix.remove (root ^/ path));
-      remove_empty_dirs ~root (Filename.dirname (path source)))
-  ;;
-
-  let write ~root ({ path = source; contents } : Source_file.t) ~corrected =
-    Fs.try_ ~path:(path source) (fun () ->
-      Core_unix.mkdir_p (root ^/ Filename.dirname (path source));
-      Out_channel.write_all (root ^/ path source) ~data:corrected;
-      Out_channel.write_all
-        (root ^/ digest_path source)
-        ~data:(digest contents ^ "\n"))
-  ;;
-
-  (* Whether [contents] is the version of [source] the correction corrects. *)
-  let corrects ~root source ~contents =
-    match In_channel.read_all (root ^/ digest_path source) with
-    | recorded -> String.equal (String.strip recorded) (digest contents)
-    | exception _ -> false
-  ;;
-end
-
 let compiled_dir = corrections_dir ^/ "compiled"
 
 let test_target project ~mode ~limits ~check (target : Project.Target.t) =
   let root = Project.root project in
   match check target with
   | None ->
-    List.map target.files ~f:(fun file -> Correction.remove ~root file.path)
+    List.filter target.files ~f:(fun file ->
+      not (Source_file.is_interface file.path))
+    |> List.map ~f:(fun file -> Correction.remove ~root file.path)
     |> Result.combine_errors_unit
     |> Result.iter_error ~f:(report project);
     false
@@ -268,7 +298,9 @@ let test_target project ~mode ~limits ~check (target : Project.Target.t) =
                  ~new_:corrected)
               ~f:print_string;
             Correction.write ~root file ~corrected)
-        ~files:target.files
+        ~files:
+          (List.filter target.files ~f:(fun file ->
+             not (Source_file.is_interface file.path)))
         driver
     in
     Test_and_correct.Outcome.print_summary

@@ -18,8 +18,9 @@ module Checked : sig
   val to_result : t -> (Driver.t, Diagnostic.t list) Result.t
 
   (** With the [[%%generated]] blocks of the interfaces among [files] checked
-      ([Interface_file.corrections]): each stale one an error, and the errors
-      within it dropped, as they follow from it. *)
+      ([Interface_file.corrections]), unless there are errors outside
+      interfaces: each stale one an error, and the errors within it dropped,
+      as they follow from it. *)
   val with_interfaces
     :  t
     -> files:Source_file.t list

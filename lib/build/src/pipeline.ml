@@ -16,9 +16,15 @@ module Checked = struct
   ;;
 
   let with_interfaces t ~files =
+    let implementation_failed =
+      List.exists t.diagnostics ~f:(fun (d : Diagnostic.t) ->
+        Loc.is_none d.loc || not (Source_file.is_interface (Loc.file_name d.loc)))
+    in
     let corrections =
-      Option.value_map t.checked ~default:[] ~f:(fun checked ->
-        Interface_file.corrections ~files checked)
+      match t.checked with
+      | Some checked when not implementation_failed ->
+        Interface_file.corrections ~files checked
+      | Some _ | None -> []
     in
     let stale = List.concat_map corrections ~f:(fun c -> c.stale) in
     let within (loc : Loc.t) =

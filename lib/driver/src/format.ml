@@ -1,8 +1,11 @@
 open! Import
 
 let file ({ path; contents } : Source_file.t) =
-  Formatter.format ~file:path contents
-  |> Result.map_error ~f:Diagnostic.of_parse_error
+  if Source_file.is_interface path
+  then Ok contents
+  else
+    Formatter.format ~file:path contents
+    |> Result.map_error ~f:Diagnostic.of_parse_error
 ;;
 
 module Mode = struct
