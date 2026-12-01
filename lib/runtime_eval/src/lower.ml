@@ -760,6 +760,7 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
   | Raw_ptr_le
   | Raw_ptr_add
   | Raw_ptr_sub
+  | Offset_compose
   | Raw_ptr_load_u8
   | Raw_ptr_store_u8
   | Raw_ptr_load_u16
