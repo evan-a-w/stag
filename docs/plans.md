@@ -546,6 +546,18 @@ remains:
   - The embedding, symbol export, toplevel identity (lazy `init_fn`s) and
     captures of engine B carry over.
 
+## Future options
+
+- Go-style mixed layout: lay fields out in declaration order, scalars and
+  pointers interleaved, with a per-type pointer bitmap (and a `ptrdata`-like
+  bound) for the GC instead of separate scalar and pointer parts. Every place
+  would have one address, so `&` would work on any field and `mut`
+  parameters and fat pointers would mostly be unnecessary. The costs are
+  bitmap-driven scanning, bitmaps that `transmute` and copies must respect,
+  and reworking `Layout`, the GC and every backend.
+- Fat (two-base) pointers to values that mix scalars and pointers, as a
+  lighter alternative to the above.
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).
