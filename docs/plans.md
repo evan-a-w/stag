@@ -2,8 +2,11 @@
 
 Design notes for features not started yet. Sections 1 to 3 should land in
 order (places and offsets, modules, then coroutines), each building on
-the ones before it. Section 4 (running generated code at run time) is
-independent of them. Names marked *(tentative)* are open.
+the ones before it, with the Go-style mixed layout (under future options)
+queued between modules step 3 and step 4: step 4's unsized values and
+hidden offset words, and coroutines' frames and `resume`, would otherwise
+be built on the two-base model and then redone. Section 4 (running
+generated code at run time) is independent of them. Names marked *(tentative)* are open.
 
 ## 1. Places and offsets
 
@@ -356,7 +359,8 @@ let module C = (val b) in resume (mut C.co) x
    the escape check, and the monomorphic-values rule. Treewalk,
    Runtime_eval, Core IR and LLVM, with differential tests.
 4. `unsized`, unsized values in packages with hidden offset words, and
-   `mut` access to them. Needs section 1's place parameters.
+   `mut` access to them. Needs section 1's place parameters. After the
+   mixed layout, which replaces the hidden offset words (redesign then).
 5. `DYN_CO`, after section 3.
 
 Doesn't replace: section 1 (a prerequisite), `Unsafe.transmute`
@@ -553,9 +557,12 @@ remains:
 Lay fields out in declaration order, scalars and pointers interleaved, with a
 per-type pointer bitmap (and a `ptrdata`-like bound: where the last pointer
 ends) for the GC, instead of a scalar part and a contiguous run of pointer
-slots from two bases. Every place then has one address. Best done as its own
-section once modules and coroutines settle, as both currently build on the
-two-base model (`mut`, hidden offset words, frame layout).
+slots from two bases. Every place then has one address. Queued after modules
+step 3 and before modules step 4 and coroutines, which it simplifies: a
+coroutine frame is one block, so `resume` can take a plain `ptr`,
+coroutines can sit inline in structs with `&` to them, and packages need no
+hidden offset words. Section 1's two-base `mut` lands first and is
+simplified afterwards.
 
 Changes:
 
