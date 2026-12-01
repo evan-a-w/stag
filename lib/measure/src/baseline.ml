@@ -3,10 +3,17 @@ open! Import
 module Mode = struct
   type t =
     | Interpreted
-    | Compiled
+    | Compiled of
+        { runtime : string
+        ; opt_level : int
+        }
   [@@deriving sexp, equal]
 
-  let to_string t = String.lowercase (Sexp.to_string (sexp_of_t t))
+  let to_string = function
+    | Interpreted -> "interpreted"
+    | Compiled { runtime; opt_level } ->
+      sprintf "compiled (-runtime %s -O %d)" runtime opt_level
+  ;;
 end
 
 module Serialized = struct

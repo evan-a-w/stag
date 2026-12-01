@@ -93,18 +93,24 @@ The other runtime and optimisation levels.
   $ bench fib.stag -compiled -runtime stag -O 0 -samples 3 -no-alloc -filter fib/1 | head -1
   fib/1
 
-Baselines record whether they were compiled: comparing or saving across modes
-is an error.
+Baselines record whether they were compiled, and with which -runtime and -O:
+comparing or saving across them is an error.
 
   $ bench fib.stag -compiled -samples 3 -no-alloc -filter fib/1 -save-baseline c > /dev/null
   $ bench fib.stag -samples 3 -no-alloc -filter fib/1 -baseline c
-  Error: the baseline c is of compiled benchmarks, not interpreted ones
+  Error: the baseline c is of compiled (-runtime c -O 2) benchmarks, not interpreted ones
   [1]
   $ bench fib.stag -samples 3 -no-alloc -filter fib/1 -save-baseline c
-  Error: the baseline c is of compiled benchmarks, not interpreted ones
+  Error: the baseline c is of compiled (-runtime c -O 2) benchmarks, not interpreted ones
   [1]
   $ bench fib.stag -compiled -samples 3 -no-alloc -filter fib/1 -baseline c | grep change
     change:    [+0.000% +0.000% +0.000%] (95% CI) No change in performance detected.
+  $ bench fib.stag -compiled -O 1 -samples 3 -no-alloc -filter fib/1 -baseline c
+  Error: the baseline c is of compiled (-runtime c -O 2) benchmarks, not compiled (-runtime c -O 1) ones
+  [1]
+  $ bench fib.stag -compiled -runtime stag -samples 3 -no-alloc -filter fib/1 -save-baseline c
+  Error: the baseline c is of compiled (-runtime c -O 2) benchmarks, not compiled (-runtime stag -O 2) ones
+  [1]
 
 -runtime and -O need -compiled, which -phases excludes.
 

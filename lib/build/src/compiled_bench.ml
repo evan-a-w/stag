@@ -292,7 +292,7 @@ let readme ~cache_dir =
     "With -compiled, the benchmarks run in a native binary, built (see \
      -runtime and -O) and cached in %s/, which times them and counts what they \
      allocate on the stag runtime's heap and data stack. Its baselines can \
-     only be compared with other compiled runs. A parameterised benchmark's \
-     labels are the source text of its arguments."
+     only be compared with compiled runs of the same -runtime and -O. A \
+     parameterised benchmark's labels are the source text of its arguments."
     cache_dir
 ;;

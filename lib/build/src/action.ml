@@ -382,9 +382,10 @@ let bench ?compiled ~limits project options ~filters ~phases =
         ( Bench_command.run
             ~filters
             ~mode:
-              (if Option.is_some compiled
-               then Measure.Baseline.Mode.Compiled
-               else Interpreted)
+              (Option.value_map
+                 compiled
+                 ~default:Measure.Baseline.Mode.Interpreted
+                 ~f:Compiled_binary.Options.baseline_mode)
             options
             ~baseline_dir:(Project.root project ^/ bench_dir)
             ~report:(fun diagnostic -> report project [ diagnostic ])

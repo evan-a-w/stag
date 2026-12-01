@@ -540,18 +540,18 @@ let bench_command ~fake_clock =
            ( or_exit (Bench_runner.benches driver)
            , Measure.Baseline.Mode.Interpreted
            , Fn.id )
-         | false, Some compiled ->
+         | false, Some compiled_options ->
            let compiled =
              or_exit
                (Compiled_bench.create
-                  compiled
+                  compiled_options
                   ~cache_dir:compiled_dir
                   ~fake_clock:options.fake_clock
                   ~source:(Compiled_bench.read_source ~root:".")
                   driver)
            in
            ( Compiled_bench.benches compiled
-           , Measure.Baseline.Mode.Compiled
+           , Compiled_binary.Options.baseline_mode compiled_options
            , fun () -> Compiled_bench.close compiled )
        in
        let ok =

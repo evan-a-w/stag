@@ -4,10 +4,13 @@ open! Import
 module Mode : sig
   type t =
     | Interpreted
-    | Compiled
+    | Compiled of
+        { runtime : string
+        ; opt_level : int
+        }
   [@@deriving sexp, equal]
 
-  (** [interpreted] or [compiled]. *)
+  (** [interpreted], or [compiled] with its options. *)
   val to_string : t -> string
 end
 

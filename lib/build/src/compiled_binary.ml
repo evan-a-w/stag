@@ -30,6 +30,16 @@ module Options = struct
 
   let default = { runtime = C; opt_level = O2 }
 
+  let baseline_mode { runtime; opt_level } : Measure.Baseline.Mode.t =
+    Compiled
+      { runtime =
+          (match runtime with
+           | C -> "c"
+           | Stag -> "stag")
+      ; opt_level = Llvm.Opt_level.to_int opt_level
+      }
+  ;;
+
   let param =
     let%map_open.Command runtime =
       flag
