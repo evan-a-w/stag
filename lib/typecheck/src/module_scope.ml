@@ -1007,8 +1007,9 @@ let sealed_views ?(through = []) t (module_ : module_) name =
   |> List.filter_map ~f:(fun sealed ->
     let items = Option.value (sealed_items (at_end sealed)) ~default:[] in
     let describing =
-      List.filter (levels ~sealed ~path:sealed.path sealed items) ~f:(fun level ->
-        phys_equal level.described described)
+      List.filter
+        (levels ~sealed ~path:sealed.path sealed items)
+        ~f:(fun level -> phys_equal level.described described)
     in
     if List.exists describing ~f:(fun level -> Option.is_none level.items)
     then None
@@ -1019,7 +1020,7 @@ let sealed_views ?(through = []) t (module_ : module_) name =
            | [] -> sealed.path)
         , List.filter_map describing ~f:(fun level ->
             Option.map level.items ~f:(fun items ->
-              { Seal.module_ = at_end level.scope; items; name }))))
+              { Seal.module_ = at_end level.scope; items; name })) ))
 ;;
 
 let seal_views ?through t module_ name =
@@ -1075,15 +1076,19 @@ let hides_seals seals kind =
 ;;
 
 (* Whether a seal of [views] hides the member they are of, of [kind]. *)
-let hides views kind = List.exists views ~f:(fun seals -> hides_seals seals kind)
+let hides views kind =
+  List.exists views ~f:(fun seals -> hides_seals seals kind)
+;;
 
 let sealed_hiding ?through t name namespace =
   let path, name = split_name name in
   match module_at t path with
   | None -> None
   | Some module_ ->
-    List.find_map (sealed_views ?through t module_ name) ~f:(fun (sig_, seals) ->
-      Option.some_if (hides_seals seals (Member namespace)) (join sig_))
+    List.find_map
+      (sealed_views ?through t module_ name)
+      ~f:(fun (sig_, seals) ->
+        Option.some_if (hides_seals seals (Member namespace)) (join sig_))
 ;;
 
 let hiding_seal t name namespace = sealed_hiding t name namespace
@@ -2223,8 +2228,8 @@ end
 
 let not_in_scope path = Typecheck_error.Kind.Not_in_scope path
 
-(* The seals crossed to reach [name] along the path [crossed] records,
-   outermost first. *)
+(* The seals crossed to reach [name] along the path [crossed] records, outermost
+   first. *)
 let path_seals t name ~(crossed : Crossed.t) =
   let module_path, member = split_name name in
   match module_at t module_path with

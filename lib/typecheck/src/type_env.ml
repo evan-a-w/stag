@@ -1196,13 +1196,14 @@ and elaborate_con
         | None ->
           if List.exists instances ~f:(fun expansion -> not expansion.expanded)
           then error ~loc (Non_regular_recursive_alias decl.name)
-          else (
-            let decl, body =
-              match seen_decl decl ~viewpoint with
-              | { decl = { kind = Alias body; _ }; _ } as seen -> seen, body
-              | _ -> decl, body
-            in
-            viewed t ~viewpoint (fun () -> expand t decl ~args ~expansions body))
+          else
+            (let decl, body =
+               match seen_decl decl ~viewpoint with
+               | { decl = { kind = Alias body; _ }; _ } as seen -> seen, body
+               | _ -> decl, body
+             in
+             viewed t ~viewpoint (fun () ->
+               expand t decl ~args ~expansions body))
             |> Result.map ~f:(fun (target, _) ->
               Fresh.abbreviation t.fresh { name = decl.name; args } ~target)
             |> Result.map_error ~f:(fun (error : Typecheck_error.t) ->

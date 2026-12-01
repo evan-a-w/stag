@@ -107,7 +107,8 @@ end
 module N = M
 let c = N.hidden
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Hidden_by_signature (error (Not_in_scope N.hidden)) (module_ M)) @
      t.stag:8:8-16)
     |}];
@@ -265,7 +266,8 @@ module M = struct type t = int let hidden = 2 end
 module N : sig type t end = M
 let y = N.hidden
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Hidden_by_signature (error (Not_in_scope N.hidden)) (module_ N)) @
      t.stag:4:8-16)
     |}];

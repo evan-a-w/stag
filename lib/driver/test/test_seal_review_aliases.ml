@@ -415,7 +415,8 @@ end
 |}
   in
   check m;
-  [%expect {|
+  [%expect
+    {|
     module O2 : sig
       module P : sig
         type q
@@ -431,8 +432,10 @@ end
 let forge (n : int) : O2.pq = n
 let forge_r (n : int) = O2.A n
 let forge_s (n : int) : O2.s = { f = n }
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     ((Unification_error
       (Type_mismatch (TCon O2.P.q ()) (TCon int ())
        (Base_types_not_equal O2.P.q int)))
@@ -452,8 +455,10 @@ let forge_s (n : int) : O2.s = { f = n }
 let same (x : O2.pq) : O2.P.q = x
 let unwrap (r : O2.r) : O2.P.q = match r with O2.A x -> x
 let field (s : O2.s) : O2.pq = s.f
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     module O2 : sig
       module P : sig
         type q
@@ -465,5 +470,92 @@ let field (s : O2.s) : O2.pq = s.f
     val same : O2.pq -> O2.P.q
     val unwrap : O2.r -> O2.P.q
     val field : O2.s -> O2.pq
+    |}]
+;;
+
+let%expect_test "a sealed alias implementing a signature's module" =
+  let m =
+    {|
+module A : sig
+  module N : sig
+    type t
+    val x : t
+    exception E of t
+  end
+end = struct
+  module M = struct
+    type t = int
+    let x = 1
+    exception E of t
+  end
+  module N : sig
+    type t
+    val x : t
+    exception E of t
+  end = M
+end
+|}
+  in
+  check
+    (m
+     ^ {|
+let y = A.N.x
+let z : A.N.t = A.N.x
+let f (_ : unit) = raise (A.N.E A.N.x)
+|}
+    );
+  [%expect
+    {|
+    module A : sig
+      module N : sig
+        type t
+        val x : t
+        exception E of t
+      end
+    end
+    val y : A.N.t
+    val z : A.N.t
+    val f : unit -> 'a
+    |}];
+  check
+    (m
+     ^ {|
+let forge (n : int) : A.N.t = n
+let raise_int (_ : unit) = raise (A.N.E 1)
+|}
+    );
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon A.N.t ()) (TCon int ())
+       (Base_types_not_equal A.N.t int)))
+     @ t.stag:21:30-31)
+    ((Unification_error
+      (Type_mismatch (TCon A.N.t ()) (TCon int ())
+       (Base_types_not_equal A.N.t int)))
+     @ t.stag:22:40-41)
+    |}];
+  check
+    {|
+module A : sig
+  module N : sig
+    type t = int
+    val x : t
+  end
+end = struct
+  module M = struct
+    type t = int
+    let x = 1
+  end
+  module N : sig
+    type t
+    val x : t
+  end = M
+end
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch (name t) (defined_at t.stag:13:4-10)) @
+     t.stag:4:4-16)
     |}]
 ;;

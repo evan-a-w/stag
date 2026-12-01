@@ -3860,18 +3860,19 @@ let rec match_items
   List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
     match item.txt with
     | Val { name = item_name; mut_; ty } ->
-      let canonical = Module_scope.canonical_name target item_name.txt in
+      let path = Module_scope.member_path target_path item_name.txt in
+      (* Through a sealed alias, its canonical name is its target's. *)
+      let canonical, seals =
+        match Module_scope.find_value viewpoint path ~loc:item.loc with
+        | Ok (Toplevel { name; seals }) -> name, seals
+        | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ ->
+          Module_scope.canonical_name target item_name.txt, []
+      in
       (match
          ( Seen.value view item_name.txt
-         , Program_env.find_toplevel program canonical
-         , Module_scope.member_path target_path item_name.txt )
+         , Program_env.find_toplevel program canonical )
        with
-       | Some (_, (), defined_at), Some toplevel, path ->
-         let seals =
-           match Module_scope.find_value viewpoint path ~loc:item.loc with
-           | Ok (Toplevel { seals; _ }) -> seals
-           | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> []
-         in
+       | Some (_, (), defined_at), Some toplevel ->
          let mutable_ =
            Program_env.is_mutable program toplevel.ident
            && List.for_all seals ~f:(fun seal ->
@@ -3958,9 +3959,14 @@ let rec match_items
            program
            ~viewpoint
            ~path:(Module_scope.member_path target_path module_name.txt)
-           (match Module_scope.resolve_alias target module_name.txt with
-            | Ok (Some sub) -> sub
-            | Ok None | Error _ -> Module_scope.enter target module_name.txt)
+           (let sub = Module_scope.enter target module_name.txt in
+            (* A sealed alias has its own types: its signature's. *)
+            match
+              ( Module_scope.sealed_items sub
+              , Module_scope.resolve_alias target module_name.txt )
+            with
+            | None, Ok (Some target) -> target
+            | Some _, _ | None, (Ok None | Error _) -> sub)
            ~items)
     | Module_type (mty_name, mty) ->
       (match Seen.module_type view mty_name.txt with
