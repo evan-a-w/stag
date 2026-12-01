@@ -124,6 +124,8 @@ module Make (B : Builder) = struct
     | Atoms atoms -> con "Stag.Mode_expr.Atoms" [ list mode_atom atoms ]
     | Var_at (locality, var) ->
       con "Stag.Mode_expr.Var_at" [ mode_atom locality; B.string var ]
+    | Meet_vars (a, b) ->
+      con "Stag.Mode_expr.Meet_vars" [ B.string a; B.string b ]
   ;;
 
   let mode_axis (axis : Mode_expr.Axis.t) =

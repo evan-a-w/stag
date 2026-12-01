@@ -336,7 +336,12 @@ let annotate ?(exact = false) ctx mode (annot : Syntax.Mode_expr.t option) ~var 
     | Atoms atoms ->
       (match Mode_atoms.invalid atoms with
        | Some why -> ctx.report (Typecheck_error.create ~loc (Invalid_mode why))
-       | None -> List.iter atoms ~f:fix_atom))
+       | None -> List.iter atoms ~f:fix_atom)
+    | Meet_vars _ ->
+      ctx.report
+        (Typecheck_error.create
+           ~loc
+           (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument)))
 ;;
 
 let annotated ctx annot ~var =
@@ -596,7 +601,8 @@ module Binding = struct
             | Global | Regional | Local -> Some (T Locality)
             | Static | Gc | External -> Some (T Provenance)
             | Writable | Read_only -> Some (T Access))
-        | Var _ | Var_at _ -> [ T Stage; T Locality; T Provenance; T Access ]
+        | Var _ | Var_at _ | Meet_vars _ ->
+          [ T Stage; T Locality; T Provenance; T Access ]
       in
       List.iter Mode.Axis.Any.all ~f:(fun (T axis as any) ->
         if not (List.mem named any ~equal:Mode.Axis.Any.equal)

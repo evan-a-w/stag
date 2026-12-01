@@ -60,6 +60,7 @@ type desc =
   | Var of string
   | Atoms of Atom.t list
   | Var_at of Atom.t * string
+  | Meet_vars of string * string
 [@@deriving sexp_of, compare, equal]
 
 type t = desc Located.t [@@deriving sexp_of, compare, equal]
@@ -75,6 +76,12 @@ let to_string (t : t) =
   | Atoms atoms -> String.concat ~sep:" " (List.map atoms ~f:Atom.to_string)
   | Var_at (locality, name) ->
     Atom.to_string locality ^ " " ^ var_to_string name
+  | Meet_vars (a, b) ->
+    sprintf "meet(%s, %s)" (var_to_string a) (var_to_string b)
+;;
+
+let meet_vars_not_mode_argument =
+  "`meet('m, 'n)` is only a mode argument, as in `ptr[t @@ meet('m, 'n)]`"
 ;;
 
 let var_at_in_constraint =
@@ -155,7 +162,8 @@ module Term = struct
               | `Right -> "right"))
     in
     match t with
-    | Mode { txt = Var_at _; _ } | Axis (_, { txt = Var_at _; _ }) ->
+    | Mode { txt = Var_at _ | Meet_vars _; _ }
+    | Axis (_, { txt = Var_at _ | Meet_vars _; _ }) ->
       Error var_at_in_constraint
     | Mode { txt = Var _; _ } ->
       Error "a mode variable here names its axis, as in `stage('m)`"
@@ -221,8 +229,8 @@ module Constraint = struct
 
   let check_submode ~(lower : Term.t) ~(upper : Term.t) =
     match lower, upper with
-    | Mode { txt = Var_at _; _ }, _ | _, Mode { txt = Var_at _; _ } ->
-      Error var_at_in_constraint
+    | Mode { txt = Var_at _ | Meet_vars _; _ }, _
+    | _, Mode { txt = Var_at _ | Meet_vars _; _ } -> Error var_at_in_constraint
     | Mode { txt = Atoms _; _ }, Mode { txt = Atoms _; _ } ->
       Error
         "a mode constraint relates a mode variable, as in `'m <= 'n` or `'m <= \
@@ -234,7 +242,7 @@ module Constraint = struct
       let side = if phys_equal term lower then `Left else `Right in
       (match Term.axis term ~side, mode.txt with
        | Error message, _ -> Error message
-       | Ok _, Var_at _ -> Error var_at_in_constraint
+       | Ok _, (Var_at _ | Meet_vars _) -> Error var_at_in_constraint
        | Ok axis, Var _ ->
          Error
            (sprintf

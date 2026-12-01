@@ -48,13 +48,17 @@ in schemes, exact round-tripping printing, delete special typing, tests, docs).
   no hidden axes); prints `meet('a, 'b) <= 'c` when on all 4 axes, else per
   axis. Tests: "meets print exactly" in test_mode_poly.ml (round trips).
 
+
+### Commit 4 (type-position sugar)
+- `Mode_expr.Meet_vars of string * string`: `ptr['a @@ meet('m, 'n)]` (mode
+  arguments in annotations only; errors as a value mode, in `with` clauses and
+  in declarations). `Type_env` `mode_arg`: fresh `c` with `c <= m`, `c <= n`,
+  `meet(m, n) <= c` on stage and provenance. Threaded through lift, decoders,
+  prelude.stag. Printing stays in the `with` form (a fresh variable plus
+  per-axis meets), which round-trips exactly; no sugar printing.
+- Test "meet as a mode argument" in test_mode_poly.ml.
+
 ## Not done (in order)
-1. (printing done; type-position form printing still to do with item 2)
-2. Type-position sugar `ptr['a @@ meet('m1, 'm2)]`: Mode_expr.t (desc) has no
-   meet; add a desc `Meet_vars of string * string` (or similar), handle in
-   `Type_env.mode_arg` (fresh var `c` with `c <= m1`, `c <= m2`,
-   `meet(m1, m2) <= c` on the stage and provenance axes: Mode_arg is
-   stage+provenance only), plus lift/relocate/decoders/prelude.stag.
 3. Prelude: give `Ptr.at`, `Box.at`, `Offset.compose` plain signatures using
    meet; delete `offset_application`/`compose_type` in typecheck.ml (~1663-1771)
    and make `Mode_rules.meet_cells` (mode_rules.ml ~1490) build

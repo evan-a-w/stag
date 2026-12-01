@@ -545,6 +545,7 @@ module Of_value = struct
                    unexpected ~expected:"a locality" value)
              in
              Var_at (locality, arg 1 mode_var)
+           | "Meet_vars", 2 -> Meet_vars (arg 0 mode_var, arg 1 mode_var)
            | _ -> raise Bad_arguments))
 
   and row ~(labels : Ident_kind.t) value ~loc : Type_expr.row =

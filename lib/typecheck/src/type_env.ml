@@ -580,6 +580,8 @@ module Vars = struct
     match txt with
     | Var name -> var_side name None
     | Var_at (atom, name) -> var_side name (Some (Mode_atoms.locality atom))
+    | Meet_vars _ ->
+      error ~loc (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument)
     | Atoms atoms ->
       let%map.Result const = Mode_atoms.declared atoms ~default ~loc in
       fixed
@@ -607,6 +609,33 @@ module Vars = struct
        | Some (AMode mode) -> Ok mode
        | Some (ATy _ | ARow _) -> error ~loc (Type_variable_kind_mismatch name)
        | None -> error ~loc (Mode_variable_in_declaration name))
+    | Annotation vars, Meet_vars (a, b) ->
+      let%bind.Result a = Annotation_vars.mode vars a ~loc in
+      let%bind.Result b = Annotation_vars.mode vars b ~loc in
+      let c = Annotation_vars.fresh_mode vars in
+      let reason =
+        Mode.Reason.create
+          ~loc
+          (sprintf
+             "it is annotated %s"
+             (Syntax.Mode_expr.to_string { txt; loc }))
+      in
+      let%map.Result () =
+        List.fold_result
+          [ Mode.Axis.Any.T Stage; T Provenance ]
+          ~init:()
+          ~f:(fun () (T axis) ->
+            let%bind.Result () = Mode.Var.submode_on c a axis reason in
+            let%bind.Result () = Mode.Var.submode_on c b axis reason in
+            Mode.Var.submode_meets_on a b c axis reason)
+        |> Result.map_error ~f:(fun error ->
+          Typecheck_error.create ~loc (Mode_error error))
+      in
+      Mode_arg.Var c
+    | Params _, Meet_vars _ ->
+      error
+        ~loc
+        (Invalid_mode "`meet(...)` is not a mode argument of a declaration")
     | _, Var_at _ -> error ~loc Locality_in_mode_argument
     | _, Atoms atoms ->
       if List.exists atoms ~f:(fun atom ->
@@ -637,7 +666,8 @@ module Vars = struct
   let rec term_var : Syntax.Mode_expr.Term.t -> string option = function
     | Mode { txt = Var name | Var_at (_, name); _ }
     | Axis (_, { txt = Var name | Var_at (_, name); _ }) -> Some name
-    | Mode { txt = Atoms _; _ } | Axis (_, { txt = Atoms _; _ }) -> None
+    | Mode { txt = Atoms _ | Meet_vars _; _ }
+    | Axis (_, { txt = Atoms _ | Meet_vars _; _ }) -> None
     | Meet (t, _)
     | Meet_terms (t, _)
     | Release t
@@ -675,7 +705,7 @@ module Vars = struct
     | Release t -> under t Mode.Morphism.release ~left:true
     | Static_if_const t -> under t Mode.Morphism.const_is_static ~left:false
     | Const_if_static t -> under t Mode.Morphism.runtime_is_gc ~left:false
-    | Axis (_, { txt = Var_at _; _ }) ->
+    | Axis (_, { txt = Var_at _ | Meet_vars _; _ }) ->
       Error
         (Typecheck_error.create
            ~loc
@@ -764,7 +794,7 @@ module Vars = struct
          error ~loc (Invalid_mode "a constraint must be on a mode variable"))
     | Annotation vars, Mode lower, Mode upper ->
       (match lower.txt, upper.txt with
-       | Var_at _, _ | _, Var_at _ ->
+       | (Var_at _ | Meet_vars _), _ | _, (Var_at _ | Meet_vars _) ->
          error ~loc (Invalid_mode Syntax.Mode_expr.var_at_in_constraint)
        | Atoms _, Atoms _ ->
          error ~loc (Invalid_mode "a constraint must be on a mode variable")
@@ -1457,6 +1487,11 @@ let prepare_kind t (decl : Decl.t) =
                (Invalid_mode
                   "a modality is a mode parameter or modes, not a locality \
                    with a mode parameter"))
+        | Meet_vars _ ->
+          Error
+            (Typecheck_error.create
+               ~loc:mode.loc
+               (Invalid_mode "a modality of a declaration is not a `meet(...)`"))
         | Var name ->
           (match
              List.findi decl.decl.params ~f:(fun _ param ->

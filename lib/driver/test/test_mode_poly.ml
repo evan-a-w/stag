@@ -735,3 +735,59 @@ let fixed (x : string @ portable) (y : string) = meet3 x y x
     let fixed_copy : string @ 'm0 -> (string @ 'm2 -> string @ _) @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc writable and 'm2 <= global gc writable and gc <= 'm1 = fixed
     |}]
 ;;
+
+let%expect_test "meet as a mode argument" =
+  let round_trip source = Mode_helpers.round_trip source ~show:`Signature in
+  round_trip
+    {|
+let diverge (u : unit) = diverge u
+let at (p : ptr['s @@ 'm]) (o : offset['s, 'a, 'n]) : ptr['a @@ meet('m, 'n)] = &p.*.@o
+let at2 p o = &p.*.@o
+let pair (p : ptr['a @@ 'm]) (q : ptr['a @@ 'n]) : ptr['a @@ meet('m, 'n)] * ptr['a @@ meet('m, 'n)] = diverge ()
+|};
+  [%expect
+    {|
+    val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
+    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm1] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m1) and meet(provenance('m1), provenance('m3)) <= provenance('m1) and gc <= 'm2
+    val at2 : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm1] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm3 and gc <= 'm2
+    val pair : ptr['a @@ 'm1] @ 'm0 -> (ptr['a @@ 'm3] @ _ -> ptr['a @@ 'm4] * ptr['a @@ 'm4] @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm4 <= 'm1 and 'm4 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m4) and meet(provenance('m1), provenance('m3)) <= provenance('m4) and gc <= 'm2
+    |}];
+  let errors source =
+    match Mode_helpers.located_errors source with
+    | Ok () -> print_endline "ok"
+    | Error errors ->
+      List.iter errors ~f:(fun (loc, message) ->
+        printf "%s: %s\n" (Loc.to_string loc) message)
+  in
+  errors {|let bad (x : int @ meet('m, 'n)) = x|};
+  errors {|let bad : 'a @ 'm -> 'a @ 'n with meet('m, 'n) <= 'n = fun x -> x|};
+  errors {|type t['m] = ptr[int @@ meet('m, 'm)]|};
+  let pick =
+    {|
+let diverge (u : unit) = diverge u
+let pick : ptr['a @@ 'm] -> ptr['a @@ 'n] -> ptr['a @@ meet('m, 'n)] = fun p q -> diverge ()
+|}
+  in
+  errors
+    (pick
+     ^ {|let ok_ (p : ptr[int @@ static]) (q : ptr[int @@ static]) : ptr[int @@ static] = pick p q|}
+    );
+  errors
+    (pick
+     ^ {|let meet_is_static (p : ptr[int @@ static]) (q : ptr[int @@ gc]) : ptr[int @@ static] = pick p q|}
+    );
+  errors
+    (pick
+     ^ {|let not_gc (p : ptr[int @@ static]) (q : ptr[int @@ gc]) : ptr[int @@ gc] = pick p q|}
+    );
+  [%expect
+    {|
+    t.stag:1:19-31: This mode is invalid: `meet('m, 'n)` is only a mode argument, as in `ptr[t @@ meet('m, 'n)]`
+    ok
+    t.stag:1:24-36: This mode is invalid: `meet(...)` is not a mode argument of a declaration
+    ok
+    ok
+    t.stag:4:76-84: This expression has type ptr[int @@ static] but an expression was expected of type ptr[int]
+    Their modes differ: This is gc, because the types are unified, but must be at most static, because the types are unified, then it is annotated meet('m, 'n) (at t.stag:3:55-67)
+    |}]
+;;

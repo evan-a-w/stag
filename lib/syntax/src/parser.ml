@@ -354,6 +354,16 @@ let mode_expr t : Mode_expr.t =
     let mode = since t start (Mode_expr.Var var) in
     no_atom_after t ~var;
     mode
+  | Lident "meet" when Token.equal (peek_at t 1) Lparen ->
+    advance t;
+    let open_loc = loc t in
+    advance t;
+    let a = var t in
+    if not (is t Comma) then expected t "`,`";
+    advance t;
+    let b = var t in
+    close t Rparen ~opener:Lparen ~open_loc;
+    since t start (Mode_expr.Meet_vars (a, b))
   | Lident _ | External ->
     let rec loop acc =
       match peek t with

@@ -39,6 +39,8 @@ type desc =
   | Atoms of Atom.t list (** Non-empty, at most one of each axis. *)
   | Var_at of Atom.t * string
   (** [@ local 'm]: a locality, and a variable for the other axes. *)
+  | Meet_vars of string * string
+  (** [@@ meet('m, 'n)]: a mode argument, the meet of two variables. *)
 [@@deriving sexp_of, compare, equal]
 
 type t = desc Located.t [@@deriving sexp_of, compare, equal]
@@ -47,6 +49,9 @@ val to_string : t -> string
 
 (** ['m], or [_] for an unnamed variable. *)
 val var_to_string : string -> string
+
+(** Why [meet('m, 'n)] isn't a mode here. *)
+val meet_vars_not_mode_argument : string
 
 (** Why a mode with a locality and a variable isn't a side of a constraint. *)
 val var_at_in_constraint : string
