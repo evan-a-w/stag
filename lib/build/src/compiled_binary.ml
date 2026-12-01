@@ -91,12 +91,14 @@ let build
   in
   let%bind.Or_error ir = Llvm.Compile.emit_llvm_ir program in
   let rt_archive = Runtime.rt_archive runtime in
+  let%bind.Or_error toolchain = Llvm.Compile.exe_toolchain_key ~opt_level in
   let digest =
     Md5.digest_string
       (String.concat
          ~sep:"\000"
          [ ir
          ; Sexp.to_string (Options.sexp_of_t options)
+         ; toolchain
          ; Md5.to_hex
              (Md5.digest_string
                 (Option.value_or_thunk
@@ -118,7 +120,9 @@ let build
         let%bind.Or_error () =
           Llvm.Compile.ir_to_exe ~opt_level ?rt_archive ir ~output:tmp
         in
-        Or_error.try_with (fun () -> Core_unix.rename ~src:tmp ~dst:path)
+        Or_error.try_with (fun () ->
+          Core_unix.chmod tmp ~perm:0o755;
+          Core_unix.rename ~src:tmp ~dst:path)
       in
       if Result.is_error built
       then (

@@ -40,5 +40,9 @@ val ir_to_exe
   -> output:string
   -> unit Or_error.t
 
+(** Identifies the clang (its version and target) and the flags [ir_to_exe]
+    builds with at [opt_level], for caching its output. *)
+val exe_toolchain_key : opt_level:Opt_level.t -> string Or_error.t
+
 (** The bytes of the C runtime's archive, linked by default. *)
 val embedded_rt_archive : unit -> string

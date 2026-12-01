@@ -2,8 +2,8 @@ open! Import
 
 (** Building a program into a native binary whose [main] is a harness (see
     [Core_ir.Lower.Harness]), for [stag test -compiled] and
-    [stag bench -compiled]. Binaries are cached by the digest of their LLVM IR
-    and options. *)
+    [stag bench -compiled]. Binaries are cached by the digest of their LLVM IR,
+    options and toolchain. *)
 
 module Runtime : sig
   type t =
