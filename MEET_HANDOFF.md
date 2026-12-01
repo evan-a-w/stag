@@ -75,12 +75,15 @@ in schemes, exact round-tripping printing, delete special typing, tests, docs).
 - Cosmetic: the `at` signatures print `stage('m5) <= stage('m1) and
   provenance('m5) <= provenance('m1)` where `'m5 <= 'm1` would do.
 
+
+### Commit 6 (tests, part of item 4)
+- test_offset.ml: "[Ptr.at] and [Offset.compose] are first class" (generality
+  of instances, passing `Ptr.at` as an argument) and "offsets in run code"
+  (`&`, offset literals, `Ptr.at`, `Offset.compose` under `Stag.Code.run`).
+
 ## Not done (in order)
-4. Tests: mode fuzz (lib/driver/test/test_mode_fuzz.ml) coverage for meets;
-   printing round-trips (`round_trip` in test_mode_poly.ml); first-class
-   `Ptr.at` generality; quote with `&`, offset literal and `Ptr.at` run by
-   `Stag.Code.run` (Treewalk/Runtime_eval); offset tests (test_offset.ml)
-   promote if printing changes.
+4. Remaining tests: mode fuzz (lib/driver/test/test_mode_fuzz.ml) coverage
+   for meets (`with meet(...)` and `@@ meet(...)` in generated signatures).
 5. `join`: not implemented (task allows only-as-sugar if not cheap).
 6. Docs: docs/modes.md (Offsets paragraph ~line 100 describes the old
    two-variable fallback; the `with` constraint table ~290-330), docs/syntax.md.

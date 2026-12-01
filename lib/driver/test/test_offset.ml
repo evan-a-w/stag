@@ -228,3 +228,57 @@ let wrong_annot : offset[g, string] = (.x)
     Their modes differ: The modes external and gc must be equal, because the types are unified
     |}]
 ;;
+
+let%expect_test "[Ptr.at] and [Offset.compose] are first class" =
+  check
+    {|
+type g = { x : string @@ gc; s : string @@ static }
+type h = { g : g @@ portable; k : int }
+let at = Ptr.at
+let compose = Offset.compose
+let both (p : ptr[g]) = (at p (.x), at p (.s))
+let composed = compose (.g) (.x)
+let through (p : ptr[h]) = at p (compose (.g) (.s))
+let passed (f : ptr[g] -> offset[g, string @@ static] -> ptr[string @@ static]) (p : ptr[g]) = f p (.s)
+let applied (p : ptr[g]) = passed Ptr.at p
+|};
+  [%expect
+    {|
+    type g = { x : string @@ gc; s : string @@ static }
+    type h = { g : g @@ portable; k : int }
+    val at : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> ptr['b @@ 'm5] @ 'm4) @ 'm2 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm2 and stage('m5) <= stage('m1) and provenance('m5) <= provenance('m1) and stage('m5) <= stage('m3) and provenance('m5) <= provenance('m3) and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    val compose : offset['a, 'b @@ 'm0] -> offset['b, 'c @@ 'm1] -> offset['a, 'c @@ 'm2] with 'm2 <= 'm0 and 'm2 <= 'm1 and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2)
+    val both : ptr[g] @ 'm0 -> ptr[string] * ptr[string @@ static] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
+    val composed : offset[h, string @@ portable gc]
+    val through : ptr[h] @ 'm0 -> ptr[string @@ portable static] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val passed : (ptr[g] -> offset[g, string @@ static] -> ptr[string @@ static]) @ 'm0 -> (ptr[g] @ 'm2 -> ptr[string @@ static] @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= global gc writable and nonportable gc <= 'm3 and gc <= 'm1
+    val applied : ptr[g] @ 'm0 -> ptr[string @@ static] @ 'm1 with 'm0 <= global gc writable and nonportable gc <= 'm1
+    |}]
+;;
+
+let%expect_test "offsets in run code" =
+  File_check.check
+    ~run:true
+    {|
+type t = { a : int; b : int }
+type u = { t : t; n : int }
+let code = .< fun (u : u) ->
+  let mut v = u in
+  let p = &v.@(.t) in
+  let q = Ptr.at p (.b) in
+  let r = Ptr.at (&v) (Offset.compose (.t) (.a)) in
+  Int.add q.* (Int.mul 10 r.*) >.
+let shown = print_int (Stag.Code.run code { t = { a = 1; b = 2 }; n = 3 })
+|};
+  [%expect
+    {|
+    module A : sig
+      type t = { a : int; b : int }
+      type u = { t : t; n : int }
+      val code : <u -> int>{..'a}
+      val shown : unit
+    end
+    --- output ---
+    12
+    |}]
+;;
