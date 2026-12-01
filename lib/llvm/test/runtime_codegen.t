@@ -39,6 +39,15 @@ toplevels and globals:
   11
   23
 
+Also with the runtime written in Stag:
+
+  $ stag compile -runtime-codegen -runtime stag run.stag -o run_stag_rt
+  $ ./run_stag_rt
+  42
+  12
+  11
+  23
+
 Each run compiles a new module, here in a loop:
 
   $ cat > loop.stag <<'EOF'

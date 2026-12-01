@@ -22,16 +22,18 @@ end
 type t =
   { prelude : Prelude_sources.t option
   ; files : File.t list
+  ; expect_tests : bool [@sexp.bool]
   }
 [@@deriving sexp]
 
-let create ?prelude files =
+let create ?prelude ?(expect_tests = false) files =
   { prelude =
       Option.map prelude ~f:(fun ({ prelude; core } : Prelude.Sources.t) ->
         { Prelude_sources.prelude = File.of_source_file prelude
         ; core = List.map core ~f:File.of_source_file
         })
   ; files = List.map files ~f:File.of_source_file
+  ; expect_tests
   }
 ;;
 
@@ -74,4 +76,12 @@ let check t =
     modules
   |> Result.map_error ~f:(fun ({ errors; _ } : Typecheck.Failed.t) ->
     diagnostics_error (List.map errors ~f:Diagnostic.of_typecheck_error))
+;;
+
+let extra_exprs t driver =
+  if t.expect_tests
+  then
+    List.mapi (Driver.checked driver).program.expect_tests ~f:(fun i test ->
+      sprintf "expect_%d" i, test.body)
+  else []
 ;;

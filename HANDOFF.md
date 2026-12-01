@@ -108,8 +108,9 @@ updated yet.
 - Everything listed under "Design chosen".
 - `c_runtime/stag_jit.c`: `stag_jit_run` (dlopen of `$STAG_JIT_LIB` or the
   embedded `lib` path, `RTLD_NOW | RTLD_GLOBAL`; fatal error on failure). Its
-  own archive member, declared in `stag_rt.h`. The `-runtime stag` archive
-  (`Compiled_binary.Runtime`) does **not** define it; untested there.
+  own archive member, declared in `stag_rt.h`. Self-contained (its own
+  `jit_fatal`, only `stag_rt.h`), so the `-runtime stag` archive links it too
+  (`stag_runtime/dune`, `stag_jit.o`; cram test in runtime_codegen.t).
 - `Stag_jit.Jit_lib.find`: `$STAG_JIT_LIB`, else
   `realpath(exe)/../../lib/jit/runner/stag_jit_runner.so` (build tree), else
   `<bin>/../lib/stag/stag_jit_runner.so` (install stanza in
@@ -119,24 +120,22 @@ updated yet.
 - `Type_env.ensure_expr_types` ensures `Stag.Expr.t` (and what it reaches)
   where the program uses the `Run` intrinsic: lowering `Run` needs its layout,
   and nothing else in a program that only `run`s declares it.
+- `Program_source.expect_tests`: the program was lowered with its expect tests
+  as `extra_exprs` (`expect_<i>`, `Program_source.extra_exprs`), which
+  `Jit.create ?extra_exprs` reproduces. Used by the native differential
+  (`test_native_differential.ml`), which now runs `tests/code_run.stag` with
+  `-runtime-codegen` on both runtimes and matches Treewalk. `let mut` locals
+  can't be captured (typecheck error, tested in `test_stage_modes.ml`), so
+  copying captures into a box is sound.
 
 ## Left to do
 
 - macOS: untested (two-level namespaces vs the runner's own copy of the C
   runtime; `-undefined dynamic_lookup`). The cram test is not Linux-gated.
-- un-skip `code_run.stag` in `test_native_differential.ml:167`. Captures
-  now work, but the differential helper doesn't pass `-runtime-codegen` or
-  the runner `.so` yet, and it hasn't been run against the interpreters.
-  Captured values are copied into the box when the quote is built, so if
-  someone assigns a captured `let mut` after the quote is built, the code
-  won't see it. Mutable locals probably can't be captured anyway, but check.
-  Also check that `-runtime stag` compiles `stag_quote_build_captured`
-  (in standalone mode it calls `stag_register_global_roots`).
 - `(runtime_codegen)` stanza field for stag-build: `Stanza` field, plus the
   `Program_source` module-group + harness + `compile_time_c_calls` variants,
   threaded through `Compiled_binary.lower`. bin/stag-build needs the runner
   `.so` dependency.
-- `-runtime stag` archive: add `stag_jit_run` or reject the combination.
 - docs (README stanza field; syntax.md "Running code": clang needed at run
   time, `STAG_JIT_LIB`, code is never freed, about 100 ms per run);
 - trim plans.md §4 to engine A + ORC;

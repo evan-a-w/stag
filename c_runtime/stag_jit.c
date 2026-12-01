@@ -1,7 +1,26 @@
-#include "stag_rt_internal.h"
+#include "stag_rt.h"
 
 #include <dlfcn.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
+
+/* Self-contained (no stag_rt_internal.h), so that the stag runtime archive
+   links it too. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn, format(printf, 1, 2)))
+#endif
+static void jit_fatal(const char *fmt, ...) {
+  va_list ap;
+  fflush(stdout);
+  fprintf(stderr, "stag runtime fatal error: ");
+  va_start(ap, fmt);
+  vfprintf(stderr, fmt, ap);
+  va_end(ap);
+  fputc('\n', stderr);
+  fflush(stderr);
+  abort();
+}
 
 typedef void (*stag_jit_init_fn)(void);
 typedef void *(*stag_jit_compile_fn)(const char *program, const char *lib,
@@ -16,14 +35,14 @@ static void stag_jit_load(const char *lib) {
   const char *path = (env != NULL && env[0] != '\0') ? env : lib;
   void *handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
   if (handle == NULL) {
-    stag_rt_fatal("Stag.Code.run: can't load %s: %s", path, dlerror());
+    jit_fatal("Stag.Code.run: can't load %s: %s", path, dlerror());
   }
   stag_jit_init_fn init =
       (stag_jit_init_fn)dlsym(handle, "stag_jit_runner_init");
   stag_jit_compile_fn compile =
       (stag_jit_compile_fn)dlsym(handle, "stag_jit_runner_compile");
   if (init == NULL || compile == NULL) {
-    stag_rt_fatal("Stag.Code.run: %s isn't a stag_jit_runner library", path);
+    jit_fatal("Stag.Code.run: %s isn't a stag_jit_runner library", path);
   }
   init();
   stag_jit_compile = compile;
@@ -38,7 +57,7 @@ void *stag_jit_run(const char *program, const char *lib, int64_t site,
   void *entry = stag_jit_compile(program, lib, site, expr_s, expr_p, captures,
                                  &error);
   if (entry == NULL) {
-    stag_rt_fatal("Stag.Code.run: %s",
+    jit_fatal("Stag.Code.run: %s",
                   error != NULL ? error : "out of memory");
   }
   return entry;

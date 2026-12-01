@@ -23,6 +23,7 @@ let create ~program ~lib =
       (Runtime_eval.lower rt)
       ~state:(Runtime_eval.runtime_state rt)
       ~toplevels:(Driver.eval_order driver)
+      ~extra_exprs:(Program_source.extra_exprs source driver)
       { program; lib }
   in
   let host_digest =

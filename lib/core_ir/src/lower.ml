@@ -4544,14 +4544,14 @@ module Jit = struct
     ; lowered : Lowered.t
     }
 
-  let create eval_lower ~state ~toplevels runtime_codegen =
+  let create eval_lower ~state ~toplevels ?(extra_exprs = []) runtime_codegen =
     let%map program, (_ : string Located.t list), lowered =
       lower_program
         eval_lower
         ~state:(Some state)
         ~freestanding:false
         ~toplevels
-        ~extra_exprs:[]
+        ~extra_exprs
         ~harness:None
         ~runtime_codegen
         ~keep:true

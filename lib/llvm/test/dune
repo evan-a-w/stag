@@ -6,7 +6,8 @@
   (deps
    (glob_files ../../../tests/*.stag)
    (glob_files ../../../stdlib/core/*.stag)
-   (glob_files ../../../bench/programs/*.stag)))
+   (glob_files ../../../bench/programs/*.stag)
+   ../../jit/runner/stag_jit_runner.so))
  (libraries
   core
   core_unix
@@ -25,7 +26,8 @@
   stag_runtime_eval
   stag_core_ir
   stag_llvm
-  stag_runtime_archive))
+  stag_runtime_archive
+  stag_jit))
 
 (cram
  (applies_to compile)
