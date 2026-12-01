@@ -13,6 +13,7 @@ module Item = struct
     | Edges of Edge.t list
     | Lower of Mode_node.t * int
     | Upper of Mode_node.t * int
+    | Meets of (Mode_node.t * Mode_node.t * Mode_node.t) list
 end
 
 (* The nodes by index, and each item's edges in adjacency lists, with whether
@@ -31,6 +32,8 @@ type t =
   ; backward : (int * Mode.Morphism.t * int) list array
   ; lower : (int * int) list array (* Bounds, as (item, point), by node. *)
   ; upper : (int * int) list array
+  ; meets : (int * int * int * int) list array
+      (* By [a] and [b]: (item, a, b, c) of [meet(a, b) <= c]. *)
   ; over : int array
   ; stamp : int array
   ; mutable generation : int
@@ -60,6 +63,7 @@ let create closure ~nodes ~hidden ~base_lower ~implicit items =
     ; backward = Array.create ~len:size []
     ; lower = Array.create ~len:size []
     ; upper = Array.create ~len:size []
+    ; meets = Array.create ~len:size []
     ; over = Array.create ~len:size 0
     ; stamp = Array.create ~len:size 0
     ; generation = 0
@@ -74,7 +78,13 @@ let create closure ~nodes ~hidden ~base_lower ~implicit items =
         t.forward.(lo) <- (item, morphism, hi) :: t.forward.(lo);
         t.backward.(hi) <- (item, morphism, lo) :: t.backward.(hi))
     | Lower (n, p) -> t.lower.(index n) <- (item, p) :: t.lower.(index n)
-    | Upper (n, p) -> t.upper.(index n) <- (item, p) :: t.upper.(index n));
+    | Upper (n, p) -> t.upper.(index n) <- (item, p) :: t.upper.(index n)
+    | Meets meets ->
+      List.iter meets ~f:(fun (a, b, c) ->
+        let meet = item, index a, index b, index c in
+        List.iter
+          [ index a; index b ]
+          ~f:(fun i -> t.meets.(i) <- meet :: t.meets.(i))));
   t, items
 ;;
 
@@ -87,7 +97,7 @@ let size t = Array.length t.nodes
 
 (* The least levels the kept items give, from [init], raised along the kept
    edges until nothing changes. *)
-let fixpoint t ~init ~edges ~step ~better =
+let fixpoint ?(meets = false) t ~init ~edges ~step ~better =
   let levels = Array.init (size t) ~f:init in
   let queue = Queue.of_list (List.init (size t) ~f:Fn.id) in
   while not (Queue.is_empty queue) do
@@ -99,13 +109,22 @@ let fixpoint t ~init ~edges ~step ~better =
         if better point levels.(other)
         then (
           levels.(other) <- point;
-          Queue.enqueue queue other)))
+          Queue.enqueue queue other)));
+    if meets
+    then
+      List.iter t.meets.(from) ~f:(fun (item, a, b, c) ->
+        let point = Int.min levels.(a) levels.(b) in
+        if t.kept.(item) && point > levels.(c)
+        then (
+          levels.(c) <- point;
+          Queue.enqueue queue c))
   done;
   levels
 ;;
 
 let lows t =
   fixpoint
+    ~meets:true
     t
     ~init:(fun i -> bound t t.lower.(i) ~init:t.base_lower.(i) ~f:Int.max)
     ~edges:(fun i -> t.forward.(i))
@@ -149,7 +168,14 @@ let raise_ t base x p ~stop =
           then (
             if t.stamp.(hi) <> t.generation then touched := hi :: !touched;
             set hi point;
-            Queue.enqueue t.queue hi)))
+            Queue.enqueue t.queue hi)));
+      List.iter t.meets.(lo) ~f:(fun (item, a, b, c) ->
+        let point = Int.min (level a) (level b) in
+        if t.kept.(item) && point > level c
+        then (
+          if t.stamp.(c) <> t.generation then touched := c :: !touched;
+          set c point;
+          Queue.enqueue t.queue c))
     done);
   level, !touched
 ;;
@@ -205,6 +231,7 @@ let implied t (item : Item.t) =
   | Upper _ ->
     Array.for_alli (ups t) ~f:(fun i p ->
       (not (observed t i)) || p = real_upper t i)
+  | Meets _ -> false
 ;;
 
 let check_exact t =

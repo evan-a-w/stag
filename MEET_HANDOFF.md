@@ -40,18 +40,16 @@ in schemes, exact round-tripping printing, delete special typing, tests, docs).
 - Test "meets of mode variables" at the end of
   lib/driver/test/test_mode_poly.ml: errors, enforcement through instances.
 
+### Commit 3 (printing)
+- `Graph.meets`/`Var.Node.meets` (unresolved meets of a node). `Mode_closure.create`
+  takes solver nodes. `Mode_model.Item.Meets` (propagated in `lows`/`raise_`,
+  never dropped). `Mode_printing.settle` collects meets reachable from counted
+  vars; participants not counted are `internal` nodes (named, no plain pairs,
+  no hidden axes); prints `meet('a, 'b) <= 'c` when on all 4 axes, else per
+  axis. Tests: "meets print exactly" in test_mode_poly.ml (round trips).
+
 ## Not done (in order)
-1. **Printing** (lib/types/src/mode_printing.ml, Mode_closure): meets are not
-   printed at all yet, so e.g. `meet_all : 'a @ 'm0 -> 'a @ _ -> 'a @ _` is
-   printed (wrong: not a round trip; see the expect output of the test above).
-   Needs: collect unresolved meets among printed vars (expose something like
-   `Var.Node.meets : t -> (t * t * t) list` from Graph, filtering resolved),
-   count their vars as used (not `_`), print `meet('a, 'b) <= 'c` when all
-   axes have the same meet, else per axis `meet(stage('a), stage('b)) <=
-   stage('c)`; type-position form `@@ meet('a, 'b)` when a var is exactly a meet
-   used once. Also `Mode_closure` (`raised`) already sees meets via
-   `Graph.raised`. Kept-but-not-in-type nodes (generalize's expansion) need
-   names in the printer — they may appear as participants.
+1. (printing done; type-position form printing still to do with item 2)
 2. Type-position sugar `ptr['a @@ meet('m1, 'm2)]`: Mode_expr.t (desc) has no
    meet; add a desc `Meet_vars of string * string` (or similar), handle in
    `Type_env.mode_arg` (fresh var `c` with `c <= m1`, `c <= m2`,

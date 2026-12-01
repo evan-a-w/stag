@@ -313,6 +313,7 @@ module Node = struct
   let lower = Graph.scheme_lower
   let upper = Graph.scheme_upper
   let raised = Graph.raised
+  let meets = Graph.meets
 
   module Floors = Graph.Floors
   module Fate = Graph.Fate

@@ -667,8 +667,8 @@ let use_meet x = meet_all x 1
   [%expect
     {|
     let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
-    let meet_all_copy : 'a @ 'm0 -> 'a @ _ -> 'a @ _ with 'm0 <= global gc writable = meet_all
-    let meet_stage_copy : 'a @ 'm0 -> 'a @ _ -> 'a @ _ with 'm0 <= global gc writable = meet_stage
+    let meet_all_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) = meet_all
+    let meet_stage_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) = meet_stage
     let use_meet_copy : int @ _ -> int @ _ = use_meet
     |}];
   let errors source =
@@ -710,5 +710,28 @@ let meet_all : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet('m, 'n) <= 'o = fun x y -
     ok
     t.stag:4:87-99: This is nonportable, because it is annotated nonportable (at t.stag:4:52-63), then y is passed to the function (at t.stag:4:87-99), then y is used (at t.stag:4:98-99), then it is passed to a function (at t.stag:4:87-99), then it is annotated meet('m, 'n) <= 'o (at t.stag:3:55-68), then the function returns it, by a tail call (at t.stag:4:87-99), but must be at most portable, because it is annotated portable (at t.stag:4:76-84)
     ok
+    |}]
+;;
+
+let%expect_test "meets print exactly" =
+  round_trip
+    {|
+let diverge (u : unit) = diverge u
+let meet3 : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet('m, 'n) <= 'p and meet('p, 'k) <= 'o = fun x y z -> diverge ()
+let meet_via : ('a @ 'm -> 'a @ 'n -> unit -> 'a @ 'o) with meet('m, 'n) <= 'p and 'p <= 'o = fun x y u -> diverge ()
+let meet_fn (f : 'a @ 'm -> 'a @ 'n -> unit -> 'a @ 'o with meet('m, 'n) <= 'o) = f
+let meet_loc : 'a @ 'm -> 'a @ 'n -> unit -> 'a @ 'o with meet(locality('m), locality('n)) <= locality('o) and meet(access('m), access('n)) <= access('o) = fun x y u -> diverge ()
+let use_meet3 x y = meet3 x y "s"
+let fixed (x : string @ portable) (y : string) = meet3 x y x
+|};
+  [%expect
+    {|
+    let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
+    let meet3_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet('m4, 'm2) <= 'm3 and meet(stage('m0), stage('m1)) <= stage('m4) and meet(provenance('m0), provenance('m1)) <= provenance('m4) = meet3
+    let meet_via_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with 'm0 <= global gc writable and 'm1 <= global gc writable and stage('m3) <= stage('m2) and provenance('m3) <= provenance('m2) and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3) = meet_via
+    let meet_fn_copy : ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm0 -> ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm4 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and meet('m1, 'm2) <= 'm3 = meet_fn
+    let meet_loc_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ _ with 'm0 <= global gc writable and 'm1 <= global gc writable = meet_loc
+    let use_meet3_copy : string @ 'm0 -> (string @ 'm2 -> string @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc writable and 'm2 <= global gc writable and gc <= 'm1 = use_meet3
+    let fixed_copy : string @ 'm0 -> (string @ 'm2 -> string @ _) @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc writable and 'm2 <= global gc writable and gc <= 'm1 = fixed
     |}]
 ;;

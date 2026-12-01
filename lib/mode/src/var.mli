@@ -67,6 +67,9 @@ module Node : sig
       [None] if one can't be. *)
   val raised : ?floors:Floors.t -> (t * int) list -> (t * int) list option
 
+  (** The meets [(a, b, c)], [meet(a, b) <= c], not yet edges, it is in. *)
+  val meets : t -> (t * t * t) list
+
   module Fate = Graph.Fate
 
   (** What generalizing at [rank], keeping the nodes [kept] holds, does with

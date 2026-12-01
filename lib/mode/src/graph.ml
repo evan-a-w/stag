@@ -318,6 +318,11 @@ and add_edge' lo morphism hi reasons =
     (Step { reasons = List.rev reasons; prev = hi.upper_why })
 ;;
 
+let meets t =
+  List.filter_map t.meets ~f:(fun { a; b; c; resolved; _ } ->
+    Option.some_if (not resolved) (a, b, c))
+;;
+
 let add_meet a b c reasons =
   assert (Axis.Any.equal a.axis c.axis && Axis.Any.equal b.axis c.axis);
   if phys_equal a b

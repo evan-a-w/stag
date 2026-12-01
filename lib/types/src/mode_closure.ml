@@ -1,16 +1,17 @@
 open! Import
 
 type t =
-  { vars : Mode.Var.t Int.Table.t
+  { solver : Mode.Var.Node.t Mode_node.Table.t
   ; floors : (Mode.Var.Node.t * int) list
   ; base : int Mode_node.Table.t
   ; raises : (int * int Mode_node.Table.t) list Mode_node.Table.t
   }
 
-let solver_node t (node : Mode_node.t) =
-  let (T axis) = node.axis in
-  Mode.Var.node (Hashtbl.find_exn t.vars node.var) axis
+let of_solver node =
+  { Mode_node.var = Mode.Var.Node.var_id node; axis = Mode.Var.Node.axis node }
 ;;
+
+let solver_node t node = Hashtbl.find_exn t.solver node
 
 (* The levels of the nodes of [t]'s variables, with [seeds] raised. *)
 let levels ?floors t seeds =
@@ -25,15 +26,12 @@ let levels ?floors t seeds =
            : (int * Mode.Axis.Any.t * int) list)]
   | Some raised ->
     List.iter raised ~f:(fun (n, point) ->
-      let var = Mode.Var.Node.var_id n in
-      if Hashtbl.mem t.vars var
+      let node = of_solver n in
+      if Hashtbl.mem t.solver node
       then
-        Hashtbl.update
-          table
-          { var; axis = Mode.Var.Node.axis n }
-          ~f:(function
-            | None -> point
-            | Some point' -> Int.max point point'));
+        Hashtbl.update table node ~f:(function
+          | None -> point
+          | Some point' -> Int.max point point'));
     table
 ;;
 
@@ -45,12 +43,12 @@ let lower t node =
 
 let upper t node = Mode.Var.Node.upper (solver_node t node)
 
-let create vars ~floors =
-  let table = Int.Table.create () in
-  List.iter vars ~f:(fun var ->
-    Hashtbl.set table ~key:(Mode.Var.id var) ~data:var);
+let create nodes ~floors =
+  let solver = Mode_node.Table.create () in
+  List.iter nodes ~f:(fun node ->
+    Hashtbl.set solver ~key:(of_solver node) ~data:node);
   let t =
-    { vars = table
+    { solver
     ; floors = []
     ; base = Mode_node.Table.create ()
     ; raises = Mode_node.Table.create ()
@@ -60,10 +58,7 @@ let create vars ~floors =
      what it is below. *)
   let shared = Mode.Var.Node.Floors.create () in
   let scheme_lowers =
-    List.concat_map vars ~f:(fun var ->
-      List.map Mode.Axis.Any.all ~f:(fun (T axis) ->
-        let node = Mode.Var.node var axis in
-        node, Mode.Var.Node.Floors.lower shared node))
+    List.map nodes ~f:(fun node -> node, Mode.Var.Node.Floors.lower shared node)
   in
   let floors =
     List.map floors ~f:(fun (node, point) -> solver_node t node, point)

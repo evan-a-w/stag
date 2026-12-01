@@ -25,6 +25,9 @@ val add_edge : t -> Morphism.t -> t -> Reason.t -> (unit, Mode_error.t) Result.t
     edge once one side can't hold or [a] or [b] is fixed. Schemes keep it. *)
 val add_meet : t -> t -> t -> Reason.t list -> (unit, Mode_error.t) Result.t
 
+(** The meets [(a, b, c)] not yet edges that [t] is in. *)
+val meets : t -> (t * t * t) list
+
 val at_least : t -> int -> Reason.t -> (unit, Mode_error.t) Result.t
 val at_most : t -> int -> Reason.t -> (unit, Mode_error.t) Result.t
 

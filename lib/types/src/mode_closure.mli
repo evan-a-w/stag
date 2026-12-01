@@ -4,9 +4,9 @@ open! Import
     bounds, and how far raising one node raises the others. *)
 type t
 
-(** Of [vars], with each node of [floors] raised to its point, as reading back a
-    [with] clause assumes (a result's [portable]). Fails if one can't be. *)
-val create : Mode.Var.t list -> floors:(Mode_node.t * int) list -> t
+(** Of [nodes], with each node of [floors] raised to its point, as reading back
+    a [with] clause assumes (a result's [portable]). Fails if one can't be. *)
+val create : Mode.Var.Node.t list -> floors:(Mode_node.t * int) list -> t
 
 val lower : t -> Mode_node.t -> int
 val upper : t -> Mode_node.t -> int
