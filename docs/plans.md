@@ -352,9 +352,10 @@ let module C = (val b) in resume (mut C.co) x
 
 1. *(1a, done)* Signatures, `module type`, sealing, `with type`/`with module`,
    `val mut`, module aliases (`module N = M`, strengthened), sealed aliases.
-   *(1b)* `.stagi` files (files and libraries), `stag print-interface`, and
-   `[%%generated]` with promotion. LSP support (hover and go-to-definition
-   through interfaces).
+   *(1b, done)* `.stagi` files (files and libraries), `stag print-interface`,
+   and `[%%generated]` with promotion. LSP support (hover and go-to-definition
+   through interfaces). Dependents are still rechecked with the whole program
+   (see "Checking" above: separate checking is not done yet).
 2. Functors.
 3. First-class modules over sized values: packing, `(val e)`, `let module`,
    the escape check, and the monomorphic-values rule. Treewalk,

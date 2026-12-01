@@ -704,6 +704,62 @@ module C : ORD = M                    (* a sealed view of M *)
 - `stag check` prints the signature of each module, with its aliases and
   module types.
 
+### Interface files
+
+`foo.stagi` beside `foo.stag` is its interface: the items of a `sig ... end`,
+without the `sig` and `end`. It seals the file's module as `module Foo : sig
+... end = struct ... end` would (abstract types, hidden values, `val mut`, and
+mismatches reported in the `.stagi`, with a note at the definition). It's
+optional: a file without one exports everything. `stag` picks up the `.stagi`
+of each `.stag` it is given; an interface given without its implementation
+is an error.
+
+```ocaml
+(* counter.stagi *)
+type t
+val make : int -> t
+val get : t -> int
+val mut total : int
+```
+
+A library's interface is the `.stagi` of its name with no `.stag` of that name
+(`math/math.stagi` for library `math`): it seals the library module `Math`,
+whose items are its files' modules, so it can hide internal files:
+
+```ocaml
+(* math/math.stagi *)
+module Ops : sig
+  val quadruple : int -> int
+end
+```
+
+`stag print-interface foo.stag [OTHER...]` prints the inferred interface of
+`foo.stag` (ignoring its `.stagi`), as a starting point; checking the printed
+text as the `.stagi` matches. Types print without their modes, so a
+mode-polymorphic value is sealed at the default modes.
+
+`[%%generated]` holds generated items, which need no hand-written interface:
+the build keeps its contents equal to the inferred interface of everything the
+rest of the `.stagi` doesn't declare (`[%%generated M]`: of the items named
+`M`, in any namespace). When a block is out of date, it is an error and the
+corrected `.stagi` is written, as for `[%expect]`: `stag check` writes
+`foo.stagi.corrected` and prints the diff, `stag-build` writes
+`_stag/PATH.corrected` for `stag-build promote`, and `stag print-interface
+-corrected foo.stag` prints the corrected `.stagi`, for a dune rule to diff (so
+`dune promote` accepts it). Errors inside a stale block are not reported, as
+they follow from it.
+
+```ocaml
+(* foo.stagi *)
+type t
+val handwritten : int -> int
+
+[%%generated
+  val to_sexp : t -> Sexp.t
+  val of_sexp : Sexp.t -> t
+]
+```
+
 ### External functions
 
 `external name : t = "symbol"` declares the C function `symbol`, found in the

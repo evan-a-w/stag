@@ -1,4 +1,4 @@
-# Handoff: plans.md §2 step 1A (signatures and sealing)
+# Handoff: plans.md §2 steps 1a (signatures and sealing) and 1b (.stagi)
 
 ## Done (committed)
 - Syntax/parser/printer for signatures (see `lib/syntax/test/test_signatures.ml`):
@@ -157,8 +157,48 @@ sealing position (review items 1–10 and the nits are all done):
   `runtime_types/resolver.ml` ignores `implementation`.
 
 ## Remaining
-- Step 1a done (docs in syntax.md "Signatures and sealing", semantics.md "Modules"; plans.md
-  marks 1a done). Next: step 1b (`.stagi`, `stag print-interface`, `[%%generated]`, LSP).
+- Steps 1a and 1b done (docs: syntax.md "Signatures and sealing", "Interface files";
+  semantics.md "Modules"; README). Next: step 2 (functors).
+
+## Step 1b: `.stagi` interfaces (done; tests: `lib/driver/test/cram/interfaces.t`,
+## `lib/lsp/test/test_interfaces.ml`, `tests/interfaces.stag{,i}`)
+- Syntax: `Interface.t` (`lib/syntax/src/interface.ml`): parts `Item` / `Generated {name;
+  items; loc}`; `Parser.interface`; token `Generated_open` (`[%%generated`).
+- `Source_file.parse_all_recovering`: each `.stag` sealed by the `.stagi` of the same path
+  (`Toplevel.Sealed_module (name, sig of the .stagi, toplevels)`); orphans (no `.stag`) are
+  returned, an error (`No_implementation`) except a library's `lib.stagi`, which seals the
+  library group: `Driver.Module_group.Group (name, interface option, members)`
+  (`Pipeline.parse_library`, `Program_source.check`).
+- `stag` reads the `.stagi` beside each `.stag` it is given (`read_files`/`with_interfaces`).
+  `stag-build` collects `.stagi` with the target's files (`Project`); `fmt` leaves them as
+  they are.
+- `Typecheck.Checked.implementations`: each root sealed module's unsealed signature (for
+  `print-interface` and `[%%generated]`). `Signature.interface_lines`/`interface_to_string_hum`
+  print a root module's items within it; module aliases now print relative names; `val mut`
+  is printed (`Signature.Value.mut_`).
+- `Interface_file.corrections` (driver): regenerates `[%%generated]` blocks (unnamed: inferred
+  items not declared elsewhere in the `.stagi`, by namespace+name; named: items of that name),
+  by exact text comparison. `Pipeline.Checked.with_interfaces` makes stale blocks errors, drops
+  errors inside them, and skips corrections when there are errors outside interfaces. `stag
+  check` writes `foo.stagi.corrected` + prints the diff; `stag-build` writes `_stag/...` (promote
+  works); `stag print-interface -corrected` prints it for dune (tests/runner rules diff it, so
+  `dune promote` accepts it).
+- LSP: standalone files are checked with their interface (or implementation, for an open
+  `.stagi`); `Syntax_names` walks sealed modules, module types and aliases; `Index` recurses
+  into sealed modules (fixes go-to-definition of sealed values, a 1a bug), and indexes sig `val`
+  names (hover: the sig's type; definition: the implementation), for files and library
+  interfaces.
+
+### Gaps (1b)
+- Inferred interfaces print types with aliases expanded (`type t = int` → `int`), and without
+  modes (constraints `with ...` don't parse in sig items), so mode-polymorphic values are
+  sealed at default modes.
+- `include` items in a `.stagi` aren't counted as declared by `[%%generated]` (their items
+  would be generated again).
+- No separate checking: dependents are rechecked with the whole program.
+- `stag fmt` doesn't format `.stagi`; semantic tokens/document symbols don't parse `.stagi`.
+- A `[%%generated]` block is rewritten only as a whole; its text must match exactly
+  (indentation two spaces, closing `]` on its own line).
 
 ## Module aliases (done; tests: `lib/driver/test/test_module_alias.ml`,
 ## `lib/lsp/test/test_module_alias.ml`, alias case in `tests/sealing.stag`)

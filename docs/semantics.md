@@ -664,6 +664,11 @@ every later stage uses.
   arguments are its signature's. A sealed alias `module N : S = M` has its own names for `S`'s
   items, which stand for `M`'s definitions: abstract types of `S` are new
   types outside, and values keep `M`'s bindings.
+- **Interface files** (`foo.stagi`, see [syntax.md](syntax.md#interface-files))
+  are signatures sealing their file's module, or a library's module, with
+  the same semantics as `module Foo : sig ... end`. They are parsed, not
+  compiled separately: the program is checked whole, so changing an
+  implementation still rechecks its dependents.
 
 ## Pipeline
 
