@@ -1239,9 +1239,10 @@ Stag.Code.run : <'a>{} -> 'a
 `run c` evaluates closed code (an empty context: its free variables are all
 bound inside it) and returns its value. The code's references to toplevels
 are to the running program's own: a mutable global the code assigns is the
-program's. Values the code embeds are those it was built with, and its type
-variables are those of the type `run` is used at, so polymorphic code runs at
-each type it is used at. Exceptions the code raises escape `run`. In a
+program's. Values the code embeds are those it was built with. The code is
+inferred anew at the type `run` is used at, as a toplevel splice's code is, so
+polymorphic code runs at each type it is used at, and each piece of code
+spliced into it at its own instance. Exceptions the code raises escape `run`. In a
 toplevel splice, `run` runs at compile time, as the splice does. The result
 is `nonportable`.
 

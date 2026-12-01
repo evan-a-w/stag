@@ -163,6 +163,8 @@ let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info
 ;;
 
+let remove_ident_info t ident = Hashtbl.remove t.ident_info ident
+
 let add_persistent t ~ident ~entry =
   Hashtbl.set t.persistent ~key:ident ~data:entry
 ;;
@@ -2250,6 +2252,7 @@ and lower_var
          ; param_layouts
          ; result_layout
          ; placement
+         ; loc = expr.loc
          }
      | Some `Box ->
        let placement = placement_of_made t ctx.subst expr.made.made in
@@ -2262,6 +2265,7 @@ and lower_var
          ; param_layouts
          ; result_layout
          ; placement
+         ; loc = expr.loc
          }
      | None ->
        (match resolve_intrinsic t expr with
@@ -2282,6 +2286,7 @@ and lower_var
             ; param_layouts
             ; result_layout
             ; placement
+            ; loc = expr.loc
             }
         | None ->
           (match Hashtbl.find t.toplevels ident with
@@ -2315,7 +2320,13 @@ and lower_var
     in
     let placement = placement_of_made t ctx.subst expr.made.made in
     Compiled.Expr.Intrinsic_val
-      { intrinsic; intrinsic_info; param_layouts; result_layout; placement }
+      { intrinsic
+      ; intrinsic_info
+      ; param_layouts
+      ; result_layout
+      ; placement
+      ; loc = expr.loc
+      }
 
 and lower_pattern
   t
@@ -3622,50 +3633,9 @@ let specialize_toplevel t ~ident ?ty () =
         ~instance_ty:ty)
 ;;
 
-(* The instance of [expr]'s type variables at which it is [instance]: as its
-   type and the types of the values it embeds have them. *)
-let instance_subst t (expr : Typed.Expr.t) ~instance =
-  let match_ ~parent ~scheme ~instance =
-    Mono_type.Subst.match_scheme
-      ~resolver:(resolver t)
-      ~fresh_id:(fresh_id t)
-      ~is_toplevel:false
-      ~inherit_pins:true
-      ~owner:None
-      ~owner_sides:(owner_sides t)
-      ~parent
-      ~scheme
-      ~instance
-  in
-  let rec embedded subst (expr : Typed.Expr.t) =
-    let subst =
-      match expr.desc with
-      | Var (Persistent (Local ident)) ->
-        (match persistent_entry t ident with
-         | Some (Value { ty; _ }) ->
-           match_ ~parent:subst ~scheme:expr.ty ~instance:ty
-         | Some (Poly_fn _ | Poly_value _) | None -> subst)
-      | _ -> subst
-    in
-    Typed.Expr.fold_children expr ~init:subst ~f:(fun subst _ child ->
-      embedded subst child)
-  in
-  embedded
-    (match_ ~parent:Mono_type.Subst.empty_global ~scheme:expr.ty ~instance)
-    expr
-;;
-
-let compile_expr t ?(bindings = []) ?(level = 0) ?instance (expr : Typed.Expr.t)
-  =
+let compile_expr t ?(bindings = []) ?(level = 0) (expr : Typed.Expr.t) =
   with_transaction t ~f:(fun () ->
     let builder = Frame_layout.Builder.create () in
-    let subst, result_subst =
-      match instance with
-      | None -> Mono_type.Subst.empty_global, Mono_type.Subst.empty
-      | Some instance ->
-        let subst = instance_subst t expr ~instance in
-        subst, subst
-    in
     let%bind bound_pairs =
       List.fold_result bindings ~init:[] ~f:(fun acc (ident, ty) ->
         let%map concrete_ty, layout = layout_of_ty t Mono_type.Subst.empty ty in
@@ -3684,13 +3654,18 @@ let compile_expr t ?(bindings = []) ?(level = 0) ?instance (expr : Typed.Expr.t)
             ~data:(Binding.Local { slot; is_cell = false; ty }))
     in
     let ctx : Frame_ctx.t =
-      { builder; subst; owner = None; scope_id = alloc_scope_id t; level }
+      { builder
+      ; subst = Mono_type.Subst.empty_global
+      ; owner = None
+      ; scope_id = alloc_scope_id t
+      ; level
+      }
     in
     let%bind body = lower_expr t ctx env expr ~tail:false in
     let%map result_ty, result_layout =
       match expr.desc with
       | Error _ -> Ok (Type.unit, Slot.unit_layout)
-      | _ -> layout_of_ty t result_subst expr.ty
+      | _ -> layout_of_ty t Mono_type.Subst.empty expr.ty
     in
     let frame = Frame_layout.Builder.finalize builder in
     { Compiled.Expr_unit.bindings =

@@ -291,7 +291,7 @@ let%expect_test "differential corpus: all tests/*.stag" =
     ("tests/*.stag differential" (files 16)
      (summaries
       ((arrays.stag (Ok (9 7))) (basics.stag (Ok (12 8)))
-       (code_run.stag (Ok (9 10))) (core_basics.stag (Ok (5 4)))
+       (code_run.stag (Ok (13 15))) (core_basics.stag (Ok (5 4)))
        (core_derive_sexp.stag (Ok (26 103))) (core_exn.stag (Ok (4 5)))
        (core_list.stag (Ok (18 9))) (core_lru.stag (Ok (8 13)))
        (core_map.stag (Ok (10 27))) (core_option.stag (Ok (8 8)))

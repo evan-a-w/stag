@@ -74,3 +74,37 @@ let shown = print_int generated
     6
     |}]
 ;;
+
+let%expect_test "code run at compile time can't use the toplevel being checked" =
+  check
+    ~interpreter:Stag_runtime_eval.interpreter
+    {|let b : int = .~(let v = Stag.Code.run .< b >. in .< v >.)|};
+  [%expect
+    {|
+    File "a.stag", line 1, characters 14-58:
+    1 | let b : int = .~(let v = Stag.Code.run .< b >. in .< v >.)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This toplevel splice failed at compile time: a.stag:1:42-43: The toplevel A.b is used at compile time before it is fully checked (it is in the same recursive group as this splice)
+    |}]
+;;
+
+let%expect_test "code is checked where it is run" =
+  check
+    ~interpreter:Stag_runtime_eval.interpreter
+    ~run:true
+    {|
+let gen _ = .< fun x -> x >.
+let r = Stag.Code.run .< (.~(gen 0) 1, .~(gen 0) "one") >.
+let shown = match r with | n, s -> print_int n; print_endline s
+|};
+  [%expect
+    {|
+    module A : sig
+      val gen : 'a -> <'b -> 'b>{..'c}
+      val r : int * string
+      val shown : unit
+    end
+    --- output ---
+    1one
+    |}]
+;;

@@ -102,3 +102,70 @@ let at_compile_time = .~(let n = run .< Int.mul 6 7 >. in .< n >.)
 let%expect_test "run at compile time" =
   print_int at_compile_time;
   [%expect {| 42 |}]
+
+(* Code spliced into code is inferred anew where it is spliced: each piece at
+   its own instance, as when spliced at the toplevel. *)
+let id_code _ = .< fun x -> x >.
+let app f v = .< .~f .~v >.
+let lift (x @ portable) = .< x >.
+let id_shared = .< fun x -> x >.
+
+let%expect_test "spliced polymorphic code" =
+  print_int (run (app (id_code 0) .< 42 >.));
+  print_endline "";
+  print_endline (run (app (id_code 0) .< "forty-two" >.));
+  print_pair (run (app (id_code 0) .< (4, 2) >.));
+  print_endline "";
+  (match run .< (.~(id_code 0) 5, .~(id_code 0) "five") >. with
+   | n, s ->
+     print_int n;
+     print_endline s);
+  (match run .< (.~id_shared 6, .~id_shared "six") >. with
+   | n, s ->
+     print_int n;
+     print_endline s);
+  (match run .< (.~(lift 7), .~(lift "seven")) >. with
+   | n, s ->
+     print_int n;
+     print_endline s);
+  print_pair
+    (run (app .< fun p -> match p with a, b -> (b, a) >. (lift (1, 2))));
+  [%expect {|
+    42
+    forty-two
+    (4, 2)
+    5five
+    6six
+    7seven
+    (2, 1)
+    |}]
+
+let%expect_test "running code twice" =
+  let code = .< fun x -> (x, Int.mul x x) >. in
+  print_pair (run code 3);
+  print_endline "";
+  print_pair (run code 4);
+  [%expect {|
+    (3, 9)
+    (4, 16)
+    |}]
+
+let%expect_test "run passed first-class" =
+  let apply f x = f x in
+  print_int (apply run .< 8 >.);
+  print_endline "";
+  print_endline (apply Stag.Code.run (lift "eight"));
+  [%expect {|
+    8
+    eight
+    |}]
+
+(* At compile time, with embedded values and toplevels. *)
+let at_compile_time_embedding =
+  .~(let s = "embedded" in
+     let n = run .< Int.add (double 21) (String.length s) >. in
+     .< n >.)
+
+let%expect_test "run at compile time embedding values" =
+  print_int at_compile_time_embedding;
+  [%expect {| 50 |}]

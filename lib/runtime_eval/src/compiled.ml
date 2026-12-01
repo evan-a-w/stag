@@ -348,6 +348,7 @@ module Expr = struct
         ; param_layouts : Layout.t array
         ; result_layout : Layout.t
         ; placement : Placement.t
+        ; loc : Loc.t
         }
     | External_call of
         { symbol : string

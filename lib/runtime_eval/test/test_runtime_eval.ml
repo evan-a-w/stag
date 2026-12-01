@@ -1272,3 +1272,57 @@ let assign_broken =
      (second_err "Initialization of broken raised Init_boom") (depth 0))
     |}]
 ;;
+
+let%expect_test "Stag.Code.run: embedded values don't outlive the run; \
+                 closures it returns survive collections"
+  =
+  let source =
+    {|
+let run = Stag.Code.run
+
+let runs (n : int) : int =
+  let go n acc =
+    match Int.equal n 0 with
+    | true -> acc
+    | false ->
+      let xs = [n; 1] in
+      go (Int.sub n 1) (Int.add acc (run .< match xs with | Cons * (_, Cons * (b, _)) -> b | _ -> 0 >.))
+  in
+  go n 0
+
+let make_adder (k : list[int] @ portable) =
+  run .< fun x -> match k with | Cons * (a, Cons * (b, _)) -> Int.add x (Int.add a b) | _ -> 0 >.
+
+let warm = runs 5
+let many = runs 200
+let adder = make_adder [40; 2]
+let garbage = runs 100
+let added = adder 0
+|}
+  in
+  let driver = check_with ~interpreter:Runtime_eval.interpreter source in
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+  let eval name =
+    Or_error.ok_exn
+      (Runtime_eval.eval_toplevel rt ~ident:(find_top driver name));
+    let _ = Runtime_eval.collect rt in
+    let v =
+      Runtime_eval.find rt ~ident:(find_top driver name) |> Or_error.ok_exn
+    in
+    let s = Value.to_string_hum v in
+    Value.release v;
+    let roots = Runtime_eval.live_root_count rt in
+    print_s [%message name s (roots : int)]
+  in
+  List.iter [ "warm"; "many"; "adder"; "garbage"; "added" ] ~f:eval;
+  Or_error.ok_exn (Runtime_eval.check_invariants rt);
+  Runtime_eval.destroy rt;
+  [%expect
+    {|
+    (warm 5 (roots 0))
+    (many 200 (roots 0))
+    (adder <fun> (roots 0))
+    (garbage 100 (roots 0))
+    (added 42 (roots 0))
+    |}]
+;;

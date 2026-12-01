@@ -245,6 +245,10 @@ type t =
   ; default_global_ids : Compiled.Global_id.t Typed.Ident.Table.t
   ; global_slots : Global_entry.t Compiled.Global_id.Table.t
   ; mutable persistent_roots : Root_table.Id.t list
+  ; running_embedded : Typed.Ident_info.t Typed.Ident.Table.t
+  ; mutable check_code :
+      (Typed.Expr.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t)
+        option
   ; pending_exn : Rt.Global.t
   ; expr_unit_cache : Expr_cache_entry.t list Expr_cache_key.Table.t
   ; tail_scratch : Tail_scratch.t
@@ -268,6 +272,8 @@ let create_with_config ?gc_config ~stamps () =
   ; default_global_ids = Typed.Ident.Table.create ()
   ; global_slots = Compiled.Global_id.Table.create ()
   ; persistent_roots = []
+  ; running_embedded = Typed.Ident.Table.create ()
+  ; check_code = None
   ; pending_exn
   ; expr_unit_cache = Expr_cache_key.Table.create ()
   ; tail_scratch = Tail_scratch.create ()
@@ -302,6 +308,7 @@ let with_output t output ~f =
 ;;
 
 let set_limits t limits = Budget.set_limits t.budget limits
+let set_check_code t check = t.check_code <- Some check
 
 let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info;
@@ -332,10 +339,21 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
 ;;
 
 let global_info t ~ident =
-  if Hash_set.mem t.known_toplevels ident
-     || Option.is_some (Lower.persistent_entry t.lower ident)
-  then Hashtbl.find t.ident_info ident
-  else None
+  match Hashtbl.find t.running_embedded ident with
+  | Some _ as info -> info
+  | None ->
+    if Hash_set.mem t.known_toplevels ident
+       || Option.is_some (Lower.persistent_entry t.lower ident)
+    then Hashtbl.find t.ident_info ident
+    else None
+;;
+
+let rec has_quote (expr : Typed.Expr.t) =
+  match expr.desc with
+  | Quote _ -> true
+  | _ ->
+    Typed.Expr.fold_children expr ~init:false ~f:(fun found _ child ->
+      found || has_quote child)
 ;;
 
 let[@inline] slot_s frame_s (slot : Slot.t) =
@@ -1277,6 +1295,7 @@ let rec eval_expr
       ; param_layouts = _
       ; result_layout = _
       ; placement = _
+      ; loc = _
       } ->
     let handle =
       Runtime_state.alloc_handle
@@ -2543,9 +2562,9 @@ and eval_in_fresh_frame
       in
       ignore (eval_expr t frame body ~tail:false ~dst_s ~dst_p : Step_result.t))
 
-(* Runs [code] at [result_ty]: its embedded values become persistent entries, as
-   a splice's do, and it is compiled as a standalone expression whose type
-   variables are those [result_ty] and the embedded values give. *)
+(* Runs [code] at [result_ty], checked anew at it. Its embedded values are
+   locals of the frame it runs in, but polymorphic ones become persistent
+   entries, as a splice's do. *)
 and run_code
   t
   ({ expr; persistent; level } : Runtime_objects.Code.t)
@@ -2553,19 +2572,79 @@ and run_code
   ~dst_s
   ~dst_p
   =
-  if not (Map.is_empty persistent)
-  then (
-    Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
+  let%bind check_code =
+    match t.check_code with
+    | Some check_code -> Ok check_code
+    | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
+  in
+  let embedded =
+    Map.filter_map persistent ~f:(function
+      | Runtime_objects.Persistent_entry.Value snap -> Some snap
+      | Poly_fn _ | Poly_value _ -> None)
+  in
+  Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
+    match entry with
+    | Value _ -> ()
+    | Poly_fn _ | Poly_value _ ->
       if Option.is_none (Lower.persistent_entry t.lower ident)
       then (
         root_persistent_entry t entry;
         Lower.add_persistent t.lower ~ident ~entry));
-    Hashtbl.clear t.expr_unit_cache);
-  let%map unit = Lower.compile_expr t.lower ~level ~instance:result_ty expr in
+  let binders = Queue.create () in
+  let%map unit =
+    Exn.protect
+      ~f:(fun () ->
+        Map.iteri embedded ~f:(fun ~key:ident ~data:snap ->
+          let level =
+            Hashtbl.find t.ident_info ident
+            |> Option.value_map
+                 ~default:0
+                 ~f:(fun (info : Typed.Ident_info.t) -> info.level)
+          in
+          Hashtbl.set
+            t.running_embedded
+            ~key:ident
+            ~data:{ Typed.Ident_info.ty = snap.ty; level });
+        let%bind expr =
+          Quote_eval.instantiate
+            ~stamps:t.stamps
+            ~budget:t.budget
+            ~find_ident_info:(fun ident -> Hashtbl.find_exn t.ident_info ident)
+            ~add_ident_info:(fun ~ident ~info ->
+              Queue.enqueue binders ident;
+              add_ident_info t ~ident ~info)
+            expr
+            ~entry:(fun _ -> None)
+        in
+        let%bind expr = check_code expr ~ty:result_ty ~level:(level - 1) in
+        (* Code built while it runs instantiates the binders of its quotes. *)
+        if has_quote expr then Queue.clear binders;
+        Lower.compile_expr
+          t.lower
+          ~level
+          ~bindings:
+            (Map.to_alist embedded
+             |> List.map
+                  ~f:(fun (ident, (snap : Runtime_objects.Value_snapshot.t)) ->
+                    ident, snap.ty))
+          expr)
+      ~finally:(fun () ->
+        Map.iter_keys embedded ~f:(Hashtbl.remove t.running_embedded);
+        Queue.iter binders ~f:(fun ident ->
+          Hashtbl.remove t.ident_info ident;
+          Lower.remove_ident_info t.lower ident))
+  in
+  let snaps = Map.data embedded in
   eval_in_fresh_frame
     t
     ~frame_layout:unit.frame
-    ~init_frame:(fun ~frame_s:_ ~frame_p:_ -> ())
+    ~init_frame:(fun ~frame_s ~frame_p ->
+      List.iteri snaps ~f:(fun i snap ->
+        let _, slot = unit.bindings.(i) in
+        Runtime_objects.Value_snapshot.write_to_memory
+          snap
+          ~dst_s:(slot_s frame_s slot)
+          ~dst_p:(slot_p frame_p slot)))
     ~body:unit.body
     ~dst_s
     ~dst_p
@@ -2748,12 +2827,9 @@ let splice t ~code ~level ~entry ~reflect =
             with
             | None -> Or_error.error_s [%message "Spliced a non-code value"]
             | Some { expr = code_expr; persistent; level = _ } ->
-              if not (Map.is_empty persistent)
-              then (
-                Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->
-                  root_persistent_entry t p_entry;
-                  Lower.add_persistent t.lower ~ident ~entry:p_entry);
-                Hashtbl.clear t.expr_unit_cache);
+              Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->
+                root_persistent_entry t p_entry;
+                Lower.add_persistent t.lower ~ident ~entry:p_entry);
               Ok code_expr)
       in
       Quote_eval.instantiate

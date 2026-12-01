@@ -47,6 +47,15 @@ module type S = sig
       is in force are not evaluated, nor charged, again under the next. *)
   val set_limits : t -> Limits.t -> unit
 
+  (** How [Stag.Code.run] checks the code it runs anew at the type it is run at
+      and the level it runs at, as a toplevel splice's code is, so that each
+      piece of code spliced into it gets its own instance. The binders of the
+      code given must be fresh. *)
+  val set_check_code
+    :  t
+    -> (Typed.Expr.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t)
+    -> unit
+
   (** Every ident evaluated needs its info: the typechecker adds each as it
       binds it. *)
   val add_ident_info

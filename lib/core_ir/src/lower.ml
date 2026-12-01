@@ -713,9 +713,9 @@ let lower_intrinsic_saturated
   | Run ->
     Or_error.error_string
       (sprintf
-         "%s: Stag.Code.run can't be compiled: running generated code needs \
+         "%sStag.Code.run can't be compiled: running generated code needs \
           run-time code generation, which compiled programs don't support yet"
-         loc)
+         (if String.is_empty loc then "" else loc ^ ": "))
   | Erase ->
     let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
       Static_lift.emit_erase_layout_desc static_lift
@@ -1422,19 +1422,29 @@ let get_prim_apply_chain (prog : Prog_ctx.t) prim =
     res
 ;;
 
+(* [loc] is where the intrinsic is referred to, if known: only those whose
+   lowering reports it get a chain per [loc]. *)
 let get_intrinsic_apply_chain
   (prog : Prog_ctx.t)
   ~(static_lift : Static_lift.t)
-  ~intrinsic
+  ~loc
+  ~(intrinsic : Intrinsic.t)
   ~intrinsic_info
   ~param_layouts
   ~result_layout
   ~placement
   =
+  let loc =
+    match intrinsic with
+    | Run | Type_decl | Erase ->
+      Option.value_map loc ~default:"" ~f:Loc.to_string
+    | _ -> ""
+  in
   let key =
     Sexp.to_string_mach
       [%message
         (intrinsic : Intrinsic.t)
+          (loc : string)
           (intrinsic_info : Compiled.Intrinsic_info.t option)
           (param_layouts : Layout.t array)
           (result_layout : Layout.t)
@@ -1453,7 +1463,7 @@ let get_intrinsic_apply_chain
           lower_intrinsic_saturated
             ctx
             ~static_lift
-            ~loc:""
+            ~loc
             ~intrinsic
             ~args
             ~intrinsic_info
@@ -2100,11 +2110,13 @@ let lower_expr
           ; param_layouts
           ; result_layout
           ; placement = _
+          ; loc
           } ->
         let%map _apply_ids, static_id =
           get_intrinsic_apply_chain
             ctx.prog
             ~static_lift
+            ~loc:(Some loc)
             ~intrinsic
             ~intrinsic_info
             ~param_layouts
@@ -2121,7 +2133,7 @@ let lower_expr
           ; param_layouts
           ; result_layout
           ; placement
-          ; loc = _
+          ; loc
           } ->
         let%bind () = lower_args args arg_slots in
         if_live (fun () ->
@@ -2129,6 +2141,7 @@ let lower_expr
             get_intrinsic_apply_chain
               ctx.prog
               ~static_lift
+              ~loc:(Some loc)
               ~intrinsic
               ~intrinsic_info
               ~param_layouts
@@ -4117,6 +4130,7 @@ let lower_program
               get_intrinsic_apply_chain
                 prog
                 ~static_lift
+                ~loc:None
                 ~intrinsic
                 ~intrinsic_info
                 ~param_layouts

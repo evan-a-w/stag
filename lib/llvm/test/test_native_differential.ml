@@ -930,7 +930,8 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
     (type_decl_first_class (tw_failed true)
      (native
       ((exit_code 2) (stdout "")
-       (stderr "Fatal error: Stag.Type.decl is only available at compile time\n"))))
+       (stderr
+        "Fatal error: test.stag:2:21-35: Stag.Type.decl is only available at compile time\n"))))
     (erase_outer_local (tw_failed true)
      (native
       ((exit_code 2) (stdout "")
@@ -940,7 +941,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
      (native
       ((exit_code 2) (stdout "")
        (stderr
-        "Fatal error: Stag.Code.erase: the code embeds k, a local from outside it, which nothing names where the code is spliced\n"))))
+        "Fatal error: test.stag:2:21-36: Stag.Code.erase: the code embeds k, a local from outside it, which nothing names where the code is spliced\n"))))
     (erase_external (tw_failed true)
      (native
       ((exit_code 2) (stdout "")
@@ -950,7 +951,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
      (native
       ((exit_code 2) (stdout "")
        (stderr
-        "Fatal error: Stag.Code.erase: (\"An external is not code\" (symbol abs))\n"))))
+        "Fatal error: test.stag:2:21-36: Stag.Code.erase: (\"An external is not code\" (symbol abs))\n"))))
     |}]
 ;;
 

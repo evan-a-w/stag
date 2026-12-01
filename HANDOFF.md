@@ -6,10 +6,17 @@
   full suite passes (`dune build @runtest`).
 - Step 1 (done): `Stag.Code.run : <'a>{} -> 'a` (`Intrinsic.Run`) in the
   typechecker, Treewalk (`apply`, code values carry their `level`) and
-  Runtime_eval (`run_code` in `runtime_eval.ml`; `Lower.compile_expr
-  ?instance` instantiates the code's type variables from the run site's type
-  and its embedded values' types; `Compiled.Intrinsic_info` replaces
-  `array_info`). Tests: `tests/code_run.stag` (also in the Runtime_eval
+  Runtime_eval (`run_code` in `runtime_eval.ml`: instantiates the code with
+  fresh binders, re-checks it at the run site's type through the hook the
+  typechecker installs (`Interpreter.set_check_code`,
+  `Typecheck.check_run_code`), so each spliced fragment gets its own instance,
+  then compiles it with embedded values as frame locals (no persistent
+  entries/roots, except polymorphic `Poly_fn`/`Poly_value` ones); binder infos
+  are dropped after compiling unless the code contains quotes;
+  `Compiled.Intrinsic_info` replaces `array_info`). Treewalk doesn't re-check
+  (it needs no types), so check-time errors of run code (eg. a compile-time
+  run using the toplevel being checked) are Treewalk "Unbound ident" errors
+  there. Tests: `tests/code_run.stag` (also in the Runtime_eval
   differential corpus), `lib/driver/test/test_code_run.ml`, and
   `lib/llvm/test/compile.t` (compiling `run` is an error).
   `test_native_differential.ml` skips `code_run.stag`.

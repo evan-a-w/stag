@@ -205,6 +205,7 @@ let with_output t output ~f =
 ;;
 
 let set_limits t limits = t.budget <- Budget.create limits
+let set_check_code _ _ = ()
 
 let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info

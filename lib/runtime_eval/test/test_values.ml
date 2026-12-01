@@ -21,6 +21,7 @@ module Test_interpreter = struct
   let set_argv t argv = Treewalk.set_argv t.inner argv
   let with_output t output ~f = Treewalk.with_output t.inner output ~f
   let set_limits t limits = Treewalk.set_limits t.inner limits
+  let set_check_code t = Treewalk.set_check_code t.inner
 
   let add_ident_info t ~ident ~info =
     Lower.add_ident_info t.lower ~ident ~info;

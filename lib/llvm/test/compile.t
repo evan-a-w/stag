@@ -212,3 +212,13 @@ Running generated code is only supported by the interpreters:
   $ stag compile run.stag -o run
   Error: run.stag:1:18-51: Stag.Code.run can't be compiled: running generated code needs run-time code generation, which compiled programs don't support yet
   [1]
+
+Also when it is used first-class:
+
+  $ cat > run_first_class.stag <<'EOF'
+  > let apply f x = f x
+  > let _ = print_int (apply Stag.Code.run .< 3 >.)
+  > EOF
+  $ stag compile run_first_class.stag -o run_first_class
+  Error: run_first_class.stag:2:25-38: Stag.Code.run can't be compiled: running generated code needs run-time code generation, which compiled programs don't support yet
+  [1]
