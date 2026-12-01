@@ -171,7 +171,6 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
           in
           let%map.Result sig_ty, (_ : Syntax.Type_expr.t) =
             Type_env.elaborate_viewed
-              ~signature:(seal.items, seal.sig_scope)
               scope.program.type_env
               seal.module_
               (Type_env.Annotation_vars.create
@@ -3209,10 +3208,14 @@ let generate t (program : Program_env.t) splice
       | Some (_, Stale _) | None -> generated))
 ;;
 
-(* Declares the types and toplevels of declarations as they are added. *)
-let sig_supported (program : Program_env.t) module_ (mty : Syntax.Module_type.t)
+(* Reports the errors of the signature [mty] of [name], declared in [module_]. *)
+let check_signature
+  (program : Program_env.t)
+  module_
+  ~(name : Syntax.Name.t)
+  (mty : Syntax.Module_type.t)
   =
-  Option.iter (Module_scope.sig_items mty module_) ~f:(fun (items, _) ->
+  let rec check items =
     List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
       match item.txt with
       | Val
@@ -3223,19 +3226,19 @@ let sig_supported (program : Program_env.t) module_ (mty : Syntax.Module_type.t)
           (Typecheck_error.create
              ~loc
              (Invalid_mode "a signature item's modality can't be a variable"))
-      | _ -> ()));
-  match Module_scope.sig_items mty module_ with
-  | Some (items, _)
-    when List.for_all items ~f:(fun (item : Syntax.Module_type.Item.t) ->
-           match item.txt with
-           | Type _ | Val _ -> true
-           | Exception _ | Module _ | Module_type _ | Include _ -> false) -> ()
-  | Some _ | None ->
-    Program_env.report
-      program
-      (Typecheck_error.create ~loc:mty.loc Signatures_unsupported)
+      | Module (_, { txt = Sig items; _ })
+      | Module_type (_, { txt = Sig items; _ }) -> check items
+      | _ -> ())
+  in
+  check
+    (Module_scope.elaborate_signature
+       module_
+       mty
+       ~self:(Module_scope.path module_ @ [ name.txt ])
+       ~report:(Program_env.report program))
 ;;
 
+(* Declares the types and toplevels of declarations as they are added. *)
 let declare
   (program : Program_env.t)
   ~in_prelude
@@ -3391,8 +3394,8 @@ let declare
     in
     add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
-  | (Sealed_module (_, mty, _) | Module_type (_, mty)), _ ->
-    sig_supported program module_ mty
+  | (Sealed_module (name, mty, _) | Module_type (name, mty)), _ ->
+    check_signature program module_ ~name mty
   | External { name; ty; symbol }, _ ->
     (match Hashtbl.find program.exports symbol.txt with
      | Some other_loc ->
@@ -3464,7 +3467,6 @@ let matches_type_decl
   t
   (program : Program_env.t)
   sealed
-  ~signature
   ~rank
   (decl : Syntax.Type_decl.t)
   (defined : Syntax.Type_decl.t)
@@ -3524,14 +3526,14 @@ let matches_type_decl
     let env = program.type_env in
     let sig_vars = Type_env.Annotation_vars.create env ~rank in
     let impl_vars = Type_env.Annotation_vars.create env ~rank in
-    let elaborate ?signature vars ty =
-      Type_env.elaborate_viewed ?signature env sealed vars ty ~viewpoint:sealed
+    let elaborate vars ty =
+      Type_env.elaborate_viewed env sealed vars ty ~viewpoint:sealed
       |> Result.map ~f:fst
     in
     match
       Queue.to_list pairs
       |> List.map ~f:(fun (a, b) ->
-        let%bind.Result a = elaborate ~signature sig_vars a in
+        let%bind.Result a = elaborate sig_vars a in
         let%map.Result b = elaborate impl_vars b in
         a, b)
       |> Result.all
@@ -3552,7 +3554,6 @@ let match_value
   t
   (program : Program_env.t)
   module_
-  ~signature
   ~name
   ~(sig_val : Sig_val.t)
   ~toplevel
@@ -3611,7 +3612,6 @@ let match_value
   let got_string = Type.to_string_hum got in
   match
     Type_env.elaborate_viewed
-      ~signature
       program.type_env
       module_
       (Type_env.Annotation_vars.create program.type_env ~rank:scope.rank)
@@ -3620,6 +3620,7 @@ let match_value
   with
   | Error _ -> ()
   | Ok (expected, _) ->
+    let expected_string = Type.to_string_hum expected in
     let vars =
       List.dedup_and_sort (ty_vars expected) ~compare:(fun a b ->
         Type.Id.compare a.id b.id)
@@ -3635,21 +3636,18 @@ let match_value
         (Typecheck_error.create
            ~loc
            (Signature_value_mismatch
-              { name
-              ; got = got_string
-              ; expected = Stag_syntax.Printer.type_expr ty
-              }))
+              { name; got = got_string; expected = expected_string }))
 ;;
 
-(* Checks the sealed module [name] of [module_], of body [toplevels], against
-   its signature. *)
-let match_seal t (program : Program_env.t) module_ ~name ~toplevels =
-  let sealed = Module_scope.enter module_ name in
-  let signature = Module_scope.sealed_items sealed in
-  let defined_type type_name =
+let rec match_items t (program : Program_env.t) sealed ~items ~toplevels =
+  let defined f =
     List.find_map toplevels ~f:(fun (toplevel : Syntax.Toplevel.t) ->
-      match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-      | Type decl when String.equal decl.name.txt type_name -> Some decl
+      f (fst (Syntax.Toplevel.unattributed toplevel)).txt)
+  in
+  let defined_type type_name =
+    defined (function
+      | Syntax.Toplevel.Type decl when String.equal decl.name.txt type_name ->
+        Some decl
       | _ -> None)
   in
   let missing ~kind (item_name : Syntax.Name.t) =
@@ -3659,64 +3657,139 @@ let match_seal t (program : Program_env.t) module_ ~name ~toplevels =
          ~loc:item_name.loc
          (Signature_missing { kind; name = item_name.txt }))
   in
-  List.iter
-    (Option.value_map signature ~f:fst ~default:[])
-    ~f:(fun (item : Syntax.Module_type.Item.t) ->
-      match item.txt with
-      | Val { name = item_name; mut_; ty } ->
-        let canonical = Module_scope.canonical_name sealed item_name.txt in
-        (match Program_env.find_toplevel program canonical with
-         | None -> missing ~kind:"value" item_name
-         | Some toplevel ->
-           if mut_ && not (Program_env.is_mutable program toplevel.ident)
-           then
-             Program_env.report
-               program
-               (Typecheck_error.create
-                  ~loc:item.loc
-                  (Assign_to_immutable item_name.txt))
-           else
-             match_value
-               t
-               program
-               sealed
-               ~signature:(Option.value_exn signature)
-               ~name:item_name.txt
-               ~sig_val:(Sig_val.create ~mut_ ty)
-               ~toplevel
-               ~loc:item.loc)
-      | Type decl ->
-        (match defined_type decl.name.txt with
-         | None -> missing ~kind:"type" decl.name
-         | Some defined ->
-           let matches =
-             match decl.kind with
-             | Abstract -> List.length decl.params = List.length defined.params
-             | _ ->
-               matches_type_decl
+  let rank () =
+    (toplevel_scope t program sealed ~level:0 ~in_expect_test:false).rank
+  in
+  List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+    match item.txt with
+    | Val { name = item_name; mut_; ty } ->
+      let canonical = Module_scope.canonical_name sealed item_name.txt in
+      (match Program_env.find_toplevel program canonical with
+       | None -> missing ~kind:"value" item_name
+       | Some toplevel ->
+         if mut_ && not (Program_env.is_mutable program toplevel.ident)
+         then
+           Program_env.report
+             program
+             (Typecheck_error.create
+                ~loc:item.loc
+                (Assign_to_immutable item_name.txt))
+         else
+           match_value
+             t
+             program
+             sealed
+             ~name:item_name.txt
+             ~sig_val:(Sig_val.create ~mut_ ty)
+             ~toplevel
+             ~loc:item.loc)
+    | Type decl ->
+      (match defined_type decl.name.txt with
+       | None -> missing ~kind:"type" decl.name
+       | Some defined ->
+         let matches =
+           match decl.kind with
+           | Abstract -> List.length decl.params = List.length defined.params
+           | _ ->
+             matches_type_decl t program sealed ~rank:(rank ()) decl defined
+         in
+         if not matches
+         then
+           Program_env.report
+             program
+             (Typecheck_error.create
+                ~loc:item.loc
+                (Signature_type_mismatch decl.name.txt)))
+    | Exception (exn_name, tys) ->
+      (match
+         defined (function
+           | Exception (name, tys) when String.equal name.txt exn_name.txt ->
+             Some tys
+           | _ -> None)
+       with
+       | None -> missing ~kind:"exception" exn_name
+       | Some defined ->
+         let as_decl tys =
+           { Syntax.Type_decl.name = exn_name
+           ; params = []
+           ; kind = Variant [ exn_name, tys ]
+           ; nonrec_ = true
+           }
+         in
+         if not
+              (matches_type_decl
                  t
                  program
                  sealed
-                 ~signature:(Option.value_exn signature)
-                 ~rank:
-                   (toplevel_scope
-                      t
-                      program
-                      sealed
-                      ~level:0
-                      ~in_expect_test:false)
-                     .rank
-                 decl
-                 defined
-           in
-           if not matches
-           then
-             Program_env.report
-               program
-               (Typecheck_error.create
-                  ~loc:item.loc
-                  (Signature_type_mismatch decl.name.txt)))
-      | Exception _ | Module _ | Module_type _ | Include _ -> ())
+                 ~rank:(rank ())
+                 (as_decl tys)
+                 (as_decl defined))
+         then
+           Program_env.report
+             program
+             (Typecheck_error.create
+                ~loc:item.loc
+                (Signature_exception_mismatch exn_name.txt)))
+    | Module (module_name, { txt = sub_items; _ }) ->
+      (match
+         defined (function
+           | (Module (name, toplevels) | Sealed_module (name, _, toplevels))
+             when String.equal name.txt module_name.txt -> Some toplevels
+           | _ -> None)
+       with
+       | None -> missing ~kind:"module" module_name
+       | Some toplevels ->
+         let items =
+           match sub_items with
+           | Sig items -> items
+           | Path _ | With _ -> []
+         in
+         match_items
+           t
+           program
+           (Module_scope.enter sealed module_name.txt)
+           ~items
+           ~toplevels)
+    | Module_type (mty_name, mty) ->
+      (match
+         defined (function
+           | Module_type (name, mty) when String.equal name.txt mty_name.txt ->
+             Some mty
+           | _ -> None)
+       with
+       | None -> missing ~kind:"module type" mty_name
+       | Some defined ->
+         let print (mty : Syntax.Module_type.t) =
+           Stag_syntax.Printer.toplevel
+             { item with txt = Module_type (mty_name, mty) }
+         in
+         let defined =
+           { defined with
+             txt =
+               Syntax.Module_type.Sig
+                 (Module_scope.elaborate_signature
+                    sealed
+                    defined
+                    ~self:(Module_scope.path sealed @ [ mty_name.txt ])
+                    ~report:ignore)
+           }
+         in
+         if not (String.equal (print mty) (print defined))
+         then
+           Program_env.report
+             program
+             (Typecheck_error.create
+                ~loc:item.loc
+                (Signature_module_type_mismatch mty_name.txt)))
+    | Include _ -> ())
+;;
+
+(* Checks the sealed module [name] of [module_], of body [toplevels], against
+   its signature. *)
+let match_seal t program module_ ~name ~toplevels =
+  let sealed = Module_scope.enter module_ name in
+  Option.iter (Module_scope.sealed_items sealed) ~f:(fun items ->
+    match_items t program sealed ~items ~toplevels)
 ;;
 
 let check_declarations t (program : Program_env.t) module_ =
@@ -3851,8 +3924,7 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
 
 (* The items of the sealed module [sealed], of [signature], as [outside] sees
    them. *)
-let sealed_signature t (program_env : Program_env.t) outside sealed ~signature =
-  let items, _ = signature in
+let rec sealed_signature t (program_env : Program_env.t) outside sealed ~items =
   let declared type_name =
     List.exists (Module_scope.declarations sealed) ~f:(fun toplevel ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
@@ -3867,7 +3939,6 @@ let sealed_signature t (program_env : Program_env.t) outside sealed ~signature =
         let sig_val = Sig_val.create ~mut_ ty in
         (match
            Type_env.elaborate_viewed
-             ~signature
              program_env.type_env
              sealed
              (Type_env.Annotation_vars.create program_env.type_env ~rank:1)
@@ -3896,7 +3967,38 @@ let sealed_signature t (program_env : Program_env.t) outside sealed ~signature =
             | Abstract -> Some (Type { decl with kind = Abstract })
             | _ -> Some (Type decl))
          | Error _ -> None)
-      | Exception _ | Module _ | Module_type _ | Include _ -> None)
+      | Exception (name, _) ->
+        (match
+           Type_env.check_exception
+             program_env.type_env
+             (Module_scope.canonical_name sealed name.txt)
+         with
+         | Ok { args; _ } ->
+           Some
+             (Exception
+                { name = name.txt
+                ; args
+                ; modalities = List.map args ~f:(fun _ -> Member_modality.Id)
+                })
+         | Error _ -> None)
+      | Module (name, { txt = Sig items; _ })
+        when List.exists (Module_scope.declarations sealed) ~f:(fun toplevel ->
+               match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+               | Module (name', _) | Sealed_module (name', _, _) ->
+                 String.equal name'.txt name.txt
+               | _ -> false) ->
+        Some
+          (Module
+             { name = name.txt
+             ; items =
+                 sealed_signature
+                   t
+                   program_env
+                   outside
+                   (Module_scope.enter sealed name.txt)
+                   ~items
+             })
+      | Module _ | Module_type _ | Include _ -> None)
 ;;
 
 (* Without [complete], what did not check is left out. *)
@@ -3970,8 +4072,8 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
              ; items =
                  (match Module_scope.sealed_items sealed with
                   | None -> signature t program_env sealed ~complete
-                  | Some signature ->
-                    sealed_signature t program_env module_ sealed ~signature)
+                  | Some items ->
+                    sealed_signature t program_env module_ sealed ~items)
              })
       | Module ({ txt = name; loc = _ }, _)
       | Module_splice ({ txt = name; loc = _ }, _, _) ->

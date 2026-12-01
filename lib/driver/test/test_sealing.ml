@@ -88,7 +88,7 @@ end
     ((Signature_type_mismatch v) @ t.stag:4:2-16)
     ((Signature_missing (kind value) (name x)) @ t.stag:5:6-7)
     ((Signature_value_mismatch (name id) (got "int -> int")
-      (expected "'a -> 'a"))
+      (expected "'_a -> '_a"))
      @ t.stag:6:2-19)
     ((Signature_value_mismatch (name s) (got int) (expected string)) @
      t.stag:7:2-16)
@@ -119,7 +119,11 @@ end = struct
   exception E
 end
 |};
-  [%expect {| (Signatures_unsupported @ t.stag:2:11-4:3) |}]
+  [%expect {|
+    module M : sig
+      exception E
+    end
+    |}]
 ;;
 
 let%expect_test "abstraction: aliases of abstract types" =
@@ -297,7 +301,10 @@ module N : S = struct
 end
 |};
   [%expect
-    {| ((Signature_value_mismatch (name x) (got bool) (expected u)) @ t.stag:5:2-11) |}]
+    {|
+    ((Signature_value_mismatch (name x) (got bool) (expected int)) @
+     t.stag:5:2-11)
+    |}]
 ;;
 
 let%expect_test "type items match up to aliases and renaming" =
@@ -480,5 +487,240 @@ end
       val m : int
       val x : t
     end
+    |}]
+;;
+
+let%expect_test "include splices a module type's items" =
+  check
+    {|
+type u = int
+module type S = sig
+  type t
+  val x : t
+  val u : u
+end
+module M : sig
+  include S
+  val show : t -> int
+end = struct
+  type t = int
+  let x = 1
+  let u = 2
+  let show t = Int.add t 1
+end
+let y = M.show M.x
+let z = Int.add M.u 1
+|};
+  [%expect
+    {|
+    type u = int
+    module M : sig
+      type t
+      val x : t
+      val u : int
+      val show : t -> int
+    end
+    val y : int
+    val z : int
+    |}]
+;;
+
+let%expect_test "non-local names resolve where the module type is written" =
+  check
+    {|
+module A = struct
+  type t = int
+  module type S = sig
+    val x : t
+  end
+end
+type t = string
+module M : A.S = struct
+  let x = 1
+end
+let y = Int.add M.x 1
+|};
+  [%expect
+    {|
+    module A : sig
+      type t = int
+    end
+    type t = string
+    module M : sig
+      val x : int
+    end
+    val y : int
+    |}]
+;;
+
+let%expect_test "with type" =
+  check
+    {|
+module type S = sig
+  type t
+  type box['a]
+  val x : t
+  val box : box[int]
+end
+module M : S with type t = int with type box['a] = list['a] = struct
+  type t = int
+  type box['a] = list['a]
+  let x = 1
+  let box = [1]
+end
+let y = Int.add M.x 1
+let z : list[int] = M.box
+|};
+  [%expect
+    {|
+    module M : sig
+      type t = int
+      type box['a] = list['a]
+      val x : int
+      val box : list[int]
+    end
+    val y : int
+    val z : list[int]
+    |}]
+;;
+
+let%expect_test "with type errors" =
+  check
+    {|
+module type S = sig
+  type t
+  type u = int
+end
+module M : S with type v = int = struct
+  type t = int
+  type u = int
+end
+module N : S with type u = int = struct
+  type t = int
+  type u = int
+end
+module O : S with type t['a] = int = struct
+  type t = int
+  type u = int
+end
+module P : S with type t = nope = struct
+  type t = int
+  type u = int
+end
+module Q : S with type t = string = struct
+  type t = int
+  type u = int
+end
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch t) @ t.stag:3:2-8)
+    ((Invalid_constraint "The signature has no type v") @ t.stag:6:11-30)
+    ((Invalid_constraint
+      "The type u can't be constrained: the signature already defines it")
+     @ t.stag:10:11-30)
+    ((Invalid_constraint "The type t has 0 parameters in the signature, not 1") @
+     t.stag:14:11-34)
+    ((Unbound_type nope) @ t.stag:18:27-31)
+    |}]
+;;
+
+let%expect_test "with module strengthens to the module's types" =
+  check
+    {|
+module Key = struct
+  type t = int
+  type map['a] = list['a]
+end
+module type S = sig
+  module K : sig
+    type t
+    type map['a]
+  end
+  val k : K.t
+end
+module M : S with module K = Key = struct
+  module K = struct
+    type t = int
+    type map['a] = list['a]
+  end
+  let k = 1
+end
+let y = Int.add M.k 1
+module N : S = struct
+  module K = struct
+    type t = int
+    type map['a] = list['a]
+  end
+  let k = 1
+end
+let z = Int.add N.k 1
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon N.K.t ())
+       (Base_types_not_equal int N.K.t)))
+     @ t.stag:28:16-19)
+    |}]
+;;
+
+let%expect_test "with module errors" =
+  check
+    {|
+module Key = struct
+  type t = int
+end
+module type S = sig
+  module K : sig
+    type t
+  end
+end
+module M : S with module J = Key = struct
+  module K = struct
+    type t = int
+  end
+end
+module N : S with module K = Nope = struct
+  module K = struct
+    type t = int
+  end
+end
+module O : S with module K = Key = struct
+  module K = struct
+    type t = string
+  end
+end
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch t) @ t.stag:7:4-10)
+    ((Invalid_constraint "The signature has no module J") @ t.stag:10:11-32)
+    ((Unbound_module Nope) @ t.stag:15:29-33)
+    |}]
+;;
+
+let%expect_test "unbound module types and names in signatures" =
+  check
+    {|
+module M : Nope = struct
+  let x = 1
+end
+module N : sig
+  val x : nope
+  val y : int
+end = struct
+  let x = 1
+  let y = 2
+end
+module type S = sig
+  include Nope2
+end
+|};
+  [%expect
+    {|
+    ((Unbound_module_type Nope) @ t.stag:2:11-15)
+    ((Unbound_type nope) @ t.stag:6:10-14)
+    ((Unbound_module_type Nope2) @ t.stag:13:10-15)
     |}]
 ;;

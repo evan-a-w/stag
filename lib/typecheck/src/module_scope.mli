@@ -207,22 +207,26 @@ val path_from_splice
     of a [let nonrec] or [type nonrec]. Paths through the module still do. *)
 val without : t -> Namespace.t -> string -> t
 
-(** The items of a module type written at a scope; [None] if it uses what isn't
-    supported yet. *)
-val sig_items
-  :  Syntax.Module_type.t
-  -> t
-  -> (Syntax.Module_type.Item.t list * t) option
+(** The items of the module type [mty] written at [t], describing the module of
+    canonical path [self]: includes spliced, constraints applied, nested
+    signatures elaborated, and type paths [Resolved] but for single names of the
+    types declared alongside, which name the described module's. Paths that
+    don't resolve are [report]ed and their items left out. *)
+val elaborate_signature
+  :  t
+  -> Syntax.Module_type.t
+  -> self:string list
+  -> report:(Typecheck_error.t -> unit)
+  -> Syntax.Module_type.Item.t list
 
-(** The signature of a sealed module, by its scope at its end, and where its
-    items are written. *)
-val sealed_items : t -> (Syntax.Module_type.Item.t list * t) option
+(** The elaborated signature of a sealed module, by its scope at its end. *)
+val sealed_items : t -> Syntax.Module_type.Item.t list option
 
 module Seal : sig
   type nonrec t =
-    { module_ : t (** The sealed module, at its end. *)
-    ; items : Syntax.Module_type.Item.t list
-    ; sig_scope : t (** Where [items] are written. *)
+    { module_ : t
+    (** The sealed module, or the submodule of it [rest] is in, at its end. *)
+    ; items : Syntax.Module_type.Item.t list (** Of [module_]. *)
     ; rest : string list (** The name within it. *)
     }
 end

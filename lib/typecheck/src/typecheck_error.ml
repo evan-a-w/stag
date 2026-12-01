@@ -73,7 +73,8 @@ module Kind = struct
     | Infinite_type_layout of string
     | Non_regular_recursive_alias of string
     | Duplicate_module of string
-    | Signatures_unsupported
+    | Unbound_module_type of Syntax.Decl_path.t
+    | Invalid_constraint of string
     | Signature_missing of
         { kind : string
         ; name : string
@@ -84,6 +85,8 @@ module Kind = struct
         ; expected : string
         }
     | Signature_type_mismatch of string
+    | Signature_exception_mismatch of string
+    | Signature_module_type_mismatch of string
     | Signature_immutable of string
     | Duplicate_type of string
     | Duplicate_type_parameter of
@@ -592,8 +595,9 @@ let rec kind_message (kind : Kind.t) ~show_type =
       name
   | Duplicate_module name ->
     sprintf "The module %s is defined more than once" name
-  | Signatures_unsupported ->
-    "Module types and signatures are not yet supported by the type checker"
+  | Unbound_module_type path ->
+    sprintf "Unbound module type %s" (decl_path path)
+  | Invalid_constraint message -> message
   | Signature_missing { kind; name } ->
     sprintf "The %s %s of the signature is not defined by the module" kind name
   | Signature_value_mismatch { name; got; expected } ->
@@ -607,6 +611,15 @@ let rec kind_message (kind : Kind.t) ~show_type =
     sprintf
       "The type %s does not match its declaration in the signature: its \
        definition must be written the same"
+      name
+  | Signature_exception_mismatch name ->
+    sprintf
+      "The exception %s does not match its declaration in the signature"
+      name
+  | Signature_module_type_mismatch name ->
+    sprintf
+      "The module type %s does not match its declaration in the signature: it \
+       must be written the same"
       name
   | Signature_immutable name ->
     sprintf

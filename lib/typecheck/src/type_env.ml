@@ -163,10 +163,6 @@ type t =
   ; mutable viewpoint : Module_scope.t option
   (** Where types are seen from, if not where they are resolved: a sealed
       module's abstract types are opaque outside it. *)
-  ; mutable sig_resolution : (Module_scope.t * String.Set.t) option
-  (** While elaborating a signature item: where it is written, and the types it
-      declares, which are the sealed module's; other names resolve where it is
-      written. *)
   ; viewed_kinds : Signature.Type_decl.Kind.t String.Table.t
   (** Kinds of declarations as seen from outside a seal, by declaration and
       viewpoint. *)
@@ -198,7 +194,6 @@ let create_tables
   ; link_layouts = Int.Table.create ()
   ; viewpoint = None
   ; viewed_kinds = String.Table.create ()
-  ; sig_resolution = None
   }
 ;;
 
@@ -910,13 +905,10 @@ let mode_args_at_floors (decl : Decl.t) args ~loc =
       | _ -> Ok ())
 ;;
 
-let viewed ?sig_resolution t ~viewpoint f =
-  let outer = t.viewpoint, t.sig_resolution in
+let viewed t ~viewpoint f =
+  let outer = t.viewpoint in
   t.viewpoint <- Some viewpoint;
-  t.sig_resolution <- sig_resolution;
-  Exn.protect ~f ~finally:(fun () ->
-    t.viewpoint <- fst outer;
-    t.sig_resolution <- snd outer)
+  Exn.protect ~f ~finally:(fun () -> t.viewpoint <- outer)
 ;;
 
 (* Each elaborates to the type and the syntax with each type it names by its
@@ -1099,17 +1091,7 @@ and elaborate_con
   ~loc
   =
   let error ~loc kind = Error (Typecheck_error.create ~loc kind) in
-  let%bind.Result decl =
-    let at =
-      match t.sig_resolution, path with
-      | Some (written, local), Path names ->
-        (match (names :> string list) with
-         | [ name ] when Set.mem local name -> module_
-         | _ -> written)
-      | Some _, (Root _ | Resolved _) | None, _ -> module_
-    in
-    find_type t at path ~loc:path_loc
-  in
+  let%bind.Result decl = find_type t module_ path ~loc:path_loc in
   let%bind.Result () =
     if decl.failed then Error Typecheck_error.already_reported else Ok ()
   in
@@ -1509,14 +1491,11 @@ let prepare t (decl : Decl.t) =
   | None ->
     Undo.permanent (fun () ->
       let%map.Result prepared =
-        let outer = t.viewpoint, t.sig_resolution in
+        let outer = t.viewpoint in
         t.viewpoint <- None;
-        t.sig_resolution <- None;
         Exn.protect
           ~f:(fun () -> prepare_kind t decl)
-          ~finally:(fun () ->
-            t.viewpoint <- fst outer;
-            t.sig_resolution <- snd outer)
+          ~finally:(fun () -> t.viewpoint <- outer)
       in
       decl.prepared <- Some prepared;
       prepared)
@@ -2472,16 +2451,6 @@ let create
   t
 ;;
 
-let elaborate_viewed ?signature t module_ vars expr ~viewpoint =
-  let sig_resolution =
-    Option.map signature ~f:(fun (items, written) ->
-      ( written
-      , List.filter_map items ~f:(fun (item : Syntax.Module_type.Item.t) ->
-          match item.txt with
-          | Type decl -> Some decl.name.txt
-          | _ -> None)
-        |> String.Set.of_list ))
-  in
-  viewed ?sig_resolution t ~viewpoint (fun () ->
-    elaborate t module_ vars expr ~splices:false)
+let elaborate_viewed t module_ vars expr ~viewpoint =
+  viewed t ~viewpoint (fun () -> elaborate t module_ vars expr ~splices:false)
 ;;

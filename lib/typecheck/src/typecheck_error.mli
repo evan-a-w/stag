@@ -87,7 +87,8 @@ module Kind : sig
     | Infinite_type_layout of string
     | Non_regular_recursive_alias of string
     | Duplicate_module of string
-    | Signatures_unsupported
+    | Unbound_module_type of Syntax.Decl_path.t
+    | Invalid_constraint of string
     | Signature_missing of
         { kind : string
         ; name : string
@@ -98,6 +99,8 @@ module Kind : sig
         ; expected : string
         }
     | Signature_type_mismatch of string
+    | Signature_exception_mismatch of string
+    | Signature_module_type_mismatch of string
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)
     | Duplicate_type of string

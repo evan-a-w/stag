@@ -68,6 +68,7 @@ type module_ =
   ; splice : splice option (* Of a spliced module. *)
   ; mutable seal : (Module_type.t * t) option
       (* Its signature, and where the module is declared. *)
+  ; mutable sig_ : Module_type.Item.t list option (* [seal]'s, elaborated. *)
   ; module_types : (Module_type.t * t) String.Table.t
   ; program : program
   ; warnings : Warning.Settings.t (* At its start. *)
@@ -161,6 +162,7 @@ let create ~path ~loc ~enclosing ~splice ~program ~warnings =
   ; enclosing
   ; splice
   ; seal = None
+  ; sig_ = None
   ; module_types = String.Table.create ()
   ; program
   ; warnings
@@ -1011,57 +1013,66 @@ end
 
 (* What [path] refers to in the program from [t], and the innermost include
    looked past to find its first name. *)
-(* The items of [mty], written at [scope]; [None] if it uses what isn't
-   supported yet. *)
-let rec sig_items (mty : Module_type.t) (scope : t) =
-  match mty.txt with
-  | Sig items -> Some (items, scope)
-  | With _ -> None
-  | Path path ->
-    (match path with
-     | Path names ->
-       (match (names :> string list) with
-        | [ name ] ->
-          (match find_scope scope (Member Module_type, name) with
-           | Ok { scope = Some found; _ } ->
-             Option.bind
-               (Hashtbl.find found.module_.module_types name)
-               ~f:(fun (mty, scope) -> sig_items mty scope)
-           | Ok { scope = None; _ } | Error _ -> None)
-        | _ -> None)
-     | Root _ | Resolved _ -> None)
+(* The elaborated items of a sealed module's signature; set below [find], which
+   elaborating a signature uses. *)
+let elaborate_seal
+  : (module_ -> Module_type.t -> t -> Module_type.Item.t list) ref
+  =
+  ref (fun _ _ _ -> [])
+;;
+
+let sealed_items (t : t) =
+  let module_ = t.module_ in
+  Option.map module_.seal ~f:(fun (mty, scope) ->
+    match module_.sig_ with
+    | Some items -> items
+    | None ->
+      (* A signature naming its own module's members finds them hidden. *)
+      module_.sig_ <- Some [];
+      let items = !elaborate_seal module_ mty scope in
+      module_.sig_ <- Some items;
+      items)
 ;;
 
 module Seal = struct
   type nonrec t =
     { module_ : t
     ; items : Module_type.Item.t list
-    ; sig_scope : t
     ; rest : string list
     }
 end
 
-let sealed_items (t : t) =
-  Option.bind t.module_.seal ~f:(fun (mty, scope) -> sig_items mty scope)
+let sig_module items name =
+  List.find_map items ~f:(fun (item : Module_type.Item.t) ->
+    match item.txt with
+    | Module (name', { txt = Sig items; _ }) when String.equal name'.txt name ->
+      Some items
+    | _ -> None)
 ;;
 
 let crossed_seal t name =
   let viewpoint = t.module_.path in
   let root = (root t).module_ in
+  let rec descend (module_ : module_) items rest =
+    match rest with
+    | sub :: (_ :: _ as rest') ->
+      (match sig_module items sub, Hashtbl.find module_.modules sub with
+       | Some items, Some sub -> descend sub items rest'
+       | _ -> { Seal.module_ = at_end module_; items = []; rest })
+    | _ -> { Seal.module_ = at_end module_; items; rest }
+  in
   let rec go (module_ : module_) names =
     match names with
     | [] | [ _ ] -> None
     | head :: rest ->
       Option.bind (Hashtbl.find module_.modules head) ~f:(fun sub ->
         match sub.seal with
-        | Some (mty, scope)
+        | Some _
           when not
                  (List.is_prefix viewpoint ~prefix:sub.path ~equal:String.equal)
           ->
-          let items, sig_scope =
-            Option.value (sig_items mty scope) ~default:([], scope)
-          in
-          Some { Seal.module_ = at_end sub; items; sig_scope; rest }
+          let items = Option.value (sealed_items (at_end sub)) ~default:[] in
+          Some (descend sub items rest)
         | Some _ | None -> go sub rest)
   in
   let names = String.split name ~on:'.' in
@@ -1091,26 +1102,18 @@ let sig_type (seal : Seal.t) name =
 let exposes (seal : Seal.t) (namespace : Namespace.t) =
   match seal.rest with
   | [ name ] ->
-    (match namespace with
-     | Value -> Option.is_some (sig_val seal)
-     | Type -> Option.is_some (sig_type seal name)
-     | Module_type -> false
-     | Constructor | Field ->
-       List.exists seal.items ~f:(fun item ->
-         match item.txt with
-         | Type { kind = Variant constructors; _ } ->
-           (match namespace with
-            | Constructor ->
-              List.exists constructors ~f:(fun ((c : Name.t), _) ->
-                String.equal c.txt name)
-            | _ -> false)
-         | Type { kind = Record fields; _ } ->
-           (match namespace with
-            | Field ->
-              List.exists fields ~f:(fun ((f : Name.t), _) ->
-                String.equal f.txt name)
-            | _ -> false)
-         | _ -> false))
+    List.exists seal.items ~f:(fun item ->
+      match namespace, item.txt with
+      | Value, Val { name = name'; _ }
+      | Type, Type { name = name'; _ }
+      | Module_type, Module_type (name', _)
+      | Constructor, Exception (name', _) -> String.equal name'.txt name
+      | Constructor, Type { kind = Variant constructors; _ } ->
+        List.exists constructors ~f:(fun ((c : Name.t), _) ->
+          String.equal c.txt name)
+      | Field, Type { kind = Record fields; _ } ->
+        List.exists fields ~f:(fun ((f : Name.t), _) -> String.equal f.txt name)
+      | _ -> false)
   | _ -> false
 ;;
 
@@ -1300,6 +1303,381 @@ let find t namespace path ~loc ~unbound =
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
   | Unbound, blocked ->
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
+;;
+
+let module_at t names =
+  let root = (root t).module_ in
+  if List.is_prefix names ~prefix:root.path ~equal:String.equal
+  then
+    List.fold_until
+      (List.drop names (List.length root.path))
+      ~init:root
+      ~f:(fun module_ name ->
+        match Hashtbl.find module_.modules name with
+        | Some module_ -> Continue module_
+        | None -> Stop None)
+      ~finish:Option.some
+  else None
+;;
+
+let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
+  let go ty = map_type_paths ty ~f in
+  let row row = map_row_paths row ~f in
+  { ty with
+    txt =
+      (match ty.txt with
+       | (Var _ | Splice _) as desc -> desc
+       | Con (path, args) ->
+         Con
+           ( f path
+           , List.map args ~f:(fun (arg : Type_expr.arg) : Type_expr.arg ->
+               match arg with
+               | Ty ty -> Ty (go ty)
+               | Row r -> Row (row r)
+               | Mode _ -> arg) )
+       | Arrow (a, b) -> Arrow (go a, go b)
+       | Tuple tys -> Tuple (List.map tys ~f:go)
+       | Code { inner; context } ->
+         Code { inner = go inner; context = row context }
+       | Record r -> Record (row r)
+       | Variant r -> Variant (row r)
+       | Mut ty -> Mut (go ty)
+       | Immut ty -> Immut (go ty)
+       | Moded (ty, m) -> Moded (go ty, m)
+       | Constrained (ty, c) -> Constrained (go ty, c)
+       | Modality (ty, m) -> Modality (go ty, m))
+  }
+
+and map_row_paths (row : Type_expr.row) ~f : Type_expr.row =
+  { row with
+    txt =
+      (match row.txt with
+       | (Empty | Var _) as desc -> desc
+       | Extend (name, ty, rest) ->
+         Extend (name, map_type_paths ty ~f, map_row_paths rest ~f))
+  }
+;;
+
+let map_decl_paths (decl : Type_decl.t) ~f =
+  let rec kind (kind' : Type_decl.Kind.t) : Type_decl.Kind.t =
+    match kind' with
+    | Variant constructors ->
+      Variant
+        (List.map constructors ~f:(fun (name, tys) ->
+           name, List.map tys ~f:(map_type_paths ~f)))
+    | Record fields ->
+      Record (List.map fields ~f:(fun (name, ty) -> name, map_type_paths ty ~f))
+    | Alias ty -> Alias (map_type_paths ty ~f)
+    | Abstract | Splice _ -> kind'
+    | Malformed inner -> Malformed (kind inner)
+  in
+  { decl with kind = kind decl.kind }
+;;
+
+let named_sig scope (path : Decl_path.t) ~loc =
+  let%bind.Result name =
+    find scope Module_type path ~loc ~unbound:(fun path ->
+      Typecheck_error.Kind.Unbound_module_type path)
+  in
+  let names = String.split name ~on:'.' in
+  match
+    Option.bind
+      (module_at scope (List.drop_last_exn names))
+      ~f:(fun module_ ->
+        Hashtbl.find module_.module_types (List.last_exn names))
+  with
+  | Some found -> Ok found
+  | None -> Error (Typecheck_error.create ~loc (Unbound_module_type path))
+;;
+
+exception Unresolved_sig_path
+
+let invalid_constraint ~loc message =
+  Typecheck_error.create ~loc (Invalid_constraint message)
+;;
+
+(* The names of the types and modules of enclosing signatures, by the canonical
+   names of the types and modules they describe. *)
+module Outer = struct
+  type t =
+    { types : string String.Map.t
+    ; modules : string String.Map.t
+    }
+
+  let empty = { types = String.Map.empty; modules = String.Map.empty }
+end
+
+(* [mty]'s items, written at [scope], describing the module [self]: without
+   includes, nested signatures elaborated, and type paths [Resolved] but for
+   those starting with the name of a type (alone) or module declared alongside,
+   which name the described module's. *)
+let rec elaborate_sig
+  (mty : Module_type.t)
+  scope
+  ~self
+  ~(outer : Outer.t)
+  ~report
+  =
+  match mty.txt with
+  | Sig items -> elaborate_items items scope ~self ~outer ~report
+  | Path path ->
+    (match named_sig scope path ~loc:mty.loc with
+     | Ok (mty, scope) ->
+       elaborate_sig mty scope ~self ~outer:Outer.empty ~report:ignore
+     | Error error ->
+       report error;
+       [])
+  | With (inner, constraint_) ->
+    let items = elaborate_sig inner scope ~self ~outer ~report in
+    constrain items constraint_ scope ~outer ~report ~loc:mty.loc
+
+and elaborate_items items scope ~self ~outer ~report =
+  let items =
+    List.concat_map items ~f:(fun (item : Module_type.Item.t) ->
+      match item.txt with
+      | Include mty ->
+        List.map (elaborate_sig mty scope ~self ~outer ~report) ~f:(fun item ->
+          `Elaborated item)
+      | _ -> [ `Written item ])
+  in
+  let names f =
+    List.filter_map items ~f:(fun (`Elaborated item | `Written item) ->
+      f (item : Module_type.Item.t).txt)
+  in
+  let types =
+    names (function
+      | Type decl -> Some decl.name.txt
+      | _ -> None)
+  in
+  let modules =
+    names (function
+      | Module (name, _) -> Some name.txt
+      | _ -> None)
+  in
+  let add map names =
+    List.fold names ~init:map ~f:(fun map name ->
+      Map.set map ~key:name ~data:(join (self @ [ name ])))
+  in
+  let inner_outer =
+    { Outer.types = add outer.types types; modules = add outer.modules modules }
+  in
+  let resolve (path : Decl_path.t Located.t) =
+    match path.txt with
+    | Path names ->
+      (match (names :> string list) with
+       | [ name ] when List.mem types name ~equal:String.equal -> path
+       | name :: _ :: _ when List.mem modules name ~equal:String.equal -> path
+       | _ -> resolve_outer scope path ~outer ~report)
+    | Root _ | Resolved _ -> resolve_outer scope path ~outer ~report
+  in
+  let nested name mty =
+    { mty with
+      Located.txt =
+        Module_type.Sig
+          (elaborate_sig
+             mty
+             scope
+             ~self:(self @ [ name ])
+             ~outer:inner_outer
+             ~report)
+    }
+  in
+  List.filter_map items ~f:(function
+    | `Elaborated item -> Some item
+    | `Written (item : Module_type.Item.t) ->
+      (match
+         match item.txt with
+         | Type decl -> Module_type.Item.Type (map_decl_paths decl ~f:resolve)
+         | Val { name; mut_; ty } ->
+           Val { name; mut_; ty = map_type_paths ty ~f:resolve }
+         | Exception (name, tys) ->
+           Exception (name, List.map tys ~f:(map_type_paths ~f:resolve))
+         | Module (name, mty) -> Module (name, nested name.txt mty)
+         | Module_type (name, mty) -> Module_type (name, nested name.txt mty)
+         | Include _ -> assert false
+       with
+       | txt -> Some { item with txt }
+       | exception Unresolved_sig_path -> None))
+
+(* [path], [Resolved] at [scope] unless it names a type or module of an
+   enclosing signature. *)
+and resolve_outer
+  scope
+  (path : Decl_path.t Located.t)
+  ~(outer : Outer.t)
+  ~report
+  =
+  let resolved name = { path with txt = Decl_path.Resolved name } in
+  match path.txt with
+  | Resolved _ -> path
+  | Path names ->
+    (match (names :> string list) with
+     | [ name ] when Map.mem outer.types name ->
+       resolved (Map.find_exn outer.types name)
+     | name :: (_ :: _ as rest) when Map.mem outer.modules name ->
+       resolved (join (Map.find_exn outer.modules name :: rest))
+     | _ -> resolve_at scope path ~report)
+  | Root _ -> resolve_at scope path ~report
+
+and resolve_at scope (path : Decl_path.t Located.t) ~report =
+  match
+    find scope Type path.txt ~loc:path.loc ~unbound:(fun path ->
+      Typecheck_error.Kind.Unbound_type path)
+  with
+  | Ok name -> { path with txt = Decl_path.Resolved name }
+  | Error error ->
+    report error;
+    raise Unresolved_sig_path
+
+(* The constraint's right-hand sides are resolved at [scope], where [outer]
+   holds. *)
+and constrain
+  items
+  (constraint_ : Module_type.Constraint.t)
+  scope
+  ~outer
+  ~report
+  ~loc
+  =
+  let resolve path = resolve_outer scope path ~outer ~report in
+  let replaced = ref false in
+  let replace_type name ~f =
+    List.map items ~f:(fun (item : Module_type.Item.t) ->
+      match item.txt with
+      | Type decl when String.equal decl.name.txt name ->
+        replaced := true;
+        { item with txt = Module_type.Item.Type (f decl) }
+      | _ -> item)
+  in
+  match constraint_ with
+  | With_type with_decl ->
+    let name = with_decl.name.txt in
+    (match map_decl_paths with_decl ~f:resolve with
+     | exception Unresolved_sig_path -> items
+     | with_decl ->
+       let items =
+         replace_type name ~f:(fun (decl : Type_decl.t) ->
+           match decl.kind with
+           | Abstract
+             when List.length decl.params = List.length with_decl.params ->
+             { with_decl with name = decl.name }
+           | Abstract ->
+             report
+               (invalid_constraint
+                  ~loc
+                  (sprintf
+                     "The type %s has %d parameters in the signature, not %d"
+                     name
+                     (List.length decl.params)
+                     (List.length with_decl.params)));
+             decl
+           | _ ->
+             report
+               (invalid_constraint
+                  ~loc
+                  (sprintf
+                     "The type %s can't be constrained: the signature already \
+                      defines it"
+                     name));
+             decl)
+       in
+       if not !replaced
+       then
+         report
+           (invalid_constraint
+              ~loc
+              (sprintf "The signature has no type %s" name));
+       items)
+  | With_module (name, target) ->
+    (match sig_module items name.txt with
+     | None ->
+       report
+         (invalid_constraint
+            ~loc
+            (sprintf "The signature has no module %s" name.txt));
+       items
+     | Some sub_items ->
+       let rec strengthen items ~prefix =
+         List.filter_map items ~f:(fun (item : Module_type.Item.t) ->
+           match item.txt with
+           | Type ({ kind = Abstract; _ } as decl) ->
+             let path =
+               match target.txt with
+               | Path names ->
+                 Decl_path.Path
+                   (Path.of_list_exn
+                      ((names :> string list) @ prefix @ [ decl.name.txt ]))
+               | Root names ->
+                 Root
+                   (Path.of_list_exn
+                      ((names :> string list) @ prefix @ [ decl.name.txt ]))
+               | Decl_path.Resolved target ->
+                 Decl_path.Resolved
+                   (String.concat
+                      ~sep:"."
+                      ((target :: prefix) @ [ decl.name.txt ]))
+             in
+             (match resolve { target with txt = path } with
+              | exception Unresolved_sig_path -> None
+              | path ->
+                let args =
+                  List.map decl.params ~f:(fun param ->
+                    match param.txt with
+                    | Ty name -> Type_expr.Ty { param with txt = Var name }
+                    | Row name ->
+                      Type_expr.Row
+                        { param with txt = Var { param with txt = name } }
+                    | Mode name -> Type_expr.Ty { param with txt = Var name })
+                in
+                Some
+                  { item with
+                    txt =
+                      Module_type.Item.Type
+                        { decl with
+                          kind = Alias { path with txt = Con (path, args) }
+                        }
+                  })
+           | Module (sub, ({ txt = Sig sub_items; _ } as mty)) ->
+             Some
+               { item with
+                 txt =
+                   Module_type.Item.Module
+                     ( sub
+                     , { mty with
+                         txt =
+                           Module_type.Sig
+                             (strengthen
+                                sub_items
+                                ~prefix:(prefix @ [ sub.txt ]))
+                       } )
+               }
+           | _ -> Some item)
+       in
+       let strengthened = strengthen sub_items ~prefix:[] in
+       List.map items ~f:(fun (item : Module_type.Item.t) ->
+         match item.txt with
+         | Module (sub, mty) when String.equal sub.txt name.txt ->
+           { item with
+             txt =
+               Module_type.Item.Module
+                 (sub, { mty with txt = Module_type.Sig strengthened })
+           }
+         | _ -> item))
+;;
+
+let () =
+  elaborate_seal
+  := fun module_ mty scope ->
+       elaborate_sig
+         mty
+         scope
+         ~self:module_.path
+         ~outer:Outer.empty
+         ~report:ignore
+;;
+
+let elaborate_signature t mty ~self ~report =
+  elaborate_sig mty t ~self ~outer:Outer.empty ~report
 ;;
 
 module Value = struct
