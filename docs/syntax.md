@@ -814,11 +814,12 @@ module C : ORD = M                    (* a sealed view of M *)
   print-interface writes a curried function's result with a mode variable),
   never the reverse.
 - `stag check` prints the signature of each module, with its aliases and
-  module types. A mode-polymorphic value's type prints as one instance (without
-  mode variables): the most general one for callers, each argument's mode as
-  permissive as it may be (`local`, `read_only`, `external`, ...) unless
-  that would make a final result less general. Sealing a module with that
-  signature checks; `stag print-interface` prints the exact polymorphic form.
+  module types. A mode-polymorphic value's type prints concisely, as one
+  instance without mode variables, which the module matches but which may
+  be narrower than the value (an argument printed `writable` or `global`
+  where the value also accepts `read_only` or `local` ones). `stag
+  print-interface` prints the exact polymorphic form, for writing
+  interfaces.
 
 ### Interface files
 

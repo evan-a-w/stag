@@ -400,12 +400,7 @@ module Printer : sig
       of an arrow side whose type [crosses_access] (by default none) is
       unobservable, so left unprinted. [name_modes] names every mode variable,
       even one written once. A curried arrow's result that reads back as written
-      without a mode is printed so, unless [curried_moded]. Without [modes], a
-      mode variable is printed as one point it may be; with [general_instance],
-      the points are chosen together so the type printed takes the most
-      arguments it can without giving less general results: each argument's
-      variable as high as it may be without raising a final result's (or one
-      that is both). *)
+      without a mode is printed so, unless [curried_moded]. *)
   val create
     :  ?type_name:(string -> string)
     -> ?modes:bool
@@ -416,7 +411,6 @@ module Printer : sig
     -> ?name_modes:bool
     -> ?crosses_access:(ty -> bool)
     -> ?curried_moded:bool
-    -> ?general_instance:bool
     -> unit
     -> t
 

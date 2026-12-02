@@ -230,7 +230,6 @@ let check_with_prelude_sources ~limits ~warnings ~modes ~sources ~program =
           (Signature.to_string_hum
              ~of_prelude:true
              ~modes
-             ~crosses:checked.crosses
              ~crosses_access:checked.crosses_access
              signature)
       | Error diagnostic ->
@@ -260,7 +259,6 @@ let check_with_prelude_sources ~limits ~warnings ~modes ~sources ~program =
       print_string
         (Signature.to_string_hum
            ~modes
-           ~crosses:checked.crosses
            ~crosses_access:checked.crosses_access
            checked.signature))
 ;;
@@ -315,7 +313,6 @@ let check_command =
           print_string
             (Signature.to_string_hum
                ~modes
-               ~crosses:checked.crosses
                ~crosses_access:checked.crosses_access
                checked.signature));
        exit_flushing 0)

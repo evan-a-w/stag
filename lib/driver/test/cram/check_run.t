@@ -16,7 +16,7 @@ Programs are sets of files, each a module named after its file.
   end
   module Util : sig
     val double : int -> int
-    val greet : string @ local external read_only -> unit
+    val greet : string -> unit
   end
 
 Files are evaluated in dependency order.
@@ -166,9 +166,9 @@ variable's layout decides is printed with what it waits on.
 
   $ stag check weak.stag
   module Weak : sig
-    val loop : 'a @ local external read_only -> 'b
+    val loop : 'a -> 'b
     val cell : ptr['_a]
-    val g : '_a @ local external read_only -> unit
+    val g : '_a @ local -> unit
   end
   $ stag check -modes weak.stag
   module Weak : sig

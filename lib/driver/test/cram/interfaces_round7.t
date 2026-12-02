@@ -52,7 +52,7 @@ reads back. So does a `let mut` holding `read_only` values.
   $ stag check ro.stag
   module Ro : sig
     val shared : ptr[int]
-    val view : ptr[int] @ read_only -> ptr[int] @ read_only
+    val view : ptr[int] -> ptr[int] @ read_only
     val ro : ptr[int]
     val mut held : ptr[int]
     val n : int

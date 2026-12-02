@@ -318,7 +318,6 @@ let rec lines
   ~modes
   ?(interface = false)
   ?crosses
-  ?(general_instance = false)
   ~crosses_access
   ~abbreviations
   enclosing
@@ -334,7 +333,6 @@ let rec lines
         ~abbreviations
         ?crosses
         ~crosses_access
-        ~general_instance
         ()
     in
     let line = f printer in
@@ -407,7 +405,6 @@ let rec lines
             ~modes
             ~interface
             ?crosses
-            ~general_instance
             ~crosses_access
             ~abbreviations
             enclosing
@@ -440,7 +437,6 @@ let declares_type t name =
 let to_string_hum
   ?(of_prelude = false)
   ?(modes = false)
-  ?crosses
   ?(crosses_access = fun _ -> false)
   t
   =
@@ -451,8 +447,6 @@ let to_string_hum
         (lines
            ~of_prelude
            ~modes
-           ?crosses:(if modes then None else crosses)
-           ~general_instance:((not modes) && Option.is_some crosses)
            ~crosses_access
            ~abbreviations:(declares_type t)
            [ Scope.create [] t ])

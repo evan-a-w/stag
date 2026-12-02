@@ -351,9 +351,9 @@ written once prints as `_`, which reads back as a general variable.
   > X
   $ stag check fixed.stag use_general.stag | sed -n '/^module Use/,$p'
   module Use_general : sig
-    val need : string @ local portable external read_only -> unit
-    val set : string @ portable external read_only -> unit
-    val use : string @ external read_only -> unit
+    val need : string @ portable -> unit
+    val set : string @ portable -> unit
+    val use : string -> unit
   end
 
 Whether a value is weak is decided by its type, not by how its line reads:
