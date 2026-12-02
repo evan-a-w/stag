@@ -4685,6 +4685,11 @@ let match_seal t program module_ ~name =
             (String.concat ~sep:"." (Module_scope.path sealed))
       in
       match_items t program ~viewpoint:sealed ~path sealed ~items
+    | Ok (Some _), Some _
+      when Option.is_some (Module_scope.functor_params module_ name) ->
+      (* A view of a functor: its signature's functor type is matched with the
+         seal declaring it. *)
+      ()
     | Ok (Some target), Some (from, path) ->
       Option.iter
         (match path with
@@ -4859,8 +4864,8 @@ let rec items (program_env : Program_env.t) module_ =
               ])
         in
         let instance =
-          match Module_scope.resolve_alias module_ name with
-          | Ok (Some instance) when Module_scope.first_emitted instance ->
+          match Module_scope.underlying module_ name with
+          | Ok instance when Module_scope.first_emitted instance ->
             [ Typed.Program.Item.Module (name, items program_env instance) ]
           | Ok _ | Error _ -> []
         in
@@ -5129,12 +5134,12 @@ let rec sealed_signature
         when Option.is_some (Module_scope.functor_params sealed name.txt) ->
         Some
           (match Module_scope.find_sig_functor sealed name.txt mty with
-           | Some (stub, result) ->
+           | Some (holder, stub, result) ->
              functor_signature
                ~declared:(name.txt, result)
                t
                program_env
-               sealed
+               holder
                stub
                ~complete:true
            | None ->

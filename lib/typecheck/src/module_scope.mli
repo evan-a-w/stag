@@ -380,14 +380,15 @@ val check_applications
     if any. *)
 val outer_view : t -> t -> Seal.t option
 
-(** The name of the hidden functor [functor_match] made of the signature's
-    functor item [mty] of the member [name] of [t]'s module, if it has, and the
-    items of its result. *)
+(** The module holding the hidden functor [functor_match] made of the
+    signature's functor item [mty] of the member [name] of [t]'s module (of its
+    target's module, if a view), its name, if it has, and the items of its
+    result. *)
 val find_sig_functor
   :  t
   -> string
   -> Syntax.Module_type.t
-  -> (string * Syntax.Module_type.Item.t list) option
+  -> (t * string * Syntax.Module_type.Item.t list) option
 
 (** How the functor a signature's functor item declares is matched against the
     implementation's. *)

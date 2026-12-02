@@ -189,12 +189,17 @@ and program =
   }
 
 (* An instance first made by applying its functor at [loc], from [viewpoint], to
-   the arguments [args] name. *)
+   the arguments [args] name. Through a seal's view of a functor, [applied] is
+   the view of the instance, and [params] the items of the signature's
+   parameters describing the arguments. *)
 and application =
   { applied : module_
   ; viewpoint : t
   ; args : Decl_path.t list
   ; loc : Loc.t
+  ; functor_name : string
+  ; arg_modules : module_ list
+  ; params : (string * Module_type.Item.t list) list option
   }
 
 module Splice = struct
@@ -1516,6 +1521,109 @@ let instantiate (functor_ : module_) args ~application =
     instance
 ;;
 
+(* Of a view's member declared a functor by its signature: the functor it is a
+   view of, and its elaborated functor type. *)
+let functor_view (module_ : module_) =
+  match module_.alias, module_.seal, module_.functor_ with
+  | Some _, Some (({ txt = Functor _; _ } as mty), _), None ->
+    let rec target (module_ : module_) =
+      match module_.functor_, module_.alias with
+      | Some _, _ -> Some module_
+      | None, Some _ ->
+        let next = followed module_ in
+        if phys_equal next module_ then None else target next
+      | None, None -> None
+    in
+    Option.map (target module_) ~f:(fun target -> target, mty)
+  | _ -> None
+;;
+
+(* The view [view] (as [functor_view]) applied to [args]: of the instance of the
+   functor it is a view of, sealed by its functor type's result, made once per
+   view, so as fresh as the view's types. *)
+let view_instance (view : module_) args ~application =
+  let target, mty = Option.value_exn (functor_view view) in
+  let enclosing = Option.value_exn view.enclosing in
+  let container = enclosing.module_ in
+  let name =
+    Dotted.apply
+      (List.last_exn view.path)
+      (List.map args ~f:(fun arg -> join arg.path))
+  in
+  match Hashtbl.find container.modules name with
+  | Some instance -> instance
+  | None ->
+    let instance = instantiate target args ~application:None in
+    let path = container.path @ [ name ] in
+    let items =
+      instance_items
+        mty
+        ~functor_path:view.path
+        ~instance_path:path
+        ~arg_paths:(List.map args ~f:(fun arg -> arg.path))
+      |> Option.value ~default:[]
+    in
+    let scope = snd (Option.value_exn view.seal) in
+    let module_ =
+      create
+        ~alias:
+          { target =
+              Located.create
+                ~loc:view.loc
+                (Decl_path.Resolved (join instance.path))
+          ; from = scope
+          ; state = Resolved instance
+          ; viewed = false
+          ; implied = Unknown
+          ; through = []
+          }
+        ~path
+        ~loc:view.loc
+        ~enclosing:(Some enclosing)
+        ~splice:None
+        ~program:view.program
+        ~warnings:view.warnings
+        ()
+    in
+    module_.seal <- Some ({ mty with txt = Sig items }, scope);
+    module_.sig_ <- Some items;
+    Hashtbl.add_exn container.modules ~key:name ~data:module_;
+    Option.iter application ~f:(fun application ->
+      Queue.enqueue
+        view.program.applications
+        (application
+           module_
+           ~params:
+             (param_items
+                mty
+                ~functor_path:view.path
+                ~arg_paths:(List.map args ~f:(fun arg -> arg.path)))));
+    !populate module_;
+    module_
+;;
+
+(* [functor_], a functor or a view of one, applied to [args]. *)
+let apply functor_ args ~application =
+  match functor_.functor_ with
+  | Some _ ->
+    instantiate
+      functor_
+      args
+      ~application:
+        (Option.map application ~f:(fun application instance ->
+           application instance ~params:None))
+  | None -> view_instance functor_ args ~application
+;;
+
+(* The parameters' count of [functor_], a functor or a view of one. *)
+let arity (functor_ : module_) =
+  match functor_.functor_, functor_view functor_ with
+  | Some { params; _ }, _ -> Some (List.length params)
+  | None, Some (_, mty) ->
+    Option.map (functor_parts mty) ~f:(fun (params, _) -> List.length params)
+  | None, None -> None
+;;
+
 let rec module_at t names =
   match root_of t names with
   | None -> None
@@ -1533,14 +1641,24 @@ let rec module_at t names =
           (* Named by a signature's substituted path: applied to modules already
              checked. *)
           (match
-             ( Option.map (Hashtbl.find module_.modules base) ~f:followed
+             ( Option.map (Hashtbl.find module_.modules base) ~f:(fun base ->
+                 match functor_view base with
+                 | Some _ -> base
+                 | None -> followed base)
              , List.map args ~f:(fun arg ->
-                 Option.map (module_at t (Dotted.split arg)) ~f:followed)
+                 Option.map
+                   (module_at t (Dotted.split arg))
+                   ~f:(fun arg ->
+                     match arg.alias, arg.seal with
+                     | Some _, Some _ -> arg
+                     | _ -> followed arg))
                |> Option.all )
            with
-           | Some ({ functor_ = Some { params; _ }; _ } as functor_), Some args
-             when List.length params = List.length args ->
-             Continue (instantiate functor_ args ~application:None)
+           | Some functor_, Some args
+             when [%equal: int option]
+                    (arity functor_)
+                    (Some (List.length args)) ->
+             Continue (apply functor_ args ~application:None)
            | _ -> Stop None))
       ~finish:Option.some
 ;;
@@ -1586,6 +1704,12 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
                ~instance_path:instance.path
                ~arg_paths:(List.map args ~f:(fun arg -> arg.path))
            with
+           | Some items ->
+             levels ~sealed ~path:(path @ [ key ]) instance items @ levels'
+           | None -> levels')
+        | Some (base, _), None when String.equal base name.txt ->
+          (* A view's instance, sealed by the functor type's result. *)
+          (match instance.sig_ with
            | Some items ->
              levels ~sealed ~path:(path @ [ key ]) instance items @ levels'
            | None -> levels')
@@ -1820,14 +1944,17 @@ let rec open_module
   =
   let parent = module_ in
   let%bind.Result module_ = open_module_here module_ name ~path ~loc in
+  let is_functor =
+    Option.is_some module_.functor_ || Option.is_some (functor_view module_)
+  in
   let%bind.Result () =
-    match module_.functor_ with
-    | Some _ when not functor_ok ->
+    if is_functor && not functor_ok
+    then
       Error
         (Typecheck_error.create
            ~loc
            (Functor_as_module (Decl_path.to_string (module_prefix path ~rest))))
-    | Some _ | None -> Ok ()
+    else Ok ()
   in
   if hides (seal_views ~through:crossed.through viewpoint parent name) Module
   then
@@ -1872,7 +1999,7 @@ and alias_target module_ alias =
 (* Declares the types and modules of a sealed alias's signature, as aliases of
    its target's. *)
 and populate_view module_ alias =
-  if not alias.viewed
+  if not (alias.viewed || Option.is_some (functor_view module_))
   then (
     alias.viewed <- true;
     match alias_target module_ alias with
@@ -1960,28 +2087,32 @@ and open_application t (path : Decl_path.t) ~loc =
          List.map arg_paths ~f:(fun arg -> find_module t arg ~loc) |> Result.all
        in
        let functor_name = Decl_path.to_string functor_path in
-       (match functor_.functor_ with
+       (match arity functor_ with
         | None ->
           Error (Typecheck_error.create ~loc (Not_a_functor functor_name))
-        | Some { params; _ } when List.length params <> List.length args ->
+        | Some expected when expected <> List.length args ->
           Error
             (Typecheck_error.create
                ~loc
                (Functor_arity
-                  { functor_ = functor_name
-                  ; expected = List.length params
-                  ; got = List.length args
-                  }))
+                  { functor_ = functor_name; expected; got = List.length args }))
         | Some _ ->
           Ok
             (Some
-               ( instantiate
+               ( apply
                    functor_
                    args
                    ~application:
                      (Some
-                        (fun applied ->
-                          { applied; viewpoint = t; args = arg_paths; loc }))
+                        (fun applied ~params ->
+                          { applied
+                          ; viewpoint = t
+                          ; args = arg_paths
+                          ; loc
+                          ; functor_name = join functor_.path
+                          ; arg_modules = args
+                          ; params
+                          }))
                , List.drop names (i + 1) ))))
 
 (* The module [path] names from [t], aliases followed. *)
@@ -2028,7 +2159,10 @@ and find_module
          | Hidden _ | Absent _ -> unbound ())
     in
     (match%bind.Result open_application t path ~loc with
-     | Some (instance, rest) -> members instance rest
+     | Some (instance, rest) ->
+       if is_view instance
+       then crossed.through <- crossed.through @ [ instance ];
+       members instance rest
      | None ->
        let t, names = start t path in
        (match (names :> string list) with
@@ -2327,6 +2461,7 @@ let find_path
   match%bind.Result open_application t path ~loc with
   | Some (_, []) -> Error (Typecheck_error.create ~loc (unbound path))
   | Some (instance, member :: rest) ->
+    if is_view instance then crossed.through <- crossed.through @ [ instance ];
     let%bind.Result name =
       find_member
         ~viewpoint
@@ -3355,7 +3490,7 @@ let iter t ~f ~instances_only =
              match alias_target module_ alias with
              | Error _ -> ()
              | Ok instance ->
-               iter_instance instance;
+               iter_instance (followed instance);
                if is_view module_
                then (
                  populate_view module_ alias;
@@ -3699,8 +3834,13 @@ let followed_path t name =
 
 let functor_params t name =
   Option.bind (Hashtbl.find t.module_.modules name) ~f:(fun module_ ->
-    Option.map module_.functor_ ~f:(fun { params; _ } ->
-      List.map params ~f:(fun ((param : Name.t), _) -> param.txt)))
+    match module_.functor_, functor_view module_ with
+    | Some { params; _ }, _ ->
+      Some (List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
+    | None, Some (_, mty) ->
+      Option.map (functor_parts mty) ~f:(fun (params, _) ->
+        List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
+    | None, None -> None)
 ;;
 
 let check_functor_signature declared name ~params ~result ~report =
@@ -3766,28 +3906,38 @@ let sealed_param_signatures viewpoint (functor_ : module_) args =
 let check_applications t ~f =
   let applications = t.module_.program.applications in
   while not (Queue.is_empty applications) do
-    let { applied; viewpoint; args = arg_paths; loc } =
+    let { applied
+        ; viewpoint
+        ; args = arg_paths
+        ; loc
+        ; functor_name
+        ; arg_modules = args
+        ; params
+        }
+      =
       Queue.dequeue_exn applications
     in
-    match applied.instance with
-    | None -> ()
-    | Some { functor_; args; _ } ->
-      let params =
-        match sealed_param_signatures viewpoint functor_ args with
-        | Some params -> params
-        | None -> param_signatures functor_ args
-      in
-      List.iter
-        (List.zip_exn params (List.zip_exn args arg_paths))
-        ~f:(fun ((param, items), (arg, arg_path)) ->
-          f
-            ~viewpoint
-            ~path:arg_path
-            ~loc
-            ~param
-            ~functor_:(join functor_.path)
-            (at_end arg)
-            ~items)
+    let params =
+      match params, applied.instance with
+      | Some params, _ -> params
+      | None, None -> []
+      | None, Some { functor_; _ } ->
+        (match sealed_param_signatures viewpoint functor_ args with
+         | Some params -> params
+         | None -> param_signatures functor_ args)
+    in
+    Option.iter
+      (zipped params (List.zip_exn args arg_paths))
+      ~f:
+        (List.iter ~f:(fun ((param, items), (arg, arg_path)) ->
+           f
+             ~viewpoint
+             ~path:arg_path
+             ~loc
+             ~param
+             ~functor_:functor_name
+             (at_end arg)
+             ~items))
   done
 ;;
 
@@ -3807,13 +3957,15 @@ let sig_functor t name mty ~self =
   match Hashtbl.find program.sig_functors key with
   | Some found -> Some found
   | None ->
+    (* Not in a view, where its members would be hidden. *)
+    let holder = followed t.module_ in
     let stub_name =
       sprintf "%s#sig%d" name (Hashtbl.length program.sig_functors + 1)
     in
     let mty =
       map_module_type_paths
         mty
-        ~f:(substitute [ self @ [ name ], t.module_.path @ [ stub_name ] ])
+        ~f:(substitute [ self @ [ name ], holder.path @ [ stub_name ] ])
     in
     let stub_name = Located.create ~loc:mty.loc stub_name in
     (match
@@ -3836,7 +3988,7 @@ let sig_functor t name mty ~self =
            ] ) ->
        let functor_ =
          functor_module
-           (at_end t.module_)
+           (at_end holder)
            stub_name
            ~params:stub_params
            ~result:stub_result
@@ -3858,10 +4010,18 @@ let sig_functor t name mty ~self =
 ;;
 
 let find_sig_functor t name mty =
+  (* A view's functor was matched against the signature as its target's. *)
+  let t, name =
+    match Hashtbl.find t.module_.modules name with
+    | Some module_ when Option.is_some (functor_view module_) ->
+      let target = followed module_ in
+      Option.value_exn target.enclosing, List.last_exn target.path
+    | Some _ | None -> t, name
+  in
   Option.map
     (Hashtbl.find t.module_.program.sig_functors (sig_functor_key t name mty))
     ~f:(fun ((functor_ : module_), result) ->
-      List.last_exn functor_.path, result)
+      Option.value_exn functor_.enclosing, List.last_exn functor_.path, result)
 ;;
 
 module Functor_match = struct
@@ -3874,6 +4034,12 @@ end
 
 let functor_match t name mty ~self : Functor_match.t option =
   let%bind.Option functor_ = Hashtbl.find t.module_.modules name in
+  (* A view of a functor is matched as the functor it is a view of. *)
+  let functor_ =
+    match functor_view functor_ with
+    | Some (target, _) -> target
+    | None -> functor_
+  in
   let%bind.Option { params = impl_params; _ } = functor_.functor_ in
   let%bind.Option stub, result = sig_functor t name mty ~self in
   let { params; _ } = Option.value_exn stub.functor_ in

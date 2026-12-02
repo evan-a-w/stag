@@ -383,7 +383,8 @@ module F2 = F (V2)
 module G1 = G (V)
 module G2 = G (A)
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Unification_error
       (Type_mismatch (TCon V.t ()) (TCon int ()) (Base_types_not_equal V.t int)))
      @ t.stag:15:15-16)
@@ -393,5 +394,154 @@ module G2 = G (A)
     ((Functor_argument_mismatch (functor_ G) (param O)
       (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
      @ t.stag:17:12-13)
+    |}]
+;;
+
+let sealed_functor =
+  {|
+module type U = sig type t val v : t end
+module type S = sig
+  module F (X : U) : sig type u val mk : X.t -> u val get : u -> int end
+end
+module A = struct type t = int let v = 5 end
+module Impl = struct
+  module F (X : U) = struct
+    type u = int
+    let mk (x : X.t) = 7
+    let get (u : u) = u
+  end
+end
+module M1 : S = Impl
+module M2 : S = Impl
+|}
+;;
+
+let%expect_test "a functor is applied through a seal's view of it" =
+  run
+    (sealed_functor
+     ^ {|
+module P = M1.F (A)
+module Q = M2.F (A)
+module M3 : S = M1
+module R = M3.F (A)
+let p = P.get (P.mk A.v)
+let p' : M1.F(A).u = P.mk A.v
+let r = R.get (R.mk 1)
+|}
+    );
+  [%expect
+    {|
+    module type U = sig
+      type t
+      val v : t
+    end
+    module type S = sig
+      module F (X : sig
+        type t
+        val v : t
+      end) : sig
+        type u
+        val mk : .S.F.X.t -> u
+        val get : u -> .int
+      end
+    end
+    module A : sig
+      type t = int
+      val v : int
+    end
+    module Impl : sig
+      module F (X : sig
+        type t
+        val v : t
+      end) : sig
+        type u = int
+        val mk : X.t -> int
+        val get : int -> int
+      end
+    end
+    module M1 : sig
+      module F (X : sig
+        type t
+        val v : t
+      end) : sig
+        type u
+        val mk : X.t -> u
+        val get : u -> int
+      end
+    end
+    module M2 : sig
+      module F (X : sig
+        type t
+        val v : t
+      end) : sig
+        type u
+        val mk : X.t -> u
+        val get : u -> int
+      end
+    end
+    module P = M1.F(A)
+    module Q = M2.F(A)
+    module M3 : sig
+      module F (X : sig
+        type t
+        val v : t
+      end) : sig
+        type u
+        val mk : X.t -> u
+        val get : u -> int
+      end
+    end
+    module R = M3.F(A)
+    val p : int
+    val p' : P.u
+    val r : int
+    -- evaluated at compile time
+    -- evaluated
+    (A.v 5)
+    ("Impl.F(A).mk" <fun>)
+    ("Impl.F(A).get" <fun>)
+    (p 7)
+    (p' 7)
+    (r 7)
+    |}]
+;;
+
+let%expect_test "a view's instance is abstract, and distinct from another \
+                 view's"
+  =
+  check
+    (sealed_functor
+     ^ {|
+module P = M1.F (A)
+let a : int = P.mk A.v
+let b : M2.F(A).u = P.mk A.v
+let c : Impl.F(A).u = P.mk A.v
+module Q = M1.F (Impl)
+module R = M1.F
+module T = M1.F (A) (A)
+|}
+    );
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon "M1.F(A).u" ())
+       (Base_types_not_equal int "M1.F(A).u")))
+     @ t.stag:18:14-22)
+    ((Unification_error
+      (Type_mismatch (TCon "M2.F(A).u" ()) (TCon "M1.F(A).u" ())
+       (Base_types_not_equal "M2.F(A).u" "M1.F(A).u")))
+     @ t.stag:19:20-28)
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon "M1.F(A).u" ())
+       (Base_types_not_equal int "M1.F(A).u")))
+     @ t.stag:20:22-30)
+    ((Functor_argument_mismatch (functor_ M1.F) (param X)
+      (error (Signature_missing (kind type) (name t))))
+     @ t.stag:21:11-15)
+    ((Functor_argument_mismatch (functor_ M1.F) (param X)
+      (error (Signature_missing (kind value) (name v))))
+     @ t.stag:21:11-15)
+    ((Functor_as_module M1.F) @ t.stag:22:11-15)
+    ((Functor_arity (functor_ M1.F) (expected 1) (got 2)) @ t.stag:23:11-15)
     |}]
 ;;
