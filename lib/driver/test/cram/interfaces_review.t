@@ -321,3 +321,37 @@ A weakly polymorphic value has no interface: print-interface comments it out.
   module Weak : sig
     val n : int
   end
+
+A mode argument of a value that isn't generalized is fixed by its definition:
+it prints as that mode, which reads back as it. A signature's mode argument
+written once prints as `_`, which reads back as a general variable.
+
+  $ cat > fixed.stag <<'X'
+  > type cell['p : mode] = { f : string @ 'p -> unit }
+  > let mut c = { f = fun x -> () }
+  > module N : sig val c : cell['m] end = struct let c = { f = fun x -> () } end
+  > X
+  $ stag print-interface fixed.stag | tee fixed.stagi
+  type cell['m0 : mode] = { f : string @ 'm0 -> unit }
+  val mut c : cell[external] @@ static
+  module N : sig
+    val c : cell[_]
+  end
+  $ stag print-interface fixed.stag | diff fixed.stagi -
+  $ cat > use_fixed.stag <<'X'
+  > let need (x : string @ portable) = ()
+  > let set _ = Fixed.c <- { f = fun x -> need x }
+  > X
+  $ stag check fixed.stag use_fixed.stag 2>&1 | grep Error
+  Error: This is nonportable, because the types are unified, then x is passed to the function (at use_fixed.stag:2:29-44), then x is used (at use_fixed.stag:2:43-44), then it is passed to a function (at use_fixed.stag:2:38-44), but must be at most portable, because it is annotated portable (at use_fixed.stag:1:23-31)
+  $ cat > use_general.stag <<'X'
+  > let need (x : string @ portable) = ()
+  > let set (x : string @ portable) = Fixed.N.c.f x
+  > let use (x : string @ nonportable) = Fixed.N.c.f x
+  > X
+  $ stag check fixed.stag use_general.stag | sed -n '/^module Use/,$p'
+  module Use_general : sig
+    val need : string -> unit
+    val set : string -> unit
+    val use : string -> unit
+  end

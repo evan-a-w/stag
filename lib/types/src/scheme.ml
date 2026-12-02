@@ -1525,8 +1525,8 @@ let modes_constrained_by_weak ~weak ~rank tys =
   in
   let ids nodes = Int.Set.of_list (List.map nodes ~f:Mode.Var.Node.var_id) in
   let weak = nodes (vars weak ~f:(fun rank' -> rank' < rank)) in
-  (* The modes of functions' sides: [curry] relates only how local a tail call's
-     partial application may be. *)
+  (* The modes of functions' sides and types' mode arguments: [curry] relates
+     only how local a tail call's partial application may be. *)
   let rec sides (ty : Type.ty) =
     match Type.canonical_ty ty with
     | TArrow (arg, res, modes) ->
@@ -1538,7 +1538,8 @@ let modes_constrained_by_weak ~weak ~rank tys =
     | TCon (_, args) ->
       List.concat_map args ~f:(function
         | ATy ty -> sides ty
-        | ARow _ | AMode _ -> [])
+        | AMode (Var var) -> [ var ]
+        | AMode (Fixed _) | ARow _ -> [])
     | TTuple tys -> List.concat_map tys ~f:sides
     | TVar _ | TCode _ | TRecord _ | TVariant _ -> []
   in

@@ -220,3 +220,69 @@ end
     end
     |}]
 ;;
+
+let%expect_test "a signature's mode argument doesn't match a weak one" =
+  let cell =
+    {|
+type cell['p : mode] = { f : string @ 'p -> unit }
+let need (x : string @ portable) = ()
+|}
+  in
+  show
+    (cell
+     ^ {|
+module M : sig val mut c : cell['m] @@ nonportable end = struct
+  let mut c = { f = fun x -> () }
+end
+let set _ = M.c <- { f = fun x -> need x }
+let use (x : string @ nonportable) = M.c.f x
+|}
+    );
+  [%expect
+    {| The value c has type cell[external], which is not as general as the type cell['m0] of the signature |}];
+  (* Nested in a type's argument, and through a [val]. *)
+  show
+    (cell
+     ^ {|
+module M : sig val c : list[cell['m]] end = struct
+  let mut r = { f = fun x -> () }
+  let c = [r]
+end
+|}
+    );
+  [%expect
+    {| The value c has type list[cell[external]], which is not as general as the type list[cell['m0]] of the signature |}];
+  (* Without the seal, the definition fixes it. *)
+  show
+    (cell
+     ^ {|
+module M = struct let mut c = { f = fun x -> () } end
+let set _ = M.c <- { f = fun x -> need x }
+|}
+    );
+  [%expect
+    {| This is nonportable, because M.c is not generalized, so its type's mode arguments are fixed by its definition, then the types are unified, then x is passed to the function (at t.stag:6:25-40), then x is used (at t.stag:6:39-40), then it is passed to a function (at t.stag:6:34-40), but must be at most portable, because it is annotated portable (at t.stag:3:23-31) |}];
+  (* The mode it is fixed to, or a generalized value, match. *)
+  show
+    (cell
+     ^ {|
+module M : sig val mut c : cell[external] end = struct
+  let mut c = { f = fun x -> () }
+end
+module N : sig val c : cell['m] end = struct let c = { f = fun x -> () } end
+let use (x : string @ portable) = N.c.f x
+|}
+    );
+  [%expect
+    {|
+    type cell['m0 : mode] = { f : string @ 'm0 -> unit }
+    val need : string @ 'm0 -> unit @ _ with portable <= 'm0 and 'm0 <= portable
+    module M : sig
+      val mut c : cell[external]
+    end
+    module N : sig
+      val c : cell[_]
+    end
+    val use : string @ 'm0 -> unit @ _ with portable <= 'm0 and 'm0 <= global portable
+    |}]
+;;
