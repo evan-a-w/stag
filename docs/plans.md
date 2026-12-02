@@ -502,6 +502,19 @@ remains:
   - The embedding, symbol export, toplevel identity (lazy `init_fn`s) and
     captures of engine B carry over.
 
+## 5. Compiler performance
+
+- Printing modes reduces the candidate constraints in `Mode_model.reduce`:
+  each one is dropped tentatively and checked by recomputing every node's
+  bounds (`Mode_model.fixpoint`), so the work is the items times the graph.
+  On deep chains of meets (`Offset.compose` or `Ptr.at` nested n deep) the
+  `types.mode_model` counter grows worse than quadratically (8k steps at
+  n=5, 0.68M at n=20, 60M at n=40; about 1.2s at n=40, 4s at n=60) and is
+  the main cost beside the GC. Checking a tentative removal incrementally
+  (from the dropped item's node only, or a decremental fixpoint) would make
+  it about linear per item. The cost test in `test_typecheck_time.ml`
+  records the growth.
+
 ## Future options
 
 ### Go-style mixed layout

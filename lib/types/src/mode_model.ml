@@ -1,5 +1,7 @@
 open! Import
 
+let work = Work.create "types.mode_model"
+
 module Edge = struct
   type t =
     { lo : Mode_node.t
@@ -105,7 +107,9 @@ let fixpoint ?(meets = false) t ~init ~edges ~step ~better =
   let queue = Queue.of_list (List.init (size t) ~f:Fn.id) in
   while not (Queue.is_empty queue) do
     let from = Queue.dequeue_exn queue in
+    Work.incr work;
     List.iter (edges from) ~f:(fun (item, m, other) ->
+      Work.incr work;
       if t.kept.(item)
       then (
         let point = step m levels.(from) in
@@ -163,6 +167,7 @@ let raise_ t base x p ~stop =
     Queue.enqueue t.queue x;
     while (not (Queue.is_empty t.queue)) && not (stop level) do
       let lo = Queue.dequeue_exn t.queue in
+      Work.incr work;
       List.iter t.forward.(lo) ~f:(fun (item, m, hi) ->
         if t.kept.(item)
         then (
