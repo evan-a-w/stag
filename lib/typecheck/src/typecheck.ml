@@ -4346,9 +4346,11 @@ end
 
 (* Checks the signature [items] of [target], seen from [viewpoint] (which sees
    through every seal on the way but the one being checked), against what
-   [target] defines as seen from there, where [path] names it. *)
+   [target] defines as seen from there, where [path] names it, if a path does.
+   [self] is the path [items] name [target] by (by default its own). *)
 let rec match_items
   ?(report = fun program error -> Program_env.report program error)
+  ?self
   t
   (program : Program_env.t)
   ~viewpoint
@@ -4356,6 +4358,7 @@ let rec match_items
   target
   ~items
   =
+  let self = Option.value self ~default:(Module_scope.path target) in
   let view = Module_scope.view viewpoint (Module_scope.path target) in
   let missing ~kind (item_name : Syntax.Name.t) =
     report
@@ -4382,13 +4385,17 @@ let rec match_items
   List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
     match item.txt with
     | Val { name = item_name; mut_; ty } ->
-      let path = Module_scope.member_path target_path item_name.txt in
+      let unsealed = Module_scope.canonical_name target item_name.txt, [] in
       (* Through a sealed alias, its canonical name is its target's. *)
-      let canonical, seals =
-        match Module_scope.find_value viewpoint path ~loc:item.loc with
-        | Ok (Toplevel { name; seals }) -> name, seals
-        | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ ->
-          Module_scope.canonical_name target item_name.txt, []
+      let path, (canonical, seals) =
+        match target_path with
+        | None -> Syntax.Decl_path.Resolved (fst unsealed), unsealed
+        | Some path ->
+          let path = Module_scope.member_path path item_name.txt in
+          ( path
+          , (match Module_scope.find_value viewpoint path ~loc:item.loc with
+             | Ok (Toplevel { name; seals }) -> name, seals
+             | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> unsealed) )
       in
       (match
          ( Seen.value view item_name.txt
@@ -4499,10 +4506,47 @@ let rec match_items
                   expected)
            | None -> Some "it is not a functor"
          in
-         Option.iter reason ~f:(fun reason ->
-           mismatch
-             ~loc:item.loc
-             (Functor_signature_mismatch { name = module_name.txt; reason })))
+         (match reason with
+          | Some reason ->
+            mismatch
+              ~loc:item.loc
+              (Functor_signature_mismatch { name = module_name.txt; reason })
+          | None ->
+            Option.iter
+              (Module_scope.functor_match target module_name.txt spec ~self)
+              ~f:(fun { params; result = instance, result } ->
+                let failed = ref false in
+                let nested ~kind _ (error : Typecheck_error.t) =
+                  failed := true;
+                  if not (Typecheck_error.is_already_reported error)
+                  then mismatch ~loc:item.loc (kind error.kind)
+                in
+                List.iter params ~f:(fun (param, impl_param, module_, items) ->
+                  match_items
+                    ~report:
+                      (nested ~kind:(fun error ->
+                         Functor_signature_param_mismatch
+                           { name = module_name.txt; param; impl_param; error }))
+                    t
+                    program
+                    ~viewpoint
+                    ~path:None
+                    module_
+                    ~items);
+                (* Its body may not check against parameters it doesn't accept. *)
+                if not !failed
+                then
+                  match_items
+                    ~report:
+                      (nested ~kind:(fun error ->
+                         Functor_signature_result_mismatch
+                           { name = module_name.txt; error }))
+                    t
+                    program
+                    ~viewpoint
+                    ~path:None
+                    instance
+                    ~items:result)))
     | Module (module_name, { txt = sub_items; _ }) ->
       (match Seen.module_ view module_name.txt with
        | None -> missing ~kind:"module" module_name
@@ -4514,10 +4558,13 @@ let rec match_items
          in
          match_items
            ~report
+           ~self:(self @ [ module_name.txt ])
            t
            program
            ~viewpoint
-           ~path:(Module_scope.member_path target_path module_name.txt)
+           ~path:
+             (Option.map target_path ~f:(fun path ->
+                Module_scope.member_path path module_name.txt))
            (let sub = Module_scope.enter target module_name.txt in
             (* A view has its own types: its signature's. *)
             match Module_scope.resolve_alias target module_name.txt with
@@ -4567,9 +4614,6 @@ let rec match_items
     | Include _ -> ())
 ;;
 
-(* Checks the sealed module [name] of [module_] against its signature: a sealed
-   module's body from within it, and a sealed alias's target as the alias's
-   module sees it, through the target's own seals. *)
 (* Matches a functor application's argument against its parameter's signature,
    reporting mismatches where it is applied. *)
 let check_argument t program ~viewpoint ~path ~loc ~param ~functor_ arg ~items =
@@ -4577,7 +4621,7 @@ let check_argument t program ~viewpoint ~path ~loc ~param ~functor_ arg ~items =
     t
     program
     ~viewpoint
-    ~path
+    ~path:(Some path)
     arg
     ~items
     ~report:(fun program error ->
@@ -4590,6 +4634,9 @@ let check_argument t program ~viewpoint ~path ~loc ~param ~functor_ arg ~items =
              (Functor_argument_mismatch { functor_; param; error = error.kind })))
 ;;
 
+(* Checks the sealed module [name] of [module_] against its signature: a sealed
+   module's body (or a functor's, its result) from within it, and a sealed
+   alias's target as the alias's module sees it, through the target's own seals. *)
 let match_seal t program module_ ~name =
   let sealed = Module_scope.enter module_ name in
   Option.iter (Module_scope.sealed_items sealed) ~f:(fun items ->
@@ -4598,19 +4645,30 @@ let match_seal t program module_ ~name =
       , Module_scope.alias_source module_ name )
     with
     | Ok None, _ ->
-      Option.iter
-        (Module_scope.root_path
-           sealed
-           (String.concat ~sep:"." (Module_scope.path sealed)))
-        ~f:(fun path ->
-          match_items t program ~viewpoint:sealed ~path sealed ~items)
+      let path =
+        (* No path names a functor's members. *)
+        match Module_scope.functor_params module_ name with
+        | Some _ -> None
+        | None ->
+          Module_scope.root_path
+            sealed
+            (String.concat ~sep:"." (Module_scope.path sealed))
+      in
+      match_items t program ~viewpoint:sealed ~path sealed ~items
     | Ok (Some target), Some (from, path) ->
       Option.iter
         (match path with
          | Resolved name -> Module_scope.root_path from name
          | Path _ | Root _ -> Some path)
         ~f:(fun path ->
-          match_items t program ~viewpoint:from ~path target ~items)
+          match_items
+            ~self:(Module_scope.path sealed)
+            t
+            program
+            ~viewpoint:from
+            ~path:(Some path)
+            target
+            ~items)
     | Ok (Some _), None | Error _, _ -> ())
 ;;
 
@@ -4694,7 +4752,10 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
        | Ok _ -> ());
       if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
       Queue.enqueue views (module_, name.txt)
-    | Functor _ -> ()
+    | Functor { name; result = Some _; _ } ->
+      if not (Interface_stub.is_stub attributes)
+      then Queue.enqueue seals (module_, name.txt)
+    | Functor { result = None; _ }
     | Module _
     | Module_type _
     | Module_splice _
@@ -5034,9 +5095,20 @@ let rec sealed_signature
         Some (Module_alias { name = name.txt; target })
       | Module_type (name, mty) ->
         Some (module_type_item outside ~loc:name.loc ~name:name.txt mty)
-      | Module (name, { txt = Functor _; _ })
+      | Module (name, ({ txt = Functor _; _ } as mty))
         when Option.is_some (Module_scope.functor_params sealed name.txt) ->
-        Some (functor_signature t program_env sealed name.txt ~complete:true)
+        Some
+          (match Module_scope.find_sig_functor sealed name.txt mty with
+           | Some (stub, result) ->
+             functor_signature
+               ~declared:(name.txt, result)
+               t
+               program_env
+               sealed
+               stub
+               ~complete:true
+           | None ->
+             functor_signature t program_env sealed name.txt ~complete:true)
       | Module _ | Module_alias _ | Include _ -> None)
 
 (* Without [complete], what did not check is left out. *)
@@ -5073,10 +5145,20 @@ and signature t (program_env : Program_env.t) module_ ~complete =
         (match Module_scope.resolve_alias module_ name with
          | Ok (Some instance) ->
            let items =
-             match Module_scope.sealed_items instance with
-             | Some items ->
+             match
+               ( Module_scope.outer_view module_ instance
+               , Module_scope.sealed_items instance )
+             with
+             | Some seal, _ ->
+               sealed_signature
+                 t
+                 program_env
+                 module_
+                 seal.module_
+                 ~items:seal.items
+             | None, Some items ->
                sealed_signature t program_env module_ instance ~items
-             | None -> signature t program_env instance ~complete
+             | None, None -> signature t program_env instance ~complete
            in
            let params = Module_scope.instance_params instance in
            let items =
@@ -5195,7 +5277,11 @@ and signature t (program_env : Program_env.t) module_ ~complete =
                    ~complete
              }))
 
-and functor_signature t program_env module_ name ~complete : Signature.Item.t =
+(* [declared]: the name of the functor of a signature [name] is the stub of, and
+   its result's items. *)
+and functor_signature ?declared t program_env module_ name ~complete
+  : Signature.Item.t
+  =
   let functor_ = Module_scope.enter module_ name in
   let param_names =
     Option.value (Module_scope.functor_params module_ name) ~default:[]
@@ -5209,7 +5295,11 @@ and functor_signature t program_env module_ name ~complete : Signature.Item.t =
         | None -> [] ))
   in
   let items =
-    match Module_scope.sealed_items functor_ with
+    match
+      Option.first_some
+        (Option.map declared ~f:snd)
+        (Module_scope.sealed_items functor_)
+    with
     | Some items -> sealed_signature t program_env module_ functor_ ~items
     | None ->
       List.filter (signature t program_env functor_ ~complete) ~f:(function
@@ -5217,7 +5307,15 @@ and functor_signature t program_env module_ name ~complete : Signature.Item.t =
           not (List.mem param_names name ~equal:String.equal)
         | _ -> true)
   in
-  Functor { name; params; items }
+  match declared with
+  | None -> Functor { name; implementation = None; params; items }
+  | Some (shown_as, _) ->
+    Functor
+      { name = shown_as
+      ; implementation = Some (Module_scope.canonical_name module_ name)
+      ; params
+      ; items
+      }
 ;;
 
 let program_env

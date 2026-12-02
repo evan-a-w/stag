@@ -224,6 +224,8 @@ module Seal : sig
     (** The module of a seal's signature describing the member's module, at its
         end. *)
     ; items : Syntax.Module_type.Item.t list (** Of [module_]. *)
+    ; self : string list
+    (** The path [items] name [module_] by: its path in the signature. *)
     ; name : string (** The member's. *)
     }
 end
@@ -359,7 +361,8 @@ val check_functor_signature
 
 (** Passes each argument of the functor applications made since last called to
     [f], with the items of its parameter's signature, as they describe it: the
-    earlier parameters' paths are the earlier arguments'. *)
+    earlier parameters' paths are the earlier arguments'. Applied through a seal
+    declaring the functor, the parameters are the outermost such seal's. *)
 val check_applications
   :  t
   -> f:
@@ -372,6 +375,45 @@ val check_applications
         -> items:Syntax.Module_type.Item.t list
         -> unit)
   -> unit
+
+(** The module of the outermost seal [t] sees [module_] through, describing it,
+    if any. *)
+val outer_view : t -> t -> Seal.t option
+
+(** The name of the hidden functor [functor_match] made of the signature's
+    functor item [mty] of the member [name] of [t]'s module, if it has, and the
+    items of its result. *)
+val find_sig_functor
+  :  t
+  -> string
+  -> Syntax.Module_type.t
+  -> (string * Syntax.Module_type.Item.t list) option
+
+(** How the functor a signature's functor item declares is matched against the
+    implementation's. *)
+module Functor_match : sig
+  type nonrec t =
+    { params : (string * string * t * Syntax.Module_type.Item.t list) list
+    (** For each parameter of the signature, its name, the implementation's
+        parameter's, the signature's as a module, and the items of the
+        implementation's parameter's signature describing that module. *)
+    ; result : t * Syntax.Module_type.Item.t list
+    (** The implementation applied to those modules, and the items of the
+        signature's result describing it. *)
+    }
+end
+
+(** The functor [name] of [t]'s module matched against the signature's
+    elaborated functor type [mty], [self] the path of [t]'s module in the
+    signature, if it is a functor of as many parameters. The signature's
+    parameters are made a hidden functor of [t]'s module, whose result is stubs
+    of the signature's. *)
+val functor_match
+  :  t
+  -> string
+  -> Syntax.Module_type.t
+  -> self:string list
+  -> Functor_match.t option
 
 (** Whether [t] is in a functor's instance, whose errors are its body's,
     reported once checked with its parameters abstract, or its arguments'. *)

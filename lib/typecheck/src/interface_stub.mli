@@ -15,8 +15,8 @@ val sealed : Syntax.Name.t -> Syntax.Module_type.t -> Syntax.Toplevel.t option
 (** Whether a sealed module with these attributes is a stub. *)
 val is_stub : Syntax.Attribute.t list -> bool
 
-(** [toplevel], a sealed module, marked as a stub: not matched against its
-    signature. *)
+(** [toplevel], a sealed module or functor, marked as a stub: not matched
+    against its signature. *)
 val mark : Syntax.Toplevel.t -> Syntax.Toplevel.t
 
 (** The stub implementation of elaborated signature items, as [sealed]'s. *)

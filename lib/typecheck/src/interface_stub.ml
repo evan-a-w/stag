@@ -7,6 +7,16 @@ let is_stub (attributes : Syntax.Attribute.t list) =
     String.equal attribute.name.txt attribute_name)
 ;;
 
+let mark (toplevel : Syntax.Toplevel.t) =
+  Located.create
+    ~loc:toplevel.loc
+    (Syntax.Toplevel.Attributed
+       ( toplevel
+       , { name = Located.create ~loc:toplevel.loc attribute_name
+         ; payload = None
+         } ))
+;;
+
 let raising =
   lazy
     (match
@@ -71,10 +81,11 @@ let rec items
       Option.map
         (of_module_type ~module_types:!module_types result)
         ~f:(fun body ->
-          [ Located.create
-              ~loc:item.loc
-              (Syntax.Toplevel.Functor
-                 { name; params; result = Some result; body })
+          [ mark
+              (Located.create
+                 ~loc:item.loc
+                 (Syntax.Toplevel.Functor
+                    { name; params; result = Some result; body }))
           ])
     | Module (name, mty) ->
       Option.map
@@ -128,16 +139,6 @@ and with_type
       | _ -> toplevel)
   in
   Option.some_if !replaced toplevels
-;;
-
-let mark (toplevel : Syntax.Toplevel.t) =
-  Located.create
-    ~loc:toplevel.loc
-    (Syntax.Toplevel.Attributed
-       ( toplevel
-       , { name = Located.create ~loc:toplevel.loc attribute_name
-         ; payload = None
-         } ))
 ;;
 
 let sealed (name : Syntax.Name.t) (mty : Syntax.Module_type.t) =

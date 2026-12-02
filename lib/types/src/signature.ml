@@ -141,6 +141,7 @@ module Item = struct
         }
     | Functor of
         { name : string
+        ; implementation : string option [@sexp.option]
         ; params : (string * t list) list
         ; items : t list (** Of its result. *)
         }
@@ -175,7 +176,14 @@ module Scope = struct
             Some (name, (Dotted.split target, Some items))
           | Module_alias { name; target } ->
             Some (name, (Dotted.split target, None))
-          | Functor { name; _ } -> Some (name, (path @ [ name ], None))
+          | Functor { name; implementation; _ } ->
+            Some
+              ( name
+              , ( Option.value_map
+                    implementation
+                    ~f:Dotted.split
+                    ~default:(path @ [ name ])
+                , None ) )
           | Value _ | Type _ | Exception _ | Module_type _ -> None)
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
     }
@@ -413,8 +421,12 @@ let rec lines
   | Module_alias { name; target } ->
     [ sprintf "module %s = %s" name (Scope.module_name enclosing target) ]
   | Module_type { name = _; lines } -> lines
-  | Functor { name; params; items } ->
-    let path = scope.path @ [ name ] in
+  | Functor { name; implementation; params; items } ->
+    let path =
+      match implementation with
+      | Some path -> Dotted.split path
+      | None -> scope.path @ [ name ]
+    in
     let indented enclosing items =
       List.concat_map items ~f:(fun item ->
         List.map

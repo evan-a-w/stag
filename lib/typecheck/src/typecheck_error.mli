@@ -149,6 +149,16 @@ module Kind : sig
         ; param : string
         ; error : t
         }
+    | Functor_signature_param_mismatch of
+        { name : string
+        ; param : string
+        ; impl_param : string
+        ; error : t
+        }
+    | Functor_signature_result_mismatch of
+        { name : string
+        ; error : t
+        }
     | Module_type_cycle of string
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)

@@ -80,6 +80,9 @@ module Item : sig
         }
     | Functor of
         { name : string
+        ; implementation : string option [@sexp.option]
+        (** The canonical path its items are named under, if not its own: of the
+            functor a signature declares. *)
         ; params : (string * t list) list
         ; items : t list (** Of its result. *)
         }

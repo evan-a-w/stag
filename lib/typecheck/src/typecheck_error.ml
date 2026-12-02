@@ -134,6 +134,16 @@ module Kind = struct
         ; param : string
         ; error : t
         }
+    | Functor_signature_param_mismatch of
+        { name : string
+        ; param : string
+        ; impl_param : string
+        ; error : t
+        }
+    | Functor_signature_result_mismatch of
+        { name : string
+        ; error : t
+        }
     | Module_type_cycle of string
     | Signature_immutable of string
     | Duplicate_type of string
@@ -729,6 +739,23 @@ let rec kind_message (kind : Kind.t) ~show_type =
       "The argument for the parameter %s of %s does not match its signature: %s"
       param
       functor_
+      (kind_message error ~show_type)
+  | Functor_signature_param_mismatch { name; param; impl_param; error } ->
+    sprintf
+      "The functor %s does not match its declaration in the signature: its \
+       parameter %s must accept every module the signature's parameter %s \
+       accepts, but %s does not match %s's signature: %s"
+      name
+      impl_param
+      param
+      param
+      impl_param
+      (kind_message error ~show_type)
+  | Functor_signature_result_mismatch { name; error } ->
+    sprintf
+      "The functor %s does not match its declaration in the signature: its \
+       result does not match the signature's: %s"
+      name
       (kind_message error ~show_type)
   | Functor_signature_mismatch { name; reason } ->
     sprintf

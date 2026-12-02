@@ -182,6 +182,10 @@ and program =
   ; expansions : Module_type.Item.t list Expansion.Table.t
   ; instances : module_ Queue.t (* Made, in order. *)
   ; applications : application Queue.t (* Not yet checked. *)
+  ; sig_functors : (module_ * Module_type.Item.t list) String.Table.t
+      (* By [sig_functor]'s key: the functor, and its result's items. *)
+  ; unvisited : module_ Queue.t
+  (* Hidden modules made since [iter_declarations] last visited them. *)
   }
 
 (* An instance first made by applying its functor at [loc], from [viewpoint], to
@@ -277,6 +281,8 @@ let create_root
         ; expansions = Expansion.Table.create ()
         ; instances = Queue.create ()
         ; applications = Queue.create ()
+        ; sig_functors = String.Table.create ()
+        ; unvisited = Queue.create ()
         }
       ~warnings
       ()
@@ -671,17 +677,9 @@ let rec register module_ toplevels ~parent ~generated_by =
             in
             module_.seal <- Option.map mty ~f:(fun mty -> mty, scope)
           | Functor { name; params; result; body } ->
-            let functor_ = submodule scope name ~splice:None in
-            functor_.functor_ <- Some { params; result; body };
-            functor_.seal <- Option.map result ~f:(fun result -> result, scope);
-            register
-              functor_
-              (List.map params ~f:param_toplevel @ body)
-              ~parent:None
-              ~generated_by;
-            List.iter params ~f:(fun (param, _) ->
-              (Hashtbl.find_exn functor_.modules param.txt).param
-              <- Some { populated = false })
+            ignore
+              (functor_module scope name ~params ~result ~body ~generated_by
+               : module_)
           | Module_apply { name; mty; functor_ = target; args } ->
             let args =
               List.mapi args ~f:(fun i (arg : Module_arg.t) ->
@@ -753,6 +751,20 @@ let rec register module_ toplevels ~parent ~generated_by =
           | Attribute _ -> ());
          warnings)
      : Warning.Settings.t)
+
+and functor_module scope name ~params ~result ~body ~generated_by =
+  let functor_ = submodule scope name ~splice:None in
+  functor_.functor_ <- Some { params; result; body };
+  functor_.seal <- Option.map result ~f:(fun result -> result, scope);
+  register
+    functor_
+    (List.map params ~f:param_toplevel @ body)
+    ~parent:None
+    ~generated_by;
+  List.iter params ~f:(fun (param, _) ->
+    (Hashtbl.find_exn functor_.modules param.txt).param
+    <- Some { populated = false });
+  functor_
 ;;
 
 let add t toplevels =
@@ -1218,6 +1230,7 @@ module Seal = struct
   type nonrec t =
     { module_ : t
     ; items : Module_type.Item.t list
+    ; self : string list
     ; name : string
     }
 end
@@ -1332,31 +1345,60 @@ let rec substituted_name substitution name =
      |> Option.value ~default:names)
 ;;
 
+(* The parameters of the elaborated functor type [mty], and its result's items. *)
+let functor_parts (mty : Module_type.t) =
+  let rec strip (mty : Module_type.t) params =
+    match mty.txt with
+    | Functor (param, result) -> strip result (param :: params)
+    | Sig items -> Some (List.rev params, items)
+    | Path _ | With _ -> None
+  in
+  strip mty []
+;;
+
+let zipped a b =
+  match List.zip a b with
+  | Ok zipped -> Some zipped
+  | Unequal_lengths -> None
+;;
+
+(* [path], if [Resolved], as [substituted_name] maps it. *)
+let substitute substitution (path : Decl_path.t Located.t) =
+  match path.txt with
+  | Resolved name ->
+    { path with txt = Decl_path.Resolved (substituted_name substitution name) }
+  | Path _ | Root _ -> path
+;;
+
 (* The items of the functor type [mty] of the functor [functor_path] describe
    its instance [instance_path] applied to [arg_paths]: its result's, the
    parameters' paths replaced by the arguments'. *)
 let instance_items mty ~functor_path ~instance_path ~arg_paths =
-  let rec strip (mty : Module_type.t) params =
-    match mty.txt with
-    | Functor ((name, _), result) -> strip result (name.txt :: params)
-    | Sig items -> Some (List.rev params, items)
-    | Path _ | With _ -> None
-  in
-  let%bind.Option params, items = strip mty [] in
-  let%map.Option params =
-    match List.zip params arg_paths with
-    | Ok params -> Some params
-    | Unequal_lengths -> None
-  in
+  let%bind.Option params, items = functor_parts mty in
+  let%map.Option params = zipped params arg_paths in
   let substitution =
-    List.map params ~f:(fun (param, arg) -> functor_path @ [ param ], arg)
+    List.map params ~f:(fun (((param : Name.t), _), arg) ->
+      functor_path @ [ param.txt ], arg)
     @ [ functor_path, instance_path ]
   in
-  map_item_paths items ~f:(fun (path : Decl_path.t Located.t) ->
-    match path.txt with
-    | Resolved name ->
-      { path with txt = Resolved (substituted_name substitution name) }
-    | Path _ | Root _ -> path)
+  map_item_paths items ~f:(substitute substitution)
+;;
+
+(* The items of the parameters' signatures of the functor type [mty] of the
+   functor [functor_path], by name, describing the arguments [arg_paths]: the
+   parameters' paths replaced by the arguments'. *)
+let param_items mty ~functor_path ~arg_paths =
+  let%bind.Option params, _ = functor_parts mty in
+  let%map.Option params = zipped params arg_paths in
+  let substitution =
+    List.map params ~f:(fun (((param : Name.t), _), arg) ->
+      functor_path @ [ param.txt ], arg)
+  in
+  List.map params ~f:(fun (((param : Name.t), (mty : Module_type.t)), _) ->
+    ( param.txt
+    , match mty.txt with
+      | Sig items -> map_item_paths items ~f:(substitute substitution)
+      | Path _ | With _ | Functor _ -> [] ))
 ;;
 
 let sig_module items name =
@@ -1638,11 +1680,20 @@ let sealed_views ?(through = []) t (module_ : module_) name =
            | [] -> sealed.path)
         , List.filter_map describing ~f:(fun level ->
             Option.map level.items ~f:(fun items ->
-              { Seal.module_ = at_end level.scope; items; name })) ))
+              { Seal.module_ = at_end level.scope
+              ; items
+              ; self = level.path
+              ; name
+              })) ))
 ;;
 
 let seal_views ?through t module_ name =
   List.map (sealed_views ?through t module_ name) ~f:snd
+;;
+
+(* The items of the outermost seal [t] sees [module_] through describing it. *)
+let outer_view t (module_ : t) =
+  List.find_map (seal_views t module_.module_ "") ~f:List.hd
 ;;
 
 let split_name name =
@@ -3333,15 +3384,19 @@ let iter t ~f ~instances_only =
   if not instances_only then iter_module t.module_;
   let iterated = ref false in
   let rec drain () =
+    let unvisited = t.module_.program.unvisited in
+    let hidden = Queue.to_list unvisited in
+    Queue.clear unvisited;
     let pending =
       Queue.filter t.module_.program.instances ~f:(fun (instance : module_) ->
         match instance.instance with
         | Some { iterated; _ } -> not iterated
         | None -> false)
     in
-    if not (Queue.is_empty pending)
+    if not (List.is_empty hidden && Queue.is_empty pending)
     then (
       iterated := true;
+      List.iter hidden ~f:iter_module;
       Queue.iter pending ~f:iter_instance;
       drain ())
   in
@@ -3666,6 +3721,48 @@ let check_functor_signature declared name ~params ~result ~report =
        : Module_type.Item.t list))
 ;;
 
+(* The items of the signatures of [functor_]'s parameters, by name, describing
+   the modules [args]. *)
+let param_signatures (functor_ : module_) (args : module_ list) =
+  let { params; _ } = Option.value_exn functor_.functor_ in
+  let declared = Option.value_exn functor_.enclosing in
+  let outer before =
+    params_outer before ~path:(fun name ->
+      let i, _ =
+        List.findi_exn params ~f:(fun _ ((param : Name.t), _) ->
+          String.equal param.txt name)
+      in
+      (List.nth_exn args i).path)
+  in
+  List.mapi params ~f:(fun i ((param : Name.t), mty) ->
+    ( param.txt
+    , elaborate_sig
+        mty
+        declared
+        ~self:(List.nth_exn args i).path
+        ~outer:(outer (List.take params i))
+        ~report:ignore ))
+;;
+
+(* The items of the signatures of [functor_]'s parameters describing [args], as
+   the outermost seal [viewpoint] sees it through declares them, if one declares
+   it a functor. *)
+let sealed_param_signatures viewpoint (functor_ : module_) args =
+  let name = List.last_exn functor_.path in
+  List.concat
+    (seal_views viewpoint (Option.value_exn functor_.enclosing).module_ name)
+  |> List.find_map ~f:(fun (seal : Seal.t) ->
+    List.find_map seal.items ~f:(fun item ->
+      match item.txt with
+      | Module (name', ({ txt = Functor _; _ } as mty))
+        when String.equal name'.txt name ->
+        param_items
+          mty
+          ~functor_path:(seal.self @ [ name ])
+          ~arg_paths:(List.map args ~f:(fun (arg : module_) -> arg.path))
+      | _ -> None))
+;;
+
 let check_applications t ~f =
   let applications = t.module_.program.applications in
   while not (Queue.is_empty applications) do
@@ -3675,34 +3772,135 @@ let check_applications t ~f =
     match applied.instance with
     | None -> ()
     | Some { functor_; args; _ } ->
-      let { params; _ } = Option.value_exn functor_.functor_ in
-      let declared = Option.value_exn functor_.enclosing in
-      let names = List.map params ~f:(fun ((param : Name.t), _) -> param.txt) in
-      let outer before =
-        params_outer before ~path:(fun name ->
-          let i, _ = List.findi_exn names ~f:(fun _ -> String.equal name) in
-          (List.nth_exn args i).path)
+      let params =
+        match sealed_param_signatures viewpoint functor_ args with
+        | Some params -> params
+        | None -> param_signatures functor_ args
       in
-      List.iteri
+      List.iter
         (List.zip_exn params (List.zip_exn args arg_paths))
-        ~f:(fun i (((param : Name.t), mty), (arg, arg_path)) ->
-          let items =
-            elaborate_sig
-              mty
-              declared
-              ~self:arg.path
-              ~outer:(outer (List.take params i))
-              ~report:ignore
-          in
+        ~f:(fun ((param, items), (arg, arg_path)) ->
           f
             ~viewpoint
             ~path:arg_path
             ~loc
-            ~param:param.txt
+            ~param
             ~functor_:(join functor_.path)
             (at_end (followed arg))
             ~items)
   done
+;;
+
+let sig_functor_key t name mty =
+  Sexp.to_string
+    [%sexp
+      (t.module_.path : string list), (name : string), (mty : Module_type.t)]
+;;
+
+(* The functor that a signature's item [mty] (elaborated) declares as the member
+   [name] of [t]'s module, when [self] is the module's path in the signature: a
+   hidden module of [t]'s, made once, with the signature's parameters, and of
+   stubs of its result, which it is sealed by. *)
+let sig_functor t name mty ~self =
+  let program = t.module_.program in
+  let key = sig_functor_key t name mty in
+  match Hashtbl.find program.sig_functors key with
+  | Some found -> Some found
+  | None ->
+    let stub_name =
+      sprintf "%s#sig%d" name (Hashtbl.length program.sig_functors + 1)
+    in
+    let mty =
+      map_module_type_paths
+        mty
+        ~f:(substitute [ self @ [ name ], t.module_.path @ [ stub_name ] ])
+    in
+    let stub_name = Located.create ~loc:mty.loc stub_name in
+    (match
+       ( functor_parts mty
+       , Interface_stub.of_items
+           ~typed:true
+           [ Located.create
+               ~loc:mty.loc
+               (Module_type.Item.Module (stub_name, mty))
+           ]
+         |> Option.map
+              ~f:
+                (List.map ~f:(fun toplevel ->
+                   (fst (Toplevel.unattributed toplevel)).txt)) )
+     with
+     | ( Some (params, result)
+       , Some
+           [ Functor
+               { name = _; params = stub_params; result = stub_result; body }
+           ] ) ->
+       let functor_ =
+         functor_module
+           (at_end t.module_)
+           stub_name
+           ~params:stub_params
+           ~result:stub_result
+           ~body
+           ~generated_by:None
+       in
+       (* Unsealed, its parameters are visible to everything matched against
+          them. *)
+       functor_.seal <- None;
+       List.iter params ~f:(fun ((param : Name.t), (mty : Module_type.t)) ->
+         match mty.txt with
+         | Sig items ->
+           (Hashtbl.find_exn functor_.modules param.txt).sig_ <- Some items
+         | Path _ | With _ | Functor _ -> ());
+       Hashtbl.set program.sig_functors ~key ~data:(functor_, result);
+       Queue.enqueue program.unvisited functor_;
+       Some (functor_, result)
+     | _ -> None)
+;;
+
+let find_sig_functor t name mty =
+  Option.map
+    (Hashtbl.find t.module_.program.sig_functors (sig_functor_key t name mty))
+    ~f:(fun ((functor_ : module_), result) ->
+      List.last_exn functor_.path, result)
+;;
+
+module Functor_match = struct
+  type nonrec t =
+    { params : (string * string * t * Module_type.Item.t list) list
+    ; result : t * Module_type.Item.t list
+    }
+end
+
+let functor_match t name mty ~self : Functor_match.t option =
+  let%bind.Option functor_ = Hashtbl.find t.module_.modules name in
+  let%bind.Option { params = impl_params; _ } = functor_.functor_ in
+  let%bind.Option stub, result = sig_functor t name mty ~self in
+  let { params; _ } = Option.value_exn stub.functor_ in
+  let args =
+    List.map params ~f:(fun ((param : Name.t), _) ->
+      Hashtbl.find_exn stub.modules param.txt)
+  in
+  let%map.Option impl_params =
+    if List.length args = List.length impl_params
+    then zipped impl_params (param_signatures functor_ args)
+    else None
+  in
+  let instance = instantiate functor_ args ~application:None in
+  let substitution =
+    List.map args ~f:(fun arg -> arg.path, arg.path)
+    @ [ stub.path, instance.path ]
+  in
+  { Functor_match.params =
+      List.map2_exn
+        params
+        (List.zip_exn args impl_params)
+        ~f:
+          (fun
+            ((param : Name.t), _)
+            (arg, (((impl_param : Name.t), _), (_, items)))
+          -> param.txt, impl_param.txt, at_end arg, items)
+  ; result = at_end instance, map_item_paths result ~f:(substitute substitution)
+  }
 ;;
 
 let first_emitted t =
