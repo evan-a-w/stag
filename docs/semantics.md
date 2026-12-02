@@ -24,7 +24,7 @@ is rejected by the backend (the interpreter supports everything).
   pointee lives (static data, GC heap, data stack) is given by the pointer's
   modes, not its type. `ptr[t @@ external]`, a pointer to a cell that may hold
   `external` values, is a distinct type (see [Modes](#modes)). C's memory
-  will have a type of its own.
+  will be a provenance of its own (`foreign`, see plans.md), not a type.
 - No implicit boxing: a recursive type must recurse through `ptr[t]` or
   `box[t]` (see
   [Recursive types](#recursive-types)).
@@ -407,8 +407,8 @@ Provenance follows reachability, not evaluation:
 - Every `ptr` points to stag's memory (static data, the GC heap or the data
   stack), whatever its mode, so a store needn't check the pointer stored
   through: no `external` signature takes or returns pointers yet, and C's
-  memory will have its own type (`cptr[t]`), whose stores will be limited to
-  C-compatible data.
+  memory will have its own provenance (`foreign`, see plans.md), whose cells
+  only hold values that reach nothing on the GC heap.
 - A closure is `static` only if it is `const`: what it captures is then
   known at compile time, so it is emitted statically. A callback passed to C
   must be `@ static` (C may retain it), once the FFI has callbacks.
