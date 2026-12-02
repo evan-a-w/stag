@@ -98,9 +98,9 @@ type module_ =
   ; alias : alias option
   ; mutable seal : (Module_type.t * t) option
       (* Its signature, and where the module is declared. *)
-  ; mutable sig_ : Module_type.Item.t list option (* [seal]'s, elaborated. *)
+  ; mutable sig_ : (Module_type.Item.t list * Dropped.t list) option
+      (* [seal]'s, elaborated, and what elaborating it dropped. *)
   ; mutable sig_pending : bool (* [sig_] is being elaborated. *)
-  ; mutable sig_dropped : Dropped.t list
   ; module_types : (Module_type.t * t) String.Table.t
   ; program : program
   ; warnings : Warning.Settings.t (* At its start. *)
@@ -215,7 +215,6 @@ let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
   ; seal = None
   ; sig_ = None
   ; sig_pending = false
-  ; sig_dropped = []
   ; module_types = String.Table.create ()
   ; program
   ; warnings
@@ -935,27 +934,30 @@ let elaborate_seal
   ref (fun _ _ _ -> [])
 ;;
 
-(* Where the items dropped while elaborating are collected. *)
+(* Where the items dropped while elaborating are collected: by the innermost
+   [collecting_dropped], which a cached elaboration's are given to again. *)
 let dropped : Dropped.t Queue.t option ref = ref None
+
+let note_dropped items =
+  Option.iter !dropped ~f:(fun into -> Queue.enqueue_all into items)
+;;
 
 let collecting_dropped f =
   let outer = !dropped in
   let into = Queue.create () in
   dropped := Some into;
   let result = Exn.protect ~f ~finally:(fun () -> dropped := outer) in
-  let into = Queue.to_list into in
-  Option.iter outer ~f:(fun outer -> Queue.enqueue_all outer into);
-  result, into
+  result, Queue.to_list into
 ;;
 
 let sealed_items (t : t) =
   let module_ = t.module_ in
   Option.map module_.seal ~f:(fun (mty, scope) ->
     match module_.sig_ with
-    | Some items -> items
+    | Some (items, _) -> items
     | None ->
       (* A signature naming its own module's members finds them hidden. *)
-      module_.sig_ <- Some [];
+      module_.sig_ <- Some ([], []);
       module_.sig_pending <- true;
       (match
          Exn.protect
@@ -963,9 +965,8 @@ let sealed_items (t : t) =
              collecting_dropped (fun () -> !elaborate_seal module_ mty scope))
            ~finally:(fun () -> module_.sig_pending <- false)
        with
-       | items, dropped ->
-         module_.sig_ <- Some items;
-         module_.sig_dropped <- dropped;
+       | (items, _) as sig_ ->
+         module_.sig_ <- Some sig_;
          items
        | exception exn ->
          (* A module type cycle through it: elaborated again where met. *)
@@ -1260,9 +1261,11 @@ let sealed_views ?(through = []) t (module_ : module_) name =
         , List.filter_map describing ~f:(fun level ->
             Option.map level.items ~f:(fun items ->
               { Seal.module_ = at_end level.scope; items; name }))
-        , List.filter sealed.sig_dropped ~f:(fun { self; item = _ } ->
-            List.exists describing ~f:(fun level ->
-              [%equal: string list] self level.path)) ))
+        , List.filter
+            (Option.value_map sealed.sig_ ~default:[] ~f:snd)
+            ~f:(fun { self; item = _ } ->
+              List.exists describing ~f:(fun level ->
+                [%equal: string list] self level.path)) ))
 ;;
 
 let seal_views ?through t module_ name =
@@ -2157,8 +2160,7 @@ exception Module_type_cycle of string
 let named_used : String.Hash_set.t option ref = ref None
 
 let drop_all ~self =
-  Option.iter !dropped ~f:(fun into ->
-    Queue.enqueue into { Dropped.self; item = None });
+  note_dropped [ { Dropped.self; item = None } ];
   []
 ;;
 
@@ -2189,9 +2191,8 @@ let rec elaborate_sig
      | Ok (name, _, _) when Hash_set.mem expanding name ->
        raise (Module_type_cycle name)
      | Ok (name, _, _) when Hashtbl.mem expansions { name; self } ->
-       let items, dropped_items = Hashtbl.find_exn expansions { name; self } in
-       Option.iter !dropped ~f:(fun into ->
-         Queue.enqueue_all into dropped_items);
+       let items, dropped = Hashtbl.find_exn expansions { name; self } in
+       note_dropped dropped;
        items
      | Ok (name, mty', at) ->
        let outermost = Hash_set.is_empty expanding in
@@ -2205,6 +2206,7 @@ let rec elaborate_sig
         with
         | items, dropped ->
           Hashtbl.set expansions ~key:{ name; self } ~data:(items, dropped);
+          note_dropped dropped;
           items
         | exception Module_type_cycle name when outermost ->
           report
@@ -2397,8 +2399,7 @@ and elaborate_items items scope ~self ~outer ~report =
        with
        | txt -> Some { item with txt }
        | exception Unresolved_sig_path ->
-         Option.iter !dropped ~f:(fun into ->
-           Queue.enqueue into { Dropped.self; item = Some item });
+         note_dropped [ { Dropped.self; item = Some item } ];
          None)
   in
   List.filter_map items ~f:(fun item ->
@@ -2621,9 +2622,11 @@ let elaborate_signature t mty ~self ~report =
   let outer = !named_used in
   let used = String.Hash_set.create () in
   named_used := Some used;
-  let items =
+  let items, (_ : Dropped.t list) =
     Exn.protect
-      ~f:(fun () -> elaborate_sig mty t ~self ~outer:Outer.empty ~report)
+      ~f:(fun () ->
+        collecting_dropped (fun () ->
+          elaborate_sig mty t ~self ~outer:Outer.empty ~report))
       ~finally:(fun () -> named_used := outer)
   in
   items, Hash_set.to_list used
