@@ -284,3 +284,12 @@ val elaborate_viewed
   -> Syntax.Type_expr.t
   -> viewpoint:Module_scope.t
   -> (Type.ty * Syntax.Type_expr.t, Typecheck_error.t) Result.t
+
+(** As [elaborate_declared] without splices, seen from [viewpoint] as
+    [elaborate_viewed]: a signature's exception arguments. *)
+val elaborate_viewed_declared
+  :  t
+  -> Module_scope.t
+  -> Syntax.Type_expr.t
+  -> viewpoint:Module_scope.t
+  -> (Type.ty, Typecheck_error.t) Result.t

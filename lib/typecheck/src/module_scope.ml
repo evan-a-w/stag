@@ -2636,6 +2636,15 @@ let resolve_alias t name =
       Some (at_end target))
 ;;
 
+let underlying t name =
+  let rec go (module_ : module_) =
+    match module_.alias with
+    | None -> Ok (at_end module_)
+    | Some alias -> Result.bind (alias_target module_ alias) ~f:go
+  in
+  go (Hashtbl.find_exn t.module_.modules name)
+;;
+
 let view_exceptions t name =
   let module_ = Hashtbl.find_exn t.module_.modules name in
   if not (is_view module_)

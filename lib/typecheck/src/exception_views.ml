@@ -1,0 +1,195 @@
+open! Import
+
+module Route = struct
+  type t =
+    { module_ : Module_scope.t
+    ; owner : Module_scope.t option (** [None] for the module's own path. *)
+    ; exceptions : Syntax.Name.t list (** As its signature declares them. *)
+    }
+
+  let show t exn = String.concat ~sep:"." (Module_scope.path t.module_ @ [ exn ])
+
+  let owns t ~viewpoint =
+    match t.owner with
+    | None -> true
+    | Some owner ->
+      List.is_prefix
+        (Module_scope.path viewpoint)
+        ~prefix:(Module_scope.path owner)
+        ~equal:String.equal
+  ;;
+end
+
+module Type_pair = struct
+  type t = string * string [@@deriving compare, hash, sexp_of]
+end
+
+let equivalent (program : Program_env.t) ~viewpoint =
+  let type_env = program.type_env in
+  let assumed = Hash_set.create (module Type_pair) in
+  let constructors name =
+    match Type_env.variant_constructors type_env name with
+    | Ok (Some constructors) ->
+      Some
+        (List.map constructors ~f:(fun constructor ->
+           Type_env.view_constructor
+             type_env
+             viewpoint
+             constructor
+             ~loc:Loc.none
+           |> Result.ok
+           |> Option.map ~f:(fun (constructor : Type_env.Constructor.t) ->
+             constructor.index, constructor.args, constructor.modalities)))
+    | Ok None | Error _ -> None
+  in
+  let fields name =
+    match Type_env.record_fields type_env name with
+    | Ok (Some fields) ->
+      Some
+        (List.map fields ~f:(fun field ->
+           Type_env.view_field type_env viewpoint field ~loc:Loc.none
+           |> Result.ok
+           |> Option.map ~f:(fun (field : Type_env.Field.t) ->
+             field.index, [ field.ty ], [ field.modality ])))
+    | Ok None | Error _ -> None
+  in
+  let rec ty a b =
+    Type.same_ty a b
+    ||
+    match Type.canonical_ty a, Type.canonical_ty b with
+    | TVar { state = Generic; _ }, TVar { state = Generic; _ } ->
+      (* Parameters of two declarations: signature matching made each view's
+         declaration its target's, so they correspond. *)
+      true
+    | TCon (name_a, args_a), TCon (name_b, args_b) ->
+      List.length args_a = List.length args_b
+      && List.for_all2_exn args_a args_b ~f:arg
+      && declarations name_a name_b
+    | TArrow (param_a, result_a, modes_a), TArrow (param_b, result_b, modes_b)
+      ->
+      Arrow_modes.same modes_a modes_b
+      && ty param_a param_b
+      && ty result_a result_b
+    | TTuple tys_a, TTuple tys_b -> List.equal ty tys_a tys_b
+    | _ -> false
+  and arg (a : Type.arg) (b : Type.arg) =
+    match a, b with
+    | ATy a, ATy b -> ty a b
+    | ARow a, ARow b -> Type.same_row a b
+    | AMode a, AMode b -> Mode_arg.same a b
+    | (ATy _ | ARow _ | AMode _), _ -> false
+  and declarations name_a name_b =
+    Hash_set.mem assumed (name_a, name_b)
+    || ((not
+           (Module_scope.abstract_in_seal viewpoint name_a
+            || Module_scope.abstract_in_seal viewpoint name_b))
+        &&
+        (Hash_set.add assumed (name_a, name_b);
+         match constructors name_a, constructors name_b with
+         | Some a, Some b -> members a b
+         | None, None ->
+           (match fields name_a, fields name_b with
+            | Some a, Some b -> members a b
+            | _ -> false)
+         | _ -> false))
+  and members a b =
+    List.equal
+      (fun a b ->
+        match a, b with
+        | ( Some (index_a, args_a, modalities_a)
+          , Some (index_b, args_b, modalities_b) ) ->
+          index_a = index_b
+          && List.equal ty args_a args_b
+          && List.equal Member_modality.equal modalities_a modalities_b
+        | _ -> false)
+      a
+      b
+  in
+  ty
+;;
+
+let check_exception (program : Program_env.t) (routes : Route.t list) exn =
+  let loc (route : Route.t) =
+    List.find route.exceptions ~f:(fun (name : Syntax.Name.t) ->
+      String.equal name.txt exn.Located.txt)
+    |> Option.value_map ~default:exn.loc ~f:(fun (name : Syntax.Name.t) ->
+      name.loc)
+  in
+  let args viewpoint (route : Route.t) =
+    let path =
+      Syntax.Path.of_list_exn (Module_scope.path route.module_ @ [ exn.txt ])
+    in
+    Type_env.find_constructor
+      program.type_env
+      viewpoint
+      { txt = Root path; loc = exn.loc }
+    |> Result.ok
+    |> Option.map ~f:(fun (constructor : Type_env.Constructor.t) ->
+      constructor.args)
+  in
+  let viewpoints =
+    List.concat_map routes ~f:(fun (route : Route.t) ->
+      Option.value_map route.owner ~default:[] ~f:Module_scope.scopes_out)
+    |> List.stable_dedup ~compare:(fun a b ->
+      [%compare: string list] (Module_scope.path a) (Module_scope.path b))
+  in
+  With_return.with_return (fun { return } ->
+    List.iter viewpoints ~f:(fun viewpoint ->
+      let seen =
+        List.filter_map routes ~f:(fun route ->
+          Option.map (args viewpoint route) ~f:(fun args -> route, args))
+      in
+      let equivalent = equivalent program ~viewpoint in
+      List.iteri seen ~f:(fun index (route, args) ->
+        List.iter (List.take seen index) ~f:(fun (other, other_args) ->
+          if not
+               ((Route.owns route ~viewpoint && Route.owns other ~viewpoint)
+                || List.equal equivalent args other_args)
+          then (
+            Program_env.report
+              program
+              (Typecheck_error.create
+                 ~loc:(loc route)
+                 (Exception_views_differ
+                    { name = Route.show route exn.txt
+                    ; other = Route.show other exn.txt
+                    ; viewpoint =
+                        (match Module_scope.path viewpoint with
+                         | [] -> "the root"
+                         | path -> String.concat ~sep:"." path)
+                    }));
+            return ())))))
+;;
+
+let check program aliases =
+  let views =
+    List.filter_map aliases ~f:(fun (owner, name) ->
+      if Module_scope.is_view owner name
+      then (
+        match Module_scope.underlying owner name with
+        | Ok target ->
+          Some
+            ( Module_scope.path target
+            , target
+            , { Route.module_ = Module_scope.enter owner name
+              ; owner = Some owner
+              ; exceptions = Module_scope.view_exceptions owner name
+              } )
+        | Error (_ : Typecheck_error.t) -> None)
+      else None)
+  in
+  List.stable_dedup views ~compare:(fun (a, _, _) (b, _, _) ->
+    [%compare: string list] a b)
+  |> List.iter ~f:(fun (path, target, _) ->
+    let views =
+      List.filter_map views ~f:(fun (path', _, view) ->
+        Option.some_if ([%equal: string list] path path') view)
+    in
+    let routes =
+      { Route.module_ = target; owner = None; exceptions = [] } :: views
+    in
+    List.concat_map views ~f:(fun (view : Route.t) -> view.exceptions)
+    |> List.stable_dedup ~compare:(fun (a : Syntax.Name.t) b ->
+      String.compare a.txt b.txt)
+    |> List.iter ~f:(check_exception program routes))
+;;

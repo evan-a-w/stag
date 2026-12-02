@@ -648,12 +648,23 @@ let rec kind_message (kind : Kind.t) ~show_type =
       "The exception %s does not match its declaration in the signature"
       name
   | Exception_views_differ { name; other; viewpoint } ->
+    let module_ path = List.drop_last_exn (String.split path ~on:'.') in
+    let rec relative a b =
+      match a, b with
+      | x :: (_ :: _ as a), y :: (_ :: _ as b) when String.equal x y ->
+        relative a b
+      | _ -> a, b
+    in
+    let alias, target = relative (module_ name) (module_ other) in
     sprintf
       "The exception %s takes other arguments than %s, the same exception, as \
-       seen from %s: one would make values of the other's types"
+       seen from %s: one would make values of the other's types. To share the \
+       types, declare `module %s = %s` in the signature"
       name
       other
       viewpoint
+      (String.concat ~sep:"." alias)
+      (String.concat ~sep:"." target)
   | Signature_module_type_mismatch { name; defined_at = _ } ->
     sprintf
       "The module type %s does not match its declaration in the signature"

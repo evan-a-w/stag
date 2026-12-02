@@ -2383,8 +2383,21 @@ let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
             Option.bind (viewed_kind t decl ~viewpoint:module_) ~f)))
 ;;
 
+let elaborate_viewed_declared t module_ expr ~viewpoint =
+  viewed t ~viewpoint (fun () ->
+    elaborate'
+      t
+      module_
+      (Params String.Map.empty)
+      ~splices:false
+      ~expansions:(String.Table.create ())
+      expr)
+  |> Result.map ~f:fst
+;;
+
 (* An exception's arguments are those of the outermost signature declaring it,
-   as seen from [module_]. *)
+   as seen from [module_], elaborated as a declaration's, as the exception's own
+   are. *)
 let view_exception t module_ ~seals (constructor : Constructor.t) =
   List.find_map seals ~f:(fun (seal : Module_scope.Seal.t) ->
     List.find_map seal.items ~f:(fun (item : Syntax.Module_type.Item.t) ->
@@ -2393,11 +2406,8 @@ let view_exception t module_ ~seals (constructor : Constructor.t) =
         Some (seal, tys)
       | _ -> None))
   |> Option.bind ~f:(fun ((seal : Module_scope.Seal.t), tys) ->
-    let vars = Annotation_vars.create t ~rank:1 in
     List.map tys ~f:(fun ty ->
-      viewed t ~viewpoint:module_ (fun () ->
-        elaborate t seal.module_ vars ty ~splices:false)
-      |> Result.map ~f:fst)
+      elaborate_viewed_declared t seal.module_ ty ~viewpoint:module_)
     |> Result.all
     |> Result.ok)
   |> Option.value_map ~default:constructor ~f:(fun args ->

@@ -1,9 +1,0 @@
-module M : sig
-  module I : sig type a = int exception E of a end
-  module J : sig type a = int exception E of a end
-end = struct
-  module I = struct type a = int exception E of a end
-  module J = I
-end
-module P = struct type t = int exception F of t end
-module Q : sig type t = int exception F of t end = P

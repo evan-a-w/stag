@@ -246,6 +246,10 @@ val sig_manifest : t -> string -> (t * Syntax.Type_decl.t) option
     alias of, aliases followed, if it is an alias. *)
 val resolve_alias : t -> string -> (t option, Typecheck_error.t) Result.t
 
+(** The end of the module that the member module [name] of [t]'s module is an
+    alias of, aliases and views followed to a module that is not an alias. *)
+val underlying : t -> string -> (t, Typecheck_error.t) Result.t
+
 (** Whether the member module [name] of [t]'s module is a view of its target
     with its own types: a sealed alias, or an alias a signature describes. *)
 val is_view : t -> string -> bool

@@ -4113,55 +4113,6 @@ let match_seal t program module_ ~name =
     | Ok (Some _), None | Error _, _ -> ())
 ;;
 
-(* An exception is one wherever a view of its module exports it: from any module
-   enclosing the one defining the view, if both paths to it are visible, they
-   must take the same arguments, or raising it through one makes values of the
-   other's types. *)
-let check_view_exceptions (program : Program_env.t) module_ ~name =
-  match Module_scope.resolve_alias module_ name with
-  | Ok (Some target) ->
-    let view = Module_scope.enter module_ name in
-    List.iter (Module_scope.view_exceptions module_ name) ~f:(fun exn ->
-      let args from (module_ : Module_scope.t) =
-        let path =
-          Syntax.Path.of_list_exn (Module_scope.path module_ @ [ exn.txt ])
-        in
-        Type_env.find_constructor
-          program.type_env
-          from
-          { txt = Root path; loc = exn.loc }
-        |> Result.ok
-        |> Option.map ~f:(fun (constructor : Type_env.Constructor.t) ->
-          constructor.args)
-      in
-      let reported = ref false in
-      List.iter
-        (List.tl_exn (Module_scope.scopes_out module_))
-        ~f:(fun from ->
-          match args from view, args from target with
-          | Some viewed, Some targets
-            when (not !reported) && not (List.equal Type.same_ty viewed targets)
-            ->
-            reported := true;
-            let show module_ =
-              String.concat ~sep:"." (Module_scope.path module_ @ [ exn.txt ])
-            in
-            Program_env.report
-              program
-              (Typecheck_error.create
-                 ~loc:exn.loc
-                 (Exception_views_differ
-                    { name = show view
-                    ; other = show target
-                    ; viewpoint =
-                        (match Module_scope.path from with
-                         | [] -> "the root"
-                         | path -> String.concat ~sep:"." path)
-                    }))
-          | _ -> ()))
-  | Ok None | Error _ -> ()
-;;
-
 let check_declarations t (program : Program_env.t) module_ =
   let views = Queue.create () in
   let deferred = Queue.create () in
@@ -4227,8 +4178,7 @@ let check_declarations t (program : Program_env.t) module_ =
       | Attribute _ -> ());
   Queue.iter seals ~f:(fun (module_, name) ->
     match_seal t program module_ ~name);
-  Queue.iter views ~f:(fun (module_, name) ->
-    check_view_exceptions program module_ ~name);
+  Exception_views.check program (Queue.to_list views);
   Queue.to_list deferred
 ;;
 
@@ -4449,13 +4399,11 @@ let rec sealed_signature
            if Type_env.has_exception program_env.type_env canonical
            then
              List.map tys ~f:(fun ty ->
-               Type_env.elaborate_viewed
+               Type_env.elaborate_viewed_declared
                  program_env.type_env
                  sealed
-                 (Type_env.Annotation_vars.create program_env.type_env ~rank:1)
                  ty
-                 ~viewpoint:outside
-               |> Result.map ~f:fst)
+                 ~viewpoint:outside)
              |> Result.all
            else Error Typecheck_error.already_reported
          with

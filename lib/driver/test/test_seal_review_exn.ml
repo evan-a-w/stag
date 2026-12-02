@@ -68,7 +68,7 @@ let%expect_test "caught" =
     File "a.stag", line 10, characters 12-13:
     10 |   exception E of t
                      ^
-    Error: The exception A.N.E takes other arguments than A.M.E, the same exception, as seen from the root: one would make values of the other's types
+    Error: The exception A.N.E takes other arguments than A.M.E, the same exception, as seen from the root: one would make values of the other's types. To share the types, declare `module N = M` in the signature
     |xxx}]
 ;;
 
