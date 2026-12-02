@@ -373,7 +373,9 @@ let settle t =
             Hash_set.mem reached n
             || List.exists (Mode_closure.reached closure n) ~f:is_read
             || Mode_closure.lower closure n > 0
-            || Mode_closure.upper closure n < Mode_node.max n.axis)
+            || Mode_closure.upper closure n < Mode_node.max n.axis
+            || List.exists (Mode_closure.domain closure n) ~f:(fun p ->
+              Mode_closure.raise closure n p n > p))
           |> Mode_node.Hash_set.of_list)
       in
       meets, internal, constrained

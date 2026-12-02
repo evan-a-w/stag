@@ -799,6 +799,7 @@ type box['p : mode] = { v : string @@ 'p }
 let diverge (u : unit) = diverge u
 let bounded_result : box['m3] @ 'm2 -> 'a @ 'm0 -> 'a @ 'm4 with meet('m2, 'm4) <= 'm3 and 'm3 <= regional = fun x -> diverge ()
 let self_raise : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with 'm2 <= 'm1 and release(locality('m1)) <= locality('m0) and 'm0 <= 'm1 and meet('m0, 'm1) <= 'm1 and meet(locality('m2), locality('m1)) <= locality('m1) = fun x -> diverge ()
+let raises_itself : ptr['a @@ 'm0] @ 'm1 -> ('a @ 'm2 -> unit @ 'm3) @ 'm4 with meet('m0, 'm3) <= 'm2 and meet('m3, 'm2) <= 'm0 and release(locality('m0)) <= locality('m0) = fun x -> diverge ()
 |}
     ~show:`Signature;
   [%expect
@@ -807,6 +808,7 @@ let self_raise : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with 'm2 <= 'm1 and release(lo
     val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
     val bounded_result : box['m1] @ 'm0 -> 'a @ _ -> 'a @ 'm2 with 'm1 <= regional and meet('m0, 'm2) <= 'm1
     val self_raise : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with release(locality('m0)) <= locality('m0) and 'm0 <= 'm1 and release(locality('m2)) <= locality('m0) and 'm2 <= 'm1
+    val raises_itself : ptr['a @@ 'm0] @ _ -> ('a @ 'm1 -> unit @ 'm2) @ _ with release(locality('m0)) <= locality('m0) and meet('m1, 'm2) <= 'm0 and meet('m0, 'm2) <= 'm1
     |}]
 ;;
 
