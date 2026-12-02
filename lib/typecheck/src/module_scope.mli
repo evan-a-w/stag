@@ -107,6 +107,17 @@ val arg_module_name : string -> int -> string
     evaluated where it is asked. *)
 val first_emitted : t -> bool
 
+(** Whether [t] is an instance made in an unbounded recursion of applications,
+    whose body is not checked: its types are usable, its values not. *)
+val is_cut : t -> bool
+
+(** Whether the canonical name [name] is in an instance [is_cut]. *)
+val in_cut_instance : t -> string -> bool
+
+(** Whether code of [t] may run: it is in no functor, nor in an instance of code
+    in one. *)
+val runs : t -> bool
+
 (** The warnings' settings at [t]: those of the root's [create_root], changed by
     the [warning] attributes of the declarations enclosing [t] and the floating
     ones before it, in order. *)

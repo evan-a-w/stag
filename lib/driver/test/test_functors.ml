@@ -586,3 +586,177 @@ let s' : string = M.N.n "str"
      @ t.stag:17:24-29)
     |}]
 ;;
+
+let growing =
+  {|
+module type T = sig type t end
+module A = struct type t = int end
+|}
+;;
+
+let%expect_test "a functor applying itself to growing arguments in types is \
+                 accepted"
+  =
+  check
+    (growing
+     ^ {|
+module F (O : T) = struct
+  type t = O.t
+  module P = struct type t = list[O.t] end
+  module G = F (P)
+  module H = F (struct type t = O.t end)
+  type u = Mk of O.t
+  module Q = struct type t = u end
+  type v = F(Q).u
+  type w = F(F(O)).t
+end
+module M = F (A)
+let w : M.w = 1
+let g : M.G.t = Cons (Box.make (1, Nil))
+let v (x : M.v) : M.v = x
+let gg : M.G.G.G.t = Nil
+|}
+    );
+  [%expect
+    {|
+    module type T = sig
+      type t
+    end
+    module A : sig
+      type t = int
+    end
+    module F (O : sig
+      type t
+    end) : sig
+      type t = O.t
+      module P : sig
+        type t = list[O.t]
+      end
+      module G = F(P)
+      module H : sig
+        type t = O.t
+        module P : sig
+          type t = list[O.t]
+        end
+        module G = F(F(F.H#1).P)
+        type u = Mk of O.t
+        module Q : sig
+          type t = u
+        end
+        type v = .F(F(F.H#1).Q).u
+        type w = O.t
+      end
+      type u = Mk of O.t
+      module Q : sig
+        type t = u
+      end
+      type v = .F(F.Q).u
+      type w = O.t
+    end
+    module M = F(A)
+    val w : int
+    val g : list[A.t]
+    val v : .F(F(A).Q).u -> .F(F(A).Q).u
+    val gg : list[list[list[A.t]]]
+    |}]
+;;
+
+let%expect_test "applying a functor to growing arguments in mutually recursive \
+                 functors terminates"
+  =
+  check
+    (growing
+     ^ {|
+module F (O : T) = struct
+  module P = struct type t = list[O.t] end
+  module G (X : T) = struct
+    module H = F (struct type t = list[X.t] end)
+  end
+  module I = G (P)
+end
+module M = F (A)
+|}
+    );
+  [%expect
+    {|
+    module type T = sig
+      type t
+    end
+    module A : sig
+      type t = int
+    end
+    module F (O : sig
+      type t
+    end) : sig
+      module P : sig
+        type t = list[O.t]
+      end
+      module G (X : sig
+        type t
+      end) : sig
+        module H : sig
+          module P : sig
+            type t = list[list[X.t]]
+          end
+          module G (X : sig
+            type t
+          end) : sig end
+          module I = F(F.G.H#1).G(F(F.G.H#1).P)
+        end
+      end
+      module I = G(P)
+    end
+    module M = F(A)
+    |}]
+;;
+
+let%expect_test "run-time code needing infinitely many instances is an error" =
+  check
+    (growing
+     ^ {|
+module F (O : T) = struct
+  module P = struct type t = list[O.t] end
+  module G = F (P)
+  let h (x : O.t) = x
+  let k x = G.h x
+end
+module M = F (A)
+let r : int = M.h 1
+|}
+    );
+  [%expect
+    {| ((Functor_instantiated_infinitely "F(F(A).P).h") @ t.stag:9:12-15) |}]
+;;
+
+let%expect_test "a functor's body using such values checks when not applied" =
+  check
+    (growing
+     ^ {|
+module F (O : T) = struct
+  module P = struct type t = list[O.t] end
+  module G = F (P)
+  let h (x : O.t) = x
+  let k x = G.h x
+end
+|}
+    );
+  [%expect
+    {|
+    module type T = sig
+      type t
+    end
+    module A : sig
+      type t = int
+    end
+    module F (O : sig
+      type t
+    end) : sig
+      module P : sig
+        type t = list[O.t]
+      end
+      module G = F(P)
+      val h : O.t -> O.t
+      val k : list[O.t] -> list[O.t]
+    end
+    |}]
+;;

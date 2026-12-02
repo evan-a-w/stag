@@ -133,6 +133,49 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
      | None -> error ~loc (Forgotten name))
   | Some (_, Unbound) | None ->
     (match%bind.Result Module_scope.find_value scope.module_ path ~loc with
+     | Toplevel { name; seals = _ }
+       when Module_scope.in_cut_instance scope.module_ name ->
+       let error =
+         Typecheck_error.create ~loc (Functor_instantiated_infinitely name)
+       in
+       (match Module_scope.instance_origin scope.module_ name with
+        | Some (generic, rename) when not (Module_scope.runs scope.module_) ->
+          (* Code that doesn't run needs no instance: it sees the value as the
+             functor's body has it. *)
+          let%bind.Result (generic_entry : Env.Entry.t) =
+            instance_entry
+              t
+              scope
+              (Program_env.toplevel scope.program generic)
+              ~loc
+          in
+          Uses.resolution_type
+            t
+            scope
+            ~at
+            ~name:generic
+            ~loc
+            (Resolution.of_entry
+               scope
+               ~name:generic
+               (Some
+                  { generic_entry with
+                    scheme =
+                      Type.rename_cons
+                        generic_entry.scheme
+                        ~rename
+                        ~con:
+                          (Type_env.con
+                             scope.program.type_env
+                             ~viewpoint:scope.module_)
+                        ~id:(fun () -> Fresh.id t)
+                  }))
+        | Some _ | None ->
+          (* Shown even from an instance, whose errors are muted: no check of
+             the functor's body finds it. *)
+          Program_env.with_muted scope.program false ~f:(fun () ->
+            Program_env.report ~once:(Loc.to_string loc) scope.program error);
+          Error Typecheck_error.already_reported)
      | Toplevel { name; seals } ->
        let toplevel = Program_env.toplevel scope.program name in
        (match
@@ -5217,6 +5260,7 @@ and signature t (program_env : Program_env.t) module_ ~complete =
                | Arg_path _ -> false) ->
         (* No path names a generative instance: shown by its items. *)
         (match Module_scope.resolve_alias module_ name with
+         | Ok (Some instance) when Module_scope.is_cut instance -> None
          | Ok (Some instance) ->
            let items =
              match

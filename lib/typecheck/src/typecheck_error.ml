@@ -119,6 +119,8 @@ module Kind = struct
         }
     | Module_alias_cycle of string
     | Functor_as_module of string
+    | Functor_instantiated_infinitely of string
+    | Functor_application_in_value_path of string
     | Not_a_functor of string
     | Functor_arity of
         { functor_ : string
@@ -747,6 +749,17 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
   | Functor_as_module name ->
     sprintf "%s is a functor: apply it, as in %s(M)" name name
+  | Functor_instantiated_infinitely name ->
+    sprintf
+      "The value %s is in an instance of a functor that applies it to ever \
+       larger arguments, so its code would need infinitely many instances"
+      name
+  | Functor_application_in_value_path name ->
+    sprintf
+      "%s applies a functor in a value's path: bind the instance, as in module \
+       M = %s, and use M's value"
+      name
+      name
   | Not_a_functor name -> sprintf "%s is not a functor" name
   | Functor_arity { functor_; expected; got } ->
     sprintf

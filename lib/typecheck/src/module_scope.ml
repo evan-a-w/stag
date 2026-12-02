@@ -114,6 +114,12 @@ and instance =
   ; args : module_ list
   ; mutable iterated : bool (* By [iter_declarations]. *)
   ; mutable emitted : bool
+  ; creator : module_ option
+      (* The module whose code applied the functor, first. *)
+  ; cut : bool
+  (* Made, within an instance of the same functor, from that instance's members:
+     its body is not checked, as each such instance would make another, without
+     bound. Its types are usable, its values not. *)
   }
 
 (* A functor's parameter: a module made of its signature's items, declared when
@@ -1474,9 +1480,37 @@ let rec is_generic (module_ : module_) =
   | None -> false
 ;;
 
+(* Whether applying [functor_] to [args] from code of [within] is part of an
+   unbounded recursion: [within] is in an instance of [functor_] (lexically, or
+   through the code that applied the functors of the instances it is in) whose
+   members [args] are made from. *)
+let recursive_instance (functor_ : module_) args ~within =
+  let arg_paths = List.map args ~f:(fun (arg : module_) -> join arg.path) in
+  let rec go (module_ : module_) ~seen =
+    if Set.mem seen (join module_.path)
+    then false
+    else (
+      let seen = Set.add seen (join module_.path) in
+      let here, creator =
+        match module_.instance with
+        | Some instance ->
+          ( phys_equal instance.functor_ functor_
+            && List.exists arg_paths ~f:(fun arg ->
+              String.is_substring arg ~substring:(join module_.path))
+          , instance.creator )
+        | None -> false, None
+      in
+      here
+      || Option.exists creator ~f:(go ~seen)
+      || Option.exists module_.enclosing ~f:(fun enclosing ->
+        go enclosing.module_ ~seen))
+  in
+  Option.exists within ~f:(go ~seen:String.Set.empty)
+;;
+
 (* The instance of [functor_] (aliases followed) applied to [args] (aliases
    followed): a module of the module enclosing it, made once. *)
-let instantiate (functor_ : module_) args ~application =
+let instantiate ?within (functor_ : module_) args ~application =
   let { params; result; body } = Option.value_exn functor_.functor_ in
   let declared = Option.value_exn functor_.enclosing in
   let container = declared.module_ in
@@ -1488,6 +1522,7 @@ let instantiate (functor_ : module_) args ~application =
   match Hashtbl.find container.modules name with
   | Some instance -> instance
   | None ->
+    let cut = recursive_instance functor_ args ~within in
     let program = functor_.program in
     let instance =
       create
@@ -1500,7 +1535,14 @@ let instantiate (functor_ : module_) args ~application =
         ()
     in
     instance.instance
-    <- Some { functor_; args; iterated = false; emitted = false };
+    <- Some
+         { functor_
+         ; args
+         ; iterated = cut
+         ; emitted = false
+         ; creator = within
+         ; cut
+         };
     instance.seal <- Option.map result ~f:(fun result -> result, declared);
     Hashtbl.add_exn container.modules ~key:name ~data:instance;
     Queue.enqueue program.instances instance;
@@ -1541,7 +1583,7 @@ let functor_view (module_ : module_) =
 (* The view [view] (as [functor_view]) applied to [args]: of the instance of the
    functor it is a view of, sealed by its functor type's result, made once per
    view, so as fresh as the view's types. *)
-let view_instance (view : module_) args ~application =
+let view_instance ?within (view : module_) args ~application =
   let target, mty = Option.value_exn (functor_view view) in
   let enclosing = Option.value_exn view.enclosing in
   let container = enclosing.module_ in
@@ -1553,7 +1595,7 @@ let view_instance (view : module_) args ~application =
   match Hashtbl.find container.modules name with
   | Some instance -> instance
   | None ->
-    let instance = instantiate target args ~application:None in
+    let instance = instantiate ?within target args ~application:None in
     let path = container.path @ [ name ] in
     let items =
       instance_items
@@ -1603,16 +1645,17 @@ let view_instance (view : module_) args ~application =
 ;;
 
 (* [functor_], a functor or a view of one, applied to [args]. *)
-let apply functor_ args ~application =
+let apply ?within functor_ args ~application =
   match functor_.functor_ with
   | Some _ ->
     instantiate
+      ?within
       functor_
       args
       ~application:
         (Option.map application ~f:(fun application instance ->
            application instance ~params:None))
-  | None -> view_instance functor_ args ~application
+  | None -> view_instance ?within functor_ args ~application
 ;;
 
 (* The parameters' count of [functor_], a functor or a view of one. *)
@@ -1658,7 +1701,7 @@ let rec module_at t names =
              when [%equal: int option]
                     (arity functor_)
                     (Some (List.length args)) ->
-             Continue (apply functor_ args ~application:None)
+             Continue (apply ~within:t.module_ functor_ args ~application:None)
            | _ -> Stop None))
       ~finish:Option.some
 ;;
@@ -2100,6 +2143,7 @@ and open_application t (path : Decl_path.t) ~loc =
           Ok
             (Some
                ( apply
+                   ~within:t.module_
                    functor_
                    args
                    ~application:
@@ -4073,10 +4117,10 @@ let functor_match t name mty ~self : Functor_match.t option =
 
 let first_emitted t =
   match t.module_.instance with
-  | Some ({ emitted = false; _ } as instance) ->
+  | Some ({ emitted = false; cut = false; _ } as instance) ->
     instance.emitted <- true;
     true
-  | Some { emitted = true; _ } | None -> false
+  | Some { emitted = true; _ } | Some { cut = true; _ } | None -> false
 ;;
 
 let in_instance t =
@@ -4155,3 +4199,26 @@ let instance_origin t name =
       let renamed = substituted_name substitution con in
       Option.some_if (not (String.equal renamed con)) renamed )
 ;;
+
+let is_cut t =
+  match t.module_.instance with
+  | Some { cut; _ } -> cut
+  | None -> false
+;;
+
+let in_cut_instance t name =
+  let names = Dotted.split name in
+  let rec go (module_ : module_) = function
+    | [] -> false
+    | name :: rest ->
+      (match Hashtbl.find module_.modules name with
+       | Some { instance = Some { cut = true; _ }; _ } -> true
+       | Some sub -> go sub rest
+       | None -> false)
+  in
+  match root_of t names with
+  | Some root -> go root (List.drop names (List.length root.path))
+  | None -> false
+;;
+
+let runs t = not (is_generic t.module_)
