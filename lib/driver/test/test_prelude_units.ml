@@ -102,6 +102,23 @@ end
   ; "leaky", {|
 module L : sig val x : int end = struct let x = "a" end
 |}
+  ; ( "functors"
+    , {|
+module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Int_ord = struct
+  type t = int
+  let compare (a : int) (b : int) = Int.sub a b
+end
+module Box (O : ORD) = struct
+  type t = Box of O.t
+  let get b = match b with Box x -> x
+end
+module Int_box = Box (Int_ord)
+|}
+    )
   ; ( "viewer"
     , {|
 module V : sig
@@ -422,7 +439,7 @@ let%expect_test "ids beyond a unit's or a program's block" =
               sprintf "let f%d x = Core.List.map (fun y -> (x, y)) [ x ]\n" i)))));
   [%expect
     {|
-    ("The prelude unit prelude takes more mode variables than it can be given"
+    ("The prelude unit prelude takes more type variables than it can be given"
      (limit 2000))
     ("The program takes more type variables than it can be given" (limit 100000))
     |}]
@@ -455,5 +472,24 @@ let%expect_test "seals, module types and views in the prelude" =
     The value x has type string, which is not as general as the type int of the signature
     ("With the prelude checked with the program" "val leak : int\n")
     val f : Core.Sealed.C.t -> 'a
+    |}]
+;;
+
+let%expect_test "functors in the prelude" =
+  (* Applications by the program are not tested: in units, a prelude functor's
+     instance at a program module is declared to no unit (see plans.md). *)
+  check
+    {| let b = Core.Functors.Int_box.Box 1 let n = Core.Functors.Int_box.get b |};
+  check
+    {| module B = Core.Functors.Box (Core.Functors.Int_ord)
+let same (b : B.t) : Core.Functors.Int_box.t = b |};
+  check {| let forged : Core.Functors.Int_box.t = 1 |};
+  [%expect
+    {|
+    val b : Core.Functors.Box(prelude.Core.Functors.Int_ord).t
+    val n : Core.Functors.Int_ord.t
+    module B = .prelude.Core.Functors.Box(.prelude.Core.Functors.Int_ord)
+    val same : Core.Functors.Box(prelude.Core.Functors.Int_ord).t -> Core.Functors.Box(prelude.Core.Functors.Int_ord).t
+    This expression has type int but an expression was expected of type Core.Functors.Box(prelude.Core.Functors.Int_ord).t
     |}]
 ;;
