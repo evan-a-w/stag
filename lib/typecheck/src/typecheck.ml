@@ -5225,6 +5225,7 @@ let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
       ~declare:(declare ?seal ?alias program ~in_prelude:true)
       ~force:Prelude_units.no_splices
       ~report:(Program_env.report program)
+      ~report_always:(Program_env.report_unmuted program)
       ()
   in
   Timings.record Module_scope (fun () -> Module_scope.add prelude toplevels);
@@ -5793,6 +5794,7 @@ let root t program_env ~enclosing ~warnings =
     ~declare:(declare program_env ~in_prelude:false)
     ~force:(generate t program_env)
     ~report:(Program_env.report program_env)
+    ~report_always:(Program_env.report_unmuted program_env)
     ()
 ;;
 

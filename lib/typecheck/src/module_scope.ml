@@ -127,9 +127,11 @@ and instance =
   ; creator : module_ option
       (* The module whose code applied the functor, first. *)
   ; cut : bool
-  (* Made, within an instance of the same functor, from that instance's members:
-     its body is not checked, as each such instance would make another, without
-     bound. Its types are usable, its values not. *)
+  (* Made, within an instance of the same functor, from that instance's members
+     or arguments, or nested too deeply: its body is not checked, as each such
+     instance would make another, without bound. Its types are usable, its
+     values not. *)
+  ; depth : int (* Of the instances whose code made it, nested, and it. *)
   }
 
 (* A functor's parameter: a module made of its signature's items, declared when
@@ -194,6 +196,8 @@ and program =
   { declare : t -> Toplevel.t -> generated_by:splice option -> unit
   ; force : splice -> (Toplevel.t list, Force_error.t) Result.t
   ; report : Typecheck_error.t -> unit
+  ; report_always : Typecheck_error.t -> unit
+      (* Even from an instance, whose errors are muted. *)
   ; outside : t option (* The root's enclosing scope. *)
   ; expansions : (Module_type.Item.t list * Dropped.t list) Expansion.Table.t
   ; instances : module_ Queue.t (* Made, in order. *)
@@ -286,6 +290,7 @@ let create_root
   ~declare
   ~force
   ~report
+  ?(report_always = report)
   ()
   =
   let module_ =
@@ -298,6 +303,7 @@ let create_root
         { declare
         ; force
         ; report
+        ; report_always
         ; outside = enclosing
         ; expansions = Expansion.Table.create ()
         ; instances = Queue.create ()
@@ -1534,17 +1540,15 @@ let rec is_generic (module_ : module_) =
   | None -> false
 ;;
 
-(* Whether applying [functor_] to [args] from code of [within] is part of an
-   unbounded recursion: [within] is in an instance of [functor_] (lexically, or
-   through the code that applied the functors of the instances it is in) whose
-   members [args] are made from. *)
-(* Whether the module name [name] has [path] as a whole module path in it. *)
-let mentions name ~path =
+(* Whether the module name [name] has [path] as a whole module path in it; with
+   [in_args], only within an application's arguments. *)
+let mentions ?(in_args = false) name ~path =
   String.substr_index_all name ~may_overlap:false ~pattern:path
   |> List.exists ~f:(fun i ->
     let after = i + String.length path in
     let boundary_before =
-      i = 0 || Char.equal name.[i - 1] '(' || Char.equal name.[i - 1] ','
+      (i = 0 && not in_args)
+      || (i > 0 && (Char.equal name.[i - 1] '(' || Char.equal name.[i - 1] ','))
     in
     boundary_before
     && (after = String.length name
@@ -1553,6 +1557,11 @@ let mentions name ~path =
         || Char.equal name.[after] ','))
 ;;
 
+(* Whether applying [functor_] to [args] from code of [within] is part of an
+   unbounded recursion: [within] is in an instance of [functor_] (lexically, or
+   through the code that applied the functors of the instances it is in) whose
+   members [args] are made from, or one of whose arguments is applied to make
+   one of [args]. *)
 let recursive_instance (functor_ : module_) args ~within =
   let arg_paths = List.map args ~f:(fun (arg : module_) -> join arg.path) in
   let rec go (module_ : module_) ~seen =
@@ -1564,7 +1573,10 @@ let recursive_instance (functor_ : module_) args ~within =
         match module_.instance with
         | Some instance ->
           ( phys_equal instance.functor_ functor_
-            && List.exists arg_paths ~f:(mentions ~path:(join module_.path))
+            && (List.exists arg_paths ~f:(mentions ~path:(join module_.path))
+                || List.exists instance.args ~f:(fun (enclosing : module_) ->
+                  let path = join enclosing.path in
+                  List.exists arg_paths ~f:(mentions ~in_args:true ~path)))
           , instance.creator )
         | None -> false, None
       in
@@ -1576,9 +1588,20 @@ let recursive_instance (functor_ : module_) args ~within =
   Option.exists within ~f:(go ~seen:String.Set.empty)
 ;;
 
+(* How many instances' code made the instance [within]'s code applies a functor
+   in, nested: from no instance, 0. *)
+let rec instance_depth (module_ : module_) =
+  match module_.instance, module_.enclosing with
+  | Some { depth; _ }, _ -> depth
+  | None, Some enclosing -> instance_depth enclosing.module_
+  | None, None -> 0
+;;
+
+let max_instance_depth = 100
+
 (* The instance of [functor_] (aliases followed) applied to [args] (aliases
    followed): a module of the module enclosing it, made once. *)
-let instantiate ?within (functor_ : module_) args ~application =
+let instantiate ?within ?loc (functor_ : module_) args ~application =
   let { params; result; body } = Option.value_exn functor_.functor_ in
   let declared = Option.value_exn functor_.enclosing in
   let container = declared.module_ in
@@ -1590,8 +1613,16 @@ let instantiate ?within (functor_ : module_) args ~application =
   match Hashtbl.find container.modules name with
   | Some instance -> instance
   | None ->
-    let cut = recursive_instance functor_ args ~within in
     let program = functor_.program in
+    let depth = 1 + Option.value_map within ~default:0 ~f:instance_depth in
+    let too_deep = depth > max_instance_depth in
+    if too_deep
+    then
+      program.report_always
+        (Typecheck_error.create
+           ~loc:(Option.value loc ~default:functor_.loc)
+           (Functor_applications_too_deep max_instance_depth));
+    let cut = too_deep || recursive_instance functor_ args ~within in
     let instance =
       create
         ~path:(container.path @ [ name ])
@@ -1610,6 +1641,7 @@ let instantiate ?within (functor_ : module_) args ~application =
          ; emitted = false
          ; creator = within
          ; cut
+         ; depth
          };
     instance.seal <- Option.map result ~f:(fun result -> result, declared);
     Hashtbl.add_exn container.modules ~key:name ~data:instance;
@@ -1651,7 +1683,7 @@ let functor_view (module_ : module_) =
 (* The view [view] (as [functor_view]) applied to [args]: of the instance of the
    functor it is a view of, sealed by its functor type's result, made once per
    view, so as fresh as the view's types. *)
-let view_instance ?within (view : module_) args ~application =
+let view_instance ?within ?loc (view : module_) args ~application =
   let target, mty = Option.value_exn (functor_view view) in
   let enclosing = Option.value_exn view.enclosing in
   let container = enclosing.module_ in
@@ -1663,7 +1695,7 @@ let view_instance ?within (view : module_) args ~application =
   match Hashtbl.find container.modules name with
   | Some instance -> instance
   | None ->
-    let instance = instantiate ?within target args ~application:None in
+    let instance = instantiate ?within ?loc target args ~application:None in
     let path = container.path @ [ name ] in
     let items =
       instance_items
@@ -1713,17 +1745,18 @@ let view_instance ?within (view : module_) args ~application =
 ;;
 
 (* [functor_], a functor or a view of one, applied to [args]. *)
-let apply ?within functor_ args ~application =
+let apply ?within ?loc functor_ args ~application =
   match functor_.functor_ with
   | Some _ ->
     instantiate
       ?within
+      ?loc
       functor_
       args
       ~application:
         (Option.map application ~f:(fun application instance ->
            application instance ~params:None))
-  | None -> view_instance ?within functor_ args ~application
+  | None -> view_instance ?within ?loc functor_ args ~application
 ;;
 
 (* The parameters' count of [functor_], a functor or a view of one. *)
@@ -2236,6 +2269,7 @@ and open_application t (path : Decl_path.t) ~loc =
             (Some
                ( apply
                    ~within:t.module_
+                   ~loc
                    functor_
                    args
                    ~application:

@@ -460,3 +460,5 @@ let with_muted t muted ~f =
   t.muted <- muted;
   Exn.protect ~f ~finally:(fun () -> t.muted <- before)
 ;;
+
+let report_unmuted t error = with_muted t false ~f:(fun () -> report t error)

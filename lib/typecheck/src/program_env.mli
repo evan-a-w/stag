@@ -181,3 +181,6 @@ val imported_uses : t -> drop:(Typecheck_error.t -> bool) -> Imports.Uses.t
 
 (** Runs [f] with [muted] as [t.muted]. *)
 val with_muted : t -> bool -> f:(unit -> 'a) -> 'a
+
+(** [report], even from an instance, whose errors are muted. *)
+val report_unmuted : t -> Typecheck_error.t -> unit

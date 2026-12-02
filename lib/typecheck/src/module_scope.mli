@@ -71,6 +71,7 @@ val create_root
   -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> force:(Splice.t -> (Syntax.Toplevel.t list, Force_error.t) Result.t)
   -> report:(Typecheck_error.t -> unit)
+  -> ?report_always:(Typecheck_error.t -> unit)
   -> unit
   -> t
 
