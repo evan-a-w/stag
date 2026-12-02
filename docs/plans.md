@@ -404,14 +404,17 @@ together, shipping as two PRs (functors first):
      and print-interface shows the instance as a plain module.
    - A functor is not a module (`module A = F`, `F.x` are errors) nor a value.
    Known gaps of step 2:
-   - A signature's functor item checks only arity: its parameters and result
-     are not matched against the implementation's (applications still check
-     arguments against the implementation's parameters, and items the result
-     lacks are unbound at use, so this is not unsound). Printing shows the
-     implementation's parameters.
+   - A signature's functor item is matched as OCaml's (parameters
+     contravariantly, result covariantly), against a hidden functor
+     `F#sigN` made of the signature's parameters and stubs of its result;
+     errors leave its name out. Not yet: a parameter's value whose
+     signature gives it a weaker modality (`@@ read_only`) than the
+     implementation's parameter needs is not reported (arrow modes are).
    - Functors in prelude units, and `stag-build`'s cached stubs of functors
      (a stub functor's instance's values raise, as other stubs do), are
      untested; struct quotes can't hold functors.
+   - A functor parameter's printed signature leaves out its values'
+     modalities (eg. `@@ read_only`).
    - Arguments must be module paths or `struct ... end` (no `F (G (A))`
      arguments in declarations, though `F(G(A)).t` paths work).
    - Every instance's body is rechecked per application (errors muted), so

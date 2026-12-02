@@ -389,6 +389,32 @@ An argument written as `struct ... end` makes a fresh instance (and fresh
 types) each time, as in OCaml. Applications to the same module paths share one
 instance, its state and exceptions included.
 
+A signature may declare a functor, and hides what its result does, as
+OCaml's. The implementation's parameters may ask for less than the
+signature's (here, no `compare`), never more:
+
+```stag
+module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Int_ord = struct
+  type t = int
+  let compare a b = Int.compare a b
+end
+
+module Sets : sig
+  module Make (O : ORD) : sig type t val empty : t end
+end = struct
+  module Make (O : sig type t end) = struct
+    type t = list[O.t]
+    let empty = Nil
+  end
+end
+module S = Sets.Make (Int_ord)
+let e : Sets.Make(Int_ord).t = S.empty     (* S.t is abstract *)
+```
+
 ## Staging
 
 ```stag

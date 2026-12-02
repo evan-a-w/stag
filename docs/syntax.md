@@ -848,8 +848,14 @@ end = struct ... end
 - A functor is not a module: it can only be applied (`module A = F` and `F.x`
   are errors). Functors are not values (first-class modules are step 3).
 - In a signature, `module F (X : S) : T` (or `module F : functor (X : S) -> T`)
-  requires a functor of as many parameters (its parameters and result are not
-  yet matched: see plans.md). `print-interface` and `.stagi` files write functors
+  requires a functor of as many parameters, matched as OCaml does: each of
+  its parameters must accept every module `S` describes (contravariance:
+  `S` may say more than the implementation's, not less), and its result,
+  applied to modules of the signature's parameters, must match `T`, where
+  `T` names the parameters (`SET with type elt = X.t`). Applications through
+  the seal see the signature's functor: arguments are matched against its
+  parameters, and the types `T` leaves abstract are abstract (`F(A).t` is
+  still one type wherever written). `print-interface` and `.stagi` files write functors
   this way, and a generative instance as a plain module (no path names it).
 
 ### Interface files
