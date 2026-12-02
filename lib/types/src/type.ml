@@ -1057,6 +1057,116 @@ let rename_cons ty ~rename ~con ~id =
     ty
 ;;
 
+let substitute_unbound ty ~like ~id =
+  let tys = Int.Table.create () in
+  let rows = Int.Table.create () in
+  let presences = Int.Table.create () in
+  let missing = ref false in
+  let rec follow_ty ty =
+    match ty with
+    | TVar { state = Link target; _ } -> follow_ty target
+    | _ -> ty
+  in
+  let rec follow_row row =
+    match row with
+    | RVar { state = Link target; _ } -> follow_row target
+    | _ -> row
+  in
+  let rec follow_presence presence =
+    match presence with
+    | PVar { state = Link target; _ } -> follow_presence target
+    | _ -> presence
+  in
+  let rec entries row =
+    match follow_row row with
+    | RExtend (name, presence, assigned, ty, rest) ->
+      let names, tail = entries rest in
+      (name, (presence, assigned, ty)) :: names, tail
+    | (REmpty | RVar _) as tail -> [], tail
+  in
+  let rec ty_ g i =
+    match follow_ty g, follow_ty i with
+    | TVar ({ state = Unbound _; _ } as var), i ->
+      Hashtbl.set tys ~key:var.id ~data:i
+    | TVar _, _ -> ()
+    | TCon (name, args), TCon (name', args')
+      when String.equal name name' && List.length args = List.length args' ->
+      List.iter2_exn args args' ~f:arg
+    | TArrow (a, b, _), TArrow (a', b', _) ->
+      ty_ a a';
+      ty_ b b'
+    | TTuple tys, TTuple tys' when List.length tys = List.length tys' ->
+      List.iter2_exn tys tys' ~f:ty_
+    | TCode { inner; context }, TCode { inner = inner'; context = context' } ->
+      ty_ inner inner';
+      row_ context context'
+    | TRecord { row; _ }, TRecord { row = row'; _ }
+    | TVariant { row; _ }, TVariant { row = row'; _ } -> row_ row row'
+    | _ -> ()
+  and arg g i =
+    match g, i with
+    | ATy g, ATy i -> ty_ g i
+    | ARow g, ARow i -> row_ g i
+    | _ -> ()
+  and row_ g i =
+    let g_entries, g_tail = entries g in
+    let i_entries, i_tail = entries i in
+    List.iter g_entries ~f:(fun (name, (presence, assigned, ty)) ->
+      match List.Assoc.find i_entries name ~equal:String.equal with
+      | Some (presence', assigned', ty') ->
+        presence_ presence presence';
+        presence_ assigned assigned';
+        ty_ ty ty'
+      | None -> ());
+    match g_tail with
+    | RVar ({ state = Unbound _; _ } as var) ->
+      Hashtbl.set
+        rows
+        ~key:var.id
+        ~data:
+          (List.fold_right
+             (List.filter i_entries ~f:(fun (name, _) ->
+                not (List.Assoc.mem g_entries name ~equal:String.equal)))
+             ~init:i_tail
+             ~f:(fun (name, (presence, assigned, ty)) rest ->
+               RExtend (name, presence, assigned, ty, rest)))
+    | _ -> ()
+  and presence_ g i =
+    match follow_presence g with
+    | PVar ({ state = Unbound _; _ } as var) ->
+      Hashtbl.set presences ~key:var.id ~data:(follow_presence i)
+    | _ -> ()
+  in
+  ty_ ty like;
+  let find table (var : _ Var.t) =
+    match var.state with
+    | Unbound _ ->
+      (match Hashtbl.find table var.id with
+       | Some found -> Some found
+       | None ->
+         missing := true;
+         None)
+    | Generic | Link _ -> None
+  in
+  let substituted =
+    map_ty
+      { ty = (fun var -> Option.value (find tys var) ~default:(TVar var))
+      ; row = (fun var -> Option.value (find rows var) ~default:(RVar var))
+      ; presence =
+          (fun var -> Option.value (find presences var) ~default:(PVar var))
+      ; keeps =
+          (fun var ->
+            match var.state with
+            | Unbound _ -> false
+            | Generic | Link _ -> true)
+      ; id
+      ; mode = Fn.id
+      }
+      ty
+  in
+  if !missing then None else Some substituted
+;;
+
 let has_unbound_var ty =
   let unbound ~guarded:_ (var : _ Var.t) =
     match var.state with

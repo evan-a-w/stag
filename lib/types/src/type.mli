@@ -357,6 +357,12 @@ val rename_cons
   -> id:(unit -> Id.t)
   -> ty
 
+(** [ty] with each variable that is not generalized replaced by what is at its
+    position in [like], a type of the same shape: [None] if one has no
+    counterpart. A functor's instance has its own weak variables, as its body's
+    type [like] has them. *)
+val substitute_unbound : ty -> like:ty -> id:(unit -> Id.t) -> ty option
+
 (** Visits the variables that are not [Link]s, stopping at the first error.
     [guarded] is whether the occurrence is within a [TRecord] or [TVariant] of
     the type iterated over. An occurrence may be visited more than once, but

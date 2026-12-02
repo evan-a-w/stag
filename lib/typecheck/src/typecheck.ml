@@ -266,16 +266,25 @@ and instance_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
        let%map.Result (generic : Env.Entry.t) =
          instance_entry t scope generic ~loc
        in
-       { entry with
-         scheme =
-           Type.rename_cons
-             generic.scheme
-             ~rename
-             ~con:(Type_env.con scope.program.type_env ~viewpoint:scope.module_)
-             ~id:(fun () -> Fresh.id t)
-       ; mode = generic.mode
-       ; held = generic.held
-       })
+       let id () = Fresh.id t in
+       let renamed =
+         Type.rename_cons
+           generic.scheme
+           ~rename
+           ~con:(Type_env.con scope.program.type_env ~viewpoint:scope.module_)
+           ~id
+       in
+       let instance_scheme =
+         (* Each instance has its own weak variables: its body's. *)
+         if Hash_set.is_empty
+              (Scheme.reachable_ids ~rank:(-1) [ generic.scheme ])
+         then Some renamed
+         else Type.substitute_unbound renamed ~like:entry.scheme ~id
+       in
+       (match instance_scheme with
+        | Some scheme ->
+          { entry with scheme; mode = generic.mode; held = generic.held }
+        | None -> entry))
 
 and toplevel_type t scope ~at (toplevel : Toplevel_binding.t) ~loc =
   let%bind.Result entry = toplevel_entry t scope toplevel ~loc in

@@ -298,7 +298,7 @@ let%expect_test "differential corpus: all tests/*.stag" =
        (core_sexp.stag (Ok (15 8))) (core_sexp_conv.stag (Ok (10 50)))
        (core_shadowing.stag (Ok (2 3))) (core_string.stag (Ok (10 7)))
        (evaluation.stag (Ok (9 35))) (functor_interfaces.stag (Ok (1 6)))
-       (functor_signatures.stag (Ok (1 6))) (functors.stag (Ok (6 27)))
+       (functor_signatures.stag (Ok (1 6))) (functors.stag (Ok (7 36)))
        (interfaces.stag (Ok (1 6))) (list_literals.stag (Ok (4 3)))
        (places.stag (Ok (22 6))) (sealing.stag (Ok (4 15))))))
     |}]
