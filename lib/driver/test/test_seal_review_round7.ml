@@ -223,3 +223,22 @@ end
 |};
   [%expect {| The type s does not match its declaration in the signature |}]
 ;;
+
+let%expect_test "an implementation's kinds reach the signature's variables" =
+  show
+    {|
+module M : sig val f : 'a @ local -> 'a end = struct
+  let f (x : 'a with 'a : pointer_free) = x
+end
+module N : sig val f : 'a -> 'a end = struct
+  let f (x : 'a with 'a : pointer_free) = x
+end
+let mut saved = Ptr.make 0
+let leak (u : unit) = saved <- M.f (stack_ (Ptr.make 5))
+|};
+  [%expect
+    {|
+    The value f has type 'a @ _ -> 'a @ _ with 'a : pointer_free, which is not as general as the type 'a @ local -> 'a of the signature
+    The value f has type 'a @ _ -> 'a @ _ with 'a : pointer_free, which is not as general as the type 'a -> 'a of the signature
+    |}]
+;;

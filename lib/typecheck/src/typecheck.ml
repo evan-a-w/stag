@@ -3953,8 +3953,10 @@ let rec curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
    its arguments taking at least what [expected]'s do and its results giving at
    most what they give, as OCaml's signature matching. On the arrows of the
    result spine, the axes their sides' types cross are ignored, and the curries
-   are left to [curries_relate]. With [exact] (a [val mut], whose values flow
-   both ways), the two are unified. *)
+   are left to [curries_relate]. Types themselves are unified, so that what is
+   attached to the implementation's variables (kinds, layouts) reaches the
+   signature's, where [still_general] sees it. With [exact] (a [val mut], whose
+   values flow both ways), the two are unified. *)
 let sub_value t scope ~exact ~(got : Type.ty) ~(expected : Type.ty) =
   let rec spine ~(lower : Type.ty) ~(upper : Type.ty) =
     match Type.canonical_ty lower, Type.canonical_ty upper with
@@ -3964,7 +3966,7 @@ let sub_value t scope ~exact ~(got : Type.ty) ~(expected : Type.ty) =
       in
       let crossing = Scope.mode_crossing scope in
       let%bind.Result () =
-        Unify.sub_ty t ~lower:uarg ~upper:larg
+        Unify.unify_ty t ~ty1:uarg ~ty2:larg
         |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
       in
       let%bind.Result () = spine ~lower:lres ~upper:ures in
@@ -3975,7 +3977,7 @@ let sub_value t scope ~exact ~(got : Type.ty) ~(expected : Type.ty) =
       modes
         (Arrow_modes.sub_side ~crossing:(crossing ures) lmodes.res umodes.res)
     | _ ->
-      Unify.sub_ty t ~lower ~upper
+      Unify.unify_ty t ~ty1:lower ~ty2:upper
       |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
   in
   if exact
