@@ -306,6 +306,25 @@ end
 let module C = (val b) in resume (&C.co) x  (* needs the mixed layout *)
 ```
 
+### Functors and first-class modules share a design
+
+A functor is universal (its argument's types are known at each application,
+so the body is specialised per application, like a polymorphic function's
+instance) and a package is existential (its types are hidden, so code using
+it compiles once, with unknown layouts). Their code generation therefore
+differs, but everything above it is shared, and steps 2 and 3 are designed
+together, shipping as two PRs (functors first):
+
+- **Argument checking:** functor application and packing both match a module
+  against a signature with step 1's matching.
+- **A module from a signature:** a functor's parameter inside its body and
+  `(val e)` are both a module whose types are fresh abstract types given by a
+  signature; one mechanism builds both.
+- **Results:** application substitutes the argument's paths into the result
+  signature; unpacking checks that the fresh types don't escape.
+- **Later:** applying a functor to an unpacked module (`F (val p)`), allowed
+  when the parameter's signature marks its types `unsized`.
+
 ### Steps
 
 1. *(1a, done)* Signatures, `module type`, sealing, `with type`/`with module`,
@@ -436,7 +455,23 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   error.
 - Coroutines are stackless, so only their own body can yield. A helper that
   wants to yield is a coroutine itself, and the caller forwards its values
-  (`yield_from` *(tentative)*, a loop over `resume`).
+  with `yield_from c a`, built-in sugar implemented with `yield`:
+  ```ocaml
+  (* yield_from c a, inside a coroutine of yield type y *)
+  let mut c = c in
+  let mut a = a in
+  loop
+    match resume (&c) a with
+    | Yield y -> a <- yield y
+    | Return r -> break r
+  ```
+  - `a` is the sub-coroutine's first argument (it binds its `x`), written
+    explicitly; later ones are what the outer coroutine is resumed with.
+  - Its type is `(a =[y]=> r)['k] -> a -> r`, where `a` and `y` are the
+    enclosing coroutine's resume and yield types.
+  - Like `yield`, it belongs to the nearest enclosing `=>` and is an error
+    inside a nested `->`. It can't be a library function, as only the
+    coroutine's own body can yield.
 
 ### Done for good
 
@@ -770,12 +805,46 @@ backend's memory access; the typechecker and surface language barely change.
 - Fat (two-base) pointers to values that mix scalars and pointers, as a
   lighter alternative to the above.
 
+### `foreign` provenance for C memory
+
+C's memory is a provenance, not a separate pointer type (it replaces the
+planned `cptr[t]`), so there is one `ptr` with one set of operations, and
+code can be polymorphic in where memory lives. Queued with the FFI pointer
+work (`external` signatures taking or returning pointers), after the GC's
+write-barrier step.
+
+- **Lattice:** provenance becomes a diamond, `static ≤ gc`,
+  `static ≤ foreign`, `gc ≤ external`, `foreign ≤ external`. `foreign` may
+  reach memory the GC doesn't manage but nothing on the GC heap; `external`
+  stays the top (either). The solver encodes it as two two-point axes,
+  *reaches gc* and *reaches foreign*, so it still works on chains:
+  `static` is neither, `external` both, and `const ⇒ static` becomes
+  "reaches neither".
+- **Safety from deep provenance:** a cell `ptr[t @@ foreign]` only receives
+  values `≤ foreign` (pointer-free data, `static` data, other foreign
+  pointers), never a GC pointer that C memory would hide from the collector.
+  This is the restriction `cptr` would have imposed.
+- **Where cells live:** only foreign allocators (`Foreign.malloc`, C
+  functions returning pointers) create cells in C memory, and only with a
+  modality excluding `gc`. So a cell whose modality may reach `gc` is always
+  in stag's memory, and upcasting the pointer itself to `external` is
+  harmless.
+- **Write barriers by type:** a barrier is needed only when the cell may hold
+  a GC pointer, which its modality (`ptr[t @@ m]`, invariant) says. Stores
+  into cells whose `m` can't reach `gc` (`static`, `foreign`) have no
+  barrier, wherever the cell is: C memory statically, and `static`-only cells
+  on the GC heap too.
+- **Locality:** foreign cells hold only `global` values, so no pointer to the
+  data stack or a local block gets into C memory (cgo's rule).
+- **Freeing:** `Unsafe.free`; using freed memory is undefined, as in C.
+  Later: foreign arenas tied to a region, freed when it ends and checked by
+  locality.
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).
 - `&a.[i]` of elements with pointers: disallow, or stop zeroing on
   `pop`/`clear`.
-- Syntax: `=>>`,
-  `yield_from`, and the `a => b` shorthand.
+- Syntax: `=>>` and the `a => b` shorthand.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
