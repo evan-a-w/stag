@@ -768,6 +768,48 @@ let two_meets : 'x @ 'a -> 'x @ 'b -> 'x @ 'c -> 'x @ 'd -> 'x @ 'e with meet('b
     |}]
 ;;
 
+let%expect_test "a meet below its other argument bounds a variable as an edge \
+                 does"
+  =
+  (* The solver keeps the meet, so [Mode.Var.Node.upper] of ['e] is above the
+     points raising it to succeeds at. *)
+  Mode_helpers.round_trip
+    {|
+let diverge (u : unit) = diverge u
+let via_var : 'x @ 'a -> 'x @ 'd -> 'x @ 'e with meet('e, 'd) <= 'p and 'p <= 'a and 'e <= 'd = fun a d -> diverge ()
+let via_gc : 'x @ 'a -> 'x @ 'd -> 'x @ 'e with meet('e, 'd) <= 'p and 'p <= gc and 'e <= 'd = fun a d -> diverge ()
+let arg_below : 'x @ 'a -> 'x @ 'd -> 'x @ 'e with meet('a, 'd) <= 'p and 'p <= gc and 'a <= 'd = fun a d -> diverge ()
+let direct : 'x @ 'a -> 'x @ 'd -> 'x @ 'e with meet('e, 'd) <= 'a and 'e <= 'd = fun a d -> diverge ()
+|}
+    ~show:`Signature;
+  [%expect
+    {|
+    val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
+    val via_var : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and 'm2 <= 'm0 and 'm2 <= 'm1
+    val via_gc : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and 'm2 <= 'm1 and 'm2 <= gc
+    val arg_below : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ _ with 'm0 <= 'm1 and 'm0 <= global gc writable
+    val direct : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and 'm2 <= 'm0 and 'm2 <= 'm1
+    |}]
+;;
+
+let%expect_test "eliminating a meet keeps its result's bounds and cycles" =
+  Mode_helpers.round_trip
+    {|
+type box['p : mode] = { v : string @@ 'p }
+let diverge (u : unit) = diverge u
+let bounded_result : box['m3] @ 'm2 -> 'a @ 'm0 -> 'a @ 'm4 with meet('m2, 'm4) <= 'm3 and 'm3 <= regional = fun x -> diverge ()
+let self_raise : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with 'm2 <= 'm1 and release(locality('m1)) <= locality('m0) and 'm0 <= 'm1 and meet('m0, 'm1) <= 'm1 and meet(locality('m2), locality('m1)) <= locality('m1) = fun x -> diverge ()
+|}
+    ~show:`Signature;
+  [%expect
+    {|
+    type box['m0 : mode] = { v : string @@ 'm0 }
+    val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
+    val bounded_result : box['m1] @ 'm0 -> 'a @ _ -> 'a @ 'm2 with 'm1 <= regional and meet('m0, 'm2) <= 'm1
+    val self_raise : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with release(locality('m0)) <= locality('m0) and 'm0 <= 'm1 and release(locality('m2)) <= locality('m0) and 'm2 <= 'm1
+    |}]
+;;
+
 let%expect_test "meet as a mode argument" =
   let round_trip source = Mode_helpers.round_trip source ~show:`Signature in
   round_trip
@@ -890,7 +932,7 @@ let%expect_test "meets too large to eliminate name their variables" =
   [%expect
     {|
     (diverge (meets 0) (first ()))
-    (wide (meets 63) (first ("meet('m32, 'm64) <= 'm33")))
+    (wide (meets 63) (first ("meet('m32, 'm34) <= 'm33")))
     (joins (meets 1) (first ("meet('m35, 'm36) <= 'm34")))
     |}]
 ;;

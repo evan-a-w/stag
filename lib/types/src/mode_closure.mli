@@ -9,6 +9,8 @@ type t
 val create : Mode.Var.Node.t list -> floors:(Mode_node.t * int) list -> t
 
 val lower : t -> Mode_node.t -> int
+
+(** The greatest point raising the node to succeeds at. *)
 val upper : t -> Mode_node.t -> int
 
 (** The points a node may be raised to: above its lower bound, up to its upper. *)

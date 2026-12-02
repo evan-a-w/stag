@@ -179,3 +179,50 @@ let%expect_test "printing the modes of a signature with meets takes at most \
        (types.traversal Linear) (types.unify Linear))))
     |}]
 ;;
+
+let%expect_test "printing the modes of a deep chain of meets takes at most \
+                 quadratic time"
+  =
+  (* Each link meets the one before, so the meets' premises grow along the
+     chain, as far as eliminating them allows. *)
+  let chain ~step n =
+    let os = List.init n ~f:(sprintf "o%d") in
+    sprintf
+      "let f p %s = %s"
+      (String.concat ~sep:" " os)
+      (List.fold os ~init:"p" ~f:step)
+  in
+  List.iter
+    [ ( "compose"
+      , fun acc o ->
+          if String.equal acc "p"
+          then o
+          else sprintf "Offset.compose (%s) %s" acc o )
+    ; "ptr", sprintf "Ptr.at (%s) %s"
+    ]
+    ~f:(fun (name, step) ->
+      print_s
+        [%message
+          name
+            ~growth:
+              (Work.Private.growth ~net_of:1 ~small:5 ~large:20 (fun n ->
+                 snd
+                   (Work.Private.measure (fun () ->
+                      assert (Result.is_ok (signature (chain ~step n))))))
+               : Work.Private.Growth.t String.Map.t)]);
+  [%expect
+    {|
+    (compose
+     (growth
+      ((allocated_words Quadratic) (mode.graph Quadratic)
+       (syntax.format Quadratic) (typecheck.types Linear)
+       (types.mode_meets Quadratic) (types.traversal Linear)
+       (types.unify Linear))))
+    (ptr
+     (growth
+      ((allocated_words Quadratic) (mode.graph Quadratic)
+       (syntax.format Quadratic) (typecheck.types Linear)
+       (types.mode_meets Quadratic) (types.traversal Linear)
+       (types.unify Linear))))
+    |}]
+;;

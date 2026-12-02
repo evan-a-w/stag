@@ -39,12 +39,24 @@ module Premises = struct
 
   (* Whether raising [by] raises each of [t], each by one node of [by]. *)
   let implied closure t ~by =
-    List.for_all t ~f:(fun (n, p) ->
-      List.exists by ~f:(fun (n', p') ->
-        Work.incr work;
-        if N.equal n n'
-        then p' >= p
-        else Mode_closure.raise closure n' p' n >= p))
+    let rec go t by_rest =
+      match t with
+      | [] -> true
+      | (n, p) :: t ->
+        let by_rest =
+          List.drop_while by_rest ~f:(fun (n', _) ->
+            Work.incr work;
+            N.compare n' n < 0)
+        in
+        (match by_rest with
+         | (n', p') :: _ when N.equal n n' && p' >= p -> true
+         | _ ->
+           List.exists by ~f:(fun (n', p') ->
+             Work.incr work;
+             (not (N.equal n n')) && Mode_closure.raise closure n' p' n >= p))
+        && go t by_rest
+    in
+    go t by
   ;;
 
   (* The least premises among [ts] and [t]. *)
@@ -63,53 +75,54 @@ let points (n : N.t) = List.range 1 (N.max n.axis) ~stop:`inclusive
 
 (* What [meets] and the single raises of [closure] give of the counted nodes
    when [seeds] are raised: [None] if they can't all be. *)
-let close closure ~is_counted meets seeds =
+let close closure ~is_counted meets =
   let by_arg = N.Table.create () in
   List.iter meets ~f:(fun (meet : Meet.t) ->
     List.iter meet.args ~f:(fun a -> Hashtbl.add_multi by_arg ~key:a ~data:meet));
-  let levels = N.Table.create () in
-  let level n =
-    Hashtbl.find levels n
-    |> Option.value ~default:(Mode_closure.lower closure n)
-  in
-  let queue = Queue.create () in
-  let raise_ (n, p) =
-    if p > level n
-    then
-      if p > Mode_closure.upper closure n
-      then Error ()
-      else (
-        Hashtbl.set levels ~key:n ~data:p;
-        Queue.enqueue queue n;
-        Ok ())
-    else Ok ()
-  in
-  let rec go () =
-    match Queue.dequeue queue with
-    | None -> Ok ()
-    | Some n ->
-      Work.incr work;
-      let open Result.Let_syntax in
-      let%bind () =
-        Mode_closure.raised_alist closure n (level n)
-        |> List.filter ~f:(fun (y, _) -> is_counted y)
-        |> List.map ~f:raise_
-        |> Result.all_unit
-      in
-      let%bind () =
-        Hashtbl.find_multi by_arg n
-        |> List.map ~f:(fun { Meet.args; result } ->
-          raise_
-            ( result
-            , List.fold args ~init:Int.max_value ~f:(fun acc a ->
-                Int.min acc (level a)) ))
-        |> Result.all_unit
-      in
-      go ()
-  in
-  match Result.all_unit (List.map seeds ~f:raise_) |> Result.bind ~f:go with
-  | Ok () -> Some level
-  | Error () -> None
+  fun seeds ->
+    let levels = N.Table.create () in
+    let level n =
+      Hashtbl.find levels n
+      |> Option.value ~default:(Mode_closure.lower closure n)
+    in
+    let queue = Queue.create () in
+    let raise_ (n, p) =
+      if p > level n
+      then
+        if p > Mode_closure.upper closure n
+        then Error ()
+        else (
+          Hashtbl.set levels ~key:n ~data:p;
+          Queue.enqueue queue n;
+          Ok ())
+      else Ok ()
+    in
+    let rec go () =
+      match Queue.dequeue queue with
+      | None -> Ok ()
+      | Some n ->
+        Work.incr work;
+        let open Result.Let_syntax in
+        let%bind () =
+          Mode_closure.raised_alist closure n (level n)
+          |> List.filter ~f:(fun (y, _) -> is_counted y)
+          |> List.map ~f:raise_
+          |> Result.all_unit
+        in
+        let%bind () =
+          Hashtbl.find_multi by_arg n
+          |> List.map ~f:(fun { Meet.args; result } ->
+            raise_
+              ( result
+              , List.fold args ~init:Int.max_value ~f:(fun acc a ->
+                  Int.min acc (level a)) ))
+          |> Result.all_unit
+        in
+        go ()
+    in
+    match Result.all_unit (List.map seeds ~f:raise_) |> Result.bind ~f:go with
+    | Ok () -> Some level
+    | Error () -> None
 ;;
 
 (* Whether raising, by [close], every argument to a point makes the result at
@@ -139,19 +152,20 @@ let eliminate closure ~counted meets =
     let is_counted = Hash_set.mem (N.Hash_set.of_list counted) in
     let lower = Mode_closure.lower closure in
     let upper = Mode_closure.upper closure in
-    let internal =
-      List.concat_map meets ~f:(fun { Meet.args; result } -> result :: args)
-      |> List.filter ~f:(Fn.non is_counted)
-      |> List.dedup_and_sort ~compare:N.compare
-    in
-    (* The counted nodes raising each internal node. *)
+    let meets = Array.of_list meets in
+    (* The meets each internal argument is of. *)
+    let by_arg = N.Table.create () in
+    Array.iteri meets ~f:(fun i { Meet.args; result = _ } ->
+      List.iter args ~f:(fun a ->
+        if not (is_counted a) then Hashtbl.add_multi by_arg ~key:a ~data:i));
+    (* The counted nodes raising each internal argument. *)
     let reaching = N.Table.create () in
-    if not (List.is_empty internal)
+    if not (Hashtbl.is_empty by_arg)
     then
       List.iter counted ~f:(fun x ->
         List.iter (Mode_closure.reached closure x) ~f:(fun y ->
           Work.incr work;
-          if not (is_counted y) then Hashtbl.add_multi reaching ~key:y ~data:x));
+          if Hashtbl.mem by_arg y then Hashtbl.add_multi reaching ~key:y ~data:x));
     (* The least point of [x] making [n] at least [p]. *)
     let raising x n p =
       if N.equal x n
@@ -162,10 +176,13 @@ let eliminate closure ~counted meets =
     in
     let add = Premises.add closure in
     (* The least premises over counted nodes making each node at least each
-       point, to a fixpoint through the meets: of an internal node, all; of a
-       counted one, those through meets. A meet's counted argument is its own
+       point, to a fixpoint through the meets: of an internal argument, all; of
+       a counted node, those through meets. A meet's counted argument is its own
        premise: what raises it, each clause the closure or its own premises
-       have, follows. *)
+       have, follows. Other internal nodes need only those beyond their upper
+       bounds, which only their own meets give (a raise within bounds succeeds):
+       the meets they are results of give the nodes they raise their premises
+       directly. *)
     let premises = Key.Table.create () in
     let derived n p =
       Hashtbl.find premises (n, p) |> Option.value ~default:[]
@@ -195,7 +212,7 @@ let eliminate closure ~counted meets =
         |> check)
     in
     try
-      List.iter internal ~f:(fun n ->
+      Hashtbl.iter_keys by_arg ~f:(fun n ->
         List.iter (points n) ~f:(fun p ->
           if p > lower n
           then
@@ -207,33 +224,69 @@ let eliminate closure ~counted meets =
                    Option.map (raising x n p) ~f:(fun q -> [ x, q ]))
                  |> List.fold ~init:[] ~f:add
                  |> check)));
+      (* Each meet's targets by the point [q] of its result: the counted nodes
+         and internal arguments its result at [q] raises, with their points, and
+         its result beyond its upper bound (the arguments failing).
+
+         Not those an internal argument at [q] raises too: each of the meet's
+         premises has one of that argument's, which by induction on how it was
+         found the target has (or a premise it implies) through that argument's
+         own premises, or raises directly. *)
       let targets =
-        List.map meets ~f:(fun meet ->
-          ( meet
-          , meet.result :: Mode_closure.reached closure meet.result
-            |> List.dedup_and_sort ~compare:N.compare ))
+        Array.map meets ~f:(fun { Meet.args; result } ->
+          let by_point = Int.Table.create () in
+          let through_arg n p q =
+            List.exists args ~f:(fun a ->
+              Work.incr work;
+              (not (is_counted a))
+              && q <= upper a
+              && Mode_closure.raise closure a q n >= p)
+          in
+          List.iter
+            (result :: Mode_closure.reached closure result
+             |> List.dedup_and_sort ~compare:N.compare)
+            ~f:(fun n ->
+              List.iter (points n) ~f:(fun p ->
+                if p > lower n
+                   && (is_counted n
+                       || Hashtbl.mem by_arg n
+                       || (N.equal n result && p > upper n))
+                then
+                  Option.iter (raising result n p) ~f:(fun q ->
+                    if not (through_arg n p q)
+                    then Hashtbl.add_multi by_point ~key:q ~data:(n, p))));
+          by_point)
       in
+      (* A meet's product at [q] changes only as its internal arguments'
+         premises at [q] do, so it is redone only then. *)
+      let queue = Queue.create () in
+      let queued = Array.map meets ~f:(fun _ -> Int.Hash_set.create ()) in
+      let enqueue i q =
+        if Hashtbl.mem targets.(i) q
+           && Hash_set.strict_add queued.(i) q |> Hash_set.Ok_or_duplicate.is_ok
+        then Queue.enqueue queue (i, q)
+      in
+      Array.iteri targets ~f:(fun i by_point ->
+        List.iter
+          (Hashtbl.keys by_point |> List.sort ~compare:Int.compare)
+          ~f:(enqueue i));
       let rec fixpoint () =
-        let changed = ref false in
-        List.iter targets ~f:(fun ({ Meet.args; result }, targets) ->
-          let products = Int.Table.create () in
-          List.iter targets ~f:(fun n ->
-            List.iter (points n) ~f:(fun p ->
-              if p > lower n
-              then
-                Option.iter (raising result n p) ~f:(fun q ->
-                  let current = derived n p in
-                  let next =
-                    Hashtbl.find_or_add products q ~default:(fun () ->
-                      product args q)
-                    |> List.fold ~init:current ~f:add
-                    |> check
-                  in
-                  if not (phys_equal next current)
-                  then (
-                    changed := true;
-                    Hashtbl.set premises ~key:(n, p) ~data:next)))));
-        if !changed then fixpoint ()
+        match Queue.dequeue queue with
+        | None -> ()
+        | Some (i, q) ->
+          Hash_set.remove queued.(i) q;
+          let products = product meets.(i).args q in
+          List.iter
+            (Hashtbl.find_multi targets.(i) q)
+            ~f:(fun (n, p) ->
+              let current = derived n p in
+              let next = List.fold products ~init:current ~f:add |> check in
+              if not (phys_equal next current)
+              then (
+                Hashtbl.set premises ~key:(n, p) ~data:next;
+                List.iter (Hashtbl.find_multi by_arg n) ~f:(fun j ->
+                  enqueue j p)));
+          fixpoint ()
       in
       fixpoint ();
       let candidates =
@@ -251,9 +304,9 @@ let eliminate closure ~counted meets =
         |> List.dedup_and_sort ~compare:Meet.compare
       in
       let real seeds = Mode_closure.raise_many closure seeds in
-      let written = Meet.Set.of_list meets in
-      (* Dropped first, so kept rather than those implying them: those of more
-         arguments, then the solver's own (as written). *)
+      let written = Meet.Set.of_array meets in
+      (* Dropped first, so kept rather than those implying them: those not the
+         solver's own (as written), then those of more arguments. *)
       let candidates =
         List.filter candidates ~f:(fun meet ->
           implies_meet closure ~close:real meet

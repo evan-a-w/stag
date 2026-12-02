@@ -289,6 +289,15 @@ let projection positions =
                    then Int.max acc p
                    else acc)))))
   in
+  let upper n =
+    let rec down p =
+      if p <= Mode.Var.Node.lower n
+         || Option.is_some (Mode.Var.Node.raised ((n, p) :: floors))
+      then p
+      else down (p - 1)
+    in
+    down (Mode.Var.Node.upper n)
+  in
   let levels seeds =
     match levels_opt seeds with
     | None -> raise_s [%message "a raise within bounds fails"]
@@ -313,11 +322,7 @@ let projection positions =
                 then Int.max acc p
                 else acc)
           in
-          List.range
-            ~start:`exclusive
-            floor
-            ~stop:`inclusive
-            (Mode.Var.Node.upper n)
+          List.range ~start:`exclusive floor ~stop:`inclusive (upper n)
           |> List.map ~f:(fun point -> n, point)))
   in
   let rec pairs = function
@@ -335,7 +340,7 @@ let projection positions =
             | `Point point -> [ point ]
             | `Var var ->
               let n = node var axis in
-              [ Mode.Var.Node.upper n ]))
+              [ upper n ]))
     ; raises = List.map seeds ~f:(fun seed -> levels [ seed ])
     ; pair_raises = pairs seeds
     }

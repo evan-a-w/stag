@@ -3,8 +3,11 @@ open! Import
 type t =
   { solver : Mode.Var.Node.t Mode_node.Table.t
   ; floors : (Mode.Var.Node.t * int) list
+  ; shared : Mode.Var.Node.Floors.t
   ; base : int Mode_node.Table.t
-  ; raises : (int * int Mode_node.Table.t) list Mode_node.Table.t
+  ; lowers : int Mode_node.Table.t
+  ; uppers : int Mode_node.Table.t
+  ; raises : (int * int Mode_node.Table.t option) list Mode_node.Table.t
   }
 
 let of_solver node =
@@ -13,18 +16,12 @@ let of_solver node =
 
 let solver_node t node = Hashtbl.find_exn t.solver node
 
-(* The levels of the nodes of [t]'s variables, with [seeds] raised. *)
-let levels ?floors t seeds =
-  let table = Mode_node.Table.create () in
-  match Mode.Var.Node.raised ?floors seeds with
-  | None ->
-    raise_s
-      [%message
-        "Mode_closure: a raise within bounds fails"
-          (List.map seeds ~f:(fun (n, p) ->
-             Mode.Var.Node.var_id n, Mode.Var.Node.axis n, p)
-           : (int * Mode.Axis.Any.t * int) list)]
-  | Some raised ->
+(* The levels of the nodes of [t]'s variables, with [seeds] raised: [None] if
+   they can't all be. *)
+let levels t seeds =
+  Mode.Var.Node.raised ~floors:t.shared seeds
+  |> Option.map ~f:(fun raised ->
+    let table = Mode_node.Table.create () in
     List.iter raised ~f:(fun (n, point) ->
       let node = of_solver n in
       if Hashtbl.mem t.solver node
@@ -32,16 +29,39 @@ let levels ?floors t seeds =
         Hashtbl.update table node ~f:(function
           | None -> point
           | Some point' -> Int.max point point'));
-    table
+    table)
 ;;
 
 let lower t node =
-  match Hashtbl.find t.base node with
-  | Some point -> point
-  | None -> Mode.Var.Node.lower (solver_node t node)
+  Hashtbl.find_or_add t.lowers node ~default:(fun () ->
+    match Hashtbl.find t.base node with
+    | Some point -> point
+    | None -> Mode.Var.Node.lower (solver_node t node))
 ;;
 
-let upper t node = Mode.Var.Node.upper (solver_node t node)
+let raised_opt t x p =
+  let cached = Hashtbl.find_multi t.raises x in
+  match List.Assoc.find cached p ~equal:Int.equal with
+  | Some raised -> raised
+  | None ->
+    let raised = levels t ((solver_node t x, p) :: t.floors) in
+    Hashtbl.add_multi t.raises ~key:x ~data:(p, raised);
+    raised
+;;
+
+(* Not the solver's upper bound, which a meet may keep above the points a raise
+   succeeds at (a meet with an argument below its other one is a plain edge from
+   that argument, which the solver doesn't see). *)
+let upper t node =
+  Hashtbl.find_or_add t.uppers node ~default:(fun () ->
+    let lower = lower t node in
+    let rec down p =
+      if p <= lower || Option.is_some (raised_opt t node p)
+      then p
+      else down (p - 1)
+    in
+    down (Int.max lower (Mode.Var.Node.upper (solver_node t node))))
+;;
 
 let create nodes ~floors =
   let solver = Mode_node.Table.create () in
@@ -50,21 +70,31 @@ let create nodes ~floors =
   let t =
     { solver
     ; floors = []
+    ; shared = Mode.Var.Node.Floors.create ()
     ; base = Mode_node.Table.create ()
+    ; lowers = Mode_node.Table.create ()
+    ; uppers = Mode_node.Table.create ()
     ; raises = Mode_node.Table.create ()
     }
   in
   (* A generic node's bound its scheme adds once a layout has pointers raises
      what it is below. *)
-  let shared = Mode.Var.Node.Floors.create () in
   let scheme_lowers =
-    List.map nodes ~f:(fun node -> node, Mode.Var.Node.Floors.lower shared node)
+    List.map nodes ~f:(fun node ->
+      node, Mode.Var.Node.Floors.lower t.shared node)
   in
   let floors =
     List.map floors ~f:(fun (node, point) -> solver_node t node, point)
     @ scheme_lowers
   in
-  { t with floors; base = levels ~floors:shared t floors }
+  match levels t floors with
+  | Some base -> { t with floors; base }
+  | None ->
+    raise_s
+      [%message
+        "Mode_closure: the floors can't all be raised"
+          (List.map floors ~f:(fun (n, p) -> of_solver n, p)
+           : (Mode_node.t * int) list)]
 ;;
 
 let domain t node =
@@ -72,13 +102,14 @@ let domain t node =
 ;;
 
 let raised t x p =
-  let cached = Hashtbl.find_multi t.raises x in
-  match List.Assoc.find cached p ~equal:Int.equal with
+  match raised_opt t x p with
   | Some raised -> raised
   | None ->
-    let raised = levels t ((solver_node t x, p) :: t.floors) in
-    Hashtbl.add_multi t.raises ~key:x ~data:(p, raised);
-    raised
+    raise_s
+      [%message
+        "Mode_closure: a raise beyond the upper bound"
+          (x : Mode_node.t)
+          (p : int)]
 ;;
 
 (* [x]'s raise to [p], as the nodes raised and their points. *)
@@ -103,6 +134,7 @@ let reached t x =
 
 let raise_many t seeds =
   Mode.Var.Node.raised
+    ~floors:t.shared
     (List.map seeds ~f:(fun (n, p) -> solver_node t n, p) @ t.floors)
   |> Option.map ~f:(fun raised ->
     let table = Mode_node.Table.create () in

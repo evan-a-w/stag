@@ -163,7 +163,8 @@ val var_id : t -> int
 
 (** [sources] and the nodes their edges [t <= m(hi)] lead to, and those [more]
     gives of each node found, transitively, each once: those whose upper bounds
-    bound theirs. One search, linear in the nodes and edges found. *)
+    bound theirs. Depth first, each node's edges then [more] in order, so in the
+    order of [sources]. One search, linear in the nodes and edges found. *)
 val above : t list -> more:(t -> t list) -> t list
 
 (** What [above] gives of each of [sources], of the nodes [keep] holds: as
