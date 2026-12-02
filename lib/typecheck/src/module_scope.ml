@@ -1340,18 +1340,16 @@ and populate_view module_ alias =
       (* Several seals may describe it: each restricts it from outside, but it
          declares each member once, as the innermost describes it. *)
       let items =
-        let declared = String.Hash_set.create () in
+        let declared = ref Item_namespace.Name.Set.empty in
         List.filter
           (Option.value (view_items module_) ~default:[])
-          ~f:(fun (item : Module_type.Item.t) ->
-            match item.txt with
-            | Type decl ->
-              Hash_set.strict_add declared ("type " ^ decl.name.txt)
-              |> Hash_set.Ok_or_duplicate.is_ok
-            | Module (name, _) ->
-              Hash_set.strict_add declared ("module " ^ name.txt)
-              |> Hash_set.Ok_or_duplicate.is_ok
-            | _ -> true)
+          ~f:(fun item ->
+            match Stag_syntax.Interface.declared_name item with
+            | None -> true
+            | Some name when Set.mem !declared name -> false
+            | Some name ->
+              declared := Set.add !declared name;
+              true)
       in
       let resolved name = Decl_path.Resolved (join (target.path @ [ name ])) in
       let toplevels =
