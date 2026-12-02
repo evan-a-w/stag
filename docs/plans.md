@@ -718,6 +718,41 @@ backend's memory access; the typechecker and surface language barely change.
 - Fat (two-base) pointers to values that mix scalars and pointers, as a
   lighter alternative to the above.
 
+### `foreign` provenance for C memory
+
+C's memory is a provenance, not a separate pointer type (it replaces the
+planned `cptr[t]`), so there is one `ptr` with one set of operations, and
+code can be polymorphic in where memory lives. Queued with the FFI pointer
+work (`external` signatures taking or returning pointers), after the GC's
+write-barrier step.
+
+- **Lattice:** provenance becomes a diamond, `static ≤ gc`,
+  `static ≤ foreign`, `gc ≤ external`, `foreign ≤ external`. `foreign` may
+  reach memory the GC doesn't manage but nothing on the GC heap; `external`
+  stays the top (either). The solver encodes it as two two-point axes,
+  *reaches gc* and *reaches foreign*, so it still works on chains:
+  `static` is neither, `external` both, and `const ⇒ static` becomes
+  "reaches neither".
+- **Safety from deep provenance:** a cell `ptr[t @@ foreign]` only receives
+  values `≤ foreign` (pointer-free data, `static` data, other foreign
+  pointers), never a GC pointer that C memory would hide from the collector.
+  This is the restriction `cptr` would have imposed.
+- **Where cells live:** only foreign allocators (`Foreign.malloc`, C
+  functions returning pointers) create cells in C memory, and only with a
+  modality excluding `gc`. So a cell whose modality may reach `gc` is always
+  in stag's memory, and upcasting the pointer itself to `external` is
+  harmless.
+- **Write barriers by type:** a barrier is needed only when the cell may hold
+  a GC pointer, which its modality (`ptr[t @@ m]`, invariant) says. Stores
+  into cells whose `m` can't reach `gc` (`static`, `foreign`) have no
+  barrier, wherever the cell is: C memory statically, and `static`-only cells
+  on the GC heap too.
+- **Locality:** foreign cells hold only `global` values, so no pointer to the
+  data stack or a local block gets into C memory (cgo's rule).
+- **Freeing:** `Unsafe.free`; using freed memory is undefined, as in C.
+  Later: foreign arenas tied to a region, freed when it ends and checked by
+  locality.
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).
