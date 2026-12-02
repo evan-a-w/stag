@@ -3713,9 +3713,20 @@ let match_value
     (* The signature's modes are as general as written if unifying adds no
        constraint between them: their exact printing is unchanged. *)
     let expected_moded = with_modes expected in
+    (* Weak variables of the implementation left unbound by unifying stand for
+       variables of the signature, which outside uses would instantiate at
+       several types. *)
+    let weak_left () =
+      match toplevel.state with
+      | Done { entry; _ } ->
+        not
+          (Hash_set.is_empty (Scheme.reachable_ids ~rank:(-1) [ entry.scheme ]))
+      | In_progress _ | Unchecked -> false
+    in
     let general =
       Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
       && still_general (List.map vars ~f:(fun var -> Type.TVar var))
+      && (not (weak_left ()))
       && String.equal expected_moded (with_modes expected)
     in
     if not general

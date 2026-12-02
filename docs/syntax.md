@@ -694,6 +694,10 @@ module C : ORD = M                    (* a sealed view of M *)
   aliases of `P`'s.
 - A `let mut` exported by a plain `val` is read-only outside; `val mut` keeps
   it writable.
+- A weakly polymorphic value (`'_a`, as a `let mut`'s contents always are)
+  doesn't match a `val` with type variables in their place: uses from
+  outside would take it at several types. So a `val mut`'s type, and a `val`
+  exporting a `let mut`, are monomorphic, as in OCaml.
 - A `val`'s type is written as an annotation's (see [Modes](#modes)): mode
   variables keep its sides polymorphic, and `with` constraints may follow it,
   after its modality: `val get : r @ 'm -> string @ 'n @@ const with 'm <= 'n`.
