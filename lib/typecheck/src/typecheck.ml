@@ -4011,9 +4011,19 @@ let rec match_items
              ~loc:item.loc
              (Signature_type_mismatch { name = decl.name.txt; defined_at }))
     | Exception (exn_name, tys) ->
-      (match Seen.exception_ view exn_name.txt with
-       | None -> missing ~kind:"exception" exn_name
-       | Some (impl_module, defined, defined_at) ->
+      let elaborated =
+        List.map tys ~f:(fun ty ->
+          Type_env.elaborate_viewed_declared
+            program.type_env
+            target
+            ty
+            ~viewpoint)
+        |> Result.all
+      in
+      (match elaborated, Seen.exception_ view exn_name.txt with
+       | Error error, _ -> Program_env.report program error
+       | Ok _, None -> missing ~kind:"exception" exn_name
+       | Ok _, Some (impl_module, defined, defined_at) ->
          let as_decl tys =
            { Syntax.Type_decl.name = exn_name
            ; params = []
