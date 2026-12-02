@@ -44,6 +44,17 @@ let create ids ~rank =
     ~access:(Graph.create ~var_id:id (T Access) ~rank)
 ;;
 
+let snapshot ids t =
+  let id = Id_source.next ids in
+  let copy node = Graph.snapshot node ~var_id:id in
+  of_nodes
+    ~id
+    ~stage:(copy t.stage)
+    ~provenance:(copy t.provenance)
+    ~locality:(copy t.locality)
+    ~access:(copy t.access)
+;;
+
 let id t = t.id
 
 let get t =

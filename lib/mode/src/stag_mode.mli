@@ -41,7 +41,7 @@ module Error = Mode_error
 module Id_source : sig
   type t = Id_source.t
 
-  val create : unit -> t
+  val create : ?first:int -> unit -> t
 end
 
 module Reason = Reason

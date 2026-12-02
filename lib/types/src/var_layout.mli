@@ -18,8 +18,9 @@ end
 
 type t
 
-(** [layout_of] says what a variable is bound to is. *)
-val create : layout_of:(Type.ty -> Layout_of.t) -> t
+(** [layout_of] says what a variable is bound to is. Layout ids start at
+    [first_id] (default 0). *)
+val create : ?first_id:int -> layout_of:(Type.ty -> Layout_of.t) -> unit -> t
 
 (** Of a type, by the [layout_of] it was created with. *)
 val layout_of : t -> Type.ty -> Layout_of.t

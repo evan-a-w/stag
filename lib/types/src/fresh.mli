@@ -19,8 +19,8 @@ module Cons : sig
 end
 
 (** Its [cons] are set by each [Type_env] created with it, and raise if read
-    before. *)
-val create : unit -> t
+    before. Its ids, and its [modes]', start at [first_id] (default 0). *)
+val create : ?first_id:int -> unit -> t
 
 (** For types built without a [Type_env]: its [cons] are [Cons.conservative]. *)
 val conservative : unit -> t

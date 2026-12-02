@@ -593,6 +593,6 @@ let finish_scc
     |> List.map ~f:snd
   in
   let scc = { Typed.Scc.members } in
-  Queue.enqueue program.sccs scc;
+  Queue.enqueue program.sccs (scc, allocations);
   Interpreter.add_scc program.interpreter scc ~allocations
 ;;

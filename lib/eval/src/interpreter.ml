@@ -63,3 +63,39 @@ let state (type a) (T ((module I), t)) (id : a Type_equal.Id.t) : a option =
   | Some T -> Some t
   | None -> None
 ;;
+
+module Inert = struct
+  module Value = struct
+    type t = Nothing.t [@@deriving sexp_of]
+
+    let to_string_hum ?max_length:_ = Nothing.unreachable_code
+    let to_syntax _ t ~loc:_ = Nothing.unreachable_code t
+  end
+
+  type t = unit
+
+  let type_id = Type_equal.Id.create ~name:"Interpreter.inert" sexp_of_opaque
+  let create ~stamps:_ () = ()
+  let set_output () _ = ()
+  let set_argv () _ = ()
+  let with_output () _ ~f = f ()
+  let set_limits () _ = ()
+  let set_check_code () _ = ()
+  let add_ident_info () ~ident:_ ~info:_ = ()
+  let add_type_decl () ~name:_ ~decl:_ = ()
+  let add_scc () _ ~allocations:_ = ()
+
+  let cannot what =
+    Or_error.error_s [%message "An inert interpreter cannot" what]
+  ;;
+
+  let splice () ~code:_ ~level:_ ~entry:_ ~reflect:_ = cannot "splice"
+  let run () _ ~level:_ ~reflect:_ = cannot "run"
+  let global_info () ~ident:_ = None
+  let run_expect_test () _ ~on_expect:_ = cannot "run expect tests"
+  let eval_expr ?bindings:_ () _ = cannot "evaluate"
+  let eval_toplevel () ~ident:_ = cannot "evaluate"
+  let find () ~ident:_ = cannot "evaluate"
+end
+
+let inert () = T ((module Inert), ())

@@ -18,7 +18,7 @@ type t =
   ; stamps : Stamp_counter.t
   ; interpreter : Interpreter.t
   ; mutable ident_info : Typed.Ident_info.t Typed.Ident.Map.t
-  ; sccs : Typed.Scc.t Queue.t
+  ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Queue.t
   ; declaration_splices : Typed.Expr.t Queue.t
   ; unfinished : Type.ty Stack.t
   ; mutable reports : Report.t list
@@ -36,6 +36,12 @@ type t =
   ; mutable allocation_ids : int
   ; exports : Loc.t String.Table.t
   ; externals : Loc.t String.Table.t
+  ; units : String.Hash_set.t
+  ; imported : Typed.Ident.Hash_set.t
+  ; imported_entries : Env.Entry.t Typed.Ident.Table.t
+  ; added :
+      (Typed.Ident_info.t Typed.Ident.Map.t * Typecheck_error.t list) Queue.t
+  ; mutable import : string -> bool
   }
 
 let allocation_id t =
@@ -117,11 +123,16 @@ let shown reports =
 
 let errors t = shown t.reports
 
+let merge_infos infos added =
+  Map.merge_skewed infos added ~combine:(fun ~key:_ _ info -> info)
+;;
+
 let isolated t ~f =
   let reports = t.reports
   and warnings = t.warnings
   and ident_info = t.ident_info
-  and since = t.reported in
+  and since = t.reported
+  and added = Queue.length t.added in
   Exn.protect
     ~f:(fun () ->
       let result = f () in
@@ -132,13 +143,29 @@ let isolated t ~f =
     ~finally:(fun () ->
       t.reports <- reports;
       t.warnings <- warnings;
-      t.ident_info <- ident_info)
+      t.ident_info <- ident_info;
+      Queue.iteri t.added ~f:(fun index (ident_info, errors) ->
+        if index >= added
+        then (
+          t.ident_info <- merge_infos t.ident_info ident_info;
+          List.iter errors ~f:(report t))))
 ;;
 
 let warnings t = shown t.warnings
 let fresh_ident t name = Typed.Ident.fresh t.stamps name
-let find_toplevel t name = Hashtbl.find t.toplevels name |> Option.map ~f:force
-let toplevel t name = force (Hashtbl.find_exn t.toplevels name)
+
+let find_toplevel t name =
+  (match Hashtbl.find t.toplevels name with
+   | Some _ as found -> found
+   | None -> if t.import name then Hashtbl.find t.toplevels name else None)
+  |> Option.map ~f:force
+;;
+
+let toplevel t name =
+  match find_toplevel t name with
+  | Some toplevel -> toplevel
+  | None -> raise_s [%message "Program_env.toplevel: not found" (name : string)]
+;;
 
 let add_info t ident ~ty ~level =
   let info = { Typed.Ident_info.ty; level } in
@@ -205,6 +232,7 @@ let at_compile_time (program : t) f ~loc ~error =
 ;;
 
 let create
+  ?(first_allocation_id = 0)
   ~type_env
   ~stamps
   ~modes
@@ -222,7 +250,7 @@ let create
       ; sccs = Queue.create ()
       ; declaration_splices = Queue.create ()
       ; allocations = Queue.create ()
-      ; allocation_ids = 0
+      ; allocation_ids = first_allocation_id
       ; exports = String.Table.create ()
       ; externals = String.Table.create ()
       ; unfinished = Stack.create ()
@@ -237,9 +265,60 @@ let create
       ; compile_time_c_calls
       ; parameter_modes = Int.Table.create ()
       ; checking = Stack.create ()
+      ; units = String.Hash_set.create ()
+      ; imported = Typed.Ident.Hash_set.create ()
+      ; imported_entries = Typed.Ident.Table.create ()
+      ; added = Queue.create ()
+      ; import = (fun _ -> false)
       }
   in
   Lazy.force t
 ;;
 
 let mark_syntax_errors t = t.syntax_errors <- true
+
+let set_import t import =
+  t.import <- import;
+  Type_env.set_import t.type_env import
+;;
+
+let add_unit
+  t
+  ~name
+  ~toplevels
+  ~types
+  ~type_decls
+  ~ident_info
+  ~sccs
+  ~mutable_idents
+  ~errors
+  =
+  Hash_set.add t.units name;
+  Type_env.add_slice t.type_env types;
+  List.iter type_decls ~f:(fun (name, decl) ->
+    Interpreter.add_type_decl t.interpreter ~name ~decl);
+  List.iter toplevels ~f:(fun (name, (toplevel : Toplevel_binding.t)) ->
+    Hash_set.add t.imported toplevel.ident;
+    Hashtbl.set t.toplevels ~key:name ~data:(Lazy.from_val toplevel));
+  List.iter mutable_idents ~f:(Hash_set.add t.mutable_idents);
+  Map.iteri ident_info ~f:(fun ~key:ident ~data:info ->
+    Interpreter.add_ident_info t.interpreter ~ident ~info);
+  t.ident_info <- merge_infos t.ident_info ident_info;
+  Queue.enqueue t.added (ident_info, errors);
+  List.iter sccs ~f:(fun ((scc, allocations) as entry) ->
+    Queue.enqueue t.sccs entry;
+    List.iter allocations ~f:(Queue.enqueue t.allocations);
+    Interpreter.add_scc t.interpreter scc ~allocations);
+  List.iter errors ~f:(report t)
+;;
+
+let imported_entry t (toplevel : Toplevel_binding.t) (entry : Env.Entry.t) =
+  if not (Hash_set.mem t.imported toplevel.ident)
+  then entry
+  else
+    Hashtbl.find_or_add t.imported_entries toplevel.ident ~default:(fun () ->
+      { entry with
+        mode = Mode_rules.Binding.snapshot t.modes entry.mode
+      ; held = Option.map entry.held ~f:(Mode_rules.Binding.snapshot t.modes)
+      })
+;;

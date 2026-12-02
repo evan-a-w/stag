@@ -13,6 +13,11 @@ module Value : sig
 end
 
 val create : (module Interpreter_intf.S) -> stamps:Stamp_counter.t -> t
+
+(** Takes what it is given and runs nothing: for checking code that never runs
+    at compile time. *)
+val inert : unit -> t
+
 val set_output : t -> (string -> unit) -> unit
 val set_argv : t -> string list -> unit
 val with_output : t -> (string -> unit) -> f:(unit -> 'a) @ local -> 'a

@@ -9,12 +9,12 @@ end
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t String.Table.t
-  (** By canonical name. The prelude's are made when first used, so that those
-      unused take no idents. *)
+  (** By canonical name. Those of a unit of the prelude are added with it. *)
   ; stamps : Stamp_counter.t
   ; interpreter : Interpreter.t
   ; mutable ident_info : Typed.Ident_info.t Typed.Ident.Map.t
-  ; sccs : Typed.Scc.t Queue.t
+  ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Queue.t
+  (** With the allocations of each. *)
   ; declaration_splices : Typed.Expr.t Queue.t
   ; unfinished : Type.ty Stack.t
   (** The types of the toplevels and binders of components not yet finished.
@@ -46,11 +46,20 @@ type t = private
   ; mutable allocation_ids : int
   ; exports : Loc.t String.Table.t
   ; externals : Loc.t String.Table.t
+  ; units : String.Hash_set.t (** Those of the prelude added. *)
+  ; imported : Typed.Ident.Hash_set.t (** The toplevels of [units]. *)
+  ; imported_entries : Env.Entry.t Typed.Ident.Table.t
+  (** Of the toplevels of [units] used, as [imported_entry] gives them. *)
+  ; added :
+      (Typed.Ident_info.t Typed.Ident.Map.t * Typecheck_error.t list) Queue.t
+  (** The infos and errors of [units], in order, which [isolated] keeps. *)
+  ; mutable import : string -> bool (** As [Type_env.set_import]. *)
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
 val create
-  :  type_env:(t Lazy.t -> Type_env.t)
+  :  ?first_allocation_id:int
+  -> type_env:(t Lazy.t -> Type_env.t)
   -> stamps:Stamp_counter.t
   -> modes:Mode.Id_source.t
   -> const_toplevels:bool
@@ -126,3 +135,26 @@ val at_compile_time
   -> loc:Loc.t
   -> error:(Error.t -> Typecheck_error.t)
   -> ('a, Typecheck_error.t) Result.t
+
+(** Sets [import] here and in [type_env]. *)
+val set_import : t -> (string -> bool) -> unit
+
+(** Adds a unit of the prelude, as checked in a [t] of its own: its toplevels,
+    finished, its declarations, the infos of its idents, its components, and its
+    errors, and tells [interpreter] of its types, idents and components. *)
+val add_unit
+  :  t
+  -> name:string
+  -> toplevels:(string * Toplevel_binding.t) list
+  -> types:Type_env.Slice.t
+  -> type_decls:(string * Signature.Type_decl.t) list
+  -> ident_info:Typed.Ident_info.t Typed.Ident.Map.t
+  -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
+  -> mutable_idents:Typed.Ident.t list
+  -> errors:Typecheck_error.t list
+  -> unit
+
+(** [entry], of [toplevel], finished: for one of [imported], with its modes
+    [Mode_rules.Binding.snapshot]s, the same for each use, so that this check
+    changes nothing of the check that finished it. *)
+val imported_entry : t -> Toplevel_binding.t -> Env.Entry.t -> Env.Entry.t

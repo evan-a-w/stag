@@ -2,7 +2,7 @@ open! Import
 
 type t = { mutable next : int }
 
-let create () = { next = 0 }
+let create ?(first = 0) () = { next = first }
 
 let next t =
   let stamp = t.next in
