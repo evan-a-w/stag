@@ -102,7 +102,7 @@ module Kind : sig
         }
     | Signature_value_returns_function of
         { name : string
-        ; got : string
+        ; suggested : string
         ; defined_at : Loc.t
         }
     | Signature_type_mismatch of

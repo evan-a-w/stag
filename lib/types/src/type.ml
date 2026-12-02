@@ -1264,6 +1264,7 @@ module Printer = struct
         (* The abbreviations being printed, by id: reached again, they are
            printed as their expansion. *)
     ; crosses_access : ty -> bool
+    ; curried_moded : bool
     }
 
   let create
@@ -1275,6 +1276,7 @@ module Printer = struct
     ?(crosses = fun _ -> false)
     ?(name_modes = false)
     ?(crosses_access = fun _ -> false)
+    ?(curried_moded = false)
     ()
     =
     { type_name
@@ -1300,6 +1302,7 @@ module Printer = struct
     ; name_mode_args
     ; declaration
     ; crosses_access
+    ; curried_moded
     }
   ;;
 
@@ -1821,7 +1824,7 @@ module Printer = struct
         | _ -> Global
       in
       let global = curried_global t ~curried modes.res in
-      let bare = curried_default t ~curried modes in
+      let bare = (not t.curried_moded) && curried_default t ~curried modes in
       let ty2 =
         ty_to_string
           t

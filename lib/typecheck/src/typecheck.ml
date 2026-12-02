@@ -4056,22 +4056,27 @@ let match_value
   match elaborate ~rank:scope.rank with
   | Error _ -> ()
   | Ok (expected, _) ->
-    (match curries_relate ~got ~expected || sig_val.mut_ with
+    let expected_printed ~print =
+      match elaborate ~rank:1 with
+      | Ok (printed, _) ->
+        Scheme.generalize t ~rank:0 [ printed ];
+        print printed
+      | Error _ -> print expected
+    in
+    (match sig_val.mut_ || curries_relate ~got ~expected with
      | false ->
+       let suggested =
+         expected_printed ~print:(fun ty ->
+           let printer = Type.Printer.create ~curried_moded:true () in
+           let printed = Type.Printer.ty printer ty in
+           printed ^ Type.Printer.where printer)
+       in
        Program_env.report
          program
          (Typecheck_error.create
             ~loc
-            (Signature_value_returns_function
-               { name; got = got_moded; defined_at }))
+            (Signature_value_returns_function { name; suggested; defined_at }))
      | true ->
-       let expected_printed ~print =
-         match elaborate ~rank:1 with
-         | Ok (printed, _) ->
-           Scheme.generalize t ~rank:0 [ printed ];
-           print printed
-         | Error _ -> print expected
-       in
        let vars =
          List.dedup_and_sort (ty_vars expected) ~compare:(fun a b ->
            Type.Id.compare a.id b.id)

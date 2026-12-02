@@ -88,7 +88,7 @@ module Kind = struct
         }
     | Signature_value_returns_function of
         { name : string
-        ; got : string
+        ; suggested : string
         ; defined_at : Loc.t
         }
     | Signature_type_mismatch of
@@ -648,13 +648,13 @@ let rec kind_message (kind : Kind.t) ~show_type =
       name
       got
       expected
-  | Signature_value_returns_function { name; got; defined_at = _ } ->
+  | Signature_value_returns_function { name; suggested; defined_at = _ } ->
     sprintf
       "The value %s returns a function value that may be local, but the \
        signature's curried arrow lets a tail call give it further arguments: \
        write the mode of the function value it returns, as in %s"
       name
-      got
+      suggested
   | Signature_type_mismatch { name; defined_at = _ } ->
     sprintf "The type %s does not match its declaration in the signature" name
   | Signature_exception_mismatch { name; defined_at = _ } ->

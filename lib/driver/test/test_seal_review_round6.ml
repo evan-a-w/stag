@@ -69,9 +69,9 @@ let call (a : int) = A.f a 2
   check "let g (x @ local) = exclave_ stack_ (fun (y : int) -> y)\n  let f = g";
   [%expect
     {|
-    The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in 'a @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with local <= 'm0 and local <= 'm1
-    The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in 'a @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with local <= 'm0 and local <= 'm1
-    The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in 'a @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with local <= 'm0 and local <= 'm1
+    The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in int @ local -> (int -> int) @ local
+    The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in int @ local -> (int -> int) @ local
+    The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in int @ local -> (int -> int) @ local
     |}];
   (* Writing the result's mode says it is a function value. *)
   show
