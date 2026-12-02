@@ -213,6 +213,22 @@ val path_from_splice
     of a [let nonrec] or [type nonrec]. Paths through the module still do. *)
 val without : t -> Namespace.t -> string -> t
 
+(** The scope the member module type [name] of [t]'s module is written at: later
+    module types and modules, and itself, are not visible from it. *)
+val module_type_scope : t -> string -> t
+
+module Elaborated_signature : sig
+  type t =
+    { mty : Syntax.Module_type.t
+    ; module_types : string list
+    (** The canonical names of the named module types expanded. *)
+    ; complete : bool (** No item was left out. *)
+    }
+
+  (** [mty]'s items, if a signature. *)
+  val items : t -> Syntax.Module_type.Item.t list
+end
+
 (** The module type [mty] written at [t], elaborated as [Sig] items or a functor
     type of them, describing the module of canonical path [self] (a functor's
     parameters, its modules): includes spliced, constraints applied, nested
@@ -224,7 +240,16 @@ val elaborate_signature
   -> Syntax.Module_type.t
   -> self:string list
   -> report:(Typecheck_error.t -> unit)
-  -> Syntax.Module_type.t
+  -> Elaborated_signature.t
+
+(** Whether every type path of [decl] is [Resolved]: in an elaborated signature,
+    whether it names none of the described module's own types. *)
+val all_paths_resolved : Syntax.Type_decl.t -> bool
+
+(** Whether elaborating the signature of a sealed module [t] is in, or [t]'s
+    own, left out items of what describes the module (or module type) [self] or
+    what it contains. *)
+val dropped_within : t -> string list -> bool
 
 (** The elaborated signature of a sealed module, by its scope at its end. *)
 val sealed_items : t -> Syntax.Module_type.Item.t list option
@@ -247,8 +272,9 @@ end
 val crossed_seals : t -> string -> Seal.t list
 
 (** The sealed module whose signature hides the member of canonical [name] from
-    [t], if one does. *)
-val hiding_seal : t -> string -> Namespace.t -> string option
+    [t], if one does, and whether it declares the member but its declaration
+    failed to elaborate. *)
+val hiding_seal : t -> string -> Namespace.t -> (string * bool) option
 
 (** As [find], with the seals [path] sees the member through, outermost first
     (as [Value.Toplevel]'s). *)
@@ -271,7 +297,9 @@ val abstract_in_seal : t -> string -> bool
 val sig_manifest : t -> string -> (t * Syntax.Type_decl.t) option
 
 (** The end of the module that the member module [name] of [t]'s module is an
-    alias of, aliases followed, if it is an alias. *)
+    alias of, aliases followed, if it is an alias. If it fails to resolve, the
+    error, which only its declaration's check reports: elsewhere, a path through
+    it fails as [Alias_unresolvable]. *)
 val resolve_alias : t -> string -> (t option, Typecheck_error.t) Result.t
 
 (** The end of the module that the member module [name] of [t]'s module is an
@@ -320,10 +348,13 @@ val find_value
 (** The error for the name [path] that [find_value] finds [Unbound]. *)
 val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
 
-(** Elaborated signature items with their resolved paths written as found from
-    [t]'s module, for printing. *)
+(** Elaborated signature items with their resolved paths written as found from a
+    signature describing the module [self] (under [t]'s module), for printing:
+    relative to the innermost enclosing signature or module that names them
+    unshadowed by the signatures within it. *)
 val printable_items
   :  t
+  -> self:string list
   -> Syntax.Module_type.Item.t list
   -> Syntax.Module_type.Item.t list
 

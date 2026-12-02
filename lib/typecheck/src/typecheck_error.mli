@@ -354,7 +354,10 @@ module Kind : sig
     | Hidden_by_signature of
         { error : t
         ; module_ : string
-        } (** [error], for a member that the signature of [module_] hides. *)
+        ; erroneous : bool
+        }
+    (** [error], for a member that the signature of [module_] hides: if
+        [erroneous], as its declaration there failed to elaborate. *)
     | Shadowed_prelude_module of
         { error : t
         ; module_ : string
@@ -372,6 +375,9 @@ module Kind : sig
     | Already_reported
     (** In place of an error reported already, eg. what the declaration splice
         that failed would have generated, to report nothing more. *)
+    | Alias_unresolvable of string
+    (** [Already_reported], for a path through the alias module of this
+        canonical name, which failed to resolve. *)
     | Internal_error of Error.t
     (** A bug in the checker, rather than in the program. *)
   [@@deriving sexp_of]
@@ -418,6 +424,9 @@ val error : loc:Loc.t -> Kind.t -> ('a, t) Result.t
 
 val already_reported : t
 val is_already_reported : t -> bool
+
+(** The module and [erroneous] of the [Hidden_by_signature] [t] is, or wraps. *)
+val hidden_by_signature : t -> (string * bool) option
 
 (** [t] with [in_scope], unless it has one. *)
 val within : t -> in_scope:In_scope.t Lazy.t -> t

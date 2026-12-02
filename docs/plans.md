@@ -368,17 +368,33 @@ together, shipping as two PRs (functors first):
      `stag fmt` doesn't format `.stagi`, and semantic tokens and document
      symbols don't parse it. Separate checking is only in `stag-build build`,
      per library.
-   - Module type cycles are reported where expanded; declaration-time checks
-     see only earlier module types, so they mostly say "Unbound". Expansions
+   - A module type's paths see only the module types and modules declared
+     before it (as in OCaml), wherever it is expanded, so module types defined
+     in terms of each other are reported as "Unbound". Expansions
      of named module types are cached per described module (`self`), so a
      chain of doubling includes costs quadratically, not linearly;
      module types local to a signature aren't cached.
+   - Within a signature, a module's or module type's signature sees only
+     the modules and aliases declared before it (as in OCaml), but all of the
+     signature's types; a signature's own type paths see all its items. A
+     `.stagi` is elaborated in its own order and matched against the `.stag`
+     as a whole. Module types are compared item by item, manifest types and
+     closed `val` types up to abbreviations (as unification decides); a `val`
+     with type variables, and other items, still compare as printed.
+   - A printed module type names a path a later item shadows by its
+     canonical name (`M.A.t`) rather than its shortest unambiguous one; a
+     shadowed prelude module is printed as its root path (`.C`), which module
+     alias syntax can't write.
    - `include S include S` is an error where `S` declares a type or module
      (OCaml accepts identical ones); repeated `val`s are accepted, the last
      winning, as in OCaml.
-   - Prelude units: a seal mismatch in a shared unit is reported wherever the
-     unit is used; with the prelude checked with the program (the private
-     single-environment mode) it isn't reported.
+   - Prelude units: a seal's errors (its signature's, and the module's
+     mismatches with it), an alias's and a module type definition's are
+     reported only by programs using something in the module (or a seal using
+     the module type), in both modes.
+   - An alias's target path sees modules declared after the alias:
+     `module M = Core.List  module Core = struct end` says `Core.List` is
+     unbound.
    - Aliases can still print expanded on some inference paths, and `Lift`
      (struct quotes) raises on signatures instead of reporting an error.
 2. *(done)* Functors: `module F (X : S) ... = struct ... end`, `functor (X :
@@ -506,7 +522,23 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   error.
 - Coroutines are stackless, so only their own body can yield. A helper that
   wants to yield is a coroutine itself, and the caller forwards its values
-  (`yield_from` *(tentative)*, a loop over `resume`).
+  with `yield_from c a`, built-in sugar implemented with `yield`:
+  ```ocaml
+  (* yield_from c a, inside a coroutine of yield type y *)
+  let mut c = c in
+  let mut a = a in
+  loop
+    match resume (&c) a with
+    | Yield y -> a <- yield y
+    | Return r -> break r
+  ```
+  - `a` is the sub-coroutine's first argument (it binds its `x`), written
+    explicitly; later ones are what the outer coroutine is resumed with.
+  - Its type is `(a =[y]=> r)['k] -> a -> r`, where `a` and `y` are the
+    enclosing coroutine's resume and yield types.
+  - Like `yield`, it belongs to the nearest enclosing `=>` and is an error
+    inside a nested `->`. It can't be a library function, as only the
+    coroutine's own body can yield.
 
 ### Done for good
 
@@ -840,12 +872,46 @@ backend's memory access; the typechecker and surface language barely change.
 - Fat (two-base) pointers to values that mix scalars and pointers, as a
   lighter alternative to the above.
 
+### `foreign` provenance for C memory
+
+C's memory is a provenance, not a separate pointer type (it replaces the
+planned `cptr[t]`), so there is one `ptr` with one set of operations, and
+code can be polymorphic in where memory lives. Queued with the FFI pointer
+work (`external` signatures taking or returning pointers), after the GC's
+write-barrier step.
+
+- **Lattice:** provenance becomes a diamond, `static ≤ gc`,
+  `static ≤ foreign`, `gc ≤ external`, `foreign ≤ external`. `foreign` may
+  reach memory the GC doesn't manage but nothing on the GC heap; `external`
+  stays the top (either). The solver encodes it as two two-point axes,
+  *reaches gc* and *reaches foreign*, so it still works on chains:
+  `static` is neither, `external` both, and `const ⇒ static` becomes
+  "reaches neither".
+- **Safety from deep provenance:** a cell `ptr[t @@ foreign]` only receives
+  values `≤ foreign` (pointer-free data, `static` data, other foreign
+  pointers), never a GC pointer that C memory would hide from the collector.
+  This is the restriction `cptr` would have imposed.
+- **Where cells live:** only foreign allocators (`Foreign.malloc`, C
+  functions returning pointers) create cells in C memory, and only with a
+  modality excluding `gc`. So a cell whose modality may reach `gc` is always
+  in stag's memory, and upcasting the pointer itself to `external` is
+  harmless.
+- **Write barriers by type:** a barrier is needed only when the cell may hold
+  a GC pointer, which its modality (`ptr[t @@ m]`, invariant) says. Stores
+  into cells whose `m` can't reach `gc` (`static`, `foreign`) have no
+  barrier, wherever the cell is: C memory statically, and `static`-only cells
+  on the GC heap too.
+- **Locality:** foreign cells hold only `global` values, so no pointer to the
+  data stack or a local block gets into C memory (cgo's rule).
+- **Freeing:** `Unsafe.free`; using freed memory is undefined, as in C.
+  Later: foreign arenas tied to a region, freed when it ends and checked by
+  locality.
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).
 - `&a.[i]` of elements with pointers: disallow, or stop zeroing on
   `pop`/`clear`.
-- Syntax: `=>>`,
-  `yield_from`, and the `a => b` shorthand.
+- Syntax: `=>>` and the `a => b` shorthand.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.

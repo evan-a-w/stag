@@ -178,6 +178,10 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
           Error Typecheck_error.already_reported)
      | Toplevel { name; seals } ->
        let toplevel = Program_env.toplevel scope.program name in
+       List.iter seals ~f:(fun seal ->
+         Program_env.use_seals
+           scope.program
+           (Module (String.concat ~sep:"." (Module_scope.path seal.module_))));
        (match
           List.find_map seals ~f:(fun seal ->
             Option.map (Module_scope.sig_val seal) ~f:(fun sig_val ->
@@ -365,6 +369,9 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
    level, once they can be evaluated. *)
 and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
   Imports.record_use scope.program.imports (Toplevel toplevel.ident);
+  Deferred_seals.use
+    scope.program.deferred_seals
+    (Seal_check.enclosing toplevel.ident.name);
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
@@ -3612,16 +3619,23 @@ let check_signature
       | Module (_, mty) | Module_type (_, mty) -> check_mty mty
       | _ -> ())
   in
-  check_mty
-    (Module_scope.elaborate_signature
-       module_
-       mty
-       ~self:(Module_scope.path module_ @ [ name.txt ])
-       ~report:(Program_env.report program))
+  let { Module_scope.Elaborated_signature.mty; module_types; complete = _ } =
+    Module_scope.elaborate_signature
+      module_
+      mty
+      ~self:(Module_scope.path module_ @ [ name.txt ])
+      ~report:(Program_env.report program)
+  in
+  check_mty mty;
+  (* Their definitions' errors are reported with the signature's. *)
+  List.iter module_types ~f:(fun name ->
+    Program_env.use_seals program (Module_type name))
 ;;
 
 (* Declares the types and toplevels of declarations as they are added. *)
 let declare
+  ?(seal = fun _ ~match_:_ ~check -> check ())
+  ?(alias = fun _ ~check:_ -> ())
   (program : Program_env.t)
   ~in_prelude
   module_
@@ -3638,6 +3652,15 @@ let declare
       (match generated with
        | None -> error
        | Some generated -> Generated.wrap_error generated error)
+  in
+  let sealed (name : Syntax.Name.t) mty =
+    seal
+      (Seal_check.Module (Module_scope.canonical_name module_ name.txt))
+      ~match_:
+        (Option.some_if
+           (not (Interface_stub.is_stub attrs))
+           (module_, name.txt))
+      ~check:(fun () -> check_signature program module_ ~name mty)
   in
   let export_attrs =
     List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
@@ -3777,24 +3800,42 @@ let declare
     in
     add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
-  | Module_alias (name, Some mty, _), _
-  | Sealed_module (name, mty, _), _
-  | Module_apply { name; mty = Some mty; _ }, _ ->
-    if not (Module_scope.is_param module_ name.txt)
-    then check_signature program module_ ~name mty
+  | Module_alias (name, mty, _), _ ->
+    let check =
+      Seal_check.Module (Module_scope.canonical_name module_ name.txt)
+    in
+    alias check ~check:(fun () ->
+      match Module_scope.resolve_alias module_ name.txt with
+      | Error error -> Program_env.report program error
+      | Ok _ -> ());
+    Option.iter mty ~f:(fun mty -> sealed name mty)
+  | Sealed_module (name, mty, _), _ ->
+    if not (Module_scope.is_param module_ name.txt) then sealed name mty
+  | Module_apply { name; mty = Some mty; _ }, _ -> sealed name mty
   | Functor { name; params; result; body = _ }, _ ->
-    Module_scope.check_functor_signature
-      module_
-      name.txt
-      ~params
-      ~result
-      ~report:(Program_env.report program)
+    seal
+      (Seal_check.Module (Module_scope.canonical_name module_ name.txt))
+      ~match_:
+        (Option.some_if
+           (Option.is_some result && not (Interface_stub.is_stub attrs))
+           (module_, name.txt))
+      ~check:(fun () ->
+        Module_scope.check_functor_signature
+          module_
+          name.txt
+          ~params
+          ~result
+          ~report:(Program_env.report program))
   | Module_type (name, mty), _ ->
-    check_signature
-      program
-      (Module_scope.without module_ Module_type name.txt)
-      ~name
-      mty
+    seal
+      (Seal_check.Module_type (Module_scope.canonical_name module_ name.txt))
+      ~match_:None
+      ~check:(fun () ->
+        check_signature
+          program
+          (Module_scope.without module_ Module_type name.txt)
+          ~name
+          mty)
   | External { name; ty; symbol }, _ ->
     (match Hashtbl.find program.exports symbol.txt with
      | Some other_loc ->
@@ -3818,7 +3859,6 @@ let declare
       Syntax.Annot.none
       (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))
   | ( ( Module _ | Module_splice _
-      | Module_alias (_, None, _)
       | Module_apply { mty = None; _ }
       | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ )
     , _ ) -> ()
@@ -3872,6 +3912,10 @@ let with_modes ty =
 let matches_type_decl
   t
   (program : Program_env.t)
+  ?(on_error =
+    fun error ->
+      Program_env.report program error;
+      true)
   ~sig_module
   ~impl_module
   ~viewpoint
@@ -3993,9 +4037,7 @@ let matches_type_decl
       |> Result.all
       |> Result.map ~f:(fun pairs -> params, pairs)
     with
-    | Error error ->
-      Program_env.report program error;
-      true
+    | Error error -> on_error error
     | Ok (params, pairs) ->
       let tys, rows, modes =
         List.partition3_map params ~f:(function
@@ -4429,19 +4471,158 @@ module Seen = struct
           when String.equal name'.txt name -> Some (`Elaborated mty)
         | _ -> None)
     |> Option.map ~f:(fun (module_, mty, loc) ->
-      let mty =
+      let self = Module_scope.path module_ @ [ name ] in
+      let mty, complete =
         match mty with
-        | `Elaborated mty -> mty
+        | `Elaborated mty -> mty, not (Module_scope.dropped_within module_ self)
         | `Written (mty : Syntax.Module_type.t) ->
-          Module_scope.elaborate_signature
-            (Module_scope.without module_ Module_type name)
-            mty
-            ~self:(Module_scope.path module_ @ [ name ])
-            ~report:ignore
+          let elaborated =
+            Module_scope.elaborate_signature
+              (Module_scope.module_type_scope module_ name)
+              mty
+              ~self
+              ~report:ignore
+          in
+          elaborated.mty, elaborated.complete
       in
-      module_, mty, loc)
+      module_, (mty, complete), loc)
   ;;
 end
+
+(* Whether the elaborated module types [a] and [b] are the same: item by item,
+   types up to abbreviations. A type naming the module type's own is compared as
+   written. *)
+let equivalent_module_types
+  t
+  program
+  ~sig_module
+  ~impl_module
+  ~viewpoint
+  ~rank
+  (a : Syntax.Module_type.t)
+  (b : Syntax.Module_type.t)
+  =
+  let print (item : Syntax.Module_type.Item.t) =
+    Stag_syntax.Printer.toplevel
+      { item with
+        txt =
+          Module_type
+            ( Located.create ~loc:item.loc "_"
+            , modalities_spelled_out
+                (Located.create ~loc:item.loc (Syntax.Module_type.Sig [ item ]))
+            )
+      }
+  in
+  (* Without variables, which a [val]'s type quantifies. *)
+  let rec closed (ty : Syntax.Type_expr.t) =
+    match ty.txt with
+    | Var _ | Splice _ | Constrained _ -> false
+    | Con (_, args) ->
+      List.for_all args ~f:(function
+        | Ty ty -> closed ty
+        | Row row -> closed_row row
+        | Mode mode -> closed_mode mode)
+    | Arrow (a, b) -> closed a && closed b
+    | Tuple tys -> List.for_all tys ~f:closed
+    | Code { inner; context } -> closed inner && closed_row context
+    | Record row | Variant row -> closed_row row
+    | Mut ty | Immut ty -> closed ty
+    | Moded (ty, mode) | Modality (ty, mode) -> closed ty && closed_mode mode
+  and closed_row (row : Syntax.Type_expr.row) =
+    match row.txt with
+    | Empty -> true
+    | Var _ -> false
+    | Extend (_, ty, rest) -> closed ty && closed_row rest
+  and closed_mode (mode : Syntax.Mode_expr.t) =
+    match mode.txt with
+    | Atoms _ -> true
+    | Var _ | Var_at _ | Meet_vars _ -> false
+  in
+  let same_decls (d : Syntax.Type_decl.t) (e : Syntax.Type_decl.t) =
+    let matches ~sig_module ~impl_module d e =
+      matches_type_decl
+        t
+        program
+        ~on_error:(fun _ -> false)
+        ~sig_module
+        ~impl_module
+        ~viewpoint
+        ~rank
+        d
+        e
+    in
+    match d.kind, e.kind with
+    | Abstract, Abstract ->
+      List.length d.params = List.length e.params
+      && List.for_all2_exn d.params e.params ~f:(fun a b ->
+        match a.txt, b.txt with
+        | Ty _, Ty _ | Row _, Row _ | Mode _, Mode _ -> true
+        | (Ty _ | Row _ | Mode _), _ -> false)
+    | _ ->
+      Module_scope.all_paths_resolved d
+      && Module_scope.all_paths_resolved e
+      && matches ~sig_module ~impl_module d e
+      && matches ~sig_module:impl_module ~impl_module:sig_module e d
+  in
+  let rec items a b =
+    List.length a = List.length b
+    && List.for_all2_exn a b ~f:(fun (x : Syntax.Module_type.Item.t) y ->
+      String.equal (print x) (print y)
+      ||
+      match x.txt, y.txt with
+      | Type d, Type e -> String.equal d.name.txt e.name.txt && same_decls d e
+      | Val v, Val w ->
+        let v' = Sig_val.create ~mut_:v.mut_ v.ty in
+        let w' = Sig_val.create ~mut_:w.mut_ w.ty in
+        let as_decl (name : Syntax.Name.t) ty =
+          { Syntax.Type_decl.name
+          ; params = []
+          ; kind = Alias ty
+          ; nonrec_ = true
+          }
+        in
+        (* Their modalities, compared as printed. *)
+        let modality (sig_val : Sig_val.t) =
+          let loc = x.loc in
+          print
+            { x with
+              txt =
+                Val
+                  { v with
+                    ty =
+                      Located.create
+                        ~loc
+                        (Syntax.Type_expr.Modality
+                           ( Located.create ~loc (Syntax.Type_expr.Tuple [])
+                           , sig_val.mode ))
+                  }
+            }
+        in
+        String.equal v.name.txt w.name.txt
+        && Bool.equal v.mut_ w.mut_
+        && String.equal (modality v') (modality w')
+        && closed v'.ty
+        && closed w'.ty
+        && same_decls (as_decl v.name v'.ty) (as_decl w.name w'.ty)
+      | Exception (n, xs), Exception (m, ys) ->
+        let as_decl (name : Syntax.Name.t) tys =
+          { Syntax.Type_decl.name
+          ; params = []
+          ; kind = Variant [ name, tys ]
+          ; nonrec_ = true
+          }
+        in
+        String.equal n.txt m.txt && same_decls (as_decl n xs) (as_decl m ys)
+      | Module (n, { txt = Sig xs; _ }), Module (m, { txt = Sig ys; _ })
+      | ( Module_type (n, { txt = Sig xs; _ })
+        , Module_type (m, { txt = Sig ys; _ }) ) ->
+        String.equal n.txt m.txt && items xs ys
+      | _ -> false)
+  in
+  match a.txt, b.txt with
+  | Sig xs, Sig ys -> items xs ys
+  | _ -> false
+;;
 
 (* Checks the signature [items] of [target], seen from [viewpoint] (which sees
    through every seal on the way but the one being checked), against what
@@ -4459,12 +4640,24 @@ let rec match_items
   =
   let self = Option.value self ~default:(Module_scope.path target) in
   let view = Module_scope.view viewpoint (Module_scope.path target) in
-  let missing ~kind (item_name : Syntax.Name.t) =
-    report
-      program
-      (Typecheck_error.create
-         ~loc:item_name.loc
-         (Signature_missing { kind; name = item_name.txt }))
+  let missing ?namespace ~kind (item_name : Syntax.Name.t) =
+    let error : Typecheck_error.Kind.t =
+      Signature_missing { kind; name = item_name.txt }
+    in
+    let error : Typecheck_error.Kind.t =
+      (* Missing as a seal within dropped it: that seal's check reports why. *)
+      match
+        Option.bind namespace ~f:(fun namespace ->
+          Module_scope.hiding_seal
+            viewpoint
+            (Module_scope.canonical_name target item_name.txt)
+            namespace)
+      with
+      | Some (module_, true) ->
+        Hidden_by_signature { error; module_; erroneous = true }
+      | Some (_, false) | None -> error
+    in
+    report program (Typecheck_error.create ~loc:item_name.loc error)
   in
   let mismatch ~loc kind = report program (Typecheck_error.create ~loc kind) in
   let rank () =
@@ -4530,10 +4723,10 @@ let rec match_items
              ~seals
              ~defined_at
              ~loc:item.loc
-       | _ -> missing ~kind:"value" item_name)
+       | _ -> missing ~namespace:Value ~kind:"value" item_name)
     | Type decl ->
       (match Seen.type_ view decl.name.txt with
-       | None -> missing ~kind:"type" decl.name
+       | None -> missing ~namespace:Type ~kind:"type" decl.name
        | Some (impl_module, defined, defined_at) ->
          let defined =
            match defined.kind, decl.kind with
@@ -4573,7 +4766,7 @@ let rec match_items
       in
       (match elaborated, Seen.exception_ view exn_name.txt with
        | Error error, _ -> report program error
-       | Ok _, None -> missing ~kind:"exception" exn_name
+       | Ok _, None -> missing ~namespace:Constructor ~kind:"exception" exn_name
        | Ok _, Some (impl_module, defined, defined_at) ->
          let as_decl tys =
            { Syntax.Type_decl.name = exn_name
@@ -4676,42 +4869,61 @@ let rec match_items
            | Sig items -> items
            | Path _ | With _ | Functor _ -> []
          in
-         match_items
-           ~report
-           ~self:(self @ [ module_name.txt ])
-           t
-           program
-           ~viewpoint
-           ~path:
-             (Option.map target_path ~f:(fun path ->
-                Module_scope.member_path path module_name.txt))
-           (let sub = Module_scope.enter target module_name.txt in
-            (* A view has its own types: its signature's. *)
-            match Module_scope.resolve_alias target module_name.txt with
-            | Ok (Some aliased)
-              when (not (Module_scope.is_view target module_name.txt))
-                   || Module_scope.checked_as_target
-                        target
-                        module_name.txt
-                        ~viewpoint -> aliased
-            | Ok _ | Error _ -> sub)
-           ~items)
+         let match_ target =
+           match_items
+             ~report
+             ~self:(self @ [ module_name.txt ])
+             t
+             program
+             ~viewpoint
+             ~path:
+               (Option.map target_path ~f:(fun path ->
+                  Module_scope.member_path path module_name.txt))
+             target
+             ~items
+         in
+         let sub = Module_scope.enter target module_name.txt in
+         (* A view has its own types: its signature's. An alias that fails to
+            resolve has nothing to match: its declaration reports why. *)
+         (match Module_scope.resolve_alias target module_name.txt with
+          | Ok (Some aliased)
+            when (not (Module_scope.is_view target module_name.txt))
+                 || Module_scope.checked_as_target
+                      target
+                      module_name.txt
+                      ~viewpoint -> match_ aliased
+          | Ok _ -> match_ sub
+          | Error _ -> ()))
     | Module_type (mty_name, mty) ->
       (match Seen.module_type view mty_name.txt with
-       | None -> missing ~kind:"module type" mty_name
-       | Some (_, defined, defined_at) ->
-         let print (mty : Syntax.Module_type.t) =
-           Stag_syntax.Printer.toplevel
-             { item with
-               txt = Module_type (mty_name, modalities_spelled_out mty)
-             }
-         in
-         if not (String.equal (print mty) (print defined))
+       | None -> missing ~namespace:Module_type ~kind:"module type" mty_name
+       | Some (impl_module, (defined, complete), defined_at) ->
+         (* One left incomplete by errors is reported by them. *)
+         if complete
+            && (not
+                  (Module_scope.dropped_within
+                     target
+                     (Module_scope.path target @ [ mty_name.txt ])))
+            && not
+                 (equivalent_module_types
+                    t
+                    program
+                    ~sig_module:target
+                    ~impl_module
+                    ~viewpoint
+                    ~rank:(rank ())
+                    mty
+                    defined)
          then
            mismatch
              ~loc:item.loc
              (Signature_module_type_mismatch { name = mty_name.txt; defined_at }))
     | Module_alias (alias_name, { txt = expected; _ }) ->
+      let mismatch ~loc kind =
+        Program_env.report
+          program
+          (Module_scope.within viewpoint (Typecheck_error.create ~loc kind))
+      in
       let expected =
         match expected with
         | Resolved name -> name
@@ -4874,7 +5086,11 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
     | Module_alias (name, mty, _) | Module_apply { name; mty; _ } ->
       (match Module_scope.resolve_alias module_ name.txt with
        | Error error -> Program_env.report program error
-       | Ok _ -> ());
+       | Ok None -> ()
+       | Ok (Some target) ->
+         Program_env.use_seals
+           program
+           (Module (String.concat ~sep:"." (Module_scope.path target))));
       if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
       Queue.enqueue views (module_, name.txt)
     | Functor { name; result = Some _; _ } ->
@@ -4891,13 +5107,21 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
 
 (* Matches the seals and checks the exception views [pending] holds, returning
    the expect tests and benches to check after. *)
-let check_pending t (program : Program_env.t) module_ (pending : Pending.t) =
+let check_pending
+  ?(within_seal = fun _ ~f -> f ())
+  t
+  (program : Program_env.t)
+  module_
+  (pending : Pending.t)
+  =
   Module_scope.check_applications
     module_
     ~f:(fun ~viewpoint ~path ~loc ~param ~functor_ arg ~items ->
       check_argument t program ~viewpoint ~path ~loc ~param ~functor_ arg ~items);
   Queue.iter pending.seals ~f:(fun (module_, name) ->
-    match_seal t program module_ ~name);
+    within_seal
+      (Seal_check.Module (Module_scope.canonical_name module_ name))
+      ~f:(fun () -> match_seal t program module_ ~name));
   Exception_views.check program (Queue.to_list pending.views);
   Queue.to_list pending.deferred
 ;;
@@ -4982,7 +5206,7 @@ let invalid_prelude error =
 
 (* The prelude, outside the program's root module, sees the builtin types as the
    program does. *)
-let add_prelude (program : Program_env.t) toplevels ~warnings =
+let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
   let builtins =
     Module_scope.create_root
       ~types:(Set.to_list Type_env.builtin_names)
@@ -4998,7 +5222,7 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
       ~path:[ Prelude_path.root ]
       ~warnings
       ~types:[]
-      ~declare:(declare program ~in_prelude:true)
+      ~declare:(declare ?seal ?alias program ~in_prelude:true)
       ~force:Prelude_units.no_splices
       ~report:(Program_env.report program)
       ()
@@ -5012,23 +5236,26 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
 let module_type_item scope ~(loc : Loc.t) ~name (mty : Syntax.Module_type.t)
   : Signature.Item.t
   =
-  let rec printable (mty : Syntax.Module_type.t) : Syntax.Module_type.t =
+  let rec printable ~self (mty : Syntax.Module_type.t) : Syntax.Module_type.t =
     match mty.txt with
     | Sig items ->
-      { mty with txt = Sig (Module_scope.printable_items scope items) }
-    | Functor ((name, param), result) ->
-      { mty with txt = Functor ((name, printable param), printable result) }
+      { mty with txt = Sig (Module_scope.printable_items scope ~self items) }
+    | Functor ((param_name, param), result) ->
+      { mty with
+        txt =
+          Functor
+            ( (param_name, printable ~self:(self @ [ param_name.txt ]) param)
+            , printable ~self result )
+      }
     | Path _ | With _ -> mty
   in
+  let self = Module_scope.path scope @ [ name ] in
   let printed =
     Stag_syntax.Printer.toplevel
       { txt =
           Module_type
             ( { txt = name; loc }
-            , printable
-                (Module_scope.params_written
-                   mty
-                   ~self:(Module_scope.path scope @ [ name ])) )
+            , printable ~self (Module_scope.params_written mty ~self) )
       ; loc
       }
   in
@@ -5219,7 +5446,7 @@ let rec sealed_signature
       | Module_alias (name, { txt = Resolved target; _ }) ->
         Some (Module_alias { name = name.txt; target })
       | Module_type (name, mty) ->
-        Some (module_type_item outside ~loc:name.loc ~name:name.txt mty)
+        Some (module_type_item sealed ~loc:name.loc ~name:name.txt mty)
       | Module (name, ({ txt = Functor _; _ } as mty))
         when Option.is_some (Module_scope.functor_params sealed name.txt) ->
         Some
@@ -5256,10 +5483,11 @@ and signature t (program_env : Program_env.t) module_ ~complete =
              ~loc:name.loc
              ~name:name.txt
              (Module_scope.elaborate_signature
-                (Module_scope.without module_ Module_type name.txt)
+                (Module_scope.module_type_scope module_ name.txt)
                 mty
                 ~self:(Module_scope.path module_ @ [ name.txt ])
-                ~report:ignore))
+                ~report:ignore)
+               .mty)
       | Functor { name = { txt = name; loc = _ }; _ } ->
         Some (functor_signature t program_env module_ name ~complete)
       | Module_apply { name = { txt = name; loc = _ }; mty = None; args; _ }
@@ -5514,8 +5742,15 @@ let rec check_unit
     ~own:name
     ~check:check_unit
     ();
+  let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   List.iter items ~f:(fun (module_, toplevel) ->
-    declare program_env ~in_prelude:true module_ toplevel ~generated_by:None);
+    declare
+      program_env
+      ~in_prelude:true
+      module_
+      toplevel
+      ~generated_by:None
+      ~seal:(fun check ~match_:_ ~check:run -> within_seal check ~f:run));
   let pending = Pending.create () in
   List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
     let check () =
@@ -5533,9 +5768,18 @@ let rec check_unit
         program_env.imports
         (Decl (Module_scope.canonical_name module_ name.txt))
         ~f:check
+    | Module_alias (name, _, _) ->
+      within_seal
+        (Module (Module_scope.canonical_name module_ name.txt))
+        ~f:check
     | _ -> check ());
   let (_ : _ list) =
-    check_pending fresh program_env (Prelude_units.scope units) pending
+    check_pending
+      ~within_seal
+      fresh
+      program_env
+      (Prelude_units.scope units)
+      pending
   in
   program_env, fresh
 ;;
@@ -5575,9 +5819,14 @@ let sorted_errors errors ~root =
        |> Hash_set.Ok_or_duplicate.is_ok)
 ;;
 
-let prelude_and_root t program_env =
+let prelude_and_root ?seal ?alias t program_env =
   let prelude =
-    add_prelude program_env (force t.prelude) ~warnings:Warning.Settings.off
+    add_prelude
+      ?seal
+      ?alias
+      program_env
+      (force t.prelude)
+      ~warnings:Warning.Settings.off
   in
   prelude, root t.fresh program_env ~enclosing:prelude ~warnings:t.warnings
 ;;
@@ -5623,6 +5872,7 @@ let check_module t (program_env : Program_env.t) module_
         Either.Second bench)
   in
   let expect_tests, benches = List.partition_map checked ~f:Fn.id in
+  Deferred_seals.run_used program_env.deferred_seals;
   let program =
     { Typed.Program.sccs = Queue.to_list program_env.sccs |> List.map ~f:fst
     ; items = items program_env module_
@@ -5702,7 +5952,23 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
   in
   let root, check_ids =
     if !single_env
-    then snd (prelude_and_root t program_env), ignore
+    then (
+      Type_env.set_found program_env.type_env (fun name ->
+        Deferred_seals.use
+          program_env.deferred_seals
+          (Seal_check.enclosing (Type_env.owner_decl program_env.type_env name)));
+      ( snd
+          (prelude_and_root
+             t
+             program_env
+             ~seal:(fun seal ~match_ ~check ->
+               Deferred_seals.add program_env.deferred_seals seal (fun () ->
+                 check ();
+                 Option.iter match_ ~f:(fun (module_, name) ->
+                   match_seal fresh program_env module_ ~name)))
+             ~alias:(fun alias ~check ->
+               Deferred_seals.add program_env.deferred_seals alias check))
+      , ignore ))
     else (
       let units =
         Prelude_units.find

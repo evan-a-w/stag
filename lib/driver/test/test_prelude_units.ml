@@ -129,6 +129,95 @@ end
 let read (c : Core.Sealed.C.t) = Core.Sealed.C.get c
 |}
     )
+  ; ( "probe_badsig"
+    , {|
+module B : sig val x : nonexistent  val y : int end = struct let x = 1 let y = 2 end
+module B2 : Nope = struct let z = 1 end
+let w = 3
+let v = B.y
+let u = B.x
+|}
+    )
+  ; ( "probe_s"
+    , {|
+module S : sig type t val make : int -> t end = struct
+  type t = int
+  let make n = n
+  let hidden = 1
+end
+let bad : int = S.make 1
+|}
+    )
+  ; ( "probe_mty"
+    , {|
+module type Bad = sig val x : nonexistent3 end
+module O = struct let y = 1 let q = 2 end
+module J : sig val y : int val q : nonexistent4 end = O
+let k = 1
+|}
+    )
+  ; ( "r_hide2"
+    , {|
+module type T = sig val u : nope_l end
+module T = struct let v = 1 end
+module type U = sig val u : nope_m end
+module U : sig val w : nope_n end = struct let w = 1 end
+|}
+    )
+  ; ( "r_fwd"
+    , {|
+module type F = G
+module type G = sig val x : int end
+module W : F = struct let x = 1 end
+|}
+    )
+  ; ( "r_cyc"
+    , {|
+module type C = D
+module type D = C
+module Z : C = struct let x = 1 end
+|}
+    )
+  ; ( "r_cyc2"
+    , {|
+module A = struct module type S = B.T end
+module B = struct module type T = A.S end
+module X : A.S = struct let x = 1 end
+|}
+    )
+  ; ( "r_drop"
+    , {|
+module Outer : sig module Inner2 : sig val bad : int end end = struct
+  module Inner2 : sig val bad : nope_q end = struct let bad = 1 end
+end
+|}
+    )
+  ; ( "r_x"
+    , {|
+module S3 : sig end = struct module Hid = struct let h = 1 end end
+|} )
+  ; "r_hid", {|
+module M = Core.R_x.S3.Hid
+let k = 1
+let j = M.h
+|}
+  ; ( "q_al"
+    , {|
+module type T = sig type t = M.t end
+module M = Nope
+module X : T = struct type t = int end
+module Y : sig type u = M.t end = struct type u = int end
+let ok = 1
+|}
+    )
+  ; ( "probe_sigty"
+    , {|
+module T : sig type t val mk : nonexistent2 -> t end = struct
+  type t = int
+  let mk (n : int) = n
+end
+|}
+    )
   ]
 ;;
 
@@ -470,7 +559,6 @@ let%expect_test "seals, module types and views in the prelude" =
     This expression has type Core.Sealed.C.t but an expression was expected of type Core.Viewer.V.I.t
     This expression has type int but an expression was expected of type Core.Sealed.C.t
     The value x has type string, which is not as general as the type int of the signature
-    ("With the prelude checked with the program" "val leak : int\n")
     val f : Core.Sealed.C.t -> 'a
     |}]
 ;;
@@ -488,8 +576,237 @@ let same (b : B.t) : Core.Functors.Int_box.t = b |};
     {|
     val b : Core.Functors.Box(prelude.Core.Functors.Int_ord).t
     val n : int
-    module B = .prelude.Core.Functors.Box(.prelude.Core.Functors.Int_ord)
+    module B = Core.Functors.Box(prelude.Core.Functors.Int_ord)
     val same : Core.Functors.Box(prelude.Core.Functors.Int_ord).t -> Core.Functors.Box(prelude.Core.Functors.Int_ord).t
     This expression has type int but an expression was expected of type Core.Functors.Box(prelude.Core.Functors.Int_ord).t
+    |}]
+;;
+
+let%expect_test "errors of a seal in the prelude, where its module is used" =
+  check {| let a = Core.Probe_badsig.w |};
+  check {| let a = Core.Probe_badsig.B.y |};
+  check {| let a = Core.Probe_badsig.B.x |};
+  check {| let a = Core.Probe_badsig.B2.z |};
+  check {| let a = Core.Probe_badsig.v |};
+  check {| let a = Core.Probe_badsig.u |};
+  check {| let f (x : Core.Probe_sigty.T.t) = x |};
+  [%expect
+    {|
+    val a : int
+    Unbound type nonexistent
+    Unbound type nonexistent
+    Unbound module type Nope
+    Unbound type nonexistent
+    Unbound type nonexistent
+    Unbound type nonexistent2
+    |}]
+;;
+
+let%expect_test "the prelude's names in errors of a seal" =
+  check {| let a = Core.Probe_s.S.hidden |};
+  check {| let a : int = Core.Probe_s.S.make 1 |};
+  check {| let a = Core.Probe_s.bad |};
+  [%expect
+    {|
+    Unbound value Core.Probe_s.S.hidden (the signature of Core.Probe_s.S hides it)
+    This expression has type Core.Probe_s.S.t but an expression was expected of type int
+    This expression has type Core.Probe_s.S.t but an expression was expected of type int
+    |}]
+;;
+
+let%expect_test "errors of a module type in the prelude, where a seal uses it" =
+  check {| let a = Core.Probe_mty.k |};
+  check {| let a = Core.Probe_mty.J.y |};
+  check {| let a = Core.Probe_mty.J.q |};
+  check {| let a = Core.Probe_mty.O.q |};
+  check {| let a = 1 |};
+  [%expect
+    {|
+    val a : int
+    Unbound type nonexistent4
+    Unbound type nonexistent4
+    val a : int
+    val a : int
+    |}]
+;;
+
+let%expect_test "a module type and a module of the same name" =
+  check {| let a = Core.R_hide2.T.v |};
+  check {| module M : Core.R_hide2.T = struct let u = 1 end |};
+  check {| let a = Core.R_hide2.U.w |};
+  check {| module M : Core.R_hide2.U = struct let u = 1 end |};
+  [%expect
+    {|
+    val a : int
+    Unbound type nope_l
+    Unbound type nope_n
+    Unbound type nope_m
+    |}]
+;;
+
+let%expect_test "module types in the prelude see only earlier ones" =
+  check {| let a = Core.R_fwd.W.x |};
+  check
+    {|
+module type F = G
+module type G = sig val x : int end
+module W : F = struct let x = 1 end
+let a = W.x
+|};
+  check {| let a = Core.R_cyc2.X.x |};
+  check
+    {|
+module A = struct module type S = B.T end
+module B = struct module type T = A.S end
+module X : A.S = struct let x = 1 end
+let a = X.x
+|};
+  check {| let a = Core.R_cyc.Z.x |};
+  check
+    {|
+module type C = D
+module type D = C
+module Z : C = struct let x = 1 end
+let a = Z.x
+|};
+  [%expect
+    {|
+    Unbound module type G
+    Unbound module type G
+    Unbound module B
+    Unbound module B
+    Unbound module type D
+    Unbound module type D
+    |}]
+;;
+
+let%expect_test "a signature item that failed to elaborate isn't missing" =
+  check {| let a = Core.R_drop.Outer.Inner2.bad |};
+  check
+    {|
+module Outer : sig
+  module I : sig type t = int exception E of int module type T = sig end end
+  module J : sig val z : int end
+end = struct
+  module I : sig
+    type t = nope_r
+    exception E of nope_s
+    module type T = sig val v : nope_t end
+  end = struct
+    type t = int
+    exception E of int
+    module type T = sig end
+  end
+  module J : Nope_mty = struct let z = 1 end
+end
+|};
+  check
+    {|
+module Outer : sig module Inner2 : sig val bad : int end end = struct
+  module Inner2 : sig val bad : nope_q end = struct let bad = 1 end
+end
+|};
+  [%expect
+    {|
+    Unbound type nope_q
+    Unbound type nope_r
+    Unbound type nope_s
+    Unbound type nope_t
+    Unbound module type Nope_mty
+    Unbound type nope_q
+    |}]
+;;
+
+let%expect_test "aliases of the prelude's modules" =
+  check {| module M = Core.List |};
+  check {| let a = Core.R_hid.k |};
+  check {| let a = Core.R_hid.M.h |};
+  check {| let a = Core.R_hid.j |};
+  check {| module M = Core.R_x.S3.Hid |};
+  [%expect
+    {|
+    module M = Core.List
+    val a : int
+    Unbound module Core.R_x.S3.Hid
+    Unbound module Core.R_x.S3.Hid
+    Unbound module Core.R_x.S3.Hid
+    |}]
+;;
+
+let%expect_test "an alias that fails to resolve, used through types and seals" =
+  check {| let v = Core.Q_al.ok |};
+  check {| let v : Core.Q_al.M.t = 1 |};
+  check {| type a = Core.Q_al.M.t |};
+  check {| module K = Core.Q_al.Y |};
+  check {| let v : Core.Q_al.Y.u = "s" |};
+  check {| type a = Core.Q_al.X.t let v : a = 1 |};
+  check {| type a = Core.Q_al.Y.u |};
+  check {| let v (x : Core.Q_al.Y.u) = x |};
+  check {| module K : sig end = Core.Q_al.Y |};
+  check
+    {|
+module type T = sig type t = M.t end
+module M = Nope
+module X : T = struct type t = int end
+|};
+  check
+    {|
+module type T = sig type t = M.t end
+module M = Nope
+module X : T = struct type t = int end
+module Y : sig type u = M.t end = struct type u = int end
+|};
+  check
+    {|
+module M = Nope
+module Y : sig type u = M.t end = struct type u = int end
+let v : Y.u = "s"
+|};
+  check
+    {|
+module O : sig module M : sig val y : int end end = struct module M = Nope end
+|};
+  [%expect
+    {|
+    val v : int
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module M
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module M
+    Unbound module Nope
+    Unbound module M
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module Nope
+    |}]
+;;
+
+let%expect_test "printed module types see only earlier ones" =
+  check
+    {|
+module type S = sig val x : int end
+module M = struct
+  module type X = sig include S end
+  module type S = sig val y : int end
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      val x : int
+    end
+    module M : sig
+      module type X = sig
+        val x : int
+      end
+      module type S = sig
+        val y : int
+      end
+    end
     |}]
 ;;

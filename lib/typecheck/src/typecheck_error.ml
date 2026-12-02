@@ -284,6 +284,7 @@ module Kind = struct
     | Hidden_by_signature of
         { error : t
         ; module_ : string
+        ; erroneous : bool [@sexp.bool]
         }
     | Shadowed_prelude_module of
         { error : t
@@ -296,6 +297,7 @@ module Kind = struct
         ; error : t
         }
     | Already_reported
+    | Alias_unresolvable of string
     | Internal_error of Error.t
   [@@deriving sexp_of]
 
@@ -393,8 +395,24 @@ let already_reported = create ~loc:Loc.none Already_reported
 
 let is_already_reported t =
   match t.kind with
-  | Already_reported -> true
+  | Already_reported | Alias_unresolvable _ -> true
   | _ -> false
+;;
+
+let hidden_by_signature t =
+  let rec of_kind : Kind.t -> _ = function
+    | Hidden_by_signature { module_; erroneous; error = _ } ->
+      Some (module_, erroneous)
+    | In_syntax_splice { error; _ }
+    | In_type_splice { error; _ }
+    | Via_quote { error; _ }
+    | Generated_after_include { error; _ }
+    | Maybe_generated_by_running_include { error; _ }
+    | Shadowed_prelude_module { error; _ }
+    | In_generated_declaration { error; _ } -> of_kind error
+    | _ -> None
+  in
+  of_kind t.kind
 ;;
 
 let runtime_message error =
@@ -571,7 +589,7 @@ let unification_message (error : Unification_error.t) ~show_type =
   message ^ Type.Printer.where printer
 ;;
 
-let rec kind_message (kind : Kind.t) ~show_type =
+let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   let decl_path : Syntax.Decl_path.t -> string = function
     | (Path _ | Root _) as path -> Syntax.Decl_path.to_string path
     | Resolved name -> show_type name
@@ -745,7 +763,7 @@ let rec kind_message (kind : Kind.t) ~show_type =
       "The module %s does not match its declaration in the signature: it must \
        be an alias of %s"
       name
-      expected
+      (show_module expected)
   | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
   | Functor_as_module name ->
     sprintf "%s is a functor: apply it, as in %s(M)" name name
@@ -773,7 +791,7 @@ let rec kind_message (kind : Kind.t) ~show_type =
       "The argument for the parameter %s of %s does not match its signature: %s"
       param
       functor_
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
   | Functor_signature_param_mismatch { name; param; impl_param; error } ->
     sprintf
       "The functor %s does not match its declaration in the signature: its \
@@ -784,13 +802,13 @@ let rec kind_message (kind : Kind.t) ~show_type =
       param
       param
       impl_param
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
   | Functor_signature_result_mismatch { name; error } ->
     sprintf
       "The functor %s does not match its declaration in the signature: its \
        result does not match the signature's: %s"
       name
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
   | Functor_signature_mismatch { name; reason } ->
     sprintf
       "The functor %s does not match its declaration in the signature: %s"
@@ -954,7 +972,7 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | In_syntax_splice { generated = _; error } ->
     sprintf
       "In the expression this splice gave: %s"
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
   | Declaration_splice_failed error ->
     sprintf
       "This declaration splice failed at compile time: %s"
@@ -1060,12 +1078,12 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | In_type_splice { generated = _; error } ->
     sprintf
       "In the type this type splice gave: %s"
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
   | Via_quote { toplevel; quote = _; error } ->
     sprintf
       "In this instance of %s, a use in its quote is wrong: %s"
       toplevel
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
   | Type_splice_cycle ->
     "This type splice's expression depends on the splice itself (eg. it uses \
      the declaration the splice is in), so it can't be evaluated"
@@ -1109,24 +1127,25 @@ let rec kind_message (kind : Kind.t) ~show_type =
       (Loc.to_string splice)
   | Generated_after_include { error; _ }
   | Maybe_generated_by_running_include { error; _ } ->
-    kind_message error ~show_type
-  | Hidden_by_signature { error; module_ } ->
+    kind_message error ~show_type ~show_module
+  | Hidden_by_signature { error; module_; erroneous } ->
     sprintf
-      "%s (the signature of %s hides it)"
-      (kind_message error ~show_type)
-      module_
+      "%s (the signature of %s %s)"
+      (kind_message error ~show_type ~show_module)
+      (show_type module_)
+      (if erroneous then "declares it erroneously" else "hides it")
   | Shadowed_prelude_module { error; module_; shadowed_by = _ } ->
     sprintf
       "%s (the prelude's module %s is shadowed by the program's %s)"
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
       module_
       module_
   | In_generated_declaration { declaration; generated = _; error } ->
     sprintf
       "In the declaration `%s` generated by this splice: %s"
       declaration
-      (kind_message error ~show_type)
-  | Already_reported -> "An error reported already"
+      (kind_message error ~show_type ~show_module)
+  | Already_reported | Alias_unresolvable _ -> "An error reported already"
   | Internal_error error ->
     sprintf "Internal error in the checker: %s" (Error.to_string_hum error)
 ;;
@@ -1140,11 +1159,18 @@ let message { kind; loc = _; in_scope } =
         [%message
           "Typecheck_error.message: not within a module" (kind : Kind.t)]
   in
-  kind_message kind ~show_type:(fun name ->
+  let show ~shadowed name =
     Prelude_path.to_string_hum
       name
-      ~shadowed:(In_scope.shadows in_scope)
-      ~root_modules:in_scope.root_modules)
+      ~shadowed
+      ~root_modules:in_scope.root_modules
+  in
+  kind_message
+    kind
+    ~show_type:(show ~shadowed:(In_scope.shadows in_scope))
+    ~show_module:
+      (show ~shadowed:(fun relative ->
+         In_scope.shadows in_scope (relative ^ "._")))
 ;;
 
 let lift ~loc result = Result.map_error result ~f:(unification_error ~loc)

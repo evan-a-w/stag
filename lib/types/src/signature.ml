@@ -309,6 +309,13 @@ module Scope = struct
     | Some relative -> prelude_name enclosing relative
     | None -> program_name enclosing canonical_name
   ;;
+
+  let relative_module_name ~of_prelude enclosing target =
+    match Prelude_path.relative target with
+    | Some relative when of_prelude -> module_name enclosing relative
+    | Some relative -> prelude_name enclosing relative
+    | None -> module_name enclosing target
+  ;;
 end
 
 let value_modality
@@ -419,7 +426,11 @@ let rec lines
     line ~declaration:true (fun printer ->
       "exception " ^ constructor_args printer name args ~modalities ~params:[])
   | Module_alias { name; target } ->
-    [ sprintf "module %s = %s" name (Scope.module_name enclosing target) ]
+    [ sprintf
+        "module %s = %s"
+        name
+        (Scope.relative_module_name ~of_prelude enclosing target)
+    ]
   | Module_type { name = _; lines } -> lines
   | Functor { name; implementation; params; items } ->
     let path =
