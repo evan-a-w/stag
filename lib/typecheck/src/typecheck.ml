@@ -3893,22 +3893,54 @@ let matches_type_decl
       && modes_general ())
 ;;
 
-(* The curries of the arrows of a value's type and of their results, as of a
-   curried function's partial applications: a signature may bound them more than
-   its implementation does (its own uses may need them unbounded), so they are
-   related, [got]'s taking [expected]'s, rather than unified. Elsewhere, as in
-   arguments, they are unified. [Error] if [got] bounds one [expected] leaves
-   unbounded: it returns a function value where [expected] has a curried
-   function. *)
-let rec relate_curries ~(got : Type.ty) ~(expected : Type.ty) =
+(* Whether [expected], a signature's type, bounds a curry on the result spine
+   that [got], its implementation's, leaves unbounded: as of a curried
+   function's partial applications, which a signature may bound more than its
+   implementation does (its own uses may need them unbounded). [got] bounding
+   one [expected] leaves unbounded returns a function value where [expected] has
+   a curried function. *)
+let rec curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
   match Type.canonical_ty got, Type.canonical_ty expected with
-  | TArrow (arg, got_res, got_modes), TArrow (_, res, modes) ->
-    (match Arrow_modes.sub_side modes.curry got_modes.curry with
-     | Error (_ : Mode.Error.t) -> Error ()
-     | Ok () ->
-       let%map.Result res = relate_curries ~got:got_res ~expected:res in
-       Type.TArrow (arg, res, { got_modes with curry = modes.curry }))
-  | _ -> Ok got
+  | TArrow (_, got_res, got_modes), TArrow (_, res, modes) ->
+    Result.is_ok (Arrow_modes.sub_curry modes.curry got_modes.curry)
+    && curries_relate ~got:got_res ~expected:res
+  | _ -> true
+;;
+
+(* A value of type [got] used at [expected], a signature's type: by variance,
+   its arguments taking at least what [expected]'s do and its results giving at
+   most what they give, as OCaml's signature matching. On the arrows of the
+   result spine, the axes their sides' types cross are ignored, and the curries
+   are left to [curries_relate]. With [exact] (a [val mut], whose values flow
+   both ways), the two are unified. *)
+let sub_value t scope ~exact ~(got : Type.ty) ~(expected : Type.ty) =
+  let rec spine ~(lower : Type.ty) ~(upper : Type.ty) =
+    match Type.canonical_ty lower, Type.canonical_ty upper with
+    | TArrow (larg, lres, lmodes), TArrow (uarg, ures, umodes) ->
+      let modes result =
+        Result.map_error result ~f:(fun (_ : Mode.Error.t) -> ())
+      in
+      let crossing = Scope.mode_crossing scope in
+      let%bind.Result () =
+        Unify.sub_ty t ~lower:uarg ~upper:larg
+        |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
+      in
+      let%bind.Result () = spine ~lower:lres ~upper:ures in
+      let%bind.Result () =
+        modes
+          (Arrow_modes.sub_side ~crossing:(crossing uarg) umodes.arg lmodes.arg)
+      in
+      modes
+        (Arrow_modes.sub_side ~crossing:(crossing ures) lmodes.res umodes.res)
+    | _ ->
+      Unify.sub_ty t ~lower ~upper
+      |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
+  in
+  if exact
+  then
+    Unify.unify_ty t ~ty1:got ~ty2:expected
+    |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
+  else spine ~lower:got ~upper:expected
 ;;
 
 (* The value of canonical name [canonical] as [viewpoint] sees it, checked
@@ -4019,15 +4051,15 @@ let match_value
   match elaborate ~rank:scope.rank with
   | Error _ -> ()
   | Ok (expected, _) ->
-    (match relate_curries ~got ~expected with
-     | Error () ->
+    (match curries_relate ~got ~expected || sig_val.mut_ with
+     | false ->
        Program_env.report
          program
          (Typecheck_error.create
             ~loc
             (Signature_value_returns_function
                { name; got = got_moded; defined_at }))
-     | Ok got ->
+     | true ->
        let expected_printed ~print =
          match elaborate ~rank:1 with
          | Ok (printed, _) ->
@@ -4063,7 +4095,7 @@ let match_value
          | In_progress _ | Unchecked -> false
        in
        let types_general =
-         Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
+         Result.is_ok (sub_value t scope ~exact:sig_val.mut_ ~got ~expected)
          && still_general (List.map vars ~f:(fun var -> Type.TVar var))
          && not (weak_left ())
        in

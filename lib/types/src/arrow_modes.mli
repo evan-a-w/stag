@@ -72,5 +72,16 @@ val same : t -> t -> bool
     [upper]'s. [curry] is equated. *)
 val sub : lower:t -> upper:t -> (unit, Mode.Error.t) Result.t
 
-(** [lower <= upper], on every axis. *)
-val sub_side : Side.t -> Side.t -> (unit, Mode.Error.t) Result.t
+(** [lower <= upper], on every axis but those other than stage that values of
+    [crossing] (by default none) always cross. On stage, crossing is to
+    [portable]. [While_pointer_free] is taken as [Never]: a type not known yet
+    may get pointers. *)
+val sub_side
+  :  ?crossing:Mode.Crossing.t
+  -> Side.t
+  -> Side.t
+  -> (unit, Mode.Error.t) Result.t
+
+(** [lower <= upper] of two [curry]s, on locality, the only axis a [curry] says
+    anything on. *)
+val sub_curry : Side.t -> Side.t -> (unit, Mode.Error.t) Result.t
