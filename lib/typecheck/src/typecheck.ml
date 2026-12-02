@@ -4022,6 +4022,8 @@ let check_module t (program_env : Program_env.t) module_
   | errors -> Error { Failed.errors; partial = checked }
 ;;
 
+let single_env = ref false
+
 let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
   Timings.record Typecheck
   @@ fun () ->
@@ -4035,29 +4037,33 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
       ~record_references:t.record_references
       interpreter
   in
-  let units =
-    Prelude_units.find
-      (force t.prelude)
-      ~const_toplevels:t.const_toplevels
-      ~interpreter
-  in
-  Prelude_units.prepare
-    units
-    program_env
-    ~session:(Prelude_units.Session.create ())
-    ~check:check_unit
-    ();
-  let root =
-    root
-      fresh
-      program_env
-      ~enclosing:(Prelude_units.scope units)
-      ~warnings:t.warnings
+  let root, check_ids =
+    if !single_env
+    then snd (prelude_and_root t program_env), ignore
+    else (
+      let units =
+        Prelude_units.find
+          (force t.prelude)
+          ~const_toplevels:t.const_toplevels
+          ~interpreter
+      in
+      Prelude_units.prepare
+        units
+        program_env
+        ~session:(Prelude_units.Session.create ())
+        ~check:check_unit
+        ();
+      ( root
+          fresh
+          program_env
+          ~enclosing:(Prelude_units.scope units)
+          ~warnings:t.warnings
+      , fun () -> Prelude_units.check_program_ids units program_env ~fresh ))
   in
   Timings.record Module_scope (fun () -> Module_scope.add root program);
   Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
   let checked = check_module fresh program_env root in
-  Prelude_units.check_program_ids units program_env ~fresh;
+  check_ids ();
   checked
 ;;
 
@@ -4088,3 +4094,7 @@ let check_prelude
   let prelude = add_prelude program_env (force prelude) ~warnings in
   check_module fresh program_env prelude
 ;;
+
+module Private = struct
+  let set_single_env on = single_env := on
+end

@@ -124,6 +124,28 @@ let%expect_test "shared prelude units give what unshared ones do" =
           ~forward:(same forward : bool)
           ~backward:(same backward : bool)
           ~interleaved:(same interleaved : bool)]);
+  let untyped = List.map programs ~f:(everything ~typed:false) in
+  (* Units number the mode variables of their toplevels' snapshots apart, which
+     changes how errors are wrapped too. *)
+  let without_mode_vars s =
+    String.split s ~on:'('
+    |> List.map ~f:(fun part ->
+      match String.chop_prefix part ~prefix:"var m" with
+      | Some rest -> "var m" ^ String.lstrip rest ~drop:Char.is_digit
+      | None -> part)
+    |> String.concat ~sep:"("
+    |> String.split_on_chars ~on:[ ' '; '\n' ]
+    |> List.filter ~f:(Fn.non String.is_empty)
+    |> String.concat ~sep:" "
+  in
+  Typecheck.Private.set_single_env true;
+  let single = List.map programs ~f:(everything ~typed:false) in
+  Typecheck.Private.set_single_env false;
+  List.iteri programs ~f:(fun i (path, _) ->
+    let untyped = List.nth_exn untyped i
+    and single = List.nth_exn single i in
+    if not (String.equal (without_mode_vars untyped) (without_mode_vars single))
+    then print_s [%message "differs from one environment" path untyped single]);
   List.iter inline ~f:(fun program ->
     print_endline (everything ~typed:false program));
   [%expect

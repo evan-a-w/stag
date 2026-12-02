@@ -87,3 +87,9 @@ val check_prelude : t -> (Checked.t, Failed.t) Result.t
 
 (** The signature of the prelude ([Prelude]), which every program sees. *)
 val prelude_signature : t -> Signature.t
+
+module Private : sig
+  (** Makes [typecheck] check the prelude as [check_prelude] does, with the
+      program, rather than in units ([Prelude_units]): to compare them. *)
+  val set_single_env : bool -> unit
+end
