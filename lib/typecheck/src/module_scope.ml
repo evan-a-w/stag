@@ -906,13 +906,18 @@ let sealed_items (t : t) =
       (* A signature naming its own module's members finds them hidden. *)
       module_.sig_ <- Some [];
       module_.sig_pending <- true;
-      let items =
-        Exn.protect
-          ~f:(fun () -> !elaborate_seal module_ mty scope)
-          ~finally:(fun () -> module_.sig_pending <- false)
-      in
-      module_.sig_ <- Some items;
-      items)
+      (match
+         Exn.protect
+           ~f:(fun () -> !elaborate_seal module_ mty scope)
+           ~finally:(fun () -> module_.sig_pending <- false)
+       with
+       | items ->
+         module_.sig_ <- Some items;
+         items
+       | exception exn ->
+         (* A module type cycle through it: elaborated again where met. *)
+         module_.sig_ <- None;
+         raise exn))
 ;;
 
 (* The items of the signature modules describing [module_] where it is, in the
