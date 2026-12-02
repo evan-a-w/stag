@@ -190,12 +190,12 @@ include .~(Cons (Box.make (
     (Typecheck
      ((In_generated_declaration (declaration "let%bench \"bad\"")
        (generated
-        ((Bench (name (bad @ t.stag:2:0-7:10)) (param ())
-          (body
-           ((App ((Var Int.to_string ()) @ t.stag:2:0-7:10)
-             ((Lit (String a)) @ t.stag:2:0-7:10))
-            @ t.stag:2:0-7:10)))
-         @ t.stag:2:0-7:10))
+        (((Bench (name (bad @ t.stag:2:0-7:10)) (param ())
+           (body
+            ((App ((Var Int.to_string ()) @ t.stag:2:0-7:10)
+              ((Lit (String a)) @ t.stag:2:0-7:10))
+             @ t.stag:2:0-7:10)))
+          @ t.stag:2:0-7:10)))
        (error
         (Unification_error
          (Type_mismatch (TCon int ()) (TCon string ())

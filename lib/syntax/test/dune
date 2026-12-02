@@ -9,4 +9,4 @@
    (glob_files_rec %{project_root}/stdlib/prelude/*.stag)
    (glob_files_rec %{project_root}/stdlib/core/*.stag)
    (glob_files_rec %{project_root}/bench/*.stag)))
- (libraries core stag_common stag_syntax stag_syntax_round_trip))
+ (libraries core stag_common stag_syntax stag_syntax_round_trip stag_types))

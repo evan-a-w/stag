@@ -58,3 +58,11 @@ val generalizes : rank:Type.Rank.t -> Type.ty -> bool
 
 (** The ids of the type variables [generalize] would generalize. *)
 val reachable_ids : rank:Type.Rank.t -> Type.ty list -> Int.Hash_set.t
+
+(** Whether a mode variable of [tys] of rank at least [rank] and a weak one of
+    [weak] (of a lower rank) are constrained one below the other. *)
+val modes_constrained_by_weak
+  :  weak:Type.ty
+  -> rank:Type.Rank.t
+  -> Type.ty list
+  -> bool

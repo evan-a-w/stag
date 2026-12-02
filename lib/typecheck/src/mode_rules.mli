@@ -106,7 +106,8 @@ val evaluate_shaped
 
 (** A fresh mode fixed to the annotation on the axes it names. *)
 val annotated
-  :  Ctx.t
+  :  ?why:(string -> string)
+  -> Ctx.t
   -> Syntax.Mode_expr.t option
   -> var:(string -> loc:Loc.t -> Mode.Var.t)
   -> Mode.Var.t
@@ -114,13 +115,26 @@ val annotated
 (** [e @ annot]: with a mode, [e] is checked at a mode of its own that the
     annotation bounds, if it checks. *)
 val annotated_use
-  :  Ctx.t
+  :  ?why:(string -> string)
+  -> Ctx.t
   -> Expected.t
   -> annot:Syntax.Mode_expr.t option
   -> var:(string -> loc:Loc.t -> Mode.Var.t)
   -> loc:Loc.t
   -> (Expected.t -> (Typed.Expr.t, 'e) Result.t)
   -> (Typed.Expr.t, 'e) Result.t
+
+(** [value] may be stored in a [let mut] whose values are of mode [held] ([ty]
+    crossing as its type does); [why] is given [name]. *)
+val initializes
+  :  ?ty:Type.ty
+  -> ?why:(string -> string)
+  -> Ctx.t
+  -> value:Mode.Var.t
+  -> held:Mode.Var.t
+  -> name:string
+  -> loc:Loc.t
+  -> unit
 
 (** A part of a block being built, held by it through the modality, of [ty] (by
     default its type). *)

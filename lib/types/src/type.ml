@@ -22,6 +22,12 @@ type ('a, 'bound) var =
   ; mutable in_record : bool
   ; mutable watchers : ('a, unification_error) Watcher.t list
   ; mutable frontier : 'a frontier
+  ; mutable abbreviation : abbreviation option
+  }
+
+and abbreviation =
+  { name : string
+  ; args : arg list
   }
 
 (** What is cached of a [Link]'s target: see [Type.frontier]. *)
@@ -133,6 +139,7 @@ module Var = struct
     ; mutable in_record : bool
     ; mutable watchers : ('a, unification_error) Watcher.t list
     ; mutable frontier : 'a frontier
+    ; mutable abbreviation : abbreviation option
     }
 
   let create id state =
@@ -144,7 +151,14 @@ module Var = struct
     ; in_record = false
     ; watchers = []
     ; frontier = Not_computed
+    ; abbreviation = None
     }
+  ;;
+
+  let abbreviation id abbreviation ~target =
+    let var = create id (Link target) in
+    var.abbreviation <- Some abbreviation;
+    var
   ;;
 
   let change ~undo f = Mode.Private.Undo.change ~undo f
@@ -234,7 +248,9 @@ let[@zero_alloc] rec canonical_ty ty =
   match ty with
   | TVar ({ state = Link target; _ } as var) ->
     let canonical = canonical_ty target in
-    if not (phys_equal canonical target) then relink var canonical;
+    (match target with
+     | TVar { abbreviation = Some _; _ } -> ()
+     | _ -> if not (phys_equal canonical target) then relink var canonical);
     canonical
   | TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _ ->
     ty
@@ -911,13 +927,21 @@ let mapper (f : Mapper.t) =
     Work.incr work;
     match ty with
     | TVar ({ state = Link target; _ } as var) ->
-      link
-        tys
-        var
-        ~unchanged:ty
-        ~changes:(fst (Changes.ty changes ty))
-        ~wrap:(fun var -> TVar var)
-        ~map_target:(fun () -> map_ty target)
+      let copy =
+        link
+          tys
+          var
+          ~unchanged:ty
+          ~changes:(fst (Changes.ty changes ty))
+          ~wrap:(fun var -> TVar var)
+          ~map_target:(fun () -> map_ty target)
+      in
+      (match var.abbreviation, copy with
+       | Some { name; args }, TVar ({ abbreviation = None; _ } as var')
+         when not (phys_equal var var') ->
+         var'.abbreviation <- Some { name; args = List.map args ~f:map_arg }
+       | _ -> ());
+      copy
     | TVar var -> if f.keeps var then ty else f.ty var
     | TCon (name, args) ->
       let args' = List.map args ~f:map_arg in
@@ -1123,6 +1147,7 @@ module Sexper = struct
         ]
     | TRecord { id; row = r } -> node t id ~name:"TRecord" r
     | TVariant { id; row = r } -> node t id ~name:"TVariant" r
+    | TVar { state = Link target; abbreviation = Some _; _ } -> ty t target
     | TVar v ->
       let structural target =
         match canonical_ty target with
@@ -1230,7 +1255,16 @@ module Printer = struct
     ; declaration : bool
         (* Whether this prints a declaration, whose mode variables are its
            parameters. *)
+    ; abbreviations : string -> bool
+    ; crosses : ty -> bool
+        (* Whether a type crosses every mode axis: a side of it written without
+           a mode reads back as general as a fresh variable. *)
+    ; mutable weak : bool (* Whether a weak variable is named. *)
+    ; abbreviating : Int.Hash_set.t
+        (* The abbreviations being printed, by id: reached again, they are
+           printed as their expansion. *)
     ; crosses_access : ty -> bool
+    ; curried_moded : bool
     }
 
   let create
@@ -1238,10 +1272,18 @@ module Printer = struct
     ?(modes = false)
     ?(name_mode_args = false)
     ?(declaration = false)
+    ?(abbreviations = fun _ -> false)
+    ?(crosses = fun _ -> false)
+    ?(name_modes = false)
     ?(crosses_access = fun _ -> false)
+    ?(curried_moded = false)
     ()
     =
     { type_name
+    ; abbreviations
+    ; crosses
+    ; abbreviating = Int.Hash_set.create ()
+    ; weak = false
     ; names = Int.Table.create ()
     ; next_index = 0
     ; cycle_names = Int.Table.create ()
@@ -1252,17 +1294,20 @@ module Printer = struct
     ; kept = Int.Hash_set.create ()
     ; elided = Int.Hash_set.create ()
     ; counting = None
-    ; modes = Option.some_if modes (Mode_printing.create ())
+    ; modes =
+        Option.some_if modes (Mode_printing.create ~name_all:name_modes ())
     ; pointer_free = Queue.create ()
     ; layout_names = Int.Table.create ()
     ; mode_names = Int.Table.create ()
     ; name_mode_args
     ; declaration
     ; crosses_access
+    ; curried_moded
     }
   ;;
 
-  let name index ~weak =
+  let name t index ~weak =
+    if weak then t.weak <- true;
     let letter = Char.of_int_exn (Char.to_int 'a' + (index % 26)) in
     let suffix = if index >= 26 then Int.to_string (index / 26) else "" in
     sprintf "'%s%c%s" (if weak then "_" else "") letter suffix
@@ -1284,13 +1329,13 @@ module Printer = struct
       | Generic -> false
       | Link _ -> assert false
     in
-    name index ~weak
+    name t index ~weak
   ;;
 
   (* Weak if it has a weak variable. *)
   let cycle_name t id node =
     Hashtbl.find_or_add t.cycle_names id ~default:(fun () ->
-      name (next_index t) ~weak:(has_unbound_var node))
+      name t (next_index t) ~weak:(has_unbound_var node))
   ;;
 
   let bounded_var_name t (var : _ Var.t) ~prefix ~bounds =
@@ -1441,6 +1486,31 @@ module Printer = struct
                 ~f:(fun (d : Mode.Const.t) -> d.access)))
   ;;
 
+  (* Of a curried arrow's result written with a mode, whose unwritten axes read
+     back as [curried]'s: an axis is written unless it is the default and so is
+     [curried]'s. Access is left out of one of a type crossing it. *)
+  let side_atoms
+    ?(access = true)
+    (const : Mode.Const.t)
+    ~(curried : Mode.Const.t)
+    =
+    let atom (type a) (axis : a Mode.Axis.t) =
+      let module C = (val Mode.Axis.chain axis) in
+      let default = Mode.Const.get Arrow_modes.default_const axis in
+      axis_atom
+        axis
+        (Mode.Const.get const axis)
+        ~default:
+          (Option.some_if
+             (C.equal default (Mode.Const.get curried axis))
+             default)
+    in
+    atom Locality
+    @ atom Stage
+    @ atom Provenance
+    @ if access then atom Access else []
+  ;;
+
   let locality_atom locality =
     Sexp.to_string (Mode.Locality.sexp_of_t locality) |> String.lowercase
   ;;
@@ -1461,10 +1531,25 @@ module Printer = struct
     else []
   ;;
 
-  let lower_atoms var =
-    match var_at_atoms var (Mode.Var.lower var).locality with
-    | [] -> None
-    | atoms -> Some (String.concat ~sep:" " atoms)
+  (* Without a modes printer, what a variable reads back as: on each axis, as
+     [var_at_atoms] shows it, within its bounds. *)
+  let shown var : Mode.Const.t =
+    let lower = Mode.Var.lower var in
+    let upper = Mode.Var.upper var in
+    let pick (type a) (axis : a Mode.Axis.t) ~default =
+      let module C = (val Mode.Axis.chain axis) in
+      let lower = Mode.Const.get lower axis in
+      let upper = Mode.Const.get upper axis in
+      C.meet (C.join (default lower) lower) upper
+    in
+    { locality = pick Locality ~default:Fn.id
+    ; stage = pick Stage ~default:(fun _ -> Arrow_modes.default_const.stage)
+    ; provenance =
+        pick Provenance ~default:(function
+          | External -> External
+          | Static | Gc -> Arrow_modes.default_const.provenance)
+    ; access = pick Access ~default:Fn.id
+    }
   ;;
 
   (* A side's variable printed as the constant it is fixed to, as [Fixed]. *)
@@ -1488,18 +1573,28 @@ module Printer = struct
                   Mode.Locality.of_index_exn (point (T Locality)))
            ; access = Mode.Access.of_index_exn (point (T Access))
            })
+    | Some var, None, _ when not t.declaration ->
+      (match side with
+       | Var _ -> Fixed (shown var)
+       | Fixed _ | Var_at _ -> side)
     | (Some _ | None), _, _ -> side
   ;;
 
-  let is_default_side t side =
+  (* Functions cross access, whatever [crosses_access] knows. *)
+  let crosses_access t ty =
+    t.crosses_access ty
+    ||
+    match canonical_ty ty with
+    | TArrow _ -> true
+    | _ -> false
+  ;;
+
+  let is_default_side ?(curried = Arrow_modes.default_const) t side ~ty =
     match effective t side with
     | Fixed const ->
       List.is_empty
-        (const_atoms const ~default:(Some Arrow_modes.default_const))
-    | Var var ->
-      (match t.modes with
-       | None -> (not t.declaration) && Option.is_none (lower_atoms var)
-       | Some _ -> false)
+        (side_atoms ~access:(not (crosses_access t ty)) const ~curried)
+    | Var _ -> false
     | Var_at { var; locality } ->
       (match t.modes with
        | None ->
@@ -1512,18 +1607,15 @@ module Printer = struct
       sprintf "'m%d" (Hashtbl.length t.mode_names))
   ;;
 
-  let mode_side t side ~ty ~position =
+  let mode_side ?(curried = Arrow_modes.default_const) t side ~ty ~position =
     match effective t side with
     | Fixed const ->
-      (match const_atoms const ~default:(Some Arrow_modes.default_const) with
+      (match side_atoms ~access:(not (crosses_access t ty)) const ~curried with
        | [] -> ""
        | atoms -> " @ " ^ String.concat ~sep:" " atoms)
     | Var var ->
       (match t.modes, t.counting with
-       | None, _ when t.declaration -> " @ " ^ mode_var_name t var
-       | None, _ ->
-         Option.value_map (lower_atoms var) ~default:"" ~f:(fun atom ->
-           " @ " ^ atom)
+       | None, _ -> " @ " ^ mode_var_name t var
        | Some modes, Some _ ->
          Mode_printing.count
            modes
@@ -1536,6 +1628,7 @@ module Printer = struct
          " @ _"
        | Some modes, None ->
          (match Mode_printing.side modes var with
+          | `Name "_" when t.crosses ty -> ""
           | `Name name -> " @ " ^ name
           | `Atoms _ -> assert false))
     | Var_at { var; locality } ->
@@ -1609,7 +1702,7 @@ module Printer = struct
       then atom External
       else if Mode.Provenance.equal (Mode.Var.upper var).provenance Static
       then atom Static
-      else if t.name_mode_args
+      else if t.name_mode_args || t.declaration
       then Some (mode_var_name t var)
       else None
   ;;
@@ -1632,23 +1725,93 @@ module Printer = struct
 
   (* A declared curried arrow's result defaults to as local as the arguments
      before it, so a less local result says so. *)
-  let curried_global t ~curried (side : Arrow_modes.Side.t) =
-    (not (Mode.Locality.equal curried Global))
+  let curried_global t ~(curried : Mode.Const.t) (side : Arrow_modes.Side.t) =
+    (not (Mode.Locality.equal curried.locality Global))
     && Mode.Locality.equal (side_locality t side) Global
     &&
     match effective t side, t.modes with
     | Var _, Some _ -> false
-    | Var _, None | Fixed _, _ -> true
-    (* Its locality is written, or, a mode parameter's, is [global] anyway. *)
+    | Var _, None -> true
+    (* Its locality is written ([side_atoms]), or, a mode parameter's, is
+       [global] anyway. *)
+    | Fixed _, _ -> false
     | Var_at _, Some _ -> false
     | Var_at _, None -> not t.declaration
   ;;
 
+  (* Whether a curried arrow's result, after arguments joining to [curried], is
+     what it reads back as written without a mode: [curried], and a [curry]
+     unbounded if that is [local], else the default. Then it is printed so, as
+     writing its mode would bound the curry. *)
+  let curried_default
+    t
+    ~(curried : Mode.Const.t)
+    ({ res; curry; _ } : Arrow_modes.t)
+    ~res_ty
+    =
+    let fixed (side : Arrow_modes.Side.t) =
+      match effective t side, t.modes with
+      | Fixed const, _ -> Some const
+      | Var var, None ->
+        let lower = Mode.Var.lower var in
+        Option.some_if (Mode.Const.equal lower (Mode.Var.upper var)) lower
+      | (Var _ | Var_at _), _ -> None
+    in
+    let curry_locality : Mode.Locality.t option =
+      match curry with
+      | Fixed const -> Some const.locality
+      | Var_at { locality; _ } -> Some locality
+      | Var var ->
+        let lower = (Mode.Var.lower var).locality in
+        Option.some_if
+          (Mode.Locality.equal lower (Mode.Var.upper var).locality)
+          lower
+    in
+    (* Without modes, an unpinned curry is shown as any point it may be. *)
+    let curry_within expected =
+      match curry, t.modes with
+      | Var var, None when not t.declaration ->
+        Mode.Locality.compare (Mode.Var.lower var).locality expected <= 0
+        && Mode.Locality.compare expected (Mode.Var.upper var).locality <= 0
+      | _ -> [%equal: Mode.Locality.t option] curry_locality (Some expected)
+    in
+    let expected_curry : Mode.Locality.t =
+      match curried.locality with
+      | Local -> Local
+      | Global | Regional ->
+        (match Arrow_modes.default_curry with
+         | Fixed const -> const.locality
+         | Var _ | Var_at _ -> Regional)
+    in
+    let ignoring_access (const : Mode.Const.t) =
+      if crosses_access t res_ty
+      then { const with access = curried.access }
+      else const
+    in
+    [%equal: Mode.Const.t option]
+      (Option.map (fixed res) ~f:ignoring_access)
+      (Some curried)
+    && curry_within expected_curry
+  ;;
+
+  (* The first [Link] with an abbreviation printed by name, on the way to the
+     canonical type. *)
+  let rec abbreviation t ty =
+    match ty with
+    | TVar ({ state = Link _; abbreviation = Some abbreviation; _ } as var)
+      when t.abbreviations abbreviation.name
+           && not (Hash_set.mem t.abbreviating var.id) ->
+      Some (var, abbreviation)
+    | TVar { state = Link target; _ } -> abbreviation t target
+    | _ -> None
+  ;;
+
   let rec ty_to_string ?curried t ~prec ty =
     let canonical = canonical_ty ty in
-    match canonical, t.recursive with
-    | ty, Some (body, name) when phys_equal ty body -> name
-    | (TRecord { id; _ } | TVariant { id; _ }), _ ->
+    match canonical, t.recursive, abbreviation t ty with
+    | ty, Some (body, name), _ when phys_equal ty body -> name
+    | _, _, Some (var, abbreviation) -> abbreviated t ~prec var abbreviation
+    | (TRecord { id; _ } | TVariant { id; _ }), _, None ->
       render_cycle
         t
         id
@@ -1664,7 +1827,13 @@ module Printer = struct
            ~render:(fun () -> structure ?curried t ~prec canonical)
        | _ -> structure ?curried t ~prec canonical)
 
-  and structure ?(curried = Mode.Locality.Global) t ~prec ty =
+  and abbreviated t ~prec (var : _ Var.t) { name; args } =
+    Hash_set.add t.abbreviating var.id;
+    let printed = structure t ~prec (TCon (name, args)) in
+    Hash_set.remove t.abbreviating var.id;
+    printed
+
+  and structure ?(curried = Arrow_modes.default_const) t ~prec ty =
     let parens_if cond s = if cond then "(" ^ s ^ ")" else s in
     match canonical_ty ty with
     | TCon (name, []) -> t.type_name name
@@ -1714,22 +1883,34 @@ module Printer = struct
         match canonical_ty res with
         | TArrow _ ->
           (* As read back: a named argument adds nothing to the default. *)
-          (match effective t modes.arg, t.modes with
-           | Var _, Some _ -> curried
-           | (Fixed _ | Var _ | Var_at _), _ ->
-             Mode.Locality.join curried (side_locality t modes.arg))
-        | _ -> Global
+          Arrow_modes.join_known
+            curried
+            (effective t modes.arg)
+            ~var:(fun var ->
+              match t.modes with
+              | Some _ -> Mode.Const.min, Mode.Const.max
+              | None ->
+                let lower = Mode.Var.lower var in
+                lower, lower)
+        | _ -> Arrow_modes.default_const
       in
       let global = curried_global t ~curried modes.res in
+      let bare =
+        (not t.curried_moded) && curried_default t ~curried modes ~res_ty:res
+      in
+      let unwritten =
+        (is_default_side ~curried t modes.res ~ty:res && not global) || bare
+      in
       let ty2 =
         ty_to_string
-          t
-          ~curried
-          ~prec:(if is_default_side t modes.res && not global then 0 else 1)
+          t (* A result written with a mode is a function value of its own. *)
+          ~curried:(if unwritten then curried else Arrow_modes.default_const)
+          ~prec:(if unwritten then 0 else 1)
           res
       in
       let res =
-        match mode_side t modes.res ~ty:res ~position:`Res, global with
+        match mode_side ~curried t modes.res ~ty:res ~position:`Res, global with
+        | _ when bare -> ""
         | side, false -> side
         | "", true -> " @ global"
         | side, true when String.is_prefix side ~prefix:" @ '" -> side
@@ -1847,7 +2028,7 @@ module Printer = struct
         id
         ~name:(fun () ->
           Hashtbl.find_or_add t.cycle_names id ~default:(fun () ->
-            ".." ^ name (next_index t) ~weak:false))
+            ".." ^ name t (next_index t) ~weak:false))
         ~render:(fun () -> row_structure t row ~label ~context)
     | _ -> row_structure t row ~label ~context
 
@@ -1965,26 +2146,34 @@ module Printer = struct
       Hashtbl.clear t.introduced;
       let body = canonical_ty ty in
       t.recursive <- Some (body, name);
-      let printed = structure t ~prec:0 body in
+      let printed =
+        match abbreviation t ty with
+        | Some (var, abbreviation) -> abbreviated t ~prec:0 var abbreviation
+        | None -> structure t ~prec:0 body
+      in
       t.recursive <- None;
       printed)
   ;;
 
+  let weak t = t.weak || Option.exists t.modes ~f:Mode_printing.weak
+
   let where t =
+    let pointer_free =
+      List.map (Queue.to_list t.pointer_free) ~f:(fun name ->
+        name ^ " : pointer_free")
+    in
     let modes =
       match t.modes with
-      | None -> []
+      | None -> pointer_free
       | Some modes ->
         (* A guard not of a variable printed is of one not in the type. *)
         let layout_name layout =
           Hashtbl.find_or_add
             t.layout_names
             (Mode.Layout.id layout)
-            ~default:(fun () -> name (next_index t) ~weak:true)
+            ~default:(fun () -> name t (next_index t) ~weak:true)
         in
-        List.map (Queue.to_list t.pointer_free) ~f:(fun name ->
-          name ^ " : pointer_free")
-        @ Mode_printing.constraints modes ~layout_name
+        pointer_free @ Mode_printing.constraints modes ~layout_name
     in
     (match bounds t with
      | [] -> ""

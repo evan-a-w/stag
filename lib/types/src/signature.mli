@@ -7,12 +7,14 @@ open! Import
 module Value : sig
   type t =
     { name : string
+    ; mut_ : bool [@sexp.bool] (** A [let mut], or [val mut]: assignable. *)
     ; scheme : Type.ty
     ; stage : Stag_mode.Stage.t
     (** Its least, so whether it may be used in quotes. *)
     ; provenance : Stag_mode.Provenance.t
     (** The least provenance of what its uses see: of a [let mut], what it
         holds. *)
+    ; access : Stag_mode.Access.t (** Likewise. *)
     }
   [@@deriving sexp_of]
 end
@@ -63,7 +65,18 @@ module Item : sig
     | Exception of Constructor.t
     | Module of
         { name : string
+        ; implementation : string option
+        (** The canonical path of the module whose items these are, if not the
+            module of this name's: of an alias's target. *)
         ; items : t list
+        }
+    | Module_alias of
+        { name : string
+        ; target : string (** Canonical. *)
+        }
+    | Module_type of
+        { name : string
+        ; lines : string list (** Of [module type name = ...], printed. *)
         }
   [@@deriving sexp_of]
 end
@@ -82,10 +95,51 @@ type t = Item.t list [@@deriving sexp_of]
 
     With [~of_prelude], [t] is the prelude's, so its names are named as the
     program's are, relative to its root. With [~modes] and [~crosses_access], as
-    [Type.Printer.create]. *)
+    [Type.Printer.create].
+
+    A type written as an alias [t] declares is printed as it, rather than
+    expanded. *)
 val to_string_hum
   :  ?of_prelude:bool
   -> ?modes:bool
   -> ?crosses_access:(Type.ty -> bool)
   -> t
+  -> string
+
+(** The items of the root module [name] of [t], as [to_string_hum] prints them
+    within it: the interface of a file. [None] if [t] has no module [name].
+    Modes are printed in full, values' modes as [@@] modalities other than the
+    default, so the text reads back as a signature of exactly these items:
+    unconstrained modes of function types' sides of types satisfying [crosses]
+    (crossing every mode axis) are left out. *)
+val interface_to_string_hum
+  :  ?crosses:(Type.ty -> bool)
+  -> ?crosses_access:(Type.ty -> bool)
+  -> t
+  -> name:string
+  -> string option
+
+(** The lines of [interface_to_string_hum], of the items satisfying [only].
+    Types are named by the aliases they were written as, if [t] declares them
+    and they satisfy [abbreviation] (given their canonical names), else
+    expanded. *)
+val interface_lines
+  :  ?only:(Item.t -> bool)
+  -> ?abbreviation:(string -> bool)
+  -> ?crosses:(Type.ty -> bool)
+  -> ?crosses_access:(Type.ty -> bool)
+  -> t
+  -> name:string
+  -> string list option
+
+(** Its namespace and name, as [Stag_syntax.Interface.declared_name]. *)
+val declared_name : Item.t -> Item_namespace.Name.t
+
+(** A value's mode as a signature's [val] reads it: [" @@ "] and the atoms other
+    than the default, [nonportable gc writable] ([static] with [const]), or
+    [""]. *)
+val value_modality
+  :  stage:Stag_mode.Stage.t
+  -> provenance:Stag_mode.Provenance.t
+  -> access:Stag_mode.Access.t
   -> string

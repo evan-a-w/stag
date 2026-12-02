@@ -3,12 +3,14 @@ open! Import
 module Value = struct
   type t =
     { name : string
+    ; mut_ : bool [@sexp.bool]
     ; scheme : Type.ty
     ; stage : Stag_mode.Stage.t
     (** Its least, so whether it may be used in quotes. *)
     ; provenance : Stag_mode.Provenance.t
     (** The least provenance of what its uses see: of a [let mut], what it
         holds. *)
+    ; access : Stag_mode.Access.t (** Likewise. *)
     }
   [@@deriving sexp_of]
 end
@@ -126,16 +128,26 @@ module Item = struct
     | Exception of Constructor.t
     | Module of
         { name : string
+        ; implementation : string option [@sexp.option]
         ; items : t list
+        }
+    | Module_alias of
+        { name : string
+        ; target : string (** Canonical. *)
+        }
+    | Module_type of
+        { name : string
+        ; lines : string list (** Of [module type name = ...], printed. *)
         }
   [@@deriving sexp_of]
 end
 
 module Scope = struct
   type t =
-    { path : string list
+    { path : string list (** Canonical. *)
     ; types : String.Set.t
-    ; modules : String.Set.t
+    ; modules : (string list * Item.t list option) String.Map.t
+    (** To their canonical paths, and their items, unless aliases. *)
     }
 
   let create path (items : Item.t list) =
@@ -143,13 +155,19 @@ module Scope = struct
     ; types =
         List.filter_map items ~f:(function
           | Type { name; _ } -> Some name
-          | Value _ | Exception _ | Module _ -> None)
+          | Value _ | Exception _ | Module _ | Module_alias _ | Module_type _ ->
+            None)
         |> String.Set.of_list
     ; modules =
         List.filter_map items ~f:(function
-          | Module { name; _ } -> Some name
-          | Value _ | Type _ | Exception _ -> None)
-        |> String.Set.of_list
+          | Module { name; implementation = None; items } ->
+            Some (name, (path @ [ name ], Some items))
+          | Module { name; implementation = Some target; items } ->
+            Some (name, (String.split target ~on:'.', Some items))
+          | Module_alias { name; target } ->
+            Some (name, (String.split target ~on:'.', None))
+          | Value _ | Type _ | Exception _ | Module_type _ -> None)
+        |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
     }
   ;;
 
@@ -166,11 +184,9 @@ module Scope = struct
       List.find enclosing ~f:(fun t -> is_target t || Set.mem t.types name)
       |> Option.exists ~f:is_target
     | first :: rest ->
-      List.find enclosing ~f:(fun t -> Set.mem t.modules first)
-      |> Option.exists ~f:(fun t ->
-        [%equal: string list]
-          (t.path @ (first :: List.drop_last_exn rest))
-          target)
+      List.find_map enclosing ~f:(fun t -> Map.find t.modules first)
+      |> Option.exists ~f:(fun (path, _) ->
+        [%equal: string list] (path @ List.drop_last_exn rest) target)
   ;;
 
   (* The program's scopes are within the prelude, never inside its modules, so a
@@ -183,23 +199,75 @@ module Scope = struct
       ~shadowed:(fun relative ->
         Prelude_path.shadowed relative ~has:(fun kind name ->
           List.exists enclosing ~f:(fun t ->
-            Set.mem
-              (match kind with
-               | `Type -> t.types
-               | `Module -> t.modules)
-              name)))
-      ~root_modules:(List.last_exn enclosing).modules
+            match kind with
+            | `Type -> Set.mem t.types name
+            | `Module -> Map.mem t.modules name)))
+      ~root_modules:(Map.key_set (List.last_exn enclosing).modules)
   ;;
 
+  (* Whether [items] (all of an alias's, if [None]) have the type of path
+     [rest]. *)
+  let rec declares (items : Item.t list option) rest =
+    match items, rest with
+    | None, _ -> true
+    | Some _, [] -> false
+    | Some items, [ name ] ->
+      List.exists items ~f:(function
+        | Type decl -> String.equal decl.name name
+        | _ -> false)
+    | Some items, sub :: rest ->
+      List.exists items ~f:(function
+        | Module { name; items = sub_items; _ } when String.equal name sub ->
+          declares (Some sub_items) rest
+        | Module_alias { name; _ } -> String.equal name sub
+        | _ -> false)
+  ;;
+
+  (* The shortest written path naming it: a suffix of its path, or through a
+     module whose path is a prefix of it, eg. an alias. *)
   let program_name enclosing canonical_name =
     let path = String.split canonical_name ~on:'.' in
     let target = List.drop_last_exn path in
+    let through_modules =
+      List.concat_map enclosing ~f:(fun t ->
+        Map.to_alist t.modules
+        |> List.filter_map ~f:(fun (name, (module_path, items)) ->
+          let rest = List.drop path (List.length module_path) in
+          if List.is_prefix target ~prefix:module_path ~equal:String.equal
+             && declares items rest
+          then Some (name :: rest)
+          else None))
+    in
     List.init (List.length path) ~f:(fun dropped ->
       List.drop path (List.length path - 1 - dropped))
+    @ through_modules
+    |> List.stable_sort ~compare:(fun a b ->
+      Int.compare (List.length a) (List.length b))
     |> List.find ~f:(resolves enclosing ~target)
     |> Option.value_map
          ~default:("." ^ canonical_name)
          ~f:(String.concat ~sep:".")
+  ;;
+
+  (* The shortest suffix of the canonical module path [target] naming it from
+     the innermost of [enclosing], else its root path. *)
+  let module_name enclosing target =
+    let path = String.split target ~on:'.' in
+    let names_target written =
+      match written with
+      | [] -> false
+      | first :: rest ->
+        List.find_map enclosing ~f:(fun t ->
+          if Map.mem t.modules first
+          then Some (t, Map.find_exn t.modules first)
+          else None)
+        |> Option.exists ~f:(fun (_, (module_path, _)) ->
+          [%equal: string list] (module_path @ rest) path)
+    in
+    List.init (List.length path) ~f:(fun dropped ->
+      List.drop path (List.length path - 1 - dropped))
+    |> List.find ~f:names_target
+    |> Option.value_map ~default:("." ^ target) ~f:(String.concat ~sep:".")
   ;;
 
   let relative_name ~of_prelude enclosing canonical_name =
@@ -208,24 +276,99 @@ module Scope = struct
     | Some relative -> prelude_name enclosing relative
     | None -> program_name enclosing canonical_name
   ;;
+
+  let relative_module_name ~of_prelude enclosing target =
+    match Prelude_path.relative target with
+    | Some relative when of_prelude -> module_name enclosing relative
+    | Some relative -> prelude_name enclosing relative
+    | None -> module_name enclosing target
+  ;;
 end
 
-let rec lines ~of_prelude ~modes ~crosses_access enclosing : Item.t -> _ =
+let value_modality
+  ~(stage : Stag_mode.Stage.t)
+  ~(provenance : Stag_mode.Provenance.t)
+  ~(access : Stag_mode.Access.t)
+  =
+  let stage_atom =
+    match stage with
+    | Const -> [ "const" ]
+    | Portable -> [ "portable" ]
+    | Nonportable -> []
+  in
+  let default_provenance : Stag_mode.Provenance.t =
+    match stage with
+    | Const -> Static
+    | Portable | Nonportable -> Gc
+  in
+  let provenance_atom =
+    if Stag_mode.Provenance.equal provenance default_provenance
+    then []
+    else (
+      match provenance with
+      | Static -> [ "static" ]
+      | Gc -> [ "gc" ]
+      | External -> [ "external" ])
+  in
+  let access_atom =
+    match access with
+    | Writable -> []
+    | Read_only -> [ "read_only" ]
+  in
+  match stage_atom @ provenance_atom @ access_atom with
+  | [] -> ""
+  | atoms -> " @@ " ^ String.concat ~sep:" " atoms
+;;
+
+let rec lines
+  ~of_prelude
+  ~modes
+  ?(interface = false)
+  ?crosses
+  ~crosses_access
+  ~abbreviations
+  enclosing
+  : Item.t -> _
+  =
   let scope = List.hd_exn enclosing in
-  let line ?(declaration = false) f =
+  let printed ?(declaration = false) f =
     let printer =
       Type.Printer.create
         ~type_name:(Scope.relative_name ~of_prelude enclosing)
         ~modes
         ~declaration
+        ~abbreviations
+        ?crosses
         ~crosses_access
         ()
     in
     let line = f printer in
-    [ line ^ Type.Printer.where printer ]
+    let line = line ^ Type.Printer.where printer in
+    line, Type.Printer.weak printer
   in
+  let line ?declaration f = [ fst (printed ?declaration f) ] in
   function
-  | Value { name; scheme; stage = _; provenance } ->
+  | Value { name; mut_; scheme; stage; provenance; access } when interface ->
+    let line, weak =
+      printed (fun printer ->
+        let ty = Type.Printer.ty printer scheme in
+        sprintf
+          "val %s%s : %s%s"
+          (if mut_ then "mut " else "")
+          name
+          ty
+          (value_modality
+             ~stage
+             ~provenance
+             ~access:(if crosses_access scheme then Writable else access)))
+    in
+    (* A weak variable has no syntax: no interface gives its type. One fixed to
+       a point prints as that constant, which reads back as it. *)
+    [ (if weak
+       then sprintf "(* %s: weakly polymorphic, so annotate %s *)" line name
+       else line)
+    ]
+  | Value { name; mut_; scheme; stage = _; provenance; access = _ } ->
     line (fun printer ->
       let external_ =
         match provenance with
@@ -233,7 +376,12 @@ let rec lines ~of_prelude ~modes ~crosses_access enclosing : Item.t -> _ =
         | Static | Gc -> false
       in
       let ty = Type.Printer.ty printer scheme ~atomic:external_ in
-      sprintf "val %s : %s%s" name ty (if external_ then " @ external" else ""))
+      sprintf
+        "val %s%s : %s%s"
+        (if mut_ then "mut " else "")
+        name
+        ty
+        (if external_ then " @ external" else ""))
   | Type decl ->
     line ~declaration:true (fun printer ->
       Type_decl.to_string_hum
@@ -244,18 +392,58 @@ let rec lines ~of_prelude ~modes ~crosses_access enclosing : Item.t -> _ =
   | Exception { name; args; modalities } ->
     line ~declaration:true (fun printer ->
       "exception " ^ constructor_args printer name args ~modalities ~params:[])
-  | Module { name; items = [] } -> [ sprintf "module %s : sig end" name ]
-  | Module { name; items } ->
-    let enclosing = Scope.create (scope.path @ [ name ]) items :: enclosing in
+  | Module_alias { name; target } ->
+    [ sprintf
+        "module %s = %s"
+        name
+        (Scope.relative_module_name ~of_prelude enclosing target)
+    ]
+  | Module_type { name = _; lines } -> lines
+  | Module { name; implementation = _; items = [] } ->
+    [ sprintf "module %s : sig end" name ]
+  | Module { name; implementation; items } ->
+    let path =
+      match implementation with
+      | Some path -> String.split path ~on:'.'
+      | None -> scope.path @ [ name ]
+    in
+    let enclosing = Scope.create path items :: enclosing in
     (sprintf "module %s : sig" name
      :: List.concat_map items ~f:(fun item ->
        List.map
-         (lines ~of_prelude ~modes ~crosses_access enclosing item)
+         (lines
+            ~of_prelude
+            ~modes
+            ~interface
+            ?crosses
+            ~crosses_access
+            ~abbreviations
+            enclosing
+            item)
          ~f:(fun line -> "  " ^ line)))
     @ [ "end" ]
 ;;
 
 type t = Item.t list [@@deriving sexp_of]
+
+(* Whether the type of canonical name [name] is declared by [t], so can be named
+   where [t] is. *)
+let declares_type t name =
+  let rec declares (items : Item.t list) = function
+    | [] -> false
+    | [ name ] ->
+      List.exists items ~f:(function
+        | Type decl -> String.equal decl.name name
+        | _ -> false)
+    | sub :: rest ->
+      List.exists items ~f:(function
+        | Module { name; implementation = None; items } ->
+          String.equal name sub && declares items rest
+        | _ -> false)
+  in
+  Option.is_some (Prelude_path.relative name)
+  || declares t (String.split name ~on:'.')
+;;
 
 let to_string_hum
   ?(of_prelude = false)
@@ -266,7 +454,55 @@ let to_string_hum
   Timings.record Signature (fun () ->
     List.concat_map
       t
-      ~f:(lines ~of_prelude ~modes ~crosses_access [ Scope.create [] t ])
+      ~f:
+        (lines
+           ~of_prelude
+           ~modes
+           ~crosses_access
+           ~abbreviations:(declares_type t)
+           [ Scope.create [] t ])
     |> List.map ~f:(fun line -> line ^ "\n")
     |> String.concat)
+;;
+
+let declared_name : Item.t -> Item_namespace.Name.t = function
+  | Value { name; _ } -> Value, name
+  | Type decl -> Type, decl.name
+  | Exception { name; _ } -> Exception, name
+  | Module { name; _ } | Module_alias { name; _ } -> Module, name
+  | Module_type { name; _ } -> Module_type, name
+;;
+
+let interface_lines
+  ?(only = Fn.const true)
+  ?(abbreviation = Fn.const true)
+  ?crosses
+  ?(crosses_access = fun _ -> false)
+  t
+  ~name
+  =
+  List.find_map t ~f:(function
+    | Item.Module { name = name'; implementation = None; items }
+      when String.equal name name' ->
+      let enclosing = [ Scope.create [ name ] items; Scope.create [] t ] in
+      Some
+        (List.filter items ~f:only
+         |> List.concat_map
+              ~f:
+                (lines
+                   ~of_prelude:false
+                   ~modes:true
+                   ~interface:true
+                   ?crosses
+                   ~crosses_access
+                   ~abbreviations:(fun type_name ->
+                     declares_type t type_name && abbreviation type_name)
+                   enclosing))
+    | _ -> None)
+;;
+
+let interface_to_string_hum ?crosses ?crosses_access t ~name =
+  interface_lines ?crosses ?crosses_access t ~name
+  |> Option.map ~f:(fun lines ->
+    List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

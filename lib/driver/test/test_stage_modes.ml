@@ -193,8 +193,8 @@ let mut computed_counter = f 0
     val n : int
     val f : 'a -> 'a
     val applied : int
-    val counter : int
-    val computed_counter : int
+    val mut counter : int
+    val mut computed_counter : int
     This is portable, because it applies a function (at t.stag:4:14-17), but must be at most const, because applied is a toplevel (at t.stag:4:14-17)
     This is portable, because it applies a function (at t.stag:6:27-30), but must be at most const, because computed_counter is a toplevel (at t.stag:6:27-30)
     |}]

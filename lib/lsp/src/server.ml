@@ -526,7 +526,11 @@ let watch_files t =
                        (Types.DidChangeWatchedFilesRegistrationOptions.create
                           ~watchers:
                             (List.map
-                               [ "**/*.stag"; "**/stag"; "**/stag-project" ]
+                               [ "**/*.stag"
+                               ; "**/*.stagi"
+                               ; "**/stag"
+                               ; "**/stag-project"
+                               ]
                                ~f:(fun pattern ->
                                  Types.FileSystemWatcher.create
                                    ~globPattern:(`Pattern pattern)

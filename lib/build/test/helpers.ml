@@ -16,10 +16,15 @@ let with_dir files ~f =
   Exn.protect ~f:(fun () -> f root) ~finally:(fun () -> remove root)
 ;;
 
-let print_diagnostics ~root diagnostics =
+let diagnostics_to_string ~root diagnostics =
   let contents path =
     Option.try_with (fun () -> In_channel.read_all (root ^/ path))
   in
-  List.iter diagnostics ~f:(fun diagnostic ->
-    print_string (Diagnostic.to_string_hum ~contents diagnostic))
+  String.concat
+    (List.map diagnostics ~f:(fun diagnostic ->
+       Diagnostic.to_string_hum ~contents diagnostic))
+;;
+
+let print_diagnostics ~root diagnostics =
+  print_string (diagnostics_to_string ~root diagnostics)
 ;;

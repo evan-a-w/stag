@@ -109,7 +109,12 @@ let signature_of_source t (signature : Signature.t) path =
     Ok
       (List.filter signature ~f:(function
         | Module { name = "Core"; _ } -> false
-        | Module _ | Value _ | Type _ | Exception _ -> true))
+        | Module _
+        | Module_alias _
+        | Module_type _
+        | Value _
+        | Type _
+        | Exception _ -> true))
   else (
     let%map.Result module_name =
       Source_file.module_name path
@@ -121,12 +126,22 @@ let signature_of_source t (signature : Signature.t) path =
         Some
           (Signature.Item.Module
              { name = "Core"
+             ; implementation = None
              ; items =
                  List.filter items ~f:(function
                    | Module { name; _ } -> String.equal name module_name
-                   | Value _ | Type _ | Exception _ -> false)
+                   | Value _
+                   | Type _
+                   | Exception _
+                   | Module_alias _
+                   | Module_type _ -> false)
              })
-      | Module _ | Value _ | Type _ | Exception _ -> None))
+      | Module _
+      | Module_alias _
+      | Module_type _
+      | Value _
+      | Type _
+      | Exception _ -> None))
 ;;
 
 let checkout_path embedded =

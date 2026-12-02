@@ -172,25 +172,62 @@ let sub_fixed_reason =
     "a function type fixes it, as a function is used at a type with other modes"
 ;;
 
-let sub_side (lower : Side.t) (upper : Side.t) =
+let sub_side ?(crossing = Mode.Crossing.none) (lower : Side.t) (upper : Side.t) =
+  let always : Mode.Crossing.When.t -> Mode.Crossing.When.t = function
+    | Always -> Always
+    | Never | While_pointer_free _ -> Never
+  in
+  let crossing : Mode.Crossing.t =
+    { stage = always crossing.stage
+    ; provenance = always crossing.provenance
+    ; locality = always crossing.locality
+    ; access = always crossing.access
+    }
+  in
+  (* Off stage, where crossing is to [portable] only, what crosses is unrelated. *)
+  let crossed (type a) (axis : a Mode.Axis.t) =
+    let (when_ : Mode.Crossing.When.t) =
+      match axis with
+      | Stage -> Never
+      | Provenance -> crossing.provenance
+      | Locality -> crossing.locality
+      | Access -> crossing.access
+    in
+    match when_ with
+    | Always -> true
+    | Never | While_pointer_free _ -> false
+  in
+  let crosses_any =
+    List.exists Mode.Axis.Any.all ~f:(fun (T axis) -> crossed axis)
+  in
   match lower, upper with
-  | Var var, Fixed const -> Mode.Var.at_most_const var const sub_fixed_reason
-  | Fixed const, Var var -> Mode.Var.at_least_const var const sub_fixed_reason
-  | Var lower, Var upper -> Mode.Var.submode lower upper sub_reason
+  | Var var, Fixed const ->
+    Mode.Var.at_most_const ~crossing var const sub_fixed_reason
+  | Fixed const, Var var when not crosses_any ->
+    Mode.Var.at_least_const var const sub_fixed_reason
+  | Var lower, Var upper -> Mode.Var.submode ~crossing lower upper sub_reason
   | (Fixed _ | Var_at _), _ | Var _, Var_at _ ->
     let on (type a) (axis : a Mode.Axis.t) =
-      match Side.on_axis lower axis, Side.on_axis upper axis with
-      | Point (lower, _), Point (upper, _) ->
-        Mode.Error.le_on axis ~lower ~upper sub_reason
-      | Var var, Point (p, why) ->
-        Mode.Var.at_most var axis p (Option.value why ~default:sub_fixed_reason)
-      | Point (p, why), Var var ->
-        Mode.Var.at_least
-          var
-          axis
-          p
-          (Option.value why ~default:sub_fixed_reason)
-      | Var lower, Var upper -> Mode.Var.submode_on lower upper axis sub_reason
+      if crossed axis
+      then Ok ()
+      else (
+        match Side.on_axis lower axis, Side.on_axis upper axis with
+        | Point (lower, _), Point (upper, _) ->
+          Mode.Error.le_on axis ~lower ~upper sub_reason
+        | Var var, Point (p, why) ->
+          Mode.Var.at_most
+            var
+            axis
+            p
+            (Option.value why ~default:sub_fixed_reason)
+        | Point (p, why), Var var ->
+          Mode.Var.at_least
+            var
+            axis
+            p
+            (Option.value why ~default:sub_fixed_reason)
+        | Var lower, Var upper ->
+          Mode.Var.submode_on ~crossing lower upper axis sub_reason)
     in
     let%bind.Result () = on Stage in
     let%bind.Result () = on Provenance in
@@ -198,8 +235,39 @@ let sub_side (lower : Side.t) (upper : Side.t) =
     on Access
 ;;
 
+let sub_curry (lower : Side.t) (upper : Side.t) =
+  match Side.on_axis lower Locality, Side.on_axis upper Locality with
+  | Point (lower, _), Point (upper, _) ->
+    Mode.Error.le_on Locality ~lower ~upper sub_reason
+  | Var var, Point (p, why) ->
+    Mode.Var.at_most var Locality p (Option.value why ~default:sub_fixed_reason)
+  | Point (p, why), Var var ->
+    Mode.Var.at_least
+      var
+      Locality
+      p
+      (Option.value why ~default:sub_fixed_reason)
+  | Var lower, Var upper -> Mode.Var.submode_on lower upper Locality sub_reason
+;;
+
 let sub ~lower ~upper =
   let%bind.Result () = sub_side upper.arg lower.arg in
   let%bind.Result () = sub_side lower.res upper.res in
   equate_side lower.curry upper.curry ~reason:curry_reason
+;;
+
+let join_known (const : Mode.Const.t) (side : Side.t) ~var =
+  let on (type a) (axis : a Mode.Axis.t) (const : Mode.Const.t) =
+    let module C = (val Mode.Axis.chain axis) in
+    let joined point =
+      Mode.Const.set const axis (C.join (Mode.Const.get const axis) point)
+    in
+    match Side.on_axis side axis with
+    | Point (point, _) -> joined point
+    | Var v ->
+      let lower, upper = var v in
+      let lower = Mode.Const.get lower axis in
+      if C.equal lower (Mode.Const.get upper axis) then joined lower else const
+  in
+  const |> on Stage |> on Provenance |> on Locality |> on Access
 ;;

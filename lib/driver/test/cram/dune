@@ -8,8 +8,14 @@
   build_checkout
   build_inline
   build_errors
+  build_separate
+  build_reflection
+  build_views
+  build_seal_review
+  module_type_self_reference
   build_limits
   build_runtime_codegen
+  interfaces
   test_compiled
   bench_compiled)
  (deps

@@ -47,7 +47,11 @@ next to the `stag` that built it (`lib/jit/runner/` in the build tree,
 be on `PATH` at run time, once per run site and code value.
 
 A program is a set of files, each a module named after the file
-(`foo_bar.stag` is `Foo_bar`). Errors are reported as OCaml's compiler does:
+(`foo_bar.stag` is `Foo_bar`). A `foo.stagi` beside `foo.stag` is its interface,
+sealing it, and is read with it (see
+[docs/syntax.md](docs/syntax.md#interface-files)); `stag print-interface FILE`
+prints a file's inferred interface, and `-corrected` its `.stagi` with the
+`[%%generated]` blocks regenerated. Errors are reported as OCaml's compiler does:
 all of them, by location (the first 50, then how many more), each once, and
 not those that only follow from another (uses of what failed to check, names a
 failed splice might have defined). A program with errors is not evaluated, nor
@@ -59,7 +63,7 @@ A dune-like build tool for projects (see [examples/calc](examples/calc)). The
 project root is the nearest directory, from the current one up, with a
 `stag-project` file (empty for now). Each directory under it (except those
 starting with `.` or `_`, and symlinks to directories) may have a `stag` file
-with one stanza, which owns the `.stag` files of that directory:
+with one stanza, which owns the `.stag` and `.stagi` files of that directory:
 
 ```
 (library (name foo) (libraries bar baz))   ; libraries is optional
@@ -69,6 +73,14 @@ with one stanza, which owns the `.stag` files of that directory:
 
 Names are unique in the project. Library `foo` is the module `Foo`, with its
 files as submodules (`Foo.A`), which refer to each other directly (`A.x`).
+A file's `.stagi` seals it, and the library's `foo.stagi` (with no `foo.stag`)
+seals `Foo`, hiding internal files (see
+[docs/syntax.md](docs/syntax.md#interface-files)). `build` checks a stanza
+against the interfaces of the libraries it uses, leaving their sealed
+implementations out, and not again while those interfaces and its own files are
+unchanged (recorded in `_stag/checked`; `-explain` prints what it checks). If
+that fails, eg. as its compile-time code runs a library, it is checked as the
+whole program. Other commands check whole programs.
 The files of an executable or test are modules of the program themselves. A
 program is its libraries, closed transitively, then its own files. Every
 library of that closure is visible by name, not only those listed (so no file
@@ -88,10 +100,11 @@ The field `(runtime_codegen)` lets the target's compiled binary (`test
 `stag compile -runtime-codegen` does (see above).
 
 ```
-stag-build build             # typecheck every stanza
+stag-build build [-explain]  # typecheck every stanza
 stag-build exec NAME         # typecheck and evaluate an executable
 stag-build test [NAME...]    # run the expect tests of libraries and tests
-stag-build promote           # accept the corrections of failed tests
+stag-build promote           # accept the corrections of failed tests and
+                             # stale [%%generated] blocks
 stag-build bench [FILTER...] # run the benchmarks of every target
 stag-build fmt [-check]      # format every source in place (or only check),
                              # printing the diffs
@@ -103,7 +116,9 @@ and test stanzas, each in its own program, running only the tests of its own
 files; those in executables are never run, and warned about. The corrections
 of failing files are written to `_stag/PATH.corrected`, with the digest of the
 version they correct in `_stag/PATH.digest` (both removed once the tests pass,
-or if the target no longer checks), and the diffs printed. `promote` refuses,
+or if the target no longer checks), and the diffs printed. A stale
+`[%%generated]` block of a `.stagi` fails `build` (and every command that
+checks the target), its correction written and promoted the same way. `promote` refuses,
 leaving it, a correction whose source is not in the project or has changed
 since. Executables cannot take arguments yet (`exec NAME -- ARGS` is
 rejected). Nothing else is written: programs are interpreted.

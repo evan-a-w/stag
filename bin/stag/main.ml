@@ -36,8 +36,19 @@ let dedup paths =
     ~compare:(Comparable.lift String.compare ~f:Fs.canonical)
 ;;
 
-let read_files paths =
-  dedup paths
+(* A [.stag]'s [.stagi] beside it seals it, given or not. *)
+let with_interfaces paths =
+  List.concat_map paths ~f:(fun path ->
+    let interface = path ^ "i" in
+    if String.is_suffix path ~suffix:Source_file.extension
+       && Sys_unix.file_exists_exn interface
+    then [ path; interface ]
+    else [ path ])
+;;
+
+(* With [interfaces], each [.stag]'s [.stagi] too. *)
+let read_files ?(interfaces = true) paths =
+  dedup (if interfaces then with_interfaces paths else paths)
   |> List.map ~f:(fun path ->
     match In_channel.read_all path with
     | contents -> { Source_file.path; contents }
@@ -86,8 +97,38 @@ let warn_stale files driver =
     report files { (Inline_expansion.diagnostic expansion) with warning = true })
 ;;
 
-(* The driver of the program, and the prelude it sees. *)
-let check_with_prelude ?interpreter ?output config files =
+(* Prints the diff of each correction of an interface, writing it beside its
+   source if [write]. *)
+let correct_interfaces
+  ~write
+  ~print_diffs
+  (corrections : Interface_file.Correction.t list)
+  =
+  List.iter corrections ~f:(fun { file; corrected; stale = _ } ->
+    let corrected_path = file.path ^ ".corrected" in
+    if print_diffs
+    then
+      Option.iter
+        (Text_diff.unified
+           ~old_name:file.path
+           ~new_name:corrected_path
+           ~old:file.contents
+           ~new_:corrected)
+        ~f:print_string;
+    if write then Out_channel.write_all corrected_path ~data:corrected)
+;;
+
+(* The driver of the program, and the prelude it sees. With [write_corrections],
+   the correction of an interface with a stale [[%%generated]] block is written
+   beside it. *)
+let check_with_prelude
+  ?interpreter
+  ?output
+  ?(write_corrections = false)
+  ?(print_interface_diffs = true)
+  config
+  files
+  =
   match
     Pipeline.check ?interpreter ?output config (Pipeline.parse_files files)
   with
@@ -95,6 +136,13 @@ let check_with_prelude ?interpreter ?output config files =
     report [] diagnostic;
     exit_flushing 1
   | Ok (prelude, checked) ->
+    let checked, corrections =
+      Pipeline.Checked.with_interfaces checked ~files
+    in
+    correct_interfaces
+      ~write:write_corrections
+      ~print_diffs:print_interface_diffs
+      corrections;
     report_all files (checked : Pipeline.Checked.t).warnings;
     (match Pipeline.Checked.to_result checked with
      | Ok driver -> driver, prelude
@@ -103,8 +151,22 @@ let check_with_prelude ?interpreter ?output config files =
        exit_flushing 1)
 ;;
 
-let check ?interpreter ?output config files =
-  fst (check_with_prelude ?interpreter ?output config files)
+let check
+  ?interpreter
+  ?output
+  ?write_corrections
+  ?print_interface_diffs
+  config
+  files
+  =
+  fst
+    (check_with_prelude
+       ?interpreter
+       ?output
+       ?write_corrections
+       ?print_interface_diffs
+       config
+       files)
 ;;
 
 let eval ?argv ~limits files driver =
@@ -241,7 +303,10 @@ let check_command =
         | [] ->
           let files = read_files paths in
           let driver =
-            check (Pipeline_config.create ~warnings ~limits paths) files
+            check
+              ~write_corrections:true
+              (Pipeline_config.create ~warnings ~limits paths)
+              files
           in
           warn_stale files driver;
           let checked = Driver.checked driver in
@@ -250,6 +315,88 @@ let check_command =
                ~modes
                ~crosses_access:checked.crosses_access
                checked.signature));
+       exit_flushing 0)
+;;
+
+let print_interface_command =
+  Command.basic
+    ~summary:"Print the inferred interface of a file, as a .stagi"
+    ~readme:(fun () ->
+      "The interface of FILE is the signature its definitions have, ignoring \
+       its .stagi, if any, printed as the items of a .stagi. The other files \
+       are the rest of the program, which FILE may use. With -corrected, \
+       prints FILE's .stagi with its [%%generated] blocks regenerated instead, \
+       which a dune rule can diff against it.")
+    (let%map_open.Command path = anon ("FILE" %: string)
+     and others = anon (sequence ("OTHER" %: string))
+     and limits = Pipeline_config.limits_param ()
+     and warnings = Pipeline_config.warnings_param
+     and corrected =
+       flag
+         "corrected"
+         no_arg
+         ~doc:" print FILE's .stagi with its [%%generated] blocks regenerated"
+     in
+     fun () ->
+       let interface = path ^ "i" in
+       let module_name =
+         match Source_file.module_name path with
+         | Ok name -> name
+         | Error message ->
+           write_stderr (sprintf "Error: %s\n" message);
+           exit_flushing 2
+       in
+       let files =
+         read_files (path :: others)
+         |> List.filter ~f:(fun (file : Source_file.t) ->
+           corrected || not (String.equal file.path interface))
+       in
+       let config = Pipeline_config.create ~warnings ~limits (path :: others) in
+       if corrected
+       then (
+         match Pipeline.check config (Pipeline.parse_files files) with
+         | Error diagnostic ->
+           report [] diagnostic;
+           exit_flushing 1
+         | Ok (_, checked) ->
+           let checked, corrections =
+             Pipeline.Checked.with_interfaces
+               checked
+               ~files:
+                 (List.filter files ~f:(fun (file : Source_file.t) ->
+                    String.equal file.path interface))
+           in
+           (match
+              ( corrections
+              , List.find files ~f:(fun file ->
+                  String.equal file.path interface) )
+            with
+            | { corrected; _ } :: _, _ -> print_string corrected
+            | [], Some file -> print_string file.contents
+            | [], None ->
+              write_stderr (sprintf "Error: %s does not exist\n" interface);
+              exit_flushing 2);
+           (* Stale blocks are what the output corrects. *)
+           let stale =
+             List.concat_map corrections ~f:(fun correction -> correction.stale)
+           in
+           (match
+              List.filter checked.diagnostics ~f:(fun diagnostic ->
+                not (List.mem stale diagnostic.loc ~equal:Loc.equal))
+            with
+            | [] -> ()
+            | errors ->
+              report_all files errors;
+              exit_flushing 1))
+       else (
+         let driver = check config files in
+         let checked = Driver.checked driver in
+         match Interface_file.print checked ~name:module_name with
+         | Some interface -> print_string interface
+         | None ->
+           write_stderr
+             (sprintf "Error: %s is not a module of the program\n" path);
+           exit_flushing 1);
        exit_flushing 0)
 ;;
 
@@ -483,13 +630,23 @@ let test_command =
      and test_mode = Test_and_correct.Mode.param in
      fun () ->
        let files = read_files paths in
-       (match mode, files with
+       let implementations =
+         List.filter files ~f:(fun (file : Source_file.t) ->
+           not (Source_file.is_interface file.path))
+       in
+       (match mode, implementations with
         | `Print_corrected, _ :: _ :: _ ->
           eprintf "Error: -print-corrected takes one FILE\n%!";
           exit 2
         | _ -> ());
        let driver =
-         check (Pipeline_config.create ~warnings ~limits paths) files
+         check
+           ~print_interface_diffs:
+             (match mode with
+              | `Print_corrected -> false
+              | `Promote | `Write_corrected -> true)
+           (Pipeline_config.create ~warnings ~limits paths)
+           files
        in
        let outcome =
          Test_and_correct.run
@@ -522,7 +679,7 @@ let test_command =
                     remove_corrected ()
                   | `Write_corrected ->
                     Out_channel.write_all corrected_path ~data:corrected)))
-           ~files
+           ~files:implementations
            driver
        in
        Test_and_correct.Outcome.print_summary
@@ -651,7 +808,7 @@ let fmt_command =
          ]
      in
      fun () ->
-       let files = read_files paths in
+       let files = read_files ~interfaces:false paths in
        match mode, files with
        | `Print, [ file ] ->
          (match Format.file file with
@@ -686,7 +843,7 @@ let dump_tokens_command =
        per token and comment.")
     (let%map_open.Command path = anon ("FILE" %: string) in
      fun () ->
-       match read_files [ path ] with
+       match read_files ~interfaces:false [ path ] with
        | [ file ] -> Dump_tokens.print file.contents
        | _ -> assert false)
 ;;
@@ -746,6 +903,7 @@ let () =
   Command.group
     ~summary:"The stag language"
     [ "check", check_command
+    ; "print-interface", print_interface_command
     ; "run", run_command
     ; "compile", compile_command
     ; "test", test_command

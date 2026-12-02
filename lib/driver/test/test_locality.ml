@@ -529,7 +529,7 @@ let use3 (f : int -> int -> int) = k f
     {|
     val mk : 'a -> (int -> int) @ local
     val f : 'a -> int
-    val plus : ptr[int] @ local -> (int -> int) @ local
+    val plus : ptr[int] @ local -> int -> int
     val g : ptr[int] @ local -> int
     val k : (int -> int -> 'a) -> 'a
     val use : 'a -> int
@@ -548,8 +548,8 @@ let use u = k (fun (x : int) -> fun (y : int) -> Int.add x y)
 |};
   [%expect
     {|
-    val plus : ptr[int] @ local -> (int -> int) @ local
-    val plus2 : ptr[int] @ local -> (int -> int) @ local
+    val plus : ptr[int] @ local -> int -> int
+    val plus2 : ptr[int] @ local -> int -> int
     val g : ptr[int] @ local -> int
     val g2 : ptr[int] @ local -> int
     val k : (int -> int -> 'a) -> 'a
@@ -593,7 +593,7 @@ let shadow = fun (x : int) -> fun (x : bool) -> x
 |};
   [%expect
     {|
-    val f : 'a @ local -> (int -> (int -> int) @ local) @ local
+    val f : 'a @ local -> int -> int -> int
     val g : 'a @ local -> (int -> (int -> int) @ local) @ local
     val h : 'a @ local -> (int -> int) @ local
     val i : 'a @ local -> int
@@ -626,7 +626,7 @@ let i (r : r) (p @ local) = r.g p 2 [@nontail]
   [%expect
     {|
     type r = { f : int -> int -> int; g : ptr[int] @ local -> (int -> int) @ local }
-    val plus : ptr[int] @ local -> (int -> int) @ local
+    val plus : ptr[int] @ local -> int -> int
     val one : int -> int -> int
     val v : r
     val w : r

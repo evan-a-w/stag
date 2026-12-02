@@ -11,7 +11,8 @@ open! Import
 
 type t
 
-val create : unit -> t
+(** With [name_all], a variable written once is named too, rather than [_]. *)
+val create : ?name_all:bool -> unit -> t
 
 (** Counts an occurrence, on an arrow's argument or result, or as a type's mode
     argument, which reads only its stage and provenance, while counting what a
@@ -42,3 +43,6 @@ val side
     ["'m0 <= 'm1 unless pointer_free('_a)"], [layout_name] naming the layouts:
     they are never generic, so this is never read back. *)
 val constraints : t -> layout_name:(Mode.Layout.t -> string) -> string list
+
+(** Whether a weak variable was named. *)
+val weak : t -> bool

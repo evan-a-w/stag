@@ -32,6 +32,8 @@ type t =
   | Of
   | Module
   | Struct
+  | Sig
+  | Val
   | Include
   | End
   | Module_inline (** [module%inline] *)
@@ -42,6 +44,7 @@ type t =
   | Lbracket
   | Lbracket_bar (** [[|] *)
   | Expect_open (** [[%expect] *)
+  | Generated_open (** [[%%generated] *)
   | Rbracket
   | Bar_rbracket (** [|]] *)
   | Lbrace
@@ -96,6 +99,8 @@ let keyword = function
   | "of" -> Some Of
   | "module" -> Some Module
   | "struct" -> Some Struct
+  | "sig" -> Some Sig
+  | "val" -> Some Val
   | "include" -> Some Include
   | "end" -> Some End
   | _ -> None
@@ -132,6 +137,8 @@ let to_string = function
   | Of -> "of"
   | Module -> "module"
   | Struct -> "struct"
+  | Sig -> "sig"
+  | Val -> "val"
   | Include -> "include"
   | End -> "end"
   | Module_inline -> "module%inline"
@@ -142,6 +149,7 @@ let to_string = function
   | Lbracket -> "["
   | Lbracket_bar -> "[|"
   | Expect_open -> "[%expect"
+  | Generated_open -> "[%%generated"
   | Rbracket -> "]"
   | Bar_rbracket -> "|]"
   | Lbrace -> "{"
@@ -213,6 +221,8 @@ let ends_atom : t -> bool = function
   | Of
   | Module
   | Struct
+  | Sig
+  | Val
   | Include
   | End
   | Module_inline
@@ -222,6 +232,7 @@ let ends_atom : t -> bool = function
   | Lbracket
   | Lbracket_bar
   | Expect_open
+  | Generated_open
   | Lbrace
   | Comma
   | Semi
@@ -256,6 +267,7 @@ let ends_code : t -> bool = function
   | Dot_lbrace
   | Dot_lbracket
   | Expect_open
+  | Generated_open
   | Quote_open
   | Splice
   | Equal
@@ -306,6 +318,8 @@ let ends_code : t -> bool = function
   | In
   | With
   | Struct
+  | Sig
+  | Val
   | End
   | End_inline
   | Rparen

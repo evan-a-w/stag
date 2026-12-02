@@ -5,6 +5,7 @@ module Attribution = struct
     type t =
       | Toplevel of Typed.Ident.t
       | Decl of string
+      | Seal of Seal_check.t
     [@@deriving sexp_of, compare, hash]
   end
 
@@ -76,6 +77,7 @@ type t =
   ; mutable reported : Attribution.Set.t
   ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Typed.Ident.Table.t
   ; sccs_taken : Typed.Ident.Hash_set.t
+  ; seals : Seal_check.Hash_set.t
   }
 
 let create () =
@@ -91,6 +93,7 @@ let create () =
   ; reported = Attribution.Set.empty
   ; sccs = Typed.Ident.Table.create ()
   ; sccs_taken = Typed.Ident.Hash_set.create ()
+  ; seals = Seal_check.Hash_set.create ()
   }
 ;;
 
@@ -99,6 +102,9 @@ let import t name = t.import name
 let set_import t import = t.import <- import
 
 let within t attribution ~f =
+  (match attribution with
+   | Attribution.Seal check -> Hash_set.add t.seals check
+   | Toplevel _ | Decl _ -> ());
   t.within <- attribution :: t.within;
   Exn.protect ~f ~finally:(fun () -> t.within <- List.tl_exn t.within)
 ;;
@@ -144,6 +150,9 @@ let add t ~name ~members ~shared ~toplevels ~sccs ~(uses : Uses.t) =
   List.iter toplevels ~f:(fun ident ->
     Hashtbl.set t.toplevels ~key:ident ~data:shared);
   List.iter uses.by ~f:(fun (user, items) ->
+    (match user with
+     | Seal check -> Hash_set.add t.seals check
+     | Toplevel _ | Decl _ -> ());
     if List.exists items ~f:(function
          | Item.Report _ -> true
          | Use _ -> false)
@@ -153,6 +162,12 @@ let add t ~name ~members ~shared ~toplevels ~sccs ~(uses : Uses.t) =
 ;;
 
 let has_attributed_errors t = t.attributed_errors
+
+let seals t checks =
+  if Hash_set.is_empty t.seals
+  then []
+  else List.filter (force checks) ~f:(Hash_set.mem t.seals)
+;;
 
 let rec report_items t items ~report ~add_scc =
   List.iter items ~f:(function
@@ -170,15 +185,30 @@ and report_used t attribution ~report ~add_scc =
            List.iter scc.members ~f:(fun member ->
              Hash_set.add t.sccs_taken member.ident);
            add_scc entry))
-   | Decl _ -> ());
+   | Decl _ | Seal _ -> ());
   if not (Set.mem t.reported attribution)
   then (
     t.reported <- Set.add t.reported attribution;
+    (match attribution with
+     | Toplevel { name; _ } | Decl name ->
+       List.iter
+         (seals t (lazy (Seal_check.enclosing name)))
+         ~f:(fun seal -> report_used t (Seal seal) ~report ~add_scc)
+     | Seal _ -> ());
     report_items
       t
       (Hashtbl.find t.items attribution |> Option.value ~default:[])
       ~report
       ~add_scc)
+;;
+
+(* Recorded whether or not a seal yet: a unit may use one of its own seals
+   before checking it. *)
+let use_seals t check ~report ~add_scc =
+  List.iter (Seal_check.with_enclosing check) ~f:(fun seal ->
+    record_use t (Seal seal);
+    if t.attributed_errors && Hash_set.mem t.seals seal
+    then report_used t (Seal seal) ~report ~add_scc)
 ;;
 
 (* A shared unit has no [let mut] toplevels, nor ones whose types are not

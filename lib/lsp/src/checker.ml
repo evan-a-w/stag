@@ -67,6 +67,9 @@ let rec relocated ~relocate (toplevels : Syntax.Toplevel.t list) =
     | External _
     | Malformed_exception _
     | Module_splice _
+    | Module_type _
+    | Module_alias _
+    | Sealed_module _
     | Include _
     | Expect_test _
     | Bench _
@@ -180,23 +183,50 @@ let in_stdlib ~limits ~contents checkout path =
       (Option.both groups checked)
 ;;
 
+(* With a stale [[%%generated]] block of an interface among [files] an error. *)
+let with_interfaces checked ~files =
+  Core.Result.map checked ~f:(fun (prelude, checked) ->
+    prelude, fst (Pipeline.Checked.with_interfaces checked ~files))
+;;
+
+let exists ~contents path =
+  Option.is_some (contents path) || Sys_unix.file_exists_exn path
+;;
+
+(* A file and its interface, or an interface and its implementation. *)
+let standalone_files ~contents path =
+  let implementation, interface =
+    if Source_file.is_interface path
+    then String.chop_suffix_exn path ~suffix:"i", path
+    else path, path ^ "i"
+  in
+  List.filter [ implementation; interface ] ~f:(fun file ->
+    String.equal file path || exists ~contents file)
+;;
+
 let standalone ?stdlib ~limits ~contents ~depends_on path =
-  let config = Pipeline_config.create ~limits [ path ] in
+  let paths = standalone_files ~contents path in
+  let sources =
+    List.map paths ~f:(fun path ->
+      { Source_file.path; contents = read ~contents path })
+  in
+  let config = Pipeline_config.create ~limits paths in
   of_program
     ?stdlib
     ~contents
     ~path
     ~absolute:Fn.id
-    ~files:[ path ]
-    ~depends_on
+    ~files:paths
+    ~depends_on:
+      (depends_on @ List.filter paths ~f:(fun p -> not (String.equal p path)))
     ~prelude_choice:config.prelude
     (Pipeline.check
        ~load_prelude:(Pipeline_config.Loaded_prelude.load ~contents)
        ~record_references:true
        ~output:ignore
        config
-       (Pipeline.parse_files
-          [ { Source_file.path; contents = read ~contents path } ]))
+       (Pipeline.parse_files sources)
+     |> with_interfaces ~files:sources)
 ;;
 
 let absolute_loc ~root (loc : Loc.t) =
@@ -255,7 +285,8 @@ let in_project ?stdlib ~limits ~contents ~root path =
                ~output:ignore
                ~limits
                project
-               target)))
+               target
+             |> with_interfaces ~files:target.files)))
 ;;
 
 let check ?stdlib ~limits ~contents path =

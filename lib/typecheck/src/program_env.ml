@@ -38,6 +38,7 @@ type t =
   ; exports : Loc.t String.Table.t
   ; externals : Loc.t String.Table.t
   ; imports : Imports.t
+  ; deferred_seals : Deferred_seals.t
   ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
   }
 
@@ -46,12 +47,45 @@ let allocation_id t =
   Typed.Allocation.Id.of_int t.allocation_ids
 ;;
 
-let report_as ~declaration ?component ?once ?(fallback = false) t error =
+(* The component of toplevels of a unit, once used. *)
+let add_scc t ((_, allocations) as entry) =
+  Queue.enqueue t.sccs entry;
+  List.iter allocations ~f:(Queue.enqueue t.allocations)
+;;
+
+let rec report_as ~declaration ?component ?once ?(fallback = false) t error =
+  let error =
+    match
+      error.Typecheck_error.kind, Typecheck_error.hidden_by_signature error
+    with
+    | Alias_unresolvable module_, _ ->
+      (* The alias's check reports why. *)
+      use_seals t (Seal_check.Module module_);
+      error
+    | _, None -> error
+    | _, Some (module_, erroneous) ->
+      use_seals t (Seal_check.Module module_);
+      (* The seal's check reports why its declaration failed. *)
+      if erroneous
+      then { error with Typecheck_error.kind = Already_reported }
+      else error
+  in
   t.reported <- t.reported + 1;
   t.reports
   <- { Report.error; component; once; fallback; seq = t.reported; declaration }
      :: t.reports;
   Imports.record_error t.imports ~seq:t.reported
+
+and use_seals t check =
+  Deferred_seals.use t.deferred_seals (Seal_check.with_enclosing check);
+  (* Adds the unit of a seal reached only by its module's path. *)
+  ignore (Imports.import t.imports (Seal_check.name check) : bool);
+  Imports.use_seals
+    t.imports
+    check
+    ~report:(fun { error; component; once; fallback } ->
+      report_as ~declaration:false ?component ?once ~fallback t error)
+    ~add_scc:(add_scc t)
 ;;
 
 let report ?component ?once ?fallback t error =
@@ -126,6 +160,25 @@ let shown reports =
           not (List.exists explained ~f:(Component.same component))))
     && Option.for_all once ~f:(fun key ->
       Hash_set.strict_add shown key |> Hash_set.Ok_or_duplicate.is_ok))
+  |> List.map ~f:(fun (report : Report.t) ->
+    let error = report.error in
+    match error.kind with
+    | In_generated_declaration ({ declaration; generated = Some _; _ } as kind)
+      when not
+             (Hash_set.strict_add
+                shown
+                (Sexp.to_string
+                   [%sexp
+                     "generated", (error.loc : Loc.t), (declaration : string)])
+              |> Hash_set.Ok_or_duplicate.is_ok) ->
+      (* An earlier error shows the declaration. *)
+      { report with
+        error =
+          { error with
+            kind = In_generated_declaration { kind with generated = None }
+          }
+      }
+    | _ -> report)
   |> List.rev
 ;;
 
@@ -235,11 +288,13 @@ let is_mutable t ident = Hash_set.mem t.mutable_idents ident
 
 exception Uses_unfinished
 
-let at_compile_time (program : t) f ~loc ~error =
+let at_compile_time (program : t) ~viewpoint f ~loc ~error =
   let reflection_failed = ref None in
   let reflect name =
     let reflected =
-      let%bind.Result decl = Type_env.reflect program.type_env name in
+      let%bind.Result decl =
+        Type_env.reflect program.type_env name ~viewpoint
+      in
       let decl_type_name = Prelude_path.canonical "Stag.Type.Decl.t" in
       let%map.Result decl_type =
         Type_env.record_type program.type_env decl_type_name
@@ -306,6 +361,7 @@ let create
       ; parameter_modes = Int.Table.create ()
       ; checking = Stack.create ()
       ; imports = Imports.create ()
+      ; deferred_seals = Deferred_seals.create ()
       ; added = Queue.create ()
       }
   in
@@ -313,13 +369,6 @@ let create
 ;;
 
 let mark_syntax_errors t = t.syntax_errors <- true
-
-(* The component of toplevels of a unit, once used. *)
-let add_scc t ((_, allocations) as entry) =
-  Queue.enqueue t.sccs entry;
-  List.iter allocations ~f:(Queue.enqueue t.allocations)
-;;
-
 let report_declaration t error = report_as ~declaration:true t error
 
 let report_used t attribution =

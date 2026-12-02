@@ -184,7 +184,7 @@ external nothing : unit -> unit = "nothing"
     {|
     type t = int
     val all : int -> bool -> char -> unit
-    val aliased : int -> int
+    val aliased : t -> int
     val bools : bool -> bool
     val chars : char -> char
     val nothing : unit -> unit
@@ -221,8 +221,8 @@ let f : int -> int @ portable = plain
 |};
   [%expect
     {|
-    This expression has type int -> int but an expression was expected of type int -> int
-    Their modes differ, in ways types don't print: This is nonportable, because a function type fixes it, as a function is used at a type with other modes, but must be at most portable, because it is annotated portable (at t.stag:3:21-29)
+    This expression has type int -> int but an expression was expected of type int -> int @ portable
+    Their modes differ: This is nonportable, because a function type fixes it, as a function is used at a type with other modes, but must be at most portable, because it is annotated portable (at t.stag:3:21-29)
     |}];
   modes {|
 external results : int @ local -> int @ external = "labs"

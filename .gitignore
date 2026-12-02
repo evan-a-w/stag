@@ -56,3 +56,6 @@ bench/*.json.gz
 # direnv / nix-direnv
 .direnv/
 /result
+
+# stag build output
+_stag/

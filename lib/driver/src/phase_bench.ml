@@ -38,9 +38,13 @@ let benches ?(prefix = "") ?compile_time_c_calls ~prelude parse =
 ;;
 
 let parse_files files () =
-  List.map files ~f:(fun file ->
-    Source_file.parse file
-    |> Result.map ~f:(fun file -> Driver.Module_group.File file)
-    |> Result.map_error ~f:Diagnostic.of_source_file_error)
-  |> Result.combine_errors
+  let parsed = Source_file.parse_all_recovering files in
+  match
+    parsed.errors @ List.map parsed.orphans ~f:Source_file.no_implementation
+  with
+  | [] ->
+    Ok
+      (List.filter_opt parsed.modules
+       |> List.map ~f:(fun file -> Driver.Module_group.File file))
+  | errors -> Error (List.map errors ~f:Diagnostic.of_source_file_error)
 ;;

@@ -45,6 +45,16 @@ let of_source_file_error (error : Source_file.Error.t) =
     { (create ~loc:(Source_file.Error.loc error) message) with
       whole_file = true
     }
+  | No_implementation path ->
+    { (create
+         ~loc:(Source_file.Error.loc error)
+         (sprintf
+            "The interface %s has no implementation: %s is not given"
+            (Filename.basename path)
+            (Filename.basename (String.chop_suffix_exn path ~suffix:"i"))))
+      with
+      whole_file = true
+    }
 ;;
 
 let max_source_lines = 12
@@ -163,7 +173,10 @@ let of_typecheck_error ?warning (error : Typecheck_error.t) =
               ^ indented_source (Printer.expr ~width:78 ?root_modules generated)
           }
         ]
-    | In_generated_declaration { generated; error; declaration = _ } ->
+    | In_generated_declaration { generated = None; error; declaration = _ } ->
+      notes error
+    | In_generated_declaration
+        { generated = Some generated; error; declaration = _ } ->
       notes error
       @ [ { Note.loc = Loc.none
           ; message =
@@ -171,6 +184,14 @@ let of_typecheck_error ?warning (error : Typecheck_error.t) =
               ^ declaration_source ?root_modules generated
           }
         ]
+    | Signature_value_mismatch { defined_at; _ }
+    | Signature_value_returns_function { defined_at; _ }
+    | Signature_type_mismatch { defined_at; _ }
+    | Signature_exception_mismatch { defined_at; _ }
+    | Signature_module_type_mismatch { defined_at; _ }
+    | Signature_not_mutable { defined_at; _ }
+      when not (Loc.is_none defined_at) ->
+      [ { Note.loc = defined_at; message = "The module defines it here" } ]
     | _ -> []
   in
   create

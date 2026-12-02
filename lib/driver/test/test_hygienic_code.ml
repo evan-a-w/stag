@@ -657,9 +657,9 @@ include .~(Gen.value "w" Gen.w)
     end
     module A : sig
       type int = bool
-      type option['a] = bool
-      type list['a] = bool
-      type r = bool
+      type option['a] = int
+      type list['a] = int
+      type r = int
       val v : .int -> .int
       val w : .option[Gen.r] -> .int -> .list[.int]
     end

@@ -171,10 +171,10 @@ let set_h u = h <- Int.to_string 1
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val g : string @ external
+    val mut g : string @ external
     val set : 'a @ _ -> unit @ _
     val get : 'a @ _ -> string @ 'm0 with nonportable external <= 'm0
-    val h : string
+    val mut h : string
     val set_h : 'a @ _ -> unit @ _
     |}];
   provenance
@@ -461,9 +461,9 @@ let set_t u = t <- (ext "x", 2)
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val g : (int @ '_m0 -> int @ '_m1) @ external
+    val mut g : (int @ '_m0 -> int @ '_m1) @ external
     val set : 'a @ _ -> unit @ _
-    val t : (string * int) @ external
+    val mut t : (string * int) @ external
     val set_t : 'a @ _ -> unit @ _
     |}]
 ;;

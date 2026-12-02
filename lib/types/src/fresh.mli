@@ -55,5 +55,8 @@ val record : t -> Type.row -> Type.ty
 
 val variant : t -> Type.row -> Type.ty
 
+(** [target], the expansion of [abbreviation], seen as it for printing. *)
+val abbreviation : t -> Type.abbreviation -> target:Type.ty -> Type.ty
+
 (** The next id [id] gives, without taking it. *)
 val peek_id : t -> int

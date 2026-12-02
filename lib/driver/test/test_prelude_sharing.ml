@@ -6,7 +6,13 @@ module Prelude_units = Stag_typecheck.Prelude_units
 
 let corpus =
   List.map
-    [ "arrays"; "basics"; "code_run"; "core_basics"; "core_lru"; "core_sexp_conv" ]
+    [ "arrays"
+    ; "basics"
+    ; "code_run"
+    ; "core_basics"
+    ; "core_lru"
+    ; "core_sexp_conv"
+    ]
     ~f:(fun name ->
       let path = name ^ ".stag" in
       path, In_channel.read_all ("../../../tests/" ^ path))

@@ -435,10 +435,10 @@ let main =
     {|
     module A : sig
       val counted : int
-      val total : int
+      val mut total : int
       val add_to_total : int -> unit
       module Generated : sig
-        val count : int
+        val mut count : int
       end
       val main : unit
     end
@@ -534,8 +534,8 @@ let main = match ok2 with C n -> print_endline (Core.Int.to_string n)
       type t = M.t
       type u = C of string
       val id : 'a -> 'a
-      val ok : M.t
-      val ok2 : M.t
+      val ok : t
+      val ok2 : t
       val main : unit
     end
     --- output ---

@@ -145,11 +145,11 @@ let evaluations = count
     {|
     val p : ptr[int]
     val q : ptr[int]
-    val rhs_done : bool
+    val mut rhs_done : bool
     val pick : unit -> ptr[int]
     val set : unit
     val both : int * int
-    val count : int
+    val mut count : int
     val counted : unit -> ptr[int]
     val set_counted : unit
     val evaluations : int

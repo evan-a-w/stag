@@ -113,6 +113,7 @@ module Namespace : sig
     | Type
     | Constructor
     | Field
+    | Module_type
 end
 
 (** The canonical name the written path [path] refers to from [t], or from the
@@ -142,25 +143,6 @@ end
     Returns [Needs_splice] if resolving [path] would need an unforced include or
     spliced module. *)
 val peek : t -> Namespace.t -> Syntax.Decl_path.t -> Peek.t
-
-module Value : sig
-  type t =
-    | Toplevel of string (** By canonical name. *)
-    | Prim of Prim.t
-    | Intrinsic of Intrinsic.t (** Found only from within the prelude. *)
-    | Unbound (** A name, not a path or a root path. *)
-end
-
-(** As [find] for a value, then a prim, found only where the program has nothing
-    of its name: no value, or no module for a path. *)
-val find_value
-  :  t
-  -> Syntax.Decl_path.t
-  -> loc:Loc.t
-  -> (Value.t, Typecheck_error.t) Result.t
-
-(** The error for the name [path] that [find_value] finds [Unbound]. *)
-val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
 
 (** [error] with the types and modules in scope at [t] that shadow the
     prelude's, unless it has them: those of the modules enclosing [t] in the
@@ -205,3 +187,173 @@ val path_from_splice
     it in [namespace], only one outside the module: the scope of the definition
     of a [let nonrec] or [type nonrec]. Paths through the module still do. *)
 val without : t -> Namespace.t -> string -> t
+
+(** The scope the member module type [name] of [t]'s module is written at: later
+    module types and modules, and itself, are not visible from it. *)
+val module_type_scope : t -> string -> t
+
+module Elaborated_signature : sig
+  type t =
+    { items : Syntax.Module_type.Item.t list
+    ; module_types : string list
+    (** The canonical names of the named module types expanded. *)
+    ; complete : bool (** No item was left out. *)
+    }
+end
+
+(** The items of the module type [mty] written at [t], describing the module of
+    canonical path [self]: includes spliced, constraints applied, nested
+    signatures elaborated, and type paths [Resolved] but for single names of the
+    types declared alongside, which name the described module's. Paths that
+    don't resolve are [report]ed and their items left out. *)
+val elaborate_signature
+  :  t
+  -> Syntax.Module_type.t
+  -> self:string list
+  -> report:(Typecheck_error.t -> unit)
+  -> Elaborated_signature.t
+
+(** Whether every type path of [decl] is [Resolved]: in an elaborated signature,
+    whether it names none of the described module's own types. *)
+val all_paths_resolved : Syntax.Type_decl.t -> bool
+
+(** Whether elaborating the signature of a sealed module [t] is in, or [t]'s
+    own, left out items of what describes the module (or module type) [self] or
+    what it contains. *)
+val dropped_within : t -> string list -> bool
+
+(** The elaborated signature of a sealed module, by its scope at its end. *)
+val sealed_items : t -> Syntax.Module_type.Item.t list option
+
+module Seal : sig
+  type nonrec t =
+    { module_ : t
+    (** The module of a seal's signature describing the member's module, at its
+        end. *)
+    ; items : Syntax.Module_type.Item.t list (** Of [module_]. *)
+    ; name : string (** The member's. *)
+    }
+end
+
+(** The modules of signatures describing the module of the member of canonical
+    [name], for each seal crossed to reach it from [t] (enclosing it but not
+    [t]), outermost first. *)
+val crossed_seals : t -> string -> Seal.t list
+
+(** The sealed module whose signature hides the member of canonical [name] from
+    [t], if one does, and whether it declares the member but its declaration
+    failed to elaborate. *)
+val hiding_seal : t -> string -> Namespace.t -> (string * bool) option
+
+(** As [find], with the seals [path] sees the member through, outermost first
+    (as [Value.Toplevel]'s). *)
+val find_seen
+  :  t
+  -> Namespace.t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> (string * Seal.t list, Typecheck_error.t) Result.t
+
+val sig_val : Seal.t -> Sig_val.t option
+
+(** Whether the type of canonical [name] is abstract as seen from [t]. *)
+val abstract_in_seal : t -> string -> bool
+
+(** The declaration a signature crossed to reach the type of canonical [name]
+    from [t] gives it, if manifest (the outermost), and the scope it is written
+    in. *)
+val sig_manifest : t -> string -> (t * Syntax.Type_decl.t) option
+
+(** The end of the module that the member module [name] of [t]'s module is an
+    alias of, aliases followed, if it is an alias. If it fails to resolve, the
+    error, which only its declaration's check reports: elsewhere, a path through
+    it fails as [Alias_unresolvable]. *)
+val resolve_alias : t -> string -> (t option, Typecheck_error.t) Result.t
+
+(** The end of the module that the member module [name] of [t]'s module is an
+    alias of, aliases and views followed to a module that is not an alias. *)
+val underlying : t -> string -> (t, Typecheck_error.t) Result.t
+
+(** Whether the member module [name] of [t]'s module is a view of its target
+    with its own types: a sealed alias, or an alias a signature describes. *)
+val is_view : t -> string -> bool
+
+(** Whether it is a view as an alias a signature describes, not a sealed alias. *)
+val is_described_view : t -> string -> bool
+
+(** The exceptions the signature of the member module [name] of [t]'s module
+    declares, if it is a view. *)
+val view_exceptions : t -> string -> Syntax.Name.t list
+
+(** [t], then the modules enclosing it, each at its end, to the root. *)
+val scopes_out : t -> t list
+
+(** Whether a signature describing the member module [name] of [t]'s module, an
+    unsealed alias, is matched, from [viewpoint], against its target: inside the
+    seal its view gets its declarations from. *)
+val checked_as_target : t -> string -> viewpoint:t -> bool
+
+module Value : sig
+  type t =
+    | Toplevel of
+        { name : string (** Canonical. *)
+        ; seals : Seal.t list
+        (** As [crossed_seals], with the seals of the aliases its path crosses. *)
+        }
+    | Prim of Prim.t
+    | Intrinsic of Intrinsic.t (** Found only from within the prelude. *)
+    | Unbound (** A name, not a path or a root path. *)
+end
+
+(** As [find] for a value, then a prim, found only where the program has nothing
+    of its name: no value, or no module for a path. *)
+val find_value
+  :  t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> (Value.t, Typecheck_error.t) Result.t
+
+(** The error for the name [path] that [find_value] finds [Unbound]. *)
+val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
+
+(** Elaborated signature items with their resolved paths written as found from
+    [t]'s member module type [name], for printing: relative to the innermost
+    enclosing signature or module that names them unshadowed by the signatures
+    within it. *)
+val printable_items
+  :  t
+  -> name:string
+  -> Syntax.Module_type.Item.t list
+  -> Syntax.Module_type.Item.t list
+
+(** How a module is seen from a position. *)
+module View : sig
+  type nonrec t =
+    | Hidden (** A seal hides it, or it is not found. *)
+    | Members of t (** All its members, at its end. *)
+    | Signature of Seal.t
+    (** Through the outermost seal crossed: the items of its signature for the
+        module. *)
+end
+
+(** The module of canonical path [path] as seen from [t], unsealed aliases
+    followed. *)
+val view : t -> string list -> View.t
+
+(** The root path naming the canonical [name] from [t], if one does. *)
+val root_path : t -> string -> Syntax.Decl_path.t option
+
+(** [path] followed by the member [name]. *)
+val member_path : Syntax.Decl_path.t -> string -> Syntax.Decl_path.t
+
+(** Where the module alias [name] of [t]'s module is written, and its target's
+    path from there, if it is an alias. *)
+val alias_source : t -> string -> (t * Syntax.Decl_path.t) option
+
+(** The abstract [decl] of canonical [name] as an alias of the type itself, as
+    [type t = M.t] for [M]'s [type t]. *)
+val strengthened : Syntax.Type_decl.t -> name:string -> Syntax.Type_decl.t
+
+(** The path of the module of canonical [name], aliases followed. *)
+val followed_path : t -> string -> string list option

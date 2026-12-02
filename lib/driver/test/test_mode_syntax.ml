@@ -25,11 +25,11 @@ let var = (summed @ local)
     {|
     type r = { x : int @@ global; y : int }
     type t = A of int @@ global * int
-    val f : int @ local -> (int -> int) @ local
+    val f : int @ local -> int -> int
     val pair : 'a @ local -> 'a * ('b -> 'a @ local) @ local
     val apply : (int @ local -> int @ local) -> int
-    val annotated : int @ local -> (int -> int) @ local
-    val counter : int
+    val annotated : int @ local -> int -> int
+    val mut counter : int
     val record : int
     val constructed : t
     val applied : int

@@ -4,4 +4,5 @@ module Located = Stag_common.Located
 module Type = Stag_types.Type
 module Prelude_path = Stag_types.Prelude_path
 module Work = Stag_common.Work
+module Item_namespace = Stag_types.Item_namespace
 module Timings = Stag_common.Timings

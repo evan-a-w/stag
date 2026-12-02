@@ -397,6 +397,11 @@ module Defs = struct
     (** What parsed of an exception declaration with a syntax error, whose
         arguments may be missing. *)
     | Module of Name.t * toplevel list
+    | Sealed_module of Name.t * module_type * toplevel list
+    (** [module M : S = struct ... end] *)
+    | Module_alias of Name.t * module_type option * Decl_path.t Located.t
+    (** [module N = M.Sub], or [module N : S = M]. *)
+    | Module_type of Name.t * module_type (** [module type S = ...] *)
     | Module_splice of Name.t * expr * toplevel list Located.t option
     (** [module M = .~e], or with its expansion
         [module%inline M = .~e ... end%inline]. *)
@@ -418,6 +423,33 @@ module Defs = struct
     | Attributed of toplevel * Attribute.t (** [item [@@name payload]] *)
     | Attribute of Attribute.t
     (** [[@@@name payload]], about the rest of the enclosing module. *)
+
+  and module_type = module_type_desc Located.t
+
+  and module_type_desc =
+    | Path of Decl_path.t (** [S], [A.S] *)
+    | Sig of sig_item list (** [sig ... end] *)
+    | With of module_type * module_constraint (** [S with ...] *)
+
+  and module_constraint =
+    | With_type of Name.t list * type_decl
+    (** [with type M.t['a] = ty]: the modules [M], and an [Alias] declaration. *)
+    | With_module of Name.t * Decl_path.t Located.t (** [with module M = P] *)
+
+  and sig_item = sig_item_desc Located.t
+
+  and sig_item_desc =
+    | Type of type_decl
+    | Val of
+        { name : Name.t
+        ; mut_ : bool [@sexp.bool]
+        ; ty : type_expr
+        } (** [val x : t], [val mut x : t]; [t @@ m] gives modalities. *)
+    | Exception of Name.t * type_expr list
+    | Module of Name.t * module_type (** [module M : S] *)
+    | Module_alias of Name.t * Decl_path.t Located.t (** [module N = M] *)
+    | Module_type of Name.t * module_type (** [module type S = ...] *)
+    | Include of module_type
   [@@deriving sexp_of, compare, equal]
 end
 
@@ -630,6 +662,45 @@ module Expr = struct
   let equal = equal_expr
 end
 
+module Module_type = struct
+  module Constraint = struct
+    type t = module_constraint =
+      | With_type of Name.t list * Type_decl.t
+      | With_module of Name.t * Decl_path.t Located.t
+
+    let sexp_of_t = sexp_of_module_constraint
+  end
+
+  module Item = struct
+    type t = sig_item
+
+    type desc = sig_item_desc =
+      | Type of Type_decl.t
+      | Val of
+          { name : Name.t
+          ; mut_ : bool
+          ; ty : Type_expr.t
+          }
+      | Exception of Name.t * Type_expr.t list
+      | Module of Name.t * module_type
+      | Module_alias of Name.t * Decl_path.t Located.t
+      | Module_type of Name.t * module_type
+      | Include of module_type
+
+    let sexp_of_t = sexp_of_sig_item
+  end
+
+  type t = module_type
+
+  type desc = module_type_desc =
+    | Path of Decl_path.t
+    | Sig of Item.t list
+    | With of t * Constraint.t
+
+  let sexp_of_t = sexp_of_module_type
+  let equal = equal_module_type
+end
+
 (** [n in [a; b]] of [let%bench "name" n in [a; b] = e]. *)
 module Bench_param = struct
   type t = bench_param =
@@ -658,6 +729,9 @@ module Toplevel = struct
         }
     | Malformed_exception of Name.t * Type_expr.t list
     | Module of Name.t * t list
+    | Sealed_module of Name.t * module_type * t list
+    | Module_alias of Name.t * module_type option * Decl_path.t Located.t
+    | Module_type of Name.t * module_type
     | Module_splice of Name.t * Expr.t * t list Located.t option
     | Include of Expr.t * t list Located.t option
     | Expect_test of

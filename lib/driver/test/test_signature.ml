@@ -40,7 +40,7 @@ let code c = .<.~c>.
       end
       val id : 'a -> 'a
       val code : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
-      type t = bool * int
+      type t = pair[int, bool]
     end
     val weak : '_a -> '_a
     val code : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
@@ -300,9 +300,9 @@ end
           (scheme
            (TArrow (TVar (Generic 4))
             (TVar (Link (TCon box ((ATy (TVar (Link (TVar (Generic 4)))))))))))
-          (stage Const) (provenance Static)))
+          (stage Const) (provenance Static) (access Writable)))
         (Value
          ((name n) (scheme (TVar (Link (TCon int ())))) (stage Const)
-          (provenance Static)))))))
+          (provenance Static) (access Writable)))))))
     |}]
 ;;

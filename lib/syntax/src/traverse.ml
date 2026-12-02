@@ -349,6 +349,13 @@ and toplevel (v : _ Visitor_type.t) ctx (t : Toplevel.t) : Toplevel.t =
     | Module (n, ts) ->
       Module
         (n, members v ctx ts { Child.same with members = Some (Module n.txt) })
+    | Module_alias _ as alias -> alias
+    | Sealed_module (n, s, ts) ->
+      Sealed_module
+        ( n
+        , s
+        , members v ctx ts { Child.same with members = Some (Module n.txt) } )
+    | Module_type _ as t -> t
     | Module_splice (n, e, x) ->
       let e = item e in
       Module_splice (n, e, expansion x)

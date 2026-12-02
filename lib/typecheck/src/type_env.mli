@@ -93,6 +93,8 @@ module Field : sig
   val name : t -> string
 end
 
+(** As seen from the module (see [view_constructor]); an exception's arguments
+    are those of the outermost signature the path sees it through. *)
 val find_constructor
   :  t
   -> Module_scope.t
@@ -106,6 +108,8 @@ val find_field
   -> (Field.t, Typecheck_error.t) Result.t
 
 (** The exception of canonical name [name], checking it. *)
+val has_exception : t -> string -> bool
+
 val check_exception : t -> string -> (Constructor.t, Typecheck_error.t) Result.t
 
 (** By canonical name, erring at [loc]. *)
@@ -116,6 +120,22 @@ val constructor
   -> (Constructor.t, Typecheck_error.t) Result.t
 
 val field : t -> string -> loc:Loc.t -> (Field.t, Typecheck_error.t) Result.t
+
+(** A member as seen from a module: unbound if a seal hides it, its types
+    keeping the abstract types of the seals crossed opaque. *)
+val view_constructor
+  :  t
+  -> Module_scope.t
+  -> Constructor.t
+  -> loc:Loc.t
+  -> (Constructor.t, Typecheck_error.t) Result.t
+
+val view_field
+  :  t
+  -> Module_scope.t
+  -> Field.t
+  -> loc:Loc.t
+  -> (Field.t, Typecheck_error.t) Result.t
 
 (** The fields of the type of canonical name [name], in order, if it is a
     nominal record, checking its declaration. *)
@@ -147,8 +167,10 @@ type env := t
 module Annotation_vars : sig
   type t
 
-  (** Variables are created at [rank] on first use. *)
-  val create : env -> rank:Type.Rank.t -> t
+  (** Variables are created at [rank] on first use. With [signature], for a
+      signature's [val], arrows' [curry] is the default, as in declarations: not
+      a variable each use would instantiate. *)
+  val create : ?signature:bool -> env -> rank:Type.Rank.t -> t
 
   (** The mode a mode variable stands for, an error if the name is also a type
       or row variable. *)
@@ -157,6 +179,23 @@ module Annotation_vars : sig
     -> string
     -> loc:Loc.t
     -> (Mode.Var.t, Typecheck_error.t) Result.t
+
+  module Param_var : sig
+    type t =
+      | Ty of Type.ty
+      | Row of Type.row
+      | Mode of Mode.Var.t
+  end
+
+  (** The variable a declaration's parameter names, created if new. *)
+  val param
+    :  t
+    -> Syntax.Type_decl.Param.t
+    -> loc:Loc.t
+    -> (Param_var.t, Typecheck_error.t) Result.t
+
+  (** Makes [name] stand for the variable, of its kind. *)
+  val bind : t -> string -> Param_var.t -> unit
 end
 
 (** The type, and the syntax with each type it names by its canonical name
@@ -193,12 +232,13 @@ val set_definition
   -> loc:Loc.t
   -> unit
 
-(** The declaration of the type of canonical name [name], checking it, its types
-    [Resolved] where it is declared. [None] if it is abstract, as are the
-    builtin types. *)
+(** The declaration of the type of canonical name [name] as [viewpoint] sees it,
+    checking it, its types [Resolved] where it is declared. [None] if it is
+    abstract there, as are the builtin types. *)
 val reflect
   :  t
   -> string
+  -> viewpoint:Module_scope.t
   -> (Reflected_decl.t option, Typecheck_error.t) Result.t
 
 (** Of the field of canonical name [name], in a record of type [record]. *)
@@ -247,6 +287,29 @@ val ensure_types : t -> Type.ty -> unit
 (** As [ensure_types] for every type in [expr], its sub-expressions and match
     patterns. *)
 val ensure_expr_types : t -> Typed.Expr.t -> unit
+
+(** As [elaborate] without splices, resolved at [module_] but seen from
+    [viewpoint]: abstract types of sealed modules it is outside of are opaque. *)
+val elaborate_viewed
+  :  t
+  -> Module_scope.t
+  -> Annotation_vars.t
+  -> Syntax.Type_expr.t
+  -> viewpoint:Module_scope.t
+  -> (Type.ty * Syntax.Type_expr.t, Typecheck_error.t) Result.t
+
+(** As [elaborate_declared] without splices, seen from [viewpoint] as
+    [elaborate_viewed]: a signature's exception arguments. *)
+val elaborate_viewed_declared
+  :  t
+  -> Module_scope.t
+  -> Syntax.Type_expr.t
+  -> viewpoint:Module_scope.t
+  -> (Type.ty, Typecheck_error.t) Result.t
+
+(** The parameters of the declaration of canonical [name], [Generic], shared
+    with the kind of every view of it. *)
+val params : t -> string -> Type.arg list option
 
 (** [import name] adds what declares [name], if it is of a unit of the prelude
     not added yet (see [Prelude_units]), telling whether it added anything:

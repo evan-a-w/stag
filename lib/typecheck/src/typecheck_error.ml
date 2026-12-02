@@ -73,6 +73,53 @@ module Kind = struct
     | Infinite_type_layout of string
     | Non_regular_recursive_alias of string
     | Duplicate_module of string
+    | Unbound_module_type of Syntax.Decl_path.t
+    | Invalid_constraint of string
+    | Duplicate_signature_item of Item_namespace.Name.t
+    | Signature_missing of
+        { kind : string
+        ; name : string
+        }
+    | Signature_value_mismatch of
+        { name : string
+        ; got : string
+        ; expected : string
+        ; defined_at : Loc.t
+        }
+    | Signature_value_returns_function of
+        { name : string
+        ; suggested : string
+        ; defined_at : Loc.t
+        }
+    | Signature_type_mismatch of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_exception_mismatch of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Exception_views_differ of
+        { name : string
+        ; other : string
+        ; viewpoint : string
+        ; described : bool
+        }
+    | Signature_module_type_mismatch of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_not_mutable of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_module_alias_mismatch of
+        { name : string
+        ; expected : string
+        }
+    | Module_alias_cycle of string
+    | Module_type_cycle of string
+    | Signature_immutable of string
     | Duplicate_type of string
     | Duplicate_type_parameter of
         { type_name : string
@@ -206,6 +253,11 @@ module Kind = struct
         ; splice_kind : Splice_kind.t
         ; after : bool
         }
+    | Hidden_by_signature of
+        { error : t
+        ; module_ : string
+        ; erroneous : bool [@sexp.bool]
+        }
     | Shadowed_prelude_module of
         { error : t
         ; module_ : string
@@ -213,10 +265,11 @@ module Kind = struct
         }
     | In_generated_declaration of
         { declaration : string
-        ; generated : Syntax.Toplevel.t [@sexp.opaque]
+        ; generated : Syntax.Toplevel.t option [@sexp.opaque]
         ; error : t
         }
     | Already_reported
+    | Alias_unresolvable of string
     | Internal_error of Error.t
   [@@deriving sexp_of]
 end
@@ -293,8 +346,24 @@ let already_reported = create ~loc:Loc.none Already_reported
 
 let is_already_reported t =
   match t.kind with
-  | Already_reported -> true
+  | Already_reported | Alias_unresolvable _ -> true
   | _ -> false
+;;
+
+let hidden_by_signature t =
+  let rec of_kind : Kind.t -> _ = function
+    | Hidden_by_signature { module_; erroneous; error = _ } ->
+      Some (module_, erroneous)
+    | In_syntax_splice { error; _ }
+    | In_type_splice { error; _ }
+    | Via_quote { error; _ }
+    | Generated_after_include { error; _ }
+    | Maybe_generated_by_running_include { error; _ }
+    | Shadowed_prelude_module { error; _ }
+    | In_generated_declaration { error; _ } -> of_kind error
+    | _ -> None
+  in
+  of_kind t.kind
 ;;
 
 let runtime_message error =
@@ -471,7 +540,7 @@ let unification_message (error : Unification_error.t) ~show_type =
   message ^ Type.Printer.where printer
 ;;
 
-let rec kind_message (kind : Kind.t) ~show_type =
+let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   let decl_path : Syntax.Decl_path.t -> string = function
     | (Path _ | Root _) as path -> Syntax.Decl_path.to_string path
     | Resolved name -> show_type name
@@ -581,6 +650,79 @@ let rec kind_message (kind : Kind.t) ~show_type =
       name
   | Duplicate_module name ->
     sprintf "The module %s is defined more than once" name
+  | Unbound_module_type path ->
+    sprintf "Unbound module type %s" (decl_path path)
+  | Invalid_constraint message -> message
+  | Duplicate_signature_item (namespace, name) ->
+    sprintf
+      "The signature already declares the %s %s"
+      (Item_namespace.to_string namespace)
+      name
+  | Signature_missing { kind; name } ->
+    sprintf "The %s %s of the signature is not defined by the module" kind name
+  | Signature_value_mismatch { name; got; expected; defined_at = _ } ->
+    sprintf
+      "The value %s has type %s, which is not as general as the type %s of the \
+       signature"
+      name
+      got
+      expected
+  | Signature_value_returns_function { name; suggested; defined_at = _ } ->
+    sprintf
+      "The value %s returns a function value that may be local, but the \
+       signature's curried arrow lets a tail call give it further arguments: \
+       write the mode of the function value it returns, as in %s"
+      name
+      suggested
+  | Signature_type_mismatch { name; defined_at = _ } ->
+    sprintf "The type %s does not match its declaration in the signature" name
+  | Signature_exception_mismatch { name; defined_at = _ } ->
+    sprintf
+      "The exception %s does not match its declaration in the signature"
+      name
+  | Exception_views_differ { name; other; viewpoint; described } ->
+    let module_ path = List.drop_last_exn (String.split path ~on:'.') in
+    let rec relative a b =
+      match a, b with
+      | x :: (_ :: _ as a), y :: (_ :: _ as b) when String.equal x y ->
+        relative a b
+      | _ -> a, b
+    in
+    let alias, target = relative (module_ name) (module_ other) in
+    sprintf
+      "The exception %s takes other arguments than %s, the same exception, as \
+       seen from %s: one would make values of the other's types. To share the \
+       types, %s `module %s = %s`%s"
+      name
+      other
+      viewpoint
+      (if described then "declare" else "define")
+      (String.concat ~sep:"." alias)
+      (String.concat ~sep:"." target)
+      (if described then " in the signature" else "")
+  | Signature_module_type_mismatch { name; defined_at = _ } ->
+    sprintf
+      "The module type %s does not match its declaration in the signature"
+      name
+  | Signature_not_mutable { name; defined_at = _ } ->
+    sprintf
+      "The signature has [val mut %s], but the module's %s is not mutable"
+      name
+      name
+  | Signature_module_alias_mismatch { name; expected } ->
+    sprintf
+      "The module %s does not match its declaration in the signature: it must \
+       be an alias of %s"
+      name
+      (show_module expected)
+  | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
+  | Module_type_cycle name ->
+    sprintf "The module type %s is defined in terms of itself" name
+  | Signature_immutable name ->
+    sprintf
+      "The variable %s is not mutable outside its module: its signature has \
+       [val], not [val mut]"
+      name
   | Duplicate_type name ->
     sprintf "The type %s is defined more than once in this module" name
   | Duplicate_type_parameter { type_name; param } ->
@@ -732,7 +874,7 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | In_syntax_splice { generated = _; error } ->
     sprintf
       "In the expression this splice gave: %s"
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
   | Declaration_splice_failed error ->
     sprintf
       "This declaration splice failed at compile time: %s"
@@ -838,12 +980,12 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | In_type_splice { generated = _; error } ->
     sprintf
       "In the type this type splice gave: %s"
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
   | Via_quote { toplevel; quote = _; error } ->
     sprintf
       "In this instance of %s, a use in its quote is wrong: %s"
       toplevel
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
   | Type_splice_cycle ->
     "This type splice's expression depends on the splice itself (eg. it uses \
      the declaration the splice is in), so it can't be evaluated"
@@ -887,19 +1029,25 @@ let rec kind_message (kind : Kind.t) ~show_type =
       (Loc.to_string splice)
   | Generated_after_include { error; _ }
   | Maybe_generated_by_running_include { error; _ } ->
-    kind_message error ~show_type
+    kind_message error ~show_type ~show_module
+  | Hidden_by_signature { error; module_; erroneous } ->
+    sprintf
+      "%s (the signature of %s %s)"
+      (kind_message error ~show_type ~show_module)
+      (show_type module_)
+      (if erroneous then "declares it erroneously" else "hides it")
   | Shadowed_prelude_module { error; module_; shadowed_by = _ } ->
     sprintf
       "%s (the prelude's module %s is shadowed by the program's %s)"
-      (kind_message error ~show_type)
+      (kind_message error ~show_type ~show_module)
       module_
       module_
   | In_generated_declaration { declaration; generated = _; error } ->
     sprintf
       "In the declaration `%s` generated by this splice: %s"
       declaration
-      (kind_message error ~show_type)
-  | Already_reported -> "An error reported already"
+      (kind_message error ~show_type ~show_module)
+  | Already_reported | Alias_unresolvable _ -> "An error reported already"
   | Internal_error error ->
     sprintf "Internal error in the checker: %s" (Error.to_string_hum error)
 ;;
@@ -913,11 +1061,18 @@ let message { kind; loc = _; in_scope } =
         [%message
           "Typecheck_error.message: not within a module" (kind : Kind.t)]
   in
-  kind_message kind ~show_type:(fun name ->
+  let show ~shadowed name =
     Prelude_path.to_string_hum
       name
-      ~shadowed:(In_scope.shadows in_scope)
-      ~root_modules:in_scope.root_modules)
+      ~shadowed
+      ~root_modules:in_scope.root_modules
+  in
+  kind_message
+    kind
+    ~show_type:(show ~shadowed:(In_scope.shadows in_scope))
+    ~show_module:
+      (show ~shadowed:(fun relative ->
+         In_scope.shadows in_scope (relative ^ "._")))
 ;;
 
 let lift ~loc result = Result.map_error result ~f:(unification_error ~loc)

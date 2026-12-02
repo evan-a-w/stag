@@ -147,7 +147,9 @@ module N : ORD with type t = int = struct ... end
   monomorphisation and codegen see the real type, so sealing costs nothing at
   run time.
 - **Matching** follows OCaml: types with constructors or fields must match
-  exactly, values match by instantiation, and mode signatures must be at
+  exactly, values match by instantiation with submoding (arguments may be
+  taken at more general modes, results given at less general ones, axes a
+  type crosses ignored; a `val mut` exactly), and mode signatures must be at
   least as permissive. The printed `with` constraints of mode signatures are
   exact (see [modes.md](modes.md)), so a printed type is a valid signature
   item.
@@ -155,6 +157,9 @@ module N : ORD with type t = int = struct ... end
   exported by a plain `val` is read-only outside.
 - **`with type t = ...`** and `with module M = ...` constraints, and
   strengthening of module aliases, as in OCaml.
+- **Module aliases:** `module N = M` and `module N = M.Sub`, also as a
+  signature item `module N = M`, with OCaml strengthening: `N.t` is `M.t`
+  (the same identity, abstract or not).
 - Declarations stay order independent inside a `struct`. A signature only
   restricts what is visible from outside.
 
@@ -322,10 +327,76 @@ together, shipping as two PRs (functors first):
 
 ### Steps
 
-1. Signatures, `module type`, sealing, `with type`/`with module`, `val mut`,
-   `.stagi` files (files and libraries), `stag print-interface`, and
-   `[%%generated]` with promotion. LSP support (hover and go-to-definition
-   through interfaces).
+1. *(1a, done)* Signatures, `module type`, sealing, `with type`/`with module`,
+   `val mut`, module aliases (`module N = M`, strengthened), sealed aliases.
+   *(1b, done)* `.stagi` files (files and libraries), `stag print-interface`,
+   and `[%%generated]` with promotion. LSP support (hover and go-to-definition
+   through interfaces). Separate checking: `stag-build build` checks a stanza
+   against the libraries it uses with their sealed implementations replaced by
+   stubs made from their interfaces, caching the result by what it saw (so an
+   implementation-only change doesn't recheck dependents); compile-time code
+   running a stubbed library falls back to the whole program. Within one
+   program (and for `stag check`, `test`, `exec`, the LSP) uses of a sealed
+   file see only its interface, but are checked in the same run.
+   Known gaps of step 1:
+   - Errors name types by canonical path (`M.I.Sub.t`, not the written
+     `M.J.t`); `Hidden_by_signature` may name the canonical module.
+   - Two signature modules describing one module and disagreeing on a type
+     (`I : sig type t end`, `J : sig type t = int end`): the manifest wins
+     (OCaml keeps two types). Where several modules describe a member,
+     `sig_val`, `view` and `sig_manifest` take the first.
+   - `module J : sig type t end` implemented by `module J = O`, with `O`
+     outside the seal, leaves `M.J.t` as `O.t`; only a sealed alias gives a
+     fresh type. Within the module defining a sealed alias, code can still
+     convert between the two paths' exception arguments (as OCaml allows).
+   - Reflection checks opacity only for the reflected type itself.
+   - Assigning to a `val mut` from outside is checked against the held mode,
+     not the signature's (sound: matching makes the signature's at most it).
+   - `int @ 'm0 -> string @ 'm1` still rejects implementations relating the
+     two (relaxing it needs stage crossing to `const`).
+   - An implementation's curry bound doesn't depend on how local its returned
+     function value is: against `int @ local -> int -> int`, an
+     implementation returning a global function value is rejected (write the
+     result's mode). print-interface writes such results with a mode
+     variable, so through it a tail call of a local partial application needs
+     `[@nontail]`. Reasons for a signature's fixed curry say "a function type
+     fixes it".
+   - Abstract types from a `.stagi` don't cross modes under separate checking,
+     though whole-program checking sees the implementation's crossing.
+   - `.stagi`: `include` items aren't counted as declared by `[%%generated]`,
+     a `[%%generated]` block is rewritten only whole and must match exactly,
+     `stag fmt` doesn't format `.stagi`, and semantic tokens and document
+     symbols don't parse it. Separate checking is only in `stag-build build`,
+     per library.
+   - A module type's paths see only the module types and modules declared
+     before it (as in OCaml), wherever it is expanded, so module types defined
+     in terms of each other are reported as "Unbound". Expansions
+     of named module types are cached per described module (`self`), so a
+     chain of doubling includes costs quadratically, not linearly;
+     module types local to a signature aren't cached.
+   - Within a signature, a module's or module type's signature sees only
+     the modules and aliases declared before it (as in OCaml), but all of the
+     signature's types; a signature's own type paths see all its items. A
+     `.stagi` is elaborated in its own order and matched against the `.stag`
+     as a whole. Module types are compared item by item, manifest types and
+     closed `val` types up to abbreviations (as unification decides); a `val`
+     with type variables, and other items, still compare as printed.
+   - A printed module type names a path a later item shadows by its
+     canonical name (`M.A.t`) rather than its shortest unambiguous one; a
+     shadowed prelude module is printed as its root path (`.C`), which module
+     alias syntax can't write.
+   - `include S include S` is an error where `S` declares a type or module
+     (OCaml accepts identical ones); repeated `val`s are accepted, the last
+     winning, as in OCaml.
+   - Prelude units: a seal's errors (its signature's, and the module's
+     mismatches with it), an alias's and a module type definition's are
+     reported only by programs using something in the module (or a seal using
+     the module type), in both modes.
+   - An alias's target path sees modules declared after the alias:
+     `module M = Core.List  module Core = struct end` says `Core.List` is
+     unbound.
+   - Aliases can still print expanded on some inference paths, and `Lift`
+     (struct quotes) raises on signatures instead of reporting an error.
 2. Functors.
 3. First-class modules over sized values: packing, `(val e)`, `let module`,
    the escape check, and the monomorphic-values rule. Treewalk,

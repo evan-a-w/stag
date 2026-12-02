@@ -162,11 +162,11 @@ let result = (M.x, y)
     type t = A | B
     module M : sig
       type t = list[.t]
-      val x : list[.t]
+      val x : t
     end
     type option = .option[int]
-    val y : .option[int]
-    val result : list[t] * .option[int]
+    val y : option
+    val result : M.t * option
     -- evaluated at compile time
     -- evaluated
     (M.x (Cons (A) (Cons (B) (Nil))))

@@ -317,6 +317,7 @@ let%expect_test "modules" =
          [ ( ""
            , [ Signature.Item.Module
                  { name = "M"
+                 ; implementation = None
                  ; items = [ Signature.Item.Type (decl ~name:"t" (alias int)) ]
                  }
              ] )

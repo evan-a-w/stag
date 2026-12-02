@@ -14,6 +14,15 @@ val parse_recovering
   -> Project.Target.t
   -> Driver.Module_group.t list option * Diagnostic.t list
 
+(** As [parse_recovering], but with the libraries [target] depends on as their
+    dependents see them, by their interfaces only
+    ([Driver.Module_group.against_interfaces]), and the (absolute) paths of the
+    implementations so left out. The program can be checked, but not run. *)
+val against_interfaces
+  :  Project.t
+  -> Project.Target.t
+  -> (Driver.Module_group.t list option * Diagnostic.t list) * String.Set.t
+
 (** Which externals of [target]'s program may be called at compile time: those
     of the libraries (and executable or test) whose stanza has
     [(compile_time_c_calls)]. *)
@@ -38,14 +47,15 @@ val prelude_choice
   -> Project.Target.t
   -> Pipeline_config.Prelude_choice.t
 
-(** [Pipeline.check] of [parse_recovering], with the [compile_time_c_calls] and
-    [prelude_choice] of [target] and [limits]. *)
+(** [Pipeline.check] of [parsed], by default [parse_recovering], with the
+    [compile_time_c_calls] and [prelude_choice] of [target] and [limits]. *)
 val check
   :  ?load_prelude:
        (Pipeline_config.Prelude_choice.t
         -> (Pipeline_config.Loaded_prelude.t, Diagnostic.t) Result.t)
   -> ?record_references:bool
   -> ?output:(string -> unit)
+  -> ?parsed:Driver.Module_group.t list option * Diagnostic.t list
   -> limits:Limits.t
   -> Project.t
   -> Project.Target.t

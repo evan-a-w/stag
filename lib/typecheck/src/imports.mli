@@ -8,6 +8,7 @@ module Attribution : sig
   type t =
     | Toplevel of Typed.Ident.t
     | Decl of string (** A type or exception, by canonical name. *)
+    | Seal of Seal_check.t
   [@@deriving sexp_of, compare, hash]
 
   include Hashable.S_plain with type t := t
@@ -85,7 +86,8 @@ val add
 val has_attributed_errors : t -> bool
 
 (** [report]s the errors of checking [attribution], and of what it used, not yet
-    reported, in the order checking it reported them. *)
+    reported, in the order checking it reported them: for a toplevel or
+    declaration, after those of the [Seal]s it is in. *)
 val report_used
   :  t
   -> Attribution.t
@@ -97,6 +99,15 @@ val report_used
 val report_items
   :  t
   -> Item.t list
+  -> report:(Report.t -> unit)
+  -> add_scc:(Typed.Scc.t * Typed.Allocation.t list -> unit)
+  -> unit
+
+(** Records that the innermost [within] uses the [Seal]s using [check] runs
+    ([Seal_check.with_enclosing]), and [report_used]s them. *)
+val use_seals
+  :  t
+  -> Seal_check.t
   -> report:(Report.t -> unit)
   -> add_scc:(Typed.Scc.t * Typed.Allocation.t list -> unit)
   -> unit

@@ -249,7 +249,7 @@ let shown = print_endline (Int.to_string (f p))
       val p : point
       val f : point -> int
       type pair = int * int
-      val pair : int * int
+      val pair : pair
       exception E of int
       val shown : unit
     end
@@ -809,14 +809,14 @@ let f (x : r) = x.v
     module A : sig
       val int_ty : unit -> Stag.Type_expr.t
       type n = int
-      exception E of int
+      exception E of n
       val a : exn
       val b : exn
       val kind : unit -> Stag.Type_decl.Kind.t
-      type r = { v : int }
+      type r = { v : n }
       val c : r
       val d : r
-      val f : r -> int
+      val f : r -> n
     end
     --- output ---
     |}]

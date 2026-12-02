@@ -76,6 +76,9 @@ val known_stage : t -> bounds:Bounds.t -> Mode.Var.t -> Mode.Stage.t
 
 val enter_closure : Fresh.t -> t -> Mode.Var.t -> t
 
+(** The axes the values of [ty] cross. *)
+val mode_crossing : t -> Type.ty -> Mode.Crossing.t
+
 (** Whether the quote may embed a local of [ty] and [mode], by [known_stage]:
     plain data may be, else what is [portable] however the functions being
     checked are used. [`Wait]s while whether it has pointers, or whether what it

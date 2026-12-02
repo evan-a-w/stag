@@ -75,13 +75,13 @@ let g = A.f
     {|
     module A : sig
       val x : int
-      type t = int
-      val f : int -> int
+      type t = B.u
+      val f : t -> t
     end
     module B : sig
       type u = int
       val y : int
-      val g : int -> int
+      val g : A.t -> A.t
     end
     ---
     |}]
@@ -295,7 +295,7 @@ let%expect_test "groups of files are ordered as files are" =
               Sexp.to_string [%sexp (error : Source_file.Error.t)])))
   in
   let group name members =
-    Driver.Module_group.Group (Located.create ~loc:Loc.none name, members)
+    Driver.Module_group.Group (Located.create ~loc:Loc.none name, None, members)
   in
   match
     Driver.check_modules

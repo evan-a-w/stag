@@ -28,6 +28,15 @@ type ('a, 'bound) var = private
   ; mutable in_record : bool
   ; mutable watchers : ('a, unification_error) Watcher.t list
   ; mutable frontier : 'a frontier
+  ; mutable abbreviation : abbreviation option
+  (** Of a [Link] made by expanding a type alias. *)
+  }
+
+(** A type alias applied to [args]: [Printer] can print a [Link] with one by
+    name rather than as its target. *)
+and abbreviation =
+  { name : string
+  ; args : arg list
   }
 
 (** What is cached of a [Link]'s target: see [Type.frontier]. *)
@@ -159,9 +168,13 @@ module Var : sig
     ; mutable in_record : bool
     ; mutable watchers : ('a, unification_error) Watcher.t list
     ; mutable frontier : 'a frontier
+    ; mutable abbreviation : abbreviation option
     }
 
   val create : Id.t -> 'a state -> ('a, _) t
+
+  (** A [Link] to [target], the expansion of [abbreviation]. *)
+  val abbreviation : Id.t -> abbreviation -> target:ty -> (ty, _) t
 
   (** The setters record how to undo their change under [atomically]. *)
 
@@ -276,7 +289,8 @@ module Snapshot : sig
   val arg : t -> arg -> arg
 end
 
-(** Follows [Link]s, compressing the path. *)
+(** Follows [Link]s, compressing the path, except past a [Link] with an
+    [abbreviation]. *)
 val canonical_ty : ty -> ty
 
 val canonical_row : row -> row
@@ -378,14 +392,25 @@ module Printer : sig
       a constant is written by its atoms other than the default, as both
       declarations and annotations read an unwritten mode back. [declaration]
       prints the body of a type's declaration, whose mode variables are its
-      parameters. With [modes], the access of an arrow side whose type
-      [crosses_access] (by default none) is unobservable, so left unprinted. *)
+      parameters. A type that is the expansion of an alias satisfying
+      [abbreviations] (none by default) is printed as the alias. With [modes], a
+      function type's side of a type satisfying [crosses] (none by default),
+      which crosses every mode axis, is written without its mode when it is an
+      unconstrained variable: it reads back as general. With [modes], the access
+      of an arrow side whose type [crosses_access] (by default none) is
+      unobservable, so left unprinted. [name_modes] names every mode variable,
+      even one written once. A curried arrow's result that reads back as written
+      without a mode is printed so, unless [curried_moded]. *)
   val create
     :  ?type_name:(string -> string)
     -> ?modes:bool
     -> ?name_mode_args:bool
     -> ?declaration:bool
+    -> ?abbreviations:(string -> bool)
+    -> ?crosses:(ty -> bool)
+    -> ?name_modes:bool
     -> ?crosses_access:(ty -> bool)
+    -> ?curried_moded:bool
     -> unit
     -> t
 
@@ -405,8 +430,14 @@ module Printer : sig
   val recursive : t -> ty -> name:string -> string
 
   (** The bounds of the row and presence variables reached, as
-      [" where ..'a <= {...}, 'b <= 'c"], or [""] if there are none. *)
+      [" where ..'a <= {...}, 'b <= 'c"], and its type variables annotated
+      pointer-free and, with [modes], the constraints between its modes, as
+      [" with 'a : pointer_free and 'm0 <= 'm1"], or [""] if there are none. *)
   val where : t -> string
+
+  (** Whether what it printed (with [where]) names a weak variable, which has no
+      syntax. *)
+  val weak : t -> bool
 end
 
 (** One type rendered by a [Printer], followed by its [Printer.where]. *)

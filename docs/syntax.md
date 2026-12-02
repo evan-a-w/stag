@@ -686,9 +686,196 @@ type void = |                          (* empty variant *)
 type t                                 (* abstract *)
 type nonrec t = list[t]                (* the t on the right is the outer t *)
 module M = struct ... end
+module M : S = struct ... end          (* sealed, see below *)
+module N = M                           (* an alias *)
 module M = .~e                         (* declaration splices, see below *)
 include .~e
 external labs : int -> int = "labs"   (* a C function, see below *)
+```
+
+### Signatures and sealing
+
+```ocaml
+module type ORD = sig
+  type t                              (* abstract *)
+  type box['a] = Box of 'a            (* must match the definition exactly *)
+  val compare : t -> t -> int
+  val mut count : int                 (* a mutable global, writable outside *)
+  val k : int @@ const                (* modalities on items *)
+  exception Bad of string
+  module Inner : sig type u end
+  module Alias = M                    (* an alias of M, see below *)
+  module type S = sig ... end
+  include OTHER
+end
+
+module M : ORD = struct ... end
+module N : ORD with type t = int = struct ... end
+module O : ORD with type Inner.u = int = struct ... end
+module P : sig module K : KEY end with module K = Key = struct ... end
+
+module A = M                          (* aliases *)
+module B = M.Inner
+module C : ORD = M                    (* a sealed view of M *)
+```
+
+- A signature restricts what is visible from outside a module: items it
+  doesn't declare are hidden, and its abstract types are distinct from their
+  definitions outside. Inside the module, everything is as written.
+- Declarations stay order independent, signature items included. A module
+  type isn't recursive: its own name in its definition is the enclosing
+  scope's, as in OCaml.
+- `with type T = ty` defines an abstract type `T` (possibly of a nested module,
+  `M.t`); `with module M = P` makes the abstract types of `M` (recursively)
+  aliases of `P`'s.
+- A `let mut` exported by a plain `val` is read-only outside; `val mut` keeps
+  it writable.
+- A weakly polymorphic value (`'_a`, as a `let mut`'s contents always are)
+  doesn't match a `val` with type variables in their place: uses from
+  outside would take it at several types. So a `val mut`'s type, and a `val`
+  exporting a `let mut`, are monomorphic, as in OCaml.
+- A `val`'s type is written as an annotation's (see [Modes](#modes)): mode
+  variables keep its sides polymorphic, and `with` constraints may follow it,
+  after its modality: `val get : r @ 'm -> string @ 'n @@ const with 'm <= 'n`.
+  The modality (atoms only) is the value's own mode from outside, `nonportable
+  gc writable` on the axes it doesn't name (`static` with `const`): what values
+  computed at run time have, so an unannotated `val` takes any of them (modes
+  cross as the type allows: an `int` is `portable` whatever computed it). The
+  access default being `writable`, a value only readable says so:
+
+  ```ocaml
+  module R : sig
+    val ro : ptr[int] @@ read_only     (* without it: not within the modality *)
+  end = struct
+    let view (p : ptr[int]) : ptr[int] @ read_only = p
+    let ro = view (Ptr.make 1)
+  end
+  ```
+
+  The error for a value not within the modality says the one its mode needs.
+  The module's value must be at least as general, as in OCaml: its type an
+  instance of the module's, taking arguments at modes at least as general
+  (`val f : int -> int` matches `let f (x : int @ local) = x`, and `val get :
+  ptr[int] -> int` one taking a `read_only` pointer) and giving results at
+  modes no more general than its (axes a side's type crosses don't count). Its mode
+  variables are related only as the `val`'s constraints do; the error shows
+  the value's modes with its `with` constraints, to copy. A `val mut`'s type,
+  written to as well as read, must be the module's exactly.
+- A curried arrow's result written without a mode (`val f : int @ local -> int
+  -> int`) and one written with it (`(int -> int) @ local`) differ in what a
+  partial application may be, so `print-interface` keeps each as written. Either
+  way, the result's axes not written are the join of the arguments' before it
+  (`ptr[int] @ local external -> int -> int` returns a `local external`
+  function).
+- A module type sees the module types before it, in a signature too; its own
+  name in it, or a cycle, is an error or the enclosing scope's.
+- `print-interface` leaves out the default modality (so prints `@@ const` for
+  most functions, which compile-time code may then use), and the unconstrained
+  mode (`@ _`) of a function type's side whose type crosses every mode axis
+  (holds no pointers, as the interface sees it): read back as the default, it
+  is as general.
+- `module N = M` makes `N` another name for `M`: `N.t` is `M.t`, `N.A` is the
+  constructor `M.A`, and `M`'s own seal applies through `N`. A cycle of
+  aliases is an error. In a signature, `module N = M` requires the module's
+  `N` to be an alias of `M`.
+- `module N : S = M` checks `M` against `S`, and `N` is a fresh sealed view of
+  `M`: through `N`, only `S`'s items are visible, with `S`'s types (so `N.t` is
+  abstract when `S` declares `type t`, and distinct from `M.t`). A variant or
+  record `S` declares is `N`'s own type, as in OCaml: `N.Box` makes an `N.b`,
+  not an `M.b`, its arguments of `N`'s types. An alias `module N = M` a
+  signature describes (`module N : sig ... end` in the sealed module's
+  signature) is such a view too, from outside: each path keeps its own
+  signature's abstraction (`I.t` abstract, `J.t = int` for `J = I`). Inside
+  the sealed module, it is a plain alias, as in OCaml: `J.b` is `I.b` there.
+- An exception is the same through every view of its module (aliases of views
+  followed) and through the module itself. Seen from a module that sees the
+  module itself through no seal, the views may give it any arguments: what
+  converting through them reveals, the module itself shows. Otherwise a view
+  belongs to the module declaring it, the module itself (seen through a seal)
+  to the root, and seen from any module enclosing a view's, every two visible
+  paths that don't both belong to modules enclosing it must give the exception
+  equivalent arguments: the same types, or variants and records whose
+  constructors or fields take equivalent types (so two views' identical
+  concrete variants may differ nominally). An abstract type is only equivalent
+  to itself: raising through one path and catching through the other would
+  reveal it. To share a view's types with another's, declare `module J = I` in
+  the signature (or define a sealed alias as `module J = I`). An exception's
+  arguments in a signature are those of a declaration: no type or mode
+  variables.
+- A `val`'s curried arrow `a -> b -> c`, its result written without a mode,
+  is a curried function: when its partial application may be local (holding a
+  `local` argument), a tail call may give it further arguments, as for a
+  curried function in the same module (`val iter : (int -> unit) @ local ->
+  list[int] -> unit` allows `L.iter f l`). A result written with a mode,
+  `a -> (b -> c) @ local`, may be a function value returned, which can't take
+  further arguments in a tail call when it is `local` (mark it `[@nontail]`);
+  an implementation returning a function value that may be local needs it.
+  A signature may bound what its implementation leaves unbounded (as
+  print-interface writes a curried function's result with a mode variable),
+  never the reverse.
+- `stag check` prints the signature of each module, with its aliases and
+  module types. A mode-polymorphic value's type prints concisely, as one
+  instance without mode variables, which the module matches but which may
+  be narrower than the value (an argument printed `writable` or `global`
+  where the value also accepts `read_only` or `local` ones). `stag
+  print-interface` prints the exact polymorphic form, for writing
+  interfaces.
+
+### Interface files
+
+`foo.stagi` beside `foo.stag` is its interface: the items of a `sig ... end`,
+without the `sig` and `end`. It seals the file's module as `module Foo : sig
+... end = struct ... end` would (abstract types, hidden values, `val mut`, and
+mismatches reported in the `.stagi`, with a note at the definition). It's
+optional: a file without one exports everything. `stag` picks up the `.stagi`
+of each `.stag` it is given; an interface given without its implementation
+is an error.
+
+```ocaml
+(* counter.stagi *)
+type t
+val make : int -> t
+val get : t -> int
+val mut total : int
+```
+
+A library's interface is the `.stagi` of its name with no `.stag` of that name
+(`math/math.stagi` for library `math`): it seals the library module `Math`,
+whose items are its files' modules, so it can hide internal files:
+
+```ocaml
+(* math/math.stagi *)
+module Ops : sig
+  val quadruple : int -> int
+end
+```
+
+`stag print-interface foo.stag [OTHER...]` prints the inferred interface of
+`foo.stag` (ignoring its `.stagi`), as a starting point; checking the printed
+text as the `.stagi` matches. Modes print in full (mode variables, `with`
+constraints, values' modalities), so the printed interface seals the file at
+exactly its inferred modes.
+
+`[%%generated]` holds generated items, which need no hand-written interface:
+the build keeps its contents equal to the inferred interface of everything the
+rest of the `.stagi` doesn't declare (`[%%generated M]`: of the items named
+`M`, in any namespace). When a block is out of date, it is an error and the
+corrected `.stagi` is written, as for `[%expect]`: `stag check` writes
+`foo.stagi.corrected` and prints the diff, `stag-build` writes
+`_stag/PATH.corrected` for `stag-build promote`, and `stag print-interface
+-corrected foo.stag` prints the corrected `.stagi`, for a dune rule to diff (so
+`dune promote` accepts it). Errors inside a stale block are not reported, as
+they follow from it.
+
+```ocaml
+(* foo.stagi *)
+type t
+val handwritten : int -> int
+
+[%%generated
+  val to_sexp : t -> Sexp.t
+  val of_sexp : Sexp.t -> t
+]
 ```
 
 ### External functions

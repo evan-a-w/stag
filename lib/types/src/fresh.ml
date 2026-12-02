@@ -109,4 +109,8 @@ let variant t row =
   Type.TVariant { id = id t; row }
 ;;
 
+let abbreviation t abbreviation ~target =
+  Type.TVar (Type.Var.abbreviation (id t) abbreviation ~target)
+;;
+
 let peek_id t = t.next_id

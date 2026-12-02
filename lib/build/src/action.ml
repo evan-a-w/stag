@@ -95,97 +95,6 @@ let prelude_loader project =
         loaded)
 ;;
 
-(* The program of a target, checked once, reporting its errors once, and its
-   stale expansions as warnings unless [stale_are_errors]. A target is not
-   checked if a library it depends on fails. Output at compile time is
-   discarded. *)
-let checker ?(stale_are_errors = false) ?load_prelude ~limits project =
-  let load_prelude =
-    match load_prelude with
-    | Some load_prelude -> load_prelude
-    | None -> prelude_loader project
-  in
-  let status = String.Table.create () in
-  let rec check (target : Project.Target.t) =
-    let name = Project.Target.name target in
-    match Hashtbl.find status name with
-    | Some driver -> driver
-    | None ->
-      let deps_ok =
-        all (Project.closure project target) ~f:(fun dep ->
-          Option.is_some (check dep))
-      in
-      let driver =
-        if not deps_ok
-        then None
-        else (
-          match
-            Program.check ~load_prelude ~output:ignore ~limits project target
-          with
-          | Error (_ : Diagnostic.t) ->
-            (* The prelude's, which [load_prelude] reported. *)
-            None
-          | Ok ((_ : Pipeline_config.Loaded_prelude.t), checked) ->
-            let files = files target in
-            let warnings =
-              List.filter
-                (checked : Pipeline.Checked.t).warnings
-                ~f:(fun (diagnostic : Diagnostic.t) ->
-                  Loc.is_none diagnostic.loc
-                  || Set.mem files (Loc.file_name diagnostic.loc))
-            in
-            if not (List.is_empty warnings) then report project warnings;
-            (match Pipeline.Checked.to_result checked with
-             | Ok driver ->
-               warn_unrun_tests project target driver;
-               if not stale_are_errors
-               then
-                 List.iter (stale_expansions target driver) ~f:(fun expansion ->
-                   warn project (Inline_expansion.diagnostic expansion));
-               Some driver
-             | Error diagnostics ->
-               report project diagnostics;
-               None))
-      in
-      Hashtbl.set status ~key:name ~data:driver;
-      driver
-  in
-  check
-;;
-
-let build ~limits project =
-  let check = checker ~limits project in
-  all (Project.targets project) ~f:(fun target -> Option.is_some (check target))
-;;
-
-let eval ~limits project driver =
-  Interpreter.set_output (Driver.interpreter driver) print_string;
-  match Driver.eval ~limits driver with
-  | Ok () -> true
-  | Error error ->
-    report project [ Diagnostic.of_runtime_error error ];
-    false
-;;
-
-let exec ~limits project name =
-  match Project.find project name with
-  | None -> error (sprintf "Unknown executable %s" name)
-  | Some ({ stanza = { kind = Executable; _ }; _ } as target) ->
-    let ok =
-      match checker ~limits project target with
-      | None -> false
-      | Some driver -> eval ~limits project driver
-    in
-    Out_channel.flush stdout;
-    ok
-  | Some { stanza = { kind = (Library | Test) as kind; _ }; _ } ->
-    error
-      (sprintf
-         "%s is %s, not an executable"
-         name
-         (Stanza.Kind.to_string_with_article kind))
-;;
-
 (* The correction of [source] is [corrections_dir/source.corrected], beside the
    digest of the version of [source] it corrects. *)
 module Correction = struct
@@ -237,13 +146,233 @@ module Correction = struct
   ;;
 end
 
+(* Writes the correction of each interface of [target] with a stale
+   [[%%generated]] block, printing its diff, and removes those of the others. *)
+let correct_interfaces project (target : Project.Target.t) corrections =
+  let root = Project.root project in
+  List.filter target.files ~f:(fun file -> Source_file.is_interface file.path)
+  |> List.map ~f:(fun (file : Source_file.t) ->
+    match
+      List.find
+        corrections
+        ~f:(fun (correction : Interface_file.Correction.t) ->
+          String.equal correction.file.path file.path)
+    with
+    | None -> Correction.remove ~root file.path
+    | Some { corrected; _ } ->
+      Option.iter
+        (Text_diff.unified
+           ~old_name:file.path
+           ~new_name:(Correction.path file.path)
+           ~old:file.contents
+           ~new_:corrected)
+        ~f:print_string;
+      Correction.write ~root file ~corrected)
+  |> Result.combine_errors_unit
+  |> Result.iter_error ~f:(report project)
+;;
+
+module Outcome = struct
+  type t =
+    | Failed
+    | Checked of Driver.t
+    | Up_to_date
+    (** Checked before against the same interfaces, see [Check_cache]. *)
+
+  let ok = function
+    | Failed -> false
+    | Checked _ | Up_to_date -> true
+  ;;
+
+  let driver = function
+    | Checked driver -> Some driver
+    | Failed | Up_to_date -> None
+  ;;
+end
+
+(* The program of a target, checked once, reporting its errors once, and its
+   stale expansions as warnings unless [stale_are_errors]. A target is not
+   checked if a library it depends on fails. Output at compile time is
+   discarded.
+
+   With [against_interfaces], a target is checked against the interfaces of the
+   libraries it depends on ([Program.against_interfaces]), which were checked
+   themselves first, and so can't be run; not at all if it was before against
+   the same ones ([Check_cache]); and as the whole program if it fails, for its
+   errors (eg. its compile-time code runs the libraries). [explain] prints how. *)
+let outcomes
+  ?(stale_are_errors = false)
+  ?(against_interfaces = false)
+  ?(explain = false)
+  ?load_prelude
+  ~limits
+  project
+  =
+  let load_prelude =
+    match load_prelude with
+    | Some load_prelude -> load_prelude
+    | None -> prelude_loader project
+  in
+  let say format =
+    ksprintf (fun line -> if explain then print_endline line) format
+  in
+  (* Reports what [checked] has to say about [target], and whether it said
+     nothing. *)
+  let finish (target : Project.Target.t) (checked : Pipeline.Checked.t) =
+    let checked, corrections =
+      Pipeline.Checked.with_interfaces checked ~files:target.files
+    in
+    correct_interfaces project target corrections;
+    let files = files target in
+    let warnings =
+      List.filter checked.warnings ~f:(fun (diagnostic : Diagnostic.t) ->
+        Loc.is_none diagnostic.loc
+        || Set.mem files (Loc.file_name diagnostic.loc))
+    in
+    if not (List.is_empty warnings) then report project warnings;
+    let quiet = List.is_empty corrections && List.is_empty warnings in
+    match Pipeline.Checked.to_result checked with
+    | Ok driver ->
+      let unrun =
+        match target.stanza.kind with
+        | Executable ->
+          List.exists
+            (Driver.checked driver).program.expect_tests
+            ~f:(fun (test : Typed.Expect_test.t) ->
+              Set.mem files (Loc.file_name test.name.loc))
+        | Library | Test -> false
+      in
+      warn_unrun_tests project target driver;
+      let stale = stale_expansions target driver in
+      if not stale_are_errors
+      then
+        List.iter stale ~f:(fun expansion ->
+          warn project (Inline_expansion.diagnostic expansion));
+      Outcome.Checked driver, quiet && (not unrun) && List.is_empty stale
+    | Error diagnostics ->
+      report project diagnostics;
+      Failed, false
+  in
+  let whole (target : Project.Target.t) : Outcome.t =
+    match Program.check ~load_prelude ~output:ignore ~limits project target with
+    | Error (_ : Diagnostic.t) ->
+      (* The prelude's, which [load_prelude] reported. *)
+      Failed
+    | Ok ((_ : Pipeline_config.Loaded_prelude.t), checked) ->
+      fst (finish target checked)
+  in
+  let separately (target : Project.Target.t) : Outcome.t =
+    let name = Project.Target.name target in
+    let parsed, hidden = Program.against_interfaces project target in
+    if Set.is_empty hidden
+    then (
+      let outcome = whole target in
+      if Outcome.ok outcome then say "%s: checked" name;
+      outcome)
+    else (
+      let key = Check_cache.Key.create project target ~hidden ~limits in
+      if Option.exists key ~f:(Check_cache.is_current project target)
+      then (
+        say "%s: up to date" name;
+        Up_to_date)
+      else (
+        match
+          Program.check
+            ~load_prelude
+            ~output:ignore
+            ~parsed
+            ~limits
+            project
+            target
+        with
+        | Ok ((_ : Pipeline_config.Loaded_prelude.t), checked)
+          when List.is_empty checked.diagnostics ->
+          say
+            "%s: checked without %s"
+            name
+            (Set.to_list hidden
+             |> List.map ~f:(fun path ->
+               String.chop_prefix_if_exists
+                 path
+                 ~prefix:(Project.root project ^ "/"))
+             |> String.concat ~sep:", ");
+          let outcome, quiet = finish target checked in
+          if quiet then Option.iter key ~f:(Check_cache.record project target);
+          outcome
+        | Ok _ | Error (_ : Diagnostic.t) ->
+          say "%s: checked as the whole program" name;
+          whole target))
+  in
+  let status = String.Table.create () in
+  let rec check (target : Project.Target.t) =
+    let name = Project.Target.name target in
+    match Hashtbl.find status name with
+    | Some outcome -> outcome
+    | None ->
+      let deps_ok =
+        all (Project.closure project target) ~f:(fun dep ->
+          Outcome.ok (check dep))
+      in
+      let outcome : Outcome.t =
+        if not deps_ok
+        then Failed
+        else if against_interfaces
+        then separately target
+        else whole target
+      in
+      Hashtbl.set status ~key:name ~data:outcome;
+      outcome
+  in
+  check
+;;
+
+let checker ?stale_are_errors ?load_prelude ~limits project =
+  let check = outcomes ?stale_are_errors ?load_prelude ~limits project in
+  fun target -> Outcome.driver (check target)
+;;
+
+let build ?explain ~limits project =
+  let check = outcomes ~against_interfaces:true ?explain ~limits project in
+  all (Project.targets project) ~f:(fun target -> Outcome.ok (check target))
+;;
+
+let eval ~limits project driver =
+  Interpreter.set_output (Driver.interpreter driver) print_string;
+  match Driver.eval ~limits driver with
+  | Ok () -> true
+  | Error error ->
+    report project [ Diagnostic.of_runtime_error error ];
+    false
+;;
+
+let exec ~limits project name =
+  match Project.find project name with
+  | None -> error (sprintf "Unknown executable %s" name)
+  | Some ({ stanza = { kind = Executable; _ }; _ } as target) ->
+    let ok =
+      match checker ~limits project target with
+      | None -> false
+      | Some driver -> eval ~limits project driver
+    in
+    Out_channel.flush stdout;
+    ok
+  | Some { stanza = { kind = (Library | Test) as kind; _ }; _ } ->
+    error
+      (sprintf
+         "%s is %s, not an executable"
+         name
+         (Stanza.Kind.to_string_with_article kind))
+;;
+
 let compiled_dir = corrections_dir ^/ "compiled"
 
 let test_target project ~mode ~limits ~check (target : Project.Target.t) =
   let root = Project.root project in
   match check target with
   | None ->
-    List.map target.files ~f:(fun file -> Correction.remove ~root file.path)
+    List.filter target.files ~f:(fun file ->
+      not (Source_file.is_interface file.path))
+    |> List.map ~f:(fun file -> Correction.remove ~root file.path)
     |> Result.combine_errors_unit
     |> Result.iter_error ~f:(report project);
     false
@@ -268,7 +397,9 @@ let test_target project ~mode ~limits ~check (target : Project.Target.t) =
                  ~new_:corrected)
               ~f:print_string;
             Correction.write ~root file ~corrected)
-        ~files:target.files
+        ~files:
+          (List.filter target.files ~f:(fun file ->
+             not (Source_file.is_interface file.path)))
         driver
     in
     Test_and_correct.Outcome.print_summary

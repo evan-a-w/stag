@@ -594,7 +594,7 @@ let shown =
       val gen : list[Stag.Toplevel.t]
       module M : sig
         type option = Some | None
-        type list = bool
+        type list = int
         type int = bool
         val x : .list[.option[.int]]
       end

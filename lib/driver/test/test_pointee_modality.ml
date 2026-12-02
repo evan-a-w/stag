@@ -279,7 +279,7 @@ let id_cell (p : ptr['a @@ 'm]) = p
     type holder = { cell : ptr[string @@ external] }
     type alias['a] = ptr['a @@ external]
     type poly['a, 'b] = ptr['a]
-    val via_alias : ptr[int @@ external]
+    val via_alias : alias[int]
     val get : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
     val id_cell : ptr['a @@ 'm1] @ 'm0 -> ptr['a @@ 'm1] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2)
     |}]

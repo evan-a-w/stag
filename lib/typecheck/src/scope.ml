@@ -115,6 +115,10 @@ let enter_closure ids t mode =
 let mode_crossing t ty =
   match Type_env.layout_of t.program.type_env ty with
   | Pointer_free -> Mode.Crossing.immediate
+  (* Annotated pointer-free, they never get pointers. *)
+  | Depends layouts
+    when List.for_all layouts ~f:(fun layout ->
+           Option.is_some (Mode.Layout.bound layout)) -> Mode.Crossing.immediate
   | Has_pointers ->
     if Type_env.reaches_no_cell t.program.type_env ty
     then { Mode.Crossing.none with access = Always }

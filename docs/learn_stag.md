@@ -411,7 +411,7 @@ let argument x = forget x in .< x >. (* val argument : 'a -> <'b>{x : 'b; ..'c} 
 
 (* Annotating an argument portable embeds it, but then callers must pass
    portable values. *)
-let lift (x @ portable) = .< x >.   (* val lift : 'a -> <'a>{..'b} *)
+let lift (x @ portable) = .< x >.   (* val lift : 'a @ portable -> <'a>{..'b} *)
 let lifted = .~(lift 5)             (* val lifted : int = 5 *)
 
 (* Code may assign a mutable free variable: its context says `mut`. *)
@@ -516,11 +516,11 @@ let sign (p : ptr[int] @ local) f =
   match Int.lt c 0 with
   | true -> c
   | false -> 0
-(* val sign : ptr[int] @ local -> ((ptr[int] @ regional -> int) -> int) @ local *)
+(* val sign : ptr[int] @ local -> (ptr[int] @ regional -> int) -> int *)
 (* A type variable may be bounded to pointer-free types (with 'a :
    pointer_free), so its values cross: a local argument is returned global. *)
 let keep : 'a @ 'm -> 'a @ global with 'a : pointer_free = fun x -> x
-(* val keep : 'a -> 'a *)
+(* val keep : 'a -> 'a with 'a : pointer_free *)
 let kept (x : int @ local) = keep x     (* val kept : int @ local -> int *)
 
 (* exclave_ ends the region early, so a function can return a value allocated

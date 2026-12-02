@@ -1,0 +1,563 @@
+open! Import
+
+let show source =
+  match Mode_helpers.signature source with
+  | Ok signature -> print_string signature
+  | Error errors -> List.iter errors ~f:print_endline
+;;
+
+let%expect_test "a weakly polymorphic value doesn't match a polymorphic val" =
+  show
+    {|
+module M : sig
+  val id : 'a -> 'a @@ nonportable
+end = struct
+  let id =
+    let mut c = Nil in
+    fun x -> (match c with [y] -> (c <- [x]; y) | _ -> (c <- [x]; x))
+end
+let a = M.id 1
+let b = M.id "s"
+|};
+  [%expect
+    {| The value id has type '_a -> '_a, which is not as general as the type 'a -> 'a of the signature |}]
+;;
+
+let%expect_test "a let mut's weak type doesn't match a polymorphic val" =
+  show
+    {|
+module M : sig
+  val r : list['a] @@ portable
+  val set_any : 'a -> unit
+end = struct
+  let mut r = Nil
+  let set_any x = r <- [x]
+end
+|};
+  [%expect
+    {|
+    The value r has type list['_a], which is not as general as the type list['a] of the signature
+    The value set_any has type '_a -> unit, which is not as general as the type 'a -> unit of the signature
+    |}];
+  show
+    {|
+module M : sig
+  val r : list[int] @@ portable
+  val set : int -> unit
+end = struct
+  let mut r = Nil
+  let set x = r <- [x]
+end
+let a : list[int] = M.r
+|};
+  [%expect
+    {|
+    module M : sig
+      val r : list[int]
+      val set : int -> unit
+    end
+    val a : list[int]
+    |}]
+;;
+
+let%expect_test "val mut types are monomorphic" =
+  show
+    {|
+module M : sig
+  val mut f : 'a -> 'a
+end = struct
+  let mut f = fun x -> x
+end
+let g _ = M.f <- (fun (x : int) -> x)
+let s = M.f "s"
+|};
+  [%expect
+    {| The value f has type '_a -> '_a, which is not as general as the type 'a -> 'a of the signature |}];
+  show
+    {|
+module M : sig
+  val mut f : int -> int
+end = struct
+  let mut f = fun x -> x
+end
+let g _ = M.f <- (fun (x : int) -> x)
+|};
+  [%expect
+    {|
+    module M : sig
+      val mut f : int -> int
+    end
+    val g : 'a @ _ -> unit @ _
+    |}]
+;;
+
+let%expect_test "reflection shows a sealed manifest type as its signature does" =
+  Source_helpers.run
+    ~eval:false
+    {|[@@@warning "-non-exhaustive"]
+let head ty =
+  match Stag.Type.expr ty with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) -> r
+let name (e : Stag.Type_expr.t) =
+  match e with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) -> Stag.Type_ref.name r
+  | _ -> "other"
+let kind (d : Stag.Type.Decl.t) = d.kind
+let show ty =
+  match Stag.Type.decl (head ty) with
+  | None -> "abstract"
+  | Some d ->
+    (match kind d with
+     | Stag.Type.Kind.Alias e -> name e
+     | _ -> "declared")
+module O : sig
+  module P : sig type q end
+  type pq = P.q
+  type r = { f : P.q }
+  val inside : string
+end = struct
+  module P = struct type q = list[string] end
+  type pq = list[string]
+  type r = { f : list[string] }
+  let inside = .~(Stag.Expr.string (show (type pq)))
+end
+let pq = .~(Stag.Expr.string (show (type O.pq)))
+let q = .~(Stag.Expr.string (show (type O.P.q)))
+let field =
+  .~(match Stag.Type.decl (head (type O.r)) with
+     | Some { kind = Stag.Type.Kind.Record [(_, e)]; _ } ->
+       Stag.Expr.string (name e)
+     | _ -> Stag.Expr.string "none")
+let shown = (O.inside, pq, q, field)
+include .~(let _ = shown in Nil)
+|};
+  [%expect
+    {|
+    val head : Stag.Type.t['a] -> Stag.Type_ref.t
+    val name : Stag.Type_expr.t -> string
+    val kind : Stag.Type.Decl.t -> Stag.Type.Kind.t
+    val show : Stag.Type.t['a] -> string
+    module O : sig
+      module P : sig
+        type q
+      end
+      type pq = P.q
+      type r = { f : P.q }
+      val inside : string
+    end
+    val pq : string
+    val q : string
+    val field : string
+    val shown : string * string * string * string
+    -- evaluated at compile time
+    (head <fun>)
+    (name <fun>)
+    (kind <fun>)
+    (show <fun>)
+    (O.inside (String list))
+    (pq (String q))
+    (q (String abstract))
+    (field (String q))
+    (shown (Tuple (String list) (String q) (String abstract) (String q)))
+    |}]
+;;
+
+let check = Source_helpers.check
+
+let%expect_test "a signature's module implemented by an alias of a module \
+                 outside the seal is abstract"
+  =
+  let m =
+    {|
+module Outside = struct
+  type t = int
+  let mk (x : int) : t = x
+end
+module M : sig
+  module J : sig
+    type t
+    val mk : int -> t
+  end
+end = struct
+  module J = Outside
+  let inside : J.t = 5
+end
+|}
+  in
+  check m;
+  [%expect
+    {|
+    module Outside : sig
+      type t = int
+      val mk : int -> t
+    end
+    module M : sig
+      module J : sig
+        type t
+        val mk : int -> t
+      end
+    end
+    |}];
+  check (m ^ "let forged : M.J.t = 5\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon M.J.t ()) (TCon int ())
+       (Base_types_not_equal M.J.t int)))
+     @ t.stag:15:21-22)
+    |}];
+  check (m ^ "let leak (x : M.J.t) : Outside.t = x\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.J.t ())
+       (Base_types_not_equal int M.J.t)))
+     @ t.stag:15:35-36)
+    |}];
+  check (m ^ "let made : M.J.t = M.J.mk 5\n");
+  [%expect
+    {|
+    module Outside : sig
+      type t = int
+      val mk : int -> t
+    end
+    module M : sig
+      module J : sig
+        type t
+        val mk : int -> t
+      end
+    end
+    val made : M.J.t
+    |}]
+;;
+
+let%expect_test "two signature modules describing one module keep their own \
+                 abstraction"
+  =
+  let m =
+    {|
+module M : sig
+  module I : sig
+    type t
+    val mk : int -> t
+  end
+  module J : sig
+    type t = int
+    val mk : int -> t
+  end
+end = struct
+  module I = struct
+    type t = int
+    let mk x = x
+  end
+  module J = I
+end
+|}
+  in
+  check m;
+  [%expect
+    {|
+    module M : sig
+      module I : sig
+        type t
+        val mk : int -> t
+      end
+      module J : sig
+        type t = int
+        val mk : int -> t
+      end
+    end
+    |}];
+  check (m ^ "let leak (x : M.I.t) : int = x\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.I.t ())
+       (Base_types_not_equal int M.I.t)))
+     @ t.stag:18:29-30)
+    |}];
+  check (m ^ "let ok (x : M.J.t) : int = x\nlet j : int = M.J.mk 1\n");
+  [%expect
+    {|
+    module M : sig
+      module I : sig
+        type t
+        val mk : int -> t
+      end
+      module J : sig
+        type t = int
+        val mk : int -> t
+      end
+    end
+    val ok : M.J.t -> int
+    val j : int
+    |}];
+  check (m ^ "let i : int = M.I.mk 1\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.I.t ())
+       (Base_types_not_equal int M.I.t)))
+     @ t.stag:18:14-22)
+    |}]
+;;
+
+let%expect_test "a signature's module equal to a sibling's abstract type" =
+  let m =
+    {|
+module type S = sig
+  type t
+  val zero : t
+end
+module M : sig
+  module A : S
+  module B : S with type t = A.t
+end = struct
+  module A = struct
+    type t = int
+    let zero = 0
+  end
+  module B = A
+end
+|}
+  in
+  check m;
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val zero : t
+    end
+    module M : sig
+      module A : sig
+        type t
+        val zero : t
+      end
+      module B : sig
+        type t = A.t
+        val zero : t
+      end
+    end
+    |}];
+  check (m ^ "let same : M.A.t = M.B.zero\nlet leak : int = M.B.zero\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.A.t ())
+       (Base_types_not_equal int M.A.t)))
+     @ t.stag:17:17-25)
+    |}]
+;;
+
+let%expect_test "nested seals repeating a signature of an alias" =
+  check
+    {|
+module O : sig
+  module M : sig
+    module I : sig type t val mk : int -> t end
+    module J : sig type t = int end
+  end
+end = struct
+  module M : sig
+    module I : sig type t val mk : int -> t end
+    module J : sig type t = int end
+  end = struct
+    module I = struct type t = int let mk (x : int) : t = x end
+    module J = I
+  end
+end
+let j : O.M.J.t = 1
+let i : O.M.I.t = 1
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon O.M.I.t ()) (TCon int ())
+       (Base_types_not_equal O.M.I.t int)))
+     @ t.stag:17:18-19)
+    |}]
+;;
+
+let%expect_test "a signature's mode variable doesn't match a weak one" =
+  show
+    {|
+let mut keep = ""
+module M : sig
+  val mut cb : string @ 'm -> unit @@ nonportable
+end = struct
+  let mut cb = fun (x : string) -> ()
+end
+let set _ = M.cb <- (fun x -> keep <- x)
+let leak (x @ local) = M.cb x
+|};
+  [%expect
+    {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
+  show
+    {|
+module M : sig
+  val cb : string @ 'm -> unit @@ nonportable
+end = struct
+  let mut cb = fun (x : string) -> ()
+end
+|};
+  [%expect
+    {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
+  show
+    {|
+module M : sig
+  val mut cb : string -> unit @@ nonportable
+end = struct
+  let mut cb = fun (x : string) -> ()
+end
+let set _ = M.cb <- (fun x -> ())
+|};
+  [%expect
+    {|
+    module M : sig
+      val mut cb : string -> unit
+    end
+    val set : 'a @ _ -> unit @ _
+    |}]
+;;
+
+let%expect_test "a val's default modality is what values computed at run time \
+                 have"
+  =
+  show
+    {|
+module A : sig val n : int end = struct let mut n = 1 end
+module B : sig val n : int end = struct let n = Int.add 1 2 end
+module C : sig val l : list[int] end = struct let l = [1; 2] end
+module D : sig val s : string end = struct let s = String.append "a" "b" end
+module E : sig
+  type t
+  val mk : int -> t
+  val d : t
+end = struct
+  type t = int
+  let mk (x : int) : t = x
+  let d = mk 5
+end
+module F : sig val n : int @@ portable end = struct let mut n = 1 end
+|};
+  [%expect
+    {|
+    module A : sig
+      val n : int
+    end
+    module B : sig
+      val n : int
+    end
+    module C : sig
+      val l : list[int]
+    end
+    module D : sig
+      val s : string
+    end
+    module E : sig
+      type t
+      val mk : int -> t
+      val d : t
+    end
+    module F : sig
+      val n : int
+    end
+    |}];
+  show
+    {|
+module F : sig val n : int @@ const end = struct let n = Int.add 1 2 end
+module G : sig val s : string @@ portable end = struct
+  let s = String.append "a" "b"
+end
+|};
+  [%expect
+    {|
+    This is portable, because it applies a function (at t.stag:2:57-68), then F.n is used (at t.stag:2:15-35), but must be at most const, because the signature gives n mode const (the value's mode needs `@@ portable static`) (at t.stag:2:30-35)
+    This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at t.stag:4:10-31), then G.s is used (at t.stag:3:15-41), but must be at most portable, because the signature gives s mode portable (the value's mode needs no modality) (at t.stag:3:33-41)
+    |}]
+;;
+
+let%expect_test "an exception exported through views takes the same arguments \
+                 through each"
+  =
+  check
+    {|
+module M : sig
+  module I : sig type a val x : a exception E of a end
+  module J : sig type a = int exception E of a end
+end = struct
+  module I = struct type a = int let x = 1 exception E of a end
+  module J = I
+end
+|};
+  [%expect
+    {|
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "the root")
+      (described true))
+     @ t.stag:4:40-41)
+    |}];
+  check
+    {|
+module M : sig
+  module I : sig type a = int exception E of a end
+  module J : sig type a = int exception E of a end
+end = struct
+  module I = struct type a = int exception E of a end
+  module J = I
+end
+module W = struct
+  module P = struct type t = int exception F of t end
+  module Q : sig type t = int exception F of t end = P
+  module R : sig type t exception F of t end = P
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      module I : sig
+        type a = int
+        exception E of a
+      end
+      module J : sig
+        type a = int
+        exception E of a
+      end
+    end
+    module W : sig
+      module P : sig
+        type t = int
+        exception F of t
+      end
+      module Q : sig
+        type t = int
+        exception F of t
+      end
+      module R : sig
+        type t
+        exception F of t
+      end
+    end
+    |}]
+;;
+
+let%expect_test "an exception's views are checked from every enclosing module" =
+  check
+    {|
+module Outer : sig val x : int end = struct
+  module M : sig
+    module I : sig type a val x : a exception E of a end
+    module J : sig type a = int exception E of a end
+  end = struct
+    module I = struct type a = int let x = 1 exception E of a end
+    module J = I
+  end
+  let x = 1
+end
+|};
+  [%expect
+    {|
+    ((Exception_views_differ (name Outer.M.J.E) (other Outer.M.I.E)
+      (viewpoint Outer) (described true))
+     @ t.stag:5:42-43)
+    |}]
+;;

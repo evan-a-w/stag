@@ -1957,8 +1957,11 @@ let with_lex_errors t (toplevel : Toplevel.t) ~start =
   let start = t.tokens.(start).loc.start.#offset in
   let stop = (loc t).start.#offset in
   match toplevel.txt, t.salvage with
-  | (Module _ | Module_splice (_, _, Some _) | Include (_, Some _)), _ | _, None
-    -> toplevel
+  | ( ( Module _ | Sealed_module _
+      | Module_splice (_, _, Some _)
+      | Include (_, Some _) )
+    , _ )
+  | _, None -> toplevel
   | _, Some desc ->
     if Array.binary_search
          t.lex_errors
@@ -2015,11 +2018,11 @@ let next_toplevel t ~from ~col =
 
 let closer : Token.t -> Token.t option = function
   | Lparen -> Some Rparen
-  | Lbracket | Expect_open | Dot_lbracket -> Some Rbracket
+  | Lbracket | Expect_open | Generated_open | Dot_lbracket -> Some Rbracket
   | Lbracket_bar -> Some Bar_rbracket
   | Lbrace | Dot_lbrace -> Some Rbrace
   | Quote_open -> Some Quote_close
-  | Struct -> Some End
+  | Struct | Sig -> Some End
   | Module_inline | Include_inline -> Some End_inline
   | _ -> None
 ;;
@@ -2132,6 +2135,28 @@ and item t : Toplevel.t =
       | _ -> expected t "the external's C symbol, a string"
     in
     since t start (Toplevel.External { name; ty; symbol })
+  | Module when Token.equal (peek_at t 1) Type ->
+    advance t;
+    advance t;
+    let name = uident t ~what:"a module type name" in
+    expect t Equal;
+    since t start (Toplevel.Module_type (name, module_type t))
+  | Module when Token.equal (peek_at t 2) Colon ->
+    advance t;
+    let name = uident t ~what:"a module name" in
+    expect t Colon;
+    let mty = module_type t in
+    expect t Equal;
+    (match peek t with
+     | Uident _ ->
+       let target = uppercase_path t ~what:"a module" in
+       since t start (Toplevel.Module_alias (name, Some mty, target))
+     | _ ->
+       let struct_loc = loc t in
+       expect t Struct;
+       let toplevels = toplevels t ~in_struct:true in
+       close_recovering t Token.End ~opener:Token.Struct ~open_loc:struct_loc;
+       since t start (Toplevel.Sealed_module (name, mty, toplevels)))
   | (Module | Module_inline) as keyword ->
     advance t;
     let name = uident t ~what:"a module name" in
@@ -2142,6 +2167,9 @@ and item t : Toplevel.t =
        let expr = declaration_splice t in
        let expansion = expansion t ~keyword ~open_loc:start in
        since t start (Toplevel.Module_splice (name, expr, expansion))
+     | Uident _, Module ->
+       let target = uppercase_path t ~what:"a module" in
+       since t start (Toplevel.Module_alias (name, None, target))
      | _, Module ->
        let struct_loc = loc t in
        expect t Struct;
@@ -2258,6 +2286,124 @@ and expansion t ~(keyword : Token.t) ~open_loc =
     close_recovering t End_inline ~opener:keyword ~open_loc;
     Some (located ~loc:{ end_loc with start; stop = end_loc.start } toplevels)
   | _ -> None
+
+(* [S], [sig ... end] or [(mty)], then any [with] constraints. *)
+and module_type t : Module_type.t =
+  let start = loc t in
+  let base =
+    match peek t with
+    | Sig ->
+      let sig_loc = loc t in
+      advance t;
+      let rec items acc =
+        match peek t with
+        | End | Eof -> List.rev acc
+        | _ -> items (sig_item t :: acc)
+      in
+      let items = items [] in
+      close_recovering t Token.End ~opener:Token.Sig ~open_loc:sig_loc;
+      since t start (Module_type.Sig items)
+    | Lparen ->
+      advance t;
+      let mty = module_type t in
+      expect t Rparen;
+      mty
+    | _ ->
+      let path = uppercase_path t ~what:"a module type" in
+      since t start (Module_type.Path path.txt)
+  in
+  constraints t ~start base
+
+and constraints t ~start mty =
+  if is t With
+  then (
+    advance t;
+    let constraint_ : Module_type.Constraint.t =
+      match peek t with
+      | Type ->
+        advance t;
+        let rec modules acc =
+          match peek t, peek_at t 1 with
+          | Uident _, Dot ->
+            let name = uident t ~what:"a module name" in
+            advance t;
+            modules (name :: acc)
+          | _ -> List.rev acc
+        in
+        let modules = modules [] in
+        let decl = type_decl t ~salvage:ignore in
+        (match decl.kind with
+         | Alias _ -> ()
+         | _ -> fail (prev_loc t) "expected `type t = ty` after `with`");
+        With_type (modules, decl)
+      | Module ->
+        advance t;
+        let name = uident t ~what:"a module name" in
+        expect t Equal;
+        With_module (name, uppercase_path t ~what:"a module")
+      | _ -> expected t "`type` or `module` after `with`"
+    in
+    constraints t ~start (since t start (Module_type.With (mty, constraint_))))
+  else mty
+
+and sig_item t : Module_type.Item.t =
+  let start = loc t in
+  match peek t with
+  | Type ->
+    advance t;
+    since t start (Module_type.Item.Type (type_decl t ~salvage:ignore))
+  | Val ->
+    advance t;
+    let mut_ = is t Mut in
+    if mut_ then advance t;
+    let name = lident t ~what:"a value name" in
+    expect t Colon;
+    let ty = maybe_modality t ~ty:type_expr in
+    let ty =
+      if is t With
+      then (
+        advance t;
+        let constraints = mode_constraints t in
+        let constrained (inner : Type_expr.t) =
+          located
+            ~loc:(Loc.merge inner.loc (prev_loc t))
+            (Type_expr.Constrained (inner, constraints))
+        in
+        match ty.txt with
+        | Modality (inner, mode) ->
+          located
+            ~loc:(Loc.merge ty.loc (prev_loc t))
+            (Type_expr.Modality (constrained inner, mode))
+        | _ -> constrained ty)
+      else ty
+    in
+    since t start (Module_type.Item.Val { name; mut_; ty })
+  | Exception ->
+    advance t;
+    let name = uident t ~what:"a constructor name" in
+    let args = constructor_args t ~exception_:true in
+    since t start (Module_type.Item.Exception (name, args))
+  | Module when Token.equal (peek_at t 1) Type ->
+    advance t;
+    advance t;
+    let name = uident t ~what:"a module type name" in
+    expect t Equal;
+    since t start (Module_type.Item.Module_type (name, module_type t))
+  | Module ->
+    advance t;
+    let name = uident t ~what:"a module name" in
+    (match peek t with
+     | Equal ->
+       advance t;
+       let target = uppercase_path t ~what:"a module" in
+       since t start (Module_type.Item.Module_alias (name, target))
+     | _ ->
+       expect t Colon;
+       since t start (Module_type.Item.Module (name, module_type t)))
+  | Include ->
+    advance t;
+    since t start (Module_type.Item.Include (module_type t))
+  | _ -> expected t "a signature item"
 
 and close_recovering t (token : Token.t) ~(opener : Token.t) ~open_loc =
   match t.errors with
@@ -2442,4 +2588,43 @@ let recover ~steps ~file source =
 
 let program_recovering ?(steps = ref 0) ~file source =
   Timings.record Parse (fun () -> recover ~steps ~file source)
+;;
+
+let interface_parts ?(parsed = ref []) t : Interface.t =
+  let rec go acc =
+    parsed := acc;
+    match peek t with
+    | Eof -> List.rev acc
+    | Generated_open ->
+      let start = loc t in
+      advance t;
+      let name =
+        match peek t with
+        | Uident _ -> Some (uident t ~what:"a module name")
+        | Lident _ -> Some (lident t ~what:"a value or type name")
+        | _ -> None
+      in
+      let rec items acc =
+        match peek t with
+        | Rbracket | Eof -> List.rev acc
+        | _ -> items (sig_item t :: acc)
+      in
+      let items = items [] in
+      close t Rbracket ~opener:Generated_open ~open_loc:start;
+      let block =
+        { Interface.Generated.name; items; loc = Loc.merge start (prev_loc t) }
+      in
+      go (Interface.Part.Generated block :: acc)
+    | _ -> go (Interface.Part.Item (sig_item t) :: acc)
+  in
+  go []
+;;
+
+let interface ~file source = run ~file source (interface_parts ?parsed:None)
+
+let interface_recovering ~file source =
+  let parsed = ref [] in
+  match run ~file source (interface_parts ~parsed) with
+  | Ok interface -> interface, None
+  | Error error -> List.rev !parsed, Some error
 ;;

@@ -36,6 +36,9 @@ module Checked : sig
     { signature : Signature.t
     (** The signature of the program, mirroring it item by item, without its
         expect tests. *)
+    ; implementations : Signature.t
+    (** Of each root module sealed (eg. by its interface file), its module as
+        its implementation defines it, unsealed. *)
     ; program : Typed.Program.t
     ; expansions : Expansion.t list
     (** Of each [include%inline] and [module%inline], in source order. *)
@@ -48,6 +51,9 @@ module Checked : sig
     ; warnings : Typecheck_error.t list
     (** Each once, by location. Those [create]'s [warnings] make errors are
         among [Failed.errors] instead. *)
+    ; crosses : Type.ty -> bool
+    (** Whether values of a type of the program cross every mode axis (hold no
+        pointers), for [Signature.interface_to_string_hum]. *)
     }
 end
 

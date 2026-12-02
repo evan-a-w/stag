@@ -32,6 +32,8 @@ type t =
   | Of
   | Module
   | Struct
+  | Sig
+  | Val
   | Include
   | End
   | Module_inline (** [module%inline] *)
@@ -42,6 +44,7 @@ type t =
   | Lbracket
   | Lbracket_bar (** [[|] *)
   | Expect_open (** [[%expect] *)
+  | Generated_open (** [[%%generated] *)
   | Rbracket
   | Bar_rbracket (** [|]] *)
   | Lbrace
