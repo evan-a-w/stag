@@ -763,6 +763,8 @@ module Changes = struct
   type t =
     { keeps : 'a 'bound. ('a, 'bound) Var.t -> bool
     ; mode : Mode.Var.t -> Mode.Var.t
+    ; renames : bool
+    ; renamed : string -> bool
     ; tys : State.t Int.Table.t
     ; rows : State.t Int.Table.t
     ; nodes : State.t Int.Table.t
@@ -770,9 +772,11 @@ module Changes = struct
     ; mutable next_index : int
     }
 
-  let create (f : Mapper.t) =
+  let create (f : Mapper.t) ~renamed ~renames =
     { keeps = f.keeps
     ; mode = f.mode
+    ; renames
+    ; renamed
     ; tys = Int.Table.create ()
     ; rows = Int.Table.create ()
     ; nodes = Int.Table.create ()
@@ -826,21 +830,24 @@ module Changes = struct
     Work.incr work;
     match ty' with
     | TVar ({ state = Link target; _ } as var') ->
-      (match frontier var' with
+      (match if t.renames then None else frontier var' with
        | Some vars ->
          List.exists vars ~f:(fun var' -> not (t.keeps var')), Int.max_value
        | None -> vertex t t.tys var'.id ~target:(fun () -> ty t target))
     | TVar var' -> var t var'
-    | TCon (_, args) ->
-      List.fold args ~init:none ~f:(fun acc -> function
-        | ATy ty' -> both acc (ty t ty')
-        | ARow row' -> both acc (row t row')
-        | AMode mode ->
-          both
-            acc
-            ( Mode_arg.exists mode ~f:(fun var ->
-                not (phys_equal (t.mode var) var))
-            , Int.max_value ))
+    | TCon (name, args) ->
+      List.fold
+        args
+        ~init:(t.renamed name, Int.max_value)
+        ~f:(fun acc -> function
+          | ATy ty' -> both acc (ty t ty')
+          | ARow row' -> both acc (row t row')
+          | AMode mode ->
+            both
+              acc
+              ( Mode_arg.exists mode ~f:(fun var ->
+                  not (phys_equal (t.mode var) var))
+              , Int.max_value ))
     | TArrow (ty1, ty2, modes) ->
       let changes =
         Arrow_modes.exists modes ~f:(fun var ->
@@ -902,11 +909,22 @@ module Copy = struct
   ;;
 end
 
-let mapper (f : Mapper.t) =
+let mapper ?rename (f : Mapper.t) =
+  let renames = Option.is_some rename in
+  let rename, con =
+    match rename with
+    | Some (rename, con) -> rename, con
+    | None -> (fun _ -> None), fun name args -> TCon (name, args)
+  in
   let tys = Int.Table.create () in
   let rows = Int.Table.create () in
   let nodes = Int.Table.create () in
-  let changes = Changes.create f in
+  let changes =
+    Changes.create
+      f
+      ~renamed:(fun name -> Option.is_some (rename name))
+      ~renames
+  in
   (* A changed [Link] is copied to a new [Link], created before its target is
      copied, so the copy shares through it, and closes cycles. *)
   let link table (var : _ Var.t) ~unchanged ~changes ~wrap ~map_target =
@@ -939,15 +957,22 @@ let mapper (f : Mapper.t) =
       (match var.abbreviation, copy with
        | Some { name; args }, TVar ({ abbreviation = None; _ } as var')
          when not (phys_equal var var') ->
-         var'.abbreviation <- Some { name; args = List.map args ~f:map_arg }
+         var'.abbreviation
+         <- Some
+              { name = Option.value (rename name) ~default:name
+              ; args = List.map args ~f:map_arg
+              }
        | _ -> ());
       copy
     | TVar var -> if f.keeps var then ty else f.ty var
     | TCon (name, args) ->
       let args' = List.map args ~f:map_arg in
-      if List.for_all2_exn args args' ~f:phys_equal
-      then ty
-      else TCon (name, args')
+      (match rename name with
+       | Some name -> con name args'
+       | None ->
+         if List.for_all2_exn args args' ~f:phys_equal
+         then ty
+         else TCon (name, args'))
     | TArrow (ty1, ty2, modes) ->
       let ty1' = map_ty ty1 in
       let ty2' = map_ty ty2 in
@@ -1017,6 +1042,20 @@ let mapper (f : Mapper.t) =
 
 let map_ty f ty = fst (mapper f) ty
 let map_row f row = snd (mapper f) row
+
+let rename_cons ty ~rename ~con ~id =
+  fst
+    (mapper
+       ~rename:(rename, con)
+       { ty = (fun var -> TVar var)
+       ; row = (fun var -> RVar var)
+       ; presence = (fun var -> PVar var)
+       ; keeps = (fun _ -> true)
+       ; id
+       ; mode = Fn.id
+       })
+    ty
+;;
 
 let has_unbound_var ty =
   let unbound ~guarded:_ (var : _ Var.t) =

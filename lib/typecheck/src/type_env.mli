@@ -281,6 +281,10 @@ val layouts : t -> Var_layout.t
     called for all of them. *)
 val ensure_decl : t -> string -> unit
 
+(** The type [name] applied to [args], as [viewpoint] sees it: an alias expanded
+    unless a seal it is outside of makes it abstract. *)
+val con : t -> viewpoint:Module_scope.t -> string -> Type.arg list -> Type.ty
+
 (** As [ensure_decl] for every declared type reachable from [ty]. *)
 val ensure_types : t -> Type.ty -> unit
 

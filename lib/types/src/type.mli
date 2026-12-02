@@ -347,6 +347,16 @@ end
 val map_ty : Mapper.t -> ty -> ty
 val map_row : Mapper.t -> row -> row
 
+(** [ty] with each type constructor [name] for which [rename name] is
+    [Some name'] replaced by [con name' args] (its arguments renamed), copied as
+    [map_ty] copies, its variables kept. *)
+val rename_cons
+  :  ty
+  -> rename:(string -> string option)
+  -> con:(string -> arg list -> ty)
+  -> id:(unit -> Id.t)
+  -> ty
+
 (** Visits the variables that are not [Link]s, stopping at the first error.
     [guarded] is whether the occurrence is within a [TRecord] or [TVariant] of
     the type iterated over. An occurrence may be visited more than once, but

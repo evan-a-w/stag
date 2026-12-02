@@ -140,7 +140,21 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
             Option.map (Module_scope.sig_val seal) ~f:(fun sig_val ->
               seal, sig_val))
         with
-        | None -> toplevel_type t scope ~at toplevel ~loc
+        | None ->
+          (match Module_scope.instance_origin scope.module_ name with
+           | None -> toplevel_type t scope ~at toplevel ~loc
+           | Some _ ->
+             let%bind.Result entry = instance_entry t scope toplevel ~loc in
+             Uses.resolution_type
+               t
+               scope
+               ~at
+               ~name:toplevel.ident.name
+               ~loc
+               (Resolution.of_entry
+                  scope
+                  ~name:toplevel.ident.name
+                  (Some entry)))
         | Some (seal, sig_val) ->
           let%bind.Result (entry : Env.Entry.t) =
             toplevel_entry t scope toplevel ~loc
@@ -188,6 +202,31 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
        (match scope.quote with
         | Some _ -> resolve ~name:(Syntax.Decl_path.to_string path) None
         | None -> Error (Module_scope.unbound_value scope.module_ path ~loc)))
+
+(* The entry of a functor instance's value as its uses see it: of its scheme and
+   mode as the functor's body has them, abstractly, the functor's types renamed
+   to the instance's. *)
+and instance_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
+  let%bind.Result entry = toplevel_entry t scope toplevel ~loc in
+  match Module_scope.instance_origin scope.module_ toplevel.ident.name with
+  | None -> Ok entry
+  | Some (generic, rename) ->
+    (match Program_env.find_toplevel scope.program generic with
+     | None -> Ok entry
+     | Some generic ->
+       let%map.Result (generic : Env.Entry.t) =
+         instance_entry t scope generic ~loc
+       in
+       { entry with
+         scheme =
+           Type.rename_cons
+             generic.scheme
+             ~rename
+             ~con:(Type_env.con scope.program.type_env ~viewpoint:scope.module_)
+             ~id:(fun () -> Fresh.id t)
+       ; mode = generic.mode
+       ; held = generic.held
+       })
 
 and toplevel_type t scope ~at (toplevel : Toplevel_binding.t) ~loc =
   let%bind.Result entry = toplevel_entry t scope toplevel ~loc in

@@ -545,3 +545,44 @@ module T = M1.F (A) (A)
     ((Functor_arity (functor_ M1.F) (expected 1) (got 2)) @ t.stag:23:11-15)
     |}]
 ;;
+
+let%expect_test "an instance's values have its functor's body's abstract types" =
+  check
+    {|
+module type T = sig type t val g : t -> t end
+module A = struct type t = int let g x = x end
+module F (O : T) = struct
+  type u = Mk of O.t
+  let h x = O.g x
+  let k = h
+  let mk x = Mk (h x)
+  module N = struct let n x = h x end
+end
+module M = F (A)
+let i : int = M.h 1
+let j : int = M.k 2
+let u : M.u = M.mk 3
+let n : int = M.N.n 4
+let s : string = M.h "str"
+let s' : string = M.N.n "str"
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon string ()) (TCon int ())
+       (Base_types_not_equal string int)))
+     @ t.stag:16:17-26)
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon string ())
+       (Base_types_not_equal int string)))
+     @ t.stag:16:21-26)
+    ((Unification_error
+      (Type_mismatch (TCon string ()) (TCon int ())
+       (Base_types_not_equal string int)))
+     @ t.stag:17:18-29)
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon string ())
+       (Base_types_not_equal int string)))
+     @ t.stag:17:24-29)
+    |}]
+;;

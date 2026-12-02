@@ -422,6 +422,12 @@ val functor_match
     reported once checked with its parameters abstract, or its arguments'. *)
 val in_instance : t -> bool
 
+(** Of the canonical name of a member of a functor's instance (the innermost one
+    it is in): the name of the functor's member it is an instance of, and the
+    renaming of the functor's types (its parameters', its body's) to the
+    instance's. *)
+val instance_origin : t -> string -> (string * (string -> string option)) option
+
 (** Whether [name] is a parameter of the functor [t]. *)
 val is_param : t -> string -> bool
 

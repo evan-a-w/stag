@@ -487,7 +487,7 @@ let same (b : B.t) : Core.Functors.Int_box.t = b |};
   [%expect
     {|
     val b : Core.Functors.Box(prelude.Core.Functors.Int_ord).t
-    val n : Core.Functors.Int_ord.t
+    val n : int
     module B = .prelude.Core.Functors.Box(.prelude.Core.Functors.Int_ord)
     val same : Core.Functors.Box(prelude.Core.Functors.Int_ord).t -> Core.Functors.Box(prelude.Core.Functors.Int_ord).t
     This expression has type int but an expression was expected of type Core.Functors.Box(prelude.Core.Functors.Int_ord).t

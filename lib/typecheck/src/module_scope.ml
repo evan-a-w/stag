@@ -4124,3 +4124,34 @@ let instance_params t =
     List.map params ~f:(fun ((param : Name.t), _) -> param.txt)
   | Some _ | None -> []
 ;;
+
+let instance_origin t name =
+  let names = Dotted.split name in
+  let rec innermost (module_ : module_) prefix rest found =
+    let found =
+      match module_.instance with
+      | Some instance -> Some (module_, instance, rest)
+      | None -> found
+    in
+    match rest with
+    | [] -> found
+    | name :: rest ->
+      (match Hashtbl.find module_.modules name with
+       | Some sub -> innermost sub (prefix @ [ name ]) rest found
+       | None -> found)
+  in
+  let%bind.Option root = root_of t names in
+  let%map.Option module_, { functor_; args; _ }, rest =
+    innermost root root.path (List.drop names (List.length root.path)) None
+  in
+  let { params; _ } = Option.value_exn functor_.functor_ in
+  let substitution =
+    List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
+      functor_.path @ [ param.txt ], arg.path)
+    @ [ functor_.path, module_.path ]
+  in
+  ( join (functor_.path @ rest)
+  , fun con ->
+      let renamed = substituted_name substitution con in
+      Option.some_if (not (String.equal renamed con)) renamed )
+;;

@@ -1611,6 +1611,25 @@ let check_exception t name =
     checked
 ;;
 
+let con t ~viewpoint name args =
+  let unexpanded = Type.TCon (name, args) in
+  match find t t.types name with
+  | Some ({ decl = { kind = Alias body; _ }; _ } as decl)
+    when not (Module_scope.abstract_in_seal viewpoint name) ->
+    let decl, body =
+      match seen_decl decl ~viewpoint with
+      | { decl = { kind = Alias body; _ }; _ } as seen -> seen, body
+      | _ -> decl, body
+    in
+    (match
+       viewed t ~viewpoint (fun () ->
+         expand t decl ~args ~expansions:(String.Table.create ()) body)
+     with
+     | Ok (target, _) -> target
+     | Error _ -> unexpanded)
+  | Some _ | None -> unexpanded
+;;
+
 let prepare_kind t (decl : Decl.t) =
   let expansions = String.Table.create () in
   let elaborate =

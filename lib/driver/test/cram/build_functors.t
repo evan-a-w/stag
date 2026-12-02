@@ -97,3 +97,61 @@ error:
   12 |   end
   Error: The functor F does not match its declaration in the signature: its parameter O must accept every module the signature's parameter X accepts, but X does not match O's signature: The value hash of the signature is not defined by the module
   [1]
+
+An instance's values have the types of its functor's body, checked with its
+parameters abstract, the parameters' types renamed to the arguments': as its
+dependents see them through the interface, so the whole program agrees:
+
+  $ rm -r sets
+  $ mkdir poly
+  $ echo '(library (name poly))' > poly/stag
+  $ cat > poly/apply.stag <<'X'
+  > module type T = sig type t val g : t -> t end
+  > module F (O : T) = struct let h x = O.g x end
+  > X
+  $ cat > poly/poly.stagi <<'X'
+  > module Apply : sig
+  >   module type T = sig type t val g : t -> t end
+  >   module F (O : T) : sig val h : O.t -> O.t end
+  > end
+  > X
+  $ echo '(executable (name main) (libraries poly))' > bin/stag
+  $ cat > bin/main.stag <<'X'
+  > module A = struct type t = int let g x = x end
+  > module M = Poly.Apply.F (A)
+  > let main = print_int (M.h 1)
+  > X
+  $ stag-build build -explain
+  poly: checked
+  main: checked without poly/apply.stag
+  $ stag-build exec main
+  1
+  $ cat > bin/main.stag <<'X'
+  > module A = struct type t = int let g x = x end
+  > module M = Poly.Apply.F (A)
+  > let main = print_string (M.h "str")
+  > X
+  $ stag-build build -explain
+  poly: checked
+  main: checked as the whole program
+  File "bin/main.stag", line 3, characters 24-35:
+  3 | let main = print_string (M.h "str")
+                              ^^^^^^^^^^^
+  Error: This expression has type int but an expression was expected of type string
+  File "bin/main.stag", line 3, characters 29-34:
+  3 | let main = print_string (M.h "str")
+                                   ^^^^^
+  Error: This expression has type string but an expression was expected of type int
+  [1]
+  $ rm poly/poly.stagi
+  $ stag-build build -explain
+  poly: checked
+  File "bin/main.stag", line 3, characters 24-35:
+  3 | let main = print_string (M.h "str")
+                              ^^^^^^^^^^^
+  Error: This expression has type int but an expression was expected of type string
+  File "bin/main.stag", line 3, characters 29-34:
+  3 | let main = print_string (M.h "str")
+                                   ^^^^^
+  Error: This expression has type string but an expression was expected of type int
+  [1]
