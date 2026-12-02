@@ -184,6 +184,15 @@ module M = Core.R_x.S3.Hid
 let k = 1
 let j = M.h
 |}
+  ; ( "q_al"
+    , {|
+module type T = sig type t = M.t end
+module M = Nope
+module X : T = struct type t = int end
+module Y : sig type u = M.t end = struct type u = int end
+let ok = 1
+|}
+    )
   ; ( "probe_sigty"
     , {|
 module T : sig type t val mk : nonexistent2 -> t end = struct
@@ -686,4 +695,37 @@ let%expect_test "aliases of the prelude's modules" =
     Unbound module Core.R_x.S3.Hid
     Unbound module Core.R_x.S3.Hid
     |}]
+;;
+
+let%expect_test "an alias that fails to resolve, used through types and seals" =
+  check {| let v = Core.Q_al.ok |};
+  check {| let v : Core.Q_al.M.t = 1 |};
+  check {| type a = Core.Q_al.M.t |};
+  check {| module K = Core.Q_al.Y |};
+  check {| let v : Core.Q_al.Y.u = "s" |};
+  check {| type a = Core.Q_al.X.t let v : a = 1 |};
+  check
+    {|
+module type T = sig type t = M.t end
+module M = Nope
+module X : T = struct type t = int end
+module Y : sig type u = M.t end = struct type u = int end
+|};
+  check
+    {|
+module O : sig module M : sig val y : int end end = struct module M = Nope end
+|};
+  [%expect {| |}]
+;;
+
+let%expect_test "printed module types see only earlier ones" =
+  check
+    {|
+module type S = sig val x : int end
+module M = struct
+  module type X = sig include S end
+  module type S = sig val y : int end
+end
+|};
+  [%expect {| |}]
 ;;

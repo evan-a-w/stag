@@ -1096,6 +1096,16 @@ let seen_decl (decl : Decl.t) ~viewpoint =
   | Some _ | None -> decl
 ;;
 
+(* The error a declaration failed with, unless reported already. An
+   [Alias_unresolvable] reports nothing, but uses the alias's check. *)
+let report_failed t ~wrap_error (error : Typecheck_error.t) =
+  match error.kind with
+  | Alias_unresolvable _ -> t.report error
+  | _ ->
+    if not (Typecheck_error.is_already_reported error)
+    then t.report (wrap_error error)
+;;
+
 (* Each elaborates to the type and the syntax with each type it names by its
    canonical name ([Resolved]), so that it names the same types wherever it is. *)
 let rec elaborate'
@@ -1580,8 +1590,7 @@ let check_exception t name =
     @@ fun () ->
     Result.map_error ~f:(fun error ->
       decl.failed <- true;
-      if not (Typecheck_error.is_already_reported error)
-      then t.report (decl.wrap_error error);
+      report_failed t ~wrap_error:decl.wrap_error error;
       Typecheck_error.already_reported)
     @@
     let%map.Result args =
@@ -2243,8 +2252,7 @@ let rec check t name =
           decl.failed <- true;
           (* Reported here, as the code that first used the declaration may be
              abandoned, and later uses are [Already_reported]. *)
-          if not (Typecheck_error.is_already_reported error)
-          then t.report (decl.wrap_error error);
+          report_failed t ~wrap_error:decl.wrap_error error;
           Typecheck_error.already_reported))
 ;;
 

@@ -121,7 +121,7 @@ and alias_state =
   | Unresolved
   | Resolving
   | Resolved of module_
-  | Unresolvable
+  | Unresolvable of Typecheck_error.t (* Reported by its declaration's check. *)
 
 and t =
   { module_ : module_
@@ -1420,11 +1420,7 @@ let rec open_module
 and alias_target module_ alias =
   match alias.state with
   | Resolved target -> Ok target
-  | Unresolvable ->
-    Error
-      (Typecheck_error.create
-         ~loc:alias.target.loc
-         (Alias_unresolvable (join module_.path)))
+  | Unresolvable _ -> Error (unresolvable module_ alias)
   | Resolving ->
     Error
       (Typecheck_error.create
@@ -1440,8 +1436,13 @@ and alias_target module_ alias =
     alias.state
     <- (match result with
         | Ok target -> Resolved target
-        | Error _ -> Unresolvable);
-    result
+        | Error error -> Unresolvable error);
+    Result.map_error result ~f:(fun _ -> unresolvable module_ alias)
+
+and unresolvable module_ alias =
+  Typecheck_error.create
+    ~loc:alias.target.loc
+    (Alias_unresolvable (join module_.path))
 
 (* Declares the types and modules of a sealed alias's signature, as aliases of
    its target's. *)
@@ -2898,8 +2899,10 @@ let resolve_alias t name =
   match module_.alias with
   | None -> Ok None
   | Some alias ->
-    Result.map (alias_target module_ alias) ~f:(fun target ->
-      Some (at_end target))
+    (match alias_target module_ alias, alias.state with
+     | Ok target, _ -> Ok (Some (at_end target))
+     | Error _, Unresolvable error -> Error error
+     | Error error, (Unresolved | Resolving | Resolved _) -> Error error)
 ;;
 
 let underlying t name =

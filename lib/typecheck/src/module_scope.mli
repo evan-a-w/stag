@@ -244,7 +244,9 @@ val abstract_in_seal : t -> string -> bool
 val sig_manifest : t -> string -> (t * Syntax.Type_decl.t) option
 
 (** The end of the module that the member module [name] of [t]'s module is an
-    alias of, aliases followed, if it is an alias. *)
+    alias of, aliases followed, if it is an alias. If it fails to resolve, the
+    error, which only its declaration's check reports: elsewhere, a path through
+    it fails as [Alias_unresolvable]. *)
 val resolve_alias : t -> string -> (t option, Typecheck_error.t) Result.t
 
 (** The end of the module that the member module [name] of [t]'s module is an

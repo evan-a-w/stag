@@ -3534,6 +3534,7 @@ let check_signature
 (* Declares the types and toplevels of declarations as they are added. *)
 let declare
   ?(seal = fun _ ~match_:_ ~check -> check ())
+  ?(alias = fun _ ~check:_ -> ())
   (program : Program_env.t)
   ~in_prelude
   module_
@@ -3550,6 +3551,15 @@ let declare
       (match generated with
        | None -> error
        | Some generated -> Generated.wrap_error generated error)
+  in
+  let sealed (name : Syntax.Name.t) mty =
+    seal
+      (Seal_check.Module (Module_scope.canonical_name module_ name.txt))
+      ~match_:
+        (Option.some_if
+           (not (Interface_stub.is_stub attrs))
+           (module_, name.txt))
+      ~check:(fun () -> check_signature program module_ ~name mty)
   in
   let export_attrs =
     List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
@@ -3689,14 +3699,14 @@ let declare
     in
     add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
-  | Module_alias (name, Some mty, _), _ | Sealed_module (name, mty, _), _ ->
-    seal
-      (Seal_check.Module (Module_scope.canonical_name module_ name.txt))
-      ~match_:
-        (Option.some_if
-           (not (Interface_stub.is_stub attrs))
-           (module_, name.txt))
-      ~check:(fun () -> check_signature program module_ ~name mty)
+  | Module_alias (name, mty, _), _ ->
+    let check = Seal_check.Module (Module_scope.canonical_name module_ name.txt) in
+    alias check ~check:(fun () ->
+      match Module_scope.resolve_alias module_ name.txt with
+      | Error error -> Program_env.report program error
+      | Ok _ -> ());
+    Option.iter mty ~f:(fun mty -> sealed name mty)
+  | Sealed_module (name, mty, _), _ -> sealed name mty
   | Module_type (name, mty), _ ->
     seal
       (Seal_check.Module_type (Module_scope.canonical_name module_ name.txt))
@@ -3730,7 +3740,6 @@ let declare
       Syntax.Annot.none
       (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))
   | ( ( Module _ | Module_splice _
-      | Module_alias (_, None, _)
       | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ )
     , _ ) -> ()
 ;;
@@ -4729,7 +4738,7 @@ let invalid_prelude error =
 
 (* The prelude, outside the program's root module, sees the builtin types as the
    program does. *)
-let add_prelude ?seal (program : Program_env.t) toplevels ~warnings =
+let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
   let builtins =
     Module_scope.create_root
       ~types:(Set.to_list Type_env.builtin_names)
@@ -4745,7 +4754,7 @@ let add_prelude ?seal (program : Program_env.t) toplevels ~warnings =
       ~path:[ Prelude_path.root ]
       ~warnings
       ~types:[]
-      ~declare:(declare ?seal program ~in_prelude:true)
+      ~declare:(declare ?seal ?alias program ~in_prelude:true)
       ~force:Prelude_units.no_splices
       ~report:(Program_env.report program)
       ()
@@ -5223,10 +5232,11 @@ let sorted_errors errors ~root =
        |> Hash_set.Ok_or_duplicate.is_ok)
 ;;
 
-let prelude_and_root ?seal t program_env =
+let prelude_and_root ?seal ?alias t program_env =
   let prelude =
     add_prelude
       ?seal
+      ?alias
       program_env
       (force t.prelude)
       ~warnings:Warning.Settings.off
@@ -5361,11 +5371,16 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
           program_env.deferred_seals
           (Seal_check.enclosing (Type_env.owner_decl program_env.type_env name)));
       ( snd
-          (prelude_and_root t program_env ~seal:(fun seal ~match_ ~check ->
-             Deferred_seals.add program_env.deferred_seals seal (fun () ->
-               check ();
-               Option.iter match_ ~f:(fun (module_, name) ->
-                 match_seal fresh program_env module_ ~name))))
+          (prelude_and_root
+             t
+             program_env
+             ~seal:(fun seal ~match_ ~check ->
+               Deferred_seals.add program_env.deferred_seals seal (fun () ->
+                 check ();
+                 Option.iter match_ ~f:(fun (module_, name) ->
+                   match_seal fresh program_env module_ ~name)))
+             ~alias:(fun alias ~check ->
+               Deferred_seals.add program_env.deferred_seals alias check))
       , ignore ))
     else (
       let units =
