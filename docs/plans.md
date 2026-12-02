@@ -409,7 +409,37 @@ together, shipping as two PRs (functors first):
      (errors leave its name out); its parameters' values' modes, as their
      signatures give them, are matched too. Tested in prelude units and
      through `stag-build`'s stubs (`build_functors.t`).
+   - A sealed module path argument (`F (V)`, `V : T = A`) is matched through
+     its seal, and is its own instance, distinct from `F (A)`.
+   - A seal's view of a functor (`M1.F` with `M1 : S = Impl`) can be applied,
+     in declarations and type paths: `M1.F(A)` is a view of `Impl.F(A)`
+     sealed by the functor type's result, made once per view, so its abstract
+     types are fresh: `M1.F(A).u` and `M2.F(A).u` (`M2 : S = Impl`) are
+     distinct, and neither is `Impl.F(A).u`. The code is `Impl.F(A)`'s,
+     emitted once.
    Known gaps of step 2:
+   - Re-sealing a view of a functor (`module M3 : S' = M1`) matches `S'`'s
+     functor item against the functor `M1.F` is a view of, not against
+     `M1.F`'s signature, so `S'` may see through `M1.F`'s abstract types.
+   - A functor applying itself to growing arguments (`module G = F (P)` with
+     `P` defined from `O`, or `type v = F(F(O)).u`, in `F`'s body) makes
+     instances without bound, and checking hangs. Planned: don't check
+     instances made within an instance of the same functor from that
+     instance's own members (they only need to exist for type paths), and
+     report "functor instantiated infinitely" when run-time code uses a value
+     of one.
+   - An instance's values have the types its re-checked body infers, not
+     its functor's abstract signature with the parameters substituted (OCaml
+     semantics, and what separate checking against the `.stagi` sees): with
+     `module F (O : T) = struct let h x = O.g x end` and `A.g : 'a -> 'a`,
+     `F(A).h "str"` is wrongly accepted. Planned: type a use of an instance's
+     value with its functor's value's scheme (and mode) with the parameters'
+     types renamed to the arguments', which also stops uses of an instance's
+     values needing its body checked.
+   - `module A = struct type t = F(A).u end` with `F`'s `u` holding `O.t` by
+     value reports the cycle, then a misleading "no constructor Mk"; `F(A).v`
+     in an expression reports "Unbound constructor F" rather than that value
+     paths can't apply functors.
    - Prelude units: a prelude functor applied by a program to a program
      module (or `struct ... end`) is declared to no unit, and checking it
      raises (`Type_env: not found`); a prelude signature's functor item
