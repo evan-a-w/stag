@@ -365,8 +365,7 @@ All done:
   is a view with its own types, populated like a sealed alias. `sealed_views`
   matches levels against the views the written path crosses first, so each
   written path keeps its own abstraction (`M.I.t` abstract, `M.J.t = int`).
-- U1: `val` defaults to `@@ const` (`val mut`: `nonportable gc`), printed only
-  when different. `print-interface`/corrections omit `@ _` on sides whose type
+- U1: `print-interface`/corrections omit `@ _` on sides whose type
   crosses every axis (`Checked.crosses`, plus not reaching a type the interface
   leaves abstract), where the default reads back as general. Other `@ _` stay:
   omitting them would need an unwritten side in a `val` to mean `_`, which
@@ -382,3 +381,32 @@ All done:
 - Crossing is implementation-based in whole-program checking but abstract
   types from a `.stagi` don't cross under B1: a pre-existing B1/whole-program
   difference (B1 stricter).
+
+## Review round 4 (tests: `test_seal_review_soundness.ml`, cram `build_views.t`,
+## `sealed_alias_exceptions.t`, `test_module_alias.ml`, `interface_modes.t`)
+
+All done:
+- C1 crash: `populate_view` dedups describing items (innermost describer first)
+  so print-interface output works as a `.stagi`; `match_items` for implied
+  views checks the target only when `Module_scope.checked_as_target`
+  (viewpoint inside the innermost describing seal), else the view.
+- C2: a view's sig `Variant`/`Record` type is its own nominal declaration over
+  the view's types (as OCaml; also sealed aliases), others stay aliases of the
+  target's. `build_views.t` shows build and exec agree both ways.
+- C3: `Scheme.modes_constrained_by_weak` rejects sig arrow side mode vars
+  related (either direction) to weak mode vars of the implementation.
+- S1: `check_view_exceptions` (typecheck.ml): seen from the root, an exception
+  reachable through a view and its target must take `same_ty` args, else
+  `Exception_views_differ`. Hiding a path in the interface is fine.
+- S2: `@@ const` default reverted: `val`/`val mut` default `nonportable gc`
+  (`static` with `const`), what computed run-time values have; crossing applies.
+  Modality errors say which modality the value needs.
+- Nits: print-interface comments out weak values; mode-mismatch errors name all
+  mode vars; `alias.implied` is `Implied.t`.
+
+### Gaps (round 4)
+- Inside the sealed struct, an implied view's variant is distinct from its
+  target's too (OCaml would keep them equal there).
+- S1 is checked only from the root: modules that see both paths with
+  differing args from an intermediate scope aren't checked (inside the seal
+  the definitions are visible, so args usually agree).
