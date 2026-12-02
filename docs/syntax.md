@@ -729,21 +729,31 @@ module C : ORD = M                    (* a sealed view of M *)
   signature's abstraction (`I.t` abstract, `J.t = int` for `J = I`). Inside
   the sealed module, it is a plain alias, as in OCaml: `J.b` is `I.b` there.
 - An exception is the same through every view of its module (aliases of views
-  followed) and through the module itself. A view belongs to the module
-  declaring it, the module itself to the root. Seen from any module enclosing
-  a view's, every two visible paths that don't both belong to modules
-  enclosing it must give the exception equivalent arguments: the same types,
-  or variants and records whose constructors or fields take equivalent types
-  (so two views' identical concrete variants may differ nominally). An
-  abstract type is only equivalent to itself: raising through one path and
-  catching through the other would reveal it. To share a view's types with
-  another's, declare `module J = I` in the signature.
-- A `val`'s function types have the default curry, as declarations do: a
-  signature can't tell a function returning a function value from a curried
-  one, so through it, a call can't take further arguments in a tail call when
-  the function it applies returns a `local` value, closure or partial
-  application (`val h : int @ local -> int -> int`: mark `M.h x 2`
-  `[@nontail]`).
+  followed) and through the module itself. Seen from a module that sees the
+  module itself through no seal, the views may give it any arguments: what
+  converting through them reveals, the module itself shows. Otherwise a view
+  belongs to the module declaring it, the module itself (seen through a seal)
+  to the root, and seen from any module enclosing a view's, every two visible
+  paths that don't both belong to modules enclosing it must give the exception
+  equivalent arguments: the same types, or variants and records whose
+  constructors or fields take equivalent types (so two views' identical
+  concrete variants may differ nominally). An abstract type is only equivalent
+  to itself: raising through one path and catching through the other would
+  reveal it. To share a view's types with another's, declare `module J = I` in
+  the signature (or define a sealed alias as `module J = I`). An exception's
+  arguments in a signature are those of a declaration: no type or mode
+  variables.
+- A `val`'s curried arrow `a -> b -> c`, its result written without a mode,
+  is a curried function: when its partial application may be local (holding a
+  `local` argument), a tail call may give it further arguments, as for a
+  curried function in the same module (`val iter : (int -> unit) @ local ->
+  list[int] -> unit` allows `L.iter f l`). A result written with a mode,
+  `a -> (b -> c) @ local`, may be a function value returned, which can't take
+  further arguments in a tail call when it is `local` (mark it `[@nontail]`);
+  an implementation returning a function value that may be local needs it.
+  A signature may bound what its implementation leaves unbounded (as
+  print-interface writes a curried function's result with a mode variable),
+  never the reverse.
 - `stag check` prints the signature of each module, with its aliases and
   module types.
 

@@ -461,3 +461,47 @@ All done:
 - `build_runtime_codegen.t`'s compiled bench can warn "Unable to take 3
   samples in 3s" under load (JIT per sample ~1.2s): a timing flake, it passes
   at the same commit in a fresh worktree.
+
+## Review round 6 (tests: `lib/driver/test/test_seal_review_round6.ml`, cram
+## `sealed_alias_exceptions.t`, `interfaces_review.t`, `build_seal_review.t`)
+
+- Exception views: from a viewpoint that sees the target through no seal
+  (`Module_scope.crossed_seals` of the target's exception empty), nothing is
+  compared: conversions through views compose through the target, which shows
+  its types. Seen through a seal, the target route is a view owned by the
+  root, as before. Fixes files (and plain modules) holding `T` and
+  `I : sig .. end = T`, and views with different owners in one module. The
+  error says `define `module J = I`` for a sealed alias (`described` field).
+  `test_seal_review_exn` / `sealed_alias_exceptions.t` / soundness `W` case now
+  accept (a public target).
+- `equivalent`: one coinductive `assumed` set per top-level comparison;
+  `Type_pair.Hash_set`; generic params compared by position in their
+  declaration (`Type_env.params`, shared with every view's kind).
+- print-interface decides weakness from the printer (`Type.Printer.weak`,
+  set when a `'_` name is made, types or modes), not the text.
+- A signature's exception arguments are elaborated when the sig is checked;
+  type/mode variables are reported.
+- Curry: sig arrow whose result is a bare arrow and may be local (curried
+  default from a local arg): curry unbounded (`Fixed local`); otherwise
+  (written result mode, or result global) `regional` (`Vars.curry`).
+  Matching relates the curries on the value type's result spine
+  (`relate_curries`: sig curry <= impl curry, then the impl's replaced by the
+  sig's before unifying), so a sig may bound a curry the implementation's own
+  uses left unbounded (recursive `iter`'s self tail call), which makes
+  print-interface round-trip. Impl bounding one the sig leaves unbounded:
+  `Signature_value_returns_function`, suggesting the moded result. Elsewhere
+  (arguments, type args) curries are still unified exactly.
+- `stag-build`: `lib: checked` is said only once it checked.
+
+### Gaps (round 6)
+- Not done: the impl's curry bound doesn't depend on how local the returned
+  function value is (it'd need an antitone constraint: curry unbounded iff the
+  value is global). With a bare sig whose result is global this doesn't
+  matter (sig curry `regional`, callers' result is global). With a local
+  result default (`int @ local -> int -> int`) and an impl returning a global
+  function value, the impl is rejected; write the result's mode.
+- print-interface writes a curried function's result with a mode variable,
+  so its sig has the bounded curry: through it, tail calls of a local partial
+  application need `[@nontail]` (sound, less precise than a hand-written bare
+  sig).
+- Error reasons for a sig's fixed curry still say "a function type fixes it".
