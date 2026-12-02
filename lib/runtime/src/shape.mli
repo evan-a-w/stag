@@ -11,7 +11,7 @@ module Scalar : sig
     | F32
     | F64
     | Code (** A code pointer: untraced, never below 4096. *)
-  [@@deriving sexp_of, equal]
+  [@@deriving sexp_of, equal, compare, hash]
 
   (** Also its alignment. *)
   val bytes : t -> int
@@ -29,7 +29,7 @@ module Repr : sig
     | C
     (** A struct's fields in declaration order, with C padding. A union as
         [struct { int32_t tag; union { ... } }]. Pointer-free only. *)
-  [@@deriving sexp_of, equal]
+  [@@deriving sexp_of, equal, compare, hash]
 end
 
 type t =
@@ -54,4 +54,6 @@ type t =
       { elt : t
       ; length : int
       }
-[@@deriving sexp_of]
+[@@deriving sexp_of, compare, hash]
+
+include Hashable.S_plain with type t := t

@@ -30,3 +30,4 @@ module Type_layout_util = Stag_runtime_eval.Type_layout_util
 module Runtime_objects = Stag_runtime_eval.Runtime_objects
 module Runtime_state = Stag_runtime_eval.Runtime_state
 module Value_reencode = Stag_runtime_eval.Value_reencode
+module Timings = Stag_common.Timings

@@ -2380,7 +2380,9 @@ let run ?steps ~file source f =
     result)
 ;;
 
-let program ~file source = run ~file source (toplevels ~in_struct:false)
+let program ~file source =
+  Timings.record Parse (fun () -> run ~file source (toplevels ~in_struct:false))
+;;
 
 let program_with_comments ~file source =
   run_with_comments ~file source (toplevels ~in_struct:false)
@@ -2439,5 +2441,5 @@ let recover ~steps ~file source =
 ;;
 
 let program_recovering ?(steps = ref 0) ~file source =
-  recover ~steps ~file source
+  Timings.record Parse (fun () -> recover ~steps ~file source)
 ;;

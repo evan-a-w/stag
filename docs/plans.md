@@ -522,6 +522,86 @@ the test suite, which takes many minutes). Independent of sections 1 to 4.
    behind `@runtest-long`), and cut per-test overhead (e.g. one compiler
    process or a shared prelude check for many expect tests).
 
+Baseline (2/12/2026, `main` at 8aef7c0d, 12 cores, load 5 to 12, so
+instructions (`perf stat -e instructions:u`) are the stable figure; times
+are `-timings` user time). `stag check`:
+
+| program | instructions | time | where (`-timings`, profile) |
+|---|---|---|---|
+| `let x = 1` (prelude only) | 0.19G | 0.12s | parse 0.05s |
+| `Core.Sexp.of_string s` | 1.07G | 0.7s | generalize 54%, typecheck 38%, parse 7% |
+| `tests/core_list.stag` | 2.2G | 1.5s | generalize 54% (mode graph), GC 25% |
+| `tests/core_derive_sexp.stag` | 9.2G | 4.8s | `Layout.of_shape` 45%, generalize 19% |
+
+- The prelude is cheap, but a program pays for checking every stdlib `core`
+  module it reaches, from source, each run: `Core.Sexp` alone is ~0.9G
+  instructions (~0.4s). Nothing is cached across processes.
+- `Graph.generalize` is the top hotspot in normal programs. Within it
+  (core_list): `guarded_implied` 40%, `implied` 32%, `reduce` (the
+  `derivable` search per constraint `Implied_constraints` leaves `Unknown`)
+  15%. One generalization in `Core.Sexp` (492 kept nodes, 1137 constraints)
+  is 75% of that module's mode-graph steps. The steps are cheap in number
+  but costly each: polymorphic hash tables keyed by tuples, `out`/`steps`
+  rebuilding filtered lists at every visit, `Path` allocation.
+- `Layout.of_shape` is recomputed for every value compile-time code
+  decodes (`Syntax_decode`, via `Runtime_types.layout`), and
+  `Layout.niche_filled` is quadratic in a union's cases: 45% of
+  `core_derive_sexp` (deriving decodes the syntax tree).
+- GC is 20 to 25% throughout (`do_some_marking`, `oldify_one`).
+- `stag test -compiled core_list.stag`: 2.4s, of which clang 1.8s (75%);
+  lower 0.10s, Core IR verification 0.06s, LLVM emission 0.12s.
+- Test suite: 8m40s wall, 44m user. Per-partition instructions, largest:
+  `test_mode_fuzz` 171G, `test_mode_poly` 161G, `test_limits` 53G,
+  `test_core_sexp` 53G, `test_corpus` (core_ir) 45G, `test_derive_sexp`
+  28G, `test_eval_env` 17G (the run was cut off after `test_region_check`:
+  llvm, runtime_eval, typecheck not measured). Each test checks its program
+  and the stdlib modules it uses afresh.
+
+Fixed so far (instructions, `stag check`):
+
+| program | before | after |
+|---|---|---|
+| `Core.Sexp.of_string s` | 1.07G | 0.74G |
+| `tests/core_list.stag` | 2.2G | 1.58G |
+| `tests/core_derive_sexp.stag` | 9.2G | 3.5G |
+| 400 generated functions | | 1.5G (100: 0.49G, linear) |
+
+- `Runtime_types.layout` caches layouts by shape (`runtime.layout` cost
+  test in `test_shape.ml`).
+- `Graph.generalize`: searches mark nodes in place (a search stamp on each
+  node) instead of polymorphic hash tables, `reduce` runs on numbered
+  constraints with arrays, and `Morphism`s are interned and composed through
+  a dense table. Same steps (`mode.graph`), each cheaper.
+- `Floors.lower` returns a node's own bound without tables when nothing
+  flows into it, and the projection oracle of the mode tests
+  (`Mode_helpers.projection`) shares one `Floors` across its queries:
+  `test_mode_fuzz` 171G to 85G, `test_mode_poly` 161G to 33G instructions.
+
+Left, by expected payoff:
+
+- Stdlib modules are checked from source by every program and every test
+  (`Core.Sexp` ~0.55G instructions each time). Caching checked modules (in
+  process for the test suite, or on disk for `stag check`) is the largest
+  remaining win, but needs a design for sharing checked state (types, mode
+  graph nodes, `Fresh` ids) between checks.
+- `add_prelude` registers every prelude and stdlib name per check (~3ms):
+  ~18% of small-program tests. Sharing the prelude's `Module_scope` needs
+  the same design.
+- The remaining typecheck cost is spread out: mode constraint propagation
+  (`add_edge'`, `Var.all_axes`, 12% of edges added are duplicates),
+  `Graph.generalize` (~25%, mostly `implied`/`guarded_implied` searches
+  from each kept node), GC 20%.
+- Test workloads rather than the compiler: `test_limits` (53G, runs to its
+  fuel and time limits), `test_core_sexp` (51G, 80% in the treewalk
+  interpreter running fuzz inputs), `test_mode_fuzz`'s round-trip oracle.
+- Native: the expect-test harness's clang -O2 run (~1.8s, cached after);
+  lowering, Core IR verification and LLVM emission are ~0.28s for
+  `core_list`, more than its typecheck.
+- Test suite after these: 5m19s wall, 26m user (load 6 to 10), from 8m40s
+  and 44m.
+- `Mode_model.reduce` (below) does not show in these programs: printing
+  signatures is under 1%.
+
 Known hotspot:
 
 - Printing modes reduces the candidate constraints in `Mode_model.reduce`:

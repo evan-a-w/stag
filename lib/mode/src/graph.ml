@@ -33,6 +33,11 @@ type t =
   (** The dormant constraints on it, fired or not: [generalize] follows them. *)
   ; mutable meets : meet list
   ; mutable state : state
+  ; mutable search : int
+  (** The last search to reach it, which [reached] and [reached_guards] are of. *)
+  ; mutable reached : int list (** The codes of the morphisms at which. *)
+  ; mutable reached_guards : (int * layout list) list
+  ; mutable kept_by : int (** The last generalization to keep it. *)
   }
 
 (* [meet(a, b) <= c]: on a chain, [a <= c] or [b <= c]. Once one can't hold, or
@@ -172,6 +177,10 @@ let create ~var_id axis ~rank =
   ; dormant = []
   ; meets = []
   ; state = Rank rank
+  ; search = 0
+  ; reached = []
+  ; reached_guards = []
+  ; kept_by = 0
   }
 ;;
 
@@ -670,14 +679,51 @@ end
 
 (* Each node or edge a search of the graph looks at. *)
 let work = Work.create "mode.graph"
+let stamps = ref 0
+
+let new_stamp () =
+  incr stamps;
+  !stamps
+;;
+
+(* A search keeps what it reached on the nodes themselves ([search], [reached],
+   [reached_guards]), reset when a later search first reaches them, so two
+   searches must not be under way at once. *)
+let searching = ref false
+
+let with_search f =
+  if !searching then raise_s [%message "Graph: searches nest"];
+  searching := true;
+  Exn.protect
+    ~f:(fun () -> f (new_stamp ()))
+    ~finally:(fun () -> searching := false)
+;;
+
+let in_search node ~search =
+  if node.search <> search
+  then (
+    node.search <- search;
+    node.reached <- [];
+    node.reached_guards <- [])
+;;
+
+(* Whether [node] was reached at [morphism] in [search] before; it is now. *)
+let reached_before node morphism ~search =
+  in_search node ~search;
+  let code = Morphism.code morphism in
+  List.mem node.reached code ~equal:Int.equal
+  ||
+  (node.reached <- code :: node.reached;
+   false)
+;;
 
 (* The constraints between [start] and the nodes [stop] accepts, through paths
    in nodes [through] accepts: [start <= m(other)] going [Up],
    [other <= m(start)] going [Down]. *)
 let implied start ~(direction : Direction.t) ~stop ~through =
-  let visited = Hash_set.Poly.create () in
+  with_search
+  @@ fun search ->
   let found = ref [] in
-  let found_keys = Hash_set.Poly.create () in
   let rec visit node morphism path =
     let edges =
       match direction with
@@ -686,29 +732,28 @@ let implied start ~(direction : Direction.t) ~stop ~through =
     in
     List.iter edges ~f:(fun edge ->
       Work.incr work;
-      let other, morphism, path =
+      let other, morphism =
         match direction with
-        | Up ->
-          ( edge.hi
-          , Morphism.compose morphism edge.morphism
-          , Path.append path (Path.of_list edge.reasons) )
-        | Down ->
-          ( edge.lo
-          , Morphism.compose edge.morphism morphism
-          , Path.append (Path.of_list edge.reasons) path )
+        | Up -> edge.hi, Morphism.compose morphism edge.morphism
+        | Down -> edge.lo, Morphism.compose edge.morphism morphism
       in
-      let key = other.id, Morphism.code morphism in
+      let path () =
+        match direction with
+        | Up -> Path.append path (Path.of_list edge.reasons)
+        | Down -> Path.append (Path.of_list edge.reasons) path
+      in
       if stop other
       then (
-        if Hash_set.strict_add found_keys key |> Hash_set.Ok_or_duplicate.is_ok
+        if not (reached_before other morphism ~search)
         then
           found
-          := { other; implied_morphism = morphism; path = Path.to_list path }
+          := { other
+             ; implied_morphism = morphism
+             ; path = Path.to_list (path ())
+             }
              :: !found)
-      else if through other
-              && Hash_set.strict_add visited key
-                 |> Hash_set.Ok_or_duplicate.is_ok
-      then visit other morphism path)
+      else if through other && not (reached_before other morphism ~search)
+      then visit other morphism (path ()))
   in
   visit start (Morphism.identity start.axis) Path.empty;
   List.rev !found
@@ -782,18 +827,30 @@ let guarded_implied x ~is_kept ~is_outer ~internal ~above ~below ~above_of =
   let search ~(direction : Direction.t) =
     (* By node and morphism: the guards it was last visited with, [[]] once
        reached by a path not guarded. *)
-    let visited = Hashtbl.Poly.create () in
+    with_search
+    @@ fun search ->
+    let visited node morphism =
+      in_search node ~search;
+      List.Assoc.find
+        node.reached_guards
+        (Morphism.code morphism)
+        ~equal:Int.equal
+    in
     let unguarded = Queue.create ()
     and guarded = Queue.create () in
     let reach node morphism guards path =
-      let key = node.id, Morphism.code morphism in
       let visit guards =
-        Hashtbl.set visited ~key ~data:guards;
+        node.reached_guards
+        <- List.Assoc.add
+             node.reached_guards
+             (Morphism.code morphism)
+             guards
+             ~equal:Int.equal;
         Queue.enqueue
           (if List.is_empty guards then unguarded else guarded)
           (node, morphism, guards, path)
       in
-      match Hashtbl.find visited key with
+      match visited node morphism with
       | Some [] -> ()
       | None -> visit guards
       | Some current ->
@@ -822,10 +879,7 @@ let guarded_implied x ~is_kept ~is_outer ~internal ~above ~below ~above_of =
     in
     let visit (node, morphism, guards, path) =
       (* Unless visited again since, with more guards. *)
-      if List.equal
-           phys_equal
-           guards
-           (Hashtbl.find_exn visited (node.id, Morphism.code morphism))
+      if List.equal phys_equal guards (Option.value_exn (visited node morphism))
       then (
         if (not (List.is_empty guards)) && not (phys_equal node x)
         then (
@@ -999,11 +1053,10 @@ let generalize nodes ~rank =
         (kept @ Queue.to_list extra)
         ~compare:(fun a b -> Int.compare a.id b.id)
   in
-  let kept_ids =
-    Int.Hash_set.of_list (List.map kept ~f:(fun node -> node.id))
-  in
+  let generalization = new_stamp () in
+  List.iter kept ~f:(fun node -> node.kept_by <- generalization);
   let fate node =
-    fate node ~rank ~kept:(fun node -> Hash_set.mem kept_ids node.id)
+    fate node ~rank ~kept:(fun node -> node.kept_by = generalization)
   in
   let is_kept node = Fate.equal (fate node) Kept in
   let is_outer node = Fate.equal (fate node) Outer in
@@ -1038,95 +1091,119 @@ let generalize nodes ~rank =
     List.iter (find below y) ~f:(fun c ->
       if is_outer c.other
       then Hashtbl.add_multi outer_below ~key:c.other.id ~data:(y, c)));
-  (* The constraints dropped so far, by their ends and morphism. *)
-  let dropped = Hash_set.Poly.create () in
-  let key ~src ~dst c = src.id, dst.id, Morphism.code c.implied_morphism in
-  (* The constraints [n <= m(other)] from [n] in the scheme, not dropped. Edges
-     between outer nodes are not used: a later generalization may make one end
-     generic and the other not, so an instance would lose them. *)
+  (* The constraints [n <= m(other)] from [n] in the scheme. Edges between outer
+     nodes are not used: a later generalization may make one end generic and the
+     other not, so an instance would lose them. *)
   let out n =
-    let constraints =
-      if is_kept n
-      then List.map (find above n) ~f:(fun c -> c, c.other)
-      else if is_outer n
-      then
-        List.map (Hashtbl.find_multi outer_below n.id) ~f:(fun (y, c) -> c, y)
-      else []
-    in
-    List.filter constraints ~f:(fun (c, other) ->
-      not (Hash_set.mem dropped (key ~src:n ~dst:other c)))
+    if is_kept n
+    then List.map (find above n) ~f:(fun c -> c, c.other)
+    else if is_outer n
+    then List.map (Hashtbl.find_multi outer_below n.id) ~f:(fun (y, c) -> c, y)
+    else []
   in
-  let steps n ~excluding =
-    List.filter_map (out n) ~f:(fun (c, other) ->
-      Option.some_if (not (phys_equal c excluding)) (other, c.implied_morphism))
+  (* The nodes of the constraints, numbered, and their constraints: the [i]th
+     from node [v] is [constraint_ids.(v).(i)], to [succ.(v).(i)]. *)
+  let index = Int.Table.create () in
+  let nodes = Queue.create () in
+  let add node =
+    Hashtbl.find_or_add index node.id ~default:(fun () ->
+      Queue.enqueue nodes node;
+      Queue.length nodes - 1)
   in
-  (* Whether [src <= m(dst)] follows from the constraints other than
-     [excluding]. *)
-  let derivable ~excluding ~src ~dst m =
-    let visited = Int.Table.create () in
-    let rec go n acc =
-      Work.incr work;
-      (phys_equal n dst && Morphism.le acc m)
-      || ((not
-             (List.mem (Hashtbl.find_multi visited n.id) acc ~equal:(fun a b ->
-                Morphism.compare a b = 0)))
-          &&
-          (Hashtbl.add_multi visited ~key:n.id ~data:acc;
-           List.exists (steps n ~excluding) ~f:(fun (n', e) ->
-             go n' (Morphism.compose acc e))))
-    in
-    go src (Morphism.identity src.axis)
+  List.iter kept ~f:(fun y ->
+    ignore (add y : int);
+    List.iter (find below y) ~f:(fun c -> ignore (add c.other : int)));
+  let outs = Queue.create () in
+  while Queue.length outs < Queue.length nodes do
+    Queue.enqueue
+      outs
+      (Array.of_list_map
+         (out (Queue.get nodes (Queue.length outs)))
+         ~f:(fun (c, other) -> c, add other))
+  done;
+  let outs = Queue.to_array outs in
+  let succ =
+    Array.map outs ~f:(Array.map ~f:(fun (c, w) -> w, c.implied_morphism))
   in
-  (* Whether each constraint is implied, decided once for all those for which
-     that doesn't depend on which others are dropped first. *)
-  let verdict =
-    let index = Int.Table.create () in
-    let nodes = Queue.create () in
-    let add node =
-      Hashtbl.find_or_add index node.id ~default:(fun () ->
-        Queue.enqueue nodes node;
-        Queue.length nodes - 1)
-    in
-    List.iter kept ~f:(fun y ->
-      ignore (add y : int);
-      List.iter (find below y) ~f:(fun c -> ignore (add c.other : int)));
-    let outs = Queue.create () in
-    while Queue.length outs < Queue.length nodes do
-      Queue.enqueue
-        outs
-        (Array.of_list_map
-           (out (Queue.get nodes (Queue.length outs)))
-           ~f:(fun (c, other) -> c, add other))
-    done;
-    let outs = Queue.to_array outs in
-    let verdicts =
-      Implied_constraints.create
-        ~succ:
-          (Array.map
-             outs
-             ~f:(Array.map ~f:(fun (c, w) -> w, c.implied_morphism)))
-    in
+  let n_constraints = ref 0 in
+  let constraint_ids =
+    Array.map outs ~f:(fun constraints ->
+      Array.map constraints ~f:(fun _ ->
+        let id = !n_constraints in
+        incr n_constraints;
+        id))
+  in
+  (* Of [src <= m(dst)]: [(v, i, id)], the [i]th constraint from the [v]th node,
+     numbered [id]. *)
+  let constraint_at =
     let by_key = Hashtbl.Poly.create () in
     Array.iteri outs ~f:(fun v constraints ->
       Array.iteri constraints ~f:(fun i (c, w) ->
-        Hashtbl.set
+        Hashtbl.add_exn
           by_key
-          ~key:(key ~src:(Queue.get nodes v) ~dst:(Queue.get nodes w) c)
-          ~data:(Implied_constraints.verdict verdicts ~src:v i)));
-    fun key -> Hashtbl.find_exn by_key key
+          ~key:(v, w, Morphism.code c.implied_morphism)
+          ~data:(v, i, constraint_ids.(v).(i))));
+    fun ~src ~dst c ->
+      Hashtbl.find_exn
+        by_key
+        ( Hashtbl.find_exn index src.id
+        , Hashtbl.find_exn index dst.id
+        , Morphism.code c.implied_morphism )
   in
+  let dropped = Array.create ~len:!n_constraints false in
+  (* Whether [src <= m(dst)] follows from the constraints not dropped, other
+     than [excluding]. *)
+  let derivable =
+    let visited = Array.create ~len:(Array.length succ) [] in
+    let touched = Stack.create () in
+    fun ~excluding ~src ~dst m ->
+      let rec go v acc =
+        Work.incr work;
+        (v = dst && Morphism.le acc m)
+        ||
+        let code = Morphism.code acc in
+        (not (List.mem visited.(v) code ~equal:Int.equal))
+        &&
+        (if List.is_empty visited.(v) then Stack.push touched v;
+         visited.(v) <- code :: visited.(v);
+         let constraints = succ.(v) in
+         let ids = constraint_ids.(v) in
+         let rec any i =
+           i < Array.length constraints
+           && ((let id = ids.(i) in
+                id <> excluding
+                && (not dropped.(id))
+                &&
+                let w, e = constraints.(i) in
+                go w (Morphism.compose acc e))
+               || any (i + 1))
+         in
+         any 0)
+      in
+      let derivable = go src (Morphism.identity (Queue.get nodes src).axis) in
+      Stack.until_empty touched (fun v -> visited.(v) <- []);
+      derivable
+  in
+  (* Whether each constraint is implied, decided once for all those for which
+     that doesn't depend on which others are dropped first. *)
+  let verdicts = Implied_constraints.create ~succ in
   (* Drops, one at a time, the constraints the others imply. Each dropped one is
      implied by those remaining when it is dropped, so by the final ones. *)
   let reduce constraints ~src ~dst =
     List.iter constraints ~f:(fun c ->
       let src = src c
       and dst = dst c in
-      let key = key ~src ~dst c in
-      if match verdict key with
-         | Implied_constraints.Verdict.Implied -> true
+      let v, i, id = constraint_at ~src ~dst c in
+      if match Implied_constraints.verdict verdicts ~src:v i with
+         | Implied -> true
          | Not_implied -> false
-         | Unknown -> derivable ~excluding:c ~src ~dst c.implied_morphism
-      then Hash_set.add dropped key)
+         | Unknown ->
+           derivable
+             ~excluding:id
+             ~src:v
+             ~dst:(Hashtbl.find_exn index dst.id)
+             c.implied_morphism
+      then dropped.(id) <- true)
   in
   List.iter kept ~f:(fun x ->
     reduce (find above x) ~src:(fun _ -> x) ~dst:(fun c -> c.other);
@@ -1138,7 +1215,8 @@ let generalize nodes ~rank =
         ~key:x.id
         ~data:
           (List.filter (find table x) ~f:(fun c ->
-             not (Hash_set.mem dropped (key ~src:(src c) ~dst:(dst c) c))))
+             let _, _, id = constraint_at ~src:(src c) ~dst:(dst c) c in
+             not dropped.(id)))
     in
     keep above ~src:(fun _ -> x) ~dst:(fun c -> c.other);
     keep below ~src:(fun c -> c.other) ~dst:(fun _ -> x));
@@ -1438,80 +1516,98 @@ module Floors = struct
      later, so their floors count too: to a fixpoint, as the edges may form
      cycles. A floor computed is final, as it is a fixpoint over all the nodes
      it comes from, so [t] keeps it for later queries. *)
+  (* A meet [node]'s floor comes from, through its other two nodes. *)
+  let meet_into node meet =
+    phys_equal meet.c node
+    && not (phys_equal meet.a node || phys_equal meet.b node)
+  ;;
+
   let lower (known : t) node =
     match Hashtbl.find known node.id with
     | Some floor -> floor
     | None ->
-      let floors = Int.Table.create () in
-      let into = Int.Table.create () in
-      let dependents = Int.Table.create () in
-      let nodes = Queue.create () in
-      let todo = Stack.singleton node in
-      while not (Stack.is_empty todo) do
-        let node = Stack.pop_exn todo in
+      let first_holding = holding node in
+      if List.is_empty first_holding
+         && not (List.exists node.meets ~f:(meet_into node))
+      then (
         Work.incr work;
-        if not (Hashtbl.mem floors node.id)
-        then (
-          Hashtbl.set floors ~key:node.id ~data:node.lower;
-          Hashtbl.set
-            into
-            ~key:node.id
-            ~data:
-              (List.filter_map (holding node) ~f:(function
-                 | Lower (_, point) -> Some (`Point point)
-                 | Edge (lo, morphism, hi) when phys_equal hi node ->
-                   (match Hashtbl.find known lo.id with
-                    | Some floor -> Some (`Point (Morphism.left morphism floor))
-                    | None ->
-                      Stack.push todo lo;
-                      Hashtbl.add_multi dependents ~key:lo.id ~data:node;
-                      Some (`From (lo, morphism)))
-                 | Edge _ | Upper _ -> None)
-               @ List.filter_map node.meets ~f:(fun meet ->
-                 if phys_equal meet.c node
-                    && not (phys_equal meet.a node || phys_equal meet.b node)
-                 then (
-                   List.iter [ meet.a; meet.b ] ~f:(fun lo ->
-                     if not (Hashtbl.mem known lo.id)
-                     then (
-                       Stack.push todo lo;
-                       Hashtbl.add_multi dependents ~key:lo.id ~data:node));
-                   Some (`Meet (meet.a, meet.b)))
-                 else None));
-          Queue.enqueue nodes node)
-      done;
-      let floor node =
-        match Hashtbl.find floors node.id with
-        | Some floor -> floor
-        | None -> Hashtbl.find_exn known node.id
-      in
-      let queued = Int.Hash_set.create () in
-      Queue.iter nodes ~f:(fun node -> Hash_set.add queued node.id);
-      while not (Queue.is_empty nodes) do
-        let node = Queue.dequeue_exn nodes in
-        Work.incr work;
-        Hash_set.remove queued node.id;
-        let lower =
-          List.fold
-            (Hashtbl.find_exn into node.id)
-            ~init:(floor node)
-            ~f:(fun lower -> function
-            | `Point point -> Int.max lower point
-            | `From (lo, morphism) ->
-              Int.max lower (Morphism.left morphism (floor lo))
-            | `Meet (a, b) -> Int.max lower (Int.min (floor a) (floor b)))
+        node.lower)
+      else (
+        let holding n =
+          if phys_equal n node then first_holding else holding n
         in
-        if lower > floor node
-        then (
-          Hashtbl.set floors ~key:node.id ~data:lower;
-          List.iter (Hashtbl.find_multi dependents node.id) ~f:(fun dependent ->
-            if not (Hash_set.mem queued dependent.id)
-            then (
-              Hash_set.add queued dependent.id;
-              Queue.enqueue nodes dependent)))
-      done;
-      Hashtbl.iteri floors ~f:(fun ~key ~data -> Hashtbl.set known ~key ~data);
-      floor node
+        let floors = Int.Table.create () in
+        let into = Int.Table.create () in
+        let dependents = Int.Table.create () in
+        let nodes = Queue.create () in
+        let todo = Stack.singleton node in
+        while not (Stack.is_empty todo) do
+          let node = Stack.pop_exn todo in
+          Work.incr work;
+          if not (Hashtbl.mem floors node.id)
+          then (
+            Hashtbl.set floors ~key:node.id ~data:node.lower;
+            Hashtbl.set
+              into
+              ~key:node.id
+              ~data:
+                (List.filter_map (holding node) ~f:(function
+                   | Lower (_, point) -> Some (`Point point)
+                   | Edge (lo, morphism, hi) when phys_equal hi node ->
+                     (match Hashtbl.find known lo.id with
+                      | Some floor ->
+                        Some (`Point (Morphism.left morphism floor))
+                      | None ->
+                        Stack.push todo lo;
+                        Hashtbl.add_multi dependents ~key:lo.id ~data:node;
+                        Some (`From (lo, morphism)))
+                   | Edge _ | Upper _ -> None)
+                 @ List.filter_map node.meets ~f:(fun meet ->
+                   if meet_into node meet
+                   then (
+                     List.iter [ meet.a; meet.b ] ~f:(fun lo ->
+                       if not (Hashtbl.mem known lo.id)
+                       then (
+                         Stack.push todo lo;
+                         Hashtbl.add_multi dependents ~key:lo.id ~data:node));
+                     Some (`Meet (meet.a, meet.b)))
+                   else None));
+            Queue.enqueue nodes node)
+        done;
+        let floor node =
+          match Hashtbl.find floors node.id with
+          | Some floor -> floor
+          | None -> Hashtbl.find_exn known node.id
+        in
+        let queued = Int.Hash_set.create () in
+        Queue.iter nodes ~f:(fun node -> Hash_set.add queued node.id);
+        while not (Queue.is_empty nodes) do
+          let node = Queue.dequeue_exn nodes in
+          Work.incr work;
+          Hash_set.remove queued node.id;
+          let lower =
+            List.fold
+              (Hashtbl.find_exn into node.id)
+              ~init:(floor node)
+              ~f:(fun lower -> function
+              | `Point point -> Int.max lower point
+              | `From (lo, morphism) ->
+                Int.max lower (Morphism.left morphism (floor lo))
+              | `Meet (a, b) -> Int.max lower (Int.min (floor a) (floor b)))
+          in
+          if lower > floor node
+          then (
+            Hashtbl.set floors ~key:node.id ~data:lower;
+            List.iter
+              (Hashtbl.find_multi dependents node.id)
+              ~f:(fun dependent ->
+                if not (Hash_set.mem queued dependent.id)
+                then (
+                  Hash_set.add queued dependent.id;
+                  Queue.enqueue nodes dependent)))
+        done;
+        Hashtbl.iteri floors ~f:(fun ~key ~data -> Hashtbl.set known ~key ~data);
+        floor node)
   ;;
 end
 

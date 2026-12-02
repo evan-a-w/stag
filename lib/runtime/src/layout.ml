@@ -422,11 +422,13 @@ let niche_filled_with cases ~present ~untagged =
 ;;
 
 let key t = size t, -Niche.available t.niche
+let work = Work.create "runtime.layout"
 
 (* Every present case with a niche is tried as the untagged one: in a split
    layout the best need not be the largest, as Rust's is. *)
 let niche_filled cases ~present =
   Array.foldi cases ~init:None ~f:(fun untagged best case ->
+    Work.incr work;
     if not (present.(untagged) && Option.is_some case.niche)
     then best
     else (
@@ -484,7 +486,9 @@ let union (repr : Shape.Repr.t) cases =
         | Some _ | None -> tagged))
 ;;
 
-let rec of_shape_exn : Shape.t -> t = function
+let rec of_shape_exn (shape : Shape.t) =
+  Work.incr work;
+  match shape with
   | Scalar { scalar = s; valid } -> scalar s ~valid
   | Ptr -> ptr
   | Struct { repr; fields } -> struct_ repr (List.map fields ~f:of_shape_exn)

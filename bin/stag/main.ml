@@ -219,6 +219,7 @@ let check_command =
     (let%map_open.Command paths = files_param
      and limits = Pipeline_config.limits_param ()
      and warnings = Pipeline_config.warnings_param
+     and () = Timings.param
      and modes =
        flag
          "modes"
@@ -260,6 +261,7 @@ let run_command =
     (let%map_open.Command paths = files_param
      and limits = Pipeline_config.limits_param ()
      and warnings = Pipeline_config.warnings_param
+     and () = Timings.param
      and argv =
        flag
          "--"
@@ -325,7 +327,8 @@ let compile_command =
            " compile the code Stag.Code.run runs when it runs (needs clang at \
             run time)"
      and limits = Pipeline_config.limits_param ()
-     and warnings = Pipeline_config.warnings_param in
+     and warnings = Pipeline_config.warnings_param
+     and () = Timings.param in
      fun () ->
        let object_only = compile_only || freestanding in
        let fail_with err =
@@ -463,6 +466,7 @@ let test_command =
     (let%map_open.Command paths = files_param
      and limits = Pipeline_config.limits_param ()
      and warnings = Pipeline_config.warnings_param
+     and () = Timings.param
      and mode =
        choose_one
          ~if_nothing_chosen:(Default_to `Write_corrected)

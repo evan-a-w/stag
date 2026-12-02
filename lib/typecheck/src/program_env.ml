@@ -184,7 +184,7 @@ let at_compile_time (program : t) f ~loc ~error =
       reflection_failed := Some reflection_error;
       Error.of_string "Reflection failed")
   in
-  match f ~reflect with
+  match Timings.record Compile_time (fun () -> f ~reflect) with
   | Ok _ as ok -> ok
   | Error runtime_error ->
     (match !reflection_failed, Runtime_error.of_error runtime_error with

@@ -39,3 +39,4 @@ module Undo = Stag_mode.Private.Undo
 module Warning = Stag_syntax.Warning
 module Work = Stag_common.Work
 module Run_code = Stag_eval.Run_code
+module Timings = Stag_common.Timings

@@ -1140,3 +1140,27 @@ let%expect_test "incremental add_decl" =
     ((a true) (opaque true) (first true) (second true) (wrap true))
     |}]
 ;;
+
+let%expect_test "a type's layout is computed once" =
+  let t =
+    Runtime_types.create
+      (resolver
+         [ decl
+             ~name:"many"
+             (variant
+                (List.init 30 ~f:(fun i -> ctor (sprintf "C%d" i) [ int; bool ])))
+         ])
+  in
+  let layouts n =
+    snd
+      (Work.Private.measure (fun () ->
+         for _ = 1 to n do
+           ignore (Runtime_types.layout t (tycon "many" []) : _ Result.t)
+         done))
+    |> fun counts -> Map.find counts "runtime.layout" |> Option.value ~default:0
+  in
+  let first = layouts 1 in
+  let next_100 = layouts 100 in
+  print_s [%message (first : int) (next_100 : int)];
+  [%expect {| ((first 121) (next_100 0)) |}]
+;;

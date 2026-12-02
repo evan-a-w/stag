@@ -22,3 +22,4 @@ module Typecheck_error = Stag_typecheck.Typecheck_error
 module Prelude = Stag_eval.Prelude
 module Measure = Stag_measure
 module Expansion = Stag_typecheck.Expansion
+module Timings = Stag_common.Timings

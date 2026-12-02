@@ -27,3 +27,4 @@ module Prelude_path = Stag_types.Prelude_path
 module Runtime_eval = Stag_runtime_eval
 module Core_ir = Stag_core_ir
 module Llvm = Stag_llvm
+module Timings = Stag_common.Timings

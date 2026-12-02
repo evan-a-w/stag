@@ -29,3 +29,4 @@ module Fs = Stag_build.Fs
 module Measure = Stag_measure
 module Compiled_binary = Stag_build.Compiled_binary
 module Compiled_bench = Stag_build.Compiled_bench
+module Timings = Stag_common.Timings
