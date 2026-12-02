@@ -51,7 +51,7 @@ end
   [%expect
     {|
     The value fixed has type string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm1 <= global, which is not as general as the type string @ 'm0 -> string @ 'm0 of the signature
-    The value related has type string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0), which is not as general as the type string @ _ -> string @ _ of the signature
+    The value related has type string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0), which is not as general as the type string @ 'm0 -> string @ 'm1 of the signature
     |}]
 ;;
 

@@ -1498,3 +1498,61 @@ let reachable_ids ~rank tys =
     { ty = add; row = add; presence = add; mode = ignore };
   ids
 ;;
+
+let modes_constrained_by_weak ~weak ~rank tys =
+  let vars ty ~f =
+    let found = Queue.create () in
+    iter_generalizable
+      ~rank:Int.min_value
+      [ ty ]
+      { ty = ignore
+      ; row = ignore
+      ; presence = ignore
+      ; mode =
+          (fun var ->
+            if Option.exists (Mode.Var.rank var) ~f then Queue.enqueue found var)
+      };
+    Queue.to_list found
+  in
+  (* A node fixed to a point stands for no variable. *)
+  let nodes vars =
+    List.concat_map vars ~f:(fun var ->
+      List.filter_map Mode.Axis.Any.all ~f:(fun (T axis) ->
+        let node = Mode.Var.node var axis in
+        Option.some_if
+          (Mode.Var.Node.lower node <> Mode.Var.Node.upper node)
+          node))
+  in
+  let ids nodes = Int.Set.of_list (List.map nodes ~f:Mode.Var.Node.var_id) in
+  let weak = nodes (vars weak ~f:(fun rank' -> rank' < rank)) in
+  (* The modes of functions' sides: [curry] relates only how local a tail call's
+     partial application may be. *)
+  let rec sides (ty : Type.ty) =
+    match Type.canonical_ty ty with
+    | TArrow (arg, res, modes) ->
+      let side : Arrow_modes.Side.t -> _ = function
+        | Fixed _ -> []
+        | Var var | Var_at { var; _ } -> [ var ]
+      in
+      side modes.arg @ side modes.res @ sides arg @ sides res
+    | TCon (_, args) ->
+      List.concat_map args ~f:(function
+        | ATy ty -> sides ty
+        | ARow _ | AMode _ -> [])
+    | TTuple tys -> List.concat_map tys ~f:sides
+    | TVar _ | TCode _ | TRecord _ | TVariant _ -> []
+  in
+  let general =
+    nodes
+      (List.concat_map tys ~f:sides
+       |> List.filter ~f:(fun var ->
+         Option.exists (Mode.Var.rank var) ~f:(fun rank' -> rank' >= rank)))
+  in
+  let reaches sources targets =
+    let targets = ids targets in
+    List.exists sources ~f:(fun node ->
+      List.exists (Mode.Var.Node.above node) ~f:(fun above ->
+        Set.mem targets (Mode.Var.Node.var_id above)))
+  in
+  reaches weak general || reaches general weak
+;;

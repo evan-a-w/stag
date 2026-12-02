@@ -1258,6 +1258,7 @@ module Printer = struct
     ?(declaration = false)
     ?(abbreviations = fun _ -> false)
     ?(crosses = fun _ -> false)
+    ?(name_modes = false)
     ()
     =
     { type_name
@@ -1274,7 +1275,8 @@ module Printer = struct
     ; kept = Int.Hash_set.create ()
     ; elided = Int.Hash_set.create ()
     ; counting = None
-    ; modes = Option.some_if modes (Mode_printing.create ())
+    ; modes =
+        Option.some_if modes (Mode_printing.create ~name_all:name_modes ())
     ; pointer_free = Queue.create ()
     ; layout_names = Int.Table.create ()
     ; mode_names = Int.Table.create ()

@@ -137,7 +137,7 @@ value's modality must hold of it.
   File "e.stagi", line 2, characters 0-40:
   2 | val related : string @ 'm -> string @ 'n
       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  Error: The value related has type string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0), which is not as general as the type string @ _ -> string @ _ of the signature
+  Error: The value related has type string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0), which is not as general as the type string @ 'm0 -> string @ 'm1 of the signature
   File "e.stag", line 2, characters 0-47:
   2 | let related (x : string @ 'm) : string @ 'm = x
       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -369,10 +369,50 @@ end
 let j : O.M.J.t = 1
 let i : O.M.I.t = 1
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Unification_error
       (Type_mismatch (TCon O.M.I.t ()) (TCon int ())
        (Base_types_not_equal O.M.I.t int)))
      @ t.stag:17:18-19)
+    |}]
+;;
+
+let%expect_test "a signature's mode variable doesn't match a weak one" =
+  show
+    {|
+let mut keep = ""
+module M : sig
+  val mut cb : string @ 'm -> unit @@ nonportable
+end = struct
+  let mut cb = fun (x : string) -> ()
+end
+let set _ = M.cb <- (fun x -> keep <- x)
+let leak (x @ local) = M.cb x
+|};
+  [%expect {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
+  show
+    {|
+module M : sig
+  val cb : string @ 'm -> unit @@ nonportable
+end = struct
+  let mut cb = fun (x : string) -> ()
+end
+|};
+  [%expect {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
+  show
+    {|
+module M : sig
+  val mut cb : string -> unit @@ nonportable
+end = struct
+  let mut cb = fun (x : string) -> ()
+end
+let set _ = M.cb <- (fun x -> ())
+|};
+  [%expect {|
+    module M : sig
+      val mut cb : string -> unit
+    end
+    val set : 'a @ _ -> unit @ _
     |}]
 ;;

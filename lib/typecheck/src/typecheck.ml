@@ -3728,18 +3728,38 @@ let match_value
           (Hash_set.is_empty (Scheme.reachable_ids ~rank:(-1) [ entry.scheme ]))
       | In_progress _ | Unchecked -> false
     in
+    let weak_modes () =
+      match toplevel.state with
+      | Done { entry; _ } ->
+        Scheme.modes_constrained_by_weak
+          ~weak:entry.scheme
+          ~rank:scope.rank
+          [ expected ]
+      | In_progress _ | Unchecked -> false
+    in
     let types_general =
       Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
       && still_general (List.map vars ~f:(fun var -> Type.TVar var))
       && not (weak_left ())
     in
-    if not (types_general && String.equal expected_moded (with_modes expected))
+    if not
+         (types_general
+          && (not (weak_modes ()))
+          && String.equal expected_moded (with_modes expected))
     then (
       (* Only the modes differing, the implementation's are shown in full, with
-         its [with] constraints, to be copied into the signature. *)
+         its [with] constraints, to be copied into the signature, and the
+         signature's with each mode variable named. *)
       let got, expected =
         if types_general
-        then got_moded, expected_printed ~print:with_modes
+        then
+          ( got_moded
+          , expected_printed ~print:(fun ty ->
+              let printer =
+                Type.Printer.create ~modes:true ~name_modes:true ()
+              in
+              let printed = Type.Printer.ty printer ty in
+              printed ^ Type.Printer.where printer) )
         else got_string, expected_printed ~print:Type.to_string_hum
       in
       Program_env.report
