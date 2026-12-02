@@ -579,3 +579,11 @@ backend's memory access; the typechecker and surface language barely change.
   `yield_from`, and the `a => b` shorthand.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
+- Printing a scheme whose meet bounds a variable only together with an edge
+  crashes (`Mode_closure: a raise within bounds fails`, in the parent of the
+  meet elimination too): `let f : 'x @ 'a -> 'x @ 'd -> 'x @ 'e with
+  meet('e, 'd) <= 'a and 'e <= 'd = fun a d -> diverge ()` with `-modes`.
+  `'e <= 'd` makes the meet `'e <= 'a`, but the solver keeps it as a meet,
+  so `'e`'s scheme upper bound is above the points it can be raised to.
+  Upper bounds would need to be the greatest point a raise succeeds at (in
+  `Mode_closure` and the tests' projection alike).

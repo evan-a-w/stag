@@ -483,6 +483,19 @@ let%expect_test "a meet of a mode argument, raised in pairs" =
   [%expect
     {|
     val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
-    val s : ptr['a @@ 'm1] @ 'm0 -> ptr['a @@ 'm3] @ 'm2 -> ptr['a @@ 'm5] @ 'm4 with 'a : pointer_free and 'm0 <= 'm2 and 'm1 <= portable and meet('m2, 'm4) <= 'm1 and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    val s : ptr['a @@ 'm1] @ 'm0 -> ptr['a @@ 'm3] @ 'm2 -> ptr['a @@ 'm5] @ 'm4 with 'a : pointer_free and 'm0 <= 'm2 and 'm1 <= portable and meet(stage('m2), stage('m4)) <= stage('m1) and meet(provenance('m2), provenance('m4)) <= provenance('m1) and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    |}]
+;;
+
+let%expect_test "a mode argument's locality, related through a meet" =
+  round_trip
+    "let diverge (u : unit) = diverge u\n\
+     let s : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with release(locality('m0)) <= \
+     locality('m1) and meet('m2, 'm1) <= 'm0 = fun x -> diverge ()"
+    ~show:`Signature;
+  [%expect
+    {|
+    val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
+    val s : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with release(locality('m0)) <= locality('m1) and meet('m1, 'm2) <= 'm0
     |}]
 ;;

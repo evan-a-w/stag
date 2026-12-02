@@ -332,33 +332,61 @@ let settle t =
              (Hash_set.mem t.results id)
              ({ Mode_node.var = id; axis = T Stage }, portable)))
   in
-  let meets, internal =
-    match
-      Mode_meets.eliminate
-        closure
-        ~counted:
-          (List.concat_map (Hashtbl.keys t.vars) ~f:(fun var ->
-             List.map Mode.Axis.Any.all ~f:(fun axis -> { Mode_node.var; axis })))
-        meets
-    with
+  let read var (Mode.Axis.Any.T axis) =
+    match axis with
+    | Locality -> Hash_set.mem t.on_arrows var
+    | Access -> Hash_set.mem t.access_read var
+    | Stage | Provenance -> true
+  in
+  let read_nodes =
+    List.concat_map (Hashtbl.keys t.vars) ~f:(fun var ->
+      List.filter_map Mode.Axis.Any.all ~f:(fun axis ->
+        Option.some_if (read var axis) { Mode_node.var; axis }))
+  in
+  (* A node no position reads is eliminated from the meets as the internal ones
+     are. If they can't be, those constrained other than by meets are printed as
+     read, the meets naming them. *)
+  let meets, internal, unread_in_meets =
+    match Mode_meets.eliminate closure ~counted:read_nodes meets with
     | Some meets ->
       Hashtbl.clear t.internal;
-      meets, Int.Hash_set.create ()
-    | None -> meets, internal
+      meets, Int.Hash_set.create (), Mode_node.Hash_set.create ()
+    | None ->
+      let unread =
+        List.concat_map meets ~f:(fun { args; result } -> result :: args)
+        |> List.filter ~f:(fun (n : Mode_node.t) ->
+          Hashtbl.mem t.vars n.var && not (read n.var n.axis))
+        |> List.dedup_and_sort ~compare:Mode_node.compare
+      in
+      let constrained =
+        if List.is_empty unread
+        then Mode_node.Hash_set.create ()
+        else (
+          let reached =
+            List.concat_map read_nodes ~f:(Mode_closure.reached closure)
+            |> Mode_node.Hash_set.of_list
+          in
+          let is_read (n : Mode_node.t) =
+            Hashtbl.mem t.vars n.var && read n.var n.axis
+          in
+          List.filter unread ~f:(fun n ->
+            Hash_set.mem reached n
+            || List.exists (Mode_closure.reached closure n) ~f:is_read
+            || Mode_closure.lower closure n > 0
+            || Mode_closure.upper closure n < Mode_node.max n.axis)
+          |> Mode_node.Hash_set.of_list)
+      in
+      meets, internal, constrained
   in
   let ids =
     List.filter all_ids ~f:(fun id ->
       Hashtbl.mem t.vars id || Hash_set.mem internal id)
   in
   let hideable = [ Mode.Axis.Any.T Locality; T Access ] in
-  let live var (Mode.Axis.Any.T axis as any) =
+  let live var axis =
     if Hash_set.mem internal var
-    then Hashtbl.mem t.internal { var; axis = any }
-    else (
-      match axis with
-      | Locality -> Hash_set.mem t.on_arrows var
-      | Access -> Hash_set.mem t.access_read var
-      | Stage | Provenance -> true)
+    then Hashtbl.mem t.internal { var; axis }
+    else read var axis || Hash_set.mem unread_in_meets { var; axis }
   in
   let axes var = List.filter Mode.Axis.Any.all ~f:(live var) in
   let hidden var =
