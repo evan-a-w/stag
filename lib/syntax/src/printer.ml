@@ -328,6 +328,8 @@ module Kind = struct
     | Module_alias _
     | Module _
     | Sealed_module _
+    | Functor _
+    | Module_apply _
     | Module_type _
     | Expect_test _
     | Bench _
@@ -1043,6 +1045,29 @@ and toplevel roots ~indent (t : Toplevel.t) =
     ^^ text module_close
   | Module_type (name, mty) ->
     text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
+  | Functor { name; params; result; body } ->
+    text ("module " ^ name.txt)
+    ^^ functor_params roots ~indent params
+    ^^ (match result with
+        | None -> empty
+        | Some mty -> text " : " ^^ module_type roots ~indent mty)
+    ^^ text " = "
+    ^^ struct_doc roots ~indent body
+  | Module_apply { name; mty; functor_; args } ->
+    text ("module " ^ name.txt)
+    ^^ (match mty with
+        | None -> empty
+        | Some mty -> text " : " ^^ module_type roots ~indent mty)
+    ^^ text " = "
+    ^^ decl_path roots functor_
+    ^^ concat
+         (List.map args ~f:(fun (arg : Module_arg.t) ->
+            text " ("
+            ^^ (match arg with
+                | Arg_path path -> decl_path roots path
+                | Arg_struct toplevels ->
+                  struct_doc roots ~indent toplevels.txt)
+            ^^ text ")"))
   | Module_splice (name, e, expansion) ->
     splice_toplevel
       roots
@@ -1072,8 +1097,36 @@ and toplevel roots ~indent (t : Toplevel.t) =
     toplevel roots ~indent item ^^ group (nest 2 (line ^^ attribute Item a))
   | Attribute a -> attribute Floating a
 
+and struct_doc roots ~indent members =
+  text "struct"
+  ^^ (match members with
+      | [] -> text " "
+      | _ ->
+        nest 2 (hardline ^^ toplevels roots ~indent:(indent + 2) members)
+        ^^ hardline)
+  ^^ text module_close
+
+and functor_params roots ~indent params =
+  concat
+    (List.map params ~f:(fun ((name : Name.t), mty) ->
+       text (" (" ^ name.txt ^ " : ") ^^ module_type roots ~indent mty ^^ text ")"))
+
+(* The parameters of nested functor types, and the innermost result. *)
+and functor_type (t : Module_type.t) =
+  match t.txt with
+  | Functor (param, result) ->
+    let params, result = functor_type result in
+    param :: params, result
+  | Path _ | Sig _ | With _ -> [], t
+
 and module_type roots ~indent (t : Module_type.t) =
   match t.txt with
+  | Functor _ ->
+    let params, result = functor_type t in
+    text "functor"
+    ^^ functor_params roots ~indent params
+    ^^ text " -> "
+    ^^ module_type roots ~indent result
   | Path p -> text (Decl_path.to_string p)
   | Sig [] -> text "sig end"
   | Sig items ->
@@ -1116,6 +1169,12 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
        | _ -> type_expr_doc roots ty)
   | Exception (name, args) ->
     text "exception " ^^ constructor_decl roots (name, args)
+  | Module (name, ({ txt = Functor _; _ } as mty)) ->
+    let params, result = functor_type mty in
+    text ("module " ^ name.txt)
+    ^^ functor_params roots ~indent params
+    ^^ text " : "
+    ^^ module_type roots ~indent result
   | Module (name, mty) ->
     text ("module " ^ name.txt ^ " : ") ^^ module_type roots ~indent mty
   | Module_alias (name, target) ->

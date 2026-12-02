@@ -88,6 +88,7 @@ let of_lexical : Stag_syntax.Token.t -> Token_type.t option = function
   | Module
   | Struct
   | Sig
+  | Functor
   | Val
   | Include
   | Module_inline

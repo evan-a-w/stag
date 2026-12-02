@@ -160,6 +160,9 @@ let check_no_expansions toplevels =
                  ( toplevel.loc
                  , "A struct quote can't hold a signature or sealed module yet"
                  ))
+          | Functor _ | Module_apply _ ->
+            raise
+              (Error (toplevel.loc, "A struct quote can't hold a functor yet"))
           | Attributed ({ txt = Include _; _ }, _) ->
             raise
               (Error

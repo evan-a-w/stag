@@ -356,6 +356,33 @@ and toplevel (v : _ Visitor_type.t) ctx (t : Toplevel.t) : Toplevel.t =
         , s
         , members v ctx ts { Child.same with members = Some (Module n.txt) } )
     | Module_type _ as t -> t
+    | Functor { name; params; result; body } ->
+      Functor
+        { name
+        ; params
+        ; result
+        ; body =
+            members v ctx body { Child.same with members = Some (Module name.txt) }
+        }
+    | Module_apply { name; mty; functor_; args } ->
+      Module_apply
+        { name
+        ; mty
+        ; functor_
+        ; args =
+            List.map args ~f:(function
+              | Arg_path _ as arg -> arg
+              | Arg_struct ts ->
+                Module_arg.Arg_struct
+                  { ts with
+                    txt =
+                      members
+                        v
+                        ctx
+                        ts.txt
+                        { Child.same with members = Some (Module name.txt) }
+                  })
+        }
     | Module_splice (n, e, x) ->
       let e = item e in
       Module_splice (n, e, expansion x)

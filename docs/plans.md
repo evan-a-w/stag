@@ -306,6 +306,25 @@ end
 let module C = (val b) in resume (&C.co) x  (* needs the mixed layout *)
 ```
 
+### Functors and first-class modules share a design
+
+A functor is universal (its argument's types are known at each application,
+so the body is specialised per application, like a polymorphic function's
+instance) and a package is existential (its types are hidden, so code using
+it compiles once, with unknown layouts). Their code generation therefore
+differs, but everything above it is shared, and steps 2 and 3 are designed
+together, shipping as two PRs (functors first):
+
+- **Argument checking:** functor application and packing both match a module
+  against a signature with step 1's matching.
+- **A module from a signature:** a functor's parameter inside its body and
+  `(val e)` are both a module whose types are fresh abstract types given by a
+  signature; one mechanism builds both.
+- **Results:** application substitutes the argument's paths into the result
+  signature; unpacking checks that the fresh types don't escape.
+- **Later:** applying a functor to an unpacked module (`F (val p)`), allowed
+  when the parameter's signature marks its types `unsized`.
+
 ### Steps
 
 1. *(1a, done)* Signatures, `module type`, sealing, `with type`/`with module`,

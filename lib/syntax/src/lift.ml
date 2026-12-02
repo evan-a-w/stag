@@ -379,6 +379,8 @@ module Make (B : Builder) = struct
         con "Module_alias" [ name alias_name; B.string target ]
       | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
+      | Functor _ | Module_apply _ ->
+        raise_s [%message "Lift: functors are not supported in struct quotes"]
       | Module_splice (module_name, e, _) ->
         (match A.antiquote Item e with
          | Some items -> con "Module" [ name module_name; items ]

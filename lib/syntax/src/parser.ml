@@ -239,13 +239,33 @@ let tyvar t =
 ;;
 
 (** A path [M.N.x] or [M.N.C], or a root path [.M.N.x], and whether its last
-    name is capitalized. *)
-let path t ~what =
+    name is capitalized. With [applications], its modules may apply functors to
+    module paths: [F(A).M.x]. *)
+let rec path ?(applications = false) t ~what =
   let start = loc t in
   let root = is t Root in
   if root then advance t;
+  let rec args acc =
+    match peek t, peek_at t 1 with
+    | Lparen, (Uident _ | Root) ->
+      let open_loc = loc t in
+      advance t;
+      let arg, capitalized = path ~applications t ~what:"a module" in
+      if not capitalized then expected t "a module";
+      close t Rparen ~opener:Lparen ~open_loc;
+      args (Decl_path.to_string (arg : Decl_path.t Located.t).txt :: acc)
+    | _ -> List.rev acc
+  in
   let rec go acc =
     match peek t, peek_at t 1, peek_at t 2 with
+    | Uident name, Lparen, (Uident _ | Root) when applications ->
+      advance t;
+      let name = Path.apply name (args []) in
+      (match peek t, peek_at t 1 with
+       | Dot, (Uident _ | Lident _) ->
+         advance t;
+         go (name :: acc)
+       | _ -> List.rev (name :: acc), true)
     | Uident name, Dot, (Uident _ | Lident _) ->
       advance t;
       advance t;
@@ -264,8 +284,8 @@ let path t ~what =
   , capitalized )
 ;;
 
-let lowercase_path t ~what =
-  match path t ~what with
+let lowercase_path ?applications t ~what =
+  match path ?applications t ~what with
   | path, false -> path
   | _, true ->
     t.pos <- t.pos - 1;
@@ -650,7 +670,7 @@ and type_atom t : Type_expr.t =
     let var = tyvar t in
     located ~loc:var.loc (Var var.txt : Type_expr.desc)
   | Lident _ | Uident _ | Root ->
-    let path = lowercase_path t ~what:"a type name" in
+    let path = lowercase_path ~applications:true t ~what:"a type name" in
     located ~loc:path.loc (Type_expr.Con (path, []))
   | Lparen ->
     advance t;
@@ -1879,6 +1899,10 @@ let type_kind t ~(parsed : Type_decl.Kind.t -> unit) : Type_decl.Kind.t =
      | _ -> ());
     Splice (since t start e)
   | Uident _, Dot -> Alias (type_expr t)
+  | Uident _, Lparen
+    when match peek_at t 2 with
+         | Uident _ | Root -> true
+         | _ -> false -> Alias (type_expr t)
   | (Bar | Uident _), _ ->
     let leading_bar = is t Bar in
     if leading_bar then advance t;
@@ -1957,7 +1981,7 @@ let with_lex_errors t (toplevel : Toplevel.t) ~start =
   let start = t.tokens.(start).loc.start.#offset in
   let stop = (loc t).start.#offset in
   match toplevel.txt, t.salvage with
-  | ( ( Module _ | Sealed_module _
+  | ( ( Module _ | Sealed_module _ | Functor _ | Module_apply _
       | Module_splice (_, _, Some _)
       | Include (_, Some _) )
     , _ )
@@ -2141,6 +2165,20 @@ and item t : Toplevel.t =
     let name = uident t ~what:"a module type name" in
     expect t Equal;
     since t start (Toplevel.Module_type (name, module_type t))
+  | Module when Token.equal (peek_at t 2) Lparen ->
+    advance t;
+    let name = uident t ~what:"a module name" in
+    let params = functor_params t in
+    let result =
+      if is t Colon
+      then (
+        advance t;
+        Some (module_type t))
+      else None
+    in
+    expect t Equal;
+    let body = struct_ t in
+    since t start (Toplevel.Functor { name; params; result; body = (body : _ Located.t).txt })
   | Module when Token.equal (peek_at t 2) Colon ->
     advance t;
     let name = uident t ~what:"a module name" in
@@ -2150,7 +2188,14 @@ and item t : Toplevel.t =
     (match peek t with
      | Uident _ ->
        let target = uppercase_path t ~what:"a module" in
-       since t start (Toplevel.Module_alias (name, Some mty, target))
+       (match module_args t with
+        | [] -> since t start (Toplevel.Module_alias (name, Some mty, target))
+        | args ->
+          since
+            t
+            start
+            (Toplevel.Module_apply
+               { name; mty = Some mty; functor_ = target; args }))
      | _ ->
        let struct_loc = loc t in
        expect t Struct;
@@ -2169,7 +2214,31 @@ and item t : Toplevel.t =
        since t start (Toplevel.Module_splice (name, expr, expansion))
      | Uident _, Module ->
        let target = uppercase_path t ~what:"a module" in
-       since t start (Toplevel.Module_alias (name, None, target))
+       (match module_args t with
+        | [] -> since t start (Toplevel.Module_alias (name, None, target))
+        | args ->
+          since
+            t
+            start
+            (Toplevel.Module_apply
+               { name; mty = None; functor_ = target; args }))
+     | Functor, Module ->
+       advance t;
+       let rec params acc =
+         let acc = acc @ functor_params t in
+         expect t Arrow;
+         if is t Functor
+         then (
+           advance t;
+           params acc)
+         else acc
+       in
+       let params = params [] in
+       let body = struct_ t in
+       since
+         t
+         start
+         (Toplevel.Functor { name; params; result = None; body = body.txt })
      | _, Module ->
        let struct_loc = loc t in
        expect t Struct;
@@ -2287,9 +2356,63 @@ and expansion t ~(keyword : Token.t) ~open_loc =
     Some (located ~loc:{ end_loc with start; stop = end_loc.start } toplevels)
   | _ -> None
 
-(* [S], [sig ... end] or [(mty)], then any [with] constraints. *)
+(* [(X : S) (Y : T)]: at least one. *)
+and functor_params t =
+  let rec go acc =
+    match peek t with
+    | Lparen ->
+      let open_loc = loc t in
+      advance t;
+      let name = uident t ~what:"a functor parameter's name" in
+      expect t Colon;
+      let mty = module_type t in
+      close t Rparen ~opener:Lparen ~open_loc;
+      go ((name, mty) :: acc)
+    | _ when List.is_empty acc ->
+      expected t "a functor parameter `(X : S)`"
+    | _ -> List.rev acc
+  in
+  go []
+
+(* [struct ... end]. *)
+and struct_ t =
+  let start = loc t in
+  expect t Struct;
+  let toplevels = toplevels t ~in_struct:true in
+  close_recovering t Token.End ~opener:Token.Struct ~open_loc:start;
+  since t start toplevels
+
+(* The arguments of a functor application: [(P)] or [(struct ... end)], any
+   number. *)
+and module_args t =
+  match peek t with
+  | Lparen ->
+    let open_loc = loc t in
+    advance t;
+    let arg : Module_arg.t =
+      match peek t with
+      | Struct -> Arg_struct (struct_ t)
+      | _ -> Arg_path (uppercase_path t ~what:"a module or `struct`")
+    in
+    close t Rparen ~opener:Lparen ~open_loc;
+    arg :: module_args t
+  | _ -> []
+
+(* [S], [sig ... end] or [(mty)], then any [with] constraints, or
+   [functor (X : S) -> T]. *)
 and module_type t : Module_type.t =
   let start = loc t in
+  match peek t with
+  | Functor ->
+    advance t;
+    let params = functor_params t in
+    expect t Arrow;
+    let result = module_type t in
+    List.fold_right params ~init:result ~f:(fun param result ->
+      since t start (Module_type.Functor (param, result)))
+  | _ -> module_type_with t ~start
+
+and module_type_with t ~start : Module_type.t =
   let base =
     match peek t with
     | Sig ->
@@ -2397,6 +2520,17 @@ and sig_item t : Module_type.Item.t =
        advance t;
        let target = uppercase_path t ~what:"a module" in
        since t start (Module_type.Item.Module_alias (name, target))
+     | Lparen ->
+       let params = functor_params t in
+       expect t Colon;
+       let result = module_type t in
+       since
+         t
+         start
+         (Module_type.Item.Module
+            ( name
+            , List.fold_right params ~init:result ~f:(fun param result ->
+                since t start (Module_type.Functor (param, result))) ))
      | _ ->
        expect t Colon;
        since t start (Module_type.Item.Module (name, module_type t)))

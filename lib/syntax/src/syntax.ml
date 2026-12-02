@@ -25,10 +25,21 @@ module Path : sig
   val of_list_exn : string list -> t
   val name : string -> t
 
-  (** Splits on [.]. *)
+  (** Splits on the [.]s outside parentheses. *)
   val of_string : string -> t
 
   val to_string : t -> string
+
+  (** [split] then [String.concat ~sep:"."] are inverses for names, as for
+      canonical names. A name may apply a functor: [F(A)(B.C)]. *)
+  val split : string -> string list
+
+  (** [F(A)(B.C)] of [F] and the paths [\["A"; "B.C"\]], rendered. *)
+  val apply : string -> string list -> string
+
+  (** The functor's name and the rendered argument paths of a name that
+      applies a functor. *)
+  val application : string -> (string * string list) option
 end = struct
   type t = string list [@@deriving compare, equal]
 
@@ -38,7 +49,54 @@ end = struct
   ;;
 
   let name name = [ name ]
-  let of_string string = String.split string ~on:'.' |> of_list_exn
+
+  let split string =
+    if not (String.mem string '(')
+    then String.split string ~on:'.'
+    else (
+      let parts = ref [] in
+      let depth = ref 0 in
+      let start = ref 0 in
+      String.iteri string ~f:(fun i c ->
+        match c with
+        | '(' -> incr depth
+        | ')' -> decr depth
+        | '.' when !depth = 0 ->
+          parts := String.sub string ~pos:!start ~len:(i - !start) :: !parts;
+          start := i + 1
+        | _ -> ());
+      List.rev
+        (String.sub string ~pos:!start ~len:(String.length string - !start)
+         :: !parts))
+  ;;
+
+  let apply name args =
+    name ^ String.concat (List.map args ~f:(fun arg -> "(" ^ arg ^ ")"))
+  ;;
+
+  let application name =
+    match String.index name '(' with
+    | None -> None
+    | Some open_ ->
+      let args = ref [] in
+      let depth = ref 0 in
+      let start = ref 0 in
+      String.iteri name ~f:(fun i c ->
+        if i >= open_
+        then (
+          match c with
+          | '(' ->
+            if !depth = 0 then start := i + 1;
+            incr depth
+          | ')' ->
+            decr depth;
+            if !depth = 0
+            then args := String.sub name ~pos:!start ~len:(i - !start) :: !args
+          | _ -> ()));
+      Some (String.prefix name open_, List.rev !args)
+  ;;
+
+  let of_string string = split string |> of_list_exn
   let to_string t = String.concat t ~sep:"."
   let sexp_of_t t = Sexp.Atom (to_string t)
   let t_of_sexp sexp = of_string (string_of_sexp sexp)
@@ -402,6 +460,21 @@ module Defs = struct
     | Module_alias of Name.t * module_type option * Decl_path.t Located.t
     (** [module N = M.Sub], or [module N : S = M]. *)
     | Module_type of Name.t * module_type (** [module type S = ...] *)
+    | Functor of
+        { name : Name.t
+        ; params : functor_param list (** Not empty. *)
+        ; result : module_type option
+        ; body : toplevel list
+        }
+    (** [module F (X : S) (Y : T) : R = struct ... end], or
+        [module F = functor (X : S) -> struct ... end]. *)
+    | Module_apply of
+        { name : Name.t
+        ; mty : module_type option
+        ; functor_ : Decl_path.t Located.t
+        ; args : module_arg list (** Not empty. *)
+        }
+    (** [module M = F (A) (struct ... end)], or [module M : S = F (A)]. *)
     | Module_splice of Name.t * expr * toplevel list Located.t option
     (** [module M = .~e], or with its expansion
         [module%inline M = .~e ... end%inline]. *)
@@ -424,12 +497,22 @@ module Defs = struct
     | Attribute of Attribute.t
     (** [[@@@name payload]], about the rest of the enclosing module. *)
 
+  (** [(X : S)]. *)
+  and functor_param = Name.t * module_type
+
+  and module_arg =
+    | Arg_path of Decl_path.t Located.t
+    | Arg_struct of toplevel list Located.t
+    (** [struct ... end]: the application is generative. *)
+
   and module_type = module_type_desc Located.t
 
   and module_type_desc =
     | Path of Decl_path.t (** [S], [A.S] *)
     | Sig of sig_item list (** [sig ... end] *)
     | With of module_type * module_constraint (** [S with ...] *)
+    | Functor of functor_param * module_type
+    (** [functor (X : S) -> T]; as a signature item [module F (X : S) : T]. *)
 
   and module_constraint =
     | With_type of Name.t list * type_decl
@@ -696,9 +779,19 @@ module Module_type = struct
     | Path of Decl_path.t
     | Sig of Item.t list
     | With of t * Constraint.t
+    | Functor of functor_param * t
 
   let sexp_of_t = sexp_of_module_type
   let equal = equal_module_type
+end
+
+(** An argument of a functor application. *)
+module Module_arg = struct
+  type t = module_arg =
+    | Arg_path of Decl_path.t Located.t
+    | Arg_struct of toplevel list Located.t
+
+  let sexp_of_t = sexp_of_module_arg
 end
 
 (** [n in [a; b]] of [let%bench "name" n in [a; b] = e]. *)
@@ -732,6 +825,18 @@ module Toplevel = struct
     | Sealed_module of Name.t * module_type * t list
     | Module_alias of Name.t * module_type option * Decl_path.t Located.t
     | Module_type of Name.t * module_type
+    | Functor of
+        { name : Name.t
+        ; params : functor_param list
+        ; result : module_type option
+        ; body : t list
+        }
+    | Module_apply of
+        { name : Name.t
+        ; mty : module_type option
+        ; functor_ : Decl_path.t Located.t
+        ; args : module_arg list
+        }
     | Module_splice of Name.t * Expr.t * t list Located.t option
     | Include of Expr.t * t list Located.t option
     | Expect_test of
