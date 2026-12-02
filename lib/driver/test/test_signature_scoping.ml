@@ -576,3 +576,32 @@ end|}
     end
     |}]
 ;;
+
+let%expect_test "an interface in another valid order" =
+  File_check.check_files
+    [ ( "u.stag"
+      , {|module A = struct type t = int end
+module type S = sig type w = A.t end
+module C = struct type c = A.t end|}
+      )
+    ; ( "u.stagi"
+      , {|module A : sig type t = int end
+module C : sig type c = int end
+module type S = sig type w = int end|}
+      )
+    ];
+  [%expect
+    {|
+    module U : sig
+      module A : sig
+        type t = int
+      end
+      module C : sig
+        type c = int
+      end
+      module type S = sig
+        type w = int
+      end
+    end
+    |}]
+;;

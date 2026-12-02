@@ -355,6 +355,17 @@ let module C = (val b) in resume (&C.co) x  (* needs the mixed layout *)
      of named module types are cached per described module (`self`), so a
      chain of doubling includes costs quadratically, not linearly;
      module types local to a signature aren't cached.
+   - Within a signature, a module's or module type's signature sees only
+     the modules and aliases declared before it (as in OCaml), but all of the
+     signature's types; a signature's own type paths see all its items. A
+     `.stagi` is elaborated in its own order and matched against the `.stag`
+     as a whole. Module types are compared item by item, manifest types and
+     closed `val` types up to abbreviations (as unification decides); a `val`
+     with type variables, and other items, still compare as printed.
+   - A printed module type names a path a later item shadows by its
+     canonical name (`M.A.t`) rather than its shortest unambiguous one; a
+     shadowed prelude module is printed as its root path (`.C`), which module
+     alias syntax can't write.
    - `include S include S` is an error where `S` declares a type or module
      (OCaml accepts identical ones); repeated `val`s are accepted, the last
      winning, as in OCaml.
