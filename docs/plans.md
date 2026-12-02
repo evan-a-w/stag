@@ -416,30 +416,27 @@ together, shipping as two PRs (functors first):
      sealed by the functor type's result, made once per view, so its abstract
      types are fresh: `M1.F(A).u` and `M2.F(A).u` (`M2 : S = Impl`) are
      distinct, and neither is `Impl.F(A).u`. The code is `Impl.F(A)`'s,
-     emitted once.
+     emitted once. Re-sealing a view (`module M3 : S' = M1`) matches `S'`'s
+     functor item against the view's signature (as a hidden `F#sigN`), not
+     the functor it is a view of.
+   - A use of an instance's value has its functor's value's scheme and mode,
+     as the body's abstract check found them, with the functor's types (its
+     parameters', its body's) renamed to the instance's
+     (`Type.rename_cons`), expanded where the use sees through them
+     (`Type_env.con`): as separate checking against the `.stagi` does, so
+     `F(A).h "str"` is rejected when `F`'s `h : O.t -> O.t`, even if
+     `A.g : 'a -> 'a`. Codegen still monomorphises the body for the
+     arguments.
+   - Applying a functor within an instance of it (lexically, or through the
+     instances it was applied from) to arguments made from that instance's
+     members is part of an unbounded recursion (`module G = F (P)` with `P`
+     made from `O`, `F (struct type t = O.t end)`, `F(F(O)).u`): the instance
+     is made, so type paths through it work, but its body isn't checked or
+     emitted, nor its applications made. A use of one of its values from code
+     that runs (in no functor) is "functor instantiated infinitely".
+   - `F(A).v` in an expression reports that a value path can't apply a
+     functor (bind the instance with `module M = F(A)`).
    Known gaps of step 2:
-   - Re-sealing a view of a functor (`module M3 : S' = M1`) matches `S'`'s
-     functor item against the functor `M1.F` is a view of, not against
-     `M1.F`'s signature, so `S'` may see through `M1.F`'s abstract types.
-   - A functor applying itself to growing arguments (`module G = F (P)` with
-     `P` defined from `O`, or `type v = F(F(O)).u`, in `F`'s body) makes
-     instances without bound, and checking hangs. Planned: don't check
-     instances made within an instance of the same functor from that
-     instance's own members (they only need to exist for type paths), and
-     report "functor instantiated infinitely" when run-time code uses a value
-     of one.
-   - An instance's values have the types its re-checked body infers, not
-     its functor's abstract signature with the parameters substituted (OCaml
-     semantics, and what separate checking against the `.stagi` sees): with
-     `module F (O : T) = struct let h x = O.g x end` and `A.g : 'a -> 'a`,
-     `F(A).h "str"` is wrongly accepted. Planned: type a use of an instance's
-     value with its functor's value's scheme (and mode) with the parameters'
-     types renamed to the arguments', which also stops uses of an instance's
-     values needing its body checked.
-   - `module A = struct type t = F(A).u end` with `F`'s `u` holding `O.t` by
-     value reports the cycle, then a misleading "no constructor Mk"; `F(A).v`
-     in an expression reports "Unbound constructor F" rather than that value
-     paths can't apply functors.
    - Prelude units: a prelude functor applied by a program to a program
      module (or `struct ... end`) is declared to no unit, and checking it
      raises (`Type_env: not found`); a prelude signature's functor item

@@ -756,8 +756,8 @@ let rec kind_message (kind : Kind.t) ~show_type =
       name
   | Functor_application_in_value_path name ->
     sprintf
-      "%s applies a functor in a value's path: bind the instance, as in module \
-       M = %s, and use M's value"
+      "The functor %s can't be applied in a value's path: bind its instance, \
+       as in module M = %s(A), and use M's value"
       name
       name
   | Not_a_functor name -> sprintf "%s is not a functor" name

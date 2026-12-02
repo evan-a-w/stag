@@ -1484,6 +1484,21 @@ let rec is_generic (module_ : module_) =
    unbounded recursion: [within] is in an instance of [functor_] (lexically, or
    through the code that applied the functors of the instances it is in) whose
    members [args] are made from. *)
+(* Whether the module name [name] has [path] as a whole module path in it. *)
+let mentions name ~path =
+  String.substr_index_all name ~may_overlap:false ~pattern:path
+  |> List.exists ~f:(fun i ->
+    let after = i + String.length path in
+    let boundary_before =
+      i = 0 || Char.equal name.[i - 1] '(' || Char.equal name.[i - 1] ','
+    in
+    boundary_before
+    && (after = String.length name
+        || Char.equal name.[after] '.'
+        || Char.equal name.[after] ')'
+        || Char.equal name.[after] ','))
+;;
+
 let recursive_instance (functor_ : module_) args ~within =
   let arg_paths = List.map args ~f:(fun (arg : module_) -> join arg.path) in
   let rec go (module_ : module_) ~seen =
@@ -1495,8 +1510,7 @@ let recursive_instance (functor_ : module_) args ~within =
         match module_.instance with
         | Some instance ->
           ( phys_equal instance.functor_ functor_
-            && List.exists arg_paths ~f:(fun arg ->
-              String.is_substring arg ~substring:(join module_.path))
+            && List.exists arg_paths ~f:(mentions ~path:(join module_.path))
           , instance.creator )
         | None -> false, None
       in
