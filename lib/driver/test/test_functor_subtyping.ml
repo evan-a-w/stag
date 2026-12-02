@@ -418,3 +418,52 @@ end
      @ t.stag:22:2-66)
     |}]
 ;;
+
+let%expect_test "an interface file's functors" =
+  File_check.check_files
+    [ ( "a.stag"
+      , {|module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Make (O : sig type t end) = struct
+  type t = list[O.t]
+  let empty = Nil
+end
+module Wrong (O : ORD) = struct
+  let c = O.compare
+end|}
+      )
+    ; ( "a.stagi"
+      , {|module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Make (X : ORD) : sig
+  type t
+  val empty : t
+end
+module Wrong (X : sig type t end) : sig end|}
+      )
+    ; ( "b.stag"
+      , {|module Int_ord = struct
+  type t = int
+  let compare (a : int) (b : int) = Int.sub a b
+end
+module S = A.Make (Int_ord)
+let e : A.Make(Int_ord).t = S.empty
+let x : list[int] = S.empty|}
+      )
+    ];
+  [%expect
+    {|
+    File "a.stagi", line 9, characters 0-43:
+    9 | module Wrong (X : sig type t end) : sig end
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The functor Wrong does not match its declaration in the signature: its parameter O must accept every module the signature's parameter X accepts, but X does not match O's signature: The value compare of the signature is not defined by the module
+    File "b.stag", line 7, characters 20-27:
+    7 | let x : list[int] = S.empty
+                            ^^^^^^^
+    Error: This expression has type A.Make(B.Int_ord).t but an expression was expected of type list[int]
+    |}]
+;;
