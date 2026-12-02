@@ -384,7 +384,23 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   error.
 - Coroutines are stackless, so only their own body can yield. A helper that
   wants to yield is a coroutine itself, and the caller forwards its values
-  (`yield_from` *(tentative)*, a loop over `resume`).
+  with `yield_from c a`, built-in sugar implemented with `yield`:
+  ```ocaml
+  (* yield_from c a, inside a coroutine of yield type y *)
+  let mut c = c in
+  let mut a = a in
+  loop
+    match resume (&c) a with
+    | Yield y -> a <- yield y
+    | Return r -> break r
+  ```
+  - `a` is the sub-coroutine's first argument (it binds its `x`), written
+    explicitly; later ones are what the outer coroutine is resumed with.
+  - Its type is `(a =[y]=> r)['k] -> a -> r`, where `a` and `y` are the
+    enclosing coroutine's resume and yield types.
+  - Like `yield`, it belongs to the nearest enclosing `=>` and is an error
+    inside a nested `->`. It can't be a library function, as only the
+    coroutine's own body can yield.
 
 ### Done for good
 
@@ -758,7 +774,6 @@ write-barrier step.
 - `&` through constructor payloads (see section 1).
 - `&a.[i]` of elements with pointers: disallow, or stop zeroing on
   `pop`/`clear`.
-- Syntax: `=>>`,
-  `yield_from`, and the `a => b` shorthand.
+- Syntax: `=>>` and the `a => b` shorthand.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
