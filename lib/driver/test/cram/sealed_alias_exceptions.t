@@ -16,7 +16,7 @@ signature gives them.
   $ stag print-interface a.stag
   module M : sig
     type t = int
-    val x : int
+    val x : int @@ const
     exception E of t
   end
   module N : sig

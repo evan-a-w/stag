@@ -416,3 +416,57 @@ let set _ = M.cb <- (fun x -> ())
     val set : 'a @ _ -> unit @ _
     |}]
 ;;
+
+let%expect_test "a val's default modality is what values computed at run time \
+                 have" =
+  show
+    {|
+module A : sig val n : int end = struct let mut n = 1 end
+module B : sig val n : int end = struct let n = Int.add 1 2 end
+module C : sig val l : list[int] end = struct let l = [1; 2] end
+module D : sig val s : string end = struct let s = String.append "a" "b" end
+module E : sig
+  type t
+  val mk : int -> t
+  val d : t
+end = struct
+  type t = int
+  let mk (x : int) : t = x
+  let d = mk 5
+end
+module F : sig val n : int @@ portable end = struct let mut n = 1 end
+|};
+  [%expect {|
+    module A : sig
+      val n : int
+    end
+    module B : sig
+      val n : int
+    end
+    module C : sig
+      val l : list[int]
+    end
+    module D : sig
+      val s : string
+    end
+    module E : sig
+      type t
+      val mk : int -> t
+      val d : t
+    end
+    module F : sig
+      val n : int
+    end
+    |}];
+  show
+    {|
+module F : sig val n : int @@ const end = struct let n = Int.add 1 2 end
+module G : sig val s : string @@ portable end = struct
+  let s = String.append "a" "b"
+end
+|};
+  [%expect {|
+    This is portable, because it applies a function (at t.stag:2:57-68), then F.n is used (at t.stag:2:15-35), but must be at most const, because the signature gives n mode const (the value's mode needs `@@ portable static`) (at t.stag:2:30-35)
+    This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at t.stag:4:10-31), then G.s is used (at t.stag:3:15-41), but must be at most portable, because the signature gives s mode portable (the value's mode needs no modality) (at t.stag:3:33-41)
+    |}]
+;;

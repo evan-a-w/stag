@@ -22,15 +22,14 @@ let create ~mut_ (ty : Syntax.Type_expr.t) =
       List.exists atoms ~f:(fun atom ->
         Syntax.Mode_expr.Axis.equal (Syntax.Mode_expr.Atom.axis atom) axis)
     in
-    (* A [val] is [const] unless it says otherwise, a [val mut] [nonportable]. *)
-    let stage : Syntax.Mode_expr.Atom.t = if mut_ then Nonportable else Const in
-    let const =
-      List.mem atoms Const ~equal:Syntax.Mode_expr.Atom.equal
-      || ((not (written (Syntax.Mode_expr.Atom.axis stage))) && not mut_)
+    let provenance : Syntax.Mode_expr.Atom.t =
+      if List.mem atoms Const ~equal:Syntax.Mode_expr.Atom.equal
+      then Static
+      else Gc
     in
-    let provenance : Syntax.Mode_expr.Atom.t = if const then Static else Gc in
-    List.filter [ stage; provenance; Global ] ~f:(fun default ->
-      not (written (Syntax.Mode_expr.Atom.axis default)))
+    List.filter
+      [ Syntax.Mode_expr.Atom.Nonportable; provenance; Global ]
+      ~f:(fun default -> not (written (Syntax.Mode_expr.Atom.axis default)))
   in
   let loc =
     Option.value_map written ~f:(fun mode -> mode.loc) ~default:ty.loc

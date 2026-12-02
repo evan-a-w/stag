@@ -520,7 +520,9 @@ end
        (lower_because
         (("M.cnt is mutable" t.stag:11:18-21) ("c is bound" t.stag:11:10-51)
          ("M.f is used" t.stag:3:2-35)))
-       (upper_because (("the signature gives f mode const" t.stag:3:30-35)))))
+       (upper_because
+        (("the signature gives f mode const (the value's mode needs no modality)"
+          t.stag:3:30-35)))))
      @ t.stag:3:30-35)
     ((Mode_error
       ("Mode mismatch" (var m112) (axis provenance) (lower Gc) (upper Static)
@@ -530,7 +532,9 @@ end
          ("the closure is made at run time, unless it is [const]"
           t.stag:11:25-51)
          ("the closure is made" t.stag:11:25-51) ("M.f is used" t.stag:3:2-35)))
-       (upper_because (("the signature gives f mode static" t.stag:3:30-35)))))
+       (upper_because
+        (("the signature gives f mode static (the value's mode needs no modality)"
+          t.stag:3:30-35)))))
      @ t.stag:3:30-35)
     ((Invalid_mode "a signature item's modality can't be a variable") @
      t.stag:6:20-22)
@@ -539,7 +543,9 @@ end
        (lower_because
         (("it is annotated portable" t.stag:9:14-22)
          ("the values n holds are read at the signature's mode" t.stag:7:2-29)))
-       (upper_because (("the signature gives n mode const" t.stag:7:24-29)))))
+       (upper_because
+        (("the signature gives n mode const (the value's mode needs `@@ static`)"
+          t.stag:7:24-29)))))
      @ t.stag:7:2-29)
     |}]
 ;;

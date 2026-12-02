@@ -27,20 +27,20 @@ at exactly its inferred modes.
   type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
   type r2 = { s : string @@ gc; t : string }
   type f = { run : (int -> int) @@ portable }
-  val id : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)
-  val stage_only : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-  val get : cell['a, 'm0] @ _ -> 'a @ 'm1 with 'm0 <= 'm1
-  val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
-  val deref : ptr[string] @ _ -> string @ 'm0 with nonportable gc <= 'm0
-  val boxed : string @ 'm0 -> box[string] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
-  val unbox : box[string] @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-  val field : r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
-  val borrow : 'a @ 'm0 -> 'a @ 'm1 with local <= 'm0 and 'm0 <= 'm1
-  val run : f @ 'm0 -> (int -> int) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
-  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and gc <= 'm7 and gc <= 'm3
+  val id : string @ 'm0 -> string @ 'm0 @@ const with release(locality('m0)) <= locality('m0)
+  val stage_only : string @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val get : cell['a, 'm0] @ _ -> 'a @ 'm1 @@ const with 'm0 <= 'm1
+  val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 @@ const with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
+  val deref : ptr[string] @ _ -> string @ 'm0 @@ const with nonportable gc <= 'm0
+  val boxed : string @ 'm0 -> box[string] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
+  val unbox : box[string] @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val field : r2 @ 'm0 -> string @ 'm1 @@ const with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+  val borrow : 'a @ 'm0 -> 'a @ 'm1 @@ const with local <= 'm0 and 'm0 <= 'm1
+  val run : f @ 'm0 -> (int -> int) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 @@ const with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and gc <= 'm7 and gc <= 'm3
   val mut count : int @@ static
-  val ext : int -> int
-  val k : int
+  val ext : int -> int @@ const
+  val k : int @@ const
   val portable_s : string @@ portable static
   $ stag check -modes a.stag
   module A : sig
@@ -98,7 +98,7 @@ local, `stage_only` relates only stages, a `const` value is usable at
   File "c.stag", line 1, characters 33-39:
   1 | let escape (s @ local) = let r @ global = A.id s in r
                                        ^^^^^^
-  Error: This is local, because it is annotated local (at c.stag:1:16-21), then s is passed to the function (at c.stag:1:25-53), then s is used (at c.stag:1:47-48), then its type turned out to be string, which has pointers, then it is passed to a function (at c.stag:1:42-48), then it is annotated release(locality('m0)) <= locality('m0) (at a.stagi:5:62-83), then the function returns it (at c.stag:1:42-48), then it is bound by an annotated let (at c.stag:1:33-39), but must be at most global, because it is annotated global (at c.stag:1:33-39)
+  Error: This is local, because it is annotated local (at c.stag:1:16-21), then s is passed to the function (at c.stag:1:25-53), then s is used (at c.stag:1:47-48), then its type turned out to be string, which has pointers, then it is passed to a function (at c.stag:1:42-48), then it is annotated release(locality('m0)) <= locality('m0) (at a.stagi:5:71-92), then the function returns it (at c.stag:1:42-48), then it is bound by an annotated let (at c.stag:1:33-39), but must be at most global, because it is annotated global (at c.stag:1:33-39)
   File "c.stag", line 2, characters 24-36:
   2 | let not_const @ const = A.portable_s
                               ^^^^^^^^^^^^
@@ -153,11 +153,11 @@ value's modality must hold of it.
   File "e.stagi", line 5, characters 27-32:
   5 | val nonconst : ptr[int] @@ const
                                  ^^^^^
-  Error: This is nonportable, because Ptr.make allocates it at run time, then the function returns it (at e.stag:5:15-25), then E.nonconst is used (at e.stagi:5:0-32), but must be at most const, because the signature gives nonconst mode const (at e.stagi:5:27-32)
+  Error: This is nonportable, because Ptr.make allocates it at run time, then the function returns it (at e.stag:5:15-25), then E.nonconst is used (at e.stagi:5:0-32), but must be at most const, because the signature gives nonconst mode const (the value's mode needs no modality) (at e.stagi:5:27-32)
   File "e.stagi", line 5, characters 27-32:
   5 | val nonconst : ptr[int] @@ const
                                  ^^^^^
-  Error: This is gc, because Ptr.make allocates it at run time, then the function returns it (at e.stag:5:15-25), then E.nonconst is used (at e.stagi:5:0-32), but must be at most static, because the signature gives nonconst mode static (at e.stagi:5:27-32)
+  Error: This is gc, because Ptr.make allocates it at run time, then the function returns it (at e.stag:5:15-25), then E.nonconst is used (at e.stagi:5:0-32), but must be at most static, because the signature gives nonconst mode static (the value's mode needs no modality) (at e.stagi:5:27-32)
   [1]
 
 Constraints are read as an annotation's, and a value's modality can't be a
@@ -217,8 +217,8 @@ local argument and take its result at portable, with or without the interface.
   > let boxed (x : int) = Box.make x
   > X
   $ stag print-interface g.stag | tee g.stagi
-  val double : int -> int
-  val boxed : int -> box[int] @ 'm0 with gc <= 'm0
+  val double : int -> int @@ const
+  val boxed : int -> box[int] @ 'm0 @@ const with gc <= 'm0
   $ cat > h.stag <<'X'
   > let local_arg (x @ local) = G.double x
   > let p @ portable = G.double 1

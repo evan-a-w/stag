@@ -277,23 +277,15 @@ module Scope = struct
   ;;
 end
 
-(* A value's mode as a signature's [val] reads it: [@@] and the atoms other than
-   the default, [const static] for a [val], [nonportable gc] for a [val mut]
-   ([static] with [const], else [gc]). *)
 let value_modality
-  ~mut_
   ~(stage : Stag_mode.Stage.t)
   ~(provenance : Stag_mode.Provenance.t)
   =
-  let default_stage : Stag_mode.Stage.t = if mut_ then Nonportable else Const in
   let stage_atom =
-    if Stag_mode.Stage.equal stage default_stage
-    then []
-    else (
-      match stage with
-      | Const -> [ "const" ]
-      | Portable -> [ "portable" ]
-      | Nonportable -> [ "nonportable" ])
+    match stage with
+    | Const -> [ "const" ]
+    | Portable -> [ "portable" ]
+    | Nonportable -> []
   in
   let default_provenance : Stag_mode.Provenance.t =
     match stage with
@@ -346,7 +338,7 @@ let rec lines
         (if mut_ then "mut " else "")
         name
         ty
-        (value_modality ~mut_ ~stage ~provenance))
+        (value_modality ~stage ~provenance))
   | Value { name; mut_; scheme; stage = _; provenance } ->
     line (fun printer ->
       let external_ =

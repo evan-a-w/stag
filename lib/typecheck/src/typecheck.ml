@@ -3645,7 +3645,31 @@ let match_value
   let expr : Syntax.Expr.t =
     Located.create ~loc (Syntax.Expr.Var (path, Syntax.Annot.none))
   in
-  let why mode = sprintf "the signature gives %s mode %s" name mode in
+  let suggestion =
+    match toplevel.state with
+    | Done { entry = { mode; held; _ }; _ } ->
+      let lower (var : Mode.Var.t) = Mode.Var.lower var in
+      let provenance =
+        (lower
+           (Option.value_map
+              held
+              ~default:(mode :> Mode.Var.t)
+              ~f:(fun held -> (held :> Mode.Var.t))))
+          .provenance
+      in
+      (match
+         Signature.value_modality
+           ~stage:(lower (mode :> Mode.Var.t)).stage
+           ~provenance
+       with
+       | "" -> " (the value's mode needs no modality)"
+       | modality ->
+         sprintf " (the value's mode needs `%s`)" (String.strip modality))
+    | In_progress _ | Unchecked -> ""
+  in
+  let why mode =
+    sprintf "the signature gives %s mode %s%s" name mode suggestion
+  in
   let annotated mode =
     Mode_rules.annotated ~why modes (Some mode) ~var:(Scope.mode_var scope)
   in

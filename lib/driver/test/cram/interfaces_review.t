@@ -20,9 +20,9 @@ hand-written abstract type stays abstract.
   -[%%generated]
   +[%%generated
   +  type pair['a] = 'a * 'a
-  +  val mk : int -> t
-  +  val get : t -> int
-  +  val both : pair[t] -> pair[t]
+  +  val mk : int -> t @@ const
+  +  val get : t -> int @@ const
+  +  val both : pair[t] -> pair[t] @@ const
   +]
   File "a.stagi", line 2, characters 0-13:
   2 | [%%generated]
@@ -34,9 +34,9 @@ hand-written abstract type stays abstract.
   type t
   [%%generated
     type pair['a] = 'a * 'a
-    val mk : int -> t
-    val get : t -> int
-    val both : pair[t] -> pair[t]
+    val mk : int -> t @@ const
+    val get : t -> int @@ const
+    val both : pair[t] -> pair[t] @@ const
   ]
   $ stag check a.stag
   module A : sig
@@ -98,7 +98,7 @@ unnamed one the rest.
    val x : int
   -[%%generated y]
   +[%%generated y
-  +  val y : int
+  +  val y : int @@ const
   +]
    [%%generated]
   File "b.stagi", line 2, characters 0-15:
@@ -109,7 +109,7 @@ unnamed one the rest.
   $ cat b.stagi.corrected
   val x : int
   [%%generated y
-    val y : int
+    val y : int @@ const
   ]
   [%%generated]
 
@@ -117,20 +117,10 @@ A .stagi with CRLF line ends compares as if it had LF ones.
 
   $ printf 'val x : int\r\n[%%%%generated\r\n  val y : int @@ const\r\n]\r\n' > b.stagi
   $ stag check b.stag
-  --- b.stagi
-  +++ b.stagi.corrected
-  @@ -1,4 +1,4 @@
-   val x : int
-   [%%generated
-  -  val y : int @@ const
-  +  val y : int
-   ]
-  File "b.stagi", lines 2-4, characters 0-1:
-  2 | [%%generated
-  3 |   val y : int @@ const
-  4 | ]
-  Error: This [%%generated] block is out of date: its correction is written to the .corrected file
-  [1]
+  module B : sig
+    val x : int
+    val y : int
+  end
 
 print-interface -corrected exits nonzero if the implementation or the
 hand-written interface has errors, though it still prints the .stagi (corrected
@@ -140,7 +130,7 @@ if the implementation checks). A stale block alone is what it corrects.
   $ stag print-interface -corrected b.stag
   val x : string
   [%%generated
-    val y : int
+    val y : int @@ const
   ]
   File "b.stagi", line 1, characters 0-14:
   1 | val x : string
@@ -155,7 +145,7 @@ if the implementation checks). A stale block alone is what it corrects.
   $ stag print-interface -corrected b.stag
   val x : int
   [%%generated
-    val y : int
+    val y : int @@ const
   ]
   $ cat > c.stag <<'X'
   > let x : int = true
@@ -220,7 +210,7 @@ and manifest types of a sealed submodule named as the signature writes them.
   $ stag print-interface e.stag | tee e.stagi
   type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
   type c2['m0 : mode] = C of ptr[int @@ 'm0]
-  val get : cell[int, external] @ 'm0 -> ptr[int @@ external] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val get : cell[int, external] @ 'm0 -> ptr[int @@ external] @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
   module O : sig
     module P : sig
       type q
