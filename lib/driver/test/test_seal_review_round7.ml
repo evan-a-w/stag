@@ -253,3 +253,51 @@ end
   [%expect
     {| The value f has type (unit -> int) @ 'm0 -> int @ _ with portable <= 'm0 and 'm0 <= portable, which is not as general as the type (unit -> int) -> int of the signature |}]
 ;;
+
+let%expect_test "matching relates argument and component types by variance" =
+  show
+    {|
+module A : sig
+  val app : (ptr[int] @ local -> int) -> int
+  val t : (ptr[int] -> int) * int
+  val r : unit -> (ptr[int] -> int) * int
+end = struct
+  let app (k : ptr[int] -> int) = k (Ptr.make 1)
+  let t = ((fun (p : ptr[int] @ local) -> p.*), 1)
+  let r (u : unit) = ((fun (p : ptr[int] @ local) -> p.*), 1)
+end
+|};
+  [%expect
+    {|
+    module A : sig
+      val app : (ptr[int] @ local -> int) -> int
+      val t : (ptr[int] -> int) * int
+      val r : unit -> (ptr[int] -> int) * int
+    end
+    |}];
+  (* The other way, each would call a function with a value at a mode it doesn't
+     take. *)
+  show
+    {|
+module B : sig
+  val app : (ptr[int] -> int) -> int
+  val t : (ptr[int] @ local -> int) * int
+end = struct
+  let app (k : (ptr[int] @ local -> int)) = k (stack_ (Ptr.make 1)) [@nontail]
+  let t = ((fun (p : ptr[int] @ global) -> p.*), 1)
+end
+|};
+  [%expect
+    {|
+    The value app has type (ptr[int] @ local -> int) -> int, which is not as general as the type (ptr[int] -> int) -> int of the signature
+    The value t has type (ptr[int] -> int) * int, which is not as general as the type (ptr[int] @ local -> int) * int of the signature
+    |}];
+  show
+    {|
+module L : sig val f : list['a] @ local -> list['a] end = struct
+  let f (x : list['a] with 'a : pointer_free) = x
+end
+|};
+  [%expect
+    {| The value f has type list['a] -> list['a] with 'a : pointer_free, which is not as general as the type list['a] @ local -> list['a] of the signature |}]
+;;

@@ -2114,6 +2114,16 @@ module Printer = struct
     | [] -> ""
     | modes -> " with " ^ String.concat ~sep:" and " modes
   ;;
+
+  let kinds t =
+    match Queue.to_list t.pointer_free with
+    | [] -> ""
+    | names ->
+      " with "
+      ^ String.concat
+          ~sep:" and "
+          (List.map names ~f:(fun name -> name ^ " : pointer_free"))
+  ;;
 end
 
 let to_string_hum ty =

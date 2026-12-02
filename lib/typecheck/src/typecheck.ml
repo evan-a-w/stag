@@ -3953,10 +3953,11 @@ let rec curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
    its arguments taking at least what [expected]'s do and its results giving at
    most what they give, as OCaml's signature matching. On the arrows of the
    result spine, the axes their sides' types cross are ignored, and the curries
-   are left to [curries_relate]. Types themselves are unified, so that what is
-   attached to the implementation's variables (kinds, layouts) reaches the
-   signature's, where [still_general] sees it. With [exact] (a [val mut], whose
-   values flow both ways), the two are unified. *)
+   are left to [curries_relate]. Types are related by [Unify.sub_ty], then the
+   signature's variables made equal to the implementation's they are related to
+   ([Unify.fix_join]), so that what is attached to those (kinds, layouts)
+   reaches the signature's, whose printing then differs. With [exact] (a
+   [val mut], whose values flow both ways), the two are unified. *)
 let sub_value t scope ~exact ~(got : Type.ty) ~(expected : Type.ty) =
   let rec spine ~(lower : Type.ty) ~(upper : Type.ty) =
     match Type.canonical_ty lower, Type.canonical_ty upper with
@@ -3966,7 +3967,7 @@ let sub_value t scope ~exact ~(got : Type.ty) ~(expected : Type.ty) =
       in
       let crossing = Scope.mode_crossing scope in
       let%bind.Result () =
-        Unify.unify_ty t ~ty1:uarg ~ty2:larg
+        Unify.sub_ty t ~lower:uarg ~upper:larg
         |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
       in
       let%bind.Result () = spine ~lower:lres ~upper:ures in
@@ -3977,14 +3978,18 @@ let sub_value t scope ~exact ~(got : Type.ty) ~(expected : Type.ty) =
       modes
         (Arrow_modes.sub_side ~crossing:(crossing ures) lmodes.res umodes.res)
     | _ ->
-      Unify.unify_ty t ~ty1:lower ~ty2:upper
+      Unify.sub_ty t ~lower ~upper
       |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
   in
   if exact
   then
     Unify.unify_ty t ~ty1:got ~ty2:expected
     |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
-  else spine ~lower:got ~upper:expected
+  else (
+    let%bind.Result () = spine ~lower:got ~upper:expected in
+    List.fold_result (ty_vars expected) ~init:() ~f:(fun () var ->
+      Unify.fix_join t var
+      |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())))
 ;;
 
 (* The value of canonical name [canonical] as [viewpoint] sees it, checked
@@ -4063,9 +4068,15 @@ let match_value
           ~held
           ~why:(sprintf "the signature lets %s be assigned values of its mode")));
   let got_string =
+    (* With its kinds, which may be what makes it less general. *)
+    let with_kinds ty =
+      let printer = Type.Printer.create () in
+      let printed = Type.Printer.ty printer ty in
+      printed ^ Type.Printer.where printer ^ Type.Printer.kinds printer
+    in
     match toplevel.state with
-    | Done { entry; _ } -> Type.to_string_hum entry.scheme
-    | In_progress _ | Unchecked -> Type.to_string_hum got
+    | Done { entry; _ } -> with_kinds entry.scheme
+    | In_progress _ | Unchecked -> with_kinds got
   in
   let got_moded =
     match toplevel.state with

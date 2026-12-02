@@ -433,6 +433,10 @@ module Printer : sig
       [" where ..'a <= {...}, 'b <= 'c"], or [""] if there are none. *)
   val where : t -> string
 
+  (** Without [modes], the kinds of the variables reached, as
+      [" with 'a : pointer_free"], or [""]: [where] gives them with [modes]. *)
+  val kinds : t -> string
+
   (** Whether what it printed (with [where]) names a weak variable, which has no
       syntax. *)
   val weak : t -> bool
