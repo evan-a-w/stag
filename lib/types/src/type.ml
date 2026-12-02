@@ -1486,6 +1486,24 @@ module Printer = struct
                 ~f:(fun (d : Mode.Const.t) -> d.access)))
   ;;
 
+  (* Of a curried arrow's result written with a mode, whose unwritten axes read
+     back as [curried]'s: an axis is written unless it is the default and so is
+     [curried]'s. *)
+  let side_atoms (const : Mode.Const.t) ~(curried : Mode.Const.t) =
+    let atom (type a) (axis : a Mode.Axis.t) =
+      let module C = (val Mode.Axis.chain axis) in
+      let default = Mode.Const.get Arrow_modes.default_const axis in
+      axis_atom
+        axis
+        (Mode.Const.get const axis)
+        ~default:
+          (Option.some_if
+             (C.equal default (Mode.Const.get curried axis))
+             default)
+    in
+    atom Locality @ atom Stage @ atom Provenance @ atom Access
+  ;;
+
   let locality_atom locality =
     Sexp.to_string (Mode.Locality.sexp_of_t locality) |> String.lowercase
   ;;
@@ -1536,11 +1554,9 @@ module Printer = struct
     | (Some _ | None), _, _ -> side
   ;;
 
-  let is_default_side t side =
+  let is_default_side ?(curried = Arrow_modes.default_const) t side =
     match effective t side with
-    | Fixed const ->
-      List.is_empty
-        (const_atoms const ~default:(Some Arrow_modes.default_const))
+    | Fixed const -> List.is_empty (side_atoms const ~curried)
     | Var var ->
       (match t.modes with
        | None -> (not t.declaration) && Option.is_none (lower_atoms var)
@@ -1557,10 +1573,10 @@ module Printer = struct
       sprintf "'m%d" (Hashtbl.length t.mode_names))
   ;;
 
-  let mode_side t side ~ty ~position =
+  let mode_side ?(curried = Arrow_modes.default_const) t side ~ty ~position =
     match effective t side with
     | Fixed const ->
-      (match const_atoms const ~default:(Some Arrow_modes.default_const) with
+      (match side_atoms const ~curried with
        | [] -> ""
        | atoms -> " @ " ^ String.concat ~sep:" " atoms)
     | Var var ->
@@ -1684,8 +1700,10 @@ module Printer = struct
     &&
     match effective t side, t.modes with
     | Var _, Some _ -> false
-    | Var _, None | Fixed _, _ -> true
-    (* Its locality is written, or, a mode parameter's, is [global] anyway. *)
+    | Var _, None -> true
+    (* Its locality is written ([side_atoms]), or, a mode parameter's, is
+       [global] anyway. *)
+    | Fixed _, _ -> false
     | Var_at _, Some _ -> false
     | Var_at _, None -> not t.declaration
   ;;
@@ -1831,18 +1849,18 @@ module Printer = struct
       in
       let global = curried_global t ~curried modes.res in
       let bare = (not t.curried_moded) && curried_default t ~curried modes in
+      let unwritten =
+        (is_default_side ~curried t modes.res && not global) || bare
+      in
       let ty2 =
         ty_to_string
-          t
-          ~curried
-          ~prec:
-            (if (is_default_side t modes.res && not global) || bare
-             then 0
-             else 1)
+          t (* A result written with a mode is a function value of its own. *)
+          ~curried:(if unwritten then curried else Arrow_modes.default_const)
+          ~prec:(if unwritten then 0 else 1)
           res
       in
       let res =
-        match mode_side t modes.res ~ty:res ~position:`Res, global with
+        match mode_side ~curried t modes.res ~ty:res ~position:`Res, global with
         | _ when bare -> ""
         | side, false -> side
         | "", true -> " @ global"

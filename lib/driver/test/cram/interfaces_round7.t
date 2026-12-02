@@ -171,3 +171,36 @@ arguments matches it, and prints back bare.
   module Use_axes : sig
     val call : ptr[int] @ local read_only -> int
   end
+
+A curried result written with a mode takes the arguments' modes on the axes
+it doesn't name too, so it matches what the bare form does; an axis below
+them is written:
+
+  $ cat > written.stag <<'X'
+  > module A : sig
+  >   val a : ptr[int] @ local external -> (int -> int) @ local
+  >   val b : ptr[int] @ local external -> int -> int
+  >   val c : ptr[int] @ local external -> (int -> int) @ local gc
+  > end = struct
+  >   let a (p : ptr[int] @ local external) (y : int) = Int.add p.* y
+  >   let b (p : ptr[int] @ local external) (y : int) = Int.add p.* y
+  >   let c (p : ptr[int] @ local external) = exclave_ stack_ (fun (y : int) -> y)
+  > end
+  > X
+  $ stag print-interface written.stag | tee written.stagi
+  module A : sig
+    val a : ptr[int] @ local external -> (int -> int) @ local external
+    val b : ptr[int] @ local external -> int -> int
+    val c : ptr[int] @ local external -> (int -> int) @ local gc
+  end
+  $ stag check written.stag > /dev/null
+  $ stag print-interface written.stag | diff written.stagi -
+  $ cat > written.stagi <<'X'
+  > module A : sig
+  >   val a : ptr[int] @ local external -> (int -> int) @ local gc
+  >   val b : ptr[int] @ local external -> int -> int
+  >   val c : ptr[int] @ local external -> (int -> int) @ local gc
+  > end
+  > X
+  $ stag check written.stag 2>&1 | grep Error
+  Error: The value a has type ptr[int] @ local external -> (int -> int) @ local external, which is not as general as the type ptr[int] @ local external -> (int -> int) @ local of the signature
