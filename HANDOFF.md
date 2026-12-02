@@ -28,6 +28,21 @@ The prelude is split into **units**: each `Core.<M>` module, and the rest
 - Errors are attributed (`Imports.Attribution`): to the toplevel being
   checked, or to the type/exception declaration; a check reports them when it
   first uses that toplevel (with what it used) or looks up that declaration.
+  Uses are recorded for toplevel and declaration users alike, and those made
+  outside any (eg. while declaring) are the unit's, reported when it's added.
+  A unit's errors are kept as raw reports (`Imports.Report`: `once`,
+  `component`, `fallback`), not deduplicated, so a check's `shown` picks them
+  with its own; errors of its dependencies are dropped from it (reached
+  through the recorded uses instead). Every use of a `Done` toplevel goes
+  through `Program_env.imported_entry`. The `Type_env` found hook
+  (`Program_env.set_import`) both records and reports declaration uses.
+- Exceptions whose arguments don't check are marked failed and reported once,
+  like types. `freeze` also forces failed declarations' caches. Type splices'
+  states live in a check's own `Type_env`, never in a `Slice`.
+- Prelude toplevel idents print without stamps only when registered
+  (`Typed.Ident.mark_prelude_toplevel`, a weak set).
+- Prelude splices run once per process (per shared unit), output dropped,
+  fixed limits: documented in prelude_units.mli and docs/semantics.md.
   A program's `sccs`/`allocations` include only the unit components it uses.
 - Finished declarations' lazy caches (`value_parameters`, `variances`) are
   filled in `finish` (`Type_env.freeze`), so checks never write to them.
