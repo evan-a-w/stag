@@ -550,6 +550,26 @@ remains:
   - The embedding, symbol export, toplevel identity (lazy `init_fn`s) and
     captures of engine B carry over.
 
+## 5. Compiler performance
+
+The compiler feels very slow (`stag check`, `stag test`, native builds, and
+the test suite, which takes many minutes). Independent of sections 1 to 4.
+
+1. Measure first: a `-timings` flag (or similar) giving the time and
+   allocation of each phase (parse, module scope, typecheck, mode solving,
+   compile-time evaluation and splices, lowering, Core IR, LLVM, linking),
+   and `perf` profiles of `stag check`/`test`/`compile` on the stdlib, the
+   `tests/` corpus and a few large generated programs. Record the baseline.
+2. Fix the largest hotspots found, with the typechecker and the mode solver
+   (`lib/mode`, `Mode_meets`, signature printing) as likely suspects, then
+   compile-time evaluation and the backends.
+3. Guard each fix with a `Work` cost test (step counts, stable under load,
+   as in `test_typecheck_time.ml`) and add a compile-time benchmark, so
+   regressions show up.
+4. The test suite: finish the parked `split-long-tests` branch (slow tests
+   behind `@runtest-long`), and cut per-test overhead (e.g. one compiler
+   process or a shared prelude check for many expect tests).
+
 ## Future options
 
 ### Go-style mixed layout
