@@ -161,6 +161,13 @@ module type D = C
 module Z : C = struct let x = 1 end
 |}
     )
+  ; ( "r_cyc2"
+    , {|
+module A = struct module type S = B.T end
+module B = struct module type T = A.S end
+module X : A.S = struct let x = 1 end
+|}
+    )
   ; ( "r_drop"
     , {|
 module Outer : sig module Inner2 : sig val bad : int end end = struct
@@ -600,6 +607,14 @@ module type G = sig val x : int end
 module W : F = struct let x = 1 end
 let a = W.x
 |};
+  check {| let a = Core.R_cyc2.X.x |};
+  check
+    {|
+module A = struct module type S = B.T end
+module B = struct module type T = A.S end
+module X : A.S = struct let x = 1 end
+let a = X.x
+|};
   check {| let a = Core.R_cyc.Z.x |};
   check
     {|
@@ -610,13 +625,12 @@ let a = Z.x
 |};
   [%expect
     {|
-    val a : int
     Unbound module type G
-    The module type Core.R_cyc.D is defined in terms of itself
-    The module type Core.R_cyc.C is defined in terms of itself
-    The module type Core.R_cyc.C is defined in terms of itself
+    Unbound module type G
+    Unbound module B
+    Unbound module B
     Unbound module type D
-    The module type C is defined in terms of itself
+    Unbound module type D
     |}]
 ;;
 

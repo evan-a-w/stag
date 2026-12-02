@@ -349,8 +349,9 @@ let module C = (val b) in resume (&C.co) x  (* needs the mixed layout *)
      `stag fmt` doesn't format `.stagi`, and semantic tokens and document
      symbols don't parse it. Separate checking is only in `stag-build build`,
      per library.
-   - Module type cycles are reported where expanded; declaration-time checks
-     see only earlier module types, so they mostly say "Unbound". Expansions
+   - A module type's paths see only the module types and modules declared
+     before it (as in OCaml), wherever it is expanded, so module types defined
+     in terms of each other are reported as "Unbound". Expansions
      of named module types are cached per described module (`self`), so a
      chain of doubling includes costs quadratically, not linearly;
      module types local to a signature aren't cached.

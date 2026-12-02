@@ -786,6 +786,24 @@ let first splices =
     Position.compare splice.scope.position splice'.scope.position)
 ;;
 
+(* As in OCaml, a module type sees only what is declared before it, even checked
+   once its whole module is declared: from [t], whether [member] is declared
+   later, if a module type, or, with [modules], a module. *)
+let declared_later ~modules (t : t) ((kind, name) : Member.t) =
+  let later (declared : t) = Position.before t.position declared.position in
+  match t.position, kind with
+  | End, _ -> false
+  | At _, Member Module_type ->
+    Option.exists (Hashtbl.find t.module_.module_types name) ~f:(fun (_, at) ->
+      later at)
+  | At _, Module when modules ->
+    Option.exists
+      (Option.bind (Hashtbl.find t.module_.modules name) ~f:(fun module_ ->
+         module_.enclosing))
+      ~f:later
+  | At _, (Member _ | Module) -> false
+;;
+
 module Lookup = struct
   type t =
     | Visible
@@ -797,8 +815,10 @@ end
    splice before [t] that may generate it, not yet forced, is. Unless it is
    running or uses an unfinished toplevel: then what it generates is unknown,
    and it is [blocked]. *)
-let rec lookup (t : t) member =
+let rec lookup ?(modules_ordered = false) (t : t) member =
   match Hashtbl.find t.module_.members member with
+  | Some None when declared_later ~modules:modules_ordered t member ->
+    Ok (Lookup.Absent { blocked = None })
   | Some None -> Ok Lookup.Visible
   | Some (Some splice) ->
     Ok (if is_before splice t.position then Lookup.Visible else Hidden splice)
@@ -819,7 +839,7 @@ let rec lookup (t : t) member =
        Ok (Absent { blocked = Some splice })
      | Some splice ->
        (match force splice with
-        | Forced | Failed -> lookup t member
+        | Forced | Failed -> lookup ~modules_ordered t member
         | Uses_unfinished -> Ok (Absent { blocked = Some splice })))
 ;;
 
@@ -841,12 +861,12 @@ module Found = struct
 end
 
 (* The scope [member] is found in from [t] outwards. *)
-let find_scope t member =
+let find_scope ?modules_ordered t member =
   let rec search (t : t) ~blocked =
     if Option.exists t.hidden ~f:([%compare.equal: Member.t] member)
     then outward t ~blocked
     else (
-      match%bind.Result lookup t member with
+      match%bind.Result lookup ?modules_ordered t member with
       | Visible -> Ok { Found.scope = Some t; blocked }
       | Hidden _ -> outward t ~blocked
       | Absent { blocked = here } ->
@@ -1814,7 +1834,12 @@ let find_path
      | Some scope -> sealed_check (canonical_name scope name) ~blocked
      | None -> Ok (Resolved.Unbound, blocked))
   | head :: member :: rest ->
-    (match%bind.Result find_scope t (Module, head) with
+    (match%bind.Result
+       find_scope
+         ~modules_ordered:([%equal: Namespace.t] namespace Module_type)
+         t
+         (Module, head)
+     with
      | { scope = None; blocked } -> Ok (Resolved.Unbound, blocked)
      | { scope = Some found; blocked } ->
        (match
