@@ -133,6 +133,7 @@ module Kind : sig
         ; expected : string
         }
     | Module_alias_cycle of string
+    | Module_type_cycle of string
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)
     | Duplicate_type of string

@@ -118,6 +118,7 @@ module Kind = struct
         ; expected : string
         }
     | Module_alias_cycle of string
+    | Module_type_cycle of string
     | Signature_immutable of string
     | Duplicate_type of string
     | Duplicate_type_parameter of
@@ -697,6 +698,8 @@ let rec kind_message (kind : Kind.t) ~show_type =
       name
       expected
   | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
+  | Module_type_cycle name ->
+    sprintf "The module type %s is defined in terms of itself" name
   | Signature_immutable name ->
     sprintf
       "The variable %s is not mutable outside its module: its signature has \

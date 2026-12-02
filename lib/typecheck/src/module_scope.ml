@@ -1977,7 +1977,7 @@ let named_sig scope (path : Decl_path.t) ~loc =
       ~f:(fun module_ ->
         Hashtbl.find module_.module_types (List.last_exn names))
   with
-  | Some found -> Ok found
+  | Some (mty, scope) -> Ok (name, mty, scope)
   | None -> Error (Typecheck_error.create ~loc (Unbound_module_type path))
 ;;
 
@@ -2040,6 +2040,12 @@ let included_at (item : Module_type.Item.t) ~(loc : Loc.t) : Module_type.Item.t 
     { txt; loc })
 ;;
 
+(* The module types being expanded, by canonical name: one met again is defined
+   in terms of itself, raising [Module_type_cycle] up to the outermost. *)
+let expanding = String.Hash_set.create ()
+
+exception Module_type_cycle of string
+
 let rec elaborate_sig
   (mty : Module_type.t)
   scope
@@ -2059,8 +2065,24 @@ let rec elaborate_sig
     elaborate_sig mty scope ~self ~outer ~report:ignore
   | Path path ->
     (match named_sig scope path ~loc:mty.loc with
-     | Ok (mty, scope) ->
-       elaborate_sig mty scope ~self ~outer:Outer.empty ~report:ignore
+     | Ok (name, _, _) when Hash_set.mem expanding name ->
+       raise (Module_type_cycle name)
+     | Ok (name, mty', scope) ->
+       let outermost = Hash_set.is_empty expanding in
+       Hash_set.add expanding name;
+       (match
+          Exn.protect
+            ~f:(fun () ->
+              elaborate_sig mty' scope ~self ~outer:Outer.empty ~report:ignore)
+            ~finally:(fun () -> Hash_set.remove expanding name)
+        with
+        | items -> items
+        | exception Module_type_cycle name when outermost ->
+          report
+            (Typecheck_error.create
+               ~loc:mty.loc
+               (Module_type_cycle (Prelude_path.to_string_hum name)));
+          [])
      | Error error ->
        report error;
        [])
