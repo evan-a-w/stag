@@ -1508,7 +1508,12 @@ and populate_view module_ alias =
       register module_ toplevels ~parent:None ~generated_by:None)
 
 (* The module [path] names from [t], aliases followed. *)
-and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
+and find_module
+  ?(crossed = Crossed.create ())
+  ?modules_ordered
+  (t : t)
+  (path : Decl_path.t)
+  ~loc
   =
   let viewpoint = t in
   let unbound () = Error (Typecheck_error.create ~loc (Unbound_module path)) in
@@ -1529,7 +1534,7 @@ and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
     (match (names :> string list) with
      | [] -> assert false
      | head :: rest ->
-       (match%bind.Result find_scope t (Module, head) with
+       (match%bind.Result find_scope ?modules_ordered t (Module, head) with
         | { scope = None; _ } -> unbound ()
         | { scope = Some found; _ } ->
           let rec go module_ name rest =
@@ -1814,12 +1819,18 @@ let sig_manifest t name =
 let find_path
   ?generated
   ?(crossed = Crossed.create ())
+  ?modules_ordered
   t
   namespace
   (path : Decl_path.t)
   ~loc
   ~unbound
   =
+  let modules_ordered =
+    Option.value
+      modules_ordered
+      ~default:([%equal: Namespace.t] namespace Module_type)
+  in
   let viewpoint = t in
   (* Members a seal hides are unbound, however they are reached. *)
   let sealed_check name ~blocked =
@@ -1842,12 +1853,7 @@ let find_path
      | Some scope -> sealed_check (canonical_name scope name) ~blocked
      | None -> Ok (Resolved.Unbound, blocked))
   | head :: member :: rest ->
-    (match%bind.Result
-       find_scope
-         ~modules_ordered:([%equal: Namespace.t] namespace Module_type)
-         t
-         (Module, head)
-     with
+    (match%bind.Result find_scope ~modules_ordered t (Module, head) with
      | { scope = None; blocked } -> Ok (Resolved.Unbound, blocked)
      | { scope = Some found; blocked } ->
        (match
@@ -2010,12 +2016,18 @@ let peek t namespace (path : Decl_path.t) : Peek.t =
         | `Not_found -> Not_found))
 ;;
 
-let find t namespace path ~loc ~unbound =
-  match%bind.Result find_path t namespace path ~loc ~unbound with
+let find_ordered ?modules_ordered t namespace path ~loc ~unbound =
+  match%bind.Result
+    find_path ?modules_ordered t namespace path ~loc ~unbound
+  with
   | Found name, None -> Ok name
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
   | Unbound, blocked ->
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
+;;
+
+let find t namespace path ~loc ~unbound =
+  find_ordered t namespace path ~loc ~unbound
 ;;
 
 let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
@@ -2341,7 +2353,12 @@ and elaborate_items items scope ~self ~outer ~report =
                     ~f:followed)
                  ~default:(Error Typecheck_error.already_reported)
                  ~f:Result.return
-             | Path _ | Root _ -> find_module scope target.txt ~loc:target.loc
+             | Path _ | Root _ ->
+               find_module
+                 ~modules_ordered:true
+                 scope
+                 target.txt
+                 ~loc:target.loc
            in
            find
              (at_end module_)
@@ -2392,7 +2409,9 @@ and elaborate_items items scope ~self ~outer ~report =
                  txt = Resolved (join (self @ (names :> string list)))
                } )
          | Module_alias (name, target) ->
-           (match find_module scope target.txt ~loc:target.loc with
+           (match
+              find_module ~modules_ordered:true scope target.txt ~loc:target.loc
+            with
             | Ok module_ ->
               Module_alias
                 (name, { target with txt = Resolved (join module_.path) })
@@ -2440,8 +2459,13 @@ and resolve_outer
 
 and resolve_at scope (path : Decl_path.t Located.t) ~report =
   match
-    find scope Type path.txt ~loc:path.loc ~unbound:(fun path ->
-      Typecheck_error.Kind.Unbound_type path)
+    find_ordered
+      ~modules_ordered:true
+      scope
+      Type
+      path.txt
+      ~loc:path.loc
+      ~unbound:(fun path -> Typecheck_error.Kind.Unbound_type path)
   with
   | Ok name -> { path with txt = Decl_path.Resolved name }
   | Error error ->
@@ -2892,6 +2916,10 @@ let path_from_splice splice toplevels namespace ~modules ~locals path =
 
 let without t namespace name =
   { t with hidden = Some (Member_kind.Member namespace, name) }
+;;
+
+let module_type_scope t name =
+  snd (Hashtbl.find_exn t.module_.module_types name)
 ;;
 
 let resolve_alias t name =

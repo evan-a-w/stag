@@ -3700,7 +3700,9 @@ let declare
     add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
   | Module_alias (name, mty, _), _ ->
-    let check = Seal_check.Module (Module_scope.canonical_name module_ name.txt) in
+    let check =
+      Seal_check.Module (Module_scope.canonical_name module_ name.txt)
+    in
     alias check ~check:(fun () ->
       match Module_scope.resolve_alias module_ name.txt with
       | Error error -> Program_env.report program error
@@ -3739,8 +3741,13 @@ let declare
       name
       Syntax.Annot.none
       (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))
-  | ( ( Module _ | Module_splice _
-      | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ )
+  | ( ( Module _
+      | Module_splice _
+      | Include _
+      | Expect_test _
+      | Bench _
+      | Attributed _
+      | Attribute _ )
     , _ ) -> ()
 ;;
 
@@ -4340,7 +4347,7 @@ module Seen = struct
               Syntax.Module_type.Sig
                 (fst
                    (Module_scope.elaborate_signature
-                      (Module_scope.without module_ Module_type name)
+                      (Module_scope.module_type_scope module_ name)
                       mty
                       ~self:(Module_scope.path module_ @ [ name ])
                       ~report:ignore))
@@ -4505,22 +4512,27 @@ let rec match_items
            | Sig items -> items
            | Path _ | With _ -> []
          in
-         match_items
-           t
-           program
-           ~viewpoint
-           ~path:(Module_scope.member_path target_path module_name.txt)
-           (let sub = Module_scope.enter target module_name.txt in
-            (* A view has its own types: its signature's. *)
-            match Module_scope.resolve_alias target module_name.txt with
-            | Ok (Some aliased)
-              when (not (Module_scope.is_view target module_name.txt))
-                   || Module_scope.checked_as_target
-                        target
-                        module_name.txt
-                        ~viewpoint -> aliased
-            | Ok _ | Error _ -> sub)
-           ~items)
+         let match_ target =
+           match_items
+             t
+             program
+             ~viewpoint
+             ~path:(Module_scope.member_path target_path module_name.txt)
+             target
+             ~items
+         in
+         let sub = Module_scope.enter target module_name.txt in
+         (* A view has its own types: its signature's. An alias that fails to
+            resolve has nothing to match: its declaration reports why. *)
+         (match Module_scope.resolve_alias target module_name.txt with
+          | Ok (Some aliased)
+            when (not (Module_scope.is_view target module_name.txt))
+                 || Module_scope.checked_as_target
+                      target
+                      module_name.txt
+                      ~viewpoint -> match_ aliased
+          | Ok _ -> match_ sub
+          | Error _ -> ()))
     | Module_type (mty_name, mty) ->
       (match Seen.module_type view mty_name.txt with
        | None -> missing ~namespace:Module_type ~kind:"module type" mty_name
@@ -4663,7 +4675,11 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
     | Module_alias (name, mty, _) ->
       (match Module_scope.resolve_alias module_ name.txt with
        | Error error -> Program_env.report program error
-       | Ok _ -> ());
+       | Ok None -> ()
+       | Ok (Some target) ->
+         Program_env.use_seals
+           program
+           (Module (String.concat ~sep:"." (Module_scope.path target))));
       if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
       Queue.enqueue views (module_, name.txt)
     | Module _
@@ -4987,7 +5003,7 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
              ~name:name.txt
              (fst
                 (Module_scope.elaborate_signature
-                   (Module_scope.without module_ Module_type name.txt)
+                   (Module_scope.module_type_scope module_ name.txt)
                    mty
                    ~self:(Module_scope.path module_ @ [ name.txt ])
                    ~report:ignore)))

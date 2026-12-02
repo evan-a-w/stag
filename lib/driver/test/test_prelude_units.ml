@@ -704,6 +704,15 @@ let%expect_test "an alias that fails to resolve, used through types and seals" =
   check {| module K = Core.Q_al.Y |};
   check {| let v : Core.Q_al.Y.u = "s" |};
   check {| type a = Core.Q_al.X.t let v : a = 1 |};
+  check {| type a = Core.Q_al.Y.u |};
+  check {| let v (x : Core.Q_al.Y.u) = x |};
+  check {| module K : sig end = Core.Q_al.Y |};
+  check
+    {|
+module type T = sig type t = M.t end
+module M = Nope
+module X : T = struct type t = int end
+|};
   check
     {|
 module type T = sig type t = M.t end
@@ -713,9 +722,32 @@ module Y : sig type u = M.t end = struct type u = int end
 |};
   check
     {|
+module M = Nope
+module Y : sig type u = M.t end = struct type u = int end
+let v : Y.u = "s"
+|};
+  check
+    {|
 module O : sig module M : sig val y : int end end = struct module M = Nope end
 |};
-  [%expect {| |}]
+  [%expect
+    {|
+    val v : int
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module M
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module M
+    Unbound module Nope
+    Unbound module M
+    Unbound module Nope
+    Unbound module Nope
+    Unbound module Nope
+    |}]
 ;;
 
 let%expect_test "printed module types see only earlier ones" =
@@ -727,5 +759,18 @@ module M = struct
   module type S = sig val y : int end
 end
 |};
-  [%expect {| |}]
+  [%expect
+    {|
+    module type S = sig
+      val x : int
+    end
+    module M : sig
+      module type X = sig
+        val x : int
+      end
+      module type S = sig
+        val y : int
+      end
+    end
+    |}]
 ;;

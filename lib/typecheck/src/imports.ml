@@ -202,12 +202,13 @@ and report_used t attribution ~report ~add_scc =
       ~add_scc)
 ;;
 
+(* Recorded whether or not a seal yet: a unit may use one of its own seals
+   before checking it. *)
 let use_seals t check ~report ~add_scc =
-  List.iter
-    (seals t (lazy (Seal_check.with_enclosing check)))
-    ~f:(fun seal ->
-      record_use t (Seal seal);
-      if t.attributed_errors then report_used t (Seal seal) ~report ~add_scc)
+  List.iter (Seal_check.with_enclosing check) ~f:(fun seal ->
+    record_use t (Seal seal);
+    if t.attributed_errors && Hash_set.mem t.seals seal
+    then report_used t (Seal seal) ~report ~add_scc)
 ;;
 
 (* A shared unit has no [let mut] toplevels, nor ones whose types are not

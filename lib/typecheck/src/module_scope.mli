@@ -188,6 +188,10 @@ val path_from_splice
     of a [let nonrec] or [type nonrec]. Paths through the module still do. *)
 val without : t -> Namespace.t -> string -> t
 
+(** The scope the member module type [name] of [t]'s module is written at: later
+    module types and modules, and itself, are not visible from it. *)
+val module_type_scope : t -> string -> t
+
 (** The items of the module type [mty] written at [t], describing the module of
     canonical path [self]: includes spliced, constraints applied, nested
     signatures elaborated, and type paths [Resolved] but for single names of the
