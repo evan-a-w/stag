@@ -4,6 +4,7 @@
  (name main)
  (libraries
   stag_build
+  stag_common
   stag_driver
   core
   core_unix.command_unix

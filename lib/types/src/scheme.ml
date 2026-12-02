@@ -1479,6 +1479,10 @@ let generalize fresh ~rank tys =
     add_instance_bounds fresh mapper pending)
 ;;
 
+let generalize fresh ~rank tys =
+  Timings.record Generalize (fun () -> generalize fresh ~rank tys)
+;;
+
 let generalizes ~rank ty =
   let any = ref false in
   let found _ = any := true in

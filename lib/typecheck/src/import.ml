@@ -40,3 +40,4 @@ module Warning = Stag_syntax.Warning
 module Work = Stag_common.Work
 module Run_code = Stag_eval.Run_code
 module Item_namespace = Stag_types.Item_namespace
+module Timings = Stag_common.Timings

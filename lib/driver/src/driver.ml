@@ -227,6 +227,8 @@ let check_modules
 ;;
 
 let eval ?(limits = Limits.unlimited) ?(argv = []) t =
+  Timings.record Eval
+  @@ fun () ->
   Interpreter.set_limits t.interpreter limits;
   Interpreter.set_argv t.interpreter argv;
   List.fold_result t.eval_order ~init:() ~f:(fun () ident ->

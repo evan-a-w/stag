@@ -4439,6 +4439,8 @@ let lower_program
   ()
   : (Program.t * string Located.t list * Lowered.t) Or_error.t
   =
+  Timings.record Lower
+  @@ fun () ->
   let persistent_lift = Persistent_lift.create ~eval_lower ~state in
   Exn.protect
     ~finally:(fun () ->

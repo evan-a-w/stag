@@ -25,3 +25,4 @@ module Prelude = Stag_eval.Prelude
 module Measure = Stag_measure
 module Expansion = Stag_typecheck.Expansion
 module Item_namespace = Stag_types.Item_namespace
+module Timings = Stag_common.Timings

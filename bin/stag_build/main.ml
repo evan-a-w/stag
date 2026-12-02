@@ -31,7 +31,7 @@ let build_command =
     (let%map_open.Command limits = Pipeline_config.limits_param ()
      and explain =
        flag "-explain" no_arg ~doc:" print how each target is checked"
-     in
+     and () = Timings.param in
      fun () -> exit_unless (Action.build ~explain ~limits (load ())))
 ;;
 
@@ -43,6 +43,7 @@ let exec_command =
       ^ Pipeline_config.limits_readme ~phases:"compile time and evaluation")
     (let%map_open.Command name = anon ("NAME" %: string)
      and limits = Pipeline_config.limits_param ()
+     and () = Timings.param
      and args =
        flag "--" escape ~doc:"ARGS arguments for the program (unsupported)"
      in
@@ -71,6 +72,7 @@ let test_command =
           ~phases:"compile time, evaluation and each test")
     (let%map_open.Command names = anon (sequence ("NAME" %: string))
      and limits = Pipeline_config.limits_param ()
+     and () = Timings.param
      and mode = Test_and_correct.Mode.param in
      fun () -> exit_unless (Action.test ~mode ~limits (load ()) names))
 ;;

@@ -169,11 +169,17 @@ type t =
   { mutable resolver : Resolver.t
   ; ptr_name : string
   ; cache : Cache.t
+  ; layouts : Layout.t Or_error.t Shape.Table.t
   ; ids : int ref
   }
 
 let create ?(ptr_name = default_ptr_name) resolver =
-  { resolver; ptr_name; cache = Cache.create (); ids = ref 0 }
+  { resolver
+  ; ptr_name
+  ; cache = Cache.create ()
+  ; layouts = Shape.Table.create ()
+  ; ids = ref 0
+  }
 ;;
 
 let add_decl t ~name ~decl =
@@ -547,7 +553,7 @@ let shape t ty =
 
 let layout t ty =
   let%bind.Result shape = shape t ty in
-  Layout.of_shape shape
+  Hashtbl.find_or_add t.layouts shape ~default:(fun () -> Layout.of_shape shape)
   |> Result.map_error ~f:(fun error ->
     Error.Layout (Core.Error.sexp_of_t error))
 ;;
