@@ -1290,7 +1290,22 @@ and populate_view module_ alias =
     match alias_target module_ alias with
     | Error error -> module_.program.report error
     | Ok target ->
-      let items = Option.value (view_items module_) ~default:[] in
+      (* Several seals may describe it: each restricts it from outside, but it
+         declares each member once, as the innermost describes it. *)
+      let items =
+        let declared = String.Hash_set.create () in
+        List.filter
+          (Option.value (view_items module_) ~default:[])
+          ~f:(fun (item : Module_type.Item.t) ->
+            match item.txt with
+            | Type decl ->
+              Hash_set.strict_add declared ("type " ^ decl.name.txt)
+              |> Hash_set.Ok_or_duplicate.is_ok
+            | Module (name, _) ->
+              Hash_set.strict_add declared ("module " ^ name.txt)
+              |> Hash_set.Ok_or_duplicate.is_ok
+            | _ -> true)
+      in
       let resolved name = Decl_path.Resolved (join (target.path @ [ name ])) in
       let toplevels =
         List.filter_map items ~f:(fun (item : Module_type.Item.t) ->

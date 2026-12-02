@@ -279,3 +279,39 @@ fresh abstraction, as with a sealed alias:
                                            ^
   Error: This expression has type Ids.Id.t but an expression was expected of type int
   [1]
+
+print-interface's output, an alias described by two signature modules, used
+as the .stagi:
+
+  $ cat > views.stag <<'X'
+  > module M : sig
+  >   module I : sig type t val mk : int -> t end
+  >   module J : sig type t = int end
+  > end = struct
+  >   module I = struct type t = int let mk (x : int) : t = x end
+  >   module J = I
+  > end
+  > X
+  $ stag print-interface views.stag > views.stagi
+  $ stag check views.stag
+  module Views : sig
+    module M : sig
+      module I : sig
+        type t
+        val mk : int -> t
+      end
+      module J : sig
+        type t = int
+      end
+    end
+  end
+  $ cat > use_views.stag <<'X'
+  > let j : Views.M.J.t = 1
+  > let i : Views.M.I.t = 1
+  > X
+  $ stag check views.stag use_views.stag
+  File "use_views.stag", line 2, characters 22-23:
+  2 | let i : Views.M.I.t = 1
+                            ^
+  Error: This expression has type int but an expression was expected of type Views.M.I.t
+  [1]

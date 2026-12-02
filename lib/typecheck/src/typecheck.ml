@@ -3996,13 +3996,11 @@ let rec match_items
            ~viewpoint
            ~path:(Module_scope.member_path target_path module_name.txt)
            (let sub = Module_scope.enter target module_name.txt in
-            (* A sealed alias has its own types: its signature's. *)
-            match
-              ( Module_scope.sealed_items sub
-              , Module_scope.resolve_alias target module_name.txt )
-            with
-            | None, Ok (Some target) -> target
-            | Some _, _ | None, (Ok None | Error _) -> sub)
+            (* A view has its own types: its signature's. *)
+            match Module_scope.resolve_alias target module_name.txt with
+            | Ok (Some aliased)
+              when not (Module_scope.is_view target module_name.txt) -> aliased
+            | Ok _ | Error _ -> sub)
            ~items)
     | Module_type (mty_name, mty) ->
       (match Seen.module_type view mty_name.txt with

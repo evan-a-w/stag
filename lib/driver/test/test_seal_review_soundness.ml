@@ -348,3 +348,26 @@ end
      @ t.stag:17:17-25)
     |}]
 ;;
+
+let%expect_test "nested seals repeating a signature of an alias" =
+  check
+    {|
+module O : sig
+  module M : sig
+    module I : sig type t val mk : int -> t end
+    module J : sig type t = int end
+  end
+end = struct
+  module M : sig
+    module I : sig type t val mk : int -> t end
+    module J : sig type t = int end
+  end = struct
+    module I = struct type t = int let mk (x : int) : t = x end
+    module J = I
+  end
+end
+let j : O.M.J.t = 1
+let i : O.M.I.t = 1
+|};
+  [%expect {| |}]
+;;

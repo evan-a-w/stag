@@ -10,6 +10,7 @@
   build_errors
   build_separate
   build_reflection
+  build_views
   build_limits
   build_runtime_codegen
   interfaces
