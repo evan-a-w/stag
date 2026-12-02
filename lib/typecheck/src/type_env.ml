@@ -2654,5 +2654,6 @@ let freeze t (slice : Slice.t) =
       ignore (value_parameters t decl : _ Result.t);
       ignore (variances t name : Variance.t list option)));
   List.iter slice.exceptions ~f:(fun (name, _) ->
-    ignore (check_exception t name : _ Result.t))
+    t.attribute.within name (fun () ->
+      ignore (check_exception t name : _ Result.t)))
 ;;

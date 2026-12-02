@@ -54,6 +54,19 @@ let catch f = match f () with x -> x | exception Bad _ -> 0
   ; "printing", {|
 let p = .~(print_endline "evaluated"; .< 1 >.)
 |}
+  ; ( "exn_a"
+    , {|
+type bad = Foo of nonexistent
+exception E of nonexistent
+let ok x = x
+|}
+    )
+  ; ( "exn_b"
+    , {|
+exception E2 of Core.Exn_a.bad
+let ctok = .~(let z = Core.Exn_a.ok in .< 1 >.)
+|}
+    )
   ; ( "spliced"
     , {|
 let three = .~(.< Int.add 1 2 >.)
@@ -254,6 +267,17 @@ let%expect_test "the prelude's splices run once, their output dropped" =
     val x : int
     evaluated
     val y : int
+    |}]
+;;
+
+let%expect_test "failed declarations used only through another unit's \
+                 unrelated toplevel"
+  =
+  check {| let x = Core.Exn_b.ctok |};
+  check {| let x = Core.Exn_b.E2 (Core.Exn_a.Foo 1) |};
+  [%expect {|
+    val x : int
+    Unbound type nonexistent
     |}]
 ;;
 
