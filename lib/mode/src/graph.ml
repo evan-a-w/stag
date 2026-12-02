@@ -1302,10 +1302,10 @@ let rank t =
 
 let var_id t = t.var_id
 
-let above t =
+let above sources ~more =
   let seen = Int.Hash_set.create () in
   let found = Queue.create () in
-  let todo = Stack.singleton t in
+  let todo = Stack.of_list (List.rev sources) in
   while not (Stack.is_empty todo) do
     let node = Stack.pop_exn todo in
     Work.incr work;
@@ -1313,6 +1313,7 @@ let above t =
     then (
       Hash_set.add seen node.id;
       Queue.enqueue found node;
+      List.iter (List.rev (more node)) ~f:(Stack.push todo);
       List.iter node.succ ~f:(fun edge -> Stack.push todo edge.hi))
   done;
   Queue.to_list found

@@ -76,9 +76,10 @@ module Node : sig
       [t]. *)
   val fate : t -> rank:int -> kept:(t -> bool) -> Fate.t
 
-  (** [t] and the nodes it is constrained to be below, transitively: those whose
-      upper bounds bound [t]'s. *)
-  val above : t -> t list
+  (** [sources] and the nodes they are constrained to be below, and those [more]
+      gives of each node found, transitively, each once: those whose upper
+      bounds bound theirs. One search, linear in the nodes and edges found. *)
+  val above : t list -> more:(t -> t list) -> t list
 
   (** What [above] gives of each of [sources], of the nodes [keep] holds: as
       positions in [kept]. *)

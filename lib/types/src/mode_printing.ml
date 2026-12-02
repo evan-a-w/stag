@@ -271,41 +271,42 @@ let settle t =
     }
   in
   Hashtbl.clear t.internal;
-  let meets = Hash_set.Poly.create () in
+  let meets = ref Mode_meets.Meet.Set.empty in
   (* A meet's arguments may be above the variables, and its result below them,
      through other nodes. *)
-  let rec visit node =
-    List.concat_map (Mode.Var.Node.above node) ~f:Mode.Var.Node.meets
-    |> List.iter ~f:(fun (a, b, c) ->
-      let key =
-        { Mode_meets.Meet.args = [ of_solver a; of_solver b ]
-        ; result = of_solver c
-        }
-      in
-      if not (Hash_set.mem meets key)
-      then (
-        Hash_set.add meets key;
-        List.iter [ a; b; c ] ~f:(fun node ->
-          let id = Mode.Var.Node.var_id node in
-          if not
-               (Hashtbl.mem t.vars id || Hashtbl.mem t.internal (of_solver node))
-          then (
-            Hashtbl.set t.internal ~key:(of_solver node) ~data:node;
-            if not (Hashtbl.mem t.order id)
-            then Hashtbl.set t.order ~key:id ~data:(Hashtbl.length t.order);
-            visit node))))
+  let (_ : Mode.Var.Node.t list) =
+    Mode.Var.Node.above
+      (Hashtbl.data t.vars
+       |> List.sort ~compare:(fun a b ->
+         Int.compare
+           (Hashtbl.find_exn t.order (Mode.Var.id a))
+           (Hashtbl.find_exn t.order (Mode.Var.id b)))
+       |> List.concat_map ~f:(fun var ->
+         List.map Mode.Axis.Any.all ~f:(fun (T axis) -> Mode.Var.node var axis))
+      )
+      ~more:(fun node ->
+        List.concat_map (Mode.Var.Node.meets node) ~f:(fun (a, b, c) ->
+          let key =
+            { Mode_meets.Meet.args = [ of_solver a; of_solver b ]
+            ; result = of_solver c
+            }
+          in
+          if Set.mem !meets key
+          then []
+          else (
+            meets := Set.add !meets key;
+            List.filter [ a; b; c ] ~f:(fun node ->
+              let id = Mode.Var.Node.var_id node in
+              (not
+                 (Hashtbl.mem t.vars id
+                  || Hashtbl.mem t.internal (of_solver node)))
+              &&
+              (Hashtbl.set t.internal ~key:(of_solver node) ~data:node;
+               if not (Hashtbl.mem t.order id)
+               then Hashtbl.set t.order ~key:id ~data:(Hashtbl.length t.order);
+               true)))))
   in
-  Hashtbl.data t.vars
-  |> List.sort ~compare:(fun a b ->
-    Int.compare
-      (Hashtbl.find_exn t.order (Mode.Var.id a))
-      (Hashtbl.find_exn t.order (Mode.Var.id b)))
-  |> List.iter ~f:(fun var ->
-    List.iter Mode.Axis.Any.all ~f:(fun (T axis) ->
-      visit (Mode.Var.node var axis)));
-  let meets =
-    Hash_set.to_list meets |> List.sort ~compare:Mode_meets.Meet.compare
-  in
+  let meets = Set.to_list !meets in
   let internal = Int.Hash_set.create () in
   Hashtbl.iter_keys t.internal ~f:(fun (n : Mode_node.t) ->
     Hash_set.add internal n.var);
