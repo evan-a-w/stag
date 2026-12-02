@@ -115,6 +115,13 @@ val is_cut : t -> bool
 (** Whether the canonical name [name] is in an instance [is_cut]. *)
 val in_cut_instance : t -> string -> bool
 
+(** Whether [t], aliases followed, is in an instance [is_cut]. *)
+val in_cut : t -> bool
+
+(** Whether [t] is in an instance applied to a module [in_cut]: the application
+    reports it, not the uses of its values in the instance. *)
+val has_cut_argument : t -> bool
+
 (** Whether code of [t] may run: it is in no functor, nor in an instance of code
     in one. *)
 val runs : t -> bool

@@ -173,8 +173,10 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
         | Some _ | None ->
           (* Shown even from an instance, whose errors are muted: no check of
              the functor's body finds it. *)
-          Program_env.with_muted scope.program false ~f:(fun () ->
-            Program_env.report ~once:(Loc.to_string loc) scope.program error);
+          if not (Module_scope.has_cut_argument scope.module_)
+          then
+            Program_env.with_muted scope.program false ~f:(fun () ->
+              Program_env.report ~once:(Loc.to_string loc) scope.program error);
           Error Typecheck_error.already_reported)
      | Toplevel { name; seals } ->
        let toplevel = Program_env.toplevel scope.program name in
@@ -4948,22 +4950,44 @@ let rec match_items
 
 (* Matches a functor application's argument against its parameter's signature,
    reporting mismatches where it is applied. *)
+let rec has_values (items : Syntax.Module_type.Item.t list) =
+  List.exists items ~f:(fun item ->
+    match item.txt with
+    | Val _ -> true
+    | Module (_, { txt = Sig items; _ }) -> has_values items
+    | Type _
+    | Exception _
+    | Module _
+    | Module_alias _
+    | Module_type _
+    | Include _ -> false)
+;;
+
 let check_argument t program ~viewpoint ~path ~loc ~param ~functor_ arg ~items =
-  match_items
-    t
-    program
-    ~viewpoint
-    ~path:(Some path)
-    arg
-    ~items
-    ~report:(fun program error ->
-      if not (Typecheck_error.is_already_reported error)
-      then
-        Program_env.report
-          program
-          (Typecheck_error.create
-             ~loc
-             (Functor_argument_mismatch { functor_; param; error = error.kind })))
+  if Module_scope.in_cut arg && has_values items
+  then
+    Program_env.report
+      program
+      (Typecheck_error.create
+         ~loc
+         (Functor_argument_cut (Syntax.Decl_path.to_string path)))
+  else
+    match_items
+      t
+      program
+      ~viewpoint
+      ~path:(Some path)
+      arg
+      ~items
+      ~report:(fun program error ->
+        if not (Typecheck_error.is_already_reported error)
+        then
+          Program_env.report
+            program
+            (Typecheck_error.create
+               ~loc
+               (Functor_argument_mismatch
+                  { functor_; param; error = error.kind })))
 ;;
 
 (* Checks the sealed module [name] of [module_] against its signature: a sealed

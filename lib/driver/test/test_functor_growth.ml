@@ -324,3 +324,28 @@ let p = f FV.z FW.GO.y
     (p (Tuple 3 3))
     |}]
 ;;
+
+let%expect_test "an instance cut short as an argument is reported once, at the \
+                 application"
+  =
+  check
+    (pair
+     ^ {|
+module F (O : S) = struct
+  module W = Pair (O)
+  module R = F (W)
+  type t = O.t
+  let x = O.x
+end
+module FA = F (A)
+module H (X : S) = struct let z = X.x end
+module HR = H (FA.R)
+let z = HR.z
+module type T = sig type t end
+module K (X : T) = struct type u = X.t end
+module KR = K (FA.R)
+let k (v : KR.u) = v
+|}
+    );
+  [%expect {| ((Functor_argument_cut FA.R) @ t.stag:20:12-13) |}]
+;;

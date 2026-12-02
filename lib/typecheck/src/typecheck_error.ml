@@ -121,6 +121,7 @@ module Kind = struct
     | Functor_as_module of string
     | Functor_instantiated_infinitely of string
     | Functor_applications_too_deep of int
+    | Functor_argument_cut of string
     | Functor_application_in_value_path of string
     | Not_a_functor of string
     | Functor_arity of
@@ -768,6 +769,11 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
   | Functor_as_module name ->
     sprintf "%s is a functor: apply it, as in %s(M)" name name
+  | Functor_argument_cut name ->
+    sprintf
+      "The module %s is in an instance of a functor that applies it to ever \
+       larger arguments, so its values can't be used"
+      name
   | Functor_applications_too_deep limit ->
     sprintf "Functor applications are nested too deeply (limit %d)" limit
   | Functor_instantiated_infinitely name ->

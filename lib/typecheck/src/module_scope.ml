@@ -4672,3 +4672,25 @@ let names_functor t path =
   | Ok module_ -> Option.is_some (arity module_)
   | Error _ -> false
 ;;
+
+let rec module_in_cut (module_ : module_) =
+  match module_.instance, module_.enclosing with
+  | Some { cut = true; _ }, _ -> true
+  | _, Some enclosing -> module_in_cut enclosing.module_
+  | _, None -> false
+;;
+
+let in_cut t = module_in_cut (followed t.module_)
+
+let has_cut_argument t =
+  let rec go (module_ : module_) =
+    (match module_.instance with
+     | Some { args; _ } -> List.exists args ~f:module_in_cut
+     | None -> false)
+    ||
+    match module_.enclosing with
+    | Some enclosing -> go enclosing.module_
+    | None -> false
+  in
+  go t.module_
+;;

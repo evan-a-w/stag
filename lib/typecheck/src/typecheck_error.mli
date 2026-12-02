@@ -136,6 +136,7 @@ module Kind : sig
     | Functor_as_module of string
     | Functor_instantiated_infinitely of string
     | Functor_applications_too_deep of int
+    | Functor_argument_cut of string
     | Functor_application_in_value_path of string
     | Not_a_functor of string
     | Functor_arity of
