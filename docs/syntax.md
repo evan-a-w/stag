@@ -726,11 +726,24 @@ module C : ORD = M                    (* a sealed view of M *)
   not an `M.b`, its arguments of `N`'s types. An alias `module N = M` a
   signature describes (`module N : sig ... end` in the sealed module's
   signature) is such a view too, from outside: each path keeps its own
-  signature's abstraction (`I.t` abstract, `J.t = int` for `J = I`).
-- An exception is the same through a view as through its target: from any
-  module enclosing the one defining the view, if both paths are visible, they
-  must give it the same arguments, or raising it through one would make values
-  of the other's types.
+  signature's abstraction (`I.t` abstract, `J.t = int` for `J = I`). Inside
+  the sealed module, it is a plain alias, as in OCaml: `J.b` is `I.b` there.
+- An exception is the same through every view of its module (aliases of views
+  followed) and through the module itself. A view belongs to the module
+  declaring it, the module itself to the root. Seen from any module enclosing
+  a view's, every two visible paths that don't both belong to modules
+  enclosing it must give the exception equivalent arguments: the same types,
+  or variants and records whose constructors or fields take equivalent types
+  (so two views' identical concrete variants may differ nominally). An
+  abstract type is only equivalent to itself: raising through one path and
+  catching through the other would reveal it. To share a view's types with
+  another's, declare `module J = I` in the signature.
+- A `val`'s function types have the default curry, as declarations do: a
+  signature can't tell a function returning a function value from a curried
+  one, so through it, a call can't take further arguments in a tail call when
+  the function it applies returns a `local` value, closure or partial
+  application (`val h : int @ local -> int -> int`: mark `M.h x 2`
+  `[@nontail]`).
 - `stag check` prints the signature of each module, with its aliases and
   module types.
 

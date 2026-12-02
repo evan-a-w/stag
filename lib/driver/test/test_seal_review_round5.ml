@@ -386,3 +386,20 @@ end
   [%expect
     {| This expression has type N.I.b but an expression was expected of type N.J.b |}]
 ;;
+
+let%expect_test "through a signature, a curried function with a local partial \
+                 application takes no further arguments in a tail call"
+  =
+  (* The signature can't tell it from a function returning a local closure. *)
+  show
+    {|
+module M : sig val h : int @ local -> int -> int end = struct
+  let h (x @ local) (y : int) = Int.add y 1
+end
+let call (a : int) = M.h a 2
+let call_nontail (a : int) = M.h a 2 [@nontail]
+module N = struct let h (x @ local) (y : int) = Int.add y 1 end
+let call_unsealed (a : int) = N.h a 2
+|};
+  [%expect {| This is local, because its type is written without a mode (at t.stag:2:38-48), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at t.stag:5:21-26), but must be at most regional, because a function type fixes it, as the function types are unified |}]
+;;

@@ -407,8 +407,54 @@ All done:
   mode vars; `alias.implied` is `Implied.t`.
 
 ### Gaps (round 4)
-- Inside the sealed struct, an implied view's variant is distinct from its
-  target's too (OCaml would keep them equal there).
+- (Fixed in round 5: inside the sealed struct, an implied view is its target.)
 - S1: code in the module defining a sealed alias can still convert between
   the two paths' exception args (an abstraction leak within its own seal, as
   OCaml allows); not a leak to outside code.
+
+## Review round 5 (tests: `lib/driver/test/test_seal_review_round5.ml`, cram
+## `build_seal_review.t`, `interfaces_review.t`; rules in docs/syntax.md)
+
+All done:
+- C1: `Exception_views` (new module, replaces `check_view_exceptions`) groups
+  every view by its underlying module (`Module_scope.underlying`: aliases and
+  views followed). Paths: the module itself (owned by the root) and each view
+  (owned by the module declaring it). From every module enclosing a view's
+  owner, every pair of visible paths not both owned by modules enclosing the
+  viewpoint must take equivalent args. Catches two views of a hidden target
+  (implied, sealed, mixed, nested in an outer seal, view of a hidden view).
+- S2: equivalence (`Exception_views.equivalent`): `same_ty`, or nominal
+  variants/records not abstract from the viewpoint whose constructors/fields
+  (as viewed) take equivalent types (coinductive on type-name pairs; generic
+  params of the two declarations are taken to correspond, as signature matching
+  made each view's declaration its target's). The error names the workaround
+  (`module J = I` in the signature).
+- Sig exception args (`view_exception`, and `stag check` printing) are
+  elaborated as declarations (`Type_env.elaborate_viewed_declared`): fixed
+  arrow modes and default curry, no per-use fresh variables (they printed as
+  `'_m0`).
+- C2: `Scheme.modes_constrained_by_weak` counts types' `AMode` variables as
+  sig nodes. A non-generalized value's mode argument is fixed by its
+  definition: print-interface prints it as that mode, uncommented
+  (`val mut c : cell[external]`, which reads back as it); only lines with a
+  weak name (`'_`) are commented out. `cell[_]` (a mode arg written once) reads
+  back as a general variable: left as is (established syntax).
+- C3: a sig `val`'s arrows have the default curry (`regional`),
+  `Annotation_vars.create ~signature:true` at the three sig-val elaboration
+  sites (use, `match_value`, printing). Chosen over comparing curry: a sig
+  can't tell a function returning a function value (curry <= regional) from a
+  curried one (unbounded); a fresh sig curry would have to reject every
+  implementation returning a function value. Cost: through a sig, a curried
+  function with a `local` partial application can't be given all its args in
+  a tail call (needs `[@nontail]`), see the last round-5 test.
+- S1: `Module_scope.seen_as_target`: an implied view is a plain alias of its
+  target from inside its innermost describing seal (`open_module`,
+  `find_module`), so `J.b` = `I.b` there; nominal only outside. Build/exec
+  agree (`build_seal_review.t`).
+- Nits: `b.stag` removed; `populate_view` dedups by `Interface.declared_name`.
+
+### Gaps (round 5)
+- Error reasons for a sig's fixed curry say "a function type fixes it".
+- Exception views across separately compiled files: grouping is per
+  `check_declarations` (the whole program), so fine in whole-program mode; B1
+  stubs see each other only through interfaces.
