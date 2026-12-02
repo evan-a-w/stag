@@ -290,3 +290,60 @@ let y = Make.x
     ((Functor_as_module Make) @ t.stag:15:8-14)
     |}]
 ;;
+
+let%expect_test "a sealed module's functors print as the module's" =
+  check
+    (ord
+     ^ {|
+module type MAKER = functor (O : ORD) -> sig
+  val compare : O.t -> O.t -> int
+end
+module Lib : sig
+  module Make (O : ORD) : sig
+    val compare : O.t -> O.t -> int
+  end
+  module Other : MAKER
+end = struct
+  module Make (O : ORD) = struct
+    let compare = O.compare
+  end
+  module Other (O : ORD) = struct
+    let compare = O.compare
+  end
+end
+module M = Lib.Other (Int_ord)
+let r = M.compare 1 2
+|});
+  [%expect {|
+    module type ORD = sig
+      type t
+      val compare : t -> t -> int
+    end
+    module Int_ord : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module type MAKER = functor (O : sig
+      type t
+      val compare : t -> t -> int
+    end) -> sig
+      val compare : O.t -> O.t -> int
+    end
+    module Lib : sig
+      module Make (O : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        val compare : O.t -> O.t -> int
+      end
+      module Other (O : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        val compare : O.t -> O.t -> int
+      end
+    end
+    module M = Lib.Other(Int_ord)
+    val r : int
+    |}]
+;;

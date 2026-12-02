@@ -4836,7 +4836,13 @@ let module_type_item scope ~(loc : Loc.t) ~name (mty : Syntax.Module_type.t)
   in
   let printed =
     Stag_syntax.Printer.toplevel
-      { txt = Module_type ({ txt = name; loc }, printable mty)
+      { txt =
+          Module_type
+            ( { txt = name; loc }
+            , printable
+                (Module_scope.params_written
+                   mty
+                   ~self:(Module_scope.path scope @ [ name ])) )
       ; loc
       }
   in

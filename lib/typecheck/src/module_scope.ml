@@ -3636,3 +3636,23 @@ let is_param t name =
       String.equal param.txt name)
   | None -> false
 ;;
+
+let params_written (mty : Module_type.t) ~self =
+  let rec params (mty : Module_type.t) =
+    match mty.txt with
+    | Functor ((name, _), result) -> name.txt :: params result
+    | Sig _ | Path _ | With _ -> []
+  in
+  let params = params mty in
+  map_module_type_paths mty ~f:(fun (path : Decl_path.t Located.t) ->
+    match path.txt with
+    | Resolved name ->
+      let names = Dotted.split name in
+      (match List.drop names (List.length self) with
+       | param :: (_ :: _ as rest)
+         when List.is_prefix names ~prefix:self ~equal:String.equal
+              && List.mem params param ~equal:String.equal ->
+         { path with txt = Path (Path.of_list_exn (param :: rest)) }
+       | _ -> path)
+    | Path _ | Root _ -> path)
+;;

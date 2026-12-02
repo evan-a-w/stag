@@ -380,3 +380,7 @@ val in_instance : t -> bool
 
 (** Whether [name] is a parameter of the functor [t]. *)
 val is_param : t -> string -> bool
+
+(** The elaborated functor type [mty] of [self], with the paths of its
+    parameters' members written as from within it, for printing. *)
+val params_written : Syntax.Module_type.t -> self:string list -> Syntax.Module_type.t
