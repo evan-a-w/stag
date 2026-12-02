@@ -9,3 +9,4 @@ module Layout = Stag_runtime.Layout
 module Runtime_types = Stag_runtime_types
 module Error = Stag_runtime_types.Error
 module Resolver = Stag_runtime_types.Resolver
+module Work = Stag_common.Work

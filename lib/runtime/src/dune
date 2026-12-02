@@ -9,4 +9,4 @@
   (flags
    (:standard -std=c11 -Wall -Wextra -Werror -O2)))
  (foreign_archives ../../../c_runtime/stag_rt)
- (libraries core ocaml_intrinsics stdlib_stable stdlib_upstream_compatible))
+ (libraries core stag_common ocaml_intrinsics stdlib_stable stdlib_upstream_compatible))

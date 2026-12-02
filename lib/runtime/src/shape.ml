@@ -9,7 +9,7 @@ module Scalar = struct
     | F32
     | F64
     | Code
-  [@@deriving sexp_of, equal]
+  [@@deriving sexp_of, equal, compare, hash]
 
   let bytes = function
     | I8 -> 1
@@ -23,7 +23,7 @@ module Repr = struct
   type t =
     | Default
     | C
-  [@@deriving sexp_of, equal]
+  [@@deriving sexp_of, equal, compare, hash]
 end
 
 type t =
@@ -44,4 +44,8 @@ type t =
       { elt : t
       ; length : int
       }
-[@@deriving sexp_of]
+[@@deriving sexp_of, compare, hash]
+
+include Hashable.Make_plain (struct
+    type nonrec t = t [@@deriving compare, hash, sexp_of]
+  end)
