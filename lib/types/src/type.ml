@@ -1687,6 +1687,44 @@ module Printer = struct
     | Var_at _, None -> not t.declaration
   ;;
 
+  (* Whether a curried arrow's result, after arguments as local as [curried], is
+     what it reads back as written without a mode: the default as local as
+     [curried], and a [curry] unbounded if that is [local], else the default.
+     Then it is printed so, as writing its mode would bound the curry. *)
+  let curried_default t ~curried ({ res; curry; _ } : Arrow_modes.t) =
+    let fixed (side : Arrow_modes.Side.t) =
+      match effective t side, t.modes with
+      | Fixed const, _ -> Some const
+      | Var var, None ->
+        let lower = Mode.Var.lower var in
+        Option.some_if (Mode.Const.equal lower (Mode.Var.upper var)) lower
+      | (Var _ | Var_at _), _ -> None
+    in
+    let curry_locality : Mode.Locality.t option =
+      match curry with
+      | Fixed const -> Some const.locality
+      | Var_at { locality; _ } -> Some locality
+      | Var var ->
+        let lower = (Mode.Var.lower var).locality in
+        Option.some_if
+          (Mode.Locality.equal lower (Mode.Var.upper var).locality)
+          lower
+    in
+    let expected_curry : Mode.Locality.t =
+      match (curried : Mode.Locality.t) with
+      | Local -> Local
+      | Global | Regional ->
+        (match Arrow_modes.default_curry with
+         | Fixed const -> const.locality
+         | Var _ | Var_at _ -> Regional)
+    in
+    (not (Mode.Locality.equal curried Global))
+    && [%equal: Mode.Const.t option]
+         (fixed res)
+         (Some { Arrow_modes.default_const with locality = curried })
+    && [%equal: Mode.Locality.t option] curry_locality (Some expected_curry)
+  ;;
+
   (* The first [Link] with an abbreviation printed by name, on the way to the
      canonical type. *)
   let rec abbreviation t ty =
@@ -1783,15 +1821,20 @@ module Printer = struct
         | _ -> Global
       in
       let global = curried_global t ~curried modes.res in
+      let bare = curried_default t ~curried modes in
       let ty2 =
         ty_to_string
           t
           ~curried
-          ~prec:(if is_default_side t modes.res && not global then 0 else 1)
+          ~prec:
+            (if (is_default_side t modes.res && not global) || bare
+             then 0
+             else 1)
           res
       in
       let res =
         match mode_side t modes.res ~ty:res ~position:`Res, global with
+        | _ when bare -> ""
         | side, false -> side
         | "", true -> " @ global"
         | side, true when String.is_prefix side ~prefix:" @ '" -> side

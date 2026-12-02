@@ -100,3 +100,42 @@ A meet of variables is no modality of a value:
   > X
   $ stag check meet.stag 2>&1 | grep Error
   Error: This mode is invalid: a signature item's modality can't be a variable
+
+A hand-written curried arrow's bare result prints bare: writing its mode
+would bound the curry, so a client's tail call giving a local partial
+application its last argument would need `[@nontail]`.
+
+  $ cat > cur.stag <<'X'
+  > module A : sig
+  >   val f : (unit -> int) @ local -> int -> int
+  >   val g : (unit -> int) @ local -> (int -> int) @ local
+  > end = struct
+  >   let f (k @ local) (y : int) = Int.add (k ()) y
+  >   let g (k @ local) (y : int) = Int.add (k ()) y
+  > end
+  > X
+  $ stag print-interface cur.stag | tee cur.stagi
+  module A : sig
+    val f : (unit -> int) @ local -> int -> int
+    val g : (unit -> int) @ local -> (int -> int) @ local
+  end
+  $ stag check cur.stag
+  module Cur : sig
+    module A : sig
+      val f : (unit -> int) @ local -> int -> int
+      val g : (unit -> int) @ local -> (int -> int) @ local
+    end
+  end
+  $ stag print-interface cur.stag | diff cur.stagi -
+  $ cat > use_cur.stag <<'X'
+  > let call (k @ local) = Cur.A.f k 1
+  > X
+  $ stag check cur.stag use_cur.stag | sed -n '/^module Use/,$p'
+  module Use_cur : sig
+    val call : (unit -> int) @ local -> int
+  end
+  $ cat > use_cur.stag <<'X'
+  > let call (k @ local) = Cur.A.g k 1
+  > X
+  $ stag check cur.stag use_cur.stag 2>&1 | grep Error
+  Error: This is local, because it is annotated local (at cur.stagi:3:50-55), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at use_cur.stag:1:23-32), but must be at most regional, because a function type fixes it, as the function types are unified

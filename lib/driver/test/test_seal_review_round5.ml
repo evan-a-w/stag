@@ -404,7 +404,7 @@ let call_unsealed (a : int) = N.h a 2
   [%expect
     {|
     module M : sig
-      val h : int @ local -> (int -> int) @ local
+      val h : int @ local -> int -> int
     end
     val call : int @ _ -> int @ _
     val call_nontail : int @ _ -> int @ _
