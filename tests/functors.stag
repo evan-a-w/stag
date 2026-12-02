@@ -22,9 +22,9 @@ module Make_set (O : ORD) : SET with type elt = O.t = struct
     match s with
     | Nil -> false
     | Cons *(y, rest) ->
-      (match O.compare x y with
-       | 0 -> true
-       | _ -> mem x rest)
+      match O.compare x y with
+      | 0 -> true
+      | _ -> mem x rest
 
   let add x s =
     match mem x s with
@@ -39,19 +39,27 @@ end
 
 module Int_ord = struct
   type t = int
+
   let compare a b = Int.compare a b
 end
 
 module Int_set = Make_set (Int_ord)
+
 module Same_set = Make_set (Int_ord)
 
 let%expect_test "a functor's instance" =
   let s = Int_set.add 3 (Int_set.add 1 (Int_set.add 3 Int_set.empty)) in
   print_int (Int_set.size s);
   print_string " ";
-  print_string (match Int_set.mem 1 s with true -> "yes" | false -> "no");
+  print_string
+    (match Int_set.mem 1 s with
+     | true -> "yes"
+     | false -> "no");
   print_string " ";
-  print_string (match Int_set.mem 2 s with true -> "yes" | false -> "no");
+  print_string
+    (match Int_set.mem 2 s with
+     | true -> "yes"
+     | false -> "no");
   [%expect {| 2 yes no |}]
 
 let%expect_test "applications to the same modules are the same module" =
@@ -60,17 +68,27 @@ let%expect_test "applications to the same modules are the same module" =
   print_int (Int_set.size t);
   [%expect {| 2 |}]
 
-module Counter (X : sig val start : int end) = struct
+module Counter (X : sig
+  val start : int
+end) = struct
   let mut count = X.start
+
   let next _ =
     count <- Int.add count 1;
     count
+
   exception Done of int
+
   let finish _ = raise (Done count)
 end
 
-module From_ten = Counter (struct let start = 10 end)
-module From_zero = Counter (struct let start = 0 end)
+module From_ten = Counter (struct
+  let start = 10
+end)
+
+module From_zero = Counter (struct
+  let start = 0
+end)
 
 let%expect_test "each instance has its own state and exceptions" =
   print_int (From_ten.next ());
@@ -91,29 +109,37 @@ module type SHOW = sig
 end
 
 module Pair (A : SHOW) (B : SHOW) = struct
-  let show p = match p with (a, b) -> String.concat "" ["("; A.show a; ", "; B.show b; ")"]
+  let show p =
+    match p with a, b -> String.concat "" ["("; A.show a; ", "; B.show b; ")"]
 end
 
 module Int_show = struct
   type t = int
+
   let show x = Int.to_string x
 end
 
 module Bool_show = struct
   type t = bool
-  let show b = match b with true -> "true" | false -> "false"
+
+  let show b =
+    match b with
+    | true -> "true"
+    | false -> "false"
 end
 
 module Nested (A : SHOW) = struct
   module P = Pair (A) (A)
+
   let twice x = P.show (x, x)
 end
 
 module N = Nested (Bool_show)
+
 module Int_bool = Pair (Int_show) (Bool_show)
 
 let%expect_test "several parameters, and functors applied in functors" =
-    print_string (Int_bool.show (1, true));
+  print_string (Int_bool.show (1, true));
   print_string " ";
   print_string (N.twice false);
   [%expect {| (1, true) (false, false) |}]
@@ -123,6 +149,7 @@ module Ten = struct
 end
 
 module Shared_a = Counter (Ten)
+
 module Shared_b = Counter (Ten)
 
 let%expect_test "applications to the same paths share their state" =

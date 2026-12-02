@@ -140,14 +140,13 @@ let%expect_test "a sealed result's types are abstract" =
     (set
      ^ {|
 module S = Make (Int_ord)
-let a : S.t = Nil
+let a : S.t = 1
 |});
   [%expect {|
     ((Unification_error
-      (Type_mismatch (TCon "Make(Int_ord).t" ())
-       (TCon prelude.list ((ATy (TVar (Unbound 83 1)))))
-       (Base_types_not_equal "Make(Int_ord).t" prelude.list)))
-     @ t.stag:25:14-17)
+      (Type_mismatch (TCon "Make(Int_ord).t" ()) (TCon int ())
+       (Base_types_not_equal "Make(Int_ord).t" int)))
+     @ t.stag:25:14-15)
     |}]
 ;;
 

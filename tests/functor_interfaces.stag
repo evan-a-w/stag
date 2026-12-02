@@ -3,7 +3,7 @@ module type ORD = sig
   val compare : t -> t -> int
 end
 
-module Box_of = functor (O : ORD) -> struct
+module Box_of (O : ORD) = struct
   type t = Wrap of O.t
 
   let unwrap w = match w with Wrap x -> x
@@ -16,7 +16,7 @@ module Gen = Box_of (struct
 end)
 
 module type P = sig
-  val f : int -> int @@ portable
+  val f : (int -> int) @@ portable
   val mut count : int
 end
 
