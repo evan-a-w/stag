@@ -311,7 +311,12 @@ one side is fixed or exceeds `'c`, when it becomes an edge. It arises from
 the meet of two cells' modes (`&p.*.@o`, `Offset.compose`) and is printed
 exactly; a meet of more, as `meet('a, 'b, 'c) <= 'd`, reads back as
 `meet('a, 'b) <= 'p and meet('p, 'c) <= 'd` with a fresh unnamed `'p`, which
-the printer uses rather than naming a variable not in the type.
+the printer uses rather than naming a variable not in the type. It names
+such a variable where the meets of the type's variables alone can't say
+exactly what it does, or would take too many: a meet of more than 32
+variables, or more than 256 for one variable on one axis (a meet of two
+joins of 17 each, `'xi <= 'n`, `'yi <= 'm`, `meet('n, 'm) <= 'o`, is
+17 × 17).
 `ptr['a @@ meet('m, 'n)]` is sugar for a meet of two (see syntax.md).
 `join` of variables is not supported.
 

@@ -661,14 +661,14 @@ let%expect_test "meets of mode variables" =
     {|
 let diverge (u : unit) = diverge u
 let meet_all : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet('m, 'n) <= 'o = fun x y -> diverge ()
-let meet_stage : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet(stage('m), stage('n)) <= stage('o) = fun x y z -> diverge ()
+let meet_stage : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet(stage('m), stage('n)) <= stage('o) = fun x y -> diverge ()
 let use_meet x = meet_all x 1
 |};
   [%expect
     {|
     let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
     let meet_all_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) = meet_all
-    let meet_stage_copy : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> ('a @ 'm1 -> 'b @ 'm2) @ 'm3 -> ('a @ 'm1 -> 'b @ 'm2) @ 'm4 with 'm0 <= 'm4 and 'm0 <= global gc and 'm3 <= 'm4 and release(locality('m3)) <= locality('m4) and gc <= 'm4 = meet_stage
+    let meet_stage_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) = meet_stage
     let use_meet_copy : int @ _ -> int @ _ = use_meet
     |}];
   let errors source =
@@ -748,6 +748,8 @@ let use x y z = meet3 x y z
 let bounded : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet('m, 'n, 'k) <= 'o and 'o <= static = fun x y z -> diverge ()
 let meet_portable : 'a @ 'm -> 'a @ 'n -> 'a @ 'o -> unit with meet('m, 'n) <= 'p and meet(stage('p), portable) <= stage('o) = fun x y z -> diverge ()
 let disjunction : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet('m, 'n) <= 'p and 'p <= static and 'p <= 'o = fun x y -> diverge ()
+let meet7 : 'a @ 'b -> 'a @ 'c -> 'a @ 'd -> 'a @ 'e -> 'a @ 'f -> 'a @ 'g -> 'a @ 'h -> 'a @ 'o with meet('b, 'c, 'd, 'e, 'f, 'g, 'h) <= 'o = fun b c d e f g h -> diverge ()
+let two_meets : 'x @ 'a -> 'x @ 'b -> 'x @ 'c -> 'x @ 'd -> 'x @ 'e with meet('b, 'a) <= 'e and meet('c, 'b) <= 'r and 'e <= 'c and 'c <= 'q and 'r <= 'a = fun a b c d -> diverge ()
 |}
     ~show:`Signature;
   [%expect
@@ -761,6 +763,8 @@ let disjunction : 'a @ 'm -> 'a @ 'n -> 'a @ 'o with meet('m, 'n) <= 'p and 'p <
     val bounded : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and 'm3 <= static and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3)
     val meet_portable : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> unit with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m3), portable) <= stage('m2) and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3)
     val disjunction : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and stage('m3) <= stage('m2) and 'm3 <= static and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3)
+    val meet7 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4 -> 'a @ 'm5 -> 'a @ 'm6 -> 'a @ 'm7 with 'm0 <= global gc writable and 'm1 <= global gc writable and 'm2 <= global gc writable and 'm3 <= global gc writable and 'm4 <= global gc writable and 'm5 <= global gc writable and meet(stage('m0), stage('m1), stage('m2), stage('m3), stage('m4), stage('m5), stage('m6)) <= stage('m7) and meet(provenance('m0), provenance('m1), provenance('m2), provenance('m3), provenance('m4), provenance('m5), provenance('m6)) <= provenance('m7)
+    val two_meets : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ _ -> 'a @ 'm3 with 'm0 <= global gc writable and meet(stage('m1), stage('m2)) <= stage('m0) and meet(provenance('m1), provenance('m2)) <= provenance('m0) and 'm1 <= global gc writable and 'm2 <= global gc writable and 'm3 <= 'm2 and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3)
     |}]
 ;;
 
@@ -817,5 +821,76 @@ let pick : ptr['a @@ 'm] -> ptr['a @@ 'n] -> ptr['a @@ meet('m, 'n)] = fun p q -
     ok
     t.stag:4:76-84: This expression has type ptr[int @@ static] but an expression was expected of type ptr[int]
     Their modes differ: This is gc, because the types are unified, but must be at most static, because the types are unified, then it is annotated meet('m, 'n) (at t.stag:3:55-67)
+    |}]
+;;
+
+let%expect_test "meets too large to eliminate name their variables" =
+  let vars prefix n = List.init n ~f:(sprintf "'%s%d" prefix) in
+  let function_ name ~args ~constraints =
+    sprintf
+      "let %s : %s -> 'x @ 'o with %s = fun %s -> diverge ()"
+      name
+      (String.concat
+         ~sep:" -> "
+         (List.map args ~f:(fun var -> sprintf "'x @ %s" var)))
+      (String.concat ~sep:" and " constraints)
+      (String.concat ~sep:" " (List.mapi args ~f:(fun i _ -> sprintf "v%d" i)))
+  in
+  (* More arguments than premises allowed. *)
+  let wide =
+    function_
+      "wide"
+      ~args:(vars "a" 33)
+      ~constraints:
+        [ sprintf "meet(%s) <= 'o" (String.concat ~sep:", " (vars "a" 33)) ]
+  in
+  (* More clauses than allowed: a meet of joins of 17 each. *)
+  let joins =
+    function_
+      "joins"
+      ~args:(vars "x" 17 @ vars "y" 17)
+      ~constraints:
+        (List.map (vars "x" 17) ~f:(fun x -> x ^ " <= 'n")
+         @ List.map (vars "y" 17) ~f:(fun y -> y ^ " <= 'm")
+         @ [ "meet('n, 'm) <= 'o" ])
+  in
+  let source =
+    String.concat
+      ~sep:"\n"
+      [ "let diverge (u : unit) = diverge u"; wide; joins ]
+  in
+  Mode_helpers.round_trip source ~show:`Quiet;
+  (match signature source with
+   | Error errors -> List.iter errors ~f:print_endline
+   | Ok signature ->
+     String.split_lines signature
+     |> List.iter ~f:(fun line ->
+       match
+         Option.bind (String.chop_prefix line ~prefix:"val ") ~f:(fun line ->
+           String.lsplit2 line ~on:':')
+       with
+       | None -> ()
+       | Some (name, ty) ->
+         let constraints =
+           match String.substr_index ty ~pattern:" with " with
+           | None -> []
+           | Some i ->
+             String.drop_prefix ty (i + String.length " with ")
+             |> String.substr_replace_all ~pattern:" and " ~with_:"\000"
+             |> String.split ~on:'\000'
+         in
+         let meets =
+           List.filter constraints ~f:(String.is_prefix ~prefix:"meet(")
+         in
+         print_s
+           [%message
+             (String.strip name)
+               ~meets:(List.length meets : int)
+               ~first:(List.hd meets : string option)]));
+  [%expect
+    {|
+    (diverge (meets 0) (first ()))
+    (wide (meets 63) (first ("meet('m32, 'm64) <= 'm33")))
+    (joins (meets 1) (first ("meet('m35, 'm36) <= 'm34")))
     |}]
 ;;
