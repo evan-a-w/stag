@@ -384,3 +384,7 @@ val is_param : t -> string -> bool
 (** The elaborated functor type [mty] of [self], with the paths of its
     parameters' members written as from within it, for printing. *)
 val params_written : Syntax.Module_type.t -> self:string list -> Syntax.Module_type.t
+
+(** The parameters of the functor [t] is an instance of, aliases in [t] of its
+    arguments. *)
+val instance_params : t -> string list

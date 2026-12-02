@@ -5066,6 +5066,34 @@ and signature t (program_env : Program_env.t) module_ ~complete =
                 ~report:ignore))
       | Functor { name = { txt = name; loc = _ }; _ } ->
         Some (functor_signature t program_env module_ name ~complete)
+      | Module_apply { name = { txt = name; loc = _ }; mty = None; args; _ }
+        when List.exists args ~f:(function
+               | Syntax.Module_arg.Arg_struct _ -> true
+               | Arg_path _ -> false) ->
+        (* No path names a generative instance: shown by its items. *)
+        (match Module_scope.resolve_alias module_ name with
+         | Ok (Some instance) ->
+           let items =
+             match Module_scope.sealed_items instance with
+             | Some items ->
+               sealed_signature t program_env module_ instance ~items
+             | None -> signature t program_env instance ~complete
+           in
+           let params = Module_scope.instance_params instance in
+           let items =
+             List.filter items ~f:(function
+               | Signature.Item.Module_alias { name; _ } ->
+                 not (List.mem params name ~equal:String.equal)
+               | _ -> true)
+           in
+           Some
+             (Module
+                { name
+                ; implementation =
+                    Some (String.concat ~sep:"." (Module_scope.path instance))
+                ; items
+                })
+         | Ok None | Error _ -> None)
       | Module_apply { name = { txt = name; loc = _ }; mty = None; _ }
       | Module_alias ({ txt = name; loc = _ }, None, _) ->
         (match Module_scope.resolve_alias module_ name with

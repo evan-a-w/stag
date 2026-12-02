@@ -2796,6 +2796,12 @@ and elaborate_items items scope ~self ~outer ~report =
       ~outer:{ inner_outer with module_types = !module_types }
       ~report
   in
+  let sibling name =
+    if List.mem modules name ~equal:String.equal
+       || List.Assoc.mem aliases name ~equal:String.equal
+    then Some (join (self @ [ name ]))
+    else Map.find outer.modules name
+  in
   let elaborate_item = function
     | `Elaborated item -> Some item
     | `Written (item : Module_type.Item.t) ->
@@ -2826,6 +2832,25 @@ and elaborate_items items scope ~self ~outer ~report =
                     txt = Resolved (join (Map.find_exn outer.modules first :: rest))
                   } )
             | [] -> assert false)
+         | Module_alias (name, ({ txt = Path names; _ } as target))
+           when Option.is_some
+                  (resolve_application
+                     scope
+                     (names :> string list)
+                     ~sibling
+                     ~loc:target.loc) ->
+           Module_alias
+             ( name
+             , { target with
+                 txt =
+                   Resolved
+                     (Option.value_exn
+                        (resolve_application
+                           scope
+                           (names :> string list)
+                           ~sibling
+                           ~loc:target.loc))
+               } )
          | Module_alias (name, target) ->
            (match find_module scope target.txt ~loc:target.loc with
             | Ok module_ ->
@@ -2851,6 +2876,37 @@ and elaborate_items items scope ~self ~outer ~report =
      | `Written _ | `Elaborated _ -> ());
     elaborated)
 
+(* [names], whose first applies a functor, its functor and arguments named by
+   [sibling] (declared alongside in a signature) or else found at [scope]:
+   their canonical name, if all are found. *)
+and resolve_application scope names ~sibling ~loc =
+  let module_name name =
+    match sibling name with
+    | Some canonical -> Some canonical
+    | None ->
+      (match find_module scope (Decl_path.Path (Path.of_string name)) ~loc with
+       | Ok module_ -> Some (join module_.path)
+       | Error _ -> None)
+  in
+  let rec dotted path =
+    match Dotted.split path with
+    | [] -> None
+    | first :: rest ->
+      let%map.Option first =
+        match Dotted.application first with
+        | Some (base, args) ->
+          let%bind.Option base = module_name base in
+          let%map.Option args = Option.all (List.map args ~f:dotted) in
+          Dotted.apply base args
+        | None -> module_name first
+      in
+      join (first :: rest)
+  in
+  match names with
+  | first :: rest when Option.is_some (Dotted.application first) ->
+    Option.map (dotted first) ~f:(fun first -> join (first :: rest))
+  | _ -> None
+
 (* [path], [Resolved] at [scope] unless it names a type or module of an
    enclosing signature. *)
 and resolve_outer
@@ -2866,6 +2922,20 @@ and resolve_outer
     (match (names :> string list) with
      | [ name ] when Map.mem outer.types name ->
        resolved (Map.find_exn outer.types name)
+     | names
+       when Option.is_some
+              (resolve_application
+                 scope
+                 names
+                 ~sibling:(Map.find outer.modules)
+                 ~loc:path.loc) ->
+       resolved
+         (Option.value_exn
+            (resolve_application
+               scope
+               names
+               ~sibling:(Map.find outer.modules)
+               ~loc:path.loc))
      | name :: (_ :: _ as rest) when Map.mem outer.modules name ->
        resolved (join (Map.find_exn outer.modules name :: rest))
      | _ -> resolve_at scope path ~report)
@@ -3657,4 +3727,11 @@ let params_written (mty : Module_type.t) ~self =
          { path with txt = Path (Path.of_list_exn (param :: rest)) }
        | _ -> path)
     | Path _ | Root _ -> path)
+;;
+
+let instance_params t =
+  match t.module_.instance with
+  | Some { functor_ = { functor_ = Some { params; _ }; _ }; _ } ->
+    List.map params ~f:(fun ((param : Name.t), _) -> param.txt)
+  | Some _ | None -> []
 ;;

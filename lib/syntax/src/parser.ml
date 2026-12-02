@@ -292,8 +292,8 @@ let lowercase_path ?applications t ~what =
     expected t what
 ;;
 
-let uppercase_path t ~what =
-  match path t ~what with
+let uppercase_path ?applications t ~what =
+  match path ?applications t ~what with
   | path, true -> path
   | _, false ->
     t.pos <- t.pos - 1;
@@ -2518,7 +2518,7 @@ and sig_item t : Module_type.Item.t =
     (match peek t with
      | Equal ->
        advance t;
-       let target = uppercase_path t ~what:"a module" in
+       let target = uppercase_path ~applications:true t ~what:"a module" in
        since t start (Module_type.Item.Module_alias (name, target))
      | Lparen ->
        let params = functor_params t in
