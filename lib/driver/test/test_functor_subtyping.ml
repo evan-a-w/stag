@@ -392,7 +392,6 @@ let k : L.Inner.key = M.k
 ;;
 
 let%expect_test "parameters' modes and modalities are matched contravariantly" =
-  (* Known gap: [Bad]'s parameter's modality mismatch is not reported yet. *)
   check
     (ord
      ^ {|
@@ -411,6 +410,17 @@ end
     );
   [%expect
     {|
+    ((Functor_signature_param_mismatch (name Bad) (param X) (impl_param O)
+      (error
+       (Mode_error
+        ("Mode mismatch" (var m165) (axis access) (lower Read_only)
+         (upper Writable)
+         (lower_because
+          (("the signature gives p mode read_only" t.stag:20:42-51)
+           ("p is used at the signature's mode" t.stag:25:22-38)))
+         (upper_because
+          (("the signature gives p mode writable" t.stag:25:30-38)))))))
+     @ t.stag:20:2-66)
     ((Functor_signature_param_mismatch (name Takes_bad) (param X) (impl_param O)
       (error
        (Signature_value_mismatch (name f) (got "ptr[int] -> int")

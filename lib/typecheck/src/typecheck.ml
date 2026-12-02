@@ -4074,6 +4074,15 @@ let match_value
         (fun at ->
           Ok (check_expr t scope ~at ~expr:(Source.Expr.Syntax expr) ~ty:got))
     in
+    (* A resolved path sees no seal: the modality of the one it crosses (a
+       functor's parameter's) bounds the value. *)
+    (match path, held, List.find_map seals ~f:Module_scope.sig_val with
+     | Resolved _, None, Some seen ->
+       assignable
+         ~value:(annotated seen.mode)
+         ~held:(annotated sig_val.mode)
+         ~why:(sprintf "%s is used at the signature's mode")
+     | _ -> ());
     Option.iter held ~f:(fun held ->
       assignable
         ~value:held
@@ -4534,17 +4543,26 @@ let rec match_items
                                  ~with_:"")))
                 in
                 List.iter params ~f:(fun (param, impl_param, module_, items) ->
-                  match_items
-                    ~report:
-                      (nested ~kind:(fun error ->
+                  (* Its values are stubs: errors of their modes too are the
+                     parameter's. *)
+                  let reported = Queue.create () in
+                  let (), errors =
+                    Program_env.isolated program ~f:(fun () ->
+                      match_items
+                        ~report:(fun _ error -> Queue.enqueue reported error)
+                        t
+                        program
+                        ~viewpoint
+                        ~path:None
+                        module_
+                        ~items)
+                  in
+                  List.iter
+                    (Queue.to_list reported @ errors)
+                    ~f:
+                      (nested program ~kind:(fun error ->
                          Functor_signature_param_mismatch
-                           { name = module_name.txt; param; impl_param; error }))
-                    t
-                    program
-                    ~viewpoint
-                    ~path:None
-                    module_
-                    ~items);
+                           { name = module_name.txt; param; impl_param; error })));
                 (* Its body may not check against parameters it doesn't accept. *)
                 if not !failed
                 then
