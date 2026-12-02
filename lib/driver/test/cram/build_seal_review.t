@@ -35,3 +35,46 @@ without it. Checked against the interface (build) and as the whole program
   main: checked without lib/m.stag
   $ stag-build exec main
   3
+
+Inside the module a signature seals, an alias the signature describes is its
+target, as in OCaml: `J.b` is `I.b` there. Outside, `J.b` is the signature's
+own variant.
+
+  $ cat > lib/v.stag <<'X'
+  > module I = struct
+  >   type b = Box of int | Empty
+  >   let get (x : b) : int = match x with Box n -> n | Empty -> 0
+  > end
+  > module J = I
+  > let use = I.get (J.Box 3)
+  > X
+  $ cat > lib/v.stagi <<'X'
+  > module I : sig type b = Box of int | Empty val get : b -> int end
+  > module J : sig type b = Box of int | Empty end
+  > val use : int
+  > X
+  $ cat > bin/main.stag <<'X'
+  > let main = print_int Lib.V.use
+  > X
+  $ stag-build build -explain
+  lib: checked
+  main: checked without lib/m.stag, lib/v.stag
+  $ stag-build exec main
+  3
+  $ cat > bin/main.stag <<'X'
+  > let main = print_int (Lib.V.I.get (Lib.V.J.Box 3))
+  > X
+  $ stag-build build -explain
+  lib: checked
+  main: checked as the whole program
+  File "bin/main.stag", line 1, characters 34-49:
+  1 | let main = print_int (Lib.V.I.get (Lib.V.J.Box 3))
+                                        ^^^^^^^^^^^^^^^
+  Error: This expression has type Lib.V.J.b but an expression was expected of type Lib.V.I.b
+  [1]
+  $ stag-build exec main
+  File "bin/main.stag", line 1, characters 34-49:
+  1 | let main = print_int (Lib.V.I.get (Lib.V.J.Box 3))
+                                        ^^^^^^^^^^^^^^^
+  Error: This expression has type Lib.V.J.b but an expression was expected of type Lib.V.I.b
+  [1]

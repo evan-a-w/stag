@@ -947,6 +947,22 @@ let innermost_describer (module_ : module_) =
   go module_.enclosing
 ;;
 
+(* Whether [module_], an unsealed alias, is its target from [viewpoint]: inside
+   the seal its view gets its declarations from, as the implementation the
+   signature describes, it is a plain alias (as in OCaml); a view only outside. *)
+let seen_as_target (module_ : module_) ~(viewpoint : t) =
+  match module_.alias, module_.seal with
+  | Some _, None ->
+    (match innermost_describer module_ with
+     | Some sealed ->
+       List.is_prefix
+         viewpoint.module_.path
+         ~prefix:sealed.path
+         ~equal:String.equal
+     | None -> true)
+  | Some _, Some _ | None, _ -> false
+;;
+
 (* Of an unsealed alias: the items of the signature modules describing it, which
    make it a view of its target, as a sealed alias is. *)
 let implied_items (module_ : module_) =
@@ -1280,7 +1296,7 @@ let rec open_module
     match module_.alias with
     | None -> Ok module_
     | Some alias ->
-      (match is_view module_ with
+      (match is_view module_ && not (seen_as_target module_ ~viewpoint) with
        | true ->
          populate_view module_ alias;
          crossed.through <- crossed.through @ (module_ :: alias.through);
@@ -1388,7 +1404,8 @@ and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
      | None -> unbound ()
      | Some module_ ->
        (match module_.alias with
-        | Some alias when is_view module_ ->
+        | Some alias
+          when is_view module_ && not (seen_as_target module_ ~viewpoint) ->
           populate_view module_ alias;
           Ok module_
         | Some alias -> alias_target module_ alias
@@ -2670,17 +2687,7 @@ let rec scopes_out t =
 ;;
 
 let checked_as_target t name ~viewpoint =
-  let module_ = Hashtbl.find_exn t.module_.modules name in
-  match module_.alias, module_.seal with
-  | Some _, None ->
-    (match innermost_describer module_ with
-     | Some sealed ->
-       List.is_prefix
-         viewpoint.module_.path
-         ~prefix:sealed.path
-         ~equal:String.equal
-     | None -> true)
-  | Some _, Some _ | None, _ -> false
+  seen_as_target (Hashtbl.find_exn t.module_.modules name) ~viewpoint
 ;;
 
 let printable_items t items =

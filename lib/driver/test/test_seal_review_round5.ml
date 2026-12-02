@@ -342,3 +342,47 @@ let call (a : int) = M.add a 2
     val call : int @ _ -> int @ _
     |}]
 ;;
+
+let%expect_test "inside the seal, a described alias's types are its target's" =
+  show
+    {|
+module M : sig
+  module I : sig type b = Box of int | Empty val get : b -> int end
+  module J : sig type b = Box of int | Empty end
+  val use : int
+end = struct
+  module I = struct
+    type b = Box of int | Empty
+    let get (x : b) : int = match x with Box n -> n | Empty -> 0
+  end
+  module J = I
+  let use = I.get (J.Box 3)
+  let back (x : I.b) : J.b = x
+end
+let outside_differs = M.I.get (M.J.Box 3)
+|};
+  [%expect
+    {| This expression has type M.J.b but an expression was expected of type M.I.b |}];
+  (* Within a nested module of the seal too, but not past an inner seal. *)
+  show
+    {|
+module M : sig
+  module I : sig type b = Box of int end
+  module J : sig type b = Box of int end
+end = struct
+  module I = struct type b = Box of int end
+  module J = I
+  module K = struct let k (x : I.b) : J.b = x end
+end
+module N : sig
+  module I : sig type b = Box of int end
+  module J : sig type b = Box of int end
+end = struct
+  module I = struct type b = Box of int end
+  module J : sig type b = Box of int end = I
+  let k (x : I.b) : J.b = x
+end
+|};
+  [%expect
+    {| This expression has type N.I.b but an expression was expected of type N.J.b |}]
+;;
