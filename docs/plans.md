@@ -607,6 +607,17 @@ Left, by expected payoff:
 - `Mode_model.reduce` (below) does not show in these programs: printing
   signatures is under 1%.
 
+Longer term, replace in-process prelude sharing (and its planned on-disk
+stage 2) with real separate compilation: each module (stdlib modules and
+user libraries alike) is checked once into a serialized artefact holding its
+checked interface (types, mode signatures, declarations) and, for native
+builds, its compiled object, like OCaml's `.cmi`/`.cmx`/`.o`. Dependents load
+artefacts instead of rechecking sources, and the build tool caches and
+rebuilds them by content hash. It builds on modules step 1b's separate
+checking against `.stagi` stubs; the hard parts are serializing mode-graph
+state and compile-time evaluation results, and keeping splices that run a
+dependency's code working.
+
 Known hotspot:
 
 - Printing modes reduces the candidate constraints in `Mode_model.reduce`:
