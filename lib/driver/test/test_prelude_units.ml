@@ -217,6 +217,15 @@ let%expect_test "an exception whose arguments don't check" =
     |}]
 ;;
 
+let%expect_test "only the prelude's toplevels print without their stamps" =
+  let stamps = Stamp_counter.create () in
+  let local = Typed.Ident.fresh stamps "prelude.Core.Bad.succ" in
+  let toplevel = Typed.Ident.fresh stamps "prelude.Core.Bad.succ" in
+  Typed.Ident.mark_prelude_toplevel toplevel;
+  print_s [%sexp (local : Typed.Ident.t), (toplevel : Typed.Ident.t)];
+  [%expect {| (prelude.Core.Bad.succ/0 prelude.Core.Bad.succ) |}]
+;;
+
 let raises f =
   match f () with
   | (_ : string) -> print_endline "did not raise"

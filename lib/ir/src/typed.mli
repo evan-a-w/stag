@@ -17,8 +17,12 @@ module Ident : sig
     ; stamp : int
     }
 
-  (** As [name/stamp], or [name] for the prelude's toplevels. *)
+  (** As [name/stamp], or [name] for those marked by [mark_prelude_toplevel]. *)
   val sexp_of_t : t -> Sexp.t
+
+  (** Marks a toplevel of the prelude, whose name is unique among those of a
+      check. *)
+  val mark_prelude_toplevel : t -> unit
 
   include Comparable.S_plain with type t := t
   include Hashable.S_plain with type t := t

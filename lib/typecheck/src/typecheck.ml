@@ -3514,6 +3514,7 @@ let declare
     let toplevel =
       lazy
         (let ident = Program_env.fresh_ident program name in
+         if in_prelude then Typed.Ident.mark_prelude_toplevel ident;
          (match kind with
           | Mut -> Hash_set.add program.mutable_idents ident
           | Value | Function _ | External _ -> ());

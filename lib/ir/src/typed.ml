@@ -73,10 +73,24 @@ module Ident = struct
   let hash_fold_t state t = Int.hash_fold_t state t.stamp
   let hash t = Int.hash t.stamp
 
-  (* The prelude's toplevels are unique by name, and their stamps depend on how
-     the prelude is split into units. *)
+  (* Weak, so that those of checks dropped are freed. *)
+  module Prelude_toplevels = Stdlib.Weak.Make (struct
+      type nonrec t = t
+
+      let equal a b = compare a b = 0
+      let hash = hash
+    end)
+
+  let prelude_toplevels = Prelude_toplevels.create 1024
+
+  (* Each copy, as that equal to it may be freed first. *)
+  let mark_prelude_toplevel t = Prelude_toplevels.add prelude_toplevels t
+
+  (* The prelude's toplevels are unique by name within a check, and their stamps
+     depend on how the prelude is split into units. *)
   let sexp_of_t t =
     if Option.is_some (Stag_types.Prelude_path.relative t.name)
+       && Prelude_toplevels.mem prelude_toplevels t
     then Sexp.Atom t.name
     else Sexp.Atom [%string "%{t.name}/%{t.stamp#Int}"]
   ;;
