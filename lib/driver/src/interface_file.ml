@@ -73,7 +73,7 @@ let blocks items interface ~written =
         | items -> block, Ok items))
 ;;
 
-let correction implementation (file : Source_file.t) =
+let correction ~crosses implementation (file : Source_file.t) =
   let module_items module_name =
     List.find_map implementation ~f:(function
       | Signature.Item.Module { name; implementation = None; items }
@@ -121,6 +121,7 @@ let correction implementation (file : Source_file.t) =
                  ~name:module_name
                  ~only:(List.mem items ~equal:phys_equal)
                  ~abbreviation
+                 ~crosses
              in
              let text =
                Interface.print_generated
@@ -169,12 +170,50 @@ let correction implementation (file : Source_file.t) =
        correction, errors)
 ;;
 
+(* The canonical names of the types [signature] declares abstract. *)
+let abstract_types signature =
+  let rec items ~path =
+    List.concat_map ~f:(function
+      | Signature.Item.Type { name; kind = Abstract; _ } ->
+        [ String.concat ~sep:"." (path @ [ name ]) ]
+      | Module { name; implementation = None; items = inner } ->
+        items ~path:(path @ [ name ]) inner
+      | Value _
+      | Type _
+      | Exception _
+      | Module _
+      | Module_alias _
+      | Module_type _ -> [])
+  in
+  String.Set.of_list (items ~path:[] signature)
+;;
+
+(* Whether [ty] crosses every mode axis as the interface sees it: not if it
+   reaches a type the interface leaves abstract, whose layout it hides. *)
+let crosses_in_interface (checked : Typecheck.Checked.t) =
+  let abstract = abstract_types checked.signature in
+  let rec reveals (ty : Type.ty) =
+    match Type.canonical_ty ty with
+    | TVar _ -> true
+    | TCon (name, args) ->
+      (not (Set.mem abstract name))
+      && List.for_all args ~f:(function
+        | ATy ty -> reveals ty
+        | ARow _ | AMode _ -> true)
+    | TArrow (arg, res, _) -> reveals arg && reveals res
+    | TTuple tys -> List.for_all tys ~f:reveals
+    | TCode _ | TRecord _ | TVariant _ -> false
+  in
+  fun ty -> reveals ty && checked.crosses ty
+;;
+
 let corrections ~files (checked : Typecheck.Checked.t) =
+  let crosses = crosses_in_interface checked in
   let results =
     List.filter_map files ~f:(fun (file : Source_file.t) ->
       Option.some_if
         (Source_file.is_interface file.path)
-        (correction checked.implementations file))
+        (correction ~crosses checked.implementations file))
   in
   List.filter_map results ~f:fst, List.concat_map results ~f:snd
 ;;

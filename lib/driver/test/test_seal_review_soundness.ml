@@ -10,7 +10,7 @@ let%expect_test "a weakly polymorphic value doesn't match a polymorphic val" =
   show
     {|
 module M : sig
-  val id : 'a -> 'a
+  val id : 'a -> 'a @@ nonportable
 end = struct
   let id =
     let mut c = Nil in
@@ -27,7 +27,7 @@ let%expect_test "a let mut's weak type doesn't match a polymorphic val" =
   show
     {|
 module M : sig
-  val r : list['a]
+  val r : list['a] @@ portable
   val set_any : 'a -> unit
 end = struct
   let mut r = Nil
@@ -42,7 +42,7 @@ end
   show
     {|
 module M : sig
-  val r : list[int]
+  val r : list[int] @@ portable
   val set : int -> unit
 end = struct
   let mut r = Nil

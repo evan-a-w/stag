@@ -385,13 +385,17 @@ module Printer : sig
       declarations and annotations read an unwritten mode back. [declaration]
       prints the body of a type's declaration, whose mode variables are its
       parameters. A type that is the expansion of an alias satisfying
-      [abbreviations] (none by default) is printed as the alias. *)
+      [abbreviations] (none by default) is printed as the alias. With [modes], a
+      function type's side of a type satisfying [crosses] (none by default),
+      which crosses every mode axis, is written without its mode when it is an
+      unconstrained variable: it reads back as general. *)
   val create
     :  ?type_name:(string -> string)
     -> ?modes:bool
     -> ?name_mode_args:bool
     -> ?declaration:bool
     -> ?abbreviations:(string -> bool)
+    -> ?crosses:(ty -> bool)
     -> unit
     -> t
 

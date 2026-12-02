@@ -142,7 +142,7 @@ module N : sig val get : int -> int end = M
 |};
   [%expect
     {|
-    ((Signature_value_mismatch (name get) (got "M.t -> int")
+    ((Signature_value_mismatch (name get) (got "'a -> 'a")
       (expected "int -> int") (defined_at t.stag:5:2-20))
      @ t.stag:11:15-35)
     |}];

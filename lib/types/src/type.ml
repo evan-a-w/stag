@@ -1243,6 +1243,9 @@ module Printer = struct
         (* Whether this prints a declaration, whose mode variables are its
            parameters. *)
     ; abbreviations : string -> bool
+    ; crosses : ty -> bool
+        (* Whether a type crosses every mode axis: a side of it written without
+           a mode reads back as general as a fresh variable. *)
     ; abbreviating : Int.Hash_set.t
     (* The abbreviations being printed, by id: reached again, they are printed
        as their expansion. *)
@@ -1254,10 +1257,12 @@ module Printer = struct
     ?(name_mode_args = false)
     ?(declaration = false)
     ?(abbreviations = fun _ -> false)
+    ?(crosses = fun _ -> false)
     ()
     =
     { type_name
     ; abbreviations
+    ; crosses
     ; abbreviating = Int.Hash_set.create ()
     ; names = Int.Table.create ()
     ; next_index = 0
@@ -1515,7 +1520,7 @@ module Printer = struct
       sprintf "'m%d" (Hashtbl.length t.mode_names))
   ;;
 
-  let mode_side t side ~position =
+  let mode_side t side ~ty ~position =
     match effective t side with
     | Fixed const ->
       (match const_atoms const ~default:(Some Arrow_modes.default_const) with
@@ -1538,6 +1543,7 @@ module Printer = struct
          " @ _"
        | Some modes, None ->
          (match Mode_printing.side modes var with
+          | `Name "_" when t.crosses ty -> ""
           | `Name name -> " @ " ^ name
           | `Atoms _ -> assert false))
     | Var_at { var; locality } ->
@@ -1710,7 +1716,8 @@ module Printer = struct
          |> String.concat ~sep:", ")
     | TArrow (ty1, ty2, modes) ->
       let ty1 =
-        ty_to_string t ~prec:1 ty1 ^ mode_side t modes.arg ~position:`Arg
+        ty_to_string t ~prec:1 ty1
+        ^ mode_side t modes.arg ~ty:ty1 ~position:`Arg
       in
       let curried =
         match canonical_ty ty2 with
@@ -1723,6 +1730,7 @@ module Printer = struct
         | _ -> Global
       in
       let global = curried_global t ~curried modes.res in
+      let res_ty = ty2 in
       let ty2 =
         ty_to_string
           t
@@ -1731,7 +1739,7 @@ module Printer = struct
           ty2
       in
       let res =
-        match mode_side t modes.res ~position:`Res, global with
+        match mode_side t modes.res ~ty:res_ty ~position:`Res, global with
         | side, false -> side
         | "", true -> " @ global"
         | side, true when String.is_prefix side ~prefix:" @ '" -> side

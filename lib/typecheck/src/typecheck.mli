@@ -46,6 +46,9 @@ module Checked : sig
     ; warnings : Typecheck_error.t list
     (** Each once, by location. Those [create]'s [warnings] make errors are
         among [Failed.errors] instead. *)
+    ; crosses : Type.ty -> bool
+    (** Whether values of a type of the program cross every mode axis (hold no
+        pointers), for [Signature.interface_to_string_hum]. *)
     }
 end
 

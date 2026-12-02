@@ -102,9 +102,15 @@ val to_string_hum : ?of_prelude:bool -> ?modes:bool -> t -> string
 
 (** The items of the root module [name] of [t], as [to_string_hum] prints them
     within it: the interface of a file. [None] if [t] has no module [name].
-    Modes are printed in full, values' modes as [@@] modalities, so the text
-    reads back as a signature of exactly these items. *)
-val interface_to_string_hum : t -> name:string -> string option
+    Modes are printed in full, values' modes as [@@] modalities other than the
+    default, so the text reads back as a signature of exactly these items:
+    unconstrained modes of function types' sides of types satisfying [crosses]
+    (crossing every mode axis) are left out. *)
+val interface_to_string_hum
+  :  ?crosses:(Type.ty -> bool)
+  -> t
+  -> name:string
+  -> string option
 
 (** The lines of [interface_to_string_hum], of the items satisfying [only].
     Types are named by the aliases they were written as, if [t] declares them
@@ -113,6 +119,7 @@ val interface_to_string_hum : t -> name:string -> string option
 val interface_lines
   :  ?only:(Item.t -> bool)
   -> ?abbreviation:(string -> bool)
+  -> ?crosses:(Type.ty -> bool)
   -> t
   -> name:string
   -> string list option

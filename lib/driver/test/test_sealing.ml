@@ -141,7 +141,7 @@ let%expect_test "abstraction: aliases of abstract types" =
 module M : sig
   type t
   type v = list[t]
-  val x : v
+  val x : v @@ portable
 end = struct
   type t = int
   type v = list[t]
@@ -443,7 +443,7 @@ let%expect_test "outside uses take modes from the signature" =
     {|
 module M : sig
   val k : string @@ const
-  val s : string
+  val s : string @@ nonportable
   val f : string -> string @@ portable
 end = struct
   let k = "k"
@@ -468,7 +468,7 @@ let set_ok u = N.w <- "ok"
     ((Mode_error
       ("Mode mismatch" (var m81) (axis stage) (lower Nonportable) (upper Const)
        (lower_because
-        (("the signature gives M.s mode nonportable" t.stag:4:10-16)
+        (("the signature gives M.s mode nonportable" t.stag:4:20-31)
          ("M.s is used" t.stag:12:16-19)))
        (upper_because
         (("it is annotated const" t.stag:12:8-13)
@@ -657,7 +657,7 @@ module type S = sig
   type t
   type box['a]
   val x : t
-  val box : box[int]
+  val box : box[int] @@ portable
 end
 module M : S with type t = int with type box['a] = list['a] = struct
   type t = int
@@ -674,7 +674,7 @@ let z : list[int] = M.box
       type t
       type box['a]
       val x : t
-      val box : box[int]
+      val box : box[int] @@ portable
     end
     module M : sig
       type t = int

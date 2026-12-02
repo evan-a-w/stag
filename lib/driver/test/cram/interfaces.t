@@ -119,13 +119,13 @@ it as the .stagi then matches.
   type box['a] = { contents : 'a; size : int }
   exception Bad of string
   val mut count : int @@ static
-  val area : shape @ _ -> int @ _ @@ const
-  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 @@ const with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and gc <= 'm7 and gc <= 'm3
-  val borrow : 'a @ 'm0 -> 'a @ 'm1 @@ const with local <= 'm0 and 'm0 <= 'm1
-  val code : <int>{..'a} @@ const
+  val area : shape -> int
+  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and gc <= 'm7 and gc <= 'm3
+  val borrow : 'a @ 'm0 -> 'a @ 'm1 with local <= 'm0 and 'm0 <= 'm1
+  val code : <int>{..'a}
   module Inner : sig
     type t = shape
-    val unit_circle : t @@ const
+    val unit_circle : t
   end
   module Same = Inner
   module type S = sig
@@ -168,8 +168,8 @@ are not reported.
    [%%generated
   -  val to_int : t -> int
   -  val removed : int
-  +  val to_int : t @ _ -> int @ _ @@ const
-  +  val of_int : int @ _ -> t @ _ @@ const
+  +  val to_int : t @ _ -> int
+  +  val of_int : int -> t @ _
    ]
   File "gen.stagi", lines 4-7, characters 0-1:
   4 | [%%generated
@@ -198,9 +198,9 @@ diff against it (so dune promote accepts it).
   val handwritten : int -> int
   
   [%%generated
-    val to_int : t @ _ -> int @ _ @@ const
-    val of_int : int @ _ -> t @ _ @@ const
-    val zero : t @@ const
+    val to_int : t @ _ -> int
+    val of_int : int -> t @ _
+    val zero : t
   ]
 
 A named block, [%%generated M], holds the items named M.
@@ -218,7 +218,7 @@ A named block, [%%generated M], holds the items named M.
   $ stag print-interface -corrected named.stag
   [%%generated M
     module M : sig
-      val x : int @@ const
+      val x : int
     end
   ]
   val y : int
@@ -276,12 +276,12 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
   -[%%generated]
   +[%%generated
   +  module Helpers : sig
-  +    val double : int @ _ -> int @ _ @@ const
+  +    val double : int -> int
   +  end
   +  module Ops : sig
   +    type t = int
-  +    val of_int : int @ _ -> t @ _ @@ const
-  +    val quadruple : t @ _ -> int @ _ @@ const
+  +    val of_int : int -> t
+  +    val quadruple : t -> int
   +  end
   +]
   File "math/math.stagi", line 1, characters 0-13:
@@ -294,12 +294,12 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
   $ cat math/math.stagi
   [%%generated
     module Helpers : sig
-      val double : int @ _ -> int @ _ @@ const
+      val double : int -> int
     end
     module Ops : sig
       type t = int
-      val of_int : int @ _ -> t @ _ @@ const
-      val quadruple : t @ _ -> int @ _ @@ const
+      val of_int : int -> t
+      val quadruple : t -> int
     end
   ]
   $ stag-build build

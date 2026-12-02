@@ -378,6 +378,7 @@ let print_interface_command =
          let checked = Driver.checked driver in
          match
            Signature.interface_to_string_hum
+             ~crosses:checked.crosses
              (checked.implementations @ checked.signature)
              ~name:module_name
          with

@@ -278,16 +278,27 @@ module Scope = struct
 end
 
 (* A value's mode as a signature's [val] reads it: [@@] and the atoms other than
-   [nonportable gc] ([static] with [const]). *)
+   the default, [const static] for a [val], [nonportable gc] for a [val mut]
+   ([static] with [const], else [gc]). *)
 let value_modality
+  ~mut_
   ~(stage : Stag_mode.Stage.t)
   ~(provenance : Stag_mode.Provenance.t)
   =
-  let stage_atom, default_provenance =
+  let default_stage : Stag_mode.Stage.t = if mut_ then Nonportable else Const in
+  let stage_atom =
+    if Stag_mode.Stage.equal stage default_stage
+    then []
+    else (
+      match stage with
+      | Const -> [ "const" ]
+      | Portable -> [ "portable" ]
+      | Nonportable -> [ "nonportable" ])
+  in
+  let default_provenance : Stag_mode.Provenance.t =
     match stage with
-    | Const -> [ "const" ], Stag_mode.Provenance.Static
-    | Portable -> [ "portable" ], Gc
-    | Nonportable -> [], Gc
+    | Const -> Static
+    | Portable | Nonportable -> Gc
   in
   let provenance_atom =
     if Stag_mode.Provenance.equal provenance default_provenance
@@ -303,7 +314,13 @@ let value_modality
   | atoms -> " @@ " ^ String.concat ~sep:" " atoms
 ;;
 
-let rec lines ~of_prelude ~modes ?(interface = false) ~abbreviations enclosing
+let rec lines
+  ~of_prelude
+  ~modes
+  ?(interface = false)
+  ?crosses
+  ~abbreviations
+  enclosing
   : Item.t -> _
   =
   let scope = List.hd_exn enclosing in
@@ -314,6 +331,7 @@ let rec lines ~of_prelude ~modes ?(interface = false) ~abbreviations enclosing
         ~modes
         ~declaration
         ~abbreviations
+        ?crosses
         ()
     in
     let line = f printer in
@@ -328,7 +346,7 @@ let rec lines ~of_prelude ~modes ?(interface = false) ~abbreviations enclosing
         (if mut_ then "mut " else "")
         name
         ty
-        (value_modality ~stage ~provenance))
+        (value_modality ~mut_ ~stage ~provenance))
   | Value { name; mut_; scheme; stage = _; provenance } ->
     line (fun printer ->
       let external_ =
@@ -368,7 +386,14 @@ let rec lines ~of_prelude ~modes ?(interface = false) ~abbreviations enclosing
     (sprintf "module %s : sig" name
      :: List.concat_map items ~f:(fun item ->
        List.map
-         (lines ~of_prelude ~modes ~interface ~abbreviations enclosing item)
+         (lines
+            ~of_prelude
+            ~modes
+            ~interface
+            ?crosses
+            ~abbreviations
+            enclosing
+            item)
          ~f:(fun line -> "  " ^ line)))
     @ [ "end" ]
 ;;
@@ -418,6 +443,7 @@ let declared_name : Item.t -> Item_namespace.Name.t = function
 let interface_lines
   ?(only = Fn.const true)
   ?(abbreviation = Fn.const true)
+  ?crosses
   t
   ~name
   =
@@ -433,14 +459,15 @@ let interface_lines
                    ~of_prelude:false
                    ~modes:true
                    ~interface:true
+                   ?crosses
                    ~abbreviations:(fun type_name ->
                      declares_type t type_name && abbreviation type_name)
                    enclosing))
     | _ -> None)
 ;;
 
-let interface_to_string_hum t ~name =
-  interface_lines t ~name
+let interface_to_string_hum ?crosses t ~name =
+  interface_lines ?crosses t ~name
   |> Option.map ~f:(fun lines ->
     List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

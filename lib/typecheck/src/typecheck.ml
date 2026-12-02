@@ -2871,6 +2871,7 @@ module Checked = struct
     ; expansions : Expansion.t list
     ; references : (Loc.t * Name_reference.t) list option
     ; warnings : Typecheck_error.t list
+    ; crosses : Type.ty -> bool
     }
 end
 
@@ -3682,7 +3683,11 @@ let match_value
           ~value:(annotated sig_val.mode)
           ~held
           ~why:(sprintf "the signature lets %s be assigned values of its mode")));
-  let got_string = Type.to_string_hum got in
+  let got_string =
+    match toplevel.state with
+    | Done { entry; _ } -> Type.to_string_hum entry.scheme
+    | In_progress _ | Unchecked -> Type.to_string_hum got
+  in
   let got_moded =
     match toplevel.state with
     | Done { entry; _ } -> with_modes entry.scheme
@@ -3723,19 +3728,19 @@ let match_value
           (Hash_set.is_empty (Scheme.reachable_ids ~rank:(-1) [ entry.scheme ]))
       | In_progress _ | Unchecked -> false
     in
-    let general =
+    let types_general =
       Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
       && still_general (List.map vars ~f:(fun var -> Type.TVar var))
-      && (not (weak_left ()))
-      && String.equal expected_moded (with_modes expected)
+      && not (weak_left ())
     in
-    if not general
+    if not (types_general && String.equal expected_moded (with_modes expected))
     then (
-      let expected_string = expected_printed ~print:Type.to_string_hum in
+      (* Only the modes differing, the implementation's are shown in full, with
+         its [with] constraints, to be copied into the signature. *)
       let got, expected =
-        if String.equal got_string expected_string
+        if types_general
         then got_moded, expected_printed ~print:with_modes
-        else got_string, expected_string
+        else got_string, expected_printed ~print:Type.to_string_hum
       in
       Program_env.report
         program
@@ -4687,6 +4692,11 @@ let check_module t (program_env : Program_env.t) module_
     ; expansions = expansions module_
     ; references = Type_env.references program_env.type_env
     ; warnings = sorted_errors (Program_env.warnings program_env) ~root:module_
+    ; crosses =
+        (fun ty ->
+          match Type_env.layout_of program_env.type_env ty with
+          | Pointer_free -> true
+          | Has_pointers | Depends _ -> false)
     }
   in
   match errors with

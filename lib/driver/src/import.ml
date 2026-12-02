@@ -6,6 +6,7 @@ module Scc = Stag_common.Scc
 module Stamp_counter = Stag_common.Stamp_counter
 module Text_diff = Stag_common.Text_diff
 module Signature = Stag_types.Signature
+module Type = Stag_types.Type
 module Parser = Stag_syntax.Parser
 module Printer = Stag_syntax.Printer
 module Formatter = Stag_syntax.Formatter
