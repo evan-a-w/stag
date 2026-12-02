@@ -62,11 +62,8 @@ let%expect_test "a meet in a value's modality is rejected" =
     {|
 module M : sig val x : int @@ meet('a, 'b) end = struct let x = 1 end
 |};
-  [%expect {|
-    module M : sig
-      val x : int
-    end
-    |}]
+  [%expect
+    {| This mode is invalid: a signature item's modality can't be a variable |}]
 ;;
 
 let%expect_test "submoding: an implementation may take more and give less" =
@@ -124,4 +121,47 @@ end
     The value l has type string -> string, which is not as general as the type string @ local -> string of the signature
     The value r has type ptr[int] @ local -> ptr[int] @ local, which is not as general as the type ptr[int] -> ptr[int] of the signature
     |}]
+;;
+
+let%expect_test "read_only values through a seal" =
+  show
+    {|
+let view (p : ptr[int]) : ptr[int] @ read_only = p
+module R : sig
+  val ro : ptr[int] @@ read_only
+  val mut held : ptr[int] @@ read_only
+end = struct
+  let ro = view (Ptr.make 1)
+  let mut held = view (Ptr.make 2)
+end
+let read (u : unit) = R.ro.*
+let set (u : unit) = R.held <- view (Ptr.make 3)
+|};
+  [%expect
+    {|
+    val view : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and read_only <= 'm1
+    module R : sig
+      val ro : ptr[int]
+      val mut held : ptr[int]
+    end
+    val read : unit @ _ -> int @ _
+    val set : unit @ _ -> unit @ _
+    |}];
+  show
+    {|
+let view (p : ptr[int]) : ptr[int] @ read_only = p
+module R : sig val ro : ptr[int] end = struct let ro = view (Ptr.make 1) end
+|};
+  [%expect
+    {| This is read_only, because it is annotated read_only (at t.stag:2:37-46), then the function returns it (at t.stag:3:55-72), then R.ro is used (at t.stag:3:15-32), but must be at most writable, because the signature gives ro mode writable (the value's mode needs `@@ read_only`) (at t.stag:3:24-32) |}];
+  show
+    {|
+let view (p : ptr[int]) : ptr[int] @ read_only = p
+module R : sig val ro : ptr[int] @@ read_only end = struct
+  let ro = view (Ptr.make 1)
+end
+let write (u : unit) = R.ro.* <- 2
+|};
+  [%expect
+    {| This is read_only, because the signature gives R.ro mode read_only (at t.stag:3:36-45), then R.ro is used (at t.stag:6:23-27), then it is read from a pointer's cell, which may hold it (at t.stag:6:23-29), then it is dereferenced (at t.stag:6:23-29), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:23-29) |}]
 ;;

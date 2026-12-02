@@ -61,3 +61,10 @@ let provenance t : Mode.Provenance.t =
     | External -> Some Mode.Provenance.External
     | _ -> None)
 ;;
+
+let access t : Mode.Access.t =
+  atom t ~f:(function
+    | Writable -> Some Mode.Access.Writable
+    | Read_only -> Some Mode.Access.Read_only
+    | _ -> None)
+;;

@@ -300,9 +300,9 @@ end
           (scheme
            (TArrow (TVar (Generic 4))
             (TVar (Link (TCon box ((ATy (TVar (Link (TVar (Generic 4)))))))))))
-          (stage Const) (provenance Static)))
+          (stage Const) (provenance Static) (access Writable)))
         (Value
          ((name n) (scheme (TVar (Link (TCon int ())))) (stage Const)
-          (provenance Static)))))))
+          (provenance Static) (access Writable)))))))
     |}]
 ;;

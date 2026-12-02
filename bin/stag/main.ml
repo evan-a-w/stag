@@ -390,13 +390,7 @@ let print_interface_command =
        else (
          let driver = check config files in
          let checked = Driver.checked driver in
-         match
-           Signature.interface_to_string_hum
-             ~crosses:checked.crosses
-             ~crosses_access:checked.crosses_access
-             (checked.implementations @ checked.signature)
-             ~name:module_name
-         with
+         match Interface_file.print checked ~name:module_name with
          | Some interface -> print_string interface
          | None ->
            write_stderr

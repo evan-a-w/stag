@@ -226,3 +226,11 @@ let stale_diagnostic loc =
     "This [%%generated] block is out of date: its correction is written to the \
      .corrected file"
 ;;
+
+let print (checked : Typecheck.Checked.t) ~name =
+  Signature.interface_to_string_hum
+    ~crosses:(in_interface checked checked.crosses)
+    ~crosses_access:(in_interface checked checked.crosses_access)
+    (checked.implementations @ checked.signature)
+    ~name
+;;

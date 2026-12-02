@@ -3493,8 +3493,12 @@ let check_signature
     List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
       match item.txt with
       | Val
-          { ty = { txt = Modality (_, { txt = Var _ | Var_at _; loc }); _ }; _ }
-        ->
+          { ty =
+              { txt = Modality (_, { txt = Var _ | Var_at _ | Meet_vars _; loc })
+              ; _
+              }
+          ; _
+          } ->
         Program_env.report
           program
           (Typecheck_error.create
@@ -3730,6 +3734,19 @@ let still_general tys =
   && not
        (List.contains_dup tys ~compare:(fun a b ->
           if Type.same_ty a b then 0 else 1))
+;;
+
+(* A toplevel's least stage, and the least provenance and access of what its
+   uses see: of a [let mut], what it holds. *)
+let value_mode ~(mode : Binding.t) ~(held : Binding.t option) =
+  let seen =
+    Mode.Var.lower
+      (Option.value_map
+         held
+         ~default:(mode :> Mode.Var.t)
+         ~f:(fun held -> (held :> Mode.Var.t)))
+  in
+  (Mode.Var.lower (mode :> Mode.Var.t)).stage, seen.provenance, seen.access
 ;;
 
 let with_modes ty =
@@ -3971,20 +3988,8 @@ let match_value
   let suggestion =
     match toplevel.state with
     | Done { entry = { mode; held; _ }; _ } ->
-      let lower (var : Mode.Var.t) = Mode.Var.lower var in
-      let provenance =
-        (lower
-           (Option.value_map
-              held
-              ~default:(mode :> Mode.Var.t)
-              ~f:(fun held -> (held :> Mode.Var.t))))
-          .provenance
-      in
-      (match
-         Signature.value_modality
-           ~stage:(lower (mode :> Mode.Var.t)).stage
-           ~provenance
-       with
+      let stage, provenance, access = value_mode ~mode ~held in
+      (match Signature.value_modality ~stage ~provenance ~access with
        | "" -> " (the value's mode needs no modality)"
        | modality ->
          sprintf " (the value's mode needs `%s`)" (String.strip modality))
@@ -4712,6 +4717,7 @@ let rec sealed_signature
                 ; scheme
                 ; stage = Sig_val.stage sig_val
                 ; provenance = Sig_val.provenance sig_val
+                ; access = Sig_val.access sig_val
                 })
          | Error _ -> None)
       | Type sig_decl when not (declared sig_decl.name.txt) -> None
@@ -4858,6 +4864,7 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
         let toplevel = Program_env.toplevel program_env (canonical_name name) in
         (match toplevel.state with
          | Done { entry = { scheme; mode; held; _ }; _ } ->
+           let stage, provenance, access = value_mode ~mode ~held in
            Some
              (Value
                 { name
@@ -4866,14 +4873,9 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
                      | Mut -> true
                      | Value | Function _ | External _ -> false)
                 ; scheme
-                ; stage = (Mode.Var.lower (mode :> Mode.Var.t)).stage
-                ; provenance =
-                    (Mode.Var.lower
-                       (Option.value_map
-                          held
-                          ~default:(mode :> Mode.Var.t)
-                          ~f:(fun held -> (held :> Mode.Var.t))))
-                      .provenance
+                ; stage
+                ; provenance
+                ; access
                 })
          | Unchecked | In_progress _ ->
            missing "toplevel" [%sexp (toplevel : Toplevel_binding.t)])

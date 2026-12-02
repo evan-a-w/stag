@@ -31,3 +31,72 @@ Through a view:
   > X
   $ stag check v.stag 2>&1 | grep Error
   Error: The value f has type (unit -> int) @ regional -> (int -> int) @ local, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature
+
+A value's access is part of its interface: a `read_only` value prints with
+`@@ read_only` (the default being `writable`), so print-interface's output
+reads back. So does a `let mut` holding `read_only` values.
+
+  $ cat > ro.stag <<'X'
+  > let shared = Ptr.make 1
+  > let view (p : ptr[int]) : ptr[int] @ read_only = p
+  > let ro = view shared
+  > let mut held = view shared
+  > let n : int @ read_only = 1
+  > X
+  $ stag print-interface ro.stag | tee ro.stagi
+  val shared : ptr[int]
+  val view : ptr[int] @ 'm0 -> ptr[int] @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and read_only <= 'm1
+  val ro : ptr[int] @@ read_only
+  val mut held : ptr[int] @@ read_only
+  val n : int @@ const
+  $ stag check ro.stag
+  module Ro : sig
+    val shared : ptr[int]
+    val view : ptr[int] -> ptr[int] @ read_only
+    val ro : ptr[int]
+    val mut held : ptr[int]
+    val n : int
+  end
+
+Without the modality, the error says which it needs:
+
+  $ cat > ro.stagi <<'X'
+  > val ro : ptr[int]
+  > X
+  $ stag check ro.stag 2>&1 | grep Error
+  Error: This is read_only, because it is annotated read_only (at ro.stag:2:37-46), then the function returns it (at ro.stag:3:9-20), then Ro.ro is used (at ro.stagi:1:0-17), but must be at most writable, because the signature gives ro mode writable (the value's mode needs `@@ read_only`) (at ro.stagi:1:9-17)
+
+Arguments that cross access print without `@ read_only`, which matching
+accepts: an implementation may take values at a mode more general than its
+signature says. An abstract type crosses as the interface sees it.
+
+  $ cat > cross.stag <<'X'
+  > module M : sig type t val mk : int -> t end = struct
+  >   type t = int
+  >   let mk (x : int) : t = x
+  > end
+  > let g (x : int @ read_only) = 1
+  > let h (x : M.t @ read_only) = 1
+  > let k (x : int) : int @ read_only = x
+  > X
+  $ stag print-interface cross.stag | tee cross.stagi
+  module M : sig
+    type t
+    val mk : int -> t
+  end
+  val g : int -> int @@ const
+  val h : M.t @ 'm0 -> int @@ const with read_only <= 'm0
+  val k : int -> int @@ const
+  $ stag check cross.stag > /dev/null
+  $ stag print-interface cross.stag | diff cross.stagi -
+
+A meet of variables is no modality of a value:
+
+  $ cat > meet.stag <<'X'
+  > let x = 1
+  > X
+  $ cat > meet.stagi <<'X'
+  > val x : int @@ meet('a, 'b)
+  > X
+  $ stag check meet.stag 2>&1 | grep Error
+  Error: This mode is invalid: a signature item's modality can't be a variable

@@ -10,6 +10,7 @@ module Value = struct
     ; provenance : Stag_mode.Provenance.t
     (** The least provenance of what its uses see: of a [let mut], what it
         holds. *)
+    ; access : Stag_mode.Access.t (** Likewise. *)
     }
   [@@deriving sexp_of]
 end
@@ -280,6 +281,7 @@ end
 let value_modality
   ~(stage : Stag_mode.Stage.t)
   ~(provenance : Stag_mode.Provenance.t)
+  ~(access : Stag_mode.Access.t)
   =
   let stage_atom =
     match stage with
@@ -301,7 +303,12 @@ let value_modality
       | Gc -> [ "gc" ]
       | External -> [ "external" ])
   in
-  match stage_atom @ provenance_atom with
+  let access_atom =
+    match access with
+    | Writable -> []
+    | Read_only -> [ "read_only" ]
+  in
+  match stage_atom @ provenance_atom @ access_atom with
   | [] -> ""
   | atoms -> " @@ " ^ String.concat ~sep:" " atoms
 ;;
@@ -334,7 +341,7 @@ let rec lines
   in
   let line ?declaration f = [ fst (printed ?declaration f) ] in
   function
-  | Value { name; mut_; scheme; stage; provenance } when interface ->
+  | Value { name; mut_; scheme; stage; provenance; access } when interface ->
     let line, weak =
       printed (fun printer ->
         let ty = Type.Printer.ty printer scheme in
@@ -343,7 +350,10 @@ let rec lines
           (if mut_ then "mut " else "")
           name
           ty
-          (value_modality ~stage ~provenance))
+          (value_modality
+             ~stage
+             ~provenance
+             ~access:(if crosses_access scheme then Writable else access)))
     in
     (* A weak variable has no syntax: no interface gives its type. One fixed to
        a point prints as that constant, which reads back as it. *)
@@ -351,7 +361,7 @@ let rec lines
        then sprintf "(* %s: weakly polymorphic, so annotate %s *)" line name
        else line)
     ]
-  | Value { name; mut_; scheme; stage = _; provenance } ->
+  | Value { name; mut_; scheme; stage = _; provenance; access = _ } ->
     line (fun printer ->
       let external_ =
         match provenance with

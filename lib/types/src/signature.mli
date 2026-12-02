@@ -14,6 +14,7 @@ module Value : sig
     ; provenance : Stag_mode.Provenance.t
     (** The least provenance of what its uses see: of a [let mut], what it
         holds. *)
+    ; access : Stag_mode.Access.t (** Likewise. *)
     }
   [@@deriving sexp_of]
 end
@@ -135,8 +136,10 @@ val interface_lines
 val declared_name : Item.t -> Item_namespace.Name.t
 
 (** A value's mode as a signature's [val] reads it: [" @@ "] and the atoms other
-    than the default, [nonportable gc] ([static] with [const]), or [""]. *)
+    than the default, [nonportable gc writable] ([static] with [const]), or
+    [""]. *)
 val value_modality
   :  stage:Stag_mode.Stage.t
   -> provenance:Stag_mode.Provenance.t
+  -> access:Stag_mode.Access.t
   -> string

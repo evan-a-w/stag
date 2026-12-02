@@ -25,3 +25,7 @@ val corrections
 
 (** The error of a stale block at [loc]. *)
 val stale_diagnostic : Loc.t -> Diagnostic.t
+
+(** The interface of module [name] of [checked], as print-interface prints it:
+    [None] if it isn't a module of the program. *)
+val print : Typecheck.Checked.t -> name:string -> string option
