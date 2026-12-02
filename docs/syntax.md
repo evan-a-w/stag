@@ -736,14 +736,32 @@ module C : ORD = M                    (* a sealed view of M *)
   variables keep its sides polymorphic, and `with` constraints may follow it,
   after its modality: `val get : r @ 'm -> string @ 'n @@ const with 'm <= 'n`.
   The modality (atoms only) is the value's own mode from outside, `nonportable
-  gc` on the axes it doesn't name (`static` with `const`): what values computed
-  at run time have, so an unannotated `val` takes any of them (modes cross as
-  the type allows: an `int` is `portable` whatever computed it). The error for
-  a value not within the modality says the one its mode needs. The module's
-  value must be at least as
-  general, modes included: unifying it with the `val`'s type may relate the
-  `val`'s mode variables only as its constraints do; the error shows the
-  value's modes with its `with` constraints, to copy.
+  gc writable` on the axes it doesn't name (`static` with `const`): what values
+  computed at run time have, so an unannotated `val` takes any of them (modes
+  cross as the type allows: an `int` is `portable` whatever computed it). The
+  access default being `writable`, a value only readable says so:
+
+  ```ocaml
+  module R : sig
+    val ro : ptr[int] @@ read_only     (* without it: not within the modality *)
+  end = struct
+    let view (p : ptr[int]) : ptr[int] @ read_only = p
+    let ro = view (Ptr.make 1)
+  end
+  ```
+
+  The error for a value not within the modality says the one its mode needs.
+  The module's value must be at least as general, as in OCaml: its type an
+  instance of the module's, taking arguments at modes at least as general
+  (`val f : int -> int` matches `let f (x : int @ local) = x`, and `val get :
+  ptr[int] -> int` one taking a `read_only` pointer) and giving results at
+  modes no more general than its (axes a side's type crosses don't count). Its mode
+  variables are related only as the `val`'s constraints do; the error shows
+  the value's modes with its `with` constraints, to copy. A `val mut`'s type,
+  written to as well as read, must be the module's exactly.
+- A curried arrow's result written without a mode (`val f : int @ local -> int
+  -> int`) and one written with it (`(int -> int) @ local`) differ in what a
+  partial application may be, so `print-interface` keeps each as written.
 - `print-interface` leaves out the default modality (so prints `@@ const` for
   most functions, which compile-time code may then use), and the unconstrained
   mode (`@ _`) of a function type's side whose type crosses every mode axis

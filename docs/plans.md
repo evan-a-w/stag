@@ -147,7 +147,9 @@ module N : ORD with type t = int = struct ... end
   monomorphisation and codegen see the real type, so sealing costs nothing at
   run time.
 - **Matching** follows OCaml: types with constructors or fields must match
-  exactly, values match by instantiation, and mode signatures must be at
+  exactly, values match by instantiation with submoding (arguments may be
+  taken at more general modes, results given at less general ones, axes a
+  type crosses ignored; a `val mut` exactly), and mode signatures must be at
   least as permissive. The printed `with` constraints of mode signatures are
   exact (see [modes.md](modes.md)), so a printed type is a valid signature
   item.

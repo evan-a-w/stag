@@ -517,3 +517,48 @@ All done:
   modality comparison (`matches_type_decl`) and `Sig_val`.
 - Interfaces now print access constraints (`access('m0) <= access('m1)`):
   hand-written sigs need them (test_sig_modes updated).
+
+## Review round 7 (tests: `lib/driver/test/test_seal_review_round7.ml`, cram
+## `interfaces_round7.t`; rules in docs/syntax.md "Signatures and sealing")
+- `val mut`: `match_value` no longer relaxes curries (`curries_relate`, the
+  old `relate_curries`, is now only a check for read-only `val`s); a `val mut`
+  is unified exactly (`sub_value ~exact:true`), curries included.
+- Mode subsumption (item 6, done): `sub_value` relates the impl's instance
+  and the sig's type OCaml-style. Along the result spine of arrows: each
+  argument side `sig <= impl`, each result side `impl <= sig`
+  (`Arrow_modes.sub_side ~crossing`, ignoring axes the side's type crosses,
+  via `Scope.mode_crossing`; `While_pointer_free` counts as never), curries
+  left to `curries_relate`. Argument/result *types* and everything else go
+  through `Unify.sub_ty` (its own variance rules). Then `still_general`
+  checks as before that the sig's variables weren't constrained.
+- print-interface: `Signature.Value.access` (from the value's `held` for a
+  `let mut`), printed `@@ read_only` unless the type crosses access;
+  `Sig_val.access`; the "needs `@@ …`" hint uses all three axes
+  (`value_mode`). `Interface_file.print` is the one entry point, applying the
+  `in_interface` filter (bin/stag/main.ml used raw `crosses_access`).
+- Printer: a curried arrow whose result side is default and whose curry is
+  what an unannotated sig would elaborate to (`curried_default`) prints its
+  result bare. `~curried_moded:true` keeps the old form, used for the
+  `Signature_value_returns_function` suggestion, which is now the sig's own
+  type with the result's mode written (`int @ local -> (int -> int) @ local`).
+- Exception views: a transparent target is no longer a shortcut: each view
+  visible from F (not owned by F's ancestors) is compared with the target,
+  with `equivalent ~stands_for`: a view's own abstract types (sealed at it,
+  `Module_scope.abstract_in_seal`) equal anything.
+- `check_signature` rejects `@@ meet(...)`; `Type_env` `curry` reads the
+  result's locality through `Side.on_axis` (no separate `Var_at` arm); in
+  `matches_type_decl` `Var_at`/`Meet_vars` share the "not atoms" arm
+  (declarations reject both earlier); equivalent
+  `val` modality spellings compare equal in module-type matching
+  (`modalities_spelled_out`). A *field's* `@@ writable` is not its default
+  (`read_only` is the top), so it stays distinct from none.
+- `Arrow_modes.sub_curry` (locality only) exists; `sub` still equates
+  curries.
+
+### Gaps (round 7)
+- Found while testing, not fixed: `module type S = sig ... end` then
+  `module B = struct module type S = S end` makes `stag check` loop forever
+  (the inner `S` presumably resolves to itself).
+- Submoding is on modes only; types are related by `Unify.sub_ty`, so it
+  inherits its variance (no structural submoding inside, eg. a record of
+  functions).
