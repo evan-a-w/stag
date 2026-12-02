@@ -701,10 +701,17 @@ module C : ORD = M                    (* a sealed view of M *)
 - A `val`'s type is written as an annotation's (see [Modes](#modes)): mode
   variables keep its sides polymorphic, and `with` constraints may follow it,
   after its modality: `val get : r @ 'm -> string @ 'n @@ const with 'm <= 'n`.
-  The modality (atoms only) is the value's own mode from outside, `nonportable
-  gc` on the axes it doesn't name (`static` with `const`). The module's value
-  must be at least as general, modes included: unifying it with the `val`'s
-  type may relate the `val`'s mode variables only as its constraints do.
+  The modality (atoms only) is the value's own mode from outside; on the axes
+  it doesn't name, a `val` is `const static`, a `val mut` `nonportable gc`
+  (`static` with `const`), so a value allocated at run time needs `@@
+  portable` or `@@ nonportable`. The module's value must be at least as
+  general, modes included: unifying it with the `val`'s type may relate the
+  `val`'s mode variables only as its constraints do; the error shows the
+  value's modes with its `with` constraints, to copy.
+- `print-interface` leaves out the default modality, and the unconstrained
+  mode (`@ _`) of a function type's side whose type crosses every mode axis
+  (holds no pointers, as the interface sees it): read back as the default, it
+  is as general.
 - `module N = M` makes `N` another name for `M`: `N.t` is `M.t`, `N.A` is the
   constructor `M.A`, and `M`'s own seal applies through `N`. A cycle of
   aliases is an error. In a signature, `module N = M` requires the module's
