@@ -403,18 +403,21 @@ together, shipping as two PRs (functors first):
      application is a fresh instance; the argument is a hidden module `M#i`,
      and print-interface shows the instance as a plain module.
    - A functor is not a module (`module A = F`, `F.x` are errors) nor a value.
-   Known gaps of step 2:
    - A signature's functor item is matched as OCaml's (parameters
      contravariantly, result covariantly), against a hidden functor
-     `F#sigN` made of the signature's parameters and stubs of its result;
-     errors leave its name out. Not yet: a parameter's value whose
-     signature gives it a weaker modality (`@@ read_only`) than the
-     implementation's parameter needs is not reported (arrow modes are).
-   - Functors in prelude units, and `stag-build`'s cached stubs of functors
-     (a stub functor's instance's values raise, as other stubs do), are
-     untested; struct quotes can't hold functors.
-   - A functor parameter's printed signature leaves out its values'
-     modalities (eg. `@@ read_only`).
+     `F#sigN` made of the signature's parameters and stubs of its result
+     (errors leave its name out); its parameters' values' modes, as their
+     signatures give them, are matched too. Tested in prelude units and
+     through `stag-build`'s stubs (`build_functors.t`).
+   Known gaps of step 2:
+   - Prelude units: a prelude functor applied by a program to a program
+     module (or `struct ... end`) is declared to no unit, and checking it
+     raises (`Type_env: not found`); a prelude signature's functor item
+     (`module S : sig module F (X : S) : T end`) fails to check in units
+     (its hidden functor is made after the prelude is split), though it
+     checks with the prelude in one environment. Printing an instance of a
+     prelude functor shows its arguments' internal `prelude.` names.
+   - Struct quotes can't hold functors.
    - Arguments must be module paths or `struct ... end` (no `F (G (A))`
      arguments in declarations, though `F(G(A)).t` paths work).
    - Every instance's body is rechecked per application (errors muted), so
