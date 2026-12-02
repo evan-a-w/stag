@@ -101,7 +101,7 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
        (core_sexp_conv.stag "Ok (1810 fns)") (core_shadowing.stag "Ok (411 fns)")
        (core_string.stag "Ok (539 fns)") (evaluation.stag "Ok (127 fns)")
        (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (188 fns)")
-       (sealing.stag "Ok (42 fns)"))))
+       (sealing.stag "Ok (55 fns)"))))
     |}]
 ;;
 

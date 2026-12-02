@@ -455,6 +455,9 @@ All done:
 
 ### Gaps (round 5)
 - Error reasons for a sig's fixed curry say "a function type fixes it".
-- Exception views across separately compiled files: grouping is per
-  `check_declarations` (the whole program), so fine in whole-program mode; B1
-  stubs see each other only through interfaces.
+- The fixed sig curry makes the core_ir corpus lower 13 more functions for
+  `tests/sealing.stag` (sealed functions and their `_apply_N` partial
+  application wrappers, now lowered directly; verification passes).
+- `build_runtime_codegen.t`'s compiled bench can warn "Unable to take 3
+  samples in 3s" under load (JIT per sample ~1.2s): a timing flake, it passes
+  at the same commit in a fresh worktree.
