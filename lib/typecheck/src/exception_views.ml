@@ -32,7 +32,13 @@ end
 
 (* Each call assumes the pairs of declarations it is comparing equivalent,
    coinductively, for its own comparison only. *)
-let equivalent (program : Program_env.t) ~viewpoint a b =
+let equivalent
+  ?(stands_for = fun _ -> false)
+  (program : Program_env.t)
+  ~viewpoint
+  a
+  b
+  =
   let type_env = program.type_env in
   let assumed = Type_pair.Hash_set.create () in
   (* Each declaration's parameters by position, for a pair's members, which
@@ -75,6 +81,9 @@ let equivalent (program : Program_env.t) ~viewpoint a b =
     Type.same_ty a b
     ||
     match Type.canonical_ty a, Type.canonical_ty b with
+    | TCon (name_a, _), _
+      when stands_for name_a && Module_scope.abstract_in_seal viewpoint name_a
+      -> true
     | TVar ({ state = Generic; _ } as a), TVar ({ state = Generic; _ } as b) ->
       (match Hashtbl.find positions a.id, Hashtbl.find positions b.id with
        | Some a, Some b -> a = b
@@ -156,46 +165,67 @@ let check_exception
     |> List.stable_dedup ~compare:(fun a b ->
       [%compare: string list] (Module_scope.path a) (Module_scope.path b))
   in
+  let report ~viewpoint (route : Route.t) (other : Route.t) =
+    Program_env.report
+      program
+      (Typecheck_error.create
+         ~loc:(loc route)
+         (Exception_views_differ
+            { name = Route.show route exn.txt
+            ; other = Route.show other exn.txt
+            ; viewpoint =
+                (match Module_scope.path viewpoint with
+                 | [] -> "the root"
+                 | path -> String.concat ~sep:"." path)
+            ; described = route.described
+            }))
+  in
   With_return.with_return (fun { return } ->
     List.iter viewpoints ~f:(fun viewpoint ->
-      (* Who sees the module itself through no seal converts through it anyway.
-         Seen through a seal, it is as a view of the root's. *)
-      let transparent =
-        match find viewpoint target.Route.module_ with
-        | Some (constructor : Type_env.Constructor.t) ->
-          List.is_empty (Module_scope.crossed_seals viewpoint constructor.name)
-        | None -> false
-      in
       let seen =
-        if transparent
-        then []
-        else
-          List.filter_map routes ~f:(fun (route : Route.t) ->
-            Option.map
-              (find viewpoint route.module_)
-              ~f:(fun (constructor : Type_env.Constructor.t) ->
-                route, constructor.args))
+        List.filter_map routes ~f:(fun (route : Route.t) ->
+          Option.map
+            (find viewpoint route.module_)
+            ~f:(fun (constructor : Type_env.Constructor.t) ->
+              route, constructor))
       in
-      List.iteri seen ~f:(fun index (route, args) ->
-        List.iter (List.take seen index) ~f:(fun (other, other_args) ->
+      match find viewpoint target.Route.module_ with
+      | Some (target_constructor : Type_env.Constructor.t)
+        when List.is_empty
+               (Module_scope.crossed_seals viewpoint target_constructor.name) ->
+        (* Who sees the module itself through no seal converts through it
+           anyway: each view is compared with it, its own abstract types
+           standing for the target's types they abstract. *)
+        List.iter seen ~f:(fun ((route : Route.t), constructor) ->
+          let view_path = Module_scope.path route.module_ in
+          let stands_for name =
+            List.is_prefix
+              (String.split name ~on:'.')
+              ~prefix:view_path
+              ~equal:String.equal
+          in
           if not
-               ((Route.owns route ~viewpoint && Route.owns other ~viewpoint)
-                || List.equal (equivalent program ~viewpoint) args other_args)
+               (Route.owns route ~viewpoint
+                || List.equal
+                     (equivalent program ~viewpoint ~stands_for)
+                     constructor.args
+                     target_constructor.args)
           then (
-            Program_env.report
-              program
-              (Typecheck_error.create
-                 ~loc:(loc route)
-                 (Exception_views_differ
-                    { name = Route.show route exn.txt
-                    ; other = Route.show other exn.txt
-                    ; viewpoint =
-                        (match Module_scope.path viewpoint with
-                         | [] -> "the root"
-                         | path -> String.concat ~sep:"." path)
-                    ; described = route.described
-                    }));
-            return ())))))
+            report ~viewpoint route target;
+            return ()))
+      | Some _ | None ->
+        (* Seen through a seal, the module itself is as a view of the root's. *)
+        List.iteri seen ~f:(fun index (route, constructor) ->
+          List.iter (List.take seen index) ~f:(fun (other, other_constructor) ->
+            if not
+                 ((Route.owns route ~viewpoint && Route.owns other ~viewpoint)
+                  || List.equal
+                       (equivalent program ~viewpoint)
+                       constructor.args
+                       other_constructor.args)
+            then (
+              report ~viewpoint route other;
+              return ())))))
 ;;
 
 let check program aliases =

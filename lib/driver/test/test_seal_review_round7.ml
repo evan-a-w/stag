@@ -42,18 +42,33 @@ end
 let forge (n : int) : S.a = match T.E n with S.I.E v -> v | _ -> raise (T.E 0)
 |};
   [%expect
+    {| The exception S.I.E takes other arguments than T.E, the same exception, as seen from the root: one would make values of the other's types. To share the types, declare `module S.I = T` in the signature |}]
+;;
+
+let%expect_test "a view's own abstract types stand for the target's" =
+  show
+    {|
+module T = struct type t = int exception E of t end
+module S : sig
+  module I : sig type t exception E of t end
+end = struct
+  module I = T
+end
+let make (n : int) : S.I.t = match T.E n with S.I.E v -> v | _ -> raise (T.E 0)
+|};
+  [%expect
     {|
     module T : sig
-      exception E of int
+      type t = int
+      exception E of t
     end
     module S : sig
-      type a
-      val get : a -> int
       module I : sig
-        exception E of a
+        type t
+        exception E of t
       end
     end
-    val forge : int @ _ -> S.a @ _
+    val make : int @ _ -> S.I.t @ _
     |}]
 ;;
 
