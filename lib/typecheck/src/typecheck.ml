@@ -4043,7 +4043,11 @@ let rec match_items
             (* A view has its own types: its signature's. *)
             match Module_scope.resolve_alias target module_name.txt with
             | Ok (Some aliased)
-              when not (Module_scope.is_view target module_name.txt) -> aliased
+              when (not (Module_scope.is_view target module_name.txt))
+                   || Module_scope.checked_as_target
+                        target
+                        module_name.txt
+                        ~viewpoint -> aliased
             | Ok _ | Error _ -> sub)
            ~items)
     | Module_type (mty_name, mty) ->

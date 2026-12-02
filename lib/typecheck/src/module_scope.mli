@@ -250,6 +250,11 @@ val resolve_alias : t -> string -> (t option, Typecheck_error.t) Result.t
     with its own types: a sealed alias, or an alias a signature describes. *)
 val is_view : t -> string -> bool
 
+(** Whether a signature describing the member module [name] of [t]'s module, an
+    unsealed alias, is matched, from [viewpoint], against its target: inside the
+    seal its view gets its declarations from. *)
+val checked_as_target : t -> string -> viewpoint:t -> bool
+
 module Value : sig
   type t =
     | Toplevel of

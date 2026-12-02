@@ -929,6 +929,24 @@ let describing_items (module_ : module_) =
   , !pending )
 ;;
 
+(* The innermost sealed module whose signature describes [module_]. *)
+let innermost_describer (module_ : module_) =
+  let rec go (enclosing : t option) =
+    match enclosing with
+    | None -> None
+    | Some scope ->
+      let sealed = scope.module_ in
+      (match sealed.seal, sealed.alias with
+       | Some _, None
+         when List.is_prefix
+                module_.path
+                ~prefix:sealed.path
+                ~equal:String.equal -> Some sealed
+       | _ -> go sealed.enclosing)
+  in
+  go module_.enclosing
+;;
+
 (* Of an unsealed alias: the items of the signature modules describing it, which
    make it a view of its target, as a sealed alias is. *)
 let implied_items (module_ : module_) =
@@ -1324,6 +1342,11 @@ and populate_view module_ alias =
         List.filter_map items ~f:(fun (item : Module_type.Item.t) ->
           let toplevel txt = Some { item with txt } in
           match item.txt with
+          | Type ({ kind = Variant _ | Record _; _ } as decl)
+            when Hashtbl.mem target.members (Member Type, decl.name.txt) ->
+            (* Its own nominal type, as its signature declares it, over the
+               view's types: as the target's, checked when the signature is. *)
+            toplevel (Toplevel.Type decl)
           | Type decl
             when Hashtbl.mem target.members (Member Type, decl.name.txt) ->
             let loc = decl.name.loc in
@@ -2614,6 +2637,20 @@ let resolve_alias t name =
 ;;
 
 let is_view t name = is_view (Hashtbl.find_exn t.module_.modules name)
+
+let checked_as_target t name ~viewpoint =
+  let module_ = Hashtbl.find_exn t.module_.modules name in
+  match module_.alias, module_.seal with
+  | Some _, None ->
+    (match innermost_describer module_ with
+     | Some sealed ->
+       List.is_prefix
+         viewpoint.module_.path
+         ~prefix:sealed.path
+         ~equal:String.equal
+     | None -> true)
+  | Some _, Some _ | None, _ -> false
+;;
 
 let printable_items t items =
   let prefix = join t.module_.path ^ "." in

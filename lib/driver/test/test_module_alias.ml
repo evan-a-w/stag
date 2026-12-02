@@ -329,7 +329,7 @@ module N : sig
 end = M
 let a = N.show N.x
 let b : N.box[int] = N.Box 1
-let c : M.box[int] = b
+let c : M.box[int] = M.Box 1
 let set (_ : unit) = N.count <- 3
 let d : N.Sub.u = N.Sub.u
 |};
@@ -348,7 +348,7 @@ let d : N.Sub.u = N.Sub.u
     end
     module N : sig
       type t
-      type box['a] = M.box['a]
+      type box['a] = Box of 'a
       val x : t
       val mut count : int
       val show : t -> int
@@ -461,5 +461,22 @@ let a = X.N.x
     ((Signature_missing (kind value) (name x)) @ t.stag:3:21-22)
     ((Hidden_by_signature (error (Not_in_scope X.N.x)) (module_ X.Hidden)) @
      t.stag:8:8-13)
+    |}]
+;;
+
+let%expect_test "a sealed alias's variant is its own nominal type" =
+  check
+    {|
+module M = struct type box['a] = Box of 'a end
+module N : sig type box['a] = Box of 'a end = M
+let c : M.box[int] = N.Box 1
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon M.box ((ATy (TCon int ()))))
+       (TCon N.box ((ATy (TVar (Link (TCon int ()))))))
+       (Base_types_not_equal M.box N.box)))
+     @ t.stag:4:21-28)
     |}]
 ;;

@@ -390,7 +390,8 @@ end
 let set _ = M.cb <- (fun x -> keep <- x)
 let leak (x @ local) = M.cb x
 |};
-  [%expect {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
+  [%expect
+    {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
   show
     {|
 module M : sig
@@ -399,7 +400,8 @@ end = struct
   let mut cb = fun (x : string) -> ()
 end
 |};
-  [%expect {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
+  [%expect
+    {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
   show
     {|
 module M : sig
@@ -409,7 +411,8 @@ end = struct
 end
 let set _ = M.cb <- (fun x -> ())
 |};
-  [%expect {|
+  [%expect
+    {|
     module M : sig
       val mut cb : string -> unit
     end
@@ -418,7 +421,8 @@ let set _ = M.cb <- (fun x -> ())
 ;;
 
 let%expect_test "a val's default modality is what values computed at run time \
-                 have" =
+                 have"
+  =
   show
     {|
 module A : sig val n : int end = struct let mut n = 1 end
@@ -436,7 +440,8 @@ end = struct
 end
 module F : sig val n : int @@ portable end = struct let mut n = 1 end
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val n : int
     end
@@ -465,7 +470,8 @@ module G : sig val s : string @@ portable end = struct
   let s = String.append "a" "b"
 end
 |};
-  [%expect {|
+  [%expect
+    {|
     This is portable, because it applies a function (at t.stag:2:57-68), then F.n is used (at t.stag:2:15-35), but must be at most const, because the signature gives n mode const (the value's mode needs `@@ portable static`) (at t.stag:2:30-35)
     This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at t.stag:4:10-31), then G.s is used (at t.stag:3:15-41), but must be at most portable, because the signature gives s mode portable (the value's mode needs no modality) (at t.stag:3:33-41)
     |}]
