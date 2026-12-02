@@ -504,13 +504,36 @@ end = struct
   module I = struct type a = int exception E of a end
   module J = I
 end
-module P = struct type t = int exception F of t end
-module Q : sig type t = int exception F of t end = P
-module R : sig type t exception F of t end = P
+module W = struct
+  module P = struct type t = int exception F of t end
+  module Q : sig type t = int exception F of t end = P
+  module R : sig type t exception F of t end = P
+end
 |};
   [%expect
     {|
-    ((Exception_views_differ (name R.F) (other P.F) (viewpoint "the root")) @
-     t.stag:11:32-33)
+    ((Exception_views_differ (name W.R.F) (other W.P.F) (viewpoint "the root")) @
+     t.stag:12:34-35)
+    |}]
+;;
+
+let%expect_test "an exception's views are checked from every enclosing module" =
+  check
+    {|
+module Outer : sig val x : int end = struct
+  module M : sig
+    module I : sig type a val x : a exception E of a end
+    module J : sig type a = int exception E of a end
+  end = struct
+    module I = struct type a = int let x = 1 exception E of a end
+    module J = I
+  end
+  let x = 1
+end
+|};
+  [%expect {|
+    ((Exception_views_differ (name Outer.M.J.E) (other Outer.M.I.E)
+      (viewpoint Outer))
+     @ t.stag:5:42-43)
     |}]
 ;;

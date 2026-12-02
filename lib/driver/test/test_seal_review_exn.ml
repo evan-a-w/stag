@@ -26,16 +26,25 @@ let same (e : exn) = match e with
   Source_helpers.check source;
   [%expect
     {|
-    ((Exception_views_differ (name N.E) (other M.E) (viewpoint "the root")) @
-     t.stag:10:12-13)
+    module M : sig
+      type t = int
+      val x : int
+      exception E of t
+    end
+    module N : sig
+      type t
+      val x : t
+      exception E of t
+    end
+    val raise_n : unit -> 'a
+    val caught : exn -> option[N.t]
+    val same : exn -> option[M.t]
     |}];
   Source_helpers.check (source ^ {|
 let forged (y : int) = raise (N.E y)
 |});
   [%expect
     {|
-    ((Exception_views_differ (name N.E) (other M.E) (viewpoint "the root")) @
-     t.stag:10:12-13)
     ((Unification_error
       (Type_mismatch (TCon N.t ()) (TCon int ()) (Base_types_not_equal N.t int)))
      @ t.stag:20:34-35)

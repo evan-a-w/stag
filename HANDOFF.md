@@ -395,9 +395,11 @@ All done:
   target's. `build_views.t` shows build and exec agree both ways.
 - C3: `Scheme.modes_constrained_by_weak` rejects sig arrow side mode vars
   related (either direction) to weak mode vars of the implementation.
-- S1: `check_view_exceptions` (typecheck.ml): seen from the root, an exception
-  reachable through a view and its target must take `same_ty` args, else
-  `Exception_views_differ`. Hiding a path in the interface is fine.
+- S1: `check_view_exceptions` (typecheck.ml): seen from each module strictly
+  enclosing the one defining the view, an exception reachable through both the
+  view and its target must take `same_ty` args, else `Exception_views_differ`.
+  Hiding a path in the interface is fine; the defining module itself may see
+  both (it wrote the seal).
 - S2: `@@ const` default reverted: `val`/`val mut` default `nonportable gc`
   (`static` with `const`), what computed run-time values have; crossing applies.
   Modality errors say which modality the value needs.
@@ -407,6 +409,6 @@ All done:
 ### Gaps (round 4)
 - Inside the sealed struct, an implied view's variant is distinct from its
   target's too (OCaml would keep them equal there).
-- S1 is checked only from the root: modules that see both paths with
-  differing args from an intermediate scope aren't checked (inside the seal
-  the definitions are visible, so args usually agree).
+- S1: code in the module defining a sealed alias can still convert between
+  the two paths' exception args (an abstraction leak within its own seal, as
+  OCaml allows); not a leak to outside code.

@@ -4113,10 +4113,10 @@ let match_seal t program module_ ~name =
     | Ok (Some _), None | Error _, _ -> ())
 ;;
 
-(* An exception is one wherever a view of its module exports it: if both paths
-   to it are visible from outside every module, the two must take the same
-   arguments there, or raising it through one makes values of the other's types.
-   Inside, the modules writing them see the abstractions' definitions. *)
+(* An exception is one wherever a view of its module exports it: from any module
+   enclosing the one defining the view, if both paths to it are visible, they
+   must take the same arguments, or raising it through one makes values of the
+   other's types. *)
 let check_view_exceptions (program : Program_env.t) module_ ~name =
   match Module_scope.resolve_alias module_ name with
   | Ok (Some target) ->
@@ -4135,32 +4135,30 @@ let check_view_exceptions (program : Program_env.t) module_ ~name =
           constructor.args)
       in
       let reported = ref false in
-      let root =
-        List.find (Module_scope.scopes_out module_) ~f:(fun scope ->
-          List.is_empty (Module_scope.path scope))
-      in
-      Option.iter root ~f:(fun from ->
-        match args from view, args from target with
-        | Some viewed, Some targets
-          when (not !reported) && not (List.equal Type.same_ty viewed targets)
-          ->
-          reported := true;
-          let show module_ =
-            String.concat ~sep:"." (Module_scope.path module_ @ [ exn.txt ])
-          in
-          Program_env.report
-            program
-            (Typecheck_error.create
-               ~loc:exn.loc
-               (Exception_views_differ
-                  { name = show view
-                  ; other = show target
-                  ; viewpoint =
-                      (match Module_scope.path from with
-                       | [] -> "the root"
-                       | path -> String.concat ~sep:"." path)
-                  }))
-        | _ -> ()))
+      List.iter
+        (List.tl_exn (Module_scope.scopes_out module_))
+        ~f:(fun from ->
+          match args from view, args from target with
+          | Some viewed, Some targets
+            when (not !reported) && not (List.equal Type.same_ty viewed targets)
+            ->
+            reported := true;
+            let show module_ =
+              String.concat ~sep:"." (Module_scope.path module_ @ [ exn.txt ])
+            in
+            Program_env.report
+              program
+              (Typecheck_error.create
+                 ~loc:exn.loc
+                 (Exception_views_differ
+                    { name = show view
+                    ; other = show target
+                    ; viewpoint =
+                        (match Module_scope.path from with
+                         | [] -> "the root"
+                         | path -> String.concat ~sep:"." path)
+                    }))
+          | _ -> ()))
   | Ok None | Error _ -> ()
 ;;
 

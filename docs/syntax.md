@@ -727,10 +727,10 @@ module C : ORD = M                    (* a sealed view of M *)
   signature describes (`module N : sig ... end` in the sealed module's
   signature) is such a view too, from outside: each path keeps its own
   signature's abstraction (`I.t` abstract, `J.t = int` for `J = I`).
-- An exception is the same through a view as through its target: if both
-  paths are visible from outside every module, they must give it the same
-  arguments there, or raising it through one would make values of the
-  other's types.
+- An exception is the same through a view as through its target: from any
+  module enclosing the one defining the view, if both paths are visible, they
+  must give it the same arguments, or raising it through one would make values
+  of the other's types.
 - `stag check` prints the signature of each module, with its aliases and
   module types.
 
