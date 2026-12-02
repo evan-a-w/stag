@@ -25,21 +25,10 @@ module Path : sig
   val of_list_exn : string list -> t
   val name : string -> t
 
-  (** Splits on the [.]s outside parentheses. *)
+  (** Splits on the [.]s outside parentheses ([Dotted.split]). *)
   val of_string : string -> t
 
   val to_string : t -> string
-
-  (** [split] then [String.concat ~sep:"."] are inverses for names, as for
-      canonical names. A name may apply a functor: [F(A)(B.C)]. *)
-  val split : string -> string list
-
-  (** [F(A)(B.C)] of [F] and the paths [\["A"; "B.C"\]], rendered. *)
-  val apply : string -> string list -> string
-
-  (** The functor's name and the rendered argument paths of a name that
-      applies a functor. *)
-  val application : string -> (string * string list) option
 end = struct
   type t = string list [@@deriving compare, equal]
 
@@ -50,53 +39,7 @@ end = struct
 
   let name name = [ name ]
 
-  let split string =
-    if not (String.mem string '(')
-    then String.split string ~on:'.'
-    else (
-      let parts = ref [] in
-      let depth = ref 0 in
-      let start = ref 0 in
-      String.iteri string ~f:(fun i c ->
-        match c with
-        | '(' -> incr depth
-        | ')' -> decr depth
-        | '.' when !depth = 0 ->
-          parts := String.sub string ~pos:!start ~len:(i - !start) :: !parts;
-          start := i + 1
-        | _ -> ());
-      List.rev
-        (String.sub string ~pos:!start ~len:(String.length string - !start)
-         :: !parts))
-  ;;
-
-  let apply name args =
-    name ^ String.concat (List.map args ~f:(fun arg -> "(" ^ arg ^ ")"))
-  ;;
-
-  let application name =
-    match String.index name '(' with
-    | None -> None
-    | Some open_ ->
-      let args = ref [] in
-      let depth = ref 0 in
-      let start = ref 0 in
-      String.iteri name ~f:(fun i c ->
-        if i >= open_
-        then (
-          match c with
-          | '(' ->
-            if !depth = 0 then start := i + 1;
-            incr depth
-          | ')' ->
-            decr depth;
-            if !depth = 0
-            then args := String.sub name ~pos:!start ~len:(i - !start) :: !args
-          | _ -> ()));
-      Some (String.prefix name open_, List.rev !args)
-  ;;
-
-  let of_string string = split string |> of_list_exn
+  let of_string string = Dotted.split string |> of_list_exn
   let to_string t = String.concat t ~sep:"."
   let sexp_of_t t = Sexp.Atom (to_string t)
   let t_of_sexp sexp = of_string (string_of_sexp sexp)

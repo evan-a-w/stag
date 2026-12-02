@@ -39,6 +39,21 @@ let rec items ~module_types (sig_items : Syntax.Module_type.Item.t list) =
     | Module_type (name, mty) ->
       module_types := (name.txt, mty) :: !module_types;
       toplevel (Module_type (name, mty))
+    | Module (name, ({ txt = Functor _; _ } as mty)) ->
+      let rec unfold (mty : Syntax.Module_type.t) params =
+        match mty.txt with
+        | Functor (param, result) -> unfold result (param :: params)
+        | _ -> List.rev params, mty
+      in
+      let params, result = unfold mty [] in
+      Option.map
+        (of_module_type ~module_types:!module_types result)
+        ~f:(fun body ->
+          [ Located.create
+              ~loc:item.loc
+              (Syntax.Toplevel.Functor
+                 { name; params; result = Some result; body })
+          ])
     | Module (name, mty) ->
       Option.map
         (of_module_type ~module_types:!module_types mty)
@@ -62,7 +77,7 @@ and of_module_type ~module_types (mty : Syntax.Module_type.t) =
         | (_, mty) :: before -> of_module_type ~module_types:before mty
         | [] -> None)
      | _ -> None)
-  | Path (Root _ | Resolved _) | With (_, With_module _) -> None
+  | Path (Root _ | Resolved _) | With (_, With_module _) | Functor _ -> None
   | With (inner, With_type (modules, (decl : Syntax.Type_decl.t))) ->
     Option.bind (of_module_type ~module_types inner) ~f:(with_type modules decl)
 
@@ -93,15 +108,22 @@ and with_type
   Option.some_if !replaced toplevels
 ;;
 
+let mark (toplevel : Syntax.Toplevel.t) =
+  Located.create
+    ~loc:toplevel.loc
+    (Syntax.Toplevel.Attributed
+       ( toplevel
+       , { name = Located.create ~loc:toplevel.loc attribute_name
+         ; payload = None
+         } ))
+;;
+
 let sealed (name : Syntax.Name.t) (mty : Syntax.Module_type.t) =
   Option.map (of_module_type ~module_types:[] mty) ~f:(fun body ->
-    Located.create
-      ~loc:name.loc
-      (Syntax.Toplevel.Attributed
-         ( Located.create
-             ~loc:name.loc
-             (Syntax.Toplevel.Sealed_module (name, mty, body))
-         , { name = Located.create ~loc:name.loc attribute_name
-           ; payload = None
-           } )))
+    mark
+      (Located.create
+         ~loc:name.loc
+         (Syntax.Toplevel.Sealed_module (name, mty, body))))
 ;;
+
+let of_items sig_items = items ~module_types:[] sig_items

@@ -200,7 +200,7 @@ let check_exception
           let view_path = Module_scope.path route.module_ in
           let stands_for name =
             List.is_prefix
-              (String.split name ~on:'.')
+              (Dotted.split name)
               ~prefix:view_path
               ~equal:String.equal
           in

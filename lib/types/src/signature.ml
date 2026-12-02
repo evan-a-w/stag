@@ -163,9 +163,9 @@ module Scope = struct
           | Module { name; implementation = None; items } ->
             Some (name, (path @ [ name ], Some items))
           | Module { name; implementation = Some target; items } ->
-            Some (name, (String.split target ~on:'.', Some items))
+            Some (name, (Dotted.split target, Some items))
           | Module_alias { name; target } ->
-            Some (name, (String.split target ~on:'.', None))
+            Some (name, (Dotted.split target, None))
           | Value _ | Type _ | Exception _ | Module_type _ -> None)
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
     }
@@ -226,7 +226,7 @@ module Scope = struct
   (* The shortest written path naming it: a suffix of its path, or through a
      module whose path is a prefix of it, eg. an alias. *)
   let program_name enclosing canonical_name =
-    let path = String.split canonical_name ~on:'.' in
+    let path = Dotted.split canonical_name in
     let target = List.drop_last_exn path in
     let through_modules =
       List.concat_map enclosing ~f:(fun t ->
@@ -252,7 +252,7 @@ module Scope = struct
   (* The shortest suffix of the canonical module path [target] naming it from
      the innermost of [enclosing], else its root path. *)
   let module_name enclosing target =
-    let path = String.split target ~on:'.' in
+    let path = Dotted.split target in
     let names_target written =
       match written with
       | [] -> false
@@ -393,7 +393,7 @@ let rec lines
   | Module { name; implementation; items } ->
     let path =
       match implementation with
-      | Some path -> String.split path ~on:'.'
+      | Some path -> Dotted.split path
       | None -> scope.path @ [ name ]
     in
     let enclosing = Scope.create path items :: enclosing in
@@ -431,7 +431,7 @@ let declares_type t name =
         | _ -> false)
   in
   Option.is_some (Prelude_path.relative name)
-  || declares t (String.split name ~on:'.')
+  || declares t (Dotted.split name)
 ;;
 
 let to_string_hum

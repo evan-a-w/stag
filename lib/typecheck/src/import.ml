@@ -24,6 +24,7 @@ module Generated_syntax = Stag_eval.Generated_syntax
 module Erase = Stag_eval.Erase
 module Runtime_error = Stag_eval.Runtime_error
 module Prelude_path = Stag_types.Prelude_path
+module Dotted = Stag_types.Dotted
 module Prelude = Stag_eval.Prelude
 module Intrinsic = Stag_ir.Intrinsic
 module Reflected_decl = Stag_eval.Reflected_decl

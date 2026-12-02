@@ -260,7 +260,7 @@ let rec path ?(applications = false) t ~what =
     match peek t, peek_at t 1, peek_at t 2 with
     | Uident name, Lparen, (Uident _ | Root) when applications ->
       advance t;
-      let name = Path.apply name (args []) in
+      let name = Dotted.apply name (args []) in
       (match peek t, peek_at t 1 with
        | Dot, (Uident _ | Lident _) ->
          advance t;

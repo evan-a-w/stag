@@ -96,7 +96,7 @@ let unit_of_path = function
 
 let unit_of_name name =
   Option.map (Prelude_path.relative name) ~f:(fun relative ->
-    match String.split relative ~on:'.' with
+    match Dotted.split relative with
     | "Core" :: module_ :: _ :: _ -> "Core." ^ module_
     | _ -> "prelude")
 ;;

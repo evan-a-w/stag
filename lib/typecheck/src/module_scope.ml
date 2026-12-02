@@ -94,7 +94,29 @@ type module_ =
   ; module_types : (Module_type.t * t) String.Table.t
   ; program : program
   ; warnings : Warning.Settings.t (* At its start. *)
+  ; mutable functor_ : functor_ option
+  ; mutable instance : instance option
+  ; mutable param : param option
   }
+
+(* A functor: its module holds its parameters, then its body, checked once with
+   the parameters' types abstract. *)
+and functor_ =
+  { params : (Name.t * Module_type.t) list
+  ; result : Module_type.t option
+  ; body : Toplevel.t list
+  }
+
+(* [functor_] applied to [args]: its body, where its parameters are aliases of
+   the arguments, as a module of the module enclosing the functor. *)
+and instance =
+  { functor_ : module_
+  ; args : module_ list
+  }
+
+(* A functor's parameter: a module made of its signature's items, declared when
+   first opened. *)
+and param = { mutable populated : bool }
 
 (* Of [module N = path], from [from], following it once resolved. *)
 and alias =
@@ -156,6 +178,17 @@ and program =
   ; report : Typecheck_error.t -> unit
   ; outside : t option (* The root's enclosing scope. *)
   ; expansions : Module_type.Item.t list Expansion.Table.t
+  ; instances : module_ Queue.t (* Made, in order. *)
+  ; applications : application Queue.t (* Not yet checked. *)
+  }
+
+(* An instance first made by applying its functor at [loc], from [viewpoint], to
+   the arguments [args] name. *)
+and application =
+  { applied : module_
+  ; viewpoint : t
+  ; args : Decl_path.t list
+  ; loc : Loc.t
   }
 
 module Splice = struct
@@ -180,6 +213,10 @@ module Splice = struct
 end
 
 let join path = String.concat path ~sep:"."
+
+(* The module of [module S = F (struct ... end)]'s [i]th argument, which no path
+   can name but a root path its instance's makes. *)
+let arg_module_name name i = sprintf "%s#%d" name (i + 1)
 let sexp_of_t t = Sexp.Atom (join t.module_.path)
 let canonical_name t name = join (t.module_.path @ [ name ])
 let path t = t.module_.path
@@ -208,6 +245,9 @@ let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
   ; module_types = String.Table.create ()
   ; program
   ; warnings
+  ; functor_ = None
+  ; instance = None
+  ; param = None
   }
 ;;
 
@@ -233,6 +273,8 @@ let create_root
         ; report
         ; outside = enclosing
         ; expansions = Expansion.Table.create ()
+        ; instances = Queue.create ()
+        ; applications = Queue.create ()
         }
       ~warnings
       ()
@@ -282,7 +324,16 @@ let rec members (toplevel : Toplevel.t) : (Member.t * Name.t) list =
   | Module (name, _)
   | Sealed_module (name, _, _)
   | Module_alias (name, _, _)
-  | Module_splice (name, _, _) -> [ (Module, name.txt), name ]
+  | Module_splice (name, _, _)
+  | Functor { name; _ } -> [ (Module, name.txt), name ]
+  | Module_apply { name; args; _ } ->
+    ((Module, name.txt), name)
+    :: List.filter_mapi args ~f:(fun i arg ->
+      match (arg : Module_arg.t) with
+      | Arg_path _ -> None
+      | Arg_struct _ ->
+        let arg_name = { name with txt = arg_module_name name.txt i } in
+        Some ((Member_kind.Module, arg_name.txt), arg_name))
   | Module_type (name, _) -> [ member Module_type name ]
   | Expect_test _ | Bench _ | Include _ | Attribute _ -> []
 ;;
@@ -322,6 +373,8 @@ let rec unique_among ~path taken toplevels ~report =
       | Module_alias _
       | Module_type _
       | Module_splice _
+      | Functor _
+      | Module_apply _
       | Expect_test _
       | Bench _
       | Include _
@@ -374,6 +427,8 @@ let rec unique_among ~path taken toplevels ~report =
         | Module_alias _
         | Module_type _
         | Module_splice _
+        | Functor _
+        | Module_apply _
         | Expect_test _
         | Bench _
         | Include _
@@ -408,6 +463,63 @@ let rec unique_among ~path taken toplevels ~report =
                        (Member.Hash_set.create ())
                        toplevels
                        ~report )
+             }
+           | Functor { name; params; result; body } ->
+             let params =
+               List.filter params ~f:(fun ((param : Name.t), _) ->
+                 match
+                   List.find params ~f:(fun ((other : Name.t), _) ->
+                     String.equal other.txt param.txt)
+                 with
+                 | Some (first, _) when not (phys_equal first param) ->
+                   ignore
+                     (error
+                        ~loc:param.loc
+                        (Member_kind.duplicate
+                           Module
+                           (join (path @ [ name.txt; param.txt ])))
+                      : unit option);
+                   false
+                 | Some _ | None -> true)
+             in
+             { toplevel with
+               txt =
+                 Toplevel.Functor
+                   { name
+                   ; params
+                   ; result
+                   ; body =
+                       unique_among
+                         ~path:(path @ [ name.txt ])
+                         (Member.Hash_set.of_list
+                            (List.map params ~f:(fun ((param : Name.t), _) ->
+                               (Member_kind.Module, param.txt))))
+                         body
+                         ~report
+                   }
+             }
+           | Module_apply { name; mty; functor_; args } ->
+             { toplevel with
+               txt =
+                 Toplevel.Module_apply
+                   { name
+                   ; mty
+                   ; functor_
+                   ; args =
+                       List.mapi args ~f:(fun i (arg : Module_arg.t) ->
+                         match arg with
+                         | Arg_path _ -> arg
+                         | Arg_struct toplevels ->
+                           Arg_struct
+                             { toplevels with
+                               txt =
+                                 unique_among
+                                   ~path:(path @ [ arg_module_name name.txt i ])
+                                   (Member.Hash_set.create ())
+                                   toplevels.txt
+                                   ~report
+                             })
+                   }
              }
            | Let _
            | Let_nonrec _
@@ -448,6 +560,26 @@ let submodule ?alias (scope : t) (name : Name.t) ~splice =
   in
   Hashtbl.add_exn scope.module_.modules ~key:name.txt ~data:module_;
   module_
+;;
+
+(* The declaration of a functor's parameter: a module of its signature's items,
+   declared when first opened. *)
+let param_toplevel ((name : Name.t), mty) =
+  Interface_stub.mark
+    (Located.create ~loc:name.loc (Toplevel.Sealed_module (name, mty, [])))
+;;
+
+(* [path] applied to the modules [args] name. *)
+let applied (path : Decl_path.t) args : Decl_path.t =
+  let apply names =
+    let names = (names : Path.t :> string list) in
+    Path.of_list_exn
+      (List.drop_last_exn names @ [ Dotted.apply (List.last_exn names) args ])
+  in
+  match path with
+  | Path names -> Path (apply names)
+  | Root names -> Root (apply names)
+  | Resolved name -> Resolved (Dotted.apply name args)
 ;;
 
 (* Adds [toplevels] to [module_], in place of the include [parent] if given. *)
@@ -503,6 +635,8 @@ let rec register module_ toplevels ~parent ~generated_by =
        | Module_alias _
        | Module_type _
        | Module_splice _
+       | Functor _
+       | Module_apply _
        | Attributed _ ->
          module_.program.declare scope written ~generated_by;
          Queue.enqueue
@@ -526,6 +660,46 @@ let rec register module_ toplevels ~parent ~generated_by =
                 ~splice:None
                 ~alias:
                   { target
+                  ; from = scope
+                  ; state = Unresolved
+                  ; viewed = false
+                  ; implied = Unknown
+                  ; through = []
+                  }
+            in
+            module_.seal <- Option.map mty ~f:(fun mty -> mty, scope)
+          | Functor { name; params; result; body } ->
+            let functor_ = submodule scope name ~splice:None in
+            functor_.functor_ <- Some { params; result; body };
+            functor_.seal <- Option.map result ~f:(fun result -> result, scope);
+            register
+              functor_
+              (List.map params ~f:param_toplevel @ body)
+              ~parent:None
+              ~generated_by;
+            List.iter params ~f:(fun (param, _) ->
+              (Hashtbl.find_exn functor_.modules param.txt).param
+              <- Some { populated = false })
+          | Module_apply { name; mty; functor_ = target; args } ->
+            let args =
+              List.mapi args ~f:(fun i (arg : Module_arg.t) ->
+                match arg with
+                | Arg_path path -> Decl_path.to_string path.txt
+                | Arg_struct toplevels ->
+                  let arg_name = arg_module_name name.txt i in
+                  let module_ =
+                    submodule scope { name with txt = arg_name } ~splice:None
+                  in
+                  register module_ toplevels.txt ~parent:None ~generated_by;
+                  arg_name)
+            in
+            let module_ =
+              submodule
+                scope
+                name
+                ~splice:None
+                ~alias:
+                  { target = { target with txt = applied target.txt args }
                   ; from = scope
                   ; state = Unresolved
                   ; viewed = false
@@ -1072,7 +1246,65 @@ let rec root_of t path =
       root
 ;;
 
-let module_at t names =
+(* Whether code of [module_] is checked with some functor's parameters abstract,
+   not run: a functor's, or an instance's of such code. *)
+let rec is_generic (module_ : module_) =
+  Option.is_some module_.functor_
+  || (match module_.instance with
+      | Some { args; _ } -> List.exists args ~f:is_generic
+      | None -> false)
+  ||
+  match module_.enclosing with
+  | Some enclosing -> is_generic enclosing.module_
+  | None -> false
+;;
+
+(* The instance of [functor_] (aliases followed) applied to [args] (aliases
+   followed): a module of the module enclosing it, made once. *)
+let instantiate (functor_ : module_) args ~application =
+  let { params; result; body } = Option.value_exn functor_.functor_ in
+  let declared = Option.value_exn functor_.enclosing in
+  let container = declared.module_ in
+  let name =
+    Dotted.apply
+      (List.last_exn functor_.path)
+      (List.map args ~f:(fun arg -> join arg.path))
+  in
+  match Hashtbl.find container.modules name with
+  | Some instance -> instance
+  | None ->
+    let program = functor_.program in
+    let instance =
+      create
+        ~path:(container.path @ [ name ])
+        ~loc:functor_.loc
+        ~enclosing:(Some declared)
+        ~splice:None
+        ~program
+        ~warnings:functor_.warnings
+        ()
+    in
+    instance.instance <- Some { functor_; args };
+    instance.seal <- Option.map result ~f:(fun result -> result, declared);
+    Hashtbl.add_exn container.modules ~key:name ~data:instance;
+    Queue.enqueue program.instances instance;
+    Option.iter application ~f:(fun application ->
+      Queue.enqueue program.applications (application instance));
+    let aliases =
+      List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
+        Located.create
+          ~loc:param.loc
+          (Toplevel.Module_alias
+             ( param
+             , None
+             , Located.create ~loc:param.loc (Decl_path.Resolved (join arg.path))
+             )))
+    in
+    register instance (aliases @ body) ~parent:None ~generated_by:None;
+    instance
+;;
+
+let rec module_at t names =
   match root_of t names with
   | None -> None
   | Some root ->
@@ -1080,9 +1312,22 @@ let module_at t names =
       (List.drop names (List.length root.path))
       ~init:root
       ~f:(fun module_ name ->
-        match Hashtbl.find module_.modules name with
-        | Some module_ -> Continue module_
-        | None -> Stop None)
+        match Hashtbl.find module_.modules name, Dotted.application name with
+        | Some module_, _ -> Continue module_
+        | None, None -> Stop None
+        | None, Some (base, args) ->
+          (* Named by a signature's substituted path: applied to modules already
+             checked. *)
+          (match
+             ( Option.map (Hashtbl.find module_.modules base) ~f:followed
+             , List.map args ~f:(fun arg ->
+                 Option.map (module_at t (Dotted.split arg)) ~f:followed)
+               |> Option.all )
+           with
+           | Some ({ functor_ = Some { params; _ }; _ } as functor_), Some args
+             when List.length params = List.length args ->
+             Continue (instantiate functor_ args ~application:None)
+           | _ -> Stop None))
       ~finish:Option.some
 ;;
 
@@ -1117,7 +1362,7 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
        | Some sub -> levels ~sealed ~path:(path @ [ name.txt ]) sub items
        | None -> [])
     | Module_alias (name, { txt = Resolved target; _ }) ->
-      let target = String.split target ~on:'.' in
+      let target = Dotted.split target in
       if List.is_prefix target ~prefix:sealed.path ~equal:String.equal
       then []
       else (
@@ -1214,7 +1459,7 @@ let seal_views ?through t module_ name =
 ;;
 
 let split_name name =
-  let names = String.split name ~on:'.' in
+  let names = Dotted.split name in
   List.drop_last_exn names, List.last_exn names
 ;;
 
@@ -1440,7 +1685,7 @@ and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
   let unbound () = Error (Typecheck_error.create ~loc (Unbound_module path)) in
   match path with
   | Resolved name ->
-    (match module_at t (String.split name ~on:'.') with
+    (match module_at t (Dotted.split name) with
      | None -> unbound ()
      | Some module_ ->
        (match module_.alias with
@@ -2005,7 +2250,7 @@ let named_sig scope (path : Decl_path.t) ~loc =
     find scope Module_type path ~loc ~unbound:(fun path ->
       Typecheck_error.Kind.Unbound_module_type path)
   in
-  let names = String.split name ~on:'.' in
+  let names = Dotted.split name in
   match
     Option.bind
       (module_at scope (List.drop_last_exn names))
@@ -2130,6 +2375,58 @@ let rec elaborate_sig
   | With (inner, constraint_) ->
     let items = elaborate_sig inner scope ~self ~outer ~report in
     constrain items constraint_ scope ~outer ~report ~loc:mty.loc
+  | Functor _ ->
+    report
+      (Typecheck_error.create
+         ~loc:mty.loc
+         (Invalid_constraint "A functor type is not a signature"));
+    []
+
+(* [mty] elaborated as [elaborate_sig]'s items, or a functor type, whose
+   parameters' signatures are elaborated describing modules of [self], and its
+   result describing [self], where the parameters name those modules. *)
+and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
+  : Module_type.t
+  =
+  let items () =
+    { mty with txt = Sig (elaborate_sig mty scope ~self ~outer ~report) }
+  in
+  match mty.txt with
+  | Functor ((name, param), result) ->
+    let param_self = self @ [ name.txt ] in
+    let param =
+      { param with
+        txt = Module_type.Sig (elaborate_sig param scope ~self:param_self ~outer ~report)
+      }
+    in
+    let outer =
+      { outer with
+        modules = Map.set outer.modules ~key:name.txt ~data:(join param_self)
+      }
+    in
+    { mty with
+      txt = Functor ((name, param), elaborate_mty result scope ~self ~outer ~report)
+    }
+  | Path (Path names)
+    when match (names :> string list) with
+         | [ name ] -> Map.mem outer.module_types name
+         | _ -> false ->
+    let { Outer.mty = named; outer } =
+      Map.find_exn outer.module_types (List.hd_exn (names :> string list))
+    in
+    (match named.txt with
+     | Functor _ -> elaborate_mty named scope ~self ~outer ~report
+     | _ -> items ())
+  | Path path ->
+    (match named_sig scope path ~loc:mty.loc with
+     | Ok (name, ({ txt = Functor _; _ } as named), at)
+       when not (Hash_set.mem expanding name) ->
+       Hash_set.add expanding name;
+       Exn.protect
+         ~f:(fun () -> elaborate_mty named at ~self ~outer:Outer.empty ~report)
+         ~finally:(fun () -> Hash_set.remove expanding name)
+     | _ -> items ())
+  | Sig _ | With _ -> items ()
 
 and elaborate_items items scope ~self ~outer ~report =
   Work.incr work;
@@ -2242,7 +2539,7 @@ and elaborate_items items scope ~self ~outer ~report =
              | Resolved name ->
                Option.value_map
                  (Option.map
-                    (module_at scope (String.split name ~on:'.'))
+                    (module_at scope (Dotted.split name))
                     ~f:followed)
                  ~default:(Error Typecheck_error.already_reported)
                  ~f:Result.return
@@ -2265,16 +2562,12 @@ and elaborate_items items scope ~self ~outer ~report =
     | Root _ | Resolved _ -> resolve_outer scope path ~outer ~report
   in
   let nested name mty =
-    { mty with
-      Located.txt =
-        Module_type.Sig
-          (elaborate_sig
-             mty
-             scope
-             ~self:(self @ [ name ])
-             ~outer:{ inner_outer with module_types = !module_types }
-             ~report)
-    }
+    elaborate_mty
+      mty
+      scope
+      ~self:(self @ [ name ])
+      ~outer:{ inner_outer with module_types = !module_types }
+      ~report
   in
   let elaborate_item = function
     | `Elaborated item -> Some item
@@ -2296,6 +2589,16 @@ and elaborate_items items scope ~self ~outer ~report =
              , { target with
                  txt = Resolved (join (self @ (names :> string list)))
                } )
+         | Module_alias (name, ({ txt = Path names; _ } as target))
+           when Map.mem outer.modules (List.hd_exn (names :> string list)) ->
+           (match (names :> string list) with
+            | first :: rest ->
+              Module_alias
+                ( name
+                , { target with
+                    txt = Resolved (join (Map.find_exn outer.modules first :: rest))
+                  } )
+            | [] -> assert false)
          | Module_alias (name, target) ->
            (match find_module scope target.txt ~loc:target.loc with
             | Ok module_ ->
@@ -2773,7 +3076,7 @@ let path_from_splice splice toplevels namespace ~modules ~locals path =
   let resolves path =
     Option.some_if (Option.equal String.equal (resolve path) (Some name)) path
   in
-  let names = String.split name ~on:'.' in
+  let names = Dotted.split name in
   List.init (List.length names) ~f:(fun i ->
     Decl_path.Path
       (Path.of_list_exn (List.drop names (List.length names - i - 1))))
@@ -2900,7 +3203,7 @@ let rec view t path : View.t =
 
 let root_path t name =
   let root = (root t).module_ in
-  let names = String.split name ~on:'.' in
+  let names = Dotted.split name in
   if List.is_prefix names ~prefix:root.path ~equal:String.equal
   then (
     match List.drop names (List.length root.path) with
@@ -2942,6 +3245,6 @@ let strengthened (decl : Type_decl.t) ~name : Type_decl.t =
 
 let followed_path t name =
   Option.map
-    (module_at t (String.split name ~on:'.'))
+    (module_at t (Dotted.split name))
     ~f:(fun module_ -> (followed module_).path)
 ;;

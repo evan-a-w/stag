@@ -103,7 +103,7 @@ let correction ~crosses ~crosses_access implementation (file : Source_file.t) =
               (List.map generated ~f:Signature.declared_name))
        in
        let abbreviation canonical =
-         match String.split canonical ~on:'.' with
+         match Dotted.split canonical with
          | [ root; name ] when String.equal root module_name ->
            Set.mem declared (Type, name)
          | root :: name :: _ when String.equal root module_name ->

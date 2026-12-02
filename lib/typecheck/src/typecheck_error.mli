@@ -133,6 +133,17 @@ module Kind : sig
         ; expected : string
         }
     | Module_alias_cycle of string
+    | Functor_as_module of string
+    | Not_a_functor of string
+    | Functor_arity of
+        { functor_ : string
+        ; expected : int
+        ; got : int
+        }
+    | Functor_signature_mismatch of
+        { name : string
+        ; reason : string
+        }
     | Module_type_cycle of string
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)

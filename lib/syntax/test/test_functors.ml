@@ -125,11 +125,11 @@ let%expect_test "paths" =
   List.iter
     [ "A.B"; "F(A.B).t"; "F(G(X).Y)(Z).t"; "M.F(.A).u" ]
     ~f:(fun path ->
-      let names = Syntax.Path.split path in
+      let names = Dotted.split path in
       print_s
         [%sexp
           (names : string list)
-        , (List.map names ~f:Syntax.Path.application
+        , (List.map names ~f:Dotted.application
            : (string * string list) option list)]);
   [%expect {|
     ((A B) (() ()))

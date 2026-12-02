@@ -6,14 +6,14 @@ let canonical path = prefix ^ path
 let relative name = String.chop_prefix name ~prefix
 
 let shadowed relative ~has =
-  match String.split relative ~on:'.' with
+  match Dotted.split relative with
   | [ name ] -> has `Type name
   | first :: _ :: _ -> has `Module first
   | [] -> false
 ;;
 
 let first_module relative =
-  match String.split relative ~on:'.' with
+  match Dotted.split relative with
   | first :: _ :: _ -> Some first
   | [ _ ] | [] -> None
 ;;

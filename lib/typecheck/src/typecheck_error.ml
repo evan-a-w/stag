@@ -118,6 +118,17 @@ module Kind = struct
         ; expected : string
         }
     | Module_alias_cycle of string
+    | Functor_as_module of string
+    | Not_a_functor of string
+    | Functor_arity of
+        { functor_ : string
+        ; expected : int
+        ; got : int
+        }
+    | Functor_signature_mismatch of
+        { name : string
+        ; reason : string
+        }
     | Module_type_cycle of string
     | Signature_immutable of string
     | Duplicate_type of string
@@ -663,7 +674,7 @@ let rec kind_message (kind : Kind.t) ~show_type =
       "The exception %s does not match its declaration in the signature"
       name
   | Exception_views_differ { name; other; viewpoint; described } ->
-    let module_ path = List.drop_last_exn (String.split path ~on:'.') in
+    let module_ path = List.drop_last_exn (Dotted.split path) in
     let rec relative a b =
       match a, b with
       | x :: (_ :: _ as a), y :: (_ :: _ as b) when String.equal x y ->
@@ -698,6 +709,21 @@ let rec kind_message (kind : Kind.t) ~show_type =
       name
       expected
   | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
+  | Functor_as_module name ->
+    sprintf "%s is a functor: apply it, as in %s(M)" name name
+  | Not_a_functor name -> sprintf "%s is not a functor" name
+  | Functor_arity { functor_; expected; got } ->
+    sprintf
+      "The functor %s takes %d argument%s, not %d"
+      functor_
+      expected
+      (if expected = 1 then "" else "s")
+      got
+  | Functor_signature_mismatch { name; reason } ->
+    sprintf
+      "The functor %s does not match its declaration in the signature: %s"
+      name
+      reason
   | Module_type_cycle name ->
     sprintf "The module type %s is defined in terms of itself" name
   | Signature_immutable name ->
