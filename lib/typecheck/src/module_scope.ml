@@ -3786,7 +3786,7 @@ let check_applications t ~f =
             ~loc
             ~param
             ~functor_:(join functor_.path)
-            (at_end (followed arg))
+            (at_end arg)
             ~items)
   done
 ;;

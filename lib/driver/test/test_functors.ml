@@ -361,3 +361,37 @@ let r = M.compare 1 2
     val r : int
     |}]
 ;;
+
+let%expect_test "a sealed argument is matched through its seal" =
+  check
+    {|
+module type T = sig type t val x : t end
+module A = struct type t = int let x = 1 end
+module V : T = A
+module W : T = V
+module V2 : sig type t end = A
+module F (O : T) = struct type u = O.t end
+module G (O : T with type t = int) = struct type u = O.t end
+module FV = F (V)
+module FW = F (W)
+module FA = F (A)
+let a : FA.u = 1
+let b : FV.u = V.x
+let c : FW.u = W.x
+let d : FV.u = 1
+module F2 = F (V2)
+module G1 = G (V)
+module G2 = G (A)
+|};
+  [%expect {|
+    ((Unification_error
+      (Type_mismatch (TCon V.t ()) (TCon int ()) (Base_types_not_equal V.t int)))
+     @ t.stag:15:15-16)
+    ((Functor_argument_mismatch (functor_ F) (param O)
+      (error (Signature_missing (kind value) (name x))))
+     @ t.stag:16:12-13)
+    ((Functor_argument_mismatch (functor_ G) (param O)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:17:12-13)
+    |}]
+;;
