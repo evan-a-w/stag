@@ -722,7 +722,9 @@ module C : ORD = M                    (* a sealed view of M *)
 - A signature restricts what is visible from outside a module: items it
   doesn't declare are hidden, and its abstract types are distinct from their
   definitions outside. Inside the module, everything is as written.
-- Declarations stay order independent, signature items included.
+- Declarations stay order independent, signature items included. A module
+  type isn't recursive: its own name in its definition is the enclosing
+  scope's, as in OCaml.
 - `with type T = ty` defines an abstract type `T` (possibly of a nested module,
   `M.t`); `with module M = P` makes the abstract types of `M` (recursively)
   aliases of `P`'s.

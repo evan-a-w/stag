@@ -555,10 +555,27 @@ All done:
 - `Arrow_modes.sub_curry` (locality only) exists; `sub` still equates
   curries.
 
+### Round 7 review fixes
+- Module types aren't recursive (as in OCaml): a module type's scope hides
+  its own name (`Module_scope.without`, at its stored scope and where its
+  definition is elaborated); `Interface_stub` resolves a module type from the
+  ones before it. Used to loop forever; new on this branch (main has no
+  module types).
+- `sub_value` unifies types (only arrow modes are submoded), so kinds and
+  layouts of the impl's variables reach the sig's and `still_general`
+  rejects them (the `Unify.sub_ty` sub-edges didn't carry them).
+- A bare curried result's default joins the arguments so far on every axis
+  (`Arrow_modes.join_known`, in `Type_env` elaboration and the printer's
+  `curried_default`), not just locality: `read_only`/`external` partial
+  applications match it and print back bare. A written result mode still
+  defaults only its locality to the arguments'.
+- A mismatch differing only in modes `to_string_hum` drops shows the modes.
+
 ### Gaps (round 7)
-- Found while testing, not fixed: `module type S = sig ... end` then
-  `module B = struct module type S = S end` makes `stag check` loop forever
-  (the inner `S` presumably resolves to itself).
+- A `.stagi`'s module types can't name the interface's other module types
+  (`module type U = S` in a `.stagi` is unbound); pre-existing.
+- A sealed `(int -> int) @ local` result prints as `@ local read_only` when
+  the impl's is (harmless: function types cross access); pre-existing.
 - Submoding is on modes only; types are related by `Unify.sub_ty`, so it
   inherits its variance (no structural submoding inside, eg. a record of
   functions).
