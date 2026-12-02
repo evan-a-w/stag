@@ -4353,12 +4353,24 @@ let rec match_items
   ~items
   =
   let view = Module_scope.view viewpoint (Module_scope.path target) in
-  let missing ~kind (item_name : Syntax.Name.t) =
-    Program_env.report
-      program
-      (Typecheck_error.create
-         ~loc:item_name.loc
-         (Signature_missing { kind; name = item_name.txt }))
+  let missing ?namespace ~kind (item_name : Syntax.Name.t) =
+    let error : Typecheck_error.Kind.t =
+      Signature_missing { kind; name = item_name.txt }
+    in
+    let error : Typecheck_error.Kind.t =
+      (* Missing as a seal within dropped it: that seal's check reports why. *)
+      match
+        Option.bind namespace ~f:(fun namespace ->
+          Module_scope.hiding_seal
+            viewpoint
+            (Module_scope.canonical_name target item_name.txt)
+            namespace)
+      with
+      | Some (module_, true) ->
+        Hidden_by_signature { error; module_; erroneous = true }
+      | Some (_, false) | None -> error
+    in
+    Program_env.report program (Typecheck_error.create ~loc:item_name.loc error)
   in
   let mismatch ~loc kind =
     Program_env.report program (Typecheck_error.create ~loc kind)
@@ -4418,10 +4430,10 @@ let rec match_items
              ~seals
              ~defined_at
              ~loc:item.loc
-       | _ -> missing ~kind:"value" item_name)
+       | _ -> missing ~namespace:Value ~kind:"value" item_name)
     | Type decl ->
       (match Seen.type_ view decl.name.txt with
-       | None -> missing ~kind:"type" decl.name
+       | None -> missing ~namespace:Type ~kind:"type" decl.name
        | Some (impl_module, defined, defined_at) ->
          let defined =
            match defined.kind, decl.kind with
@@ -4461,7 +4473,7 @@ let rec match_items
       in
       (match elaborated, Seen.exception_ view exn_name.txt with
        | Error error, _ -> Program_env.report program error
-       | Ok _, None -> missing ~kind:"exception" exn_name
+       | Ok _, None -> missing ~namespace:Constructor ~kind:"exception" exn_name
        | Ok _, Some (impl_module, defined, defined_at) ->
          let as_decl tys =
            { Syntax.Type_decl.name = exn_name
@@ -4502,7 +4514,7 @@ let rec match_items
            ~items)
     | Module_type (mty_name, mty) ->
       (match Seen.module_type view mty_name.txt with
-       | None -> missing ~kind:"module type" mty_name
+       | None -> missing ~namespace:Module_type ~kind:"module type" mty_name
        | Some (_, defined, defined_at) ->
          let print (mty : Syntax.Module_type.t) =
            Stag_syntax.Printer.toplevel

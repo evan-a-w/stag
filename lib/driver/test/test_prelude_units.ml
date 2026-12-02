@@ -638,15 +638,35 @@ let%expect_test "a signature item that failed to elaborate isn't missing" =
   check {| let a = Core.R_drop.Outer.Inner2.bad |};
   check
     {|
+module Outer : sig
+  module I : sig type t = int exception E of int module type T = sig end end
+  module J : sig val z : int end
+end = struct
+  module I : sig
+    type t = nope_r
+    exception E of nope_s
+    module type T = sig val v : nope_t end
+  end = struct
+    type t = int
+    exception E of int
+    module type T = sig end
+  end
+  module J : Nope_mty = struct let z = 1 end
+end
+|};
+  check
+    {|
 module Outer : sig module Inner2 : sig val bad : int end end = struct
   module Inner2 : sig val bad : nope_q end = struct let bad = 1 end
 end
 |};
   [%expect
     {|
-    The value bad of the signature is not defined by the module
     Unbound type nope_q
-    The value bad of the signature is not defined by the module
+    Unbound type nope_r
+    Unbound type nope_s
+    Unbound type nope_t
+    Unbound module type Nope_mty
     Unbound type nope_q
     |}]
 ;;
