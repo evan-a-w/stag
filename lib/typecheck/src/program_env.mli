@@ -75,12 +75,13 @@ val report
   -> Typecheck_error.t
   -> unit
 
-(** Uses the seals of the modules the canonical [name] is in, or is: reports the
-    errors of those of the prelude's units ([Imports.use_seals]), or, with the
-    prelude checked with the program, has their checks run ([Deferred_seals]).
-    Reporting an error a seal hides with ([Hidden_by_signature]) uses it, and
-    one its signature declares erroneously is reported as [Already_reported]. *)
-val use_seals : t -> string -> unit
+(** Uses [check] and the seals of the modules it is in
+    ([Seal_check.with_enclosing]): reports the errors of those of the prelude's
+    units ([Imports.use_seals]), or, with the prelude checked with the program,
+    has them run ([Deferred_seals]). Reporting an error a seal hides with
+    ([Hidden_by_signature]) uses it, and one its signature declares erroneously
+    is reported as [Already_reported]. *)
+val use_seals : t -> Seal_check.t -> unit
 
 (** An error of a declaration, which reports it only once. *)
 val report_declaration : t -> Typecheck_error.t -> unit

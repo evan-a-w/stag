@@ -139,6 +139,43 @@ module J : sig val y : int val q : nonexistent4 end = O
 let k = 1
 |}
     )
+  ; ( "r_hide2"
+    , {|
+module type T = sig val u : nope_l end
+module T = struct let v = 1 end
+module type U = sig val u : nope_m end
+module U : sig val w : nope_n end = struct let w = 1 end
+|}
+    )
+  ; ( "r_fwd"
+    , {|
+module type F = G
+module type G = sig val x : int end
+module W : F = struct let x = 1 end
+|}
+    )
+  ; ( "r_cyc"
+    , {|
+module type C = D
+module type D = C
+module Z : C = struct let x = 1 end
+|}
+    )
+  ; ( "r_drop"
+    , {|
+module Outer : sig module Inner2 : sig val bad : int end end = struct
+  module Inner2 : sig val bad : nope_q end = struct let bad = 1 end
+end
+|}
+    )
+  ; ( "r_x"
+    , {|
+module S3 : sig end = struct module Hid = struct let h = 1 end end
+|} )
+  ; "r_hid", {|
+module M = Core.R_x.S3.Hid
+let k = 1
+|}
   ; ( "probe_sigty"
     , {|
 module T : sig type t val mk : nonexistent2 -> t end = struct
@@ -537,5 +574,76 @@ let%expect_test "errors of a module type in the prelude, where a seal uses it" =
     Unbound type nonexistent4
     val a : int
     val a : int
+    |}]
+;;
+
+let%expect_test "a module type and a module of the same name" =
+  check {| let a = Core.R_hide2.T.v |};
+  check {| module M : Core.R_hide2.T = struct let u = 1 end |};
+  check {| let a = Core.R_hide2.U.w |};
+  check {| module M : Core.R_hide2.U = struct let u = 1 end |};
+  [%expect
+    {|
+    val a : int
+    Unbound type nope_l
+    Unbound type nope_n
+    Unbound type nope_m
+    |}]
+;;
+
+let%expect_test "module types in the prelude see only earlier ones" =
+  check {| let a = Core.R_fwd.W.x |};
+  check
+    {|
+module type F = G
+module type G = sig val x : int end
+module W : F = struct let x = 1 end
+let a = W.x
+|};
+  check {| let a = Core.R_cyc.Z.x |};
+  check
+    {|
+module type C = D
+module type D = C
+module Z : C = struct let x = 1 end
+let a = Z.x
+|};
+  [%expect
+    {|
+    val a : int
+    Unbound module type G
+    The module type Core.R_cyc.D is defined in terms of itself
+    The module type Core.R_cyc.C is defined in terms of itself
+    The module type Core.R_cyc.C is defined in terms of itself
+    Unbound module type D
+    The module type C is defined in terms of itself
+    |}]
+;;
+
+let%expect_test "a signature item that failed to elaborate isn't missing" =
+  check {| let a = Core.R_drop.Outer.Inner2.bad |};
+  check
+    {|
+module Outer : sig module Inner2 : sig val bad : int end end = struct
+  module Inner2 : sig val bad : nope_q end = struct let bad = 1 end
+end
+|};
+  [%expect
+    {|
+    The value bad of the signature is not defined by the module
+    Unbound type nope_q
+    The value bad of the signature is not defined by the module
+    Unbound type nope_q
+    |}]
+;;
+
+let%expect_test "aliases of the prelude's modules" =
+  check {| module M = Core.List |};
+  check {| let a = Core.R_hid.k |};
+  [%expect
+    {|
+    module M = .prelude.Core.List
+    Unbound module Core.R_x.S3.Hid
+    ("With the prelude checked with the program" "val a : int\n")
     |}]
 ;;

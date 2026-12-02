@@ -138,7 +138,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
        List.iter seals ~f:(fun seal ->
          Program_env.use_seals
            scope.program
-           (String.concat ~sep:"." (Module_scope.path seal.module_)));
+           (Module (String.concat ~sep:"." (Module_scope.path seal.module_))));
        (match
           List.find_map seals ~f:(fun seal ->
             Option.map (Module_scope.sig_val seal) ~f:(fun sig_val ->
@@ -287,7 +287,9 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
    level, once they can be evaluated. *)
 and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
   Imports.record_use scope.program.imports (Toplevel toplevel.ident);
-  Deferred_seals.use scope.program.deferred_seals toplevel.ident.name;
+  Deferred_seals.use
+    scope.program.deferred_seals
+    (Seal_check.enclosing toplevel.ident.name);
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
@@ -3525,12 +3527,13 @@ let check_signature
   in
   check items;
   (* Their definitions' errors are reported with the signature's. *)
-  List.iter module_types ~f:(Program_env.use_seals program)
+  List.iter module_types ~f:(fun name ->
+    Program_env.use_seals program (Module_type name))
 ;;
 
 (* Declares the types and toplevels of declarations as they are added. *)
 let declare
-  ?(seal = fun _ _ ~match_:_ ~check -> check ())
+  ?(seal = fun _ ~match_:_ ~check -> check ())
   (program : Program_env.t)
   ~in_prelude
   module_
@@ -3688,17 +3691,22 @@ let declare
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
   | Module_alias (name, Some mty, _), _ | Sealed_module (name, mty, _), _ ->
     seal
-      module_
-      name.txt
-      ~match_:(not (Interface_stub.is_stub attrs))
+      (Seal_check.Module (Module_scope.canonical_name module_ name.txt))
+      ~match_:
+        (Option.some_if
+           (not (Interface_stub.is_stub attrs))
+           (module_, name.txt))
       ~check:(fun () -> check_signature program module_ ~name mty)
   | Module_type (name, mty), _ ->
-    seal module_ name.txt ~match_:false ~check:(fun () ->
-      check_signature
-        program
-        (Module_scope.without module_ Module_type name.txt)
-        ~name
-        mty)
+    seal
+      (Seal_check.Module_type (Module_scope.canonical_name module_ name.txt))
+      ~match_:None
+      ~check:(fun () ->
+        check_signature
+          program
+          (Module_scope.without module_ Module_type name.txt)
+          ~name
+          mty)
   | External { name; ty; symbol }, _ ->
     (match Hashtbl.find program.exports symbol.txt with
      | Some other_loc ->
@@ -4654,8 +4662,9 @@ let check_pending
   (pending : Pending.t)
   =
   Queue.iter pending.seals ~f:(fun (module_, name) ->
-    within_seal (Module_scope.canonical_name module_ name) ~f:(fun () ->
-      match_seal t program module_ ~name));
+    within_seal
+      (Seal_check.Module (Module_scope.canonical_name module_ name))
+      ~f:(fun () -> match_seal t program module_ ~name));
   Exception_views.check program (Queue.to_list pending.views);
   Queue.to_list pending.deferred
 ;;
@@ -5140,8 +5149,7 @@ let rec check_unit
       module_
       toplevel
       ~generated_by:None
-      ~seal:(fun module_ name ~match_:_ ~check ->
-        within_seal (Module_scope.canonical_name module_ name) ~f:check));
+      ~seal:(fun check ~match_:_ ~check:run -> within_seal check ~f:run));
   let pending = Pending.create () in
   List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
     let check () =
@@ -5335,18 +5343,13 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
       Type_env.set_found program_env.type_env (fun name ->
         Deferred_seals.use
           program_env.deferred_seals
-          (Type_env.owner_decl program_env.type_env name));
+          (Seal_check.enclosing (Type_env.owner_decl program_env.type_env name)));
       ( snd
-          (prelude_and_root
-             t
-             program_env
-             ~seal:(fun module_ name ~match_ ~check ->
-               Deferred_seals.add
-                 program_env.deferred_seals
-                 (Module_scope.canonical_name module_ name)
-                 (fun () ->
-                    check ();
-                    if match_ then match_seal fresh program_env module_ ~name)))
+          (prelude_and_root t program_env ~seal:(fun seal ~match_ ~check ->
+             Deferred_seals.add program_env.deferred_seals seal (fun () ->
+               check ();
+               Option.iter match_ ~f:(fun (module_, name) ->
+                 match_seal fresh program_env module_ ~name))))
       , ignore ))
     else (
       let units =

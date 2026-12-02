@@ -1,27 +1,25 @@
 open! Import
 
 type t =
-  { pending : (unit -> unit) list String.Table.t
+  { pending : (unit -> unit) list Seal_check.Table.t
   ; used : (unit -> unit) Queue.t
   }
 
-let create () = { pending = String.Table.create (); used = Queue.create () }
-let add t name check = Hashtbl.add_multi t.pending ~key:name ~data:check
+let create () = { pending = Seal_check.Table.create (); used = Queue.create () }
+let add t check run = Hashtbl.add_multi t.pending ~key:check ~data:run
 
-let use t name =
+let use t checks =
   if not (Hashtbl.is_empty t.pending)
-  then (
-    let names = String.split name ~on:'.' in
-    List.iteri names ~f:(fun index _ ->
-      let prefix = String.concat ~sep:"." (List.take names (index + 1)) in
-      Option.iter (Hashtbl.find_and_remove t.pending prefix) ~f:(fun checks ->
-        Queue.enqueue_all t.used (List.rev checks))))
+  then
+    List.iter checks ~f:(fun check ->
+      Option.iter (Hashtbl.find_and_remove t.pending check) ~f:(fun runs ->
+        Queue.enqueue_all t.used (List.rev runs)))
 ;;
 
 let rec run_used t =
   match Queue.dequeue t.used with
   | None -> ()
-  | Some check ->
-    check ();
+  | Some run ->
+    run ();
     run_used t
 ;;

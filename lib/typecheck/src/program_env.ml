@@ -58,7 +58,7 @@ let rec report_as ~declaration ?component ?once ?(fallback = false) t error =
     match Typecheck_error.hidden_by_signature error with
     | None -> error
     | Some (module_, erroneous) ->
-      use_seals t module_;
+      use_seals t (Seal_check.Module module_);
       (* The seal's check reports why its declaration failed. *)
       if erroneous
       then { error with Typecheck_error.kind = Already_reported }
@@ -70,13 +70,13 @@ let rec report_as ~declaration ?component ?once ?(fallback = false) t error =
      :: t.reports;
   Imports.record_error t.imports ~seq:t.reported
 
-and use_seals t name =
-  Deferred_seals.use t.deferred_seals name;
+and use_seals t check =
+  Deferred_seals.use t.deferred_seals (Seal_check.with_enclosing check);
   (* Adds the unit of a seal reached only by its module's path. *)
-  ignore (Imports.import t.imports name : bool);
+  ignore (Imports.import t.imports (Seal_check.name check) : bool);
   Imports.use_seals
     t.imports
-    name
+    check
     ~report:(fun { error; component; once; fallback } ->
       report_as ~declaration:false ?component ?once ~fallback t error)
     ~add_scc:(add_scc t)

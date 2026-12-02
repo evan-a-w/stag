@@ -360,8 +360,7 @@ let module C = (val b) in resume (&C.co) x  (* needs the mixed layout *)
    - Prelude units: a seal's errors (its signature's, and the module's
      mismatches with it) and a module type definition's are reported only by
      programs using something in the sealed module (or a seal using the module
-     type), in both modes. A sealed module and a module type of the same name
-     in one module share this, so using either reports both's errors.
+     type), in both modes.
    - Aliases can still print expanded on some inference paths, and `Lift`
      (struct quotes) raises on signatures instead of reporting an error.
 2. Functors.
