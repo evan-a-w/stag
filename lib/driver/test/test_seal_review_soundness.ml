@@ -369,5 +369,10 @@ end
 let j : O.M.J.t = 1
 let i : O.M.I.t = 1
 |};
-  [%expect {| |}]
+  [%expect {|
+    ((Unification_error
+      (Type_mismatch (TCon O.M.I.t ()) (TCon int ())
+       (Base_types_not_equal O.M.I.t int)))
+     @ t.stag:17:18-19)
+    |}]
 ;;
