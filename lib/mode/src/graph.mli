@@ -6,6 +6,13 @@ open! Import
 type t [@@deriving sexp_of]
 
 val create : var_id:int -> Axis.Any.t -> rank:int -> t
+
+(** A node of [var_id], of [t]'s axis, rank and bounds (with their reasons), but
+    none of its edges: what constrains [t] does not reach it, nor what
+    constrains it [t]. Raises if [t] is generic or has constraints that may
+    still raise its lower bound. *)
+val snapshot : t -> var_id:int -> t
+
 val lower : t -> int
 val upper : t -> int
 val is_generic : t -> bool

@@ -157,11 +157,11 @@ let bad = eval (`Add (Ptr.make (`Num 1, `Num 2)))
               (Link
                (TTuple
                 ((TVariant
-                  (RExtend Num Present (TCon int ()) (RVar (Unbound 88 1))))
+                  (RExtend Num Present (TCon int ()) (RVar (Unbound 85 1))))
                  (TVariant
-                  (RExtend Num Present (TCon int ()) (RVar (Unbound 90 1)))))))))
-            (AMode (Var 157))))))
-        (RVar (Unbound 96 1)))
+                  (RExtend Num Present (TCon int ()) (RVar (Unbound 87 1)))))))))
+            (AMode (Var 152))))))
+        (RVar (Unbound 93 1)))
        (Missing_label Add)))
      @ after_eval.stag:2:15-49)
     |}]

@@ -282,26 +282,25 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
 (* Toplevels may be used from code run at compile time, as if bound at its
    level, once they can be evaluated. *)
 and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
+  Imports.record_use scope.program.imports (Toplevel toplevel.ident);
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
   match toplevel.state with
-  | Done { component; _ }
-    when Component.failed component
-         && scope.level < 0
-         && Option.is_none scope.quote ->
-    (* Code that did not check is not run. *)
-    Component.fail scope.scc.component;
-    Error Typecheck_error.already_reported
-  | Done { runtime_only = Some global; _ }
-    when scope.level < 0 && Option.is_none scope.quote ->
-    error
-      ~loc
-      (Compile_time_use_of_mutable
-         { toplevel = toplevel.ident.name; mutable_ = global })
-  | Done { entry; component; typed = _; runtime_only = _; awaiting = _ } ->
+  | Done { entry; component; runtime_only; typed = _; awaiting = _ } ->
+    let entry = Program_env.imported_entry scope.program toplevel entry in
+    let at_compile_time = scope.level < 0 && Option.is_none scope.quote in
     if Component.failed component then Component.fail scope.scc.component;
-    Ok (at_scope_level entry)
+    (match runtime_only with
+     | _ when Component.failed component && at_compile_time ->
+       (* Code that did not check is not run. *)
+       Error Typecheck_error.already_reported
+     | Some global when at_compile_time ->
+       error
+         ~loc
+         (Compile_time_use_of_mutable
+            { toplevel = toplevel.ident.name; mutable_ = global })
+     | Some _ | None -> Ok (at_scope_level entry))
   | In_progress in_progress ->
     let entry ?(defining = false) ?(scheme = in_progress.ty) mode =
       Env.Entry.toplevel
@@ -369,7 +368,9 @@ and check_toplevel t program (toplevel : Toplevel_binding.t) : Scc_frame.t =
   Stack.push program.checking scc;
   Exn.protect
     ~finally:(fun () -> ignore (Stack.pop_exn program.checking : Scc_frame.t))
-    ~f:(fun () -> check_toplevel_in t program toplevel scc ~index ~layouts)
+    ~f:(fun () ->
+      Imports.within program.imports (Toplevel toplevel.ident) ~f:(fun () ->
+        check_toplevel_in t program toplevel scc ~index ~layouts))
 
 and check_toplevel_in
   t
@@ -1975,9 +1976,11 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
              [%message "Assigned local not in scope" (ident : Typed.Ident.t)])
       | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
         ( ident.name
-        , ( (match (Program_env.toplevel scope.program ident.name).state with
+        , ( (let toplevel = Program_env.toplevel scope.program ident.name in
+             match toplevel.state with
              | In_progress { held; _ } -> held
-             | Done { entry; _ } -> entry.held
+             | Done { entry; _ } ->
+               (Program_env.imported_entry scope.program toplevel entry).held
              | Unchecked ->
                raise_s
                  [%message
@@ -3608,6 +3611,7 @@ let declare
     let toplevel =
       lazy
         (let ident = Program_env.fresh_ident program name in
+         if in_prelude then Typed.Ident.mark_prelude_toplevel ident;
          (match kind with
           | Mut -> Hash_set.add program.mutable_idents ident
           | Value | Function _ | External _ -> ());
@@ -3708,15 +3712,6 @@ let declare
     , _ ) -> ()
 ;;
 
-module Deferred = struct
-  type t =
-    | Expect_test of Syntax.Name.t * Syntax.Expr.t
-    | Bench of Syntax.Name.t * Syntax.Bench_param.t option * Syntax.Expr.t
-end
-
-(* Checks the declarations of [module_] and its modules not yet checked on
-   demand, depth first in order, returning the expect tests and benches to check
-   after. *)
 let rec ty_vars (ty : Type.ty) =
   match Type.canonical_ty ty with
   | TVar var -> [ var ]
@@ -4546,82 +4541,112 @@ let match_seal t program module_ ~name =
     | Ok (Some _), None | Error _, _ -> ())
 ;;
 
-let check_declarations t (program : Program_env.t) module_ =
-  let views = Queue.create () in
-  let deferred = Queue.create () in
-  let seals = Queue.create () in
+module Deferred = struct
+  type t =
+    | Expect_test of Syntax.Name.t * Syntax.Expr.t
+    | Bench of Syntax.Name.t * Syntax.Bench_param.t option * Syntax.Expr.t
+end
+
+(* What checking declarations leaves to check after them all: the expect tests
+   and benches, the seals and the exception views. *)
+module Pending = struct
+  type t =
+    { deferred :
+        (Module_scope.t * Deferred.t * Loc.t * Generated.t option) Queue.t
+    ; seals : (Module_scope.t * string) Queue.t
+    ; views : (Module_scope.t * string) Queue.t
+    }
+
+  let create () =
+    { deferred = Queue.create ()
+    ; seals = Queue.create ()
+    ; views = Queue.create ()
+    }
+  ;;
+end
+
+(* Checks [toplevel], of [module_], if not yet checked on demand, adding what is
+   checked after all declarations to [pending]. *)
+let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
   let report_if_error = function
     | Ok _ -> ()
     | Error error -> Program_env.report program error
   in
-  Module_scope.iter_declarations
-    module_
-    ~f:(fun module_ (toplevel : Syntax.Toplevel.t) ~generated_by ->
-      let toplevel, attributes = Syntax.Toplevel.unattributed toplevel in
-      let defer (kind : Deferred.t) =
-        let generated =
-          Option.map generated_by ~f:(fun splice ->
-            Generated.create splice toplevel)
-        in
-        Queue.enqueue deferred (module_, kind, toplevel.loc, generated)
+  let deferred = pending.deferred in
+  let seals = pending.seals in
+  let views = pending.views in
+  fun module_ (toplevel : Syntax.Toplevel.t) ~generated_by ->
+    let toplevel, attributes = Syntax.Toplevel.unattributed toplevel in
+    let defer (kind : Deferred.t) =
+      let generated =
+        Option.map generated_by ~f:(fun splice ->
+          Generated.create splice toplevel)
       in
-      match toplevel.txt with
-      | Type decl ->
-        (match decl.kind with
-         | Malformed _ -> Program_env.mark_syntax_errors program
-         | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> ());
-        let name = Module_scope.canonical_name module_ decl.name.txt in
-        Type_env.check program.type_env name |> report_if_error;
-        Type_env.ensure_decl program.type_env name
-      | Malformed_exception _ -> Program_env.mark_syntax_errors program
-      | Exception (name, _) ->
-        Type_env.check_exception
-          program.type_env
+      Queue.enqueue deferred (module_, kind, toplevel.loc, generated)
+    in
+    match toplevel.txt with
+    | Type decl ->
+      (match decl.kind with
+       | Malformed _ -> Program_env.mark_syntax_errors program
+       | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> ());
+      let name = Module_scope.canonical_name module_ decl.name.txt in
+      Type_env.check program.type_env name |> report_if_error;
+      Type_env.ensure_decl program.type_env name
+    | Malformed_exception _ -> Program_env.mark_syntax_errors program
+    | Exception (name, _) ->
+      Type_env.check_exception
+        program.type_env
+        (Module_scope.canonical_name module_ name.txt)
+      |> report_if_error
+    | Let (name, _, _, _)
+    | Let_nonrec (name, _, _, _)
+    | Let_mut (name, _, _)
+    | External { name; _ } ->
+      let toplevel =
+        Program_env.toplevel
+          program
           (Module_scope.canonical_name module_ name.txt)
-        |> report_if_error
-      | Let (name, _, _, _)
-      | Let_nonrec (name, _, _, _)
-      | Let_mut (name, _, _)
-      | External { name; _ } ->
-        let toplevel =
-          Program_env.toplevel
-            program
-            (Module_scope.canonical_name module_ name.txt)
-        in
-        (match toplevel.state with
-         | Unchecked -> ignore (check_toplevel t program toplevel : Scc_frame.t)
-         | In_progress _ | Done _ -> ())
-      | Expect_test { name; body } -> defer (Deferred.Expect_test (name, body))
-      | Bench { name; param; body } ->
-        defer (Deferred.Bench (name, param, body))
-      | Sealed_module (name, _, _) ->
-        if not (Interface_stub.is_stub attributes)
-        then Queue.enqueue seals (module_, name.txt)
-      | Module_alias (name, mty, _) ->
-        (match Module_scope.resolve_alias module_ name.txt with
-         | Error error -> Program_env.report program error
-         | Ok _ -> ());
-        if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
-        Queue.enqueue views (module_, name.txt)
-      | Module _
-      | Module_type _
-      | Module_splice _
-      | Include _
-      | Attributed _
-      | Attribute _ -> ());
-  Queue.iter seals ~f:(fun (module_, name) ->
-    match_seal t program module_ ~name);
-  Exception_views.check program (Queue.to_list views);
-  Queue.to_list deferred
+      in
+      (match toplevel.state with
+       | Unchecked -> ignore (check_toplevel t program toplevel : Scc_frame.t)
+       | In_progress _ | Done _ -> ())
+    | Expect_test { name; body } -> defer (Deferred.Expect_test (name, body))
+    | Bench { name; param; body } -> defer (Deferred.Bench (name, param, body))
+    | Sealed_module (name, _, _) ->
+      if not (Interface_stub.is_stub attributes)
+      then Queue.enqueue seals (module_, name.txt)
+    | Module_alias (name, mty, _) ->
+      (match Module_scope.resolve_alias module_ name.txt with
+       | Error error -> Program_env.report program error
+       | Ok _ -> ());
+      if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
+      Queue.enqueue views (module_, name.txt)
+    | Module _
+    | Module_type _
+    | Module_splice _
+    | Include _
+    | Attributed _
+    | Attribute _ -> ()
 ;;
 
-let no_splices splice : (_, Module_scope.Force_error.t) Result.t =
-  Error
-    (Failed
-       (Typecheck_error.create
-          ~loc:(Module_scope.Splice.loc splice)
-          (Declaration_splice_failed
-             (Error.of_string "the prelude cannot have declaration splices"))))
+(* Matches the seals and checks the exception views [pending] holds, returning
+   the expect tests and benches to check after. *)
+let check_pending t (program : Program_env.t) (pending : Pending.t) =
+  Queue.iter pending.seals ~f:(fun (module_, name) ->
+    match_seal t program module_ ~name);
+  Exception_views.check program (Queue.to_list pending.views);
+  Queue.to_list pending.deferred
+;;
+
+(* Checks the declarations of [module_] and its modules not yet checked on
+   demand, depth first in order, then its seals and exception views, returning
+   the expect tests and benches to check after. *)
+let check_declarations t (program : Program_env.t) module_ =
+  let pending = Pending.create () in
+  Module_scope.iter_declarations
+    module_
+    ~f:(check_declaration t program ~pending);
+  check_pending t program pending
 ;;
 
 let rec items (program_env : Program_env.t) module_ =
@@ -4666,7 +4691,7 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
     Module_scope.create_root
       ~types:(Set.to_list Type_env.builtin_names)
       ~declare:(fun _ _ ~generated_by:_ -> ())
-      ~force:no_splices
+      ~force:Prelude_units.no_splices
       ~report:invalid_prelude
       ()
   in
@@ -4678,7 +4703,7 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
       ~warnings
       ~types:[]
       ~declare:(declare program ~in_prelude:true)
-      ~force:no_splices
+      ~force:Prelude_units.no_splices
       ~report:(Program_env.report program)
       ()
   in
@@ -5028,7 +5053,8 @@ let program_env
       Type_env.create
         ?record_references
         t
-        ~report:(fun error -> Program_env.report (force program_env) error)
+        ~report:(fun error ->
+          Program_env.report_declaration (force program_env) error)
         ~evaluate_splice:(fun module_ expr ~loc ->
           evaluate_type_splice t (force program_env) module_ expr ~loc)
         ~on_type_decl:(fun ~name ~decl ->
@@ -5038,6 +5064,73 @@ let program_env
     ~const_toplevels
     ~compile_time_c_calls
     interpreter
+;;
+
+(* Checks the unit [name] of the prelude, in an environment of its own whose ids
+   start at [first_id]. *)
+let rec check_unit
+  units
+  ~session
+  ~name
+  ~first_id
+  ~stamps
+  ~interpreter
+  ~on_type_decl
+  items
+  =
+  let fresh = Fresh.create ~first_id () in
+  let program_env =
+    Program_env.create
+      ~first_allocation_id:first_id
+      ~type_env:(fun program_env ->
+        Type_env.create
+          ~first_layout_id:first_id
+          fresh
+          ~report:(fun error ->
+            Program_env.report_declaration (force program_env) error)
+          ~evaluate_splice:(fun module_ expr ~loc ->
+            evaluate_type_splice fresh (force program_env) module_ expr ~loc)
+          ~on_type_decl:(fun ~name ~decl ->
+            on_type_decl ~name ~decl;
+            Interpreter.add_type_decl interpreter ~name ~decl))
+      ~stamps
+      ~modes:(Fresh.modes fresh)
+      ~const_toplevels:(Prelude_units.const_toplevels units)
+      ~compile_time_c_calls:Compile_time_c_calls.none
+      interpreter
+  in
+  Interpreter.set_check_code
+    interpreter
+    (check_run_code fresh program_env (Prelude_units.scope units));
+  Prelude_units.prepare
+    units
+    program_env
+    ~session
+    ~own:name
+    ~check:check_unit
+    ();
+  List.iter items ~f:(fun (module_, toplevel) ->
+    declare program_env ~in_prelude:true module_ toplevel ~generated_by:None);
+  let pending = Pending.create () in
+  List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
+    let check () =
+      check_declaration
+        fresh
+        program_env
+        ~pending
+        module_
+        toplevel
+        ~generated_by:None
+    in
+    match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+    | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _) ->
+      Imports.within
+        program_env.imports
+        (Decl (Module_scope.canonical_name module_ name.txt))
+        ~f:check
+    | _ -> check ());
+  let (_ : _ list) = check_pending fresh program_env pending in
+  program_env, fresh
 ;;
 
 (* The program's root module, within the prelude. *)
@@ -5124,7 +5217,7 @@ let check_module t (program_env : Program_env.t) module_
   in
   let expect_tests, benches = List.partition_map checked ~f:Fn.id in
   let program =
-    { Typed.Program.sccs = Queue.to_list program_env.sccs
+    { Typed.Program.sccs = Queue.to_list program_env.sccs |> List.map ~f:fst
     ; items = items program_env module_
     ; expect_tests
     ; benches
@@ -5185,6 +5278,8 @@ let check_module t (program_env : Program_env.t) module_
   | errors -> Error { Failed.errors; partial = checked }
 ;;
 
+let single_env = ref false
+
 let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
   Timings.record Typecheck
   @@ fun () ->
@@ -5198,10 +5293,34 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
       ~record_references:t.record_references
       interpreter
   in
-  let (_ : Module_scope.t), root = prelude_and_root t program_env in
+  let root, check_ids =
+    if !single_env
+    then snd (prelude_and_root t program_env), ignore
+    else (
+      let units =
+        Prelude_units.find
+          (force t.prelude)
+          ~const_toplevels:t.const_toplevels
+          ~interpreter
+      in
+      Prelude_units.prepare
+        units
+        program_env
+        ~session:(Prelude_units.Session.create ())
+        ~check:check_unit
+        ();
+      ( root
+          fresh
+          program_env
+          ~enclosing:(Prelude_units.scope units)
+          ~warnings:t.warnings
+      , fun () -> Prelude_units.check_program_ids units program_env ~fresh ))
+  in
   Timings.record Module_scope (fun () -> Module_scope.add root program);
   Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
-  check_module fresh program_env root
+  let checked = check_module fresh program_env root in
+  check_ids ();
+  checked
 ;;
 
 let check_prelude
@@ -5231,3 +5350,7 @@ let check_prelude
   let prelude = add_prelude program_env (force prelude) ~warnings in
   check_module fresh program_env prelude
 ;;
+
+module Private = struct
+  let set_single_env on = single_env := on
+end

@@ -6,7 +6,8 @@
   (deps
    %{project_root}/docs/learn_stag.md
    %{project_root}/stdlib/core/map.stag
-   %{project_root}/stdlib/core/lru.stag))
+   %{project_root}/stdlib/core/lru.stag
+   (glob_files %{project_root}/tests/*.stag)))
  (libraries
   stag_measure
   core

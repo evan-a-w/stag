@@ -277,8 +277,7 @@ let erased = Stag.Code.erase .< (Ptr.make 1).* <- 2 >.
      (Code
       (Store
        (Deref
-        (App
-         (Var (Persistent (Toplevel prelude.Ptr.make/15)) : "int -> ptr[int]")
+        (App (Var (Persistent (Toplevel prelude.Ptr.make)) : "int -> ptr[int]")
          (Lit (Int 1) : int) : ptr[int])
         : int)
        (Lit (Int 2) : int) : unit)))
@@ -287,8 +286,7 @@ let erased = Stag.Code.erase .< (Ptr.make 1).* <- 2 >.
      (Code
       (Store
        (Deref
-        (App
-         (Var (Persistent (Toplevel prelude.Ptr.make/15)) : "int -> ptr[int]")
+        (App (Var (Persistent (Toplevel prelude.Ptr.make)) : "int -> ptr[int]")
          (Lit (Int 1) : int) : ptr[int])
         : int)
        (Lit (Int 2) : int) : unit)))

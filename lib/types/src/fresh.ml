@@ -17,8 +17,11 @@ type t =
   ; modes : Mode.Id_source.t
   }
 
-let make cons = { next_id = 0; cons; modes = Mode.Id_source.create () }
-let create () = make None
+let make ?(first_id = 0) cons =
+  { next_id = first_id; cons; modes = Mode.Id_source.create ~first:first_id () }
+;;
+
+let create ?first_id () = make ?first_id None
 let conservative () = make (Some Cons.conservative)
 let modes t = t.modes
 let set_cons t cons = t.cons <- Some cons
@@ -109,3 +112,5 @@ let variant t row =
 let abbreviation t abbreviation ~target =
   Type.TVar (Type.Var.abbreviation (id t) abbreviation ~target)
 ;;
+
+let peek_id t = t.next_id

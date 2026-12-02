@@ -22,6 +22,11 @@ val atomically_exn : (unit -> 'a) -> 'a
     (such as a declaration's own variables). *)
 val permanent : (unit -> 'a) -> 'a
 
+(** As [permanent], for an [f] that only changes state it creates, and reads
+    none that the enclosing groups may change: it runs as if nothing enclosed
+    it, so neither caches nor [when_settled] wait for them. *)
+val isolated : (unit -> 'a) -> 'a
+
 (** Registers state that belongs to the enclosing [atomically] groups (such as
     what an attempt collects), which [permanent] sets aside while it runs:
     [set_aside ()] resets it, and returns how to restore it. *)

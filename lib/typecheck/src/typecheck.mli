@@ -9,7 +9,9 @@ type t
     and the rest when it is [Interpreter.eval]ed. Idents are made by [stamps],
     which [interpreter] must have been created with, so are unique among those
     of every program it checks and those it mints. Its budget (see
-    [Interpreter.set_limits]) is shared by every program checked with [t], and
+    [Interpreter.set_limits]) is shared by every program checked with [t], but
+    doesn't cover the prelude's compile-time code, which runs once per process
+    within limits of its own, its output dropped (see [Prelude_units]); and
     toplevels it evaluates keep their values when [Interpreter.eval]ed. Programs
     see [prelude], by default [Prelude.toplevels]. With [const_toplevels]
     (default false, as for the interpreter), every toplevel must be [const].
@@ -93,3 +95,9 @@ val check_prelude : t -> (Checked.t, Failed.t) Result.t
 
 (** The signature of the prelude ([Prelude]), which every program sees. *)
 val prelude_signature : t -> Signature.t
+
+module Private : sig
+  (** Makes [typecheck] check the prelude as [check_prelude] does, with the
+      program, rather than in units ([Prelude_units]): to compare them. *)
+  val set_single_env : bool -> unit
+end

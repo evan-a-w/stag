@@ -71,7 +71,7 @@ end
 module Exception_decl = struct
   type t =
     { args : Type_expr.t list
-    ; malformed : bool
+    ; mutable failed : bool (** Malformed, or checking it reported an error. *)
     ; module_ : Module_scope.t
     ; wrap_error : Typecheck_error.t -> Typecheck_error.t
     ; mutable checked : Constructor.t option
@@ -95,6 +95,10 @@ end
    variables of its [Type.frontier]: then that and which of their layouts it
    depends on are the same until the frontier is, or a variable of it is
    generalized, or made unbound again. *)
+module Attribute = struct
+  type t = { within : 'a. string -> (unit -> 'a) -> 'a }
+end
+
 module Link_layout = struct
   type t =
     { target : Type.ty
@@ -166,6 +170,11 @@ type t =
   ; viewed_kinds : Signature.Type_decl.Kind.t String.Table.t
   (** Kinds of declarations as seen from outside a seal, by declaration and
       viewpoint. *)
+  ; mutable import : string -> bool
+  ; mutable found : (string -> unit) option
+  ; mutable attribute : Attribute.t
+  (** Adds what declares the name, if it is of a unit of the prelude not added
+      yet: whether it added anything. *)
   }
 
 let create_tables
@@ -194,6 +203,9 @@ let create_tables
   ; link_layouts = Int.Table.create ()
   ; viewpoint = None
   ; viewed_kinds = String.Table.create ()
+  ; import = (fun _ -> false)
+  ; found = None
+  ; attribute = { within = (fun _ f -> f ()) }
   }
 ;;
 
@@ -308,9 +320,43 @@ let evaluate_splice t module_ (expr : Expr.t) ~loc =
        result)
 ;;
 
+let set_import t import = t.import <- import
+
+let find t table name =
+  let found =
+    match Hashtbl.find table name with
+    | Some _ as found -> found
+    | None -> if t.import name then Hashtbl.find table name else None
+  in
+  (match t.found, found with
+   | Some on_found, Some _ -> on_found name
+   | _ -> ());
+  found
+;;
+
+let set_found t on_found = t.found <- Some on_found
+let set_attribute t attribute = t.attribute <- attribute
+
+let owner_decl t name =
+  if Hashtbl.mem t.types name
+  then name
+  else (
+    match Hashtbl.find t.constructor_types name with
+    | Some type_name -> type_name
+    | None -> Hashtbl.find t.field_types name |> Option.value ~default:name)
+;;
+
+let find_exn t table name =
+  match find t table name with
+  | Some found -> found
+  | None -> raise_s [%message "Type_env: not found" (name : string)]
+;;
+
+let mem t table name = Option.is_some (find t table name)
+
 let record_reference t ~declared name ~loc =
   Option.iter t.references ~f:(fun references ->
-    Option.iter (Hashtbl.find declared name) ~f:(fun declaration ->
+    Option.iter (find t declared name) ~f:(fun declaration ->
       Hashtbl.set references ~key:loc ~data:{ Name_reference.name; declaration }))
 ;;
 
@@ -330,7 +376,7 @@ let references t =
 
 let find_type t module_ path ~loc =
   let%bind.Result name = resolve_type module_ path ~loc in
-  match Hashtbl.find t.types name with
+  match find t t.types name with
   | Some decl ->
     (match path with
      | Path _ | Root _ -> record_type_reference t name ~loc
@@ -1481,7 +1527,7 @@ let declare
 
 (* Reported, as the type's definition, once its splice is evaluated. *)
 let set_definition t name (kind : Type_decl.Kind.t) ~wrap_error ~loc =
-  let decl = Hashtbl.find_exn t.types name in
+  let decl = find_exn t t.types name in
   let error kind =
     decl.failed <- true;
     t.report (decl.wrap_error (Typecheck_error.create ~loc kind))
@@ -1510,19 +1556,33 @@ let declare_exception
     t.exceptions
     ~key
     ~data:
-      { Exception_decl.args; malformed; module_; wrap_error; checked = None }
+      { Exception_decl.args
+      ; failed = malformed
+      ; module_
+      ; wrap_error
+      ; checked = None
+      }
 ;;
 
-let has_exception t name = Hashtbl.mem t.exceptions name
+let has_exception t name = mem t t.exceptions name
 
-(* Its arguments have no type variables, which nothing would bind. *)
+(* Its arguments have no type variables, which nothing would bind. Errors are
+   reported as [check]'s are. *)
 let check_exception t name =
-  let decl = Hashtbl.find_exn t.exceptions name in
+  let decl = find_exn t t.exceptions name in
   match decl.checked with
   | Some checked -> Ok checked
-  | None when decl.malformed -> Error Typecheck_error.already_reported
+  | None when decl.failed -> Error Typecheck_error.already_reported
   | None ->
-    Result.map_error ~f:decl.wrap_error
+    t.attribute.within name
+    @@ fun () ->
+    Undo.permanent
+    @@ fun () ->
+    Result.map_error ~f:(fun error ->
+      decl.failed <- true;
+      if not (Typecheck_error.is_already_reported error)
+      then t.report (decl.wrap_error error);
+      Typecheck_error.already_reported)
     @@
     let%map.Result args =
       map_result decl.args ~f:(fun arg ->
@@ -1726,7 +1786,7 @@ let value_parameters t (root : Decl.t) =
          let%map.Result () =
            Value_layout.iter
              ~con:(fun name ->
-               match Hashtbl.find t.types name with
+               match find t t.types name with
                | None -> Ok None
                | Some target when target.failed -> Ok None
                | Some target -> visit target)
@@ -1757,7 +1817,7 @@ let variances t =
       Some [ Variance.Invariant; Invariant ]
     | name when String.equal name Type.box_name -> Some [ Variance.Covariant ]
     | name when String.equal name Type.array_name -> Some [ Variance.Invariant ]
-    | _ -> Option.bind (Hashtbl.find t.types name) ~f:of_decl
+    | _ -> Option.bind (find t t.types name) ~f:of_decl
   and of_decl (decl : Decl.t) =
     match decl.variances with
     | Some variances -> Some variances
@@ -1943,7 +2003,7 @@ let pointer_free' t ~check root =
        | TCon (name, _) when String.equal name Type.offset_name -> true
        | TCon (name, _) when Type.is_pointer_name name -> false
        | TCon (name, args) ->
-         (match Hashtbl.find t.types name with
+         (match find t t.types name with
           | Some ({ decl = { kind = Splice _; _ }; checked = None; _ } as decl)
             -> pending params decl args
           | _ -> nominal name (List.map args ~f:(arg params)))
@@ -2065,7 +2125,7 @@ let pointer_free' t ~check root =
     match
       (* A type computed by a splice isn't forced: that may need what is being
          checked. *)
-      match Hashtbl.find t.types name with
+      match find t t.types name with
       | None -> Error ()
       | Some { checked = Some checked; _ } -> Ok checked
       | Some { decl = { kind = Splice _; _ }; _ } -> Error ()
@@ -2151,11 +2211,13 @@ let decide_pending t (decl : Decl.t) ~check =
 ;;
 
 let rec check t name =
-  let decl = Hashtbl.find_exn t.types name in
+  let decl = find_exn t t.types name in
   match decl.checked with
   | Some checked -> Ok checked
   | None when decl.failed -> Error Typecheck_error.already_reported
   | None ->
+    t.attribute.within name
+    @@ fun () ->
     Undo.permanent
     @@ fun () ->
     let was_checking = decl.checking in
@@ -2236,7 +2298,7 @@ let decl_reaches_splice t root =
            | Row row -> row_reaches_splice module_ ~by_value row
            | Mode _ -> false)
        | Found name ->
-         let target = Hashtbl.find t.types name in
+         let target = find t t.types name in
          let is_opaque_ptr =
            match target with
            | Some d -> Type.is_pointer_name d.name
@@ -2306,7 +2368,7 @@ let ensure_with t ~visited =
     if (not (Set.mem builtin_names name))
        && not (Hash_set.mem t.ensured_types name)
     then (
-      match Hashtbl.find t.types name with
+      match find t t.types name with
       | None -> ()
       | Some decl ->
         let checked =
@@ -2375,14 +2437,14 @@ let ensure_expr_types t root =
 ;;
 
 let members t type_name ~kind ~members =
-  match Hashtbl.find t.types type_name with
+  match find t t.types type_name with
   | None -> Ok None
   | Some decl ->
     let%map.Result checked = check t type_name in
     kind checked.kind
     |> Option.map ~f:(fun names ->
       List.map names ~f:(fun name ->
-        Hashtbl.find_exn members (Module_scope.canonical_name decl.module_ name)))
+        find_exn t members (Module_scope.canonical_name decl.module_ name)))
 ;;
 
 let record_fields t type_name =
@@ -2420,7 +2482,7 @@ let is_empty_variant t name =
 (* The entry of the constructor or field of canonical name [name], checking its
    type. *)
 let find_member t ~types ~members name ~loc ~unbound =
-  match Hashtbl.find types name with
+  match find t types name with
   | None ->
     Error
       (Typecheck_error.create
@@ -2428,11 +2490,11 @@ let find_member t ~types ~members name ~loc ~unbound =
          (unbound (Decl_path.Path (Path.of_string name))))
   | Some type_name ->
     let%map.Result (_ : Signature.Type_decl.t) = check t type_name in
-    Hashtbl.find_exn members name
+    find_exn t members name
 ;;
 
 let constructor t name ~loc =
-  if Hashtbl.mem t.exceptions name
+  if mem t t.exceptions name
   then check_exception t name
   else
     find_member
@@ -2509,7 +2571,7 @@ let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
      | [] -> Ok None
      | _ :: _ ->
        Ok
-         (Option.bind (Hashtbl.find t.types type_name) ~f:(fun decl ->
+         (Option.bind (find t t.types type_name) ~f:(fun decl ->
             Option.bind (viewed_kind t decl ~viewpoint:module_) ~f)))
 ;;
 
@@ -2545,7 +2607,7 @@ let view_exception t module_ ~seals (constructor : Constructor.t) =
 ;;
 
 let view_seen_constructor ?seals t module_ (constructor : Constructor.t) ~loc =
-  if Hashtbl.mem t.exceptions constructor.name
+  if mem t t.exceptions constructor.name
   then (
     let seals =
       match seals with
@@ -2617,7 +2679,7 @@ let reflect t name ~viewpoint =
   then Ok None
   else (
     let%bind.Result (_ : Signature.Type_decl.t) = check t name in
-    let decl = Hashtbl.find_exn t.types name in
+    let decl = find_exn t t.types name in
     let seen = seen_decl decl ~viewpoint in
     if phys_equal seen decl
     then Ok decl.reflected
@@ -2645,7 +2707,7 @@ let modality (modality : Member_modality.t) ~(of_ : Type.ty) : Modality.t =
 ;;
 
 let field_modality t name ~record =
-  modality (Hashtbl.find_exn t.fields name).modality ~of_:record
+  modality (find_exn t t.fields name).modality ~of_:record
 ;;
 
 let layout_of t ty : Var_layout.Layout_of.t =
@@ -2705,7 +2767,7 @@ let reaches_no_cell t ty =
     Hash_set.mem seen (`Nominal (name, args), [])
     ||
     match
-      match Hashtbl.find t.types name with
+      match find t t.types name with
       | None -> None
       | Some { checked = Some checked; _ } -> Some checked
       | Some { decl = { kind = Splice _; _ }; _ } -> None
@@ -2745,6 +2807,7 @@ let crosses_access t ty =
 
 let create
   ?(record_references = false)
+  ?first_layout_id
   fresh
   ~report
   ~evaluate_splice
@@ -2762,13 +2825,15 @@ let create
     fresh
     { value_parameters =
         (fun name ->
-          Option.bind (Hashtbl.find t.types name) ~f:(fun decl ->
+          Option.bind (find t t.types name) ~f:(fun decl ->
             match value_parameters t decl with
             | Ok params -> params
             | Error _ -> None))
     ; variances = variances t
     };
-  Set_once.set_exn t.layouts (Var_layout.create ~layout_of:(layout_of t));
+  Set_once.set_exn
+    t.layouts
+    (Var_layout.create ?first_id:first_layout_id ~layout_of:(layout_of t) ());
   t
 ;;
 
@@ -2776,4 +2841,59 @@ let elaborate_viewed t module_ vars expr ~viewpoint =
   viewed t ~viewpoint (fun () -> elaborate t module_ vars expr ~splices:false)
 ;;
 
-let params t name = Option.map (Hashtbl.find t.types name) ~f:Decl.params
+let params t name = Option.map (find t t.types name) ~f:Decl.params
+
+module Slice = struct
+  type t =
+    { types : (string * Decl.t) list
+    ; exceptions : (string * Exception_decl.t) list
+    ; constructors : (string * Constructor.t) list
+    ; fields : (string * Field.t) list
+    ; constructor_types : (string * string) list
+    ; field_types : (string * string) list
+    ; declared_types : (string * Loc.t) list
+    ; declared_members : (string * Loc.t) list
+    }
+end
+
+let slice t ~own =
+  let own table =
+    Hashtbl.filteri table ~f:(fun ~key ~data:_ -> own key) |> Hashtbl.to_alist
+  in
+  { Slice.types = own t.types
+  ; exceptions = own t.exceptions
+  ; constructors = own t.constructors
+  ; fields = own t.fields
+  ; constructor_types = own t.constructor_types
+  ; field_types = own t.field_types
+  ; declared_types = own t.declared_types
+  ; declared_members = own t.declared_members
+  }
+;;
+
+let add_slice t (slice : Slice.t) =
+  let add table entries =
+    List.iter entries ~f:(fun (key, data) -> Hashtbl.set table ~key ~data)
+  in
+  add t.types slice.types;
+  add t.exceptions slice.exceptions;
+  add t.constructors slice.constructors;
+  add t.fields slice.fields;
+  add t.constructor_types slice.constructor_types;
+  add t.field_types slice.field_types;
+  add t.declared_types slice.declared_types;
+  add t.declared_members slice.declared_members
+;;
+
+(* Failed declarations too: [variances] and [value_parameters] may still cache
+   what they [prepare]. *)
+let freeze t (slice : Slice.t) =
+  List.iter slice.types ~f:(fun (name, decl) ->
+    t.attribute.within name (fun () ->
+      ignore (check t name : _ Result.t);
+      ignore (value_parameters t decl : _ Result.t);
+      ignore (variances t name : Variance.t list option)));
+  List.iter slice.exceptions ~f:(fun (name, _) ->
+    t.attribute.within name (fun () ->
+      ignore (check_exception t name : _ Result.t)))
+;;
