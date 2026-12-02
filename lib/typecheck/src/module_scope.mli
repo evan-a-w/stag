@@ -202,8 +202,9 @@ val path_from_splice
     of a [let nonrec] or [type nonrec]. Paths through the module still do. *)
 val without : t -> Namespace.t -> string -> t
 
-(** The items of the module type [mty] written at [t], describing the module of
-    canonical path [self]: includes spliced, constraints applied, nested
+(** The module type [mty] written at [t], elaborated as [Sig] items or a functor
+    type of them, describing the module of canonical path [self] (a functor's
+    parameters, its modules): includes spliced, constraints applied, nested
     signatures elaborated, and type paths [Resolved] but for single names of the
     types declared alongside, which name the described module's. Paths that
     don't resolve are [report]ed and their items left out. *)
@@ -212,7 +213,7 @@ val elaborate_signature
   -> Syntax.Module_type.t
   -> self:string list
   -> report:(Typecheck_error.t -> unit)
-  -> Syntax.Module_type.Item.t list
+  -> Syntax.Module_type.t
 
 (** The elaborated signature of a sealed module, by its scope at its end. *)
 val sealed_items : t -> Syntax.Module_type.Item.t list option

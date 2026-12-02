@@ -1220,9 +1220,161 @@ module Seal = struct
     }
 end
 
+let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
+  let go ty = map_type_paths ty ~f in
+  let row row = map_row_paths row ~f in
+  { ty with
+    txt =
+      (match ty.txt with
+       | (Var _ | Splice _) as desc -> desc
+       | Con (path, args) ->
+         Con
+           ( f path
+           , List.map args ~f:(fun (arg : Type_expr.arg) : Type_expr.arg ->
+               match arg with
+               | Ty { txt = Con ({ txt = Path names; _ }, []); _ }
+                 when match (names :> string list) with
+                      | [ name ] ->
+                        Option.is_some (Mode_expr.Atom.of_string name)
+                      | _ -> false ->
+                 (* A mode argument, read as one by the parameter's kind. *)
+                 arg
+               | Ty ty -> Ty (go ty)
+               | Row r -> Row (row r)
+               | Mode _ -> arg) )
+       | Arrow (a, b) -> Arrow (go a, go b)
+       | Tuple tys -> Tuple (List.map tys ~f:go)
+       | Code { inner; context } ->
+         Code { inner = go inner; context = row context }
+       | Record r -> Record (row r)
+       | Variant r -> Variant (row r)
+       | Mut ty -> Mut (go ty)
+       | Immut ty -> Immut (go ty)
+       | Moded (ty, m) -> Moded (go ty, m)
+       | Constrained (ty, c) -> Constrained (go ty, c)
+       | Modality (ty, m) -> Modality (go ty, m))
+  }
+
+and map_row_paths (row : Type_expr.row) ~f : Type_expr.row =
+  { row with
+    txt =
+      (match row.txt with
+       | (Empty | Var _) as desc -> desc
+       | Extend (name, ty, rest) ->
+         Extend (name, map_type_paths ty ~f, map_row_paths rest ~f))
+  }
+;;
+
+let map_decl_paths (decl : Type_decl.t) ~f =
+  let rec kind (kind' : Type_decl.Kind.t) : Type_decl.Kind.t =
+    match kind' with
+    | Variant constructors ->
+      Variant
+        (List.map constructors ~f:(fun (name, tys) ->
+           name, List.map tys ~f:(map_type_paths ~f)))
+    | Record fields ->
+      Record (List.map fields ~f:(fun (name, ty) -> name, map_type_paths ty ~f))
+    | Alias ty -> Alias (map_type_paths ty ~f)
+    | Abstract | Splice _ -> kind'
+    | Malformed inner -> Malformed (kind inner)
+  in
+  { decl with kind = kind decl.kind }
+;;
+
+(* [items] with the [Resolved] paths in them mapped by [f]. *)
+let rec map_item_paths items ~f =
+  List.map items ~f:(fun (item : Module_type.Item.t) ->
+    let type_ ty = map_type_paths ty ~f in
+    let txt : Module_type.Item.desc =
+      match item.txt with
+      | Type decl -> Type (map_decl_paths decl ~f)
+      | Val { name; mut_; ty } -> Val { name; mut_; ty = type_ ty }
+      | Exception (name, tys) -> Exception (name, List.map tys ~f:type_)
+      | Module (name, mty) -> Module (name, map_module_type_paths mty ~f)
+      | Module_type (name, mty) ->
+        Module_type (name, map_module_type_paths mty ~f)
+      | Module_alias (name, target) -> Module_alias (name, f target)
+      | Include mty -> Include (map_module_type_paths mty ~f)
+    in
+    { item with txt })
+
+and map_module_type_paths (mty : Module_type.t) ~f : Module_type.t =
+  match mty.txt with
+  | Sig items -> { mty with txt = Sig (map_item_paths items ~f) }
+  | Functor ((name, param), result) ->
+    { mty with
+      txt =
+        Functor
+          ( (name, map_module_type_paths param ~f)
+          , map_module_type_paths result ~f )
+    }
+  | Path _ | With _ -> mty
+;;
+
+(* The canonical name [name], its first prefix [substitution] maps replaced, in
+   the arguments of the functors it applies too. *)
+let rec substituted_name substitution name =
+  let names =
+    List.map (Dotted.split name) ~f:(fun name ->
+      match Dotted.application name with
+      | None -> name
+      | Some (functor_, args) ->
+        Dotted.apply functor_ (List.map args ~f:(substituted_name substitution)))
+  in
+  String.concat
+    ~sep:"."
+    (List.find_map substitution ~f:(fun (prefix, replacement) ->
+       Option.some_if
+         (List.is_prefix names ~prefix ~equal:String.equal)
+         (replacement @ List.drop names (List.length prefix)))
+     |> Option.value ~default:names)
+;;
+
+(* The items of the functor type [mty] of the functor [functor_path] describe
+   its instance [instance_path] applied to [arg_paths]: its result's, the
+   parameters' paths replaced by the arguments'. *)
+let instance_items mty ~functor_path ~instance_path ~arg_paths =
+  let rec strip (mty : Module_type.t) params =
+    match mty.txt with
+    | Functor ((name, _), result) -> strip result (name.txt :: params)
+    | Sig items -> Some (List.rev params, items)
+    | Path _ | With _ -> None
+  in
+  let%bind.Option params, items = strip mty [] in
+  let%map.Option params =
+    match List.zip params arg_paths with
+    | Ok params -> Some params
+    | Unequal_lengths -> None
+  in
+  let substitution =
+    List.map params ~f:(fun (param, arg) -> functor_path @ [ param ], arg)
+    @ [ functor_path, instance_path ]
+  in
+  map_item_paths items ~f:(fun (path : Decl_path.t Located.t) ->
+    match path.txt with
+    | Resolved name ->
+      { path with txt = Resolved (substituted_name substitution name) }
+    | Path _ | Root _ -> path)
+;;
+
 let sig_module items name =
+  (* An instance shows its functor's result. *)
+  let name, result =
+    match Dotted.application name with
+    | Some (base, _) -> base, true
+    | None -> name, false
+  in
+  let rec result_items (mty : Module_type.t) =
+    match mty.txt with
+    | Functor (_, result) -> result_items result
+    | Sig items -> Some items
+    | Path _ | With _ -> None
+  in
   List.find_map items ~f:(fun (item : Module_type.Item.t) ->
     match item.txt with
+    | Module (name', mty) when result && String.equal name'.txt name ->
+      result_items mty
+    | _ when result -> None
     | Module (name', { txt = Sig items; _ }) when String.equal name'.txt name ->
       Some items
     | Module_alias (name', _) when String.equal name'.txt name -> Some []
@@ -1377,6 +1529,21 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
       (match Hashtbl.find scope.modules name.txt with
        | Some sub -> levels ~sealed ~path:(path @ [ name.txt ]) sub items
        | None -> [])
+    | Module (name, ({ txt = Functor _; _ } as mty)) ->
+      Hashtbl.fold scope.modules ~init:[] ~f:(fun ~key ~data:instance levels' ->
+        match Dotted.application key, instance.instance with
+        | Some (base, _), Some { args; _ } when String.equal base name.txt ->
+          (match
+             instance_items
+               mty
+               ~functor_path:(scope.path @ [ name.txt ])
+               ~instance_path:instance.path
+               ~arg_paths:(List.map args ~f:(fun arg -> arg.path))
+           with
+           | Some items ->
+             levels ~sealed ~path:(path @ [ key ]) instance items @ levels'
+           | None -> levels')
+        | _ -> levels')
     | Module_alias (name, { txt = Resolved target; _ }) ->
       let target = Dotted.split target in
       if List.is_prefix target ~prefix:sealed.path ~equal:String.equal
@@ -1503,6 +1670,11 @@ let sig_type (seal : Seal.t) =
 
 let exposes (seal : Seal.t) (kind : Member_kind.t) =
   let name = seal.name in
+  let name =
+    match kind, Dotted.application name with
+    | Module, Some (base, _) -> base
+    | _ -> name
+  in
   List.exists seal.items ~f:(fun item ->
     match kind, item.txt with
     | Member Value, Val { name = name'; _ }
@@ -1583,6 +1755,7 @@ let module_prefix (path : Decl_path.t) ~rest : Decl_path.t =
    [rest] is what follows [name] in it. *)
 let rec open_module
   ?(crossed = Crossed.create ())
+  ?(functor_ok = false)
   module_
   name
   ~rest
@@ -1592,6 +1765,16 @@ let rec open_module
   =
   let parent = module_ in
   let%bind.Result module_ = open_module_here module_ name ~path ~loc in
+  let%bind.Result () =
+    match module_.functor_ with
+    | Some _ when not functor_ok ->
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Functor_as_module
+              (Decl_path.to_string (module_prefix path ~rest))))
+    | Some _ | None -> Ok ()
+  in
   if hides (seal_views ~through:crossed.through viewpoint parent name) Module
   then
     Error
@@ -1710,7 +1893,9 @@ and open_application t (path : Decl_path.t) ~loc =
      | Some (i, name) ->
        let base, arg_names = Option.value_exn (Dotted.application name) in
        let functor_path = with_names path (List.take names i @ [ base ]) in
-       let%bind.Result functor_ = find_module t functor_path ~loc in
+       let%bind.Result functor_ =
+         find_module ~functor_ok:true t functor_path ~loc
+       in
        let arg_paths =
          List.map arg_names ~f:(fun arg : Decl_path.t ->
            match String.chop_prefix arg ~prefix:"." with
@@ -1748,7 +1933,7 @@ and open_application t (path : Decl_path.t) ~loc =
 
 
 (* The module [path] names from [t], aliases followed. *)
-and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
+and find_module ?(crossed = Crossed.create ()) ?(functor_ok = false) (t : t) (path : Decl_path.t) ~loc
   =
   let viewpoint = t in
   let unbound () = Error (Typecheck_error.create ~loc (Unbound_module path)) in
@@ -1767,7 +1952,15 @@ and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
   | Path _ | Root _ ->
     let rec go module_ name rest =
       let%bind.Result module_ =
-        open_module ~crossed module_ name ~rest ~viewpoint ~path ~loc
+        open_module
+          ~crossed
+          ~functor_ok:(functor_ok && List.is_empty rest)
+          module_
+          name
+          ~rest
+          ~viewpoint
+          ~path
+          ~loc
       in
       members module_ rest
     and members module_ = function
@@ -2275,67 +2468,6 @@ let find t namespace path ~loc ~unbound =
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
   | Unbound, blocked ->
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
-;;
-
-let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
-  let go ty = map_type_paths ty ~f in
-  let row row = map_row_paths row ~f in
-  { ty with
-    txt =
-      (match ty.txt with
-       | (Var _ | Splice _) as desc -> desc
-       | Con (path, args) ->
-         Con
-           ( f path
-           , List.map args ~f:(fun (arg : Type_expr.arg) : Type_expr.arg ->
-               match arg with
-               | Ty { txt = Con ({ txt = Path names; _ }, []); _ }
-                 when match (names :> string list) with
-                      | [ name ] ->
-                        Option.is_some (Mode_expr.Atom.of_string name)
-                      | _ -> false ->
-                 (* A mode argument, read as one by the parameter's kind. *)
-                 arg
-               | Ty ty -> Ty (go ty)
-               | Row r -> Row (row r)
-               | Mode _ -> arg) )
-       | Arrow (a, b) -> Arrow (go a, go b)
-       | Tuple tys -> Tuple (List.map tys ~f:go)
-       | Code { inner; context } ->
-         Code { inner = go inner; context = row context }
-       | Record r -> Record (row r)
-       | Variant r -> Variant (row r)
-       | Mut ty -> Mut (go ty)
-       | Immut ty -> Immut (go ty)
-       | Moded (ty, m) -> Moded (go ty, m)
-       | Constrained (ty, c) -> Constrained (go ty, c)
-       | Modality (ty, m) -> Modality (go ty, m))
-  }
-
-and map_row_paths (row : Type_expr.row) ~f : Type_expr.row =
-  { row with
-    txt =
-      (match row.txt with
-       | (Empty | Var _) as desc -> desc
-       | Extend (name, ty, rest) ->
-         Extend (name, map_type_paths ty ~f, map_row_paths rest ~f))
-  }
-;;
-
-let map_decl_paths (decl : Type_decl.t) ~f =
-  let rec kind (kind' : Type_decl.Kind.t) : Type_decl.Kind.t =
-    match kind' with
-    | Variant constructors ->
-      Variant
-        (List.map constructors ~f:(fun (name, tys) ->
-           name, List.map tys ~f:(map_type_paths ~f)))
-    | Record fields ->
-      Record (List.map fields ~f:(fun (name, ty) -> name, map_type_paths ty ~f))
-    | Alias ty -> Alias (map_type_paths ty ~f)
-    | Abstract | Splice _ -> kind'
-    | Malformed inner -> Malformed (kind inner)
-  in
-  { decl with kind = kind decl.kind }
 ;;
 
 let named_sig scope (path : Decl_path.t) ~loc =
@@ -2950,7 +3082,7 @@ let () =
 ;;
 
 let elaborate_signature t mty ~self ~report =
-  elaborate_sig mty t ~self ~outer:Outer.empty ~report
+  elaborate_mty mty t ~self ~outer:Outer.empty ~report
 ;;
 
 module Value = struct

@@ -3496,7 +3496,14 @@ let check_signature
   ~(name : Syntax.Name.t)
   (mty : Syntax.Module_type.t)
   =
-  let rec check items =
+  let rec check_mty (mty : Syntax.Module_type.t) =
+    match mty.txt with
+    | Sig items -> check items
+    | Functor ((_, param), result) ->
+      check_mty param;
+      check_mty result
+    | Path _ | With _ -> ()
+  and check items =
     List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
       match item.txt with
       | Val
@@ -3511,11 +3518,10 @@ let check_signature
           (Typecheck_error.create
              ~loc
              (Invalid_mode "a signature item's modality can't be a variable"))
-      | Module (_, { txt = Sig items; _ })
-      | Module_type (_, { txt = Sig items; _ }) -> check items
+      | Module (_, mty) | Module_type (_, mty) -> check_mty mty
       | _ -> ())
   in
-  check
+  check_mty
     (Module_scope.elaborate_signature
        module_
        mty
@@ -4327,15 +4333,11 @@ module Seen = struct
         match mty with
         | `Elaborated mty -> mty
         | `Written (mty : Syntax.Module_type.t) ->
-          { mty with
-            txt =
-              Syntax.Module_type.Sig
-                (Module_scope.elaborate_signature
-                   (Module_scope.without module_ Module_type name)
-                   mty
-                   ~self:(Module_scope.path module_ @ [ name ])
-                   ~report:ignore)
-          }
+          Module_scope.elaborate_signature
+            (Module_scope.without module_ Module_type name)
+            mty
+            ~self:(Module_scope.path module_ @ [ name ])
+            ~report:ignore
       in
       module_, mty, loc)
   ;;
@@ -4822,13 +4824,19 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
 
 (* The items of the sealed module [sealed], of [signature], as [outside] sees
    them. *)
-let module_type_item scope ~(loc : Loc.t) ~name items : Signature.Item.t =
-  let items = Module_scope.printable_items scope items in
+let module_type_item scope ~(loc : Loc.t) ~name (mty : Syntax.Module_type.t)
+  : Signature.Item.t
+  =
+  let rec printable (mty : Syntax.Module_type.t) : Syntax.Module_type.t =
+    match mty.txt with
+    | Sig items -> { mty with txt = Sig (Module_scope.printable_items scope items) }
+    | Functor ((name, param), result) ->
+      { mty with txt = Functor ((name, printable param), printable result) }
+    | Path _ | With _ -> mty
+  in
   let printed =
     Stag_syntax.Printer.toplevel
-      { txt =
-          Module_type
-            ({ txt = name; loc }, { txt = Syntax.Module_type.Sig items; loc })
+      { txt = Module_type ({ txt = name; loc }, printable mty)
       ; loc
       }
   in
@@ -5018,13 +5026,16 @@ let rec sealed_signature
              })
       | Module_alias (name, { txt = Resolved target; _ }) ->
         Some (Module_alias { name = name.txt; target })
-      | Module_type (name, { txt = Sig items; _ }) ->
-        Some (module_type_item outside ~loc:name.loc ~name:name.txt items)
-      | Module _ | Module_alias _ | Module_type _ | Include _ -> None)
-;;
+      | Module_type (name, mty) ->
+        Some (module_type_item outside ~loc:name.loc ~name:name.txt mty)
+      | Module (name, { txt = Functor _; _ })
+        when Option.is_some (Module_scope.functor_params sealed name.txt) ->
+        Some (functor_signature t program_env sealed name.txt ~complete:true)
+      | Module _ | Module_alias _ | Include _ -> None)
+
 
 (* Without [complete], what did not check is left out. *)
-let rec signature t (program_env : Program_env.t) module_ ~complete =
+and signature t (program_env : Program_env.t) module_ ~complete =
   let canonical_name = Module_scope.canonical_name module_ in
   let missing what sexp =
     if complete
@@ -5048,31 +5059,7 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
                 ~self:(Module_scope.path module_ @ [ name.txt ])
                 ~report:ignore))
       | Functor { name = { txt = name; loc = _ }; _ } ->
-        let functor_ = Module_scope.enter module_ name in
-        let param_names =
-          Option.value (Module_scope.functor_params module_ name) ~default:[]
-        in
-        let params =
-          List.map param_names ~f:(fun param ->
-            let sealed = Module_scope.enter functor_ param in
-            ( param
-            , match Module_scope.sealed_items sealed with
-              | Some items ->
-                sealed_signature t program_env functor_ sealed ~items
-              | None -> [] ))
-        in
-        let items =
-          match Module_scope.sealed_items functor_ with
-          | Some items -> sealed_signature t program_env module_ functor_ ~items
-          | None ->
-            List.filter
-              (signature t program_env functor_ ~complete)
-              ~f:(function
-                | Signature.Item.Module { name; _ } ->
-                  not (List.mem param_names name ~equal:String.equal)
-                | _ -> true)
-        in
-        Some (Functor { name; params; items })
+        Some (functor_signature t program_env module_ name ~complete)
       | Module_apply { name = { txt = name; loc = _ }; mty = None; _ }
       | Module_alias ({ txt = name; loc = _ }, None, _) ->
         (match Module_scope.resolve_alias module_ name with
@@ -5174,6 +5161,34 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
                    (Module_scope.enter module_ name)
                    ~complete
              }))
+
+
+and functor_signature t program_env module_ name ~complete : Signature.Item.t =
+  let functor_ = Module_scope.enter module_ name in
+        let param_names =
+          Option.value (Module_scope.functor_params module_ name) ~default:[]
+        in
+        let params =
+          List.map param_names ~f:(fun param ->
+            let sealed = Module_scope.enter functor_ param in
+            ( param
+            , match Module_scope.sealed_items sealed with
+              | Some items ->
+                sealed_signature t program_env functor_ sealed ~items
+              | None -> [] ))
+        in
+        let items =
+          match Module_scope.sealed_items functor_ with
+          | Some items -> sealed_signature t program_env module_ functor_ ~items
+          | None ->
+            List.filter
+              (signature t program_env functor_ ~complete)
+              ~f:(function
+                | Signature.Item.Module { name; _ } ->
+                  not (List.mem param_names name ~equal:String.equal)
+                | _ -> true)
+        in
+  Functor { name; params; items }
 ;;
 
 let program_env

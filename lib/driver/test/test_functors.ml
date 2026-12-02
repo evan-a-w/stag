@@ -238,3 +238,55 @@ let r = Twice.conv 1
     val r : int
     |}]
 ;;
+
+let%expect_test "functors in signatures" =
+  check
+    (ord
+     ^ {|
+module type MAKER = functor (O : ORD) -> sig
+  val compare : O.t -> O.t -> int
+end
+module Lib : sig
+  module Make (O : ORD) : sig
+    val compare : O.t -> O.t -> int
+  end
+  module Other : MAKER
+  module Wrong (A : ORD) (B : ORD) : sig end
+  module Not : MAKER
+end = struct
+  module Make (O : ORD) = struct
+    let compare = O.compare
+  end
+  module Other (O : ORD) = struct
+    let compare = O.compare
+  end
+  module Wrong (A : ORD) = struct end
+  module Not = struct end
+end
+module M = Lib.Make (Int_ord)
+let r = M.compare 1 2
+|});
+  [%expect {|
+    ((Functor_signature_mismatch (name Wrong)
+      (reason "it takes 1 arguments, not 2"))
+     @ t.stag:19:2-44)
+    ((Functor_signature_mismatch (name Not) (reason "it is not a functor")) @
+     t.stag:20:2-20)
+    |}]
+;;
+
+let%expect_test "a functor is not a module" =
+  check
+    (ord
+     ^ {|
+module Make (O : ORD) = struct
+  let x = 1
+end
+module A = Make
+let y = Make.x
+|});
+  [%expect {|
+    ((Functor_as_module Make) @ t.stag:14:11-15)
+    ((Functor_as_module Make) @ t.stag:15:8-14)
+    |}]
+;;
