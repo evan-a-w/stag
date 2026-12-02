@@ -53,6 +53,15 @@ module Force_error = struct
     | Uses_unfinished
 end
 
+(* Of an unsealed alias: what the signature modules describing it say. *)
+module Implied = struct
+  type t =
+    | Unknown (* Not yet: a seal it is in is still being elaborated. *)
+    | Undescribed
+    | Described of Module_type.Item.t list
+  (* Their items, which make it a view as a sealed alias is. *)
+end
+
 type module_ =
   { members : splice option Member.Table.t
       (* By the include generating them, [None] for the others. *)
@@ -82,9 +91,7 @@ and alias =
   ; from : t
   ; mutable state : alias_state
   ; mutable viewed : bool (* Of a view: [populate_view] done. *)
-  ; mutable implied : Module_type.Item.t list option option
-      (* Once known, of an unsealed alias: the items of the signature modules
-         describing it, which make it a view as a sealed alias is. *)
+  ; mutable implied : Implied.t
   ; mutable through : module_ list
   (* The aliases its target's path crosses, once resolved. *)
   }
@@ -504,7 +511,7 @@ let rec register module_ toplevels ~parent ~generated_by =
                   ; from = scope
                   ; state = Unresolved
                   ; viewed = false
-                  ; implied = None
+                  ; implied = Unknown
                   ; through = []
                   }
             in
@@ -926,10 +933,16 @@ let describing_items (module_ : module_) =
    make it a view of its target, as a sealed alias is. *)
 let implied_items (module_ : module_) =
   match module_.alias, module_.seal with
-  | Some { implied = Some implied; _ }, None -> implied
+  | Some { implied = Described items; _ }, None -> Some items
+  | Some { implied = Undescribed; _ }, None -> None
   | Some alias, None ->
     let implied, pending = describing_items module_ in
-    if not pending then alias.implied <- Some implied;
+    if not pending
+    then
+      alias.implied
+      <- (match implied with
+          | Some items -> Described items
+          | None -> Undescribed);
     implied
   | None, _ | Some _, Some _ -> None
 ;;
