@@ -157,3 +157,30 @@ module M : sig include S include S end = struct type t = int module N = struct e
     The signature already declares the module N
     |}]
 ;;
+
+let%expect_test "a partial application holding a [read_only] argument may be \
+                 writable, as a function crosses access"
+  =
+  show
+    {|
+let a : ptr[int] @ read_only -> (int -> int) @ writable =
+  fun (p : ptr[int] @ read_only) (y : int) -> Int.add p.* y
+module M : sig
+  val a : ptr[int] @ read_only -> (int -> int) @ writable
+end = struct
+  let a (p : ptr[int] @ read_only) (y : int) = Int.add p.* y
+end
+|};
+  [%expect
+    {|
+    val a : ptr[int] @ read_only -> (int @ read_only -> int @ read_only) @ read_only
+    module M : sig
+      val a : ptr[int] @ read_only -> int @ read_only -> int @ read_only
+    end
+    |}];
+  show {|
+let set (p : ptr[int] @ read_only) (y : int) = p.* <- y
+|};
+  [%expect
+    {| This is read_only, because it is annotated read_only (at t.stag:2:24-33), then p is passed to the function (at t.stag:2:47-55), then p is used (at t.stag:2:47-48), then it is read from a pointer's cell, which may hold it (at t.stag:2:47-50), then it is dereferenced (at t.stag:2:47-50), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:2:47-50) |}]
+;;

@@ -858,10 +858,13 @@ module Function = struct
       List.iteri arg_modes ~f:(fun index' arg ->
         if index' <= index
         then Ctx.add ctx ~loc (Mode.Var.submode arg alloc held));
+      (* A function crosses access: holding [read_only] arguments, it is still a
+         value of any access. *)
       Ctx.add
         ctx
         ~loc
         (Mode.Var.submode
+           ~crossing:{ Mode.Crossing.none with access = Always }
            ~locality:Mode.Locality_map.release
            alloc
            partial

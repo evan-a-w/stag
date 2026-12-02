@@ -54,13 +54,13 @@ back as itself:
   module Rtp : sig
     module Q : sig
       val e : ptr[int] @ external -> int -> int
-      val r : ptr[int] @ read_only -> int -> int
+      val r : ptr[int] @ read_only -> (int -> int) @ writable
       val l : ptr[int] @ local external -> (int -> int) @ local external
       val three : ptr[int] @ external -> ptr[int] @ local -> (int -> int) @ local external
     end
     module R : sig
       val e : ptr[int] @ external -> int -> int
-      val r : ptr[int] @ read_only -> int -> int
+      val r : ptr[int] @ read_only -> (int -> int) @ writable
       val l : ptr[int] @ local external -> (int -> int) @ local external
       val three : ptr[int] @ external -> ptr[int] @ local -> (int -> int) @ local external
     end

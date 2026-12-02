@@ -667,8 +667,8 @@ let use_meet x = meet_all x 1
   [%expect
     {|
     let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
-    let meet_all_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) = meet_all
-    let meet_stage_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) = meet_stage
+    let meet_all_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(access('m0), access('m1)) <= access('m2) = meet_all
+    let meet_stage_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc and meet(stage('m0), stage('m1)) <= stage('m2) = meet_stage
     let use_meet_copy : int @ _ -> int @ _ = use_meet
     |}];
   let errors source =
@@ -727,12 +727,12 @@ let fixed (x : string @ portable) (y : string) = meet3 x y x
   [%expect
     {|
     let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
-    let meet3_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3) = meet3
-    let meet_via_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) = meet_via
+    let meet3_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc and 'm1 <= global gc and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m1), access('m2)) <= access('m3) = meet3
+    let meet_via_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with 'm0 <= global gc and 'm1 <= global gc and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(access('m0), access('m1)) <= access('m2) = meet_via
     let meet_fn_copy : ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm0 -> ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm4 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and meet('m1, 'm2) <= 'm3 = meet_fn
-    let meet_loc_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ _ with 'm0 <= global gc writable and 'm1 <= global gc writable = meet_loc
-    let use_meet3_copy : string @ 'm0 -> (string @ 'm2 -> string @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc writable and 'm2 <= global gc writable and gc <= 'm1 = use_meet3
-    let fixed_copy : string @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc writable and 'm2 <= global gc writable and meet(provenance('m0), provenance('m2)) <= provenance('m3) and gc <= 'm1 = fixed
+    let meet_loc_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with 'm0 <= global gc and 'm1 <= global gc and meet(access('m0), access('m1)) <= access('m2) = meet_loc
+    let use_meet3_copy : string @ 'm0 -> (string @ 'm2 -> string @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc and 'm2 <= global gc and gc <= 'm1 = use_meet3
+    let fixed_copy : string @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc and 'm2 <= global gc and meet(provenance('m0), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m2)) <= access('m3) and gc <= 'm1 = fixed
     |}]
 ;;
 
@@ -755,16 +755,16 @@ let two_meets : 'x @ 'a -> 'x @ 'b -> 'x @ 'c -> 'x @ 'd -> 'x @ 'e with meet('b
   [%expect
     {|
     val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
-    val meet3 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3)
-    val meet3_stage : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3)
-    val meet4 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4 with 'm0 <= global gc writable and 'm1 <= global gc writable and 'm2 <= global gc writable and meet(stage('m0), stage('m1), stage('m2), stage('m3)) <= stage('m4) and meet(provenance('m0), provenance('m1), provenance('m2), provenance('m3)) <= provenance('m4)
-    val nested : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3)
-    val use : 'a @ 'm0 -> ('a @ 'm2 -> ('a @ 'm4 -> 'a @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm3 and 'm0 <= 'm1 and 'm0 <= global gc writable and 'm2 <= 'm3 and 'm2 <= global gc writable and meet(stage('m0), stage('m2), stage('m4)) <= stage('m5) and meet(provenance('m0), provenance('m2), provenance('m4)) <= provenance('m5) and gc <= 'm3 and gc <= 'm1
-    val bounded : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc writable and 'm1 <= global gc writable and 'm3 <= static and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3)
-    val meet_portable : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> unit with 'm0 <= global gc writable and 'm1 <= global gc writable and meet(stage('m3), portable) <= stage('m2) and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3)
-    val disjunction : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and stage('m3) <= stage('m2) and 'm3 <= static and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3)
-    val meet7 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4 -> 'a @ 'm5 -> 'a @ 'm6 -> 'a @ 'm7 with 'm0 <= global gc writable and 'm1 <= global gc writable and 'm2 <= global gc writable and 'm3 <= global gc writable and 'm4 <= global gc writable and 'm5 <= global gc writable and meet(stage('m0), stage('m1), stage('m2), stage('m3), stage('m4), stage('m5), stage('m6)) <= stage('m7) and meet(provenance('m0), provenance('m1), provenance('m2), provenance('m3), provenance('m4), provenance('m5), provenance('m6)) <= provenance('m7)
-    val two_meets : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ _ -> 'a @ 'm3 with 'm0 <= global gc writable and meet(stage('m1), stage('m2)) <= stage('m0) and meet(provenance('m1), provenance('m2)) <= provenance('m0) and 'm1 <= global gc writable and 'm2 <= global gc writable and 'm3 <= 'm2 and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3)
+    val meet3 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc and 'm1 <= global gc and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m1), access('m2)) <= access('m3)
+    val meet3_stage : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc and 'm1 <= global gc and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3)
+    val meet4 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4 with 'm0 <= global gc and 'm1 <= global gc and 'm2 <= global gc and meet(stage('m0), stage('m1), stage('m2), stage('m3)) <= stage('m4) and meet(provenance('m0), provenance('m1), provenance('m2), provenance('m3)) <= provenance('m4) and meet(access('m0), access('m1), access('m2), access('m3)) <= access('m4)
+    val nested : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc and 'm1 <= global gc and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m1), access('m2)) <= access('m3)
+    val use : 'a @ 'm0 -> ('a @ 'm2 -> ('a @ 'm4 -> 'a @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm3 and 'm0 <= 'm1 and 'm0 <= global gc and 'm2 <= 'm3 and 'm2 <= global gc and meet(stage('m0), stage('m2), stage('m4)) <= stage('m5) and meet(provenance('m0), provenance('m2), provenance('m4)) <= provenance('m5) and meet(access('m0), access('m2), access('m4)) <= access('m5) and gc <= 'm3 and gc <= 'm1
+    val bounded : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with 'm0 <= global gc and 'm1 <= global gc and 'm3 <= static and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m1), access('m2)) <= access('m3)
+    val meet_portable : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> unit with 'm0 <= global gc and 'm1 <= global gc and meet(stage('m3), portable) <= stage('m2) and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3) and meet(access('m0), access('m1)) <= access('m3)
+    val disjunction : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc and stage('m3) <= stage('m2) and access('m3) <= access('m2) and 'm3 <= static and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3) and meet(access('m0), access('m1)) <= access('m3)
+    val meet7 : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4 -> 'a @ 'm5 -> 'a @ 'm6 -> 'a @ 'm7 with 'm0 <= global gc and 'm1 <= global gc and 'm2 <= global gc and 'm3 <= global gc and 'm4 <= global gc and 'm5 <= global gc and meet(stage('m0), stage('m1), stage('m2), stage('m3), stage('m4), stage('m5), stage('m6)) <= stage('m7) and meet(provenance('m0), provenance('m1), provenance('m2), provenance('m3), provenance('m4), provenance('m5), provenance('m6)) <= provenance('m7) and meet(access('m0), access('m1), access('m2), access('m3), access('m4), access('m5), access('m6)) <= access('m7)
+    val two_meets : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ _ -> 'a @ 'm3 with 'm0 <= global gc and meet(stage('m1), stage('m2)) <= stage('m0) and meet(provenance('m1), provenance('m2)) <= provenance('m0) and meet(access('m1), access('m2)) <= access('m0) and 'm1 <= global gc and 'm2 <= global gc and 'm3 <= 'm2 and meet(stage('m0), stage('m1)) <= stage('m3) and meet(provenance('m0), provenance('m1)) <= provenance('m3) and meet(access('m0), access('m1)) <= access('m3)
     |}]
 ;;
 
@@ -785,10 +785,10 @@ let direct : 'x @ 'a -> 'x @ 'd -> 'x @ 'e with meet('e, 'd) <= 'a and 'e <= 'd 
   [%expect
     {|
     val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
-    val via_var : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and 'm2 <= 'm0 and 'm2 <= 'm1
-    val via_gc : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and 'm2 <= 'm1 and 'm2 <= gc
-    val arg_below : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ _ with 'm0 <= 'm1 and 'm0 <= global gc writable
-    val direct : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc writable and 'm2 <= 'm0 and 'm2 <= 'm1
+    val via_var : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc and 'm2 <= 'm0 and 'm2 <= 'm1
+    val via_gc : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc and 'm2 <= 'm1 and 'm2 <= gc
+    val arg_below : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ _ with 'm0 <= 'm1 and 'm0 <= global gc
+    val direct : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= global gc and 'm2 <= 'm0 and 'm2 <= 'm1
     |}]
 ;;
 
@@ -934,7 +934,7 @@ let%expect_test "meets too large to eliminate name their variables" =
   [%expect
     {|
     (diverge (meets 0) (first ()))
-    (wide (meets 63) (first ("meet('m32, 'm34) <= 'm33")))
+    (wide (meets 94) (first ("meet('m32, 'm34) <= 'm33")))
     (joins (meets 1) (first ("meet('m35, 'm36) <= 'm34")))
     |}]
 ;;
