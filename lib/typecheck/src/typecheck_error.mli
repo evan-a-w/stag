@@ -147,7 +147,7 @@ module Kind : sig
     | Functor_argument_mismatch of
         { functor_ : string
         ; param : string
-        ; reason : string
+        ; error : t
         }
     | Module_type_cycle of string
     | Signature_immutable of string

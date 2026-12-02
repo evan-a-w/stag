@@ -132,7 +132,7 @@ module Kind = struct
     | Functor_argument_mismatch of
         { functor_ : string
         ; param : string
-        ; reason : string
+        ; error : t
         }
     | Module_type_cycle of string
     | Signature_immutable of string
@@ -724,12 +724,12 @@ let rec kind_message (kind : Kind.t) ~show_type =
       expected
       (if expected = 1 then "" else "s")
       got
-  | Functor_argument_mismatch { functor_; param; reason } ->
+  | Functor_argument_mismatch { functor_; param; error } ->
     sprintf
       "The argument for the parameter %s of %s does not match its signature: %s"
       param
       functor_
-      reason
+      (kind_message error ~show_type)
   | Functor_signature_mismatch { name; reason } ->
     sprintf
       "The functor %s does not match its declaration in the signature: %s"

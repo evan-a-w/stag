@@ -3485,3 +3485,14 @@ let first_emitted t =
     true
   | Some { emitted = true; _ } | None -> false
 ;;
+
+let in_instance t =
+  let rec in_instance (module_ : module_) =
+    Option.is_some module_.instance
+    ||
+    match module_.enclosing with
+    | Some enclosing -> in_instance enclosing.module_
+    | None -> false
+  in
+  in_instance t.module_
+;;

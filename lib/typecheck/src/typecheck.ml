@@ -365,12 +365,16 @@ and check_toplevel t program (toplevel : Toplevel_binding.t) : Scc_frame.t =
   @@ fun layouts ->
   let scc = Scc_frame.create index Toplevel in
   Scc_frame.add_pending scc toplevel;
+  Program_env.with_muted
+    program
+    (Module_scope.in_instance toplevel.module_)
+    ~f:(fun () ->
   Stack.push program.checking scc;
   Exn.protect
     ~finally:(fun () -> ignore (Stack.pop_exn program.checking : Scc_frame.t))
     ~f:(fun () ->
       Imports.within program.imports (Toplevel toplevel.ident) ~f:(fun () ->
-        check_toplevel_in t program toplevel scc ~index ~layouts))
+        check_toplevel_in t program toplevel scc ~index ~layouts)))
 
 and check_toplevel_in
   t
@@ -4000,6 +4004,7 @@ let sub_value t scope ~exact ~(got : Type.ty) ~(expected : Type.ty) =
 (* The value of canonical name [canonical] as [viewpoint] sees it, checked
    against [sig_val], of [sig_module]'s signature. *)
 let match_value
+  ?(report = fun program error -> Program_env.report program error)
   t
   (program : Program_env.t)
   ~viewpoint
@@ -4108,7 +4113,7 @@ let match_value
            let printed = Type.Printer.ty printer ty in
            printed ^ Type.Printer.where printer)
        in
-       Program_env.report
+       report
          program
          (Typecheck_error.create
             ~loc
@@ -4171,7 +4176,7 @@ let match_value
              then got_moded, expected_printed ~print:with_modes
              else got_string, expected_string)
          in
-         Program_env.report
+         report
            program
            (Typecheck_error.create
               ~loc
@@ -4402,6 +4407,7 @@ let rec match_items
              (Signature_not_mutable { name = item_name.txt; defined_at })
          else
            match_value
+             ~report
              t
              program
              ~viewpoint
@@ -4580,7 +4586,7 @@ let check_argument t program ~viewpoint ~path ~loc ~param ~functor_ arg ~items =
           (Typecheck_error.create
              ~loc
              (Functor_argument_mismatch
-                { functor_; param; reason = Typecheck_error.message error })))
+                { functor_; param; error = error.kind })))
 ;;
 
 let match_seal t program module_ ~name =

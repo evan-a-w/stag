@@ -26,6 +26,7 @@ type t =
   ; mutable warnings : Report.t list
   ; mutable reported : int
   ; mutable syntax_errors : bool
+  ; mutable muted : bool
   ; splice_starts : int Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
   ; modes : Mode.Id_source.t
@@ -47,11 +48,13 @@ let allocation_id t =
 ;;
 
 let report_as ~declaration ?component ?once ?(fallback = false) t error =
+  if not t.muted
+  then (
   t.reported <- t.reported + 1;
   t.reports
   <- { Report.error; component; once; fallback; seq = t.reported; declaration }
      :: t.reports;
-  Imports.record_error t.imports ~seq:t.reported
+  Imports.record_error t.imports ~seq:t.reported)
 ;;
 
 let report ?component ?once ?fallback t error =
@@ -319,6 +322,7 @@ let create
       ; warnings = []
       ; reported = 0
       ; syntax_errors = false
+      ; muted = false
       ; splice_starts = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
       ; modes
@@ -415,4 +419,10 @@ let imported_entry t toplevel entry =
     ~modes:t.modes
     ~report:(report_imported t)
     ~add_scc:(add_scc t)
+;;
+
+let with_muted t muted ~f =
+  let before = t.muted in
+  t.muted <- muted;
+  Exn.protect ~f ~finally:(fun () -> t.muted <- before)
 ;;

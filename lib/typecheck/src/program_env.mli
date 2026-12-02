@@ -29,6 +29,8 @@ type t = private
       included. *)
   ; mutable syntax_errors : bool
   (** Whether the program has code that did not parse, reported by the parser. *)
+  ; mutable muted : bool
+  (** Errors are not reported: of a functor instance's code. *)
   ; splice_starts : int Stack.t
   (** The index each declaration splice being generated began at, innermost
       first. *)
@@ -167,3 +169,6 @@ val imported_entry : t -> Toplevel_binding.t -> Env.Entry.t -> Env.Entry.t
     picks those shown: a check importing them picks those it shows of them with
     its own. *)
 val imported_uses : t -> drop:(Typecheck_error.t -> bool) -> Imports.Uses.t
+
+(** Runs [f] with [muted] as [t.muted]. *)
+val with_muted : t -> bool -> f:(unit -> 'a) -> 'a

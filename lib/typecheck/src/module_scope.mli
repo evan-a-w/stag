@@ -372,3 +372,7 @@ val check_applications
         -> items:Syntax.Module_type.Item.t list
         -> unit)
   -> unit
+
+(** Whether [t] is in a functor's instance, whose errors are its body's, reported
+    once checked with its parameters abstract, or its arguments'. *)
+val in_instance : t -> bool
