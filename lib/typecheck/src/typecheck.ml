@@ -3672,9 +3672,14 @@ let declare
     in
     add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
-  | Module_alias (name, Some mty, _), _
-  | (Sealed_module (name, mty, _) | Module_type (name, mty)), _ ->
+  | Module_alias (name, Some mty, _), _ | Sealed_module (name, mty, _), _ ->
     check_signature program module_ ~name mty
+  | Module_type (name, mty), _ ->
+    check_signature
+      program
+      (Module_scope.without module_ Module_type name.txt)
+      ~name
+      mty
   | External { name; ty; symbol }, _ ->
     (match Hashtbl.find program.exports symbol.txt with
      | Some other_loc ->
@@ -4295,7 +4300,7 @@ module Seen = struct
             txt =
               Syntax.Module_type.Sig
                 (Module_scope.elaborate_signature
-                   module_
+                   (Module_scope.without module_ Module_type name)
                    mty
                    ~self:(Module_scope.path module_ @ [ name ])
                    ~report:ignore)
@@ -4892,7 +4897,7 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
              ~loc:name.loc
              ~name:name.txt
              (Module_scope.elaborate_signature
-                module_
+                (Module_scope.without module_ Module_type name.txt)
                 mty
                 ~self:(Module_scope.path module_ @ [ name.txt ])
                 ~report:ignore))

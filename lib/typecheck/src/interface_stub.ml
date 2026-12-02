@@ -54,9 +54,13 @@ and of_module_type ~module_types (mty : Syntax.Module_type.t) =
   | Path (Path path) ->
     (match (path :> string list) with
      | [ name ] ->
-       Option.bind
-         (List.Assoc.find module_types name ~equal:String.equal)
-         ~f:(of_module_type ~module_types)
+       (* A module type is defined in terms of the ones before it. *)
+       (match
+          List.drop_while module_types ~f:(fun (name', _) ->
+            not (String.equal name name'))
+        with
+        | (_, mty) :: before -> of_module_type ~module_types:before mty
+        | [] -> None)
      | _ -> None)
   | Path (Root _ | Resolved _) | With (_, With_module _) -> None
   | With (inner, With_type (modules, (decl : Syntax.Type_decl.t))) ->

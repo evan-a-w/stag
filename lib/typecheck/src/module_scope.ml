@@ -517,7 +517,14 @@ let rec register module_ toplevels ~parent ~generated_by =
             in
             module_.seal <- Option.map mty ~f:(fun mty -> mty, scope)
           | Module_type (name, mty) ->
-            Hashtbl.set module_.module_types ~key:name.txt ~data:(mty, scope)
+            (* As in OCaml, a module type isn't recursive: its own name in it is
+               the enclosing modules'. *)
+            Hashtbl.set
+              module_.module_types
+              ~key:name.txt
+              ~data:
+                ( mty
+                , { scope with hidden = Some (Member Module_type, name.txt) } )
           | Module_splice (name, expr, expansion) ->
             ignore
               (submodule
