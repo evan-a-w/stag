@@ -51,6 +51,9 @@ let raise_bad u = raise (Bad 1)
 let catch f = match f () with x -> x | exception Bad _ -> 0
 |}
     )
+  ; "printing", {|
+let p = .~(print_endline "evaluated"; .< 1 >.)
+|}
   ; ( "spliced"
     , {|
 let three = .~(.< Int.add 1 2 >.)
@@ -224,6 +227,34 @@ let%expect_test "only the prelude's toplevels print without their stamps" =
   Typed.Ident.mark_prelude_toplevel toplevel;
   print_s [%sexp (local : Typed.Ident.t), (toplevel : Typed.Ident.t)];
   [%expect {| (prelude.Core.Bad.succ/0 prelude.Core.Bad.succ) |}]
+;;
+
+let%expect_test "the prelude's splices run once, their output dropped" =
+  let check_twice () =
+    List.iter [ "x"; "y" ] ~f:(fun name ->
+      print_string
+        (check_once
+           ~const_toplevels:false
+           ~prelude:(force custom)
+           (sprintf "let %s = Core.Printing.p" name)))
+  in
+  print_endline "Units:";
+  check_twice ();
+  print_endline "With the prelude checked with the program:";
+  Typecheck.Private.set_single_env true;
+  Exn.protect ~f:check_twice ~finally:(fun () ->
+    Typecheck.Private.set_single_env false);
+  [%expect
+    {|
+    Units:
+    val x : int
+    val y : int
+    With the prelude checked with the program:
+    evaluated
+    val x : int
+    evaluated
+    val y : int
+    |}]
 ;;
 
 let raises f =

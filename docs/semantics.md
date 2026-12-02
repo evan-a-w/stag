@@ -295,6 +295,14 @@ reproducible from its sources, and never changes the world. `read_file`,
 file would make the program depend on it, unknown to the build); C calls are
 allowed per library (see [syntax.md](syntax.md#external-functions)).
 
+Compile-time code is taken to be pure, so the prelude's is evaluated once per
+process: its splices run when a check first uses the prelude module they are
+in, and every later check in the process reuses what they gave. Their output
+isn't shown, and what they observe of the world (the time, files, C calls) is
+frozen after that first evaluation (a module with `let mut` toplevels, or ones
+whose types aren't generalized, is evaluated anew by each check that uses it). They run within fixed limits of their own
+(fuel, depth and time), not those of the check that happened to trigger them.
+
 ## Modes
 
 Modes are a product of independent axes, each a small lattice:

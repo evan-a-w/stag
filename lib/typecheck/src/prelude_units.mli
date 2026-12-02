@@ -11,8 +11,13 @@ open! Import
     depend on the units checked before it, and nothing it does changes a shared
     unit: it uses snapshots of their toplevels' modes ([Imports.entry]).
 
-    The prelude's compile-time code runs once per unit checked, within fixed
-    limits, and what it prints is dropped. *)
+    The prelude's compile-time code (its splices) runs once per unit checked:
+    once per process for a shared unit, whichever check first uses it, as
+    compile-time code is taken to be pure. What it prints is dropped, and what
+    it observes of the world (the time, files, C calls) is that of its first
+    run, frozen for every later check. It runs within fixed limits ([limits] in
+    prelude_units.ml), not the check's ([Interpreter.set_limits]), so that what
+    a unit gives doesn't depend on the check that first used it. *)
 type t
 
 (** Of [toplevels], with [const_toplevels], whose compile-time code runs in
