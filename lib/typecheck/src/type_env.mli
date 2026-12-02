@@ -165,8 +165,10 @@ type env := t
 module Annotation_vars : sig
   type t
 
-  (** Variables are created at [rank] on first use. *)
-  val create : env -> rank:Type.Rank.t -> t
+  (** Variables are created at [rank] on first use. With [signature], for a
+      signature's [val], arrows' [curry] is the default, as in declarations: not
+      a variable each use would instantiate. *)
+  val create : ?signature:bool -> env -> rank:Type.Rank.t -> t
 
   (** The mode a mode variable stands for, an error if the name is also a type
       or row variable. *)

@@ -172,6 +172,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
               scope.program.type_env
               seal.module_
               (Type_env.Annotation_vars.create
+                 ~signature:true
                  scope.program.type_env
                  ~rank:scope.rank)
               sig_val.ty
@@ -3721,7 +3722,7 @@ let match_value
     Type_env.elaborate_viewed
       program.type_env
       sig_module
-      (Type_env.Annotation_vars.create program.type_env ~rank)
+      (Type_env.Annotation_vars.create ~signature:true program.type_env ~rank)
       ty
       ~viewpoint
   in
@@ -4353,7 +4354,10 @@ let rec sealed_signature
            Type_env.elaborate_viewed
              program_env.type_env
              sealed
-             (Type_env.Annotation_vars.create program_env.type_env ~rank:1)
+             (Type_env.Annotation_vars.create
+                ~signature:true
+                program_env.type_env
+                ~rank:1)
              sig_val.ty
              ~viewpoint:outside
          with

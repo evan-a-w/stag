@@ -351,15 +351,17 @@ module Annotation_vars = struct
     ; tys : Type.ty String.Table.t
     ; rows : Type.row String.Table.t
     ; modes : Mode.Var.t String.Table.t
+    ; signature : bool
     }
 
-  let create (env : env) ~rank =
+  let create ?(signature = false) (env : env) ~rank =
     { fresh = env.fresh
     ; layouts = Set_once.get_exn env.layouts
     ; rank
     ; tys = String.Table.create ()
     ; rows = String.Table.create ()
     ; modes = String.Table.create ()
+    ; signature
     }
   ;;
 
@@ -530,10 +532,13 @@ module Vars = struct
   ;;
 
   (* Unwritten, in an annotation any (it is never printed, so reads back as what
-     it annotates has), in a declaration the default. *)
+     it annotates has), in a declaration the default, and in a signature's [val]
+     too: what its implementation is checked against, not a variable each use
+     instantiates. *)
   let curry : t -> Arrow_modes.Side.t = function
-    | Annotation vars -> Var (Annotation_vars.fresh_mode vars)
-    | Params _ -> Arrow_modes.default_curry
+    | Annotation vars when not vars.signature ->
+      Var (Annotation_vars.fresh_mode vars)
+    | Annotation _ | Params _ -> Arrow_modes.default_curry
   ;;
 
   (* In an annotation, a variable fixed to [const], so that errors say why; in a

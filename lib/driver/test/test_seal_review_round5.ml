@@ -286,3 +286,59 @@ let use (x : string @ portable) = N.c.f x
     val use : string @ 'm0 -> unit @ _ with portable <= 'm0 and 'm0 <= global portable
     |}]
 ;;
+
+let%expect_test "a signature's arrows have the default curry" =
+  let f =
+    {|
+module M : sig val f : int -> (int -> int) @ local end = struct
+  let f (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
+end
+|}
+  in
+  show (f ^ "let call (a : int) = M.f a 2");
+  [%expect
+    {| This is local, because it is annotated local (at t.stag:2:45-50), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at t.stag:5:21-26), but must be at most regional, because a function type fixes it, as the function types are unified |}];
+  (* Without the seal. *)
+  show
+    {|
+module M = struct
+  let f (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
+end
+let call (a : int) = M.f a 2
+|};
+  [%expect
+    {| This is local, because it is allocated by [stack_] (at t.stag:3:29-66), then it is part of the value (at t.stag:3:29-66), then the function returns it (at t.stag:3:20-66), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at t.stag:5:21-26), but must be at most regional, because the function returns a function value, not the closure of a partial application (at t.stag:3:20-66), then the function types are unified, including whether their results may take arguments after the region ends (not printed) |}];
+  show (f ^ "let call (a : int) = M.f a 2 [@nontail]");
+  [%expect
+    {|
+    module M : sig
+      val f : int -> (int -> int) @ local
+    end
+    val call : int @ _ -> int @ _
+    |}];
+  (* Through a [val mut]. *)
+  show
+    {|
+module M : sig val mut f : int -> (int -> int) @ local end = struct
+  let mut f = fun (x : int) -> exclave_ stack_ (fun (y : int) -> Int.add x y)
+end
+let call (a : int) = M.f a 2
+|};
+  [%expect
+    {| This is local, because it is annotated local (at t.stag:2:49-54), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at t.stag:5:21-26), but must be at most regional, because a function type fixes it, as the function types are unified |}];
+  (* A curried function's tail calls are as without the seal. *)
+  show
+    {|
+module M : sig val add : int -> int -> int end = struct
+  let add (x : int) (y : int) = Int.add x y
+end
+let call (a : int) = M.add a 2
+|};
+  [%expect
+    {|
+    module M : sig
+      val add : int -> int -> int
+    end
+    val call : int @ _ -> int @ _
+    |}]
+;;

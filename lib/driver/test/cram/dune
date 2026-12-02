@@ -11,6 +11,7 @@
   build_separate
   build_reflection
   build_views
+  build_seal_review
   build_limits
   build_runtime_codegen
   interfaces

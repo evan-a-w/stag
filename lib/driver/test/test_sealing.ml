@@ -484,7 +484,7 @@ let set_ok u = N.w <- "ok"
          ("it is bound by an annotated let" t.stag:13:8-13)))))
      @ t.stag:13:16-19)
     ((Mode_error
-      ("Mode mismatch" (var m110) (axis stage) (lower Nonportable) (upper Const)
+      ("Mode mismatch" (var m108) (axis stage) (lower Nonportable) (upper Const)
        (lower_because
         (("cell is mutable" t.stag:21:19-23)
          ("it is assigned to N.w" t.stag:21:12-23)))
@@ -539,7 +539,7 @@ end
     ((Invalid_mode "a signature item's modality can't be a variable") @
      t.stag:6:20-22)
     ((Mode_error
-      ("Mode mismatch" (var m132) (axis stage) (lower Portable) (upper Const)
+      ("Mode mismatch" (var m130) (axis stage) (lower Portable) (upper Const)
        (lower_because
         (("it is annotated portable" t.stag:9:14-22)
          ("the values n holds are read at the signature's mode" t.stag:7:2-29)))
