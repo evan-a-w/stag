@@ -1,5 +1,6 @@
 A sealed alias's exceptions are in the interface, with the arguments its
-signature gives them.
+signature gives them. Exporting the exception through both paths with
+different arguments is rejected; hiding one path in the interface is fine.
 
   $ cat > a.stag <<'X'
   > module M = struct

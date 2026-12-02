@@ -721,7 +721,16 @@ module C : ORD = M                    (* a sealed view of M *)
   `N` to be an alias of `M`.
 - `module N : S = M` checks `M` against `S`, and `N` is a fresh sealed view of
   `M`: through `N`, only `S`'s items are visible, with `S`'s types (so `N.t` is
-  abstract when `S` declares `type t`, and distinct from `M.t`).
+  abstract when `S` declares `type t`, and distinct from `M.t`). A variant or
+  record `S` declares is `N`'s own type, as in OCaml: `N.Box` makes an `N.b`,
+  not an `M.b`, its arguments of `N`'s types. An alias `module N = M` a
+  signature describes (`module N : sig ... end` in the sealed module's
+  signature) is such a view too, from outside: each path keeps its own
+  signature's abstraction (`I.t` abstract, `J.t = int` for `J = I`).
+- An exception is the same through a view as through its target: if both
+  paths are visible from outside every module, they must give it the same
+  arguments there, or raising it through one would make values of the
+  other's types.
 - `stag check` prints the signature of each module, with its aliases and
   module types.
 
