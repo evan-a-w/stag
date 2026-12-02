@@ -559,7 +559,11 @@ All done:
 - Module types aren't recursive (as in OCaml): a module type's scope hides
   its own name (`Module_scope.without`, at its stored scope and where its
   definition is elaborated); `Interface_stub` resolves a module type from the
-  ones before it. Used to loop forever; new on this branch (main has no
+  ones before it. A signature's module types (in a `.stagi` too) name its
+  earlier ones, as in OCaml (`Outer.module_types`, built in order in
+  `elaborate_items`: includes see the items before them; a module type's body
+  sees the whole signature's types and modules).
+ Used to loop forever; new on this branch (main has no
   module types).
 - `sub_value` unifies types (only arrow modes are submoded), so kinds and
   layouts of the impl's variables reach the sig's and `still_general`
@@ -572,8 +576,6 @@ All done:
 - A mismatch differing only in modes `to_string_hum` drops shows the modes.
 
 ### Gaps (round 7)
-- A `.stagi`'s module types can't name the interface's other module types
-  (`module type U = S` in a `.stagi` is unbound); pre-existing.
 - A sealed `(int -> int) @ local` result prints as `@ local read_only` when
   the impl's is (harmless: function types cross access); pre-existing.
 - Submoding is on modes only; types are related by `Unify.sub_ty`, so it

@@ -1993,9 +1993,22 @@ module Outer = struct
   type t =
     { types : string String.Map.t
     ; modules : string String.Map.t
+    ; module_types : module_type String.Map.t
+    (* Those declared before, by enclosing signatures, by their names. *)
     }
 
-  let empty = { types = String.Map.empty; modules = String.Map.empty }
+  (* As written, and what is visible to it. *)
+  and module_type =
+    { mty : Module_type.t
+    ; outer : t
+    }
+
+  let empty =
+    { types = String.Map.empty
+    ; modules = String.Map.empty
+    ; module_types = String.Map.empty
+    }
+  ;;
 end
 
 (* [mty]'s items, written at [scope], describing the module [self]: without
@@ -2036,6 +2049,14 @@ let rec elaborate_sig
   =
   match mty.txt with
   | Sig items -> elaborate_items items scope ~self ~outer ~report
+  | Path (Path names)
+    when match (names :> string list) with
+         | [ name ] -> Map.mem outer.module_types name
+         | _ -> false ->
+    let { Outer.mty; outer } =
+      Map.find_exn outer.module_types (List.hd_exn (names :> string list))
+    in
+    elaborate_sig mty scope ~self ~outer ~report:ignore
   | Path path ->
     (match named_sig scope path ~loc:mty.loc with
      | Ok (mty, scope) ->
@@ -2061,16 +2082,35 @@ and elaborate_items items scope ~self ~outer ~report =
       declared := Set.add !declared name;
       true
   in
+  (* What the items before see: as in OCaml, a signature's module types and
+     includes see the items before them. *)
+  let before = ref outer in
+  let saw (item : Module_type.Item.t) =
+    let outer = !before in
+    let add map name = Map.set map ~key:name ~data:(join (self @ [ name ])) in
+    before
+    := match item.txt with
+       | Type decl -> { outer with types = add outer.types decl.name.txt }
+       | Module (name, _) -> { outer with modules = add outer.modules name.txt }
+       | Module_type (name, mty) ->
+         { outer with
+           module_types =
+             Map.set outer.module_types ~key:name.txt ~data:{ Outer.mty; outer }
+         }
+       | Val _ | Exception _ | Module_alias _ | Include _ -> outer
+  in
   let items =
     List.concat_map items ~f:(fun (item : Module_type.Item.t) ->
       match item.txt with
       | Include mty ->
         List.filter_map
-          (elaborate_sig mty scope ~self ~outer ~report)
+          (elaborate_sig mty scope ~self ~outer:!before ~report)
           ~f:(fun included ->
             let included = included_at included ~loc:item.loc in
+            saw included;
             Option.some_if (first ~loc:item.loc included) (`Elaborated included))
       | _ ->
+        saw item;
         Option.to_list
           (Option.some_if (first ~loc:item.loc item) (`Written item)))
   in
@@ -2093,8 +2133,14 @@ and elaborate_items items scope ~self ~outer ~report =
       Map.set map ~key:name ~data:(join (self @ [ name ])))
   in
   let inner_outer =
-    { Outer.types = add outer.types types; modules = add outer.modules modules }
+    { outer with
+      Outer.types = add outer.types types
+    ; modules = add outer.modules modules
+    }
   in
+  (* The module types before each item, seeing the whole signature's types and
+     modules. *)
+  let module_types = ref outer.module_types in
   let aliases =
     List.filter_map items ~f:(fun (`Elaborated item | `Written item) ->
       match (item : Module_type.Item.t).txt with
@@ -2145,11 +2191,11 @@ and elaborate_items items scope ~self ~outer ~report =
              mty
              scope
              ~self:(self @ [ name ])
-             ~outer:inner_outer
+             ~outer:{ inner_outer with module_types = !module_types }
              ~report)
     }
   in
-  List.filter_map items ~f:(function
+  let elaborate_item = function
     | `Elaborated item -> Some item
     | `Written (item : Module_type.Item.t) ->
       (match
@@ -2181,7 +2227,18 @@ and elaborate_items items scope ~self ~outer ~report =
          | Include _ -> assert false
        with
        | txt -> Some { item with txt }
-       | exception Unresolved_sig_path -> None))
+       | exception Unresolved_sig_path -> None)
+  in
+  List.filter_map items ~f:(fun item ->
+    let elaborated = elaborate_item item in
+    (match item with
+     | `Written ({ txt = Module_type (name, mty); _ } : Module_type.Item.t)
+     | `Elaborated { txt = Module_type (name, mty); _ } ->
+       let outer = { inner_outer with module_types = !module_types } in
+       module_types
+       := Map.set !module_types ~key:name.txt ~data:{ Outer.mty; outer }
+     | `Written _ | `Elaborated _ -> ());
+    elaborated)
 
 (* [path], [Resolved] at [scope] unless it names a type or module of an
    enclosing signature. *)
