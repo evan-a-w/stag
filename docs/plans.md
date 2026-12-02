@@ -557,6 +557,49 @@ are `-timings` user time). `stag check`:
   llvm, runtime_eval, typecheck not measured). Each test checks its program
   and the stdlib modules it uses afresh.
 
+Fixed so far (instructions, `stag check`):
+
+| program | before | after |
+|---|---|---|
+| `Core.Sexp.of_string s` | 1.07G | 0.74G |
+| `tests/core_list.stag` | 2.2G | 1.58G |
+| `tests/core_derive_sexp.stag` | 9.2G | 3.5G |
+| 400 generated functions | | 1.5G (100: 0.49G, linear) |
+
+- `Runtime_types.layout` caches layouts by shape (`runtime.layout` cost
+  test in `test_shape.ml`).
+- `Graph.generalize`: searches mark nodes in place (a search stamp on each
+  node) instead of polymorphic hash tables, `reduce` runs on numbered
+  constraints with arrays, and `Morphism`s are interned and composed through
+  a dense table. Same steps (`mode.graph`), each cheaper.
+- `Floors.lower` returns a node's own bound without tables when nothing
+  flows into it, and the projection oracle of the mode tests
+  (`Mode_helpers.projection`) shares one `Floors` across its queries:
+  `test_mode_fuzz` 171G to 85G, `test_mode_poly` 161G to 33G instructions.
+
+Left, by expected payoff:
+
+- Stdlib modules are checked from source by every program and every test
+  (`Core.Sexp` ~0.55G instructions each time). Caching checked modules (in
+  process for the test suite, or on disk for `stag check`) is the largest
+  remaining win, but needs a design for sharing checked state (types, mode
+  graph nodes, `Fresh` ids) between checks.
+- `add_prelude` registers every prelude and stdlib name per check (~3ms):
+  ~18% of small-program tests. Sharing the prelude's `Module_scope` needs
+  the same design.
+- The remaining typecheck cost is spread out: mode constraint propagation
+  (`add_edge'`, `Var.all_axes`, 12% of edges added are duplicates),
+  `Graph.generalize` (~25%, mostly `implied`/`guarded_implied` searches
+  from each kept node), GC 20%.
+- Test workloads rather than the compiler: `test_limits` (53G, runs to its
+  fuel and time limits), `test_core_sexp` (51G, 80% in the treewalk
+  interpreter running fuzz inputs), `test_mode_fuzz`'s round-trip oracle.
+- Native: the expect-test harness's clang -O2 run (~1.8s, cached after);
+  lowering, Core IR verification and LLVM emission are ~0.28s for
+  `core_list`, more than its typecheck.
+- `Mode_model.reduce` (below) does not show in these programs: printing
+  signatures is under 1%.
+
 Known hotspot:
 
 - Printing modes reduces the candidate constraints in `Mode_model.reduce`:
