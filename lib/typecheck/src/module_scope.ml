@@ -3866,7 +3866,8 @@ let find_sig_functor t name mty =
 
 module Functor_match = struct
   type nonrec t =
-    { params : (string * string * t * Module_type.Item.t list) list
+    { stub : string
+    ; params : (string * string * t * Module_type.Item.t list) list
     ; result : t * Module_type.Item.t list
     }
 end
@@ -3890,7 +3891,8 @@ let functor_match t name mty ~self : Functor_match.t option =
     List.map args ~f:(fun arg -> arg.path, arg.path)
     @ [ stub.path, instance.path ]
   in
-  { Functor_match.params =
+  { Functor_match.stub = join stub.path
+  ; params =
       List.map2_exn
         params
         (List.zip_exn args impl_params)

@@ -393,7 +393,9 @@ val find_sig_functor
     implementation's. *)
 module Functor_match : sig
   type nonrec t =
-    { params : (string * string * t * Syntax.Module_type.Item.t list) list
+    { stub : string
+    (** The hidden functor's canonical name, which errors leave out. *)
+    ; params : (string * string * t * Syntax.Module_type.Item.t list) list
     (** For each parameter of the signature, its name, the implementation's
         parameter's, the signature's as a module, and the items of the
         implementation's parameter's signature describing that module. *)

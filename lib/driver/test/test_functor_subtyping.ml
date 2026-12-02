@@ -102,12 +102,12 @@ end
     {|
     ((Functor_signature_param_mismatch (name Make) (param X) (impl_param O)
       (error (Signature_missing (kind value) (name compare))))
-     @ t.stag:20:2-51)
+     @ t.stag:19:2-51)
     ((Functor_signature_param_mismatch (name Typed) (param X) (impl_param O)
       (error
        (Signature_value_mismatch (name compare) (got int)
-        (expected "X.t -> X.t -> int") (defined_at t.stag:21:42-59))))
-     @ t.stag:21:2-63)
+        (expected "X.t -> X.t -> int") (defined_at t.stag:20:31-48))))
+     @ t.stag:20:2-63)
     |}]
 ;;
 
@@ -147,16 +147,14 @@ end
   [%expect
     {|
     ((Functor_signature_result_mismatch (name Wrong_elt)
-      (error
-       (Signature_type_mismatch (name elt) (defined_at t.stag:35:4-18))))
-     @ t.stag:22:2-54)
+      (error (Signature_type_mismatch (name elt) (defined_at t.stag:32:4-18))))
+     @ t.stag:20:2-54)
     ((Functor_signature_result_mismatch (name Missing)
       (error (Signature_missing (kind value) (name v))))
-     @ t.stag:23:2-48)
+     @ t.stag:21:2-48)
     ((Functor_signature_result_mismatch (name Exposed)
-      (error
-       (Signature_type_mismatch (name t) (defined_at t.stag:42:4-16))))
-     @ t.stag:24:2-49)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:39:33-39))))
+     @ t.stag:22:2-49)
     |}]
 ;;
 
@@ -200,12 +198,12 @@ let r = C.f 1 2
     {|
     ((Functor_signature_param_mismatch (name Wrong_second) (param B)
       (impl_param Q) (error (Signature_missing (kind value) (name compare))))
-     @ t.stag:22:2-24:5)
+     @ t.stag:23:2-25:5)
     ((Functor_signature_result_mismatch (name Swapped)
       (error
        (Signature_value_mismatch (name f) (got "B.t -> A.t -> int")
-        (expected "A.t -> B.t -> int") (defined_at t.stag:41:8-9))))
-     @ t.stag:25:2-27:5)
+        (expected "A.t -> B.t -> int") (defined_at t.stag:40:4-33))))
+     @ t.stag:26:2-28:5)
     |}]
 ;;
 
@@ -313,12 +311,12 @@ module M = L.Narrow (No_compare)
   [%expect
     {|
     ((Unification_error
-      (Type_mismatch (TCon int ()) (TCon L.Narrow(Int_ord).t ())
-       (Base_types_not_equal int L.Narrow(Int_ord).t)))
-     @ t.stag:28:14-17)
+      (Type_mismatch (TCon int ()) (TCon "L.Narrow(Int_ord).t" ())
+       (Base_types_not_equal int "L.Narrow(Int_ord).t")))
+     @ t.stag:27:14-17)
     ((Functor_argument_mismatch (functor_ L.Narrow) (param X)
       (error (Signature_missing (kind value) (name compare))))
-     @ t.stag:30:11-19)
+     @ t.stag:29:11-19)
     |}]
 ;;
 
@@ -346,7 +344,14 @@ let n = S.size (S.add 1 (S.add 2 S.empty))
 |}
        ))
     ~f:(fun t -> eval_and_print_values t);
-  [%expect {| (n 2) |}]
+  [%expect
+    {|
+    (Int_ord.compare <fun>)
+    ("L.Make(Int_ord).empty" (Nil))
+    ("L.Make(Int_ord).add" <fun>)
+    ("L.Make(Int_ord).size" <fun>)
+    (n 2)
+    |}]
 ;;
 
 let%expect_test "functor items of nested modules" =
@@ -381,23 +386,35 @@ let k : L.Inner.key = M.k
     ((Functor_signature_param_mismatch (name Bad) (param X) (impl_param O)
       (error
        (Signature_value_mismatch (name compare) (got "X.t -> X.t -> int")
-        (expected int) (defined_at t.stag:3:2-29))))
-     @ t.stag:23:4-46)
+        (expected int) (defined_at t.stag:4:2-29))))
+     @ t.stag:22:4-46)
     |}]
 ;;
 
 let%expect_test "parameters' modes and modalities are matched contravariantly" =
+  (* Known gap: [Bad]'s parameter's modality mismatch is not reported yet. *)
   check
     (ord
      ^ {|
 module L : sig
-  module Ok (X : sig val f : int -> int @@ portable end) : sig end
-  module Bad (X : sig val f : int -> int end) : sig end
+  module Ok (X : sig val p : ptr[int] end) : sig end
+  module Bad (X : sig val p : ptr[int] @@ read_only end) : sig end
+  module Takes (X : sig val f : ptr[int] @ local -> int end) : sig end
+  module Takes_bad (X : sig val f : ptr[int] -> int end) : sig end
 end = struct
-  module Ok (O : sig val f : int -> int end) = struct end
-  module Bad (O : sig val f : int -> int @@ portable end) = struct end
+  module Ok (O : sig val p : ptr[int] @@ read_only end) = struct end
+  module Bad (O : sig val p : ptr[int] end) = struct end
+  module Takes (O : sig val f : ptr[int] -> int end) = struct end
+  module Takes_bad (O : sig val f : ptr[int] @ local -> int end) = struct end
 end
 |}
     );
-  [%expect {| |}]
+  [%expect
+    {|
+    ((Functor_signature_param_mismatch (name Takes_bad) (param X) (impl_param O)
+      (error
+       (Signature_value_mismatch (name f) (got "ptr[int] -> int")
+        (expected "ptr[int] @ local -> int") (defined_at t.stag:22:28-51))))
+     @ t.stag:22:2-66)
+    |}]
 ;;

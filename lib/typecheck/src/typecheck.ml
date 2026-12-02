@@ -4389,7 +4389,10 @@ let rec match_items
       (* Through a sealed alias, its canonical name is its target's. *)
       let path, (canonical, seals) =
         match target_path with
-        | None -> Syntax.Decl_path.Resolved (fst unsealed), unsealed
+        | None ->
+          let canonical = fst unsealed in
+          ( Syntax.Decl_path.Resolved canonical
+          , (canonical, Module_scope.crossed_seals viewpoint canonical) )
         | Some path ->
           let path = Module_scope.member_path path item_name.txt in
           ( path
@@ -4514,12 +4517,21 @@ let rec match_items
           | None ->
             Option.iter
               (Module_scope.functor_match target module_name.txt spec ~self)
-              ~f:(fun { params; result = instance, result } ->
+              ~f:(fun { stub; params; result = instance, result } ->
                 let failed = ref false in
                 let nested ~kind _ (error : Typecheck_error.t) =
                   failed := true;
                   if not (Typecheck_error.is_already_reported error)
-                  then mismatch ~loc:item.loc (kind error.kind)
+                  then
+                    mismatch
+                      ~loc:item.loc
+                      (kind
+                         (Typecheck_error.Kind.map_printed
+                            error.kind
+                            ~f:
+                              (String.substr_replace_all
+                                 ~pattern:(stub ^ ".")
+                                 ~with_:"")))
                 in
                 List.iter params ~f:(fun (param, impl_param, module_, items) ->
                   match_items

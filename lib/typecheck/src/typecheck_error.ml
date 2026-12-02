@@ -296,6 +296,27 @@ module Kind = struct
     | Already_reported
     | Internal_error of Error.t
   [@@deriving sexp_of]
+
+  let rec map_printed t ~f =
+    match t with
+    | Signature_value_mismatch { name; got; expected; defined_at } ->
+      Signature_value_mismatch
+        { name; got = f got; expected = f expected; defined_at }
+    | Signature_value_returns_function { name; suggested; defined_at } ->
+      Signature_value_returns_function
+        { name; suggested = f suggested; defined_at }
+    | Signature_module_alias_mismatch { name; expected } ->
+      Signature_module_alias_mismatch { name; expected = f expected }
+    | Functor_argument_mismatch { functor_; param; error } ->
+      Functor_argument_mismatch
+        { functor_; param; error = map_printed error ~f }
+    | Functor_signature_param_mismatch { name; param; impl_param; error } ->
+      Functor_signature_param_mismatch
+        { name; param; impl_param; error = map_printed error ~f }
+    | Functor_signature_result_mismatch { name; error } ->
+      Functor_signature_result_mismatch { name; error = map_printed error ~f }
+    | t -> t
+  ;;
 end
 
 module In_scope = struct

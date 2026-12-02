@@ -373,6 +373,10 @@ module Kind : sig
     | Internal_error of Error.t
     (** A bug in the checker, rather than in the program. *)
   [@@deriving sexp_of]
+
+  (** [t] with [f] applied to the types and paths a signature mismatch prints,
+      within functor mismatches too. *)
+  val map_printed : t -> f:(string -> string) -> t
 end
 
 (** The names of the program's types and modules that shadow the prelude's where
