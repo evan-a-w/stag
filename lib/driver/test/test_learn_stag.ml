@@ -696,7 +696,7 @@ let%expect_test "learn_stag.md" =
       val s : int
       val read_local : ptr[int] @ local -> int
       val sign : ptr[int] @ local -> ((ptr[int] @ regional -> int) -> int) @ local
-      val keep : 'a -> 'a
+      val keep : 'a -> 'a with 'a : pointer_free
       val kept : int @ local -> int
       val make_local : 'a -> ptr['a] @ local
       val used : int

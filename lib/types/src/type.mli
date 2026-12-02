@@ -430,12 +430,10 @@ module Printer : sig
   val recursive : t -> ty -> name:string -> string
 
   (** The bounds of the row and presence variables reached, as
-      [" where ..'a <= {...}, 'b <= 'c"], or [""] if there are none. *)
+      [" where ..'a <= {...}, 'b <= 'c"], and its type variables annotated
+      pointer-free and, with [modes], the constraints between its modes, as
+      [" with 'a : pointer_free and 'm0 <= 'm1"], or [""] if there are none. *)
   val where : t -> string
-
-  (** Without [modes], the kinds of the variables reached, as
-      [" with 'a : pointer_free"], or [""]: [where] gives them with [modes]. *)
-  val kinds : t -> string
 
   (** Whether what it printed (with [where]) names a weak variable, which has no
       syntax. *)

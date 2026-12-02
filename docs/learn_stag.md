@@ -520,7 +520,7 @@ let sign (p : ptr[int] @ local) f =
 (* A type variable may be bounded to pointer-free types (with 'a :
    pointer_free), so its values cross: a local argument is returned global. *)
 let keep : 'a @ 'm -> 'a @ global with 'a : pointer_free = fun x -> x
-(* val keep : 'a -> 'a *)
+(* val keep : 'a -> 'a with 'a : pointer_free *)
 let kept (x : int @ local) = keep x     (* val kept : int @ local -> int *)
 
 (* exclave_ ends the region early, so a function can return a value allocated

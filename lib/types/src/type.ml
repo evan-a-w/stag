@@ -2123,9 +2123,13 @@ module Printer = struct
   let weak t = t.weak || Option.exists t.modes ~f:Mode_printing.weak
 
   let where t =
+    let pointer_free =
+      List.map (Queue.to_list t.pointer_free) ~f:(fun name ->
+        name ^ " : pointer_free")
+    in
     let modes =
       match t.modes with
-      | None -> []
+      | None -> pointer_free
       | Some modes ->
         (* A guard not of a variable printed is of one not in the type. *)
         let layout_name layout =
@@ -2134,9 +2138,7 @@ module Printer = struct
             (Mode.Layout.id layout)
             ~default:(fun () -> name t (next_index t) ~weak:true)
         in
-        List.map (Queue.to_list t.pointer_free) ~f:(fun name ->
-          name ^ " : pointer_free")
-        @ Mode_printing.constraints modes ~layout_name
+        pointer_free @ Mode_printing.constraints modes ~layout_name
     in
     (match bounds t with
      | [] -> ""
@@ -2145,16 +2147,6 @@ module Printer = struct
     match modes with
     | [] -> ""
     | modes -> " with " ^ String.concat ~sep:" and " modes
-  ;;
-
-  let kinds t =
-    match Queue.to_list t.pointer_free with
-    | [] -> ""
-    | names ->
-      " with "
-      ^ String.concat
-          ~sep:" and "
-          (List.map names ~f:(fun name -> name ^ " : pointer_free"))
   ;;
 end
 

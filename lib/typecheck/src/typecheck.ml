@@ -4068,15 +4068,9 @@ let match_value
           ~held
           ~why:(sprintf "the signature lets %s be assigned values of its mode")));
   let got_string =
-    (* With its kinds, which may be what makes it less general. *)
-    let with_kinds ty =
-      let printer = Type.Printer.create () in
-      let printed = Type.Printer.ty printer ty in
-      printed ^ Type.Printer.where printer ^ Type.Printer.kinds printer
-    in
     match toplevel.state with
-    | Done { entry; _ } -> with_kinds entry.scheme
-    | In_progress _ | Unchecked -> with_kinds got
+    | Done { entry; _ } -> Type.to_string_hum entry.scheme
+    | In_progress _ | Unchecked -> Type.to_string_hum got
   in
   let got_moded =
     match toplevel.state with
