@@ -71,7 +71,7 @@ end
 module Exception_decl = struct
   type t =
     { args : Type_expr.t list
-    ; malformed : bool
+    ; mutable failed : bool (** Malformed, or checking it reported an error. *)
     ; module_ : Module_scope.t
     ; wrap_error : Typecheck_error.t -> Typecheck_error.t
     ; mutable checked : Constructor.t option
@@ -1464,17 +1464,31 @@ let declare_exception
     t.exceptions
     ~key
     ~data:
-      { Exception_decl.args; malformed; module_; wrap_error; checked = None }
+      { Exception_decl.args
+      ; failed = malformed
+      ; module_
+      ; wrap_error
+      ; checked = None
+      }
 ;;
 
-(* Its arguments have no type variables, which nothing would bind. *)
+(* Its arguments have no type variables, which nothing would bind. Errors are
+   reported as [check]'s are. *)
 let check_exception t name =
   let decl = find_exn t t.exceptions name in
   match decl.checked with
   | Some checked -> Ok checked
-  | None when decl.malformed -> Error Typecheck_error.already_reported
+  | None when decl.failed -> Error Typecheck_error.already_reported
   | None ->
-    Result.map_error ~f:decl.wrap_error
+    t.attribute.within name
+    @@ fun () ->
+    Undo.permanent
+    @@ fun () ->
+    Result.map_error ~f:(fun error ->
+      decl.failed <- true;
+      if not (Typecheck_error.is_already_reported error)
+      then t.report (decl.wrap_error error);
+      Typecheck_error.already_reported)
     @@
     let%map.Result args =
       map_result decl.args ~f:(fun arg ->
@@ -2631,10 +2645,14 @@ let add_slice t (slice : Slice.t) =
   add t.declared_members slice.declared_members
 ;;
 
+(* Failed declarations too: [variances] and [value_parameters] may still cache
+   what they [prepare]. *)
 let freeze t (slice : Slice.t) =
   List.iter slice.types ~f:(fun (name, decl) ->
-    if Option.is_some decl.checked
-    then (
+    t.attribute.within name (fun () ->
+      ignore (check t name : _ Result.t);
       ignore (value_parameters t decl : _ Result.t);
-      ignore (variances t name : Variance.t list option)))
+      ignore (variances t name : Variance.t list option)));
+  List.iter slice.exceptions ~f:(fun (name, _) ->
+    ignore (check_exception t name : _ Result.t))
 ;;

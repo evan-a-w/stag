@@ -44,6 +44,13 @@ let a = let n @ portable = 1 in need n
 let b = let n @ portable = 2 in need n
 |}
     )
+  ; ( "bad_exn"
+    , {|
+exception Bad of nonexistent
+let raise_bad u = raise (Bad 1)
+let catch f = match f () with x -> x | exception Bad _ -> 0
+|}
+    )
   ; ( "spliced"
     , {|
 let three = .~(.< Int.add 1 2 >.)
@@ -192,6 +199,21 @@ let%expect_test "errors shown once, across the prelude and the program" =
     This is portable, because it is annotated portable (at <core>/dup.stag:4:16-24), then n is used (at <core>/dup.stag:4:37-38), then it is passed to a function (at <core>/dup.stag:4:32-38), but must be at most const, because it is annotated const (at <core>/dup.stag:2:14-19)
     This is portable, because it is annotated portable (at <core>/dup.stag:3:16-24), then n is used (at <core>/dup.stag:3:37-38), then it is passed to a function (at <core>/dup.stag:3:32-38), but must be at most const, because it is annotated const (at <core>/dup.stag:2:14-19)
     This is portable, because it is annotated portable (at a.stag:1:32-40), then n is used (at a.stag:1:48-49), then it is passed to a function (at a.stag:1:9-50), but must be at most const, because it is annotated const (at <core>/dup.stag:2:14-19)
+    |}]
+;;
+
+let%expect_test "an exception whose arguments don't check" =
+  check {| let x = Core.Bad_exn.Bad 1  let y = Core.Bad_exn.Bad 2 |};
+  check {| let x = Core.Bad_exn.raise_bad |};
+  check {| let x = Core.Bad_exn.catch (fun u -> 1) |};
+  check
+    {| let f e = match e with Core.Bad_exn.Bad _ -> 1 | _ -> 2  let g = Core.Bad_exn.catch |};
+  [%expect
+    {|
+    Unbound type nonexistent
+    Unbound type nonexistent
+    Unbound type nonexistent
+    Unbound type nonexistent
     |}]
 ;;
 
