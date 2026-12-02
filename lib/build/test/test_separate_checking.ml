@@ -339,3 +339,105 @@ let%expect_test "an interface that can't be stubbed leaves the implementation" =
     (the same as the whole program)
     |}]
 ;;
+
+let%expect_test "a library's functors, checked against its interface" =
+  check
+    [ "lib/stag", "(library (name lib))"
+    ; ( "lib/sets.stag"
+      , {|module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Make (O : sig type t end) = struct
+  type elt = O.t
+  type t = list[elt]
+  let empty = Nil
+  let add x s = Cons (Box.make (x, s))
+end|}
+      )
+    ; ( "lib/sets.stagi"
+      , {|module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Make (X : ORD) : sig
+  type elt = X.t
+  type t
+  val empty : t
+  val add : elt -> t -> t
+end|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; ( "bin/main.stag"
+      , {|module Int_ord = struct
+  type t = int
+  let compare (a : int) (b : int) = Int.sub a b
+end
+module S = Lib.Sets.Make (Int_ord)
+let s : Lib.Sets.Make(Int_ord).t = S.add 1 S.empty|}
+      )
+    ]
+    ~target:"main";
+  check
+    [ "lib/stag", "(library (name lib))"
+    ; ( "lib/sets.stag"
+      , {|module Make (O : sig type t end) = struct
+  type t = list[O.t]
+  let empty = Nil
+end|}
+      )
+    ; ( "lib/sets.stagi"
+      , {|module Make (X : sig type t val compare : t -> t -> int end) : sig
+  type t
+  val empty : t
+end|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; ( "bin/main.stag"
+      , {|module No_compare = struct type t = int end
+module S = Lib.Sets.Make (No_compare)
+let forged : list[int] = S.empty|}
+      )
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (lib/sets.stag)
+    module Lib : sig
+      module Sets : sig
+        module type ORD = sig
+          type t
+          val compare : t -> t -> int
+        end
+        module Make (X : sig
+          type t
+          val compare : t -> t -> int
+        end) : sig
+          type elt = X.t
+          type t
+          val empty : t
+          val add : X.t -> t -> t
+        end
+      end
+    end
+    module Main : sig
+      module Int_ord : sig
+        type t = int
+        val compare : int -> int -> int
+      end
+      module S = Lib.Sets.Make(Int_ord)
+      val s : S.t
+    end
+    (the same as the whole program)
+    (lib/sets.stag)
+    File "bin/main.stag", line 2, characters 11-24:
+    2 | module S = Lib.Sets.Make (No_compare)
+                   ^^^^^^^^^^^^^
+    Error: The argument for the parameter X of Lib.Sets.Make does not match its signature: The value compare of the signature is not defined by the module
+    File "bin/main.stag", line 3, characters 25-32:
+    3 | let forged : list[int] = S.empty
+                                 ^^^^^^^
+    Error: This expression has type Lib.Sets.Make(Main.No_compare).t but an expression was expected of type list[int]
+    (the same as the whole program)
+    |}]
+;;

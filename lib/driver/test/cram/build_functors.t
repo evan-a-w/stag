@@ -1,0 +1,99 @@
+A library's functors, declared in its interface, are stubbed for its
+dependents: they apply the interface's functor (its parameters, its result),
+and run the implementation's.
+
+  $ touch stag-project
+  $ mkdir sets bin
+  $ echo '(library (name sets))' > sets/stag
+  $ cat > sets/make.stag <<'X'
+  > module type ORD = sig
+  >   type t
+  >   val compare : t -> t -> int
+  > end
+  > module F (O : sig type t end) = struct
+  >   type elt = O.t
+  >   type t = list[elt]
+  >   let empty = Nil
+  >   let add x s = Cons (Box.make (x, s))
+  >   let size s = match s with Nil -> 0 | Cons _ -> 1
+  > end
+  > X
+  $ cat > sets/sets.stagi <<'X'
+  > module Make : sig
+  >   module type ORD = sig
+  >     type t
+  >     val compare : t -> t -> int
+  >   end
+  >   module F (X : ORD) : sig
+  >     type elt = X.t
+  >     type t
+  >     val empty : t
+  >     val add : elt -> t -> t
+  >     val size : t -> int
+  >   end
+  > end
+  > X
+  $ echo '(executable (name main) (libraries sets))' > bin/stag
+  $ cat > bin/main.stag <<'X'
+  > module Int_ord = struct
+  >   type t = int
+  >   let compare (a : int) (b : int) = Int.sub a b
+  > end
+  > module S = Sets.Make.F (Int_ord)
+  > let main = print_int (S.size (S.add 1 S.empty))
+  > X
+  $ stag-build build -explain
+  sets: checked
+  main: checked without sets/make.stag
+  $ stag-build build -explain
+  sets: checked
+  main: up to date
+  $ stag-build exec main
+  1
+
+The interface's result keeps [t] abstract, and its parameter needs [compare]:
+
+  $ cat > bin/main.stag <<'X'
+  > module No_compare = struct type t = int end
+  > module S = Sets.Make.F (No_compare)
+  > let forged : list[int] = S.empty
+  > X
+  $ stag-build build -explain
+  sets: checked
+  main: checked as the whole program
+  File "bin/main.stag", line 2, characters 11-22:
+  2 | module S = Sets.Make.F (No_compare)
+                 ^^^^^^^^^^^
+  Error: The argument for the parameter X of Sets.Make.F does not match its signature: The value compare of the signature is not defined by the module
+  File "bin/main.stag", line 3, characters 25-32:
+  3 | let forged : list[int] = S.empty
+                               ^^^^^^^
+  Error: This expression has type Sets.Make.F(Main.No_compare).t but an expression was expected of type list[int]
+  [1]
+
+An implementation whose functor doesn't match the interface's is the library's
+error:
+
+  $ cat > sets/make.stag <<'X'
+  > module type ORD = sig
+  >   type t
+  >   val compare : t -> t -> int
+  > end
+  > module F (O : sig type t val hash : t -> int end) = struct
+  >   type elt = O.t
+  >   type t = list[elt]
+  >   let empty = Nil
+  >   let add x s = Cons (Box.make (x, s))
+  >   let size s = match s with Nil -> 0 | Cons _ -> 1
+  > end
+  > X
+  $ stag-build build -explain
+  File "sets/sets.stagi", lines 6-12, characters 2-5:
+   6 |   module F (X : ORD) : sig
+   7 |     type elt = X.t
+   8 |     type t
+     | ...
+  11 |     val size : t -> int
+  12 |   end
+  Error: The functor F does not match its declaration in the signature: its parameter O must accept every module the signature's parameter X accepts, but X does not match O's signature: The value hash of the signature is not defined by the module
+  [1]
