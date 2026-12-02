@@ -78,6 +78,40 @@ let three = .~(.< Int.add 1 2 >.)
 let six = .~(let n = Core.Weak.n in .< Int.mul 6 n >.)
 |}
     )
+  ; ( "sealed"
+    , {|
+module type Counter = sig
+  type t
+  val make : int -> t
+  val get : t -> int
+  exception Over of t
+end
+module C : Counter = struct
+  type t = int
+  let make (n : int) = n
+  let get (c : t) = c
+  exception Over of t
+end
+module P : sig
+  val id : 'a @ local -> 'a with 'a : pointer_free
+end = struct
+  let id x = x
+end
+|}
+    )
+  ; "leaky", {|
+module L : sig val x : int end = struct let x = "a" end
+|}
+  ; ( "viewer"
+    , {|
+module V : sig
+  module I : sig type t val get : t -> int end
+end = struct
+  module I = Core.Sealed.C
+end
+let read (c : Core.Sealed.C.t) = Core.Sealed.C.get c
+|}
+    )
   ]
 ;;
 
@@ -391,5 +425,35 @@ let%expect_test "ids beyond a unit's or a program's block" =
     ("The prelude unit prelude takes more mode variables than it can be given"
      (limit 2000))
     ("The program takes more type variables than it can be given" (limit 100000))
+    |}]
+;;
+
+let%expect_test "seals, module types and views in the prelude" =
+  check {| let c = Core.Sealed.C.make 1 let n = Core.Sealed.C.get c |};
+  check {| let k (x : int @ local) = Core.Sealed.P.id x |};
+  check {| module D : Core.Sealed.Counter = Core.Sealed.C |};
+  check {| let r (c : Core.Sealed.C.t) = Core.Viewer.read c |};
+  check {| let r (c : Core.Sealed.C.t) : Core.Viewer.V.I.t = c |};
+  check {| let forged : Core.Sealed.C.t = 1 |};
+  check {| let leak = Core.Leaky.L.x |};
+  check
+    {| let f (c : Core.Sealed.C.t) = match raise (Core.Sealed.C.Over c) with x -> x |};
+  [%expect
+    {|
+    val c : Core.Sealed.C.t
+    val n : int
+    val k : int @ local -> int
+    module D : sig
+      type t
+      val make : int -> t
+      val get : t -> int
+      exception Over of t
+    end
+    val r : Core.Sealed.C.t -> int
+    This expression has type Core.Sealed.C.t but an expression was expected of type Core.Viewer.V.I.t
+    This expression has type int but an expression was expected of type Core.Sealed.C.t
+    The value x has type string, which is not as general as the type int of the signature
+    ("With the prelude checked with the program" "val leak : int\n")
+    val f : Core.Sealed.C.t -> 'a
     |}]
 ;;

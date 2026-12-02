@@ -1058,10 +1058,24 @@ let followed (module_ : module_) =
      | Error _ -> module_)
 ;;
 
-let module_at t names =
+(* The root module [path] is in: the program's, or the prelude's around it. *)
+let rec root_of t path =
   let root = (root t).module_ in
-  if List.is_prefix names ~prefix:root.path ~equal:String.equal
-  then
+  (* The program's root has the empty path, the prelude's [prelude]. *)
+  match
+    Option.bind root.program.outside ~f:(fun outside -> root_of outside path)
+  with
+  | Some (outer : module_) when not (List.is_empty outer.path) -> Some outer
+  | Some _ | None ->
+    Option.some_if
+      (List.is_prefix path ~prefix:root.path ~equal:String.equal)
+      root
+;;
+
+let module_at t names =
+  match root_of t names with
+  | None -> None
+  | Some root ->
     List.fold_until
       (List.drop names (List.length root.path))
       ~init:root
@@ -1070,7 +1084,6 @@ let module_at t names =
         | Some module_ -> Continue module_
         | None -> Stop None)
       ~finish:Option.some
-  else None
 ;;
 
 (* A module of a seal's signature, at [path] in the sealed module: its items,
@@ -1123,7 +1136,6 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
 
 (* The sealed modules on [path] (it included) enclosing no module of [t]. *)
 let seals_on t path =
-  let root = (root t).module_ in
   let rec go (module_ : module_) names =
     let here =
       match module_.seal with
@@ -1144,9 +1156,9 @@ let seals_on t path =
        | None -> []
        | Some sub -> go sub names)
   in
-  if List.is_prefix path ~prefix:root.path ~equal:String.equal
-  then go root (List.drop path (List.length root.path))
-  else []
+  match root_of t path with
+  | Some root -> go root (List.drop path (List.length root.path))
+  | None -> []
 ;;
 
 (* The member [name] of [module_] seen from [t], reached through the aliases
