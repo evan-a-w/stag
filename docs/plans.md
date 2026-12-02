@@ -319,6 +319,49 @@ let module C = (val b) in resume (&C.co) x  (* needs the mixed layout *)
    running a stubbed library falls back to the whole program. Within one
    program (and for `stag check`, `test`, `exec`, the LSP) uses of a sealed
    file see only its interface, but are checked in the same run.
+   Known gaps of step 1:
+   - Errors name types by canonical path (`M.I.Sub.t`, not the written
+     `M.J.t`); `Hidden_by_signature` may name the canonical module.
+   - Two signature modules describing one module and disagreeing on a type
+     (`I : sig type t end`, `J : sig type t = int end`): the manifest wins
+     (OCaml keeps two types). Where several modules describe a member,
+     `sig_val`, `view` and `sig_manifest` take the first.
+   - `module J : sig type t end` implemented by `module J = O`, with `O`
+     outside the seal, leaves `M.J.t` as `O.t`; only a sealed alias gives a
+     fresh type. Within the module defining a sealed alias, code can still
+     convert between the two paths' exception arguments (as OCaml allows).
+   - Reflection checks opacity only for the reflected type itself.
+   - Assigning to a `val mut` from outside is checked against the held mode,
+     not the signature's (sound: matching makes the signature's at most it).
+   - `int @ 'm0 -> string @ 'm1` still rejects implementations relating the
+     two (relaxing it needs stage crossing to `const`).
+   - An implementation's curry bound doesn't depend on how local its returned
+     function value is: against `int @ local -> int -> int`, an
+     implementation returning a global function value is rejected (write the
+     result's mode). print-interface writes such results with a mode
+     variable, so through it a tail call of a local partial application needs
+     `[@nontail]`. Reasons for a signature's fixed curry say "a function type
+     fixes it".
+   - Abstract types from a `.stagi` don't cross modes under separate checking,
+     though whole-program checking sees the implementation's crossing.
+   - `.stagi`: `include` items aren't counted as declared by `[%%generated]`,
+     a `[%%generated]` block is rewritten only whole and must match exactly,
+     `stag fmt` doesn't format `.stagi`, and semantic tokens and document
+     symbols don't parse it. Separate checking is only in `stag-build build`,
+     per library.
+   - Module type cycles are reported where expanded; declaration-time checks
+     see only earlier module types, so they mostly say "Unbound". Expansions
+     of named module types are cached per described module (`self`), so a
+     chain of doubling includes costs quadratically, not linearly;
+     module types local to a signature aren't cached.
+   - `include S include S` is an error where `S` declares a type or module
+     (OCaml accepts identical ones); repeated `val`s are accepted, the last
+     winning, as in OCaml.
+   - Prelude units: a seal mismatch in a shared unit is reported wherever the
+     unit is used; with the prelude checked with the program (the private
+     single-environment mode) it isn't reported.
+   - Aliases can still print expanded on some inference paths, and `Lift`
+     (struct quotes) raises on signatures instead of reporting an error.
 2. Functors.
 3. First-class modules over sized values: packing, `(val e)`, `let module`,
    the escape check, and the monomorphic-values rule. Treewalk,
