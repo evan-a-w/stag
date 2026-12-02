@@ -112,6 +112,41 @@ end
 let read (c : Core.Sealed.C.t) = Core.Sealed.C.get c
 |}
     )
+  ; ( "probe_badsig"
+    , {|
+module B : sig val x : nonexistent  val y : int end = struct let x = 1 let y = 2 end
+module B2 : Nope = struct let z = 1 end
+let w = 3
+let v = B.y
+let u = B.x
+|}
+    )
+  ; ( "probe_s"
+    , {|
+module S : sig type t val make : int -> t end = struct
+  type t = int
+  let make n = n
+  let hidden = 1
+end
+let bad : int = S.make 1
+|}
+    )
+  ; ( "probe_mty"
+    , {|
+module type Bad = sig val x : nonexistent3 end
+module O = struct let y = 1 let q = 2 end
+module J : sig val y : int val q : nonexistent4 end = O
+let k = 1
+|}
+    )
+  ; ( "probe_sigty"
+    , {|
+module T : sig type t val mk : nonexistent2 -> t end = struct
+  type t = int
+  let mk (n : int) = n
+end
+|}
+    )
   ]
 ;;
 
@@ -453,7 +488,54 @@ let%expect_test "seals, module types and views in the prelude" =
     This expression has type Core.Sealed.C.t but an expression was expected of type Core.Viewer.V.I.t
     This expression has type int but an expression was expected of type Core.Sealed.C.t
     The value x has type string, which is not as general as the type int of the signature
-    ("With the prelude checked with the program" "val leak : int\n")
     val f : Core.Sealed.C.t -> 'a
+    |}]
+;;
+
+let%expect_test "errors of a seal in the prelude, where its module is used" =
+  check {| let a = Core.Probe_badsig.w |};
+  check {| let a = Core.Probe_badsig.B.y |};
+  check {| let a = Core.Probe_badsig.B.x |};
+  check {| let a = Core.Probe_badsig.B2.z |};
+  check {| let a = Core.Probe_badsig.v |};
+  check {| let a = Core.Probe_badsig.u |};
+  check {| let f (x : Core.Probe_sigty.T.t) = x |};
+  [%expect
+    {|
+    val a : int
+    Unbound type nonexistent
+    Unbound type nonexistent
+    Unbound module type Nope
+    Unbound type nonexistent
+    Unbound type nonexistent
+    Unbound type nonexistent2
+    |}]
+;;
+
+let%expect_test "the prelude's names in errors of a seal" =
+  check {| let a = Core.Probe_s.S.hidden |};
+  check {| let a : int = Core.Probe_s.S.make 1 |};
+  check {| let a = Core.Probe_s.bad |};
+  [%expect
+    {|
+    Unbound value Core.Probe_s.S.hidden (the signature of Core.Probe_s.S hides it)
+    This expression has type Core.Probe_s.S.t but an expression was expected of type int
+    This expression has type Core.Probe_s.S.t but an expression was expected of type int
+    |}]
+;;
+
+let%expect_test "errors of a module type in the prelude, where a seal uses it" =
+  check {| let a = Core.Probe_mty.k |};
+  check {| let a = Core.Probe_mty.J.y |};
+  check {| let a = Core.Probe_mty.J.q |};
+  check {| let a = Core.Probe_mty.O.q |};
+  check {| let a = 1 |};
+  [%expect
+    {|
+    val a : int
+    Unbound type nonexistent4
+    Unbound type nonexistent4
+    val a : int
+    val a : int
     |}]
 ;;

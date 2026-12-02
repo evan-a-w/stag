@@ -198,7 +198,7 @@ val elaborate_signature
   -> Syntax.Module_type.t
   -> self:string list
   -> report:(Typecheck_error.t -> unit)
-  -> Syntax.Module_type.Item.t list
+  -> Syntax.Module_type.Item.t list * string list
 
 (** The elaborated signature of a sealed module, by its scope at its end. *)
 val sealed_items : t -> Syntax.Module_type.Item.t list option
@@ -219,8 +219,9 @@ end
 val crossed_seals : t -> string -> Seal.t list
 
 (** The sealed module whose signature hides the member of canonical [name] from
-    [t], if one does. *)
-val hiding_seal : t -> string -> Namespace.t -> string option
+    [t], if one does, and whether it declares the member but its declaration
+    failed to elaborate. *)
+val hiding_seal : t -> string -> Namespace.t -> (string * bool) option
 
 (** As [find], with the seals [path] sees the member through, outermost first
     (as [Value.Toplevel]'s). *)

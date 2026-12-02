@@ -2558,13 +2558,14 @@ let viewed_kind t (decl : Decl.t) ~viewpoint =
    [module_]: unbound if a seal hides it. *)
 let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
   match Module_scope.hiding_seal module_ name namespace with
-  | Some sealed ->
+  | Some (sealed, erroneous) ->
     Error
       (Typecheck_error.create
          ~loc
          (Hidden_by_signature
             { error = unbound (Decl_path.Path (Path.of_string name))
             ; module_ = sealed
+            ; erroneous
             }))
   | None ->
     (match Module_scope.crossed_seals module_ name with

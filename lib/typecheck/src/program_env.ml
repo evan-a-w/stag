@@ -38,6 +38,7 @@ type t =
   ; exports : Loc.t String.Table.t
   ; externals : Loc.t String.Table.t
   ; imports : Imports.t
+  ; deferred_seals : Deferred_seals.t
   ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
   }
 
@@ -46,12 +47,39 @@ let allocation_id t =
   Typed.Allocation.Id.of_int t.allocation_ids
 ;;
 
-let report_as ~declaration ?component ?once ?(fallback = false) t error =
+(* The component of toplevels of a unit, once used. *)
+let add_scc t ((_, allocations) as entry) =
+  Queue.enqueue t.sccs entry;
+  List.iter allocations ~f:(Queue.enqueue t.allocations)
+;;
+
+let rec report_as ~declaration ?component ?once ?(fallback = false) t error =
+  let error =
+    match Typecheck_error.hidden_by_signature error with
+    | None -> error
+    | Some (module_, erroneous) ->
+      use_seals t module_;
+      (* The seal's check reports why its declaration failed. *)
+      if erroneous
+      then { error with Typecheck_error.kind = Already_reported }
+      else error
+  in
   t.reported <- t.reported + 1;
   t.reports
   <- { Report.error; component; once; fallback; seq = t.reported; declaration }
      :: t.reports;
   Imports.record_error t.imports ~seq:t.reported
+
+and use_seals t name =
+  Deferred_seals.use t.deferred_seals name;
+  (* Adds the unit of a seal reached only by its module's path. *)
+  ignore (Imports.import t.imports name : bool);
+  Imports.use_seals
+    t.imports
+    name
+    ~report:(fun { error; component; once; fallback } ->
+      report_as ~declaration:false ?component ?once ~fallback t error)
+    ~add_scc:(add_scc t)
 ;;
 
 let report ?component ?once ?fallback t error =
@@ -327,6 +355,7 @@ let create
       ; parameter_modes = Int.Table.create ()
       ; checking = Stack.create ()
       ; imports = Imports.create ()
+      ; deferred_seals = Deferred_seals.create ()
       ; added = Queue.create ()
       }
   in
@@ -334,13 +363,6 @@ let create
 ;;
 
 let mark_syntax_errors t = t.syntax_errors <- true
-
-(* The component of toplevels of a unit, once used. *)
-let add_scc t ((_, allocations) as entry) =
-  Queue.enqueue t.sccs entry;
-  List.iter allocations ~f:(Queue.enqueue t.allocations)
-;;
-
 let report_declaration t error = report_as ~declaration:true t error
 
 let report_used t attribution =

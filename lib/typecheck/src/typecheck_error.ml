@@ -256,6 +256,7 @@ module Kind = struct
     | Hidden_by_signature of
         { error : t
         ; module_ : string
+        ; erroneous : bool [@sexp.bool]
         }
     | Shadowed_prelude_module of
         { error : t
@@ -346,6 +347,22 @@ let is_already_reported t =
   match t.kind with
   | Already_reported -> true
   | _ -> false
+;;
+
+let hidden_by_signature t =
+  let rec of_kind : Kind.t -> _ = function
+    | Hidden_by_signature { module_; erroneous; error = _ } ->
+      Some (module_, erroneous)
+    | In_syntax_splice { error; _ }
+    | In_type_splice { error; _ }
+    | Via_quote { error; _ }
+    | Generated_after_include { error; _ }
+    | Maybe_generated_by_running_include { error; _ }
+    | Shadowed_prelude_module { error; _ }
+    | In_generated_declaration { error; _ } -> of_kind error
+    | _ -> None
+  in
+  of_kind t.kind
 ;;
 
 let runtime_message error =
@@ -1012,11 +1029,12 @@ let rec kind_message (kind : Kind.t) ~show_type =
   | Generated_after_include { error; _ }
   | Maybe_generated_by_running_include { error; _ } ->
     kind_message error ~show_type
-  | Hidden_by_signature { error; module_ } ->
+  | Hidden_by_signature { error; module_; erroneous } ->
     sprintf
-      "%s (the signature of %s hides it)"
+      "%s (the signature of %s %s)"
       (kind_message error ~show_type)
-      module_
+      (show_type module_)
+      (if erroneous then "declares it erroneously" else "hides it")
   | Shadowed_prelude_module { error; module_; shadowed_by = _ } ->
     sprintf
       "%s (the prelude's module %s is shadowed by the program's %s)"

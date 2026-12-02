@@ -5,6 +5,7 @@ module Attribution = struct
     type t =
       | Toplevel of Typed.Ident.t
       | Decl of string
+      | Seal of string
     [@@deriving sexp_of, compare, hash]
   end
 
@@ -76,6 +77,7 @@ type t =
   ; mutable reported : Attribution.Set.t
   ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Typed.Ident.Table.t
   ; sccs_taken : Typed.Ident.Hash_set.t
+  ; seals : String.Hash_set.t
   }
 
 let create () =
@@ -91,6 +93,7 @@ let create () =
   ; reported = Attribution.Set.empty
   ; sccs = Typed.Ident.Table.create ()
   ; sccs_taken = Typed.Ident.Hash_set.create ()
+  ; seals = String.Hash_set.create ()
   }
 ;;
 
@@ -99,6 +102,9 @@ let import t name = t.import name
 let set_import t import = t.import <- import
 
 let within t attribution ~f =
+  (match attribution with
+   | Attribution.Seal name -> Hash_set.add t.seals name
+   | Toplevel _ | Decl _ -> ());
   t.within <- attribution :: t.within;
   Exn.protect ~f ~finally:(fun () -> t.within <- List.tl_exn t.within)
 ;;
@@ -144,6 +150,9 @@ let add t ~name ~members ~shared ~toplevels ~sccs ~(uses : Uses.t) =
   List.iter toplevels ~f:(fun ident ->
     Hashtbl.set t.toplevels ~key:ident ~data:shared);
   List.iter uses.by ~f:(fun (user, items) ->
+    (match user with
+     | Seal name -> Hash_set.add t.seals name
+     | Toplevel _ | Decl _ -> ());
     if List.exists items ~f:(function
          | Item.Report _ -> true
          | Use _ -> false)
@@ -153,6 +162,18 @@ let add t ~name ~members ~shared ~toplevels ~sccs ~(uses : Uses.t) =
 ;;
 
 let has_attributed_errors t = t.attributed_errors
+
+(* The sealed modules [name] is in, or is, outermost first. *)
+let seals_of t name =
+  if Hash_set.is_empty t.seals
+  then []
+  else (
+    let names = String.split name ~on:'.' in
+    List.filter_map
+      (List.init (List.length names) ~f:(fun length ->
+         String.concat ~sep:"." (List.take names (length + 1))))
+      ~f:(fun prefix -> Option.some_if (Hash_set.mem t.seals prefix) prefix))
+;;
 
 let rec report_items t items ~report ~add_scc =
   List.iter items ~f:(function
@@ -170,15 +191,26 @@ and report_used t attribution ~report ~add_scc =
            List.iter scc.members ~f:(fun member ->
              Hash_set.add t.sccs_taken member.ident);
            add_scc entry))
-   | Decl _ -> ());
+   | Decl _ | Seal _ -> ());
   if not (Set.mem t.reported attribution)
   then (
     t.reported <- Set.add t.reported attribution;
+    (match attribution with
+     | Toplevel { name; _ } | Decl name ->
+       List.iter (seals_of t name) ~f:(fun seal ->
+         report_used t (Seal seal) ~report ~add_scc)
+     | Seal _ -> ());
     report_items
       t
       (Hashtbl.find t.items attribution |> Option.value ~default:[])
       ~report
       ~add_scc)
+;;
+
+let use_seals t name ~report ~add_scc =
+  List.iter (seals_of t name) ~f:(fun seal ->
+    record_use t (Seal seal);
+    if t.attributed_errors then report_used t (Seal seal) ~report ~add_scc)
 ;;
 
 (* A shared unit has no [let mut] toplevels, nor ones whose types are not

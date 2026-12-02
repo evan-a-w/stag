@@ -35,6 +35,15 @@ module Member = struct
   include functor Hashable.Make_plain
 end
 
+(* A signature item that failed to elaborate, dropped, or, if [None], a whole
+   signature, with the path of the module it describes. *)
+module Dropped = struct
+  type t =
+    { self : string list
+    ; item : Module_type.Item.t option
+    }
+end
+
 (* A named module type's elaboration describing the module [self]. *)
 module Expansion = struct
   type t =
@@ -91,6 +100,7 @@ type module_ =
       (* Its signature, and where the module is declared. *)
   ; mutable sig_ : Module_type.Item.t list option (* [seal]'s, elaborated. *)
   ; mutable sig_pending : bool (* [sig_] is being elaborated. *)
+  ; mutable sig_dropped : Dropped.t list
   ; module_types : (Module_type.t * t) String.Table.t
   ; program : program
   ; warnings : Warning.Settings.t (* At its start. *)
@@ -155,7 +165,7 @@ and program =
   ; force : splice -> (Toplevel.t list, Force_error.t) Result.t
   ; report : Typecheck_error.t -> unit
   ; outside : t option (* The root's enclosing scope. *)
-  ; expansions : Module_type.Item.t list Expansion.Table.t
+  ; expansions : (Module_type.Item.t list * Dropped.t list) Expansion.Table.t
   }
 
 module Splice = struct
@@ -205,6 +215,7 @@ let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
   ; seal = None
   ; sig_ = None
   ; sig_pending = false
+  ; sig_dropped = []
   ; module_types = String.Table.create ()
   ; program
   ; warnings
@@ -601,7 +612,14 @@ let in_scope (t : t) : Typecheck_error.In_scope.t =
      | Some _ | None -> [])
   in
   let modules = modules t in
-  let names ?(modules = modules) kind =
+  let root = List.last_exn modules in
+  (* Within the prelude, its root's names are the prelude's own. *)
+  let modules, root_modules =
+    if [%equal: string list] root.path [ Prelude_path.root ]
+    then List.drop_last_exn modules, []
+    else modules, [ root ]
+  in
+  let names ~modules kind =
     List.concat_map modules ~f:(fun module_ ->
       Hashtbl.to_alist module_.members
       |> List.filter_map ~f:(fun ((kind', name), generated_by) ->
@@ -610,9 +628,9 @@ let in_scope (t : t) : Typecheck_error.In_scope.t =
           name))
     |> String.Set.of_list
   in
-  { types = names (Member Type)
-  ; modules = names Module
-  ; root_modules = names ~modules:[ List.last_exn modules ] Module
+  { types = names ~modules (Member Type)
+  ; modules = names ~modules Module
+  ; root_modules = names ~modules:root_modules Module
   }
 ;;
 
@@ -897,6 +915,19 @@ let elaborate_seal
   ref (fun _ _ _ -> [])
 ;;
 
+(* Where the items dropped while elaborating are collected. *)
+let dropped : Dropped.t Queue.t option ref = ref None
+
+let collecting_dropped f =
+  let outer = !dropped in
+  let into = Queue.create () in
+  dropped := Some into;
+  let result = Exn.protect ~f ~finally:(fun () -> dropped := outer) in
+  let into = Queue.to_list into in
+  Option.iter outer ~f:(fun outer -> Queue.enqueue_all outer into);
+  result, into
+;;
+
 let sealed_items (t : t) =
   let module_ = t.module_ in
   Option.map module_.seal ~f:(fun (mty, scope) ->
@@ -908,11 +939,13 @@ let sealed_items (t : t) =
       module_.sig_pending <- true;
       (match
          Exn.protect
-           ~f:(fun () -> !elaborate_seal module_ mty scope)
+           ~f:(fun () ->
+             collecting_dropped (fun () -> !elaborate_seal module_ mty scope))
            ~finally:(fun () -> module_.sig_pending <- false)
        with
-       | items ->
+       | items, dropped ->
          module_.sig_ <- Some items;
+         module_.sig_dropped <- dropped;
          items
        | exception exn ->
          (* A module type cycle through it: elaborated again where met. *)
@@ -1206,11 +1239,15 @@ let sealed_views ?(through = []) t (module_ : module_) name =
            | [] -> sealed.path)
         , List.filter_map describing ~f:(fun level ->
             Option.map level.items ~f:(fun items ->
-              { Seal.module_ = at_end level.scope; items; name })) ))
+              { Seal.module_ = at_end level.scope; items; name }))
+        , List.filter sealed.sig_dropped ~f:(fun { self; item = _ } ->
+            List.exists describing ~f:(fun level ->
+              [%equal: string list] self level.path)) ))
 ;;
 
 let seal_views ?through t module_ name =
-  List.map (sealed_views ?through t module_ name) ~f:snd
+  List.map (sealed_views ?through t module_ name) ~f:(fun (_, seals, _) ->
+    seals)
 ;;
 
 let split_name name =
@@ -1273,8 +1310,17 @@ let sealed_hiding ?through t name namespace =
   | Some module_ ->
     List.find_map
       (sealed_views ?through t module_ name)
-      ~f:(fun (sig_, seals) ->
-        Option.some_if (hides_seals seals (Member namespace)) (join sig_))
+      ~f:(fun (sig_, seals, dropped) ->
+        Option.some_if
+          (hides_seals seals (Member namespace))
+          ( join sig_
+          , List.exists dropped ~f:(fun { Dropped.item; self = _ } ->
+              match item with
+              | None -> true
+              | Some item ->
+                exposes
+                  { Seal.module_ = at_end module_; items = [ item ]; name }
+                  (Member namespace)) ))
 ;;
 
 let hiding_seal t name namespace = sealed_hiding t name namespace
@@ -1751,11 +1797,11 @@ let find_path
   let sealed_check name ~blocked =
     match sealed_hiding ~through:crossed.through t name namespace with
     | None -> Ok (Resolved.Found name, blocked)
-    | Some module_ ->
+    | Some (module_, erroneous) ->
       Error
         (Typecheck_error.create
            ~loc
-           (Hidden_by_signature { error = unbound path; module_ }))
+           (Hidden_by_signature { error = unbound path; module_; erroneous }))
   in
   let t, names = start t path in
   match (names :> string list) with
@@ -2082,6 +2128,15 @@ let work = Work.create "typecheck.module_types"
 
 exception Module_type_cycle of string
 
+(* Where the canonical names of the module types elaborated are collected. *)
+let named_used : String.Hash_set.t option ref = ref None
+
+let drop_all ~self =
+  Option.iter !dropped ~f:(fun into ->
+    Queue.enqueue into { Dropped.self; item = None });
+  []
+;;
+
 let rec elaborate_sig
   (mty : Module_type.t)
   scope
@@ -2101,32 +2156,40 @@ let rec elaborate_sig
     elaborate_sig mty scope ~self ~outer ~report:ignore
   | Path path ->
     let expansions = scope.module_.program.expansions in
-    (match named_sig scope path ~loc:mty.loc with
+    let named = named_sig scope path ~loc:mty.loc in
+    (match named, !named_used with
+     | Ok (name, _, _), Some used -> Hash_set.add used name
+     | _ -> ());
+    (match named with
      | Ok (name, _, _) when Hash_set.mem expanding name ->
        raise (Module_type_cycle name)
      | Ok (name, _, _) when Hashtbl.mem expansions { name; self } ->
-       Hashtbl.find_exn expansions { name; self }
+       let items, dropped_items = Hashtbl.find_exn expansions { name; self } in
+       Option.iter !dropped ~f:(fun into ->
+         Queue.enqueue_all into dropped_items);
+       items
      | Ok (name, mty', at) ->
        let outermost = Hash_set.is_empty expanding in
        Hash_set.add expanding name;
        (match
           Exn.protect
             ~f:(fun () ->
-              elaborate_sig mty' at ~self ~outer:Outer.empty ~report:ignore)
+              collecting_dropped (fun () ->
+                elaborate_sig mty' at ~self ~outer:Outer.empty ~report:ignore))
             ~finally:(fun () -> Hash_set.remove expanding name)
         with
-        | items ->
-          Hashtbl.set expansions ~key:{ name; self } ~data:items;
+        | items, dropped ->
+          Hashtbl.set expansions ~key:{ name; self } ~data:(items, dropped);
           items
         | exception Module_type_cycle name when outermost ->
           report
             (Typecheck_error.create
                ~loc:mty.loc
                (Module_type_cycle (Prelude_path.to_string_hum name)));
-          [])
+          drop_all ~self)
      | Error error ->
        report error;
-       [])
+       drop_all ~self)
   | With (inner, constraint_) ->
     let items = elaborate_sig inner scope ~self ~outer ~report in
     constrain items constraint_ scope ~outer ~report ~loc:mty.loc
@@ -2308,7 +2371,10 @@ and elaborate_items items scope ~self ~outer ~report =
          | Include _ -> assert false
        with
        | txt -> Some { item with txt }
-       | exception Unresolved_sig_path -> None)
+       | exception Unresolved_sig_path ->
+         Option.iter !dropped ~f:(fun into ->
+           Queue.enqueue into { Dropped.self; item = Some item });
+         None)
   in
   List.filter_map items ~f:(fun item ->
     let elaborated = elaborate_item item in
@@ -2527,7 +2593,15 @@ let () =
 ;;
 
 let elaborate_signature t mty ~self ~report =
-  elaborate_sig mty t ~self ~outer:Outer.empty ~report
+  let outer = !named_used in
+  let used = String.Hash_set.create () in
+  named_used := Some used;
+  let items =
+    Exn.protect
+      ~f:(fun () -> elaborate_sig mty t ~self ~outer:Outer.empty ~report)
+      ~finally:(fun () -> named_used := outer)
+  in
+  items, Hash_set.to_list used
 ;;
 
 module Value = struct

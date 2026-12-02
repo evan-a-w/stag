@@ -357,9 +357,11 @@ let module C = (val b) in resume (&C.co) x  (* needs the mixed layout *)
    - `include S include S` is an error where `S` declares a type or module
      (OCaml accepts identical ones); repeated `val`s are accepted, the last
      winning, as in OCaml.
-   - Prelude units: a seal mismatch in a shared unit is reported wherever the
-     unit is used; with the prelude checked with the program (the private
-     single-environment mode) it isn't reported.
+   - Prelude units: a seal's errors (its signature's, and the module's
+     mismatches with it) and a module type definition's are reported only by
+     programs using something in the sealed module (or a seal using the module
+     type), in both modes. A sealed module and a module type of the same name
+     in one module share this, so using either reports both's errors.
    - Aliases can still print expanded on some inference paths, and `Lift`
      (struct quotes) raises on signatures instead of reporting an error.
 2. Functors.
