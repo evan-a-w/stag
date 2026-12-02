@@ -318,9 +318,12 @@ val find_value
 val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
 
 (** Elaborated signature items with their resolved paths written as found from
-    [t]'s module, for printing. *)
+    [t]'s member module type [name], for printing: relative to the innermost
+    enclosing signature or module that names them unshadowed by the signatures
+    within it. *)
 val printable_items
   :  t
+  -> name:string
   -> Syntax.Module_type.Item.t list
   -> Syntax.Module_type.Item.t list
 

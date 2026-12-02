@@ -4713,7 +4713,9 @@ let rec match_items
             mismatch
               ~loc:item.loc
               (Signature_module_alias_mismatch
-                 { name = alias_name.txt; expected })))
+                 { name = alias_name.txt
+                 ; expected = Prelude_path.to_string_hum expected
+                 })))
     | Include _ -> ())
 ;;
 
@@ -4928,7 +4930,7 @@ let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
 (* The items of the sealed module [sealed], of [signature], as [outside] sees
    them. *)
 let module_type_item scope ~(loc : Loc.t) ~name items : Signature.Item.t =
-  let items = Module_scope.printable_items scope items in
+  let items = Module_scope.printable_items scope ~name items in
   let printed =
     Stag_syntax.Printer.toplevel
       { txt =

@@ -3179,21 +3179,70 @@ let checked_as_target t name ~viewpoint =
   seen_as_target (Hashtbl.find_exn t.module_.modules name) ~viewpoint
 ;;
 
-let printable_items t items =
-  let prefix = join t.module_.path ^ "." in
-  let unresolve (path : Decl_path.t Located.t) =
+let printable_items t ~name items =
+  (* Innermost first: each signature the items are in, by its canonical path,
+     with the types and modules it declares, then [t]'s module. *)
+  let level self (items : Module_type.Item.t list) =
+    let names f = String.Set.of_list (List.filter_map items ~f) in
+    ( self
+    , names (fun item ->
+        match item.txt with
+        | Type decl -> Some decl.name.txt
+        | _ -> None)
+    , names (fun item ->
+        match item.txt with
+        | Module (name, _) | Module_alias (name, _) -> Some name.txt
+        | _ -> None) )
+  in
+  let unresolve levels (path : Decl_path.t Located.t) =
+    let declared_within inner names =
+      List.exists inner ~f:(fun (_, types, modules) ->
+        match names with
+        | [ name ] -> Set.mem types name
+        | first :: _ -> Set.mem modules first
+        | [] -> false)
+    in
     match path.txt with
-    | Resolved name ->
+    | Resolved canonical ->
       let shown =
-        match Prelude_path.relative name with
-        | Some _ -> Prelude_path.to_string_hum name
-        | None -> String.chop_prefix name ~prefix |> Option.value ~default:name
+        match Prelude_path.relative canonical with
+        | Some _ ->
+          Prelude_path.to_string_hum canonical ~shadowed:(fun relative ->
+            Prelude_path.shadowed relative ~has:(fun kind name ->
+              List.exists levels ~f:(fun (_, types, modules) ->
+                match kind with
+                | `Type -> Set.mem types name
+                | `Module -> Set.mem modules name)))
+        | None ->
+          let names = String.split canonical ~on:'.' in
+          let rec relative inner = function
+            | [] -> canonical
+            | ((self, _, _) as level) :: outer ->
+              (match
+                 if List.is_prefix names ~prefix:self ~equal:String.equal
+                 then List.drop names (List.length self)
+                 else []
+               with
+               | _ :: _ as rest when not (declared_within inner rest) ->
+                 String.concat rest ~sep:"."
+               | _ -> relative (inner @ [ level ]) outer)
+          in
+          relative
+            []
+            (levels @ [ t.module_.path, String.Set.empty, String.Set.empty ])
       in
       { path with txt = Decl_path.Path (Path.of_string shown) }
     | Path _ | Root _ -> path
   in
-  let rec items_ items = List.map items ~f:item
-  and item (item : Module_type.Item.t) =
+  let rec items_ levels items =
+    let levels = levels items in
+    List.map items ~f:(item levels)
+  and item levels (item : Module_type.Item.t) =
+    let unresolve = unresolve levels in
+    let nested name (sub : Module_type.Item.t list) =
+      let self, _, _ = List.hd_exn levels in
+      items_ (fun sub -> level (self @ [ name ]) sub :: levels) sub
+    in
     let txt : Module_type.Item.desc =
       match item.txt with
       | Type decl -> Type (map_decl_paths decl ~f:unresolve)
@@ -3202,15 +3251,15 @@ let printable_items t items =
       | Exception (name, tys) ->
         Exception (name, List.map tys ~f:(map_type_paths ~f:unresolve))
       | Module (name, ({ txt = Sig sub; _ } as mty)) ->
-        Module (name, { mty with txt = Sig (items_ sub) })
+        Module (name, { mty with txt = Sig (nested name.txt sub) })
       | Module_type (name, ({ txt = Sig sub; _ } as mty)) ->
-        Module_type (name, { mty with txt = Sig (items_ sub) })
+        Module_type (name, { mty with txt = Sig (nested name.txt sub) })
       | Module_alias (name, target) -> Module_alias (name, unresolve target)
       | (Module _ | Module_type _ | Include _) as txt -> txt
     in
     { item with txt }
   in
-  items_ items
+  items_ (fun items -> [ level (t.module_.path @ [ name ]) items ]) items
 ;;
 
 module View = struct
