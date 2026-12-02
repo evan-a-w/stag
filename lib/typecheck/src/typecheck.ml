@@ -4154,7 +4154,12 @@ let match_value
                  in
                  let printed = Type.Printer.ty printer ty in
                  printed ^ Type.Printer.where printer) )
-           else got_string, expected_printed ~print:Type.to_string_hum
+           else (
+             let expected_string = expected_printed ~print:Type.to_string_hum in
+             (* Differing only in modes it leaves out, they are shown. *)
+             if String.equal got_string expected_string
+             then got_moded, expected_printed ~print:with_modes
+             else got_string, expected_string)
          in
          Program_env.report
            program

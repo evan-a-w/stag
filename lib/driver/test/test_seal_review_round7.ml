@@ -242,3 +242,14 @@ let leak (u : unit) = saved <- M.f (stack_ (Ptr.make 5))
     The value f has type 'a @ _ -> 'a @ _ with 'a : pointer_free, which is not as general as the type 'a -> 'a of the signature
     |}]
 ;;
+
+let%expect_test "a mismatch only in stage shows the modes" =
+  show
+    {|
+module A : sig val f : (unit -> int) -> int end = struct
+  let f (g : (unit -> int) @ portable) = g ()
+end
+|};
+  [%expect
+    {| The value f has type (unit -> int) @ 'm0 -> int @ _ with portable <= 'm0 and 'm0 <= portable, which is not as general as the type (unit -> int) -> int of the signature |}]
+;;
