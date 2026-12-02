@@ -74,6 +74,9 @@ val report
   -> Typecheck_error.t
   -> unit
 
+(** An error of a declaration, which reports it only once. *)
+val report_declaration : t -> Typecheck_error.t -> unit
+
 (** Drops the errors [f] holds of among those reported since [t.reported] was
     [since]: consequences of an error reported instead. *)
 val retract : t -> since:int -> f:(Typecheck_error.t -> bool) -> unit
@@ -95,8 +98,9 @@ val report_use : t -> Quoted_use.t -> Unification_error.t -> unit
 
 val errors : t -> Typecheck_error.t list
 
-(** Runs [f], then forgets the errors and warnings it reported, returning the
-    errors, and the infos it added to [ident_info]. *)
+(** Runs [f], then forgets the errors and warnings it reported but those
+    [report_declaration]'s, returning the errors, and the infos it added to
+    [ident_info]. *)
 val isolated : t -> f:(unit -> 'a) -> 'a * Typecheck_error.t list
 
 (** Reports a warning, shown by [warnings] as [report_by]'s errors are by

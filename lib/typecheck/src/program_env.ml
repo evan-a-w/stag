@@ -9,6 +9,7 @@ module Report = struct
     (** Only the first error reported with this key is shown. *)
     ; fallback : bool (** Shown only if no other error of [component] is. *)
     ; seq : int (** [reported] once it was. *)
+    ; declaration : bool (** Kept by [isolated]. *)
     }
 end
 
@@ -45,11 +46,16 @@ let allocation_id t =
   Typed.Allocation.Id.of_int t.allocation_ids
 ;;
 
-let report ?component ?once ?(fallback = false) t error =
+let report_as ~declaration ?component ?once ?(fallback = false) t error =
   t.reported <- t.reported + 1;
   t.reports
-  <- { Report.error; component; once; fallback; seq = t.reported } :: t.reports;
+  <- { Report.error; component; once; fallback; seq = t.reported; declaration }
+     :: t.reports;
   Imports.record_error t.imports ~seq:t.reported
+;;
+
+let report ?component ?once ?fallback t error =
+  report_as ~declaration:false ?component ?once ?fallback t error
 ;;
 
 let retract t ~since ~f =
@@ -94,6 +100,7 @@ let warn t (reporter : Reporter.t) ?once warning =
      ; once
      ; fallback = false
      ; seq = 0
+     ; declaration = false
      }
      :: t.warnings
 ;;
@@ -132,7 +139,7 @@ let imported_uses t ~drop =
   let reports = Int.Table.create () in
   List.iter
     t.reports
-    ~f:(fun { Report.error; component; once; fallback; seq } ->
+    ~f:(fun { Report.error; component; once; fallback; seq; declaration = _ } ->
       if not
            (Typecheck_error.is_already_reported error
             || Option.exists component ~f:Component.is_abandoned
@@ -164,7 +171,13 @@ let isolated t ~f =
           (List.take_while t.reports ~f:(fun { Report.seq; _ } -> seq > since))
       ))
     ~finally:(fun () ->
-      t.reports <- reports;
+      (* A declaration's error is reported once, by whatever first checks it
+         ([Type_env.check]), which caches its failure: so it is kept. *)
+      t.reports
+      <- List.filter
+           (List.take_while t.reports ~f:(fun { Report.seq; _ } -> seq > since))
+           ~f:(fun { Report.declaration; _ } -> declaration)
+         @ reports;
       t.warnings <- warnings;
       t.ident_info <- ident_info;
       Imports.restore_reported t.imports reported;
@@ -306,6 +319,8 @@ let add_scc t ((_, allocations) as entry) =
   Queue.enqueue t.sccs entry;
   List.iter allocations ~f:(Queue.enqueue t.allocations)
 ;;
+
+let report_declaration t error = report_as ~declaration:true t error
 
 let report_used t attribution =
   Imports.report_used

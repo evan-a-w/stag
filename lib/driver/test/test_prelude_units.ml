@@ -293,6 +293,71 @@ let%expect_test "errors of what a toplevel uses, in the order checking it gives"
     {| This is portable, because it is annotated portable (at <core>/dup.stag:3:16-24), then n is used (at <core>/dup.stag:3:37-38), then it is passed to a function (at <core>/dup.stag:3:32-38), but must be at most const, because it is annotated const (at <core>/dup.stag:2:14-19) |}]
 ;;
 
+let%expect_test "a declaration first checked by code run at compile time" =
+  check
+    {|
+let x = .~(let n = Stag.Code.run .< fun (y : t) -> 1 >. in .< 1 >.)
+type t = Foo of nonexistent
+|};
+  check
+    {|
+let x = .~(let n = Stag.Code.run .< fun y -> match y with E _ -> 1 | _ -> 2 >. in .< 1 >.)
+exception E of nonexistent
+|};
+  check
+    {|
+let x = .~(let n = Stag.Code.run .< fun y -> match y with Core.Bad_exn.Bad _ -> 1 | _ -> 2 >. in .< 1 >.)
+|};
+  [%expect
+    {|
+    Unbound type nonexistent
+    Unbound type nonexistent
+    Unbound type nonexistent
+    |}]
+;;
+
+let%expect_test "declarations' errors outlive [isolated]" =
+  let module Program_env = Stag_typecheck.Program_env in
+  let module Type_env = Stag_typecheck.Type_env in
+  let stamps = Stamp_counter.create () in
+  let fresh = Fresh.create () in
+  let program =
+    Program_env.create
+      ~type_env:(fun program ->
+        Type_env.create
+          fresh
+          ~report:(fun error ->
+            Program_env.report_declaration (force program) error)
+          ~evaluate_splice:(fun _ _ ~loc:_ -> assert false)
+          ~on_type_decl:(fun ~name:_ ~decl:_ -> ()))
+      ~stamps
+      ~modes:(Fresh.modes fresh)
+      ~const_toplevels:false
+      ~compile_time_c_calls:Compile_time_c_calls.none
+      (Interpreter.create Stag_runtime_eval.interpreter ~stamps)
+  in
+  let error name =
+    Typecheck_error.create ~loc:Loc.none (Duplicate_toplevel name)
+  in
+  let (), isolated =
+    Program_env.isolated program ~f:(fun () ->
+      Program_env.report program (error "of the isolated code");
+      Program_env.report_declaration program (error "of a declaration"))
+  in
+  print_s
+    [%sexp
+      { isolated : Typecheck_error.t list
+      ; kept : Typecheck_error.t list = Program_env.errors program
+      }];
+  [%expect
+    {|
+    ((isolated
+      ((Duplicate_toplevel "of a declaration")
+       (Duplicate_toplevel "of the isolated code")))
+     (kept ((Duplicate_toplevel "of a declaration"))))
+    |}]
+;;
+
 let raises f =
   match f () with
   | (_ : string) -> print_endline "did not raise"

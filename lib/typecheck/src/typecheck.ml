@@ -3819,7 +3819,8 @@ let program_env
       Type_env.create
         ?record_references
         t
-        ~report:(fun error -> Program_env.report (force program_env) error)
+        ~report:(fun error ->
+          Program_env.report_declaration (force program_env) error)
         ~evaluate_splice:(fun module_ expr ~loc ->
           evaluate_type_splice t (force program_env) module_ expr ~loc)
         ~on_type_decl:(fun ~name ~decl ->
@@ -3851,7 +3852,8 @@ let rec check_unit
         Type_env.create
           ~first_layout_id:first_id
           fresh
-          ~report:(fun error -> Program_env.report (force program_env) error)
+          ~report:(fun error ->
+            Program_env.report_declaration (force program_env) error)
           ~evaluate_splice:(fun module_ expr ~loc ->
             evaluate_type_splice fresh (force program_env) module_ expr ~loc)
           ~on_type_decl:(fun ~name ~decl ->
