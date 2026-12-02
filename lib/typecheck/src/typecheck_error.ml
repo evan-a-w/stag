@@ -94,6 +94,11 @@ module Kind = struct
         { name : string
         ; defined_at : Loc.t
         }
+    | Exception_views_differ of
+        { name : string
+        ; other : string
+        ; viewpoint : string
+        }
     | Signature_module_type_mismatch of
         { name : string
         ; defined_at : Loc.t
@@ -642,6 +647,13 @@ let rec kind_message (kind : Kind.t) ~show_type =
     sprintf
       "The exception %s does not match its declaration in the signature"
       name
+  | Exception_views_differ { name; other; viewpoint } ->
+    sprintf
+      "The exception %s takes other arguments than %s, the same exception, as \
+       seen from %s: one would make values of the other's types"
+      name
+      other
+      viewpoint
   | Signature_module_type_mismatch { name; defined_at = _ } ->
     sprintf
       "The module type %s does not match its declaration in the signature"

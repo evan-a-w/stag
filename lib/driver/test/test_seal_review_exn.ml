@@ -26,25 +26,16 @@ let same (e : exn) = match e with
   Source_helpers.check source;
   [%expect
     {|
-    module M : sig
-      type t = int
-      val x : int
-      exception E of t
-    end
-    module N : sig
-      type t
-      val x : t
-      exception E of t
-    end
-    val raise_n : unit -> 'a
-    val caught : exn -> option[N.t]
-    val same : exn -> option[M.t]
+    ((Exception_views_differ (name N.E) (other M.E) (viewpoint "the root")) @
+     t.stag:10:12-13)
     |}];
   Source_helpers.check (source ^ {|
 let forged (y : int) = raise (N.E y)
 |});
   [%expect
     {|
+    ((Exception_views_differ (name N.E) (other M.E) (viewpoint "the root")) @
+     t.stag:10:12-13)
     ((Unification_error
       (Type_mismatch (TCon N.t ()) (TCon int ()) (Base_types_not_equal N.t int)))
      @ t.stag:20:34-35)
@@ -65,57 +56,10 @@ let%expect_test "caught" =
     );
   [%expect
     {xxx|
-    module A : sig
-      module M : sig
-        type t = int
-        val x : int
-        exception E of t
-      end
-      module N : sig
-        type t
-        val x : t
-        exception E of t
-      end
-      val raise_n : unit -> 'a
-      val caught : exn -> option[N.t]
-      val same : exn -> option[M.t]
-    end
-    --- output ---
-    ((name (caught @ a.stag:20:16-24))
-     (mismatches (((loc a.stag:26:31-31) (expected ()) (actual  "1\
-                                                               \nN.E"))))
-     (error ()))
-    --- corrected ---
-
-    module M = struct
-      type t = int
-      let x = 1
-      exception E of t
-    end
-    module N : sig
-      type t
-      val x : t
-      exception E of t
-    end = M
-    let raise_n (_ : unit) = raise (N.E N.x)
-    let caught (e : exn) = match e with
-      | N.E v -> Some v
-      | _ -> None
-    let same (e : exn) = match e with
-      | M.E v -> Some v
-      | _ -> None
-
-    let%expect_test "caught" =
-      print_endline (match raise_n () with
-        | () -> "returned"
-        | exception M.E n -> Int.to_string n);
-      print_endline (match raise_n () with
-        | () -> "returned"
-        | exception N.E _ -> "N.E");
-        [%expect {|
-          1
-          N.E
-          |}]
+    File "a.stag", line 10, characters 12-13:
+    10 |   exception E of t
+                     ^
+    Error: The exception A.N.E takes other arguments than A.M.E, the same exception, as seen from the root: one would make values of the other's types
     |xxx}]
 ;;
 

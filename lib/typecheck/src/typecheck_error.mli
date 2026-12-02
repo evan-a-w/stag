@@ -108,6 +108,11 @@ module Kind : sig
         { name : string
         ; defined_at : Loc.t
         }
+    | Exception_views_differ of
+        { name : string
+        ; other : string
+        ; viewpoint : string
+        }
     | Signature_module_type_mismatch of
         { name : string
         ; defined_at : Loc.t

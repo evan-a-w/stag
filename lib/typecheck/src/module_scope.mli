@@ -250,6 +250,13 @@ val resolve_alias : t -> string -> (t option, Typecheck_error.t) Result.t
     with its own types: a sealed alias, or an alias a signature describes. *)
 val is_view : t -> string -> bool
 
+(** The exceptions the signature of the member module [name] of [t]'s module
+    declares, if it is a view. *)
+val view_exceptions : t -> string -> Syntax.Name.t list
+
+(** [t], then the modules enclosing it, each at its end, to the root. *)
+val scopes_out : t -> t list
+
 (** Whether a signature describing the member module [name] of [t]'s module, an
     unsealed alias, is matched, from [viewpoint], against its target: inside the
     seal its view gets its declarations from. *)

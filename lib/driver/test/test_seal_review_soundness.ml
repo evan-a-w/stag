@@ -476,3 +476,41 @@ end
     This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at t.stag:4:10-31), then G.s is used (at t.stag:3:15-41), but must be at most portable, because the signature gives s mode portable (the value's mode needs no modality) (at t.stag:3:33-41)
     |}]
 ;;
+
+let%expect_test "an exception exported through views takes the same arguments \
+                 through each"
+  =
+  check
+    {|
+module M : sig
+  module I : sig type a val x : a exception E of a end
+  module J : sig type a = int exception E of a end
+end = struct
+  module I = struct type a = int let x = 1 exception E of a end
+  module J = I
+end
+|};
+  [%expect
+    {|
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "the root")) @
+     t.stag:4:40-41)
+    |}];
+  check
+    {|
+module M : sig
+  module I : sig type a = int exception E of a end
+  module J : sig type a = int exception E of a end
+end = struct
+  module I = struct type a = int exception E of a end
+  module J = I
+end
+module P = struct type t = int exception F of t end
+module Q : sig type t = int exception F of t end = P
+module R : sig type t exception F of t end = P
+|};
+  [%expect
+    {|
+    ((Exception_views_differ (name R.F) (other P.F) (viewpoint "the root")) @
+     t.stag:11:32-33)
+    |}]
+;;

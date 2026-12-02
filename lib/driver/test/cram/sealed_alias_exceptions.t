@@ -14,16 +14,11 @@ signature gives them.
   > end = M
   > X
   $ stag print-interface a.stag
-  module M : sig
-    type t = int
-    val x : int @@ const
-    exception E of t
-  end
-  module N : sig
-    type t
-    val x : t
-    exception E of t
-  end
+  File "a.stag", line 9, characters 12-13:
+  9 |   exception E of t
+                  ^
+  Error: The exception A.N.E takes other arguments than A.M.E, the same exception, as seen from the root: one would make values of the other's types
+  [1]
   $ cat > a.stagi <<'X'
   > module N : sig
   >   type t

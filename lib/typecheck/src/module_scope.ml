@@ -2636,7 +2636,29 @@ let resolve_alias t name =
       Some (at_end target))
 ;;
 
+let view_exceptions t name =
+  let module_ = Hashtbl.find_exn t.module_.modules name in
+  if not (is_view module_)
+  then []
+  else
+    Option.value (view_items module_) ~default:[]
+    |> List.filter_map ~f:(fun (item : Module_type.Item.t) ->
+      match item.txt with
+      | Exception (name, _) -> Some name
+      | _ -> None)
+    |> List.stable_dedup ~compare:(fun (a : Name.t) b ->
+      String.compare a.txt b.txt)
+;;
+
 let is_view t name = is_view (Hashtbl.find_exn t.module_.modules name)
+
+let rec scopes_out t =
+  t
+  ::
+  (match t.module_.enclosing with
+   | Some enclosing -> scopes_out (at_end enclosing.module_)
+   | None -> [])
+;;
 
 let checked_as_target t name ~viewpoint =
   let module_ = Hashtbl.find_exn t.module_.modules name in
