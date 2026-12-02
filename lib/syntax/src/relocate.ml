@@ -567,7 +567,8 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
     let+ body = toplevels body body' in
     Toplevel.Functor { name = n; params; result; body }
   | ( Module_apply { name = n; mty; functor_; args }
-    , Module_apply { name = n'; mty = mty'; functor_ = functor'; args = args' } )
+    , Module_apply { name = n'; mty = mty'; functor_ = functor'; args = args' }
+    )
     when Option.equal Module_type.equal mty mty'
          && Decl_path.equal functor_.txt functor'.txt ->
     let* n = name n n' in

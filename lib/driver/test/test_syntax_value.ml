@@ -858,7 +858,11 @@ let%expect_test "constructors are made as the typechecker resolves them" =
             sprintf "%s%s -> 0" (String.concat ~sep:"." (path @ [ name ])) args)
           |> String.concat ~sep:" | "
         ]
-      | Type _ | Exception _ | Value _ | Module_alias _ | Module_type _
+      | Type _
+      | Exception _
+      | Value _
+      | Module_alias _
+      | Module_type _
       | Functor _ -> [])
   in
   let source =

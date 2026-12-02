@@ -369,12 +369,13 @@ and check_toplevel t program (toplevel : Toplevel_binding.t) : Scc_frame.t =
     program
     (Module_scope.in_instance toplevel.module_)
     ~f:(fun () ->
-  Stack.push program.checking scc;
-  Exn.protect
-    ~finally:(fun () -> ignore (Stack.pop_exn program.checking : Scc_frame.t))
-    ~f:(fun () ->
-      Imports.within program.imports (Toplevel toplevel.ident) ~f:(fun () ->
-        check_toplevel_in t program toplevel scc ~index ~layouts)))
+      Stack.push program.checking scc;
+      Exn.protect
+        ~finally:(fun () ->
+          ignore (Stack.pop_exn program.checking : Scc_frame.t))
+        ~f:(fun () ->
+          Imports.within program.imports (Toplevel toplevel.ident) ~f:(fun () ->
+            check_toplevel_in t program toplevel scc ~index ~layouts)))
 
 and check_toplevel_in
   t
@@ -4363,9 +4364,7 @@ let rec match_items
          ~loc:item_name.loc
          (Signature_missing { kind; name = item_name.txt }))
   in
-  let mismatch ~loc kind =
-    report program (Typecheck_error.create ~loc kind)
-  in
+  let mismatch ~loc kind = report program (Typecheck_error.create ~loc kind) in
   let rank () =
     (toplevel_scope t program viewpoint ~level:0 ~in_expect_test:false).rank
   in
@@ -4588,8 +4587,7 @@ let check_argument t program ~viewpoint ~path ~loc ~param ~functor_ arg ~items =
           program
           (Typecheck_error.create
              ~loc
-             (Functor_argument_mismatch
-                { functor_; param; error = error.kind })))
+             (Functor_argument_mismatch { functor_; param; error = error.kind })))
 ;;
 
 let match_seal t program module_ ~name =
@@ -4765,7 +4763,8 @@ let rec items (program_env : Program_env.t) module_ =
             | Arg_struct _ ->
               let arg_name = Module_scope.arg_module_name name i in
               [ Typed.Program.Item.Module
-                  (arg_name, items program_env (Module_scope.enter module_ arg_name))
+                  ( arg_name
+                  , items program_env (Module_scope.enter module_ arg_name) )
               ])
         in
         let instance =
@@ -4829,7 +4828,8 @@ let module_type_item scope ~(loc : Loc.t) ~name (mty : Syntax.Module_type.t)
   =
   let rec printable (mty : Syntax.Module_type.t) : Syntax.Module_type.t =
     match mty.txt with
-    | Sig items -> { mty with txt = Sig (Module_scope.printable_items scope items) }
+    | Sig items ->
+      { mty with txt = Sig (Module_scope.printable_items scope items) }
     | Functor ((name, param), result) ->
       { mty with txt = Functor ((name, printable param), printable result) }
     | Path _ | With _ -> mty
@@ -5039,7 +5039,6 @@ let rec sealed_signature
         Some (functor_signature t program_env sealed name.txt ~complete:true)
       | Module _ | Module_alias _ | Include _ -> None)
 
-
 (* Without [complete], what did not check is left out. *)
 and signature t (program_env : Program_env.t) module_ ~complete =
   let canonical_name = Module_scope.canonical_name module_ in
@@ -5196,32 +5195,28 @@ and signature t (program_env : Program_env.t) module_ ~complete =
                    ~complete
              }))
 
-
 and functor_signature t program_env module_ name ~complete : Signature.Item.t =
   let functor_ = Module_scope.enter module_ name in
-        let param_names =
-          Option.value (Module_scope.functor_params module_ name) ~default:[]
-        in
-        let params =
-          List.map param_names ~f:(fun param ->
-            let sealed = Module_scope.enter functor_ param in
-            ( param
-            , match Module_scope.sealed_items sealed with
-              | Some items ->
-                sealed_signature t program_env functor_ sealed ~items
-              | None -> [] ))
-        in
-        let items =
-          match Module_scope.sealed_items functor_ with
-          | Some items -> sealed_signature t program_env module_ functor_ ~items
-          | None ->
-            List.filter
-              (signature t program_env functor_ ~complete)
-              ~f:(function
-                | Signature.Item.Module { name; _ } ->
-                  not (List.mem param_names name ~equal:String.equal)
-                | _ -> true)
-        in
+  let param_names =
+    Option.value (Module_scope.functor_params module_ name) ~default:[]
+  in
+  let params =
+    List.map param_names ~f:(fun param ->
+      let sealed = Module_scope.enter functor_ param in
+      ( param
+      , match Module_scope.sealed_items sealed with
+        | Some items -> sealed_signature t program_env functor_ sealed ~items
+        | None -> [] ))
+  in
+  let items =
+    match Module_scope.sealed_items functor_ with
+    | Some items -> sealed_signature t program_env module_ functor_ ~items
+    | None ->
+      List.filter (signature t program_env functor_ ~complete) ~f:(function
+        | Signature.Item.Module { name; _ } ->
+          not (List.mem param_names name ~equal:String.equal)
+        | _ -> true)
+  in
   Functor { name; params; items }
 ;;
 

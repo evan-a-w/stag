@@ -50,11 +50,17 @@ let allocation_id t =
 let report_as ~declaration ?component ?once ?(fallback = false) t error =
   if not t.muted
   then (
-  t.reported <- t.reported + 1;
-  t.reports
-  <- { Report.error; component; once; fallback; seq = t.reported; declaration }
-     :: t.reports;
-  Imports.record_error t.imports ~seq:t.reported)
+    t.reported <- t.reported + 1;
+    t.reports
+    <- { Report.error
+       ; component
+       ; once
+       ; fallback
+       ; seq = t.reported
+       ; declaration
+       }
+       :: t.reports;
+    Imports.record_error t.imports ~seq:t.reported)
 ;;
 
 let report ?component ?once ?fallback t error =

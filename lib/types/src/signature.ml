@@ -160,8 +160,12 @@ module Scope = struct
     ; types =
         List.filter_map items ~f:(function
           | Type { name; _ } -> Some name
-          | Value _ | Exception _ | Module _ | Module_alias _ | Module_type _ | Functor _ ->
-            None)
+          | Value _
+          | Exception _
+          | Module _
+          | Module_alias _
+          | Module_type _
+          | Functor _ -> None)
         |> String.Set.of_list
     ; modules =
         List.filter_map items ~f:(function
@@ -261,31 +265,34 @@ module Scope = struct
     let path = Dotted.split target in
     match
       List.find_mapi path ~f:(fun i name ->
-        Option.map (Dotted.application name) ~f:(fun application -> i, application))
+        Option.map (Dotted.application name) ~f:(fun application ->
+          i, application))
     with
     | Some (i, (base, args)) ->
       String.concat
         ~sep:"."
         (Dotted.apply
-           (module_name enclosing (String.concat ~sep:"." (List.take path i @ [ base ])))
+           (module_name
+              enclosing
+              (String.concat ~sep:"." (List.take path i @ [ base ])))
            (List.map args ~f:(module_name enclosing))
          :: List.drop path (i + 1))
     | None ->
-    let names_target written =
-      match written with
-      | [] -> false
-      | first :: rest ->
-        List.find_map enclosing ~f:(fun t ->
-          if Map.mem t.modules first
-          then Some (t, Map.find_exn t.modules first)
-          else None)
-        |> Option.exists ~f:(fun (_, (module_path, _)) ->
-          [%equal: string list] (module_path @ rest) path)
-    in
-    List.init (List.length path) ~f:(fun dropped ->
-      List.drop path (List.length path - 1 - dropped))
-    |> List.find ~f:names_target
-    |> Option.value_map ~default:("." ^ target) ~f:(String.concat ~sep:".")
+      let names_target written =
+        match written with
+        | [] -> false
+        | first :: rest ->
+          List.find_map enclosing ~f:(fun t ->
+            if Map.mem t.modules first
+            then Some (t, Map.find_exn t.modules first)
+            else None)
+          |> Option.exists ~f:(fun (_, (module_path, _)) ->
+            [%equal: string list] (module_path @ rest) path)
+      in
+      List.init (List.length path) ~f:(fun dropped ->
+        List.drop path (List.length path - 1 - dropped))
+      |> List.find ~f:names_target
+      |> Option.value_map ~default:("." ^ target) ~f:(String.concat ~sep:".")
   ;;
 
   let relative_name ~of_prelude enclosing canonical_name =
@@ -453,8 +460,7 @@ let rec lines
       match items with
       | [] -> [ ": sig end" ]
       | items ->
-        (": sig" :: indented (result_scope :: enclosing) items)
-        @ [ "end" ]
+        (": sig" :: indented (result_scope :: enclosing) items) @ [ "end" ]
     in
     List.fold (params @ [ result ]) ~init:[ "module " ^ name ] ~f:append
   | Module { name; implementation = _; items = [] } ->
@@ -499,8 +505,7 @@ let declares_type t name =
           String.equal name sub && declares items rest
         | _ -> false)
   in
-  Option.is_some (Prelude_path.relative name)
-  || declares t (Dotted.split name)
+  Option.is_some (Prelude_path.relative name) || declares t (Dotted.split name)
 ;;
 
 let to_string_hum

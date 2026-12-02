@@ -1065,8 +1065,7 @@ and toplevel roots ~indent (t : Toplevel.t) =
             text " ("
             ^^ (match arg with
                 | Arg_path path -> decl_path roots path
-                | Arg_struct toplevels ->
-                  struct_doc roots ~indent toplevels.txt)
+                | Arg_struct toplevels -> struct_doc roots ~indent toplevels.txt)
             ^^ text ")"))
   | Module_splice (name, e, expansion) ->
     splice_toplevel
@@ -1109,7 +1108,9 @@ and struct_doc roots ~indent members =
 and functor_params roots ~indent params =
   concat
     (List.map params ~f:(fun ((name : Name.t), mty) ->
-       text (" (" ^ name.txt ^ " : ") ^^ module_type roots ~indent mty ^^ text ")"))
+       text (" (" ^ name.txt ^ " : ")
+       ^^ module_type roots ~indent mty
+       ^^ text ")"))
 
 (* The parameters of nested functor types, and the innermost result. *)
 and functor_type (t : Module_type.t) =

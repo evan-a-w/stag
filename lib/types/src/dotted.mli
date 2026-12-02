@@ -6,7 +6,7 @@ open! Import
 (** Splits on the dots outside parentheses. *)
 val split : string -> string list
 
-(** [F(A)(B.C)] of [F] and [\["A"; "B.C"\]]. *)
+(** [F(A)(B.C)] of [F] and [["A"; "B.C"]]. *)
 val apply : string -> string list -> string
 
 (** The functor and arguments of a name that applies a functor. *)

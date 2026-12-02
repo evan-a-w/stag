@@ -348,8 +348,7 @@ val followed_path : t -> string -> string list option
 (** The names of the parameters of the functor [name] of [t], if it is one. *)
 val functor_params : t -> string -> string list option
 
-(** Reports the errors of the signatures of the functor [name] declared at
-    [t]. *)
+(** Reports the errors of the signatures of the functor [name] declared at [t]. *)
 val check_functor_signature
   :  t
   -> string
@@ -374,8 +373,8 @@ val check_applications
         -> unit)
   -> unit
 
-(** Whether [t] is in a functor's instance, whose errors are its body's, reported
-    once checked with its parameters abstract, or its arguments'. *)
+(** Whether [t] is in a functor's instance, whose errors are its body's,
+    reported once checked with its parameters abstract, or its arguments'. *)
 val in_instance : t -> bool
 
 (** Whether [name] is a parameter of the functor [t]. *)
@@ -383,7 +382,10 @@ val is_param : t -> string -> bool
 
 (** The elaborated functor type [mty] of [self], with the paths of its
     parameters' members written as from within it, for printing. *)
-val params_written : Syntax.Module_type.t -> self:string list -> Syntax.Module_type.t
+val params_written
+  :  Syntax.Module_type.t
+  -> self:string list
+  -> Syntax.Module_type.t
 
 (** The parameters of the functor [t] is an instance of, aliases in [t] of its
     arguments. *)

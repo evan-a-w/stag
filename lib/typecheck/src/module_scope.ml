@@ -495,7 +495,7 @@ let rec unique_among ~path taken toplevels ~report =
                          ~path:(path @ [ name.txt ])
                          (Member.Hash_set.of_list
                             (List.map params ~f:(fun ((param : Name.t), _) ->
-                               (Member_kind.Module, param.txt))))
+                               Member_kind.Module, param.txt)))
                          body
                          ~report
                    }
@@ -1452,7 +1452,8 @@ let instantiate (functor_ : module_) args ~application =
         ~warnings:functor_.warnings
         ()
     in
-    instance.instance <- Some { functor_; args; iterated = false; emitted = false };
+    instance.instance
+    <- Some { functor_; args; iterated = false; emitted = false };
     instance.seal <- Option.map result ~f:(fun result -> result, declared);
     Hashtbl.add_exn container.modules ~key:name ~data:instance;
     Queue.enqueue program.instances instance;
@@ -1465,8 +1466,9 @@ let instantiate (functor_ : module_) args ~application =
           (Toplevel.Module_alias
              ( param
              , None
-             , Located.create ~loc:param.loc (Decl_path.Resolved (join arg.path))
-             )))
+             , Located.create
+                 ~loc:param.loc
+                 (Decl_path.Resolved (join arg.path)) )))
     in
     register instance (aliases @ body) ~parent:None ~generated_by:None;
     instance
@@ -1481,7 +1483,7 @@ let rec module_at t names =
       ~init:root
       ~f:(fun module_ name ->
         match Hashtbl.find module_.modules name, Dotted.application name with
-        | Some module_, _ -> 
+        | Some module_, _ ->
           populate_param module_;
           Continue module_
         | None, None -> Stop None
@@ -1773,8 +1775,7 @@ let rec open_module
       Error
         (Typecheck_error.create
            ~loc
-           (Functor_as_module
-              (Decl_path.to_string (module_prefix path ~rest))))
+           (Functor_as_module (Decl_path.to_string (module_prefix path ~rest))))
     | Some _ | None -> Ok ()
   in
   if hides (seal_views ~through:crossed.through viewpoint parent name) Module
@@ -1905,8 +1906,7 @@ and open_application t (path : Decl_path.t) ~loc =
            | None -> Path (Path.of_string arg))
        in
        let%bind.Result args =
-         List.map arg_paths ~f:(fun arg -> find_module t arg ~loc)
-         |> Result.all
+         List.map arg_paths ~f:(fun arg -> find_module t arg ~loc) |> Result.all
        in
        let functor_name = Decl_path.to_string functor_path in
        (match functor_.functor_ with
@@ -1933,9 +1933,13 @@ and open_application t (path : Decl_path.t) ~loc =
                           { applied; viewpoint = t; args = arg_paths; loc }))
                , List.drop names (i + 1) ))))
 
-
 (* The module [path] names from [t], aliases followed. *)
-and find_module ?(crossed = Crossed.create ()) ?(functor_ok = false) (t : t) (path : Decl_path.t) ~loc
+and find_module
+  ?(crossed = Crossed.create ())
+  ?(functor_ok = false)
+  (t : t)
+  (path : Decl_path.t)
+  ~loc
   =
   let viewpoint = t in
   let unbound () = Error (Typecheck_error.create ~loc (Unbound_module path)) in
@@ -2290,58 +2294,62 @@ let find_path
     in
     sealed_check name ~blocked:None
   | None ->
-  let t, names = start t path in
-  match (names :> string list) with
-  | [] -> assert false
-  | [ name ] ->
-    let%bind.Result { scope; blocked } =
-      find_scope t (Member namespace, name)
-    in
-    (match scope with
-     | Some scope -> sealed_check (canonical_name scope name) ~blocked
-     | None -> Ok (Resolved.Unbound, blocked))
-  | head :: member :: rest ->
-    (match%bind.Result find_scope t (Module, head) with
-     | { scope = None; blocked } -> Ok (Resolved.Unbound, blocked)
-     | { scope = Some found; blocked } ->
-       (match
-          Generated.find_from
-            generated
-            found.module_
-            namespace
-            (names :> string list)
-        with
-        | Found name -> Ok (Resolved.Found name, blocked)
-        | Unbound -> Error (Typecheck_error.create ~loc (unbound path))
-        | Absent | Through_alias ->
-          let%bind.Result module_ =
-            open_module
-              ~crossed
-              found.module_
-              head
-              ~rest:(member :: rest)
-              ~viewpoint
-              ~path
-              ~loc
-          in
-          let%bind.Result name =
-            find_member
-              ~viewpoint
-              ~crossed
-              ?generated
-              module_
-              namespace
-              member
-              rest
-              ~path
-              ~written:[ head ]
-              ~loc
-              ~unbound
-              ~blocked
-              ~hint:
-                (with_prelude_hint found ~head ~rest:(member :: rest) namespace)
-          in
-          sealed_check name ~blocked))
+    let t, names = start t path in
+    (match (names :> string list) with
+     | [] -> assert false
+     | [ name ] ->
+       let%bind.Result { scope; blocked } =
+         find_scope t (Member namespace, name)
+       in
+       (match scope with
+        | Some scope -> sealed_check (canonical_name scope name) ~blocked
+        | None -> Ok (Resolved.Unbound, blocked))
+     | head :: member :: rest ->
+       (match%bind.Result find_scope t (Module, head) with
+        | { scope = None; blocked } -> Ok (Resolved.Unbound, blocked)
+        | { scope = Some found; blocked } ->
+          (match
+             Generated.find_from
+               generated
+               found.module_
+               namespace
+               (names :> string list)
+           with
+           | Found name -> Ok (Resolved.Found name, blocked)
+           | Unbound -> Error (Typecheck_error.create ~loc (unbound path))
+           | Absent | Through_alias ->
+             let%bind.Result module_ =
+               open_module
+                 ~crossed
+                 found.module_
+                 head
+                 ~rest:(member :: rest)
+                 ~viewpoint
+                 ~path
+                 ~loc
+             in
+             let%bind.Result name =
+               find_member
+                 ~viewpoint
+                 ~crossed
+                 ?generated
+                 module_
+                 namespace
+                 member
+                 rest
+                 ~path
+                 ~written:[ head ]
+                 ~loc
+                 ~unbound
+                 ~blocked
+                 ~hint:
+                   (with_prelude_hint
+                      found
+                      ~head
+                      ~rest:(member :: rest)
+                      namespace)
+             in
+             sealed_check name ~blocked)))
 ;;
 
 (* The error for [path], whose first name is not found from [t] past [blocked]. *)
@@ -2616,14 +2624,18 @@ and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
   : Module_type.t
   =
   let items () =
-    { mty with txt = Module_type.Sig (elaborate_sig mty scope ~self ~outer ~report) }
+    { mty with
+      txt = Module_type.Sig (elaborate_sig mty scope ~self ~outer ~report)
+    }
   in
   match mty.txt with
   | Functor ((name, param), result) ->
     let param_self = self @ [ name.txt ] in
     let param =
       { param with
-        txt = Module_type.Sig (elaborate_sig param scope ~self:param_self ~outer ~report)
+        txt =
+          Module_type.Sig
+            (elaborate_sig param scope ~self:param_self ~outer ~report)
       }
     in
     let outer =
@@ -2632,7 +2644,8 @@ and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
       }
     in
     { mty with
-      txt = Functor ((name, param), elaborate_mty result scope ~self ~outer ~report)
+      txt =
+        Functor ((name, param), elaborate_mty result scope ~self ~outer ~report)
     }
   | Path (Path names)
     when match (names :> string list) with
@@ -2765,9 +2778,7 @@ and elaborate_items items scope ~self ~outer ~report =
              match target.txt with
              | Resolved name ->
                Option.value_map
-                 (Option.map
-                    (module_at scope (Dotted.split name))
-                    ~f:followed)
+                 (Option.map (module_at scope (Dotted.split name)) ~f:followed)
                  ~default:(Error Typecheck_error.already_reported)
                  ~f:Result.return
              | Path _ | Root _ -> find_module scope target.txt ~loc:target.loc
@@ -2829,7 +2840,8 @@ and elaborate_items items scope ~self ~outer ~report =
               Module_alias
                 ( name
                 , { target with
-                    txt = Resolved (join (Map.find_exn outer.modules first :: rest))
+                    txt =
+                      Resolved (join (Map.find_exn outer.modules first :: rest))
                   } )
             | [] -> assert false)
          | Module_alias (name, ({ txt = Path names; _ } as target))
@@ -2877,8 +2889,8 @@ and elaborate_items items scope ~self ~outer ~report =
     elaborated)
 
 (* [names], whose first applies a functor, its functor and arguments named by
-   [sibling] (declared alongside in a signature) or else found at [scope]:
-   their canonical name, if all are found. *)
+   [sibling] (declared alongside in a signature) or else found at [scope]: their
+   canonical name, if all are found. *)
 and resolve_application scope names ~sibling ~loc =
   let module_name name =
     match sibling name with
@@ -3120,15 +3132,20 @@ and constrain
 let params_outer params ~path =
   { Outer.empty with
     modules =
-      List.fold params ~init:String.Map.empty ~f:(fun map ((name : Name.t), _) ->
-        Map.set map ~key:name.txt ~data:(join (path name.txt)))
+      List.fold
+        params
+        ~init:String.Map.empty
+        ~f:(fun map ((name : Name.t), _) ->
+          Map.set map ~key:name.txt ~data:(join (path name.txt)))
   }
 ;;
 
 let () =
   elaborate_seal
   := fun module_ mty scope ->
-       let elaborate ~outer = elaborate_sig mty scope ~self:module_.path ~outer ~report:ignore in
+       let elaborate ~outer =
+         elaborate_sig mty scope ~self:module_.path ~outer ~report:ignore
+       in
        match module_.param, module_.functor_, module_.instance with
        | Some _, _, _ ->
          let functor_ = (Option.value_exn module_.enclosing).module_ in
@@ -3138,13 +3155,19 @@ let () =
            List.take_while params ~f:(fun ((param : Name.t), _) ->
              not (String.equal param.txt name))
          in
-         elaborate ~outer:(params_outer before ~path:(fun name -> functor_.path @ [ name ]))
+         elaborate
+           ~outer:
+             (params_outer before ~path:(fun name -> functor_.path @ [ name ]))
        | None, Some { params; _ }, _ ->
-         elaborate ~outer:(params_outer params ~path:(fun name -> module_.path @ [ name ]))
+         elaborate
+           ~outer:
+             (params_outer params ~path:(fun name -> module_.path @ [ name ]))
        | None, None, Some { functor_; args } ->
          let { params; _ } = Option.value_exn functor_.functor_ in
          let args =
-           List.zip_exn (List.map params ~f:(fun ((param : Name.t), _) -> param.txt)) args
+           List.zip_exn
+             (List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
+             args
          in
          elaborate
            ~outer:

@@ -38,7 +38,6 @@ end = struct
   ;;
 
   let name name = [ name ]
-
   let of_string string = Dotted.split string |> of_list_exn
   let to_string t = String.concat t ~sep:"."
   let sexp_of_t t = Sexp.Atom (to_string t)
@@ -416,8 +415,7 @@ module Defs = struct
         ; mty : module_type option
         ; functor_ : Decl_path.t Located.t
         ; args : module_arg list (** Not empty. *)
-        }
-    (** [module M = F (A) (struct ... end)], or [module M : S = F (A)]. *)
+        } (** [module M = F (A) (struct ... end)], or [module M : S = F (A)]. *)
     | Module_splice of Name.t * expr * toplevel list Located.t option
     (** [module M = .~e], or with its expansion
         [module%inline M = .~e ... end%inline]. *)

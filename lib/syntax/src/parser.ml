@@ -2178,7 +2178,11 @@ and item t : Toplevel.t =
     in
     expect t Equal;
     let body = struct_ t in
-    since t start (Toplevel.Functor { name; params; result; body = (body : _ Located.t).txt })
+    since
+      t
+      start
+      (Toplevel.Functor
+         { name; params; result; body = (body : _ Located.t).txt })
   | Module when Token.equal (peek_at t 2) Colon ->
     advance t;
     let name = uident t ~what:"a module name" in
@@ -2220,8 +2224,7 @@ and item t : Toplevel.t =
           since
             t
             start
-            (Toplevel.Module_apply
-               { name; mty = None; functor_ = target; args }))
+            (Toplevel.Module_apply { name; mty = None; functor_ = target; args }))
      | Functor, Module ->
        advance t;
        let rec params acc =
@@ -2368,8 +2371,7 @@ and functor_params t =
       let mty = module_type t in
       close t Rparen ~opener:Lparen ~open_loc;
       go ((name, mty) :: acc)
-    | _ when List.is_empty acc ->
-      expected t "a functor parameter `(X : S)`"
+    | _ when List.is_empty acc -> expected t "a functor parameter `(X : S)`"
     | _ -> List.rev acc
   in
   go []

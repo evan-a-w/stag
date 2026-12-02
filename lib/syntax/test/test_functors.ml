@@ -40,7 +40,8 @@ type u = list[M.Make(N.Int).Sub.t]
 type v = .Make(.Int).t
 type w = F(G(X)).t
 |};
-  [%expect {|
+  [%expect
+    {|
     module Make (O : ORD) : SET with type elt = O.t = struct
       type elt = O.t
       type t = list[elt]
@@ -89,7 +90,8 @@ type t = M.Make(N.X)(Y).t
 module type F = functor (O : ORD) -> S
 |}
        : Syntax.Program.t)];
-  [%expect {|
+  [%expect
+    {|
     (((Module_apply (name (S @ t.stag:2:7-8)) (mty ())
        (functor_ (Make @ t.stag:2:11-15))
        (args
@@ -113,7 +115,8 @@ let%expect_test "errors" =
   print_error {|module F (X) = struct end|};
   print_error {|module S = F (struct end|};
   print_error {|type t = F(x).t|};
-  [%expect {|
+  [%expect
+    {|
     t.stag:1:10-11: expected a functor parameter's name, found `)`
     t.stag:1:11-12: expected `:`, found `)`
     t.stag:1:24-24: expected `)` to close this `(` (opened at 1:13), found end of file
@@ -122,16 +125,15 @@ let%expect_test "errors" =
 ;;
 
 let%expect_test "paths" =
-  List.iter
-    [ "A.B"; "F(A.B).t"; "F(G(X).Y)(Z).t"; "M.F(.A).u" ]
-    ~f:(fun path ->
-      let names = Dotted.split path in
-      print_s
-        [%sexp
-          (names : string list)
+  List.iter [ "A.B"; "F(A.B).t"; "F(G(X).Y)(Z).t"; "M.F(.A).u" ] ~f:(fun path ->
+    let names = Dotted.split path in
+    print_s
+      [%sexp
+        (names : string list)
         , (List.map names ~f:Dotted.application
            : (string * string list) option list)]);
-  [%expect {|
+  [%expect
+    {|
     ((A B) (() ()))
     (("F(A.B)" t) (((F (A.B))) ()))
     (("F(G(X).Y)(Z)" t) (((F ("G(X).Y" Z))) ()))

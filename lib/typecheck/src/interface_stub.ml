@@ -21,7 +21,11 @@ let raising =
            "Interface_stub: template" (error : Stag_syntax.Parser.Error.t)])
 ;;
 
-let rec items ?(typed = false) ~module_types (sig_items : Syntax.Module_type.Item.t list) =
+let rec items
+  ?(typed = false)
+  ~module_types
+  (sig_items : Syntax.Module_type.Item.t list)
+  =
   let module_types = ref module_types in
   List.map sig_items ~f:(fun (item : Syntax.Module_type.Item.t) ->
     let toplevel (desc : Syntax.Toplevel.desc) =

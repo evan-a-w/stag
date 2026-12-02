@@ -362,7 +362,11 @@ and toplevel (v : _ Visitor_type.t) ctx (t : Toplevel.t) : Toplevel.t =
         ; params
         ; result
         ; body =
-            members v ctx body { Child.same with members = Some (Module name.txt) }
+            members
+              v
+              ctx
+              body
+              { Child.same with members = Some (Module name.txt) }
         }
     | Module_apply { name; mty; functor_; args } ->
       Module_apply

@@ -22,8 +22,10 @@ module Bad (O : ORD) = struct
   let x : int = O.compare
   let y (a : O.t) : int = a
 end
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     ((Unification_error
       (Type_mismatch (TCon int ())
        (TArrow (TCon Bad.O.t ()) (TArrow (TCon Bad.O.t ()) (TCon int ())))
@@ -55,8 +57,10 @@ module B = Make (Wrong)
 module C = Make (Int_ord) (Int_ord)
 module D = Int_ord (Int_ord)
 module E = Make (Missing)
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     ((Functor_argument_mismatch (functor_ Make) (param O)
       (error (Signature_missing (kind value) (name compare))))
      @ t.stag:21:11-15)
@@ -100,8 +104,10 @@ module U = Make (I)
 let a : T.t = S.add 1 S.empty
 let b : Make(Int_ord).t = U.add 2 a
 let c : Make(I).elt = 3
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     module type ORD = sig
       type t
       val compare : t -> t -> int
@@ -136,13 +142,12 @@ let c : Make(I).elt = 3
 ;;
 
 let%expect_test "a sealed result's types are abstract" =
-  check
-    (set
-     ^ {|
+  check (set ^ {|
 module S = Make (Int_ord)
 let a : S.t = 1
 |});
-  [%expect {|
+  [%expect
+    {|
     ((Unification_error
       (Type_mismatch (TCon "Make(Int_ord).t" ()) (TCon int ())
        (Base_types_not_equal "Make(Int_ord).t" int)))
@@ -158,8 +163,10 @@ module S = Make (struct type t = int let compare (a : int) (b : int) = 0 end)
 module T = Make (struct type t = int let compare (a : int) (b : int) = 0 end)
 let a : S.t = S.add 1 S.empty
 let b : T.t = a
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     ((Unification_error
       (Type_mismatch (TCon "Make(T#1).t" ()) (TCon "Make(S#1).t" ())
        (Base_types_not_equal "Make(T#1).t" "Make(S#1).t")))
@@ -190,8 +197,10 @@ module Anon = functor (A : CONV) -> functor (B : CONV) -> struct
 end
 module Applied = Anon (Int_of_int) (Int_of_int)
 let r = Twice.conv 1
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     module type ORD = sig
       type t
       val compare : t -> t -> int
@@ -264,8 +273,10 @@ end = struct
 end
 module M = Lib.Make (Int_ord)
 let r = M.compare 1 2
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     ((Functor_signature_mismatch (name Wrong)
       (reason "it takes 1 arguments, not 2"))
      @ t.stag:19:2-44)
@@ -283,8 +294,10 @@ module Make (O : ORD) = struct
 end
 module A = Make
 let y = Make.x
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     ((Functor_as_module Make) @ t.stag:14:11-15)
     ((Functor_as_module Make) @ t.stag:15:8-14)
     |}]
@@ -312,8 +325,10 @@ end = struct
 end
 module M = Lib.Other (Int_ord)
 let r = M.compare 1 2
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     module type ORD = sig
       type t
       val compare : t -> t -> int
