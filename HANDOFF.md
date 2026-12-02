@@ -593,3 +593,39 @@ All done:
   result with its mode (`… -> (int -> int) @ external`) even where the bare
   form would read back the same, and leaves out `gc` below an `external`
   join, so a mismatch message can show `@ local` for a written `@ local gc`.
+
+## Review round 9 (tests: `lib/driver/test/test_seal_review_round9.ml`, cram
+## `interfaces_round9.t`)
+- Printer (no modes printer: `stag check`, `to_string_hum`): `effective` turns
+  a `Var` side into `Fixed` of what it reads back as (`shown`: its point on
+  each axis it is pinned to, else as `var_at_atoms` showed it), so a curried
+  result's atoms are relative to the arguments' join (`side_atoms ~curried`)
+  on every axis. `stag check` output of mode-monomorphic values reads back
+  exactly (cram: sealing by it and by print-interface's, both ways). Pinned
+  `portable`/`static` now print outside curried results too.
+- `Scope.mode_crossing`: a type whose unknown layouts are all annotated
+  pointer-free (`Mode.Layout.bound`) crosses like `immediate`, so `sub_value`
+  sees a sig's `'a : pointer_free`. `Printer.where` prints `with 'a :
+  pointer_free` without modes too (`Printer.kinds` removed): errors and `stag
+  check` show kinds.
+- Named module types are cached per program (`program.expansions`, keyed by
+  canonical name and `self`); a cycle's outermost `[]` isn't cached. Cost test
+  (`typecheck.module_types`): quadratic, not linear, since each module type's
+  declaration check expands its includes afresh at its own `self`.
+- `sealed_items` resets `sig_` to `None` when elaboration raises.
+- Partial applications cross access (`Mode_rules.Function`): an annotation
+  `ptr[int] @ read_only -> (int -> int) @ writable` is accepted, as sig
+  matching did. Mode-polymorphic curried functions lose their `writable`
+  bound on earlier arguments (test_mode_poly outputs changed accordingly).
+- Repeated `val`s in a signature: as in OCaml (checked with 5.5), a later one
+  replaces the earlier (even at another type). Duplicate types, modules,
+  exceptions, module types stay errors, though OCaml accepts `include S
+  include S` of a type or module.
+
+### Gaps (round 9)
+- No end-to-end repro found for a cycle through a seal reaching
+  `sealed_items` (declaration order elaborates seals first); the reset is
+  untested.
+- Expansion caching keyed by `self`: making it self-independent (elaborate at
+  a placeholder self, substitute) would make the cost test linear.
+- Sig-local module types (`Outer` branch) aren't cached.
