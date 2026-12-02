@@ -789,3 +789,37 @@ let p : int = P.get (P.mk A.v)
      @ t.stag:21:2-48)
     |}]
 ;;
+
+let%expect_test "an argument containing the instance by value is reported once" =
+  check
+    {|
+module type T = sig type t end
+module F (O : T) = struct
+  type u = Mk of O.t
+  let mk (x : O.t) = Mk x
+  let get x = match x with Mk y -> y
+end
+module A = struct type t = F(A).u end
+module M = F (A)
+let w (x : M.u) = match x with M.Mk _ -> 1
+|};
+  [%expect {| ((Infinite_type_layout "F(A).u") @ t.stag:4:7-8) |}]
+;;
+
+let%expect_test "a functor application in a value's path" =
+  check
+    {|
+module type T = sig type t end
+module F (O : T) = struct let v = 1 end
+module A = struct type t = int end
+let v = F(A).v
+let w = F (A)
+module M = F (A)
+let x = M.v
+|};
+  [%expect
+    {|
+    ((Functor_application_in_value_path F) @ t.stag:5:8-9)
+    ((Functor_application_in_value_path F) @ t.stag:6:8-9)
+    |}]
+;;

@@ -4224,3 +4224,9 @@ let in_cut_instance t name =
 ;;
 
 let runs t = not (is_generic t.module_)
+
+let names_functor t path =
+  match find_module ~functor_ok:true t path ~loc:Loc.none with
+  | Ok module_ -> Option.is_some (arity module_)
+  | Error _ -> false
+;;

@@ -1119,6 +1119,14 @@ and expr_type
          ~expected
          ~loc
      with
+     | Error { kind = Unbound_constructor path; loc = error_loc; _ }
+       when Module_scope.names_functor scope.module_ path ->
+       (* [F(A).v]: its arguments are modules, not constructors. *)
+       fail
+         (Typecheck_error.create
+            ~loc:error_loc
+            (Functor_application_in_value_path (Syntax.Decl_path.to_string path)))
+         ~children:[]
      | Error error -> fail error ~children:(infer args)
      | Ok (constructor, args, result) ->
        let parts = Mode_rules.Parts.create modes at in

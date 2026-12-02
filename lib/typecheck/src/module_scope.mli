@@ -361,6 +361,9 @@ val followed_path : t -> string -> string list option
 (** The names of the parameters of the functor [name] of [t], if it is one. *)
 val functor_params : t -> string -> string list option
 
+(** Whether [path] names a functor (or a view of one) from [t]. *)
+val names_functor : t -> Syntax.Decl_path.t -> bool
+
 (** Reports the errors of the signatures of the functor [name] declared at [t]. *)
 val check_functor_signature
   :  t
