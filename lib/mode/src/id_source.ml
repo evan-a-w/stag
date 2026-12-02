@@ -9,3 +9,5 @@ let next t =
   t.next <- id + 1;
   id
 ;;
+
+let peek t = t.next

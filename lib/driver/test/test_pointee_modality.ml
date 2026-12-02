@@ -359,7 +359,7 @@ let use_poly = .~poly (Ptr.make "a") "b"
          (Deref (Var (Bound (Local p/19)) : "ptr[string @@ external]") : string))
         : "ptr[string @@ external] -> string @ external")
        (App
-        (Var (Persistent (Toplevel prelude.Ptr.make/100000034)) :
+        (Var (Persistent (Toplevel prelude.Ptr.make)) :
          "string @ external -> ptr[string @@ external]")
         (App (Var (Persistent (Toplevel ext/4)) : "string -> string @ external")
          (Lit (String a) : string) : string)
@@ -405,7 +405,7 @@ let use_poly = .~poly (Ptr.make "a") "b"
          (Deref (Var (Bound (Local p/19)) : "ptr[string @@ external]") : string))
         : "ptr[string @@ external] -> string @ external")
        (App
-        (Var (Persistent (Toplevel prelude.Ptr.make/100000034)) :
+        (Var (Persistent (Toplevel prelude.Ptr.make)) :
          "string @ external -> ptr[string @@ external]")
         (App (Var (Persistent (Toplevel ext/4)) : "string -> string @ external")
          (Lit (String a) : string) : string)

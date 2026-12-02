@@ -108,3 +108,5 @@ let variant t row =
   mark_in_record row;
   Type.TVariant { id = id t; row }
 ;;
+
+let peek_id t = t.next_id

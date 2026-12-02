@@ -54,3 +54,6 @@ val var : t -> rank:Type.Rank.t -> (_, _) Type.Var.t
 val record : t -> Type.row -> Type.ty
 
 val variant : t -> Type.row -> Type.ty
+
+(** The next id [id] gives, without taking it. *)
+val peek_id : t -> int

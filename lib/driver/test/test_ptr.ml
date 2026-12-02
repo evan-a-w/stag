@@ -29,9 +29,7 @@ let quoted_value = .~quoted
     (quoted
      (Code
       (Deref
-       (App
-        (Var (Persistent (Toplevel prelude.Ptr.make/100000034)) :
-         "int -> ptr[int]")
+       (App (Var (Persistent (Toplevel prelude.Ptr.make)) : "int -> ptr[int]")
         (Lit (Int 3) : int) : ptr[int])
        : int)))
     -- evaluated
@@ -44,9 +42,7 @@ let quoted_value = .~quoted
     (quoted
      (Code
       (Deref
-       (App
-        (Var (Persistent (Toplevel prelude.Ptr.make/100000034)) :
-         "int -> ptr[int]")
+       (App (Var (Persistent (Toplevel prelude.Ptr.make)) : "int -> ptr[int]")
         (Lit (Int 3) : int) : ptr[int])
        : int)))
     (quoted_value 3)

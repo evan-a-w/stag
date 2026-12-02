@@ -1,13 +1,29 @@
 open! Import
 
-(* The ids of each unit start at a multiple of this, those of a program at 0. *)
-let id_block = 100_000_000
 let work = Work.create "typecheck.prelude_units"
 
-module Unit = struct
+(* Ids, of type and mode variables, layouts, idents and allocations, are below
+   this ([Id_pair]'s bound). A program's start at 0, and each unit's at a
+   multiple of [id_block]. *)
+let max_id = 1 lsl 31
+let id_block_override = ref None
+
+(* Of the prelude's compile-time code. *)
+let limits =
+  { Stag_common.Limits.fuel = Some 1_000_000_000
+  ; max_depth = Some 100_000
+  ; time_limit = Some (Time_ns.Span.of_int_sec 60)
+  }
+;;
+
+module Checked_unit = struct
   type t =
     { name : string
     ; members : string list
+    ; shared : bool
+    (** Whether checks share it: unless it has toplevels that a check may
+        change, [let mut]s and those whose types are not generalized, or uses a
+        unit that isn't shared. *)
     ; deps : t list
     (** The units it uses, transitively, each after those it uses. *)
     ; toplevels : (string * Toplevel_binding.t) list
@@ -16,40 +32,51 @@ module Unit = struct
     ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
     ; sccs : (Typed.Scc.t * Typed.Allocation.t list) list
     ; mutable_idents : Typed.Ident.t list
-    ; errors : (Typecheck_error.t * Typed.Ident.t option) list
-    ; uses : (Typed.Ident.t * Typed.Ident.t list) list
+    ; errors : (Typecheck_error.t * Imports.Attribution.t option) list
+    ; uses : (Imports.Attribution.t * Imports.Attribution.t list) list
     }
 end
 
 module State = struct
   type t =
     | Checking
-    | Checked of Unit.t
+    | Checked of Checked_unit.t
+end
+
+module Session = struct
+  type t = State.t String.Table.t
+
+  let create () = String.Table.create ()
 end
 
 type t =
   { scope : Module_scope.t
   ; builtins : Module_scope.t
   ; const_toplevels : bool
+  ; interpreter : stamps:Stamp_counter.t -> Interpreter.t
   ; items : (Module_scope.t * Syntax.Toplevel.t) Queue.t String.Table.t
   ; index : int String.Table.t (** Of each unit, in order of declaration. *)
+  ; id_block : int
   ; group : string String.Table.t
   (** Of each unit using another that uses it, the first unit of their group,
       checked as one. *)
   ; externals : (string * Loc.t) Queue.t
   ; errors : Typecheck_error.t Queue.t
-  ; states : State.t String.Table.t
-  ; deps : Unit.t Queue.t String.Table.t
+  ; shared : Checked_unit.t String.Table.t
+  ; deps : Checked_unit.t Queue.t String.Table.t
   (** Of the units being checked, those added so far. *)
   }
 
 type check =
   t
+  -> session:Session.t
   -> name:string
   -> first_id:int
+  -> stamps:Stamp_counter.t
+  -> interpreter:Interpreter.t
   -> on_type_decl:(name:string -> decl:Signature.Type_decl.t -> unit)
   -> (Module_scope.t * Syntax.Toplevel.t) list
-  -> Program_env.t
+  -> Program_env.t * Fresh.t
 
 let scope t = t.scope
 let const_toplevels t = t.const_toplevels
@@ -75,7 +102,7 @@ let unit_of_name name =
     | _ -> "prelude")
 ;;
 
-let create toplevels ~const_toplevels =
+let create toplevels ~const_toplevels ~interpreter =
   let builtins =
     Module_scope.create_root
       ~types:(Set.to_list Type_env.builtin_names)
@@ -113,16 +140,28 @@ let create toplevels ~const_toplevels =
       ()
   in
   Timings.record Module_scope (fun () -> Module_scope.add scope toplevels);
+  let id_block = max_id / (Hashtbl.length index + 1) in
+  let id_block =
+    Option.value_map !id_block_override ~default:id_block ~f:(Int.min id_block)
+  in
+  if id_block < 1_000_000 && Option.is_none !id_block_override
+  then
+    raise_s
+      [%message
+        "The prelude has too many modules, each checked with ids of its own"
+          ~modules:(Hashtbl.length index : int)];
   { scope
   ; builtins
   ; const_toplevels
+  ; interpreter
   ; items
   ; index
+  ; id_block
+  ; group = String.Table.create ()
   ; externals
   ; errors
-  ; states = String.Table.create ()
+  ; shared = String.Table.create ()
   ; deps = String.Table.create ()
-  ; group = String.Table.create ()
   }
 ;;
 
@@ -135,14 +174,15 @@ let members t name =
        ~compare:(Comparable.lift Int.compare ~f:(Hashtbl.find_exn t.index))
 ;;
 
-let rec add (env : Program_env.t) (unit : Unit.t) ~added =
-  if not (Hash_set.mem env.units unit.name)
+let rec add (env : Program_env.t) (unit : Checked_unit.t) ~added =
+  if not (Hash_set.mem (Imports.units env.imports) unit.name)
   then (
-    List.iter unit.members ~f:(Hash_set.add env.units);
     List.iter unit.deps ~f:(add env ~added);
     Program_env.add_unit
       env
       ~name:unit.name
+      ~members:unit.members
+      ~shared:unit.shared
       ~toplevels:unit.toplevels
       ~types:unit.types
       ~type_decls:unit.type_decls
@@ -154,15 +194,42 @@ let rec add (env : Program_env.t) (unit : Unit.t) ~added =
     Queue.enqueue added unit)
 ;;
 
+(* Raises unless the ids [env] (checked with [fresh]) took are below [limit]. *)
+let check_ids (env : Program_env.t) ~fresh ~limit ~what =
+  List.iter
+    [ "type variables", Fresh.peek_id fresh
+    ; "mode variables", Mode.Id_source.peek env.modes
+    ; "idents", Stamp_counter.peek env.stamps
+    ; "layouts", Var_layout.peek_id (Type_env.layouts env.type_env)
+    ; "allocations", env.allocation_ids + 1
+    ]
+    ~f:(fun (ids, next) ->
+      if next > limit
+      then
+        raise_s
+          [%message
+            (sprintf "%s takes more %s than it can be given" what ids)
+              (limit : int)])
+;;
+
+let check_program_ids t env ~fresh =
+  check_ids env ~fresh ~limit:t.id_block ~what:"The program"
+;;
+
 (* What of [env], which checked the unit [name] with ids from [first_id], is the
    unit's own. *)
-let finish t (env : Program_env.t) ~name ~first_id ~type_decls =
+let finish t (env : Program_env.t) ~fresh ~name ~first_id ~type_decls =
+  check_ids
+    env
+    ~fresh
+    ~limit:(first_id + t.id_block)
+    ~what:(sprintf "The prelude's %s" name);
   let own_name key =
     Option.exists (unit_of_name key) ~f:(fun unit ->
       String.equal (group t unit) name)
   in
   let own_ident (ident : Typed.Ident.t) =
-    ident.stamp >= first_id && ident.stamp < first_id + id_block
+    ident.stamp >= first_id && ident.stamp < first_id + t.id_block
   in
   let deps = Queue.to_list (Hashtbl.find_exn t.deps name) in
   Hashtbl.remove t.deps name;
@@ -170,13 +237,27 @@ let finish t (env : Program_env.t) ~name ~first_id ~type_decls =
     List.concat_map deps ~f:(fun dep -> List.map dep.errors ~f:fst)
   in
   let types = Type_env.slice env.type_env ~own:own_name in
-  { Unit.name
+  let toplevels =
+    Hashtbl.filteri env.toplevels ~f:(fun ~key ~data:_ -> own_name key)
+    |> Hashtbl.to_alist
+    |> List.map ~f:(fun (key, toplevel) -> key, force toplevel)
+  in
+  let changeable (toplevel : Toplevel_binding.t) =
+    Toplevel_binding.is_mut toplevel
+    ||
+    match toplevel.state with
+    | Done { entry; _ } -> Scheme.generalizes ~rank:(-1) entry.scheme
+    | Unchecked | In_progress _ -> true
+  in
+  Type_env.freeze env.type_env types;
+  { Checked_unit.name
   ; members = members t name
+  ; shared =
+      List.for_all deps ~f:(fun dep -> dep.shared)
+      && not
+           (List.exists toplevels ~f:(fun (_, toplevel) -> changeable toplevel))
   ; deps
-  ; toplevels =
-      Hashtbl.filteri env.toplevels ~f:(fun ~key ~data:_ -> own_name key)
-      |> Hashtbl.to_alist
-      |> List.map ~f:(fun (key, toplevel) -> key, force toplevel)
+  ; toplevels
   ; types
   ; type_decls
   ; ident_info = Map.filter_keys env.ident_info ~f:own_ident
@@ -190,7 +271,7 @@ let finish t (env : Program_env.t) ~name ~first_id ~type_decls =
       Program_env.attributed_errors env
       |> List.filter ~f:(fun (error, _) ->
         not (List.mem dep_errors error ~equal:phys_equal))
-  ; uses = Program_env.uses env
+  ; uses = Imports.uses env.imports
   }
 ;;
 
@@ -202,37 +283,53 @@ exception
     ; mutable through : string list
     }
 
-let rec checked t unit ~(check : check) =
+let rec checked t unit ~session ~(check : check) =
   let name = group t unit in
-  match Hashtbl.find t.states name with
-  | Some (Checked unit) -> unit
-  | Some Checking -> raise (Cycle { target = name; through = [] })
-  | None ->
-    Hashtbl.set t.states ~key:name ~data:Checking;
+  match Hashtbl.find t.shared name, Hashtbl.find session name with
+  | Some unit, _ | None, Some (State.Checked unit) -> unit
+  | None, Some Checking -> raise (Cycle { target = name; through = [] })
+  | None, None ->
+    Hashtbl.set session ~key:name ~data:Checking;
     Work.incr work;
     let own = members t name in
-    let first_id = (Hashtbl.find_exn t.index name + 1) * id_block in
+    let first_id = (Hashtbl.find_exn t.index name + 1) * t.id_block in
     (match
        Undo.isolated (fun () ->
          let type_decls = Queue.create () in
-         let env =
+         let stamps = Stamp_counter.create ~first:first_id () in
+         let interpreter = t.interpreter ~stamps in
+         Interpreter.set_limits interpreter limits;
+         Interpreter.set_output interpreter ignore;
+         let env, fresh =
            check
              t
+             ~session
              ~name
              ~first_id
+             ~stamps
+             ~interpreter
              ~on_type_decl:(fun ~name ~decl ->
                if Option.is_some (unit_of_name name)
                then Queue.enqueue type_decls (name, decl))
              (List.concat_map own ~f:(fun member ->
                 Queue.to_list (Hashtbl.find_exn t.items member)))
          in
-         finish t env ~name ~first_id ~type_decls:(Queue.to_list type_decls))
+         finish
+           t
+           env
+           ~fresh
+           ~name
+           ~first_id
+           ~type_decls:(Queue.to_list type_decls))
      with
      | unit ->
-       Hashtbl.set t.states ~key:name ~data:(Checked unit);
+       Hashtbl.remove session name;
+       if unit.shared
+       then Hashtbl.set t.shared ~key:name ~data:unit
+       else Hashtbl.set session ~key:name ~data:(Checked unit);
        unit
      | exception Cycle cycle ->
-       Hashtbl.remove t.states name;
+       Hashtbl.remove session name;
        Hashtbl.remove t.deps name;
        if not (String.equal cycle.target name)
        then (
@@ -249,55 +346,90 @@ let rec checked t unit ~(check : check) =
          let first = List.hd_exn merged in
          List.iter merged ~f:(fun member ->
            Hashtbl.set t.group ~key:member ~data:first);
-         checked t first ~check))
+         checked t first ~session ~check))
 ;;
 
-let prepare t (env : Program_env.t) ?own ~check () =
+let prepare t (env : Program_env.t) ~session ?own ~check () =
   List.iter Type_env.builtins ~f:(Type_env.declare env.type_env t.builtins);
   Queue.iter t.externals ~f:(fun (symbol, loc) ->
     if not (Hashtbl.mem env.externals symbol)
     then Hashtbl.set env.externals ~key:symbol ~data:loc);
-  if Option.is_none own then Queue.iter t.errors ~f:(Program_env.report env);
+  let units = Imports.units env.imports in
   let added = Queue.create () in
-  Option.iter own ~f:(fun own ->
-    List.iter (members t own) ~f:(Hash_set.add env.units);
-    Hashtbl.set t.deps ~key:own ~data:added);
+  (match own with
+   | None -> Queue.iter t.errors ~f:(Program_env.report env)
+   | Some own ->
+     List.iter (members t own) ~f:(Hash_set.add units);
+     Hashtbl.set t.deps ~key:own ~data:added;
+     Type_env.set_attribute
+       env.type_env
+       { within = (fun name f -> Imports.within env.imports (Decl name) ~f) };
+     Type_env.set_found env.type_env (fun name ->
+       Imports.record_use
+         env.imports
+         (Decl (Type_env.owner_decl env.type_env name))));
   Program_env.set_import env (fun name ->
     match unit_of_name name with
-    | Some unit
-      when (not (Hash_set.mem env.units unit)) && Hashtbl.mem t.items unit ->
-      add env (checked t unit ~check) ~added;
+    | Some unit when (not (Hash_set.mem units unit)) && Hashtbl.mem t.items unit
+      ->
+      add env (checked t unit ~session ~check) ~added;
       true
     | Some _ | None -> false)
 ;;
 
-module Bucket = Stdlib.Ephemeron.K1.Bucket
+module Shared = struct
+  module Ephemeron = Stdlib.Ephemeron.K1
 
-let sharing = ref true
+  module Key = struct
+    type t =
+      { const_toplevels : bool
+      ; interpreter : Type_equal.Id.Uid.t
+      }
+    [@@deriving equal]
+  end
 
-(* By [const_toplevels]. *)
-let shared
-  : (Syntax.Toplevel.t list, t) Bucket.t * (Syntax.Toplevel.t list, t) Bucket.t
-  =
-  Bucket.make (), Bucket.make ()
-;;
+  type nonrec t =
+    { mutable on : bool
+    ; mutable entries : (Key.t * (Syntax.Toplevel.t list, t) Ephemeron.t) list
+    (** Each dropped once its prelude is unreachable. *)
+    }
+end
 
-let set_sharing on = sharing := on
+let shared = { Shared.on = true; entries = [] }
+let set_sharing on = shared.on <- on
+let clear_shared () = shared.entries <- []
 
-let clear_shared () =
-  Bucket.clear (fst shared);
-  Bucket.clear (snd shared)
-;;
-
-let find toplevels ~const_toplevels =
-  if not !sharing
-  then create toplevels ~const_toplevels
+let find toplevels ~const_toplevels ~interpreter =
+  let create () =
+    create
+      toplevels
+      ~const_toplevels
+      ~interpreter:(Interpreter.creator interpreter)
+  in
+  if not shared.on
+  then create ()
   else (
-    let bucket = if const_toplevels then fst shared else snd shared in
-    match Bucket.find bucket toplevels with
+    let key =
+      { Shared.Key.const_toplevels; interpreter = Interpreter.kind interpreter }
+    in
+    match
+      List.find_map shared.entries ~f:(fun (key', entry) ->
+        if Shared.Key.equal key key'
+        then Shared.Ephemeron.query entry toplevels
+        else None)
+    with
     | Some units -> units
     | None ->
-      let units = create toplevels ~const_toplevels in
-      Bucket.add bucket toplevels units;
+      let units = create () in
+      let entry = Shared.Ephemeron.make toplevels units in
+      shared.entries <- (key, entry) :: shared.entries;
+      Gc.Expert.add_finalizer_last_exn toplevels (fun () ->
+        shared.entries
+        <- List.filter shared.entries ~f:(fun (_, entry') ->
+             not (phys_equal entry entry')));
       units)
 ;;
+
+module Private = struct
+  let set_id_block size = id_block_override := size
+end

@@ -9,7 +9,7 @@ module Report = struct
     (** Only the first error reported with this key is shown. *)
     ; fallback : bool (** Shown only if no other error of [component] is. *)
     ; seq : int (** [reported] once it was. *)
-    ; toplevel : Typed.Ident.t option
+    ; attribution : Imports.Attribution.t option
     (** The innermost toplevel being checked when it was. *)
     }
 end
@@ -38,17 +38,9 @@ type t =
   ; mutable allocation_ids : int
   ; exports : Loc.t String.Table.t
   ; externals : Loc.t String.Table.t
-  ; units : String.Hash_set.t
-  ; imported : Typed.Ident.Hash_set.t
-  ; imported_entries : Env.Entry.t Typed.Ident.Table.t
+  ; imports : Imports.t
   ; added :
       (Typed.Ident_info.t Typed.Ident.Map.t * Typecheck_error.t list) Queue.t
-  ; mutable import : string -> bool
-  ; mutable within : Typed.Ident.t list
-  ; uses_of : Typed.Ident.Hash_set.t Typed.Ident.Table.t
-  ; imported_errors : Typecheck_error.t list Typed.Ident.Table.t
-  ; imported_uses : Typed.Ident.t list Typed.Ident.Table.t
-  ; mutable reported_imports : Typed.Ident.Set.t
   }
 
 let allocation_id t =
@@ -64,7 +56,7 @@ let report ?component ?once ?(fallback = false) t error =
      ; once
      ; fallback
      ; seq = t.reported
-     ; toplevel = List.hd t.within
+     ; attribution = Imports.attribution t.imports
      }
      :: t.reports
 ;;
@@ -107,7 +99,7 @@ let warn t (reporter : Reporter.t) ?once warning =
      ; once
      ; fallback = false
      ; seq = 0
-     ; toplevel = None
+     ; attribution = None
      }
      :: t.warnings
 ;;
@@ -143,27 +135,8 @@ let errors_of reports =
 let errors t = errors_of t.reports
 
 let attributed_errors t =
-  List.map (shown t.reports) ~f:(fun { Report.error; toplevel; _ } ->
-    error, toplevel)
-;;
-
-let within t ident ~f =
-  t.within <- ident :: t.within;
-  Exn.protect ~f ~finally:(fun () -> t.within <- List.tl_exn t.within)
-;;
-
-let record_use t (used : Typed.Ident.t) =
-  match t.within with
-  | [] -> ()
-  | user :: _ ->
-    Hash_set.add
-      (Hashtbl.find_or_add t.uses_of user ~default:Typed.Ident.Hash_set.create)
-      used
-;;
-
-let uses t =
-  Hashtbl.to_alist t.uses_of
-  |> List.map ~f:(fun (user, used) -> user, Hash_set.to_list used)
+  List.map (shown t.reports) ~f:(fun { Report.error; attribution; _ } ->
+    error, attribution)
 ;;
 
 let merge_infos infos added =
@@ -176,7 +149,7 @@ let isolated t ~f =
   and ident_info = t.ident_info
   and since = t.reported
   and added = Queue.length t.added
-  and reported_imports = t.reported_imports in
+  and reported = Imports.reported t.imports in
   Exn.protect
     ~f:(fun () ->
       let result = f () in
@@ -188,7 +161,7 @@ let isolated t ~f =
       t.reports <- reports;
       t.warnings <- warnings;
       t.ident_info <- ident_info;
-      t.reported_imports <- reported_imports;
+      Imports.restore_reported t.imports reported;
       Queue.iteri t.added ~f:(fun index (ident_info, errors) ->
         if index >= added
         then (
@@ -202,7 +175,10 @@ let fresh_ident t name = Typed.Ident.fresh t.stamps name
 let find_toplevel t name =
   (match Hashtbl.find t.toplevels name with
    | Some _ as found -> found
-   | None -> if t.import name then Hashtbl.find t.toplevels name else None)
+   | None ->
+     if Imports.import t.imports name
+     then Hashtbl.find t.toplevels name
+     else None)
   |> Option.map ~f:force
 ;;
 
@@ -310,16 +286,8 @@ let create
       ; compile_time_c_calls
       ; parameter_modes = Int.Table.create ()
       ; checking = Stack.create ()
-      ; units = String.Hash_set.create ()
-      ; imported = Typed.Ident.Hash_set.create ()
-      ; imported_entries = Typed.Ident.Table.create ()
+      ; imports = Imports.create ()
       ; added = Queue.create ()
-      ; import = (fun _ -> false)
-      ; within = []
-      ; uses_of = Typed.Ident.Table.create ()
-      ; imported_errors = Typed.Ident.Table.create ()
-      ; imported_uses = Typed.Ident.Table.create ()
-      ; reported_imports = Typed.Ident.Set.empty
       }
   in
   Lazy.force t
@@ -328,13 +296,15 @@ let create
 let mark_syntax_errors t = t.syntax_errors <- true
 
 let set_import t import =
-  t.import <- import;
+  Imports.set_import t.imports import;
   Type_env.set_import t.type_env import
 ;;
 
 let add_unit
   t
   ~name
+  ~members
+  ~shared
   ~toplevels
   ~types
   ~type_decls
@@ -344,27 +314,34 @@ let add_unit
   ~errors
   ~uses
   =
-  Hash_set.add t.units name;
   Type_env.add_slice t.type_env types;
   List.iter type_decls ~f:(fun (name, decl) ->
     Interpreter.add_type_decl t.interpreter ~name ~decl);
   List.iter toplevels ~f:(fun (name, (toplevel : Toplevel_binding.t)) ->
-    Hash_set.add t.imported toplevel.ident;
     Hashtbl.set t.toplevels ~key:name ~data:(Lazy.from_val toplevel));
   List.iter mutable_idents ~f:(Hash_set.add t.mutable_idents);
   Map.iteri ident_info ~f:(fun ~key:ident ~data:info ->
     Interpreter.add_ident_info t.interpreter ~ident ~info);
   t.ident_info <- merge_infos t.ident_info ident_info;
   let unattributed =
-    List.filter_map errors ~f:(fun (error, toplevel) ->
-      match toplevel with
-      | None -> Some error
-      | Some toplevel ->
-        Hashtbl.add_multi t.imported_errors ~key:toplevel ~data:error;
-        None)
+    Imports.add
+      t.imports
+      ~name
+      ~members
+      ~shared
+      ~toplevels:
+        (List.map toplevels ~f:(fun (_, (toplevel : Toplevel_binding.t)) ->
+           toplevel.ident))
+      ~uses
+      ~errors
   in
-  List.iter uses ~f:(fun (user, used) ->
-    Hashtbl.set t.imported_uses ~key:user ~data:used);
+  if Imports.has_decl_errors t.imports
+  then
+    Type_env.set_found t.type_env (fun name ->
+      Imports.report_used
+        t.imports
+        (Decl (Type_env.owner_decl t.type_env name))
+        ~report:(report t));
   Queue.enqueue t.added (ident_info, unattributed);
   List.iter sccs ~f:(fun ((scc, allocations) as entry) ->
     Queue.enqueue t.sccs entry;
@@ -373,27 +350,6 @@ let add_unit
   List.iter unattributed ~f:(report t)
 ;;
 
-(* The errors of checking [ident], and what it used, reported at its first use. *)
-let rec report_imported t ident =
-  if not (Set.mem t.reported_imports ident)
-  then (
-    t.reported_imports <- Set.add t.reported_imports ident;
-    List.iter
-      (List.rev (Hashtbl.find_multi t.imported_errors ident))
-      ~f:(report t);
-    List.iter
-      (Hashtbl.find t.imported_uses ident |> Option.value ~default:[])
-      ~f:(report_imported t))
-;;
-
-let imported_entry t (toplevel : Toplevel_binding.t) (entry : Env.Entry.t) =
-  if not (Hash_set.mem t.imported toplevel.ident)
-  then entry
-  else (
-    report_imported t toplevel.ident;
-    Hashtbl.find_or_add t.imported_entries toplevel.ident ~default:(fun () ->
-      { entry with
-        mode = Mode_rules.Binding.snapshot t.modes entry.mode
-      ; held = Option.map entry.held ~f:(Mode_rules.Binding.snapshot t.modes)
-      }))
+let imported_entry t toplevel entry =
+  Imports.entry t.imports toplevel entry ~modes:t.modes ~report:(report t)
 ;;

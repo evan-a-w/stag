@@ -46,22 +46,10 @@ type t = private
   ; mutable allocation_ids : int
   ; exports : Loc.t String.Table.t
   ; externals : Loc.t String.Table.t
-  ; units : String.Hash_set.t (** Those of the prelude added. *)
-  ; imported : Typed.Ident.Hash_set.t (** The toplevels of [units]. *)
-  ; imported_entries : Env.Entry.t Typed.Ident.Table.t
-  (** Of the toplevels of [units] used, as [imported_entry] gives them. *)
+  ; imports : Imports.t (** Of the prelude's units. *)
   ; added :
       (Typed.Ident_info.t Typed.Ident.Map.t * Typecheck_error.t list) Queue.t
-  (** The infos and errors of [units], in order, which [isolated] keeps. *)
-  ; mutable import : string -> bool (** As [Type_env.set_import]. *)
-  ; mutable within : Typed.Ident.t list (** The toplevels being checked. *)
-  ; uses_of : Typed.Ident.Hash_set.t Typed.Ident.Table.t
-  ; imported_errors : Typecheck_error.t list Typed.Ident.Table.t
-  (** The errors of checking each toplevel of [units]. *)
-  ; imported_uses : Typed.Ident.t list Typed.Ident.Table.t
-  (** The toplevels each toplevel of [units] used while checked. *)
-  ; mutable reported_imports : Typed.Ident.Set.t
-  (** Those whose [imported_errors] are reported. *)
+  (** The infos and errors of the units added, in order, which [isolated] keeps. *)
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -153,30 +141,22 @@ val set_import : t -> (string -> bool) -> unit
 val add_unit
   :  t
   -> name:string
+  -> members:string list
+  -> shared:bool
   -> toplevels:(string * Toplevel_binding.t) list
   -> types:Type_env.Slice.t
   -> type_decls:(string * Signature.Type_decl.t) list
   -> ident_info:Typed.Ident_info.t Typed.Ident.Map.t
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list
-  -> errors:(Typecheck_error.t * Typed.Ident.t option) list
-  -> uses:(Typed.Ident.t * Typed.Ident.t list) list
+  -> errors:(Typecheck_error.t * Imports.Attribution.t option) list
+  -> uses:(Imports.Attribution.t * Imports.Attribution.t list) list
   -> unit
 
-(** [entry], of [toplevel], finished: for one of [imported], reporting the
-    errors of checking it and what it used if not yet reported, with its modes
-    [Mode_rules.Binding.snapshot]s, the same for each use, so that this check
-    changes nothing of the check that finished it. *)
+(** As [Imports.entry]. *)
 val imported_entry : t -> Toplevel_binding.t -> Env.Entry.t -> Env.Entry.t
 
-(** [errors], each with the innermost toplevel being checked when reported. *)
-val attributed_errors : t -> (Typecheck_error.t * Typed.Ident.t option) list
-
-(** Runs [f] while checking the toplevel [ident]. *)
-val within : t -> Typed.Ident.t -> f:(unit -> 'a) -> 'a
-
-(** Records that the innermost toplevel being checked, if any, uses [ident]. *)
-val record_use : t -> Typed.Ident.t -> unit
-
-(** What [record_use] recorded, by user. *)
-val uses : t -> (Typed.Ident.t * Typed.Ident.t list) list
+(** [errors], each with what was being checked when it was reported. *)
+val attributed_errors
+  :  t
+  -> (Typecheck_error.t * Imports.Attribution.t option) list

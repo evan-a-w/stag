@@ -9,3 +9,5 @@ let next t =
   t.next <- stamp + 1;
   stamp
 ;;
+
+let peek t = t.next

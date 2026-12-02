@@ -1,19 +1,29 @@
 open! Import
 
 (** The prelude, in units: each module of [Core] (eg. [Core.Sexp]), and the rest
-    ([prelude]). Its names are declared once, and each unit is checked once,
-    when a check first uses a name of it, in a [Program_env.t] of its own, with
-    ids of its own, then added to each check using a name of it, after the units
-    it uses. Units that use each other are checked as one. So what a check gives
-    does not depend on the units checked before it, and nothing it does changes
-    them: it uses snapshots of their toplevels' modes
-    ([Program_env.imported_entry]). *)
+    ([prelude]). Its names are declared once, and each unit is checked when a
+    check first uses a name of it, in a [Program_env.t] of its own, with ids of
+    its own and an interpreter of its own, then added to the check, after the
+    units it uses. Units that use each other are checked as one. A unit is
+    checked once for all checks unless a check may change it: one with [let mut]
+    toplevels or toplevels whose types are not generalized, or using such a
+    unit, is checked once per check ([Session]). So what a check gives does not
+    depend on the units checked before it, and nothing it does changes a shared
+    unit: it uses snapshots of their toplevels' modes ([Imports.entry]).
+
+    The prelude's compile-time code runs once per unit checked, within fixed
+    limits, and what it prints is dropped. *)
 type t
 
-(** Of [toplevels], with [const_toplevels]: shared by every call with the same
-    [toplevels] (physically) and [const_toplevels], while [toplevels] is alive,
-    unless sharing is off. *)
-val find : Syntax.Toplevel.t list -> const_toplevels:bool -> t
+(** Of [toplevels], with [const_toplevels], whose compile-time code runs in
+    interpreters of [interpreter]'s kind: shared by every call with the same
+    [toplevels] (physically), [const_toplevels] and kind of interpreter, while
+    [toplevels] is reachable, unless sharing is off. *)
+val find
+  :  Syntax.Toplevel.t list
+  -> const_toplevels:bool
+  -> interpreter:Interpreter.t
+  -> t
 
 (** Whether [find] shares: on by default. Off, each call gives a [t] of its own,
     so a check checks the units it uses itself. *)
@@ -32,20 +42,50 @@ val no_splices
   :  Module_scope.Splice.t
   -> (Syntax.Toplevel.t list, Module_scope.Force_error.t) Result.t
 
+(** The units not shared that one check uses. *)
+module Session : sig
+  type t
+
+  val create : unit -> t
+end
+
 (** Checks the unit [name], whose declarations are [items], in order, in a
-    [Program_env.t] it makes, [prepare]d with [~own:name], whose ids, idents,
-    layout and allocation ids start at [first_id]. *)
+    [Program_env.t] it makes, [prepare]d with [~own:name] and [session], whose
+    ids, idents, layout and allocation ids start at [first_id], with
+    [interpreter], made with [stamps], and [on_type_decl] told of each type
+    declaration checked. Gives the [Fresh.t] it checked with. *)
 type check =
   t
+  -> session:Session.t
   -> name:string
   -> first_id:int
+  -> stamps:Stamp_counter.t
+  -> interpreter:Interpreter.t
   -> on_type_decl:(name:string -> decl:Signature.Type_decl.t -> unit)
   -> (Module_scope.t * Syntax.Toplevel.t) list
-  -> Program_env.t
+  -> Program_env.t * Fresh.t
 
 (** Readies [env] to see the prelude: declares the builtin types, and the
     prelude's externals, reports the errors of declaring its names, and adds the
     units [env] uses as it first looks up a name of each, [check]ing them if not
-    yet checked. [own], the unit [env] checks, if any, is not added. Each unit
-    checked counts a step of [typecheck.prelude_units] ([Work]). *)
-val prepare : t -> Program_env.t -> ?own:string -> check:check -> unit -> unit
+    yet checked for all checks or [session]. [own], the unit [env] checks, if
+    any, is not added. Each unit checked counts a step of
+    [typecheck.prelude_units] ([Work]). *)
+val prepare
+  :  t
+  -> Program_env.t
+  -> session:Session.t
+  -> ?own:string
+  -> check:check
+  -> unit
+  -> unit
+
+(** Raises unless the ids [env], checked with [fresh], took are below those of
+    the units. *)
+val check_program_ids : t -> Program_env.t -> fresh:Fresh.t -> unit
+
+module Private : sig
+  (** Makes the blocks of ids of the units made after, and of a program, of
+      [size] ids, if smaller than they would be, to test running out. *)
+  val set_id_block : int option -> unit
+end

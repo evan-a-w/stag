@@ -238,7 +238,7 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
 (* Toplevels may be used from code run at compile time, as if bound at its
    level, once they can be evaluated. *)
 and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
-  Program_env.record_use scope.program toplevel.ident;
+  Imports.record_use scope.program.imports (Toplevel toplevel.ident);
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
@@ -328,7 +328,7 @@ and check_toplevel t program (toplevel : Toplevel_binding.t) : Scc_frame.t =
   Exn.protect
     ~finally:(fun () -> ignore (Stack.pop_exn program.checking : Scc_frame.t))
     ~f:(fun () ->
-      Program_env.within program toplevel.ident ~f:(fun () ->
+      Imports.within program.imports (Toplevel toplevel.ident) ~f:(fun () ->
         check_toplevel_in t program toplevel scc ~index ~layouts))
 
 and check_toplevel_in
@@ -3834,8 +3834,17 @@ let program_env
 ;;
 
 (* Checks the unit [name] of the prelude, in an environment of its own whose ids
-   start at [first_id], that runs nothing at compile time. *)
-let rec check_unit units ~name ~first_id ~on_type_decl items =
+   start at [first_id]. *)
+let rec check_unit
+  units
+  ~session
+  ~name
+  ~first_id
+  ~stamps
+  ~interpreter
+  ~on_type_decl
+  items
+  =
   let fresh = Fresh.create ~first_id () in
   let program_env =
     Program_env.create
@@ -3847,26 +3856,46 @@ let rec check_unit units ~name ~first_id ~on_type_decl items =
           ~report:(fun error -> Program_env.report (force program_env) error)
           ~evaluate_splice:(fun module_ expr ~loc ->
             evaluate_type_splice fresh (force program_env) module_ expr ~loc)
-          ~on_type_decl)
-      ~stamps:(Stamp_counter.create ~first:first_id ())
+          ~on_type_decl:(fun ~name ~decl ->
+            on_type_decl ~name ~decl;
+            Interpreter.add_type_decl interpreter ~name ~decl))
+      ~stamps
       ~modes:(Fresh.modes fresh)
       ~const_toplevels:(Prelude_units.const_toplevels units)
       ~compile_time_c_calls:Compile_time_c_calls.none
-      (Interpreter.inert ())
+      interpreter
   in
-  Prelude_units.prepare units program_env ~own:name ~check:check_unit ();
+  Interpreter.set_check_code
+    interpreter
+    (check_run_code fresh program_env (Prelude_units.scope units));
+  Prelude_units.prepare
+    units
+    program_env
+    ~session
+    ~own:name
+    ~check:check_unit
+    ();
   List.iter items ~f:(fun (module_, toplevel) ->
     declare program_env ~in_prelude:true module_ toplevel ~generated_by:None);
   let deferred = Queue.create () in
-  List.iter items ~f:(fun (module_, toplevel) ->
-    check_declaration
-      fresh
-      program_env
-      ~deferred
-      module_
-      toplevel
-      ~generated_by:None);
-  program_env
+  List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
+    let check () =
+      check_declaration
+        fresh
+        program_env
+        ~deferred
+        module_
+        toplevel
+        ~generated_by:None
+    in
+    match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+    | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _) ->
+      Imports.within
+        program_env.imports
+        (Decl (Module_scope.canonical_name module_ name.txt))
+        ~f:check
+    | _ -> check ());
+  program_env, fresh
 ;;
 
 (* The program's root module, within the prelude. *)
@@ -4007,9 +4036,17 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
       interpreter
   in
   let units =
-    Prelude_units.find (force t.prelude) ~const_toplevels:t.const_toplevels
+    Prelude_units.find
+      (force t.prelude)
+      ~const_toplevels:t.const_toplevels
+      ~interpreter
   in
-  Prelude_units.prepare units program_env ~check:check_unit ();
+  Prelude_units.prepare
+    units
+    program_env
+    ~session:(Prelude_units.Session.create ())
+    ~check:check_unit
+    ();
   let root =
     root
       fresh
@@ -4019,7 +4056,9 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
   in
   Timings.record Module_scope (fun () -> Module_scope.add root program);
   Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
-  check_module fresh program_env root
+  let checked = check_module fresh program_env root in
+  Prelude_units.check_program_ids units program_env ~fresh;
+  checked
 ;;
 
 let check_prelude

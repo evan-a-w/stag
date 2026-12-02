@@ -1,0 +1,123 @@
+open! Import
+
+module Attribution = struct
+  module T = struct
+    type t =
+      | Toplevel of Typed.Ident.t
+      | Decl of string
+    [@@deriving sexp_of, compare, hash]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+  include Comparable.Make_plain (T)
+end
+
+module Reported = struct
+  type t = Attribution.Set.t
+end
+
+type t =
+  { units : String.Hash_set.t
+  ; toplevels : bool Typed.Ident.Table.t (** Whether of a unit shared. *)
+  ; entries : Env.Entry.t Typed.Ident.Table.t
+  ; mutable import : string -> bool
+  ; mutable within : Attribution.t list
+  ; uses_of : Attribution.Hash_set.t Attribution.Table.t
+  ; errors : Typecheck_error.t list Attribution.Table.t
+  ; used : Attribution.t list Attribution.Table.t
+  ; mutable decl_errors : bool
+  ; mutable reported : Attribution.Set.t
+  }
+
+let create () =
+  { units = String.Hash_set.create ()
+  ; toplevels = Typed.Ident.Table.create ()
+  ; entries = Typed.Ident.Table.create ()
+  ; import = (fun _ -> false)
+  ; within = []
+  ; uses_of = Attribution.Table.create ()
+  ; errors = Attribution.Table.create ()
+  ; used = Attribution.Table.create ()
+  ; decl_errors = false
+  ; reported = Attribution.Set.empty
+  }
+;;
+
+let units t = t.units
+let import t name = t.import name
+let set_import t import = t.import <- import
+
+let within t attribution ~f =
+  t.within <- attribution :: t.within;
+  Exn.protect ~f ~finally:(fun () -> t.within <- List.tl_exn t.within)
+;;
+
+let attribution t = List.hd t.within
+
+let record_use t used =
+  match t.within with
+  | (Toplevel _ as user) :: _ ->
+    Hash_set.add
+      (Hashtbl.find_or_add t.uses_of user ~default:Attribution.Hash_set.create)
+      used
+  | Decl _ :: _ | [] -> ()
+;;
+
+let uses t =
+  Hashtbl.to_alist t.uses_of
+  |> List.map ~f:(fun (user, used) -> user, Hash_set.to_list used)
+;;
+
+let add t ~name ~members ~shared ~toplevels ~uses ~errors =
+  Hash_set.add t.units name;
+  List.iter members ~f:(Hash_set.add t.units);
+  List.iter toplevels ~f:(fun ident ->
+    Hashtbl.set t.toplevels ~key:ident ~data:shared);
+  List.iter uses ~f:(fun (user, used) ->
+    Hashtbl.set t.used ~key:user ~data:used);
+  List.filter_map errors ~f:(fun (error, attribution) ->
+    match attribution with
+    | None -> Some error
+    | Some attribution ->
+      (match attribution with
+       | Attribution.Decl _ -> t.decl_errors <- true
+       | Toplevel _ -> ());
+      Hashtbl.add_multi t.errors ~key:attribution ~data:error;
+      None)
+;;
+
+let has_decl_errors t = t.decl_errors
+
+let rec report_used t attribution ~report =
+  if not (Set.mem t.reported attribution)
+  then (
+    t.reported <- Set.add t.reported attribution;
+    List.iter (List.rev (Hashtbl.find_multi t.errors attribution)) ~f:report;
+    List.iter
+      (Hashtbl.find t.used attribution |> Option.value ~default:[])
+      ~f:(report_used t ~report))
+;;
+
+(* A shared unit has no [let mut] toplevels, nor ones whose types are not
+   generalized ([Prelude_units]): what a check does with those must change the
+   unit, which is then the check's own. *)
+let entry t (toplevel : Toplevel_binding.t) (entry : Env.Entry.t) ~modes ~report
+  =
+  match Hashtbl.find t.toplevels toplevel.ident with
+  | None -> entry
+  | Some shared ->
+    report_used t (Toplevel toplevel.ident) ~report;
+    if not shared
+    then entry
+    else (
+      assert (not (Toplevel_binding.is_mut toplevel));
+      Hashtbl.find_or_add t.entries toplevel.ident ~default:(fun () ->
+        { entry with
+          mode = Mode_rules.Binding.snapshot modes entry.mode
+        ; held = Option.map entry.held ~f:(Mode_rules.Binding.snapshot modes)
+        }))
+;;
+
+let reported t = t.reported
+let restore_reported t reported = t.reported <- reported

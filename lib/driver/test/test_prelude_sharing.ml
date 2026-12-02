@@ -121,7 +121,6 @@ let%expect_test "shared prelude units give what unshared ones do" =
     print_s
       [%message
         path
-          ~bytes:(String.length expected : int)
           ~forward:(same forward : bool)
           ~backward:(same backward : bool)
           ~interleaved:(same interleaved : bool)]);
@@ -129,32 +128,20 @@ let%expect_test "shared prelude units give what unshared ones do" =
     print_endline (everything ~typed:false program));
   [%expect
     {|
-    (arrays.stag (bytes 1652748) (forward true) (backward true)
-     (interleaved true))
-    (basics.stag (bytes 137995) (forward true) (backward true)
-     (interleaved true))
-    (code_run.stag (bytes 149908) (forward true) (backward true)
-     (interleaved true))
-    (core_basics.stag (bytes 1593990) (forward true) (backward true)
-     (interleaved true))
-    (core_list.stag (bytes 1692046) (forward true) (backward true)
-     (interleaved true))
-    (core_map.stag (bytes 1847430) (forward true) (backward true)
-     (interleaved true))
-    (core_sexp.stag (bytes 1755169) (forward true) (backward true)
-     (interleaved true))
-    (core_shadowing.stag (bytes 1546576) (forward true) (backward true)
-     (interleaved true))
-    (evaluation.stag (bytes 157611) (forward true) (backward true)
-     (interleaved true))
-    (mode_error.stag (bytes 2499) (forward true) (backward true)
-     (interleaved true))
-    (type_error.stag (bytes 463) (forward true) (backward true)
-     (interleaved true))
-    (sexp_use.stag (bytes 1542627) (forward true) (backward true)
-     (interleaved true))
-    (code.stag (bytes 443474) (forward true) (backward true) (interleaved true))
-    (unbound.stag (bytes 182) (forward true) (backward true) (interleaved true))
+    (arrays.stag (forward true) (backward true) (interleaved true))
+    (basics.stag (forward true) (backward true) (interleaved true))
+    (code_run.stag (forward true) (backward true) (interleaved true))
+    (core_basics.stag (forward true) (backward true) (interleaved true))
+    (core_list.stag (forward true) (backward true) (interleaved true))
+    (core_map.stag (forward true) (backward true) (interleaved true))
+    (core_sexp.stag (forward true) (backward true) (interleaved true))
+    (core_shadowing.stag (forward true) (backward true) (interleaved true))
+    (evaluation.stag (forward true) (backward true) (interleaved true))
+    (mode_error.stag (forward true) (backward true) (interleaved true))
+    (type_error.stag (forward true) (backward true) (interleaved true))
+    (sexp_use.stag (forward true) (backward true) (interleaved true))
+    (code.stag (forward true) (backward true) (interleaved true))
+    (unbound.stag (forward true) (backward true) (interleaved true))
     ((Typecheck
       ((Mode_error
         ("Mode mismatch" (var m6) (axis locality) (lower Local) (upper Regional)

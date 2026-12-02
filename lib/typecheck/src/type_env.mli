@@ -263,3 +263,22 @@ val slice : t -> own:(string -> bool) -> Slice.t
 
 (** Declares what [slice] has, as checked in the [t] it is of. *)
 val add_slice : t -> Slice.t -> unit
+
+(** Called with each name found by a lookup of a declaration, constructor, field
+    or exception. *)
+val set_found : t -> (string -> unit) -> unit
+
+module Attribute : sig
+  (** [within name f] runs [f], checking the declaration of type [name]. *)
+  type t = { within : 'a. string -> (unit -> 'a) -> 'a }
+end
+
+(** Runs the checking of each type declaration under it. *)
+val set_attribute : t -> Attribute.t -> unit
+
+(** The type declaring [name], a type, constructor or field, or [name]. *)
+val owner_decl : t -> string -> string
+
+(** Fills what checking [slice]'s declarations leaves to compute on demand, so
+    that nothing using them later changes them. *)
+val freeze : t -> Slice.t -> unit

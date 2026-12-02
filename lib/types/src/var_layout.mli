@@ -83,3 +83,6 @@ val decide
   -> rank:Type.Rank.t
   -> finality:Finality.t
   -> Mode.Error.t list
+
+(** The id of the next layout made, without taking it. *)
+val peek_id : t -> int

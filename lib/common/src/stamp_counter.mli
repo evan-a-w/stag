@@ -7,3 +7,6 @@ type t
 val create : ?first:int -> unit -> t
 
 val next : t -> int
+
+(** The next [next] gives, without taking it. *)
+val peek : t -> int

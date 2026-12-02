@@ -95,6 +95,10 @@ end
    variables of its [Type.frontier]: then that and which of their layouts it
    depends on are the same until the frontier is, or a variable of it is
    generalized, or made unbound again. *)
+module Attribute = struct
+  type t = { within : 'a. string -> (unit -> 'a) -> 'a }
+end
+
 module Link_layout = struct
   type t =
     { target : Type.ty
@@ -161,6 +165,8 @@ type t =
   ; link_layouts : Link_layout.t Int.Table.t
   (** Of [Link]s of type variables, by id. *)
   ; mutable import : string -> bool
+  ; mutable found : (string -> unit) option
+  ; mutable attribute : Attribute.t
   (** Adds what declares the name, if it is of a unit of the prelude not added
       yet: whether it added anything. *)
   }
@@ -190,6 +196,8 @@ let create_tables
   ; layouts = Set_once.create ()
   ; link_layouts = Int.Table.create ()
   ; import = (fun _ -> false)
+  ; found = None
+  ; attribute = { within = (fun _ f -> f ()) }
   }
 ;;
 
@@ -307,9 +315,27 @@ let evaluate_splice t module_ (expr : Expr.t) ~loc =
 let set_import t import = t.import <- import
 
 let find t table name =
-  match Hashtbl.find table name with
-  | Some _ as found -> found
-  | None -> if t.import name then Hashtbl.find table name else None
+  let found =
+    match Hashtbl.find table name with
+    | Some _ as found -> found
+    | None -> if t.import name then Hashtbl.find table name else None
+  in
+  (match t.found, found with
+   | Some on_found, Some _ -> on_found name
+   | _ -> ());
+  found
+;;
+
+let set_found t on_found = t.found <- Some on_found
+let set_attribute t attribute = t.attribute <- attribute
+
+let owner_decl t name =
+  if Hashtbl.mem t.types name
+  then name
+  else (
+    match Hashtbl.find t.constructor_types name with
+    | Some type_name -> type_name
+    | None -> Hashtbl.find t.field_types name |> Option.value ~default:name)
 ;;
 
 let find_exn t table name =
@@ -2076,6 +2102,8 @@ let rec check t name =
   | Some checked -> Ok checked
   | None when decl.failed -> Error Typecheck_error.already_reported
   | None ->
+    t.attribute.within name
+    @@ fun () ->
     Undo.permanent
     @@ fun () ->
     let was_checking = decl.checking in
@@ -2601,4 +2629,12 @@ let add_slice t (slice : Slice.t) =
   add t.field_types slice.field_types;
   add t.declared_types slice.declared_types;
   add t.declared_members slice.declared_members
+;;
+
+let freeze t (slice : Slice.t) =
+  List.iter slice.types ~f:(fun (name, decl) ->
+    if Option.is_some decl.checked
+    then (
+      ignore (value_parameters t decl : _ Result.t);
+      ignore (variances t name : Variance.t list option)))
 ;;

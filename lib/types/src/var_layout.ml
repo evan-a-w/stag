@@ -197,3 +197,5 @@ let decide ?(except = fun _ -> false) (frame : Frame.t) ~rank ~finality =
      |> List.rev;
   errors
 ;;
+
+let peek_id t = Mode.Id_source.peek t.ids

@@ -72,7 +72,14 @@ module Ident = struct
   (* Stamps are rarely shared, and hashing names is costly. *)
   let hash_fold_t state t = Int.hash_fold_t state t.stamp
   let hash t = Int.hash t.stamp
-  let sexp_of_t t = Sexp.Atom [%string "%{t.name}/%{t.stamp#Int}"]
+
+  (* The prelude's toplevels are unique by name, and their stamps depend on how
+     the prelude is split into units. *)
+  let sexp_of_t t =
+    if Option.is_some (Stag_types.Prelude_path.relative t.name)
+    then Sexp.Atom t.name
+    else Sexp.Atom [%string "%{t.name}/%{t.stamp#Int}"]
+  ;;
 
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain

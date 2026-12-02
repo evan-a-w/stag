@@ -17,7 +17,7 @@ module Ident : sig
     ; stamp : int
     }
 
-  (** As [name/stamp]. *)
+  (** As [name/stamp], or [name] for the prelude's toplevels. *)
   val sexp_of_t : t -> Sexp.t
 
   include Comparable.S_plain with type t := t
