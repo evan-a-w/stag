@@ -553,9 +553,8 @@ module Vars = struct
       Var (Annotation_vars.fresh_mode vars)
     | Annotation _ when curried_result ->
       let may_be_local =
-        match res with
-        | Fixed { locality; _ } | Var_at { locality; _ } ->
-          Mode.Locality.equal locality Local
+        match Arrow_modes.Side.on_axis res Locality with
+        | Point (locality, _) -> Mode.Locality.equal locality Local
         | Var var -> Mode.Locality.equal (Mode.Var.upper var).locality Local
       in
       if may_be_local

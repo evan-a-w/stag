@@ -3772,8 +3772,13 @@ let matches_type_decl
     Queue.enqueue pairs (a, b);
     true
   in
-  (* The impl's mode parameters renamed to the sig's, atoms in any order. *)
-  let same_modality (m : Syntax.Mode_expr.t) (n : Syntax.Mode_expr.t) =
+  (* The impl's mode parameters renamed to the sig's; atoms by the modality they
+     make, an unwritten one being [Id]. A declaration's modality is neither
+     [Var_at] nor [Meet_vars]. *)
+  let same_modality
+    (m : Syntax.Mode_expr.t option)
+    (n : Syntax.Mode_expr.t option)
+    =
     let renamed var =
       (match List.zip decl.params defined.params with
        | Ok pairs -> pairs
@@ -3784,25 +3789,40 @@ let matches_type_decl
         | _ -> None)
       |> Option.value ~default:var
     in
-    let atoms = List.sort ~compare:Syntax.Mode_expr.Atom.compare in
-    match m.txt, n.txt with
-    | Var a, Var b -> String.equal a (renamed b)
-    | Atoms a, Atoms b ->
-      List.equal Syntax.Mode_expr.Atom.equal (atoms a) (atoms b)
-    | Var_at (a, v), Var_at (b, w) ->
-      Syntax.Mode_expr.Atom.equal a b && String.equal v (renamed w)
-    | Meet_vars (a1, a2), Meet_vars (b1, b2) ->
-      let sorted a b = List.sort ~compare:String.compare [ a; b ] in
-      [%equal: string list] (sorted a1 a2) (sorted (renamed b1) (renamed b2))
-    | (Var _ | Atoms _ | Var_at _ | Meet_vars _), _ -> false
+    let of_atoms : Syntax.Mode_expr.t option -> Member_modality.t option
+      = function
+      | None -> Some Id
+      | Some { txt = Atoms atoms; loc } ->
+        Mode_atoms.declared ~default:Mode.Const.max atoms ~loc
+        |> Result.ok
+        |> Option.map ~f:Member_modality.of_atoms
+      | Some { txt = Var _ | Var_at _ | Meet_vars _; _ } -> None
+    in
+    match m, n with
+    | Some { txt = Var a; _ }, Some { txt = Var b; _ } ->
+      String.equal a (renamed b)
+    | _ ->
+      (match of_atoms m, of_atoms n with
+       | Some m, Some n -> Member_modality.equal m n
+       | _ -> false)
   in
   let rec member (a : Syntax.Type_expr.t) (b : Syntax.Type_expr.t) =
+    let modality (ty : Syntax.Type_expr.t) =
+      match ty.txt with
+      | Modality (inner, mode) -> Some (inner, mode)
+      | _ -> None
+    in
     match a.txt, b.txt with
     | Mut a, Mut b | Immut a, Immut b -> member a b
-    | Modality (a, m), Modality (b, n) -> same_modality m n && member a b
-    | (Mut _ | Immut _ | Modality _), _ | _, (Mut _ | Immut _ | Modality _) ->
-      false
-    | _ -> pair a b
+    | (Mut _ | Immut _), _ | _, (Mut _ | Immut _) -> false
+    | _ ->
+      (match modality a, modality b with
+       | None, None -> pair a b
+       | m, n ->
+         same_modality (Option.map m ~f:snd) (Option.map n ~f:snd)
+         && member
+              (Option.value_map m ~f:fst ~default:a)
+              (Option.value_map n ~f:fst ~default:b))
   in
   let same_names (a : Syntax.Name.t) (b : Syntax.Name.t) =
     String.equal a.txt b.txt
@@ -4136,6 +4156,47 @@ let match_value
               (Signature_value_mismatch { name; got; expected; defined_at }))))
 ;;
 
+(* [mty] with each [val]'s modality of atoms written out in full, defaults
+   included, in order, so that equivalent spellings print the same. *)
+let rec modalities_spelled_out (mty : Syntax.Module_type.t) =
+  match mty.txt with
+  | Path _ | With _ -> mty
+  | Sig items ->
+    let item (item : Syntax.Module_type.Item.t) =
+      match item.txt with
+      | Val { name; mut_; ty } ->
+        (match ty.txt with
+         | Modality (_, { txt = Var _ | Var_at _ | Meet_vars _; _ }) -> item
+         | _ ->
+           let sig_val = Sig_val.create ~mut_ ty in
+           let mode =
+             match sig_val.mode.txt with
+             | Atoms atoms ->
+               { sig_val.mode with
+                 txt =
+                   Syntax.Mode_expr.Atoms
+                     (List.sort atoms ~compare:Syntax.Mode_expr.Atom.compare)
+               }
+             | Var _ | Var_at _ | Meet_vars _ -> sig_val.mode
+           in
+           { item with
+             txt =
+               Val
+                 { name
+                 ; mut_
+                 ; ty = { ty with txt = Modality (sig_val.ty, mode) }
+                 }
+           })
+      | Module (name, mty) ->
+        { item with txt = Module (name, modalities_spelled_out mty) }
+      | Module_type (name, mty) ->
+        { item with txt = Module_type (name, modalities_spelled_out mty) }
+      | Include mty -> { item with txt = Include (modalities_spelled_out mty) }
+      | Type _ | Exception _ | Module_alias _ -> item
+    in
+    { mty with txt = Sig (List.map items ~f:item) }
+;;
+
 (* What a module defines, as seen from where a signature is matched against it:
    its declarations, or the items of the seal it is seen through. Each is found
    with the module its types are elaborated in, and its location. *)
@@ -4409,7 +4470,9 @@ let rec match_items
        | Some (_, defined, defined_at) ->
          let print (mty : Syntax.Module_type.t) =
            Stag_syntax.Printer.toplevel
-             { item with txt = Module_type (mty_name, mty) }
+             { item with
+               txt = Module_type (mty_name, modalities_spelled_out mty)
+             }
          in
          if not (String.equal (print mty) (print defined))
          then

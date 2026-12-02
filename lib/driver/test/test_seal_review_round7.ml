@@ -180,3 +180,46 @@ let write (u : unit) = R.ro.* <- 2
   [%expect
     {| This is read_only, because the signature gives R.ro mode read_only (at t.stag:3:36-45), then R.ro is used (at t.stag:6:23-27), then it is read from a pointer's cell, which may hold it (at t.stag:6:23-29), then it is dereferenced (at t.stag:6:23-29), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:23-29) |}]
 ;;
+
+let%expect_test "modalities are compared by what they mean" =
+  (* A field's [@@ read_only] is its default; [@@ writable] isn't, as reading
+     the field of a [read_only] record gives a [writable] value. *)
+  show
+    {|
+module A : sig
+  type r = { a : ptr[int] @@ read_only; b : int @@ gc global }
+  val x : int @@ writable
+end = struct
+  type r = { a : ptr[int]; b : int @@ global gc }
+  let x = 1
+end
+module type S0 = sig val x : int @@ writable nonportable end
+module type T = sig val x : int end
+module B : sig module type S = T end = struct module type S = S0 end
+|};
+  [%expect
+    {|
+    module A : sig
+      type r = { a : ptr[int]; b : int @@ gc global }
+      val x : int
+    end
+    module type S0 = sig
+      val x : int @@ writable nonportable
+    end
+    module type T = sig
+      val x : int
+    end
+    module B : sig
+      module type S = sig
+        val x : int
+      end
+    end
+    |}];
+  show
+    {|
+module A : sig type s = { c : ptr[int] @@ writable } end = struct
+  type s = { c : ptr[int] }
+end
+|};
+  [%expect {| The type s does not match its declaration in the signature |}]
+;;
