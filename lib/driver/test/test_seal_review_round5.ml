@@ -37,7 +37,7 @@ end = struct
 end
 |};
   [%expect
-    {| The exception M.J.E takes other arguments than M.I.E, the same exception, as seen from the root: one would make values of the other's types. To share the types, declare `module J = I` in the signature |}];
+    {| The exception M.J.E takes other arguments than M.I.E, the same exception, as seen from the root: one would make values of the other's types. To share the types, define `module J = I` |}];
   (* One sealed, one implied. *)
   show
     {|

@@ -2676,6 +2676,13 @@ let view_exceptions t name =
 
 let is_view t name = is_view (Hashtbl.find_exn t.module_.modules name)
 
+let is_described_view t name =
+  let module_ = Hashtbl.find_exn t.module_.modules name in
+  Option.is_some module_.alias
+  && Option.is_none module_.seal
+  && Option.is_some (implied_items module_)
+;;
+
 let rec scopes_out t =
   t
   ::

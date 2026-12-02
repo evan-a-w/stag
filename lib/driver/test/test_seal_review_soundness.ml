@@ -492,8 +492,9 @@ end
 |};
   [%expect
     {|
-    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "the root")) @
-     t.stag:4:40-41)
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "the root")
+      (described true))
+     @ t.stag:4:40-41)
     |}];
   check
     {|
@@ -512,8 +513,30 @@ end
 |};
   [%expect
     {|
-    ((Exception_views_differ (name W.R.F) (other W.P.F) (viewpoint "the root")) @
-     t.stag:12:34-35)
+    module M : sig
+      module I : sig
+        type a = int
+        exception E of a
+      end
+      module J : sig
+        type a = int
+        exception E of a
+      end
+    end
+    module W : sig
+      module P : sig
+        type t = int
+        exception F of t
+      end
+      module Q : sig
+        type t = int
+        exception F of t
+      end
+      module R : sig
+        type t
+        exception F of t
+      end
+    end
     |}]
 ;;
 
@@ -533,7 +556,7 @@ end
 |};
   [%expect {|
     ((Exception_views_differ (name Outer.M.J.E) (other Outer.M.I.E)
-      (viewpoint Outer))
+      (viewpoint Outer) (described true))
      @ t.stag:5:42-43)
     |}]
 ;;

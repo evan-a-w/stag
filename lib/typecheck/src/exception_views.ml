@@ -3,7 +3,8 @@ open! Import
 module Route = struct
   type t =
     { module_ : Module_scope.t
-    ; owner : Module_scope.t option (** [None] for the module's own path. *)
+    ; owner : Module_scope.t option (** [None] for the module itself. *)
+    ; described : bool
     ; exceptions : Syntax.Name.t list (** As its signature declares them. *)
     }
 
@@ -108,24 +109,27 @@ let equivalent (program : Program_env.t) ~viewpoint =
   ty
 ;;
 
-let check_exception (program : Program_env.t) (routes : Route.t list) exn =
+let check_exception
+  (program : Program_env.t)
+  ~target
+  (routes : Route.t list)
+  exn
+  =
   let loc (route : Route.t) =
     List.find route.exceptions ~f:(fun (name : Syntax.Name.t) ->
       String.equal name.txt exn.Located.txt)
     |> Option.value_map ~default:exn.loc ~f:(fun (name : Syntax.Name.t) ->
       name.loc)
   in
-  let args viewpoint (route : Route.t) =
+  let find viewpoint module_ =
     let path =
-      Syntax.Path.of_list_exn (Module_scope.path route.module_ @ [ exn.txt ])
+      Syntax.Path.of_list_exn (Module_scope.path module_ @ [ exn.txt ])
     in
     Type_env.find_constructor
       program.type_env
       viewpoint
       { txt = Root path; loc = exn.loc }
     |> Result.ok
-    |> Option.map ~f:(fun (constructor : Type_env.Constructor.t) ->
-      constructor.args)
   in
   let viewpoints =
     List.concat_map routes ~f:(fun (route : Route.t) ->
@@ -135,9 +139,23 @@ let check_exception (program : Program_env.t) (routes : Route.t list) exn =
   in
   With_return.with_return (fun { return } ->
     List.iter viewpoints ~f:(fun viewpoint ->
+      (* Who sees the module itself through no seal converts through it anyway.
+         Seen through a seal, it is as a view of the root's. *)
+      let transparent =
+        match find viewpoint target.Route.module_ with
+        | Some (constructor : Type_env.Constructor.t) ->
+          List.is_empty (Module_scope.crossed_seals viewpoint constructor.name)
+        | None -> false
+      in
       let seen =
-        List.filter_map routes ~f:(fun route ->
-          Option.map (args viewpoint route) ~f:(fun args -> route, args))
+        if transparent
+        then []
+        else
+          List.filter_map routes ~f:(fun (route : Route.t) ->
+            Option.map
+              (find viewpoint route.module_)
+              ~f:(fun (constructor : Type_env.Constructor.t) ->
+                route, constructor.args))
       in
       let equivalent = equivalent program ~viewpoint in
       List.iteri seen ~f:(fun index (route, args) ->
@@ -157,6 +175,7 @@ let check_exception (program : Program_env.t) (routes : Route.t list) exn =
                         (match Module_scope.path viewpoint with
                          | [] -> "the root"
                          | path -> String.concat ~sep:"." path)
+                    ; described = route.described
                     }));
             return ())))))
 ;;
@@ -173,6 +192,7 @@ let check program aliases =
             , target
             , { Route.module_ = Module_scope.enter owner name
               ; owner = Some owner
+              ; described = Module_scope.is_described_view owner name
               ; exceptions = Module_scope.view_exceptions owner name
               } )
         | Error (_ : Typecheck_error.t) -> None)
@@ -185,11 +205,15 @@ let check program aliases =
       List.filter_map views ~f:(fun (path', _, view) ->
         Option.some_if ([%equal: string list] path path') view)
     in
-    let routes =
-      { Route.module_ = target; owner = None; exceptions = [] } :: views
+    let target =
+      { Route.module_ = target
+      ; owner = None
+      ; described = false
+      ; exceptions = []
+      }
     in
     List.concat_map views ~f:(fun (view : Route.t) -> view.exceptions)
     |> List.stable_dedup ~compare:(fun (a : Syntax.Name.t) b ->
       String.compare a.txt b.txt)
-    |> List.iter ~f:(check_exception program routes))
+    |> List.iter ~f:(check_exception program ~target (target :: views)))
 ;;

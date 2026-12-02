@@ -112,6 +112,8 @@ module Kind : sig
         { name : string
         ; other : string
         ; viewpoint : string
+        ; described : bool
+        (** [name]'s module is an alias a signature describes. *)
         }
     | Signature_module_type_mismatch of
         { name : string

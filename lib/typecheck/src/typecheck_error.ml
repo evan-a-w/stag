@@ -98,6 +98,7 @@ module Kind = struct
         { name : string
         ; other : string
         ; viewpoint : string
+        ; described : bool
         }
     | Signature_module_type_mismatch of
         { name : string
@@ -647,7 +648,7 @@ let rec kind_message (kind : Kind.t) ~show_type =
     sprintf
       "The exception %s does not match its declaration in the signature"
       name
-  | Exception_views_differ { name; other; viewpoint } ->
+  | Exception_views_differ { name; other; viewpoint; described } ->
     let module_ path = List.drop_last_exn (String.split path ~on:'.') in
     let rec relative a b =
       match a, b with
@@ -659,12 +660,14 @@ let rec kind_message (kind : Kind.t) ~show_type =
     sprintf
       "The exception %s takes other arguments than %s, the same exception, as \
        seen from %s: one would make values of the other's types. To share the \
-       types, declare `module %s = %s` in the signature"
+       types, %s `module %s = %s`%s"
       name
       other
       viewpoint
+      (if described then "declare" else "define")
       (String.concat ~sep:"." alias)
       (String.concat ~sep:"." target)
+      (if described then " in the signature" else "")
   | Signature_module_type_mismatch { name; defined_at = _ } ->
     sprintf
       "The module type %s does not match its declaration in the signature"

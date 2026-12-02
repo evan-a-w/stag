@@ -49,26 +49,43 @@ let forged (y : int) = raise (N.E y)
       (Type_mismatch (TCon N.t ()) (TCon int ()) (Base_types_not_equal N.t int)))
      @ t.stag:20:34-35)
     |}];
-  (* Matching [N.E] catches [M.E]: one exception, seen through [N]'s seal. *)
+  (* Matching [N.E] catches [M.E]: one exception, seen through [N]'s seal. [M]
+     is seen through no seal, so converting through it reveals nothing. *)
   File_check.check
     ~run:true
     (source
-     ^ {|
+     ^ {xx|
 let%expect_test "caught" =
   print_endline (match raise_n () with
     | () -> "returned"
     | exception M.E n -> Int.to_string n);
   print_endline (match raise_n () with
     | () -> "returned"
-    | exception N.E _ -> "N.E")
-|}
+    | exception N.E _ -> "N.E");
+  [%expect {|
+    1
+    N.E
+    |}]
+|xx}
     );
   [%expect
     {xxx|
-    File "a.stag", line 10, characters 12-13:
-    10 |   exception E of t
-                     ^
-    Error: The exception A.N.E takes other arguments than A.M.E, the same exception, as seen from the root: one would make values of the other's types. To share the types, declare `module N = M` in the signature
+    module A : sig
+      module M : sig
+        type t = int
+        val x : int
+        exception E of t
+      end
+      module N : sig
+        type t
+        val x : t
+        exception E of t
+      end
+      val raise_n : unit -> 'a
+      val caught : exn -> option[N.t]
+      val same : exn -> option[M.t]
+    end
+    --- output ---
     |xxx}]
 ;;
 

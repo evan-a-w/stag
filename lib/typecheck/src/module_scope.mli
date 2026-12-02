@@ -254,6 +254,9 @@ val underlying : t -> string -> (t, Typecheck_error.t) Result.t
     with its own types: a sealed alias, or an alias a signature describes. *)
 val is_view : t -> string -> bool
 
+(** Whether it is a view as an alias a signature describes, not a sealed alias. *)
+val is_described_view : t -> string -> bool
+
 (** The exceptions the signature of the member module [name] of [t]'s module
     declares, if it is a view. *)
 val view_exceptions : t -> string -> Syntax.Name.t list
