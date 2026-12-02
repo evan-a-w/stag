@@ -189,9 +189,7 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
   let reflect name =
     let reflected =
       let%bind.Result decl =
-        if Module_scope.abstract_in_seal viewpoint name
-        then Ok None
-        else Type_env.reflect program.type_env name
+        Type_env.reflect program.type_env name ~viewpoint
       in
       let decl_type_name = Prelude_path.canonical "Stag.Type.Decl.t" in
       let%map.Result decl_type =

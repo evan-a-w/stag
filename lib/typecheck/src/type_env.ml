@@ -2472,9 +2472,21 @@ let view_field t module_ (field : Field.t) ~loc =
   Option.value viewed ~default:field
 ;;
 
-let reflect t name =
-  let%map.Result (_ : Signature.Type_decl.t) = check t name in
-  (Hashtbl.find_exn t.types name).reflected
+let reflect t name ~viewpoint =
+  if Module_scope.abstract_in_seal viewpoint name
+  then Ok None
+  else (
+    let%bind.Result (_ : Signature.Type_decl.t) = check t name in
+    let decl = Hashtbl.find_exn t.types name in
+    let seen = seen_decl decl ~viewpoint in
+    if phys_equal seen decl
+    then Ok decl.reflected
+    else
+      Undo.permanent (fun () ->
+        viewed t ~viewpoint (fun () ->
+          let%map.Result _, reflected = prepare_kind t seen in
+          Option.map reflected ~f:(fun kind ->
+            { Reflected_decl.params = seen.decl.params; kind }))))
 ;;
 
 let modality (modality : Member_modality.t) ~(of_ : Type.ty) : Modality.t =

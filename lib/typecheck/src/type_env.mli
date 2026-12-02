@@ -228,12 +228,13 @@ val set_definition
   -> loc:Loc.t
   -> unit
 
-(** The declaration of the type of canonical name [name], checking it, its types
-    [Resolved] where it is declared. [None] if it is abstract, as are the
-    builtin types. *)
+(** The declaration of the type of canonical name [name] as [viewpoint] sees it,
+    checking it, its types [Resolved] where it is declared. [None] if it is
+    abstract there, as are the builtin types. *)
 val reflect
   :  t
   -> string
+  -> viewpoint:Module_scope.t
   -> (Reflected_decl.t option, Typecheck_error.t) Result.t
 
 (** Of the field of canonical name [name], in a record of type [record]. *)

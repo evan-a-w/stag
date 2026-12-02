@@ -90,3 +90,74 @@ let g _ = M.f <- (fun (x : int) -> x)
     val g : 'a @ _ -> unit @ _
     |}]
 ;;
+
+let%expect_test "reflection shows a sealed manifest type as its signature does" =
+  Source_helpers.run
+    ~eval:false
+    {|[@@@warning "-non-exhaustive"]
+let head ty =
+  match Stag.Type.expr ty with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) -> r
+let name (e : Stag.Type_expr.t) =
+  match e with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) -> Stag.Type_ref.name r
+  | _ -> "other"
+let kind (d : Stag.Type.Decl.t) = d.kind
+let show ty =
+  match Stag.Type.decl (head ty) with
+  | None -> "abstract"
+  | Some d ->
+    (match kind d with
+     | Stag.Type.Kind.Alias e -> name e
+     | _ -> "declared")
+module O : sig
+  module P : sig type q end
+  type pq = P.q
+  type r = { f : P.q }
+  val inside : string
+end = struct
+  module P = struct type q = list[string] end
+  type pq = list[string]
+  type r = { f : list[string] }
+  let inside = .~(Stag.Expr.string (show (type pq)))
+end
+let pq = .~(Stag.Expr.string (show (type O.pq)))
+let q = .~(Stag.Expr.string (show (type O.P.q)))
+let field =
+  .~(match Stag.Type.decl (head (type O.r)) with
+     | Some { kind = Stag.Type.Kind.Record [(_, e)]; _ } ->
+       Stag.Expr.string (name e)
+     | _ -> Stag.Expr.string "none")
+let shown = (O.inside, pq, q, field)
+include .~(let _ = shown in Nil)
+|};
+  [%expect
+    {|
+    val head : Stag.Type.t['a] -> Stag.Type_ref.t
+    val name : Stag.Type_expr.t -> string
+    val kind : Stag.Type.Decl.t -> Stag.Type.Kind.t
+    val show : Stag.Type.t['a] -> string
+    module O : sig
+      module P : sig
+        type q
+      end
+      type pq = P.q
+      type r = { f : P.q }
+      val inside : string
+    end
+    val pq : string
+    val q : string
+    val field : string
+    val shown : string * string * string * string
+    -- evaluated at compile time
+    (head <fun>)
+    (name <fun>)
+    (kind <fun>)
+    (show <fun>)
+    (O.inside (String list))
+    (pq (String q))
+    (q (String abstract))
+    (field (String q))
+    (shown (Tuple (String list) (String q) (String abstract) (String q)))
+    |}]
+;;
