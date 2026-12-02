@@ -500,11 +500,25 @@ let pair (x : int) = (Box.make x, Ptr.make x)
   in
   let program_allocations = checked.program.allocations in
   let scc_records = Recording.sccs state in
-  let flattened = List.concat_map scc_records ~f:snd in
-  assert (
-    [%equal: Sexp.t]
-      [%sexp (flattened : Typed.Allocation.t list)]
-      [%sexp (program_allocations : Typed.Allocation.t list)]);
+  let program_idents =
+    List.concat_map checked.program.sccs ~f:(fun scc ->
+      List.map scc.members ~f:(fun member -> member.ident.name))
+    |> String.Set.of_list
+  in
+  (* The interpreter is given the components of the prelude's units it uses
+     whole and first, the program only those of the toplevels it uses, as it
+     uses them. *)
+  let flattened =
+    List.filter scc_records ~f:(fun (members, _) ->
+      List.exists members ~f:(Set.mem program_idents))
+    |> List.concat_map ~f:snd
+  in
+  let sorted allocations =
+    List.map allocations ~f:(fun allocation ->
+      [%sexp (allocation : Typed.Allocation.t)])
+    |> List.sort ~compare:Sexp.compare
+  in
+  assert ([%equal: Sexp.t list] (sorted flattened) (sorted program_allocations));
   List.iter scc_records ~f:(fun (members, allocations) ->
     let kinds =
       List.map allocations ~f:(fun (a : Typed.Allocation.t) ->

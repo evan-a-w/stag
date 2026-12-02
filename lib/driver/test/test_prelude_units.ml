@@ -1,0 +1,184 @@
+open! Import
+module Prelude_units = Stag_typecheck.Prelude_units
+
+(* A prelude whose [Core] has, besides the embedded modules, modules that can't
+   be shared or that report errors. *)
+let prelude ?(extra = []) () =
+  let core =
+    Prelude.Sources.embedded.core
+    @ List.map extra ~f:(fun (name, contents) ->
+      { Source_file.path = sprintf "<core>/%s.stag" name; contents })
+  in
+  match Prelude.parse { Prelude.Sources.embedded with core } with
+  | Ok toplevels -> toplevels
+  | Error error -> raise_s [%sexp (error : Source_file.Error.t)]
+;;
+
+let extra =
+  [ "weak", {|
+let r = Ptr.make []
+let n = 1
+|}
+  ; "mut", {|
+let mut count = 0
+let get u = count
+|}
+  ; ( "bad"
+    , {|
+type bad = Foo of nonexistent
+let succ x = Int.add x 1
+let use_bad = Foo 1
+|}
+    )
+  ; ( "spliced"
+    , {|
+let three = .~(.< Int.add 1 2 >.)
+let six = .~(let n = Core.Weak.n in .< Int.mul 6 n >.)
+|}
+    )
+  ]
+;;
+
+let custom = lazy (prelude ~extra ())
+
+let check_once ~const_toplevels ~prelude source =
+  let output = Buffer.create 64 in
+  let print_string = Buffer.add_string output in
+  let print_endline s = print_string (s ^ "\n") in
+  let stamps = Stamp_counter.create () in
+  let interpreter = Interpreter.create Treewalk.interpreter ~stamps in
+  let typecheck =
+    Typecheck.create ~stamps ~interpreter ~const_toplevels ~prelude ()
+  in
+  (match
+     Typecheck.typecheck
+       typecheck
+       ~program:
+         (Parser.program ~file:"a.stag" source
+          |> Result.map_error ~f:(fun e ->
+            Error.create_s [%sexp (e : Parser.Error.t)])
+          |> Or_error.ok_exn)
+   with
+   | Ok checked -> print_string (Signature.to_string_hum checked.signature)
+   | Error { errors; partial = _ } ->
+     List.iter errors ~f:(fun error ->
+       print_endline (Typecheck_error.message error)));
+  Buffer.contents output
+;;
+
+(* Prints what checking [source] gives, and also what it gives with the prelude
+   checked with the program if that differs. *)
+let check ?(const_toplevels = false) ?(prelude = force custom) source =
+  let units = check_once ~const_toplevels ~prelude source in
+  Typecheck.Private.set_single_env true;
+  let single =
+    Exn.protect
+      ~f:(fun () -> check_once ~const_toplevels ~prelude source)
+      ~finally:(fun () -> Typecheck.Private.set_single_env false)
+  in
+  print_string units;
+  if not (String.equal units single)
+  then print_s [%message "With the prelude checked with the program" single]
+;;
+
+let%expect_test "a weak toplevel of the prelude is fixed by each check alone" =
+  check {| let x : ptr[list[int]] = Core.Weak.r |};
+  check {| let y : ptr[list[string]] = Core.Weak.r |};
+  check {| let z = Core.Weak.r |};
+  [%expect
+    {|
+    val x : ptr[list[int]]
+    val y : ptr[list[string]]
+    val z : ptr[list['_a]]
+    |}]
+;;
+
+let%expect_test "a mutable toplevel of the prelude" =
+  check {| let x = Core.Mut.get 0  let set u = Core.Mut.count <- u |};
+  check {| let y = Core.Mut.count |};
+  [%expect {|
+    val x : int
+    val set : int -> unit
+    val y : int
+    |}]
+;;
+
+let%expect_test "a unit's errors are reported where what has them is used" =
+  check {| let x = Core.Bad.succ 1 |};
+  check {| let y = Core.Bad.use_bad |};
+  check {| let z = Core.Bad.Foo 1 |};
+  check {| let w = Core.Bad.succ 1 |};
+  [%expect
+    {|
+    val x : int
+    Unbound type nonexistent
+    Unbound type nonexistent
+    val w : int
+    |}]
+;;
+
+let%expect_test "splices in the prelude" =
+  check {| let x = Int.add Core.Spliced.three Core.Spliced.six |};
+  check {| let y = Core.Spliced.six |};
+  [%expect {|
+    val x : int
+    val y : int
+    |}]
+;;
+
+let%expect_test "const toplevels" =
+  check ~const_toplevels:true {| let x = Core.List.length [ 1 ] |};
+  check {| let x = Core.List.length [ 1 ] |};
+  check ~const_toplevels:true {| let y = Core.Weak.n |};
+  [%expect
+    {|
+    This is portable, because it applies a function (at a.stag:1:9-31), but must be at most const, because x is a toplevel (at a.stag:1:9-31)
+    val x : int
+    val y : int
+    |}]
+;;
+
+let%expect_test "errors of units first added in an isolated check" =
+  check
+    {|
+let x = .~(let n = Stag.Code.run .< Core.Bad.use_bad >. in .< 1 >.)
+let y = Core.Bad.use_bad
+|};
+  [%expect {| Unbound type nonexistent |}]
+;;
+
+let raises f =
+  match f () with
+  | (_ : string) -> print_endline "did not raise"
+  | exception exn -> print_s [%sexp (exn : exn)]
+;;
+
+let%expect_test "ids beyond a unit's or a program's block" =
+  let with_block block f =
+    Prelude_units.Private.set_id_block (Some block);
+    Prelude_units.clear_shared ();
+    Exn.protect ~f ~finally:(fun () ->
+      Prelude_units.Private.set_id_block None;
+      Prelude_units.clear_shared ())
+  in
+  with_block 1_000 (fun () ->
+    raises (fun () ->
+      check_once
+        ~const_toplevels:false
+        ~prelude:(force custom)
+        {| let x = Core.Sexp.to_string (Core.Sexp.Atom "a") |}));
+  with_block 100_000 (fun () ->
+    raises (fun () ->
+      check_once
+        ~const_toplevels:false
+        ~prelude:(force custom)
+        (String.concat
+           (List.init 6_000 ~f:(fun i ->
+              sprintf "let f%d x = Core.List.map (fun y -> (x, y)) [ x ]\n" i)))));
+  [%expect
+    {|
+    ("The prelude unit prelude takes more mode variables than it can be given"
+     (limit 2000))
+    ("The program takes more type variables than it can be given" (limit 100000))
+    |}]
+;;

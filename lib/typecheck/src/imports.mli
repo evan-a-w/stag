@@ -46,6 +46,7 @@ val add
   -> members:string list
   -> shared:bool
   -> toplevels:Typed.Ident.t list
+  -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> uses:(Attribution.t * Attribution.t list) list
   -> errors:(Typecheck_error.t * Attribution.t option) list
   -> Typecheck_error.t list
@@ -59,7 +60,12 @@ val report_used
   :  t
   -> Attribution.t
   -> report:(Typecheck_error.t -> unit)
+  -> add_scc:(Typed.Scc.t * Typed.Allocation.t list -> unit)
   -> unit
+
+(** [report_used] gives the components of the unit toplevels used to [add_scc]
+    once each, so a program's components are only those of the toplevels it
+    uses, as when checked with the prelude. *)
 
 (** [entry], of [toplevel], finished, with, for one of a unit, its errors
     [report_used], and, if the unit is [shared], its modes
@@ -71,6 +77,7 @@ val entry
   -> Env.Entry.t
   -> modes:Mode.Id_source.t
   -> report:(Typecheck_error.t -> unit)
+  -> add_scc:(Typed.Scc.t * Typed.Allocation.t list -> unit)
   -> Env.Entry.t
 
 (** Which errors are reported, to restore after code whose reports are dropped. *)

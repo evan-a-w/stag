@@ -584,7 +584,7 @@ Left, by expected payoff:
   registered per check (~3ms). Stage 1 (done): within a process, the prelude
   is declared once and split into units (each `Core.<M>`, and the rest;
   units that use each other are checked as one), each checked once on first
-  use in an environment of its own (own id blocks, inert interpreter,
+  use in an environment of its own (own id blocks, an interpreter of their own,
   `Undo.isolated`) and added to each check that uses it; uses of its
   toplevels see `Mode.Var.snapshot`s of their modes, so no check changes
   shared state (`Prelude_units`). Stage 2, left: an on-disk cache of checked

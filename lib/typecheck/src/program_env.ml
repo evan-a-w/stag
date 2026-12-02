@@ -300,6 +300,12 @@ let set_import t import =
   Type_env.set_import t.type_env import
 ;;
 
+(* The component of toplevels of a unit, once used. *)
+let add_scc t ((_, allocations) as entry) =
+  Queue.enqueue t.sccs entry;
+  List.iter allocations ~f:(Queue.enqueue t.allocations)
+;;
+
 let add_unit
   t
   ~name
@@ -332,6 +338,7 @@ let add_unit
       ~toplevels:
         (List.map toplevels ~f:(fun (_, (toplevel : Toplevel_binding.t)) ->
            toplevel.ident))
+      ~sccs
       ~uses
       ~errors
   in
@@ -341,15 +348,20 @@ let add_unit
       Imports.report_used
         t.imports
         (Decl (Type_env.owner_decl t.type_env name))
-        ~report:(report t));
+        ~report:(report t)
+        ~add_scc:(add_scc t));
   Queue.enqueue t.added (ident_info, unattributed);
-  List.iter sccs ~f:(fun ((scc, allocations) as entry) ->
-    Queue.enqueue t.sccs entry;
-    List.iter allocations ~f:(Queue.enqueue t.allocations);
+  List.iter sccs ~f:(fun (scc, allocations) ->
     Interpreter.add_scc t.interpreter scc ~allocations);
   List.iter unattributed ~f:(report t)
 ;;
 
 let imported_entry t toplevel entry =
-  Imports.entry t.imports toplevel entry ~modes:t.modes ~report:(report t)
+  Imports.entry
+    t.imports
+    toplevel
+    entry
+    ~modes:t.modes
+    ~report:(report t)
+    ~add_scc:(add_scc t)
 ;;

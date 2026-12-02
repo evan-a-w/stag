@@ -28,6 +28,8 @@ type t =
   ; used : Attribution.t list Attribution.Table.t
   ; mutable decl_errors : bool
   ; mutable reported : Attribution.Set.t
+  ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Typed.Ident.Table.t
+  ; sccs_taken : Typed.Ident.Hash_set.t
   }
 
 let create () =
@@ -41,6 +43,8 @@ let create () =
   ; used = Attribution.Table.create ()
   ; decl_errors = false
   ; reported = Attribution.Set.empty
+  ; sccs = Typed.Ident.Table.create ()
+  ; sccs_taken = Typed.Ident.Hash_set.create ()
   }
 ;;
 
@@ -69,7 +73,10 @@ let uses t =
   |> List.map ~f:(fun (user, used) -> user, Hash_set.to_list used)
 ;;
 
-let add t ~name ~members ~shared ~toplevels ~uses ~errors =
+let add t ~name ~members ~shared ~toplevels ~sccs ~uses ~errors =
+  List.iter sccs ~f:(fun (((scc : Typed.Scc.t), _) as entry) ->
+    List.iter scc.members ~f:(fun member ->
+      Hashtbl.set t.sccs ~key:member.ident ~data:entry));
   Hash_set.add t.units name;
   List.iter members ~f:(Hash_set.add t.units);
   List.iter toplevels ~f:(fun ident ->
@@ -89,25 +96,42 @@ let add t ~name ~members ~shared ~toplevels ~uses ~errors =
 
 let has_decl_errors t = t.decl_errors
 
-let rec report_used t attribution ~report =
+let rec report_used t attribution ~report ~add_scc =
+  (match attribution with
+   | Attribution.Toplevel ident ->
+     Option.iter
+       (Hashtbl.find t.sccs ident)
+       ~f:(fun (((scc : Typed.Scc.t), _) as entry) ->
+         if not (Hash_set.mem t.sccs_taken ident)
+         then (
+           List.iter scc.members ~f:(fun member ->
+             Hash_set.add t.sccs_taken member.ident);
+           add_scc entry))
+   | Decl _ -> ());
   if not (Set.mem t.reported attribution)
   then (
     t.reported <- Set.add t.reported attribution;
     List.iter (List.rev (Hashtbl.find_multi t.errors attribution)) ~f:report;
     List.iter
       (Hashtbl.find t.used attribution |> Option.value ~default:[])
-      ~f:(report_used t ~report))
+      ~f:(report_used t ~report ~add_scc))
 ;;
 
 (* A shared unit has no [let mut] toplevels, nor ones whose types are not
    generalized ([Prelude_units]): what a check does with those must change the
    unit, which is then the check's own. *)
-let entry t (toplevel : Toplevel_binding.t) (entry : Env.Entry.t) ~modes ~report
+let entry
+  t
+  (toplevel : Toplevel_binding.t)
+  (entry : Env.Entry.t)
+  ~modes
+  ~report
+  ~add_scc
   =
   match Hashtbl.find t.toplevels toplevel.ident with
   | None -> entry
   | Some shared ->
-    report_used t (Toplevel toplevel.ident) ~report;
+    report_used t (Toplevel toplevel.ident) ~report ~add_scc;
     if not shared
     then entry
     else (

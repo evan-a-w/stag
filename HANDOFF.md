@@ -16,14 +16,25 @@ The prelude is split into **units**: each `Core.<M>` module, and the rest
   (`Program_env.find_toplevel` / `Type_env.find` miss → `import` hook). It is
   checked by `Typecheck.check_unit` in its **own** `Program_env`: own `Fresh`,
   stamps, mode ids, layout ids and allocation ids, all starting at
-  `(index+1) * 1e9`, an inert interpreter (`Interpreter.inert`), under
+  `(index+1) * block` (block = 2^31 / (units+1), ~150M; `finish` and
+  `check_program_ids` raise if a unit or program overflows its block), a real
+  interpreter of the check's kind (`Interpreter.create_like`) knowing only the
+  unit's dependencies, so prelude splices work, under
   `Undo.isolated` (new: like `permanent`, but also resets `suspended` and the
   settled queue, so the unit's check doesn't depend on where it was triggered).
   Units it uses are imported into its env the same way (deps recorded).
-- The finished unit (`Unit.t`): its Done toplevels, a `Type_env.Slice` of its
+- Units with `let mut` or weak (ungeneralized) toplevels are not shared:
+  each check that uses them gets its own copy (still in its own id block).
+- Errors are attributed (`Imports.Attribution`): to the toplevel being
+  checked, or to the type/exception declaration; a check reports them when it
+  first uses that toplevel (with what it used) or looks up that declaration.
+  A program's `sccs`/`allocations` include only the unit components it uses.
+- Finished declarations' lazy caches (`value_parameters`, `variances`) are
+  filled in `finish` (`Type_env.freeze`), so checks never write to them.
+- The finished unit (`Checked_unit.t`): its Done toplevels, a `Type_env.Slice` of its
   declarations (all checked, so nothing lazy is mutated later), checked type
   decls, ident infos, sccs + allocations, mutable idents, errors.
-- `Program_env.add_unit` adds a unit (after its deps) to a check: tables, and
+- `Program_env.add_unit` (state in `Program_env.imports : Imports.t`) adds a unit (after its deps) to a check: tables, and
   tells the check's interpreter of its type decls, ident infos and sccs.
 - Uses of an imported toplevel go through `Program_env.imported_entry`, which
   replaces its mode (and `held`) with a `Mode.Var.snapshot` (new

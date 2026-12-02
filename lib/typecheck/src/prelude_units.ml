@@ -223,7 +223,7 @@ let finish t (env : Program_env.t) ~fresh ~name ~first_id ~type_decls =
     env
     ~fresh
     ~limit:(first_id + t.id_block)
-    ~what:(sprintf "The prelude's %s" name);
+    ~what:(sprintf "The prelude unit %s" name);
   let own_name key =
     Option.exists (unit_of_name key) ~f:(fun unit ->
       String.equal (group t unit) name)
