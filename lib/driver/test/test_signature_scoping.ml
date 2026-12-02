@@ -30,7 +30,7 @@ let n : int = X.z|};
         module A : sig
           type t = int
         end
-        module M = S.A
+        module M = A
         type z = M.t
       end
       module X : sig
@@ -86,6 +86,10 @@ module A : sig type t = int end|}
     File "u.stagi", line 1, characters 29-30:
     1 | module type S = sig type w = A.t end
                                      ^
+    Error: Unbound module A
+    File "u.stagi", line 2, characters 24-25:
+    2 | module B : sig type u = A.t end
+                                ^
     Error: Unbound module A
     |}];
   File_check.check_files
@@ -176,16 +180,16 @@ let n : int = Int.add (1 : X.z) (Int.add (1 : X.B.u) (1 : X.B.v))|};
         module A : sig
           type t = int
         end
-        module M = S.A
-        module N = S.M
+        module M = A
+        module N = M
         type z = N.t
         module B : sig
-          module K = S.A
-          type u = S.A.t
-          type v = S.A.t
+          module K = A
+          type u = A.t
+          type v = A.t
         end
         module type T = sig
-          type w = S.A.t
+          type w = A.t
         end
       end
       module X : sig
@@ -201,7 +205,7 @@ let n : int = Int.add (1 : X.z) (Int.add (1 : X.B.u) (1 : X.B.v))|};
           type v = A.t
         end
         module type T = sig
-          type w = X.A.t
+          type w = A.t
         end
       end
       val n : int
@@ -290,24 +294,24 @@ end|};
       end
       module type S = sig
         module type T = sig
-          type w = Q.t
+          type w = A.Q.t
         end
         module Q : sig
           type t = int
         end
         module type U = sig
-          type w = S.Q.t
+          type w = Q.t
         end
       end
       module X : sig
         module type T = sig
-          type w = Q.t
+          type w = A.Q.t
         end
         module Q : sig
           type t = int
         end
         module type U = sig
-          type w = X.Q.t
+          type w = Q.t
         end
       end
     end
@@ -441,5 +445,134 @@ end|};
     23 |   module type Mut = sig val m : int end
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Note: The module defines it here
+    |}]
+;;
+
+let%expect_test "an alias of the prelude's module a later module shadows" =
+  File_check.check_files
+    [ ( "m.stag"
+      , {|module B : sig module M = C end = struct module M = C end
+module C = struct end|}
+      )
+    ];
+  [%expect
+    {|
+    File "m.stag", line 1, characters 15-27:
+    1 | module B : sig module M = C end = struct module M = C end
+                       ^^^^^^^^^^^^
+    Error: The module M does not match its declaration in the signature: it must be an alias of .C
+    |}]
+;;
+
+let%expect_test "paths in module types that later items shadow are qualified" =
+  File_check.check_files
+    [ ( "m.stag"
+      , {|type t = int
+module A = struct type t = int end
+module type S = sig
+  val y : A.t
+  module type T = sig val v : A.t  type w = t end
+  module A : sig type t = string end
+  type t = string
+end
+module O : sig
+  module type T = sig val v : A.t end
+  module A : sig type t = string end
+end = struct
+  module type T = sig val v : A.t end
+  module A = struct type t = string end
+end|}
+      )
+    ];
+  [%expect
+    {|
+    module M : sig
+      type t = int
+      module A : sig
+        type t = int
+      end
+      module type S = sig
+        val y : A.t
+        module type T = sig
+          val v : M.A.t
+          type w = t
+        end
+        module A : sig
+          type t = string
+        end
+        type t = string
+      end
+      module O : sig
+        module type T = sig
+          val v : M.A.t
+        end
+        module A : sig
+          type t = string
+        end
+      end
+    end
+    |}]
+;;
+
+let%expect_test "a signature's module sees only the modules before it" =
+  File_check.check_files
+    [ ( "m.stag"
+      , {|module type S = sig
+  module B : sig type u = A.t end
+  module A : sig type t = int end
+end|}
+      )
+    ];
+  [%expect
+    {|
+    File "m.stag", line 2, characters 26-27:
+    2 |   module B : sig type u = A.t end
+                                  ^
+    Error: Unbound module A
+    |}];
+  File_check.check_files
+    [ ( "m.stag"
+      , {|module A = struct type t = string end
+module type S = sig
+  module B : sig type u = A.t end
+  module A : sig type t = int end
+  module C : sig type u = A.t end
+end
+module X : S = struct
+  module B = struct type u = string end
+  module A = struct type t = int end
+  module C = struct type u = int end
+end|}
+      )
+    ];
+  [%expect
+    {|
+    module M : sig
+      module A : sig
+        type t = string
+      end
+      module type S = sig
+        module B : sig
+          type u = M.A.t
+        end
+        module A : sig
+          type t = int
+        end
+        module C : sig
+          type u = A.t
+        end
+      end
+      module X : sig
+        module B : sig
+          type u = M.A.t
+        end
+        module A : sig
+          type t = int
+        end
+        module C : sig
+          type u = A.t
+        end
+      end
+    end
     |}]
 ;;

@@ -2453,25 +2453,8 @@ and elaborate_items items scope ~self ~outer ~report =
       }
   in
   let module_types = ref outer.module_types in
-  (* What a nested signature sees: the whole signature's types, modules and
-     aliases, for a module's, and for a module type's, as in OCaml, only the
-     modules and aliases before it. *)
-  let all =
-    lazy
-      (let outer =
-         { outer with
-           types =
-             List.fold types ~init:outer.types ~f:(fun map name ->
-               Map.set map ~key:name ~data:(join (self @ [ name ])))
-         }
-       in
-       let outer =
-         List.fold modules ~init:outer ~f:(fun outer name ->
-           Outer.add_module outer name (join (self @ [ name ])))
-       in
-       List.fold aliases ~init:outer ~f:(fun outer (name, _) ->
-         add_alias outer name))
-  in
+  (* What a nested signature sees: the whole signature's types, and, as in
+     OCaml, only the modules and aliases before it. *)
   let ordered =
     ref
       { outer with
@@ -2503,7 +2486,7 @@ and elaborate_items items scope ~self ~outer ~report =
          | Exception (name, tys) ->
            Exception (name, List.map tys ~f:(map_type_paths ~f:resolve))
          | Module (name, mty) ->
-           Module (name, nested name.txt mty ~sees:(Lazy.force all))
+           Module (name, nested name.txt mty ~sees:!ordered)
          | Module_alias (name, target) ->
            (match local_alias name.txt, target.txt with
             | Error error, _ ->
@@ -3180,6 +3163,25 @@ let checked_as_target t name ~viewpoint =
 ;;
 
 let printable_items t ~name items =
+  (* [t]'s module and those enclosing it, with the types and modules they
+     declare. *)
+  let modules_out =
+    lazy
+      (let rec go (module_ : module_) =
+         let names kind =
+           Hashtbl.keys module_.members
+           |> List.filter_map ~f:(fun (kind', name) ->
+             Option.some_if ([%equal: Member_kind.t] kind kind') name)
+           |> String.Set.of_list
+         in
+         (module_.path, names (Member Type), names Module)
+         ::
+         (match module_.enclosing with
+          | Some enclosing -> go enclosing.module_
+          | None -> [])
+       in
+       go t.module_)
+  in
   (* Innermost first: each signature the items are in, by its canonical path,
      with the types and modules it declares, then [t]'s module. *)
   let level self (items : Module_type.Item.t list) =
@@ -3227,9 +3229,7 @@ let printable_items t ~name items =
                  String.concat rest ~sep:"."
                | _ -> relative (inner @ [ level ]) outer)
           in
-          relative
-            []
-            (levels @ [ t.module_.path, String.Set.empty, String.Set.empty ])
+          relative [] (levels @ Lazy.force modules_out)
       in
       { path with txt = Decl_path.Path (Path.of_string shown) }
     | Path _ | Root _ -> path

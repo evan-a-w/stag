@@ -4695,6 +4695,11 @@ let rec match_items
              ~loc:item.loc
              (Signature_module_type_mismatch { name = mty_name.txt; defined_at }))
     | Module_alias (alias_name, { txt = expected; _ }) ->
+      let mismatch ~loc kind =
+        Program_env.report
+          program
+          (Module_scope.within viewpoint (Typecheck_error.create ~loc kind))
+      in
       let expected =
         match expected with
         | Resolved name -> name
@@ -4713,9 +4718,7 @@ let rec match_items
             mismatch
               ~loc:item.loc
               (Signature_module_alias_mismatch
-                 { name = alias_name.txt
-                 ; expected = Prelude_path.to_string_hum expected
-                 })))
+                 { name = alias_name.txt; expected })))
     | Include _ -> ())
 ;;
 
@@ -5126,7 +5129,7 @@ let rec sealed_signature
       | Module_alias (name, { txt = Resolved target; _ }) ->
         Some (Module_alias { name = name.txt; target })
       | Module_type (name, { txt = Sig items; _ }) ->
-        Some (module_type_item outside ~loc:name.loc ~name:name.txt items)
+        Some (module_type_item sealed ~loc:name.loc ~name:name.txt items)
       | Module _ | Module_alias _ | Module_type _ | Include _ -> None)
 ;;
 
