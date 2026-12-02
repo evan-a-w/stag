@@ -760,3 +760,32 @@ end
     end
     |}]
 ;;
+
+let%expect_test "re-sealing a view of a functor matches the view's signature" =
+  check
+    (sealed_functor
+     ^ {|
+module type Manifest = sig
+  module F (X : U) : sig type u = int val mk : X.t -> u end
+end
+module type Fewer_params = sig
+  module F (X : sig type t end) : sig type u end
+end
+module Direct : Manifest = Impl
+module Again : S = M1
+module Leak : Manifest = M1
+module Wider : Fewer_params = M1
+module P = Again.F (A)
+let p : int = P.get (P.mk A.v)
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name F)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:4:25-31))))
+     @ t.stag:18:2-59)
+    ((Functor_signature_param_mismatch (name F) (param X) (impl_param X)
+      (error (Signature_missing (kind value) (name v))))
+     @ t.stag:21:2-48)
+    |}]
+;;

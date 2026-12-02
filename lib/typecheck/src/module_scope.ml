@@ -4078,11 +4078,13 @@ end
 
 let functor_match t name mty ~self : Functor_match.t option =
   let%bind.Option functor_ = Hashtbl.find t.module_.modules name in
-  (* A view of a functor is matched as the functor it is a view of. *)
-  let functor_ =
+  (* A view of a functor is matched as its signature declares it: as a hidden
+     functor made of its functor type. *)
+  let%bind.Option functor_ =
     match functor_view functor_ with
-    | Some (target, _) -> target
-    | None -> functor_
+    | Some (_, view_mty) ->
+      Option.map (sig_functor t name view_mty ~self:t.module_.path) ~f:fst
+    | None -> Some functor_
   in
   let%bind.Option { params = impl_params; _ } = functor_.functor_ in
   let%bind.Option stub, result = sig_functor t name mty ~self in
