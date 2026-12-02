@@ -1524,10 +1524,26 @@ module Printer = struct
     else []
   ;;
 
-  let lower_atoms var =
-    match var_at_atoms var (Mode.Var.lower var).locality with
-    | [] -> None
-    | atoms -> Some (String.concat ~sep:" " atoms)
+  (* Without a modes printer, what a variable reads back as: its point on each
+     axis it is pinned to; elsewhere, as [var_at_atoms] shows it. *)
+  let shown var : Mode.Const.t =
+    let lower = Mode.Var.lower var in
+    let upper = Mode.Var.upper var in
+    let pick (type a) (axis : a Mode.Axis.t) ~unpinned =
+      let module C = (val Mode.Axis.chain axis) in
+      let lower = Mode.Const.get lower axis in
+      if C.equal lower (Mode.Const.get upper axis)
+      then lower
+      else unpinned lower
+    in
+    { locality = pick Locality ~unpinned:Fn.id
+    ; stage = pick Stage ~unpinned:(fun _ -> Arrow_modes.default_const.stage)
+    ; provenance =
+        pick Provenance ~unpinned:(function
+          | External -> External
+          | Static | Gc -> Arrow_modes.default_const.provenance)
+    ; access = pick Access ~unpinned:Fn.id
+    }
   ;;
 
   (* A side's variable printed as the constant it is fixed to, as [Fixed]. *)
@@ -1551,16 +1567,17 @@ module Printer = struct
                   Mode.Locality.of_index_exn (point (T Locality)))
            ; access = Mode.Access.of_index_exn (point (T Access))
            })
+    | Some var, None, _ when not t.declaration ->
+      (match side with
+       | Var _ -> Fixed (shown var)
+       | Fixed _ | Var_at _ -> side)
     | (Some _ | None), _, _ -> side
   ;;
 
   let is_default_side ?(curried = Arrow_modes.default_const) t side =
     match effective t side with
     | Fixed const -> List.is_empty (side_atoms const ~curried)
-    | Var var ->
-      (match t.modes with
-       | None -> (not t.declaration) && Option.is_none (lower_atoms var)
-       | Some _ -> false)
+    | Var _ -> false
     | Var_at { var; locality } ->
       (match t.modes with
        | None ->
@@ -1581,10 +1598,7 @@ module Printer = struct
        | atoms -> " @ " ^ String.concat ~sep:" " atoms)
     | Var var ->
       (match t.modes, t.counting with
-       | None, _ when t.declaration -> " @ " ^ mode_var_name t var
-       | None, _ ->
-         Option.value_map (lower_atoms var) ~default:"" ~f:(fun atom ->
-           " @ " ^ atom)
+       | None, _ -> " @ " ^ mode_var_name t var
        | Some modes, Some _ ->
          Mode_printing.count
            modes

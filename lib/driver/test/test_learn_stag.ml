@@ -630,7 +630,7 @@ let%expect_test "learn_stag.md" =
       val local_int : <int>{..'_a}
       val computed : <'_a>{k : '_a; ..'_b}
       val argument : 'a -> <'b>{x : 'b; ..'c}
-      val lift : 'a -> <'a>{..'b}
+      val lift : 'a @ portable -> <'a>{..'b}
       val lifted : int
       val incr : <unit>{x : mut int; ..'a}
       val twice_incr : 'a -> int
@@ -778,13 +778,13 @@ let%expect_test "learn_stag.md" =
     Error: This is local, because it is annotated local (at doc.stag:623:40-45), then b is used (at doc.stag:623:56-57), but must be at most regional, because the [region_] returns it, ending its region (return it with [exclave_] instead) (at doc.stag:623:31-58)
     === learn_stag.md:635
     module Doc : sig
-      val embed : 'a -> <'a>{..'b}
+      val embed : 'a @ portable -> <'a>{..'b}
       val first : int * int @ local -> int
       val len : string @ local -> int
       val sum : int
       val same : string -> string
       val first_len : (string @ local -> int) -> string -> int
-      val capped : 'a -> 'a
+      val capped : 'a -> 'a @ portable
       val ok : int
     end
     Doc.embed = <fun>

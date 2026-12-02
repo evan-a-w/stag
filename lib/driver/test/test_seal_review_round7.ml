@@ -251,7 +251,7 @@ module A : sig val f : (unit -> int) -> int end = struct
 end
 |};
   [%expect
-    {| The value f has type (unit -> int) @ 'm0 -> int @ _ with portable <= 'm0 and 'm0 <= portable, which is not as general as the type (unit -> int) -> int of the signature |}]
+    {| The value f has type (unit -> int) @ portable -> int, which is not as general as the type (unit -> int) -> int of the signature |}]
 ;;
 
 let%expect_test "matching relates argument and component types by variance" =

@@ -351,8 +351,8 @@ written once prints as `_`, which reads back as a general variable.
   > X
   $ stag check fixed.stag use_general.stag | sed -n '/^module Use/,$p'
   module Use_general : sig
-    val need : string -> unit
-    val set : string -> unit
+    val need : string @ portable -> unit
+    val set : string @ portable -> unit
     val use : string -> unit
   end
 

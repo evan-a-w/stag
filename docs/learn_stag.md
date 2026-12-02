@@ -411,7 +411,7 @@ let argument x = forget x in .< x >. (* val argument : 'a -> <'b>{x : 'b; ..'c} 
 
 (* Annotating an argument portable embeds it, but then callers must pass
    portable values. *)
-let lift (x @ portable) = .< x >.   (* val lift : 'a -> <'a>{..'b} *)
+let lift (x @ portable) = .< x >.   (* val lift : 'a @ portable -> <'a>{..'b} *)
 let lifted = .~(lift 5)             (* val lifted : int = 5 *)
 
 (* Code may assign a mutable free variable: its context says `mut`. *)

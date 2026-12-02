@@ -203,4 +203,4 @@ them is written:
   > end
   > X
   $ stag check written.stag 2>&1 | grep Error
-  Error: The value a has type ptr[int] @ local external -> (int -> int) @ local external, which is not as general as the type ptr[int] @ local external -> (int -> int) @ local of the signature
+  Error: The value a has type ptr[int] @ local external -> (int -> int) @ local external, which is not as general as the type ptr[int] @ local external -> (int -> int) @ local gc of the signature
