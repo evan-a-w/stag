@@ -627,6 +627,7 @@ let info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   | Raw_ptr_equal
   | Raw_ptr_lt
   | Raw_ptr_le
+  | Offset_compose
   | Raw_ptr_add
   | Raw_ptr_sub
   | Raw_ptr_load_u8
@@ -759,6 +760,7 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
   | Raw_ptr_le
   | Raw_ptr_add
   | Raw_ptr_sub
+  | Offset_compose
   | Raw_ptr_load_u8
   | Raw_ptr_store_u8
   | Raw_ptr_load_u16
@@ -803,6 +805,22 @@ let extend_owner
   | Some owner, Some id ->
     Some { owner with lets = owner.lets @ [ { id; name = ident.name; loc } ] }
   | Some _, None | None, _ -> None
+;;
+
+let rec is_addressed ident (expr : Typed.Expr.t) =
+  let rec root (e : Typed.Expr.t) =
+    match e.desc with
+    | Field (inner, _) | Poly_field (inner, _) | Annotated (inner, _) ->
+      root inner
+    | _ -> e
+  in
+  match expr.desc with
+  | Addr place ->
+    (match (root place).desc with
+     | Var (Bound (Local id) | Persistent (Local id)) ->
+       Typed.Ident.equal id ident
+     | _ -> is_addressed ident place)
+  | _ -> List.exists (Typed.Expr.sub_exprs expr) ~f:(is_addressed ident)
 ;;
 
 let is_captured_in_closure ident (expr : Typed.Expr.t) =
@@ -992,6 +1010,25 @@ let find_entry_with_ty entries label =
     Option.some_if (String.equal name label) (idx, ty))
 ;;
 
+(* A place's root (a variable, [p.*] or [a.[i]]) and the fields to the part. *)
+let place_path t (ctx : Frame_ctx.t) (place : Typed.Expr.t) =
+  let rec go (e : Typed.Expr.t) steps =
+    match e.desc with
+    | Field (inner, field) ->
+      go inner (Layout.Path.Step.Field field.index :: steps)
+    | Poly_field (inner, label) ->
+      let%bind entries = poly_record_entries t ctx.subst inner.ty in
+      (match find_entry_index entries label with
+       | Some idx -> go inner (Layout.Path.Step.Field idx :: steps)
+       | None ->
+         Or_error.error_s
+           [%message "Lower: place poly field not in row" (label : string)])
+    | Annotated (inner, _) -> go inner steps
+    | _ -> Ok (e, steps)
+  in
+  go place []
+;;
+
 let case_is_stored (union_layout : Layout.t) ~case =
   let case_place = Layout.place union_layout [ Case case ] in
   let has_rep =
@@ -1018,6 +1055,24 @@ let write_plan_opt union_layout ~case =
 let param_ty t subst param =
   let%map info = find_ident_info t param in
   Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) info.ty
+;;
+
+(* A value is evaluated once unless it is generalized, and so [const]: then it
+   is specialized per instance, as its closures' code depends on their modes. *)
+let is_generalized scheme =
+  let generic (var : _ Type.var) =
+    match var.state with
+    | Generic -> Error ()
+    | Unbound _ | Link _ -> Ok ()
+  in
+  Type.iter_ty
+    { ty = (fun ~guarded:_ var -> generic var)
+    ; row = (fun ~guarded:_ var -> generic var)
+    ; presence = (fun ~guarded:_ var -> generic var)
+    ; mode = (fun var -> if Mode.Var.is_generic var then Error () else Ok ())
+    }
+    scheme
+  |> Result.is_error
 ;;
 
 let rec specialize_toplevel_fn
@@ -1100,6 +1155,7 @@ and specialize_toplevel_global
         ~scheme:top.scheme
         ~owner:(Some owner)
         ~owner_sides:(owner_sides t)
+      || not (is_generalized top.scheme)
     | Function _ -> false
   in
   let instance_ty = if is_canonical_single then None else instance_ty in
@@ -3105,7 +3161,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Let_mut { ident; body; in_; _ } ->
     let%bind concrete_ty, content_layout = layout_of_ty t ctx.subst body.ty in
     let%bind body = lower_expr t ctx env body ~tail:false in
-    if is_captured_in_closure ident in_
+    if is_captured_in_closure ident in_ || is_addressed ident in_
     then (
       let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
       let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
@@ -3129,6 +3185,86 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       in
       let%map in_ = lower_expr t ctx env' in_ ~tail in
       Compiled.Expr.Let_mut { slot; body; in_ })
+  | Addr place ->
+    let%bind root, steps = place_path t ctx place in
+    let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in
+    (match Layout.address_offset root_layout steps with
+     | None ->
+       let%bind part_ty, _ = layout_of_ty t ctx.subst place.ty in
+       Error
+         (Runtime_error.to_error
+            (Runtime_error.create
+               ~loc:expr.loc
+               (sprintf
+                  "This has no address to take: its type %s has both scalars \
+                   and pointers, which are stored apart"
+                  (Type.to_string_hum part_ty))))
+     | Some offset ->
+       let%map base =
+         match root.desc with
+         | Var (Bound (Local ident) | Persistent (Local ident)) ->
+           (match Map.find env ident with
+            | Some (Local { slot; is_cell = true; _ }) ->
+              Ok (Compiled.Expr.Local slot)
+            | Some (Capture { place; is_cell = true; _ }) ->
+              Ok (Compiled.Expr.Capture place)
+            | _ ->
+              Or_error.error_s
+                [%message
+                  "Address of a variable not in a cell" (ident : Typed.Ident.t)])
+         | Deref ptr -> lower_expr t ctx env ptr ~tail:false
+         | Index (arr_expr, idx_expr) ->
+           let%bind _, arr_layout = layout_of_ty t ctx.subst arr_expr.ty in
+           let arr_slot = Frame_layout.Builder.alloc ctx.builder arr_layout in
+           let%bind arr = lower_expr t ctx env arr_expr ~tail:false in
+           let%bind _, idx_layout = layout_of_ty t ctx.subst idx_expr.ty in
+           let idx_slot = Frame_layout.Builder.alloc ctx.builder idx_layout in
+           let%map idx = lower_expr t ctx env idx_expr ~tail:false in
+           Compiled.Expr.Element_addr
+             { arr
+             ; arr_slot
+             ; idx
+             ; idx_slot
+             ; elem_layout = root_layout
+             ; loc = expr.loc
+             }
+         | _ ->
+           Or_error.error_s
+             [%message
+               "Address of an unsupported place" ~loc:(expr.loc : Loc.t)]
+       in
+       if offset = 0
+       then base
+       else (
+         let base_slot =
+           Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+         in
+         Compiled.Expr.Interior { base; base_slot; offset }))
+  | Offset path ->
+    let%bind root, steps = place_path t ctx path in
+    let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in
+    (match Layout.address_offset root_layout steps with
+     | Some offset -> Ok (Compiled.Expr.Lit (Int offset))
+     | None ->
+       let%bind part_ty, _ = layout_of_ty t ctx.subst path.ty in
+       Error
+         (Runtime_error.to_error
+            (Runtime_error.create
+               ~loc:expr.loc
+               (sprintf
+                  "This offset is to no address: its part's type %s has both \
+                   scalars and pointers, which are stored apart"
+                  (Type.to_string_hum part_ty)))))
+  | Offset_base ->
+    Or_error.error_s
+      [%message "Lower: a bare offset base" ~loc:(expr.loc : Loc.t)]
+  | At_offset (base, offset) ->
+    let base_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+    let%bind base = lower_expr t ctx env base ~tail:false in
+    let%bind _, offset_layout = layout_of_ty t ctx.subst offset.ty in
+    let offset_slot = Frame_layout.Builder.alloc ctx.builder offset_layout in
+    let%map offset = lower_expr t ctx env offset ~tail:false in
+    Compiled.Expr.Interior_at { base; base_slot; offset; offset_slot }
   | Assign (var_ref, value_expr) ->
     let%bind _, value_layout = layout_of_ty t ctx.subst value_expr.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder value_layout in
@@ -3146,6 +3282,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             (Compiled.Expr.Store
                { ptr = Local slot
                ; ptr_slot
+               ; root_layout = value_layout
                ; place = Slot.root_place value_layout
                ; value
                ; value_slot
@@ -3158,6 +3295,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             (Compiled.Expr.Store
                { ptr = Capture place
                ; ptr_slot
+               ; root_layout = value_layout
                ; place = Slot.root_place value_layout
                ; value
                ; value_slot
@@ -3555,32 +3693,23 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%map ptr = lower_expr t ctx env ptr_expr ~tail:false in
     Compiled.Expr.Deref { ptr; ptr_slot; content_layout }
   | Store (target, value_expr) ->
-    let rec store_target (e : Typed.Expr.t) steps =
-      match e.desc with
-      | Deref ptr -> Ok (ptr, e.ty, steps)
-      | Field (inner, field) ->
-        store_target inner (Layout.Path.Step.Field field.index :: steps)
-      | Poly_field (inner, label) ->
-        let%bind entries = poly_record_entries t ctx.subst inner.ty in
-        (match find_entry_index entries label with
-         | Some idx -> store_target inner (Layout.Path.Step.Field idx :: steps)
-         | None ->
-           Or_error.error_s
-             [%message "Lower: store poly field not in row" (label : string)])
-      | Annotated (inner, _) -> store_target inner steps
+    let%bind root, steps = place_path t ctx target in
+    let%bind ptr_expr =
+      match root.desc with
+      | Deref ptr -> Ok ptr
       | _ ->
         Or_error.error_s
           [%message
-            "Lower: store target is not a deref/field chain" (e : Typed.Expr.t)]
+            "Lower: store target is not a deref/field chain"
+              (target : Typed.Expr.t)]
     in
-    let%bind ptr_expr, deref_ty, steps = store_target target [] in
-    let%bind _, root_layout = layout_of_ty t ctx.subst deref_ty in
+    let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in
     let place = Layout.place root_layout steps in
     let ptr_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
     let value_slot = Frame_layout.Builder.alloc ctx.builder place.layout in
     let%bind ptr = lower_expr t ctx env ptr_expr ~tail:false in
     let%map value = lower_expr t ctx env value_expr ~tail:false in
-    Compiled.Expr.Store { ptr; ptr_slot; place; value; value_slot }
+    Compiled.Expr.Store { ptr; ptr_slot; root_layout; place; value; value_slot }
   | Match { scrutinee; cases; exception_cases } ->
     let%bind scrutinee_ty, scrutinee_layout =
       layout_of_ty t ctx.subst scrutinee.ty

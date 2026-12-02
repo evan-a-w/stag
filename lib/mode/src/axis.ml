@@ -46,29 +46,41 @@ module Locality = struct
   include functor Make_chain
 end
 
+module Access = struct
+  type t =
+    | Writable
+    | Read_only
+  [@@deriving sexp, compare, equal, enumerate]
+
+  include functor Make_chain
+end
+
 type 'a t =
   | Stage : Stage.t t
   | Provenance : Provenance.t t
   | Locality : Locality.t t
+  | Access : Access.t t
 
 let chain (type a) (t : a t) : (module Chain with type t = a) =
   match t with
   | Stage -> (module Stage)
   | Provenance -> (module Provenance)
   | Locality -> (module Locality)
+  | Access -> (module Access)
 ;;
 
 module Any = struct
   type 'a axis = 'a t
   type t = T : 'a axis -> t
 
-  let all = [ T Stage; T Provenance; T Locality ]
+  let all = [ T Stage; T Provenance; T Locality; T Access ]
 
   let index (T axis) =
     match axis with
     | Stage -> 0
     | Provenance -> 1
     | Locality -> 2
+    | Access -> 3
   ;;
 
   let equal a b = index a = index b
@@ -78,6 +90,7 @@ module Any = struct
     | Stage -> Sexp.Atom "stage"
     | Provenance -> Atom "provenance"
     | Locality -> Atom "locality"
+    | Access -> Atom "access"
   ;;
 
   let size (T axis) =

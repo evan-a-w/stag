@@ -42,7 +42,7 @@ let g (a : int) = G.add a 2
     module L : sig
       val iter : (int -> unit) @ local -> (list[int] -> unit) @ local
     end
-    val show : list[int] @ 'm0 -> unit @ _ with 'm0 <= global gc
+    val show : list[int] @ 'm0 -> unit @ _ with 'm0 <= global gc writable
     module G : sig
       val add : int -> int -> int
     end

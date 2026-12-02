@@ -34,6 +34,13 @@ module Field : sig
     | Ref of Typed.Field_ref.t
 end
 
+(** A step of an offset literal, at the field or label it names. *)
+module Offset_step : sig
+  type t =
+    | Field of Field.t
+    | Label of string
+end
+
 (** Names in views of generated code are located at the node they are in. *)
 module Pattern : sig
   type t =
@@ -144,6 +151,11 @@ module Expr : sig
       | Index of t * t
       | Index_set of t * t * t
       | Deref of t
+      | Addr of t
+      | Offset of (Offset_step.t * Loc.t) list (** Non-empty. *)
+      | At_offset of t * t (** [e.@o], [e] a place. *)
+      | Ptr_at of t * t
+      (** A pointer or box moved by an offset, generated only: [Ptr.at]. *)
       | Construct of Constructor.t * t list
       | Record of (Field.t * t) list
       | Field of t * Field.t

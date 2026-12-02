@@ -57,7 +57,9 @@ type t =
   | Arrow
   | Larrow
   | Star
+  | Amp
   | Dot
+  | Dot_at (** [.@], an offset into a place *)
   | Dot_star
   | Root (** [.] starting a path from the root scope, as [.M.x] *)
   | Dot_lbrace (** [.{], substitutions of a splice *)

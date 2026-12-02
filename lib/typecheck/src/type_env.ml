@@ -466,29 +466,38 @@ let arg_loc : Type_expr.arg -> Loc.t = function
   | Ty { loc; _ } | Row { loc; _ } | Mode { loc; _ } -> loc
 ;;
 
-(* [ptr[t @@ m]] is [ptr[t, m]], and [ptr[t]] is [ptr[t, nonportable gc]]. *)
+(* [ptr[t @@ m]] is [ptr[t, m]], and [ptr[t]] is [ptr[t, nonportable gc]].
+   Likewise [offset[s, t @@ m]] is [offset[s, t, m]], and [offset[s, t]] is
+   [offset[s, t, nonportable external]]: the modality of no field. *)
 module Ptr_sugar = struct
   type t =
     | Modality of Loc.t
     | Default
     | Args
 
-  let desugar (args : Type_expr.arg list) ~loc =
-    match args with
-    | [ Ty { txt = Modality (ty, mode); loc } ] ->
-      [ Type_expr.Ty ty; Mode mode ], Modality loc
-    | [ ((Ty _ | Row _) as arg) ] ->
-      ( [ arg; Mode (Located.create ~loc (Mode_expr.Atoms [ Nonportable; Gc ])) ]
-      , Default )
-    | args -> args, Args
+  let desugar (args : Type_expr.arg list) ~arity ~default ~loc =
+    if List.length args <> arity - 1
+    then args, Args
+    else (
+      match List.rev args with
+      | Ty { txt = Modality (ty, mode); loc } :: rest ->
+        List.rev_append rest [ Type_expr.Ty ty; Mode mode ], Modality loc
+      | ((Ty _ | Row _) as arg) :: rest ->
+        ( List.rev_append
+            rest
+            [ arg; Mode (Located.create ~loc (Mode_expr.Atoms default)) ]
+        , Default )
+      | _ -> args, Args)
   ;;
 
   let resugar t (args : Type_expr.arg list) =
-    match t, args with
-    | Modality loc, [ Ty ty; Mode mode ] ->
-      [ Type_expr.Ty (Located.create ~loc (Type_expr.Modality (ty, mode))) ]
-    | Default, [ arg; Mode _ ] -> [ arg ]
-    | (Modality _ | Default | Args), args -> args
+    match t, List.rev args with
+    | Modality loc, Mode mode :: Ty ty :: rest ->
+      List.rev
+        (Type_expr.Ty (Located.create ~loc (Type_expr.Modality (ty, mode)))
+         :: rest)
+    | Default, Mode _ :: rest -> List.rev rest
+    | (Modality _ | Default | Args), _ -> args
   ;;
 end
 
@@ -609,7 +618,9 @@ module Vars = struct
       | Params params ->
         (match Map.find params name with
          | Some (AMode (Fixed { stage; provenance })) ->
-           Ok (Arrow_modes.Side.Fixed { stage; provenance; locality })
+           Ok
+             (Arrow_modes.Side.Fixed
+                { stage; provenance; locality; access = Writable })
          | Some (AMode (Var var)) -> Ok (Var_at { var; locality; why = why () })
          | Some (ATy _ | ARow _) ->
            error ~loc (Type_variable_kind_mismatch name)
@@ -618,6 +629,8 @@ module Vars = struct
     match txt with
     | Var name -> var_side name None
     | Var_at (atom, name) -> var_side name (Some (Mode_atoms.locality atom))
+    | Meet_vars _ ->
+      error ~loc (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument)
     | Atoms atoms ->
       let%map.Result const = Mode_atoms.declared atoms ~default ~loc in
       fixed
@@ -645,11 +658,38 @@ module Vars = struct
        | Some (AMode mode) -> Ok mode
        | Some (ATy _ | ARow _) -> error ~loc (Type_variable_kind_mismatch name)
        | None -> error ~loc (Mode_variable_in_declaration name))
+    | Annotation vars, Meet_vars (a, b) ->
+      let%bind.Result a = Annotation_vars.mode vars a ~loc in
+      let%bind.Result b = Annotation_vars.mode vars b ~loc in
+      let c = Annotation_vars.fresh_mode vars in
+      let reason =
+        Mode.Reason.create
+          ~loc
+          (sprintf
+             "it is annotated %s"
+             (Syntax.Mode_expr.to_string { txt; loc }))
+      in
+      let%map.Result () =
+        List.fold_result
+          [ Mode.Axis.Any.T Stage; T Provenance ]
+          ~init:()
+          ~f:(fun () (T axis) ->
+            let%bind.Result () = Mode.Var.submode_on c a axis reason in
+            let%bind.Result () = Mode.Var.submode_on c b axis reason in
+            Mode.Var.submode_meets_on a b c axis reason)
+        |> Result.map_error ~f:(fun error ->
+          Typecheck_error.create ~loc (Mode_error error))
+      in
+      Mode_arg.Var c
+    | Params _, Meet_vars _ ->
+      error
+        ~loc
+        (Invalid_mode "`meet(...)` is not a mode argument of a declaration")
     | _, Var_at _ -> error ~loc Locality_in_mode_argument
     | _, Atoms atoms ->
       if List.exists atoms ~f:(fun atom ->
            match Syntax.Mode_expr.Atom.axis atom with
-           | Locality -> true
+           | Locality | Access -> true
            | Stage | Provenance -> false)
       then error ~loc Locality_in_mode_argument
       else (
@@ -657,7 +697,7 @@ module Vars = struct
         let%map.Result const =
           Mode_atoms.declared
             atoms
-            ~default:{ stage; provenance; locality = Global }
+            ~default:{ stage; provenance; locality = Global; access = Writable }
             ~loc
         in
         Mode_arg.Fixed (Mode_arg.Const.of_mode const))
@@ -665,16 +705,23 @@ module Vars = struct
 
   let rec term_loc : Syntax.Mode_expr.Term.t -> Loc.t = function
     | Mode mode | Axis (_, mode) -> mode.loc
-    | Meet (t, _) | Release t | Static_if_const t | Const_if_static t ->
-      term_loc t
+    | Meet (t, _)
+    | Meet_terms (t, _)
+    | Release t
+    | Static_if_const t
+    | Const_if_static t -> term_loc t
   ;;
 
   let rec term_var : Syntax.Mode_expr.Term.t -> string option = function
     | Mode { txt = Var name | Var_at (_, name); _ }
     | Axis (_, { txt = Var name | Var_at (_, name); _ }) -> Some name
-    | Mode { txt = Atoms _; _ } | Axis (_, { txt = Atoms _; _ }) -> None
-    | Meet (t, _) | Release t | Static_if_const t | Const_if_static t ->
-      term_var t
+    | Mode { txt = Atoms _ | Meet_vars _; _ }
+    | Axis (_, { txt = Atoms _ | Meet_vars _; _ }) -> None
+    | Meet (t, _)
+    | Meet_terms (t, _)
+    | Release t
+    | Static_if_const t
+    | Const_if_static t -> term_var t
   ;;
 
   (* A term of one variable as [m(var)] on the right of [<=], or, on the left,
@@ -685,6 +732,7 @@ module Vars = struct
       | Stage -> T Stage
       | Provenance -> T Provenance
       | Locality -> T Locality
+      | Access -> T Access
     in
     (* [m1] applied after [m2]'s left adjoint, on the left; [m1] of [m2], on the
        right: [Morphism.compose m2 m1] and [compose m1 m2]. *)
@@ -706,12 +754,12 @@ module Vars = struct
     | Release t -> under t Mode.Morphism.release ~left:true
     | Static_if_const t -> under t Mode.Morphism.const_is_static ~left:false
     | Const_if_static t -> under t Mode.Morphism.runtime_is_gc ~left:false
-    | Axis (_, { txt = Var_at _; _ }) ->
+    | Axis (_, { txt = Var_at _ | Meet_vars _; _ }) ->
       Error
         (Typecheck_error.create
            ~loc
            (Invalid_mode Syntax.Mode_expr.var_at_in_constraint))
-    | Mode _ | Axis (_, { txt = Atoms _; _ }) ->
+    | Mode _ | Axis (_, { txt = Atoms _; _ }) | Meet_terms _ ->
       Error
         (Typecheck_error.create
            ~loc
@@ -795,7 +843,7 @@ module Vars = struct
          error ~loc (Invalid_mode "a constraint must be on a mode variable"))
     | Annotation vars, Mode lower, Mode upper ->
       (match lower.txt, upper.txt with
-       | Var_at _, _ | _, Var_at _ ->
+       | (Var_at _ | Meet_vars _), _ | _, (Var_at _ | Meet_vars _) ->
          error ~loc (Invalid_mode Syntax.Mode_expr.var_at_in_constraint)
        | Atoms _, Atoms _ ->
          error ~loc (Invalid_mode "a constraint must be on a mode variable")
@@ -820,6 +868,44 @@ module Vars = struct
                 { f =
                     (fun axis point -> Mode.Var.at_least var axis point reason)
                 }))
+    | Annotation vars, Meet_terms (a, b), upper ->
+      let%bind.Result () =
+        Syntax.Mode_expr.Constraint.check constraint_
+        |> Result.map_error ~f:(fun message ->
+          Typecheck_error.create ~loc (Invalid_mode message))
+      in
+      let var : Syntax.Mode_expr.Term.t -> _ = function
+        | Mode { txt = Var name; loc } | Axis (_, { txt = Var name; loc }) ->
+          Annotation_vars.related vars name ~loc
+        | _ ->
+          error ~loc (Invalid_mode "`meet(...)` of terms meets mode variables")
+      in
+      let meets a b c =
+        checked
+          (match upper with
+           | Axis (Stage, _) -> Mode.Var.submode_meets_on a b c Stage reason
+           | Axis (Provenance, _) ->
+             Mode.Var.submode_meets_on a b c Provenance reason
+           | Axis (Locality, _) ->
+             Mode.Var.submode_meets_on a b c Locality reason
+           | Axis (Access, _) -> Mode.Var.submode_meets_on a b c Access reason
+           | _ -> Mode.Var.submode_meets a b c reason)
+      in
+      (* [meet(a, b, c) <= d] holds just when some [p] has [meet(a, b) <= p] and
+         [meet(p, c) <= d]. *)
+      let rec operand : Syntax.Mode_expr.Term.t -> _ = function
+        | Meet_terms (a, b) ->
+          let p = Annotation_vars.fresh_mode vars in
+          let%map.Result () = meet a b p in
+          p
+        | term -> var term
+      and meet a b c =
+        let%bind.Result a = operand a in
+        let%bind.Result b = var b in
+        meets a b c
+      in
+      let%bind.Result c = var upper in
+      meet a b c
     | Annotation vars, lower, upper ->
       let%bind.Result () =
         Syntax.Mode_expr.Constraint.check constraint_
@@ -1161,9 +1247,13 @@ and elaborate_con
   let%bind.Result () =
     if decl.failed then Error Typecheck_error.already_reported else Ok ()
   in
-  let ptr_sugar = String.equal decl.name Type.ptr_name in
   let args, sugar =
-    if ptr_sugar then Ptr_sugar.desugar args ~loc else args, Ptr_sugar.Args
+    match decl.name with
+    | name when String.equal name Type.ptr_name ->
+      Ptr_sugar.desugar args ~arity:2 ~default:[ Nonportable; Gc ] ~loc
+    | name when String.equal name Type.offset_name ->
+      Ptr_sugar.desugar args ~arity:3 ~default:[ Nonportable; External ] ~loc
+    | _ -> args, Ptr_sugar.Args
   in
   let expected = List.length decl.decl.params in
   let got = List.length args in
@@ -1486,7 +1576,9 @@ let prepare_kind t (decl : Decl.t) =
                  | Nonportable
                  | Static
                  | Gc
-                 | External -> false) ->
+                 | External
+                 | Writable
+                 | Read_only -> false) ->
           Error
             (Typecheck_error.create ~loc:mode.loc Relative_locality_modality)
         | Atoms atoms ->
@@ -1499,6 +1591,11 @@ let prepare_kind t (decl : Decl.t) =
                (Invalid_mode
                   "a modality is a mode parameter or modes, not a locality \
                    with a mode parameter"))
+        | Meet_vars _ ->
+          Error
+            (Typecheck_error.create
+               ~loc:mode.loc
+               (Invalid_mode "a modality of a declaration is not a `meet(...)`"))
         | Var name ->
           (match
              List.findi decl.decl.params ~f:(fun _ param ->
@@ -1842,6 +1939,7 @@ let pointer_free' t ~check root =
        | TVar _ | TArrow _ | TCode _ -> false
        | TCon (("int" | "bool" | "char" | "unit"), []) -> true
        | TCon (name, []) when String.equal name Type.raw_ptr_name -> true
+       | TCon (name, _) when String.equal name Type.offset_name -> true
        | TCon (name, _) when Type.is_pointer_name name -> false
        | TCon (name, args) ->
          (match Hashtbl.find t.types name with
@@ -2551,6 +2649,97 @@ let field_modality t name ~record =
 
 let layout_of t ty : Var_layout.Layout_of.t =
   layout_of' t ~check:(check t) (`Ty ty)
+;;
+
+let reaches_no_cell t ty =
+  (* A conjunction over what is reachable, keyed by what is known of the
+     arguments: a state seen before adds nothing. *)
+  let seen = Hash_set.Poly.create () in
+  let seen_ids = Int.Hash_set.create () in
+  let rec ty_ params (ty : Type.ty) =
+    match ty with
+    | TVar { id; state = Link target; _ } ->
+      let key = `Link id, Map.to_alist params in
+      Hash_set.mem seen key
+      ||
+      (Hash_set.add seen key;
+       ty_ params target)
+    | _ -> ty_canonical params (Type.canonical_ty ty)
+  and ty_canonical params (ty : Type.ty) =
+    match ty with
+    | TVar { id; state = Generic; _ } when Map.mem params id ->
+      Map.find_exn params id
+    | TVar _ -> false
+    | TArrow _ | TCode _ -> true
+    | TCon (name, _) when String.equal name Type.offset_name -> true
+    | TCon (name, [ ATy contents ]) when String.equal name Type.box_name ->
+      ty_ params contents
+    | TCon (name, _) when Type.is_pointer_name name -> false
+    | TCon (name, args) -> nominal name (List.map args ~f:(arg params))
+    | TTuple tys -> List.for_all tys ~f:(ty_ params)
+    | TRecord { id; row } | TVariant { id; row } ->
+      if Map.is_empty params
+      then
+        Hash_set.mem seen_ids id
+        ||
+        (Hash_set.add seen_ids id;
+         row_ params row)
+      else row_ params row
+  and row_ params (row : Type.row) =
+    match Type.canonical_row row with
+    | REmpty -> true
+    | RVar { id; state = Generic; _ } when Map.mem params id ->
+      Map.find_exn params id
+    | RVar _ -> false
+    | RExtend (_, presence, _, entry, rest) ->
+      (match Type.canonical_presence presence with
+       | Absent -> true
+       | Present | PVar _ -> ty_ params entry)
+      && row_ params rest
+  and arg params : Type.arg -> bool = function
+    | ATy entry -> ty_ params entry
+    | ARow entry -> row_ params entry
+    | AMode _ -> true
+  and nominal name args =
+    Hash_set.mem seen (`Nominal (name, args), [])
+    ||
+    match
+      match Hashtbl.find t.types name with
+      | None -> None
+      | Some { checked = Some checked; _ } -> Some checked
+      | Some { decl = { kind = Splice _; _ }; _ } -> None
+      | Some _ -> Result.ok (check t name)
+    with
+    | Some decl ->
+      Hash_set.add seen (`Nominal (name, args), []);
+      let params =
+        List.zip_exn decl.params args
+        |> List.filter_map ~f:(fun (param, holds) ->
+          match param with
+          | ATy (TVar v) -> Some (v.id, holds)
+          | ARow (RVar v) -> Some (v.id, holds)
+          | _ -> None)
+        |> Int.Map.of_alist_exn
+      in
+      (match decl.kind with
+       | Abstract -> false
+       | Alias body -> ty_ params body
+       | Record fields ->
+         List.for_all fields ~f:(fun (field : Signature.Field.t) ->
+           ty_ params field.ty)
+       | Variant constructors ->
+         List.for_all constructors ~f:(fun (ctor : Signature.Constructor.t) ->
+           List.for_all ctor.args ~f:(ty_ params)))
+    | None -> false
+  in
+  ty_ Int.Map.empty ty
+;;
+
+let crosses_access t ty =
+  match layout_of t ty with
+  | Pointer_free -> true
+  | Has_pointers -> reaches_no_cell t ty
+  | Depends _ -> false
 ;;
 
 let create

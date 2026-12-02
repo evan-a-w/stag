@@ -143,7 +143,10 @@ let run_program (block : Doc_blocks.Block.t) =
   | Ok driver ->
     let checked = Driver.checked driver in
     let signature =
-      Signature.to_string_hum ~modes:block.modes checked.signature
+      Signature.to_string_hum
+        ~modes:block.modes
+        ~crosses_access:checked.crosses_access
+        checked.signature
     in
     let compile_time_output = Buffer.contents output in
     Buffer.clear output;
@@ -872,7 +875,7 @@ let%expect_test "learn_stag.md" =
     module Doc : sig
       val id : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
       type r = { x : string @@ gc; y : string }
-      val get_x : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+      val get_x : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) and access('m0) <= access('m1)
       val embed : 'a @ 'm0 -> <'a>{..'b} @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1
       val mk : ptr[int] @ 'm0 -> ptr[int @@ _] @ 'm1 with local <= 'm0 and local nonportable gc <= 'm1
       val same : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)

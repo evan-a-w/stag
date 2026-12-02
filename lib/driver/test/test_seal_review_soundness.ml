@@ -554,7 +554,8 @@ module Outer : sig val x : int end = struct
   let x = 1
 end
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Exception_views_differ (name Outer.M.J.E) (other Outer.M.I.E)
       (viewpoint Outer) (described true))
      @ t.stag:5:42-43)

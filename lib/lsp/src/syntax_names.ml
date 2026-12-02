@@ -293,7 +293,15 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
       recurse arr;
       recurse idx;
       recurse value
-    | Deref expr -> recurse expr
+    | Deref expr | Addr expr -> recurse expr
+    | Offset steps ->
+      List.iter steps ~f:(fun (step : Syntax.Offset_step.t) ->
+        match step with
+        | Field path -> decl_path ~add ~kind:Kind.Field ~loc:path.loc path.txt
+        | Poly_field _ -> ())
+    | At_offset (expr, offset) ->
+      recurse expr;
+      recurse offset
     | Construct (path, args) ->
       decl_path ~add ~kind:Kind.Constructor ~loc:path.loc path.txt;
       List.iter args ~f:recurse

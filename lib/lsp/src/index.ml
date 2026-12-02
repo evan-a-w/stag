@@ -149,7 +149,11 @@ module Syntax_at = struct
       Option.iter
         subs
         ~f:(List.iter ~f:(fun (_, e) -> Option.iter e ~f:recurse))
-    | Deref e | Quote e -> recurse e
+    | Deref e | Addr e | Quote e -> recurse e
+    | Offset _ -> ()
+    | At_offset (e, offset) ->
+      recurse e;
+      recurse offset
     | Struct_quote toplevels ->
       Antiquote.iter toplevels ~f:(fun antiquote -> recurse antiquote.expr)
     | Tuple es | Array es -> List.iter es ~f:recurse
@@ -418,6 +422,10 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
    | Toplevel_splice _
    | Quote _
    | Deref _
+   | Addr _
+   | Offset_base
+   | Offset _
+   | At_offset _
    | Tuple _
    | Array _
    | Index _

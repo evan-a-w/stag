@@ -95,7 +95,7 @@ let bad (u : unit) = let b = stack_ (Box.make 1) in (fun (c : box[int] @ local) 
     val mk : int @ _ -> box[int] @ 'm0 with gc <= 'm0
     val sum : box[int] @ _ -> int @ _
     val via : box[int] @ 'm0 -> box[int] @ 'm1 with local <= 'm0 and 'm0 <= 'm1
-    val apply : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> ('a @ 'm4 -> 'b @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and gc <= 'm3
+    val apply : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> ('a @ 'm4 -> 'b @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and gc <= 'm3
     val last : list[box[int]] @ 'm0 -> option[box[int]] @ 'm1 with local portable <= 'm0 and 'm0 <= 'm1
     val use : unit @ _ -> int @ _
     t.stag:2:19-29 Box in mk: heap
@@ -483,7 +483,7 @@ let boxed (x : int) = apply Box.make x
     {|
     val two : unit @ _ -> list[int] @ 'm0 with gc <= 'm0
     val nested : int @ _ -> box[box[int] * int] @ 'm0 with gc <= 'm0
-    val apply : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> ('a @ 'm4 -> 'b @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and gc <= 'm3
+    val apply : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> ('a @ 'm4 -> 'b @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and gc <= 'm3
     val boxed : int @ _ -> box[int] @ 'm0 with gc <= 'm0
     t.stag:2:21-27 Box in two: heap
     t.stag:2:23-27 Box in two: heap

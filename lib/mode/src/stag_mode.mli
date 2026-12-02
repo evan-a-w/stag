@@ -6,11 +6,13 @@ module Axis : sig
   module Stage = Axis.Stage
   module Provenance = Axis.Provenance
   module Locality = Axis.Locality
+  module Access = Axis.Access
 
   type 'a t = 'a Axis.t =
     | Stage : Stage.t t
     | Provenance : Provenance.t t
     | Locality : Locality.t t
+    | Access : Access.t t
 
   val chain : 'a t -> (module Chain with type t = 'a)
 
@@ -29,6 +31,7 @@ end
 module Stage = Axis.Stage
 module Provenance = Axis.Provenance
 module Locality = Axis.Locality
+module Access = Axis.Access
 module Const = Const
 module Layout = Layout
 module Crossing = Crossing

@@ -239,6 +239,16 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
       let idx = sub idx in
       Index_set (arr, idx, sub value)
     | Deref e -> Deref (sub e)
+    | Addr e -> Addr (sub e)
+    | Offset steps ->
+      Offset
+        (map steps ~f:(fun (step : Offset_step.t) : Offset_step.t ->
+           match step with
+           | Field p -> Field (decl_path Field p)
+           | Poly_field _ -> step))
+    | At_offset (place, offset) ->
+      let place = sub place in
+      At_offset (place, sub offset)
     | Construct (c, es) ->
       let c = decl_path Constructor c in
       Construct (c, map es ~f:sub)

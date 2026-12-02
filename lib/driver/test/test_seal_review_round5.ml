@@ -401,7 +401,8 @@ let call_nontail (a : int) = M.h a 2 [@nontail]
 module N = struct let h (x @ local) (y : int) = Int.add y 1 end
 let call_unsealed (a : int) = N.h a 2
 |};
-  [%expect {|
+  [%expect
+    {|
     module M : sig
       val h : int @ local -> (int -> int) @ local
     end

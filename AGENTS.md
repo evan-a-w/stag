@@ -57,6 +57,13 @@ Don't commit unless it's mentioned by the user or it's obvious that you are alre
 
 When running tests or any code really, you should always use a time limit (even if it's very large relative to the time the tests take), to guard against infinite loops.
 
+The full test suite takes a long time. While working on a feature, run only
+the minimal set of tests that covers your change, by targeting their
+directories (eg. `nix develop -c dune build @lib/typecheck/test/runtest
+@lib/driver/test/runtest`, or `dune test <dir>`), rather than
+`dune build @runtest` at the root. Run the full suite only once the feature
+is finished, before reporting it done or opening a PR.
+
 When making PRs, don't add any detail - just use the smiley emoji.
 
 After having made a change, please report the sections that need the most scrutiny in code review, and sections that need less. Eg. if changes are all mechanical and simple, you should mention that. If the most of the changes are in a particular API, and other changes are mechanical, mention that API. Also mention any particular tricky implementation details that reviewers should understand. This list I just gave is by no means exhaustive, but the goal should be to focus the reviewer's time, and not waste their time in trivial details.

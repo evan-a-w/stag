@@ -216,7 +216,7 @@ let%expect_test "native differential parity: all tests/*.stag" =
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
        (interfaces.stag (Matched (1 4))) (list_literals.stag (Matched (4 86)))
-       (sealing.stag (Matched (4 14))))))
+       (places.stag (Matched (22 216))) (sealing.stag (Matched (4 14))))))
     |}]
 ;;
 
@@ -598,6 +598,26 @@ let show_expr e =
      | (a, b) ->
        String.append "Seq("
          (String.append (show_expr a) (String.append "," (String.append (show_expr b) ")"))))
+  | Stag.Expr.Deref ptr -> String.append "Deref(" (String.append (show_expr ptr.*) ")")
+  | Stag.Expr.Addr ptr -> String.append "Addr(" (String.append (show_expr ptr.*) ")")
+  | Stag.Expr.Store ptr ->
+    (match ptr.* with
+     | (a, b) ->
+       String.append "Store("
+         (String.append (show_expr a) (String.append "," (String.append (show_expr b) ")"))))
+  | Stag.Expr.Offset steps ->
+    String.append "Offset("
+      (String.append
+         (join_list "," (fun step ->
+            match step with
+            | Stag.Offset_step.Field f -> show_path Stag.Field_ref.name f
+            | Stag.Offset_step.Poly_field l -> String.append "`" l) steps)
+         ")")
+  | Stag.Expr.At_offset ptr ->
+    (match ptr.* with
+     | (a, b) ->
+       String.append "At_offset("
+         (String.append (show_expr a) (String.append "," (String.append (show_expr b) ")"))))
   | _ -> "OtherExpr"
 |}
 ;;
@@ -651,6 +671,74 @@ let _ =
         \nmulti_sub: Fun([a,b],Let(y[]=App(App(Var(Ref(mul)),Var(Name(b))),Int(2));App(App(Var(Ref(add)),Var(Name(a))),Var(Name(y)))))\
         \nimplicit: Fun([x],App(App(Var(Ref(add)),Var(Name(x))),Int(10)))\
         \nspower3: App(App(Var(Ref(mul)),Int(2)),App(App(Var(Ref(mul)),Int(2)),App(App(Var(Ref(mul)),Int(2)),Int(1))))\
+        \n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: offsets in runtime quotes" =
+  let source =
+    stag_ast_printer
+    ^ {|
+let show_code label c =
+  print_string label;
+  print_string ": ";
+  print_endline (show_expr (Stag.Code.erase c))
+
+type t = { a : int; b : int }
+type u = { n : int; t : t }
+type h = { o : offset[t, int] }
+
+let b_offset = (.b)
+
+let persisted =
+  .~(let o = Offset.compose (.t) (.b) in
+     .< fun (p : ptr[u]) -> p.*.@o <- 5 >.)
+
+let persisted_pair =
+  .~(let h = { o = (.a) } in
+     let both = ((.b), Box.make (.a)) in
+     .< fun (p : ptr[t]) ->
+       match both with
+       | (b, a) -> Int.add p.*.@(h.o) (Int.add p.*.@b (p.*.@(a.*))) >.)
+
+let _ =
+  show_code "literal" .< (.b) >.;
+  show_code "poly" .< (.`x.b) >.;
+  show_code "read" .< fun (p : ptr[t]) -> p.*.@(.b) >.;
+  show_code "store" .< fun (p : ptr[t]) -> p.*.@(.b) <- 1 >.;
+  show_code "addr" .< fun (p : ptr[t]) -> &p.*.@(.b) >.;
+  show_code "ptr_at" .< fun (p : ptr[t]) -> Ptr.at p (.a) >.;
+  show_code "toplevel" .< fun (p : ptr[t]) -> p.*.@b_offset >.;
+  let q = Ptr.make { n = 0; t = { a = 1; b = 2 } } in
+  persisted q;
+  print_int q.*.t.b;
+  print_string " ";
+  print_int (persisted_pair (Ptr.make { a = 1; b = 2 }));
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "literal: Offset(Ref(b))\
+        \npoly: Offset(`x,Ref(b))\
+        \nread: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Offset(Ref(b))))))\
+        \nstore: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Store(Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Offset(Ref(b))))),Int(1)))\
+        \naddr: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Addr(Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Offset(Ref(b)))))))\
+        \nptr_at: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],App(App(Var(Ref(at)),Var(Name(p))),Offset(Ref(a))))\
+        \ntoplevel: Fun([p:TCon(Ref(ptr),[TCon(Ref(t),[])])@_],Deref(Addr(At_offset(Deref(Addr(Deref(Var(Name(p))))),Var(Ref(b_offset))))))\
+        \n5 4\
         \n")
        (stderr ""))))
     |}]
@@ -1086,6 +1174,108 @@ let persisted_test =
     |}]
 ;;
 
+let%expect_test "native parity: persistent interior boxes at their block's \
+                 address"
+  =
+  let source =
+    {|
+type w = { s : string; t : string; f : int -> int }
+
+let persisted =
+  .~(
+    let k = 3 in
+    let bx = Box.make { s = "x"; t = "y"; f = fun i -> Int.add i k } in
+    let s = &bx.*.s in
+    let t = &bx.*.t in
+    .<
+      print_string s.*;
+      print_string t.*;
+      print_string bx.*.s;
+      print_string bx.*.t;
+      print_int (bx.*.f 1);
+      print_endline ""
+    >.)
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "xyxy4\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: objects kept alive only by interior pointers \
+                 across collections"
+  =
+  let source =
+    {|
+external gc_set_config : C.size_t -> C.size_t -> unit = "stag_gc_set_config"
+external gc_collect : unit -> unit = "stag_gc_collect"
+
+type r = { a : int; b : int; s : string; t : string }
+
+let make n =
+  Ptr.make
+    { a = n; b = Int.mul n 10; s = Int.to_string n; t = String.concat "" ["t"; Int.to_string n] }
+
+let churn n =
+  match Int.le n 0 with
+  | true -> ()
+  | false ->
+    let _ = make n in
+    let _ = [| n; n; n |] in
+    churn (Int.sub n 1)
+
+let fill bs ts es n =
+  match Int.le n 0 with
+  | true -> ()
+  | false ->
+    let p = make n in
+    let arr = [| n; Int.add n 1 |] in
+    Array.push bs (&p.*.b);
+    Array.push ts (&p.*.t);
+    Array.push es (&arr.[1]);
+    fill bs ts es (Int.sub n 1)
+
+let sum bs ts es i acc =
+  match Int.lt i (Array.length bs) with
+  | false -> acc
+  | true ->
+    let b = bs.[i] in
+    b.* <- Int.add b.* 1;
+    gc_collect ();
+    sum bs ts es (Int.add i 1)
+      (String.concat "" [acc; " "; Int.to_string b.*; ts.[i].*; Int.to_string es.[i].*])
+
+let _ =
+  gc_set_config 0 0;
+  let bs = [| &(make 0).*.b |] in
+  let ts = [| &(make 0).*.t |] in
+  let es = [| &[| 0; 0 |].[0] |] in
+  fill bs ts es 5;
+  churn 200;
+  gc_collect ();
+  churn 200;
+  gc_collect ();
+  print_endline (sum bs ts es 0 "")
+|}
+  in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  print_s [%message (native : Run_result.t)];
+  [%expect
+    {|
+    (native
+     ((exit_code 0) (stdout " 1t00 51t56 41t45 31t34 21t23 11t12\n") (stderr "")))
+    |}]
+;;
+
 let%expect_test "aggressive GC stress (stag_gc_set_config 0 0) over runtime \
                  quotes, deep spower splicing, and erase"
   =
@@ -1148,14 +1338,9 @@ let _ =
    natively. This exercises [Persistent_lift] across all runtime value kinds
    (mutable ptrs, let-mut cells, arrays, cyclic ptrs, intrinsic/external
    partials, Decl_refs) and compares exact stdout against Treewalk. *)
-let run_persisted_differential
-  ?(run_treewalk = true)
-  ?(eval_non_p_toplevels = false)
-  source
-  =
-  let tw_out, tw_err =
-    if run_treewalk then run_treewalk_source source else "", None
-  in
+(* Evaluates [source], persists its [p_*] toplevels, and calls [f] with the
+   expressions of its expect tests, which refer to the persisted ones. *)
+let with_persisted ?(eval_non_p_toplevels = false) source ~f =
   let program =
     match Parser.program ~file:"test.stag" source with
     | Ok p -> p
@@ -1172,60 +1357,77 @@ let run_persisted_differential
   in
   Or_error.ok_exn (Driver.eval rt_driver);
   let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+  Exn.protect
+    ~finally:(fun () -> Runtime_eval.destroy rt)
+    ~f:(fun () ->
+      let checked = Driver.checked rt_driver in
+      let lower = Runtime_eval.lower rt in
+      let all_toplevels = Driver.eval_order rt_driver in
+      let is_persisted (ident : Typed.Ident.t) =
+        String.is_prefix ident.name ~prefix:"p_"
+      in
+      let p_idents, non_p_idents =
+        List.partition_tf all_toplevels ~f:is_persisted
+      in
+      (* Allocate a fresh Ident stamp per [p_*] binding so [Lower.global_memo]
+         never reuses the already-specialized non-persistent toplevel global. *)
+      let next_stamp = ref 1_000_000 in
+      let persist_map =
+        List.fold
+          p_idents
+          ~init:(Map.empty (module Typed.Ident))
+          ~f:(fun acc ident ->
+            let stamp = !next_stamp in
+            incr next_stamp;
+            let fresh = { Typed.Ident.name = ident.name; stamp } in
+            Map.set acc ~key:ident ~data:fresh)
+      in
+      let rooted_vals =
+        List.map p_idents ~f:(fun ident ->
+          let fresh = Map.find_exn persist_map ident in
+          let v = Or_error.ok_exn (Runtime_eval.find rt ~ident) in
+          let snap = Runtime_eval.Value.snapshot v in
+          Runtime_eval.Lower.add_persistent
+            lower
+            ~ident:fresh
+            ~entry:(Value snap);
+          v)
+      in
+      let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =
+        let e =
+          match e.desc with
+          | Var (Bound (Toplevel ident)) | Var (Persistent (Toplevel ident)) ->
+            (match Map.find persist_map ident with
+             | Some fresh -> { e with desc = Var (Persistent (Local fresh)) }
+             | None -> e)
+          | _ -> e
+        in
+        Typed.Expr.map_children e ~f:(fun _ child -> rewrite_expr child)
+      in
+      let extra_exprs =
+        List.mapi checked.program.expect_tests ~f:(fun i t ->
+          sprintf "expect_%d" i, rewrite_expr t.body)
+      in
+      let toplevels = if eval_non_p_toplevels then non_p_idents else [] in
+      let result = f ~rt ~lower ~toplevels ~extra_exprs in
+      (* Keep rooted values alive until lowering completes. *)
+      ignore (Sys.opaque_identity rooted_vals : Runtime_eval.Value.t list);
+      result)
+;;
+
+let run_persisted_differential
+  ?(run_treewalk = true)
+  ?(eval_non_p_toplevels = false)
+  source
+  =
+  let tw_out, tw_err =
+    if run_treewalk then run_treewalk_source source else "", None
+  in
   let prog =
-    Exn.protect
-      ~finally:(fun () -> Runtime_eval.destroy rt)
-      ~f:(fun () ->
-        let checked = Driver.checked rt_driver in
-        let lower = Runtime_eval.lower rt in
-        let all_toplevels = Driver.eval_order rt_driver in
-        let is_persisted (ident : Typed.Ident.t) =
-          String.is_prefix ident.name ~prefix:"p_"
-        in
-        let p_idents, non_p_idents =
-          List.partition_tf all_toplevels ~f:is_persisted
-        in
-        (* Allocate a fresh Ident stamp per [p_*] binding so [Lower.global_memo]
-           never reuses the already-specialized non-persistent toplevel global. *)
-        let next_stamp = ref 1_000_000 in
-        let persist_map =
-          List.fold
-            p_idents
-            ~init:(Map.empty (module Typed.Ident))
-            ~f:(fun acc ident ->
-              let stamp = !next_stamp in
-              incr next_stamp;
-              let fresh = { Typed.Ident.name = ident.name; stamp } in
-              Map.set acc ~key:ident ~data:fresh)
-        in
-        let rooted_vals =
-          List.map p_idents ~f:(fun ident ->
-            let fresh = Map.find_exn persist_map ident in
-            let v = Or_error.ok_exn (Runtime_eval.find rt ~ident) in
-            let snap = Runtime_eval.Value.snapshot v in
-            Runtime_eval.Lower.add_persistent
-              lower
-              ~ident:fresh
-              ~entry:(Value snap);
-            v)
-        in
-        let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =
-          let e =
-            match e.desc with
-            | Var (Bound (Toplevel ident)) | Var (Persistent (Toplevel ident))
-              ->
-              (match Map.find persist_map ident with
-               | Some fresh -> { e with desc = Var (Persistent (Local fresh)) }
-               | None -> e)
-            | _ -> e
-          in
-          Typed.Expr.map_children e ~f:(fun _ child -> rewrite_expr child)
-        in
-        let extra_exprs =
-          List.mapi checked.program.expect_tests ~f:(fun i t ->
-            sprintf "expect_%d" i, rewrite_expr t.body)
-        in
-        let toplevels = if eval_non_p_toplevels then non_p_idents else [] in
+    with_persisted
+      ~eval_non_p_toplevels
+      source
+      ~f:(fun ~rt ~lower ~toplevels ~extra_exprs ->
         let prog =
           Core_ir.Lower.of_lower
             lower
@@ -1235,8 +1437,6 @@ let run_persisted_differential
             ()
           |> Or_error.ok_exn
         in
-        (* Keep rooted values alive until lowering completes. *)
-        ignore (Sys.opaque_identity rooted_vals : Runtime_eval.Value.t list);
         (* Sanity-check: every persisted [p_*] binding must have been lowered
            via [Persistent_lift] ([init_persistent_p_*]), never
            [init_global_p_*]. *)
@@ -2505,5 +2705,439 @@ let _ =
      ((exit_code 0)
       (stdout "large=100716547 eq=true tail=40000400000 o1_shadow=true\n")
       (stderr "")))
+    |}]
+;;
+
+let%expect_test "native parity: persistent interior pointers alias their block" =
+  let source =
+    {|
+type r = { a : int; b : int }
+let p_p = Ptr.make { a = 1; b = 2 }
+let p_q = &p_p.*.b
+let p_z = &p_p.*.a
+
+let%expect_test "interior" =
+  p_q.* <- 50;
+  p_z.* <- 10;
+  print_int p_p.*.b;
+  print_string " ";
+  print_int p_p.*.a;
+  print_string " ";
+  print_int p_q.*;
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "50 10 50\n") (stderr ""))))
+    |}]
+;;
+
+let print_persisted_differential source =
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)]
+;;
+
+let%expect_test "native parity: persistent interior pointers lift the whole \
+                 block"
+  =
+  (* Only interior pointers into [q]'s block are persisted, the largest at its
+     start being a [ptr[int]]. *)
+  print_persisted_differential
+    {|
+type r =
+  { a : int; b : int; c : int; d : int; e : int; f : int; g : int; h : int
+  ; i : int; j : int; k : int; l : int; m : int; n : int; o : int; y : int
+  ; z : int }
+let q =
+  Ptr.make
+    { a = 1; b = 0; c = 0; d = 0; e = 0; f = 0; g = 0; h = 0; i = 0; j = 0
+    ; k = 0; l = 0; m = 0; n = 0; o = 0; y = 2; z = 3 }
+let p_a = &q.*.a
+let p_z = &q.*.z
+let p_y = &q.*.y
+
+let%expect_test "past the start" =
+  print_int p_z.*;
+  print_string " ";
+  p_z.* <- 30;
+  p_y.* <- 20;
+  p_a.* <- 10;
+  let junk = Ptr.make (Ptr.make 7) in
+  print_int p_a.*;
+  print_string " ";
+  print_int p_y.*;
+  print_string " ";
+  print_int p_z.*;
+  print_string " ";
+  print_int junk.*.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "3 10 20 30 7\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent overlapping interior pointers alias" =
+  print_persisted_differential
+    {|
+type s = { a : int; b : int }
+type r = { x : int; t : s }
+let q = Ptr.make { x = 0; t = { a = 1; b = 2 } }
+let p_t = &q.*.t
+let p_b = &q.*.t.b
+
+let%expect_test "overlap" =
+  p_b.* <- 50;
+  print_int p_t.*.b;
+  print_string " ";
+  p_t.* <- { a = 3; b = 4 };
+  print_int p_b.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "50 4\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent pointers into array elements alias" =
+  print_persisted_differential
+    {|
+let p_arr = [| 1; 2; 3 |]
+let p_e = &p_arr.[1]
+let only = [| 4; 5; 6 |]
+let p_f = &only.[0]
+let p_g = &only.[2]
+let p_g2 = &only.[2]
+
+let%expect_test "elements" =
+  p_e.* <- 50;
+  print_int p_arr.[1];
+  print_string " ";
+  p_arr.[1] <- 60;
+  print_int p_e.*;
+  print_string " ";
+  p_g.* <- 70;
+  print_int p_g2.*;
+  print_string " ";
+  print_int p_f.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "50 60 70 4\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent interior pointers to pointer fields" =
+  (* [q]'s block holds pointers reached only through interior pointers, some
+     into another block. *)
+  print_persisted_differential
+    {|
+type r = { n : int; s : string; inner : ptr[int]; other : ptr[{ `u : int; `v : int }] }
+let o = Ptr.make { `u = 5; `v = 6 }
+let q = Ptr.make { n = 1; s = "hello"; inner = Ptr.make 4; other = o }
+let p_s = &q.*.s
+let p_inner = &q.*.inner
+let p_v = &o.*.`v
+let p_i = q.*.inner
+
+let%expect_test "pointer fields" =
+  print_string p_s.*;
+  print_string " ";
+  p_inner.*.* <- 40;
+  print_int p_i.*;
+  print_string " ";
+  p_v.* <- 60;
+  print_int p_v.*;
+  print_string " ";
+  p_s.* <- "bye";
+  print_string p_s.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "hello 40 60 bye\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent pointers into stale and popped \
+                 array slots"
+  =
+  (* [p_stale] points into a buffer [p_grown] no longer uses; [p_popped] past
+     [p_shrunk]'s length, which a push writes again. *)
+  print_persisted_differential
+    {|
+let p_grown = [| 1 |]
+let p_stale = &p_grown.[0]
+let grow1 = Array.push p_grown 2
+let grow2 = Array.push p_grown 3
+let p_shrunk = [| 1; 2 |]
+let p_popped = &p_shrunk.[1]
+let shrink = Array.pop p_shrunk
+
+let%expect_test "slots" =
+  p_stale.* <- 10;
+  print_int p_grown.[0];
+  print_string " ";
+  print_int p_stale.*;
+  print_string " ";
+  print_int p_popped.*;
+  Array.push p_shrunk 7;
+  print_string " ";
+  print_int p_popped.*;
+  print_endline ""
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "1 10 2 7\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: persistent blocks: cycles, pointer elements, \
+                 cells, boxes and zero-size pointees"
+  =
+  print_persisted_differential
+    {|
+type node = { v : int; next : option[ptr[node]] }
+let n1 = Ptr.make { v = 1; next = None }
+let n2 = Ptr.make { v = 2; next = Some n1 }
+let _ = n1.* <- { v = 1; next = Some n2 }
+let p_v1 = &n1.*.v
+let p_n2 = n2
+let p_ptrs = [| n1; n2 |]
+let p_unit = Ptr.make ()
+let p_box = Box.make { `a = 1; `b = Ptr.make 5 }
+let p_box_b = &p_box.*.`b
+let p_counter =
+  let mut c = 0 in
+  fun (u : unit) -> c <- Int.add c 1; c
+let p_counter2 = p_counter
+
+let%expect_test "graph" =
+  p_v1.* <- 100;
+  (match p_n2.*.next with
+   | Some n -> print_int n.*.v
+   | None -> print_string "none");
+  print_string " ";
+  print_int p_ptrs.[0].*.v;
+  print_string " ";
+  p_ptrs.[1].* <- { v = 20; next = None };
+  print_int p_n2.*.v;
+  print_string " ";
+  p_box_b.*.* <- 50;
+  print_int p_box.*.`b.*;
+  print_string " ";
+  let _ = p_counter () in
+  print_int (p_counter2 ());
+  print_string " ";
+  p_unit.* <- ();
+  print_endline "unit"
+|};
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "100 100 20 50 2 unit\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: a value polymorphic only in modes is \
+                 specialized per mode instance"
+  =
+  (* [k]'s closure, at a local argument, must box it in its caller's region, not
+     on the heap. *)
+  let source =
+    {|
+external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+
+let check (u : unit) =
+  match Unsafe.Raw_ptr.is_null (gc_check_invariants ()) with
+  | true -> print_string "ok "
+  | false -> print_string "broken "
+
+let k = Some (fun (x : ptr[int]) -> exclave_ (Box.make x))
+
+let local_use (u : unit) =
+  match k with
+  | Some f ->
+    let b = f (stack_ (Ptr.make 1)) in
+    check ();
+    b.*.*
+  | None -> 0
+
+let global_box =
+  match k with
+  | Some f -> f (Ptr.make 2)
+  | None -> Box.make (Ptr.make 0)
+
+let _ =
+  print_int (local_use ());
+  print_string " ";
+  print_int global_box.*.*;
+  print_endline ""
+|}
+  in
+  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  print_s [%message (native : Run_result.t)];
+  [%expect {| (native ((exit_code 0) (stdout "ok 1 2\n") (stderr ""))) |}]
+;;
+
+let%expect_test "native parity: a persisted value polymorphic only in modes" =
+  let source =
+    {|
+external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+
+let k = Some (fun (x : ptr[int]) -> exclave_ (Box.make x))
+
+let%expect_test "local and global uses" =
+  let local_result =
+    match k with
+    | Some f ->
+      let b = f (stack_ (Ptr.make 1)) in
+      (match Unsafe.Raw_ptr.is_null (gc_check_invariants ()) with
+       | true -> print_string "ok "
+       | false -> print_string "broken ");
+      b.*.*
+    | None -> 0
+  in
+  let global_box =
+    match k with
+    | Some f -> f (Ptr.make 2)
+    | None -> Box.make (Ptr.make 0)
+  in
+  print_int local_result;
+  print_string " ";
+  print_int global_box.*.*;
+  print_endline ""
+|}
+  in
+  (* The invariant check is native's: the treewalk has no such heap. *)
+  let _, _, native = run_persisted_differential ~run_treewalk:false source in
+  print_s [%message (native : Run_result.t)];
+  [%expect {| (native ((exit_code 0) (stdout "ok 1 2\n") (stderr ""))) |}]
+;;
+
+let%expect_test "[Jit.add] reaching a lifted block at a new word errs" =
+  (* The program reaches only [p_a]: the code added later reaches another word
+     of its block, through [p_b]. *)
+  let source =
+    {|
+type r = { a : string; b : string }
+let p_q = Ptr.make { a = "a"; b = "b" }
+let p_a = &p_q.*.a
+let p_b = &p_q.*.b
+
+let%expect_test "a" = print_string p_a.*
+
+let%expect_test "b" = print_string p_b.*
+|}
+  in
+  with_persisted source ~f:(fun ~rt ~lower ~toplevels ~extra_exprs ->
+    let program_exprs, added =
+      List.partition_tf extra_exprs ~f:(fun (name, _) ->
+        String.equal name "expect_0")
+    in
+    let jit =
+      Core_ir.Lower.Jit.create
+        lower
+        ~state:(Runtime_eval.runtime_state rt)
+        ~toplevels
+        ~extra_exprs:program_exprs
+        { program = ""; lib = "" }
+      |> Or_error.ok_exn
+    in
+    let _, expr = List.hd_exn added in
+    let unit_ = Runtime_eval.Lower.compile_expr lower expr |> Or_error.ok_exn in
+    print_s
+      [%sexp
+        (Core_ir.Lower.Jit.add jit unit_ |> Or_error.map ~f:ignore
+         : unit Or_error.t)]);
+  [%expect
+    {| (Error "Persistent_lift: a block lifted before is reached at new words") |}]
+;;
+
+let%expect_test "native parity: a persisted block's words seen through \
+                 modalities"
+  =
+  let source =
+    {|
+type g = { x : string @@ gc; s : string @@ static; n : int }
+type h = { g : g @@ portable; k : int }
+let p_h = Ptr.make { g = { x = "x"; s = "s"; n = 1 }; k = 2 }
+let p_x = Ptr.at p_h (.g.x)
+let p_s = &p_h.*.g.s
+
+let%expect_test "views" =
+  print_string p_x.*;
+  print_string p_s.*;
+  print_string p_h.*.g.s;
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "xss\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: a persisted array of elements mixing scalars \
+                 and pointers, with spare capacity"
+  =
+  let source =
+    {|
+type e = { s : string; n : int; m : int }
+let p_arr = [| { s = "a"; n = 1; m = 2 }; { s = "b"; n = 3; m = 4 } |]
+let p_grow = Array.push p_arr { s = "c"; n = 5; m = 6 }
+let p_shrink = Array.pop p_arr
+
+(* [&] into these elements is refused: a pop or clear zeroes their pointers. *)
+let%expect_test "elements" =
+  p_arr.[1] <- { s = "b"; n = 30; m = 4 };
+  p_arr.[0] <- { s = "a"; n = 1; m = 20 };
+  Array.push p_arr { s = "d"; n = 7; m = 8 };
+  print_string p_arr.[2].s;
+  print_string p_arr.[1].s;
+  print_int p_arr.[1].n;
+  print_string p_arr.[0].s;
+  print_int p_arr.[0].m;
+  print_int p_arr.[1].m;
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native ((exit_code 0) (stdout "db30a204\n") (stderr ""))))
     |}]
 ;;

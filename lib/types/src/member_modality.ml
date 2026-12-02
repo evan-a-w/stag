@@ -27,6 +27,7 @@ let to_string t ~param =
          then []
          else atom Provenance const.provenance)
       @ atom Locality const.locality
+      @ atom Access const.access
     in
     Some (String.concat ~sep:" " atoms)
 ;;

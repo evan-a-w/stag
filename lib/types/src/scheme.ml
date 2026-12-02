@@ -1552,8 +1552,12 @@ let modes_constrained_by_weak ~weak ~rank tys =
   let reaches sources targets =
     let targets = ids targets in
     List.exists sources ~f:(fun node ->
-      List.exists (Mode.Var.Node.above node) ~f:(fun above ->
-        Set.mem targets (Mode.Var.Node.var_id above)))
+      List.exists
+        (Mode.Var.Node.above [ node ] ~more:(fun node ->
+           (* Related through a meet too. *)
+           List.concat_map (Mode.Var.Node.meets node) ~f:(fun (a, b, c) ->
+             [ a; b; c ])))
+        ~f:(fun above -> Set.mem targets (Mode.Var.Node.var_id above)))
   in
   reaches weak general || reaches general weak
 ;;

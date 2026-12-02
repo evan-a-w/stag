@@ -391,6 +391,19 @@ module Pretty = struct
           ; arr : Sexp.t = expr arr
           ; idx : Sexp.t = expr idx
           }]
+    | Element_addr
+        { arr; arr_slot = _; idx; idx_slot = _; elem_layout; loc = _ } ->
+      [%sexp
+        Element_addr
+          { elem : Sexp.t = layout_size elem_layout
+          ; arr : Sexp.t = expr arr
+          ; idx : Sexp.t = expr idx
+          }]
+    | Interior { base; base_slot = _; offset } ->
+      [%sexp Interior { base : Sexp.t = expr base; offset : int }]
+    | Interior_at { base; base_slot = _; offset; offset_slot = _ } ->
+      [%sexp
+        Interior_at { base : Sexp.t = expr base; offset : Sexp.t = expr offset }]
     | Array_index_set
         { arr
         ; arr_slot = _
@@ -469,7 +482,9 @@ module Pretty = struct
           { content : Sexp.t = layout_size content_layout
           ; ptr : Sexp.t = expr ptr
           }]
-    | Store { ptr; ptr_slot = _; place = p; value; value_slot = _ } ->
+    | Store
+        { ptr; ptr_slot = _; root_layout = _; place = p; value; value_slot = _ }
+      ->
       [%sexp
         Store
           { ptr : Sexp.t = expr ptr

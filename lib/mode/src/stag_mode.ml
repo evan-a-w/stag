@@ -2,6 +2,7 @@ module Axis = Axis
 module Stage = Axis.Stage
 module Provenance = Axis.Provenance
 module Locality = Axis.Locality
+module Access = Axis.Access
 module Const = Const
 module Layout = Layout
 module Crossing = Crossing

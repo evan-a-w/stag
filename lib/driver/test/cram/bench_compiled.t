@@ -18,19 +18,19 @@ batches of iterations itself, so the fake clock is passed to it.
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   5 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   5 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
   fib/1
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   5 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   5 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
   fib/Int.add 1 2
     time:      [0.1000 ns 0.1000 ns 0.1000 ns] (mean, 95% CI)
     median:    0.1000 ns   stddev: 0.000 ns   MADN: 0.000 ns
     range:     [0.1000 ns 0.1000 ns]   p90: 0.1000 ns   p99: 0.1000 ns
-    samples:   5 x 1000 iterations (warm-up: 1023 iterations in 1.000 us)
+    samples:   5 x 1000 iterations (warm-up: 512 iterations in 1.000 us)
     outliers:  none
 
 A parameterised bench's labels are the source text of its arguments.

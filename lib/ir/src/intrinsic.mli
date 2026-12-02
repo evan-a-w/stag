@@ -50,6 +50,7 @@ type t =
   | Raw_ptr_le (** [Unsafe.Raw_ptr.t -> Unsafe.Raw_ptr.t -> bool] *)
   | Raw_ptr_add (** [Unsafe.Raw_ptr.t -> int -> Unsafe.Raw_ptr.t] *)
   | Raw_ptr_sub (** [Unsafe.Raw_ptr.t -> Unsafe.Raw_ptr.t -> int] *)
+  | Offset_compose (** [offset['s, 'a] -> offset['a, 'b] -> offset['s, 'b]] *)
   | Raw_ptr_load_u8 (** [Unsafe.Raw_ptr.t -> int -> int] *)
   | Raw_ptr_store_u8 (** [Unsafe.Raw_ptr.t -> int -> int -> unit] *)
   | Raw_ptr_load_u16 (** [Unsafe.Raw_ptr.t -> int -> int] *)

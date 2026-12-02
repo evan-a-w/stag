@@ -138,7 +138,7 @@ Precedence, loosest first:
 | `C e`, `` `A e ``, `type t`               | right (`C D x`)    |
 | application `f x`                          | left               |
 | splice `.~e`, `.~e.{...}`                  | prefix             |
-| `e.x`, `e.M.x`, `e.(.M.x)`, `` e.`x ``, `` e \ `x ``, `e.*`, `e.[i]` | left, postfix |
+| `e.x`, `e.M.x`, `e.(.M.x)`, `` e.`x ``, `` e \ `x ``, `e.*`, `e.[i]`, `e.@o` | left, postfix |
 
 `let`, `match` and `fun` may also start a tuple component (`a, let x = 1 in x, y` is
 `(a, let x = 1 in (x, y))`), but not an argument (`f (fun x -> x)`). Restriction is postfix like field access, so
@@ -270,6 +270,13 @@ whatever the pointer's own mode, but at least `portable`, as the cell may
 change between evaluations. `Ptr.make e` infers `m` from `e` and the
 cell's uses.
 
+In an annotation, a mode argument may be the meet of two variables,
+`ptr['a @@ meet('m, 'n)]`: a fresh variable at most both, and at least their
+meet (`meet('m, 'n) <= 'o` below), as in
+`Ptr.at : ptr['s @@ 'm] -> offset['s, 'a @@ 'n] -> ptr['a @@ meet('m, 'n)]`.
+It is not a mode of a value, a side of a `with` constraint, or in a
+declaration. There is no `join`.
+
 Recursive data types must cross a pointer or another indirection (such
 as a function) before returning to the same type. For example:
 
@@ -309,6 +316,9 @@ stated by the destination: `p.*.x <- v` stores `v` in the `x` of the record `p`
 points to, as does a longer path (`p.*.a.b <- v`), which copies the records
 along the path. Records are values, so a store to one is not seen by holders
 of a previous copy; it is seen through every pointer to the same pointee.
+Stores need a `writable` pointer (or array): one that is `read_only`, or read
+out of a `read_only` one, can only be read (see
+[semantics.md](semantics.md#modes)).
 
 The destination is evaluated once, before the value. `<-` binds as in
 [`let mut`](#mutable-variables): `p.*.x <- v; e` and `f (p.*.x <- v)`
@@ -468,6 +478,24 @@ has a weak type, fixed by its uses). Only a variable bound by `let mut` can be
 assigned; `<-` takes a path (`x`, `M.x`). Fields are assigned through a
 pointer (see [Stores](#stores)): records have no mutable fields.
 
+`&x` is a `local`, `writable` `ptr[t]` to the cell of a `let mut` local `x :
+t`, of the same stage: reads and stores through it are of `x`. `&` also takes
+the address of a field of one (`&x.f.g`), of a pointee or a field of it
+(`&p.*`, `&p.*.f`), and of an array element or a field of it (`&a.[i]`,
+`&a.[i].f`); through a `box`, `&b.*.f` is a `box`. See
+[semantics.md](semantics.md#pointers) for which parts can be addressed. A
+toplevel, an immutable variable or any other expression has no address to
+take.
+
+An offset literal is a non-empty field path in parentheses starting with a
+dot: `(.b)`, `(.a.b)`, `` (.`x.b) `` (a structural record's field),
+`(.M.f)`, `(.(.M.f))` (a root path). `e.@o`, with `o` an atom (a variable,
+literal or parenthesized expression), is the part of the place `e` at offset
+`o`: `p.*.@o`, `p.*.@(.a.b) <- v`, `&p.*.@o.c`, `x.@o` of a `let mut` `x`.
+`.@` lexes as one token. Its type is `offset[s, t]`, or `offset[s, t @@ m]`
+through fields with modalities (as `ptr[t @@ m]`, `m` a mode argument). See
+[semantics.md](semantics.md#offsets).
+
 A closure captures a mutable local by reference: it shares the variable with
 the code that binds it. Mutable locals are values of their level only: a
 quote can't use one bound outside it, nor can compile-time code use a runtime
@@ -533,14 +561,15 @@ expression's annotation `(e @ m)` (on any expression) only checks: it bounds
 
 A mode, after `@`, is a mode variable (`'m`, standing for every axis), or one
 or more of `const portable nonportable` (stage), `static gc external`
-(provenance) and `global regional local` (locality), at most one per axis:
+(provenance), `global regional local` (locality) and `writable read_only`
+(access), at most one per axis:
 `@ local portable`, or a locality then a mode variable, `@ local 'm`, the
 variable giving the stage and provenance (only on a type or binding: a `with`
 constraint relates whole variables or axes).
 
 A function type's side written without a mode, or the axes its mode doesn't
-name, are the default, `global nonportable gc`, in an annotation as in a
-declaration: `(f : int -> int)` takes and returns global values, and
+name, are the default, `global nonportable gc writable`, in an annotation as
+in a declaration: `(f : int -> int)` takes and returns global values, and
 `int @ local -> int` is `int @ local nonportable gc -> int`. A mode variable
 keeps a side polymorphic: `(f : int @ 'm -> int @ 'n)`.
 
@@ -612,7 +641,9 @@ cross modes (see modes.md, crossing).
 
 ```
 constraint := side <= side                     (every axis, or the atoms' axes)
+            | meet('m, 'n, ...) <= 'o          (every axis)
             | left <= right                    (one axis)
+            | meet(axis('m), axis('n), ...) <= axis('o)  (one axis)
             | 'a : pointer_free
 side       := mode | 'm
 left       := axis('m) | meet(left, atom) | release(left)
@@ -623,6 +654,9 @@ axis       := stage | locality | provenance
 `release` takes a locality term, `static_if_const` a stage term (giving a
 provenance one) and `const_if_static` a provenance term (giving a stage one);
 `meet`'s atom is of its term's axis, and both sides end on the same axis.
+`meet` of two variables (or of the same axis of two) bounds their meet,
+which the other forms can't express: it is only on the left, of whole
+variables or of plain axis terms.
 modes.md (Printed constraints) says what each means and where it arises.
 Printed types use the same syntax, and read back as exactly themselves:
 

@@ -216,7 +216,8 @@ let check_with_prelude_sources ~limits ~warnings ~modes ~sources ~program =
     exit_flushing 1
   | Ok driver ->
     warn_stale [] driver;
-    let signature = (Driver.checked driver).signature in
+    let checked = Driver.checked driver in
+    let signature = checked.signature in
     List.iter sources ~f:(fun (path, _) ->
       match
         Stdlib_checkout.signature_of_source
@@ -225,7 +226,12 @@ let check_with_prelude_sources ~limits ~warnings ~modes ~sources ~program =
           (Fs.canonical path)
       with
       | Ok signature ->
-        print_string (Signature.to_string_hum ~of_prelude:true ~modes signature)
+        print_string
+          (Signature.to_string_hum
+             ~of_prelude:true
+             ~modes
+             ~crosses_access:checked.crosses_access
+             signature)
       | Error diagnostic ->
         report [] diagnostic;
         exit_flushing 1);
@@ -249,8 +255,12 @@ let check_with_prelude_sources ~limits ~warnings ~modes ~sources ~program =
           exit_flushing 1
       in
       warn_stale files driver;
+      let checked = Driver.checked driver in
       print_string
-        (Signature.to_string_hum ~modes (Driver.checked driver).signature))
+        (Signature.to_string_hum
+           ~modes
+           ~crosses_access:checked.crosses_access
+           checked.signature))
 ;;
 
 let check_command =
@@ -298,8 +308,12 @@ let check_command =
               files
           in
           warn_stale files driver;
+          let checked = Driver.checked driver in
           print_string
-            (Signature.to_string_hum ~modes (Driver.checked driver).signature));
+            (Signature.to_string_hum
+               ~modes
+               ~crosses_access:checked.crosses_access
+               checked.signature));
        exit_flushing 0)
 ;;
 
@@ -379,6 +393,7 @@ let print_interface_command =
          match
            Signature.interface_to_string_hum
              ~crosses:checked.crosses
+             ~crosses_access:checked.crosses_access
              (checked.implementations @ checked.signature)
              ~name:module_name
          with

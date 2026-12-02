@@ -31,4 +31,4 @@ val prim_partial : Type.ty -> args:int -> Mode.Var.t option
     constrained to [global], as every use of it as a value is checked there. *)
 val value_sites : ?alias:bool -> Scope.t -> Typed.Expr.t -> Typed.Expr.t
 
-val intrinsic_type : Fresh.t -> Scope.t -> Intrinsic.t -> Type.ty
+val intrinsic_type : Fresh.t -> Scope.t -> Intrinsic.t -> loc:Loc.t -> Type.ty

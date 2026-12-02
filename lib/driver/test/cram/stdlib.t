@@ -13,11 +13,11 @@ checkout is made outside it.
       val is_some : option['a] -> bool
   $ stag check stdlib/prelude/prelude.stag | head -4
   type box['a]
+  type offset['a, 'b, 'm0 : mode]
   type list['a] = Nil | Cons of box['a * list['a]]
   type option['a] = None | Some of 'a
-  type result['a, 'b] = Ok of 'a | Error of 'b
   $ cd stdlib/core && stag check option.stag ../prelude/prelude.stag | grep -c . && cd ../..
-  238
+  247
 
 Names in the prelude's sources are as within the prelude, and a file given
 twice is checked once.
@@ -119,8 +119,8 @@ Errors are located in their files.
   16 |     | Cons * (_, rest) -> loop (Int.succc acc) rest
                                        ^^^^^^^^^
   Error: Unbound value Int.succc
-  File "stdlib/prelude/prelude.stag", line 584, characters 11-25:
-  584 | let oops = Prim.Nope.nope
+  File "stdlib/prelude/prelude.stag", line 610, characters 11-25:
+  610 | let oops = Prim.Nope.nope
                    ^^^^^^^^^^^^^^
   Error: Unbound value Prim.Nope.nope
   [1]
@@ -138,8 +138,8 @@ Prims are only the prelude's.
   16 |     | Cons * (_, rest) -> loop (Int.succc acc) rest
                                        ^^^^^^^^^
   Error: Unbound value Int.succc
-  File "stag/stdlib/prelude/prelude.stag", line 584, characters 11-25:
-  584 | let oops = Prim.Nope.nope
+  File "stag/stdlib/prelude/prelude.stag", line 610, characters 11-25:
+  610 | let oops = Prim.Nope.nope
                    ^^^^^^^^^^^^^^
   Error: Unbound value Prim.Nope.nope
   [1]

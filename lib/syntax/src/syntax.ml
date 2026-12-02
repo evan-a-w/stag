@@ -93,6 +93,14 @@ end
 
 module Warning = Warning
 
+(** A step of an offset literal [(.a.`b)]. *)
+module Offset_step = struct
+  type t =
+    | Field of Decl_path.t Located.t
+    | Poly_field of Name.t
+  [@@deriving sexp_of, compare, equal]
+end
+
 (** [[@name "payload"]], [[@@name "payload"]] or [[@@@name "payload"]]. *)
 module Attribute = struct
   type t =
@@ -330,6 +338,10 @@ module Defs = struct
     | Index of expr * expr (** [a.[i]] *)
     | Index_set of expr * expr * expr (** [a.[i] <- v] *)
     | Deref of expr
+    | Addr of expr (** [&e], [e] a place. *)
+    | Offset of Offset_step.t list
+    (** [(.a.`b)], a path into a record: non-empty. *)
+    | At_offset of expr * expr (** [e.@o], [e] a place, [o] an offset. *)
     | Construct of Decl_path.t Located.t * expr list
     | Record of (Decl_path.t Located.t * expr) list
     | Field of expr * Decl_path.t Located.t
@@ -611,6 +623,9 @@ module Expr = struct
     | Index of t * t
     | Index_set of t * t * t
     | Deref of t
+    | Addr of t
+    | Offset of Offset_step.t list
+    | At_offset of t * t
     | Construct of Decl_path.t Located.t * t list
     | Record of (Decl_path.t Located.t * t) list
     | Field of t * Decl_path.t Located.t

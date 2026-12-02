@@ -14,6 +14,8 @@ let point : Syntax.Mode_expr.Atom.t -> Point.t = function
   | Global -> T (Locality, Global)
   | Regional -> T (Locality, Regional)
   | Local -> T (Locality, Local)
+  | Writable -> T (Access, Writable)
+  | Read_only -> T (Access, Read_only)
 ;;
 
 let invalid (atoms : Syntax.Mode_expr.Atom.t list) =
@@ -50,7 +52,14 @@ let locality : Syntax.Mode_expr.Atom.t -> Mode.Locality.t = function
   | Global -> Global
   | Regional -> Regional
   | Local -> Local
-  | (Const | Portable | Nonportable | Static | Gc | External) as atom ->
+  | ( Const
+    | Portable
+    | Nonportable
+    | Static
+    | Gc
+    | External
+    | Writable
+    | Read_only ) as atom ->
     raise_s
       [%message
         "not a locality, as written with a mode variable"

@@ -57,7 +57,7 @@ a function performs no side effects) would be a separate property of arrows,
 needing a small effect system; deferred until the language has effects.
 
 Mode crossing by layout: a value of a pointer-free by-value type (`int`,
-`bool`, `char`, `unit`, and records, tuples and variants of pointer-free
+`bool`, `char`, `unit`, `offset[_, _ @@ _]`, and records, tuples and variants of pointer-free
 types) holds nothing a mode could restrict. It crosses locality and
 provenance entirely, and stage up to `portable` (it can always be lifted into
 code, but `const` stays a promise about how it was computed). A constraint on a
@@ -95,6 +95,38 @@ turning out to have pointers adds every constraint it guards at once: if one
 fails, the rest are dropped with it, rather than each reported. Records,
 tuples and variants are values, not allocations: what is local in a local
 `(p, 1)` is `p`.
+
+An `offset['s, 'a @@ m]` (see [semantics.md](semantics.md#offsets)) is
+pointer-free whatever `'s` and `'a` are, so it crosses as above and the access
+axis too, and a literal is `const`. Its modality `m` is the meet of the
+modalities of the fields its path goes through (`offset['s, 'a]`, the default,
+is through none: `nonportable external`, the meet's identity; a written `@@ m`
+defaults unwritten axes as any mode argument does). It is part of the type, so
+unified exactly. `Ptr.at p o` (and `&p.*.@o`) has `p`'s modes, and as cell the
+meet of `p`'s cell and `m`, exactly as `&p.*.f` composes the field's: a store
+through it fits the fields, and a read from it is what they hold.
+`Offset.compose` meets its arguments' modalities the same way. The meet is
+exact: of two variables it is a fresh variable `'o` with
+`meet('m, 'n) <= 'o` (see Printed constraints), so `Ptr.at`, `Box.at` and
+`Offset.compose` are ordinary prelude functions, e.g.
+`Ptr.at : ptr['s @@ 'm] -> offset['s, 'a @@ 'n] -> ptr['a @@ meet('m, 'n)]`.
+A `box` is immutable, so `Box.at` ignores `m`, as `&b.*.f` ignores the
+field's.
+
+## The access axis
+
+Separate from the stage axis, a value's access is `writable ≤ read_only`. A
+store through a pointer or array (`p.* <- v`, `p.*.f <- v`, `a.[i] <- v`)
+needs it `writable`; reads need nothing. It is deep: anything projected out of a
+`read_only` value is `read_only`: a pointee or array element (`p.*`, `a.[i]`,
+`Array.get`, iteration), a field, a constructor's or tuple's argument (by
+matching), `&` of a part, `.@` and `Ptr.at`, and `Array.copy` (the copy shares
+the elements). A `read_only` closure's result is as its type says: it is not
+part of the closure. Arrow sides default to `writable`, so an unannotated function is unchanged; one may take
+`ptr[t] @ read_only` to promise not to store through it. `&x` is `writable`.
+A type reaching no `ptr` or `array` (other than through a closure or code)
+crosses the axis, so its access is never constrained or printed; a printed
+`'m0 <= 'm1` holds on access too, where it is observable.
 
 ## Expression modes
 
@@ -271,6 +303,22 @@ each written in one form:
 | `release(locality('a)) <= locality('b)` | `release` | global, local, local | a regional value seen from the enclosing region: a result, `exclave_` |
 | `provenance('a) <= static_if_const(stage('b))` | `const_is_static` (stage to provenance: const ↦ static, else external) | static ↦ const, else portable | a `const` value is `static` |
 | `stage('a) <= const_if_static(provenance('b))` | `runtime_is_gc` (provenance to stage: static ↦ const, else nonportable) | const ↦ static, else gc | a value allocated at run time is `gc` |
+
+Besides these, `meet('a, 'b) <= 'c` (or on one axis,
+`meet(stage('a), stage('b)) <= stage('c)`) bounds the meet of two variables,
+which no edge expresses: the solver keeps it as is (in a scheme too) until
+one side is fixed or exceeds `'c`, when it becomes an edge. It arises from
+the meet of two cells' modes (`&p.*.@o`, `Offset.compose`) and is printed
+exactly; a meet of more, as `meet('a, 'b, 'c) <= 'd`, reads back as
+`meet('a, 'b) <= 'p and meet('p, 'c) <= 'd` with a fresh unnamed `'p`, which
+the printer uses rather than naming a variable not in the type. It names
+such a variable where the meets of the type's variables alone can't say
+exactly what it does, or would take too many: a meet of more than 32
+variables, or more than 256 for one variable on one axis (a meet of two
+joins of 17 each, `'xi <= 'n`, `'yi <= 'm`, `meet('n, 'm) <= 'o`, is
+17 × 17).
+`ptr['a @@ meet('m, 'n)]` is sugar for a meet of two (see syntax.md).
+`join` of variables is not supported.
 
 `meet` and `release` apply `m*` on the left of `<=`; `static_if_const` and
 `const_if_static` apply `m` itself on the right, naming the map rather than
@@ -581,9 +629,13 @@ the splice's level. Modes don't change this: the entry is a variable of the
 level the code is spliced at, never one crossing a lock, so the provider's
 value mode is checked against `m` as for any assignment there.
 
-Later: `&x` of a mutable variable, and writes through pointers, need a
-writable/read-only distinction on pointers; and with mutation, effect purity
-(eg. a `const fn` may not assign a global) starts to matter.
+`&x` of a mutable variable is a `local`, `writable` pointer to its cell; stores
+through pointers and arrays need `writable` on the access axis (see
+[The access axis](#the-access-axis)). `&` of a part (`&p.*.f`, `&a.[i]`) is
+typed as reading it from its base, so its locality, access and provenance are
+the base's; the pointer's cell is the base cell's held mode met with the
+fields' modalities along the path (an array element's cell is `gc`). Later: with mutation, effect purity (eg.
+a `const fn` may not assign a global) starts to matter.
 
 ## Implementation plan
 

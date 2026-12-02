@@ -505,3 +505,15 @@ All done:
   application need `[@nontail]` (sound, less precise than a hand-written bare
   sig).
 - Error reasons for a sig's fixed curry still say "a function type fixes it".
+
+### Merge of origin/main (§1 plans-places, access axis)
+- Printer: both `crosses` (every axis, ours) and `crosses_access` (main) are
+  kept; interface printing gets `crosses_access` too, filtered like `crosses`
+  by `Interface_file.in_interface` (abstract types hide crossing).
+- `Mode.Var.Node.above` now takes sources and `~more`: our two uses
+  (`Scheme.modes_constrained_by_weak`, `still_general`'s `modes_general`)
+  follow meets too (conservative).
+- `Sig_val`: unwritten access defaults to `writable`; `Meet_vars` handled in
+  modality comparison (`matches_type_decl`) and `Sig_val`.
+- Interfaces now print access constraints (`access('m0) <= access('m1)`):
+  hand-written sigs need them (test_sig_modes updated).

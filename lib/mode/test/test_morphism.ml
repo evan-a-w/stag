@@ -147,5 +147,5 @@ let%expect_test "what the solver composes, a with clause writes" =
     | None when is_trivial m -> ()
     | None -> print_s [%message "not written" (m : Morphism.t)]);
   print_s [%message (List.length !closure : int)];
-  [%expect {| ("List.length (!closure)" 19) |}]
+  [%expect {| ("List.length (!closure)" 22) |}]
 ;;

@@ -192,7 +192,12 @@ module Warm_up = struct
       then Ok { iterations; time; last; last_setup }
       else loop ~batch:(2 * batch) ~iterations ~time ~setup
     in
-    loop ~batch:1 ~iterations:0 ~time:Time_ns.Span.zero ~setup:Time_ns.Span.zero
+    (* The first iteration often pays one-time costs (eg. run-time code
+       generation), so it never alone sets the cost of an iteration. *)
+    let%bind.Or_error (cold : Sample.t), cold_setup =
+      timed_batch clock routine 1
+    in
+    loop ~batch:1 ~iterations:1 ~time:cold.time ~setup:cold_setup
   ;;
 end
 

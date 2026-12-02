@@ -438,6 +438,35 @@ val use
   -> loc:Loc.t
   -> unit
 
+(** [&x], of the [let mut] [entry]: a pointer of type [ty] to its cell. *)
+val address
+  :  Ctx.t
+  -> Expected.t
+  -> Env.Entry.t
+  -> locks:Env.Lock.t list
+  -> ty:Type.ty
+  -> held_ty:Type.ty
+  -> name:string
+  -> loc:Loc.t
+  -> unit
+
+(** The meet of two cells' modes (or of offsets' modalities): exact, but when
+    both are unknown variables, the first, constrained to be at most the second. *)
+val meet_cells : Ctx.t -> Mode_arg.t -> Mode_arg.t -> loc:Loc.t -> Mode_arg.t
+
+(** An offset's modality, through fields of [modality]: [Mode_arg.Const.top] for
+    none. *)
+val path_modality : Ctx.t -> Modality.t -> loc:Loc.t -> Mode_arg.t
+
+(** What the cell of [&e] holds, [e] the part at [modality] (of fields) of a
+    cell holding [held]. *)
+val part_cell
+  :  Ctx.t
+  -> held:Mode_arg.t
+  -> Modality.t
+  -> loc:Loc.t
+  -> Mode_arg.t
+
 (** A free variable of the enclosing quote, provided where the code is spliced:
     its mode is unknown. *)
 val use_free

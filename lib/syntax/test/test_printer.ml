@@ -743,6 +743,7 @@ let%expect_test "the project's sources round trip and are formatted" =
     (../../../tests/evaluation.stag (formatted true) (long_lines 1))
     (../../../tests/interfaces.stag (formatted true) (long_lines 0))
     (../../../tests/list_literals.stag (formatted true) (long_lines 0))
+    (../../../tests/places.stag (formatted true) (long_lines 0))
     (../../../tests/sealing.stag (formatted true) (long_lines 0))
     (../../../examples/calc/bin/main.stag (formatted true) (long_lines 0))
     (../../../examples/calc/fmt/show.stag (formatted true) (long_lines 0))

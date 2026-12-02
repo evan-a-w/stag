@@ -7,7 +7,11 @@ let[@inline] [@zero_alloc] capacity hdr =
   Int64_u.to_int (Memory.load_64 (Addr.add hdr 8))
 ;;
 
-let[@inline] [@zero_alloc] data_ptr hdr = Memory.load_addr (Addr.add hdr 16)
+let data_ptr_offset = 16
+
+let[@inline] [@zero_alloc] data_ptr hdr =
+  Memory.load_addr (Addr.add hdr data_ptr_offset)
+;;
 
 let[@inline] buf_scalar_words ~elem_layout ~cap =
   ((cap * Layout.scalar_bytes elem_layout) + 7) / 8
@@ -297,4 +301,15 @@ let copy state ~placement ~elem_layout ~arr_p ~dst_p =
         ~bytes:(len * ptr_stride * 8));
     let dst_hdr = Memory.load_addr dst_p in
     Memory.store_addr (Addr.add dst_hdr 16) dst_buf)
+;;
+
+let element_addr ~elem_layout ~arr_p ~idx:idx_64 =
+  let hdr = Memory.load_addr arr_p in
+  if Int64_u.compare idx_64 #0L < 0
+     || Int64_u.compare idx_64 (Int64_u.of_int (length hdr)) >= 0
+  then Addr.null ()
+  else if Layout.scalar_bytes elem_layout = 0
+  then hdr
+  else
+    elem_scalars ~elem_layout ~data_ptr:(data_ptr hdr) (Int64_u.to_int idx_64)
 ;;

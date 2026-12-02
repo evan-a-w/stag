@@ -217,8 +217,11 @@ let level (e : Expr.t) : Level.t =
   | _ when is_construct e -> Construct
   | App _ -> App
   | Splice _ -> Splice
+  | Addr _ -> Splice
   | Type _ -> Construct
-  | Deref _ | Index _ | Field _ | Poly_field _ | Poly_restrict _ -> Postfix
+  | Deref _ | Index _ | Field _ | Poly_field _ | Poly_restrict _ | At_offset _
+    -> Postfix
+  | Offset _
   | Lit _
   | Var _
   | Tuple _
@@ -799,6 +802,19 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     ^^ hardline
     ^^ text "end >."
   | Deref pointer -> postfix roots pointer ^^ text ".*"
+  | Addr place -> text "&" ^^ postfix roots place
+  | Offset steps ->
+    parens
+      (concat
+         (List.map steps ~f:(fun (step : Offset_step.t) ->
+            text "."
+            ^^
+            match step with
+            | Poly_field label -> text ("`" ^ label.txt)
+            | Field ({ txt = Path _; _ } as p) -> decl_path roots p
+            | Field p -> parens (decl_path roots p))))
+  | At_offset (place, offset) ->
+    postfix roots place ^^ text ".@" ^^ expr roots (Ctx.at Atom) offset
   | Index (arr, idx) ->
     postfix roots arr ^^ text ".[" ^^ flat roots idx ^^ text "]"
   | Field (record, p) ->

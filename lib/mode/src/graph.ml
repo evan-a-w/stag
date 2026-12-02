@@ -31,7 +31,18 @@ type t =
   ; mutable pred : edge list
   ; mutable dormant : dormant list
   (** The dormant constraints on it, fired or not: [generalize] follows them. *)
+  ; mutable meets : meet list
   ; mutable state : state
+  }
+
+(* [meet(a, b) <= c]: on a chain, [a <= c] or [b <= c]. Once one can't hold, or
+   [a] or [b] is fixed, it is [resolved] into an edge. *)
+and meet =
+  { a : t
+  ; b : t
+  ; c : t
+  ; meet_reasons : Reason.t list
+  ; mutable resolved : bool
   }
 
 and edge =
@@ -49,6 +60,7 @@ and state =
       ; guarded : dormant list
       (** What its scheme adds once a layout of a variable not generalized has
           pointers: each instance gets a copy, on copies of the generic nodes. *)
+      ; scheme_meets : meet list (** Each instance gets a copy. *)
       }
 
 and implied =
@@ -118,10 +130,18 @@ let sexp_of_guards guards =
        Sexp.Atom (sprintf "l%d" layout.layout_id)))
 ;;
 
+let sexp_of_meet { a; b; c; _ } =
+  Sexp.List
+    [ List [ Atom "meet"; Atom (name a); Atom (name b) ]
+    ; Atom "<="
+    ; Atom (name c)
+    ]
+;;
+
 let sexp_of_t t =
   match t.state with
   | Rank _ -> Sexp.List [ Atom (name t); sexp_of_bounds t ]
-  | Generic { above; below; guarded } ->
+  | Generic { above; below; guarded; scheme_meets } ->
     let constraints =
       List.map above ~f:(fun { other; implied_morphism; _ } ->
         Sexp.List
@@ -133,6 +153,7 @@ let sexp_of_t t =
         Sexp.List
           (sexp_of_kind dormant.kind
            @ [ Atom "unless"; sexp_of_guards dormant.guards ]))
+      @ List.map scheme_meets ~f:sexp_of_meet
     in
     List
       [ Atom (name t); sexp_of_bounds t; List (Atom "generic" :: constraints) ]
@@ -149,6 +170,7 @@ let create ~var_id axis ~rank =
   ; succ = []
   ; pred = []
   ; dormant = []
+  ; meets = []
   ; state = Rank rank
   }
 ;;
@@ -195,6 +217,45 @@ let rec raise_lower t point why =
   if point <= t.lower
   then Ok ()
   else (
+    let%bind.Result () = raise_lower_edges t point why in
+    List.fold_result t.meets ~init:() ~f:(fun () meet ->
+      if phys_equal meet.c t
+      then Ok ()
+      else (
+        let%bind.Result () = raise_meet meet in
+        resolve meet)))
+
+and raise_meet { a; b; c; meet_reasons; _ } =
+  let from = if a.lower <= b.lower then a else b in
+  raise_lower
+    c
+    from.lower
+    (Why.Step { reasons = meet_reasons; prev = from.lower_why })
+
+and resolve meet =
+  let { a; b; c; meet_reasons; resolved } = meet in
+  let fixed t = t.lower = t.upper in
+  let edge lo morphism =
+    log (fun () -> meet.resolved <- false);
+    meet.resolved <- true;
+    add_edge' lo morphism c meet_reasons
+  in
+  if resolved
+  then Ok ()
+  else if a.lower > c.upper
+  then edge b (Morphism.identity c.axis)
+  else if b.lower > c.upper
+  then edge a (Morphism.identity c.axis)
+  else if fixed a
+  then edge b (Morphism.meet_with c.axis a.lower)
+  else if fixed b
+  then edge a (Morphism.meet_with c.axis b.lower)
+  else Ok ()
+
+and raise_lower_edges t point why =
+  if point <= t.lower
+  then Ok ()
+  else (
     let lower = t.lower
     and lower_why = t.lower_why in
     log (fun () ->
@@ -208,9 +269,15 @@ let rec raise_lower t point why =
         edge.hi
         (Morphism.left edge.morphism t.lower)
         (Step { reasons = edge.reasons; prev = t.lower_why })))
-;;
 
-let rec lower_upper t point why =
+and lower_upper t point why =
+  if point >= t.upper
+  then Ok ()
+  else (
+    let%bind.Result () = lower_upper_edges t point why in
+    List.fold_result t.meets ~init:() ~f:(fun () meet -> resolve meet))
+
+and lower_upper_edges t point why =
   if point >= t.upper
   then Ok ()
   else (
@@ -227,9 +294,8 @@ let rec lower_upper t point why =
         edge.lo
         (Morphism.right edge.morphism t.upper)
         (Step { reasons = List.rev edge.reasons; prev = t.upper_why })))
-;;
 
-let add_edge' lo morphism hi reasons =
+and add_edge' lo morphism hi reasons =
   assert (Axis.Any.equal (Morphism.dst morphism) lo.axis);
   assert (Axis.Any.equal (Morphism.src morphism) hi.axis);
   let edge = { lo; morphism; hi; reasons } in
@@ -250,6 +316,34 @@ let add_edge' lo morphism hi reasons =
     lo
     (Morphism.right morphism hi.upper)
     (Step { reasons = List.rev reasons; prev = hi.upper_why })
+;;
+
+let meets t =
+  List.filter_map t.meets ~f:(fun { a; b; c; resolved; _ } ->
+    Option.some_if (not resolved) (a, b, c))
+;;
+
+let add_meet a b c reasons =
+  assert (Axis.Any.equal a.axis c.axis && Axis.Any.equal b.axis c.axis);
+  if phys_equal a b
+  then add_edge' a (Morphism.identity c.axis) c reasons
+  else if List.exists a.meets ~f:(fun meet ->
+            phys_equal meet.c c
+            && ((phys_equal meet.a a && phys_equal meet.b b)
+                || (phys_equal meet.a b && phys_equal meet.b a)))
+  then Ok ()
+  else (
+    let meet = { a; b; c; meet_reasons = reasons; resolved = false } in
+    let nodes =
+      List.dedup_and_sort [ a; b; c ] ~compare:(fun x y ->
+        Int.compare x.id y.id)
+    in
+    List.iter nodes ~f:(fun node ->
+      let meets = node.meets in
+      log (fun () -> node.meets <- meets);
+      node.meets <- meet :: meets);
+    let%bind.Result () = raise_meet meet in
+    resolve meet)
 ;;
 
 let defaulted = Reason.create "defaulted"
@@ -859,6 +953,52 @@ let generalize nodes ~rank =
       | Generic _ -> false)
     |> List.dedup_and_sort ~compare:(fun a b -> Int.compare a.id b.id)
   in
+  let unresolved node =
+    List.filter node.meets ~f:(fun meet ->
+      (not meet.resolved)
+      && List.for_all [ meet.a; meet.b; meet.c ] ~f:(fun node ->
+        not (is_generic node)))
+  in
+  (* A meet can't be summarized by edges: the nodes of those reachable from the
+     nodes kept are kept too. *)
+  let kept =
+    let local node =
+      match node.state with
+      | Rank r -> r > rank
+      | Generic _ -> false
+    in
+    let seen = Int.Hash_set.create () in
+    let must = Int.Hash_set.of_list (List.map kept ~f:(fun node -> node.id)) in
+    let extra = Queue.create () in
+    let todo = Stack.of_list kept in
+    while not (Stack.is_empty todo) do
+      let node = Stack.pop_exn todo in
+      if Hash_set.strict_add seen node.id |> Hash_set.Ok_or_duplicate.is_ok
+      then (
+        let meets = unresolved node in
+        if (not (List.is_empty meets))
+           && Hash_set.strict_add must node.id |> Hash_set.Ok_or_duplicate.is_ok
+        then Queue.enqueue extra node;
+        List.iter meets ~f:(fun meet ->
+          List.iter [ meet.a; meet.b; meet.c ] ~f:(fun other ->
+            if local other
+               && Hash_set.strict_add must other.id
+                  |> Hash_set.Ok_or_duplicate.is_ok
+            then (
+              Queue.enqueue extra other;
+              Stack.push todo other)));
+        List.iter node.succ ~f:(fun edge ->
+          if local edge.hi then Stack.push todo edge.hi);
+        List.iter node.pred ~f:(fun edge ->
+          if local edge.lo then Stack.push todo edge.lo))
+    done;
+    if Queue.is_empty extra
+    then kept
+    else
+      List.dedup_and_sort
+        (kept @ Queue.to_list extra)
+        ~compare:(fun a b -> Int.compare a.id b.id)
+  in
   let kept_ids =
     Int.Hash_set.of_list (List.map kept ~f:(fun node -> node.id))
   in
@@ -1014,9 +1154,21 @@ let generalize nodes ~rank =
           ~below:(find below x)
           ~above_of:(find above) ))
   in
-  List.iter guarded ~f:(fun (node, guarded) ->
+  let taken = Hash_set.Poly.create () in
+  let scheme_meets node =
+    List.filter (unresolved node) ~f:(fun meet ->
+      Hash_set.strict_add taken (meet.a.id, meet.b.id, meet.c.id)
+      |> Hash_set.Ok_or_duplicate.is_ok)
+  in
+  let scheme_meets = List.map guarded ~f:(fun (node, _) -> scheme_meets node) in
+  List.iter2_exn guarded scheme_meets ~f:(fun (node, guarded) scheme_meets ->
     node.state
-    <- Generic { above = find above node; below = find below node; guarded });
+    <- Generic
+         { above = find above node
+         ; below = find below node
+         ; guarded
+         ; scheme_meets
+         });
   (* A scheme is fixed once made: its instances add what it guards. *)
   List.iter kept ~f:(fun node ->
     List.iter node.dormant ~f:(fun dormant ->
@@ -1062,7 +1214,7 @@ let create_generic ~var_id axes ~edges =
           (phys_equal hi node)
           { other = lo; implied_morphism; path = [ reason ] })
     in
-    node.state <- Generic { above; below; guarded = [] });
+    node.state <- Generic { above; below; guarded = []; scheme_meets = [] });
   node
 ;;
 
@@ -1090,7 +1242,7 @@ module Instance = struct
   let rec instantiate t (node : node) =
     match node.state with
     | Rank _ -> node
-    | Generic { above; below; guarded } ->
+    | Generic { above; below; guarded; scheme_meets } ->
       (match Hashtbl.find t.nodes node.id with
        | Some copy -> copy
        | None ->
@@ -1129,7 +1281,14 @@ module Instance = struct
                | Upper (_, point) -> Upper (copy, point)
                | Lower (_, point) -> Lower (copy, point)
              in
-             guard kind ~guards:dormant.guards dormant.dormant_reasons))
+             guard kind ~guards:dormant.guards dormant.dormant_reasons)
+           |> Result.bind ~f:(fun () ->
+             List.fold_result scheme_meets ~init:() ~f:(fun () meet ->
+               add_meet
+                 (instantiate t meet.a)
+                 (instantiate t meet.b)
+                 (instantiate t meet.c)
+                 meet.meet_reasons)))
          |> Mode_error.ok_exn;
          copy)
   ;;
@@ -1143,10 +1302,10 @@ let rank t =
 
 let var_id t = t.var_id
 
-let above t =
+let above sources ~more =
   let seen = Int.Hash_set.create () in
   let found = Queue.create () in
-  let todo = Stack.singleton t in
+  let todo = Stack.of_list sources in
   while not (Stack.is_empty todo) do
     let node = Stack.pop_exn todo in
     Work.incr work;
@@ -1154,7 +1313,9 @@ let above t =
     then (
       Hash_set.add seen node.id;
       Queue.enqueue found node;
-      List.iter node.succ ~f:(fun edge -> Stack.push todo edge.hi))
+      List.iter
+        (List.rev (List.map node.succ ~f:(fun edge -> edge.hi) @ more node))
+        ~f:(Stack.push todo))
   done;
   Queue.to_list found
 ;;
@@ -1297,18 +1458,33 @@ module Floors = struct
             ~key:node.id
             ~data:
               (List.filter_map (holding node) ~f:(function
-                | Lower (_, point) -> Some (`Point point)
-                | Edge (lo, morphism, hi) when phys_equal hi node ->
-                  (match Hashtbl.find known lo.id with
-                   | Some floor -> Some (`Point (Morphism.left morphism floor))
-                   | None ->
-                     Stack.push todo lo;
-                     Hashtbl.add_multi dependents ~key:lo.id ~data:node;
-                     Some (`From (lo, morphism)))
-                | Edge _ | Upper _ -> None));
+                 | Lower (_, point) -> Some (`Point point)
+                 | Edge (lo, morphism, hi) when phys_equal hi node ->
+                   (match Hashtbl.find known lo.id with
+                    | Some floor -> Some (`Point (Morphism.left morphism floor))
+                    | None ->
+                      Stack.push todo lo;
+                      Hashtbl.add_multi dependents ~key:lo.id ~data:node;
+                      Some (`From (lo, morphism)))
+                 | Edge _ | Upper _ -> None)
+               @ List.filter_map node.meets ~f:(fun meet ->
+                 if phys_equal meet.c node
+                    && not (phys_equal meet.a node || phys_equal meet.b node)
+                 then (
+                   List.iter [ meet.a; meet.b ] ~f:(fun lo ->
+                     if not (Hashtbl.mem known lo.id)
+                     then (
+                       Stack.push todo lo;
+                       Hashtbl.add_multi dependents ~key:lo.id ~data:node));
+                   Some (`Meet (meet.a, meet.b)))
+                 else None));
           Queue.enqueue nodes node)
       done;
-      let floor node = Hashtbl.find_exn floors node.id in
+      let floor node =
+        match Hashtbl.find floors node.id with
+        | Some floor -> floor
+        | None -> Hashtbl.find_exn known node.id
+      in
       let queued = Int.Hash_set.create () in
       Queue.iter nodes ~f:(fun node -> Hash_set.add queued node.id);
       while not (Queue.is_empty nodes) do
@@ -1322,7 +1498,8 @@ module Floors = struct
             ~f:(fun lower -> function
             | `Point point -> Int.max lower point
             | `From (lo, morphism) ->
-              Int.max lower (Morphism.left morphism (floor lo)))
+              Int.max lower (Morphism.left morphism (floor lo))
+            | `Meet (a, b) -> Int.max lower (Int.min (floor a) (floor b)))
         in
         if lower > floor node
         then (
@@ -1390,6 +1567,12 @@ let raised ?(floors = Floors.create ()) seeds =
         List.fold_result (forward node) ~init:() ~f:(fun () (morphism, other) ->
           raise_to other (Morphism.left morphism (estimate node)))
       in
+      let%bind.Result () =
+        List.fold_result node.meets ~init:() ~f:(fun () meet ->
+          if meet.resolved || phys_equal meet.c node
+          then Ok ()
+          else raise_to meet.c (Int.min (estimate meet.a) (estimate meet.b)))
+      in
       propagate ()
   in
   match
@@ -1418,6 +1601,11 @@ let lower_sources t =
     then (
       Queue.enqueue nodes node;
       List.iter node.pred ~f:(fun edge -> Stack.push todo edge.lo);
+      List.iter node.meets ~f:(fun meet ->
+        if phys_equal meet.c node
+        then (
+          Stack.push todo meet.a;
+          Stack.push todo meet.b));
       List.iter node.dormant ~f:(fun dormant ->
         match dormant.kind with
         | _ when dormant.fired -> ()
@@ -1454,7 +1642,12 @@ let lower_assuming t ~raised =
            | Some point when not (is_generic node) -> Int.max node.lower point
            | Some _ | None -> node.lower);
       Queue.enqueue nodes node;
-      List.iter node.pred ~f:(fun edge -> Stack.push todo edge.lo))
+      List.iter node.pred ~f:(fun edge -> Stack.push todo edge.lo);
+      List.iter node.meets ~f:(fun meet ->
+        if phys_equal meet.c node
+        then (
+          Stack.push todo meet.a;
+          Stack.push todo meet.b)))
   done;
   while not (Queue.is_empty nodes) do
     let node = Queue.dequeue_exn nodes in
@@ -1468,7 +1661,17 @@ let lower_assuming t ~raised =
         if from > current
         then (
           Hashtbl.set estimates ~key:edge.hi.id ~data:from;
-          Queue.enqueue nodes edge.hi))
+          Queue.enqueue nodes edge.hi));
+    List.iter node.meets ~f:(fun meet ->
+      match
+        ( Hashtbl.find estimates meet.a.id
+        , Hashtbl.find estimates meet.b.id
+        , Hashtbl.find estimates meet.c.id )
+      with
+      | Some a, Some b, Some current when Int.min a b > current ->
+        Hashtbl.set estimates ~key:meet.c.id ~data:(Int.min a b);
+        Queue.enqueue nodes meet.c
+      | _ -> ())
   done;
   Hashtbl.find_exn estimates t.id
 ;;

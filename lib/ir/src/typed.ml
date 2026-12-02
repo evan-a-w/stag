@@ -407,6 +407,10 @@ module Expr = struct
       | Index of 'e * 'e
       | Index_set of 'e * 'e * 'e
       | Deref of 'e
+      | Addr of 'e
+      | Offset_base
+      | Offset of 'e
+      | At_offset of 'e * 'e
       | Construct of Constructor_ref.t * 'e list
       | Record of
           { record : Record_type.t
@@ -510,7 +514,8 @@ module Expr = struct
         match t.desc with
         | ( Lit _ | Var _
           | Poly_variant (_, None)
-          | Expect _ | External _ | Type _ ) as desc -> M.return desc
+          | Expect _ | External _ | Type _ | Offset_base ) as desc ->
+          M.return desc
         | App (a, b) ->
           let%bindl_fun a = same a in
           let%bindl_fun b = same b in
@@ -581,6 +586,16 @@ module Expr = struct
         | Deref e ->
           let%bindl_fun e = same e in
           M.return (Desc.Deref e)
+        | Addr e ->
+          let%bindl_fun e = same e in
+          M.return (Desc.Addr e)
+        | Offset e ->
+          let%bindl_fun e = same e in
+          M.return (Desc.Offset e)
+        | At_offset (ptr, offset) ->
+          let%bindl_fun ptr = same ptr in
+          let%bindl_fun offset = same offset in
+          M.return (Desc.At_offset (ptr, offset))
         | Construct (c, es) ->
           let%bindl_fun es = all es ~f:same in
           M.return (Desc.Construct (c, es))

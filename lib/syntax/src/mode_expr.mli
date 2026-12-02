@@ -7,6 +7,7 @@ module Axis : sig
     | Stage
     | Provenance
     | Locality
+    | Access
   [@@deriving sexp_of, compare, equal]
 
   val to_string : t -> string
@@ -24,6 +25,8 @@ module Atom : sig
     | Global
     | Regional
     | Local
+    | Writable
+    | Read_only
   [@@deriving sexp, compare, equal, enumerate]
 
   val axis : t -> Axis.t
@@ -36,6 +39,8 @@ type desc =
   | Atoms of Atom.t list (** Non-empty, at most one of each axis. *)
   | Var_at of Atom.t * string
   (** [@ local 'm]: a locality, and a variable for the other axes. *)
+  | Meet_vars of string * string
+  (** [@@ meet('m, 'n)]: a mode argument, the meet of two variables. *)
 [@@deriving sexp_of, compare, equal]
 
 type t = desc Located.t [@@deriving sexp_of, compare, equal]
@@ -44,6 +49,9 @@ val to_string : t -> string
 
 (** ['m], or [_] for an unnamed variable. *)
 val var_to_string : string -> string
+
+(** Why [meet('m, 'n)] isn't a mode here. *)
+val meet_vars_not_mode_argument : string
 
 (** Why a mode with a locality and a variable isn't a side of a constraint. *)
 val var_at_in_constraint : string
@@ -57,6 +65,10 @@ module Term : sig
     (** On every axis: ['m], or atoms bounding the other side on theirs. *)
     | Axis of Axis.t * mode (** A variable on one axis: [stage('m)]. *)
     | Meet of t * Atom.t (** [meet(t, gc)], on the left. *)
+    | Meet_terms of t * t
+    (** [meet('m, 'n)] or [meet(stage('m), stage('n))], on the left. A meet of
+        more, [meet('a, 'b, 'c)], nests to the left:
+        [Meet_terms (Meet_terms (a, b), c)]. *)
     | Release of t (** [release(t)], on locality, on the left. *)
     | Static_if_const of t
     (** [static_if_const(t)], from stage to provenance, on the right. *)

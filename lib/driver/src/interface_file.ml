@@ -73,7 +73,7 @@ let blocks items interface ~written =
         | items -> block, Ok items))
 ;;
 
-let correction ~crosses implementation (file : Source_file.t) =
+let correction ~crosses ~crosses_access implementation (file : Source_file.t) =
   let module_items module_name =
     List.find_map implementation ~f:(function
       | Signature.Item.Module { name; implementation = None; items }
@@ -122,6 +122,7 @@ let correction ~crosses implementation (file : Source_file.t) =
                  ~only:(List.mem items ~equal:phys_equal)
                  ~abbreviation
                  ~crosses
+                 ~crosses_access
              in
              let text =
                Interface.print_generated
@@ -188,9 +189,9 @@ let abstract_types signature =
   String.Set.of_list (items ~path:[] signature)
 ;;
 
-(* Whether [ty] crosses every mode axis as the interface sees it: not if it
+(* Whether [ty] crosses as [crosses] says, as the interface sees it: not if it
    reaches a type the interface leaves abstract, whose layout it hides. *)
-let crosses_in_interface (checked : Typecheck.Checked.t) =
+let in_interface (checked : Typecheck.Checked.t) crosses =
   let abstract = abstract_types checked.signature in
   let rec reveals (ty : Type.ty) =
     match Type.canonical_ty ty with
@@ -204,16 +205,17 @@ let crosses_in_interface (checked : Typecheck.Checked.t) =
     | TTuple tys -> List.for_all tys ~f:reveals
     | TCode _ | TRecord _ | TVariant _ -> false
   in
-  fun ty -> reveals ty && checked.crosses ty
+  fun ty -> reveals ty && crosses ty
 ;;
 
 let corrections ~files (checked : Typecheck.Checked.t) =
-  let crosses = crosses_in_interface checked in
+  let crosses = in_interface checked checked.crosses in
+  let crosses_access = in_interface checked checked.crosses_access in
   let results =
     List.filter_map files ~f:(fun (file : Source_file.t) ->
       Option.some_if
         (Source_file.is_interface file.path)
-        (correction ~crosses checked.implementations file))
+        (correction ~crosses ~crosses_access checked.implementations file))
   in
   List.filter_map results ~f:fst, List.concat_map results ~f:snd
 ;;

@@ -29,15 +29,15 @@ at exactly its inferred modes.
   type f = { run : (int -> int) @@ portable }
   val id : string @ 'm0 -> string @ 'm0 @@ const with release(locality('m0)) <= locality('m0)
   val stage_only : string @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-  val get : cell['a, 'm0] @ _ -> 'a @ 'm1 @@ const with 'm0 <= 'm1
+  val get : cell['a, 'm1] @ 'm0 -> 'a @ 'm2 @@ const with access('m0) <= access('m2) and 'm1 <= 'm2
   val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 @@ const with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
-  val deref : ptr[string] @ _ -> string @ 'm0 @@ const with nonportable gc <= 'm0
+  val deref : ptr[string] @ 'm0 -> string @ 'm1 @@ const with access('m0) <= access('m1) and nonportable gc <= 'm1
   val boxed : string @ 'm0 -> box[string] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
   val unbox : box[string] @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-  val field : r2 @ 'm0 -> string @ 'm1 @@ const with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+  val field : r2 @ 'm0 -> string @ 'm1 @@ const with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) and access('m0) <= access('m1)
   val borrow : 'a @ 'm0 -> 'a @ 'm1 @@ const with local <= 'm0 and 'm0 <= 'm1
   val run : f @ 'm0 -> (int -> int) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
-  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 @@ const with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and gc <= 'm7 and gc <= 'm3
+  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 @@ const with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5) and gc <= 'm7 and gc <= 'm3
   val mut count : int @@ static
   val ext : int -> int @@ const
   val k : int @@ const
@@ -49,15 +49,15 @@ at exactly its inferred modes.
     type f = { run : (int @ '_m0 -> int @ '_m1) @@ portable }
     val id : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)
     val stage_only : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val get : cell['a, 'm0] @ _ -> 'a @ 'm1 with 'm0 <= 'm1
+    val get : cell['a, 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
     val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
-    val deref : ptr[string] @ _ -> string @ 'm0 with nonportable gc <= 'm0
+    val deref : ptr[string] @ 'm0 -> string @ 'm1 with access('m0) <= access('m1) and nonportable gc <= 'm1
     val boxed : string @ 'm0 -> box[string] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
     val unbox : box[string] @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val field : r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+    val field : r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) and access('m0) <= access('m1)
     val borrow : 'a @ 'm0 -> 'a @ 'm1 with local <= 'm0 and 'm0 <= 'm1
     val run : f @ 'm0 -> (int -> int) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
-    val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and gc <= 'm7 and gc <= 'm3
+    val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5) and gc <= 'm7 and gc <= 'm3
     val mut count : int
     val ext : int -> int
     val k : int
@@ -87,7 +87,7 @@ local, `stage_only` relates only stages, a `const` value is usable at
   module B : sig
     val keep_local : string @ 'm0 -> string @ 'm1 with local <= 'm0 and 'm0 <= 'm1
     val c : int
-    val field_of : A.r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+    val field_of : A.r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) and access('m0) <= access('m1)
     val in_quote : <int>{..'a}
   end
   $ cat > c.stag <<'X'

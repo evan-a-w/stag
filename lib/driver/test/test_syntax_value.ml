@@ -24,6 +24,7 @@ let%expect_test "the prelude's signature" =
   [%expect
     {|
     type box['a]
+    type offset['a, 'b, 'm0 : mode]
     type list['a] = Nil | Cons of box['a * list['a]]
     type option['a] = None | Some of 'a
     type result['a, 'b] = Ok of 'a | Error of 'b
@@ -92,19 +93,24 @@ let%expect_test "the prelude's signature" =
     end
     module Ptr : sig
       val make : 'a -> ptr['a]
+      val at : ptr['a] -> offset['a, 'b] -> ptr['b]
+    end
+    module Offset : sig
+      val compose : offset['a, 'b] -> offset['b, 'c] -> offset['a, 'c]
     end
     module Box : sig
       val make : 'a -> box['a]
+      val at : box['a] -> offset['a, 'b] -> box['b]
     end
     module Array : sig
-      val length : array['a] @ local external -> int
+      val length : array['a] @ local external read_only -> int
       val get : array['a] -> int @ local -> 'a
       val set : array['a] -> int @ local -> ('a -> unit) @ global
       val make : int @ local -> ('a -> array['a]) @ global
       val push : array['a] -> 'a -> unit
       val pop : array['a] @ local external -> option['a]
       val clear : array['a] @ local external -> unit
-      val copy : array['a] @ local external -> array['a]
+      val copy : array['a] -> array['a]
       val empty : unit -> array['a]
       val init : int -> (int -> 'a) -> array['a]
       val of_list : list['a] -> array['a]
@@ -150,14 +156,14 @@ let%expect_test "the prelude's signature" =
       end
       module Mode_expr : sig
         module Axis : sig
-          type t = Stage | Provenance | Locality
+          type t = Stage | Provenance | Locality | Access
         end
         module Atom : sig
-          type t = Const | Portable | Nonportable | Static | Gc | External | Global | Regional | Local
+          type t = Const | Portable | Nonportable | Static | Gc | External | Global | Regional | Local | Writable | Read_only
         end
-        type t = Var of string | Atoms of list[Atom.t] | Var_at of Atom.t * string
+        type t = Var of string | Atoms of list[Atom.t] | Var_at of Atom.t * string | Meet_vars of string * string
         module Term : sig
-          type t = Mode of Mode_expr.t | Axis of Axis.t * Mode_expr.t | Meet of ptr[t * Atom.t] | Release of ptr[t] | Static_if_const of ptr[t] | Const_if_static of ptr[t]
+          type t = Mode of Mode_expr.t | Axis of Axis.t * Mode_expr.t | Meet of ptr[t * Atom.t] | Meet_terms of ptr[t * t] | Release of ptr[t] | Static_if_const of ptr[t] | Const_if_static of ptr[t]
         end
         module Constraint : sig
           type t = Submode of ptr[Term.t * Term.t] | Pointer_free of string
@@ -203,8 +209,11 @@ let%expect_test "the prelude's signature" =
         val list : list[t] -> t
         val tuple : list[t] -> t
       end
+      module Offset_step : sig
+        type t = Field of Path.t[Field_ref.t] | Poly_field of string
+      end
       module Expr : sig
-        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * Annot.t | App of ptr[t * t] | Let of ptr[string * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * Attribute.t]
+        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * Annot.t | App of ptr[t * t] | Let of ptr[string * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * Attribute.t] | Addr of ptr[t] | Offset of list[Offset_step.t] | At_offset of ptr[t * t]
         val var : string -> t
         val construct : string -> list[t] -> t
         val int : int -> t
@@ -714,7 +723,8 @@ let rec constructors_of (value : Treewalk.Value.t) =
   | Construct (ref, args) -> Map.set (union args) ~key:ref.name ~data:ref
   | Tuple values -> union values
   | Poly_record fields -> union (Map.data fields)
-  | Ptr cell -> constructors_of !cell
+  | Ptr { cell; path } ->
+    constructors_of (Treewalk.Value.load ~cell ~path |> ok_exn)
   | Box value -> constructors_of value
   | _ -> String.Map.empty
 ;;
@@ -894,21 +904,26 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 134)
+    ((constructors 144)
      (reflected
-      (prelude.Stag.Expr.Array prelude.Stag.Expr.Attributed
-       prelude.Stag.Expr.Deref prelude.Stag.Expr.Forget prelude.Stag.Expr.Index
+      (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
+       prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
+       prelude.Stag.Expr.Forget prelude.Stag.Expr.Index
        prelude.Stag.Expr.Index_set prelude.Stag.Expr.Let_nonrec
-       prelude.Stag.Expr.Region prelude.Stag.Expr.Store
+       prelude.Stag.Expr.Offset prelude.Stag.Expr.Region prelude.Stag.Expr.Store
        prelude.Stag.Mode_expr.Atom.External
        prelude.Stag.Mode_expr.Atom.Nonportable
-       prelude.Stag.Mode_expr.Atom.Regional prelude.Stag.Mode_expr.Axis.Locality
+       prelude.Stag.Mode_expr.Atom.Read_only prelude.Stag.Mode_expr.Atom.Regional
+       prelude.Stag.Mode_expr.Atom.Writable prelude.Stag.Mode_expr.Axis.Access
+       prelude.Stag.Mode_expr.Axis.Locality
        prelude.Stag.Mode_expr.Axis.Provenance prelude.Stag.Mode_expr.Axis.Stage
        prelude.Stag.Mode_expr.Constraint.Pointer_free
-       prelude.Stag.Mode_expr.Term.Axis
+       prelude.Stag.Mode_expr.Meet_vars prelude.Stag.Mode_expr.Term.Axis
        prelude.Stag.Mode_expr.Term.Const_if_static
-       prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Release
+       prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Meet_terms
+       prelude.Stag.Mode_expr.Term.Release
        prelude.Stag.Mode_expr.Term.Static_if_const prelude.Stag.Mode_expr.Var_at
+       prelude.Stag.Offset_step.Field prelude.Stag.Offset_step.Poly_field
        prelude.Stag.Pattern.Array prelude.Stag.Pattern.Deref
        prelude.Stag.Pattern.Or prelude.Stag.Toplevel.Attribute
        prelude.Stag.Toplevel.Attributed prelude.Stag.Toplevel.External
@@ -1229,14 +1244,16 @@ let%expect_test "malformed values made otherwise" =
     | Construct (ref, args) -> Construct (ref, List.map args ~f:(edit ~name ~f))
     | Tuple values -> Tuple (List.map values ~f:(edit ~name ~f))
     | Poly_record fields -> Poly_record (Map.map fields ~f:(edit ~name ~f))
-    | Ptr cell -> Ptr (ref (edit !cell ~name ~f))
+    | Ptr { cell; path } ->
+      Treewalk.Value.ptr
+        (edit (Treewalk.Value.load ~cell ~path |> ok_exn) ~name ~f)
     | Box value -> Box (edit value ~name ~f)
     | value -> value
   in
   (* The value a pointer-bearing constructor holds. *)
   let payload (args : Treewalk.Value.t list) ~default =
     match args with
-    | [ Ptr cell ] -> !cell
+    | [ Ptr { cell; path } ] -> Treewalk.Value.load ~cell ~path |> ok_exn
     | [ Box value ] -> value
     | _ -> default
   in
@@ -1245,7 +1262,7 @@ let%expect_test "malformed values made otherwise" =
     (edit (expr "f (g x)") ~name:"prelude.Stag.Expr.App" ~f:(fun ref args ->
        match payload args ~default:(Tuple []) with
        | Tuple [ fn; _ ] ->
-         Construct (ref, [ Ptr (Stdlib.ref (Treewalk.Value.Tuple [ fn ])) ])
+         Construct (ref, [ Treewalk.Value.ptr (Tuple [ fn ]) ])
        | _ -> assert false));
   [%expect
     {| Malformed syntax: expected an indirect constructor's tuple, got (Stag.Expr.Var (Stag.Path.Name "f", {`mode = None; `ty = None})) |}];
@@ -1265,10 +1282,8 @@ let%expect_test "malformed values made otherwise" =
          | Poly_record fields ->
            Construct
              ( ref
-             , [ Ptr
-                   (Stdlib.ref
-                      (Treewalk.Value.Poly_record (Map.remove fields "subs")))
-               ] )
+             , [ Treewalk.Value.ptr (Poly_record (Map.remove fields "subs")) ]
+             )
          | _ -> assert false));
   [%expect
     {| Malformed syntax: expected a record with a field `subs, got {`expr = Stag.Expr.Var (Stag.Path.Name "e", {`mode = None; `ty = None})}, within Stag.Expr.Quote > Stag.Expr.Splice |}];

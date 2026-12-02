@@ -15,7 +15,7 @@ let create ~mut_ (ty : Syntax.Type_expr.t) =
   let atoms =
     match written with
     | Some { txt = Atoms atoms; _ } -> atoms
-    | Some { txt = Var _ | Var_at _; _ } | None -> []
+    | Some { txt = Var _ | Var_at _ | Meet_vars _; _ } | None -> []
   in
   let defaults =
     let written axis =
@@ -28,7 +28,7 @@ let create ~mut_ (ty : Syntax.Type_expr.t) =
       else Gc
     in
     List.filter
-      [ Syntax.Mode_expr.Atom.Nonportable; provenance; Global ]
+      [ Syntax.Mode_expr.Atom.Nonportable; provenance; Global; Writable ]
       ~f:(fun default -> not (written (Syntax.Mode_expr.Atom.axis default)))
   in
   let loc =
@@ -43,7 +43,7 @@ let create ~mut_ (ty : Syntax.Type_expr.t) =
 let atom t ~f =
   match t.mode.txt with
   | Atoms atoms -> List.find_map_exn atoms ~f
-  | Var _ | Var_at _ -> assert false
+  | Var _ | Var_at _ | Meet_vars _ -> assert false
 ;;
 
 let stage t : Mode.Stage.t =

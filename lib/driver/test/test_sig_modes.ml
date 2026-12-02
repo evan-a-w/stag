@@ -75,21 +75,5 @@ end
 let f (r : M.N.r) = M.N.field r
 |};
   [%expect
-    {|
-    module type S = sig
-      type r = {s : string @@ gc}
-      val field :
-        r @ 'm -> string @ 'n
-          with stage('m) <= stage('n)
-          and meet(provenance('m), gc) <= provenance('n)
-          and release(locality('m)) <= locality('n)
-    end
-    module M : sig
-      module N : sig
-        type r = { s : string @@ gc }
-        val field : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
-      end
-    end
-    val f : M.N.r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
-    |}]
+    {| The value field has type M.N.r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) and access('m0) <= access('m1), which is not as general as the type M.N.r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) of the signature |}]
 ;;

@@ -1326,3 +1326,123 @@ let added = adder 0
     (added 42 (roots 0))
     |}]
 ;;
+
+let%expect_test "[&] of a part with both scalars and pointers fails to lower, \
+                 once monomorphised"
+  =
+  let eval source =
+    let driver = check_with ~interpreter:Runtime_eval.interpreter source in
+    (match Driver.eval driver with
+     | Ok () -> print_endline "ok"
+     | Error error ->
+       let loc =
+         Option.value_map
+           (Runtime_error.of_error error)
+           ~default:"?"
+           ~f:(fun error -> Loc.to_string error.loc)
+       in
+       printf "%s: %s\n" loc (format_eval_error error));
+    Runtime_eval.destroy
+      (Runtime_eval.of_interpreter (Driver.interpreter driver))
+  in
+  let source ~at =
+    sprintf
+      {|
+type inner = { c : int; d : string }
+type r['a] = { a : int; b : 'a }
+let field (p : ptr[r['a]]) = &p.*.b
+let read = (field (Ptr.make { a = 1; b = %s })).*
+|}
+      at
+  in
+  eval (source ~at:"2");
+  eval (source ~at:"\"s\"");
+  eval (source ~at:"{ c = 2; d = \"\" }");
+  eval
+    {|
+type inner = { c : int; d : string }
+let whole = let mut x = { c = 1; d = "" } in (&x).*.c
+let part = let mut x = { c = 1; d = "" } in (&x.d).*
+type o = { n : int; i : inner }
+let mixed = let mut x = { n = 1; i = { c = 1; d = "" } } in (&x.i).*.c
+|};
+  [%expect
+    {|
+    ok
+    ok
+    test.stag:4:29-35: This has no address to take: its type inner has both scalars and pointers, which are stored apart
+    test.stag:6:60-66: This has no address to take: its type inner has both scalars and pointers, which are stored apart
+    |}]
+;;
+
+let%expect_test "an offset to a part with both scalars and pointers fails to \
+                 lower, once monomorphised"
+  =
+  let eval source =
+    let driver = check_with ~interpreter:Runtime_eval.interpreter source in
+    (match Driver.eval driver with
+     | Ok () -> print_endline "ok"
+     | Error error ->
+       let loc =
+         Option.value_map
+           (Runtime_error.of_error error)
+           ~default:"?"
+           ~f:(fun error -> Loc.to_string error.loc)
+       in
+       printf "%s: %s\n" loc (format_eval_error error));
+    Runtime_eval.destroy
+      (Runtime_eval.of_interpreter (Driver.interpreter driver))
+  in
+  let source ~at =
+    sprintf
+      {|
+type inner = { c : int; d : string }
+type r['a] = { a : int; b : 'a }
+let field (p : ptr[r['a]]) = p.*.@(.b)
+let read = field (Ptr.make { a = 1; b = %s })
+|}
+      at
+  in
+  eval (source ~at:"2");
+  eval (source ~at:"\"s\"");
+  eval (source ~at:"{ c = 2; d = \"\" }");
+  eval
+    {|
+type inner = { c : int; d : string }
+type o = { n : int; i : inner }
+let scalar = (Ptr.make { n = 1; i = { c = 2; d = "" } }).*.@(.i.c)
+let mixed = (Ptr.make { n = 1; i = { c = 2; d = "" } }).*.@(.i)
+|};
+  [%expect
+    {|
+    ok
+    ok
+    test.stag:4:34-38: This offset is to no address: its part's type inner has both scalars and pointers, which are stored apart
+    test.stag:5:59-63: This offset is to no address: its part's type inner has both scalars and pointers, which are stored apart
+    |}]
+;;
+
+let%expect_test "interior pointers keep their block alive, and pass the GC's \
+                 invariants, even to a zero-size part at its end"
+  =
+  let source =
+    {|
+type r = { a : int; u : unit; s : string }
+external gc_collect : unit -> unit = "stag_gc_collect"
+let make (n : int) = Ptr.make { a = n; u = (); s = String.concat "" ["s"; Int.to_string n] }
+let a = &(make 1).*.a
+let u = &(make 2).*.u
+let s = &(make 3).*.s
+let e = let arr = [| 4; 5 |] in &arr.[1]
+let us = let arr = [| (); () |] in &arr.[1]
+type z = { b : int; z : unit }
+let z = &(Ptr.make { b = 6; z = () }).*.z
+let read = (a.*, u.*, s.*, e.*, us.*, z.*)
+|}
+  in
+  print_s
+    [%sexp
+      (run_diff ~tops:[ "read" ] source
+       : [ `Ok of (string * string) list * string | `Error of string ])];
+  [%expect {| (Ok (((read "(1, (), \"s3\", 5, (), ())")) "")) |}]
+;;

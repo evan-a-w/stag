@@ -26,7 +26,7 @@ module Side = struct
     | Fixed const, _ -> Point (Mode.Const.get const axis, None)
     | Var var, _ -> Var var
     | Var_at { locality; why; _ }, Locality -> Point (locality, Some why)
-    | Var_at { var; _ }, (Stage | Provenance) -> Var var
+    | Var_at { var; _ }, (Stage | Provenance | Access) -> Var var
   ;;
 end
 
@@ -37,7 +37,7 @@ type t =
   }
 
 let default_const : Mode.Const.t =
-  { stage = Nonportable; provenance = Gc; locality = Global }
+  { stage = Nonportable; provenance = Gc; locality = Global; access = Writable }
 ;;
 
 let default_curry_const : Mode.Const.t =
@@ -93,7 +93,8 @@ let equate_side (side1 : Side.t) (side2 : Side.t) ~reason =
     in
     let%bind.Result () = on Stage in
     let%bind.Result () = on Provenance in
-    on Locality
+    let%bind.Result () = on Locality in
+    on Access
 ;;
 
 let equate t1 t2 =
@@ -193,7 +194,8 @@ let sub_side (lower : Side.t) (upper : Side.t) =
     in
     let%bind.Result () = on Stage in
     let%bind.Result () = on Provenance in
-    on Locality
+    let%bind.Result () = on Locality in
+    on Access
 ;;
 
 let sub ~lower ~upper =

@@ -126,6 +126,10 @@ and mode_term (term : Mode_expr.Term.t) (term' : Mode_expr.Term.t) =
     let* atom = same Mode_expr.Atom.equal atom atom' in
     let+ t = mode_term t t' in
     Mode_expr.Term.Meet (t, atom)
+  | Meet_terms (a, b), Meet_terms (a', b') ->
+    let* a = mode_term a a' in
+    let+ b = mode_term b b' in
+    Mode_expr.Term.Meet_terms (a, b)
   | Release t, Release t' ->
     let+ t = mode_term t t' in
     Mode_expr.Term.Release t
@@ -138,6 +142,7 @@ and mode_term (term : Mode_expr.Term.t) (term' : Mode_expr.Term.t) =
   | ( ( Mode _
       | Axis _
       | Meet _
+      | Meet_terms _
       | Release _
       | Static_if_const _
       | Const_if_static _ )
@@ -330,6 +335,29 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
   | Deref e, Deref e' ->
     let+ e = expr e e' in
     Expr.Deref e
+  | Addr e, Addr e' ->
+    let+ e = expr e e' in
+    Expr.Addr e
+  | Offset steps, Offset steps' ->
+    let+ steps =
+      list
+        (fun (g : Offset_step.t) (w : Offset_step.t) ->
+          match g, w with
+          | Field p, Field p' ->
+            let+ p = decl_path p p' in
+            Offset_step.Field p
+          | Poly_field n, Poly_field n' ->
+            let+ n = name n n' in
+            Offset_step.Poly_field n
+          | (Field _ | Poly_field _), _ -> None)
+        steps
+        steps'
+    in
+    Expr.Offset steps
+  | At_offset (e, o), At_offset (e', o') ->
+    let* e = expr e e' in
+    let+ o = expr o o' in
+    Expr.At_offset (e, o)
   | Construct (p, es), Construct (p', es') ->
     let* p = decl_path p p' in
     let+ es = list expr es es' in
@@ -422,6 +450,9 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Index _
       | Index_set _
       | Deref _
+      | Addr _
+      | Offset _
+      | At_offset _
       | Construct _
       | Record _
       | Field _

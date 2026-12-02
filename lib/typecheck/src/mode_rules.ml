@@ -198,7 +198,7 @@ let evaluated ctx expected mode ~loc ~why =
     ctx
     expected
     mode
-    ~crossing:{ Mode.Crossing.none with provenance = Always }
+    ~crossing:{ Mode.Crossing.none with provenance = Always; access = Always }
     ~locality:Mode.Locality_map.ignore
     ~loc
     ~why
@@ -335,7 +335,12 @@ let annotate
     | Atoms atoms ->
       (match Mode_atoms.invalid atoms with
        | Some why -> ctx.report (Typecheck_error.create ~loc (Invalid_mode why))
-       | None -> List.iter atoms ~f:fix_atom))
+       | None -> List.iter atoms ~f:fix_atom)
+    | Meet_vars _ ->
+      ctx.report
+        (Typecheck_error.create
+           ~loc
+           (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument)))
 ;;
 
 let annotated ?why ctx annot ~var =
@@ -384,14 +389,24 @@ let fits ?ty ctx value (modality : Modality.t) ~loc ~why =
       match step with
       | Meet const -> Mode.Var.at_most_const ~crossing value const reason
       | Param mode | Cell mode ->
-        Mode_arg.on_axes
-          { f =
-              (fun axis ~get ->
-                match mode with
-                | Fixed const ->
-                  Mode.Var.at_most ~crossing value axis (get const) reason
-                | Var var -> Mode.Var.submode_on ~crossing value var axis reason)
-          }))
+        let on_param =
+          Mode_arg.on_axes
+            { f =
+                (fun axis ~get ->
+                  match mode with
+                  | Fixed const ->
+                    Mode.Var.at_most ~crossing value axis (get const) reason
+                  | Var var ->
+                    Mode.Var.submode_on ~crossing value var axis reason)
+            }
+        in
+        (match step with
+         | Cell _ ->
+           Result.all_unit
+             [ on_param
+             ; Mode.Var.at_most ~crossing value Access Writable reason
+             ]
+         | Meet _ | Param _ -> on_param)))
 ;;
 
 (* At least what a part of a block of mode [block] is, through [step]. *)
@@ -434,8 +449,15 @@ let read_step ctx block (step : Modality.Step.t) ~loc ~why =
             Result.all_unit
               [ from_param mode ~meet:true
               ; Mode.Var.submode_on block read Locality reason
+              ; Mode.Var.submode_on block read Access reason
               ]
-          | Cell mode -> from_param mode ~meet:false)
+          | Cell mode ->
+            (* What is read through a [read_only] pointer is [read_only]: a cell
+               holds only [writable] values, so its access is the pointer's. *)
+            Result.all_unit
+              [ from_param mode ~meet:false
+              ; Mode.Var.submode_on block read Access reason
+              ])
        ; not_const reason
        ]);
   read
@@ -580,14 +602,14 @@ module Binding = struct
             match atom with
             | Const | Portable | Nonportable -> Some (Mode.Axis.Any.T Stage)
             | Global | Regional | Local -> Some (T Locality)
-            | Static | Gc | External -> Some (T Provenance))
-        | Var _ | Var_at _ -> [ T Stage; T Locality; T Provenance ]
+            | Static | Gc | External -> Some (T Provenance)
+            | Writable | Read_only -> Some (T Access))
+        | Var _ | Var_at _ | Meet_vars _ ->
+          [ T Stage; T Locality; T Provenance; T Access ]
       in
-      List.iter
-        [ Mode.Axis.Any.T Stage; T Provenance; T Locality ]
-        ~f:(fun (T axis as any) ->
-          if not (List.mem named any ~equal:Mode.Axis.Any.equal)
-          then Ctx.add ctx ~loc (Mode.Var.submode_on bound mode axis reason));
+      List.iter Mode.Axis.Any.all ~f:(fun (T axis as any) ->
+        if not (List.mem named any ~equal:Mode.Axis.Any.equal)
+        then Ctx.add ctx ~loc (Mode.Var.submode_on bound mode axis reason));
       Binding.of_mode bound
   ;;
 
@@ -1139,10 +1161,20 @@ let assign ctx expected ~held ~crossed ~ty ~name ~loc f =
   result
 ;;
 
+let writable ctx mode ~loc ~why =
+  Ctx.add ctx ~loc (Mode.Var.at_most mode Access Writable (reason ~loc why))
+;;
+
 let store ctx expected ~loc ~target ~value =
-  let ((target : Typed.Expr.t), (modality : Modality.t)), (_ : Mode.Var.t) =
+  let ((target : Typed.Expr.t), (modality : Modality.t)), target_mode =
     evaluate ctx expected ~loc ~why:"it is stored to" target
   in
+  (* A place is at least as [read_only] as the pointers it is read through. *)
+  writable
+    ctx
+    target_mode
+    ~loc:target.loc
+    ~why:"it is stored to, so the pointer it is reached through is writable";
   let sub = Expected.fresh ctx in
   let (value : Typed.Expr.t) = value sub ~ty:target.ty in
   evaluated ctx expected sub.mode ~loc ~why:"it is stored";
@@ -1216,9 +1248,10 @@ let array_index ctx expected ~loc ~elem_ty ~arr ~idx =
 ;;
 
 let array_index_set ctx expected ~loc ~arr ~idx ~elem_ty ~value =
-  let arr, (_ : Mode.Var.t) =
+  let arr, arr_mode =
     evaluate ctx expected ~loc ~why:"it is indexed for assignment" arr
   in
+  writable ctx arr_mode ~loc ~why:"it is mutated";
   let idx, (_ : Mode.Var.t) =
     evaluate ctx expected ~loc ~why:"it indexes an array" idx
   in
@@ -1407,6 +1440,138 @@ let use
       |> Expected.gives expected)
 ;;
 
+(* The pointer is at least as local as the cell, which may be in the region the
+   variable is bound in. *)
+let address ctx expected (entry : Env.Entry.t) ~locks ~ty ~held_ty ~name ~loc =
+  let reason what = reason ~loc (sprintf what name) in
+  let cell = (entry.mode :> Mode.Var.t) in
+  Option.iter entry.held ~f:(fun held ->
+    let held = (held : Binding.t :> Mode.Var.t) in
+    let why =
+      reason "the address of %s is taken, so it holds what a pointer's cell may"
+    in
+    Ctx.add_crossing ~ty:held_ty ctx ~loc (fun crossing ->
+      Result.all_unit
+        [ Mode.Var.at_most ~crossing held Locality Global why
+        ; Mode.Var.at_most ~crossing held Access Writable why
+        ]));
+  let pointer = Ctx.fresh ctx in
+  Ctx.add
+    ctx
+    ~loc
+    (Result.all_unit
+       [ Mode.Var.submode cell pointer (reason "it is the address of %s")
+       ; Mode.Var.at_least
+           pointer
+           Locality
+           Local
+           (reason "it is the address of %s, which may be in its region")
+       ]);
+  let crossed = Env.Entry.crossed entry ~locks in
+  List.iteri crossed ~f:(fun index (lock : Env.Lock.t) ->
+    match lock.kind with
+    | Exclave ->
+      let ended = Ctx.fresh ctx in
+      Ctx.add
+        ctx
+        ~loc
+        (Mode.Var.submode
+           ~locality:(locality_map (List.drop crossed (index + 1)))
+           pointer
+           ended
+           (reason "the address of %s is taken in an [exclave_]")
+         |> Result.bind ~f:(fun () ->
+           Mode.Var.at_most
+             ended
+             Locality
+             Regional
+             (Mode.Reason.create ~loc "the [exclave_] has ended its region")))
+    | Closure closure ->
+      Ctx.add
+        ctx
+        ~loc
+        (Mode.Var.submode cell closure (reason "%s is captured by a closure"))
+    | Region | Quote _ | Splice -> ());
+  runs ctx expected Nonportable ~loc ~why:(sprintf "%s is mutable" name);
+  joins
+    ctx
+    expected
+    pointer
+    ~ty
+    ~locality:(locality_map crossed)
+    ~loc
+    ~why:(sprintf "it is the address of %s" name)
+;;
+
+(* The meet of two cells' modes, so that what fits it fits both, and what is
+   read from either is read from it. *)
+let meet_cells ctx (a : Mode_arg.t) (b : Mode_arg.t) ~loc =
+  let reason = reason ~loc "its address is taken, so its cell holds the part" in
+  let known (mode : Mode_arg.t) : Mode_arg.t =
+    match Mode_arg.known mode with
+    | Some const -> Fixed const
+    | None -> mode
+  in
+  let meet (held : Mode_arg.t) (const : Mode_arg.Const.t) : Mode_arg.t =
+    match held with
+    | Fixed held ->
+      Fixed
+        { stage = Mode.Stage.meet held.stage const.stage
+        ; provenance = Mode.Provenance.meet held.provenance const.provenance
+        }
+    | Var var ->
+      let cell = Ctx.fresh ctx in
+      Ctx.add
+        ctx
+        ~loc
+        (Mode_arg.on_axes
+           { f =
+               (fun axis ~get ->
+                 Result.all_unit
+                   [ Mode.Var.submode_on cell var axis reason
+                   ; Mode.Var.at_most cell axis (get const) reason
+                   ; Mode.Var.submode_meet_on var axis (get const) cell reason
+                   ])
+           });
+      Var cell
+  in
+  match known a, known b with
+  | Fixed top, other when Mode_arg.Const.equal top Mode_arg.Const.top -> other
+  | other, Fixed top when Mode_arg.Const.equal top Mode_arg.Const.top -> other
+  | a, Fixed b | Fixed b, a -> meet a b
+  | Var a, Var b ->
+    let cell = Ctx.fresh ctx in
+    Ctx.add
+      ctx
+      ~loc
+      (Mode_arg.on_axes
+         { f =
+             (fun axis ~get:_ ->
+               Result.all_unit
+                 [ Mode.Var.submode_on cell a axis reason
+                 ; Mode.Var.submode_on cell b axis reason
+                 ; Mode.Var.submode_meets_on a b cell axis reason
+                 ])
+         });
+    Var cell
+;;
+
+let path_modality ctx (modality : Modality.t) ~loc =
+  List.fold
+    modality
+    ~init:(Mode_arg.Fixed Mode_arg.Const.top)
+    ~f:(fun cell (step : Modality.Step.t) ->
+      match step with
+      | Meet const ->
+        meet_cells ctx cell (Fixed (Mode_arg.Const.of_mode const)) ~loc
+      | Param param -> meet_cells ctx cell param ~loc
+      | Cell _ -> cell)
+;;
+
+let part_cell ctx ~held modality ~loc =
+  meet_cells ctx held (path_modality ctx modality ~loc) ~loc
+;;
+
 let use_free ctx expected ~locks ~loc ~why =
   Env.Lock.cancel_splices locks
   |> List.take_while ~f:(fun (lock : Env.Lock.t) ->
@@ -1547,43 +1712,74 @@ let array_partial ctx ~held =
 
 let array_local_arg ctx = Ctx.fresh ctx
 
+let array_mutated_arg ctx =
+  let arr = Ctx.fresh ctx in
+  Mode.Var.at_most arr Access Writable (Mode.Reason.create "it is mutated")
+  |> Result.iter_error ~f:(fun error ->
+    raise_s [%message "array_mutated_arg" (error : Mode.Error.t)]);
+  arr
+;;
+
 let local_side : Arrow_modes.Side.t =
   Fixed { Arrow_modes.default_const with locality = Local }
 ;;
 
-let array_arg_side : Arrow_modes.Side.t =
+let array_arg_side ~(access : Mode.Access.t) : Arrow_modes.Side.t =
   Fixed
-    { Arrow_modes.default_const with locality = Local; provenance = External }
+    { Arrow_modes.default_const with
+      locality = Local
+    ; provenance = External
+    ; access
+    }
 ;;
 
 let global_side : Arrow_modes.Side.t = Fixed Arrow_modes.default_const
 
-let array_local_arrow ~res : Arrow_modes.t =
-  { arg = array_arg_side; res; curry = Arrow_modes.default_curry }
+let array_local_arrow ~access ~res : Arrow_modes.t =
+  { arg = array_arg_side ~access; res; curry = Arrow_modes.default_curry }
 ;;
 
-let array_length _ctx = array_local_arrow ~res:global_side
-let array_pop _ctx = array_local_arrow ~res:global_side
-let array_clear _ctx = array_local_arrow ~res:global_side
+let array_length _ctx = array_local_arrow ~access:Read_only ~res:global_side
+let array_pop _ctx = array_local_arrow ~access:Writable ~res:global_side
+let array_clear _ctx = array_local_arrow ~access:Writable ~res:global_side
+
+(* [read_only] is deep: what is read out of [arr] (or a copy of it) is as
+   [read_only] as it. *)
+let as_read_only_as res ~arr =
+  Mode.Var.submode_on
+    arr
+    res
+    Access
+    (Mode.Reason.create "it is read out of an array")
+  |> Result.iter_error ~f:(fun error ->
+    raise_s [%message "as_read_only_as" (error : Mode.Error.t)])
+;;
 
 let array_copy ctx =
+  let arr = array_local_arg ctx in
   let res = array_alloc_result ctx ~why:"Array.copy allocates it at run time" in
-  array_local_arrow ~res:(Var res)
+  as_read_only_as res ~arr;
+  { Arrow_modes.arg = Var arr
+  ; res = Var res
+  ; curry = Arrow_modes.default_curry
+  }
 ;;
 
 let array_get ctx =
   let arr = array_local_arg ctx in
   let partial = array_partial ctx ~held:[ arr ] in
+  let elem = array_alloc_result ctx ~why:"an array's element is gc" in
+  as_read_only_as elem ~arr;
   [ { Arrow_modes.arg = Var arr
     ; res = Var partial
     ; curry = Arrow_modes.default_curry
     }
-  ; { arg = local_side; res = global_side; curry = Arrow_modes.default_curry }
+  ; { arg = local_side; res = Var elem; curry = Arrow_modes.default_curry }
   ]
 ;;
 
 let array_set ctx =
-  let arr = array_local_arg ctx in
+  let arr = array_mutated_arg ctx in
   let p1 = array_partial ctx ~held:[ arr ] in
   let p2 = array_partial ctx ~held:[ p1 ] in
   [ { Arrow_modes.arg = Var arr
@@ -1596,7 +1792,7 @@ let array_set ctx =
 ;;
 
 let array_push ctx =
-  let arr = array_local_arg ctx in
+  let arr = array_mutated_arg ctx in
   let partial = array_partial ctx ~held:[ arr ] in
   [ { Arrow_modes.arg = Var arr
     ; res = Var partial

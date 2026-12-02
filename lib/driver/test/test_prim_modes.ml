@@ -84,6 +84,6 @@ let set (n : ptr[int] @ local) = Core.List.iter (fun x -> n.* <- x) [1; 2] [@non
     val iter : string @ 'm0 -> unit @ _ with local <= 'm0
     val count : string @ 'm0 -> int @ _ with local <= 'm0
     val lengths : list[string] @ 'm0 -> list[int] @ 'm1 with local <= 'm0 and nonportable gc <= 'm1
-    val set : ptr[int] @ 'm0 -> unit @ _ with local <= 'm0
+    val set : ptr[int] @ 'm0 -> unit @ _ with local <= 'm0 and 'm0 <= writable
     |}]
 ;;

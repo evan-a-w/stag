@@ -311,6 +311,7 @@ let rec lines
   ~modes
   ?(interface = false)
   ?crosses
+  ~crosses_access
   ~abbreviations
   enclosing
   : Item.t -> _
@@ -324,6 +325,7 @@ let rec lines
         ~declaration
         ~abbreviations
         ?crosses
+        ~crosses_access
         ()
     in
     let line = f printer in
@@ -393,6 +395,7 @@ let rec lines
             ~modes
             ~interface
             ?crosses
+            ~crosses_access
             ~abbreviations
             enclosing
             item)
@@ -421,13 +424,19 @@ let declares_type t name =
   || declares t (String.split name ~on:'.')
 ;;
 
-let to_string_hum ?(of_prelude = false) ?(modes = false) t =
+let to_string_hum
+  ?(of_prelude = false)
+  ?(modes = false)
+  ?(crosses_access = fun _ -> false)
+  t
+  =
   List.concat_map
     t
     ~f:
       (lines
          ~of_prelude
          ~modes
+         ~crosses_access
          ~abbreviations:(declares_type t)
          [ Scope.create [] t ])
   |> List.map ~f:(fun line -> line ^ "\n")
@@ -446,6 +455,7 @@ let interface_lines
   ?(only = Fn.const true)
   ?(abbreviation = Fn.const true)
   ?crosses
+  ?(crosses_access = fun _ -> false)
   t
   ~name
   =
@@ -462,14 +472,15 @@ let interface_lines
                    ~modes:true
                    ~interface:true
                    ?crosses
+                   ~crosses_access
                    ~abbreviations:(fun type_name ->
                      declares_type t type_name && abbreviation type_name)
                    enclosing))
     | _ -> None)
 ;;
 
-let interface_to_string_hum ?crosses t ~name =
-  interface_lines ?crosses t ~name
+let interface_to_string_hum ?crosses ?crosses_access t ~name =
+  interface_lines ?crosses ?crosses_access t ~name
   |> Option.map ~f:(fun lines ->
     List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

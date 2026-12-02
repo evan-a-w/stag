@@ -29,13 +29,27 @@ module Static_visit_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Dyn_node_key = struct
+  module T = struct
+    type t =
+      | Value of Static_visit_key.t
+      | Block of Nativeint.t
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 type t =
   { eval_lower : Eval_lower.t
   ; state : Runtime_state.t option
   ; prepared : Runtime_objects.Value_snapshot.t Compiled.Global_id.Table.t
   ; temp_roots : Stag_runtime_eval.Root_table.Id.t Queue.t
   ; static_visited : Static_id.t Static_visit_key.Table.t
-  ; dyn_nodes : (Global_id.t * Fn_id.t) Nativeint.Table.t
+  ; dyn_nodes : (Global_id.t * Fn_id.t) Dyn_node_key.Table.t
+  ; blocks : Persisted_block.t Nativeint.Table.t
+  (** By start address: the heap blocks persisted [ptr]s and arrays point into. *)
   ; mutable next_dyn_node_id : int
   }
 
@@ -45,7 +59,8 @@ let create ~eval_lower ~state =
   ; prepared = Compiled.Global_id.Table.create ()
   ; temp_roots = Queue.create ()
   ; static_visited = Static_visit_key.Table.create ()
-  ; dyn_nodes = Nativeint.Table.create ()
+  ; dyn_nodes = Dyn_node_key.Table.create ()
+  ; blocks = Nativeint.Table.create ()
   ; next_dyn_node_id = 0
   }
 ;;
@@ -167,6 +182,80 @@ let callable_partial_frame (arg_layouts : Layout.t array) =
 
 let field_ty_of_env_field (ty, is_cell) = if is_cell then Type.ptr ty else ty
 
+(* Calls [f] on each pointer word of a value, with the type of the value it
+   holds and that value's layout. *)
+let iter_ptr_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
+  let resolver = Runtime_types.resolver rt_types in
+  let rec go ~ty ~layout ~src_s ~src_p =
+    if Layout.ptr_words layout = 0
+    then Ok ()
+    else (
+      let ty = Type_layout_util.expand_ty rt_types ty in
+      let part ~ty ~(place : Layout.Place.t) =
+        go
+          ~ty
+          ~layout:place.layout
+          ~src_s:(Addr.add src_s place.scalar_offset)
+          ~src_p:(Addr.add src_p (place.ptr_index * 8))
+      in
+      match ty with
+      | TCon ("string", []) | TCon ("exn", []) | TCode _ | TArrow _ ->
+        f ~ty ~layout src_p
+      | TCon (name, _)
+        when String.equal name Type_layout_util.stag_type_name
+             || Set.mem Type_layout_util.ref_type_names name
+             || String.equal name Type.box_name
+             || String.equal name Runtime_types.ptr_name
+             || String.equal name Type.array_name -> f ~ty ~layout src_p
+      | TTuple elem_tys ->
+        List.foldi elem_tys ~init:(Ok ()) ~f:(fun i acc ty ->
+          let%bind () = acc in
+          part ~ty ~place:(Layout.place layout [ Field i ]))
+      | TRecord { row; _ } ->
+        let entries = Mono_type.Subst.sorted_concrete_row_entries row in
+        List.foldi entries ~init:(Ok ()) ~f:(fun i acc (_, ty) ->
+          let%bind () = acc in
+          part ~ty ~place:(Layout.place layout [ Field i ]))
+      | TVariant { row; _ } ->
+        let entries = Mono_type.Subst.sorted_concrete_row_entries row in
+        let disc = Layout.discriminant layout |> Option.value_exn in
+        let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+        let _, ty = List.nth_exn entries case in
+        part ~ty ~place:(Layout.place layout [ Case case; Field 0 ])
+      | TCon (type_name, args) ->
+        let decl =
+          Runtime_types.Resolver.find resolver type_name |> Option.value_exn
+        in
+        let subst = Type_layout_util.subst_decl_params decl args in
+        (match decl.kind with
+         | Record fields ->
+           List.foldi
+             fields
+             ~init:(Ok ())
+             ~f:(fun i acc (field : Signature.Field.t) ->
+               let%bind () = acc in
+               part
+                 ~ty:(subst field.ty)
+                 ~place:(Layout.place layout [ Field i ]))
+         | Variant ctors ->
+           let disc = Layout.discriminant layout |> Option.value_exn in
+           let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+           let ctor = List.nth_exn ctors case in
+           List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
+             let%bind () = acc in
+             part
+               ~ty:(subst arg_ty)
+               ~place:(Layout.place layout [ Case case; Field j ]))
+         | Alias _ | Abstract -> Ok ())
+      | other ->
+        Or_error.error_s
+          [%message
+            "Persistent_lift: unsupported pointer-holding type"
+              ~ty:(Type.to_string_hum other : string)])
+  in
+  go ~ty ~layout ~src_s ~src_p
+;;
+
 let prepare_snapshot t (g : Compiled.Global.t) ~ident
   : Runtime_objects.Value_snapshot.t Or_error.t
   =
@@ -251,14 +340,46 @@ let collect_reachable_fns
     let%bind state = require_state t ~what:(sprintf "scan %s" g.name) in
     let rt_types = runtime_types t in
     let resolver = Runtime_types.resolver rt_types in
-    let visited = Nativeint.Hash_set.create () in
-    let visit_addr addr =
-      let w = Type_layout_util.addr_to_nativeint addr in
+    (* By type too: an interior [box] can be at the address of its block, or of
+       another part of it. *)
+    let visited = Static_visit_key.Hash_set.create () in
+    let visit_addr ~ty addr =
+      let w =
+        ( Type_layout_util.addr_to_nativeint addr
+        , Mono_type.Subst.key_of_concrete_ty ty )
+      in
       if Hash_set.mem visited w
       then false
       else (
         Hash_set.add visited w;
         true)
+    in
+    let heap_block addr =
+      let start = Rt.heap_block_start (Runtime_state.rt state) addr in
+      if Addr.is_null start
+      then None
+      else (
+        let start = Type_layout_util.addr_to_nativeint start in
+        Some
+          ( start
+          , Hashtbl.find_or_add t.blocks start ~default:Persisted_block.create
+          ))
+    in
+    let add_leaf (start, block) ~at leaf =
+      Persisted_block.add_leaf
+        block
+        ~word:(Addr.diff at (Type_layout_util.addr_of_nativeint start) / 8)
+        leaf
+    in
+    let add_value_leaves block ~ty ~layout ~src_s ~src_p =
+      iter_ptr_leaves
+        rt_types
+        ~ty
+        ~layout
+        ~src_s
+        ~src_p
+        ~f:(fun ~ty ~layout:_ at ->
+          add_leaf block ~at (Value (Type_layout_util.expand_ty rt_types ty)))
     in
     let rec walk_value ~ty ~layout ~src_s ~src_p : unit Or_error.t =
       if Layout.ptr_words layout = 0
@@ -280,7 +401,7 @@ let collect_reachable_fns
           when String.equal name Type.box_name
                || String.equal name Runtime_types.ptr_name ->
           let addr = Memory.load_addr src_p in
-          if Addr.is_non_pointer addr || not (visit_addr addr)
+          if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
             let elem_ty =
@@ -289,14 +410,24 @@ let collect_reachable_fns
             let%bind elem_layout =
               Type_layout_util.layout_of_ty rt_types elem_ty
             in
-            walk_value
-              ~ty:elem_ty
-              ~layout:elem_layout
-              ~src_s:addr
-              ~src_p:(Layout_mem.block_ptrs elem_layout addr))
+            let elem_p = Layout_mem.block_ptrs elem_layout addr in
+            let%bind () =
+              match
+                String.equal name Runtime_types.ptr_name, heap_block addr
+              with
+              | true, Some block ->
+                add_value_leaves
+                  block
+                  ~ty:elem_ty
+                  ~layout:elem_layout
+                  ~src_s:addr
+                  ~src_p:elem_p
+              | true, None | false, _ -> Ok ()
+            in
+            walk_value ~ty:elem_ty ~layout:elem_layout ~src_s:addr ~src_p:elem_p)
         | TCon (name, args) when String.equal name Type.array_name ->
           let hdr = Memory.load_addr src_p in
-          if Addr.is_non_pointer hdr || not (visit_addr hdr)
+          if Addr.is_non_pointer hdr || not (visit_addr ~ty hdr)
           then Ok ()
           else (
             let elem_ty =
@@ -308,15 +439,46 @@ let collect_reachable_fns
             let len = Array_mem.length hdr in
             let cap = Array_mem.capacity hdr in
             let data_ptr = Array_mem.data_ptr hdr in
+            let%bind hdr_block =
+              match heap_block hdr with
+              | Some block -> Ok block
+              | None ->
+                Or_error.error_string
+                  "Persistent_lift: array header outside the heap"
+            in
+            let%bind () =
+              add_leaf
+                hdr_block
+                ~at:(Addr.add hdr Array_mem.data_ptr_offset)
+                Array_buffer
+            in
+            let buffer_block =
+              if Addr.is_non_pointer data_ptr then None else heap_block data_ptr
+            in
             if len = 0 || Layout.ptr_words elem_layout = 0
             then Ok ()
             else (
+              (* Slots past [len] are unreachable: lifted as null. Pointers
+                 can't address elements with pointers, which pop and clear zero. *)
               let rec loop i =
                 if i >= len
                 then Ok ()
                 else (
                   let es = Array_mem.elem_scalars ~elem_layout ~data_ptr i in
                   let ep = Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i in
+                  let%bind () =
+                    match buffer_block with
+                    | Some block ->
+                      add_value_leaves
+                        block
+                        ~ty:elem_ty
+                        ~layout:elem_layout
+                        ~src_s:es
+                        ~src_p:ep
+                    | None ->
+                      Or_error.error_string
+                        "Persistent_lift: array buffer outside the heap"
+                  in
                   let%bind () =
                     walk_value
                       ~ty:elem_ty
@@ -329,7 +491,7 @@ let collect_reachable_fns
               loop 0))
         | TCon ("exn", []) ->
           let addr = Memory.load_addr src_p in
-          if Addr.is_non_pointer addr || not (visit_addr addr)
+          if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
             let exn_id = Runtime_objects.exn_id addr in
@@ -352,7 +514,7 @@ let collect_reachable_fns
                 ~src_p:(Addr.add p_p (place.ptr_index * 8))))
         | TArrow _ ->
           let addr = Memory.load_addr src_p in
-          if Addr.is_non_pointer addr || not (visit_addr addr)
+          if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
             match Header.kind (Header.load addr) with
@@ -540,7 +702,7 @@ let collect_reachable_fns
 
 let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p =
   let resolver = Runtime_types.resolver rt_types in
-  let visited = Nativeint.Hash_set.create () in
+  let visited = Static_visit_key.Hash_set.create () in
   let rec go ~ty ~layout ~src_s ~src_p : bool =
     if Layout.ptr_words layout = 0
     then true
@@ -566,7 +728,10 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
         if Addr.is_non_pointer addr
         then true
         else (
-          let w = Type_layout_util.addr_to_nativeint addr in
+          let w =
+            ( Type_layout_util.addr_to_nativeint addr
+            , Mono_type.Subst.key_of_concrete_ty ty )
+          in
           if Hash_set.mem visited w
           then true
           else (
@@ -587,7 +752,10 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
         if Addr.is_non_pointer addr
         then true
         else (
-          let w = Type_layout_util.addr_to_nativeint addr in
+          let w =
+            ( Type_layout_util.addr_to_nativeint addr
+            , Mono_type.Subst.key_of_concrete_ty ty )
+          in
           if Hash_set.mem visited w
           then true
           else (
@@ -613,7 +781,10 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
         if Addr.is_non_pointer addr
         then true
         else (
-          let w = Type_layout_util.addr_to_nativeint addr in
+          let w =
+            ( Type_layout_util.addr_to_nativeint addr
+            , Mono_type.Subst.key_of_concrete_ty ty )
+          in
           if Hash_set.mem visited w
           then true
           else (
@@ -1406,8 +1577,8 @@ let lower_persistent_global
          memoisation in [t.dyn_nodes] across all persistent globals preserves
          cross-global mutable aliasing (shared ptrs, let-mut cells, arrays,
          closures) and cyclic graphs. --- *)
-      let with_dyn_node ~addr_word f : Fn_id.t Or_error.t =
-        match Hashtbl.find t.dyn_nodes addr_word with
+      let with_dyn_node ~node_key f : Fn_id.t Or_error.t =
+        match Hashtbl.find t.dyn_nodes node_key with
         | Some (_g_node, ensure_fn) -> Ok ensure_fn
         | None ->
           let node_idx = t.next_dyn_node_id in
@@ -1422,7 +1593,7 @@ let lower_persistent_global
               ~mutable_:true
           in
           let ensure_fn = Prog_ctx.reserve_fn_id prog in
-          Hashtbl.set t.dyn_nodes ~key:addr_word ~data:(g_node, ensure_fn);
+          Hashtbl.set t.dyn_nodes ~key:node_key ~data:(g_node, ensure_fn);
           let nb =
             Builder.create
               ~id:ensure_fn
@@ -1456,6 +1627,15 @@ let lower_persistent_global
           Prog_ctx.define_fn prog (Builder.finalize nb ~entry:entry_bb);
           ensure_fn
       in
+      let heap_block_start addr =
+        let start = Rt.heap_block_start (Runtime_state.rt state) addr in
+        if Addr.is_null start
+        then None
+        else Some (Type_layout_util.addr_to_nativeint start)
+      in
+      let call_node b fn =
+        Builder.emit_val b (Ptr Gc) (Direct_call { callee = fn; args = [] })
+      in
       let rec emit_dyn_ptr_val b ~ty ~layout ~src_s ~src_p : Vreg.t Or_error.t =
         let addr = Memory.load_addr src_p in
         if Addr.is_non_pointer addr
@@ -1483,14 +1663,117 @@ let lower_persistent_global
           let%map sid = emit_static_ptr_val ~ty ~addr in
           Builder.emit_val b (Ptr Gc) (Static_addr sid))
         else (
-          let addr_word = Type_layout_util.addr_to_nativeint addr in
-          let%map ensure_fn = ensure_dyn_node ~ty ~addr ~addr_word in
-          Builder.emit_val
-            b
-            (Ptr Gc)
-            (Direct_call { callee = ensure_fn; args = [] }))
-      and ensure_dyn_node ~ty ~addr ~addr_word : Fn_id.t Or_error.t =
-        match Hashtbl.find t.dyn_nodes addr_word with
+          let ty = Type_layout_util.expand_ty rt_types ty in
+          match ty, heap_block_start addr with
+          | TCon (name, _), Some start
+            when String.equal name Runtime_types.ptr_name
+                 || String.equal name Type.array_name ->
+            emit_block_ref b ~start ~addr
+          | _ ->
+            (* By type too, as [static_visited]. Also a [ptr] outside the heap:
+               to a zero-size value, the shared empty block. *)
+            let node_key : Dyn_node_key.t =
+              Value
+                ( Type_layout_util.addr_to_nativeint addr
+                , Mono_type.Subst.key_of_concrete_ty ty )
+            in
+            let%map ensure_fn = ensure_dyn_node ~ty ~addr ~node_key in
+            call_node b ensure_fn)
+      and emit_block_ref b ~start ~addr =
+        let%map ensure_fn = ensure_block ~start_key:start in
+        Builder.ptr_add_const
+          b
+          Gc
+          (call_node b ensure_fn)
+          (Addr.diff addr (Type_layout_util.addr_of_nativeint start))
+      and ensure_block ~start_key : Fn_id.t Or_error.t =
+        let start = Type_layout_util.addr_of_nativeint start_key in
+        let node_key : Dyn_node_key.t = Block start_key in
+        let%bind block =
+          match Hashtbl.find t.blocks start_key with
+          | Some block -> Ok block
+          | None ->
+            Or_error.error_string "Persistent_lift: heap block not collected"
+        in
+        let pending = Persisted_block.take_pending block in
+        match Hashtbl.find t.dyn_nodes node_key with
+        | Some (_, ensure_fn) ->
+          (* Words first reached by a later [Jit.add]: unsupported, as the
+             block's node is built already. *)
+          if List.is_empty pending
+          then Ok ensure_fn
+          else
+            Or_error.error_string
+              "Persistent_lift: a block lifted before is reached at new words"
+        | None ->
+          let hdr = Header.load start in
+          (match Header.kind hdr with
+           (* Pointer-free blocks may be [Bytes]: all scalar words, kept with
+              their byte length. Each count is the header's own, so fits. *)
+           | Scanned | Bytes ->
+             let size_words = Header.size_words hdr in
+             let sw = Header.scalar_words hdr in
+             let pw = size_words - sw in
+             let header =
+               match Header.kind hdr with
+               | Bytes ->
+                 Int64_u.to_int64
+                   (Header.to_int64
+                      (Header.bytes ~length:(Header.length hdr) Unmarked))
+               | _ -> header_scanned_i64 ~size_words ~scalar_words:sw
+             in
+             with_dyn_node ~node_key (fun nb ~node_slot ->
+               let blk =
+                 Builder.emit_val
+                   nb
+                   (Ptr Gc)
+                   (Gc_alloc { header = Builder.const_i64 nb header })
+               in
+               let blk_raw = Builder.as_raw nb blk in
+               emit_scalar_copy
+                 nb
+                 ~src_s:start
+                 ~scalar_bytes:(sw * 8)
+                 ~dst_s:blk_raw;
+               if pw > 0
+               then
+                 init_non_ptr_words_dyn
+                   nb
+                   ~src_p:(Addr.add start (sw * 8))
+                   ~count:pw
+                   ~dst_p:(Builder.ptr_add_const nb Raw blk_raw (sw * 8));
+               (* Published before its leaves, as [ensure_dyn_node]. *)
+               Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
+               fill_block_leaves nb ~start_key ~blk_raw pending)
+           | kind ->
+             Or_error.error_s
+               [%message
+                 "Persistent_lift: unexpected block kind for a pointer"
+                   (kind : Header.Kind.t)])
+      and fill_block_leaves nb ~start_key ~blk_raw pending =
+        List.fold_result pending ~init:() ~f:(fun () (word, leaf) ->
+          let at =
+            Addr.add (Type_layout_util.addr_of_nativeint start_key) (word * 8)
+          in
+          let addr = Memory.load_addr at in
+          if Addr.is_non_pointer addr
+          then Ok ()
+          else (
+            let%map v =
+              match (leaf : Persisted_block.Leaf.t) with
+              | Value ty ->
+                let%bind layout = Type_layout_util.layout_of_ty rt_types ty in
+                emit_dyn_ptr_val nb ~ty ~layout ~src_s:at ~src_p:at
+              | Array_buffer ->
+                (match heap_block_start addr with
+                 | Some start -> emit_block_ref nb ~start ~addr
+                 | None ->
+                   Or_error.error_string
+                     "Persistent_lift: array buffer outside the heap")
+            in
+            Builder.store nb ~ptr:blk_raw ~offset:(word * 8) ~value:v (Ptr Gc)))
+      and ensure_dyn_node ~ty ~addr ~node_key : Fn_id.t Or_error.t =
+        match Hashtbl.find t.dyn_nodes node_key with
         | Some (_g_node, ensure_fn) -> Ok ensure_fn
         | None ->
           let ty = Type_layout_util.expand_ty rt_types ty in
@@ -1511,7 +1794,7 @@ let lower_persistent_global
                     ~for_quote:false
                     expr
                 in
-                with_dyn_node ~addr_word (fun nb ~node_slot ->
+                with_dyn_node ~node_key (fun nb ~node_slot ->
                   let tmpl_ptr =
                     Builder.emit_val nb (Ptr Gc) (Static_addr tmpl_sid)
                   in
@@ -1540,6 +1823,8 @@ let lower_persistent_global
                     ~value:handle
                     (Ptr Gc);
                   Ok ()))
+           (* Boxes, and [ptr]s outside the heap (to a zero-size value): those
+              into it are [ensure_block]'s. *)
            | TCon (name, args)
              when String.equal name Type.box_name
                   || String.equal name Runtime_types.ptr_name ->
@@ -1553,7 +1838,7 @@ let lower_persistent_global
              let sw = round_up_word sb / 8 in
              let pw = Layout.ptr_words elem_layout in
              let src_p = Layout_mem.block_ptrs elem_layout addr in
-             with_dyn_node ~addr_word (fun nb ~node_slot ->
+             with_dyn_node ~node_key (fun nb ~node_slot ->
                let hdr =
                  Builder.const_i64
                    nb
@@ -1579,125 +1864,6 @@ let lower_persistent_global
                    ~src_p
                    ~dst_p
                else Ok ())
-           | TCon (name, args) when String.equal name Type.array_name ->
-             let elem_ty =
-               Type_layout_util.extract_single_ty_arg args |> Option.value_exn
-             in
-             let%bind elem_layout =
-               Type_layout_util.layout_of_ty rt_types elem_ty
-             in
-             let len = Array_mem.length addr in
-             let src_cap = Array_mem.capacity addr in
-             let data_ptr = Array_mem.data_ptr addr in
-             let scalar_stride = Layout.scalar_bytes elem_layout in
-             let ptr_stride = Layout.ptr_words elem_layout in
-             with_dyn_node ~addr_word (fun nb ~node_slot ->
-               let hdr_word =
-                 Builder.const_i64
-                   nb
-                   (header_scanned_i64 ~size_words:3 ~scalar_words:2)
-               in
-               let arr_hdr =
-                 Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = hdr_word })
-               in
-               let hdr_raw = Builder.as_raw nb arr_hdr in
-               Builder.store
-                 nb
-                 ~ptr:hdr_raw
-                 ~offset:0
-                 ~value:(Builder.const_int nb len)
-                 I64;
-               Builder.store
-                 nb
-                 ~ptr:hdr_raw
-                 ~offset:8
-                 ~value:(Builder.const_int nb len)
-                 I64;
-               Builder.store
-                 nb
-                 ~ptr:hdr_raw
-                 ~offset:16
-                 ~value:(Builder.null_ptr nb Gc)
-                 (Ptr Gc);
-               Builder.store nb ~ptr:node_slot ~offset:0 ~value:arr_hdr (Ptr Gc);
-               if len = 0 || (scalar_stride = 0 && ptr_stride = 0)
-               then Ok ()
-               else (
-                 let buf_sw =
-                   Array_mem.buf_scalar_words ~elem_layout ~cap:len
-                 in
-                 let buf_pw = len * ptr_stride in
-                 let buf_hdr =
-                   Builder.const_i64
-                     nb
-                     (header_scanned_i64
-                        ~size_words:(buf_sw + buf_pw)
-                        ~scalar_words:buf_sw)
-                 in
-                 let buf =
-                   Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = buf_hdr })
-                 in
-                 let buf_sh = Builder.alloc_shadow_slots nb 1 in
-                 Builder.emit_void
-                   nb
-                   (Shadow_store { slot = buf_sh; value = buf });
-                 let buf_raw = Builder.as_raw nb buf in
-                 if buf_pw > 0
-                 then (
-                   let p_base =
-                     Builder.ptr_add_const nb Raw buf_raw (buf_sw * 8)
-                   in
-                   Builder.memzero_ptrs_const nb ~dst:p_base ~count:buf_pw);
-                 let hdr_v =
-                   Builder.load nb ~ptr:node_slot ~offset:0 (Ptr Gc)
-                 in
-                 let hdr_v_raw = Builder.as_raw nb hdr_v in
-                 Builder.store nb ~ptr:hdr_v_raw ~offset:16 ~value:buf (Ptr Gc);
-                 let rec loop i =
-                   if i >= len
-                   then Ok ()
-                   else (
-                     let es = Array_mem.elem_scalars ~elem_layout ~data_ptr i in
-                     let ep =
-                       Array_mem.elem_ptrs ~elem_layout ~cap:src_cap ~data_ptr i
-                     in
-                     let cur_buf =
-                       Builder.emit_val nb (Ptr Gc) (Shadow_load buf_sh)
-                     in
-                     let cur_buf_raw = Builder.as_raw nb cur_buf in
-                     let dst_s =
-                       if scalar_stride = 0
-                       then Builder.null_ptr nb Raw
-                       else
-                         Builder.ptr_add_const
-                           nb
-                           Raw
-                           cur_buf_raw
-                           (i * scalar_stride)
-                     in
-                     let dst_p =
-                       if ptr_stride = 0
-                       then Builder.null_ptr nb Raw
-                       else
-                         Builder.ptr_add_const
-                           nb
-                           Raw
-                           cur_buf_raw
-                           ((buf_sw + (i * ptr_stride)) * 8)
-                     in
-                     let%bind () =
-                       emit_dyn_inline
-                         nb
-                         ~ty:elem_ty
-                         ~layout:elem_layout
-                         ~src_s:es
-                         ~src_p:ep
-                         ~dst_s
-                         ~dst_p
-                     in
-                     loop (i + 1))
-                 in
-                 loop 0))
            | TCon ("exn", []) ->
              let desc =
                Runtime_objects.Exn_table.find
@@ -1712,7 +1878,7 @@ let lower_persistent_global
              let sb = Layout.scalar_bytes desc.payload_layout in
              let sw = round_up_word sb / 8 in
              let pw = Layout.ptr_words desc.payload_layout in
-             with_dyn_node ~addr_word (fun nb ~node_slot ->
+             with_dyn_node ~node_key (fun nb ~node_slot ->
                let hdr =
                  Builder.const_i64
                    nb
@@ -1752,13 +1918,13 @@ let lower_persistent_global
                         Raw
                         dst_p_base
                         (place.ptr_index * 8))))
-           | TArrow _ -> ensure_dyn_arrow ~ty ~addr ~addr_word
+           | TArrow _ -> ensure_dyn_arrow ~ty ~addr ~node_key
            | other ->
              Or_error.error_s
                [%message
                  "Persistent_lift: cannot emit dynamic block for type"
                    ~ty:(Type.to_string_hum other : string)])
-      and ensure_dyn_arrow ~ty ~addr ~addr_word : Fn_id.t Or_error.t =
+      and ensure_dyn_arrow ~ty ~addr ~node_key : Fn_id.t Or_error.t =
         match Header.kind (Header.load addr) with
         | Handle ->
           (* Prim.Base_type.t and C_signature.Arg.t only permit immutable/static
@@ -1779,7 +1945,7 @@ let lower_persistent_global
             let sb = Layout.scalar_bytes fn.env_layout in
             let sw = round_up_word sb / 8 in
             let pw = Layout.ptr_words fn.env_layout in
-            with_dyn_node ~addr_word (fun nb ~node_slot ->
+            with_dyn_node ~node_key (fun nb ~node_slot ->
               let hdr =
                 Builder.const_i64
                   nb
@@ -1815,7 +1981,7 @@ let lower_persistent_global
               let sb = desc.payload_layout.scalar_bytes in
               let sw = sb / 8 in
               let pw = desc.payload_layout.ptr_words in
-              with_dyn_node ~addr_word (fun nb ~node_slot ->
+              with_dyn_node ~node_key (fun nb ~node_slot ->
                 let hdr =
                   Builder.const_i64
                     nb
@@ -1891,7 +2057,7 @@ let lower_persistent_global
               let sb = desc.payload_layout.scalar_bytes in
               let sw = sb / 8 in
               let pw = desc.payload_layout.ptr_words in
-              with_dyn_node ~addr_word (fun nb ~node_slot ->
+              with_dyn_node ~node_key (fun nb ~node_slot ->
                 let hdr =
                   Builder.const_i64
                     nb
@@ -1951,108 +2117,23 @@ let lower_persistent_global
       and emit_dyn_inline_ptrs b ~ty ~layout ~src_s ~src_p ~dst_p
         : unit Or_error.t
         =
-        if Layout.ptr_words layout = 0
-        then Ok ()
-        else (
-          let ty = Type_layout_util.expand_ty rt_types ty in
-          match ty with
-          | TCon ("string", []) | TCon ("exn", []) | TCode _ | TArrow _ ->
-            let addr = Memory.load_addr src_p in
-            if Addr.is_non_pointer addr
+        iter_ptr_leaves
+          rt_types
+          ~ty
+          ~layout
+          ~src_s
+          ~src_p
+          ~f:(fun ~ty ~layout at ->
+            if Addr.is_non_pointer (Memory.load_addr at)
             then Ok ()
             else (
-              let%map v = emit_dyn_ptr_val b ~ty ~layout ~src_s ~src_p in
-              Builder.store b ~ptr:dst_p ~offset:0 ~value:v (Ptr Gc))
-          | TCon (name, _)
-            when String.equal name Type_layout_util.stag_type_name
-                 || Set.mem Type_layout_util.ref_type_names name
-                 || String.equal name Type.box_name
-                 || String.equal name Runtime_types.ptr_name
-                 || String.equal name Type.array_name ->
-            let addr = Memory.load_addr src_p in
-            if Addr.is_non_pointer addr
-            then Ok ()
-            else (
-              let%map v = emit_dyn_ptr_val b ~ty ~layout ~src_s ~src_p in
-              Builder.store b ~ptr:dst_p ~offset:0 ~value:v (Ptr Gc))
-          | TTuple elem_tys ->
-            List.foldi elem_tys ~init:(Ok ()) ~f:(fun i acc elem_ty ->
-              let%bind () = acc in
-              let place = Layout.place layout [ Field i ] in
-              emit_dyn_inline_ptrs
+              let%map v = emit_dyn_ptr_val b ~ty ~layout ~src_s:at ~src_p:at in
+              Builder.store
                 b
-                ~ty:elem_ty
-                ~layout:place.layout
-                ~src_s:(Addr.add src_s place.scalar_offset)
-                ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                ~dst_p:(Builder.ptr_add_const b Raw dst_p (place.ptr_index * 8)))
-          | TRecord { row; _ } ->
-            let entries = Mono_type.Subst.sorted_concrete_row_entries row in
-            List.foldi entries ~init:(Ok ()) ~f:(fun i acc (_, field_ty) ->
-              let%bind () = acc in
-              let place = Layout.place layout [ Field i ] in
-              emit_dyn_inline_ptrs
-                b
-                ~ty:field_ty
-                ~layout:place.layout
-                ~src_s:(Addr.add src_s place.scalar_offset)
-                ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                ~dst_p:(Builder.ptr_add_const b Raw dst_p (place.ptr_index * 8)))
-          | TVariant { row; _ } ->
-            let entries = Mono_type.Subst.sorted_concrete_row_entries row in
-            let disc = Layout.discriminant layout |> Option.value_exn in
-            let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
-            let _, payload_ty = List.nth_exn entries case in
-            let place = Layout.place layout [ Case case; Field 0 ] in
-            emit_dyn_inline_ptrs
-              b
-              ~ty:payload_ty
-              ~layout:place.layout
-              ~src_s:(Addr.add src_s place.scalar_offset)
-              ~src_p:(Addr.add src_p (place.ptr_index * 8))
-              ~dst_p:(Builder.ptr_add_const b Raw dst_p (place.ptr_index * 8))
-          | TCon (type_name, args) ->
-            let decl =
-              Runtime_types.Resolver.find resolver type_name |> Option.value_exn
-            in
-            let subst = Type_layout_util.subst_decl_params decl args in
-            (match decl.kind with
-             | Record fields ->
-               List.foldi
-                 fields
-                 ~init:(Ok ())
-                 ~f:(fun i acc (field : Signature.Field.t) ->
-                   let%bind () = acc in
-                   let place = Layout.place layout [ Field i ] in
-                   emit_dyn_inline_ptrs
-                     b
-                     ~ty:(subst field.ty)
-                     ~layout:place.layout
-                     ~src_s:(Addr.add src_s place.scalar_offset)
-                     ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                     ~dst_p:
-                       (Builder.ptr_add_const b Raw dst_p (place.ptr_index * 8)))
-             | Variant ctors ->
-               let disc = Layout.discriminant layout |> Option.value_exn in
-               let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
-               let ctor = List.nth_exn ctors case in
-               List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
-                 let%bind () = acc in
-                 let place = Layout.place layout [ Case case; Field j ] in
-                 emit_dyn_inline_ptrs
-                   b
-                   ~ty:(subst arg_ty)
-                   ~layout:place.layout
-                   ~src_s:(Addr.add src_s place.scalar_offset)
-                   ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                   ~dst_p:
-                     (Builder.ptr_add_const b Raw dst_p (place.ptr_index * 8)))
-             | Alias _ | Abstract -> Ok ())
-          | other ->
-            Or_error.error_s
-              [%message
-                "Persistent_lift: unsupported dynamic inline type"
-                  ~ty:(Type.to_string_hum other : string)])
+                ~ptr:dst_p
+                ~offset:(Addr.diff at src_p)
+                ~value:v
+                (Ptr Gc)))
       in
       let dst_s =
         if Layout.scalar_bytes g.layout = 0

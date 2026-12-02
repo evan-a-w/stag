@@ -12,6 +12,7 @@ let provenance source =
     print_string
       (Signature.to_string_hum
          ~modes:true
+         ~crosses_access:checked.crosses_access
          (List.drop checked.signature (List.length prelude)))
   | Error { errors; partial = _ } ->
     List.iter errors ~f:(fun error ->
@@ -147,7 +148,7 @@ let rename_any (p : ptr[r @@ 'm]) s = p.*.name <- s
     val renumber : 'a @ _ -> unit @ _
     val plain : ptr[r]
     val renumber_plain : 'a @ _ -> unit @ _
-    val rename_any : ptr[r @@ 'm1] @ 'm0 -> (string @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
+    val rename_any : ptr[r @@ 'm1] @ 'm0 -> (string @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= writable and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global writable and gc <= 'm2
     |}];
   provenance
     (ext
@@ -219,9 +220,9 @@ let use u =
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val get : ptr['a @@ 'm0] @ _ -> 'a @ 'm1 with 'm0 <= 'm1
-    val set : ptr['a @@ 'm1] @ 'm0 -> ('a @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
-    val swap : ptr['a @@ 'm1] @ 'm0 -> (ptr['a @@ 'm1] @ _ -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and gc <= 'm2
+    val get : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
+    val set : ptr['a @@ 'm1] @ 'm0 -> ('a @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= writable and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global writable and gc <= 'm2
+    val swap : ptr['a @@ 'm1] @ 'm0 -> (ptr['a @@ 'm1] @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= writable and portable <= 'm1 and 'm3 <= writable and gc <= 'm2
     val ints : ptr[int]
     val strings : ptr[string @@ external]
     val plain : ptr[string]
@@ -279,7 +280,7 @@ let id_cell (p : ptr['a @@ 'm]) = p
     type alias['a] = ptr['a @@ external]
     type poly['a, 'b] = ptr['a]
     val via_alias : alias[int]
-    val get : ptr['a @@ 'm0] @ _ -> 'a @ 'm1 with 'm0 <= 'm1
+    val get : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
     val id_cell : ptr['a @@ 'm1] @ 'm0 -> ptr['a @@ 'm1] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2)
     |}]
 ;;

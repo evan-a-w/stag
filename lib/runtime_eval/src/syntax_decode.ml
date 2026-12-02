@@ -458,6 +458,7 @@ let decode
         | "Stage", 0 -> Stage
         | "Provenance", 0 -> Provenance
         | "Locality", 0 -> Locality
+        | "Access", 0 -> Access
         | _ -> raise Bad_arguments)
   and mode_atom cursor : Mode_expr.Atom.t =
     variant
@@ -477,6 +478,7 @@ let decode
         | "Mode", 1 -> Mode (arg 0 mode_expr)
         | "Axis", 2 -> Axis (arg 0 mode_axis, arg 1 mode_expr)
         | "Meet", 2 -> Meet (arg 0 mode_term, arg 1 mode_atom)
+        | "Meet_terms", 2 -> Meet_terms (arg 0 mode_term, arg 1 mode_term)
         | "Release", 1 -> Release (arg 0 mode_term)
         | "Static_if_const", 1 -> Static_if_const (arg 0 mode_term)
         | "Const_if_static", 1 -> Const_if_static (arg 0 mode_term)
@@ -511,9 +513,11 @@ let decode
                  let atom = mode_atom c in
                  match Mode_expr.Atom.axis atom with
                  | Locality -> atom
-                 | Stage | Provenance -> unexpected ~expected:"a locality" c)
+                 | Stage | Provenance | Access ->
+                   unexpected ~expected:"a locality" c)
              in
              Var_at (locality, arg 1 mode_var)
+           | "Meet_vars", 2 -> Meet_vars (arg 0 mode_var, arg 1 mode_var)
            | _ -> raise Bad_arguments))
   and row ~(labels : Ident_kind.t) cursor : Type_expr.row =
     Located.create
@@ -678,6 +682,7 @@ let decode
            | "Index", 2 -> Index (arg 0 expr, arg 1 expr)
            | "Index_set", 3 -> Index_set (arg 0 expr, arg 1 expr, arg 2 expr)
            | "Deref", 1 -> Deref (arg 0 expr)
+           | "Addr", 1 -> Addr (arg 0 expr)
            | "Construct", 2 ->
              Construct (arg 0 (decl_path Upper), arg 1 (list expr))
            | "Record", 1 ->
