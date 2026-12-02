@@ -3680,10 +3680,12 @@ let declare
   | Sealed_module (name, mty, _), _
   | Module_apply { name; mty = Some mty; _ }, _ ->
     check_signature program module_ ~name mty
-  | Functor { name; _ }, _ ->
+  | Functor { name; params; result; body = _ }, _ ->
     Module_scope.check_functor_signature
       module_
       name.txt
+      ~params
+      ~result
       ~report:(Program_env.report program)
   | Module_type (name, mty), _ ->
     check_signature

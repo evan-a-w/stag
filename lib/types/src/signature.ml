@@ -171,7 +171,8 @@ module Scope = struct
             Some (name, (Dotted.split target, Some items))
           | Module_alias { name; target } ->
             Some (name, (Dotted.split target, None))
-          | Value _ | Type _ | Exception _ | Module_type _ | Functor _ -> None)
+          | Functor { name; _ } -> Some (name, (path @ [ name ], None))
+          | Value _ | Type _ | Exception _ | Module_type _ -> None)
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
     }
   ;;
@@ -256,8 +257,20 @@ module Scope = struct
 
   (* The shortest suffix of the canonical module path [target] naming it from
      the innermost of [enclosing], else its root path. *)
-  let module_name enclosing target =
+  let rec module_name enclosing target =
     let path = Dotted.split target in
+    match
+      List.find_mapi path ~f:(fun i name ->
+        Option.map (Dotted.application name) ~f:(fun application -> i, application))
+    with
+    | Some (i, (base, args)) ->
+      String.concat
+        ~sep:"."
+        (Dotted.apply
+           (module_name enclosing (String.concat ~sep:"." (List.take path i @ [ base ])))
+           (List.map args ~f:(module_name enclosing))
+         :: List.drop path (i + 1))
+    | None ->
     let names_target written =
       match written with
       | [] -> false
@@ -409,7 +422,8 @@ let rec lines
              item)
           ~f:(fun line -> "  " ^ line))
     in
-    let enclosing, params =
+    let param_items = params in
+    let _, params =
       List.fold_map params ~init:enclosing ~f:(fun enclosing (param, items) ->
         let param_enclosing = Scope.create (path @ [ param ]) items :: enclosing in
         ( param_enclosing
@@ -429,7 +443,14 @@ let rec lines
       match items with
       | [] -> [ ": sig end" ]
       | items ->
-        (": sig" :: indented (Scope.create path items :: enclosing) items)
+        let param_modules =
+          List.map param_items ~f:(fun (name, items) ->
+            Item.Module { name; implementation = None; items })
+        in
+        (": sig"
+         :: indented
+              (Scope.create path (param_modules @ items) :: enclosing)
+              items)
         @ [ "end" ]
     in
     List.fold (params @ [ result ]) ~init:[ "module " ^ name ] ~f:append

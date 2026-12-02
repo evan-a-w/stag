@@ -347,10 +347,13 @@ val followed_path : t -> string -> string list option
 (** The names of the parameters of the functor [name] of [t], if it is one. *)
 val functor_params : t -> string -> string list option
 
-(** Reports the errors of the signatures of the functor [name] of [t]. *)
+(** Reports the errors of the signatures of the functor [name] declared at
+    [t]. *)
 val check_functor_signature
   :  t
   -> string
+  -> params:(Syntax.Name.t * Syntax.Module_type.t) list
+  -> result:Syntax.Module_type.t option
   -> report:(Typecheck_error.t -> unit)
   -> unit
 

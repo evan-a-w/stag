@@ -3421,25 +3421,21 @@ let functor_params t name =
       List.map params ~f:(fun ((param : Name.t), _) -> param.txt)))
 ;;
 
-let check_functor_signature t name ~report =
-  let functor_ = Hashtbl.find_exn t.module_.modules name in
-  let declared = Option.value_exn functor_.enclosing in
-  let { params; result; _ } = Option.value_exn functor_.functor_ in
-  let outer params =
-    params_outer params ~path:(fun name -> functor_.path @ [ name ])
-  in
+let check_functor_signature declared name ~params ~result ~report =
+  let path = declared.module_.path @ [ name ] in
+  let outer params = params_outer params ~path:(fun name -> path @ [ name ]) in
   List.iteri params ~f:(fun i ((param : Name.t), mty) ->
     ignore
       (elaborate_sig
          mty
          declared
-         ~self:(functor_.path @ [ param.txt ])
+         ~self:(path @ [ param.txt ])
          ~outer:(outer (List.take params i))
          ~report
        : Module_type.Item.t list));
   Option.iter result ~f:(fun mty ->
     ignore
-      (elaborate_sig mty declared ~self:functor_.path ~outer:(outer params) ~report
+      (elaborate_sig mty declared ~self:path ~outer:(outer params) ~report
        : Module_type.Item.t list))
 ;;
 
