@@ -112,6 +112,7 @@ and functor_ =
 and instance =
   { functor_ : module_
   ; args : module_ list
+  ; mutable iterated : bool (* By [iter_declarations]. *)
   }
 
 (* A functor's parameter: a module made of its signature's items, declared when
@@ -1284,7 +1285,7 @@ let instantiate (functor_ : module_) args ~application =
         ~warnings:functor_.warnings
         ()
     in
-    instance.instance <- Some { functor_; args };
+    instance.instance <- Some { functor_; args; iterated = false };
     instance.seal <- Option.map result ~f:(fun result -> result, declared);
     Hashtbl.add_exn container.modules ~key:name ~data:instance;
     Queue.enqueue program.instances instance;
@@ -1678,6 +1679,58 @@ and populate_view module_ alias =
       in
       register module_ toplevels ~parent:None ~generated_by:None)
 
+(* The instance the first functor application in [path] makes, and the names
+   after it; [None] without any. *)
+and open_application t (path : Decl_path.t) ~loc =
+  match path with
+  | Resolved _ -> Ok None
+  | Path names | Root names ->
+    let names = (names :> string list) in
+    (match
+       List.findi names ~f:(fun _ name ->
+         Option.is_some (Dotted.application name))
+     with
+     | None -> Ok None
+     | Some (i, name) ->
+       let base, arg_names = Option.value_exn (Dotted.application name) in
+       let functor_path = with_names path (List.take names i @ [ base ]) in
+       let%bind.Result functor_ = find_module t functor_path ~loc in
+       let arg_paths =
+         List.map arg_names ~f:(fun arg : Decl_path.t ->
+           match String.chop_prefix arg ~prefix:"." with
+           | Some arg -> Root (Path.of_string arg)
+           | None -> Path (Path.of_string arg))
+       in
+       let%bind.Result args =
+         List.map arg_paths ~f:(fun arg -> find_module t arg ~loc)
+         |> Result.all
+       in
+       let functor_name = Decl_path.to_string functor_path in
+       (match functor_.functor_ with
+        | None ->
+          Error (Typecheck_error.create ~loc (Not_a_functor functor_name))
+        | Some { params; _ } when List.length params <> List.length args ->
+          Error
+            (Typecheck_error.create
+               ~loc
+               (Functor_arity
+                  { functor_ = functor_name
+                  ; expected = List.length params
+                  ; got = List.length args
+                  }))
+        | Some _ ->
+          Ok
+            (Some
+               ( instantiate
+                   functor_
+                   args
+                   ~application:
+                     (Some
+                        (fun applied ->
+                          { applied; viewpoint = t; args = arg_paths; loc }))
+               , List.drop names (i + 1) ))))
+
+
 (* The module [path] names from [t], aliases followed. *)
 and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
   =
@@ -1696,25 +1749,28 @@ and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
         | Some alias -> alias_target module_ alias
         | None -> Ok module_))
   | Path _ | Root _ ->
-    let t, names = start t path in
-    (match (names :> string list) with
-     | [] -> assert false
-     | head :: rest ->
-       (match%bind.Result find_scope t (Module, head) with
-        | { scope = None; _ } -> unbound ()
-        | { scope = Some found; _ } ->
-          let rec go module_ name rest =
-            let%bind.Result module_ =
-              open_module ~crossed module_ name ~rest ~viewpoint ~path ~loc
-            in
-            match rest with
-            | [] -> Ok module_
-            | next :: rest ->
-              (match%bind.Result lookup (at_end module_) (Module, next) with
-               | Visible -> go module_ next rest
-               | Hidden _ | Absent _ -> unbound ())
-          in
-          go found.module_ head rest))
+    let rec go module_ name rest =
+      let%bind.Result module_ =
+        open_module ~crossed module_ name ~rest ~viewpoint ~path ~loc
+      in
+      members module_ rest
+    and members module_ = function
+      | [] -> Ok module_
+      | next :: rest ->
+        (match%bind.Result lookup (at_end module_) (Module, next) with
+         | Visible -> go module_ next rest
+         | Hidden _ | Absent _ -> unbound ())
+    in
+    (match%bind.Result open_application t path ~loc with
+     | Some (instance, rest) -> members instance rest
+     | None ->
+       let t, names = start t path in
+       (match (names :> string list) with
+        | [] -> assert false
+        | head :: rest ->
+          (match%bind.Result find_scope t (Module, head) with
+           | { scope = None; _ } -> unbound ()
+           | { scope = Some found; _ } -> go found.module_ head rest)))
 ;;
 
 let () = follow_alias := alias_target
@@ -2002,6 +2058,27 @@ let find_path
            ~loc
            (Hidden_by_signature { error = unbound path; module_ }))
   in
+  match%bind.Result open_application t path ~loc with
+  | Some (_, []) -> Error (Typecheck_error.create ~loc (unbound path))
+  | Some (instance, member :: rest) ->
+    let%bind.Result name =
+      find_member
+        ~viewpoint
+        ~crossed
+        ?generated
+        instance
+        namespace
+        member
+        rest
+        ~path
+        ~written:[]
+        ~loc
+        ~unbound
+        ~blocked:None
+        ~hint:Fn.id
+    in
+    sealed_check name ~blocked:None
+  | None ->
   let t, names = start t path in
   match (names :> string list) with
   | [] -> assert false
@@ -2389,7 +2466,7 @@ and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
   : Module_type.t
   =
   let items () =
-    { mty with txt = Sig (elaborate_sig mty scope ~self ~outer ~report) }
+    { mty with txt = Module_type.Sig (elaborate_sig mty scope ~self ~outer ~report) }
   in
   match mty.txt with
   | Functor ((name, param), result) ->
@@ -2818,15 +2895,42 @@ and constrain
          | _ -> item))
 ;;
 
+(* What a functor's parameters [params] name in its signatures: the modules
+   [path] maps them to. *)
+let params_outer params ~path =
+  { Outer.empty with
+    modules =
+      List.fold params ~init:String.Map.empty ~f:(fun map ((name : Name.t), _) ->
+        Map.set map ~key:name.txt ~data:(join (path name.txt)))
+  }
+;;
+
 let () =
   elaborate_seal
   := fun module_ mty scope ->
-       elaborate_sig
-         mty
-         scope
-         ~self:module_.path
-         ~outer:Outer.empty
-         ~report:ignore
+       let elaborate ~outer = elaborate_sig mty scope ~self:module_.path ~outer ~report:ignore in
+       match module_.param, module_.functor_, module_.instance with
+       | Some _, _, _ ->
+         let functor_ = (Option.value_exn module_.enclosing).module_ in
+         let { params; _ } = Option.value_exn functor_.functor_ in
+         let name = List.last_exn module_.path in
+         let before =
+           List.take_while params ~f:(fun ((param : Name.t), _) ->
+             not (String.equal param.txt name))
+         in
+         elaborate ~outer:(params_outer before ~path:(fun name -> functor_.path @ [ name ]))
+       | None, Some { params; _ }, _ ->
+         elaborate ~outer:(params_outer params ~path:(fun name -> module_.path @ [ name ]))
+       | None, None, Some { functor_; args } ->
+         let { params; _ } = Option.value_exn functor_.functor_ in
+         let args =
+           List.zip_exn (List.map params ~f:(fun ((param : Name.t), _) -> param.txt)) args
+         in
+         elaborate
+           ~outer:
+             (params_outer params ~path:(fun name ->
+                (List.Assoc.find_exn args name ~equal:String.equal).path))
+       | None, None, None -> elaborate ~outer:Outer.empty
 ;;
 
 let elaborate_signature t mty ~self ~report =
@@ -2918,7 +3022,13 @@ let iter_declarations t ~f =
         [%message
           "Module_scope.iter_declarations: a splice uses an unfinished toplevel"]
   in
-  let rec iter_module module_ =
+  let rec iter_instance (module_ : module_) =
+    match module_.instance with
+    | Some ({ iterated = false; _ } as instance) ->
+      instance.iterated <- true;
+      iter_module module_
+    | Some { iterated = true; _ } | None -> ()
+  and iter_module module_ =
     Option.iter module_.splice ~f:force;
     iter_entries module_.entries
   and iter_entries entries =
@@ -2933,8 +3043,28 @@ let iter_declarations t ~f =
         (match (fst (Toplevel.unattributed toplevel)).txt with
          | Module (name, _)
          | Sealed_module (name, _, _)
-         | Module_splice (name, _, _) ->
+         | Module_splice (name, _, _)
+         | Functor { name; _ } ->
            iter_module (Hashtbl.find_exn scope.module_.modules name.txt)
+         | Module_apply { name; args; _ } ->
+           List.iteri args ~f:(fun i (arg : Module_arg.t) ->
+             match arg with
+             | Arg_path _ -> ()
+             | Arg_struct _ ->
+               iter_module
+                 (Hashtbl.find_exn
+                    scope.module_.modules
+                    (arg_module_name name.txt i)));
+           let module_ = Hashtbl.find_exn scope.module_.modules name.txt in
+           Option.iter module_.alias ~f:(fun alias ->
+             match alias_target module_ alias with
+             | Error _ -> ()
+             | Ok instance ->
+               iter_instance instance;
+               if is_view module_
+               then (
+                 populate_view module_ alias;
+                 iter_module module_))
          | Module_alias (name, _, _)
            when is_view (Hashtbl.find_exn scope.module_.modules name.txt) ->
            let module_ = Hashtbl.find_exn scope.module_.modules name.txt in
@@ -2956,7 +3086,20 @@ let iter_declarations t ~f =
          | Attributed _
          | Attribute _ -> ()))
   in
-  iter_module t.module_
+  iter_module t.module_;
+  let rec drain () =
+    let pending =
+      Queue.filter t.module_.program.instances ~f:(fun (instance : module_) ->
+        match instance.instance with
+        | Some { iterated; _ } -> not iterated
+        | None -> false)
+    in
+    if not (Queue.is_empty pending)
+    then (
+      Queue.iter pending ~f:iter_instance;
+      drain ())
+  in
+  drain ()
 ;;
 
 let defining (t : t) name =
