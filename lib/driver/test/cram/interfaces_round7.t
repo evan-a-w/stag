@@ -160,8 +160,8 @@ arguments matches it, and prints back bare.
     val f12 : ptr[int] @ local read_only -> int -> int
     val a : ptr[int] @ local external -> int -> int
   end
-  val d : (ptr[int] @ local read_only -> (int -> int) @ local read_only) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local read_only) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-  val e : ptr[int] @ local read_only -> (int -> int) @ local read_only @@ portable static
+  val d : (ptr[int] @ local read_only -> (int -> int) @ local) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val e : ptr[int] @ local read_only -> (int -> int) @ local @@ portable static
   $ stag check axes.stag > /dev/null
   $ stag print-interface axes.stag | diff axes.stagi -
   $ cat > use_axes.stag <<'X'
@@ -203,4 +203,4 @@ them is written:
   > end
   > X
   $ stag check written.stag 2>&1 | grep Error
-  Error: The value a has type ptr[int] @ local external -> (int -> int) @ local external, which is not as general as the type ptr[int] @ local external -> (int -> int) @ local gc of the signature
+  Error: The value a has type ptr[int] @ local external -> int -> int, which is not as general as the type ptr[int] @ local external -> (int -> int) @ local gc of the signature

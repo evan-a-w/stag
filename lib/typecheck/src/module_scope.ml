@@ -2090,10 +2090,10 @@ let rec elaborate_sig
   | Path path ->
     let expansions = scope.module_.program.expansions in
     (match named_sig scope path ~loc:mty.loc with
-     | Ok (name, _, _) when Hashtbl.mem expansions { name; self } ->
-       Hashtbl.find_exn expansions { name; self }
      | Ok (name, _, _) when Hash_set.mem expanding name ->
        raise (Module_type_cycle name)
+     | Ok (name, _, _) when Hashtbl.mem expansions { name; self } ->
+       Hashtbl.find_exn expansions { name; self }
      | Ok (name, mty', at) ->
        let outermost = Hash_set.is_empty expanding in
        Hash_set.add expanding name;

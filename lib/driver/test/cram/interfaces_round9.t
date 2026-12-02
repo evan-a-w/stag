@@ -16,7 +16,7 @@ with the printed signature, then with print-interface's, accepts both ways.
     val b : ptr[int] @ external -> (int -> int) @ gc
     val c : ptr[int] @ local -> (int -> int) @ local portable
     val g : ptr[int] @ local -> (int -> int) @ global
-    val x : ptr[int] @ external -> (int -> int) @ external
+    val x : ptr[int] @ external -> int -> int
     val s : ptr[int] @ local external -> (int -> int) @ local portable gc
   end
   $ { echo "module S : sig"; stag check mono.stag | sed '1d;$d'; echo "end = Mono"
@@ -54,15 +54,15 @@ back as itself:
   module Rtp : sig
     module Q : sig
       val e : ptr[int] @ external -> int -> int
-      val r : ptr[int] @ read_only -> (int -> int) @ writable
-      val l : ptr[int] @ local external -> (int -> int) @ local external
-      val three : ptr[int] @ external -> ptr[int] @ local -> (int -> int) @ local external
+      val r : ptr[int] @ read_only -> int -> int
+      val l : ptr[int] @ local external -> int -> int
+      val three : ptr[int] @ external -> ptr[int] @ local -> int -> int
     end
     module R : sig
       val e : ptr[int] @ external -> int -> int
-      val r : ptr[int] @ read_only -> (int -> int) @ writable
-      val l : ptr[int] @ local external -> (int -> int) @ local external
-      val three : ptr[int] @ external -> ptr[int] @ local -> (int -> int) @ local external
+      val r : ptr[int] @ read_only -> int -> int
+      val l : ptr[int] @ local external -> int -> int
+      val three : ptr[int] @ external -> ptr[int] @ local -> int -> int
     end
   end
 
@@ -76,4 +76,45 @@ A mismatch shows the written mode:
   > end
   > X
   $ stag check a.stag 2>&1 | grep Error
-  Error: The value d has type ptr[int] @ external -> (int -> int) @ external, which is not as general as the type ptr[int] @ external -> (int -> int) @ gc of the signature
+  Error: The value d has type ptr[int] @ external -> int -> int, which is not as general as the type ptr[int] @ external -> (int -> int) @ gc of the signature
+
+A variable not pinned prints within its bounds: a result or argument bounded
+by `portable` reads back as such.
+
+  $ cat > bounded.stag <<'X'
+  > let f (x : string) : string @ portable = x
+  > let g (x : string) (y : string) : string @ portable = x
+  > let l (x : string @ 'm with 'm <= portable) = x
+  > X
+  $ stag check bounded.stag
+  module Bounded : sig
+    val f : string @ portable -> string @ portable
+    val g : string @ portable -> string -> string @ portable
+    val l : string @ portable -> string
+  end
+  $ { echo "module Q : sig"; stag check bounded.stag | sed '1d;$d'; echo "end = Bounded"; } > rtb.stag
+  $ stag check bounded.stag rtb.stag | sed -n '/^module Rtb/,$p'
+  module Rtb : sig
+    module Q : sig
+      val f : string @ portable -> string @ portable
+      val g : string @ portable -> string -> string @ portable
+      val l : string @ portable -> string
+    end
+  end
+
+Access isn't printed on a type crossing it, and a curried result whose mode is
+the arguments' join prints bare:
+
+  $ cat > crossing.stag <<'X'
+  > let a : ptr[int] @ read_only -> (int -> int) @ writable =
+  >   fun (p : ptr[int] @ read_only) (y : int) -> Int.add p.* y
+  > let e (p : ptr[int] @ external) (y : int) = y
+  > X
+  $ stag check crossing.stag
+  module Crossing : sig
+    val a : ptr[int] @ read_only -> int -> int
+    val e : ptr[int] @ external -> int -> int
+  end
+  $ stag print-interface crossing.stag
+  val a : ptr[int] @ read_only -> int -> int @@ const
+  val e : ptr[int] @ 'm0 -> (int -> int) @ 'm1 @@ const with external <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)

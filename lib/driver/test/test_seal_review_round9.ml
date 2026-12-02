@@ -173,9 +173,9 @@ end
 |};
   [%expect
     {|
-    val a : ptr[int] @ read_only -> (int @ read_only -> int @ read_only) @ read_only
+    val a : ptr[int] @ read_only -> int -> int
     module M : sig
-      val a : ptr[int] @ read_only -> int @ read_only -> int @ read_only
+      val a : ptr[int] @ read_only -> int -> int
     end
     |}];
   show {|

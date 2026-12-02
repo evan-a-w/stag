@@ -1488,8 +1488,12 @@ module Printer = struct
 
   (* Of a curried arrow's result written with a mode, whose unwritten axes read
      back as [curried]'s: an axis is written unless it is the default and so is
-     [curried]'s. *)
-  let side_atoms (const : Mode.Const.t) ~(curried : Mode.Const.t) =
+     [curried]'s. Access is left out of one of a type crossing it. *)
+  let side_atoms
+    ?(access = true)
+    (const : Mode.Const.t)
+    ~(curried : Mode.Const.t)
+    =
     let atom (type a) (axis : a Mode.Axis.t) =
       let module C = (val Mode.Axis.chain axis) in
       let default = Mode.Const.get Arrow_modes.default_const axis in
@@ -1501,7 +1505,10 @@ module Printer = struct
              (C.equal default (Mode.Const.get curried axis))
              default)
     in
-    atom Locality @ atom Stage @ atom Provenance @ atom Access
+    atom Locality
+    @ atom Stage
+    @ atom Provenance
+    @ if access then atom Access else []
   ;;
 
   let locality_atom locality =
@@ -1524,25 +1531,24 @@ module Printer = struct
     else []
   ;;
 
-  (* Without a modes printer, what a variable reads back as: its point on each
-     axis it is pinned to; elsewhere, as [var_at_atoms] shows it. *)
+  (* Without a modes printer, what a variable reads back as: on each axis, as
+     [var_at_atoms] shows it, within its bounds. *)
   let shown var : Mode.Const.t =
     let lower = Mode.Var.lower var in
     let upper = Mode.Var.upper var in
-    let pick (type a) (axis : a Mode.Axis.t) ~unpinned =
+    let pick (type a) (axis : a Mode.Axis.t) ~default =
       let module C = (val Mode.Axis.chain axis) in
       let lower = Mode.Const.get lower axis in
-      if C.equal lower (Mode.Const.get upper axis)
-      then lower
-      else unpinned lower
+      let upper = Mode.Const.get upper axis in
+      C.meet (C.join (default lower) lower) upper
     in
-    { locality = pick Locality ~unpinned:Fn.id
-    ; stage = pick Stage ~unpinned:(fun _ -> Arrow_modes.default_const.stage)
+    { locality = pick Locality ~default:Fn.id
+    ; stage = pick Stage ~default:(fun _ -> Arrow_modes.default_const.stage)
     ; provenance =
-        pick Provenance ~unpinned:(function
+        pick Provenance ~default:(function
           | External -> External
           | Static | Gc -> Arrow_modes.default_const.provenance)
-    ; access = pick Access ~unpinned:Fn.id
+    ; access = pick Access ~default:Fn.id
     }
   ;;
 
@@ -1574,9 +1580,20 @@ module Printer = struct
     | (Some _ | None), _, _ -> side
   ;;
 
-  let is_default_side ?(curried = Arrow_modes.default_const) t side =
+  (* Functions cross access, whatever [crosses_access] knows. *)
+  let crosses_access t ty =
+    t.crosses_access ty
+    ||
+    match canonical_ty ty with
+    | TArrow _ -> true
+    | _ -> false
+  ;;
+
+  let is_default_side ?(curried = Arrow_modes.default_const) t side ~ty =
     match effective t side with
-    | Fixed const -> List.is_empty (side_atoms const ~curried)
+    | Fixed const ->
+      List.is_empty
+        (side_atoms ~access:(not (crosses_access t ty)) const ~curried)
     | Var _ -> false
     | Var_at { var; locality } ->
       (match t.modes with
@@ -1593,7 +1610,7 @@ module Printer = struct
   let mode_side ?(curried = Arrow_modes.default_const) t side ~ty ~position =
     match effective t side with
     | Fixed const ->
-      (match side_atoms const ~curried with
+      (match side_atoms ~access:(not (crosses_access t ty)) const ~curried with
        | [] -> ""
        | atoms -> " @ " ^ String.concat ~sep:" " atoms)
     | Var var ->
@@ -1730,6 +1747,7 @@ module Printer = struct
     t
     ~(curried : Mode.Const.t)
     ({ res; curry; _ } : Arrow_modes.t)
+    ~res_ty
     =
     let fixed (side : Arrow_modes.Side.t) =
       match effective t side, t.modes with
@@ -1749,6 +1767,14 @@ module Printer = struct
           (Mode.Locality.equal lower (Mode.Var.upper var).locality)
           lower
     in
+    (* Without modes, an unpinned curry is shown as any point it may be. *)
+    let curry_within expected =
+      match curry, t.modes with
+      | Var var, None when not t.declaration ->
+        Mode.Locality.compare (Mode.Var.lower var).locality expected <= 0
+        && Mode.Locality.compare expected (Mode.Var.upper var).locality <= 0
+      | _ -> [%equal: Mode.Locality.t option] curry_locality (Some expected)
+    in
     let expected_curry : Mode.Locality.t =
       match curried.locality with
       | Local -> Local
@@ -1757,8 +1783,15 @@ module Printer = struct
          | Fixed const -> const.locality
          | Var _ | Var_at _ -> Regional)
     in
-    [%equal: Mode.Const.t option] (fixed res) (Some curried)
-    && [%equal: Mode.Locality.t option] curry_locality (Some expected_curry)
+    let ignoring_access (const : Mode.Const.t) =
+      if crosses_access t res_ty
+      then { const with access = curried.access }
+      else const
+    in
+    [%equal: Mode.Const.t option]
+      (Option.map (fixed res) ~f:ignoring_access)
+      (Some curried)
+    && curry_within expected_curry
   ;;
 
   (* The first [Link] with an abbreviation printed by name, on the way to the
@@ -1862,9 +1895,11 @@ module Printer = struct
         | _ -> Arrow_modes.default_const
       in
       let global = curried_global t ~curried modes.res in
-      let bare = (not t.curried_moded) && curried_default t ~curried modes in
+      let bare =
+        (not t.curried_moded) && curried_default t ~curried modes ~res_ty:res
+      in
       let unwritten =
-        (is_default_side ~curried t modes.res && not global) || bare
+        (is_default_side ~curried t modes.res ~ty:res && not global) || bare
       in
       let ty2 =
         ty_to_string

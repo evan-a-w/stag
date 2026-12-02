@@ -695,7 +695,7 @@ let%expect_test "learn_stag.md" =
       val sum3 : int -> int -> int -> int
       val s : int
       val read_local : ptr[int] @ local -> int
-      val sign : ptr[int] @ local -> ((ptr[int] @ regional -> int) -> int) @ local
+      val sign : ptr[int] @ local -> (ptr[int] @ regional -> int) -> int
       val keep : 'a -> 'a with 'a : pointer_free
       val kept : int @ local -> int
       val make_local : 'a -> ptr['a] @ local
@@ -784,7 +784,7 @@ let%expect_test "learn_stag.md" =
       val sum : int
       val same : string -> string
       val first_len : (string @ local -> int) -> string -> int
-      val capped : 'a -> 'a @ portable
+      val capped : 'a @ portable -> 'a @ portable
       val ok : int
     end
     Doc.embed = <fun>

@@ -516,7 +516,7 @@ let sign (p : ptr[int] @ local) f =
   match Int.lt c 0 with
   | true -> c
   | false -> 0
-(* val sign : ptr[int] @ local -> ((ptr[int] @ regional -> int) -> int) @ local *)
+(* val sign : ptr[int] @ local -> (ptr[int] @ regional -> int) -> int *)
 (* A type variable may be bounded to pointer-free types (with 'a :
    pointer_free), so its values cross: a local argument is returned global. *)
 let keep : 'a @ 'm -> 'a @ global with 'a : pointer_free = fun x -> x
