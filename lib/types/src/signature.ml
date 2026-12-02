@@ -331,6 +331,7 @@ let rec lines
   in
   function
   | Value { name; mut_; scheme; stage; provenance } when interface ->
+    let weak = Scheme.generalizes ~rank:(-1) scheme in
     line (fun printer ->
       let ty = Type.Printer.ty printer scheme in
       sprintf
@@ -339,6 +340,11 @@ let rec lines
         name
         ty
         (value_modality ~stage ~provenance))
+    |> List.map ~f:(fun line ->
+      (* A weak variable has no syntax: no interface gives its type. *)
+      if weak
+      then sprintf "(* %s: weakly polymorphic, so annotate %s *)" line name
+      else line)
   | Value { name; mut_; scheme; stage = _; provenance } ->
     line (fun printer ->
       let external_ =

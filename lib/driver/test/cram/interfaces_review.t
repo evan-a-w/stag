@@ -305,3 +305,19 @@ as the .stagi:
                             ^
   Error: This expression has type int but an expression was expected of type Views.M.I.t
   [1]
+
+A weakly polymorphic value has no interface: print-interface comments it out.
+
+  $ cat > weak.stag <<'X'
+  > let mut r = Nil
+  > let keep x = r <- [x]
+  > let n = 1
+  > X
+  $ stag print-interface weak.stag | tee weak.stagi
+  (* val mut r : list['_a]: weakly polymorphic, so annotate r *)
+  (* val keep : '_a @ 'm0 -> unit @@ const with 'm0 <= global unless pointer_free('_a): weakly polymorphic, so annotate keep *)
+  val n : int @@ const
+  $ stag check weak.stag
+  module Weak : sig
+    val n : int
+  end
