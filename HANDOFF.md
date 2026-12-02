@@ -56,7 +56,8 @@ e.g. `prelude.Ptr.make/1000000020`; sccs order: units first).
 Done: units with cycle merging, per-toplevel error attribution (errors of a
 unit toplevel reported in a check at its first use, with what it used),
 equivalence + Work tests (lib/driver/test/test_prelude_sharing.ml), full
-suite passing. After: full suite 3770G instructions, 1338s user.
+suite passing. After review fixes: full suite 3397G instructions, 990s user
+(baseline 4967G, 1956s).
 
 ## Baseline (before)
 
