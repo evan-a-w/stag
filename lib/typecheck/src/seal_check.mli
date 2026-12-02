@@ -2,7 +2,8 @@ open! Import
 
 (** A check of the prelude whose errors are reported only once what it checks is
     used: a sealed module's (elaborating its signature, and matching the module
-    against it), or a module type definition's, by canonical name. *)
+    against it) or an alias's (resolving it), or a module type definition's, by
+    canonical name. *)
 type t =
   | Module of string
   | Module_type of string

@@ -359,9 +359,12 @@ let module C = (val b) in resume (&C.co) x  (* needs the mixed layout *)
      (OCaml accepts identical ones); repeated `val`s are accepted, the last
      winning, as in OCaml.
    - Prelude units: a seal's errors (its signature's, and the module's
-     mismatches with it) and a module type definition's are reported only by
-     programs using something in the sealed module (or a seal using the module
-     type), in both modes.
+     mismatches with it), an alias's and a module type definition's are
+     reported only by programs using something in the module (or a seal using
+     the module type), in both modes.
+   - An alias's target path sees modules declared after the alias:
+     `module M = Core.List  module Core = struct end` says `Core.List` is
+     unbound.
    - Aliases can still print expanded on some inference paths, and `Lift`
      (struct quotes) raises on signatures instead of reporting an error.
 2. Functors.

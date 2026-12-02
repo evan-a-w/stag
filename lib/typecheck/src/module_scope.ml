@@ -1420,7 +1420,11 @@ let rec open_module
 and alias_target module_ alias =
   match alias.state with
   | Resolved target -> Ok target
-  | Unresolvable -> Error Typecheck_error.already_reported
+  | Unresolvable ->
+    Error
+      (Typecheck_error.create
+         ~loc:alias.target.loc
+         (Alias_unresolvable (join module_.path)))
   | Resolving ->
     Error
       (Typecheck_error.create

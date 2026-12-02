@@ -347,6 +347,9 @@ module Kind : sig
     | Already_reported
     (** In place of an error reported already, eg. what the declaration splice
         that failed would have generated, to report nothing more. *)
+    | Alias_unresolvable of string
+    (** [Already_reported], for a path through the alias module of this
+        canonical name, which failed to resolve. *)
     | Internal_error of Error.t
     (** A bug in the checker, rather than in the program. *)
   [@@deriving sexp_of]

@@ -182,6 +182,7 @@ module S3 : sig end = struct module Hid = struct let h = 1 end end
   ; "r_hid", {|
 module M = Core.R_x.S3.Hid
 let k = 1
+let j = M.h
 |}
   ; ( "probe_sigty"
     , {|
@@ -674,10 +675,15 @@ end
 let%expect_test "aliases of the prelude's modules" =
   check {| module M = Core.List |};
   check {| let a = Core.R_hid.k |};
+  check {| let a = Core.R_hid.M.h |};
+  check {| let a = Core.R_hid.j |};
+  check {| module M = Core.R_x.S3.Hid |};
   [%expect
     {|
-    module M = .prelude.Core.List
+    module M = Core.List
+    val a : int
     Unbound module Core.R_x.S3.Hid
-    ("With the prelude checked with the program" "val a : int\n")
+    Unbound module Core.R_x.S3.Hid
+    Unbound module Core.R_x.S3.Hid
     |}]
 ;;

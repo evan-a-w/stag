@@ -5179,6 +5179,10 @@ let rec check_unit
         program_env.imports
         (Decl (Module_scope.canonical_name module_ name.txt))
         ~f:check
+    | Module_alias (name, _, _) ->
+      within_seal
+        (Module (Module_scope.canonical_name module_ name.txt))
+        ~f:check
     | _ -> check ());
   let (_ : _ list) = check_pending ~within_seal fresh program_env pending in
   program_env, fresh

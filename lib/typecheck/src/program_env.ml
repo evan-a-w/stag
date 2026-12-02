@@ -55,9 +55,15 @@ let add_scc t ((_, allocations) as entry) =
 
 let rec report_as ~declaration ?component ?once ?(fallback = false) t error =
   let error =
-    match Typecheck_error.hidden_by_signature error with
-    | None -> error
-    | Some (module_, erroneous) ->
+    match
+      error.Typecheck_error.kind, Typecheck_error.hidden_by_signature error
+    with
+    | Alias_unresolvable module_, _ ->
+      (* The alias's check reports why. *)
+      use_seals t (Seal_check.Module module_);
+      error
+    | _, None -> error
+    | _, Some (module_, erroneous) ->
       use_seals t (Seal_check.Module module_);
       (* The seal's check reports why its declaration failed. *)
       if erroneous
