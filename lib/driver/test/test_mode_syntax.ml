@@ -79,7 +79,7 @@ let spliced = match .~code 1 with (a, b) -> Int.add a (b.*)
           (Tuple
            ((Var (Bound (Local x/15)) : int)
             (App
-             (Var (Persistent (Toplevel prelude.Ptr.make/16)) :
+             (Var (Persistent (Toplevel prelude.Ptr.make/100000034)) :
               "int -> ptr[int]")
              (Marked Nontail
               (App
@@ -103,7 +103,7 @@ let spliced = match .~code 1 with (a, b) -> Int.add a (b.*)
           (Tuple
            ((Var (Bound (Local x/15)) : int)
             (App
-             (Var (Persistent (Toplevel prelude.Ptr.make/16)) :
+             (Var (Persistent (Toplevel prelude.Ptr.make/100000034)) :
               "int -> ptr[int]")
              (Marked Nontail
               (App

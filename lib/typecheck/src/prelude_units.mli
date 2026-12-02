@@ -38,6 +38,7 @@ type check =
   t
   -> name:string
   -> first_id:int
+  -> on_type_decl:(name:string -> decl:Signature.Type_decl.t -> unit)
   -> (Module_scope.t * Syntax.Toplevel.t) list
   -> Program_env.t
 

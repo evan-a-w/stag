@@ -687,7 +687,7 @@ let b = Int.add a 1|}
      (loc err.stag:1:14-21))
     (exit_at_compile_time (kind Compile_time_error)
      (msg
-      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(result_annot((Con(<int> @ err.stag:1:19-22)())@ err.stag:1:19-22))(generalized false)(body(App(Var(Bound(Toplevel prelude.exit/2)):\"int -> int\")(Lit(Int 1): int): int))(in_(Quote(Lit(Int 0): int): <int>{})): <int>{}))(error(\"exit can't be called at compile time\"@ err.stag:1:25-31)))@ err.stag:1:8-43)")
+      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(result_annot((Con(<int> @ err.stag:1:19-22)())@ err.stag:1:19-22))(generalized false)(body(App(Var(Bound(Toplevel prelude.exit/100000001)):\"int -> int\")(Lit(Int 1): int): int))(in_(Quote(Lit(Int 0): int): <int>{})): <int>{}))(error(\"exit can't be called at compile time\"@ err.stag:1:25-31)))@ err.stag:1:8-43)")
      (loc ""))
     (argv_at_compile_time (kind Compile_time_error)
      (msg

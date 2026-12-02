@@ -1,12 +1,13 @@
 open! Import
 
 (* The ids of each unit start at a multiple of this, those of a program at 0. *)
-let id_block = 1_000_000_000
+let id_block = 100_000_000
 let work = Work.create "typecheck.prelude_units"
 
 module Unit = struct
   type t =
     { name : string
+    ; members : string list
     ; deps : t list
     (** The units it uses, transitively, each after those it uses. *)
     ; toplevels : (string * Toplevel_binding.t) list
@@ -15,7 +16,8 @@ module Unit = struct
     ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
     ; sccs : (Typed.Scc.t * Typed.Allocation.t list) list
     ; mutable_idents : Typed.Ident.t list
-    ; errors : Typecheck_error.t list
+    ; errors : (Typecheck_error.t * Typed.Ident.t option) list
+    ; uses : (Typed.Ident.t * Typed.Ident.t list) list
     }
 end
 
@@ -31,6 +33,9 @@ type t =
   ; const_toplevels : bool
   ; items : (Module_scope.t * Syntax.Toplevel.t) Queue.t String.Table.t
   ; index : int String.Table.t (** Of each unit, in order of declaration. *)
+  ; group : string String.Table.t
+  (** Of each unit using another that uses it, the first unit of their group,
+      checked as one. *)
   ; externals : (string * Loc.t) Queue.t
   ; errors : Typecheck_error.t Queue.t
   ; states : State.t String.Table.t
@@ -42,6 +47,7 @@ type check =
   t
   -> name:string
   -> first_id:int
+  -> on_type_decl:(name:string -> decl:Signature.Type_decl.t -> unit)
   -> (Module_scope.t * Syntax.Toplevel.t) list
   -> Program_env.t
 
@@ -116,12 +122,23 @@ let create toplevels ~const_toplevels =
   ; errors
   ; states = String.Table.create ()
   ; deps = String.Table.create ()
+  ; group = String.Table.create ()
   }
+;;
+
+let group t unit = Hashtbl.find t.group unit |> Option.value ~default:unit
+
+let members t name =
+  Hashtbl.keys t.index
+  |> List.filter ~f:(fun unit -> String.equal (group t unit) name)
+  |> List.sort
+       ~compare:(Comparable.lift Int.compare ~f:(Hashtbl.find_exn t.index))
 ;;
 
 let rec add (env : Program_env.t) (unit : Unit.t) ~added =
   if not (Hash_set.mem env.units unit.name)
   then (
+    List.iter unit.members ~f:(Hash_set.add env.units);
     List.iter unit.deps ~f:(add env ~added);
     Program_env.add_unit
       env
@@ -132,29 +149,36 @@ let rec add (env : Program_env.t) (unit : Unit.t) ~added =
       ~ident_info:unit.ident_info
       ~sccs:unit.sccs
       ~mutable_idents:unit.mutable_idents
-      ~errors:unit.errors;
+      ~errors:unit.errors
+      ~uses:unit.uses;
     Queue.enqueue added unit)
 ;;
 
 (* What of [env], which checked the unit [name] with ids from [first_id], is the
    unit's own. *)
-let finish t (env : Program_env.t) ~name ~first_id =
-  let own_name key = [%equal: string option] (unit_of_name key) (Some name) in
+let finish t (env : Program_env.t) ~name ~first_id ~type_decls =
+  let own_name key =
+    Option.exists (unit_of_name key) ~f:(fun unit ->
+      String.equal (group t unit) name)
+  in
   let own_ident (ident : Typed.Ident.t) =
     ident.stamp >= first_id && ident.stamp < first_id + id_block
   in
   let deps = Queue.to_list (Hashtbl.find_exn t.deps name) in
   Hashtbl.remove t.deps name;
-  let dep_errors = List.concat_map deps ~f:(fun dep -> dep.errors) in
+  let dep_errors =
+    List.concat_map deps ~f:(fun dep -> List.map dep.errors ~f:fst)
+  in
   let types = Type_env.slice env.type_env ~own:own_name in
   { Unit.name
+  ; members = members t name
   ; deps
   ; toplevels =
       Hashtbl.filteri env.toplevels ~f:(fun ~key ~data:_ -> own_name key)
       |> Hashtbl.to_alist
       |> List.map ~f:(fun (key, toplevel) -> key, force toplevel)
   ; types
-  ; type_decls = Type_env.checked_decls types
+  ; type_decls
   ; ident_info = Map.filter_keys env.ident_info ~f:own_ident
   ; sccs =
       Queue.to_list env.sccs
@@ -163,34 +187,69 @@ let finish t (env : Program_env.t) ~name ~first_id =
   ; mutable_idents =
       Hash_set.to_list env.mutable_idents |> List.filter ~f:own_ident
   ; errors =
-      Program_env.errors env
-      |> List.filter ~f:(fun error ->
+      Program_env.attributed_errors env
+      |> List.filter ~f:(fun (error, _) ->
         not (List.mem dep_errors error ~equal:phys_equal))
+  ; uses = Program_env.uses env
   }
 ;;
 
-let checked t name ~(check : check) =
+(* Raised by checking a unit that uses [target], being checked, through
+   [through], being checked too. *)
+exception
+  Cycle of
+    { target : string
+    ; mutable through : string list
+    }
+
+let rec checked t unit ~(check : check) =
+  let name = group t unit in
   match Hashtbl.find t.states name with
   | Some (Checked unit) -> unit
-  | Some Checking ->
-    raise_s [%message "Prelude_units: units use each other" (name : string)]
+  | Some Checking -> raise (Cycle { target = name; through = [] })
   | None ->
     Hashtbl.set t.states ~key:name ~data:Checking;
     Work.incr work;
+    let own = members t name in
     let first_id = (Hashtbl.find_exn t.index name + 1) * id_block in
-    let unit =
-      Undo.isolated (fun () ->
-        let env =
-          check
-            t
-            ~name
-            ~first_id
-            (Queue.to_list (Hashtbl.find_exn t.items name))
-        in
-        finish t env ~name ~first_id)
-    in
-    Hashtbl.set t.states ~key:name ~data:(Checked unit);
-    unit
+    (match
+       Undo.isolated (fun () ->
+         let type_decls = Queue.create () in
+         let env =
+           check
+             t
+             ~name
+             ~first_id
+             ~on_type_decl:(fun ~name ~decl ->
+               if Option.is_some (unit_of_name name)
+               then Queue.enqueue type_decls (name, decl))
+             (List.concat_map own ~f:(fun member ->
+                Queue.to_list (Hashtbl.find_exn t.items member)))
+         in
+         finish t env ~name ~first_id ~type_decls:(Queue.to_list type_decls))
+     with
+     | unit ->
+       Hashtbl.set t.states ~key:name ~data:(Checked unit);
+       unit
+     | exception Cycle cycle ->
+       Hashtbl.remove t.states name;
+       Hashtbl.remove t.deps name;
+       if not (String.equal cycle.target name)
+       then (
+         cycle.through <- name :: cycle.through;
+         raise (Cycle cycle))
+       else (
+         let merged =
+           List.concat_map (name :: cycle.through) ~f:(fun group ->
+             members t group)
+           |> List.sort
+                ~compare:
+                  (Comparable.lift Int.compare ~f:(Hashtbl.find_exn t.index))
+         in
+         let first = List.hd_exn merged in
+         List.iter merged ~f:(fun member ->
+           Hashtbl.set t.group ~key:member ~data:first);
+         checked t first ~check))
 ;;
 
 let prepare t (env : Program_env.t) ?own ~check () =
@@ -201,7 +260,7 @@ let prepare t (env : Program_env.t) ?own ~check () =
   if Option.is_none own then Queue.iter t.errors ~f:(Program_env.report env);
   let added = Queue.create () in
   Option.iter own ~f:(fun own ->
-    Hash_set.add env.units own;
+    List.iter (members t own) ~f:(Hash_set.add env.units);
     Hashtbl.set t.deps ~key:own ~data:added);
   Program_env.set_import env (fun name ->
     match unit_of_name name with

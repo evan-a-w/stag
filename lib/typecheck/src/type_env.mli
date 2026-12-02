@@ -261,9 +261,5 @@ end
 (** Of the names [own] holds. *)
 val slice : t -> own:(string -> bool) -> Slice.t
 
-(** The declarations of [slice] checked, but builtins, as [on_type_decl] is
-    called with them. *)
-val checked_decls : Slice.t -> (string * Signature.Type_decl.t) list
-
 (** Declares what [slice] has, as checked in the [t] it is of. *)
 val add_slice : t -> Slice.t -> unit

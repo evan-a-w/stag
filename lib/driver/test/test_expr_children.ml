@@ -128,14 +128,14 @@ let s = .< .~(g 1) >.
       (Construct (children (((depth 0) (binds ())))))
       (Deref (children (((depth 0) (binds ())))))
       (Field (children (((depth 0) (binds ())))))
-      (Fun (children (((depth 0) (binds (x/27))))))
+      (Fun (children (((depth 0) (binds (x/26))))))
       (Let (children (((depth 0) (binds (p/18))) ((depth 0) (binds (p/18))))))
       (Let_mut (children (((depth 0) (binds ())) ((depth 0) (binds (m/17))))))
       (Lit (children ()))
       (Match
        (children
-        (((depth 0) (binds ())) ((depth 0) (binds (n/25))) ((depth 0) (binds ()))
-         ((depth 0) (binds (n/26))))))
+        (((depth 0) (binds ())) ((depth 0) (binds (n/24))) ((depth 0) (binds ()))
+         ((depth 0) (binds (n/25))))))
       (Poly_extend (children (((depth 0) (binds ())) ((depth 0) (binds ())))))
       (Poly_field (children (((depth 0) (binds ())))))
       (Poly_record (children (((depth 0) (binds ())) ((depth 0) (binds ())))))

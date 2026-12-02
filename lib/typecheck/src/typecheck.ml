@@ -238,6 +238,7 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
 (* Toplevels may be used from code run at compile time, as if bound at its
    level, once they can be evaluated. *)
 and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
+  Program_env.record_use scope.program toplevel.ident;
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
@@ -326,7 +327,9 @@ and check_toplevel t program (toplevel : Toplevel_binding.t) : Scc_frame.t =
   Stack.push program.checking scc;
   Exn.protect
     ~finally:(fun () -> ignore (Stack.pop_exn program.checking : Scc_frame.t))
-    ~f:(fun () -> check_toplevel_in t program toplevel scc ~index ~layouts)
+    ~f:(fun () ->
+      Program_env.within program toplevel.ident ~f:(fun () ->
+        check_toplevel_in t program toplevel scc ~index ~layouts))
 
 and check_toplevel_in
   t
@@ -3841,7 +3844,7 @@ let program_env
 
 (* Checks the unit [name] of the prelude, in an environment of its own whose ids
    start at [first_id], that runs nothing at compile time. *)
-let rec check_unit units ~name ~first_id items =
+let rec check_unit units ~name ~first_id ~on_type_decl items =
   let fresh = Fresh.create ~first_id () in
   let program_env =
     Program_env.create
@@ -3853,7 +3856,7 @@ let rec check_unit units ~name ~first_id items =
           ~report:(fun error -> Program_env.report (force program_env) error)
           ~evaluate_splice:(fun module_ expr ~loc ->
             evaluate_type_splice fresh (force program_env) module_ expr ~loc)
-          ~on_type_decl:(fun ~name:_ ~decl:_ -> ()))
+          ~on_type_decl)
       ~stamps:(Stamp_counter.create ~first:first_id ())
       ~modes:(Fresh.modes fresh)
       ~const_toplevels:(Prelude_units.const_toplevels units)

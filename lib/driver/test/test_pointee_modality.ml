@@ -359,7 +359,7 @@ let use_poly = .~poly (Ptr.make "a") "b"
          (Deref (Var (Bound (Local p/19)) : "ptr[string @@ external]") : string))
         : "ptr[string @@ external] -> string @ external")
        (App
-        (Var (Persistent (Toplevel prelude.Ptr.make/20)) :
+        (Var (Persistent (Toplevel prelude.Ptr.make/100000034)) :
          "string @ external -> ptr[string @@ external]")
         (App (Var (Persistent (Toplevel ext/4)) : "string -> string @ external")
          (Lit (String a) : string) : string)
@@ -367,9 +367,9 @@ let use_poly = .~poly (Ptr.make "a") "b"
        : string)))
     (poly
      (Code
-      (Fun (args (p/22 v/23))
+      (Fun (args (p/21 v/22))
        (annots
-        ((p/22
+        ((p/21
           ((ty
             ((Con (<ptr> @ t.stag:6:23-26)
               ((Ty
@@ -378,12 +378,12 @@ let use_poly = .~poly (Ptr.make "a") "b"
                   ((Var m) @ t.stag:6:37-39))
                  @ t.stag:6:27-39))))
              @ t.stag:6:23-40))))
-         (v/23 ((ty ((Con (<string> @ t.stag:6:47-53) ()) @ t.stag:6:47-53))))))
+         (v/22 ((ty ((Con (<string> @ t.stag:6:47-53) ()) @ t.stag:6:47-53))))))
        (body
         (Seq
-         (Store (Deref (Var (Bound (Local p/22)) : ptr[string]) : string)
-          (Var (Bound (Local v/23)) : string) : unit)
-         (Deref (Var (Bound (Local p/22)) : ptr[string]) : string) : string))
+         (Store (Deref (Var (Bound (Local p/21)) : ptr[string]) : string)
+          (Var (Bound (Local v/22)) : string) : unit)
+         (Deref (Var (Bound (Local p/21)) : ptr[string]) : string) : string))
        : "ptr[string] -> string -> string")))
     -- evaluated
     (ext <fun>)
@@ -405,7 +405,7 @@ let use_poly = .~poly (Ptr.make "a") "b"
          (Deref (Var (Bound (Local p/19)) : "ptr[string @@ external]") : string))
         : "ptr[string @@ external] -> string @ external")
        (App
-        (Var (Persistent (Toplevel prelude.Ptr.make/20)) :
+        (Var (Persistent (Toplevel prelude.Ptr.make/100000034)) :
          "string @ external -> ptr[string @@ external]")
         (App (Var (Persistent (Toplevel ext/4)) : "string -> string @ external")
          (Lit (String a) : string) : string)
@@ -414,9 +414,9 @@ let use_poly = .~poly (Ptr.make "a") "b"
     (spliced (String a))
     (poly
      (Code
-      (Fun (args (p/22 v/23))
+      (Fun (args (p/21 v/22))
        (annots
-        ((p/22
+        ((p/21
           ((ty
             ((Con (<ptr> @ t.stag:6:23-26)
               ((Ty
@@ -425,12 +425,12 @@ let use_poly = .~poly (Ptr.make "a") "b"
                   ((Var m) @ t.stag:6:37-39))
                  @ t.stag:6:27-39))))
              @ t.stag:6:23-40))))
-         (v/23 ((ty ((Con (<string> @ t.stag:6:47-53) ()) @ t.stag:6:47-53))))))
+         (v/22 ((ty ((Con (<string> @ t.stag:6:47-53) ()) @ t.stag:6:47-53))))))
        (body
         (Seq
-         (Store (Deref (Var (Bound (Local p/22)) : ptr[string]) : string)
-          (Var (Bound (Local v/23)) : string) : unit)
-         (Deref (Var (Bound (Local p/22)) : ptr[string]) : string) : string))
+         (Store (Deref (Var (Bound (Local p/21)) : ptr[string]) : string)
+          (Var (Bound (Local v/22)) : string) : unit)
+         (Deref (Var (Bound (Local p/21)) : ptr[string]) : string) : string))
        : "ptr[string] -> string -> string")))
     (use_poly (String b))
     |}]

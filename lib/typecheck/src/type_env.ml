@@ -2602,10 +2602,3 @@ let add_slice t (slice : Slice.t) =
   add t.declared_types slice.declared_types;
   add t.declared_members slice.declared_members
 ;;
-
-let checked_decls (slice : Slice.t) =
-  List.filter_map slice.types ~f:(fun (name, decl) ->
-    if Set.mem builtin_names name
-    then None
-    else Option.map decl.checked ~f:(fun checked -> name, checked))
-;;
