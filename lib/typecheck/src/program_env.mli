@@ -47,9 +47,9 @@ type t = private
   ; exports : Loc.t String.Table.t
   ; externals : Loc.t String.Table.t
   ; imports : Imports.t (** Of the prelude's units. *)
-  ; added :
-      (Typed.Ident_info.t Typed.Ident.Map.t * Typecheck_error.t list) Queue.t
-  (** The infos and errors of the units added, in order, which [isolated] keeps. *)
+  ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
+  (** The infos of the units added, in order, and what reports their errors not
+      attributed, which [isolated] keeps. *)
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -132,7 +132,8 @@ val at_compile_time
   -> error:(Error.t -> Typecheck_error.t)
   -> ('a, Typecheck_error.t) Result.t
 
-(** Sets [import] here and in [type_env]. *)
+(** Sets [import] here and in [type_env], and records the declarations looked up
+    as used ([Imports.record_use]), reporting their errors. *)
 val set_import : t -> (string -> bool) -> unit
 
 (** Adds a unit of the prelude, as checked in a [t] of its own: its toplevels,
@@ -149,14 +150,16 @@ val add_unit
   -> ident_info:Typed.Ident_info.t Typed.Ident.Map.t
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list
-  -> errors:(Typecheck_error.t * Imports.Attribution.t option) list
-  -> uses:(Imports.Attribution.t * Imports.Attribution.t list) list
+  -> errors:(Imports.Report.t * Imports.Attribution.t option) list
+  -> uses:Imports.Uses.t
   -> unit
 
 (** As [Imports.entry]. *)
 val imported_entry : t -> Toplevel_binding.t -> Env.Entry.t -> Env.Entry.t
 
-(** [errors], each with what was being checked when it was reported. *)
-val attributed_errors
+(** The errors reported, in order, each with what was being checked when it was
+    reported, but before [errors] picks those shown: a check importing them
+    picks those it shows of them with its own. *)
+val attributed_reports
   :  t
-  -> (Typecheck_error.t * Imports.Attribution.t option) list
+  -> (Imports.Report.t * Imports.Attribution.t option) list

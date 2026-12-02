@@ -32,14 +32,32 @@ val within : t -> Attribution.t -> f:(unit -> 'a) -> 'a
 (** The innermost [within]. *)
 val attribution : t -> Attribution.t option
 
-(** Records that the innermost toplevel being checked, if any, uses [used]. *)
+(** An error as reported, which a check importing it reports alike. *)
+module Report : sig
+  type t =
+    { error : Typecheck_error.t
+    ; component : Component.t option
+    ; once : string option
+    ; fallback : bool
+    }
+end
+
+(** Records that the innermost [within], or, if none, the unit, uses [used]. *)
 val record_use : t -> Attribution.t -> unit
 
-(** What [record_use] recorded, by user. *)
-val uses : t -> (Attribution.t * Attribution.t list) list
+module Uses : sig
+  type t =
+    { by : (Attribution.t * Attribution.t list) list
+    ; unattributed : Attribution.t list (** Outside any [within]. *)
+    }
+end
 
-(** Adds a unit's toplevels, the uses its toplevels made, and its errors, those
-    attributed kept for [report_used], the others returned. *)
+(** What [record_use] recorded. *)
+val uses : t -> Uses.t
+
+(** Adds a unit's toplevels, its uses, and its errors, those attributed kept for
+    [report_used]. Returns the others, and the unattributed uses, which a check
+    adding the unit [report_used]s. *)
 val add
   :  t
   -> name:string
@@ -47,19 +65,20 @@ val add
   -> shared:bool
   -> toplevels:Typed.Ident.t list
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
-  -> uses:(Attribution.t * Attribution.t list) list
-  -> errors:(Typecheck_error.t * Attribution.t option) list
-  -> Typecheck_error.t list
+  -> uses:Uses.t
+  -> errors:(Report.t * Attribution.t option) list
+  -> Report.t list * Attribution.t list
 
-(** Whether any error added is attributed to a declaration. *)
-val has_decl_errors : t -> bool
+(** Whether any error added is attributed, so that [report_used] may report
+    something. *)
+val has_attributed_errors : t -> bool
 
 (** [report]s the errors of checking [attribution], and of what it used, not yet
     reported. *)
 val report_used
   :  t
   -> Attribution.t
-  -> report:(Typecheck_error.t -> unit)
+  -> report:(Report.t -> unit)
   -> add_scc:(Typed.Scc.t * Typed.Allocation.t list -> unit)
   -> unit
 
@@ -76,7 +95,7 @@ val entry
   -> Toplevel_binding.t
   -> Env.Entry.t
   -> modes:Mode.Id_source.t
-  -> report:(Typecheck_error.t -> unit)
+  -> report:(Report.t -> unit)
   -> add_scc:(Typed.Scc.t * Typed.Allocation.t list -> unit)
   -> Env.Entry.t
 

@@ -28,6 +28,20 @@ let get u = count
 type bad = Foo of nonexistent
 let succ x = Int.add x 1
 let use_bad = Foo 1
+let bad_v = Int.add 1 "a"
+|}
+    )
+  ; ( "user"
+    , {|
+let f x = match x with Core.Bad.Foo y -> 1
+let g (x : Core.Bad.bad) = 2
+|}
+    )
+  ; ( "dup"
+    , {|
+let need (x @ const) = x
+let a = let n @ portable = 1 in need n
+let b = let n @ portable = 2 in need n
 |}
     )
   ; ( "spliced"
@@ -145,6 +159,40 @@ let x = .~(let n = Stag.Code.run .< Core.Bad.use_bad >. in .< 1 >.)
 let y = Core.Bad.use_bad
 |};
   [%expect {| Unbound type nonexistent |}]
+;;
+
+let%expect_test "a failed toplevel used at compile time" =
+  check {| let x = .~(let n = Core.Bad.bad_v in .< 1 >.) |};
+  check {| let x = Core.Bad.bad_v |};
+  [%expect
+    {|
+    This expression has type string but an expression was expected of type int
+    This expression has type string but an expression was expected of type int
+    |}]
+;;
+
+let%expect_test "declaration errors of a type used through another unit" =
+  check {| let x = Core.User.f |};
+  check {| let x = Core.User.g |};
+  check {| let x = Core.User.f  let y = Core.Bad.Foo 1 |};
+  [%expect
+    {|
+    Unbound type nonexistent
+    Unbound type nonexistent
+    Unbound type nonexistent
+    |}]
+;;
+
+let%expect_test "errors shown once, across the prelude and the program" =
+  check {| let x = Core.Dup.b |};
+  check {| let x = Core.Dup.a  let y = Core.Dup.b |};
+  check {| let x = Core.Dup.need (let n @ portable = 1 in n) |};
+  [%expect
+    {|
+    This is portable, because it is annotated portable (at <core>/dup.stag:4:16-24), then n is used (at <core>/dup.stag:4:37-38), then it is passed to a function (at <core>/dup.stag:4:32-38), but must be at most const, because it is annotated const (at <core>/dup.stag:2:14-19)
+    This is portable, because it is annotated portable (at <core>/dup.stag:3:16-24), then n is used (at <core>/dup.stag:3:37-38), then it is passed to a function (at <core>/dup.stag:3:32-38), but must be at most const, because it is annotated const (at <core>/dup.stag:2:14-19)
+    This is portable, because it is annotated portable (at a.stag:1:32-40), then n is used (at a.stag:1:48-49), then it is passed to a function (at a.stag:1:9-50), but must be at most const, because it is annotated const (at <core>/dup.stag:2:14-19)
+    |}]
 ;;
 
 let raises f =

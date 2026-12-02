@@ -32,8 +32,8 @@ module Checked_unit = struct
     ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
     ; sccs : (Typed.Scc.t * Typed.Allocation.t list) list
     ; mutable_idents : Typed.Ident.t list
-    ; errors : (Typecheck_error.t * Imports.Attribution.t option) list
-    ; uses : (Imports.Attribution.t * Imports.Attribution.t list) list
+    ; errors : (Imports.Report.t * Imports.Attribution.t option) list
+    ; uses : Imports.Uses.t
     }
 end
 
@@ -234,7 +234,8 @@ let finish t (env : Program_env.t) ~fresh ~name ~first_id ~type_decls =
   let deps = Queue.to_list (Hashtbl.find_exn t.deps name) in
   Hashtbl.remove t.deps name;
   let dep_errors =
-    List.concat_map deps ~f:(fun dep -> List.map dep.errors ~f:fst)
+    List.concat_map deps ~f:(fun dep ->
+      List.map dep.errors ~f:(fun (report, _) -> report.error))
   in
   let types = Type_env.slice env.type_env ~own:own_name in
   let toplevels =
@@ -268,9 +269,9 @@ let finish t (env : Program_env.t) ~fresh ~name ~first_id ~type_decls =
   ; mutable_idents =
       Hash_set.to_list env.mutable_idents |> List.filter ~f:own_ident
   ; errors =
-      Program_env.attributed_errors env
-      |> List.filter ~f:(fun (error, _) ->
-        not (List.mem dep_errors error ~equal:phys_equal))
+      Program_env.attributed_reports env
+      |> List.filter ~f:(fun ((report : Imports.Report.t), _) ->
+        not (List.mem dep_errors report.error ~equal:phys_equal))
   ; uses = Imports.uses env.imports
   }
 ;;
@@ -363,11 +364,7 @@ let prepare t (env : Program_env.t) ~session ?own ~check () =
      Hashtbl.set t.deps ~key:own ~data:added;
      Type_env.set_attribute
        env.type_env
-       { within = (fun name f -> Imports.within env.imports (Decl name) ~f) };
-     Type_env.set_found env.type_env (fun name ->
-       Imports.record_use
-         env.imports
-         (Decl (Type_env.owner_decl env.type_env name))));
+       { within = (fun name f -> Imports.within env.imports (Decl name) ~f) });
   Program_env.set_import env (fun name ->
     match unit_of_name name with
     | Some unit when (not (Hash_set.mem units unit)) && Hashtbl.mem t.items unit

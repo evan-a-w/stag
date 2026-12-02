@@ -243,23 +243,20 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
     { entry with level = Int.min entry.level scope.level }
   in
   match toplevel.state with
-  | Done { component; _ }
-    when Component.failed component
-         && scope.level < 0
-         && Option.is_none scope.quote ->
-    (* Code that did not check is not run. *)
-    Component.fail scope.scc.component;
-    Error Typecheck_error.already_reported
-  | Done { runtime_only = Some global; _ }
-    when scope.level < 0 && Option.is_none scope.quote ->
-    error
-      ~loc
-      (Compile_time_use_of_mutable
-         { toplevel = toplevel.ident.name; mutable_ = global })
-  | Done { entry; component; typed = _; runtime_only = _; awaiting = _ } ->
+  | Done { entry; component; runtime_only; typed = _; awaiting = _ } ->
+    let entry = Program_env.imported_entry scope.program toplevel entry in
+    let at_compile_time = scope.level < 0 && Option.is_none scope.quote in
     if Component.failed component then Component.fail scope.scc.component;
-    Ok
-      (at_scope_level (Program_env.imported_entry scope.program toplevel entry))
+    (match runtime_only with
+     | _ when Component.failed component && at_compile_time ->
+       (* Code that did not check is not run. *)
+       Error Typecheck_error.already_reported
+     | Some global when at_compile_time ->
+       error
+         ~loc
+         (Compile_time_use_of_mutable
+            { toplevel = toplevel.ident.name; mutable_ = global })
+     | Some _ | None -> Ok (at_scope_level entry))
   | In_progress in_progress ->
     let entry ?(defining = false) ?(scheme = in_progress.ty) mode =
       Env.Entry.toplevel

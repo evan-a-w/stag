@@ -39,8 +39,7 @@ type t =
   ; exports : Loc.t String.Table.t
   ; externals : Loc.t String.Table.t
   ; imports : Imports.t
-  ; added :
-      (Typed.Ident_info.t Typed.Ident.Map.t * Typecheck_error.t list) Queue.t
+  ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
   }
 
 let allocation_id t =
@@ -67,6 +66,10 @@ let retract t ~since ~f =
   in
   t.reports
   <- List.filter recent ~f:(fun { Report.error; _ } -> not (f error)) @ older
+;;
+
+let report_imported t ({ error; component; once; fallback } : Imports.Report.t) =
+  report ?component ?once ~fallback t error
 ;;
 
 let report_by ?fallback t (reporter : Reporter.t) ?once error =
@@ -134,9 +137,16 @@ let errors_of reports =
 
 let errors t = errors_of t.reports
 
-let attributed_errors t =
-  List.map (shown t.reports) ~f:(fun { Report.error; attribution; _ } ->
-    error, attribution)
+let attributed_reports t =
+  List.rev t.reports
+  |> List.filter ~f:(fun { Report.error; component; _ } ->
+    (not (Typecheck_error.is_already_reported error))
+    && not (Option.exists component ~f:Component.is_abandoned))
+  |> List.map
+       ~f:
+         (fun
+           { Report.error; component; once; fallback; attribution; seq = _ } ->
+         { Imports.Report.error; component; once; fallback }, attribution)
 ;;
 
 let merge_infos infos added =
@@ -162,11 +172,11 @@ let isolated t ~f =
       t.warnings <- warnings;
       t.ident_info <- ident_info;
       Imports.restore_reported t.imports reported;
-      Queue.iteri t.added ~f:(fun index (ident_info, errors) ->
+      Queue.iteri t.added ~f:(fun index (ident_info, report_unit) ->
         if index >= added
         then (
           t.ident_info <- merge_infos t.ident_info ident_info;
-          List.iter errors ~f:(report t))))
+          report_unit ())))
 ;;
 
 let warnings t = errors_of t.warnings
@@ -295,15 +305,27 @@ let create
 
 let mark_syntax_errors t = t.syntax_errors <- true
 
-let set_import t import =
-  Imports.set_import t.imports import;
-  Type_env.set_import t.type_env import
-;;
-
 (* The component of toplevels of a unit, once used. *)
 let add_scc t ((_, allocations) as entry) =
   Queue.enqueue t.sccs entry;
   List.iter allocations ~f:(Queue.enqueue t.allocations)
+;;
+
+let report_used t attribution =
+  Imports.report_used
+    t.imports
+    attribution
+    ~report:(report_imported t)
+    ~add_scc:(add_scc t)
+;;
+
+let set_import t import =
+  Imports.set_import t.imports import;
+  Type_env.set_import t.type_env import;
+  Type_env.set_found t.type_env (fun name ->
+    let decl = Imports.Attribution.Decl (Type_env.owner_decl t.type_env name) in
+    Imports.record_use t.imports decl;
+    if Imports.has_attributed_errors t.imports then report_used t decl)
 ;;
 
 let add_unit
@@ -329,7 +351,7 @@ let add_unit
   Map.iteri ident_info ~f:(fun ~key:ident ~data:info ->
     Interpreter.add_ident_info t.interpreter ~ident ~info);
   t.ident_info <- merge_infos t.ident_info ident_info;
-  let unattributed =
+  let unattributed, unattributed_uses =
     Imports.add
       t.imports
       ~name
@@ -342,18 +364,14 @@ let add_unit
       ~uses
       ~errors
   in
-  if Imports.has_decl_errors t.imports
-  then
-    Type_env.set_found t.type_env (fun name ->
-      Imports.report_used
-        t.imports
-        (Decl (Type_env.owner_decl t.type_env name))
-        ~report:(report t)
-        ~add_scc:(add_scc t));
-  Queue.enqueue t.added (ident_info, unattributed);
+  let report_unit () =
+    List.iter unattributed ~f:(report_imported t);
+    List.iter unattributed_uses ~f:(report_used t)
+  in
+  Queue.enqueue t.added (ident_info, report_unit);
   List.iter sccs ~f:(fun (scc, allocations) ->
     Interpreter.add_scc t.interpreter scc ~allocations);
-  List.iter unattributed ~f:(report t)
+  report_unit ()
 ;;
 
 let imported_entry t toplevel entry =
@@ -362,6 +380,6 @@ let imported_entry t toplevel entry =
     toplevel
     entry
     ~modes:t.modes
-    ~report:(report t)
+    ~report:(report_imported t)
     ~add_scc:(add_scc t)
 ;;
