@@ -3518,7 +3518,7 @@ let check_signature
       | Module_type (_, { txt = Sig items; _ }) -> check items
       | _ -> ())
   in
-  let items, module_types =
+  let { Module_scope.Elaborated_signature.items; module_types; complete = _ } =
     Module_scope.elaborate_signature
       module_
       mty
@@ -3799,6 +3799,10 @@ let with_modes ty =
 let matches_type_decl
   t
   (program : Program_env.t)
+  ?(on_error =
+    fun error ->
+      Program_env.report program error;
+      true)
   ~sig_module
   ~impl_module
   ~viewpoint
@@ -3920,9 +3924,7 @@ let matches_type_decl
       |> Result.all
       |> Result.map ~f:(fun pairs -> params, pairs)
     with
-    | Error error ->
-      Program_env.report program error;
-      true
+    | Error error -> on_error error
     | Ok (params, pairs) ->
       let tys, rows, modes =
         List.partition3_map params ~f:(function
@@ -4338,24 +4340,101 @@ module Seen = struct
           when String.equal name'.txt name -> Some (`Elaborated mty)
         | _ -> None)
     |> Option.map ~f:(fun (module_, mty, loc) ->
-      let mty =
+      let self = Module_scope.path module_ @ [ name ] in
+      let mty, complete =
         match mty with
-        | `Elaborated mty -> mty
+        | `Elaborated mty -> mty, not (Module_scope.dropped_within module_ self)
         | `Written (mty : Syntax.Module_type.t) ->
-          { mty with
-            txt =
-              Syntax.Module_type.Sig
-                (fst
-                   (Module_scope.elaborate_signature
-                      (Module_scope.module_type_scope module_ name)
-                      mty
-                      ~self:(Module_scope.path module_ @ [ name ])
-                      ~report:ignore))
-          }
+          let elaborated =
+            Module_scope.elaborate_signature
+              (Module_scope.module_type_scope module_ name)
+              mty
+              ~self
+              ~report:ignore
+          in
+          ( { mty with txt = Syntax.Module_type.Sig elaborated.items }
+          , elaborated.complete )
       in
-      module_, mty, loc)
+      module_, (mty, complete), loc)
   ;;
 end
+
+(* Whether the elaborated module types [a] and [b] are the same: item by item,
+   types up to abbreviations. A type naming the module type's own is compared as
+   written. *)
+let equivalent_module_types
+  t
+  program
+  ~sig_module
+  ~impl_module
+  ~viewpoint
+  ~rank
+  (a : Syntax.Module_type.t)
+  (b : Syntax.Module_type.t)
+  =
+  let print (item : Syntax.Module_type.Item.t) =
+    Stag_syntax.Printer.toplevel
+      { item with
+        txt =
+          Module_type
+            ( Located.create ~loc:item.loc "_"
+            , modalities_spelled_out
+                (Located.create ~loc:item.loc (Syntax.Module_type.Sig [ item ]))
+            )
+      }
+  in
+  let same_decls (d : Syntax.Type_decl.t) (e : Syntax.Type_decl.t) =
+    let matches ~sig_module ~impl_module d e =
+      matches_type_decl
+        t
+        program
+        ~on_error:(fun _ -> false)
+        ~sig_module
+        ~impl_module
+        ~viewpoint
+        ~rank
+        d
+        e
+    in
+    match d.kind, e.kind with
+    | Abstract, Abstract ->
+      List.length d.params = List.length e.params
+      && List.for_all2_exn d.params e.params ~f:(fun a b ->
+        match a.txt, b.txt with
+        | Ty _, Ty _ | Row _, Row _ | Mode _, Mode _ -> true
+        | (Ty _ | Row _ | Mode _), _ -> false)
+    | _ ->
+      Module_scope.all_paths_resolved d
+      && Module_scope.all_paths_resolved e
+      && matches ~sig_module ~impl_module d e
+      && matches ~sig_module:impl_module ~impl_module:sig_module e d
+  in
+  let rec items a b =
+    List.length a = List.length b
+    && List.for_all2_exn a b ~f:(fun (x : Syntax.Module_type.Item.t) y ->
+      String.equal (print x) (print y)
+      ||
+      match x.txt, y.txt with
+      | Type d, Type e -> String.equal d.name.txt e.name.txt && same_decls d e
+      | Exception (n, xs), Exception (m, ys) ->
+        let as_decl (name : Syntax.Name.t) tys =
+          { Syntax.Type_decl.name
+          ; params = []
+          ; kind = Variant [ name, tys ]
+          ; nonrec_ = true
+          }
+        in
+        String.equal n.txt m.txt && same_decls (as_decl n xs) (as_decl m ys)
+      | Module (n, { txt = Sig xs; _ }), Module (m, { txt = Sig ys; _ })
+      | ( Module_type (n, { txt = Sig xs; _ })
+        , Module_type (m, { txt = Sig ys; _ }) ) ->
+        String.equal n.txt m.txt && items xs ys
+      | _ -> false)
+  in
+  match a.txt, b.txt with
+  | Sig xs, Sig ys -> items xs ys
+  | _ -> false
+;;
 
 (* Checks the signature [items] of [target], seen from [viewpoint] (which sees
    through every seal on the way but the one being checked), against what
@@ -4536,14 +4615,23 @@ let rec match_items
     | Module_type (mty_name, mty) ->
       (match Seen.module_type view mty_name.txt with
        | None -> missing ~namespace:Module_type ~kind:"module type" mty_name
-       | Some (_, defined, defined_at) ->
-         let print (mty : Syntax.Module_type.t) =
-           Stag_syntax.Printer.toplevel
-             { item with
-               txt = Module_type (mty_name, modalities_spelled_out mty)
-             }
-         in
-         if not (String.equal (print mty) (print defined))
+       | Some (impl_module, (defined, complete), defined_at) ->
+         (* One left incomplete by errors is reported by them. *)
+         if complete
+            && (not
+                  (Module_scope.dropped_within
+                     target
+                     (Module_scope.path target @ [ mty_name.txt ])))
+            && not
+                 (equivalent_module_types
+                    t
+                    program
+                    ~sig_module:target
+                    ~impl_module
+                    ~viewpoint
+                    ~rank:(rank ())
+                    mty
+                    defined)
          then
            mismatch
              ~loc:item.loc
@@ -5001,12 +5089,12 @@ let rec signature t (program_env : Program_env.t) module_ ~complete =
              module_
              ~loc:name.loc
              ~name:name.txt
-             (fst
-                (Module_scope.elaborate_signature
-                   (Module_scope.module_type_scope module_ name.txt)
-                   mty
-                   ~self:(Module_scope.path module_ @ [ name.txt ])
-                   ~report:ignore)))
+             (Module_scope.elaborate_signature
+                (Module_scope.module_type_scope module_ name.txt)
+                mty
+                ~self:(Module_scope.path module_ @ [ name.txt ])
+                ~report:ignore)
+               .items)
       | Module_alias ({ txt = name; loc = _ }, None, _) ->
         (match Module_scope.resolve_alias module_ name with
          | Ok (Some target) ->

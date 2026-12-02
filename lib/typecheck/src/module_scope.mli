@@ -192,6 +192,15 @@ val without : t -> Namespace.t -> string -> t
     module types and modules, and itself, are not visible from it. *)
 val module_type_scope : t -> string -> t
 
+module Elaborated_signature : sig
+  type t =
+    { items : Syntax.Module_type.Item.t list
+    ; module_types : string list
+    (** The canonical names of the named module types expanded. *)
+    ; complete : bool (** No item was left out. *)
+    }
+end
+
 (** The items of the module type [mty] written at [t], describing the module of
     canonical path [self]: includes spliced, constraints applied, nested
     signatures elaborated, and type paths [Resolved] but for single names of the
@@ -202,7 +211,16 @@ val elaborate_signature
   -> Syntax.Module_type.t
   -> self:string list
   -> report:(Typecheck_error.t -> unit)
-  -> Syntax.Module_type.Item.t list * string list
+  -> Elaborated_signature.t
+
+(** Whether every type path of [decl] is [Resolved]: in an elaborated signature,
+    whether it names none of the described module's own types. *)
+val all_paths_resolved : Syntax.Type_decl.t -> bool
+
+(** Whether elaborating the signature of a sealed module [t] is in, or [t]'s
+    own, left out items of what describes the module (or module type) [self] or
+    what it contains. *)
+val dropped_within : t -> string list -> bool
 
 (** The elaborated signature of a sealed module, by its scope at its end. *)
 val sealed_items : t -> Syntax.Module_type.Item.t list option
