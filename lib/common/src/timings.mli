@@ -27,7 +27,9 @@ val enable : unit -> unit
 val param : unit Command.Param.t
 
 (** [f ()], its time and allocation counted to [phase], less those of phases
-    recorded within it, which are counted to theirs. *)
+    recorded within it, which are counted to theirs. A phase recorded within
+    itself (eg. typechecking a quote while typechecking) counts its time once
+    but its entries each time. *)
 val record : Phase.t -> (unit -> 'a) -> 'a
 
 module Report : sig

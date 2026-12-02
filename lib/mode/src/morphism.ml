@@ -18,7 +18,7 @@ let compare a b = Int.compare a.code b.code
 let make_code ~src_index ~dst_index right =
   Array.fold
     right
-    ~init:((src_index * 3) + dst_index)
+    ~init:((src_index * List.length Axis.Any.all) + dst_index)
     ~f:(fun acc p -> (acc * 8) + p)
 ;;
 

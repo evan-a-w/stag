@@ -16,24 +16,32 @@ let%expect_test "nested phases are counted to their own, net of those inside" =
   print_s (Timings.Report.sexp_of_counts report);
   [%expect
     {| ((parse 1) (typecheck 1) (generalize 2) (compile_time 1) (eval 1) (other 0)) |}];
-  (* Without the time columns. *)
+  (* Without the time columns, and the words to the nearest thousand: what
+     [record] itself allocates varies with the compiler. *)
+  let thousands words =
+    match String.chop_suffix words ~suffix:"k" with
+    | Some k -> sprintf "%.0fk" (Float.of_string k)
+    | None when String.equal words "allocated" -> words
+    | None -> "<1k"
+  in
   String.split_lines (Timings.Report.to_string_hum report)
   |> List.iter ~f:(fun line ->
     match
       String.split line ~on:' ' |> List.filter ~f:(Fn.non String.is_empty)
     with
-    | [ name; _; _; words; entries ] -> printf "%s %s %s\n" name words entries
-    | [ name; _; _; words ] -> printf "%s %s\n" name words
+    | [ name; _; _; words; entries ] ->
+      printf "%s %s %s\n" name (thousands words) entries
+    | [ name; _; _; words ] -> printf "%s %s\n" name (thousands words)
     | _ -> print_endline line);
   [%expect
     {|
     phase allocated entries
-    parse 8 1
-    typecheck 1.0k 1
-    generalize 50.0k 2
-    compile_time 8 1
-    eval 109 1
-    other 0 0
-    total 51.2k
+    parse <1k 1
+    typecheck 1k 1
+    generalize 50k 2
+    compile_time <1k 1
+    eval <1k 1
+    other <1k 0
+    total 51k
     |}]
 ;;

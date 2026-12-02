@@ -679,11 +679,24 @@ end
 
 (* Each node or edge a search of the graph looks at. *)
 let work = Work.create "mode.graph"
-let searches = ref 0
+let stamps = ref 0
 
-let new_search () =
-  incr searches;
-  !searches
+let new_stamp () =
+  incr stamps;
+  !stamps
+;;
+
+(* A search keeps what it reached on the nodes themselves ([search], [reached],
+   [reached_guards]), reset when a later search first reaches them, so two
+   searches must not be under way at once. *)
+let searching = ref false
+
+let with_search f =
+  if !searching then raise_s [%message "Graph: searches nest"];
+  searching := true;
+  Exn.protect
+    ~f:(fun () -> f (new_stamp ()))
+    ~finally:(fun () -> searching := false)
 ;;
 
 let in_search node ~search =
@@ -708,7 +721,8 @@ let reached_before node morphism ~search =
    in nodes [through] accepts: [start <= m(other)] going [Up],
    [other <= m(start)] going [Down]. *)
 let implied start ~(direction : Direction.t) ~stop ~through =
-  let search = new_search () in
+  with_search
+  @@ fun search ->
   let found = ref [] in
   let rec visit node morphism path =
     let edges =
@@ -813,7 +827,8 @@ let guarded_implied x ~is_kept ~is_outer ~internal ~above ~below ~above_of =
   let search ~(direction : Direction.t) =
     (* By node and morphism: the guards it was last visited with, [[]] once
        reached by a path not guarded. *)
-    let search = new_search () in
+    with_search
+    @@ fun search ->
     let visited node morphism =
       in_search node ~search;
       List.Assoc.find
@@ -1038,7 +1053,7 @@ let generalize nodes ~rank =
         (kept @ Queue.to_list extra)
         ~compare:(fun a b -> Int.compare a.id b.id)
   in
-  let generalization = new_search () in
+  let generalization = new_stamp () in
   List.iter kept ~f:(fun node -> node.kept_by <- generalization);
   let fate node =
     fate node ~rank ~kept:(fun node -> node.kept_by = generalization)
@@ -1118,14 +1133,16 @@ let generalize nodes ~rank =
         incr n_constraints;
         id))
   in
-  let constraint_id =
+  (* Of [src <= m(dst)]: [(v, i, id)], the [i]th constraint from the [v]th node,
+     numbered [id]. *)
+  let constraint_at =
     let by_key = Hashtbl.Poly.create () in
     Array.iteri outs ~f:(fun v constraints ->
       Array.iteri constraints ~f:(fun i (c, w) ->
-        Hashtbl.set
+        Hashtbl.add_exn
           by_key
           ~key:(v, w, Morphism.code c.implied_morphism)
-          ~data:constraint_ids.(v).(i)));
+          ~data:(v, i, constraint_ids.(v).(i))));
     fun ~src ~dst c ->
       Hashtbl.find_exn
         by_key
@@ -1176,11 +1193,7 @@ let generalize nodes ~rank =
     List.iter constraints ~f:(fun c ->
       let src = src c
       and dst = dst c in
-      let id = constraint_id ~src ~dst c in
-      let v = Hashtbl.find_exn index src.id in
-      let i =
-        Array.findi_exn constraint_ids.(v) ~f:(fun _ id' -> id' = id) |> fst
-      in
+      let v, i, id = constraint_at ~src ~dst c in
       if match Implied_constraints.verdict verdicts ~src:v i with
          | Implied -> true
          | Not_implied -> false
@@ -1202,7 +1215,8 @@ let generalize nodes ~rank =
         ~key:x.id
         ~data:
           (List.filter (find table x) ~f:(fun c ->
-             not dropped.(constraint_id ~src:(src c) ~dst:(dst c) c)))
+             let _, _, id = constraint_at ~src:(src c) ~dst:(dst c) c in
+             not dropped.(id)))
     in
     keep above ~src:(fun _ -> x) ~dst:(fun c -> c.other);
     keep below ~src:(fun c -> c.other) ~dst:(fun _ -> x));
@@ -1502,89 +1516,98 @@ module Floors = struct
      later, so their floors count too: to a fixpoint, as the edges may form
      cycles. A floor computed is final, as it is a fixpoint over all the nodes
      it comes from, so [t] keeps it for later queries. *)
+  (* A meet [node]'s floor comes from, through its other two nodes. *)
+  let meet_into node meet =
+    phys_equal meet.c node
+    && not (phys_equal meet.a node || phys_equal meet.b node)
+  ;;
+
   let lower (known : t) node =
     match Hashtbl.find known node.id with
     | Some floor -> floor
-    | None
-      when List.is_empty (holding node)
-           && not
-                (List.exists node.meets ~f:(fun meet ->
-                   phys_equal meet.c node
-                   && not (phys_equal meet.a node || phys_equal meet.b node)))
-      ->
-      Work.incr work;
-      node.lower
     | None ->
-      let floors = Int.Table.create () in
-      let into = Int.Table.create () in
-      let dependents = Int.Table.create () in
-      let nodes = Queue.create () in
-      let todo = Stack.singleton node in
-      while not (Stack.is_empty todo) do
-        let node = Stack.pop_exn todo in
+      let first_holding = holding node in
+      if List.is_empty first_holding
+         && not (List.exists node.meets ~f:(meet_into node))
+      then (
         Work.incr work;
-        if not (Hashtbl.mem floors node.id)
-        then (
-          Hashtbl.set floors ~key:node.id ~data:node.lower;
-          Hashtbl.set
-            into
-            ~key:node.id
-            ~data:
-              (List.filter_map (holding node) ~f:(function
-                 | Lower (_, point) -> Some (`Point point)
-                 | Edge (lo, morphism, hi) when phys_equal hi node ->
-                   (match Hashtbl.find known lo.id with
-                    | Some floor -> Some (`Point (Morphism.left morphism floor))
-                    | None ->
-                      Stack.push todo lo;
-                      Hashtbl.add_multi dependents ~key:lo.id ~data:node;
-                      Some (`From (lo, morphism)))
-                 | Edge _ | Upper _ -> None)
-               @ List.filter_map node.meets ~f:(fun meet ->
-                 if phys_equal meet.c node
-                    && not (phys_equal meet.a node || phys_equal meet.b node)
-                 then (
-                   List.iter [ meet.a; meet.b ] ~f:(fun lo ->
-                     if not (Hashtbl.mem known lo.id)
-                     then (
-                       Stack.push todo lo;
-                       Hashtbl.add_multi dependents ~key:lo.id ~data:node));
-                   Some (`Meet (meet.a, meet.b)))
-                 else None));
-          Queue.enqueue nodes node)
-      done;
-      let floor node =
-        match Hashtbl.find floors node.id with
-        | Some floor -> floor
-        | None -> Hashtbl.find_exn known node.id
-      in
-      let queued = Int.Hash_set.create () in
-      Queue.iter nodes ~f:(fun node -> Hash_set.add queued node.id);
-      while not (Queue.is_empty nodes) do
-        let node = Queue.dequeue_exn nodes in
-        Work.incr work;
-        Hash_set.remove queued node.id;
-        let lower =
-          List.fold
-            (Hashtbl.find_exn into node.id)
-            ~init:(floor node)
-            ~f:(fun lower -> function
-            | `Point point -> Int.max lower point
-            | `From (lo, morphism) ->
-              Int.max lower (Morphism.left morphism (floor lo))
-            | `Meet (a, b) -> Int.max lower (Int.min (floor a) (floor b)))
+        node.lower)
+      else (
+        let holding n =
+          if phys_equal n node then first_holding else holding n
         in
-        if lower > floor node
-        then (
-          Hashtbl.set floors ~key:node.id ~data:lower;
-          List.iter (Hashtbl.find_multi dependents node.id) ~f:(fun dependent ->
-            if not (Hash_set.mem queued dependent.id)
-            then (
-              Hash_set.add queued dependent.id;
-              Queue.enqueue nodes dependent)))
-      done;
-      Hashtbl.iteri floors ~f:(fun ~key ~data -> Hashtbl.set known ~key ~data);
-      floor node
+        let floors = Int.Table.create () in
+        let into = Int.Table.create () in
+        let dependents = Int.Table.create () in
+        let nodes = Queue.create () in
+        let todo = Stack.singleton node in
+        while not (Stack.is_empty todo) do
+          let node = Stack.pop_exn todo in
+          Work.incr work;
+          if not (Hashtbl.mem floors node.id)
+          then (
+            Hashtbl.set floors ~key:node.id ~data:node.lower;
+            Hashtbl.set
+              into
+              ~key:node.id
+              ~data:
+                (List.filter_map (holding node) ~f:(function
+                   | Lower (_, point) -> Some (`Point point)
+                   | Edge (lo, morphism, hi) when phys_equal hi node ->
+                     (match Hashtbl.find known lo.id with
+                      | Some floor ->
+                        Some (`Point (Morphism.left morphism floor))
+                      | None ->
+                        Stack.push todo lo;
+                        Hashtbl.add_multi dependents ~key:lo.id ~data:node;
+                        Some (`From (lo, morphism)))
+                   | Edge _ | Upper _ -> None)
+                 @ List.filter_map node.meets ~f:(fun meet ->
+                   if meet_into node meet
+                   then (
+                     List.iter [ meet.a; meet.b ] ~f:(fun lo ->
+                       if not (Hashtbl.mem known lo.id)
+                       then (
+                         Stack.push todo lo;
+                         Hashtbl.add_multi dependents ~key:lo.id ~data:node));
+                     Some (`Meet (meet.a, meet.b)))
+                   else None));
+            Queue.enqueue nodes node)
+        done;
+        let floor node =
+          match Hashtbl.find floors node.id with
+          | Some floor -> floor
+          | None -> Hashtbl.find_exn known node.id
+        in
+        let queued = Int.Hash_set.create () in
+        Queue.iter nodes ~f:(fun node -> Hash_set.add queued node.id);
+        while not (Queue.is_empty nodes) do
+          let node = Queue.dequeue_exn nodes in
+          Work.incr work;
+          Hash_set.remove queued node.id;
+          let lower =
+            List.fold
+              (Hashtbl.find_exn into node.id)
+              ~init:(floor node)
+              ~f:(fun lower -> function
+              | `Point point -> Int.max lower point
+              | `From (lo, morphism) ->
+                Int.max lower (Morphism.left morphism (floor lo))
+              | `Meet (a, b) -> Int.max lower (Int.min (floor a) (floor b)))
+          in
+          if lower > floor node
+          then (
+            Hashtbl.set floors ~key:node.id ~data:lower;
+            List.iter
+              (Hashtbl.find_multi dependents node.id)
+              ~f:(fun dependent ->
+                if not (Hash_set.mem queued dependent.id)
+                then (
+                  Hash_set.add queued dependent.id;
+                  Queue.enqueue nodes dependent)))
+        done;
+        Hashtbl.iteri floors ~f:(fun ~key ~data -> Hashtbl.set known ~key ~data);
+        floor node)
   ;;
 end
 
