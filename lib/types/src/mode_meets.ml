@@ -53,7 +53,7 @@ module Premises = struct
          | _ ->
            List.exists by ~f:(fun (n', p') ->
              Work.incr work;
-             (not (N.equal n n')) && Mode_closure.raise closure n' p' n >= p))
+             Mode_closure.raise closure n' p' n >= p))
         && go t by_rest
     in
     go t by
@@ -166,13 +166,15 @@ let eliminate closure ~counted meets =
         List.iter (Mode_closure.reached closure x) ~f:(fun y ->
           Work.incr work;
           if Hashtbl.mem by_arg y then Hashtbl.add_multi reaching ~key:y ~data:x));
-    (* The least point of [x] making [n] at least [p]. *)
+    (* The least point of [x] making [n] at least [p]: [n] may raise itself
+       further, through a [release] say. *)
     let raising x n p =
-      if N.equal x n
-      then Some p
-      else
+      match
         List.find (Mode_closure.domain closure x) ~f:(fun q ->
           Mode_closure.raise closure x q n >= p)
+      with
+      | None when N.equal x n -> Some p
+      | found -> found
     in
     let add = Premises.add closure in
     (* The least premises over counted nodes making each node at least each
@@ -191,7 +193,10 @@ let eliminate closure ~counted meets =
       if p <= lower n
       then [ [] ]
       else if is_counted n
-      then if p <= upper n then [ [ n, p ] ] else []
+      then (
+        match raising n n p with
+        | Some q when q <= upper n -> [ [ n, q ] ]
+        | _ -> [])
       else derived n p
     in
     let check ts =
