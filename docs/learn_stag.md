@@ -349,6 +349,46 @@ let print_it = print_endline at_compile_time    (* prints: three *)
 `stag-build build` checks every stanza, `stag-build exec main` runs the
 executable, `stag-build test` runs the expect tests of libraries and tests.
 
+### Functors
+
+A functor is a module parameterised by modules, as in OCaml. Its body is
+checked once, its parameters abstract; each application is expanded at compile
+time, like a polymorphic function's instance, so functors cost nothing at run
+time.
+
+```stag
+module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+
+module Max (O : ORD) = struct
+  type t = O.t
+  let max a b = match O.compare a b with -1 -> b | _ -> a
+end
+
+module Int_ord = struct
+  type t = int
+  let compare a b = Int.compare a b
+end
+
+module M = Max (Int_ord)
+let m = M.max 3 9                           (* val m : int = 9 *)
+(* Applicative: Max(Int_ord) is the same module wherever written. *)
+let n : Max(Int_ord).t = M.max 1 2
+
+(* Several parameters, a result signature, anonymous functors. *)
+module Pick (A : ORD) (B : ORD) : sig val first : A.t -> B.t -> A.t end =
+  struct
+    let first a _ = a
+  end
+module Also = functor (O : ORD) -> struct let same a = O.compare a a end
+```
+
+An argument written as `struct ... end` makes a fresh instance (and fresh
+types) each time, as in OCaml. Applications to the same module paths share one
+instance, its state and exceptions included.
+
 ## Staging
 
 ```stag

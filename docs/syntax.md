@@ -816,6 +816,42 @@ module C : ORD = M                    (* a sealed view of M *)
 - `stag check` prints the signature of each module, with its aliases and
   module types.
 
+### Functors
+
+```ocaml
+module Make (O : ORD) : SET with type elt = O.t = struct ... end
+module F (A : S) (B : T) = struct ... end      (* several parameters *)
+module G = functor (O : ORD) -> struct ... end (* anonymous *)
+module S = Make (Int_ord)                      (* application *)
+module R : SET = Make (Int_ord)                (* sealed application *)
+module U = Make (struct type t = int let compare = Int.compare end)
+type t = Make(Int_ord).t                       (* applicative paths *)
+
+module type MAKER = functor (O : ORD) -> SET   (* functor types *)
+module L : sig
+  module Make (O : ORD) : SET with type elt = O.t
+end = struct ... end
+```
+
+- Applicative, as OCaml: `Make(Int_ord)` names the same module (types, values,
+  exceptions and state) wherever it is written, through `module S = Make
+  (Int_ord)` or the path `Make(Int_ord).t`. An argument path is followed
+  through aliases first. A `struct ... end` argument is generative: each such
+  application is a fresh module, with fresh types.
+- A functor's body is checked once, its parameters modules made of their
+  signatures' items (abstract types fresh). Its errors are reported there, not
+  at applications; an application checks each argument against its
+  parameter's signature (as sealing does, modes and `val mut` included),
+  reporting mismatches at the application.
+- Applications are monomorphised: each distinct instance is the body
+  specialised to its arguments, as a polymorphic function's instance is.
+- A functor is not a module: it can only be applied (`module A = F` and `F.x`
+  are errors). Functors are not values (first-class modules are step 3).
+- In a signature, `module F (X : S) : T` (or `module F : functor (X : S) -> T`)
+  requires a functor of as many parameters (its parameters and result are not
+  yet matched: see plans.md). `print-interface` and `.stagi` files write functors
+  this way, and a generative instance as a plain module (no path names it).
+
 ### Interface files
 
 `foo.stagi` beside `foo.stag` is its interface: the items of a `sig ... end`,

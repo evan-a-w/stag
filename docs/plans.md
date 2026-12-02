@@ -381,7 +381,41 @@ together, shipping as two PRs (functors first):
      single-environment mode) it isn't reported.
    - Aliases can still print expanded on some inference paths, and `Lift`
      (struct quotes) raises on signatures instead of reporting an error.
-2. Functors.
+2. *(done)* Functors: `module F (X : S) ... = struct ... end`, `functor (X :
+   S) -> ...`, applications (`module M = F (A) (B)`, sealed `module M : S = F
+   (A)`, generative `F (struct ... end)`), applicative paths `F(A).t`, functor
+   types in signatures and module types, `.stagi`/`print-interface`, across
+   files. Design: a parameter is a module made of its signature's items (stub
+   declarations, abstract types fresh: `Module_scope` populates it on first
+   use), the mechanism `(val e)` will reuse. The body is checked once with its
+   parameters abstract; each distinct application is an instance module (the
+   body re-registered under the canonical name `F(A)`, its parameters aliases
+   of the arguments), checked with errors muted and emitted once, so every
+   backend sees ordinary monomorphic toplevels (no backend changes; the
+   differential corpus covers `tests/functors.stag`). Arguments are matched
+   with step 1's `match_items`, mismatches reported at the application.
+   Decisions:
+   - Applications to the same paths (aliases followed) are one instance:
+     types, values, exceptions and mutable state are shared (OCaml re-runs the
+     body per application, making fresh exceptions and state; here `F(A).E`
+     must be one exception wherever written, as `F(A).t` is one type).
+   - `struct ... end` arguments are generative, as OCaml: each such
+     application is a fresh instance; the argument is a hidden module `M#i`,
+     and print-interface shows the instance as a plain module.
+   - A functor is not a module (`module A = F`, `F.x` are errors) nor a value.
+   Known gaps of step 2:
+   - A signature's functor item checks only arity: its parameters and result
+     are not matched against the implementation's (applications still check
+     arguments against the implementation's parameters, and items the result
+     lacks are unbound at use, so this is not unsound). Printing shows the
+     implementation's parameters.
+   - Functors in prelude units, and `stag-build`'s cached stubs of functors
+     (a stub functor's instance's values raise, as other stubs do), are
+     untested; struct quotes can't hold functors.
+   - Arguments must be module paths or `struct ... end` (no `F (G (A))`
+     arguments in declarations, though `F(G(A)).t` paths work).
+   - Every instance's body is rechecked per application (errors muted), so
+     checking cost grows with the number of distinct instances.
 3. First-class modules over sized values: packing, `(val e)`, `let module`,
    the escape check, and the monomorphic-values rule. Treewalk,
    Runtime_eval, Core IR and LLVM, with differential tests.
