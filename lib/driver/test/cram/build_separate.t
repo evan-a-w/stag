@@ -54,7 +54,6 @@ aren't checked:
   > let to_int (x : t) = x
   > X
   $ stag-build build -explain
-  math: checked
   File "math/ops.stag", line 2, characters 25-28:
   2 | let make (n : int) : t = "n"
                                ^^^

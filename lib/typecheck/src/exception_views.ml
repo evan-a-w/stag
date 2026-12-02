@@ -22,12 +22,29 @@ module Route = struct
 end
 
 module Type_pair = struct
-  type t = string * string [@@deriving compare, hash, sexp_of]
+  module T = struct
+    type t = string * string [@@deriving compare, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
 end
 
-let equivalent (program : Program_env.t) ~viewpoint =
+(* Each call assumes the pairs of declarations it is comparing equivalent,
+   coinductively, for its own comparison only. *)
+let equivalent (program : Program_env.t) ~viewpoint a b =
   let type_env = program.type_env in
-  let assumed = Hash_set.create (module Type_pair) in
+  let assumed = Type_pair.Hash_set.create () in
+  (* Each declaration's parameters by position, for a pair's members, which
+     share them. *)
+  let positions = Int.Table.create () in
+  let add_positions name =
+    Option.iter (Type_env.params type_env name) ~f:(fun params ->
+      List.iteri params ~f:(fun index (param : Type.arg) ->
+        match param with
+        | ATy (TVar var) -> Hashtbl.set positions ~key:var.id ~data:index
+        | ATy _ | ARow _ | AMode _ -> ()))
+  in
   let constructors name =
     match Type_env.variant_constructors type_env name with
     | Ok (Some constructors) ->
@@ -58,10 +75,10 @@ let equivalent (program : Program_env.t) ~viewpoint =
     Type.same_ty a b
     ||
     match Type.canonical_ty a, Type.canonical_ty b with
-    | TVar { state = Generic; _ }, TVar { state = Generic; _ } ->
-      (* Parameters of two declarations: signature matching made each view's
-         declaration its target's, so they correspond. *)
-      true
+    | TVar ({ state = Generic; _ } as a), TVar ({ state = Generic; _ } as b) ->
+      (match Hashtbl.find positions a.id, Hashtbl.find positions b.id with
+       | Some a, Some b -> a = b
+       | _ -> false)
     | TCon (name_a, args_a), TCon (name_b, args_b) ->
       List.length args_a = List.length args_b
       && List.for_all2_exn args_a args_b ~f:arg
@@ -86,6 +103,8 @@ let equivalent (program : Program_env.t) ~viewpoint =
             || Module_scope.abstract_in_seal viewpoint name_b))
         &&
         (Hash_set.add assumed (name_a, name_b);
+         add_positions name_a;
+         add_positions name_b;
          match constructors name_a, constructors name_b with
          | Some a, Some b -> members a b
          | None, None ->
@@ -106,7 +125,7 @@ let equivalent (program : Program_env.t) ~viewpoint =
       a
       b
   in
-  ty
+  ty a b
 ;;
 
 let check_exception
@@ -157,12 +176,11 @@ let check_exception
               ~f:(fun (constructor : Type_env.Constructor.t) ->
                 route, constructor.args))
       in
-      let equivalent = equivalent program ~viewpoint in
       List.iteri seen ~f:(fun index (route, args) ->
         List.iter (List.take seen index) ~f:(fun (other, other_args) ->
           if not
                ((Route.owns route ~viewpoint && Route.owns other ~viewpoint)
-                || List.equal equivalent args other_args)
+                || List.equal (equivalent program ~viewpoint) args other_args)
           then (
             Program_env.report
               program

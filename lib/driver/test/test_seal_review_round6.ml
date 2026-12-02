@@ -105,3 +105,42 @@ let show_nontail l = L.iter (fun x -> print_int x) l [@nontail]
   [%expect
     {| This is local, because it is annotated local (at t.stag:3:56-61), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at t.stag:8:13-42), but must be at most regional, because a function type fixes it, as the function types are unified |}]
 ;;
+
+let%expect_test "views' parameterised variants are compared by parameter \
+                 position"
+  =
+  let views arg =
+    show
+      (sprintf
+         {|
+module M : sig
+  module I : sig type p['a, 'b] = P of 'a * 'b type a exception E of %s end
+  module J : sig type p['a, 'b] = P of 'a * 'b type a = int exception E of %s end
+end = struct
+  module I = struct type p['a, 'b] = P of 'a * 'b type a = int exception E of %s end
+  module J = I
+end
+|}
+         arg
+         arg
+         arg)
+  in
+  views "p[int, string]";
+  views "p[a, string]";
+  [%expect
+    {|
+    module M : sig
+      module I : sig
+        type p['a, 'b] = P of 'a * 'b
+        type a
+        exception E of p[int, string]
+      end
+      module J : sig
+        type p['a, 'b] = P of 'a * 'b
+        type a = int
+        exception E of p[int, string]
+      end
+    end
+    The exception M.J.E takes other arguments than M.I.E, the same exception, as seen from the root: one would make values of the other's types. To share the types, declare `module J = I` in the signature
+    |}]
+;;

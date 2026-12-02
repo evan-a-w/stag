@@ -2585,3 +2585,5 @@ let create
 let elaborate_viewed t module_ vars expr ~viewpoint =
   viewed t ~viewpoint (fun () -> elaborate t module_ vars expr ~splices:false)
 ;;
+
+let params t name = Option.map (Hashtbl.find t.types name) ~f:Decl.params

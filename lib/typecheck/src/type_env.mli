@@ -295,3 +295,7 @@ val elaborate_viewed_declared
   -> Syntax.Type_expr.t
   -> viewpoint:Module_scope.t
   -> (Type.ty, Typecheck_error.t) Result.t
+
+(** The parameters of the declaration of canonical [name], [Generic], shared
+    with the kind of every view of it. *)
+val params : t -> string -> Type.arg list option

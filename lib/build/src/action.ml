@@ -266,8 +266,9 @@ let outcomes
     let parsed, hidden = Program.against_interfaces project target in
     if Set.is_empty hidden
     then (
-      say "%s: checked" name;
-      whole target)
+      let outcome = whole target in
+      if Outcome.ok outcome then say "%s: checked" name;
+      outcome)
     else (
       let key = Check_cache.Key.create project target ~hidden ~limits in
       if Option.exists key ~f:(Check_cache.is_current project target)

@@ -78,3 +78,13 @@ own variant.
                                         ^^^^^^^^^^^^^^^
   Error: This expression has type Lib.V.J.b but an expression was expected of type Lib.V.I.b
   [1]
+
+An error in a library's interface: the library is not reported checked.
+
+  $ cat > lib/m.stagi <<'X'
+  > val f : int -> missing
+  > X
+  $ stag-build build -explain 2>&1 | grep -v '^ '
+  File "lib/m.stagi", line 1, characters 15-22:
+  1 | val f : int -> missing
+  Error: Unbound type missing
