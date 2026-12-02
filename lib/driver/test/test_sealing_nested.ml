@@ -296,8 +296,8 @@ let z : M.I.t = M.I.x
   [%expect
     {|
     ((Unification_error
-      (Type_mismatch (TCon int ()) (TCon M.J.t ())
-       (Base_types_not_equal int M.J.t)))
+      (Type_mismatch (TCon int ()) (TCon M.I.t ())
+       (Base_types_not_equal int M.I.t)))
      @ t.stag:14:14-19)
     |}]
 ;;

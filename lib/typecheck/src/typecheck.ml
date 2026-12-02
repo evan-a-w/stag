@@ -4370,17 +4370,28 @@ let rec sealed_signature
                | Sealed_module (name', _, _)
                | Module_alias (name', _, _) -> String.equal name'.txt name.txt
                | _ -> false) ->
-        let target, implementation =
+        let target, implementation, exceptions_in =
           match Module_scope.resolve_alias sealed name.txt with
+          | Ok (Some target) when Module_scope.is_view sealed name.txt ->
+            Module_scope.enter sealed name.txt, None, Some target
           | Ok (Some target) ->
-            target, Some (String.concat ~sep:"." (Module_scope.path target))
-          | Ok None | Error _ -> Module_scope.enter sealed name.txt, None
+            ( target
+            , Some (String.concat ~sep:"." (Module_scope.path target))
+            , None )
+          | Ok None | Error _ -> Module_scope.enter sealed name.txt, None, None
         in
         Some
           (Module
              { name = name.txt
              ; implementation
-             ; items = sealed_signature t program_env outside target ~items
+             ; items =
+                 sealed_signature
+                   ?exceptions_in
+                   t
+                   program_env
+                   outside
+                   target
+                   ~items
              })
       | Module_alias (name, { txt = Resolved target; _ }) ->
         Some (Module_alias { name = name.txt; target })

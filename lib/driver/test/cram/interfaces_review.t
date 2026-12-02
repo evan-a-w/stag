@@ -231,3 +231,41 @@ and manifest types of a sealed submodule named as the signature writes them.
       type pq = P.q
     end
   end
+
+An interface's module implemented by an alias of another file's module is a
+fresh abstraction, as with a sealed alias:
+
+  $ cat > key.stag <<'X'
+  > module Id = struct
+  >   type t = int
+  >   let of_int (x : int) : t = x
+  > end
+  > X
+  $ cat > ids.stag <<'X'
+  > module Id = Key.Id
+  > X
+  $ cat > ids.stagi <<'X'
+  > module Id : sig
+  >   type t
+  >   val of_int : int -> t
+  > end
+  > X
+  $ cat > forge.stag <<'X'
+  > let forged : Ids.Id.t = 5
+  > X
+  $ stag check key.stag ids.stag forge.stag
+  File "forge.stag", line 1, characters 24-25:
+  1 | let forged : Ids.Id.t = 5
+                              ^
+  Error: This expression has type int but an expression was expected of type Ids.Id.t
+  [1]
+  $ cat > made.stag <<'X'
+  > let made : Ids.Id.t = Ids.Id.of_int 5
+  > let leak (x : Ids.Id.t) : Key.Id.t = x
+  > X
+  $ stag check key.stag ids.stag made.stag
+  File "made.stag", line 2, characters 37-38:
+  2 | let leak (x : Ids.Id.t) : Key.Id.t = x
+                                           ^
+  Error: This expression has type Ids.Id.t but an expression was expected of type int
+  [1]

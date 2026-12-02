@@ -36,12 +36,12 @@ end
   [%expect
     {|
     ((Unification_error
-      (Type_mismatch (TCon M.I.Sub.t ()) (TCon int ())
-       (Base_types_not_equal M.I.Sub.t int)))
+      (Type_mismatch (TCon M.J.t ()) (TCon int ())
+       (Base_types_not_equal M.J.t int)))
      @ t.stag:16:30-31)
     ((Unification_error
-      (Type_mismatch (TCon int ()) (TCon M.I.Sub.t ())
-       (Base_types_not_equal int M.I.Sub.t)))
+      (Type_mismatch (TCon int ()) (TCon M.J.t ())
+       (Base_types_not_equal int M.J.t)))
      @ t.stag:17:14-19)
     |}]
 ;;
@@ -85,8 +85,8 @@ end
   [%expect
     {|
     ((Unification_error
-      (Type_mismatch (TCon M.I.t ()) (TCon int ())
-       (Base_types_not_equal M.I.t int)))
+      (Type_mismatch (TCon M.K.J.t ()) (TCon int ())
+       (Base_types_not_equal M.K.J.t int)))
      @ t.stag:18:32-33)
     |}]
 ;;
@@ -114,8 +114,8 @@ end
   [%expect
     {|
     ((Unification_error
-      (Type_mismatch (TCon int ()) (TCon M.I.t ())
-       (Base_types_not_equal int M.I.t)))
+      (Type_mismatch (TCon int ()) (TCon M.J.t ())
+       (Base_types_not_equal int M.J.t)))
      @ t.stag:16:14-17)
     |}];
   check (m ^ "module N : sig type t val x : t end = M.J\nlet c : N.t = N.x\n");
@@ -160,11 +160,11 @@ let z : M.J.t = 3
     module M : sig
       module J : sig
         type t = int
-        val x : int
+        val x : t
       end
     end
     val y : int
-    val z : int
+    val z : M.J.t
     |}]
 ;;
 
@@ -240,7 +240,7 @@ let z : M.J.t = 3
       end
     end
     val y : int
-    val z : M.I.t
+    val z : M.J.t
     |}];
   check
     {|
@@ -265,18 +265,10 @@ let z : int = M.I.x
 |};
   [%expect
     {|
-    module M : sig
-      module I : sig
-        type t
-        val x : t
-      end
-      module J : sig
-        type t = int
-        val x : t
-      end
-    end
-    val y : int
-    val z : int
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.I.t ())
+       (Base_types_not_equal int M.I.t)))
+     @ t.stag:19:14-19)
     |}]
 ;;
 
@@ -322,8 +314,8 @@ let i = M.I.Sub.x
   [%expect
     {|
     ((Unification_error
-      (Type_mismatch (TCon M.I.Sub.t ()) (TCon int ())
-       (Base_types_not_equal M.I.Sub.t int)))
+      (Type_mismatch (TCon M.K.J.t ()) (TCon int ())
+       (Base_types_not_equal M.K.J.t int)))
      @ t.stag:28:28-29)
     ((Hidden_by_signature (error (Not_in_scope Z.hidden)) (module_ M.K.J)) @
      t.stag:29:8-16)
@@ -360,8 +352,8 @@ let b : int = Y.x
   [%expect
     {|
     ((Unification_error
-      (Type_mismatch (TCon int ()) (TCon M.I.t ())
-       (Base_types_not_equal int M.I.t)))
+      (Type_mismatch (TCon int ()) (TCon M.J.t ())
+       (Base_types_not_equal int M.J.t)))
      @ t.stag:20:14-17)
     |}]
 ;;

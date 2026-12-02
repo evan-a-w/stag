@@ -70,6 +70,7 @@ type module_ =
   ; mutable seal : (Module_type.t * t) option
       (* Its signature, and where the module is declared. *)
   ; mutable sig_ : Module_type.Item.t list option (* [seal]'s, elaborated. *)
+  ; mutable sig_pending : bool (* [sig_] is being elaborated. *)
   ; module_types : (Module_type.t * t) String.Table.t
   ; program : program
   ; warnings : Warning.Settings.t (* At its start. *)
@@ -80,7 +81,10 @@ and alias =
   { target : Decl_path.t Located.t
   ; from : t
   ; mutable state : alias_state
-  ; mutable viewed : bool (* Of a sealed alias: [populate_view] done. *)
+  ; mutable viewed : bool (* Of a view: [populate_view] done. *)
+  ; mutable implied : Module_type.Item.t list option option
+      (* Once known, of an unsealed alias: the items of the signature modules
+         describing it, which make it a view as a sealed alias is. *)
   ; mutable through : module_ list
   (* The aliases its target's path crosses, once resolved. *)
   }
@@ -181,6 +185,7 @@ let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
   ; alias
   ; seal = None
   ; sig_ = None
+  ; sig_pending = false
   ; module_types = String.Table.create ()
   ; program
   ; warnings
@@ -499,6 +504,7 @@ let rec register module_ toplevels ~parent ~generated_by =
                   ; from = scope
                   ; state = Unresolved
                   ; viewed = false
+                  ; implied = None
                   ; through = []
                   }
             in
@@ -867,9 +873,78 @@ let sealed_items (t : t) =
     | None ->
       (* A signature naming its own module's members finds them hidden. *)
       module_.sig_ <- Some [];
-      let items = !elaborate_seal module_ mty scope in
+      module_.sig_pending <- true;
+      let items =
+        Exn.protect
+          ~f:(fun () -> !elaborate_seal module_ mty scope)
+          ~finally:(fun () -> module_.sig_pending <- false)
+      in
       module_.sig_ <- Some items;
       items)
+;;
+
+(* The items of the signature modules describing [module_] where it is, in the
+   sealed modules enclosing it, if any describes it by its items. *)
+let describing_items (module_ : module_) =
+  let pending = ref false in
+  let rec walk items = function
+    | [] -> None
+    | name :: rest ->
+      List.find_map items ~f:(fun (item : Module_type.Item.t) ->
+        match item.txt with
+        | Module (name', { txt = Sig items; _ })
+          when String.equal name'.txt name ->
+          (match rest with
+           | [] -> Some items
+           | _ :: _ -> walk items rest)
+        | _ -> None)
+  in
+  let rec go (enclosing : t option) =
+    match enclosing with
+    | None -> []
+    | Some scope ->
+      let sealed = scope.module_ in
+      let here =
+        match sealed.seal, sealed.alias with
+        | Some _, None ->
+          if sealed.sig_pending then pending := true;
+          let items = Option.value (sealed_items (at_end sealed)) ~default:[] in
+          Option.to_list
+            (walk items (List.drop module_.path (List.length sealed.path)))
+        | _ -> []
+      in
+      here @ go sealed.enclosing
+  in
+  let found = go module_.enclosing in
+  ( (match found with
+     | [] -> None
+     | _ :: _ -> Some (List.concat found))
+  , !pending )
+;;
+
+(* Of an unsealed alias: the items of the signature modules describing it, which
+   make it a view of its target, as a sealed alias is. *)
+let implied_items (module_ : module_) =
+  match module_.alias, module_.seal with
+  | Some { implied = Some implied; _ }, None -> implied
+  | Some alias, None ->
+    let implied, pending = describing_items module_ in
+    if not pending then alias.implied <- Some implied;
+    implied
+  | None, _ | Some _, Some _ -> None
+;;
+
+(* A sealed alias, or an alias a signature describes: it has its own types, its
+   signature's, as aliases of its target's. *)
+let is_view (module_ : module_) =
+  Option.is_some module_.alias
+  && (Option.is_some module_.seal || Option.is_some (implied_items module_))
+;;
+
+let view_items (module_ : module_) =
+  match module_.seal with
+  | Some _ -> sealed_items (at_end module_)
+  | None -> implied_items module_
 ;;
 
 module Seal = struct
@@ -894,6 +969,8 @@ let follow_alias
   =
   ref (fun _ _ -> Error Typecheck_error.already_reported)
 ;;
+
+let populate : (module_ -> unit) ref = ref ignore
 
 let followed (module_ : module_) =
   match module_.alias with
@@ -936,11 +1013,13 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
   : Level.t list
   =
   let scope =
-    match module_.alias, module_.seal with
-    | Some _, Some _ -> module_ (* Its own types. *)
-    | _ -> followed module_
+    if is_view module_
+    then (
+      !populate module_;
+      module_)
+    else followed module_
   in
-  { path; scope; described = followed module_; items = Some items }
+  { path; scope; described = scope; items = Some items }
   :: List.concat_map items ~f:(fun (item : Module_type.Item.t) ->
     match item.txt with
     | Module (name, { txt = Sig items; _ }) ->
@@ -999,17 +1078,35 @@ let seals_on t path =
    [module_]. A seal whose signature declares an alias of all of it is left out;
    one with no such module hides it. *)
 let sealed_views ?(through = []) t (module_ : module_) name =
-  let described = followed module_ in
+  (* The modules the member may be described as: the views of its module the
+     written path crosses, outermost first, then the module. *)
+  let rec final module_ =
+    let followed = followed module_ in
+    if phys_equal followed module_ then module_ else final followed
+  in
+  let described =
+    let target = final module_ in
+    Option.to_list (Option.some_if (is_view module_) module_)
+    @ List.filter through ~f:(fun crossed ->
+      is_view crossed && phys_equal (final crossed) target)
+    @ [ target ]
+  in
   List.concat_map (through @ [ module_ ]) ~f:(fun (m : module_) ->
     seals_on t m.path)
   |> List.stable_dedup ~compare:(fun (a : module_) b ->
     List.compare String.compare a.path b.path)
   |> List.filter_map ~f:(fun sealed ->
     let items = Option.value (sealed_items (at_end sealed)) ~default:[] in
+    let levels = levels ~sealed ~path:sealed.path sealed items in
     let describing =
-      List.filter
-        (levels ~sealed ~path:sealed.path sealed items)
-        ~f:(fun level -> phys_equal level.described described)
+      List.find_map described ~f:(fun described ->
+        match
+          List.filter levels ~f:(fun level ->
+            phys_equal level.described described)
+        with
+        | [] -> None
+        | describing -> Some describing)
+      |> Option.value ~default:[]
     in
     if List.exists describing ~f:(fun level -> Option.is_none level.items)
     then None
@@ -1152,12 +1249,12 @@ let rec open_module
     match module_.alias with
     | None -> Ok module_
     | Some alias ->
-      (match module_.seal with
-       | Some _ ->
+      (match is_view module_ with
+       | true ->
          populate_view module_ alias;
          crossed.through <- crossed.through @ (module_ :: alias.through);
          Ok module_
-       | None ->
+       | false ->
          let%map.Result target = alias_target module_ alias in
          crossed.through <- crossed.through @ (module_ :: alias.through);
          target))
@@ -1193,7 +1290,7 @@ and populate_view module_ alias =
     match alias_target module_ alias with
     | Error error -> module_.program.report error
     | Ok target ->
-      let items = Option.value (sealed_items (at_end module_)) ~default:[] in
+      let items = Option.value (view_items module_) ~default:[] in
       let resolved name = Decl_path.Resolved (join (target.path @ [ name ])) in
       let toplevels =
         List.filter_map items ~f:(fun (item : Module_type.Item.t) ->
@@ -1219,9 +1316,12 @@ and populate_view module_ alias =
             toplevel
               (Toplevel.Type { decl with kind = Alias con; nonrec_ = false })
           | Module (name, mty) when Hashtbl.mem target.modules name.txt ->
+            (* Within an implied view, its signature's modules are views as it
+               is. *)
+            let mty = Option.some_if (Option.is_some module_.seal) mty in
             toplevel
               (Toplevel.Module_alias
-                 (name, Some mty, { txt = resolved name.txt; loc = name.loc }))
+                 (name, mty, { txt = resolved name.txt; loc = name.loc }))
           | _ -> None)
       in
       register module_ toplevels ~parent:None ~generated_by:None)
@@ -1236,12 +1336,12 @@ and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
     (match module_at t (String.split name ~on:'.') with
      | None -> unbound ()
      | Some module_ ->
-       (match module_.alias, module_.seal with
-        | Some alias, None -> alias_target module_ alias
-        | Some alias, Some _ ->
+       (match module_.alias with
+        | Some alias when is_view module_ ->
           populate_view module_ alias;
           Ok module_
-        | None, _ -> Ok module_))
+        | Some alias -> alias_target module_ alias
+        | None -> Ok module_))
   | Path _ | Root _ ->
     let t, names = start t path in
     (match (names :> string list) with
@@ -1265,6 +1365,11 @@ and find_module ?(crossed = Crossed.create ()) (t : t) (path : Decl_path.t) ~loc
 ;;
 
 let () = follow_alias := alias_target
+
+let () =
+  populate
+  := fun module_ -> Option.iter module_.alias ~f:(populate_view module_)
+;;
 
 (* The declarations a splice generates, which are, or will be, those of the
    module [path] or in it, which is the spliced module if [spliced]. *)
@@ -1390,8 +1495,7 @@ and find_written
     | _ :: _ -> Module, name
   in
   match%bind.Result lookup (at_end module_) member with
-  | (Hidden _ | Absent _)
-    when Option.is_some module_.alias && Option.is_some module_.seal ->
+  | (Hidden _ | Absent _) when is_view module_ ->
     (* A sealed alias: what its signature does not declare is its target's. *)
     let%bind.Result target =
       alias_target module_ (Option.value_exn module_.alias)
@@ -2317,7 +2421,8 @@ let iter_declarations t ~f =
          | Sealed_module (name, _, _)
          | Module_splice (name, _, _) ->
            iter_module (Hashtbl.find_exn scope.module_.modules name.txt)
-         | Module_alias (name, Some _, _) ->
+         | Module_alias (name, _, _)
+           when is_view (Hashtbl.find_exn scope.module_.modules name.txt) ->
            let module_ = Hashtbl.find_exn scope.module_.modules name.txt in
            Option.iter module_.alias ~f:(fun alias ->
              populate_view module_ alias;
@@ -2479,6 +2584,8 @@ let resolve_alias t name =
     Result.map (alias_target module_ alias) ~f:(fun target ->
       Some (at_end target))
 ;;
+
+let is_view t name = is_view (Hashtbl.find_exn t.module_.modules name)
 
 let printable_items t items =
   let prefix = join t.module_.path ^ "." in

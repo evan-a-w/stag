@@ -161,3 +161,190 @@ include .~(let _ = shown in Nil)
     (shown (Tuple (String list) (String q) (String abstract) (String q)))
     |}]
 ;;
+
+let check = Source_helpers.check
+
+let%expect_test "a signature's module implemented by an alias of a module \
+                 outside the seal is abstract"
+  =
+  let m =
+    {|
+module Outside = struct
+  type t = int
+  let mk (x : int) : t = x
+end
+module M : sig
+  module J : sig
+    type t
+    val mk : int -> t
+  end
+end = struct
+  module J = Outside
+  let inside : J.t = 5
+end
+|}
+  in
+  check m;
+  [%expect
+    {|
+    module Outside : sig
+      type t = int
+      val mk : int -> t
+    end
+    module M : sig
+      module J : sig
+        type t
+        val mk : int -> t
+      end
+    end
+    |}];
+  check (m ^ "let forged : M.J.t = 5\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon M.J.t ()) (TCon int ())
+       (Base_types_not_equal M.J.t int)))
+     @ t.stag:15:21-22)
+    |}];
+  check (m ^ "let leak (x : M.J.t) : Outside.t = x\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.J.t ())
+       (Base_types_not_equal int M.J.t)))
+     @ t.stag:15:35-36)
+    |}];
+  check (m ^ "let made : M.J.t = M.J.mk 5\n");
+  [%expect
+    {|
+    module Outside : sig
+      type t = int
+      val mk : int -> t
+    end
+    module M : sig
+      module J : sig
+        type t
+        val mk : int -> t
+      end
+    end
+    val made : M.J.t
+    |}]
+;;
+
+let%expect_test "two signature modules describing one module keep their own \
+                 abstraction"
+  =
+  let m =
+    {|
+module M : sig
+  module I : sig
+    type t
+    val mk : int -> t
+  end
+  module J : sig
+    type t = int
+    val mk : int -> t
+  end
+end = struct
+  module I = struct
+    type t = int
+    let mk x = x
+  end
+  module J = I
+end
+|}
+  in
+  check m;
+  [%expect
+    {|
+    module M : sig
+      module I : sig
+        type t
+        val mk : int -> t
+      end
+      module J : sig
+        type t = int
+        val mk : int -> t
+      end
+    end
+    |}];
+  check (m ^ "let leak (x : M.I.t) : int = x\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.I.t ())
+       (Base_types_not_equal int M.I.t)))
+     @ t.stag:18:29-30)
+    |}];
+  check (m ^ "let ok (x : M.J.t) : int = x\nlet j : int = M.J.mk 1\n");
+  [%expect
+    {|
+    module M : sig
+      module I : sig
+        type t
+        val mk : int -> t
+      end
+      module J : sig
+        type t = int
+        val mk : int -> t
+      end
+    end
+    val ok : M.J.t -> int
+    val j : int
+    |}];
+  check (m ^ "let i : int = M.I.mk 1\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.I.t ())
+       (Base_types_not_equal int M.I.t)))
+     @ t.stag:18:14-22)
+    |}]
+;;
+
+let%expect_test "a signature's module equal to a sibling's abstract type" =
+  let m =
+    {|
+module type S = sig
+  type t
+  val zero : t
+end
+module M : sig
+  module A : S
+  module B : S with type t = A.t
+end = struct
+  module A = struct
+    type t = int
+    let zero = 0
+  end
+  module B = A
+end
+|}
+  in
+  check m;
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val zero : t
+    end
+    module M : sig
+      module A : sig
+        type t
+        val zero : t
+      end
+      module B : sig
+        type t = A.t
+        val zero : t
+      end
+    end
+    |}];
+  check (m ^ "let same : M.A.t = M.B.zero\nlet leak : int = M.B.zero\n");
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon M.A.t ())
+       (Base_types_not_equal int M.A.t)))
+     @ t.stag:17:17-25)
+    |}]
+;;
