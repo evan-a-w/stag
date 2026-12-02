@@ -18,9 +18,11 @@ val builtin_names : String.Set.t
     evaluates a type splice [.~e] at [loc], in the scope it is written in, to
     the type it gives (located at [loc]). Types and exceptions are always
     declarations, so evaluate theirs. [on_type_decl] is called whenever a
-    declared type is checked, with its canonical [name] and [decl]. *)
+    declared type is checked, with its canonical [name] and [decl]. Layout ids
+    start at [first_layout_id] (default 0). *)
 val create
   :  ?record_references:bool
+  -> ?first_layout_id:int
   -> Fresh.t
   -> report:(Typecheck_error.t -> unit)
   -> evaluate_splice:
@@ -245,3 +247,38 @@ val ensure_types : t -> Type.ty -> unit
 (** As [ensure_types] for every type in [expr], its sub-expressions and match
     patterns. *)
 val ensure_expr_types : t -> Typed.Expr.t -> unit
+
+(** [import name] adds what declares [name], if it is of a unit of the prelude
+    not added yet (see [Prelude_units]), telling whether it added anything:
+    names not found are looked up again after it. By default, nothing. *)
+val set_import : t -> (string -> bool) -> unit
+
+(** Of the declarations, constructors and fields of some names. *)
+module Slice : sig
+  type t
+end
+
+(** Of the names [own] holds. *)
+val slice : t -> own:(string -> bool) -> Slice.t
+
+(** Declares what [slice] has, as checked in the [t] it is of. *)
+val add_slice : t -> Slice.t -> unit
+
+(** Called with each name found by a lookup of a declaration, constructor, field
+    or exception. *)
+val set_found : t -> (string -> unit) -> unit
+
+module Attribute : sig
+  (** [within name f] runs [f], checking the declaration of type [name]. *)
+  type t = { within : 'a. string -> (unit -> 'a) -> 'a }
+end
+
+(** Runs the checking of each type declaration under it. *)
+val set_attribute : t -> Attribute.t -> unit
+
+(** The type declaring [name], a type, constructor or field, or [name]. *)
+val owner_decl : t -> string -> string
+
+(** Fills what checking [slice]'s declarations leaves to compute on demand, so
+    that nothing using them later changes them. *)
+val freeze : t -> Slice.t -> unit

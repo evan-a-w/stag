@@ -182,6 +182,9 @@ val project
 module Binding : sig
   type t = Binding.t [@@deriving sexp_of]
 
+  (** As [Mode.Var.snapshot]. *)
+  val snapshot : Mode.Id_source.t -> t -> t
+
   (** Bound by [let x @ annot = e], [e] being of [mode]: the annotation's, on
       the axes it names, else [e]'s. *)
   val value

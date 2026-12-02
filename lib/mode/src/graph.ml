@@ -184,6 +184,23 @@ let create ~var_id axis ~rank =
   }
 ;;
 
+let snapshot t ~var_id =
+  let rank =
+    match t.state with
+    | Rank rank -> rank
+    | Generic _ -> raise_s [%message "Graph.snapshot: generic" (name t)]
+  in
+  if List.exists t.dormant ~f:(fun dormant -> not dormant.fired)
+     || List.exists t.meets ~f:(fun meet -> not meet.resolved)
+  then raise_s [%message "Graph.snapshot: may still rise" (name t)];
+  { (create ~var_id t.axis ~rank) with
+    lower = t.lower
+  ; lower_why = t.lower_why
+  ; upper = t.upper
+  ; upper_why = t.upper_why
+  }
+;;
+
 let lower t = t.lower
 let upper t = t.upper
 

@@ -63,3 +63,6 @@ let state (type a) (T ((module I), t)) (id : a Type_equal.Id.t) : a option =
   | Some T -> Some t
   | None -> None
 ;;
+
+let creator (T ((module I), _)) ~stamps = create (module I) ~stamps
+let kind (T ((module I), _)) = Type_equal.Id.uid I.type_id

@@ -38,10 +38,10 @@ type t =
   (** Innermost first, the outermost of all variables. *)
   }
 
-let create ~layout_of =
+let create ?first_id ~layout_of () =
   let frames = Stack.create () in
   Stack.push frames (Frame.create ~first_id:Int.min_value);
-  { layout_of; ids = Mode.Id_source.create (); frames }
+  { layout_of; ids = Mode.Id_source.create ?first:first_id (); frames }
 ;;
 
 let layout_of t ty = t.layout_of ty
@@ -197,3 +197,5 @@ let decide ?(except = fun _ -> false) (frame : Frame.t) ~rank ~finality =
      |> List.rev;
   errors
 ;;
+
+let peek_id t = Mode.Id_source.peek t.ids

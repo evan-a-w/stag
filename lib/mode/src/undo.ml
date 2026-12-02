@@ -90,6 +90,30 @@ let permanent f =
       log := saved_log)
 ;;
 
+let isolated f =
+  let saved_log = !log in
+  let saved_depth = !depth in
+  let saved_suspended = !suspended in
+  let saved_queue = Queue.copy settled_queue in
+  Queue.clear settled_queue;
+  depth := 0;
+  suspended := 0;
+  log := [];
+  let restores = ref [] in
+  Exn.protect
+    ~f:(fun () ->
+      List.iter !scoped ~f:(fun set_aside ->
+        restores := set_aside () :: !restores);
+      f ())
+    ~finally:(fun () ->
+      List.iter !restores ~f:(fun restore -> restore ());
+      Queue.clear settled_queue;
+      Queue.blit_transfer ~src:saved_queue ~dst:settled_queue ();
+      suspended := saved_suspended;
+      depth := saved_depth;
+      log := saved_log)
+;;
+
 let cacheable () = !suspended = 0
 let when_settled f = if settled () then f () else Queue.enqueue settled_queue f
 

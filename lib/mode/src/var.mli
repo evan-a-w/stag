@@ -12,6 +12,11 @@ val create : Id_source.t -> rank:int -> t
 (** Fixed to the constant. Fails if it is [const] but not [static]. *)
 val of_const : Id_source.t -> rank:int -> Const.t -> (t, Mode_error.t) Result.t
 
+(** A variable of [t]'s bounds, with their reasons, that nothing constraining
+    [t] reaches and that constrains nothing [t] reaches, eg. to use a finished
+    toplevel of another check without changing it. See [Graph.snapshot]. *)
+val snapshot : Id_source.t -> t -> t
+
 val id : t -> int
 val lower : t -> Const.t
 val upper : t -> Const.t

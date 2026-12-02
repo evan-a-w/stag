@@ -582,6 +582,10 @@ module Binding = struct
 
   let of_mode = Binding.of_mode
 
+  let snapshot ids (t : t) =
+    Binding.of_mode (Mode.Var.snapshot ids (t :> Mode.Var.t))
+  ;;
+
   let value ctx mode (annot : Syntax.Mode_expr.t option) ~var =
     match annot with
     | None -> Binding.of_mode mode

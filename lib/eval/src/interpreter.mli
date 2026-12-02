@@ -13,6 +13,13 @@ module Value : sig
 end
 
 val create : (module Interpreter_intf.S) -> stamps:Stamp_counter.t -> t
+
+(** Makes interpreters of the same kind as [t], with state of their own. *)
+val creator : t -> stamps:Stamp_counter.t -> t
+
+(** Of the interpreter module [t] is of. *)
+val kind : t -> Type_equal.Id.Uid.t
+
 val set_output : t -> (string -> unit) -> unit
 val set_argv : t -> string list -> unit
 val with_output : t -> (string -> unit) -> f:(unit -> 'a) @ local -> 'a
