@@ -9,7 +9,9 @@ val dir : string
 (** What a target checked against its libraries' interfaces sees: the sources of
     it and of the libraries it depends on but [hidden] (the implementations left
     out), their stanzas, [limits] and the checker itself. [None] with a
-    checkout's prelude, whose sources it doesn't cover. *)
+    checkout's prelude, whose sources it doesn't cover, or when one of them
+    allows C calls at compile time, which depend on the C libraries and whatever
+    they read. *)
 module Key : sig
   type t
 

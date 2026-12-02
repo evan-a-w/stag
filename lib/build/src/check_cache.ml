@@ -13,8 +13,17 @@ module Key = struct
   type t = string
 
   let create project (target : Project.Target.t) ~hidden ~(limits : Limits.t) =
+    (* A C call at compile time depends on the C libraries the checker resolves
+       it in, and on whatever it reads: no key covers them. *)
+    let calls_c =
+      List.exists
+        (Project.closure project target @ [ target ])
+        ~f:(fun (target : Project.Target.t) ->
+          target.stanza.compile_time_c_calls)
+    in
     match Program.prelude_choice project target with
     | Checkout _ -> None
+    | Embedded when calls_c -> None
     | Embedded ->
       let root = Project.root project in
       let targets =

@@ -113,3 +113,23 @@ What it records is in _stag/checked, which promote leaves alone:
   $ ls _stag/checked
   main
   $ stag-build promote
+
+A target whose closure allows C calls at compile time isn't cached: what they
+return depends on the C libraries and whatever they read.
+
+  $ cat > bin/main.stag <<'X'
+  > let main = print_int (Math.Ops.to_int (Math.Ops.make 3))
+  > X
+  $ stag-build build -explain
+  math: checked
+  main: up to date
+  $ stag-build build -explain
+  math: checked
+  main: up to date
+  $ echo '(library (name math) (compile_time_c_calls))' > math/stag
+  $ stag-build build -explain
+  math: checked
+  main: checked without math/ops.stag
+  $ stag-build build -explain
+  math: checked
+  main: checked without math/ops.stag
