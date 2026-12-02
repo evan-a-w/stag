@@ -183,7 +183,8 @@ let tests ?files driver =
 ;;
 
 let run ?(limits = Limits.unlimited) ?files driver =
-  tests ?files driver |> List.map ~f:(run_test ~limits driver)
+  Timings.record Tests
+  @@ fun () -> tests ?files driver |> List.map ~f:(run_test ~limits driver)
 ;;
 
 (* The indentation of what starts at [offset]: that of its line, deeper if

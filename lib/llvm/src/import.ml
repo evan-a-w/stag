@@ -4,3 +4,4 @@ module Core_ir = Stag_core_ir
 module C_signature = Stag_ir.C_signature
 module C_int = Stag_ir.C_int
 module Header = Stag_runtime.Header
+module Timings = Stag_common.Timings

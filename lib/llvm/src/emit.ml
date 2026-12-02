@@ -1898,4 +1898,7 @@ end
 
 module Text_emitter = Make (Text_builder)
 
-let emit_text = Text_emitter.emit
+let emit_text ?freestanding ?linking program =
+  Timings.record Llvm (fun () ->
+    Text_emitter.emit ?freestanding ?linking program)
+;;

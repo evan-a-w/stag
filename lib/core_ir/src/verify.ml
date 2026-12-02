@@ -1218,3 +1218,11 @@ let check_freestanding (program : Program.t) : unit Or_error.t =
       | Jump _ | Branch _ | Switch _ | Return _ | Tail_call _ | Unreachable ->
         Ok ()))
 ;;
+
+let check_program program =
+  Timings.record Core_ir (fun () -> check_program program)
+;;
+
+let check_freestanding program =
+  Timings.record Core_ir (fun () -> check_freestanding program)
+;;

@@ -51,6 +51,8 @@ let with_temp_dir ~f =
 ;;
 
 let run_clang ~dir ~args =
+  Timings.record Clang
+  @@ fun () ->
   let prog = "clang" in
   let stdout_path = Filename.concat dir "clang.stdout" in
   let stderr_path = Filename.concat dir "clang.stderr" in

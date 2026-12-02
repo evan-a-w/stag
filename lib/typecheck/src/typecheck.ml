@@ -3731,7 +3731,7 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
       ~report:(Program_env.report program)
       ()
   in
-  Module_scope.add prelude toplevels;
+  Timings.record Module_scope (fun () -> Module_scope.add prelude toplevels);
   prelude
 ;;
 
@@ -3957,6 +3957,8 @@ let check_module t (program_env : Program_env.t) module_
 ;;
 
 let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
+  Timings.record Typecheck
+  @@ fun () ->
   let program_env =
     program_env
       fresh
@@ -3968,7 +3970,7 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
       interpreter
   in
   let (_ : Module_scope.t), root = prelude_and_root t program_env in
-  Module_scope.add root program;
+  Timings.record Module_scope (fun () -> Module_scope.add root program);
   Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
   check_module fresh program_env root
 ;;
@@ -3985,6 +3987,8 @@ let check_prelude
   ; warnings
   }
   =
+  Timings.record Typecheck
+  @@ fun () ->
   let program_env =
     program_env
       fresh

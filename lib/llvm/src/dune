@@ -4,6 +4,7 @@
   stag_core_ir
   stag_ir
   stag_runtime
+  stag_common
   core
   core_unix
   core_unix.sys_unix

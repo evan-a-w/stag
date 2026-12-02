@@ -263,9 +263,10 @@ let to_string_hum
   ?(crosses_access = fun _ -> false)
   t
   =
-  List.concat_map
-    t
-    ~f:(lines ~of_prelude ~modes ~crosses_access [ Scope.create [] t ])
-  |> List.map ~f:(fun line -> line ^ "\n")
-  |> String.concat
+  Timings.record Signature (fun () ->
+    List.concat_map
+      t
+      ~f:(lines ~of_prelude ~modes ~crosses_access [ Scope.create [] t ])
+    |> List.map ~f:(fun line -> line ^ "\n")
+    |> String.concat)
 ;;
