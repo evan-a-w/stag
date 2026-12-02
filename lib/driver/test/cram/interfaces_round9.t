@@ -53,16 +53,16 @@ back as itself:
   $ stag check poly.stag rtp.stag | sed -n '/^module Rtp/,$p'
   module Rtp : sig
     module Q : sig
-      val e : ptr[int] @ external -> int -> int
-      val r : ptr[int] @ read_only -> int -> int
-      val l : ptr[int] @ local external -> int -> int
-      val three : ptr[int] @ external -> ptr[int] @ local -> int -> int
+      val e : ptr[int] @ local external read_only -> int -> int
+      val r : ptr[int] @ local external read_only -> int -> int
+      val l : ptr[int] @ local external read_only -> int -> int
+      val three : ptr[int] @ local external read_only -> ptr[int] @ local external read_only -> int -> int
     end
     module R : sig
-      val e : ptr[int] @ external -> int -> int
-      val r : ptr[int] @ read_only -> int -> int
-      val l : ptr[int] @ local external -> int -> int
-      val three : ptr[int] @ external -> ptr[int] @ local -> int -> int
+      val e : ptr[int] @ local external read_only -> int -> int
+      val r : ptr[int] @ local external read_only -> int -> int
+      val l : ptr[int] @ local external read_only -> int -> int
+      val three : ptr[int] @ local external read_only -> ptr[int] @ local external read_only -> int -> int
     end
   end
 
@@ -89,7 +89,7 @@ by `portable` reads back as such.
   $ stag check bounded.stag
   module Bounded : sig
     val f : string @ portable -> string @ portable
-    val g : string @ portable -> string -> string @ portable
+    val g : string @ portable -> string @ local external read_only -> string @ portable
     val l : string @ portable -> string
   end
   $ { echo "module Q : sig"; stag check bounded.stag | sed '1d;$d'; echo "end = Bounded"; } > rtb.stag
@@ -97,7 +97,7 @@ by `portable` reads back as such.
   module Rtb : sig
     module Q : sig
       val f : string @ portable -> string @ portable
-      val g : string @ portable -> string -> string @ portable
+      val g : string @ portable -> string @ local external read_only -> string @ portable
       val l : string @ portable -> string
     end
   end
@@ -113,8 +113,65 @@ the arguments' join prints bare:
   $ stag check crossing.stag
   module Crossing : sig
     val a : ptr[int] @ read_only -> int -> int
-    val e : ptr[int] @ external -> int -> int
+    val e : ptr[int] @ local external read_only -> int -> int
   end
   $ stag print-interface crossing.stag
   val a : ptr[int] @ read_only -> int -> int @@ const
   val e : ptr[int] @ 'm0 -> (int -> int) @ 'm1 @@ const with external <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+
+`check` prints one instance of each mode-polymorphic type; `print-interface`
+prints the exact polymorphic form. The instance is the most general one for
+callers: an argument's mode variable is printed as high as it may be (taking
+`local`, `read_only`, ... values) unless that would make a final result less
+general, so sealing a module with its printed signature keeps its callers
+checking:
+
+  $ cat > general.stag <<'X'
+  > let a1 (x : ptr[int] @ 'm with 'm <= read_only) = x.*
+  > let c3 (x : ptr[int] @ 'm) (y : int) = Int.add x.* y
+  > let s1 (x : string @ 'm with 'm <= portable) = x
+  > let id (x : string) = x
+  > X
+  $ stag check general.stag
+  module General : sig
+    val a1 : ptr[int] @ local external read_only -> int
+    val c3 : ptr[int] @ local external read_only -> int -> int
+    val s1 : string @ portable -> string
+    val id : string -> string
+  end
+  $ stag print-interface general.stag
+  val a1 : ptr[int] @ _ -> int @@ const
+  val c3 : ptr[int] @ 'm0 -> (int -> int) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+  val s1 : string @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= portable
+  val id : string @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  $ cat > callers.stag <<'X'
+  > let t2 (p : ptr[int] @ read_only) = Q.a1 p
+  > let t3 (p : ptr[int] @ local) = Q.c3 p 1
+  > X
+  $ { echo "module Q = General"; cat callers.stag; } > unsealed.stag
+  $ stag check general.stag unsealed.stag | sed -n '/^module Unsealed/,$p'
+  module Unsealed : sig
+    module Q = General
+    val t2 : ptr[int] @ local external read_only -> int
+    val t3 : ptr[int] @ local external read_only -> int
+  end
+  $ { echo "module Q : sig"; stag check general.stag | sed '1d;$d'; echo "end = General"
+  >   echo "module R : sig"; stag check general.stag | sed '1d;$d'; echo "end = Q"
+  >   cat callers.stag; } > sealed.stag
+  $ stag check general.stag sealed.stag | sed -n '/^module Sealed/,$p'
+  module Sealed : sig
+    module Q : sig
+      val a1 : ptr[int] @ local external read_only -> int
+      val c3 : ptr[int] @ local external read_only -> int -> int
+      val s1 : string @ portable -> string
+      val id : string -> string
+    end
+    module R : sig
+      val a1 : ptr[int] @ local external read_only -> int
+      val c3 : ptr[int] @ local external read_only -> int -> int
+      val s1 : string @ portable -> string
+      val id : string -> string
+    end
+    val t2 : ptr[int] @ local external read_only -> int
+    val t3 : ptr[int] @ local external read_only -> int
+  end

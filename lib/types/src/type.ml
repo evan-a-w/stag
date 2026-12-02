@@ -1265,6 +1265,10 @@ module Printer = struct
            printed as their expansion. *)
     ; crosses_access : ty -> bool
     ; curried_moded : bool
+    ; general_instance : bool
+    ; instance : Mode.Const.t Int.Table.t
+    (* With [general_instance], what the variables of the types printed are
+       shown as, by id. *)
     }
 
   let create
@@ -1277,6 +1281,7 @@ module Printer = struct
     ?(name_modes = false)
     ?(crosses_access = fun _ -> false)
     ?(curried_moded = false)
+    ?(general_instance = false)
     ()
     =
     { type_name
@@ -1303,6 +1308,8 @@ module Printer = struct
     ; declaration
     ; crosses_access
     ; curried_moded
+    ; general_instance
+    ; instance = Int.Table.create ()
     }
   ;;
 
@@ -1552,6 +1559,168 @@ module Printer = struct
     }
   ;;
 
+  module Occurrence = struct
+    type t =
+      { var : Mode.Var.t
+      ; mutable negative : bool
+      ; mutable positive : bool
+      ; mutable kept : bool
+          (* Whether raising it makes the type less general: in a final result,
+             or both an argument and a result. *)
+      ; mutable uncrossed : bool
+      (* Whether the type of a side it is doesn't cross every axis: if it does,
+         raising it gains nothing. *)
+      }
+  end
+
+  (* The modes of [ty]'s arrows' sides by variable, in order of appearance:
+     whether each is an argument's ([negative]) or a result's. A type
+     constructor's arguments, and the curries, count as both. *)
+  let occurrences ty ~crosses =
+    let found = Int.Table.create () in
+    let order = Queue.create () in
+    let seen = Int.Hash_set.create () in
+    let add ?(uncrossed = false) var ~negative ~positive ~kept =
+      let occurrence =
+        Hashtbl.find_or_add found (Mode.Var.id var) ~default:(fun () ->
+          let occurrence =
+            { Occurrence.var
+            ; negative = false
+            ; positive = false
+            ; kept = false
+            ; uncrossed = false
+            }
+          in
+          Queue.enqueue order occurrence;
+          occurrence)
+      in
+      if negative then occurrence.negative <- true;
+      if positive then occurrence.positive <- true;
+      if kept then occurrence.kept <- true;
+      if uncrossed then occurrence.uncrossed <- true
+    in
+    let both var = add var ~negative:true ~positive:true ~kept:true in
+    let side (side : Arrow_modes.Side.t) ~ty ~negative ~kept =
+      match side with
+      | Var var ->
+        add
+          var
+          ~negative
+          ~positive:(not negative)
+          ~kept
+          ~uncrossed:(not (crosses ty))
+      | Var_at { var; _ } -> both var
+      | Fixed _ -> ()
+    in
+    let rec ty_at ty ~negative =
+      match canonical_ty ty with
+      | TArrow (arg, res, modes) ->
+        side modes.arg ~ty:arg ~negative:(not negative) ~kept:negative;
+        let final =
+          match canonical_ty res with
+          | TArrow _ -> false
+          | _ -> true
+        in
+        side modes.res ~ty:res ~negative ~kept:(negative || final);
+        Option.iter (Arrow_modes.Side.var modes.curry) ~f:both;
+        ty_at arg ~negative:(not negative);
+        ty_at res ~negative
+      | TTuple tys -> List.iter tys ~f:(ty_at ~negative)
+      | TCon (_, args) ->
+        List.iter args ~f:(function
+          | ATy ty -> invariant ty
+          | ARow row -> invariant_row row
+          | AMode (Var var) -> both var
+          | AMode (Fixed _) -> ())
+      | TCode { inner; context } ->
+        invariant inner;
+        invariant_row context
+      | TRecord { id; row } | TVariant { id; row } ->
+        if Hash_set.strict_add seen id |> Hash_set.Ok_or_duplicate.is_ok
+        then invariant_row row
+      | TVar _ -> ()
+    and invariant ty =
+      ty_at ty ~negative:true;
+      ty_at ty ~negative:false
+    and invariant_row row =
+      match canonical_row row with
+      | RExtend (_, _, _, entry, rest) ->
+        invariant entry;
+        invariant_row rest
+      | REmpty | RVar _ -> ()
+    in
+    ty_at ty ~negative:false;
+    Queue.to_list order
+  ;;
+
+  (* For [general_instance]: the instance of [ty]'s mode variables that reads
+     back the most general without losing generality elsewhere. An argument's
+     variable is raised as far as it may be without raising one kept (a final
+     result's, or one also an argument's and a result's), so the instance takes
+     the most arguments; the others are as [shown], or as high as the raises
+     make them. *)
+  let choose_instance t ty =
+    let occurrences =
+      List.filter (occurrences ty ~crosses:t.crosses) ~f:(fun { var; _ } ->
+        not (Hashtbl.mem t.instance (Mode.Var.id var)))
+    in
+    let nodes (var : Mode.Var.t) =
+      List.map Mode.Axis.Any.all ~f:(fun axis -> Mode_node.of_var var axis)
+    in
+    let closure =
+      Mode_closure.create
+        (List.concat_map occurrences ~f:(fun { var; _ } ->
+           List.map Mode.Axis.Any.all ~f:(fun (T axis) ->
+             Mode.Var.node var axis)))
+        ~floors:[]
+    in
+    let kept =
+      List.concat_map occurrences ~f:(fun occurrence ->
+        if occurrence.kept then nodes occurrence.var else [])
+    in
+    let raises seeds =
+      Option.bind (Mode_closure.raise_many closure seeds) ~f:(fun level ->
+        Option.some_if
+          (List.for_all kept ~f:(fun node ->
+             level node <= Mode_closure.lower closure node))
+          level)
+    in
+    let seeds =
+      List.fold occurrences ~init:[] ~f:(fun seeds occurrence ->
+        if occurrence.positive || occurrence.kept || not occurrence.uncrossed
+        then seeds
+        else
+          List.fold (nodes occurrence.var) ~init:seeds ~f:(fun seeds node ->
+            List.rev (Mode_closure.domain closure node)
+            |> List.find_map ~f:(fun point ->
+              let seeds = (node, point) :: seeds in
+              Option.map (raises seeds) ~f:(fun _ -> seeds))
+            |> Option.value ~default:seeds))
+    in
+    let level =
+      match Mode_closure.raise_many closure seeds with
+      | Some level -> level
+      | None -> Mode_closure.lower closure
+    in
+    List.iter occurrences ~f:(fun { var; _ } ->
+      let shown = shown var in
+      let at (type a) (axis : a Mode.Axis.t) of_index_exn : a =
+        let module C = (val Mode.Axis.chain axis) in
+        C.join
+          (Mode.Const.get shown axis)
+          (of_index_exn (level (Mode_node.of_var var (T axis))))
+      in
+      Hashtbl.set
+        t.instance
+        ~key:(Mode.Var.id var)
+        ~data:
+          { locality = at Locality Mode.Locality.of_index_exn
+          ; stage = at Stage Mode.Stage.of_index_exn
+          ; provenance = at Provenance Mode.Provenance.of_index_exn
+          ; access = at Access Mode.Access.of_index_exn
+          })
+  ;;
+
   (* A side's variable printed as the constant it is fixed to, as [Fixed]. *)
   let effective t (side : Arrow_modes.Side.t) : Arrow_modes.Side.t =
     match Arrow_modes.Side.var side, t.modes, t.counting with
@@ -1575,7 +1744,11 @@ module Printer = struct
            })
     | Some var, None, _ when not t.declaration ->
       (match side with
-       | Var _ -> Fixed (shown var)
+       | Var _ ->
+         Fixed
+           (match Hashtbl.find t.instance (Mode.Var.id var) with
+            | Some instance -> instance
+            | None -> shown var)
        | Fixed _ | Var_at _ -> side)
     | (Some _ | None), _, _ -> side
   ;;
@@ -2114,6 +2287,8 @@ module Printer = struct
   ;;
 
   let ty ?(atomic = false) t ty =
+    if t.general_instance && Option.is_none t.modes && not t.declaration
+    then choose_instance t ty;
     eliding t ~render:(fun t ->
       Hashtbl.clear t.introduced;
       ty_to_string t ~prec:(if atomic then 2 else 0) ty)

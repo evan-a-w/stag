@@ -95,13 +95,16 @@ type t = Item.t list [@@deriving sexp_of]
 
     With [~of_prelude], [t] is the prelude's, so its names are named as the
     program's are, relative to its root. With [~modes] and [~crosses_access], as
-    [Type.Printer.create].
+    [Type.Printer.create]. Without [~modes], each value's type is one instance
+    of its scheme; given [crosses], which types cross every mode axis, the
+    instance printed is the [general_instance] of [Type.Printer.create].
 
     A type written as an alias [t] declares is printed as it, rather than
     expanded. *)
 val to_string_hum
   :  ?of_prelude:bool
   -> ?modes:bool
+  -> ?crosses:(Type.ty -> bool)
   -> ?crosses_access:(Type.ty -> bool)
   -> t
   -> string

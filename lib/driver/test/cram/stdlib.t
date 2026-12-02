@@ -10,7 +10,7 @@ checkout is made outside it.
   module Core : sig
     module Option : sig
       val some : 'a -> option['a]
-      val is_some : option['a] -> bool
+      val is_some : option['a] @ local external read_only -> bool
   $ stag check stdlib/prelude/prelude.stag | head -4
   type box['a]
   type offset['a, 'b, 'm0 : mode]
@@ -24,7 +24,7 @@ twice is checked once.
 
   $ stag check stdlib/core/sexp.stag ./stdlib/core/sexp.stag stdlib/core/../core/sexp.stag | grep -E 'of_string_many :|^module' 
   module Core : sig
-      val of_string_many : string -> result[list[t], Parse_error.t]
+      val of_string_many : string @ external read_only -> result[list[t], Parse_error.t]
 
 Programs in a checkout see the prelude of its sources, not the embedded one,
 and may be checked along with them.
