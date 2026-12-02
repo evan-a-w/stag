@@ -29,9 +29,6 @@ val set_import : t -> (string -> bool) -> unit
 (** Runs [f] while checking what [attribution] names. *)
 val within : t -> Attribution.t -> f:(unit -> 'a) -> 'a
 
-(** The innermost [within]. *)
-val attribution : t -> Attribution.t option
-
 (** An error as reported, which a check importing it reports alike. *)
 module Report : sig
   type t =
@@ -45,19 +42,34 @@ end
 (** Records that the innermost [within], or, if none, the unit, uses [used]. *)
 val record_use : t -> Attribution.t -> unit
 
-module Uses : sig
+(** Records that the error reported [seq]th was reported within the innermost
+    [within], or, if none, by the unit. *)
+val record_error : t -> seq:int -> unit
+
+module Item : sig
   type t =
-    { by : (Attribution.t * Attribution.t list) list
-    ; unattributed : Attribution.t list (** Outside any [within]. *)
-    }
+    | Report of Report.t
+    | Use of Attribution.t (** The first. *)
 end
 
-(** What [record_use] recorded. *)
-val uses : t -> Uses.t
+(** What was reported and used while checking each attribution, in order, so a
+    check importing it reports its errors in the order checking it would. *)
+module Uses : sig
+  type t =
+    { by : (Attribution.t * Item.t list) list
+    ; unattributed : Item.t list (** Outside any [within]. *)
+    }
 
-(** Adds a unit's toplevels, its uses, and its errors, those attributed kept for
-    [report_used]. Returns the others, and the unattributed uses, which a check
-    adding the unit [report_used]s. *)
+  val reports : t -> Report.t list
+end
+
+(** What [record_use] and [record_error] recorded, the errors by [report], those
+    it gives [None] dropped. *)
+val uses : t -> report:(int -> Report.t option) -> Uses.t
+
+(** Adds a unit's toplevels and its uses, those attributed kept for
+    [report_used]. Returns the unattributed ones, which a check adding the unit
+    [report_items]. *)
 val add
   :  t
   -> name:string
@@ -66,18 +78,25 @@ val add
   -> toplevels:Typed.Ident.t list
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> uses:Uses.t
-  -> errors:(Report.t * Attribution.t option) list
-  -> Report.t list * Attribution.t list
+  -> Item.t list
 
 (** Whether any error added is attributed, so that [report_used] may report
     something. *)
 val has_attributed_errors : t -> bool
 
 (** [report]s the errors of checking [attribution], and of what it used, not yet
-    reported. *)
+    reported, in the order checking it reported them. *)
 val report_used
   :  t
   -> Attribution.t
+  -> report:(Report.t -> unit)
+  -> add_scc:(Typed.Scc.t * Typed.Allocation.t list -> unit)
+  -> unit
+
+(** [report]s the [Report]s of [items], and [report_used]s their [Use]s. *)
+val report_items
+  :  t
+  -> Item.t list
   -> report:(Report.t -> unit)
   -> add_scc:(Typed.Scc.t * Typed.Allocation.t list -> unit)
   -> unit

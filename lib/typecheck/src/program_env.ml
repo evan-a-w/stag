@@ -9,8 +9,6 @@ module Report = struct
     (** Only the first error reported with this key is shown. *)
     ; fallback : bool (** Shown only if no other error of [component] is. *)
     ; seq : int (** [reported] once it was. *)
-    ; attribution : Imports.Attribution.t option
-    (** The innermost toplevel being checked when it was. *)
     }
 end
 
@@ -50,14 +48,8 @@ let allocation_id t =
 let report ?component ?once ?(fallback = false) t error =
   t.reported <- t.reported + 1;
   t.reports
-  <- { Report.error
-     ; component
-     ; once
-     ; fallback
-     ; seq = t.reported
-     ; attribution = Imports.attribution t.imports
-     }
-     :: t.reports
+  <- { Report.error; component; once; fallback; seq = t.reported } :: t.reports;
+  Imports.record_error t.imports ~seq:t.reported
 ;;
 
 let retract t ~since ~f =
@@ -102,7 +94,6 @@ let warn t (reporter : Reporter.t) ?once warning =
      ; once
      ; fallback = false
      ; seq = 0
-     ; attribution = None
      }
      :: t.warnings
 ;;
@@ -137,16 +128,21 @@ let errors_of reports =
 
 let errors t = errors_of t.reports
 
-let attributed_reports t =
-  List.rev t.reports
-  |> List.filter ~f:(fun { Report.error; component; _ } ->
-    (not (Typecheck_error.is_already_reported error))
-    && not (Option.exists component ~f:Component.is_abandoned))
-  |> List.map
-       ~f:
-         (fun
-           { Report.error; component; once; fallback; attribution; seq = _ } ->
-         { Imports.Report.error; component; once; fallback }, attribution)
+let imported_uses t ~drop =
+  let reports = Int.Table.create () in
+  List.iter
+    t.reports
+    ~f:(fun { Report.error; component; once; fallback; seq } ->
+      if not
+           (Typecheck_error.is_already_reported error
+            || Option.exists component ~f:Component.is_abandoned
+            || drop error)
+      then
+        Hashtbl.set
+          reports
+          ~key:seq
+          ~data:{ Imports.Report.error; component; once; fallback });
+  Imports.uses t.imports ~report:(Hashtbl.find reports)
 ;;
 
 let merge_infos infos added =
@@ -339,7 +335,6 @@ let add_unit
   ~ident_info
   ~sccs
   ~mutable_idents
-  ~errors
   ~uses
   =
   Type_env.add_slice t.type_env types;
@@ -351,7 +346,7 @@ let add_unit
   Map.iteri ident_info ~f:(fun ~key:ident ~data:info ->
     Interpreter.add_ident_info t.interpreter ~ident ~info);
   t.ident_info <- merge_infos t.ident_info ident_info;
-  let unattributed, unattributed_uses =
+  let unattributed =
     Imports.add
       t.imports
       ~name
@@ -362,11 +357,13 @@ let add_unit
            toplevel.ident))
       ~sccs
       ~uses
-      ~errors
   in
   let report_unit () =
-    List.iter unattributed ~f:(report_imported t);
-    List.iter unattributed_uses ~f:(report_used t)
+    Imports.report_items
+      t.imports
+      unattributed
+      ~report:(report_imported t)
+      ~add_scc:(add_scc t)
   in
   Queue.enqueue t.added (ident_info, report_unit);
   List.iter sccs ~f:(fun (scc, allocations) ->

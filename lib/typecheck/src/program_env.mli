@@ -150,16 +150,13 @@ val add_unit
   -> ident_info:Typed.Ident_info.t Typed.Ident.Map.t
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list
-  -> errors:(Imports.Report.t * Imports.Attribution.t option) list
   -> uses:Imports.Uses.t
   -> unit
 
 (** As [Imports.entry]. *)
 val imported_entry : t -> Toplevel_binding.t -> Env.Entry.t -> Env.Entry.t
 
-(** The errors reported, in order, each with what was being checked when it was
-    reported, but before [errors] picks those shown: a check importing them
-    picks those it shows of them with its own. *)
-val attributed_reports
-  :  t
-  -> (Imports.Report.t * Imports.Attribution.t option) list
+(** [Imports.uses], with the errors reported but those [drop]s, before [errors]
+    picks those shown: a check importing them picks those it shows of them with
+    its own. *)
+val imported_uses : t -> drop:(Typecheck_error.t -> bool) -> Imports.Uses.t

@@ -26,11 +26,41 @@ module Report = struct
     }
 end
 
+module Item = struct
+  type t =
+    | Report of Report.t
+    | Use of Attribution.t
+end
+
 module Uses = struct
   type t =
-    { by : (Attribution.t * Attribution.t list) list
-    ; unattributed : Attribution.t list
+    { by : (Attribution.t * Item.t list) list
+    ; unattributed : Item.t list
     }
+
+  let reports t =
+    List.concat_map (t.unattributed :: List.map t.by ~f:snd) ~f:(fun items ->
+      List.filter_map items ~f:(function
+        | Item.Report report -> Some report
+        | Use _ -> None))
+  ;;
+end
+
+(* What was reported or first used while checking one attribution, latest first:
+   an error by its [seq]. *)
+module Recorded = struct
+  module Event = struct
+    type t =
+      | Error of int
+      | Use of Attribution.t
+  end
+
+  type t =
+    { used : Attribution.Hash_set.t
+    ; mutable events : Event.t list
+    }
+
+  let create () = { used = Attribution.Hash_set.create (); events = [] }
 end
 
 type t =
@@ -39,10 +69,9 @@ type t =
   ; entries : Env.Entry.t Typed.Ident.Table.t
   ; mutable import : string -> bool
   ; mutable within : Attribution.t list
-  ; uses_of : Attribution.Hash_set.t Attribution.Table.t
-  ; unattributed_uses : Attribution.Hash_set.t
-  ; errors : Report.t list Attribution.Table.t
-  ; used : Attribution.t list Attribution.Table.t
+  ; recorded : Recorded.t Attribution.Table.t
+  ; unattributed : Recorded.t
+  ; items : Item.t list Attribution.Table.t
   ; mutable attributed_errors : bool
   ; mutable reported : Attribution.Set.t
   ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Typed.Ident.Table.t
@@ -55,10 +84,9 @@ let create () =
   ; entries = Typed.Ident.Table.create ()
   ; import = (fun _ -> false)
   ; within = []
-  ; uses_of = Attribution.Table.create ()
-  ; unattributed_uses = Attribution.Hash_set.create ()
-  ; errors = Attribution.Table.create ()
-  ; used = Attribution.Table.create ()
+  ; recorded = Attribution.Table.create ()
+  ; unattributed = Recorded.create ()
+  ; items = Attribution.Table.create ()
   ; attributed_errors = false
   ; reported = Attribution.Set.empty
   ; sccs = Typed.Ident.Table.create ()
@@ -75,26 +103,39 @@ let within t attribution ~f =
   Exn.protect ~f ~finally:(fun () -> t.within <- List.tl_exn t.within)
 ;;
 
-let attribution t = List.hd t.within
-
-let record_use t used =
+let recorded t =
   match t.within with
-  | user :: _ ->
-    Hash_set.add
-      (Hashtbl.find_or_add t.uses_of user ~default:Attribution.Hash_set.create)
-      used
-  | [] -> Hash_set.add t.unattributed_uses used
+  | user :: _ -> Hashtbl.find_or_add t.recorded user ~default:Recorded.create
+  | [] -> t.unattributed
 ;;
 
-let uses t =
+let record_use t used =
+  let recorded = recorded t in
+  if Hash_set.strict_add recorded.used used |> Hash_set.Ok_or_duplicate.is_ok
+  then recorded.events <- Use used :: recorded.events
+;;
+
+let record_error t ~seq =
+  let recorded = recorded t in
+  recorded.events <- Error seq :: recorded.events
+;;
+
+let uses t ~report =
+  let items (recorded : Recorded.t) =
+    List.rev recorded.events
+    |> List.filter_map ~f:(function
+      | Recorded.Event.Use used -> Some (Item.Use used)
+      | Error seq ->
+        Option.map (report seq) ~f:(fun report -> Item.Report report))
+  in
   { Uses.by =
-      Hashtbl.to_alist t.uses_of
-      |> List.map ~f:(fun (user, used) -> user, Hash_set.to_list used)
-  ; unattributed = Hash_set.to_list t.unattributed_uses
+      Hashtbl.to_alist t.recorded
+      |> List.map ~f:(fun (user, recorded) -> user, items recorded)
+  ; unattributed = items t.unattributed
   }
 ;;
 
-let add t ~name ~members ~shared ~toplevels ~sccs ~(uses : Uses.t) ~errors =
+let add t ~name ~members ~shared ~toplevels ~sccs ~(uses : Uses.t) =
   List.iter sccs ~f:(fun (((scc : Typed.Scc.t), _) as entry) ->
     List.iter scc.members ~f:(fun member ->
       Hashtbl.set t.sccs ~key:member.ident ~data:entry));
@@ -102,23 +143,23 @@ let add t ~name ~members ~shared ~toplevels ~sccs ~(uses : Uses.t) ~errors =
   List.iter members ~f:(Hash_set.add t.units);
   List.iter toplevels ~f:(fun ident ->
     Hashtbl.set t.toplevels ~key:ident ~data:shared);
-  List.iter uses.by ~f:(fun (user, used) ->
-    Hashtbl.set t.used ~key:user ~data:used);
-  let unattributed =
-    List.filter_map errors ~f:(fun (error, attribution) ->
-      match attribution with
-      | None -> Some error
-      | Some attribution ->
-        t.attributed_errors <- true;
-        Hashtbl.add_multi t.errors ~key:attribution ~data:error;
-        None)
-  in
-  unattributed, uses.unattributed
+  List.iter uses.by ~f:(fun (user, items) ->
+    if List.exists items ~f:(function
+         | Item.Report _ -> true
+         | Use _ -> false)
+    then t.attributed_errors <- true;
+    Hashtbl.set t.items ~key:user ~data:items);
+  uses.unattributed
 ;;
 
 let has_attributed_errors t = t.attributed_errors
 
-let rec report_used t attribution ~report ~add_scc =
+let rec report_items t items ~report ~add_scc =
+  List.iter items ~f:(function
+    | Item.Report error -> report error
+    | Use used -> report_used t used ~report ~add_scc)
+
+and report_used t attribution ~report ~add_scc =
   (match attribution with
    | Attribution.Toplevel ident ->
      Option.iter
@@ -133,10 +174,11 @@ let rec report_used t attribution ~report ~add_scc =
   if not (Set.mem t.reported attribution)
   then (
     t.reported <- Set.add t.reported attribution;
-    List.iter (List.rev (Hashtbl.find_multi t.errors attribution)) ~f:report;
-    List.iter
-      (Hashtbl.find t.used attribution |> Option.value ~default:[])
-      ~f:(report_used t ~report ~add_scc))
+    report_items
+      t
+      (Hashtbl.find t.items attribution |> Option.value ~default:[])
+      ~report
+      ~add_scc)
 ;;
 
 (* A shared unit has no [let mut] toplevels, nor ones whose types are not

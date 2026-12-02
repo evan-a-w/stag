@@ -67,6 +67,11 @@ exception E2 of Core.Exn_a.bad
 let ctok = .~(let z = Core.Exn_a.ok in .< 1 >.)
 |}
     )
+  ; ( "dup3"
+    , {|
+let c = let z = Core.Dup.a in let n @ portable = 3 in Core.Dup.need n
+|}
+    )
   ; ( "spliced"
     , {|
 let three = .~(.< Int.add 1 2 >.)
@@ -279,6 +284,13 @@ let%expect_test "failed declarations used only through another unit's \
     val x : int
     Unbound type nonexistent
     |}]
+;;
+
+let%expect_test "errors of what a toplevel uses, in the order checking it gives"
+  =
+  check {| let x = Core.Dup3.c |};
+  [%expect
+    {| This is portable, because it is annotated portable (at <core>/dup.stag:3:16-24), then n is used (at <core>/dup.stag:3:37-38), then it is passed to a function (at <core>/dup.stag:3:32-38), but must be at most const, because it is annotated const (at <core>/dup.stag:2:14-19) |}]
 ;;
 
 let raises f =
