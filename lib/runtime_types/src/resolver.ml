@@ -20,7 +20,8 @@ let rec add_items declarations ~prefix items =
     ~init:declarations
     ~f:(fun declarations (item : Signature.Item.t) ->
       match item with
-      | Value _ | Exception _ | Module_alias _ | Module_type _ -> declarations
+      | Value _ | Exception _ | Module_alias _ | Module_type _ | Functor _ ->
+        declarations
       | Type declaration ->
         add_decl
           declarations

@@ -513,7 +513,12 @@ let rec declarations
         ~values
         ~prefix
         (up_to_date_expansion ~up_to_date toplevel)
-    | Expect_test _ | Bench _ | Module_alias _ | Module_type _ -> ()
+    | Expect_test _
+    | Bench _
+    | Module_alias _
+    | Module_type _
+    | Functor _
+    | Module_apply _ -> ()
   in
   List.iter toplevels ~f:item
 ;;
@@ -562,7 +567,7 @@ let rec sig_vals t ~signature ~prefix (toplevels : Syntax.Toplevel.t list) =
       let prefix = prefix @ [ name.txt ] in
       (match mty.txt with
        | Sig items -> sig_items ~prefix items
-       | Path _ | With _ -> ());
+       | Path _ | With _ | Functor _ -> ());
       sig_vals t ~signature ~prefix toplevels
     | Module (name, toplevels) ->
       sig_vals t ~signature ~prefix:(prefix @ [ name.txt ]) toplevels
@@ -664,8 +669,14 @@ let create
         Hashtbl.set bench_params ~key:(Span.of_loc toplevel.loc) ~data:name;
         List.iter args ~f:(Syntax_at.expr syntax));
       Syntax_at.expr syntax body
-    | Module (_, toplevels) | Sealed_module (_, _, toplevels) ->
+    | Module (_, toplevels)
+    | Sealed_module (_, _, toplevels)
+    | Functor { body = toplevels; _ } ->
       List.iter toplevels ~f:syntax_of_toplevel
+    | Module_apply { args; _ } ->
+      List.iter args ~f:(function
+        | Arg_path _ -> ()
+        | Arg_struct toplevels -> List.iter toplevels.txt ~f:syntax_of_toplevel)
     | Attributed (toplevel, _) -> syntax_of_toplevel toplevel
     | Type _
     | Exception _

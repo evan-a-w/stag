@@ -144,6 +144,11 @@ module Kind : sig
         { name : string
         ; reason : string
         }
+    | Functor_argument_mismatch of
+        { functor_ : string
+        ; param : string
+        ; reason : string
+        }
     | Module_type_cycle of string
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)

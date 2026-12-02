@@ -77,6 +77,9 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
       match mty.txt with
       | Path _ -> ()
       | Sig items -> List.iter items ~f:sig_item
+      | Functor ((_, param), result) ->
+        module_type param;
+        module_type result
       | With (mty, constraint_) ->
         module_type mty;
         (match constraint_ with
@@ -149,6 +152,20 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
       Option.iter mty ~f:module_type;
       decl_path ~add ~kind:Module ~loc:target.loc target.txt
     | Module_type (_, mty) -> module_type mty
+    | Functor { name = module_name; params; result; body } ->
+      name ~declaration:true Module module_name;
+      List.iter params ~f:(fun (param, mty) ->
+        name ~declaration:true Module param;
+        module_type mty);
+      Option.iter result ~f:module_type;
+      walk_toplevels ~quoted body
+    | Module_apply { name = module_name; mty; functor_; args } ->
+      name ~declaration:true Module module_name;
+      Option.iter mty ~f:module_type;
+      decl_path ~add ~kind:Module ~loc:functor_.loc functor_.txt;
+      List.iter args ~f:(function
+        | Arg_path path -> decl_path ~add ~kind:Module ~loc:path.loc path.txt
+        | Arg_struct toplevels -> walk_toplevels ~quoted toplevels.txt)
     | Attribute _ -> ()
   and expansion_toplevels = function
     | Some (expansion : Syntax.Toplevel.t list Located.t)

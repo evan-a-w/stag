@@ -113,6 +113,7 @@ and instance =
   { functor_ : module_
   ; args : module_ list
   ; mutable iterated : bool (* By [iter_declarations]. *)
+  ; mutable emitted : bool
   }
 
 (* A functor's parameter: a module made of its signature's items, declared when
@@ -1095,6 +1096,18 @@ let sealed_items (t : t) =
          raise exn))
 ;;
 
+(* Declares the items of a functor's parameter, made of its signature's. *)
+let populate_param (module_ : module_) =
+  match module_.param with
+  | Some ({ populated = false } as param) ->
+    param.populated <- true;
+    Option.iter
+      (Option.bind (sealed_items (at_end module_)) ~f:Interface_stub.of_items)
+      ~f:(fun toplevels ->
+        register module_ toplevels ~parent:None ~generated_by:None)
+  | Some { populated = true } | None -> ()
+;;
+
 (* The items of the signature modules describing [module_] where it is, in the
    sealed modules enclosing it, if any describes it by its items. *)
 let describing_items (module_ : module_) =
@@ -1285,7 +1298,7 @@ let instantiate (functor_ : module_) args ~application =
         ~warnings:functor_.warnings
         ()
     in
-    instance.instance <- Some { functor_; args; iterated = false };
+    instance.instance <- Some { functor_; args; iterated = false; emitted = false };
     instance.seal <- Option.map result ~f:(fun result -> result, declared);
     Hashtbl.add_exn container.modules ~key:name ~data:instance;
     Queue.enqueue program.instances instance;
@@ -1314,7 +1327,9 @@ let rec module_at t names =
       ~init:root
       ~f:(fun module_ name ->
         match Hashtbl.find module_.modules name, Dotted.application name with
-        | Some module_, _ -> Continue module_
+        | Some module_, _ -> 
+          populate_param module_;
+          Continue module_
         | None, None -> Stop None
         | None, Some (base, args) ->
           (* Named by a signature's substituted path: applied to modules already
@@ -1528,6 +1543,7 @@ let hiding_seal t name namespace = sealed_hiding t name namespace
 (* The member module [name] of [module_], with its declarations generated. *)
 let open_module_here module_ name ~path ~loc =
   let module_ = Hashtbl.find_exn module_.modules name in
+  populate_param module_;
   let cycle splice =
     cycle splice ~module_:(join module_.path) ~name:path ~loc
   in
@@ -3013,7 +3029,7 @@ let unbound_value t path ~loc =
   unbound_head t Value path ~loc ~unbound:not_in_scope ~blocked:None
 ;;
 
-let iter_declarations t ~f =
+let iter t ~f ~instances_only =
   let force splice =
     match force splice with
     | Forced | Failed -> ()
@@ -3029,6 +3045,7 @@ let iter_declarations t ~f =
       iter_module module_
     | Some { iterated = true; _ } | None -> ()
   and iter_module module_ =
+    populate_param module_;
     Option.iter module_.splice ~f:force;
     iter_entries module_.entries
   and iter_entries entries =
@@ -3086,7 +3103,8 @@ let iter_declarations t ~f =
          | Attributed _
          | Attribute _ -> ()))
   in
-  iter_module t.module_;
+  if not instances_only then iter_module t.module_;
+  let iterated = ref false in
   let rec drain () =
     let pending =
       Queue.filter t.module_.program.instances ~f:(fun (instance : module_) ->
@@ -3096,11 +3114,16 @@ let iter_declarations t ~f =
     in
     if not (Queue.is_empty pending)
     then (
+      iterated := true;
       Queue.iter pending ~f:iter_instance;
       drain ())
   in
-  drain ()
+  drain ();
+  !iterated
 ;;
+
+let iter_declarations t ~f = ignore (iter t ~f ~instances_only:false : bool)
+let iter_new_instances t ~f = iter t ~f ~instances_only:true
 
 let defining (t : t) name =
   match (Hashtbl.find_exn t.module_.definitions name).state with
@@ -3390,4 +3413,79 @@ let followed_path t name =
   Option.map
     (module_at t (Dotted.split name))
     ~f:(fun module_ -> (followed module_).path)
+;;
+
+let functor_params t name =
+  Option.bind (Hashtbl.find t.module_.modules name) ~f:(fun module_ ->
+    Option.map module_.functor_ ~f:(fun { params; _ } ->
+      List.map params ~f:(fun ((param : Name.t), _) -> param.txt)))
+;;
+
+let check_functor_signature t name ~report =
+  let functor_ = Hashtbl.find_exn t.module_.modules name in
+  let declared = Option.value_exn functor_.enclosing in
+  let { params; result; _ } = Option.value_exn functor_.functor_ in
+  let outer params =
+    params_outer params ~path:(fun name -> functor_.path @ [ name ])
+  in
+  List.iteri params ~f:(fun i ((param : Name.t), mty) ->
+    ignore
+      (elaborate_sig
+         mty
+         declared
+         ~self:(functor_.path @ [ param.txt ])
+         ~outer:(outer (List.take params i))
+         ~report
+       : Module_type.Item.t list));
+  Option.iter result ~f:(fun mty ->
+    ignore
+      (elaborate_sig mty declared ~self:functor_.path ~outer:(outer params) ~report
+       : Module_type.Item.t list))
+;;
+
+let check_applications t ~f =
+  let applications = t.module_.program.applications in
+  while not (Queue.is_empty applications) do
+    let { applied; viewpoint; args = arg_paths; loc } =
+      Queue.dequeue_exn applications
+    in
+    match applied.instance with
+    | None -> ()
+    | Some { functor_; args; _ } ->
+      let { params; _ } = Option.value_exn functor_.functor_ in
+      let declared = Option.value_exn functor_.enclosing in
+      let names = List.map params ~f:(fun ((param : Name.t), _) -> param.txt) in
+      let outer before =
+        params_outer before ~path:(fun name ->
+          let i, _ = List.findi_exn names ~f:(fun _ -> String.equal name) in
+          (List.nth_exn args i).path)
+      in
+      List.iteri
+        (List.zip_exn params (List.zip_exn args arg_paths))
+        ~f:(fun i (((param : Name.t), mty), (arg, arg_path)) ->
+          let items =
+            elaborate_sig
+              mty
+              declared
+              ~self:arg.path
+              ~outer:(outer (List.take params i))
+              ~report:ignore
+          in
+          f
+            ~viewpoint
+            ~path:arg_path
+            ~loc
+            ~param:param.txt
+            ~functor_:(join functor_.path)
+            (at_end (followed arg))
+            ~items)
+  done
+;;
+
+let first_emitted t =
+  match t.module_.instance with
+  | Some ({ emitted = false; _ } as instance) ->
+    instance.emitted <- true;
+    true
+  | Some { emitted = true; _ } | None -> false
 ;;

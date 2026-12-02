@@ -35,6 +35,8 @@ let constructor_refs =
        | Module_alias _
        | Module_splice _
        | Module_type _
+       | Functor _
+       | Module_apply _
        | Include _
        | Attribute _ -> ()
      in

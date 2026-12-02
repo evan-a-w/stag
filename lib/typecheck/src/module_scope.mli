@@ -93,6 +93,20 @@ val iter_declarations
   -> f:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> unit
 
+(** As [iter_declarations], the functor instances made since, if any. *)
+val iter_new_instances
+  :  t
+  -> f:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
+  -> bool
+
+(** The canonical name of [module S = F (struct ... end)]'s [i]th argument's
+    module, from its name. *)
+val arg_module_name : string -> int -> string
+
+(** Whether [t] is a functor instance first asked this, so its items are
+    evaluated where it is asked. *)
+val first_emitted : t -> bool
+
 (** The warnings' settings at [t]: those of the root's [create_root], changed by
     the [warning] attributes of the declarations enclosing [t] and the floating
     ones before it, in order. *)
@@ -329,3 +343,29 @@ val strengthened : Syntax.Type_decl.t -> name:string -> Syntax.Type_decl.t
 
 (** The path of the module of canonical [name], aliases followed. *)
 val followed_path : t -> string -> string list option
+
+(** The names of the parameters of the functor [name] of [t], if it is one. *)
+val functor_params : t -> string -> string list option
+
+(** Reports the errors of the signatures of the functor [name] of [t]. *)
+val check_functor_signature
+  :  t
+  -> string
+  -> report:(Typecheck_error.t -> unit)
+  -> unit
+
+(** Passes each argument of the functor applications made since last called to
+    [f], with the items of its parameter's signature, as they describe it: the
+    earlier parameters' paths are the earlier arguments'. *)
+val check_applications
+  :  t
+  -> f:
+       (viewpoint:t
+        -> path:Syntax.Decl_path.t
+        -> loc:Loc.t
+        -> param:string
+        -> functor_:string
+        -> t
+        -> items:Syntax.Module_type.Item.t list
+        -> unit)
+  -> unit

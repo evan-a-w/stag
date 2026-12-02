@@ -1244,6 +1244,10 @@ let toplevel ?(width = 80) ?root_modules t =
   render ~width (toplevel (env ~width ?root_modules ()) ~indent:0 t)
 ;;
 
+let sig_item ?(width = 80) ?root_modules item =
+  render ~width (sig_item (env ~width ?root_modules ()) ~indent:0 item)
+;;
+
 let program_doc ~width ~blank_between ts =
   toplevels { (env ~width ()) with blank_between } ~indent:0 ts
 ;;

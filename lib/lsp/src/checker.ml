@@ -70,6 +70,8 @@ let rec relocated ~relocate (toplevels : Syntax.Toplevel.t list) =
     | Module_type _
     | Module_alias _
     | Sealed_module _
+    | Functor _
+    | Module_apply _
     | Include _
     | Expect_test _
     | Bench _

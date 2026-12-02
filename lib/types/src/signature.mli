@@ -78,6 +78,11 @@ module Item : sig
         { name : string
         ; lines : string list (** Of [module type name = ...], printed. *)
         }
+    | Functor of
+        { name : string
+        ; params : (string * t list) list
+        ; items : t list (** Of its result. *)
+        }
   [@@deriving sexp_of]
 end
 

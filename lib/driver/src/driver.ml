@@ -90,6 +90,8 @@ module Module_group = struct
             | Module_splice _
             | Module_alias _
             | Module_type _
+            | Functor _
+            | Module_apply _
             | Include _
             | Expect_test _
             | Bench _

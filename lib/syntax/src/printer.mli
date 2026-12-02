@@ -34,6 +34,12 @@ val toplevel
   -> Syntax.Toplevel.t
   -> string
 
+val sig_item
+  :  ?width:int
+  -> ?root_modules:String.Set.t
+  -> Syntax.Module_type.Item.t
+  -> string
+
 (** The toplevels, each ending with a newline, separated by blank lines but
     between one line [let]s, and between one line [type]s. *)
 val program : ?width:int -> Syntax.Program.t -> string

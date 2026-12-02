@@ -139,6 +139,11 @@ module Item = struct
         { name : string
         ; lines : string list (** Of [module type name = ...], printed. *)
         }
+    | Functor of
+        { name : string
+        ; params : (string * t list) list
+        ; items : t list (** Of its result. *)
+        }
   [@@deriving sexp_of]
 end
 
@@ -155,7 +160,7 @@ module Scope = struct
     ; types =
         List.filter_map items ~f:(function
           | Type { name; _ } -> Some name
-          | Value _ | Exception _ | Module _ | Module_alias _ | Module_type _ ->
+          | Value _ | Exception _ | Module _ | Module_alias _ | Module_type _ | Functor _ ->
             None)
         |> String.Set.of_list
     ; modules =
@@ -166,7 +171,7 @@ module Scope = struct
             Some (name, (Dotted.split target, Some items))
           | Module_alias { name; target } ->
             Some (name, (Dotted.split target, None))
-          | Value _ | Type _ | Exception _ | Module_type _ -> None)
+          | Value _ | Type _ | Exception _ | Module_type _ | Functor _ -> None)
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
     }
   ;;
@@ -388,6 +393,46 @@ let rec lines
   | Module_alias { name; target } ->
     [ sprintf "module %s = %s" name (Scope.module_name enclosing target) ]
   | Module_type { name = _; lines } -> lines
+  | Functor { name; params; items } ->
+    let path = scope.path @ [ name ] in
+    let indented enclosing items =
+      List.concat_map items ~f:(fun item ->
+        List.map
+          (lines
+             ~of_prelude
+             ~modes
+             ~interface
+             ?crosses
+             ~crosses_access
+             ~abbreviations
+             enclosing
+             item)
+          ~f:(fun line -> "  " ^ line))
+    in
+    let enclosing, params =
+      List.fold_map params ~init:enclosing ~f:(fun enclosing (param, items) ->
+        let param_enclosing = Scope.create (path @ [ param ]) items :: enclosing in
+        ( param_enclosing
+        , match items with
+          | [] -> [ sprintf "(%s : sig end)" param ]
+          | items ->
+            (sprintf "(%s : sig" param :: indented param_enclosing items)
+            @ [ "end)" ] ))
+    in
+    let append lines chunk =
+      match List.rev lines, chunk with
+      | last :: before, first :: rest ->
+        List.rev before @ ((last ^ " " ^ first) :: rest)
+      | _ -> lines @ chunk
+    in
+    let result =
+      match items with
+      | [] -> [ ": sig end" ]
+      | items ->
+        (": sig" :: indented (Scope.create path items :: enclosing) items)
+        @ [ "end" ]
+    in
+    List.fold (params @ [ result ]) ~init:[ "module " ^ name ] ~f:append
   | Module { name; implementation = _; items = [] } ->
     [ sprintf "module %s : sig end" name ]
   | Module { name; implementation; items } ->
@@ -458,7 +503,8 @@ let declared_name : Item.t -> Item_namespace.Name.t = function
   | Value { name; _ } -> Value, name
   | Type decl -> Type, decl.name
   | Exception { name; _ } -> Exception, name
-  | Module { name; _ } | Module_alias { name; _ } -> Module, name
+  | Module { name; _ } | Module_alias { name; _ } | Functor { name; _ } ->
+    Module, name
   | Module_type { name; _ } -> Module_type, name
 ;;
 

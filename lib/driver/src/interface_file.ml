@@ -184,7 +184,8 @@ let abstract_types signature =
       | Exception _
       | Module _
       | Module_alias _
-      | Module_type _ -> [])
+      | Module_type _
+      | Functor _ -> [])
   in
   String.Set.of_list (items ~path:[] signature)
 ;;
