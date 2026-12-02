@@ -127,10 +127,10 @@ and instance =
   ; creator : module_ option
       (* The module whose code applied the functor, first. *)
   ; cut : bool
-  (* Made, within an instance of the same functor, from that instance's members
-     or arguments, or nested too deeply: its body is not checked, as each such
-     instance would make another, without bound. Its types are usable, its
-     values not. *)
+      (* Made, within an instance of the same functor, from that instance's
+         members or arguments, or nested too deeply: its body is not checked, as
+         each such instance would make another, without bound. Its types are
+         usable, its values not. *)
   ; depth : int (* Of the instances whose code made it, nested, and it. *)
   }
 
@@ -1599,6 +1599,16 @@ let rec instance_depth (module_ : module_) =
 
 let max_instance_depth = 100
 
+(* Whether an application from code of [within] is checked: one from an
+   instance's code holds as its functor's does, whose check reports its errors.
+   Checking it again would see the arguments differently, and could take long:
+   types of instances made ever deeper can grow without bound. *)
+let rec checks_application (within : module_) =
+  Option.is_none within.instance
+  && Option.for_all within.enclosing ~f:(fun enclosing ->
+    checks_application enclosing.module_)
+;;
+
 (* The instance of [functor_] (aliases followed) applied to [args] (aliases
    followed): a module of the module enclosing it, made once. *)
 let instantiate ?within ?loc (functor_ : module_) args ~application =
@@ -1646,8 +1656,10 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
     instance.seal <- Option.map result ~f:(fun result -> result, declared);
     Hashtbl.add_exn container.modules ~key:name ~data:instance;
     Queue.enqueue program.instances instance;
-    Option.iter application ~f:(fun application ->
-      Queue.enqueue program.applications (application instance));
+    if (not too_deep) && Option.for_all within ~f:checks_application
+    then
+      Option.iter application ~f:(fun application ->
+        Queue.enqueue program.applications (application instance));
     let aliases =
       List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
         Located.create
@@ -1659,6 +1671,7 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
                  ~loc:param.loc
                  (Decl_path.Resolved (join arg.path)) )))
     in
+    let body = if too_deep then [] else body in
     register instance (aliases @ body) ~parent:None ~generated_by:None;
     instance
 ;;
@@ -1730,16 +1743,18 @@ let view_instance ?within ?loc (view : module_) args ~application =
     module_.seal <- Some ({ mty with txt = Sig items }, scope);
     module_.sig_ <- Some (items, []);
     Hashtbl.add_exn container.modules ~key:name ~data:module_;
-    Option.iter application ~f:(fun application ->
-      Queue.enqueue
-        view.program.applications
-        (application
-           module_
-           ~params:
-             (param_items
-                mty
-                ~functor_path:view.path
-                ~arg_paths:(List.map args ~f:(fun arg -> arg.path)))));
+    if Option.for_all within ~f:checks_application
+    then
+      Option.iter application ~f:(fun application ->
+        Queue.enqueue
+          view.program.applications
+          (application
+             module_
+             ~params:
+               (param_items
+                  mty
+                  ~functor_path:view.path
+                  ~arg_paths:(List.map args ~f:(fun arg -> arg.path)))));
     !populate module_;
     module_
 ;;

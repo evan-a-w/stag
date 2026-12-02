@@ -162,3 +162,41 @@ let%expect_test "applications to the same paths share their state" =
      print_string " ";
      print_int n);
   [%expect {| 11 12 12 |}]
+
+module type ELT = sig
+  type t
+  val x : t
+end
+
+module Doubled (O : ELT) = struct
+  type t = O.t * O.t
+  let x = (O.x, O.x)
+end
+
+module Growing (O : ELT) = struct
+  module W = Doubled (O)
+  module R = Growing (W)
+  let y = O.x
+end
+
+module One = struct
+  type t = int
+  let x = 1
+end
+
+module Grown = Growing (One)
+
+module Sealed_one : ELT = One
+
+module Uses_doubled (O : ELT) = struct
+  module D = Doubled (O)
+  let d = D.x
+end
+
+module Through_seal = Uses_doubled (Sealed_one)
+
+let%expect_test "growing arguments, and sealed ones applied further" =
+  print_int Grown.y;
+  print_string " ";
+  print_int (match Through_seal.d with a, _ -> (match a with _ -> 2));
+  [%expect {| 1 2 |}]
