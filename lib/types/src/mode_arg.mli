@@ -18,6 +18,10 @@ module Const : sig
       declared arrow. *)
   val default : t
 
+  (** The greatest: meeting with it changes nothing, as a field without a
+      modality. *)
+  val top : t
+
   (** Its axes of a mode. *)
   val of_mode : Mode.Const.t -> t
 end

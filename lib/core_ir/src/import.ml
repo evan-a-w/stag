@@ -17,6 +17,7 @@ module Memory = Stag_runtime.Memory
 module Header = Stag_runtime.Header
 module Shape = Stag_runtime.Shape
 module Layout = Stag_runtime.Layout
+module Rt = Stag_runtime.Rt
 module Runtime_types = Stag_runtime_types
 module Mono_type = Stag_runtime_eval.Mono_type
 module Compiled = Stag_runtime_eval.Compiled

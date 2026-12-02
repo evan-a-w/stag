@@ -5,6 +5,7 @@ type t =
   { stage : Axis.Stage.t
   ; provenance : Axis.Provenance.t
   ; locality : Axis.Locality.t
+  ; access : Axis.Access.t
   }
 [@@deriving sexp, compare, equal]
 

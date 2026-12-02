@@ -101,6 +101,13 @@ module Region_summary = struct
       | Array_index { arr; idx; _ } ->
         go ~region_depth ~exited_fn_region arr;
         go ~region_depth ~exited_fn_region idx
+      | Element_addr { arr; idx; _ } ->
+        go ~region_depth ~exited_fn_region arr;
+        go ~region_depth ~exited_fn_region idx
+      | Interior { base; _ } -> go ~region_depth ~exited_fn_region base
+      | Interior_at { base; offset; _ } ->
+        go ~region_depth ~exited_fn_region base;
+        go ~region_depth ~exited_fn_region offset
       | Array_index_set { arr; idx; value; _ } ->
         go ~region_depth ~exited_fn_region arr;
         go ~region_depth ~exited_fn_region idx;
@@ -333,7 +340,8 @@ module Const_scalar_eval = struct
              if Int64.(b <> 0L) && not Int64.(a = min_value && b = -1L)
              then Some (Int64.rem a b)
              else None))
-       | Raw_ptr_add, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.( + )
+       | (Raw_ptr_add | Offset_compose), [| a; b |] ->
+         Option.map2 (go a) (go b) ~f:Int64.( + )
        | Raw_ptr_sub, [| a; b |] -> Option.map2 (go a) (go b) ~f:Int64.( - )
        | _ -> None)
     | _ -> None
@@ -991,6 +999,12 @@ let lower_intrinsic_saturated
     let a = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
     let c = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
     let r = Builder.binop b I64 Sub a c in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64;
+    Ok ()
+  | Offset_compose ->
+    let a = Builder.load b ~ptr:args.(0).s ~offset:0 I64 in
+    let c = Builder.load b ~ptr:args.(1).s ~offset:0 I64 in
+    let r = Builder.binop b I64 Add a c in
     Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64;
     Ok ()
   | Raw_ptr_load_u8 ->
@@ -2306,6 +2320,47 @@ let lower_expr
             ~dst_s
             ~dst_p;
           Ok ())
+      | Element_addr { arr; arr_slot; idx; idx_slot; elem_layout; loc = _ } ->
+        let%bind () = lower_into_slot arr arr_slot in
+        let%bind () = lower_into_slot idx idx_slot in
+        if_live (fun () ->
+          Lower_array.lower_element_addr
+            ctx
+            ~elem_layout
+            ~arr_p:(Fn_ctx.slot_p ctx arr_slot)
+            ~idx_s:(Fn_ctx.slot_s ctx idx_slot)
+            ~dst_p;
+          Ok ())
+      | Interior { base; base_slot; offset } ->
+        let%bind () = lower_into_slot base base_slot in
+        if_live (fun () ->
+          let blk =
+            Builder.load b ~ptr:(Fn_ctx.slot_p ctx base_slot) ~offset:0 (Ptr Gc)
+          in
+          Builder.store
+            b
+            ~ptr:dst_p
+            ~offset:0
+            ~value:(Builder.ptr_add_const b Gc blk offset)
+            (Ptr Gc);
+          Ok ())
+      | Interior_at { base; base_slot; offset; offset_slot } ->
+        let%bind () = lower_into_slot base base_slot in
+        let%bind () = lower_into_slot offset offset_slot in
+        if_live (fun () ->
+          let blk =
+            Builder.load b ~ptr:(Fn_ctx.slot_p ctx base_slot) ~offset:0 (Ptr Gc)
+          in
+          let off =
+            Builder.load b ~ptr:(Fn_ctx.slot_s ctx offset_slot) ~offset:0 I64
+          in
+          Builder.store
+            b
+            ~ptr:dst_p
+            ~offset:0
+            ~value:(Builder.ptr_add b Gc blk off)
+            (Ptr Gc);
+          Ok ())
       | Array_index_set
           { arr
           ; arr_slot
@@ -2508,7 +2563,7 @@ let lower_expr
             ~dst_s
             ~dst_p;
           Ok ())
-      | Store { ptr; ptr_slot; place; value; value_slot } ->
+      | Store { ptr; ptr_slot; root_layout; place; value; value_slot } ->
         let%bind () = lower_into_slot ptr ptr_slot in
         let%bind () = lower_into_slot value value_slot in
         if_live (fun () ->
@@ -2523,22 +2578,13 @@ let lower_expr
             if Layout.ptr_words place.layout = 0
             then Builder.null_ptr b Raw
             else (
-              let hdr = Builder.load b ~ptr:blk_raw ~offset:(-8) I64 in
-              let shifted =
-                Builder.binop b I64 Lshr hdr (Builder.const_i64 b 8L)
-              in
-              let sw =
-                Builder.binop
+              let ptr_base =
+                Builder.ptr_add_const
                   b
-                  I64
-                  And
-                  shifted
-                  (Builder.const_i64 b 0x00FF_FFFFL)
+                  Raw
+                  blk_raw
+                  (round_up_word (Layout.scalar_bytes root_layout))
               in
-              let sw_bytes =
-                Builder.binop b I64 Shl sw (Builder.const_i64 b 3L)
-              in
-              let ptr_base = Builder.ptr_add b Raw blk_raw sw_bytes in
               Builder.ptr_add_const b Raw ptr_base (place.ptr_index * 8))
           in
           Builder.copy_layout
@@ -3721,6 +3767,13 @@ let collect_reachable_new
     | Array_index { arr; idx; _ } ->
       go arr;
       go idx
+    | Element_addr { arr; idx; _ } ->
+      go arr;
+      go idx
+    | Interior { base; _ } -> go base
+    | Interior_at { base; offset; _ } ->
+      go base;
+      go offset
     | Array_index_set { arr; idx; value; _ } ->
       go arr;
       go idx;

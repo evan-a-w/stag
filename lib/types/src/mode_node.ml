@@ -21,6 +21,7 @@ let axis_name : Mode.Axis.Any.t -> string = function
   | T Stage -> "stage"
   | T Provenance -> "provenance"
   | T Locality -> "locality"
+  | T Access -> "access"
 ;;
 
 let atom (T axis : Mode.Axis.Any.t) index =
@@ -34,6 +35,7 @@ let atoms points =
       | T Locality -> 0
       | T Stage -> 1
       | T Provenance -> 2
+      | T Access -> 3
     in
     Int.compare (written a) (written b))
   |> List.map ~f:(fun (axis, index) -> atom axis index)

@@ -12,6 +12,7 @@ let provenance source =
     print_string
       (Signature.to_string_hum
          ~modes:true
+         ~crosses_access:checked.crosses_access
          (List.drop checked.signature (List.length prelude)))
   | Error { errors; partial = _ } ->
     List.iter errors ~f:(fun error ->
@@ -48,7 +49,7 @@ let field u = match in_record () with (s, _) -> s
     val in_ptr : 'a @ _ -> ptr[string @@ 'm1] @ 'm0 with external <= 'm1 and nonportable gc <= 'm0
     val in_record : 'a @ _ -> string * int @ 'm0 with external <= 'm0
     val in_closure : 'a @ _ -> ('b @ _ -> string @ 'm1) @ 'm0 with external <= 'm1 and external <= 'm0
-    val read : ptr['a @@ 'm0] @ _ -> 'a @ 'm1 with 'm0 <= 'm1
+    val read : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
     val read_ext : 'a @ _ -> string @ 'm0 with external <= 'm0
     val field : 'a @ _ -> string @ 'm0 with external <= 'm0
     |}]
@@ -90,9 +91,9 @@ let ints (q : ptr[int]) = q.* <- 1
   [%expect
     {|
     val p : ptr[string]
-    val store : string @ 'm0 -> unit @ _ with 'm0 <= global gc
+    val store : string @ 'm0 -> unit @ _ with 'm0 <= global gc writable
     val literal : 'a @ _ -> unit @ _
-    val ints : ptr[int] @ _ -> unit @ _
+    val ints : ptr[int] @ 'm0 -> unit @ _ with 'm0 <= writable
     |}];
   provenance
     {|
@@ -102,7 +103,7 @@ let bad u = store_param (Ptr.make "a") (ext "b")
 |};
   [%expect
     {|
-    val store_param : ptr['a @@ 'm1] @ 'm0 -> ('a @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
+    val store_param : ptr['a @@ 'm1] @ 'm0 -> ('a @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= writable and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global writable and gc <= 'm2
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     val bad : 'a @ _ -> unit @ _
     |}]

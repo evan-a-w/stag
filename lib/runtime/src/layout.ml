@@ -534,6 +534,19 @@ let addressable t path =
   | Scalar _ | Ptr | Union _ | Array _ -> true
 ;;
 
+let address_offset t path =
+  match path with
+  | [] -> Some 0
+  | _ :: _ when not (addressable t path) -> None
+  | _ :: _ ->
+    let { scalar_offset; ptr_index; layout } = place t path in
+    if layout.ptr_words = 0 && layout.scalar_bytes = 0
+    then Some 0
+    else if layout.ptr_words = 0
+    then Some scalar_offset
+    else Some (round_up t.scalar_bytes ~align:8 + (ptr_index * 8))
+;;
+
 let element t : Element.t option =
   match t.desc with
   | Array { elt; _ } ->

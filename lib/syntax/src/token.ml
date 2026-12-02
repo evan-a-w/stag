@@ -54,7 +54,9 @@ type t =
   | Arrow
   | Larrow
   | Star
+  | Amp
   | Dot
+  | Dot_at
   | Dot_star
   | Root
   | Dot_lbrace (** [.{], substitutions of a splice *)
@@ -152,7 +154,9 @@ let to_string = function
   | Arrow -> "->"
   | Larrow -> "<-"
   | Star -> "*"
+  | Amp -> "&"
   | Dot -> "."
+  | Dot_at -> ".@"
   | Dot_star -> ".*"
   | Root -> "."
   | Dot_lbrace -> ".{"
@@ -227,7 +231,9 @@ let ends_atom : t -> bool = function
   | Arrow
   | Larrow
   | Star
+  | Amp
   | Dot
+  | Dot_at
   | Root
   | Dot_lbrace
   | Dot_lbracket
@@ -259,7 +265,9 @@ let ends_code : t -> bool = function
   | Bar
   | Of
   | Star
+  | Amp
   | Dot
+  | Dot_at
   | Root
   | Backslash
   | Less

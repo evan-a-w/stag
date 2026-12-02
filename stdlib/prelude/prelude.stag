@@ -5,6 +5,12 @@
    pattern [*x]. Unlike a [ptr], it is covariant in its contents' modes. *)
 type box['a]
 
+(* A path from an ['s] to an ['a] inside it: [(.a.b)], a byte offset once
+   compiled, through fields whose modalities compose to ['m] (written
+   [offset['s, 'a @@ 'm]], and [offset['s, 'a]] through none). Moves a pointer
+   with [Ptr.at] or [p.*.@o]. *)
+type offset['s, 'a, 'm : mode]
+
 type list['a] = Nil | Cons of box['a * list['a]]
 type option['a] = None | Some of 'a
 type result['a, 'e] = Ok of 'a | Error of 'e
@@ -98,10 +104,16 @@ end
 
 module Ptr = struct
   let make = Intrinsic.ptr_make
+  let at (p : ptr['s @@ 'm]) (o : offset['s, 'a @@ 'n]) : ptr['a @@ meet('m, 'n)] = &p.*.@o
+end
+
+module Offset = struct
+  let compose : offset['s, 'a @@ 'm] -> offset['a, 'b @@ 'n] -> offset['s, 'b @@ meet('m, 'n)] = Intrinsic.offset_compose
 end
 
 module Box = struct
   let make = Intrinsic.box_make
+  let at (b : box['s]) (o : offset['s, 'a @@ 'm]) : box['a] = &b.*.@o
 end
 
 module Array = struct
@@ -267,7 +279,7 @@ module Stag = struct
      locality and a variable for the other axes. *)
   module Mode_expr = struct
     module Axis = struct
-      type t = Stage | Provenance | Locality
+      type t = Stage | Provenance | Locality | Access
     end
 
     module Atom = struct
@@ -281,9 +293,11 @@ module Stag = struct
         | Global
         | Regional
         | Local
+        | Writable
+        | Read_only
     end
 
-    type t = Var of string | Atoms of list[Atom.t] | Var_at of Atom.t * string
+    type t = Var of string | Atoms of list[Atom.t] | Var_at of Atom.t * string | Meet_vars of string * string
 
     (* A side of a constraint [lower <= upper]: a mode, on every axis, or a
        variable on one axis, [Axis], under functions: [meet] and [release] on
@@ -294,6 +308,7 @@ module Stag = struct
         | Mode of Mode_expr.t
         | Axis of Axis.t * Mode_expr.t
         | Meet of ptr[t * Atom.t]
+        | Meet_terms of ptr[t * t]
         | Release of ptr[t]
         | Static_if_const of ptr[t]
         | Const_if_static of ptr[t]
@@ -427,6 +442,11 @@ module Stag = struct
       | _ -> Tuple ps
   end
 
+  (* A step of an offset literal [(.a.`b)]. *)
+  module Offset_step = struct
+    type t = Field of Path.t[Field_ref.t] | Poly_field of string
+  end
+
   module Expr = struct
     type t =
       | Lit of Lit.t
@@ -472,6 +492,12 @@ module Stag = struct
       | Forget of ptr[list[string] * t]
       (* [e [@name "payload"]], of an attribute but [[@nontail]]. *)
       | Attributed of ptr[t * Attribute.t]
+      (* [&e], [e] a place. *)
+      | Addr of ptr[t]
+      (* [(.a.`b)], of a non-empty path. *)
+      | Offset of list[Offset_step.t]
+      (* [e.@o], [e] a place. *)
+      | At_offset of ptr[t * t]
 
     let var name = Var (Path.Name name, Annot.none)
     let construct name args = Construct (Path.Name name, args)

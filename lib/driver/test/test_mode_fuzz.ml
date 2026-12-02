@@ -15,6 +15,8 @@ let shapes =
   ; "box['m3] @ 'm2 -> 'a @ 'm0 -> 'a @ 'm4"
   ; "('a @ 'm0 -> 'a @ 'm1) @ 'm2 -> 'a @ 'm3 -> 'a @ 'm4"
   ; "ptr['a @@ 'm0] @ 'm1 -> ('a @ 'm2 -> unit @ 'm3) @ 'm4"
+  ; "ptr['a @@ 'm0] @ 'm3 -> ptr['a @@ 'm1] @ 'm4 -> ptr['a @@ meet('m0, 'm1)] \
+     @ 'm2"
   ]
 ;;
 
@@ -39,7 +41,7 @@ let constraint_ random vars =
   let axis () = Random.State.int random 3 in
   let atom axis = atoms.(axis).(Random.State.int random 3) in
   let on axis v = sprintf "%s(%s)" axes.(axis) v in
-  match Random.State.int random 8 with
+  match Random.State.int random 10 with
   | 0 -> sprintf "%s <= %s" (var ()) (var ())
   | 1 ->
     let a = axis () in
@@ -50,6 +52,10 @@ let constraint_ random vars =
     let a = axis () in
     sprintf "meet(%s, %s) <= %s" (on a (var ())) (atom a) (on a (var ()))
   | 5 -> sprintf "release(locality(%s)) <= locality(%s)" (var ()) (var ())
+  | 8 -> sprintf "meet(%s, %s) <= %s" (var ()) (var ()) (var ())
+  | 9 ->
+    let a = axis () in
+    sprintf "meet(%s, %s) <= %s" (on a (var ())) (on a (var ())) (on a (var ()))
   | 6 ->
     sprintf "provenance(%s) <= static_if_const(stage(%s))" (var ()) (var ())
   | _ ->
@@ -96,7 +102,7 @@ let%expect_test "random [with] clauses read back exactly" =
   print_s
     [%message
       (!accepted : int) (!rejected : int) ~wrong:(Queue.length wrong : int)];
-  [%expect {| ((!accepted 394) (!rejected 6) (wrong 0)) |}]
+  [%expect {| ((!accepted 392) (!rejected 8) (wrong 0)) |}]
 ;;
 
 let%expect_test "a mode argument's fixed locality isn't compared" =
@@ -105,7 +111,7 @@ let%expect_test "a mode argument's fixed locality isn't compared" =
   round_trip
     "let diverge (u : unit) = diverge u\n\
      let s : 'a @ 'm1 -> ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with 'm1 <= 'm2 and \
-     'm2 <= regional and 'm1 <= const and 'm2 <= external and \
+     'm2 <= regional and 'm1 <= const writable and 'm2 <= external and \
      release(locality('m1)) <= locality('m2) = fun x -> diverge ()"
     ~show:`Signature;
   [%expect
@@ -465,4 +471,31 @@ let%expect_test "random allocations are placed as a model says" =
     [%message
       (!accepted : int) (!rejected : int) ~wrong:(Queue.length wrong : int)];
   [%expect {| ((!accepted 205) (!rejected 95) (wrong 0)) |}]
+;;
+
+let%expect_test "a meet of a mode argument, raised in pairs" =
+  round_trip
+    "let diverge (u : unit) = diverge u\n\
+     let s : ptr['a @@ 'm0] @ 'm3 -> ptr['a @@ 'm1] @ 'm4 -> ptr['a @@ \
+     meet('m0, 'm1)] @ 'm2 with meet('m4, 'm2) <= 'm0 and 'm3 <= 'm4 and 'm0 \
+     <= portable and 'a : pointer_free = fun x -> diverge ()"
+    ~show:`Signature;
+  [%expect
+    {|
+    val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
+    val s : ptr['a @@ 'm1] @ 'm0 -> ptr['a @@ 'm3] @ 'm2 -> ptr['a @@ 'm5] @ 'm4 with 'a : pointer_free and 'm0 <= 'm2 and 'm1 <= portable and meet(stage('m2), stage('m4)) <= stage('m1) and meet(provenance('m2), provenance('m4)) <= provenance('m1) and 'm5 <= 'm1 and 'm5 <= 'm3 and meet(stage('m1), stage('m3)) <= stage('m5) and meet(provenance('m1), provenance('m3)) <= provenance('m5)
+    |}]
+;;
+
+let%expect_test "a mode argument's locality, related through a meet" =
+  round_trip
+    "let diverge (u : unit) = diverge u\n\
+     let s : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with release(locality('m0)) <= \
+     locality('m1) and meet('m2, 'm1) <= 'm0 = fun x -> diverge ()"
+    ~show:`Signature;
+  [%expect
+    {|
+    val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
+    val s : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with release(locality('m0)) <= locality('m1) and meet('m1, 'm2) <= 'm0
+    |}]
 ;;

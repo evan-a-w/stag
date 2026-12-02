@@ -5,18 +5,21 @@ module Axis = struct
     | Stage
     | Provenance
     | Locality
+    | Access
   [@@deriving sexp_of, compare, equal]
 
   let to_string = function
     | Stage -> "stage"
     | Provenance -> "provenance"
     | Locality -> "locality"
+    | Access -> "access"
   ;;
 
   let of_string = function
     | "stage" -> Some Stage
     | "provenance" -> Some Provenance
     | "locality" -> Some Locality
+    | "access" -> Some Access
     | _ -> None
   ;;
 end
@@ -32,12 +35,15 @@ module Atom = struct
     | Global
     | Regional
     | Local
+    | Writable
+    | Read_only
   [@@deriving sexp, compare, equal, enumerate]
 
   let axis : t -> Axis.t = function
     | Const | Portable | Nonportable -> Stage
     | Static | Gc | External -> Provenance
     | Global | Regional | Local -> Locality
+    | Writable | Read_only -> Access
   ;;
 
   let to_string t = String.lowercase (Sexp.to_string (sexp_of_t t))
@@ -54,6 +60,7 @@ type desc =
   | Var of string
   | Atoms of Atom.t list
   | Var_at of Atom.t * string
+  | Meet_vars of string * string
 [@@deriving sexp_of, compare, equal]
 
 type t = desc Located.t [@@deriving sexp_of, compare, equal]
@@ -69,6 +76,12 @@ let to_string (t : t) =
   | Atoms atoms -> String.concat ~sep:" " (List.map atoms ~f:Atom.to_string)
   | Var_at (locality, name) ->
     Atom.to_string locality ^ " " ^ var_to_string name
+  | Meet_vars (a, b) ->
+    sprintf "meet(%s, %s)" (var_to_string a) (var_to_string b)
+;;
+
+let meet_vars_not_mode_argument =
+  "`meet('m, 'n)` is only a mode argument, as in `ptr[t @@ meet('m, 'n)]`"
 ;;
 
 let var_at_in_constraint =
@@ -86,10 +99,17 @@ module Term = struct
     | Mode of mode
     | Axis of Axis.t * mode
     | Meet of t * Atom.t
+    | Meet_terms of t * t
     | Release of t
     | Static_if_const of t
     | Const_if_static of t
   [@@deriving sexp_of, compare, equal]
+
+  (* The arguments of a meet of terms, nested to the left. *)
+  let rec meet_args = function
+    | Meet_terms (a, b) -> meet_args a @ [ b ]
+    | t -> [ t ]
+  ;;
 
   let rec to_string = function
     | Mode mode -> mode_string mode
@@ -97,6 +117,10 @@ module Term = struct
       sprintf "%s(%s)" (Axis.to_string axis) (mode_string mode)
     | Meet (t, atom) ->
       sprintf "meet(%s, %s)" (to_string t) (Atom.to_string atom)
+    | Meet_terms _ as t ->
+      sprintf
+        "meet(%s)"
+        (String.concat ~sep:", " (List.map (meet_args t) ~f:to_string))
     | Release t -> sprintf "release(%s)" (to_string t)
     | Static_if_const t -> sprintf "static_if_const(%s)" (to_string t)
     | Const_if_static t -> sprintf "const_if_static(%s)" (to_string t)
@@ -147,7 +171,8 @@ module Term = struct
               | `Right -> "right"))
     in
     match t with
-    | Mode { txt = Var_at _; _ } | Axis (_, { txt = Var_at _; _ }) ->
+    | Mode { txt = Var_at _ | Meet_vars _; _ }
+    | Axis (_, { txt = Var_at _ | Meet_vars _; _ }) ->
       Error var_at_in_constraint
     | Mode { txt = Var _; _ } ->
       Error "a mode variable here names its axis, as in `stage('m)`"
@@ -171,6 +196,18 @@ module Term = struct
           ~rest:(", " ^ Atom.to_string atom)
       in
       Atom.axis atom
+    | Meet_terms (a, b) ->
+      let%bind () = on ~sides:`Left ~name:"meet" in
+      (match meet_args (Meet_terms (a, b)) with
+       | Axis (axis, { txt = Var _; _ }) :: rest
+         when List.for_all rest ~f:(function
+                | Axis (axis', { txt = Var _; _ }) -> Axis.equal axis axis'
+                | _ -> false) -> Ok axis
+       | _ ->
+         Error
+           "`meet(...)` of terms meets variables on one axis, as in \
+            `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, \
+            'n) <= 'o`")
     | Release t ->
       let%bind () = on ~sides:`Left ~name:"release" in
       let%map () = inner t ~on:Locality ~name:"release" in
@@ -203,18 +240,22 @@ module Constraint = struct
 
   let check_submode ~(lower : Term.t) ~(upper : Term.t) =
     match lower, upper with
-    | Mode { txt = Var_at _; _ }, _ | _, Mode { txt = Var_at _; _ } ->
-      Error var_at_in_constraint
+    | Mode { txt = Var_at _ | Meet_vars _; _ }, _
+    | _, Mode { txt = Var_at _ | Meet_vars _; _ } -> Error var_at_in_constraint
     | Mode { txt = Atoms _; _ }, Mode { txt = Atoms _; _ } ->
       Error
         "a mode constraint relates a mode variable, as in `'m <= 'n` or `'m <= \
          portable`"
     | Mode _, Mode _ -> Ok ()
+    | (Meet_terms _ as meet), Mode { txt = Var _; _ }
+      when List.for_all (Term.meet_args meet) ~f:(function
+             | Mode { txt = Var _; _ } -> true
+             | _ -> false) -> Ok ()
     | Mode mode, term | term, Mode mode ->
       let side = if phys_equal term lower then `Left else `Right in
       (match Term.axis term ~side, mode.txt with
        | Error message, _ -> Error message
-       | Ok _, Var_at _ -> Error var_at_in_constraint
+       | Ok _, (Var_at _ | Meet_vars _) -> Error var_at_in_constraint
        | Ok axis, Var _ ->
          Error
            (sprintf

@@ -333,7 +333,7 @@ let mode_expr t : Mode_expr.t =
                "a locality comes before the mode variable, as in `%s %s`"
                name
                (Mode_expr.var_to_string var)
-           | (Stage | Provenance), _ ->
+           | (Stage | Provenance | Access), _ ->
              sprintf
                "the mode variable `%s` already gives the %s"
                (Mode_expr.var_to_string var)
@@ -354,6 +354,16 @@ let mode_expr t : Mode_expr.t =
     let mode = since t start (Mode_expr.Var var) in
     no_atom_after t ~var;
     mode
+  | Lident "meet" when Token.equal (peek_at t 1) Lparen ->
+    advance t;
+    let open_loc = loc t in
+    advance t;
+    let a = var t in
+    if not (is t Comma) then expected t "`,`";
+    advance t;
+    let b = var t in
+    close t Rparen ~opener:Lparen ~open_loc;
+    since t start (Mode_expr.Meet_vars (a, b))
   | Lident _ | External ->
     let rec loop acc =
       match peek t with
@@ -413,8 +423,8 @@ let mode_expr t : Mode_expr.t =
 ;;
 
 (** A side of a constraint: a mode, or a term of a variable on one axis:
-    [axis('m)], or a function of a term, [meet(t, atom)], [release(t)],
-    [static_if_const(t)] or [const_if_static(t)]. *)
+    [axis('m)], or a function of a term, [meet(t, atom)], [meet(t1, ..., tn)],
+    [release(t)], [static_if_const(t)] or [const_if_static(t)]. *)
 let rec constraint_term t : Mode_expr.Term.t =
   match peek t, peek_at t 1 with
   | Lident name, Lparen ->
@@ -434,14 +444,23 @@ let rec constraint_term t : Mode_expr.Term.t =
          let term = constraint_term t in
          if not (is t Comma) then expected t "`,`";
          advance t;
-         match peek t with
-         | (Lident _ | External) as token ->
+         match peek t, peek_at t 1 with
+         | ((Lident _ | External) as token), next
+           when not (Token.equal next Lparen) ->
            (match Mode_expr.Atom.of_string (Token.to_string token) with
             | Some atom ->
               advance t;
               Mode_expr.Term.Meet (term, atom)
-            | None -> expected t "a mode like `gc`")
-         | _ -> expected t "a mode like `gc`")
+            | None -> expected t "a mode like `gc`, or a mode variable")
+         | _ ->
+           let rec more term =
+             if is t Comma
+             then (
+               advance t;
+               more (Mode_expr.Term.Meet_terms (term, constraint_term t)))
+             else term
+           in
+           more (Mode_expr.Term.Meet_terms (term, constraint_term t)))
      | "release", None ->
        call ~f:(fun () -> Mode_expr.Term.Release (constraint_term t))
      | "static_if_const", None ->
@@ -1015,6 +1034,7 @@ let expr_since t start (desc : Expr.desc) : Expr.t = since t start desc
 let starts_atom : Token.t -> bool = function
   | Int _
   | Star
+  | Amp
   | Char _
   | String _
   | Lident _
@@ -1259,7 +1279,7 @@ and assignment t ~seq : Expr.t =
 and store_target (target : Expr.t) : Expr.t -> Expr.desc =
   let rec under_deref (e : Expr.t) =
     match e.txt with
-    | Deref _ -> true
+    | Deref _ | At_offset _ -> true
     | Field (inner, _) | Poly_field (inner, _) -> under_deref inner
     | _ -> false
   in
@@ -1267,7 +1287,7 @@ and store_target (target : Expr.t) : Expr.t -> Expr.desc =
   | Var (path, annot) when Annot.is_none annot ->
     fun value -> Assign (located ~loc:target.loc path, value)
   | Index (arr, idx) -> fun value -> Index_set (arr, idx, value)
-  | (Deref _ | Field _ | Poly_field _) when under_deref target ->
+  | (Deref _ | At_offset _ | Field _ | Poly_field _) when under_deref target ->
     fun value -> Store (target, value)
   | Field _ | Poly_field _ ->
     fail
@@ -1471,6 +1491,11 @@ and attributes ?(in_argument = false) t (e : Expr.t) : Expr.t =
 
 and splice t : Expr.t =
   match peek t with
+  | Amp ->
+    let start = loc t in
+    advance t;
+    let place = postfix t in
+    expr_since t start (Addr place)
   | Star ->
     let start = loc t in
     advance t;
@@ -1541,6 +1566,10 @@ and postfix t : Expr.t =
        | _ ->
          let field = lowercase_path t ~what:"a field name" in
          loop (expr_since t e.loc (Field (e, field))))
+    | Dot_at ->
+      advance t;
+      let offset = atom t in
+      loop (expr_since t e.loc (At_offset (e, offset)))
     | Backslash ->
       advance t;
       let label = label t ~what:"a polymorphic record label like `x" in
@@ -1548,6 +1577,61 @@ and postfix t : Expr.t =
     | _ -> e
   in
   loop (atom t)
+
+(* At [(]: [(.a.`b)], field paths and labels after [.]s, then [)]. A root path
+   alone in parentheses, [(.x)], is one too. *)
+and is_offset_literal t =
+  let rec name i =
+    match peek_at t i, peek_at t (i + 1) with
+    | Uident _, Dot -> name (i + 2)
+    | Lident _, _ -> Some (i + 1)
+    | _ -> None
+  in
+  let step i =
+    match peek_at t i, peek_at t (i + 1) with
+    | Label _, _ -> Some (i + 1)
+    | Lparen, Root ->
+      (match name (i + 2) with
+       | Some j when Token.equal (peek_at t j) Rparen -> Some (j + 1)
+       | Some _ | None -> None)
+    | _ -> name i
+  in
+  let rec steps i =
+    match step i with
+    | None -> false
+    | Some j ->
+      (match peek_at t j with
+       | Dot -> steps (j + 1)
+       | Rparen -> true
+       | _ -> false)
+  in
+  match peek_at t 1 with
+  | Root | Dot -> steps 2
+  | _ -> false
+
+and offset_literal t =
+  let start = loc t in
+  advance t;
+  let rec steps acc =
+    advance t;
+    let step : Offset_step.t =
+      match peek t with
+      | Label _ -> Poly_field (label t ~what:"")
+      | Lparen ->
+        let open_loc = loc t in
+        advance t;
+        let field = lowercase_path t ~what:"a field name" in
+        close t Rparen ~opener:Lparen ~open_loc;
+        Field field
+      | _ -> Field (lowercase_path t ~what:"a field name")
+    in
+    match peek t with
+    | Dot -> steps (step :: acc)
+    | _ -> List.rev (step :: acc)
+  in
+  let steps = steps [] in
+  close t Rparen ~opener:Lparen ~open_loc:start;
+  expr_since t start (Offset steps)
 
 and atom t : Expr.t =
   let start = loc t in
@@ -1568,6 +1652,7 @@ and atom t : Expr.t =
   | Label tag ->
     advance t;
     expr_since t start (Poly_variant (located ~loc:start tag, None))
+  | Lparen when is_offset_literal t -> offset_literal t
   | Lparen ->
     advance t;
     if is t Rparen

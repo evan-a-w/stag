@@ -250,6 +250,14 @@ val is_pointer_name : string -> bool
 val box : ty -> ty
 
 val of_box : ty -> ty option
+val offset_name : string
+
+(** [offset[whole, part @@ modality]]: a path from a [whole] to a [part] inside
+    it, through fields whose modalities compose to [modality] ([Const.top], the
+    default, for none), a byte offset once monomorphised. *)
+val offset : ?modality:Mode_arg.t -> ty -> ty -> ty
+
+val of_offset : ty -> (ty * ty * Mode_arg.t) option
 
 (** [array[elem]]: a mutable, resizable array holding global elements. *)
 val array : ty -> ty
@@ -370,12 +378,14 @@ module Printer : sig
       a constant is written by its atoms other than the default, as both
       declarations and annotations read an unwritten mode back. [declaration]
       prints the body of a type's declaration, whose mode variables are its
-      parameters. *)
+      parameters. With [modes], the access of an arrow side whose type
+      [crosses_access] (by default none) is unobservable, so left unprinted. *)
   val create
     :  ?type_name:(string -> string)
     -> ?modes:bool
     -> ?name_mode_args:bool
     -> ?declaration:bool
+    -> ?crosses_access:(ty -> bool)
     -> unit
     -> t
 

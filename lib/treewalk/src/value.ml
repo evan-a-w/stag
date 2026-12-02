@@ -40,23 +40,26 @@ module Array_buf = struct
     t.length <- t.length + 1
   ;;
 
-  let pop t ~dummy =
+  let pop t =
     if t.length = 0
     then None
     else (
-      let i = t.length - 1 in
-      let v = t.data.(i) in
-      t.data.(i) <- dummy;
-      t.length <- i;
-      Some v)
+      t.length <- t.length - 1;
+      Some t.data.(t.length))
   ;;
 
-  let clear t ~dummy =
-    for i = 0 to t.length - 1 do
-      t.data.(i) <- dummy
-    done;
-    t.length <- 0
-  ;;
+  let clear t = t.length <- 0
+end
+
+module Field_path = struct
+  module Step = struct
+    type t =
+      | Field of int
+      | Poly_field of string
+    [@@deriving sexp_of]
+  end
+
+  type t = Step.t list [@@deriving sexp_of]
 end
 
 type t =
@@ -67,8 +70,12 @@ type t =
   | Unit
   | Tuple of t list
   | Array of t Array_buf.t
-  | Ptr of t ref
+  | Ptr of
+      { cell : cell
+      ; path : Field_path.t
+      }
   | Raw_ptr of int64
+  | Offset of Field_path.t
   | Box of t
   | Construct of Typed.Constructor_ref.t * t list
   | Record of Typed.Record_type.t * t array
@@ -102,6 +109,20 @@ type t =
   | Type of Syntax.Type_expr.t
   | Ref of Decl_ref.t
 
+and cell =
+  | Slot of t Env.Slot.t
+  | Element of
+      { data : t array
+      ; index : int
+      }
+
+let same_cell a b =
+  match a, b with
+  | Slot a, Slot b -> phys_equal a b
+  | Element a, Element b -> phys_equal a.data b.data && a.index = b.index
+  | Slot _, Element _ | Element _, Slot _ -> false
+;;
+
 (* A list is [Nil] or [Cons] of an element and a list: constructors without and
    with arguments. *)
 let string_list value =
@@ -124,6 +145,7 @@ let to_prim : t -> Prim.Value.t or_null = function
   | Array _
   | Ptr _
   | Raw_ptr _
+  | Offset _
   | Box _
   | Record _
   | Poly_record _
@@ -143,6 +165,78 @@ let of_lit : Syntax.Lit.t -> t = function
   | String s -> String s
   | Char c -> Char c
   | Unit -> Unit
+;;
+
+let ptr value = Ptr { cell = Slot { value = This value }; path = [] }
+
+let rec project (value : t) (path : Field_path.t) =
+  match path with
+  | [] -> Ok value
+  | Field index :: path ->
+    (match value with
+     | Record (_, values) when index < Array.length values ->
+       project values.(index) path
+     | _ -> Or_error.error_s [%message "Field of a non-record" (index : int)])
+  | Poly_field label :: path ->
+    (match value with
+     | Poly_record fields ->
+       (match Map.find fields label with
+        | Some field -> project field path
+        | None ->
+          Or_error.error_s
+            [%message "No such polymorphic record field" (label : string)])
+     | _ ->
+       Or_error.error_s
+         [%message "Field of a non-polymorphic-record" (label : string)])
+;;
+
+(* Fields are copied on the way, so a record is never mutated in place: other
+   holders of the record's value are unchanged. *)
+let rec update (value : t) (path : Field_path.t) ~value_to_store =
+  match path with
+  | [] -> Ok value_to_store
+  | Field index :: path ->
+    (match value with
+     | Record (record_type, values) when index < Array.length values ->
+       let%map.Or_error inner = update values.(index) path ~value_to_store in
+       let values = Array.copy values in
+       values.(index) <- inner;
+       Record (record_type, values)
+     | _ -> Or_error.error_s [%message "Field of a non-record" (index : int)])
+  | Poly_field label :: path ->
+    (match value with
+     | Poly_record fields ->
+       (match Map.find fields label with
+        | None ->
+          Or_error.error_s
+            [%message "No such polymorphic record field" (label : string)]
+        | Some field ->
+          let%map.Or_error field = update field path ~value_to_store in
+          Poly_record (Map.set fields ~key:label ~data:field))
+     | _ ->
+       Or_error.error_s
+         [%message "Field of a non-polymorphic-record" (label : string)])
+;;
+
+let cell_contents = function
+  | Slot { value = This value } -> Ok value
+  | Slot { value = Null } ->
+    Or_error.error_s [%message "A pointer to a variable not yet set"]
+  | Element { data; index } -> Ok data.(index)
+;;
+
+let load ~cell ~path =
+  Or_error.bind (cell_contents cell) ~f:(fun value -> project value path)
+;;
+
+let store ~cell ~path ~value =
+  let%map.Or_error content =
+    Or_error.bind (cell_contents cell) ~f:(fun old ->
+      update old path ~value_to_store:value)
+  in
+  match cell with
+  | Slot slot -> slot.value <- This content
+  | Element { data; index } -> data.(index) <- content
 ;;
 
 (* Unqualified, as fields are looked up in the record's type. *)
@@ -176,12 +270,17 @@ let sexp_of_t value =
             (Atom "Array"
              :: List.init buf.length ~f:(fun i ->
                sexp (depth + 1) pointers (buf :: arrays) buf.data.(i)))
-      | Ptr cell ->
-        if List.exists pointers ~f:(phys_equal cell)
+      | Ptr { cell; path } ->
+        if List.exists pointers ~f:(same_cell cell)
         then Atom "<cycle>"
-        else
-          List [ Atom "Ptr"; sexp (depth + 1) (cell :: pointers) arrays !cell ]
+        else (
+          match load ~cell ~path with
+          | Ok value ->
+            List
+              [ Atom "Ptr"; sexp (depth + 1) (cell :: pointers) arrays value ]
+          | Error _ -> Atom "<invalid pointer>")
       | Raw_ptr addr -> List [ Atom "Raw_ptr"; Atom (sprintf "0x%Lx" addr) ]
+      | Offset _ -> Atom "<offset>"
       | Box value -> List [ Atom "Box"; sexp_of_t value ]
       | Construct ({ name; _ }, [ Box (Tuple [ _; _ ] as cell) ])
         when String.equal name (Prelude_path.canonical "Cons") ->
@@ -268,16 +367,20 @@ let to_string_hum ?max_length value =
         done;
         add " |]";
         arrays := previous)
-    | Ptr cell ->
-      if List.exists !pointers ~f:(phys_equal cell)
+    | Ptr { cell; path } ->
+      if List.exists !pointers ~f:(same_cell cell)
       then add "<cycle>"
       else (
-        let previous = !pointers in
-        pointers := cell :: previous;
-        add "Ptr.make ";
-        argument !cell;
-        pointers := previous)
+        match load ~cell ~path with
+        | Ok contents ->
+          let previous = !pointers in
+          pointers := cell :: previous;
+          add "Ptr.make ";
+          argument contents;
+          pointers := previous
+        | Error _ -> add "<invalid pointer>")
     | Raw_ptr addr -> add (sprintf "<raw_ptr 0x%Lx>" addr)
+    | Offset _ -> add "<offset>"
     | Box value ->
       add "Box.make ";
       argument value
@@ -332,7 +435,8 @@ let to_string_hum ?max_length value =
   and argument (value : t) =
     match value with
     | Construct (_, []) | Poly_variant (_, Unit) -> value_ value
-    | Ptr cell when List.exists !pointers ~f:(phys_equal cell) -> value_ value
+    | Ptr { cell; _ } when List.exists !pointers ~f:(same_cell cell) ->
+      value_ value
     | Ptr _ | Box _ | Construct _ | Poly_variant _ ->
       add "(";
       value_ value;

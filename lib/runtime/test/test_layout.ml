@@ -34,12 +34,15 @@ let%expect_test "point, meta, node: scalars before pointers, nested split" =
     ; [ Field 2 ]
     ; [ Field 2; Field 0 ]
     ; [ Field 3 ]
+    ; []
     ]
     ~f:(fun path ->
       printf
-        "%s addressable: %b\n"
+        "%s addressable: %b, address offset: %s\n"
         (path_to_string path)
-        (Layout.addressable (layout node) path));
+        (Layout.addressable (layout node) path)
+        (Sexp.to_string
+           ([%sexp_of: int option] (Layout.address_offset (layout node) path))));
   [%expect
     {|
     scalar 32 (align 8), 2 ptrs, niche ptr #0 from 0 (4096)
@@ -49,10 +52,11 @@ let%expect_test "point, meta, node: scalars before pointers, nested split" =
       .2.0  I64 @24
       .2.1  ptr #0
       .3    ptr #1
-    .1 addressable: true
-    .2 addressable: false
-    .2.0 addressable: true
-    .3 addressable: true
+    .1 addressable: true, address offset: (8)
+    .2 addressable: false, address offset: ()
+    .2.0 addressable: true, address offset: (24)
+    .3 addressable: true, address offset: (40)
+    . addressable: false, address offset: (0)
     |}]
 ;;
 
@@ -636,5 +640,21 @@ let%expect_test "transmutable" =
     zero-sized, different alignment: false
     unit vs uninhabited: true
     i64 vs struct with uninhabited field: true
+    |}]
+;;
+
+let%expect_test "a zero-size part's address is the value's, not its end" =
+  let t = layout (struct_ [ i64; struct_ [] ]) in
+  print_s
+    [%sexp
+      (Layout.place t [ Field 1 ] : Layout.Place.t)
+      , (Layout.address_offset t [ Field 1 ] : int option)];
+  [%expect
+    {|
+    (((scalar_offset 8) (ptr_index 0)
+      (layout
+       ((scalar_bytes 0) (scalar_align 1) (ptr_words 0) (inhabited true)
+        (desc (Struct (repr Default) (places ()) (reserved 0))))))
+     (0))
     |}]
 ;;

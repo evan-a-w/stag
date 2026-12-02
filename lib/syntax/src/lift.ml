@@ -15,6 +15,7 @@ let indirect_constructors =
     ; "Type_expr.Modality", 2
     ; "Type_expr.Row.Extend", 3
     ; "Mode_expr.Term.Meet", 2
+    ; "Mode_expr.Term.Meet_terms", 2
     ; "Mode_expr.Term.Release", 1
     ; "Mode_expr.Term.Static_if_const", 1
     ; "Mode_expr.Term.Const_if_static", 1
@@ -34,6 +35,8 @@ let indirect_constructors =
     ; "Expr.Splice", 1
     ; "Expr.Quote", 1
     ; "Expr.Deref", 1
+    ; "Expr.Addr", 1
+    ; "Expr.At_offset", 2
     ; "Expr.Index", 2
     ; "Expr.Index_set", 3
     ; "Expr.Field", 2
@@ -121,6 +124,8 @@ module Make (B : Builder) = struct
     | Atoms atoms -> con "Stag.Mode_expr.Atoms" [ list mode_atom atoms ]
     | Var_at (locality, var) ->
       con "Stag.Mode_expr.Var_at" [ mode_atom locality; B.string var ]
+    | Meet_vars (a, b) ->
+      con "Stag.Mode_expr.Meet_vars" [ B.string a; B.string b ]
   ;;
 
   let mode_axis (axis : Mode_expr.Axis.t) =
@@ -135,6 +140,7 @@ module Make (B : Builder) = struct
     | Mode m -> con "Mode" [ mode_expr m ]
     | Axis (axis, m) -> con "Axis" [ mode_axis axis; mode_expr m ]
     | Meet (t, atom) -> con "Meet" [ mode_term t; mode_atom atom ]
+    | Meet_terms (a, b) -> con "Meet_terms" [ mode_term a; mode_term b ]
     | Release t -> con "Release" [ mode_term t ]
     | Static_if_const t -> con "Static_if_const" [ mode_term t ]
     | Const_if_static t -> con "Const_if_static" [ mode_term t ]
@@ -258,6 +264,10 @@ module Make (B : Builder) = struct
          | Some lifted -> lifted
          | None -> con "Stag.Type_decl.Kind.Splice" [ expr e ])
 
+    and offset_step : Offset_step.t -> B.t = function
+      | Field p -> B.con "Stag.Offset_step.Field" [ decl_path Field p ]
+      | Poly_field label -> B.con "Stag.Offset_step.Poly_field" [ name label ]
+
     and binding b = pair name annot b
 
     and annot ({ ty; mode } : Annot.t) =
@@ -304,6 +314,9 @@ module Make (B : Builder) = struct
       | Index_set (arr, idx, value) ->
         con "Index_set" [ expr arr; expr idx; expr value ]
       | Deref e -> con "Deref" [ expr e ]
+      | Addr e -> con "Addr" [ expr e ]
+      | Offset steps -> con "Offset" [ list offset_step steps ]
+      | At_offset (e, offset) -> con "At_offset" [ expr e; expr offset ]
       | Construct (p, args) ->
         con "Construct" [ decl_path Constructor p; list expr args ]
       | Record record_fields ->

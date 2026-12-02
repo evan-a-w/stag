@@ -67,15 +67,19 @@ module Node : sig
       [None] if one can't be. *)
   val raised : ?floors:Floors.t -> (t * int) list -> (t * int) list option
 
+  (** The meets [(a, b, c)], [meet(a, b) <= c], not yet edges, it is in. *)
+  val meets : t -> (t * t * t) list
+
   module Fate = Graph.Fate
 
   (** What generalizing at [rank], keeping the nodes [kept] holds, does with
       [t]. *)
   val fate : t -> rank:int -> kept:(t -> bool) -> Fate.t
 
-  (** [t] and the nodes it is constrained to be below, transitively: those whose
-      upper bounds bound [t]'s. *)
-  val above : t -> t list
+  (** [sources] and the nodes they are constrained to be below, and those [more]
+      gives of each node found, transitively, each once: those whose upper
+      bounds bound theirs. One search, linear in the nodes and edges found. *)
+  val above : t list -> more:(t -> t list) -> t list
 
   (** What [above] gives of each of [sources], of the nodes [keep] holds: as
       positions in [kept]. *)
@@ -162,6 +166,18 @@ val submode_meet_on
   -> 'a Axis.t
   -> 'a
   -> t
+  -> Reason.t
+  -> (unit, Mode_error.t) Result.t
+
+(** [submode_meets a b c]: [meet(a, b) <= c], on every axis. *)
+val submode_meets : t -> t -> t -> Reason.t -> (unit, Mode_error.t) Result.t
+
+(** [submode_meets a b c] on [axis] only. *)
+val submode_meets_on
+  :  t
+  -> t
+  -> t
+  -> _ Axis.t
   -> Reason.t
   -> (unit, Mode_error.t) Result.t
 

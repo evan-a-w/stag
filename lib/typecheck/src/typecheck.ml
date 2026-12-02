@@ -138,7 +138,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
      | Prim prim -> Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim)
      | Intrinsic intrinsic ->
        Ok
-         ( Prim_types.intrinsic_type t scope intrinsic
+         ( Prim_types.intrinsic_type t scope intrinsic ~loc
          , Typed.Var_ref.Intrinsic intrinsic )
      | Unbound ->
        (match scope.quote with
@@ -184,7 +184,7 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
   match var_ref with
   | Prim prim -> Ok (Prim_types.prim_type scope prim, var_ref)
   | Intrinsic intrinsic ->
-    Ok (Prim_types.intrinsic_type t scope intrinsic, var_ref)
+    Ok (Prim_types.intrinsic_type t scope intrinsic ~loc, var_ref)
   | Free name ->
     (match scope.quote with
      | Some quote ->
@@ -856,48 +856,18 @@ and expr_type
   | Splice { code; subs } ->
     splice_type ?expected ~hint t scope ~at ~loc ~expr ~code ~subs
   | Deref pointer ->
-    (* What a pointer points to is global, as it is stored global. A box's
-       contents are a part of it, read at most at its mode. *)
-    let pointee, pointer, held =
-      Mode_rules.project modes at ~loc ~why:"it is dereferenced" (fun at ->
-        let fresh_held = Mode_rules.fresh_held modes in
-        let pointer =
-          expr_type
-            t
-            scope
-            ~at
-            ~expr:pointer
-            ?expected:(Option.map expected ~f:(Type.ptr ~held:fresh_held))
-            ~hint:Hint
-        in
-        match Type.of_box pointer.ty with
-        | Some contents -> (contents, pointer, None), Modality.id, None
-        | None ->
-          let held =
-            Option.value_map (Type.of_ptr pointer.ty) ~default:fresh_held ~f:snd
-          in
-          let pointee =
-            match expected with
-            | Some expected when Expectation.is_required hint -> expected
-            | Some _ | None -> Scope.fresh_ty t scope
-          in
-          (pointee, pointer, Some held), Modality.of_cell held, None)
-    in
-    (match held with
-     | None -> node (Deref pointer) pointee
-     | Some held ->
-       if Scope.unifies
-            t
-            scope
-            ~ty1:pointer.ty
-            ~ty2:(Type.ptr ~held pointee)
-            ~loc
-       then node (Deref pointer) pointee
-       else node (Error [ pointer ]) Type.error)
+    deref_type ?expected ~hint t scope ~at ~loc (`Pointer pointer)
+  | At_offset (place, offset) ->
+    deref_type ?expected ~hint t scope ~at ~loc (`Place_offset (place, offset))
+  | Addr place -> address_type t scope ~at ~loc place
+  | Offset steps -> offset_type ?expected t scope ~loc steps
+  | Ptr_at (pointer, offset) ->
+    let pointer = expr_type t scope ~at ~expr:pointer in
+    offset_pointer t scope ~at ~loc pointer offset
   | Store (target, value) ->
     let rec under_deref (expr : Source.Expr.t) =
       match Source.Expr.view expr with
-      | Deref _ -> true
+      | Deref _ | At_offset _ -> true
       | Field (inner, _) | Poly_field (inner, _) -> under_deref inner
       | _ -> false
     in
@@ -1589,6 +1559,299 @@ and let_mut_type
     ~made:{ Typed.Expr.Made.none with made }
     (Let_mut { ident; annot; mode = held_annot; body; in_ })
     in_.ty
+
+(* [&place]: a pointer to a [let mut] variable's cell, a pointee, an array
+   element, or a field of one of these. *)
+(* What a pointer points to is global, as it is stored global. A box's contents
+   are a part of it, read at most at its mode. *)
+and deref_type ?expected ~hint t (scope : Scope.t) ~at ~loc pointer =
+  let modes = Scope.modes scope in
+  let node = expr_node ~loc in
+  let pointee, pointer, held =
+    Mode_rules.project modes at ~loc ~why:"it is dereferenced" (fun at ->
+      let fresh_held = Mode_rules.fresh_held modes in
+      let pointer =
+        match pointer with
+        | `Place_offset (place, offset) ->
+          place_offset_pointer t scope ~at ~loc place offset
+        | `Pointer pointer ->
+          expr_type
+            t
+            scope
+            ~at
+            ~expr:pointer
+            ?expected:(Option.map expected ~f:(Type.ptr ~held:fresh_held))
+            ~hint:Hint
+      in
+      match Type.of_box pointer.ty with
+      | Some contents -> (contents, pointer, None), Modality.id, None
+      | None ->
+        let held =
+          Option.value_map (Type.of_ptr pointer.ty) ~default:fresh_held ~f:snd
+        in
+        let pointee =
+          match expected with
+          | Some expected when Expectation.is_required hint -> expected
+          | Some _ | None -> Scope.fresh_ty t scope
+        in
+        (pointee, pointer, Some held), Modality.of_cell held, None)
+  in
+  match held with
+  | None -> node (Deref pointer) pointee
+  | Some held ->
+    if Scope.unifies t scope ~ty1:pointer.ty ~ty2:(Type.ptr ~held pointee) ~loc
+    then node (Deref pointer) pointee
+    else node (Error [ pointer ]) Type.error
+
+and place_field_step t (scope : Scope.t) ((inner : Typed.Expr.t), modality) step
+  =
+  match inner.desc, step with
+  | Error _, _ -> inner, modality
+  | _, (Source.Offset_step.Field field, loc) ->
+    let record =
+      Option.map (Members.Known.unqualified_field field) ~f:(fun _ -> inner.ty)
+    in
+    (match Members.field_type t scope field ~record ~loc with
+     | Error error -> expr_fail scope ~loc ~children:[ inner ] error, modality
+     | Ok (field, record, field_ty) ->
+       if Scope.unifies t scope ~ty1:record ~ty2:inner.ty ~loc:inner.loc
+       then
+         ( expr_node ~loc (Field (inner, field)) field_ty
+         , Modality.compose modality (Uses.field_modality scope field ~record) )
+       else expr_node ~loc (Error [ inner ]) Type.error, modality)
+  | _, (Label label, loc) ->
+    let ty = Scope.fresh_ty t scope in
+    let row, (_ : Type.row) = Poly_row.open_ t scope [ label, ty ] in
+    if Scope.unifies
+         t
+         scope
+         ~ty1:(Fresh.record t row)
+         ~ty2:inner.ty
+         ~loc:inner.loc
+    then expr_node ~loc (Poly_field (inner, label)) ty, modality
+    else expr_node ~loc (Error [ inner ]) Type.error, modality
+
+and offset_type ?expected t (scope : Scope.t) ~loc steps =
+  let whole =
+    match Option.bind expected ~f:Type.of_offset with
+    | Some (whole, _, _) -> whole
+    | None -> Scope.fresh_ty t scope
+  in
+  let base = expr_node ~loc Offset_base whole in
+  let path, modality =
+    List.fold steps ~init:(base, Modality.id) ~f:(place_field_step t scope)
+  in
+  match path.desc with
+  | Error _ -> expr_node ~loc (Error [ path ]) Type.error
+  | _ ->
+    let modality = Mode_rules.path_modality (Scope.modes scope) modality ~loc in
+    expr_node ~loc (Offset path) (Type.offset ~modality whole path.ty)
+
+(* [pointer], a [ptr] or [box], moved by [offset] to a part of what it points
+   to. A pointer's cell holds what both its and the offset's modality allow. *)
+and offset_pointer t (scope : Scope.t) ~at ~loc (pointer : Typed.Expr.t) offset =
+  let modes = Scope.modes scope in
+  let whole, make =
+    match Type.of_box pointer.ty, Type.of_ptr pointer.ty with
+    | Some contents, _ -> Some contents, `Box
+    | None, Some (pointee, held) -> Some pointee, `Ptr held
+    | None, None ->
+      let held = Mode_rules.fresh_held modes in
+      let pointee = Scope.fresh_ty t scope in
+      if Scope.unifies
+           t
+           scope
+           ~ty1:pointer.ty
+           ~ty2:(Type.ptr ~held pointee)
+           ~loc:pointer.loc
+      then Some pointee, `Ptr held
+      else None, `Ptr held
+  in
+  match pointer.desc, whole with
+  | Error _, _ | _, None ->
+    expr_node ~loc (Error [ pointer; discarded t scope offset ]) Type.error
+  | _, Some whole ->
+    let part = Scope.fresh_ty t scope in
+    let modality = Mode_rules.fresh_held modes in
+    let offset =
+      check_expr t scope ~at ~expr:offset ~ty:(Type.offset ~modality whole part)
+    in
+    let ty =
+      match make with
+      | `Box -> Type.box part
+      | `Ptr held ->
+        Type.ptr ~held:(Mode_rules.meet_cells modes held modality ~loc) part
+    in
+    expr_node ~loc (At_offset (pointer, offset)) ty
+
+(* The pointer [&place.@offset]. *)
+and place_offset_pointer t scope ~at ~loc place offset =
+  let pointer = address_type t scope ~at ~loc:(Source.Expr.loc place) place in
+  offset_pointer t scope ~at ~loc pointer offset
+
+and address_type t (scope : Scope.t) ~at ~loc place =
+  let modes = Scope.modes scope in
+  let node = expr_node ~loc in
+  let not_addressable ?(children = []) why =
+    expr_fail
+      scope
+      ~loc
+      ~children
+      (Typecheck_error.create ~loc (Not_addressable why))
+  in
+  let rec split expr fields =
+    match Source.Expr.view expr with
+    | Field (inner, field) ->
+      split
+        inner
+        ((Source.Offset_step.Field field, Source.Expr.loc expr) :: fields)
+    | Poly_field (inner, label) ->
+      split
+        inner
+        ((Source.Offset_step.Label label, Source.Expr.loc expr) :: fields)
+    | _ -> expr, fields
+  in
+  let root, fields = split place [] in
+  (* The pointer to the part at [fields] of [root], a [box] if [held] is [None]. *)
+  let address (root : Typed.Expr.t) ~held =
+    let place, modality =
+      List.fold fields ~init:(root, Modality.id) ~f:(place_field_step t scope)
+    in
+    match place.desc with
+    | Error _ -> node (Error [ place ]) Type.error
+    | _ ->
+      let ty =
+        match held with
+        | None -> Type.box place.ty
+        | Some held ->
+          Type.ptr
+            ~held:(Mode_rules.part_cell modes ~held modality ~loc)
+            place.ty
+      in
+      node (Addr place) ty
+  in
+  let base_at = Mode_rules.Expected.nontail at in
+  let through (pointer : Typed.Expr.t) =
+    let root_node = expr_node ~loc:(Source.Expr.loc root) in
+    match pointer.desc, Type.of_box pointer.ty, Type.of_ptr pointer.ty with
+    | Error _, _, _ -> node (Error [ pointer ]) Type.error
+    | _, Some contents, _ ->
+      address (root_node (Deref pointer) contents) ~held:None
+    | _, None, Some (pointee, held) ->
+      address (root_node (Deref pointer) pointee) ~held:(Some held)
+    | _, None, None ->
+      let held = Mode_rules.fresh_held modes in
+      let pointee = Scope.fresh_ty t scope in
+      if Scope.unifies
+           t
+           scope
+           ~ty1:pointer.ty
+           ~ty2:(Type.ptr ~held pointee)
+           ~loc:pointer.loc
+      then address (root_node (Deref pointer) pointee) ~held:(Some held)
+      else node (Error [ pointer ]) Type.error
+  in
+  match Source.Expr.view root with
+  | Deref pointer -> through (expr_type t scope ~at:base_at ~expr:pointer)
+  | At_offset (inner, offset) ->
+    through
+      (place_offset_pointer
+         t
+         scope
+         ~at:base_at
+         ~loc:(Source.Expr.loc root)
+         inner
+         offset)
+  | Index (arr, idx) ->
+    let elem_ty = Scope.fresh_ty t scope in
+    let arr =
+      check_expr t scope ~at:base_at ~expr:arr ~ty:(Type.array elem_ty)
+    in
+    let idx = check_expr t scope ~at:base_at ~expr:idx ~ty:Type.int in
+    (match
+       Var_layout.layout_of (Type_env.layouts scope.program.type_env) elem_ty
+     with
+     | Pointer_free -> ()
+     | Has_pointers ->
+       Scope.report
+         scope
+         (Typecheck_error.create
+            ~loc
+            (Not_addressable
+               (sprintf
+                  "the array's elements, of type %s, have pointers, which a \
+                   pop or clear zeroes"
+                  (Type.to_string_hum elem_ty))))
+     | Depends layouts ->
+       let reason =
+         Mode.Reason.create
+           ~loc
+           "its address is taken, which a pop or clear could leave pointing at \
+            a zeroed pointer"
+       in
+       List.iter layouts ~f:(fun layout ->
+         match Mode.Layout.bound_by layout reason with
+         | Ok () -> ()
+         | Error error ->
+           Scope.report scope (Typecheck_error.create ~loc (Mode_error error))));
+    address
+      (expr_node ~loc:(Source.Expr.loc root) (Index (arr, idx)) elem_ty)
+      ~held:(Some Mode_arg.gc)
+  | Var _ -> address_var t scope ~at ~loc ~root ~address ~not_addressable
+  | _ ->
+    not_addressable
+      ~children:[ discarded t scope place ]
+      "only a place's address can be taken: a [let mut] variable, a pointee \
+       ([p.*]), an array element ([a.[i]]), or a field of one"
+
+and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
+  let entry : (string * Env.Entry.t) option =
+    match Source.Expr.view root with
+    | Var (Path (Path path, _)) ->
+      (match (path :> string list) with
+       | [ name ] ->
+         (match Env.lookup scope.locals name ~level:scope.level with
+          | Bound entry -> Some (name, entry)
+          | Forgotten | Unbound -> None)
+       | _ -> None)
+    | Var (Ref (Bound (Local ident as binder))) ->
+      Option.map
+        (Env.find_binder scope.locals binder ~name:ident.name)
+        ~f:(fun entry -> ident.name, entry)
+    | _ -> None
+  in
+  match entry with
+  | None ->
+    not_addressable
+      ~children:[ discarded t scope root ]
+      "only a local [let mut] variable's address can be taken, not a toplevel's"
+  | Some (_, { held = None; _ }) ->
+    not_addressable "the variable is not mutable: bind it with [let mut]"
+  | Some (_, { binder = Toplevel _; _ }) ->
+    not_addressable "a toplevel's address can't be taken"
+  | Some (name, ({ binder = Local _ as binder; held = Some held; _ } as entry))
+    ->
+    if List.exists (Env.Entry.crossed entry ~locks:scope.locks) ~f:(fun lock ->
+         match lock.kind with
+         | Quote _ | Splice -> true
+         | Closure _ | Exclave | Region -> false)
+    then not_addressable "the variable is bound at another stage"
+    else (
+      let ty = Uses.instantiate_entry t scope entry ~loc in
+      let var = expr_node ~loc:(Source.Expr.loc root) (Var (Bound binder)) ty in
+      let (addr : Typed.Expr.t) =
+        address var ~held:(Some (Var (held :> Mode.Var.t)))
+      in
+      Mode_rules.address
+        (Scope.modes scope)
+        at
+        entry
+        ~locks:scope.locks
+        ~ty:addr.ty
+        ~held_ty:ty
+        ~name
+        ~loc;
+      addr)
 
 and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   =
@@ -2810,6 +3073,7 @@ module Checked = struct
     ; program : Typed.Program.t
     ; expansions : Expansion.t list
     ; references : (Loc.t * Name_reference.t) list option
+    ; crosses_access : Type.ty -> bool
     ; warnings : Typecheck_error.t list
     }
 end
@@ -3683,6 +3947,7 @@ let check_module t (program_env : Program_env.t) module_
     ; program
     ; expansions = expansions module_
     ; references = Type_env.references program_env.type_env
+    ; crosses_access = Type_env.crosses_access program_env.type_env
     ; warnings = sorted_errors (Program_env.warnings program_env) ~root:module_
     }
   in

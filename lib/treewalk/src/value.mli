@@ -12,8 +12,25 @@ module Array_buf : sig
   val get : 'a t -> int -> 'a option
   val set : 'a t -> int -> 'a -> bool
   val push : 'a t -> 'a -> dummy:'a -> unit
-  val pop : 'a t -> dummy:'a -> 'a option
-  val clear : 'a t -> dummy:'a -> unit
+
+  (** [pop] and [clear] leave the removed elements in the buffer, as compiled
+      code leaves the scalars of an element: a pointer to the element still
+      reads them until a [push] overwrites them. *)
+  val pop : 'a t -> 'a option
+
+  val clear : 'a t -> unit
+end
+
+(** The fields from a pointer's cell to the part it points to. *)
+module Field_path : sig
+  module Step : sig
+    type t =
+      | Field of int
+      | Poly_field of string
+    [@@deriving sexp_of]
+  end
+
+  type t = Step.t list [@@deriving sexp_of]
 end
 
 type t =
@@ -24,8 +41,12 @@ type t =
   | Unit
   | Tuple of t list
   | Array of t Array_buf.t
-  | Ptr of t ref
+  | Ptr of
+      { cell : cell
+      ; path : Field_path.t
+      }
   | Raw_ptr of int64
+  | Offset of Field_path.t (** What [(.a.`b)] is: a path into a record. *)
   | Box of t (** Immutable: what [Box.make] makes. *)
   | Construct of Typed.Constructor_ref.t * t list
   | Record of Typed.Record_type.t * t array (** By field index. *)
@@ -62,6 +83,32 @@ type t =
   | Ref of Decl_ref.t
   (** A [Stag.Type_ref.t], [Stag.Constructor_ref.t], [Stag.Field_ref.t] or
       [Stag.Value_ref.t]. *)
+
+(** What a pointer points into. *)
+and cell =
+  | Slot of t Env.Slot.t
+  (** A [Ptr.make] block, or the variable [&x] is of. Always set. *)
+  | Element of
+      { data : t array
+      ; index : int
+      }
+  (** An element of an array, in the buffer the array had when the address was
+      taken: once a [push] moves the array to a larger one, the pointer reads
+      and writes the old buffer, unseen by the array. *)
+
+val same_cell : cell -> cell -> bool
+
+(** A pointer to a new cell holding [value]. *)
+val ptr : t -> t
+
+(** The part of [value] at [path]. *)
+val project : t -> Field_path.t -> t Or_error.t
+
+val load : cell:cell -> path:Field_path.t -> t Or_error.t
+
+(** Replaces the part of the cell's contents at [path], copying the records on
+    the way, so other holders of them are unchanged. *)
+val store : cell:cell -> path:Field_path.t -> value:t -> unit Or_error.t
 
 val to_prim : t -> Prim.Value.t or_null
 val of_lit : Syntax.Lit.t -> t

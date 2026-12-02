@@ -49,7 +49,7 @@ let set (a : array[int]) i v = a.[i] <- v
     val mk_node : int @ _ -> node @ 'm0 with nonportable gc <= 'm0
     val child_count : node @ _ -> int @ _
     val idx : array[int] @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
-    val set : array[int] @ 'm0 -> (int @ 'm2 -> (int @ _ -> unit @ _) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm3 and gc <= 'm1
+    val set : array[int] @ 'm0 -> (int @ 'm2 -> (int @ _ -> unit @ _) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm3 and gc <= 'm1
     |}];
   check_errors {|
 let a = [| fun x -> x |]
@@ -185,7 +185,7 @@ let local_iter (_ : unit) =
   [%expect
     {|
     val index_cross : array[int] @ 'm0 -> <int>{..'a} @ 'm1 with local nonportable <= 'm0 and nonportable gc <= 'm1
-    val external_array_ops : array[int] @ 'm0 -> int * int * option[int] @ _ with external <= 'm0
+    val external_array_ops : array[int] @ 'm0 -> int * int * option[int] @ _ with external <= 'm0 and 'm0 <= writable
     val local_iter : unit @ _ -> int @ _
     |}];
   check_errors

@@ -17,6 +17,7 @@ type t =
   { stage : When.t
   ; provenance : When.t
   ; locality : When.t
+  ; access : When.t
   }
 [@@deriving sexp_of]
 

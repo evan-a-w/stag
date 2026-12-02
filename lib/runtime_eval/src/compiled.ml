@@ -379,6 +379,25 @@ module Expr = struct
         ; elem_layout : Layout.t
         ; loc : Loc.t
         }
+    | Element_addr of
+        { arr : t
+        ; arr_slot : Slot.t
+        ; idx : t
+        ; idx_slot : Slot.t
+        ; elem_layout : Layout.t (** Pointer-free. *)
+        ; loc : Loc.t
+        }
+    | Interior of
+        { base : t (** A pointer. *)
+        ; base_slot : Slot.t
+        ; offset : int
+        }
+    | Interior_at of
+        { base : t (** A pointer. *)
+        ; base_slot : Slot.t
+        ; offset : t (** An [offset]: a byte offset. *)
+        ; offset_slot : Slot.t
+        }
     | Array_index_set of
         { arr : t
         ; arr_slot : Slot.t
@@ -431,6 +450,7 @@ module Expr = struct
     | Store of
         { ptr : t
         ; ptr_slot : Slot.t
+        ; root_layout : Layout.t
         ; place : Layout.Place.t
         ; value : t
         ; value_slot : Slot.t

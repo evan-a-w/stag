@@ -56,7 +56,7 @@ module To_value = struct
       let string s = Value.String s
       let char c = Value.Char c
       let tuple vs = Value.Tuple vs
-      let ptr v = Value.Ptr (ref v)
+      let ptr = Value.ptr
       let box v = Value.Box v
       let record fields = Value.Poly_record (String.Map.of_alist_exn fields)
       let ref_ kind name = Value.Ref { kind; name }
@@ -187,13 +187,19 @@ module Of_value = struct
       let args =
         match Lift.indirect_arity (Prelude_path.to_string_hum name), args with
         | None, _ -> args
-        | Some arity, [ Ptr cell ] ->
+        | Some arity, [ (Ptr { cell; path } as pointer) ] ->
+          let contents =
+            match Value.load ~cell ~path with
+            | Ok contents -> contents
+            | Error _ -> unexpected ~expected:"a valid pointer" pointer
+          in
           if arity = 1
-          then [ !cell ]
+          then [ contents ]
           else (
-            match !cell with
+            match contents with
             | Tuple args when List.length args = arity -> args
-            | _ -> unexpected ~expected:"an indirect constructor's tuple" !cell)
+            | _ ->
+              unexpected ~expected:"an indirect constructor's tuple" contents)
         | Some _, _ ->
           unexpected ~expected:"an indirect constructor's pointer" value
       in
@@ -473,6 +479,7 @@ module Of_value = struct
         | "Stage", 0 -> Stage
         | "Provenance", 0 -> Provenance
         | "Locality", 0 -> Locality
+        | "Access", 0 -> Access
         | _ -> raise Bad_arguments)
 
   and mode_atom value : Mode_expr.Atom.t =
@@ -494,6 +501,8 @@ module Of_value = struct
         | "Mode", 1 -> Mode (arg 0 (mode_expr ~loc))
         | "Axis", 2 -> Axis (arg 0 mode_axis, arg 1 (mode_expr ~loc))
         | "Meet", 2 -> Meet (arg 0 (mode_term ~loc), arg 1 mode_atom)
+        | "Meet_terms", 2 ->
+          Meet_terms (arg 0 (mode_term ~loc), arg 1 (mode_term ~loc))
         | "Release", 1 -> Release (arg 0 (mode_term ~loc))
         | "Static_if_const", 1 -> Static_if_const (arg 0 (mode_term ~loc))
         | "Const_if_static", 1 -> Const_if_static (arg 0 (mode_term ~loc))
@@ -532,9 +541,11 @@ module Of_value = struct
                  let atom = mode_atom value in
                  match Mode_expr.Atom.axis atom with
                  | Locality -> atom
-                 | Stage | Provenance -> unexpected ~expected:"a locality" value)
+                 | Stage | Provenance | Access ->
+                   unexpected ~expected:"a locality" value)
              in
              Var_at (locality, arg 1 mode_var)
+           | "Meet_vars", 2 -> Meet_vars (arg 0 mode_var, arg 1 mode_var)
            | _ -> raise Bad_arguments))
 
   and row ~(labels : Ident_kind.t) value ~loc : Type_expr.row =
@@ -723,6 +734,7 @@ module Of_value = struct
          | "Index_set", 3 ->
            Index_set (arg 0 (expr ~loc), arg 1 (expr ~loc), arg 2 (expr ~loc))
          | "Deref", 1 -> Deref (arg 0 (expr ~loc))
+         | "Addr", 1 -> Addr (arg 0 (expr ~loc))
          | "Construct", 2 ->
            Construct (arg 0 (decl_path Upper ~loc), arg 1 (list (expr ~loc)))
          | "Record", 1 ->

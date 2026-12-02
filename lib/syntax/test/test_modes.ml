@@ -45,7 +45,7 @@ let%expect_test "mode expressions" =
     ((Let x () ((ty (Con int ())) (mode (Atoms (Const)))) (Lit (Int 1))))
     t.stag:1:14-19: `local` and `local` are both locality modes
     t.stag:1:17-23: `regional` and `global` are both locality modes
-    t.stag:1:8-13: unknown mode `bogus`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`
+    t.stag:1:8-13: unknown mode `bogus`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`
     t.stag:1:8-9: expected a mode like `local`, or a mode variable like `'m`, found `=`
     |}]
 ;;
@@ -362,7 +362,7 @@ let f : 'a @ 'm -> 'a @ 'n with stage('m) <= stage('n) and 'n <= portable = f
     t.stag:1:17-38: a bound is on the whole variable, as in `'m <= portable`
     t.stag:1:17-38: a bound is on the whole variable, as in `portable <= 'm`
     t.stag:1:17-32: both sides of a constraint on one axis name it: write `stage('n)` for `'n`
-    t.stag:1:17-23: unknown mode `height`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`
+    t.stag:1:17-23: unknown mode `height`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`
     t.stag:1:17-42: `stage(...)` takes a mode variable, as in `stage('m)`: a mode like `portable` names its axis
     let f : 'a @ 'm -> 'a @ 'n with stage('m) <= stage('n) and 'n <= portable = f
     |}]
@@ -413,6 +413,38 @@ let f : 'a @ 'm -> 'a @ 'n with stage('n) <= const_if_static(provenance('m)) = f
     t.stag:1:17-56: `static_if_const(...)` is only on the right of `<=`
     t.stag:1:17-35: the variable in `meet(...)` names its axis, as in `meet(provenance('m), gc)`
     t.stag:1:31-32: expected `,`, found `)`
+    |}]
+;;
+
+let%expect_test "meets of more than two terms" =
+  print
+    {|
+let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet('m, 'n, 'k) <= 'o = f
+let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet(stage('m), stage('n), stage('k), stage('o)) <= stage('o) = f
+|};
+  prog "let f : int with meet('m, 'n, 'k) <= 'o = f";
+  prog
+    "let f : int with meet(stage('m), stage('n), provenance('k)) <= stage('o) \
+     = f";
+  prog "let f : int with meet('m, 'n, gc) <= 'o = f";
+  [%expect
+    {|
+    let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet('m, 'n, 'k) <= 'o = f
+
+    let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o
+          with meet(stage('m), stage('n), stage('k), stage('o)) <= stage('o) =
+      f
+    ((Let f ()
+      ((ty
+        (Constrained (Con int ())
+         ((Submode
+           (lower
+            (Meet_terms (Meet_terms (Mode (Var m)) (Mode (Var n)))
+             (Mode (Var k))))
+           (upper (Mode (Var o))))))))
+      (Var f ())))
+    t.stag:1:17-72: `meet(...)` of terms meets variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`
+    t.stag:1:17-39: `meet(...)` of terms meets variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`
     |}]
 ;;
 

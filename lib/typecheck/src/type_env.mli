@@ -221,6 +221,15 @@ val references : t -> (Loc.t * Name_reference.t) list option
     is still computing on its definition. *)
 val layout_of : t -> Type.ty -> Var_layout.Layout_of.t
 
+(** Whether no [ptr] or [array] can be reached from a value of [ty], other than
+    through a closure or code: such a value crosses the access axis. False of
+    unknown variables and abstract types. *)
+val reaches_no_cell : t -> Type.ty -> bool
+
+(** Whether every value of [ty] crosses the access axis: it is pointer-free or
+    [reaches_no_cell]. *)
+val crosses_access : t -> Type.ty -> bool
+
 (** The layouts of the variables of its types. *)
 val layouts : t -> Var_layout.t
 

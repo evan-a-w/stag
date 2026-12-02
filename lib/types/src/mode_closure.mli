@@ -4,11 +4,13 @@ open! Import
     bounds, and how far raising one node raises the others. *)
 type t
 
-(** Of [vars], with each node of [floors] raised to its point, as reading back a
-    [with] clause assumes (a result's [portable]). Fails if one can't be. *)
-val create : Mode.Var.t list -> floors:(Mode_node.t * int) list -> t
+(** Of [nodes], with each node of [floors] raised to its point, as reading back
+    a [with] clause assumes (a result's [portable]). Fails if one can't be. *)
+val create : Mode.Var.Node.t list -> floors:(Mode_node.t * int) list -> t
 
 val lower : t -> Mode_node.t -> int
+
+(** The greatest point raising the node to succeeds at. *)
 val upper : t -> Mode_node.t -> int
 
 (** The points a node may be raised to: above its lower bound, up to its upper. *)
@@ -23,3 +25,7 @@ val reached : t -> Mode_node.t -> Mode_node.t list
 (** The nodes raising [x] to [p] raises, with their points (others stay at their
     lower bounds). *)
 val raised_alist : t -> Mode_node.t -> int -> (Mode_node.t * int) list
+
+(** The nodes' least points when each of [seeds] is raised to its point (which
+    may be beyond its bounds): [None] if they can't all be. *)
+val raise_many : t -> (Mode_node.t * int) list -> (Mode_node.t -> int) option

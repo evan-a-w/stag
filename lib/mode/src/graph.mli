@@ -20,6 +20,14 @@ val atomically
 (** [lo <= m(hi)]. *)
 val add_edge : t -> Morphism.t -> t -> Reason.t -> (unit, Mode_error.t) Result.t
 
+(** [meet(a, b) <= c], all on one axis: as each axis is a chain, [a <= c] or
+    [b <= c]. Lower bounds propagate as the meet of [a]'s and [b]'s; it is an
+    edge once one side can't hold or [a] or [b] is fixed. Schemes keep it. *)
+val add_meet : t -> t -> t -> Reason.t list -> (unit, Mode_error.t) Result.t
+
+(** The meets [(a, b, c)] not yet edges that [t] is in. *)
+val meets : t -> (t * t * t) list
+
 val at_least : t -> int -> Reason.t -> (unit, Mode_error.t) Result.t
 val at_most : t -> int -> Reason.t -> (unit, Mode_error.t) Result.t
 
@@ -153,9 +161,11 @@ val rank : t -> int option
 
 val var_id : t -> int
 
-(** [t] and the nodes its edges [t <= m(hi)] lead to, transitively: those whose
-    upper bounds bound [t]'s. *)
-val above : t -> t list
+(** [sources] and the nodes their edges [t <= m(hi)] lead to, and those [more]
+    gives of each node found, transitively, each once: those whose upper bounds
+    bound theirs. Depth first, each node's edges then [more] in order, so in the
+    order of [sources]. One search, linear in the nodes and edges found. *)
+val above : t list -> more:(t -> t list) -> t list
 
 (** What [above] gives of each of [sources], of the nodes [keep] holds: as
     positions in [kept]. Linear in the nodes and edges found, times the words of

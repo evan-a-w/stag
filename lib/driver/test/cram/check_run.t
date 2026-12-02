@@ -174,5 +174,5 @@ variable's layout decides is printed with what it waits on.
   module Weak : sig
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val cell : ptr['_a]
-    val g : '_a @ 'm0 -> unit @ _ with local <= 'm0 and 'm0 <= global unless pointer_free('_a)
+    val g : '_a @ 'm0 -> unit @ _ with local <= 'm0 and 'm0 <= global unless pointer_free('_a) and 'm0 <= writable unless pointer_free('_a)
   end

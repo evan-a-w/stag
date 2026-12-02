@@ -1134,6 +1134,14 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
        unit
      | _ -> unsupported "assigning a non-cell")
   | Assign _ -> unsupported "assigning a toplevel"
+  | Addr { desc = Var (Bound (Local ident) | Persistent (Local ident)); _ } ->
+    (match Option.map (Map.find env ident) ~f:( ! ) with
+     | Some (Value (Obj ({ payload = Cell cell; _ } as obj))) ->
+       live obj ~what:"taking its address";
+       Obj { obj with payload = Ptr cell }
+     | _ -> unsupported "addressing a non-cell")
+  | Addr _ -> unsupported "an address of a non-variable"
+  | Offset_base | Offset _ | At_offset _ -> unsupported "an offset"
   | Fun { args; body; _ } ->
     closure
       t

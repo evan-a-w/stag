@@ -46,10 +46,20 @@ module type Axis = sig
     include Chain with type t := t
   end
 
+  (** Whether what is reached through a value may be written. *)
+  module Access : sig
+    type t =
+      | Writable
+      | Read_only
+
+    include Chain with type t := t
+  end
+
   type 'a t =
     | Stage : Stage.t t
     | Provenance : Provenance.t t
     | Locality : Locality.t t
+    | Access : Access.t t
 
   val chain : 'a t -> (module Chain with type t = 'a)
 
