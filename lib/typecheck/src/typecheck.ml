@@ -4383,6 +4383,31 @@ let equivalent_module_types
             )
       }
   in
+  (* Without variables, which a [val]'s type quantifies. *)
+  let rec closed (ty : Syntax.Type_expr.t) =
+    match ty.txt with
+    | Var _ | Splice _ | Constrained _ -> false
+    | Con (_, args) ->
+      List.for_all args ~f:(function
+        | Ty ty -> closed ty
+        | Row row -> closed_row row
+        | Mode mode -> closed_mode mode)
+    | Arrow (a, b) -> closed a && closed b
+    | Tuple tys -> List.for_all tys ~f:closed
+    | Code { inner; context } -> closed inner && closed_row context
+    | Record row | Variant row -> closed_row row
+    | Mut ty | Immut ty -> closed ty
+    | Moded (ty, mode) | Modality (ty, mode) -> closed ty && closed_mode mode
+  and closed_row (row : Syntax.Type_expr.row) =
+    match row.txt with
+    | Empty -> true
+    | Var _ -> false
+    | Extend (_, ty, rest) -> closed ty && closed_row rest
+  and closed_mode (mode : Syntax.Mode_expr.t) =
+    match mode.txt with
+    | Atoms _ -> true
+    | Var _ | Var_at _ | Meet_vars _ -> false
+  in
   let same_decls (d : Syntax.Type_decl.t) (e : Syntax.Type_decl.t) =
     let matches ~sig_module ~impl_module d e =
       matches_type_decl
@@ -4416,6 +4441,39 @@ let equivalent_module_types
       ||
       match x.txt, y.txt with
       | Type d, Type e -> String.equal d.name.txt e.name.txt && same_decls d e
+      | Val v, Val w ->
+        let v' = Sig_val.create ~mut_:v.mut_ v.ty in
+        let w' = Sig_val.create ~mut_:w.mut_ w.ty in
+        let as_decl (name : Syntax.Name.t) ty =
+          { Syntax.Type_decl.name
+          ; params = []
+          ; kind = Alias ty
+          ; nonrec_ = true
+          }
+        in
+        (* Their modalities, compared as printed. *)
+        let modality (sig_val : Sig_val.t) =
+          let loc = x.loc in
+          print
+            { x with
+              txt =
+                Val
+                  { v with
+                    ty =
+                      Located.create
+                        ~loc
+                        (Syntax.Type_expr.Modality
+                           ( Located.create ~loc (Syntax.Type_expr.Tuple [])
+                           , sig_val.mode ))
+                  }
+            }
+        in
+        String.equal v.name.txt w.name.txt
+        && Bool.equal v.mut_ w.mut_
+        && String.equal (modality v') (modality w')
+        && closed v'.ty
+        && closed w'.ty
+        && same_decls (as_decl v.name v'.ty) (as_decl w.name w'.ty)
       | Exception (n, xs), Exception (m, ys) ->
         let as_decl (name : Syntax.Name.t) tys =
           { Syntax.Type_decl.name

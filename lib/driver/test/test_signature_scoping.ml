@@ -139,3 +139,307 @@ module type N = sig module type I = sig type w = int end end|}
     end
     |}]
 ;;
+
+let%expect_test "aliases of aliases, of enclosing signatures' modules, and \
+                 cycles"
+  =
+  File_check.check
+    {|module type S = sig
+  module A : sig type t = int end
+  module M = A
+  module N = M
+  type z = N.t
+  module B : sig
+    module K = A
+    type u = K.t
+    type v = N.t
+  end
+  module type T = sig type w = N.t end
+end
+module X : S = struct
+  module A = struct type t = int end
+  module M = A
+  module N = M
+  type z = N.t
+  module B = struct
+    module K = A
+    type u = K.t
+    type v = N.t
+  end
+  module type T = sig type w = N.t end
+end
+let n : int = Int.add (1 : X.z) (Int.add (1 : X.B.u) (1 : X.B.v))|};
+  [%expect
+    {|
+    module A : sig
+      module type S = sig
+        module A : sig
+          type t = int
+        end
+        module M = S.A
+        module N = S.M
+        type z = N.t
+        module B : sig
+          module K = S.A
+          type u = S.A.t
+          type v = S.A.t
+        end
+        module type T = sig
+          type w = S.A.t
+        end
+      end
+      module X : sig
+        module A : sig
+          type t = int
+        end
+        module M = A
+        module N = X.M
+        type z = A.t
+        module B : sig
+          module K = A
+          type u = A.t
+          type v = A.t
+        end
+        module type T = sig
+          type w = X.A.t
+        end
+      end
+      val n : int
+    end
+    |}];
+  File_check.check
+    {|module type S = sig
+  module M = N
+  module N = M
+  type z = N.t
+end|};
+  [%expect
+    {|
+    File "a.stag", line 2, characters 13-14:
+    2 |   module M = N
+                     ^
+    Error: The module alias A.S.M is cyclic
+    |}]
+;;
+
+let%expect_test "an alias of a module outside the signature" =
+  File_check.check
+    {|module O = struct type t = string end
+module type S = sig
+  module M = O
+  type z = M.t
+  module B : sig type u = M.t end
+  module type T = sig type w = M.t end
+end
+module X : S = struct
+  module M = O
+  type z = M.t
+  module B = struct type u = M.t end
+  module type T = sig type w = string end
+end
+let s : string = ("s" : X.B.u)|};
+  [%expect
+    {|
+    module A : sig
+      module O : sig
+        type t = string
+      end
+      module type S = sig
+        module M = O
+        type z = O.t
+        module B : sig
+          type u = O.t
+        end
+        module type T = sig
+          type w = O.t
+        end
+      end
+      module X : sig
+        module M = O
+        type z = O.t
+        module B : sig
+          type u = O.t
+        end
+        module type T = sig
+          type w = O.t
+        end
+      end
+      val s : string
+    end
+    |}]
+;;
+
+let%expect_test "a signature's module type sees only the modules before it" =
+  File_check.check
+    {|module Q = struct type t = string end
+module type S = sig
+  module type T = sig type w = Q.t end
+  module Q : sig type t = int end
+  module type U = sig type w = Q.t end
+end
+module X : S = struct
+  module type T = sig type w = string end
+  module Q = struct type t = int end
+  module type U = sig type w = int end
+end|};
+  [%expect
+    {|
+    module A : sig
+      module Q : sig
+        type t = string
+      end
+      module type S = sig
+        module type T = sig
+          type w = Q.t
+        end
+        module Q : sig
+          type t = int
+        end
+        module type U = sig
+          type w = S.Q.t
+        end
+      end
+      module X : sig
+        module type T = sig
+          type w = Q.t
+        end
+        module Q : sig
+          type t = int
+        end
+        module type U = sig
+          type w = X.Q.t
+        end
+      end
+    end
+    |}];
+  File_check.check
+    {|module type S = sig
+  module type T = sig module M = Q end
+  module Q : sig end
+end|};
+  [%expect
+    {|
+    File "a.stag", line 2, characters 33-34:
+    2 |   module type T = sig module M = Q end
+                                         ^
+    Error: Unbound module Q
+    |}]
+;;
+
+let%expect_test "an interface's module type sees the modules outside it" =
+  File_check.check_files
+    [ "a.stag", {|type t = string|}
+    ; ( "u.stag"
+      , {|module type S = sig type w = A.t end
+module A = struct type t = int end|}
+      )
+    ; ( "u.stagi"
+      , {|module type S = sig type w = string end
+module A : sig type t = int end|}
+      )
+    ];
+  [%expect
+    {|
+    module A : sig
+      type t = string
+    end
+    module U : sig
+      module type S = sig
+        type w = string
+      end
+      module A : sig
+        type t = int
+      end
+    end
+    |}]
+;;
+
+let%expect_test "module types compared up to abbreviations still differ" =
+  File_check.check
+    {|module A = struct type t = int  type p['a] = 'a * t end
+module X : sig
+  module type S = sig type w = string end
+  module type P = sig type q['a] = 'a * int  exception E of A.t end
+  module type R = sig type r['b]  type s = t  type t = int end
+  module type V = sig val v : A.t end
+end = struct
+  module type S = sig type w = A.t end
+  module type P = sig type q['b] = A.p['b]  exception E of int end
+  module type R = sig type r['a]  type s = t  type t = A.t end
+  module type V = sig val v : int end
+end|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 2-41:
+    3 |   module type S = sig type w = string end
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The module type S does not match its declaration in the signature
+    File "a.stag", line 8, characters 2-38:
+    8 |   module type S = sig type w = A.t end
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    |}]
+;;
+
+let%expect_test "values of module types compared up to abbreviations" =
+  File_check.check
+    {|module A = struct type t = int  type f = int -> int end
+module X : sig
+  module type Same = sig
+    val v : A.t
+    val f : A.f
+    val g : int @ local -> int
+    val mut m : A.t @@ portable
+  end
+  module type Poly = sig val f : 'a -> 'b end
+  module type Mode = sig val g : int @ local -> int end
+  module type Modality = sig val m : A.t @@ portable end
+  module type Mut = sig val mut m : int end
+end = struct
+  module type Same = sig
+    val v : int
+    val f : int -> int
+    val g : int @ local -> int
+    val mut m : int @@ portable
+  end
+  module type Poly = sig val f : 'a -> 'a end
+  module type Mode = sig val g : int -> int end
+  module type Modality = sig val m : int end
+  module type Mut = sig val m : int end
+end|};
+  [%expect
+    {|
+    File "a.stag", line 9, characters 2-45:
+    9 |   module type Poly = sig val f : 'a -> 'b end
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The module type Poly does not match its declaration in the signature
+    File "a.stag", line 20, characters 2-45:
+    20 |   module type Poly = sig val f : 'a -> 'a end
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    File "a.stag", line 10, characters 2-55:
+    10 |   module type Mode = sig val g : int @ local -> int end
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The module type Mode does not match its declaration in the signature
+    File "a.stag", line 21, characters 2-47:
+    21 |   module type Mode = sig val g : int -> int end
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    File "a.stag", line 11, characters 2-56:
+    11 |   module type Modality = sig val m : A.t @@ portable end
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The module type Modality does not match its declaration in the signature
+    File "a.stag", line 22, characters 2-44:
+    22 |   module type Modality = sig val m : int end
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    File "a.stag", line 12, characters 2-43:
+    12 |   module type Mut = sig val mut m : int end
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The module type Mut does not match its declaration in the signature
+    File "a.stag", line 23, characters 2-39:
+    23 |   module type Mut = sig val m : int end
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    |}]
+;;
