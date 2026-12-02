@@ -3677,15 +3677,6 @@ let check_declarations t (program : Program_env.t) module_ =
   Queue.to_list deferred
 ;;
 
-let no_splices splice : (_, Module_scope.Force_error.t) Result.t =
-  Error
-    (Failed
-       (Typecheck_error.create
-          ~loc:(Module_scope.Splice.loc splice)
-          (Declaration_splice_failed
-             (Error.of_string "the prelude cannot have declaration splices"))))
-;;
-
 let rec items (program_env : Program_env.t) module_ =
   List.filter_map
     (Module_scope.declarations module_)
@@ -3725,7 +3716,7 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
     Module_scope.create_root
       ~types:(Set.to_list Type_env.builtin_names)
       ~declare:(fun _ _ ~generated_by:_ -> ())
-      ~force:no_splices
+      ~force:Prelude_units.no_splices
       ~report:invalid_prelude
       ()
   in
@@ -3737,7 +3728,7 @@ let add_prelude (program : Program_env.t) toplevels ~warnings =
       ~warnings
       ~types:[]
       ~declare:(declare program ~in_prelude:true)
-      ~force:no_splices
+      ~force:Prelude_units.no_splices
       ~report:(Program_env.report program)
       ()
   in

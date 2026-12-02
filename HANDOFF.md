@@ -40,17 +40,12 @@ own `Id_source` in use order. Expect: many expect-test diffs (user type-var
 numbers no longer interleave with prelude checking; prelude idents print as
 e.g. `prelude.Ptr.make/1000000020`; sccs order: units first).
 
-## Left to do
+## Status
 
-- Run targeted tests, inspect diffs (semantic ones vs renumbering), promote.
-- Check `Graph.snapshot`'s raise (unresolved dormant/meets) never fires.
-- Risks to verify: typed trees / schemes of units mutated by later passes
-  (lowering, runtime_eval); `Decl.t` memo fields (`value_parameters`,
-  `variances`) set by checks (same values, believed harmless).
-- Equivalence test: corpus/error/Core.Sexp programs, sharing on vs off, several
-  orders, byte-for-byte; `Work` test (`typecheck.prelude_units`) showing each
-  unit checked once over N checks.
-- Measurements (baseline below), docs/plans.md §5 update, review.
+Done: units with cycle merging, per-toplevel error attribution (errors of a
+unit toplevel reported in a check at its first use, with what it used),
+equivalence + Work tests (lib/driver/test/test_prelude_sharing.ml), full
+suite passing. After: full suite 3770G instructions, 1338s user.
 
 ## Baseline (before)
 

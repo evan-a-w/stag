@@ -4,9 +4,10 @@ open! Import
     ([prelude]). Its names are declared once, and each unit is checked once,
     when a check first uses a name of it, in a [Program_env.t] of its own, with
     ids of its own, then added to each check using a name of it, after the units
-    it uses. So what a check gives does not depend on the units checked before
-    it, and nothing it does changes them: it uses snapshots of their toplevels'
-    modes ([Program_env.imported_entry]). *)
+    it uses. Units that use each other are checked as one. So what a check gives
+    does not depend on the units checked before it, and nothing it does changes
+    them: it uses snapshots of their toplevels' modes
+    ([Program_env.imported_entry]). *)
 type t
 
 (** Of [toplevels], with [const_toplevels]: shared by every call with the same

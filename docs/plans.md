@@ -579,14 +579,19 @@ Fixed so far (instructions, `stag check`):
 
 Left, by expected payoff:
 
-- Stdlib modules are checked from source by every program and every test
-  (`Core.Sexp` ~0.55G instructions each time). Caching checked modules (in
-  process for the test suite, or on disk for `stag check`) is the largest
-  remaining win, but needs a design for sharing checked state (types, mode
-  graph nodes, `Fresh` ids) between checks.
-- `add_prelude` registers every prelude and stdlib name per check (~3ms):
-  ~18% of small-program tests. Sharing the prelude's `Module_scope` needs
-  the same design.
+- Stdlib modules were checked from source by every program and every test
+  (`Core.Sexp` ~0.55G instructions each time), and the prelude's names
+  registered per check (~3ms). Stage 1 (done): within a process, the prelude
+  is declared once and split into units (each `Core.<M>`, and the rest;
+  units that use each other are checked as one), each checked once on first
+  use in an environment of its own (own id blocks, inert interpreter,
+  `Undo.isolated`) and added to each check that uses it; uses of its
+  toplevels see `Mode.Var.snapshot`s of their modes, so no check changes
+  shared state (`Prelude_units`). Stage 2, left: an on-disk cache of checked
+  units for `stag check` (units would need serializing: types, mode bounds,
+  typed trees; ids are already per unit, so a unit's results don't depend on
+  the check that triggered it). A single check now checks whole units rather
+  than only the toplevels it uses (`test_core_sexp` +7%).
 - The remaining typecheck cost is spread out: mode constraint propagation
   (`add_edge'`, `Var.all_axes`, 12% of edges added are duplicates),
   `Graph.generalize` (~25%, mostly `implied`/`guarded_implied` searches
