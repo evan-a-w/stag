@@ -21,7 +21,7 @@ let raising =
            "Interface_stub: template" (error : Stag_syntax.Parser.Error.t)])
 ;;
 
-let rec items ~module_types (sig_items : Syntax.Module_type.Item.t list) =
+let rec items ?(typed = false) ~module_types (sig_items : Syntax.Module_type.Item.t list) =
   let module_types = ref module_types in
   List.map sig_items ~f:(fun (item : Syntax.Module_type.Item.t) ->
     let toplevel (desc : Syntax.Toplevel.desc) =
@@ -29,6 +29,24 @@ let rec items ~module_types (sig_items : Syntax.Module_type.Item.t list) =
     in
     match item.txt with
     | Type decl -> toplevel (Syntax.Toplevel.Type decl)
+    | Val { name; mut_ = false; ty } when typed ->
+      let rec unmoded (ty : Syntax.Type_expr.t) =
+        match ty.txt with
+        | Modality (ty, _) | Constrained (ty, _) -> unmoded ty
+        | _ -> ty
+      in
+      let ty = unmoded ty in
+      let body : Syntax.Expr.t =
+        match ty.txt with
+        | Arrow _ ->
+          Located.create
+            ~loc:item.loc
+            (Syntax.Expr.Fun
+               ( [ Located.create ~loc:item.loc "_", Syntax.Annot.none ]
+               , force raising ))
+        | _ -> force raising
+      in
+      toplevel (Let (name, [], { Syntax.Annot.none with ty = Some ty }, body))
     | Val { name; mut_ = false; ty = _ } ->
       toplevel (Let (name, [], Syntax.Annot.none, force raising))
     | Val { name; mut_ = true; ty = _ } ->
@@ -126,4 +144,4 @@ let sealed (name : Syntax.Name.t) (mty : Syntax.Module_type.t) =
          (Syntax.Toplevel.Sealed_module (name, mty, body))))
 ;;
 
-let of_items sig_items = items ~module_types:[] sig_items
+let of_items ?typed sig_items = items ?typed ~module_types:[] sig_items

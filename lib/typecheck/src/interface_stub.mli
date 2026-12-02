@@ -20,4 +20,7 @@ val is_stub : Syntax.Attribute.t list -> bool
 val mark : Syntax.Toplevel.t -> Syntax.Toplevel.t
 
 (** The stub implementation of elaborated signature items, as [sealed]'s. *)
-val of_items : Syntax.Module_type.Item.t list -> Syntax.Toplevel.t list option
+val of_items
+  :  ?typed:bool (** Its values with the types of the signature. *)
+  -> Syntax.Module_type.Item.t list
+  -> Syntax.Toplevel.t list option

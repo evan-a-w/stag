@@ -1,0 +1,124 @@
+module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+
+module type SET = sig
+  type elt
+  type t
+  val empty : t
+  val add : elt -> t -> t
+  val mem : elt -> t -> bool
+  val size : t -> int
+end
+
+module Make_set (O : ORD) : SET with type elt = O.t = struct
+  type elt = O.t
+  type t = list[elt]
+
+  let empty = Nil
+
+  let mem x s =
+    match s with
+    | Nil -> false
+    | Cons *(y, rest) ->
+      (match O.compare x y with
+       | 0 -> true
+       | _ -> mem x rest)
+
+  let add x s =
+    match mem x s with
+    | true -> s
+    | false -> Cons (Box.make (x, s))
+
+  let size s =
+    match s with
+    | Nil -> 0
+    | Cons *(_, rest) -> Int.add 1 (size rest)
+end
+
+module Int_ord = struct
+  type t = int
+  let compare a b = Int.compare a b
+end
+
+module Int_set = Make_set (Int_ord)
+module Same_set = Make_set (Int_ord)
+
+let%expect_test "a functor's instance" =
+  let s = Int_set.add 3 (Int_set.add 1 (Int_set.add 3 Int_set.empty)) in
+  print_int (Int_set.size s);
+  print_string " ";
+  print_string (match Int_set.mem 1 s with true -> "yes" | false -> "no");
+  print_string " ";
+  print_string (match Int_set.mem 2 s with true -> "yes" | false -> "no");
+  [%expect {| |}]
+
+let%expect_test "applications to the same modules are the same module" =
+  let s : Same_set.t = Int_set.add 1 Int_set.empty in
+  let t : Make_set(Int_ord).t = Same_set.add 2 s in
+  print_int (Int_set.size t);
+  [%expect {| |}]
+
+module Rev_ord = struct
+  type t = int
+  let compare a b = Int.compare b a
+end
+
+module Counter (X : sig val start : int end) = struct
+  let mut count = X.start
+  let next _ =
+    count <- Int.add count 1;
+    count
+  exception Done of int
+  let finish _ = raise (Done count)
+end
+
+module From_ten = Counter (struct let start = 10 end)
+module From_zero = Counter (struct let start = 0 end)
+
+let%expect_test "each instance has its own state and exceptions" =
+  print_int (From_ten.next ());
+  print_string " ";
+  print_int (From_ten.next ());
+  print_string " ";
+  print_int (From_zero.next ());
+  print_string " ";
+  (match From_ten.finish () with
+   | () -> ()
+   | exception From_zero.Done _ -> print_string "zero"
+   | exception From_ten.Done n -> print_int n);
+  [%expect {| |}]
+
+module type SHOW = sig
+  type t
+  val show : t -> string
+end
+
+module Pair (A : SHOW) (B : SHOW) = struct
+  let show p = match p with (a, b) -> String.concat (String.concat "(" (A.show a)) (String.concat ", " (String.concat (B.show b) ")"))
+end
+
+module Int_show = struct
+  type t = int
+  let show x = Int.to_string x
+end
+
+module Bool_show = struct
+  type t = bool
+  let show b = match b with true -> "true" | false -> "false"
+end
+
+module Nested (A : SHOW) = struct
+  module P = Pair (A) (A)
+  let twice x = P.show (x, x)
+end
+
+module N = Nested (Bool_show)
+module Int_bool = Pair (Int_show) (Bool_show)
+
+let%expect_test "several parameters, and functors applied in functors" =
+    print_string (Int_bool.show (1, true));
+  print_string " ";
+  print_string (N.twice false);
+  [%expect {| |}]

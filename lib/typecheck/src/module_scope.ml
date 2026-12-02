@@ -1102,7 +1102,9 @@ let populate_param (module_ : module_) =
   | Some ({ populated = false } as param) ->
     param.populated <- true;
     Option.iter
-      (Option.bind (sealed_items (at_end module_)) ~f:Interface_stub.of_items)
+      (Option.bind
+         (sealed_items (at_end module_))
+         ~f:(Interface_stub.of_items ~typed:true))
       ~f:(fun toplevels ->
         register module_ toplevels ~parent:None ~generated_by:None)
   | Some { populated = true } | None -> ()
