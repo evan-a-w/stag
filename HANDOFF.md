@@ -347,3 +347,38 @@ sealing position (review items 1–10 and the nits are all done):
 
 ### Gaps
 - `Unbound_module X.N` is located at the whole written path.
+
+## Review round 3 (independent review; tests: `lib/driver/test/test_seal_review_soundness.ml`,
+## cram `build_reflection.t`, `interfaces_review.t`, `interface_modes.t`, `build_separate.t`)
+
+All done:
+- C1: `match_value` rejects a `val` when unifying leaves a weak (non-generalised)
+  variable of the implementation standing for a signature variable
+  (`Scheme.reachable_ids ~rank:(-1)` on the toplevel's scheme). So a `val mut`'s
+  type, and a `val` exporting a `let mut`, are monomorphic, as in OCaml
+  (documented in docs/syntax.md).
+- C2: `Type_env.reflect ~viewpoint` reflects `seen_decl` (the sig's manifest
+  declaration, its refs as the sig writes them), so B1 stubs and the whole
+  program agree; build/exec agreement in `build_reflection.t`.
+- S1/S2/S3: an unsealed alias that a signature module describes (`is_view`:
+  sealed alias, or alias with a describing sig module, via `implied`/`view_items`)
+  is a view with its own types, populated like a sealed alias. `sealed_views`
+  matches levels against the views the written path crosses first, so each
+  written path keeps its own abstraction (`M.I.t` abstract, `M.J.t = int`).
+- U1: `val` defaults to `@@ const` (`val mut`: `nonportable gc`), printed only
+  when different. `print-interface`/corrections omit `@ _` on sides whose type
+  crosses every axis (`Checked.crosses`, plus not reaching a type the interface
+  leaves abstract), where the default reads back as general. Other `@ _` stay:
+  omitting them would need an unwritten side in a `val` to mean `_`, which
+  breaks hand-written sigs (projections, externals) and curried defaults.
+- U2: a mode-only mismatch prints the implementation's scheme with modes and
+  `with` clause; type mismatches print its generic scheme (not the instance).
+- Cache: targets whose closure allows compile-time C calls aren't cached (the
+  C libraries are resolved in the process; calls may read anything).
+
+### Gaps (round 3)
+- Nit not done: `int @ 'm0 -> string @ 'm1` still rejects an implementation
+  relating them (sound relaxation needs stage crossing to `const` handled).
+- Crossing is implementation-based in whole-program checking but abstract
+  types from a `.stagi` don't cross under B1: a pre-existing B1/whole-program
+  difference (B1 stricter).
