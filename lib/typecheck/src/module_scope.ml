@@ -35,6 +35,17 @@ module Member = struct
   include functor Hashable.Make_plain
 end
 
+(* A named module type's elaboration describing the module [self]. *)
+module Expansion = struct
+  type t =
+    { name : string (* Canonical. *)
+    ; self : string list
+    }
+  [@@deriving sexp_of, compare, hash]
+
+  include functor Hashable.Make_plain
+end
+
 (* The k-th entry of a module is at [At [k]], the j-th an include at [At p]
    generates at [At (p @ [j])]. Lists compare lexicographically, a prefix first,
    so an include is before what it generates. *)
@@ -144,6 +155,7 @@ and program =
   ; force : splice -> (Toplevel.t list, Force_error.t) Result.t
   ; report : Typecheck_error.t -> unit
   ; outside : t option (* The root's enclosing scope. *)
+  ; expansions : Module_type.Item.t list Expansion.Table.t
   }
 
 module Splice = struct
@@ -215,7 +227,13 @@ let create_root
       ~loc:Loc.none
       ~enclosing
       ~splice:None
-      ~program:{ declare; force; report; outside = enclosing }
+      ~program:
+        { declare
+        ; force
+        ; report
+        ; outside = enclosing
+        ; expansions = Expansion.Table.create ()
+        }
       ~warnings
       ()
   in
@@ -2043,6 +2061,7 @@ let included_at (item : Module_type.Item.t) ~(loc : Loc.t) : Module_type.Item.t 
 (* The module types being expanded, by canonical name: one met again is defined
    in terms of itself, raising [Module_type_cycle] up to the outermost. *)
 let expanding = String.Hash_set.create ()
+let work = Work.create "typecheck.module_types"
 
 exception Module_type_cycle of string
 
@@ -2064,19 +2083,24 @@ let rec elaborate_sig
     in
     elaborate_sig mty scope ~self ~outer ~report:ignore
   | Path path ->
+    let expansions = scope.module_.program.expansions in
     (match named_sig scope path ~loc:mty.loc with
+     | Ok (name, _, _) when Hashtbl.mem expansions { name; self } ->
+       Hashtbl.find_exn expansions { name; self }
      | Ok (name, _, _) when Hash_set.mem expanding name ->
        raise (Module_type_cycle name)
-     | Ok (name, mty', scope) ->
+     | Ok (name, mty', at) ->
        let outermost = Hash_set.is_empty expanding in
        Hash_set.add expanding name;
        (match
           Exn.protect
             ~f:(fun () ->
-              elaborate_sig mty' scope ~self ~outer:Outer.empty ~report:ignore)
+              elaborate_sig mty' at ~self ~outer:Outer.empty ~report:ignore)
             ~finally:(fun () -> Hash_set.remove expanding name)
         with
-        | items -> items
+        | items ->
+          Hashtbl.set expansions ~key:{ name; self } ~data:items;
+          items
         | exception Module_type_cycle name when outermost ->
           report
             (Typecheck_error.create
@@ -2091,12 +2115,13 @@ let rec elaborate_sig
     constrain items constraint_ scope ~outer ~report ~loc:mty.loc
 
 and elaborate_items items scope ~self ~outer ~report =
+  Work.incr work;
   let declared = ref Item_namespace.Name.Set.empty in
   (* A later item declaring a name again is an error, at it (or its [include]),
-     and dropped. *)
+     and dropped; but for a [val], which, as in OCaml, replaces the earlier. *)
   let first ~(loc : Loc.t) (item : Module_type.Item.t) =
     match Stag_syntax.Interface.declared_name item with
-    | None -> true
+    | None | Some (Value, _) -> true
     | Some name when Set.mem !declared name ->
       report (Typecheck_error.create ~loc (Duplicate_signature_item name));
       false
@@ -2135,6 +2160,23 @@ and elaborate_items items scope ~self ~outer ~report =
         saw item;
         Option.to_list
           (Option.some_if (first ~loc:item.loc item) (`Written item)))
+  in
+  let items =
+    let val_name (`Elaborated item | `Written item) =
+      match (item : Module_type.Item.t).txt with
+      | Val { name; _ } -> Some name.txt
+      | _ -> None
+    in
+    let later = String.Hash_set.create () in
+    List.rev items
+    |> List.filter ~f:(fun item ->
+      match val_name item with
+      | None -> true
+      | Some name ->
+        (match Hash_set.strict_add later name with
+         | Ok -> true
+         | Duplicate -> false))
+    |> List.rev
   in
   let names f =
     List.filter_map items ~f:(fun (`Elaborated item | `Written item) ->

@@ -111,12 +111,10 @@ end
 |};
   [%expect
     {|
-    ((Duplicate_signature_item (Value x)) @ t.stag:8:2-13)
     ((Duplicate_signature_item (Type t)) @ t.stag:10:2-8)
     ((Duplicate_signature_item (Exception E)) @ t.stag:12:2-20)
     ((Duplicate_signature_item (Module N)) @ t.stag:14:2-20)
     ((Duplicate_signature_item (Type t)) @ t.stag:15:2-11)
-    ((Duplicate_signature_item (Value x)) @ t.stag:15:2-11)
     ((Duplicate_signature_item (Type u)) @ t.stag:24:2-14)
     |}]
 ;;
