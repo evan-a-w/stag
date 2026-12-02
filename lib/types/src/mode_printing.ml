@@ -87,6 +87,7 @@ type t =
   ; names : string Int.Table.t
   ; anonymous : Int.Hash_set.t
   ; name_all : bool
+  ; mutable weak : bool
   ; mutable printed : Printed.t list
   ; mutable guarded : Guarded.t list
   }
@@ -102,6 +103,7 @@ let create ?(name_all = false) () =
   ; names = Int.Table.create ()
   ; anonymous = Int.Hash_set.create ()
   ; name_all
+  ; weak = false
   ; printed = []
   ; guarded = []
   }
@@ -511,6 +513,7 @@ let name t rep =
         Hashtbl.find t.vars rep
         |> Option.exists ~f:(fun var -> not (Mode.Var.is_generic var))
       in
+      if weak then t.weak <- true;
       sprintf "'%sm%d" (if weak then "_" else "") (Hashtbl.length t.names))
 ;;
 
@@ -596,3 +599,5 @@ let constraints t ~layout_name =
   in
   group t.printed @ List.map t.guarded ~f:guarded
 ;;
+
+let weak t = t.weak

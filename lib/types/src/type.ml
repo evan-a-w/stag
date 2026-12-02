@@ -1246,6 +1246,7 @@ module Printer = struct
     ; crosses : ty -> bool
         (* Whether a type crosses every mode axis: a side of it written without
            a mode reads back as general as a fresh variable. *)
+    ; mutable weak : bool (* Whether a weak variable is named. *)
     ; abbreviating : Int.Hash_set.t
     (* The abbreviations being printed, by id: reached again, they are printed
        as their expansion. *)
@@ -1265,6 +1266,7 @@ module Printer = struct
     ; abbreviations
     ; crosses
     ; abbreviating = Int.Hash_set.create ()
+    ; weak = false
     ; names = Int.Table.create ()
     ; next_index = 0
     ; cycle_names = Int.Table.create ()
@@ -1285,7 +1287,8 @@ module Printer = struct
     }
   ;;
 
-  let name index ~weak =
+  let name t index ~weak =
+    if weak then t.weak <- true;
     let letter = Char.of_int_exn (Char.to_int 'a' + (index % 26)) in
     let suffix = if index >= 26 then Int.to_string (index / 26) else "" in
     sprintf "'%s%c%s" (if weak then "_" else "") letter suffix
@@ -1307,13 +1310,13 @@ module Printer = struct
       | Generic -> false
       | Link _ -> assert false
     in
-    name index ~weak
+    name t index ~weak
   ;;
 
   (* Weak if it has a weak variable. *)
   let cycle_name t id node =
     Hashtbl.find_or_add t.cycle_names id ~default:(fun () ->
-      name (next_index t) ~weak:(has_unbound_var node))
+      name t (next_index t) ~weak:(has_unbound_var node))
   ;;
 
   let bounded_var_name t (var : _ Var.t) ~prefix ~bounds =
@@ -1859,7 +1862,7 @@ module Printer = struct
         id
         ~name:(fun () ->
           Hashtbl.find_or_add t.cycle_names id ~default:(fun () ->
-            ".." ^ name (next_index t) ~weak:false))
+            ".." ^ name t (next_index t) ~weak:false))
         ~render:(fun () -> row_structure t row ~label ~context)
     | _ -> row_structure t row ~label ~context
 
@@ -1986,6 +1989,8 @@ module Printer = struct
       printed)
   ;;
 
+  let weak t = t.weak || Option.exists t.modes ~f:Mode_printing.weak
+
   let where t =
     let modes =
       match t.modes with
@@ -1996,7 +2001,7 @@ module Printer = struct
           Hashtbl.find_or_add
             t.layout_names
             (Mode.Layout.id layout)
-            ~default:(fun () -> name (next_index t) ~weak:true)
+            ~default:(fun () -> name t (next_index t) ~weak:true)
         in
         List.map (Queue.to_list t.pointer_free) ~f:(fun name ->
           name ^ " : pointer_free")

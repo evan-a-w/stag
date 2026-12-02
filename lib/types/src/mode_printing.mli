@@ -41,3 +41,6 @@ val side
     ["'m0 <= 'm1 unless pointer_free('_a)"], [layout_name] naming the layouts:
     they are never generic, so this is never read back. *)
 val constraints : t -> layout_name:(Mode.Layout.t -> string) -> string list
+
+(** Whether a weak variable was named. *)
+val weak : t -> bool

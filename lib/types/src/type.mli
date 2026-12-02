@@ -419,6 +419,10 @@ module Printer : sig
   (** The bounds of the row and presence variables reached, as
       [" where ..'a <= {...}, 'b <= 'c"], or [""] if there are none. *)
   val where : t -> string
+
+  (** Whether what it printed (with [where]) names a weak variable, which has no
+      syntax. *)
+  val weak : t -> bool
 end
 
 (** One type rendered by a [Printer], followed by its [Printer.where]. *)

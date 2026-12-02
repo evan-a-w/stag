@@ -355,3 +355,16 @@ written once prints as `_`, which reads back as a general variable.
     val set : string -> unit
     val use : string -> unit
   end
+
+Whether a value is weak is decided by its type, not by how its line reads:
+names with `'_` in them are not weak.
+
+  $ cat > quote.stag <<'X'
+  > type t'_u = int
+  > let f'_x : t'_u = 1
+  > let mut r = Nil
+  > X
+  $ stag print-interface quote.stag
+  type t'_u = int
+  val f'_x : t'_u @@ const
+  (* val mut r : list['_a] @@ static: weakly polymorphic, so annotate r *)

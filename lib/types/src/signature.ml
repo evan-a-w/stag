@@ -316,7 +316,7 @@ let rec lines
   : Item.t -> _
   =
   let scope = List.hd_exn enclosing in
-  let line ?(declaration = false) f =
+  let printed ?(declaration = false) f =
     let printer =
       Type.Printer.create
         ~type_name:(Scope.relative_name ~of_prelude enclosing)
@@ -327,25 +327,28 @@ let rec lines
         ()
     in
     let line = f printer in
-    [ line ^ Type.Printer.where printer ]
+    let line = line ^ Type.Printer.where printer in
+    line, Type.Printer.weak printer
   in
+  let line ?declaration f = [ fst (printed ?declaration f) ] in
   function
   | Value { name; mut_; scheme; stage; provenance } when interface ->
-    line (fun printer ->
-      let ty = Type.Printer.ty printer scheme in
-      sprintf
-        "val %s%s : %s%s"
-        (if mut_ then "mut " else "")
-        name
-        ty
-        (value_modality ~stage ~provenance))
-    |> List.map ~f:(fun line ->
-      (* A weak variable, printed ['_a], has no syntax: no interface gives its
-         type. One fixed to a point prints as that constant, which reads back as
-         it. *)
-      if String.is_substring line ~substring:"'_"
-      then sprintf "(* %s: weakly polymorphic, so annotate %s *)" line name
-      else line)
+    let line, weak =
+      printed (fun printer ->
+        let ty = Type.Printer.ty printer scheme in
+        sprintf
+          "val %s%s : %s%s"
+          (if mut_ then "mut " else "")
+          name
+          ty
+          (value_modality ~stage ~provenance))
+    in
+    (* A weak variable has no syntax: no interface gives its type. One fixed to
+       a point prints as that constant, which reads back as it. *)
+    [ (if weak
+       then sprintf "(* %s: weakly polymorphic, so annotate %s *)" line name
+       else line)
+    ]
   | Value { name; mut_; scheme; stage = _; provenance } ->
     line (fun printer ->
       let external_ =
