@@ -597,6 +597,8 @@ Left, by expected payoff:
 - Native: the expect-test harness's clang -O2 run (~1.8s, cached after);
   lowering, Core IR verification and LLVM emission are ~0.28s for
   `core_list`, more than its typecheck.
+- Test suite after these: 5m19s wall, 26m user (load 6 to 10), from 8m40s
+  and 44m.
 - `Mode_model.reduce` (below) does not show in these programs: printing
   signatures is under 1%.
 
