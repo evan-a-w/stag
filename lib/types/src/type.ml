@@ -1678,8 +1678,8 @@ module Printer = struct
 
   (* A declared curried arrow's result defaults to as local as the arguments
      before it, so a less local result says so. *)
-  let curried_global t ~curried (side : Arrow_modes.Side.t) =
-    (not (Mode.Locality.equal curried Global))
+  let curried_global t ~(curried : Mode.Const.t) (side : Arrow_modes.Side.t) =
+    (not (Mode.Locality.equal curried.locality Global))
     && Mode.Locality.equal (side_locality t side) Global
     &&
     match effective t side, t.modes with
@@ -1690,11 +1690,15 @@ module Printer = struct
     | Var_at _, None -> not t.declaration
   ;;
 
-  (* Whether a curried arrow's result, after arguments as local as [curried], is
-     what it reads back as written without a mode: the default as local as
-     [curried], and a [curry] unbounded if that is [local], else the default.
-     Then it is printed so, as writing its mode would bound the curry. *)
-  let curried_default t ~curried ({ res; curry; _ } : Arrow_modes.t) =
+  (* Whether a curried arrow's result, after arguments joining to [curried], is
+     what it reads back as written without a mode: [curried], and a [curry]
+     unbounded if that is [local], else the default. Then it is printed so, as
+     writing its mode would bound the curry. *)
+  let curried_default
+    t
+    ~(curried : Mode.Const.t)
+    ({ res; curry; _ } : Arrow_modes.t)
+    =
     let fixed (side : Arrow_modes.Side.t) =
       match effective t side, t.modes with
       | Fixed const, _ -> Some const
@@ -1714,17 +1718,14 @@ module Printer = struct
           lower
     in
     let expected_curry : Mode.Locality.t =
-      match (curried : Mode.Locality.t) with
+      match curried.locality with
       | Local -> Local
       | Global | Regional ->
         (match Arrow_modes.default_curry with
          | Fixed const -> const.locality
          | Var _ | Var_at _ -> Regional)
     in
-    (not (Mode.Locality.equal curried Global))
-    && [%equal: Mode.Const.t option]
-         (fixed res)
-         (Some { Arrow_modes.default_const with locality = curried })
+    [%equal: Mode.Const.t option] (fixed res) (Some curried)
     && [%equal: Mode.Locality.t option] curry_locality (Some expected_curry)
   ;;
 
@@ -1767,7 +1768,7 @@ module Printer = struct
     Hash_set.remove t.abbreviating var.id;
     printed
 
-  and structure ?(curried = Mode.Locality.Global) t ~prec ty =
+  and structure ?(curried = Arrow_modes.default_const) t ~prec ty =
     let parens_if cond s = if cond then "(" ^ s ^ ")" else s in
     match canonical_ty ty with
     | TCon (name, []) -> t.type_name name
@@ -1817,11 +1818,16 @@ module Printer = struct
         match canonical_ty res with
         | TArrow _ ->
           (* As read back: a named argument adds nothing to the default. *)
-          (match effective t modes.arg, t.modes with
-           | Var _, Some _ -> curried
-           | (Fixed _ | Var _ | Var_at _), _ ->
-             Mode.Locality.join curried (side_locality t modes.arg))
-        | _ -> Global
+          Arrow_modes.join_known
+            curried
+            (effective t modes.arg)
+            ~var:(fun var ->
+              match t.modes with
+              | Some _ -> Mode.Const.min, Mode.Const.max
+              | None ->
+                let lower = Mode.Var.lower var in
+                lower, lower)
+        | _ -> Arrow_modes.default_const
       in
       let global = curried_global t ~curried modes.res in
       let bare = (not t.curried_moded) && curried_default t ~curried modes in

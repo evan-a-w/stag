@@ -255,3 +255,19 @@ let sub ~lower ~upper =
   let%bind.Result () = sub_side lower.res upper.res in
   equate_side lower.curry upper.curry ~reason:curry_reason
 ;;
+
+let join_known (const : Mode.Const.t) (side : Side.t) ~var =
+  let on (type a) (axis : a Mode.Axis.t) (const : Mode.Const.t) =
+    let module C = (val Mode.Axis.chain axis) in
+    let joined point =
+      Mode.Const.set const axis (C.join (Mode.Const.get const axis) point)
+    in
+    match Side.on_axis side axis with
+    | Point (point, _) -> joined point
+    | Var v ->
+      let lower, upper = var v in
+      let lower = Mode.Const.get lower axis in
+      if C.equal lower (Mode.Const.get upper axis) then joined lower else const
+  in
+  const |> on Stage |> on Provenance |> on Locality |> on Access
+;;

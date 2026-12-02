@@ -1053,7 +1053,7 @@ let seen_decl (decl : Decl.t) ~viewpoint =
 (* Each elaborates to the type and the syntax with each type it names by its
    canonical name ([Resolved]), so that it names the same types wherever it is. *)
 let rec elaborate'
-  ?(curried = Mode.Locality.Global)
+  ?(curried = Arrow_modes.default_const)
   t
   module_
   vars
@@ -1075,7 +1075,12 @@ let rec elaborate'
     | Con (path, args) ->
       elaborate_con t module_ vars ~splices ~expansions path args ~loc
     | Arrow (ty1, ty2) ->
-      let side (ty : Type_expr.t) ~default ~elaborate =
+      let side
+        ?(unwritten = Arrow_modes.default_const)
+        (ty : Type_expr.t)
+        ~default
+        ~elaborate
+        =
         match ty.txt with
         | Moded (inner, mode) ->
           let%bind.Result elaborated, syntax = elaborate inner in
@@ -1083,29 +1088,25 @@ let rec elaborate'
           elaborated, side, { ty with txt = Type_expr.Moded (syntax, mode) }
         | _ ->
           let%map.Result elaborated, syntax = elaborate ty in
-          elaborated, Vars.unwritten vars ~default ~loc:ty.loc, syntax
+          elaborated, Vars.unwritten vars ~default:unwritten ~loc:ty.loc, syntax
       in
       let default = Arrow_modes.default_const in
       let%bind.Result ty1, side1, syntax1 = side ty1 ~default ~elaborate in
       (* A curried declaration's partial applications hold its arguments so far,
-         so are as local as they are, as in OxCaml. *)
+         so are as local as they are, as in OxCaml; written without a mode, as
+         they are on every axis. *)
       let%bind.Result ty2, side2, syntax2 =
         match ty2.txt with
         | Arrow _ ->
           (* A named argument adds nothing: its locality isn't known. *)
           let curried =
-            match side1 with
-            | Fixed { locality; _ } | Var_at { locality; _ } ->
-              Mode.Locality.join curried locality
-            | Var var ->
-              let lower = (Mode.Var.lower var).locality in
-              if Mode.Locality.equal lower (Mode.Var.upper var).locality
-              then Mode.Locality.join curried lower
-              else curried
+            Arrow_modes.join_known curried side1 ~var:(fun var ->
+              Mode.Var.lower var, Mode.Var.upper var)
           in
           side
             ty2
-            ~default:{ default with locality = curried }
+            ~unwritten:curried
+            ~default:{ default with locality = curried.locality }
             ~elaborate:(elaborate' ~curried t module_ vars ~splices ~expansions)
         | _ -> side ty2 ~default ~elaborate
       in

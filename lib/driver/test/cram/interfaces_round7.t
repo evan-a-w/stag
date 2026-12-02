@@ -139,3 +139,35 @@ application its last argument would need `[@nontail]`.
   > X
   $ stag check cur.stag use_cur.stag 2>&1 | grep Error
   Error: This is local, because it is annotated local (at cur.stagi:3:50-55), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at use_cur.stag:1:23-32), but must be at most regional, because a function type fixes it, as the function types are unified
+
+A curried arrow's bare result is as its arguments so far on every axis, not
+just locality: so a partial application holding `read_only` or `external`
+arguments matches it, and prints back bare.
+
+  $ cat > axes.stag <<'X'
+  > module A : sig
+  >   val f12 : ptr[int] @ local read_only -> int -> int
+  >   val a : ptr[int] @ local external -> int -> int
+  > end = struct
+  >   let f12 (p : ptr[int] @ local read_only) (y : int) = Int.add p.* y
+  >   let a (p : ptr[int] @ local external) (y : int) = Int.add p.* y
+  > end
+  > let d (f : ptr[int] @ local read_only -> int -> int) = f
+  > let e = d (fun (p : ptr[int] @ local read_only) (y : int) -> Int.add p.* y)
+  > X
+  $ stag print-interface axes.stag | tee axes.stagi
+  module A : sig
+    val f12 : ptr[int] @ local read_only -> int -> int
+    val a : ptr[int] @ local external -> int -> int
+  end
+  val d : (ptr[int] @ local read_only -> (int -> int) @ local read_only) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local read_only) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val e : ptr[int] @ local read_only -> (int -> int) @ local read_only @@ portable static
+  $ stag check axes.stag > /dev/null
+  $ stag print-interface axes.stag | diff axes.stagi -
+  $ cat > use_axes.stag <<'X'
+  > let call (p : ptr[int] @ local read_only) = Axes.A.f12 p 1
+  > X
+  $ stag check axes.stag use_axes.stag | sed -n '/^module Use/,$p'
+  module Use_axes : sig
+    val call : ptr[int] @ local read_only -> int
+  end
