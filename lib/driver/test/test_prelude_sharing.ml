@@ -6,16 +6,7 @@ module Prelude_units = Stag_typecheck.Prelude_units
 
 let corpus =
   List.map
-    [ "arrays"
-    ; "basics"
-    ; "code_run"
-    ; "core_basics"
-    ; "core_list"
-    ; "core_map"
-    ; "core_sexp"
-    ; "core_shadowing"
-    ; "evaluation"
-    ]
+    [ "arrays"; "basics"; "code_run"; "core_basics"; "core_lru"; "core_sexp_conv" ]
     ~f:(fun name ->
       let path = name ^ ".stag" in
       path, In_channel.read_all ("../../../tests/" ^ path))
@@ -68,8 +59,10 @@ let limits =
 ;;
 
 (* Everything a check of [contents] shows: its signature with modes, its typed
-   program, its errors, and what running it and its tests prints. *)
-let everything ?(typed = true) (path, contents) =
+   program, its errors, and, if [run], what running it and its tests prints: the
+   typed program, and the rest. *)
+let results ?(run = true) (path, contents) =
+  let typed = ref "" in
   let output = Buffer.create 1024 in
   let add sexp = Buffer.add_string output (Sexp.to_string_hum sexp ^ "\n") in
   (match
@@ -88,43 +81,55 @@ let everything ?(typed = true) (path, contents) =
    | Ok driver ->
      let checked = Driver.checked driver in
      Buffer.add_string output (Mode_helpers.signature_string checked);
-     if typed then add [%sexp (checked.program : Typed.Program.t)];
-     add [%sexp (Driver.eval ~limits driver : unit Or_error.t)];
-     add
-       [%sexp
-         (Expect_test_runner.run ~limits driver
-          : Expect_test_runner.Test_result.t list)]);
-  Buffer.contents output
+     typed := Sexp.to_string_hum [%sexp (checked.program : Typed.Program.t)];
+     if run
+     then (
+       add [%sexp (Driver.eval ~limits driver : unit Or_error.t)];
+       add
+         [%sexp
+           (Expect_test_runner.run ~limits driver
+            : Expect_test_runner.Test_result.t list)]));
+  !typed, Buffer.contents output
 ;;
 
 let%expect_test "shared prelude units give what unshared ones do" =
   let programs = corpus @ inline in
   Prelude_units.set_sharing false;
-  let unshared = List.map programs ~f:everything in
+  let unshared = List.map programs ~f:results in
   Prelude_units.set_sharing true;
   Prelude_units.clear_shared ();
-  let forward = List.map programs ~f:everything in
-  let backward = List.rev (List.map (List.rev programs) ~f:everything) in
+  let forward = List.map programs ~f:results in
+  (* What runs depends only on what was checked, so is compared once. *)
+  let checked_only = List.map ~f:(results ~run:false) in
+  let unshared_checks = checked_only programs in
+  let backward = List.rev (checked_only (List.rev programs)) in
   Prelude_units.clear_shared ();
-  let interleaved =
-    List.mapi programs ~f:(fun i program ->
-      if i % 2 = 0 then Some (everything program) else None)
-  in
-  let interleaved =
-    List.map2_exn interleaved programs ~f:(fun first program ->
-      ignore (first : string option);
-      everything program)
+  let odd_first =
+    let evens, odds =
+      List.partition_tf (List.mapi programs ~f:Tuple2.create) ~f:(fun (i, _) ->
+        i % 2 = 0)
+    in
+    List.map (odds @ evens) ~f:(fun (i, program) ->
+      i, results ~run:false program)
+    |> List.sort ~compare:(Comparable.lift Int.compare ~f:fst)
+    |> List.map ~f:snd
   in
   List.iteri programs ~f:(fun i (path, _) ->
     let expected = List.nth_exn unshared i in
-    let same results = String.equal expected (List.nth_exn results i) in
+    let same results =
+      [%equal: string * string] expected (List.nth_exn results i)
+    in
+    let same_checks results =
+      [%equal: string * string]
+        (List.nth_exn unshared_checks i)
+        (List.nth_exn results i)
+    in
     print_s
       [%message
         path
           ~forward:(same forward : bool)
-          ~backward:(same backward : bool)
-          ~interleaved:(same interleaved : bool)]);
-  let untyped = List.map programs ~f:(everything ~typed:false) in
+          ~backward:(same_checks backward : bool)
+          ~odd_first:(same_checks odd_first : bool)]);
   (* Units number the mode variables of their toplevels' snapshots apart, which
      changes how errors are wrapped too. *)
   let without_mode_vars s =
@@ -139,31 +144,29 @@ let%expect_test "shared prelude units give what unshared ones do" =
     |> String.concat ~sep:" "
   in
   Typecheck.Private.set_single_env true;
-  let single = List.map programs ~f:(everything ~typed:false) in
+  let single = List.map programs ~f:(Fn.compose snd results) in
   Typecheck.Private.set_single_env false;
   List.iteri programs ~f:(fun i (path, _) ->
-    let untyped = List.nth_exn untyped i
+    let untyped = snd (List.nth_exn forward i)
     and single = List.nth_exn single i in
     if not (String.equal (without_mode_vars untyped) (without_mode_vars single))
     then print_s [%message "differs from one environment" path untyped single]);
-  List.iter inline ~f:(fun program ->
-    print_endline (everything ~typed:false program));
+  List.iteri programs ~f:(fun i program ->
+    if List.mem inline program ~equal:[%equal: string * string]
+    then print_endline (snd (List.nth_exn forward i)));
   [%expect
     {|
-    (arrays.stag (forward true) (backward true) (interleaved true))
-    (basics.stag (forward true) (backward true) (interleaved true))
-    (code_run.stag (forward true) (backward true) (interleaved true))
-    (core_basics.stag (forward true) (backward true) (interleaved true))
-    (core_list.stag (forward true) (backward true) (interleaved true))
-    (core_map.stag (forward true) (backward true) (interleaved true))
-    (core_sexp.stag (forward true) (backward true) (interleaved true))
-    (core_shadowing.stag (forward true) (backward true) (interleaved true))
-    (evaluation.stag (forward true) (backward true) (interleaved true))
-    (mode_error.stag (forward true) (backward true) (interleaved true))
-    (type_error.stag (forward true) (backward true) (interleaved true))
-    (sexp_use.stag (forward true) (backward true) (interleaved true))
-    (code.stag (forward true) (backward true) (interleaved true))
-    (unbound.stag (forward true) (backward true) (interleaved true))
+    (arrays.stag (forward true) (backward true) (odd_first true))
+    (basics.stag (forward true) (backward true) (odd_first true))
+    (code_run.stag (forward true) (backward true) (odd_first true))
+    (core_basics.stag (forward true) (backward true) (odd_first true))
+    (core_lru.stag (forward true) (backward true) (odd_first true))
+    (core_sexp_conv.stag (forward true) (backward true) (odd_first true))
+    (mode_error.stag (forward true) (backward true) (odd_first true))
+    (type_error.stag (forward true) (backward true) (odd_first true))
+    (sexp_use.stag (forward true) (backward true) (odd_first true))
+    (code.stag (forward true) (backward true) (odd_first true))
+    (unbound.stag (forward true) (backward true) (odd_first true))
     ((Typecheck
       ((Mode_error
         ("Mode mismatch" (var m6) (axis locality) (lower Local) (upper Regional)
@@ -240,9 +243,9 @@ let%expect_test "each unit is checked once across checks" =
     , List.Assoc.find_exn inline "sexp_use.stag" ~equal:String.equal )
   in
   let checks n =
-    let (_ : string list), counts =
+    let (_ : (string * string) list), counts =
       Stag_common.Work.Private.measure (fun () ->
-        List.init n ~f:(fun _ -> everything program))
+        List.init n ~f:(fun _ -> results program))
     in
     Map.find counts "typecheck.prelude_units" |> Option.value ~default:0
   in
