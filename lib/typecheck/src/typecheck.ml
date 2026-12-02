@@ -3621,6 +3621,24 @@ let matches_type_decl
       && modes_general ())
 ;;
 
+(* The curries of the arrows of a value's type and of their results, as of a
+   curried function's partial applications: a signature may bound them more than
+   its implementation does (its own uses may need them unbounded), so they are
+   related, [got]'s taking [expected]'s, rather than unified. Elsewhere, as in
+   arguments, they are unified. [Error] if [got] bounds one [expected] leaves
+   unbounded: it returns a function value where [expected] has a curried
+   function. *)
+let rec relate_curries ~(got : Type.ty) ~(expected : Type.ty) =
+  match Type.canonical_ty got, Type.canonical_ty expected with
+  | TArrow (arg, got_res, got_modes), TArrow (_, res, modes) ->
+    (match Arrow_modes.sub_side modes.curry got_modes.curry with
+     | Error (_ : Mode.Error.t) -> Error ()
+     | Ok () ->
+       let%map.Result res = relate_curries ~got:got_res ~expected:res in
+       Type.TArrow (arg, res, { got_modes with curry = modes.curry }))
+  | _ -> Ok got
+;;
+
 (* The value of canonical name [canonical] as [viewpoint] sees it, checked
    against [sig_val], of [sig_module]'s signature. *)
 let match_value
@@ -3729,69 +3747,79 @@ let match_value
   match elaborate ~rank:scope.rank with
   | Error _ -> ()
   | Ok (expected, _) ->
-    let expected_printed ~print =
-      match elaborate ~rank:1 with
-      | Ok (printed, _) ->
-        Scheme.generalize t ~rank:0 [ printed ];
-        print printed
-      | Error _ -> print expected
-    in
-    let vars =
-      List.dedup_and_sort (ty_vars expected) ~compare:(fun a b ->
-        Type.Id.compare a.id b.id)
-    in
-    (* The signature's modes are as general as written if unifying adds no
-       constraint between them: their exact printing is unchanged. *)
-    let expected_moded = with_modes expected in
-    (* Weak variables of the implementation left unbound by unifying stand for
-       variables of the signature, which outside uses would instantiate at
-       several types. *)
-    let weak_left () =
-      match toplevel.state with
-      | Done { entry; _ } ->
-        not
-          (Hash_set.is_empty (Scheme.reachable_ids ~rank:(-1) [ entry.scheme ]))
-      | In_progress _ | Unchecked -> false
-    in
-    let weak_modes () =
-      match toplevel.state with
-      | Done { entry; _ } ->
-        Scheme.modes_constrained_by_weak
-          ~weak:entry.scheme
-          ~rank:scope.rank
-          [ expected ]
-      | In_progress _ | Unchecked -> false
-    in
-    let types_general =
-      Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
-      && still_general (List.map vars ~f:(fun var -> Type.TVar var))
-      && not (weak_left ())
-    in
-    if not
-         (types_general
-          && (not (weak_modes ()))
-          && String.equal expected_moded (with_modes expected))
-    then (
-      (* Only the modes differing, the implementation's are shown in full, with
-         its [with] constraints, to be copied into the signature, and the
-         signature's with each mode variable named. *)
-      let got, expected =
-        if types_general
-        then
-          ( got_moded
-          , expected_printed ~print:(fun ty ->
-              let printer =
-                Type.Printer.create ~modes:true ~name_modes:true ()
-              in
-              let printed = Type.Printer.ty printer ty in
-              printed ^ Type.Printer.where printer) )
-        else got_string, expected_printed ~print:Type.to_string_hum
-      in
-      Program_env.report
-        program
-        (Typecheck_error.create
-           ~loc
-           (Signature_value_mismatch { name; got; expected; defined_at })))
+    (match relate_curries ~got ~expected with
+     | Error () ->
+       Program_env.report
+         program
+         (Typecheck_error.create
+            ~loc
+            (Signature_value_returns_function
+               { name; got = got_moded; defined_at }))
+     | Ok got ->
+       let expected_printed ~print =
+         match elaborate ~rank:1 with
+         | Ok (printed, _) ->
+           Scheme.generalize t ~rank:0 [ printed ];
+           print printed
+         | Error _ -> print expected
+       in
+       let vars =
+         List.dedup_and_sort (ty_vars expected) ~compare:(fun a b ->
+           Type.Id.compare a.id b.id)
+       in
+       (* The signature's modes are as general as written if unifying adds no
+          constraint between them: their exact printing is unchanged. *)
+       let expected_moded = with_modes expected in
+       (* Weak variables of the implementation left unbound by unifying stand
+          for variables of the signature, which outside uses would instantiate
+          at several types. *)
+       let weak_left () =
+         match toplevel.state with
+         | Done { entry; _ } ->
+           not
+             (Hash_set.is_empty
+                (Scheme.reachable_ids ~rank:(-1) [ entry.scheme ]))
+         | In_progress _ | Unchecked -> false
+       in
+       let weak_modes () =
+         match toplevel.state with
+         | Done { entry; _ } ->
+           Scheme.modes_constrained_by_weak
+             ~weak:entry.scheme
+             ~rank:scope.rank
+             [ expected ]
+         | In_progress _ | Unchecked -> false
+       in
+       let types_general =
+         Result.is_ok (Unify.unify_ty t ~ty1:got ~ty2:expected)
+         && still_general (List.map vars ~f:(fun var -> Type.TVar var))
+         && not (weak_left ())
+       in
+       if not
+            (types_general
+             && (not (weak_modes ()))
+             && String.equal expected_moded (with_modes expected))
+       then (
+         (* Only the modes differing, the implementation's are shown in full,
+            with its [with] constraints, to be copied into the signature, and
+            the signature's with each mode variable named. *)
+         let got, expected =
+           if types_general
+           then
+             ( got_moded
+             , expected_printed ~print:(fun ty ->
+                 let printer =
+                   Type.Printer.create ~modes:true ~name_modes:true ()
+                 in
+                 let printed = Type.Printer.ty printer ty in
+                 printed ^ Type.Printer.where printer) )
+           else got_string, expected_printed ~print:Type.to_string_hum
+         in
+         Program_env.report
+           program
+           (Typecheck_error.create
+              ~loc
+              (Signature_value_mismatch { name; got; expected; defined_at }))))
 ;;
 
 (* What a module defines, as seen from where a signature is matched against it:

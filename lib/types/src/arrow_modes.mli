@@ -71,3 +71,6 @@ val same : t -> t -> bool
     its argument takes at least what [upper]'s does, its result is at most
     [upper]'s. [curry] is equated. *)
 val sub : lower:t -> upper:t -> (unit, Mode.Error.t) Result.t
+
+(** [lower <= upper], on every axis. *)
+val sub_side : Side.t -> Side.t -> (unit, Mode.Error.t) Result.t

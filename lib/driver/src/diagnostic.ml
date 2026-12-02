@@ -185,6 +185,7 @@ let of_typecheck_error ?warning (error : Typecheck_error.t) =
           }
         ]
     | Signature_value_mismatch { defined_at; _ }
+    | Signature_value_returns_function { defined_at; _ }
     | Signature_type_mismatch { defined_at; _ }
     | Signature_exception_mismatch { defined_at; _ }
     | Signature_module_type_mismatch { defined_at; _ }

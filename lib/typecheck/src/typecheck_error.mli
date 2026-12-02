@@ -100,6 +100,11 @@ module Kind : sig
         ; expected : string
         ; defined_at : Loc.t
         }
+    | Signature_value_returns_function of
+        { name : string
+        ; got : string
+        ; defined_at : Loc.t
+        }
     | Signature_type_mismatch of
         { name : string
         ; defined_at : Loc.t

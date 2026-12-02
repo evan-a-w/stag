@@ -368,3 +368,15 @@ names with `'_` in them are not weak.
   type t'_u = int
   val f'_x : t'_u @@ const
   (* val mut r : list['_a] @@ static: weakly polymorphic, so annotate r *)
+
+print-interface round-trips a recursive curried function over a local
+closure, its own tail call needing its partial application unbounded.
+
+  $ cat > rec_iter.stag <<'X'
+  > let iter (f @ local) l = match l with [] -> () | Cons * (x, rest) -> f x; iter f rest
+  > let add x = fun y -> Int.add x y
+  > let mk (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
+  > X
+  $ stag print-interface rec_iter.stag > rec_iter.stagi
+  $ stag check rec_iter.stag > /dev/null
+  $ stag print-interface rec_iter.stag | diff rec_iter.stagi -

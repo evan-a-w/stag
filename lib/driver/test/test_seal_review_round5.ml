@@ -401,5 +401,15 @@ let call_nontail (a : int) = M.h a 2 [@nontail]
 module N = struct let h (x @ local) (y : int) = Int.add y 1 end
 let call_unsealed (a : int) = N.h a 2
 |};
-  [%expect {| This is local, because its type is written without a mode (at t.stag:2:38-48), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at t.stag:5:21-26), but must be at most regional, because a function type fixes it, as the function types are unified |}]
+  [%expect {|
+    module M : sig
+      val h : int @ local -> (int -> int) @ local
+    end
+    val call : int @ _ -> int @ _
+    val call_nontail : int @ _ -> int @ _
+    module N : sig
+      val h : 'a @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with local <= 'm0 and 'm0 <= 'm1 and gc <= 'm1
+    end
+    val call_unsealed : int @ _ -> int @ _
+    |}]
 ;;

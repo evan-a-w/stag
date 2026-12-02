@@ -532,12 +532,26 @@ module Vars = struct
   ;;
 
   (* Unwritten, in an annotation any (it is never printed, so reads back as what
-     it annotates has), in a declaration the default, and in a signature's [val]
-     too: what its implementation is checked against, not a variable each use
-     instantiates. *)
-  let curry : t -> Arrow_modes.Side.t = function
+     it annotates has), in a declaration the default. In a signature's [val],
+     what its implementation is checked against, not a variable each use
+     instantiates: a curried arrow whose result is written without a mode and
+     may be local (holding a local argument) is unbounded, as a curried
+     function's partial applications are; else the default, as a function
+     value's, which the result's mode says how local it is. *)
+  let curry t ~(res : Arrow_modes.Side.t) ~curried_result : Arrow_modes.Side.t =
+    match t with
     | Annotation vars when not vars.signature ->
       Var (Annotation_vars.fresh_mode vars)
+    | Annotation _ when curried_result ->
+      let may_be_local =
+        match res with
+        | Fixed { locality; _ } | Var_at { locality; _ } ->
+          Mode.Locality.equal locality Local
+        | Var var -> Mode.Locality.equal (Mode.Var.upper var).locality Local
+      in
+      if may_be_local
+      then Fixed { Arrow_modes.default_const with locality = Local }
+      else Arrow_modes.default_curry
     | Annotation _ | Params _ -> Arrow_modes.default_curry
   ;;
 
@@ -1012,7 +1026,19 @@ let rec elaborate'
       in
       let%map.Result () = result_floor side2 ~loc:syntax2.loc in
       ( Type.TArrow
-          (ty1, ty2, { arg = side1; res = side2; curry = Vars.curry vars })
+          ( ty1
+          , ty2
+          , { arg = side1
+            ; res = side2
+            ; curry =
+                Vars.curry
+                  vars
+                  ~res:side2
+                  ~curried_result:
+                    (match syntax2.txt with
+                     | Arrow _ -> true
+                     | _ -> false)
+            } )
       , Type_expr.Arrow (syntax1, syntax2) )
     | Tuple tys ->
       let%map.Result tys = map_result tys ~f:elaborate in
