@@ -3683,7 +3683,8 @@ let declare
   | Module_alias (name, Some mty, _), _
   | Sealed_module (name, mty, _), _
   | Module_apply { name; mty = Some mty; _ }, _ ->
-    check_signature program module_ ~name mty
+    if not (Module_scope.is_param module_ name.txt)
+    then check_signature program module_ ~name mty
   | Functor { name; params; result; body = _ }, _ ->
     Module_scope.check_functor_signature
       module_

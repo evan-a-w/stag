@@ -422,16 +422,26 @@ let rec lines
              item)
           ~f:(fun line -> "  " ^ line))
     in
-    let param_items = params in
-    let _, params =
-      List.fold_map params ~init:enclosing ~f:(fun enclosing (param, items) ->
-        let param_enclosing = Scope.create (path @ [ param ]) items :: enclosing in
-        ( param_enclosing
-        , match items with
-          | [] -> [ sprintf "(%s : sig end)" param ]
-          | items ->
-            (sprintf "(%s : sig" param :: indented param_enclosing items)
-            @ [ "end)" ] ))
+    (* The parameters are named in the functor's scope, from those after them. *)
+    let functor_scope ~before items =
+      Scope.create
+        path
+        (List.map (List.take params before) ~f:(fun (name, items) ->
+           Item.Module { name; implementation = None; items })
+         @ items)
+    in
+    let result_scope = functor_scope ~before:(List.length params) items in
+    let params =
+      List.mapi params ~f:(fun i (param, items) ->
+        let enclosing =
+          Scope.create (path @ [ param ]) items
+          :: functor_scope ~before:i []
+          :: enclosing
+        in
+        match items with
+        | [] -> [ sprintf "(%s : sig end)" param ]
+        | items ->
+          (sprintf "(%s : sig" param :: indented enclosing items) @ [ "end)" ])
     in
     let append lines chunk =
       match List.rev lines, chunk with
@@ -443,14 +453,7 @@ let rec lines
       match items with
       | [] -> [ ": sig end" ]
       | items ->
-        let param_modules =
-          List.map param_items ~f:(fun (name, items) ->
-            Item.Module { name; implementation = None; items })
-        in
-        (": sig"
-         :: indented
-              (Scope.create path (param_modules @ items) :: enclosing)
-              items)
+        (": sig" :: indented (result_scope :: enclosing) items)
         @ [ "end" ]
     in
     List.fold (params @ [ result ]) ~init:[ "module " ^ name ] ~f:append

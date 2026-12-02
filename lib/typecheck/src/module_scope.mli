@@ -376,3 +376,6 @@ val check_applications
 (** Whether [t] is in a functor's instance, whose errors are its body's, reported
     once checked with its parameters abstract, or its arguments'. *)
 val in_instance : t -> bool
+
+(** Whether [name] is a parameter of the functor [t]. *)
+val is_param : t -> string -> bool

@@ -70,3 +70,171 @@ module E = Make (Missing)
     ((Unbound_module Missing) @ t.stag:25:11-15)
     |}]
 ;;
+
+let set =
+  ord
+  ^ {|
+module type SET = sig
+  type elt
+  type t
+  val empty : t
+  val add : elt -> t -> t
+end
+module Make (O : ORD) : SET with type elt = O.t = struct
+  type elt = O.t
+  type t = list[elt]
+  let empty = Nil
+  let add x s = Cons (Box.make (x, s))
+end
+|}
+;;
+
+let%expect_test "applications to the same paths share their types" =
+  check
+    (set
+     ^ {|
+module S = Make (Int_ord)
+module T = Make (Int_ord)
+module I = Int_ord
+module U = Make (I)
+let a : T.t = S.add 1 S.empty
+let b : Make(Int_ord).t = U.add 2 a
+let c : Make(I).elt = 3
+|});
+  [%expect {|
+    module type ORD = sig
+      type t
+      val compare : t -> t -> int
+    end
+    module Int_ord : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module type SET = sig
+      type elt
+      type t
+      val empty : t
+      val add : elt -> t -> t
+    end
+    module Make (O : sig
+      type t
+      val compare : t -> t -> int
+    end) : sig
+      type elt = O.t
+      type t
+      val empty : t
+      val add : O.t -> t -> t
+    end
+    module S = Make(Int_ord)
+    module T = Make(Int_ord)
+    module I = Int_ord
+    module U = Make(Int_ord)
+    val a : S.t
+    val b : S.t
+    val c : int
+    |}]
+;;
+
+let%expect_test "a sealed result's types are abstract" =
+  check
+    (set
+     ^ {|
+module S = Make (Int_ord)
+let a : S.t = Nil
+|});
+  [%expect {|
+    ((Unification_error
+      (Type_mismatch (TCon "Make(Int_ord).t" ())
+       (TCon prelude.list ((ATy (TVar (Unbound 83 1)))))
+       (Base_types_not_equal "Make(Int_ord).t" prelude.list)))
+     @ t.stag:25:14-17)
+    |}]
+;;
+
+let%expect_test "applications to structures are generative" =
+  check
+    (set
+     ^ {|
+module S = Make (struct type t = int let compare (a : int) (b : int) = 0 end)
+module T = Make (struct type t = int let compare (a : int) (b : int) = 0 end)
+let a : S.t = S.add 1 S.empty
+let b : T.t = a
+|});
+  [%expect {|
+    ((Unification_error
+      (Type_mismatch (TCon "Make(T#1).t" ()) (TCon "Make(S#1).t" ())
+       (Base_types_not_equal "Make(T#1).t" "Make(S#1).t")))
+     @ t.stag:27:14-15)
+    |}]
+;;
+
+let%expect_test "several parameters, which later ones may refer to" =
+  check
+    (ord
+     ^ {|
+module type CONV = sig
+  type src
+  type dst
+  val conv : src -> dst
+end
+module Compose (A : CONV) (B : CONV with type src = A.dst) = struct
+  let conv x = B.conv (A.conv x)
+end
+module Int_of_int = struct
+  type src = int
+  type dst = int
+  let conv (x : int) = add x 1
+end
+module Twice = Compose (Int_of_int) (Int_of_int)
+module Anon = functor (A : CONV) -> functor (B : CONV) -> struct
+  let a = A.conv
+end
+module Applied = Anon (Int_of_int) (Int_of_int)
+let r = Twice.conv 1
+|});
+  [%expect {|
+    module type ORD = sig
+      type t
+      val compare : t -> t -> int
+    end
+    module Int_ord : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module type CONV = sig
+      type src
+      type dst
+      val conv : src -> dst
+    end
+    module Compose (A : sig
+      type src
+      type dst
+      val conv : src -> dst
+    end) (B : sig
+      type src = A.dst
+      type dst
+      val conv : A.dst -> dst
+    end) : sig
+      val conv : A.src -> B.dst
+    end
+    module Int_of_int : sig
+      type src = int
+      type dst = int
+      val conv : int -> int
+    end
+    module Twice = Compose(Int_of_int)(Int_of_int)
+    module Anon (A : sig
+      type src
+      type dst
+      val conv : src -> dst
+    end) (B : sig
+      type src
+      type dst
+      val conv : src -> dst
+    end) : sig
+      val a : A.src -> A.dst
+    end
+    module Applied = Anon(Int_of_int)(Int_of_int)
+    val r : int
+    |}]
+;;

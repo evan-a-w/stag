@@ -3496,3 +3496,11 @@ let in_instance t =
   in
   in_instance t.module_
 ;;
+
+let is_param t name =
+  match t.module_.functor_ with
+  | Some { params; _ } ->
+    List.exists params ~f:(fun ((param : Name.t), _) ->
+      String.equal param.txt name)
+  | None -> false
+;;
