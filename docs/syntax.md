@@ -763,7 +763,12 @@ module C : ORD = M                    (* a sealed view of M *)
   written to as well as read, must be the module's exactly.
 - A curried arrow's result written without a mode (`val f : int @ local -> int
   -> int`) and one written with it (`(int -> int) @ local`) differ in what a
-  partial application may be, so `print-interface` keeps each as written.
+  partial application may be, so `print-interface` keeps each as written. Either
+  way, the result's axes not written are the join of the arguments' before it
+  (`ptr[int] @ local external -> int -> int` returns a `local external`
+  function).
+- A module type sees the module types before it, in a signature too; its own
+  name in it, or a cycle, is an error or the enclosing scope's.
 - `print-interface` leaves out the default modality (so prints `@@ const` for
   most functions, which compile-time code may then use), and the unconstrained
   mode (`@ _`) of a function type's side whose type crosses every mode axis

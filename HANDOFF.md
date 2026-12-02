@@ -565,9 +565,11 @@ All done:
   sees the whole signature's types and modules).
  Used to loop forever; new on this branch (main has no
   module types).
-- `sub_value` unifies types (only arrow modes are submoded), so kinds and
-  layouts of the impl's variables reach the sig's and `still_general`
-  rejects them (the `Unify.sub_ty` sub-edges didn't carry them).
+- `sub_value` relates types by `Unify.sub_ty` (variance kept: a function
+  argument or tuple component may be a submode), then `Unify.fix_join`s each
+  sig variable with the impl variables its sub-edges link, so their kinds and
+  layouts reach it and its printing differs (rejected). "Not as general"
+  errors print kinds (`Type.Printer.kinds`).
 - A bare curried result's default joins the arguments so far on every axis
   (`Arrow_modes.join_known`, in `Type_env` elaboration and the printer's
   `curried_default`), not just locality: `read_only`/`external` partial
@@ -578,6 +580,16 @@ All done:
 ### Gaps (round 7)
 - A sealed `(int -> int) @ local` result prints as `@ local read_only` when
   the impl's is (harmless: function types cross access); pre-existing.
-- Submoding is on modes only; types are related by `Unify.sub_ty`, so it
-  inherits its variance (no structural submoding inside, eg. a record of
-  functions).
+- Module type cycles (`module type S = T`, `module type T = S`, through
+  modules or seals) are reported where expanded ("defined in terms of
+  itself", `Module_scope.expanding`); declaration-time checks see only earlier
+  module types, so they mostly say "Unbound". A cycle passing through a
+  seal's elaboration leaves that seal empty (an error is reported anyway).
+- A curried result written with a mode defaults its unnamed axes to the
+  arguments' join as well; the printer writes an axis whenever it or the join
+  differs from the default (`side_atoms`), and prints a moded result's inner
+  arrow afresh.
+- Not done: `stag check`'s (modes-less) summary prints an impl's curried
+  result with its mode (`… -> (int -> int) @ external`) even where the bare
+  form would read back the same, and leaves out `gc` below an `external`
+  join, so a mismatch message can show `@ local` for a written `@ local gc`.
