@@ -1505,6 +1505,15 @@ module Floors = struct
   let lower (known : t) node =
     match Hashtbl.find known node.id with
     | Some floor -> floor
+    | None
+      when List.is_empty (holding node)
+           && not
+                (List.exists node.meets ~f:(fun meet ->
+                   phys_equal meet.c node
+                   && not (phys_equal meet.a node || phys_equal meet.b node)))
+      ->
+      Work.incr work;
+      node.lower
     | None ->
       let floors = Int.Table.create () in
       let into = Int.Table.create () in

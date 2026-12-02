@@ -247,6 +247,7 @@ end
    it is at the end of the program. *)
 let projection positions =
   let open Positions in
+  let shared = Mode.Var.Node.Floors.create () in
   let dead (p : position) (Mode.Axis.Any.T axis) =
     match axis with
     | Locality -> p.mode_arg
@@ -270,7 +271,7 @@ let projection positions =
       | _ -> None)
   in
   let levels_opt seeds =
-    Mode.Var.Node.raised (seeds @ floors)
+    Mode.Var.Node.raised ~floors:shared (seeds @ floors)
     |> Option.map ~f:(fun raised ->
       List.concat_map positions ~f:(fun p ->
         List.filter_map Mode.Axis.Any.all ~f:(fun axis ->
@@ -282,7 +283,7 @@ let projection positions =
                let n = node var axis in
                List.fold
                  raised
-                 ~init:(Mode.Var.Node.lower n)
+                 ~init:(Mode.Var.Node.Floors.lower shared n)
                  ~f:(fun acc (n', p) ->
                    if Mode.Var.Node.var_id n' = Mode.Var.id var
                       && Mode.Axis.Any.equal (Mode.Var.Node.axis n') axis
@@ -291,8 +292,9 @@ let projection positions =
   in
   let upper n =
     let rec down p =
-      if p <= Mode.Var.Node.lower n
-         || Option.is_some (Mode.Var.Node.raised ((n, p) :: floors))
+      if p <= Mode.Var.Node.Floors.lower shared n
+         || Option.is_some
+              (Mode.Var.Node.raised ~floors:shared ((n, p) :: floors))
       then p
       else down (p - 1)
     in
@@ -314,8 +316,10 @@ let projection positions =
           let n = node var axis in
           let floor =
             List.fold
-              (Option.value (Mode.Var.Node.raised floors) ~default:[])
-              ~init:(Mode.Var.Node.lower n)
+              (Option.value
+                 (Mode.Var.Node.raised ~floors:shared floors)
+                 ~default:[])
+              ~init:(Mode.Var.Node.Floors.lower shared n)
               ~f:(fun acc (n', p) ->
                 if Mode.Var.Node.var_id n' = Mode.Var.id var
                    && Mode.Axis.Any.equal (Mode.Var.Node.axis n') axis
