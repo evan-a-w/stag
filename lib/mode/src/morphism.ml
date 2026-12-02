@@ -10,6 +10,7 @@ type t =
   ; right : int array
   ; left : int array
   ; code : int
+  ; index : int (** Dense, for [compose]'s table: one [t] per [code]. *)
   }
 
 let compare a b = Int.compare a.code b.code
@@ -21,6 +22,19 @@ let make_code ~src_index ~dst_index right =
     ~f:(fun acc p -> (acc * 8) + p)
 ;;
 
+let by_code = Int.Table.create ()
+let count = ref 0
+
+let intern ~src ~dst ~right ~left =
+  let src_index = Axis.Any.index src
+  and dst_index = Axis.Any.index dst in
+  let code = make_code ~src_index ~dst_index right in
+  Hashtbl.find_or_add by_code code ~default:(fun () ->
+    let index = !count in
+    incr count;
+    { src; dst; src_index; dst_index; right; left; code; index })
+;;
+
 let create ~src ~dst ~right ~left =
   let src_size = Axis.Any.size src
   and dst_size = Axis.Any.size dst in
@@ -30,24 +44,17 @@ let create ~src ~dst ~right ~left =
       assert (Bool.equal (left.(p) <= q) (p <= right.(q)))
     done
   done;
-  { src
-  ; dst
-  ; src_index = Axis.Any.index src
-  ; dst_index = Axis.Any.index dst
-  ; right
-  ; left
-  ; code =
-      make_code
-        ~src_index:(Axis.Any.index src)
-        ~dst_index:(Axis.Any.index dst)
-        right
-  }
+  intern ~src ~dst ~right ~left
 ;;
 
-let identity axis =
-  let points = Array.init (Axis.Any.size axis) ~f:Fn.id in
-  create ~src:axis ~dst:axis ~right:points ~left:points
+let identities =
+  List.map Axis.Any.all ~f:(fun axis ->
+    let points = Array.init (Axis.Any.size axis) ~f:Fn.id in
+    create ~src:axis ~dst:axis ~right:points ~left:points)
+  |> Array.of_list
 ;;
+
+let identity axis = identities.(Axis.Any.index axis)
 
 let const_is_static =
   let i = Axis.Stage.index
@@ -140,29 +147,33 @@ let le a b =
 let right t x = t.right.(x)
 let left t x = t.left.(x)
 
-module Code_pair = struct
-  module T = struct
-    type t = int * int [@@deriving compare, hash, sexp_of]
-  end
-
-  include T
-  include Hashable.Make_plain (T)
-end
-
-let composed = Code_pair.Table.create ()
+(* By [m1.index], then [m2.index]. *)
+let composed : t option array array ref = ref [||]
 
 let compose m1 m2 =
   assert (m1.src_index = m2.dst_index);
-  Hashtbl.find_or_add composed (m1.code, m2.code) ~default:(fun () ->
-    let right = Array.map m2.right ~f:(fun y -> m1.right.(y)) in
-    { src = m2.src
-    ; dst = m1.dst
-    ; src_index = m2.src_index
-    ; dst_index = m1.dst_index
-    ; right
-    ; left = Array.map m1.left ~f:(fun x -> m2.left.(x))
-    ; code = make_code ~src_index:m2.src_index ~dst_index:m1.dst_index right
-    })
+  if m1.index >= Array.length !composed || m2.index >= Array.length !composed
+  then (
+    let size = Int.max 64 (2 * !count) in
+    let old = !composed in
+    composed
+    := Array.init size ~f:(fun i ->
+         Array.init size ~f:(fun j ->
+           if i < Array.length old && j < Array.length old
+           then old.(i).(j)
+           else None)));
+  match !composed.(m1.index).(m2.index) with
+  | Some m -> m
+  | None ->
+    let m =
+      intern
+        ~src:m2.src
+        ~dst:m1.dst
+        ~right:(Array.map m2.right ~f:(fun y -> m1.right.(y)))
+        ~left:(Array.map m1.left ~f:(fun x -> m2.left.(x)))
+    in
+    !composed.(m1.index).(m2.index) <- Some m;
+    m
 ;;
 
 let meet_with axis point =
