@@ -1058,3 +1058,143 @@ module type V = sig val x : Box(A).b end
     end
     |}]
 ;;
+
+let applied_in_sig =
+  {|
+module type T = sig type t end
+module F (X : T) = struct type u = U of X.t end
+module C = struct type t = int end
+module type S1 = sig
+  module F : sig end
+  module X : T
+  type v = .F(X).u
+end
+module type S2 = sig
+  module A : T
+  module B = A
+  type v = F(B).u
+  module Sub : sig type w = F(B).u end
+end
+|}
+;;
+
+let%expect_test "a functor application in a signature applies to its modules \
+                 and aliases"
+  =
+  check
+    (applied_in_sig
+     ^ {|
+module M1 : S1 = struct
+  module X = struct type t = string end
+  type v = .F(X).u
+  module F = struct end
+end
+module M2 : S2 = struct
+  module A = struct type t = int end
+  module B = A
+  type v = F(B).u
+  module Sub = struct type w = F(B).u end
+end
+module M3 : S2 = struct
+  module A = struct type t = int end
+  module B = A
+  type v = F(A).u
+  module Sub = struct type w = F(A).u end
+end
+|}
+    );
+  [%expect
+    {|
+    module type T = sig
+      type t
+    end
+    module F (X : sig
+      type t
+    end) : sig
+      type u = U of X.t
+    end
+    module C : sig
+      type t = int
+    end
+    module type S1 = sig
+      module F : sig end
+      module X : sig
+        type t
+      end
+      type v = .F(X).u
+    end
+    module type S2 = sig
+      module A : sig
+        type t
+      end
+      module B = A
+      type v = F(A).u
+      module Sub : sig
+        type w = F(A).u
+      end
+    end
+    module M1 : sig
+      module F : sig end
+      module X : sig
+        type t
+      end
+      type v = .F(X).u
+    end
+    module M2 : sig
+      module A : sig
+        type t
+      end
+      module B = A
+      type v = F(A).u
+      module Sub : sig
+        type w = F(A).u
+      end
+    end
+    module M3 : sig
+      module A : sig
+        type t
+      end
+      module B = A
+      type v = F(A).u
+      module Sub : sig
+        type w = F(A).u
+      end
+    end
+    |}]
+;;
+
+let%expect_test "a functor application in a signature is matched by the \
+                 module's"
+  =
+  check
+    (applied_in_sig
+     ^ {|
+module Bad1 : S1 = struct
+  module X = struct type t = string end
+  type v = .F(C).u
+  module F = struct end
+end
+module Bad2 : S2 = struct
+  module A = struct type t = int end
+  module B = A
+  type v = int
+  module Sub = struct type w = F(B).u end
+end
+module Bad3 : S2 = struct
+  module A = struct type t = int end
+  module B = A
+  type v = F(B).u
+  module Sub = struct type w = F(C).u end
+end
+|}
+    );
+  [%expect
+    {|
+    ((Signature_type_mismatch (name v) (defined_at t.stag:19:2-18)) @
+     t.stag:8:2-18)
+    ((Signature_type_mismatch (name v) (defined_at t.stag:25:2-14)) @
+     t.stag:13:2-17)
+    ((Signature_type_mismatch (name w) (defined_at t.stag:32:22-37)) @
+     t.stag:14:19-34)
+    |}]
+;;

@@ -477,3 +477,129 @@ let x : list[int] = S.empty|}
     Error: This expression has type A.Make(B.Int_ord).t but an expression was expected of type list[int]
     |}]
 ;;
+
+let functor_type =
+  {|
+module type F = functor (X : sig type t end) -> sig type u = X.t end
+module type G = F
+module type H = G
+|}
+;;
+
+let%expect_test "a functor type named through module type aliases" =
+  check
+    (functor_type
+     ^ {|
+module Wrong_g : sig module Make : G end = struct
+  module Make (X : sig type t end) = struct type u = string end
+end
+module Wrong_h : sig module Make : H end = struct
+  module Make (X : sig type t end) = struct type u = string end
+end
+module Right : sig module Make : H end = struct
+  module Make (X : sig type t end) = struct type u = X.t end
+end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name Make)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:7:44-59))))
+     @ t.stag:6:21-36)
+    ((Functor_signature_result_mismatch (name Make)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:10:44-59))))
+     @ t.stag:9:21-36)
+    |}]
+;;
+
+let%expect_test "a functor type named through aliases is accepted where it fits"
+  =
+  check
+    (functor_type
+     ^ {|
+module Right : sig module Make : H end = struct
+  module Make (X : sig type t end) = struct type u = X.t end
+end
+module type In_sig = sig
+  module type F2 = functor (X : sig type t end) -> sig type u = X.t end
+  module type G2 = F2
+  module Make : G2
+end
+|}
+    );
+  [%expect
+    {|
+    module type F = functor (X : sig
+      type t
+    end) -> sig
+      type u = X.t
+    end
+    module type G = functor (X : sig
+      type t
+    end) -> sig
+      type u = X.t
+    end
+    module type H = functor (X : sig
+      type t
+    end) -> sig
+      type u = X.t
+    end
+    module Right : sig
+      module Make (X : sig
+        type t
+      end) : sig
+        type u = X.t
+      end
+    end
+    module type In_sig = sig
+      module type F2 = functor (X : sig
+        type t
+      end) -> sig
+        type u = X.t
+      end
+      module type G2 = functor (X : sig
+        type t
+      end) -> sig
+        type u = X.t
+      end
+      module Make (X : sig
+        type t
+      end) : sig
+        type u = X.t
+      end
+    end
+    |}]
+;;
+
+let%expect_test "a functor type named through aliases is not a signature" =
+  check
+    (functor_type
+     ^ {|
+module type S = sig include H end
+module type In_sig = sig
+  module type F2 = functor (X : sig type t end) -> sig type u = X.t end
+  module type G2 = F2
+  include G2
+end
+|}
+    );
+  [%expect
+    {|
+    ((Invalid_constraint "A functor type is not a signature") @ t.stag:6:28-29)
+    ((Invalid_constraint "A functor type is not a signature") @ t.stag:10:10-12)
+    |}]
+;;
+
+let%expect_test "an aliased functor type's errors are reported once, at it" =
+  check
+    {|
+module type F = functor (X : sig type t end) -> sig type u = Nope.t end
+module type G = F
+module type H = G
+module W : sig module Make : H  module Make2 : G end = struct
+  module Make (X : sig type t end) = struct type u = int end
+  module Make2 (X : sig type t end) = struct type u = int end
+end
+|};
+  [%expect {| ((Unbound_module Nope) @ t.stag:2:61-65) |}]
+;;
