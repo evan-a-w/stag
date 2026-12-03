@@ -128,6 +128,9 @@ val in_cut_instance : t -> string -> bool
 (** Whether [t], aliases followed, is in an instance [is_cut]. *)
 val in_cut : t -> bool
 
+(** Where [t]'s module is declared. *)
+val loc : t -> Loc.t
+
 (** Whether [t] is in an instance applied to a module [in_cut]: the application
     reports it, not the uses of its values in the instance. *)
 val has_cut_argument : t -> bool
@@ -426,13 +429,16 @@ val check_functor_signature
 (** Passes each argument of the functor applications made since last called to
     [f], with the items of its parameter's signature, as they describe it: the
     earlier parameters' paths are the earlier arguments'. Applied through a seal
-    declaring the functor, the parameters are the outermost such seal's. *)
+    declaring the functor, the parameters are the outermost such seal's. With
+    [cut_only], the application is made by an instance's code, so not checked
+    but for arguments in instances cut short. *)
 val check_applications
   :  t
   -> f:
        (viewpoint:t
         -> path:Syntax.Decl_path.t
         -> loc:Loc.t
+        -> cut_only:bool
         -> param:string
         -> functor_:string
         -> t
@@ -508,7 +514,8 @@ val params_written
     arguments. *)
 val instance_params : t -> string list
 
-(** Whether [t] is in a functor's body (not an instance's): no path names it. *)
+(** Whether [t] is in a functor's body (not an instance's), or an instance of a
+    module in one: no path names it. *)
 val in_functor_body : t -> bool
 
 (** Runs [f] as the check of a part of [t]'s root, which is shared by several

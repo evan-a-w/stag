@@ -133,7 +133,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
      | None -> error ~loc (Forgotten name))
   | Some (_, Unbound) | None ->
     (match%bind.Result Module_scope.find_value scope.module_ path ~loc with
-     | Toplevel { name; seals = _ }
+     | Toplevel { name; seals }
        when Module_scope.in_cut_instance scope.module_ name ->
        let error =
          Typecheck_error.create ~loc (Functor_instantiated_infinitely name)
@@ -173,7 +173,18 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
         | Some _ | None ->
           (* Shown even from an instance, whose errors are muted: no check of
              the functor's body finds it. *)
-          if not (Module_scope.has_cut_argument scope.module_)
+          if not
+               (Module_scope.has_cut_argument scope.module_
+                || List.exists seals ~f:(fun (seal : Module_scope.Seal.t) ->
+                  (* A sealed alias of the instance, whose binding reports it. *)
+                  not
+                    (String.is_prefix
+                       name
+                       ~prefix:
+                         (String.concat
+                            ~sep:"."
+                            (Module_scope.path seal.module_)
+                          ^ "."))))
           then
             Program_env.with_muted scope.program false ~f:(fun () ->
               Program_env.report ~once:(Loc.to_string loc) scope.program error);
@@ -283,9 +294,9 @@ and instance_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
        in
        (match instance_scheme with
         | Some scheme ->
-          (* The instance's own entry, which its code (checked apart, its
-             uses of its own values seeing them as here) has, must be this:
-             what the body fixed of its weak variables is fixed in it too. *)
+          (* The instance's own entry, which its code (checked apart, its uses
+             of its own values seeing them as here) has, must be this: what the
+             body fixed of its weak variables is fixed in it too. *)
           ignore
             (Unify.unify_ty
                t
@@ -4999,15 +5010,34 @@ let rec has_values (items : Syntax.Module_type.Item.t list) =
     | Include _ -> false)
 ;;
 
-let check_argument t program ~viewpoint ~path ~loc ~param ~functor_ arg ~items =
+let check_argument
+  t
+  program
+  ~viewpoint
+  ~path
+  ~loc
+  ~cut_only
+  ~param
+  ~functor_
+  arg
+  ~items
+  =
   if Module_scope.in_cut arg && has_values items
+  then (
+    let error =
+      Typecheck_error.create
+        ~loc
+        (Functor_argument_cut (Syntax.Decl_path.to_string path))
+    in
+    (* Made by an instance's code, whose errors are muted: no check of the
+       functor's body finds it. *)
+    if cut_only
+    then
+      Program_env.with_muted program false ~f:(fun () ->
+        Program_env.report ~once:(Loc.to_string loc) program error)
+    else Program_env.report program error)
+  else if not cut_only
   then
-    Program_env.report
-      program
-      (Typecheck_error.create
-         ~loc
-         (Functor_argument_cut (Syntax.Decl_path.to_string path)))
-  else
     match_items
       t
       program
@@ -5055,6 +5085,18 @@ let match_seal t program module_ ~name =
       (* A view of a functor: its signature's functor type is matched with the
          seal declaring it. *)
       ()
+    | Ok (Some target), Some (_, path)
+      when Module_scope.in_cut target && has_values items ->
+      (* Reported once, here: not its values the signature describes, nor their
+         uses through it. Maybe in an instance, whose errors are muted. *)
+      let loc = Module_scope.loc sealed in
+      Program_env.with_muted program false ~f:(fun () ->
+        Program_env.report
+          ~once:(Loc.to_string loc)
+          program
+          (Typecheck_error.create
+             ~loc
+             (Functor_argument_cut (Syntax.Decl_path.to_string path))))
     | Ok (Some target), Some (from, path) ->
       Option.iter
         (match path with
@@ -5179,8 +5221,18 @@ let check_pending
   =
   Module_scope.check_applications
     module_
-    ~f:(fun ~viewpoint ~path ~loc ~param ~functor_ arg ~items ->
-      check_argument t program ~viewpoint ~path ~loc ~param ~functor_ arg ~items);
+    ~f:(fun ~viewpoint ~path ~loc ~cut_only ~param ~functor_ arg ~items ->
+      check_argument
+        t
+        program
+        ~viewpoint
+        ~path
+        ~loc
+        ~cut_only
+        ~param
+        ~functor_
+        arg
+        ~items);
   Queue.iter pending.seals ~f:(fun (module_, name) ->
     within_seal
       (Seal_check.Module (Module_scope.canonical_name module_ name))

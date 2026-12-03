@@ -135,8 +135,7 @@ module F (O : S) = struct
 end
 |}
     );
-  [%expect
-    {| ((Functor_applications_too_deep 100) @ t.stag:13:11-23) |}]
+  [%expect {| ((Functor_applications_too_deep 100) @ t.stag:13:11-23) |}]
 ;;
 
 let%expect_test "functors applying each other to growing arguments terminate" =
@@ -399,4 +398,160 @@ let main = FA.v
     );
   [%expect
     {| ((Toplevel_initialization_cycle (F.w F.v F.w)) @ t.stag:14:10-11) |}]
+;;
+
+let%expect_test "a sealed module of a functor's body passed on to it is cut \
+                 silently"
+  =
+  run
+    (pair
+     ^ {|
+module F (O : S) = struct
+  module N : S = struct type t = O.t * O.t let x = (O.x, O.x) end
+  module R = F (N)
+  let y = O.x
+end
+module I = F (A)
+let main = print_int I.y
+|}
+    );
+  run
+    (pair
+     ^ {|
+module F (O : S) = struct
+  module N : S with type t = O.t * O.t = struct type t = O.t * O.t let x = (O.x, O.x) end
+  module R = F (N)
+  let y = O.x
+end
+module I = F (A)
+let main = print_int I.y
+|}
+    );
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : t
+    end
+    module A : sig
+      type t = int
+      val x : int
+    end
+    module Pair (O : sig
+      type t
+      val x : t
+    end) : sig
+      type t = O.t * O.t
+      val x : O.t * O.t
+    end
+    module F (O : sig
+      type t
+      val x : t
+    end) : sig
+      module N : sig
+        type t
+        val x : t
+      end
+      module R = F(N)
+      val y : O.t
+    end
+    module I = F(A)
+    val main : unit
+    -- evaluated at compile time
+    -- evaluated
+    1(A.x 1)
+    ("F(A).N.x" (Tuple 1 1))
+    ("F(A).y" 1)
+    (main "()")
+    module type S = sig
+      type t
+      val x : t
+    end
+    module A : sig
+      type t = int
+      val x : int
+    end
+    module Pair (O : sig
+      type t
+      val x : t
+    end) : sig
+      type t = O.t * O.t
+      val x : O.t * O.t
+    end
+    module F (O : sig
+      type t
+      val x : t
+    end) : sig
+      module N : sig
+        type t = O.t * O.t
+        val x : O.t * O.t
+      end
+      module R = F(N)
+      val y : O.t
+    end
+    module I = F(A)
+    val main : unit
+    -- evaluated at compile time
+    -- evaluated
+    1(A.x 1)
+    ("F(A).N.x" (Tuple 1 1))
+    ("F(A).y" 1)
+    (main "()")
+    |}]
+;;
+
+let growing =
+  {|
+module type S = sig
+  type t
+  val x : t
+  val f : t -> int
+end
+module type G = sig val get : unit -> int end
+module Pair (O : S) = struct
+  type t = O.t * O.t
+  let x = (O.x, O.x)
+  let f p = match p with a, _ -> O.f a
+end
+module One = struct type t = int let x = 1 let f y = y end
+|}
+;;
+
+let%expect_test "a cut instance passed on by an instance's code is reported" =
+  run
+    (growing
+     ^ {|
+module Use (X : G) = struct let h _ = X.get () end
+module F (O : S) = struct
+  module W = Pair (O)
+  module R = F (W)
+  module U = Use (R)
+  let get _ = O.f O.x
+  let g _ = U.h ()
+end
+module I = F (One)
+let main = print_int (I.g ())
+|}
+    );
+  [%expect {| ((Functor_argument_cut R) @ t.stag:19:13-16) |}]
+;;
+
+let%expect_test "a cut instance bound under a seal is reported once, at the \
+                 binding"
+  =
+  run
+    (growing
+     ^ {|
+module F (O : S) = struct
+  module W = Pair (O)
+  module R = F (W)
+  module Rv : G = R
+  let get _ = O.f O.x
+  let g _ = Rv.get ()
+end
+module I = F (One)
+let main = print_int (I.g ())
+|}
+    );
+  [%expect {| ((Functor_argument_cut R) @ t.stag:18:9-11) |}]
 ;;

@@ -231,6 +231,9 @@ and application =
   ; functor_name : string
   ; arg_modules : module_ list
   ; params : (string * Module_type.Item.t list) list option
+  ; cut_only : bool
+  (* Not checked, as made by an instance's code, but for arguments in an
+     instance cut short, which none of its uses could see the values of. *)
   }
 
 module Splice = struct
@@ -1683,6 +1686,13 @@ let max_instance_depth = 100
    instance's code holds as its functor's does, whose check reports its errors.
    Checking it again would see the arguments differently, and could take long:
    types of instances made ever deeper can grow without bound. *)
+let rec module_in_cut (module_ : module_) =
+  match module_.instance, module_.enclosing with
+  | Some { cut = true; _ }, _ -> true
+  | _, Some enclosing -> module_in_cut enclosing.module_
+  | _, None -> false
+;;
+
 let rec checks_application (within : module_) =
   Option.is_none within.instance
   && Option.for_all within.enclosing ~f:(fun enclosing ->
@@ -1778,10 +1788,15 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
     instance.seal <- Option.map result ~f:(fun result -> result, declared);
     add_made ~maker container name instance;
     Queue.enqueue program.instances instance;
-    if (not too_deep) && Option.for_all within ~f:checks_application
-    then
-      Option.iter application ~f:(fun application ->
-        Queue.enqueue program.applications (application instance));
+    if not too_deep
+    then (
+      let checks = Option.for_all within ~f:checks_application in
+      if checks || List.exists args ~f:module_in_cut
+      then
+        Option.iter application ~f:(fun application ->
+          Queue.enqueue
+            program.applications
+            { (application instance) with cut_only = not checks }));
     let aliases =
       List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
         Located.create
@@ -1867,18 +1882,22 @@ let view_instance ?within ?loc (view : module_) args ~application =
     module_.seal <- Some ({ mty with txt = Sig items }, scope);
     module_.sig_ <- Some (items, []);
     add_made ~maker container name module_;
-    if Option.for_all within ~f:checks_application
+    let checks = Option.for_all within ~f:checks_application in
+    if checks || List.exists args ~f:module_in_cut
     then
       Option.iter application ~f:(fun application ->
         Queue.enqueue
           program.applications
-          (application
-             module_
-             ~params:
-               (param_items
-                  mty
-                  ~functor_path:view.path
-                  ~arg_paths:(List.map args ~f:(fun arg -> arg.path)))));
+          { (application
+               module_
+               ~params:
+                 (param_items
+                    mty
+                    ~functor_path:view.path
+                    ~arg_paths:(List.map args ~f:(fun arg -> arg.path))))
+            with
+            cut_only = not checks
+          });
     !populate module_;
     module_
 ;;
@@ -2433,6 +2452,7 @@ and open_application t (path : Decl_path.t) ~loc =
                           ; functor_name = join functor_.path
                           ; arg_modules = args
                           ; params
+                          ; cut_only = false
                           }))
                , List.drop names (i + 1) ))))
 
@@ -4545,6 +4565,7 @@ let check_applications t ~f =
         ; functor_name
         ; arg_modules = args
         ; params
+        ; cut_only
         }
       =
       Queue.dequeue_exn applications
@@ -4566,6 +4587,7 @@ let check_applications t ~f =
              ~viewpoint
              ~path:arg_path
              ~loc
+             ~cut_only
              ~param
              ~functor_:functor_name
              (at_end arg)
@@ -4847,13 +4869,7 @@ let names_functor t path =
   | Error _ -> false
 ;;
 
-let rec module_in_cut (module_ : module_) =
-  match module_.instance, module_.enclosing with
-  | Some { cut = true; _ }, _ -> true
-  | _, Some enclosing -> module_in_cut enclosing.module_
-  | _, None -> false
-;;
-
+let loc t = t.module_.loc
 let in_cut t = module_in_cut (followed t.module_)
 
 let has_cut_argument t =
@@ -4872,6 +4888,9 @@ let has_cut_argument t =
 let in_functor_body t =
   let rec go (module_ : module_) =
     Option.is_some module_.functor_
+    || (match module_.instance with
+        | Some { args; _ } -> List.exists args ~f:go
+        | None -> false)
     ||
     match module_.enclosing with
     | Some enclosing -> go enclosing.module_
