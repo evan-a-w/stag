@@ -700,6 +700,18 @@ let iter_row f row =
   iterate f ~held:(fun var -> f.mode var) (stack_ Iter_start.Row row) [@nontail]
 ;;
 
+let has_weak_variable ty =
+  let weak ~guarded:_ (var : (_, _) Var.t) =
+    match var.state with
+    | Unbound _ -> Error ()
+    | Generic | Link _ -> Ok ()
+  in
+  Result.is_error
+    (iter_ty
+       { ty = weak; row = weak; presence = weak; mode = (fun _ -> Ok ()) }
+       ty)
+;;
+
 let contains_error ty =
   let visited = stack_ { Visited.unremembered = 64; table = Null } in
   let rec has_ty ty =

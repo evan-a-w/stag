@@ -377,6 +377,9 @@ end
 val iter_ty : 'e Iter.t @ local -> ty -> (unit, 'e) Result.t
 val iter_row : 'e Iter.t @ local -> row -> (unit, 'e) Result.t
 
+(** Whether [ty] reaches an [Unbound] (weak) type, row or presence variable. *)
+val has_weak_variable : ty -> bool
+
 (** Renders types for humans. Variables are named in order of appearance,
     consistently across the types one printer renders; weak (unbound) ones are
     prefixed with [_]. A cyclic type is written [(t as 'a)], with ['a] in [t]

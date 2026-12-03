@@ -749,6 +749,19 @@ generalised `let`s, containers and cells of closures, `region_`, `exclave_`
 and tail calls, at `global` and at `local`, never do; with placements that
 ignore their instance, many do.
 
+Compile-time code is monomorphised like any other: a weak variable it
+still has when it runs is defaulted (`unit`, an empty row, absent). A value
+it makes and a toplevel splice's code embeds (see syntax.md, Quotes) keeps
+the representation it was made at, so the checker only lets generated code
+use it at that type: its type may have no weak variable once the splice has
+run, its generalized variables being made anew per instance. Then an
+embedded value's checked type, its type as made and its run-time type are
+the same, and its value is never converted between representations: no
+per-type argument (which parameters a representation depends on, through
+recursive declarations, abstract types, arrows, offsets, rows and
+presences) is needed for soundness. A mismatch at run time is an internal
+error.
+
 ## Modules
 
 Modules, signatures and aliases exist for the typechecker only. Each

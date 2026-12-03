@@ -1103,7 +1103,7 @@ let persisted_test =
     let f_prim_part = String.append "pre-" in
     let tv = type list[string] in
     let code_v = .< Int.add x 5 >. in
-    let code_list = [.< Int.add x 1 >.; .< Int.mul x 2 >.] in
+    let code_list : list[<int>{x : int}] = [.< Int.add x 1 >.; .< Int.mul x 2 >.] in
     let mk_from_code y = .< Int.add .~code_v.{x = .~y} 100 >. in
     let exn_v = Pers_exn ("boom", 123) in
     .<
@@ -1630,7 +1630,7 @@ let _ =
     let shared_code = .< Int.add x 5 >. in
     let wrap1 (y : <int>{}) = .< Int.add .~shared_code.{x = .~y} 1 >. in
     let wrap2 (y : <int>{}) = .< Int.mul .~shared_code.{x = .~y} 2 >. in
-    let box1 = Box.make shared_code in
+    let box1 : box[<int>{x : int}] = Box.make shared_code in
     let box2 = box1 in
     .<
       let run (_ : unit) =

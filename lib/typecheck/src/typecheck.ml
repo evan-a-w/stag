@@ -307,7 +307,7 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
      | Some entry -> resolve ~name:ident.name entry
      | None ->
        (match Program_env.embedded scope.program ident with
-        | Some info when Embedded_layout.unknown scope.program.type_env info.ty
+        | Some info when Type.has_weak_variable info.ty
           ->
           error
             ~loc
