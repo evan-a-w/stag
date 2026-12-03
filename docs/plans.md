@@ -582,8 +582,10 @@ together, shipping as two PRs (functors first):
    - `F(A).v` in an expression reports that a value path can't apply a
      functor (bind the instance with `module M = F(A)`).
    Known gaps of step 2:
-   - Printing a module type naming a prelude module type shows root paths
-     (`val compare : t -> t -> .int`), as for other module types.
+   - A functor body's typed-code splice whose code embeds locals of the
+     compile-time code is compared with its instances' by the locals' shown
+     values: one embedding a function (or anything else shown as `<...>`) is
+     rejected once the functor is applied, even if every instance would agree.
    - Struct quotes can't hold functors.
    - Arguments must be module paths or `struct ... end` (no `F (G (A))`
      arguments in declarations, though `F(G(A)).t` paths work).
