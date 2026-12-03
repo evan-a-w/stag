@@ -856,3 +856,39 @@ let x = FA.mk (FA.GA.G 1)
     (x ("G(A).G" 1))
     |}]
 ;;
+
+let%expect_test "a reflected path roots every functor application's arguments" =
+  values
+    {|
+module F (X : sig end) = struct type t = A of int end
+module M = struct
+  module A = struct end
+  module G (X : sig end) = struct end
+end
+module MGA = M.G (M.A)
+module N = F (MGA)
+module P = F (Core.List)
+let rooted ty =
+  match Stag.Type.expr ty with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+    (match Stag.Type_ref.path r with
+     | Stag.Type_ref.Path.Program names ->
+       Core.String.concat "" ["."; Core.String.concat "." names]
+     | Stag.Type_ref.Path.Prelude names -> Core.String.concat "." names)
+  | _ -> "?"
+let paths = (.~(Stag.Expr.string (rooted (type N.t))), .~(Stag.Expr.string (rooted (type P.t))))
+module Q = struct
+  module M = struct end
+  module Core = struct end
+  let x : .~(Stag.Type_expr.con (rooted (type N.t)) []) = N.A 1
+  let y : .~(Stag.Type_expr.con (rooted (type P.t)) []) = P.A 2
+end
+|};
+  [%expect
+    {|
+    (rooted <fun>)
+    (paths (Tuple (String ".F(.M.G(.M.A)).t") (String ".F(.Core.List).t")))
+    (Q.x ("F(M.G(M.A)).A" 1))
+    (Q.y ("F(Core.List).A" 2))
+    |}]
+;;
