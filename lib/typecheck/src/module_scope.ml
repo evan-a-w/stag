@@ -265,6 +265,7 @@ let arg_module_name name i = sprintf "%s#%d" name (i + 1)
 let sexp_of_t t = Sexp.Atom (join t.module_.path)
 let canonical_name t name = join (t.module_.path @ [ name ])
 let path t = t.module_.path
+let encloses t name = String.is_prefix name ~prefix:(join (path t) ^ ".")
 
 let at_end module_ =
   { module_; position = End; warnings = module_.warnings; hidden = None }
@@ -2476,6 +2477,7 @@ and find_module
         | Some alias
           when is_view module_ && not (seen_as_target module_ ~viewpoint) ->
           populate_view module_ alias;
+          crossed.through <- crossed.through @ (module_ :: alias.through);
           Ok module_
         | Some alias -> alias_target module_ alias
         | None -> Ok module_))

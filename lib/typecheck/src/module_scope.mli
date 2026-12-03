@@ -150,6 +150,10 @@ val canonical_name : t -> string -> string
 (** The full path of [t]'s module. *)
 val path : t -> string list
 
+(** Whether the canonical [name] is of a member of [t]'s module, or of a module
+    in it. *)
+val encloses : t -> string -> bool
+
 (** The end of the member module [name] of [t]'s module, which must exist, or
     one [viewer]'s program made in it. *)
 val enter : ?viewer:t -> t -> string -> t

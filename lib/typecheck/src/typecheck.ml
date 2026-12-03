@@ -177,14 +177,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
                (Module_scope.has_cut_argument scope.module_
                 || List.exists seals ~f:(fun (seal : Module_scope.Seal.t) ->
                   (* A sealed alias of the instance, whose binding reports it. *)
-                  not
-                    (String.is_prefix
-                       name
-                       ~prefix:
-                         (String.concat
-                            ~sep:"."
-                            (Module_scope.path seal.module_)
-                          ^ "."))))
+                  not (Module_scope.encloses seal.module_ name)))
           then
             Program_env.with_muted scope.program false ~f:(fun () ->
               Program_env.report ~once:(Loc.to_string loc) scope.program error);
@@ -263,9 +256,9 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
         | Some _ -> resolve ~name:(Syntax.Decl_path.to_string path) None
         | None -> Error (Module_scope.unbound_value scope.module_ path ~loc)))
 
-(* The entry of a functor instance's value as its uses see it: of its scheme and
-   mode as the functor's body has them, abstractly, the functor's types renamed
-   to the instance's. *)
+(* The entry of a functor instance's value as its uses see it: its own, as its
+   code has it, with types as abstract as the functor's body has them (the
+   functor's types renamed to the instance's). *)
 and instance_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
   let%bind.Result entry = toplevel_entry t scope toplevel ~loc in
   match Module_scope.instance_origin scope.module_ toplevel.ident.name with
@@ -278,33 +271,45 @@ and instance_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
          instance_entry t scope generic ~loc
        in
        let id () = Fresh.id t in
-       let renamed =
-         Type.rename_cons
-           generic.scheme
-           ~rename
-           ~con:(Type_env.con scope.program.type_env ~viewpoint:scope.module_)
+       let scheme =
+         Type.with_abstraction
+           entry.scheme
+           ~abstract:
+             (Type.rename_cons
+                generic.scheme
+                ~rename
+                ~con:
+                  (Type_env.con scope.program.type_env ~viewpoint:scope.module_)
+                ~id)
            ~id
        in
-       let instance_scheme =
-         (* Each instance has its own weak variables: its body's. *)
-         if Hash_set.is_empty
-              (Scheme.reachable_ids ~rank:(-1) [ generic.scheme ])
-         then Some renamed
-         else Type.substitute_unbound renamed ~like:entry.scheme ~id
-       in
-       (match instance_scheme with
-        | Some scheme ->
-          (* The instance's own entry, which its code (checked apart, its uses
-             of its own values seeing them as here) has, must be this: what the
-             body fixed of its weak variables is fixed in it too. *)
-          ignore
-            (Unify.unify_ty
-               t
-               ~ty1:(Scheme.instantiate t ~rank:scope.rank entry.scheme)
-               ~ty2:(Scheme.instantiate t ~rank:scope.rank scheme)
-             : (unit, _) Result.t);
-          { entry with scheme; mode = generic.mode; held = generic.held }
-        | None -> entry))
+       (* Holds by construction: the instance's code is the functor's body, its
+          parameters' types (sealed as its arguments are) the arguments'. Its
+          code's uses of its own values (checked apart, seeing them as here) get
+          what the body fixed of their types. *)
+       (match
+          Unify.unify_ty
+            t
+            ~ty1:(Scheme.instantiate t ~rank:scope.rank entry.scheme)
+            ~ty2:(Scheme.instantiate t ~rank:scope.rank scheme)
+        with
+        | Ok () -> ()
+        | Error error ->
+          Program_env.report_unmuted
+            ~once:toplevel.ident.name
+            scope.program
+            (Typecheck_error.create
+               ~loc
+               (Internal_error
+                  (Error.create_s
+                     [%message
+                       "a functor instance's value doesn't have its functor's \
+                        type"
+                         ~value:(toplevel.ident.name : string)
+                         ~own:(Type.to_string_hum entry.scheme : string)
+                         ~functor_:(Type.to_string_hum scheme : string)
+                         (error : Unification_error.t)]))));
+       { entry with scheme })
 
 and toplevel_type t scope ~at (toplevel : Toplevel_binding.t) ~loc =
   let%bind.Result entry = toplevel_entry t scope toplevel ~loc in

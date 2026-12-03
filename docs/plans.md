@@ -435,14 +435,22 @@ together, shipping as two PRs (functors first):
      emitted once. Re-sealing a view (`module M3 : S' = M1`) matches `S'`'s
      functor item against the view's signature (as a hidden `F#sigN`), not
      the functor it is a view of.
-   - A use of an instance's value has its functor's value's scheme and mode,
-     as the body's abstract check found them, with the functor's types (its
-     parameters', its body's) renamed to the instance's
-     (`Type.rename_cons`), expanded where the use sees through them
-     (`Type_env.con`): as separate checking against the `.stagi` does, so
-     `F(A).h "str"` is rejected when `F`'s `h : O.t -> O.t`, even if
-     `A.g : 'a -> 'a`. Codegen still monomorphises the body for the
-     arguments.
+   - A use of an instance's value sees it as the instance's own code has it
+     (its modes, binding mode, weak variables and the constraints guarded by
+     them are the instance's, as if the body were written out for it), but
+     with types as abstract as the functor's body has them: where the body's
+     scheme, its types renamed to the instance's (`Type.rename_cons`) and
+     expanded where the use sees through them (`Type_env.con`), has a
+     generalized variable or a type the instance sees through, the use sees
+     that (`Type.with_abstraction`), as separate checking against the `.stagi`
+     does, so `F(A).h "str"` is rejected when `F`'s `h : O.t -> O.t`, even if
+     `A.g : 'a -> 'a`. So a use of one instance constrains only that
+     instance's state: storing a local pointer in an instance's weak `let mut`
+     cell is rejected as it is without the functor. The instance's own entry
+     is unified with what its uses see, which holds by construction (an
+     internal error otherwise), so its code's uses of its own values get what
+     the body fixed of their types. Codegen still monomorphises the body for
+     the arguments.
    - Applying a functor within an instance of it (lexically, or through the
      instances it was applied from) to arguments made from that instance's
      members is part of an unbounded recursion (`module G = F (P)` with `P`
@@ -465,19 +473,12 @@ together, shipping as two PRs (functors first):
      (`max_instance_depth`) is reported "functor applications nested too
      deeply" at the application, and made empty: `type u = F(Pair(O)).u`
      would otherwise expand without bound.
-   - Applications made by an instance's code are not matched against their
-     parameters again: the functor body's check covers them, and an
-     instance's view of its arguments (a sealed argument's values unsealed)
-     would give false errors.
-   - Each instance has its own weak variables: an instance's value is seen
-     with its functor's scheme renamed, with the variables not generalized
-     replaced by the instance's own at the same positions
-     (`Type.substitute_unbound`; if one has no counterpart, the instance's own
-     entry is used). The functor's printed interface keeps `'_a`. The
-     instance's own entry, which its code (checked apart, its uses of its own
-     values seeing them so) has, is unified with what its uses see, so what
-     the functor's body fixed of a weak variable (`let mut r = None  let set _
-     = r <- Some O.x`) is fixed in the instance's code too.
+   - An instance's code sees a sealed argument through its seal, as uses of
+     the instance do (`F (V)`, `V : T = A`, sees `X.v : V.t`). Applications
+     made by an instance's code are not matched against their parameters
+     again: the functor body's check covers them.
+   - Each instance has its own weak variables, type and mode (see above). The
+     functor's printed interface keeps `'_a`.
    - Prelude units: an instance a program makes of a prelude functor (to its
      own modules, `struct ... end`, or prelude modules the prelude didn't
      apply it to) is the program's: kept in the program's state (beside the
@@ -503,11 +504,14 @@ together, shipping as two PRs (functors first):
    - `F(A).v` in an expression reports that a value path can't apply a
      functor (bind the instance with `module M = F(A)`).
    Known gaps of step 2:
-   - Weak mode variables are not per instance: those in types (arrows') are
-     the functor's, whose uses constrain every instance (sound, as each
-     instance's code is unified with what its uses see, but over-restrictive),
-     and a value's binding mode as uses see it is the functor's, not linked
-     to the instance's own.
+   - The modes a use of an instance's value sees are the instance's own, so
+     may be less restrictive than its functor's body gives them: where a
+     parameter's type crosses in the instance (`F (V)`, `V : S = A`, `A.t =
+     int`), a use may pass a local `V.t` where the body needs it global
+     (sound, as the instance's code holds it as an `int`, but separate
+     checking against the functor's `.stagi` would reject it). Where the body's
+     type has a weak variable within a type the instance sees through, the use
+     sees the instance's type there, not abstractly.
    - Printing a module type naming a prelude module type shows root paths
      (`val compare : t -> t -> .int`), as for other module types.
    - Struct quotes can't hold functors.
