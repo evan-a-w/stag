@@ -2569,6 +2569,13 @@ end
 
 (* [name] of [module_] then [rest], from outside it, past [blocked]. Errors of
    names not found are passed through [hint]. *)
+(* An instance made empty, as nested too deeply, which is reported. *)
+let too_deep (module_ : module_) =
+  match module_.instance with
+  | Some { depth; _ } -> depth > max_instance_depth
+  | None -> false
+;;
+
 let rec find_member
   ?generated
   module_
@@ -2686,7 +2693,7 @@ and find_written
         ( Typecheck_error.Kind.Unbound_module (with_names path written)
         , prefix_loc loc ~path ~written )
     in
-    if after_failed_splice (at_end module_) member
+    if after_failed_splice (at_end module_) member || too_deep module_
     then Error Typecheck_error.already_reported
     else
       Error

@@ -136,10 +136,7 @@ end
 |}
     );
   [%expect
-    {|
-    ((Functor_applications_too_deep 100) @ t.stag:13:11-23)
-    ((Unbound_type "F(Pair(O)).u") @ t.stag:13:11-23)
-    |}]
+    {| ((Functor_applications_too_deep 100) @ t.stag:13:11-23) |}]
 ;;
 
 let%expect_test "functors applying each other to growing arguments terminate" =

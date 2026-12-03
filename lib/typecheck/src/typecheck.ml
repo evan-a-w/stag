@@ -283,6 +283,15 @@ and instance_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
        in
        (match instance_scheme with
         | Some scheme ->
+          (* The instance's own entry, which its code (checked apart, its
+             uses of its own values seeing them as here) has, must be this:
+             what the body fixed of its weak variables is fixed in it too. *)
+          ignore
+            (Unify.unify_ty
+               t
+               ~ty1:(Scheme.instantiate t ~rank:scope.rank entry.scheme)
+               ~ty2:(Scheme.instantiate t ~rank:scope.rank scheme)
+             : (unit, _) Result.t);
           { entry with scheme; mode = generic.mode; held = generic.held }
         | None -> entry))
 

@@ -265,3 +265,41 @@ module Sealed_one_in = Sealed_in (One)
 let%expect_test "seals in a functor's body" =
   print_int (Sealed_one_in.M.get (Sealed_one_in.M.make 5));
   [%expect {| 5 |}]
+
+module type VAL = sig
+  type t
+  val x : t
+  val f : t -> t
+end
+
+module Weak_cell (O : VAL) = struct
+  let mut r = None
+  let set _ = r <- Some O.x
+  let get d =
+    match r with
+    | None -> d
+    | Some g -> g
+
+  let mut fr = None
+  let set_f _ = fr <- Some O.f
+  let call x =
+    match fr with
+    | None -> x
+    | Some g -> g x
+end
+
+module Poly_val = struct
+  type t = int
+  let x = 41
+  let f x = x
+end
+
+module Weak_int = Weak_cell (Poly_val)
+
+let%expect_test "an instance's weak toplevels fixed by its body" =
+  Weak_int.set ();
+  print_int (Weak_int.get 0);
+  print_string " ";
+  Weak_int.set_f ();
+  print_int (Weak_int.call 42);
+  [%expect {| 41 42 |}]
