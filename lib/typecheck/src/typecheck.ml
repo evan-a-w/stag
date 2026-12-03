@@ -5661,7 +5661,8 @@ and signature t (program_env : Program_env.t) module_ ~complete =
            let params = Module_scope.instance_params instance in
            let items =
              List.filter items ~f:(function
-               | Signature.Item.Module_alias { name; _ } ->
+               | Signature.Item.Module_alias { name; _ }
+               | Signature.Item.Module { name; _ } ->
                  not (List.mem params name ~equal:String.equal)
                | _ -> true)
            in

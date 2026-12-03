@@ -1181,25 +1181,25 @@ let%expect_test "a program's expansions of the prelude's module types are its \
   [%expect
     {|
     val x : int
-    (expansions 23)
+    (expansions 29)
     module X : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 24)
+    (expansions 30)
     module Y : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 24)
+    (expansions 30)
     module Z : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 24)
+    (expansions 30)
     |}]
 ;;
 

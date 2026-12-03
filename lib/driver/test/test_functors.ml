@@ -1031,7 +1031,7 @@ module type V = sig val x : Box(A).b end
     end
     module Q : sig
       module BA = Box(A)
-      val mk : int -> BA.b
+      val mk : A.t -> BA.b
       val wrapped : int -> BA.b
     end
     val unaliased : Box(A).b

@@ -2466,7 +2466,6 @@ and populate_view module_ alias =
     | Ok target ->
       Option.iter target.alias ~f:(fun target_alias ->
         if is_view target then populate_view target target_alias);
-      let strengthened = is_strengthened module_ in
       (* Several seals may describe it: each restricts it from outside, but it
          declares each member once, as the innermost describes it. *)
       let items =
@@ -2487,8 +2486,7 @@ and populate_view module_ alias =
           let toplevel txt = Some { item with txt } in
           match item.txt with
           | Type ({ kind = Variant _ | Record _; _ } as decl)
-            when (not strengthened)
-                 && Hashtbl.mem target.members (Member Type, decl.name.txt) ->
+            when Hashtbl.mem target.members (Member Type, decl.name.txt) ->
             (* Its own nominal type, as its signature declares it, over the
                view's types: as the target's, checked when the signature is. *)
             toplevel (Toplevel.Type decl)
@@ -2958,6 +2956,24 @@ let sig_manifest t name =
         | Some { kind = Abstract | Splice _ | Malformed _; _ } | None -> None))
 ;;
 
+(* [name], a member of the namespace [namespace]: as the target's, if the module
+   declaring it is a strengthened view (its types, constructors and fields are
+   its target's). *)
+let rec through_strengthened t namespace name =
+  match (namespace : Namespace.t) with
+  | Value | Module_type -> name
+  | Type | Constructor | Field ->
+    let path, member = split_name name in
+    (match module_at t path with
+     | Some module_ when is_strengthened module_ ->
+       let target = followed module_ in
+       if phys_equal target module_
+       then name
+       else
+         through_strengthened t namespace (join (target.path @ [ member ]))
+     | Some _ | None -> name)
+;;
+
 (* What [path] refers to in the program from [t], and the innermost include
    looked past to find its first name. *)
 let find_path
@@ -2979,7 +2995,8 @@ let find_path
   (* Members a seal hides are unbound, however they are reached. *)
   let sealed_check name ~blocked =
     match sealed_hiding ~through:(Crossed.modules crossed) t name namespace with
-    | None -> Ok (Resolved.Found name, blocked)
+    | None ->
+      Ok (Resolved.Found (through_strengthened t namespace name), blocked)
     | Some (module_, erroneous) ->
       Error
         (Typecheck_error.create
