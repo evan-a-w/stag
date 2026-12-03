@@ -698,3 +698,69 @@ end
     end
     |}]
 ;;
+
+let%expect_test "a signature's mode variable unified with a weak variable \
+                 isn't general"
+  =
+  show
+    {|
+module M : sig
+  val c : ptr[option[ptr[int] @ 'm -> unit]]
+end = struct
+  let c = Ptr.make None
+end
+|};
+  [%expect
+    {| The value c has type ptr[option['_a]], which is not as general as the type ptr[option[ptr[int] @ 'm0 -> unit]] of the signature |}];
+  show
+    {|
+module M : sig
+  val a : array[ptr[int] @ 'm -> unit]
+end = struct
+  let a = [| |]
+end
+|};
+  [%expect
+    {| The value a has type array['_a], which is not as general as the type array[ptr[int] @ 'm0 -> unit] of the signature |}];
+  show
+    {|
+module M : sig
+  val mut cb : [`F of int | `G of ptr[int] @ 'm -> unit]
+end = struct
+  let mut cb = `F 1
+end
+|};
+  [%expect
+    {| The value cb has type [`F of int; ..'_a], which is not as general as the type [`F of int | `G of ptr[int] @ 'm0 -> unit] of the signature |}];
+  show
+    {|
+module M : sig
+  val c : ptr[option[box[int] @ 'm -> unit]]
+end = struct
+  let c = Ptr.make None
+end
+|};
+  [%expect
+    {| The value c has type ptr[option['_a]], which is not as general as the type ptr[option[box[int] @ 'm0 -> unit]] of the signature |}];
+  (* Modes written as points are no variables. *)
+  show
+    {|
+module M : sig
+  val c : ptr[option[ptr[int] -> unit]]
+  val mut cb : [`F of int | `G of ptr[int] @ read_only -> unit]
+  val a : array[box[int] @ local -> unit]
+end = struct
+  let c = Ptr.make None
+  let mut cb = `F 1
+  let a = [| |]
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      val c : ptr[option[ptr[int] -> unit]]
+      val mut cb : [`F of int | `G of ptr[int] @ read_only -> unit]
+      val a : array[box[int] @ local -> unit]
+    end
+    |}]
+;;

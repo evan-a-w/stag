@@ -4184,13 +4184,15 @@ let match_value
                 (Scheme.reachable_ids ~rank:(-1) [ entry.scheme ]))
          | In_progress _ | Unchecked -> false
        in
+       (* Taken before unifying, which may lower them to a weak variable's rank. *)
+       let general_modes = Scheme.general_modes ~rank:scope.rank [ expected ] in
        let weak_modes () =
          match toplevel.state with
          | Done { entry; _ } ->
            Scheme.modes_constrained_by_weak
              ~weak:entry.scheme
              ~rank:scope.rank
-             [ expected ]
+             general_modes
          | In_progress _ | Unchecked -> false
        in
        let types_general =

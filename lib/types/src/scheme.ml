@@ -1503,32 +1503,7 @@ let reachable_ids ~rank tys =
   ids
 ;;
 
-let modes_constrained_by_weak ~weak ~rank tys =
-  let vars ty ~f =
-    let found = Queue.create () in
-    iter_generalizable
-      ~rank:Int.min_value
-      [ ty ]
-      { ty = ignore
-      ; row = ignore
-      ; presence = ignore
-      ; mode =
-          (fun var ->
-            if Option.exists (Mode.Var.rank var) ~f then Queue.enqueue found var)
-      };
-    Queue.to_list found
-  in
-  (* A node fixed to a point stands for no variable. *)
-  let nodes vars =
-    List.concat_map vars ~f:(fun var ->
-      List.filter_map Mode.Axis.Any.all ~f:(fun (T axis) ->
-        let node = Mode.Var.node var axis in
-        Option.some_if
-          (Mode.Var.Node.lower node <> Mode.Var.Node.upper node)
-          node))
-  in
-  let ids nodes = Int.Set.of_list (List.map nodes ~f:Mode.Var.Node.var_id) in
-  let weak = nodes (vars weak ~f:(fun rank' -> rank' < rank)) in
+let general_modes ~rank tys =
   (* The modes of functions' sides and types' mode arguments: [curry] relates
      only how local a tail call's partial application may be. *)
   let visited = Int.Hash_set.create () in
@@ -1560,12 +1535,43 @@ let modes_constrained_by_weak ~weak ~rank tys =
     | RExtend (_, _, _, ty, rest) -> sides ty @ row_sides rest
     | REmpty | RVar _ -> []
   in
-  let general =
-    nodes
-      (List.concat_map tys ~f:sides
-       |> List.filter ~f:(fun var ->
-         Option.exists (Mode.Var.rank var) ~f:(fun rank' -> rank' >= rank)))
+  List.concat_map tys ~f:sides
+  |> List.filter ~f:(fun var ->
+    Option.exists (Mode.Var.rank var) ~f:(fun rank' -> rank' >= rank))
+;;
+
+let modes_constrained_by_weak ~weak ~rank general =
+  let vars ty ~f =
+    let found = Queue.create () in
+    iter_generalizable
+      ~rank:Int.min_value
+      [ ty ]
+      { ty = ignore
+      ; row = ignore
+      ; presence = ignore
+      ; mode =
+          (fun var ->
+            if Option.exists (Mode.Var.rank var) ~f then Queue.enqueue found var)
+      };
+    Queue.to_list found
   in
+  (* A node fixed to a point stands for no variable. *)
+  let nodes vars =
+    List.concat_map vars ~f:(fun var ->
+      List.filter_map Mode.Axis.Any.all ~f:(fun (T axis) ->
+        let node = Mode.Var.node var axis in
+        Option.some_if
+          (Mode.Var.Node.lower node <> Mode.Var.Node.upper node)
+          node))
+  in
+  let ids nodes = Int.Set.of_list (List.map nodes ~f:Mode.Var.Node.var_id) in
+  let weak = nodes (vars weak ~f:(fun rank' -> rank' < rank)) in
+  let lowered =
+    List.exists general ~f:(fun var ->
+      Option.exists (Mode.Var.rank var) ~f:(fun rank' -> rank' < rank)
+      && not (List.is_empty (nodes [ var ])))
+  in
+  let general = nodes general in
   let reaches sources targets =
     let targets = ids targets in
     List.exists sources ~f:(fun node ->
@@ -1576,5 +1582,5 @@ let modes_constrained_by_weak ~weak ~rank tys =
              [ a; b; c ])))
         ~f:(fun above -> Set.mem targets (Mode.Var.Node.var_id above)))
   in
-  reaches weak general || reaches general weak
+  lowered || reaches weak general || reaches general weak
 ;;
