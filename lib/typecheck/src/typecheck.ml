@@ -289,7 +289,8 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
      | Some entry -> resolve ~name:ident.name entry
      | None ->
        (match Program_env.embedded scope.program ident with
-        | Some info when layout_unknown scope.program.type_env info.ty ->
+        | Some info when Embedded_layout.unknown scope.program.type_env info.ty
+          ->
           error
             ~loc
             (Embedded_at_unknown_type
@@ -318,55 +319,6 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
             ( Scope.instantiate ~at:loc t scope info.ty
             , Typed.Var_ref.Persistent binder )
         | None -> not_in_scope ident.name))
-
-(* Whether a value of [ty] has a representation that depends on its unknown type
-   variables: compile-time evaluation takes them as [unit], and only data
-   (tuples, records, variants, [box]) can be re-encoded at other types. *)
-and layout_unknown type_env ty =
-  let visited = Int.Hash_set.create () in
-  let rec ty_ ~under (ty : Type.ty) =
-    match ty with
-    | TVar var ->
-      (match var.state with
-       | Unbound _ -> under
-       | Generic -> false
-       | Link ty ->
-         (not (Hash_set.mem visited var.id))
-         &&
-         (Hash_set.add visited var.id;
-          ty_ ~under ty))
-    | TArrow (a, b, _) -> ty_ ~under:true a || ty_ ~under:true b
-    | TTuple tys -> List.exists tys ~f:(ty_ ~under)
-    | TCode { inner = _; context = _ } -> false
-    | TRecord { row; id = _ } | TVariant { row; id = _ } -> row_ ~under row
-    | TCon (name, args) ->
-      let under =
-        under
-        || ((not (String.equal name Type.box_name))
-            &&
-            match Type_env.check type_env name with
-            | Ok { kind = Variant _ | Record _; _ } -> false
-            | Ok { kind = Alias _ | Abstract; _ } | Error _ -> true)
-      in
-      List.exists args ~f:(function
-        | ATy ty -> ty_ ~under ty
-        | ARow row -> row_ ~under row
-        | AMode _ -> false)
-  and row_ ~under (row : Type.row) =
-    match row with
-    | REmpty -> false
-    | RExtend (_, _, _, ty, rest) -> ty_ ~under ty || row_ ~under rest
-    | RVar var ->
-      (match var.state with
-       | Unbound _ -> under
-       | Generic -> false
-       | Link row ->
-         (not (Hash_set.mem visited var.id))
-         &&
-         (Hash_set.add visited var.id;
-          row_ ~under row))
-  in
-  ty_ ~under:false ty
 
 (* Toplevels may be used from code run at compile time, as if bound at its
    level, once they can be evaluated. *)
