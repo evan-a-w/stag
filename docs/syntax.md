@@ -854,11 +854,19 @@ end = struct ... end
   and see the same in both: its parameters through their signatures, not the
   arguments (`Stag.Type.decl (type O.t)` is `None` for an abstract `O.t`,
   whatever the argument). Reflected paths are code that names the
-  declaration where the splice is: an instance's member by its application
-  (`Stag.Type_ref.path` of `F(A).u` ends `["F(.A)"; "u"]`), so
-  they differ between the body (`F.u`) and instances, and between instances.
-  Outside an instance, its parameter's types reflect as the argument's. A
-  splice can't use a
+  declaration where the splice is, and are the same in the body and every
+  instance: within them, the functor's members (its parameters, its items,
+  and instances the body makes from its parameters) are named through the
+  functor (`Stag.Type_ref.path` of `O.t` ends `["F"; "O"; "t"]`, of `G(O).g`
+  `["G(.F.O)"; "g"]`), which each instance resolves to its own. Outside an
+  instance, its members are named by its application (`["F(.A)"; "u"]`) and
+  its parameter's types reflect as the argument's. A splice must expand the
+  same in every instance as in the body: one that doesn't (within `F (A)`,
+  `G (A)` and `G (O)` are the same module, so a splice telling them apart
+  can) is an error at the splice. Generated paths may apply functors
+  (`.G(.A).g`), making instances no source wrote, and may name a `struct`
+  argument's hidden module (`.H(.N.J#1)`) only as the argument of the
+  application it was written in. A splice can't use a
   parameter's values, which are only known per application, directly or
   through a toplevel that may use one when run.
 - A functor is not a module: it can only be applied (`module A = F` and `F.x`

@@ -475,7 +475,10 @@ together, shipping as two PRs (functors first):
        the instance, its parameter's types are the arguments' (`M.O.t` and
        `M.u`'s `U of O.t` reflect `A.t`).
      - Seals in the body are viewed from the instance's own modules as from
-       the body's: a sealed submodule `N` sees its own `t`.
+       the body's: a sealed submodule `N` sees its own `t`. An instance's
+       code sees its arguments as its application did, not through seals
+       of modules enclosing them (`Module_scope.seals_on`): `H (struct ...
+       end)` inside `N : sig end`.
      - A parameter's values can't be used at compile time, directly or
        through a body's toplevel that may use one when run (`let k = O.n`,
        `let h () = O.n`, a submodule's or an instance's toplevel applied to
@@ -483,19 +486,39 @@ together, shipping as two PRs (functors first):
        mutable toplevels are (`Toplevel_binding.Runtime_only`).
      - Paths from reflection are code that means the reflected declaration
        where the splice is (so `Core.Sexp.derive` works in a functor's body
-       and on instances' types outside it): `Stag.Type_ref.path` names an
-       instance's member by its application, its arguments from the root
-       (`F(.A).u`, `Decl_ref.root_path`; a `struct` argument by its hidden
-       module, `F(.P#1).u`), which generated paths may contain
-       (`Ident_kind.parse_path`) though source can't write it in a value's
-       path; the body's members are named through the functor (`.T.F.u`,
-       `.T.F.O.sexp_of_t`), which resolves, within the body or an instance
-       of it, to the innermost such module (`Module_scope.enclosing_of_functor`).
+       and on instances' types outside it), and are the same in the body
+       and its instances (`Reflector.type_path`): within either, a name is
+       first made body-relative (`Module_scope.body_relative`: an
+       instance's members as its functor's, arguments within applications
+       as the parameters, innermost instance first), then made a root path
+       (`Decl_ref.root_path`): `.T.F.u`, `.T.F.O.t`, `.T.G(.T.F.O).g`.
+       A generated path reaching `F` resolves, within the body or an
+       instance of it, to the innermost such module
+       (`Module_scope.enclosing_of_functor`; only for root paths: source
+       writing `F.x` in `F` is still `Functor_as_module`). Outside, an
+       instance's member is named by its application, its arguments from
+       the root (`F(.A).u`; a `struct` argument by its hidden module,
+       `F(.P#1).u`, which a generated path may name only as the argument
+       of that functor at that position, so it shows no more than the
+       instance does: `Struct_argument_named`). Generated paths may apply
+       functors, making instances no source wrote (`.G(.B).g`).
+       Reflection in an instance reflects the body-relative name from the
+       body's corresponding module and renames the result back
+       (`Module_scope.in_body`, `Type_env.reflect`), so declarations
+       reflect the same too.
+     - Backstop (`Splice_agreement`): each splice's expansion in an
+       instance (declarations, type definitions, type and expression
+       splices), its resolved names made body-relative, is compared with
+       the body's; a difference is `Splice_differs_in_instance` at the
+       splice, reported even from the instance. Known source: within
+       `F (A)`, `G (A)` and `G (O)` (and so `G(O).X.t` and `A.t`) are the
+       same module, named by the argument, so a splice telling the body's
+       `G (A)` from `G (O)`, or reflecting a type reached through an
+       instance the body made from `O`'s parameter, differs.
      Known differences: a splice's side effects (printing) happen once per
-     instance and once in the body. A reflected reference's path is the
-     instance's (`F(.A).u` in `F(A)`, `F.u` in the body), as are canonical
-     names a printed value shows (`F(A).K`); `Stag.*_ref.name` is the short
-     name, the same. So different instances' references differ by path. A
+     instance and once in the body. Canonical names a printed value shows
+     are the instance's (`F(A).K`); `Stag.*_ref.name` is the short name, the
+     same. A
      functor matched against a signature's functor item is instantiated
      hidden, its declaration splices expanded
      (`Module_scope.force_includes`).
