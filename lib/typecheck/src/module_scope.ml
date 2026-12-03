@@ -1597,6 +1597,11 @@ let followed (module_ : module_) =
      | Error _ -> module_)
 ;;
 
+let rec fully_followed (module_ : module_) =
+  let target = followed module_ in
+  if phys_equal target module_ then module_ else fully_followed target
+;;
+
 (* The root module [path] is in: the program's, or the prelude's around it. *)
 let rec root_of t path =
   let root =
@@ -4124,7 +4129,8 @@ let param_seal (module_ : module_) ~rest ~name =
       ~init:(snd arg, items)
       ~f:(fun (described, items) sub ->
         match
-          find_sub ~viewer:described.program described sub, sig_module items sub
+          ( find_sub ~viewer:module_.program (fully_followed described) sub
+          , sig_module items sub )
         with
         | Some described, Some items -> Continue (described, items)
         | _ -> Stop None)

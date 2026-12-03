@@ -71,3 +71,33 @@ let%expect_test "instances and their written out bodies" =
    | Some p -> print_int p.*
    | None -> ());
   [%expect {| str str b 34 |}]
+
+module type Nested = sig
+  module Sub : sig
+    module Inner : sig
+      val f : int -> int
+    end
+  end
+end
+
+module Real_inner = struct
+  let f x = x
+end
+
+module Real_sub = struct
+  module Inner = Real_inner
+end
+
+module Nested_arg = struct
+  module Sub = Real_sub
+end
+
+module Through_nested (X : Nested) = struct
+  let h = X.Sub.Inner.f
+end
+
+module TN = Through_nested (Nested_arg)
+
+let%expect_test "an argument's nested submodule aliases" =
+  print_int (TN.h 5);
+  [%expect {| 5 |}]

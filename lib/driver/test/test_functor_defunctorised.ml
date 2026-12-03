@@ -543,6 +543,79 @@ module V : U = A
     |}]
 ;;
 
+let%expect_test "a parameter's seal covers aliases nested in the argument" =
+  let case args =
+    let functor_ =
+      {|
+module type S = sig module Sub : sig module Inner : sig val f : int -> int end end end
+|}
+      ^ args
+      ^ {|
+module F (X : S) = struct let h = X.Sub.Inner.f end
+module FA = F (A)
+|}
+    in
+    let written_out =
+      {|
+module type S = sig module Sub : sig module Inner : sig val f : int -> int end end end
+|}
+      ^ args
+      ^ {|
+module FA = struct
+  module X : S = A
+  let h = X.Sub.Inner.f
+end
+|}
+    in
+    List.iter
+      [ {|
+let main = FA.h 1
+|}; {|
+let bad = FA.h "not an int"
+|} ]
+      ~f:(fun use ->
+        paired
+          ~output:(fun () -> [%expect.output])
+          ~functor_:(functor_ ^ use)
+          ~written_out:(written_out ^ use))
+  in
+  case
+    {|
+module Real_sub = struct module Inner = struct let f x = x end end
+module A = struct module Sub = Real_sub end
+|};
+  [%expect
+    {|
+    agree: accepted
+    (main 1)
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    |}];
+  case
+    {|
+module Real_inner = struct let f x = x end
+module Inner_alias = Real_inner
+module Real_sub = struct module Inner = Inner_alias end
+module Sub_alias = Real_sub
+module Sub_alias2 = Sub_alias
+module A0 = struct module Sub = Sub_alias2 end
+module A = A0
+|};
+  [%expect
+    {|
+    agree: accepted
+    (main 1)
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    |}]
+;;
+
 (* [paired] on each use, after [prefix], [functor_] or [written_out]. *)
 let cases ~prefix ~functor_ ~written_out ~output uses =
   List.iter uses ~f:(fun use ->
