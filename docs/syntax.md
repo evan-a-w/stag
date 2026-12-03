@@ -1441,11 +1441,17 @@ quote but not yet checked are refs too (by symbol), so a splice never provides
 them. Refs (to values, types, constructors, fields and exceptions) are seen
 through the seals between where they are spliced and their declarations,
 exactly as a path written there would be: abstract types stay abstract, the
-signature's modalities apply, a hidden declaration is unbound (one exposed
-under an alias of a module the signature hides is seen through that alias),
-and a `let mut` the signature declares `val` can't be assigned. Inside the
-sealed module, where the quote was written, they work as written. A local the
-code embeds (a local function
+signature's modalities apply, a hidden declaration is unbound, and a
+`let mut` the signature declares `val` can't be assigned. Inside the sealed
+module, where the quote was written, they work as written. A path written
+through module aliases is erased as that root path (eg. `.A.N.x` for
+`A.N.x`, with `module N = M`), not as a ref, so it is seen through the same
+views wherever it is spliced: of two views of one module, each ref keeps
+its own. Code checked inside a module its enclosing signature hides names
+its members by refs no path outside can write: outside, such a ref is seen
+through the first submodule of the signature, in order, that describes the
+module (as `module N : sig ... end` of `module N = M`), and is unbound if
+there is none. A local the code embeds (a local function
 of the code that made it, used in the quote) has no name where the code is
 spliced: `erase` is a runtime error naming it. A splice inside a nested quote
 of the code takes its entries from what is in scope where spliced, by name,

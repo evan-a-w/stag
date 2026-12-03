@@ -291,3 +291,23 @@ Also across a file's interface.
   > X
   $ stag run a.stagi a.stag b.stag
   NONE
+
+Across files, a ref written through an alias names it by its root path too.
+
+  $ cat > views.stag <<'X'
+  > module Outer : sig
+  >   module A : sig type t  val x : t end
+  >   module B : sig type t  val x : t  val show : t -> int end
+  > end = struct
+  >   module M = struct type t = int  let x = 7  let show y = y end
+  >   module A = M
+  >   module B = M
+  > end
+  > let q = .< Outer.B.x >.
+  > X
+  $ cat > user.stag <<'X'
+  > let b : Views.Outer.B.t = .~(Stag.Code.erase Views.q)
+  > let main = print_int (Views.Outer.B.show b); print_endline ""
+  > X
+  $ stag run views.stag user.stag
+  7
