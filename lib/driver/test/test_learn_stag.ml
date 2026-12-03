@@ -887,10 +887,6 @@ let%expect_test "learn_stag.md" =
     Doc.mk = <fun>
     Doc.same = <fun>
     Doc.static_if = <fun>
-    ("!! CLAIM DOES NOT HOLD"
-     (claim
-      (Item
-       "val get_x : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) and access('m0) <= access('m1)")))
     === learn_stag.md:822
     module Doc : sig
       val m : Core.Map.t[int, string, portable]
