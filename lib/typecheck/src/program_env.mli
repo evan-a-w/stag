@@ -55,6 +55,7 @@ type t = private
   ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
   (** The infos of the units added, in order, and what reports their errors not
       attributed, which [isolated] keeps. *)
+  ; splice_agreement : Splice_agreement.t
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -146,8 +147,7 @@ exception Uses_unfinished
 val at_compile_time
   :  t
   -> viewpoint:Module_scope.t
-  -> (reflect:(string -> (Reflected_decl.Reflection.t, Error.t) Result.t)
-      -> ('a, Error.t) Result.t)
+  -> (reflect:Reflector.t -> ('a, Error.t) Result.t)
   -> loc:Loc.t
   -> error:(Error.t -> Typecheck_error.t)
   -> ('a, Typecheck_error.t) Result.t
@@ -186,3 +186,11 @@ val with_muted : t -> bool -> f:(unit -> 'a) -> 'a
 
 (** [report], even from an instance, whose errors are muted. *)
 val report_unmuted : ?once:string -> t -> Typecheck_error.t -> unit
+
+(** [Splice_agreement.record], reporting its error even from an instance. *)
+val record_splice
+  :  t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> Splice_agreement.Expansion.t
+  -> unit

@@ -182,3 +182,44 @@ let%expect_test "deriving in a functor's body and of its instances' types" =
     (W3((f int)(g V)))
     (W2 V(U t))
     |}]
+
+module Pair (O : Sexpable) = struct
+  type p = P of O.t * O.t
+
+  include .~(Core.Sexp.derive (type p))
+end
+
+module Outer (O : Sexpable) = struct
+  module PO = Pair (O)
+
+  type q = Q of PO.p | E
+
+  include .~(Core.Sexp.derive (type q))
+
+  module Inner (I : Sexpable) = struct
+    type r = R of O.t * I.t * q
+
+    include .~(Core.Sexp.derive (type r))
+  end
+
+  module IO = Inner (O)
+end
+
+module Outer_v = Outer (Variant)
+module Outer_a = Outer (Atom)
+module Inner_va = Outer_v.Inner (Atom)
+
+let%expect_test "deriving of types naming the body's instances and nested \
+                 functors"
+  =
+  let show sexp = print_endline (Core.Sexp.to_string sexp) in
+  show (Outer_v.sexp_of_q (Outer_v.Q (Outer_v.PO.P (Variant.K, Variant.L))));
+  show (Outer_a.sexp_of_q (Outer_a.q_of_sexp_exn (Outer_a.sexp_of_q Outer_a.E)));
+  show (Inner_va.sexp_of_r (Inner_va.R (Variant.L, "x", Outer_v.E)));
+  show (Outer_a.IO.sexp_of_r (Outer_a.IO.R ("y", "z", Outer_a.E)));
+  [%expect {|
+    (Q(P K L))
+    E
+    (R L x E)
+    (R y z E)
+    |}]

@@ -16,6 +16,7 @@ module Lift = Stag_syntax.Lift
 module Decl_ref = Stag_syntax.Decl_ref
 module Prelude = Stag_eval.Prelude
 module Reflected_decl = Stag_eval.Reflected_decl
+module Reflector = Stag_eval.Reflector
 module Ident_kind = Stag_eval.Ident_kind
 module Erase = Stag_eval.Erase
 module Interpreter_intf = Stag_eval.Interpreter_intf

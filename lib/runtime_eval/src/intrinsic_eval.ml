@@ -117,7 +117,9 @@ let eval
       ~runtime_types
       ~dst_s
       ~dst_p
-      (Decl_ref.root_path ref_);
+      (match reflect with
+       | Some (reflect : Reflector.t) -> reflect.type_path ref_
+       | None -> Decl_ref.root_path ref_);
     Ok ()
   | Raise ->
     let arg_p = args.(0).Arg.p in
@@ -402,9 +404,9 @@ let eval
     (match ref_.kind with
      | Type ->
        (match reflect with
-        | Some reflect ->
+        | Some (reflect : Reflector.t) ->
           let%map { Reflected_decl.Reflection.decl; decl_type } =
-            reflect ref_.name
+            reflect.decl ref_.name
           in
           Syntax_lift.write_reflected_decl
             ~state

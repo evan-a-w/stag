@@ -39,14 +39,14 @@ val splice
   -> code:Typed.Expr.t
   -> level:int
   -> entry:(string -> Typed.Var_ref.t option)
-  -> reflect:(string -> Reflected_decl.Reflection.t Or_error.t)
+  -> reflect:Reflector.t
   -> Typed.Expr.t Or_error.t
 
 val run
   :  t
   -> Typed.Expr.t
   -> level:int
-  -> reflect:(string -> Reflected_decl.Reflection.t Or_error.t)
+  -> reflect:Reflector.t
   -> Value.t Or_error.t
 
 val global_info : t -> ident:Typed.Ident.t -> Typed.Ident_info.t option

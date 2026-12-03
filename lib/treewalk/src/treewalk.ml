@@ -77,7 +77,11 @@ end
 module Phase = struct
   type t =
     | Run_time
-    | Compile_time of { reflect : string -> Value.t Or_error.t }
+    | Compile_time of
+        { reflect : string -> Value.t Or_error.t
+        ; type_path :
+            Decl_ref.t -> [ `Prelude of string list | `Program of string list ]
+        }
     | Expect_test of { on_expect : string Located.t -> unit }
 
   let is_compile_time = function
@@ -1137,7 +1141,10 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
         Eval_result.return (Value.String (Decl_ref.short_name ref_))
       | Type_ref_path, [ Ref ref_ ] ->
         Eval_result.return
-          (Syntax_value.type_ref_path (Decl_ref.root_path ref_))
+          (Syntax_value.type_ref_path
+             (match t.phase with
+              | Compile_time { type_path; _ } -> type_path ref_
+              | Run_time | Expect_test _ -> Decl_ref.root_path ref_))
       | Raise, [ exn ] -> raise_exn ~loc exn
       | Exit, [ Int code ] ->
         if Phase.is_compile_time t.phase
@@ -1306,7 +1313,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
                 (Error.to_string_hum error)))
       | Type_decl, [ Ref { kind = Type; name } ] ->
         (match t.phase with
-         | Compile_time { reflect } -> Eval_result.of_or_error (reflect name)
+         | Compile_time { reflect; _ } -> Eval_result.of_or_error (reflect name)
          | Run_time | Expect_test _ ->
            runtime_error
              ~loc
@@ -1415,14 +1422,15 @@ let in_phase t phase ~f =
     ~finally:(fun () -> t.phase <- outer)
 ;;
 
-let at_compile_time t ~reflect ~f =
+let at_compile_time t ~(reflect : Reflector.t) ~f =
   in_phase
     t
     (Compile_time
-       { reflect =
+       { type_path = reflect.type_path
+       ; reflect =
            (fun name ->
              let%map ({ decl; decl_type } : Reflected_decl.Reflection.t) =
-               reflect name
+               reflect.decl name
              in
              Syntax_value.reflected_decl decl ~decl_type)
        })

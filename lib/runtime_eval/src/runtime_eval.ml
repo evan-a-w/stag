@@ -27,8 +27,7 @@ end
 module Phase = struct
   type t =
     | Run_time
-    | Compile_time of
-        { reflect : string -> Reflected_decl.Reflection.t Or_error.t }
+    | Compile_time of { reflect : Reflector.t }
     | Expect_test of { on_expect : string Located.t -> unit }
 
   let is_compile_time = function

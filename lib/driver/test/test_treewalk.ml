@@ -346,8 +346,14 @@ let y = x
   print_s
     [%sexp
       (Or_error.try_with (fun () ->
-         Interpreter.run interpreter use_y ~level:0 ~reflect:(fun _ ->
-           raise_s [%message "abandoned"]))
+         Interpreter.run
+           interpreter
+           use_y
+           ~level:0
+           ~reflect:
+             { decl = (fun _ -> raise_s [%message "abandoned"])
+             ; type_path = Stag_syntax.Decl_ref.root_path
+             })
        : Interpreter.Value.t Or_error.t Or_error.t)];
   print_s
     [%sexp

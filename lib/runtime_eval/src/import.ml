@@ -32,6 +32,7 @@ module Interpreter = Stag_eval.Interpreter
 module Interpreter_intf = Stag_eval.Interpreter_intf
 module Prelude = Stag_eval.Prelude
 module Reflected_decl = Stag_eval.Reflected_decl
+module Reflector = Stag_eval.Reflector
 module Memory = Stag_runtime.Memory
 module Header = Stag_runtime.Header
 module Block = Stag_runtime.Block

@@ -579,3 +579,15 @@ val rename_in_instance
   -> Namespace.t
   -> string
   -> string option
+
+(** [name] as the code of the functor's body that the code at [t] is an instance
+    of would name it, its instances' members by their functors', and their
+    arguments by their parameters, innermost first: [F(A).G(A).x] as [F.G.x]
+    within [F(A).G(A)], and as [F.G(F.O).x] within [F(A)] only, [O] being [F]'s
+    parameter. Code within no instance names it [name]. An argument also written
+    in the body as itself is named by the parameter. *)
+val body_relative : t -> string -> string
+
+(** The canonical names of the innermost functor instance [t] is in, and of its
+    functor. *)
+val innermost_instance : t -> (string * string) option

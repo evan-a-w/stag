@@ -122,6 +122,10 @@ module Kind = struct
     | Functor_instantiated_infinitely of string
     | Functor_applications_too_deep of int
     | Functor_argument_cut of string
+    | Splice_differs_in_instance of
+        { instance : string
+        ; functor_ : string
+        }
     | Functor_application_in_value_path of string
     | Not_a_functor of string
     | Functor_arity of
@@ -774,6 +778,12 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
   | Functor_as_module name ->
     sprintf "%s is a functor: apply it, as in %s(M)" name name
+  | Splice_differs_in_instance { instance; functor_ } ->
+    sprintf
+      "This splice expands differently in the instance %s than in %s's body: a \
+       functor's splices must give the same code for every argument"
+      (Prelude_path.to_string_hum instance)
+      (Prelude_path.to_string_hum functor_)
   | Functor_argument_cut name ->
     sprintf
       "The module %s is in an instance of a functor that applies it to ever \

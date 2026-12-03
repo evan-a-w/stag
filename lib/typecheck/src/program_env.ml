@@ -43,6 +43,7 @@ type t =
   ; imports : Imports.t
   ; deferred_seals : Deferred_seals.t
   ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
+  ; splice_agreement : Splice_agreement.t
   }
 
 let allocation_id t =
@@ -307,7 +308,7 @@ exception Uses_unfinished
 
 let at_compile_time (program : t) ~viewpoint f ~loc ~error =
   let reflection_failed = ref None in
-  let reflect name =
+  let decl name =
     let reflected =
       let%bind.Result decl =
         Type_env.reflect program.type_env name ~viewpoint
@@ -322,6 +323,14 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
     Result.map_error reflected ~f:(fun reflection_error ->
       reflection_failed := Some reflection_error;
       Error.of_string "Reflection failed")
+  in
+  let reflect : Reflector.t =
+    { decl
+    ; type_path =
+        (fun ref_ ->
+          Decl_ref.root_path
+            { ref_ with name = Module_scope.body_relative viewpoint ref_.name })
+    }
   in
   match Timings.record Compile_time (fun () -> f ~reflect) with
   | Ok _ as ok -> ok
@@ -382,6 +391,7 @@ let create
       ; imports = Imports.create ()
       ; deferred_seals = Deferred_seals.create ()
       ; added = Queue.create ()
+      ; splice_agreement = Splice_agreement.create ()
       }
   in
   Lazy.force t
@@ -472,4 +482,10 @@ let with_muted t muted ~f =
 
 let report_unmuted ?once t error =
   with_muted t false ~f:(fun () -> report ?once t error)
+;;
+
+let record_splice t ~viewpoint ~loc expansion =
+  Option.iter
+    (Splice_agreement.record t.splice_agreement ~viewpoint ~loc expansion)
+    ~f:(report_unmuted t)
 ;;

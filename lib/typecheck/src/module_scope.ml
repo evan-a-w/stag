@@ -5151,3 +5151,91 @@ let through_param t name =
     in
     go 1)
 ;;
+
+(* [name], from within the instance [instance_path], with the instance and its
+   arguments [params] named as the functor's body names them: by the functor
+   [functor_path] and its parameters. Undoes [substituted_name], but the
+   instance's own path, and the modules enclosing it, are kept whole. An
+   argument is renamed only within an application ([~in_arg]): the instance
+   names what is reached through a parameter by the parameter, so outside one it
+   is named by the argument as the body names it. *)
+let rec unsubstituted_name
+  ?(in_arg = false)
+  ~instance_path
+  ~functor_path
+  ~params
+  name
+  =
+  let names = Dotted.split name in
+  let in_args name =
+    match Dotted.application name with
+    | None -> name
+    | Some (functor_, args) ->
+      Dotted.apply
+        functor_
+        (List.map
+           args
+           ~f:
+             (unsubstituted_name
+                ~in_arg:true
+                ~instance_path
+                ~functor_path
+                ~params))
+  in
+  let replaced prefix replacement =
+    Option.some_if
+      (List.is_prefix names ~prefix ~equal:String.equal)
+      (replacement @ List.map (List.drop names (List.length prefix)) ~f:in_args)
+  in
+  String.concat
+    ~sep:"."
+    (match replaced instance_path functor_path with
+     | Some names -> names
+     | None ->
+       List.find_map params ~f:(fun (param, arg) ->
+         if in_arg then replaced arg (functor_path @ [ param ]) else None)
+       |> Option.value_or_thunk ~default:(fun () ->
+         let rec kept names container =
+           match names, container with
+           | name :: names, name' :: container when String.equal name name' ->
+             name :: kept names container
+           | names, _ -> List.map names ~f:in_args
+         in
+         kept names (List.drop_last_exn instance_path)))
+;;
+
+let body_relative t name =
+  let rec go (module_ : module_) name =
+    let name =
+      match module_.instance with
+      | Some { functor_; args; _ } ->
+        let params =
+          match functor_.functor_ with
+          | Some { params; _ } ->
+            List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
+              param.txt, arg.path)
+          | None -> []
+        in
+        unsubstituted_name
+          ~instance_path:module_.path
+          ~functor_path:functor_.path
+          ~params
+          name
+      | None -> name
+    in
+    match module_.enclosing with
+    | Some enclosing -> go enclosing.module_ name
+    | None -> name
+  in
+  go t.module_ name
+;;
+
+let innermost_instance t =
+  let rec go (module_ : module_) =
+    match module_.instance with
+    | Some { functor_; _ } -> Some (join module_.path, join functor_.path)
+    | None ->
+      Option.bind module_.enclosing ~f:(fun enclosing -> go enclosing.module_)
+  in
+  go t.module_
+;;

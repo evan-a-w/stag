@@ -2699,6 +2699,11 @@ and splice_syntax ?expected ~hint t (scope : Scope.t) ~at ~code ~loc =
     |> Result.map_error ~f:(fun error ->
       Typecheck_error.create ~loc (Malformed_syntax_splice error))
   in
+  Program_env.record_splice
+    program
+    ~viewpoint:scope.module_
+    ~loc
+    (Expr generated);
   let scope = { scope with syntax_splice = Some { splice = loc; generated } } in
   let expr = Source.Expr.Syntax generated in
   match expected with
@@ -3478,6 +3483,9 @@ let evaluate_type_splice t program module_ expr ~loc =
   Interpreter.Value.to_syntax value Generated_syntax.Type_expr ~loc
   |> Result.map_error ~f:(fun error ->
     Typecheck_error.create ~loc (Malformed_type_splice error))
+  |> Result.map ~f:(fun ty ->
+    Program_env.record_splice program ~viewpoint:module_ ~loc (Type_expr ty);
+    ty)
 ;;
 
 (* Runs [f] in [scope], for [splice]: if its code uses a toplevel being checked
@@ -3530,7 +3538,7 @@ let define_type t (program : Program_env.t) splice =
 
 (* Checks a declaration splice's expression in the module it is written in, and
    runs it at compile time, to the declarations it generates. *)
-let generate t (program : Program_env.t) splice
+let generate_unrecorded t (program : Program_env.t) splice
   : (Syntax.Toplevel.t list, Module_scope.Force_error.t) Result.t
   =
   if Module_scope.Splice.defines_type splice
@@ -3563,6 +3571,18 @@ let generate t (program : Program_env.t) splice
           (Relocate.toplevels ~written:written.txt generated)
           ~default:generated
       | Some (_, Stale _) | None -> generated))
+;;
+
+let generate t (program : Program_env.t) splice
+  : (Syntax.Toplevel.t list, Module_scope.Force_error.t) Result.t
+  =
+  let%map.Result generated = generate_unrecorded t program splice in
+  Program_env.record_splice
+    program
+    ~viewpoint:(Module_scope.Splice.module_ splice)
+    ~loc:(Module_scope.Splice.loc splice)
+    (Toplevels generated);
+  generated
 ;;
 
 (* Reports the errors of the signature [mty] of [name], declared in [module_]. *)

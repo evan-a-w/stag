@@ -93,7 +93,7 @@ module type S = sig
     -> code:Typed.Expr.t
     -> level:int
     -> entry:(string -> Typed.Var_ref.t option)
-    -> reflect:(string -> Reflected_decl.Reflection.t Or_error.t)
+    -> reflect:Reflector.t
     -> Typed.Expr.t Or_error.t
 
   (** Evaluates [expr] at compile time, as [splice], at [level] in an empty env,
@@ -102,7 +102,7 @@ module type S = sig
     :  t
     -> Typed.Expr.t
     -> level:int
-    -> reflect:(string -> Reflected_decl.Reflection.t Or_error.t)
+    -> reflect:Reflector.t
     -> Value.t Or_error.t
 
   (** The info of [ident] if it is bound globally, eg. a value embedded by a
