@@ -176,6 +176,29 @@ let check_no_expansions toplevels =
     ignore (visitor.toplevel visitor () toplevel : Toplevel.t))
 ;;
 
+exception Did_not_parse
+
+let did_not_parse toplevels =
+  let default =
+    Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:false
+  in
+  let visitor =
+    { default with
+      expr =
+        (fun v () child (e : Expr.t) ->
+          match e.txt with
+          | Error -> raise Did_not_parse
+          | _ -> default.expr v () child e)
+    }
+  in
+  match
+    List.iter toplevels ~f:(fun toplevel ->
+      ignore (visitor.toplevel visitor () toplevel : Toplevel.t))
+  with
+  | () -> false
+  | exception Did_not_parse -> true
+;;
+
 let expand toplevels ~loc =
   match
     check_no_expansions toplevels;

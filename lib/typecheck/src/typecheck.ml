@@ -748,6 +748,9 @@ and expr_type
             && Option.is_none scope.quote
     then node (Expect expected) Type.unit
     else fail (Typecheck_error.create ~loc Expect_outside_expect_test)
+  | Struct_quote toplevels when Struct_quote.did_not_parse toplevels ->
+    Program_env.mark_syntax_errors scope.program;
+    node (Error []) Type.error
   | Struct_quote toplevels ->
     (match Struct_quote.expand toplevels ~loc with
      | Ok expanded ->
