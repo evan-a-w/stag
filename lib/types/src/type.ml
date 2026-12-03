@@ -833,21 +833,16 @@ module Changes = struct
       (match if t.renames then None else frontier var' with
        | Some vars ->
          List.exists vars ~f:(fun var' -> not (t.keeps var')), Int.max_value
-       | None -> vertex t t.tys var'.id ~target:(fun () -> ty t target))
+       | None ->
+         let abbreviation =
+           match var'.abbreviation with
+           | Some { name; args } when t.renames -> con t name args
+           | Some _ | None -> none
+         in
+         vertex t t.tys var'.id ~target:(fun () ->
+           both abbreviation (ty t target)))
     | TVar var' -> var t var'
-    | TCon (name, args) ->
-      List.fold
-        args
-        ~init:(t.renamed name, Int.max_value)
-        ~f:(fun acc -> function
-          | ATy ty' -> both acc (ty t ty')
-          | ARow row' -> both acc (row t row')
-          | AMode mode ->
-            both
-              acc
-              ( Mode_arg.exists mode ~f:(fun var ->
-                  not (phys_equal (t.mode var) var))
-              , Int.max_value ))
+    | TCon (name, args) -> con t name args
     | TArrow (ty1, ty2, modes) ->
       let changes =
         Arrow_modes.exists modes ~f:(fun var ->
@@ -859,6 +854,20 @@ module Changes = struct
     | TCode { inner; context } -> both (ty t inner) (row t context)
     | TRecord { id; row = row' } | TVariant { id; row = row' } ->
       vertex t t.nodes id ~target:(fun () -> row t row')
+
+  and con t name args =
+    List.fold
+      args
+      ~init:(t.renamed name, Int.max_value)
+      ~f:(fun acc -> function
+        | ATy ty' -> both acc (ty t ty')
+        | ARow row' -> both acc (row t row')
+        | AMode mode ->
+          both
+            acc
+            ( Mode_arg.exists mode ~f:(fun var ->
+                not (phys_equal (t.mode var) var))
+            , Int.max_value ))
 
   and row t row' =
     match row' with
