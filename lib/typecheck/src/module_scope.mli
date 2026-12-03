@@ -555,6 +555,9 @@ val find_type
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
   -> (string * string, Typecheck_error.t) Result.t
 
+(** Whether [t] is [outer] or in it. *)
+val is_within : t -> outer:t -> bool
+
 module Param_type : sig
   type nonrec t =
     { canonical : string (** The type it stands for. *)

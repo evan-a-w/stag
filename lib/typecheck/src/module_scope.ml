@@ -5041,19 +5041,20 @@ let is_instance_param (module_ : module_) =
   | Some _ | None -> false
 ;;
 
+let is_within t ~outer =
+  let rec go (m : module_) =
+    phys_equal m outer.module_
+    ||
+    match m.enclosing with
+    | Some e -> go e.module_
+    | None -> false
+  in
+  go t.module_
+;;
+
 (* Whether [t] is in the module enclosing [module_]. *)
 let within_enclosing t (module_ : module_) =
-  match module_.enclosing with
-  | None -> false
-  | Some enclosing ->
-    let rec go (m : module_) =
-      phys_equal m enclosing.module_
-      ||
-      match m.enclosing with
-      | Some e -> go e.module_
-      | None -> false
-    in
-    go t.module_
+  Option.exists module_.enclosing ~f:(fun outer -> is_within t ~outer)
 ;;
 
 let find_type t path ~loc ~unbound =

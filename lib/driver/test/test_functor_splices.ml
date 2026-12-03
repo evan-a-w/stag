@@ -261,9 +261,9 @@ let describe ty =
 |}
 ;;
 
-let%expect_test "reflection in a functor's body gives the same in the body and \
-                 its instances"
-  =
+(* The same declarations in the body and its instances; their paths name the
+   instance, from the root, so that code can use them. *)
+let%expect_test "reflection in a functor's body" =
   values
     (describe
      ^ typed
@@ -298,14 +298,14 @@ module HB = H (B)
     F.u{U F.X.t{abstract} | W}
     F.N.n=int{abstract}
     F.N.n{abstract}
-    F.Y.t=F.X.t{abstract}
-    F.Z.t{K int{abstract} | L}
-    F.Z.w=int{abstract}
-    F.u{U F.X.t{abstract} | W}
-    F.N.n=int{abstract}
-    F.N.n{abstract}
+    F(.A)(.A)(.VA).Y.t=F(.A)(.A)(.VA).X.t{abstract}
+    F(.A)(.A)(.VA).Z.t{K int{abstract} | L}
+    F(.A)(.A)(.VA).Z.w=int{abstract}
+    F(.A)(.A)(.VA).u{U F(.A)(.A)(.VA).X.t{abstract} | W}
+    F(.A)(.A)(.VA).N.n=int{abstract}
+    F(.A)(.A)(.VA).N.n{abstract}
     H.h=H.O.t{abstract}
-    H.h=H.O.t{abstract}
+    H(.B).h=H(.B).O.t{abstract}
     (path_name <fun>)
     (show_expr <fun>)
     (show_arg <fun>)
@@ -313,13 +313,14 @@ module HB = H (B)
     (describe <fun>)
     (A.v 7)
     (B.v (String s))
-    ("F(A)(A)(VA).a" (String F.Y.t=F.X.t{abstract}))
-    ("F(A)(A)(VA).b" (String "F.Z.t{K int{abstract} | L}"))
-    ("F(A)(A)(VA).c" (String F.Z.w=int{abstract}))
-    ("F(A)(A)(VA).d" (String "F.u{U F.X.t{abstract} | W}"))
-    ("F(A)(A)(VA).N.x" (String F.N.n=int{abstract}))
-    ("F(A)(A)(VA).e" (String F.N.n{abstract}))
-    ("H(B).r" (String H.h=H.O.t{abstract}))
+    ("F(A)(A)(VA).a" (String "F(.A)(.A)(.VA).Y.t=F(.A)(.A)(.VA).X.t{abstract}"))
+    ("F(A)(A)(VA).b" (String "F(.A)(.A)(.VA).Z.t{K int{abstract} | L}"))
+    ("F(A)(A)(VA).c" (String "F(.A)(.A)(.VA).Z.w=int{abstract}"))
+    ("F(A)(A)(VA).d"
+     (String "F(.A)(.A)(.VA).u{U F(.A)(.A)(.VA).X.t{abstract} | W}"))
+    ("F(A)(A)(VA).N.x" (String "F(.A)(.A)(.VA).N.n=int{abstract}"))
+    ("F(A)(A)(VA).e" (String "F(.A)(.A)(.VA).N.n{abstract}"))
+    ("H(B).r" (String "H(.B).h=H(.B).O.t{abstract}"))
     |}]
 ;;
 
@@ -346,13 +347,13 @@ module VB = V.G (B)
   [%expect
     {|
     F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
-    F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
-    F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
-    F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
-    F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
-    F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
-    F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
-    F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
+    F.G(.A).q=(F.X.t{abstract} * F.G(.A).Y.t{abstract})
+    F(.B).G.q=(F(.B).X.t{abstract} * F(.B).G.Y.t{abstract})
+    F(.B).G(.A).q=(F(.B).X.t{abstract} * F(.B).G(.A).Y.t{abstract})
+    F(.A).G.q=(F(.A).X.t{abstract} * F(.A).G.Y.t{abstract})
+    F(.A).G(.A).q=(F(.A).X.t{abstract} * F(.A).G(.A).Y.t{abstract})
+    F(.A).G(.B).q=(F(.A).X.t{abstract} * F(.A).G(.B).Y.t{abstract})
+    F(.A).G(.F(A).G#sig1.Y).q=(F(.A).X.t{abstract} * F(.A).G(.F(A).G#sig1.Y).Y.t{abstract})
     (path_name <fun>)
     (show_expr <fun>)
     (show_arg <fun>)
@@ -360,11 +361,14 @@ module VB = V.G (B)
     (describe <fun>)
     (A.v 7)
     (B.v (String s))
-    ("F(B).G(A).r" (String "F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})"))
+    ("F(B).G(A).r"
+     (String "F(.B).G(.A).q=(F(.B).X.t{abstract} * F(.B).G(.A).Y.t{abstract})"))
     ("F(B).G(A).v" (Tuple (String s) 7))
-    ("F(A).G(A).r" (String "F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})"))
+    ("F(A).G(A).r"
+     (String "F(.A).G(.A).q=(F(.A).X.t{abstract} * F(.A).G(.A).Y.t{abstract})"))
     ("F(A).G(A).v" (Tuple 7 7))
-    ("F(A).G(B).r" (String "F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})"))
+    ("F(A).G(B).r"
+     (String "F(.A).G(.B).q=(F(.A).X.t{abstract} * F(.A).G(.B).Y.t{abstract})"))
     ("F(A).G(B).v" (Tuple 7 (String s)))
     |}]
 ;;
@@ -395,16 +399,16 @@ let main = (X.w, X.r, Y.w)
   [%expect
     {|
     Impl.F.O.t{abstract}
-    Impl.F.O.t{abstract}
-    Impl.F.O.t{abstract}
+    Impl.F(.A).O.t{abstract}
+    Impl.F(.Impl.F#sig1.O).O.t{abstract}
     (path_name <fun>)
     (show_expr <fun>)
     (show_arg <fun>)
     (show_decl <fun>)
     (describe <fun>)
     ("Impl.F(A).w" 1)
-    ("Impl.F(A).r" (String Impl.F.O.t{abstract}))
-    (main (Tuple 1 (String Impl.F.O.t{abstract}) 1))
+    ("Impl.F(A).r" (String "Impl.F(.A).O.t{abstract}"))
+    (main (Tuple 1 (String "Impl.F(.A).O.t{abstract}") 1))
     |}]
 ;;
 
@@ -458,4 +462,34 @@ end
   ignore (typecheck_program toplevels : t option);
   [%expect
     {| t.stag:3:51-52: expected `)` to close this `(` (opened at 3:34), found `<` |}]
+;;
+
+let%expect_test "outside an instance, its parameter's types are the argument's" =
+  values
+    (describe
+     ^ {|
+module type S = sig type t end
+module A = struct type t = K | L end
+module F (O : S) = struct
+  type u = U of O.t
+  let inside = .~(describe (type O.t))
+end
+module M = F (A)
+let outside = .~(describe (type M.O.t))
+let u = .~(describe (type M.u))
+|});
+  [%expect {|
+    F.O.t{abstract}
+    F(.A).O.t{abstract}
+    A.t{K | L}
+    F(.A).u{U A.t{K | L}}
+    (path_name <fun>)
+    (show_expr <fun>)
+    (show_arg <fun>)
+    (show_decl <fun>)
+    (describe <fun>)
+    ("F(A).inside" (String "F(.A).O.t{abstract}"))
+    (outside (String "A.t{K | L}"))
+    (u (String "F(.A).u{U A.t{K | L}}"))
+    |}]
 ;;

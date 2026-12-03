@@ -107,3 +107,78 @@ let%expect_test "reflection: the parameter abstract, the body's own type not" =
     no
     no
     |}]
+
+module type Sexpable = sig
+  type t
+  val sexp_of_t : t -> Core.Sexp.t
+  val t_of_sexp_exn : Core.Sexp.t -> t
+end
+
+module Variant = struct
+  type t = K | L
+
+  include .~(Core.Sexp.derive (type t))
+end
+
+module Atom = struct
+  type t = string
+
+  let sexp_of_t s = Core.Sexp.Atom s
+
+  let t_of_sexp_exn s =
+    match s with
+    | Core.Sexp.Atom a -> a
+    | _ -> "?"
+end
+
+module Derived (O : Sexpable) = struct
+  type u = U of O.t | V
+
+  include .~(Core.Sexp.derive (type u))
+
+  type r = {f : O.t; g : u}
+
+  include .~(Core.Sexp.derive (type r))
+end
+
+module Of_variant = Derived (Variant)
+
+module Of_atom = Derived (Atom)
+
+module Of_struct = Derived (struct
+  type t = int
+
+  let sexp_of_t i = Core.Sexp.Atom "int"
+  let t_of_sexp_exn s = 0
+end)
+
+type w =
+  | W of Of_variant.O.t
+  | W2 of Of_variant.u * Of_atom.u
+  | W3 of Of_struct.r
+
+include .~(Core.Sexp.derive (type w))
+
+let%expect_test "deriving in a functor's body and of its instances' types" =
+  let show sexp = print_endline (Core.Sexp.to_string sexp) in
+  show
+    (Of_variant.sexp_of_r
+       {Of_variant.f = Variant.L; g = Of_variant.U Variant.K});
+  show (Of_atom.sexp_of_r {Of_atom.f = "a"; g = Of_atom.V});
+  show
+    (Of_atom.sexp_of_u
+       (Of_atom.u_of_sexp_exn (Of_atom.sexp_of_u (Of_atom.U "b"))));
+  show (sexp_of_w (W Variant.K));
+  show (sexp_of_w (W2 (Of_variant.U Variant.L, Of_atom.U "s")));
+  show (sexp_of_w (W3 {Of_struct.f = 1; g = Of_struct.V}));
+  show
+    (sexp_of_w (w_of_sexp_exn (sexp_of_w (W2 (Of_variant.V, Of_atom.U "t")))));
+  [%expect {|
+    ((f L)(g(U K)))
+    ((f a)(g V))
+    (U b)
+    (W K)
+    (W2(U L)(U s))
+    (W3((f int)(g V)))
+    (W2 V(U t))
+    |}]

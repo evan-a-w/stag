@@ -2717,36 +2717,51 @@ let view_field t module_ (field : Field.t) ~loc =
 (* A type of a functor instance's parameter is reflected as its body's
    parameter's, the parameter's signature's, with the body's names the
    instance's: as in the body, whatever the argument is. *)
+let rename_reflected
+  (reflected : Reflected_decl.t option)
+  ~(rename : Module_scope.Namespace.t -> string -> string)
+  =
+  let ty =
+    Module_scope.map_type_paths ~f:(fun path ->
+      match path.txt with
+      | Resolved name -> { path with txt = Resolved (rename Type name) }
+      | Path _ | Root _ -> path)
+  in
+  Option.map reflected ~f:(fun { Reflected_decl.params; kind } ->
+    { Reflected_decl.params
+    ; kind =
+        (match kind with
+         | Variant constructors ->
+           Variant
+             (List.map constructors ~f:(fun (name, args) ->
+                rename Constructor name, List.map args ~f:ty))
+         | Record fields ->
+           Record
+             (List.map fields ~f:(fun (name, arg) -> rename Field name, ty arg))
+         | Alias body -> Alias (ty body))
+    })
+;;
+
 let rec reflect t name ~viewpoint =
   match Module_scope.through_param viewpoint name with
   | Some { generic; instance; functor_; canonical = _ } ->
-    let rename namespace name =
+    let%map.Result reflected = reflect t generic ~viewpoint:functor_ in
+    rename_reflected reflected ~rename:(fun namespace name ->
       Option.value
         (Module_scope.rename_in_instance ~functor_ ~instance namespace name)
-        ~default:name
-    in
-    let ty =
-      Module_scope.map_type_paths ~f:(fun path ->
-        match path.txt with
-        | Resolved name -> { path with txt = Resolved (rename Type name) }
-        | Path _ | Root _ -> path)
-    in
-    let%map.Result reflected = reflect t generic ~viewpoint:functor_ in
-    Option.map reflected ~f:(fun { Reflected_decl.params; kind } ->
-      { Reflected_decl.params
-      ; kind =
-          (match kind with
-           | Variant constructors ->
-             Variant
-               (List.map constructors ~f:(fun (name, args) ->
-                  rename Constructor name, List.map args ~f:ty))
-           | Record fields ->
-             Record
-               (List.map fields ~f:(fun (name, arg) ->
-                  rename Field name, ty arg))
-           | Alias body -> Alias (ty body))
-      })
-  | None -> reflect_canonical t name ~viewpoint
+        ~default:name)
+  | None ->
+    (* An instance's declarations name its parameters' types by the
+       parameter, for its own code: outside it, they are the arguments'. *)
+    let%map.Result reflected = reflect_canonical t name ~viewpoint in
+    rename_reflected reflected ~rename:(fun namespace name ->
+      match namespace with
+      | Type ->
+        (match Module_scope.through_param viewpoint name with
+         | Some { canonical; instance; _ }
+           when not (Module_scope.is_within viewpoint ~outer:instance) -> canonical
+         | Some _ | None -> name)
+      | Constructor | Field | Value | Module_type -> name)
 
 and reflect_canonical t name ~viewpoint =
   if Module_scope.abstract_in_seal viewpoint name
