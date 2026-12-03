@@ -243,7 +243,7 @@ let r = Twice.conv 1
       val a : A.src -> A.dst
     end
     module Applied = Anon(Int_of_int)(Int_of_int)
-    val r : int
+    val r : Int_of_int.dst
     |}]
 ;;
 

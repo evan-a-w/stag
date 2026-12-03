@@ -111,10 +111,10 @@ let retract t ~since ~f =
     List.split_while t.reports ~f:(fun { Report.seq; _ } -> seq > since)
   in
   t.reports
-  <- List.filter recent ~f:(fun { Report.error; _ } -> not (f error)) @ older
-;
+  <- List.filter recent ~f:(fun { Report.error; _ } -> not (f error)) @ older;
   t.muted_errors
-  <- List.filter t.muted_errors ~f:(fun (seq, error) -> seq < since || not (f error))
+  <- List.filter t.muted_errors ~f:(fun (seq, error) ->
+       seq < since || not (f error))
 ;;
 
 let report_imported t ({ error; component; once; fallback } : Imports.Report.t) =

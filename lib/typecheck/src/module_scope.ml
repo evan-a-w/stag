@@ -4020,9 +4020,7 @@ let param_seal (module_ : module_) ~path ~name =
   let%bind.Option arg =
     List.findi instance.args ~f:(fun i _ ->
       let (param : Name.t), _ =
-        List.nth_exn
-          (Option.value_exn instance.functor_.functor_).params
-          i
+        List.nth_exn (Option.value_exn instance.functor_.functor_).params i
       in
       String.equal param.txt (List.last_exn module_.path))
   in
@@ -4032,8 +4030,7 @@ let param_seal (module_ : module_) ~path ~name =
       ~init:(snd arg, items)
       ~f:(fun (described, items) sub ->
         match
-          ( find_sub ~viewer:described.program described sub
-          , sig_module items sub )
+          find_sub ~viewer:described.program described sub, sig_module items sub
         with
         | Some described, Some items -> Continue (described, items)
         | _ -> Stop None)

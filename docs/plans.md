@@ -435,22 +435,24 @@ together, shipping as two PRs (functors first):
      emitted once. Re-sealing a view (`module M3 : S' = M1`) matches `S'`'s
      functor item against the view's signature (as a hidden `F#sigN`), not
      the functor it is a view of.
-   - A use of an instance's value sees it as the instance's own code has it
-     (its modes, binding mode, weak variables and the constraints guarded by
-     them are the instance's, as if the body were written out for it), but
-     with types as abstract as the functor's body has them: where the body's
-     scheme, its types renamed to the instance's (`Type.rename_cons`) and
-     expanded where the use sees through them (`Type_env.con`), has a
-     generalized variable or a type the instance sees through, the use sees
-     that (`Type.with_abstraction`), as separate checking against the `.stagi`
-     does, so `F(A).h "str"` is rejected when `F`'s `h : O.t -> O.t`, even if
-     `A.g : 'a -> 'a`. So a use of one instance constrains only that
-     instance's state: storing a local pointer in an instance's weak `let mut`
-     cell is rejected as it is without the functor. The instance's own entry
-     is unified with what its uses see, which holds by construction (an
-     internal error otherwise), so its code's uses of its own values get what
-     the body fixed of their types. Codegen still monomorphises the body for
-     the arguments.
+   - An instance is checked as its body written out for it, with each
+     parameter the argument sealed by the parameter's signature, strengthened
+     (OCaml's semantics: `O = (A : S with type t = A.t ...)`): its code sees
+     the parameter's values with the signature's types (written in terms of
+     the argument's, `Module_scope.param_seal`, a seal added to a value path
+     crossing the parameter's alias) and modes, and its types as the
+     argument's. Uses of an instance's value see the instance's own entry, the
+     single source of truth: its types, modes, weak type and mode variables
+     and the constraints guarded by them are the instance's, so a use of one
+     instance constrains only it (storing a local pointer in an instance's
+     weak `let mut` cell is rejected as without the functor), and
+     `F(A).h "str"` is rejected when `F`'s `h = O.g` and `O.g : O.t -> O.t`,
+     even if `A.g : 'a -> 'a`. A value's type through an instance prints in
+     the argument's types (`val y : A.t`). Codegen still monomorphises the
+     body for the arguments. Guard rail: an error in an instance's code (muted,
+     as its functor's body reports it) when the program otherwise has none is
+     an internal error, as the body and the application checking imply the
+     instance does.
    - Applying a functor within an instance of it (lexically, or through the
      instances it was applied from) to arguments made from that instance's
      members is part of an unbounded recursion (`module G = F (P)` with `P`
@@ -473,12 +475,12 @@ together, shipping as two PRs (functors first):
      (`max_instance_depth`) is reported "functor applications nested too
      deeply" at the application, and made empty: `type u = F(Pair(O)).u`
      would otherwise expand without bound.
-   - An instance's code sees a sealed argument through its seal, as uses of
-     the instance do (`F (V)`, `V : T = A`, sees `X.v : V.t`). Applications
-     made by an instance's code are not matched against their parameters
-     again: the functor body's check covers them.
-   - Each instance has its own weak variables, type and mode (see above). The
-     functor's printed interface keeps `'_a`.
+   - An instance's code sees a sealed argument through its seal (`F (V)`,
+     `V : T = A`, sees `X.v : V.t`). Applications made by an instance's code
+     are not matched against their parameters again: the functor body's check
+     covers them.
+   - Each instance has its own weak variables, type and mode. The functor's
+     printed interface keeps `'_a`.
    - Prelude units: an instance a program makes of a prelude functor (to its
      own modules, `struct ... end`, or prelude modules the prelude didn't
      apply it to) is the program's: kept in the program's state (beside the
@@ -504,14 +506,6 @@ together, shipping as two PRs (functors first):
    - `F(A).v` in an expression reports that a value path can't apply a
      functor (bind the instance with `module M = F(A)`).
    Known gaps of step 2:
-   - The modes a use of an instance's value sees are the instance's own, so
-     may be less restrictive than its functor's body gives them: where a
-     parameter's type crosses in the instance (`F (V)`, `V : S = A`, `A.t =
-     int`), a use may pass a local `V.t` where the body needs it global
-     (sound, as the instance's code holds it as an `int`, but separate
-     checking against the functor's `.stagi` would reject it). Where the body's
-     type has a weak variable within a type the instance sees through, the use
-     sees the instance's type there, not abstractly.
    - Printing a module type naming a prelude module type shows root paths
      (`val compare : t -> t -> .int`), as for other module types.
    - Struct quotes can't hold functors.

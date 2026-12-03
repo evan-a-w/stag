@@ -5957,6 +5957,22 @@ let check_module t (program_env : Program_env.t) module_
                 (Error.of_string
                    "code failed to check but no error was reported")))
       ]
+    | [] when not program_env.syntax_errors ->
+      (* An instance's code checks where its functor's body and its application
+         do, so fails only with them. *)
+      List.rev_map program_env.muted_errors ~f:(fun (_, error) ->
+        Module_scope.within
+          module_
+          (Typecheck_error.create
+             ~loc:error.loc
+             (Internal_error
+                (Error.create_s
+                   [%message
+                     "a functor instance's code failed to check"
+                       ~error:
+                         (Typecheck_error.message
+                            (Module_scope.within module_ error)
+                          : string)]))))
     | errors -> errors
   in
   let checked =

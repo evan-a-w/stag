@@ -56,7 +56,7 @@ let y = FA.y
       val y : O.t
     end
     module FA = F(A)
-    val y : int
+    val y : A.t
     -- evaluated at compile time
     -- evaluated
     (A.x 1)

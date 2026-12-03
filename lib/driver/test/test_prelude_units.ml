@@ -613,7 +613,7 @@ let same (b : B.t) : Core.Functors.Int_box.t = b |};
   [%expect
     {|
     val b : Core.Functors.Box(Core.Functors.Int_ord).t
-    val n : int
+    val n : Core.Functors.Int_ord.t
     module B = Core.Functors.Box(Core.Functors.Int_ord)
     val same : Core.Functors.Box(Core.Functors.Int_ord).t -> Core.Functors.Box(Core.Functors.Int_ord).t
     This expression has type int but an expression was expected of type Core.Functors.Box(Core.Functors.Int_ord).t
@@ -875,7 +875,7 @@ let s : string = B.get b |}
     end
     module B = Core.Functors.Box(My)
     val b : Core.Functors.Box(My).t
-    val n : int
+    val n : My.t
     module B : sig
       type t = Box of string
       val get : t -> string
@@ -889,7 +889,7 @@ let s : string = B.get b |}
     end
     module B = Core.Functors.Box(My)
     val b : Core.Functors.Box(My).t
-    val n : int
+    val n : My.t
     module B : sig
       type t = Box of string
       val get : t -> string
@@ -918,7 +918,8 @@ let%expect_test "uses of an instance of a prelude functor change no other check"
 let write u = match CELL.r with Some p -> p.* <- 1 | None -> () |};
       check
         {| let fill (y : int) = let p = stack_ (Ptr.make y) in CELL.set p [@nontail] |};
-      check {| let fill (y : int) = CELL.set (Ptr.make y) |});
+      check {| let fill (y : int) = CELL.set (Ptr.make y) |};
+      check {| let s = CELL.set "x" |});
   [%expect
     {|
     val set : ptr[int] @ read_only -> unit
