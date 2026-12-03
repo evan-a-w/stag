@@ -30,22 +30,28 @@ let canonical_string t = Canonical_name.to_string t.name
 let within name ~module_ = Canonical_name.within name ~module_
 
 let apply_views (module_ : Module_path.t) (views : View.t list) =
-  List.fold_right views ~init:(module_, false) ~f:(fun (view : View.t) (cur, changed) ->
-    match Module_path.chop_prefix cur ~prefix:view.target with
-    | Some rest -> Module_path.append view.path rest, true
-    | None -> cur, changed)
+  List.fold_right
+    views
+    ~init:(module_, false)
+    ~f:(fun (view : View.t) (cur, changed) ->
+      match Module_path.chop_prefix cur ~prefix:view.target with
+      | Some rest -> Module_path.append view.path rest, true
+      | None -> cur, changed)
 ;;
 
 let add_views (name : Canonical_name.t) views ~added =
   let cur, _ = apply_views name.module_ views in
   let _, views =
-    List.fold_right added ~init:(cur, views) ~f:(fun (view : View.t) (cur, views) ->
-      if List.mem views view ~equal:View.equal
-      then cur, views
-      else (
-        match Module_path.chop_prefix cur ~prefix:view.target with
-        | Some rest -> Module_path.append view.path rest, view :: views
-        | None -> cur, views))
+    List.fold_right
+      added
+      ~init:(cur, views)
+      ~f:(fun (view : View.t) (cur, views) ->
+        if List.mem views view ~equal:View.equal
+        then cur, views
+        else (
+          match Module_path.chop_prefix cur ~prefix:view.target with
+          | Some rest -> Module_path.append view.path rest, view :: views
+          | None -> cur, views))
   in
   views
 ;;

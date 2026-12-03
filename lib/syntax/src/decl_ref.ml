@@ -32,5 +32,8 @@ let short_name t = t.name.name.name
 let root_path t = Canonical_name.root_path t.name.name
 
 let to_string_hum { kind; name } =
-  sprintf "<%s %s>" (Kind.to_string kind) (Canonical_name.to_string_hum name.name)
+  sprintf
+    "<%s %s>"
+    (Kind.to_string kind)
+    (Canonical_name.to_string_hum name.name)
 ;;

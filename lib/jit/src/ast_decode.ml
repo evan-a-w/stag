@@ -149,8 +149,7 @@ let decode
       | Some ty -> ty
       | None ->
         raise_s
-          [%message
-            "Ast_decode: unknown static Type_expr" (addr : Nativeint.t)]
+          [%message "Ast_decode: unknown static Type_expr" (addr : Nativeint.t)]
     in
     let find_viewpoint vp_id : Core_ir.Lower.Jit.Viewpoint_entry.t =
       match viewpoint vp_id with
@@ -331,8 +330,7 @@ let decode
         let a = read_annot () in
         let body = read_expr () in
         let in_ = read_expr () in
-        mk_expr
-          (Let_mut { ident; annot = a.ty; mode = a.mode; body; in_ })
+        mk_expr (Let_mut { ident; annot = a.ty; mode = a.mode; body; in_ })
       | 6 ->
         let vr, views = read_var_ref () in
         let value = read_expr () in
@@ -490,7 +488,8 @@ let decode
           [%message "Ast_decode: unexpected external in code" (symbol : string)]
       | 31 -> mk_expr (Type (read_type_val ()))
       | 33 ->
-        (* [Static_lift] emits [At_offset (p, o)] as [Addr (At_offset (Deref p, o))]. *)
+        (* [Static_lift] emits [At_offset (p, o)] as
+           [Addr (At_offset (Deref p, o))]. *)
         (match Reader.peek_u8_at r 0, Reader.peek_u8_at r 1 with
          | Some 35, Some 16 ->
            ignore (Reader.read_u8 r : int);
@@ -538,8 +537,11 @@ let decode
          | None ->
            (match body.desc with
             | In_viewpoint
-                { viewpoint; views = inner_views; sealed_ty = inner_sealed; expr }
-              ->
+                { viewpoint
+                ; views = inner_views
+                ; sealed_ty = inner_sealed
+                ; expr
+                } ->
               { body with
                 desc =
                   In_viewpoint

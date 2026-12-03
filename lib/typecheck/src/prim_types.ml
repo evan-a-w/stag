@@ -20,7 +20,8 @@ let intrinsic_of (scope : Scope.t) (var : Typed.Var_ref.t) =
        | Some
            { state =
                Done
-                 { typed = { kind = Value; body = { desc = Var (var, _); _ }; _ }
+                 { typed =
+                     { kind = Value; body = { desc = Var (var, _); _ }; _ }
                  ; _
                  }
            ; _

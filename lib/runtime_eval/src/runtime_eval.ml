@@ -974,7 +974,10 @@ let seen_through_memory
       | TCode _ ->
         let addr = Memory.load_addr p in
         (match
-           Runtime_state.get_handle t.state Runtime_objects.Code.handle_kind addr
+           Runtime_state.get_handle
+             t.state
+             Runtime_objects.Code.handle_kind
+             addr
          with
          | Some code ->
            Memory.store_addr
@@ -1056,7 +1059,9 @@ let seen_through_memory
                   ~place:(Layout.place layout [ Case case; Field j ]))
             | Record fields ->
               List.iteri fields ~f:(fun i field ->
-                sub ~ty:(subst field.ty) ~place:(Layout.place layout [ Field i ]))
+                sub
+                  ~ty:(subst field.ty)
+                  ~place:(Layout.place layout [ Field i ]))
             | Alias _ | Abstract -> ()))
       | TVar _ -> ()
     in
@@ -2823,8 +2828,10 @@ and run_code
           ~bindings:
             (Map.to_alist embedded
              |> List.map
-                  ~f:(fun (ident, ((snap : Runtime_objects.Value_snapshot.t), _))
-                     -> ident, snap.ty))
+                  ~f:
+                    (fun
+                      (ident, ((snap : Runtime_objects.Value_snapshot.t), _)) ->
+                    ident, snap.ty))
           expr)
       ~finally:(fun () ->
         Map.iter_keys embedded ~f:(Hashtbl.remove t.running_embedded);
@@ -3048,7 +3055,8 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
           ~entry
       in
       let expr =
-        if Module_path.equal code_viewpoint viewpoint && List.is_empty code_views
+        if Module_path.equal code_viewpoint viewpoint
+           && List.is_empty code_views
         then instantiated
         else
           { Typed.Expr.desc =

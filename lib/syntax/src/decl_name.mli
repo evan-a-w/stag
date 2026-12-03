@@ -32,7 +32,11 @@ val within : Canonical_name.t -> module_:Module_path.t -> bool
 
 (** [views] with those of [added] (outermost first) whose targets enclose the
     declaration as seen after its inner views, before them, skipping duplicates. *)
-val add_views : Canonical_name.t -> View.t list -> added:View.t list -> View.t list
+val add_views
+  :  Canonical_name.t
+  -> View.t list
+  -> added:View.t list
+  -> View.t list
 
 (** The declaration's path folded through its views innermost to outermost, if
     any view applied. *)

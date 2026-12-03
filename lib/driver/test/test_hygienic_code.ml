@@ -777,7 +777,8 @@ let e_literal = Stag.Code.erase .< match [x; [1]] with [y; []] -> [] | _ -> [y] 
     |}]
 ;;
 
-let%expect_test "treewalk attaches views to code returned by functions, containers, and abstract types"
+let%expect_test "treewalk attaches views to code returned by functions, \
+                 containers, and abstract types"
   =
   check_files
     ~run:true

@@ -875,9 +875,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; made = None
          ; scheme = scheme_f
          ; captures =
-             [ ( x_id
-               , Value { snap = make_int_snap 10; capture_ty = Type.int } )
-             ]
+             [ x_id, Value { snap = make_int_snap 10; capture_ty = Type.int } ]
          ; parent_subst = Mono_type.Subst.empty
          ; level = 1
          });
@@ -893,9 +891,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; made = None
          ; scheme = scheme_f
          ; captures =
-             [ ( x_id
-               , Value { snap = make_int_snap 20; capture_ty = Type.int } )
-             ]
+             [ x_id, Value { snap = make_int_snap 20; capture_ty = Type.int } ]
          ; parent_subst = Mono_type.Subst.empty
          ; level = 1
          });

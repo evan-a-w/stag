@@ -2912,7 +2912,9 @@ let calls_good (x : int) : int = good x
       Type.int
   in
   let bad_expr =
-    mk (Seq (call_expr, mk (Var (Bound (Local bogus_ident), [])) Type.int)) Type.int
+    mk
+      (Seq (call_expr, mk (Var (Bound (Local bogus_ident), [])) Type.int))
+      Type.int
   in
   let result = Lower.compile_expr lower bad_expr in
   let fns_after = List.length (Lower.fns lower) in

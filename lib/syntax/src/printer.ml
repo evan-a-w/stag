@@ -477,11 +477,17 @@ and variant roots r =
       | Con ({ txt = Root p; _ }, []) when Path.equal p (Path.name "unit") ->
         text ("`" ^ tag.txt)
       | Con
-          ( { txt = Resolved { name = { module_ = { root = Program; segments = [] }; name = "unit" }; views = [] }
+          ( { txt =
+                Resolved
+                  { name =
+                      { module_ = { root = Program; segments = [] }
+                      ; name = "unit"
+                      }
+                  ; views = []
+                  }
             ; _
             }
-          , [] ) ->
-        text ("`" ^ tag.txt)
+          , [] ) -> text ("`" ^ tag.txt)
       | _ ->
         definition ~sep:" of" (text ("`" ^ tag.txt)) (type_expr roots ~prec:0 t))
   in

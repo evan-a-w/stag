@@ -2542,7 +2542,8 @@ let ensure_expr_types t root =
        List.iter cases ~f:(fun (pattern, _) -> walk_pattern pattern);
        List.iter exception_cases ~f:(fun (pattern, _) -> walk_pattern pattern)
      (* Compiled, [run] erases the code it runs. *)
-     | Var (Intrinsic Run, _) -> ensure_con (Prelude_path.canonical "Stag.Expr.t")
+     | Var (Intrinsic Run, _) ->
+       ensure_con (Prelude_path.canonical "Stag.Expr.t")
      | _ -> ());
     Typed.Expr.iter_children expr ~f:(fun _ child -> walk_expr child)
   in
@@ -2640,7 +2641,17 @@ let view_member_with_seals t module_ ~type_name ~seals ~f =
       Option.bind (viewed_kind t decl ~viewpoint:module_) ~f)
 ;;
 
-let view_member ?seals t module_ ~namespace ~type_name ~views name ~loc ~unbound ~f
+let view_member
+  ?seals
+  t
+  module_
+  ~namespace
+  ~type_name
+  ~views
+  name
+  ~loc
+  ~unbound
+  ~f
   =
   match seals with
   | Some seals -> Ok (view_member_with_seals t module_ ~type_name ~seals ~f)

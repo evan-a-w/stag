@@ -1947,9 +1947,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
             specialize_toplevel_fn t ~parent_subst:ctx.subst top ~instance_ty
           in
           let%bind res_ty, res_layout = layout_of_ty t ctx.subst expr.ty in
-          let wrap =
-            (not (List.is_empty views)) && may_contain_code t res_ty
-          in
+          let wrap = (not (List.is_empty views)) && may_contain_code t res_ty in
           let%map call =
             lower_call_known_fn
               t
@@ -2907,11 +2905,7 @@ and capture_quote_ident
         { Compiled.Quote_capture.ident
         ; kind =
             Value
-              { src = Local slot
-              ; is_cell
-              ; ty
-              ; capture_ty = capture_ty_of ty
-              }
+              { src = Local slot; is_cell; ty; capture_ty = capture_ty_of ty }
         }
     | Some (Capture { place; is_cell; ty }) ->
       Some
@@ -3050,8 +3044,7 @@ and capture_quote_ident
         }
     | None -> None)
 
-and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body
-  =
+and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body =
   let splices = Queue.create () in
   let captures = Queue.create () in
   let seen_captures = Typed.Ident.Hash_set.create () in

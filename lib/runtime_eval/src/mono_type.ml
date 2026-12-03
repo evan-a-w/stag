@@ -732,6 +732,7 @@ module Subst = struct
     then None
     else Some (key_of_ty_with ~preserve_weak:true ty)
   ;;
+
   let expand_aliases = expand_aliases
 
   let is_monomorphic t ~scheme ~owner ~owner_sides =
@@ -1014,12 +1015,7 @@ module Subst = struct
       ref (if is_toplevel then Int.Map.empty else parent.pres_map)
     in
     let concrete_instance = concretize parent ~fresh_id instance in
-    match_maps
-      ~preserve_tail:false
-      ~ty_map
-      ~row_map
-      ~pres_map
-      concrete_instance;
+    match_maps ~preserve_tail:false ~ty_map ~row_map ~pres_map concrete_instance;
     let exact_ty_map =
       ref (if is_toplevel then Int.Map.empty else parent.exact_ty_map)
     in

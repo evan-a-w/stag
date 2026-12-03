@@ -7,10 +7,7 @@ type t =
   }
 
 let empty =
-  { ty_map = Int.Map.empty
-  ; row_map = Int.Map.empty
-  ; pres_map = Int.Map.empty
-  }
+  { ty_map = Int.Map.empty; row_map = Int.Map.empty; pres_map = Int.Map.empty }
 ;;
 
 let is_empty t =
@@ -26,14 +23,10 @@ let fresh_id () =
 ;;
 
 let rec apply_ty t ~resolving ty =
-  if is_empty t
-  then ty
-  else Type.map_ty (mapper t ~resolving) ty
+  if is_empty t then ty else Type.map_ty (mapper t ~resolving) ty
 
 and apply_row t ~resolving row =
-  if is_empty t
-  then row
-  else Type.map_row (mapper t ~resolving) row
+  if is_empty t then row else Type.map_row (mapper t ~resolving) row
 
 and apply_pres t ~resolving pres =
   match Type.canonical_presence pres with

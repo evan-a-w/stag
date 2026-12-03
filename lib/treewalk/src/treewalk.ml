@@ -232,12 +232,7 @@ let fresh_like t (ident : Typed.Ident.t) ~info =
 
 (* A copy of [code] with fresh binders, so copies spliced into one program are
    distinct, and the entries of its context resolved by [entry]. *)
-let instantiate
-  t
-  (code : Typed.Expr.t)
-  ~code_viewpoint
-  ~splice_viewpoint
-  ~entry
+let instantiate t (code : Typed.Expr.t) ~code_viewpoint ~splice_viewpoint ~entry
   =
   let renames = Typed.Ident.Table.create () in
   (* An or-pattern binds each of its idents on both sides. *)
@@ -631,8 +626,7 @@ let rec seen_through_value ~views (value : Value.t) : Value.t =
      | Record (r, arr) ->
        Record (r, Array.map arr ~f:(seen_through_value ~views))
      | Poly_record m -> Poly_record (Map.map m ~f:(seen_through_value ~views))
-     | Poly_variant (tag, v) ->
-       Poly_variant (tag, seen_through_value ~views v)
+     | Poly_variant (tag, v) -> Poly_variant (tag, seen_through_value ~views v)
      | Int _
      | Bool _
      | String _
@@ -655,8 +649,7 @@ let code_of_value (value : Value.t)
     * (Typed.Ident.t * Type.ty) list
     * Module_path.t
     * Syntax.Decl_name.View.t list)
-      Eval_result.t
-  @ local
+      Eval_result.t @ local
   = exclave_
   match value with
   | Code { expr; persistent; embedded_types; level = _; viewpoint; views } ->
@@ -722,7 +715,9 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
     Hashtbl.set t.toplevels ~key:ident ~data:Evaluating;
     (* An exception, eg. from [reflect], abandons the evaluation, to be done
        again when next forced. *)
-    (match eval t ~env:(Env.create ()) ~level:0 ~type_subst:Type_subst.empty body with
+    (match
+       eval t ~env:(Env.create ()) ~level:0 ~type_subst:Type_subst.empty body
+     with
      | exception exn ->
        Hashtbl.set t.toplevels ~key:ident ~data:(Unevaluated body);
        raise exn
@@ -906,7 +901,8 @@ and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
   | Let { ident; args; body; in_; _ } ->
     (match bind_let t ~env ~level ~type_subst ~ident ~args ~body with
      | Error { global = error } -> exclave_ Failed error
-     | Ok { global = () } -> exclave_ Eval { env; level; type_subst; expr = in_ })
+     | Ok { global = () } ->
+       exclave_ Eval { env; level; type_subst; expr = in_ })
   | Seq (first, second) ->
     (match eval t ~env ~level ~type_subst first with
      | Error { global = error } -> exclave_ Failed error
@@ -931,7 +927,8 @@ and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
           exclave_
           handle t ~env ~level ~type_subst exn exception_cases ~unhandled:error
         | _ -> exclave_ Failed error))
-  | _ -> exclave_ Next.of_local_result (step_value t ~env ~level ~type_subst expr)
+  | _ ->
+    exclave_ Next.of_local_result (step_value t ~env ~level ~type_subst expr)
 
 and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   : Value.t Eval_result.t @ local
@@ -945,8 +942,10 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
        Eval_result.return Value.Unit
      | Run_time | Compile_time _ ->
        Eval_result.error_s [%message "[%expect] outside a running expect test"])
-  | Var ((Bound (Local ident | Toplevel ident)
-         | Persistent (Local ident | Toplevel ident)), views) ->
+  | Var
+      ( ( Bound (Local ident | Toplevel ident)
+        | Persistent (Local ident | Toplevel ident) )
+      , views ) ->
     (match lookup t env ident ~loc:expr.loc with
      | Error _ as err -> err
      | Ok { global = v } ->
@@ -977,8 +976,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
        Eval_result.return v)
   | Var (Free name, _) ->
     Eval_result.error_s [%message "Free variable of code evaluated" name]
-  | Var (Prim prim, _) ->
-    Eval_result.return (Value.Prim { prim; applied = [] })
+  | Var (Prim prim, _) -> Eval_result.return (Value.Prim { prim; applied = [] })
   | External { symbol; signature; at_compile_time } ->
     Eval_result.return
       (Value.External { symbol; signature; at_compile_time; applied = [] })
@@ -1027,7 +1025,9 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   | Error _ -> reached_error ~loc:expr.loc
   | Quote { body; viewpoint } ->
     let embedded = Embedded.create () in
-    (match build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth:1 body with
+    (match
+       build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth:1 body
+     with
      | Ok expr ->
        Eval_result.return
          (Value.Code
@@ -1250,7 +1250,8 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
     in
     { global = Value.Poly_variant (tag, value) }
 
-and eval_all t ~env ~level ~type_subst exprs : Value.t list Eval_result.t @ local
+and eval_all t ~env ~level ~type_subst exprs
+  : Value.t list Eval_result.t @ local
   = exclave_
   Eval_result.List.map exprs ~f:(fun expr -> exclave_
     eval t ~env ~level ~type_subst expr)
@@ -1292,8 +1293,7 @@ and closure t ~env ~level ~type_subst ~ident ~args ~body
   match Env.of_captures env ~fallback:t.env ~captures with
   | Ok env ->
     Eval_result.return
-      (Value.Function
-         { args; body; env; level; result_views = []; type_subst })
+      (Value.Function { args; body; env; level; result_views = []; type_subst })
   | Error error -> Eval_result.error error
 
 and apply t (f : Value.t) arg ~loc : Next.t =
@@ -1621,7 +1621,8 @@ and eval_match t ~env ~level ~type_subst value cases ~loc : Next.t =
   | (pattern, body) :: cases ->
     (match match_pattern env pattern value with
      | Error { global = error } -> exclave_ Failed error
-     | Ok { global = true } -> exclave_ Eval { env; level; type_subst; expr = body }
+     | Ok { global = true } ->
+       exclave_ Eval { env; level; type_subst; expr = body }
      | Ok { global = false } ->
        exclave_ eval_match t ~env ~level ~type_subst value cases ~loc)
 
@@ -1631,7 +1632,8 @@ and handle t ~env ~level ~type_subst exn cases ~unhandled : Next.t =
   | (pattern, body) :: cases ->
     (match match_pattern env pattern exn with
      | Error { global = error } -> exclave_ Failed error
-     | Ok { global = true } -> exclave_ Eval { env; level; type_subst; expr = body }
+     | Ok { global = true } ->
+       exclave_ Eval { env; level; type_subst; expr = body }
      | Ok { global = false } ->
        exclave_ handle t ~env ~level ~type_subst exn cases ~unhandled)
 
@@ -1758,22 +1760,12 @@ let at_compile_time t ~reflect ~f =
 let splice t ~code ~level ~viewpoint ~entry ~reflect =
   at_compile_time t ~reflect ~f:(fun () ->
     let%bind code_expr, embedded, embedded_types, code_viewpoint, code_views =
-      eval_code
-        t
-        ~env:(Env.create ())
-        ~level
-        ~type_subst:Type_subst.empty
-        code
+      eval_code t ~env:(Env.create ()) ~level ~type_subst:Type_subst.empty code
     in
     Map.iteri embedded ~f:(fun ~key ~data ->
       Env.set t.env ~ident:key ~value:data);
     let%map instantiated =
-      instantiate
-        t
-        code_expr
-        ~code_viewpoint
-        ~splice_viewpoint:viewpoint
-        ~entry
+      instantiate t code_expr ~code_viewpoint ~splice_viewpoint:viewpoint ~entry
     in
     let expr =
       if Module_path.equal code_viewpoint viewpoint && List.is_empty code_views

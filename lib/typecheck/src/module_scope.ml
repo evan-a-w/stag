@@ -114,7 +114,7 @@ and alias =
   ; mutable viewed : bool (* Of a view: [populate_view] done. *)
   ; mutable implied : Implied.t
   ; mutable through : module_ list
-  (* The aliases its target's path crosses, once resolved. *)
+      (* The aliases its target's path crosses, once resolved. *)
   ; mutable through_views : Decl_name.View.t list
   (* The views crossed as views while resolving its target. *)
   }
@@ -2913,7 +2913,9 @@ let not_in_scope path = Typecheck_error.Kind.Not_in_scope path
 (* The seals crossed to reach [name] along the path [crossed] records, outermost
    first. *)
 let path_seals t name ~(crossed : Crossed.t) =
-  let { Canonical_name.module_; name = member } = Canonical_name.of_string name in
+  let { Canonical_name.module_; name = member } =
+    Canonical_name.of_string name
+  in
   match module_at t (Module_path.to_segments module_) with
   | None -> []
   | Some module_ ->
@@ -3316,7 +3318,9 @@ let path_from_splice splice toplevels namespace ~modules ~locals path =
       let view_depth =
         match path with
         | Resolved { views = view :: _; _ } ->
-          List.length names - List.length (Module_path.to_segments view.path) + 1
+          List.length names
+          - List.length (Module_path.to_segments view.path)
+          + 1
         | Resolved { views = []; _ } | Path _ | Root _ -> 1
       in
       names, view_depth

@@ -7,8 +7,7 @@ module Root : sig
   [@@deriving compare, equal, hash, sexp_of]
 end
 
-(** The canonical path of a module, rooted at either the prelude or the
-    program. *)
+(** The canonical path of a module, rooted at either the prelude or the program. *)
 type t =
   { root : Root.t
   ; segments : string list

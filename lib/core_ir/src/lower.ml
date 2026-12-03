@@ -55,8 +55,7 @@ module Region_summary = struct
           if exited_fn_region
           then direct_caller_region := true
           else direct_needs_region := true
-      | Seen_through { expr; _ } ->
-        go ~region_depth ~exited_fn_region expr
+      | Seen_through { expr; _ } -> go ~region_depth ~exited_fn_region expr
       | Make_closure { placement; captures; _ } ->
         note_placement ~region_depth ~exited_fn_region placement;
         if region_depth = 0
@@ -2931,8 +2930,7 @@ let lower_expr
               ~join_bb_ref
           in
           Option.iter !join_bb_ref ~f:(Builder.switch_to b))
-      | Quote { body; viewpoint; splices; captures; placement = _; level }
-        ->
+      | Quote { body; viewpoint; splices; captures; placement = _; level } ->
         let k = Array.length splices in
         let%bind () =
           Array.fold splices ~init:(Ok ()) ~f:(fun acc (sub, slot) ->
@@ -2968,8 +2966,9 @@ let lower_expr
                   ; ty = _
                   ; capture_ty
                   } -> value (Capture place) capture_ty place.layout
-              | Value { src = Self_closure; is_cell = false; ty = _; capture_ty }
-                -> value Self_closure capture_ty Eval_slot.ptr_layout
+              | Value
+                  { src = Self_closure; is_cell = false; ty = _; capture_ty } ->
+                value Self_closure capture_ty Eval_slot.ptr_layout
               | Fn { fn_id; ty = _; capture_ty } ->
                 value
                   (Make_closure

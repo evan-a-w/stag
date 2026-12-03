@@ -121,7 +121,8 @@ let report_use t (use : Quoted_use.t) error =
       (Quoted_use
          { loc = use.loc
          ; error =
-             Once_key.Error_key.of_error (Reporter.wrap_error use.reporter error)
+             Once_key.Error_key.of_error
+               (Reporter.wrap_error use.reporter error)
          })
     error;
   Component.fail use.reporter.component

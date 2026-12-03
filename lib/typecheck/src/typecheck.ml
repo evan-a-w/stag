@@ -268,13 +268,7 @@ and resolved_value_type t (scope : Scope.t) ~at (decl : Syntax.Decl_name.t) ~loc
 (* Generated code's variables are already resolved, so are found by binder
    rather than by name, which may be shadowed, and seen from [scope.module_]
    through [views]. *)
-and var_ref_type
-  t
-  (scope : Scope.t)
-  ~at
-  ~views
-  (var_ref : Typed.Var_ref.t)
-  ~loc
+and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
   =
   let resolve ~name entry =
     Uses.resolution_type
@@ -611,11 +605,7 @@ and check_external
   let error error =
     Scope.report scope error;
     ignore (Scope.unifies t scope ~ty1:ty ~ty2:Type.error ~loc : bool);
-    { Typed.Expr.desc = Error []
-    ; ty
-    ; loc
-    ; made = Typed.Expr.Made.none
-    }
+    { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
   in
   match
     Type_env.elaborate_declared scope.program.type_env scope.module_ declared
@@ -2027,8 +2017,10 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   let name =
     match var with
     | Path (path, _) -> Syntax.Decl_path.to_string path
-    | Ref ((Bound (Local ident | Toplevel ident)
-           | Persistent (Local ident | Toplevel ident)), _) -> ident.name
+    | Ref
+        ( ( Bound (Local ident | Toplevel ident)
+          | Persistent (Local ident | Toplevel ident) )
+        , _ ) -> ident.name
     | Ref (Free name, _) -> name
     | Ref (Prim prim, _) -> Prim.canonical_name prim
     | Ref (Intrinsic intrinsic, _) -> Intrinsic.public_name intrinsic
@@ -2044,8 +2036,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
             scope
             binder
             ~path:
-              (Resolved
-                 { name = Canonical_name.of_string ident.name; views })
+              (Resolved { name = Canonical_name.of_string ident.name; views })
             ~loc
       in
       if sealed_immutable
@@ -2287,9 +2278,7 @@ and in_viewpoint_type
   in
   match opened with
   | Some (outer_ty, opened_ty) ->
-    let checked =
-      expr_type t inner_scope ~at ~expr ~expected:opened_ty ~hint
-    in
+    let checked = expr_type t inner_scope ~at ~expr ~expected:opened_ty ~hint in
     if Scope.subtypes t inner_scope ~lower:checked.ty ~upper:opened_ty ~loc
     then { checked with ty = outer_ty }
     else
@@ -2839,11 +2828,7 @@ and annotate
   match annot.ty with
   | None when Option.is_none annot.mode -> var
   | None ->
-    { var with
-      desc = Annotated (var, annot)
-    ; loc
-    ; made = Typed.Expr.Made.none
-    }
+    { var with desc = Annotated (var, annot); loc; made = Typed.Expr.Made.none }
   | Some ty ->
     (match Scope.elaborate_resolved scope ty with
      | Ok (annot_ty, resolved) ->
@@ -2986,8 +2971,7 @@ and expand
   in
   let%bind.Result () =
     match
-      List.find embedded_captures ~f:(fun (_, ty) ->
-        Type.has_weak_variable ty)
+      List.find embedded_captures ~f:(fun (_, ty) -> Type.has_weak_variable ty)
     with
     | None -> Ok ()
     | Some (ident, ty) ->
@@ -3407,9 +3391,7 @@ and binder_is_mutable ~views (scope : Scope.t) (binder : Typed.Binder.t) =
        (sealed_immutable
           scope
           binder
-          ~path:
-            (Resolved
-               { name = Canonical_name.of_string ident.name; views })
+          ~path:(Resolved { name = Canonical_name.of_string ident.name; views })
           ~loc:Loc.none)
 
 (* Whether a seal [scope] sees the toplevel [binder] through, named by [path],

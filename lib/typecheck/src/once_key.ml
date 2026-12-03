@@ -307,13 +307,11 @@ module Error_key = struct
       | Unbound_field p -> Unbound_field p
       | No_such_constructor { type_name; constructor } ->
         No_such_constructor { type_name; constructor }
-      | No_such_field { type_name; field } ->
-        No_such_field { type_name; field }
+      | No_such_field { type_name; field } -> No_such_field { type_name; field }
       | Type_arity_mismatch { type_name; expected; got } ->
         Type_arity_mismatch { type_name; expected; got }
       | Type_arg_kind_mismatch { type_name; param } ->
-        Type_arg_kind_mismatch
-          { type_name; param = Param_key.of_param param }
+        Type_arg_kind_mismatch { type_name; param = Param_key.of_param param }
       | Cyclic_type_alias s -> Cyclic_type_alias s
       | Infinite_type_layout s -> Infinite_type_layout s
       | Non_regular_recursive_alias s -> Non_regular_recursive_alias s
@@ -408,8 +406,7 @@ module Error_key = struct
       | Anonymous_mode_in_constraint -> Anonymous_mode_in_constraint
       | Invalid_mode s -> Invalid_mode s
       | Invalid_external { symbol; problem } ->
-        Invalid_external
-          { symbol; problem = C_problem_key.of_problem problem }
+        Invalid_external { symbol; problem = C_problem_key.of_problem problem }
       | Invalid_external_symbol s -> Invalid_external_symbol s
       | Invalid_export { symbol; reason } -> Invalid_export { symbol; reason }
       | Duplicate_export { symbol; first_loc } ->
@@ -431,8 +428,7 @@ module Error_key = struct
       | Declaration_splice_cycle { name; module_; splice; splice_kind } ->
         Declaration_splice_cycle { name; module_; splice; splice_kind }
       | Generated_after_include { error; include_; splice_kind } ->
-        Generated_after_include
-          { error = of_kind error; include_; splice_kind }
+        Generated_after_include { error = of_kind error; include_; splice_kind }
       | Maybe_generated_by_running_include
           { error; include_; splice_kind; after } ->
         Maybe_generated_by_running_include

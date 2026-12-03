@@ -1,7 +1,7 @@
 open! Import
 
-(** The canonical name of a declaration: its enclosing module's path and its
-    own short name. *)
+(** The canonical name of a declaration: its enclosing module's path and its own
+    short name. *)
 type t =
   { module_ : Module_path.t
   ; name : string
