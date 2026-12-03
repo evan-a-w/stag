@@ -914,3 +914,36 @@ let ok = .~(Stag.Expr.var "F(A).x")
     t.stag:7:8-36: This splice gave malformed syntax: Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got "F(A)(B.x", within Stag.Expr.Var argument 0 > Stag.Path.Name
     |}]
 ;;
+
+let%expect_test "typed code embedding compile-time locals is compared by their \
+                 values"
+  =
+  let case splice =
+    located_errors
+      (name_of
+       ^ {|
+module F (O : S) = struct
+  module GO = G (O)
+  let w = .~(|}
+       ^ splice
+       ^ {|)
+end
+module I = F (A)
+|})
+  in
+  (* Functions can't be compared. *)
+  case
+    {|let one u = 1 in let two u = 2 in
+     match name_of (type GO.X.t) with
+     | "A.t" -> .< one () >.
+     | _ -> .< two () >.|};
+  [%expect
+    {| t.stag:15:10-18:25: This splice's code can't be compared between F's body and its instance F(A): it embeds a local value of compile-time code that can't be compared, such as a function; a functor's splices must give the same code for every argument |}];
+  (* Values that differ per instance. *)
+  case {|let k = Core.String.length (name_of (type GO.X.t)) in .< k >.|};
+  [%expect
+    {| t.stag:15:10-75: This splice expands differently in the instance F(A) than in F's body: a functor's splices must give the same code for every argument |}];
+  (* Values that agree. *)
+  case {|let k = 3 in let s = "s" in .< (k, s) >.|};
+  [%expect {| ok |}]
+;;

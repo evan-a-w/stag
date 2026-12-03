@@ -15,8 +15,8 @@ module Expansion : sig
         ; comparable : bool
         }
     (** Typed code embedding locals of the compile-time code, each named with
-        its value: [comparable] unless a value can't be shown (a function).
-        An instance's splice can't be checked against the body's otherwise. *)
+        its value: [comparable] unless a value can't be shown (a function). An
+        instance's splice can't be checked against the body's otherwise. *)
 end
 
 type t

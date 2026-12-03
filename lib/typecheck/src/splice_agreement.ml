@@ -75,7 +75,9 @@ module Instance_expansion = struct
   ;;
 
   let check ({ instance; functor_; loc; expansion } as t) ~(body : _ Shape.t) =
-    if not (Expansion.comparable body.shape && Expansion.comparable expansion.shape)
+    if not
+         (Expansion.comparable body.shape
+          && Expansion.comparable expansion.shape)
     then
       Some
         (Typecheck_error.create
