@@ -1,10 +1,10 @@
 open! Import
 
-let constructor_ref ?named_by (constructor : Type_env.Constructor.t) =
+let constructor_ref ~views (constructor : Type_env.Constructor.t) =
   { Typed.Constructor_ref.type_name = constructor.type_name
   ; name = constructor.name
   ; index = constructor.index
-  ; named_by
+  ; views
   }
 ;;
 
@@ -66,8 +66,8 @@ module Known = struct
   ;;
 end
 
-(* With the root path naming it through the aliases its path crosses, if it
-   does. *)
+(* With the views its path crosses. Generated code's constructors are seen as
+   where it was checked, past the seals around them. *)
 let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
   = function
   | Path path ->
@@ -91,12 +91,12 @@ let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
            scope.module_
            constructor
            ~loc:path.loc)
-       |> Result.map ~f:(fun constructor -> constructor, None)
+       |> Result.map ~f:(fun constructor -> constructor, [])
      | _ ->
        Type_env.find_named_constructor scope.program.type_env scope.module_ path)
-  | Ref { name; _ } ->
+  | Ref { name; views; _ } ->
     Type_env.constructor scope.program.type_env name ~loc
-    |> Result.map ~f:(fun constructor -> constructor, None)
+    |> Result.map ~f:(fun constructor -> constructor, views)
 ;;
 
 (* Generated code's fields are at [loc], its node's. *)
@@ -126,6 +126,10 @@ let find_field (scope : Scope.t) ~loc ~known (field : Source.Field.t) =
     |> Result.bind
          ~f:
            (Type_env.view_field
+              ~views:
+                (match path.txt with
+                 | Resolved decl -> decl.views
+                 | Path _ | Root _ -> [])
               scope.program.type_env
               scope.module_
               ~loc:path.loc)
@@ -151,7 +155,7 @@ let constructor_types
   ~loc
   =
   let%bind.Result known = Known.variant scope expected in
-  let%bind.Result (constructor : Type_env.Constructor.t), named_by =
+  let%bind.Result (constructor : Type_env.Constructor.t), views =
     find_constructor scope constructor ~loc ~known
   in
   let args =
@@ -172,7 +176,7 @@ let constructor_types
     let inst = Scope.instantiate t scope in
     let result = inst constructor.result in
     let%map.Result () = unify_known t ~expected result ~loc in
-    ( constructor_ref ?named_by constructor
+    ( constructor_ref ~views constructor
     , List.map2_exn args constructor.modalities ~f:(fun (arg, ty) modality ->
         arg, inst ty, Type_env.modality modality ~of_:result)
     , result )

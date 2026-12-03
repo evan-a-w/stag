@@ -57,12 +57,13 @@ let placeholder_prefix = "%antiquote."
 let placeholder i =
   Located.create
     ~loc:Loc.none
-    (Expr.Var (Resolved (placeholder_prefix ^ Int.to_string i), Annot.none))
+    (Expr.Var
+       (Decl_path.resolved (placeholder_prefix ^ Int.to_string i), Annot.none))
 ;;
 
 let index (e : Expr.t) =
   match e.txt with
-  | Var (Resolved name, annot) when Annot.is_none annot ->
+  | Var (Resolved { name; views = [] }, annot) when Annot.is_none annot ->
     String.chop_prefix name ~prefix:placeholder_prefix
     |> Option.map ~f:Int.of_string
   | _ -> None

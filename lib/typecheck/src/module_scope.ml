@@ -128,7 +128,9 @@ and t =
   ; position : Position.t
   ; warnings : Warning.Settings.t
   ; hidden : Member.t option
-  (* Not visible from here, but from the enclosing module: of [nonrec]. *)
+      (* Not visible from here, but from the enclosing module: of [nonrec]. *)
+  ; sees_all : bool
+  (* Sees past every seal, as typed code sees what it names. *)
   }
 
 and entry =
@@ -195,7 +197,12 @@ let canonical_name t name = join (t.module_.path @ [ name ])
 let path t = t.module_.path
 
 let at_end module_ =
-  { module_; position = End; warnings = module_.warnings; hidden = None }
+  { module_
+  ; position = End
+  ; warnings = module_.warnings
+  ; hidden = None
+  ; sees_all = false
+  }
 ;;
 
 let enter t name = at_end (Hashtbl.find_exn t.module_.modules name)
@@ -480,6 +487,7 @@ let rec register module_ toplevels ~parent ~generated_by =
          ; position = At (prefix @ [ Queue.length into ])
          ; warnings = Attribute.apply_warnings attributes warnings
          ; hidden = None
+         ; sees_all = false
          }
        in
        let splice (expr : Expr.t) ~expansion ~into =
@@ -1170,7 +1178,7 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
       (match Hashtbl.find scope.modules name.txt with
        | Some sub -> levels ~sealed ~path:(path @ [ name.txt ]) sub items
        | None -> [])
-    | Module_alias (name, { txt = Resolved target; _ }) ->
+    | Module_alias (name, { txt = Resolved { name = target; views = _ }; _ }) ->
       let target = String.split target ~on:'.' in
       if List.is_prefix target ~prefix:sealed.path ~equal:String.equal
       then []
@@ -1211,8 +1219,9 @@ let seals_on t path =
        | Some sub -> go sub names)
   in
   match root_of t path with
-  | Some root -> go root (List.drop path (List.length root.path))
-  | None -> []
+  | Some root when not t.sees_all ->
+    go root (List.drop path (List.length root.path))
+  | Some _ | None -> []
 ;;
 
 (* The member [name] of [module_] seen from [t], reached through the aliases
@@ -1472,7 +1481,7 @@ and populate_view module_ alias =
               declared := Set.add !declared name;
               true)
       in
-      let resolved name = Decl_path.Resolved (join (target.path @ [ name ])) in
+      let resolved name = Decl_path.resolved (join (target.path @ [ name ])) in
       let toplevels =
         List.filter_map items ~f:(fun (item : Module_type.Item.t) ->
           let toplevel txt = Some { item with txt } in
@@ -1523,7 +1532,7 @@ and find_module
   let viewpoint = t in
   let unbound () = Error (Typecheck_error.create ~loc (Unbound_module path)) in
   match path with
-  | Resolved name ->
+  | Resolved { name; views = _ } ->
     (match module_at t (String.split name ~on:'.') with
      | None -> unbound ()
      | Some module_ ->
@@ -2001,7 +2010,7 @@ let rec find_member_unforced (module_ : module_) namespace names =
 
 let peek t namespace (path : Decl_path.t) : Peek.t =
   match path with
-  | Resolved name -> Found name
+  | Resolved { name; views = _ } -> Found name
   | Path _ | Root _ ->
     let t, names = start t path in
     (match (names :> string list) with
@@ -2419,7 +2428,7 @@ and elaborate_items items scope ~self ~outer ~report =
     let found =
       match target.txt with
       | Path names -> local (names :> string list)
-      | Resolved name ->
+      | Resolved { name; views = _ } ->
         let names = String.split name ~on:'.' in
         if List.length names > List.length self
            && List.is_prefix names ~prefix:self ~equal:String.equal
@@ -2504,13 +2513,17 @@ and elaborate_items items scope ~self ~outer ~report =
               Module_alias
                 ( name
                 , { target with
-                    txt = Resolved (join (self @ (names :> string list)))
+                    txt =
+                      Decl_path.resolved (join (self @ (names :> string list)))
                   } )
             | Ok (Declared names), _ ->
-              Module_alias (name, { target with txt = Resolved (join names) })
+              Module_alias
+                (name, { target with txt = Decl_path.resolved (join names) })
             | Ok (Module module_), _ ->
               Module_alias
-                (name, { target with txt = Resolved (join module_.path) }))
+                ( name
+                , { target with txt = Decl_path.resolved (join module_.path) }
+                ))
          | Module_type (name, mty) ->
            Module_type (name, nested name.txt mty ~sees:!ordered)
          | Include _ -> assert false
@@ -2547,7 +2560,8 @@ and through_alias
   ~report
   =
   match alias with
-  | Declared names -> { path with txt = Resolved (join (names @ rest)) }
+  | Declared names ->
+    { path with txt = Decl_path.resolved (join (names @ rest)) }
   | Module module_ ->
     (match
        find
@@ -2557,7 +2571,7 @@ and through_alias
          ~loc:path.loc
          ~unbound:(fun _ -> Unbound_type path.txt)
      with
-     | Ok name -> { path with txt = Resolved name }
+     | Ok name -> { path with txt = Decl_path.resolved name }
      | Error error ->
        report error;
        raise Unresolved_sig_path)
@@ -2570,7 +2584,7 @@ and sig_alias_member scope (alias : Sig_alias.t) more ~loc
   | _, [] -> Ok alias
   | Declared names, _ -> Ok (Declared (names @ more))
   | Module module_, _ ->
-    find_module scope (Resolved (join (module_.path @ more))) ~loc
+    find_module scope (Decl_path.resolved (join (module_.path @ more))) ~loc
     |> Result.map ~f:(fun module_ -> Sig_alias.Module module_)
 
 (* What an alias's [target] names, at [scope] unless it names a module or alias
@@ -2597,7 +2611,7 @@ and sig_alias scope (target : Decl_path.t Located.t) ~(outer : Outer.t)
          ~loc:target.loc
      | _ -> found ())
   | Root _ -> found ()
-  | Resolved name ->
+  | Resolved { name; views = _ } ->
     let names = String.split name ~on:'.' in
     (match module_at scope names with
      | Some module_ -> Ok (Module (followed module_))
@@ -2611,7 +2625,7 @@ and resolve_outer
   ~(outer : Outer.t)
   ~report
   =
-  let resolved name = { path with txt = Decl_path.Resolved name } in
+  let resolved name = { path with txt = Decl_path.resolved name } in
   match path.txt with
   | Resolved _ -> path
   | Path names ->
@@ -2635,7 +2649,7 @@ and resolve_at scope (path : Decl_path.t Located.t) ~report =
       ~loc:path.loc
       ~unbound:(fun path -> Typecheck_error.Kind.Unbound_type path)
   with
-  | Ok name -> { path with txt = Decl_path.Resolved name }
+  | Ok name -> { path with txt = Decl_path.resolved name }
   | Error error ->
     report error;
     raise Unresolved_sig_path
@@ -2760,8 +2774,8 @@ and constrain
                  Root
                    (Path.of_list_exn
                       ((names :> string list) @ prefix @ [ decl.name.txt ]))
-               | Decl_path.Resolved target ->
-                 Decl_path.Resolved
+               | Decl_path.Resolved { name = target; views = _ } ->
+                 Decl_path.resolved
                    (String.concat
                       ~sep:"."
                       ((target :: prefix) @ [ decl.name.txt ]))
@@ -2866,7 +2880,7 @@ module Value = struct
     | Toplevel of
         { name : string
         ; seals : Seal.t list
-        ; named_by : Path.t option
+        ; views : Decl_name.View.t list
         }
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t
@@ -2885,25 +2899,21 @@ let path_seals t name ~(crossed : Crossed.t) =
     List.concat (seal_views ~through:crossed.through t module_ member)
 ;;
 
-(* The root path of [path], which crossed aliases as [crossed] records, if it
-   did, so that it names the member through the same seals from anywhere: a
-   canonical name would name it past them. The prelude's paths have no root path
-   the program can write. *)
-let named_by (path : Decl_path.t) ~(crossed : Crossed.t) =
-  match crossed.through, crossed.from, path with
-  | _ :: _, Some from, (Path names | Root names) ->
-    let names = from.path @ (names :> string list) in
-    Option.some_if
-      (Option.is_none (Prelude_path.relative (join names)))
-      (Path.of_list_exn names)
-  | [], _, _ | _, None, _ | _, _, Resolved _ -> None
+(* The views [crossed] records seen as views from [t], outermost first. *)
+let crossed_views t ~(crossed : Crossed.t) =
+  List.filter crossed.through ~f:(fun module_ ->
+    is_view module_ && not (seen_as_target module_ ~viewpoint:t))
+  |> List.stable_dedup ~compare:(fun (a : module_) b ->
+    List.compare String.compare a.path b.path)
+  |> List.map ~f:(fun module_ ->
+    { Decl_name.View.path = module_.path; target = (final module_).path })
 ;;
 
 let find_seen_named t namespace path ~loc ~unbound =
   let crossed = Crossed.create () in
   match%bind.Result find_path ~crossed t namespace path ~loc ~unbound with
   | Found name, None ->
-    Ok (name, path_seals t name ~crossed, named_by path ~crossed)
+    Ok (name, path_seals t name ~crossed, crossed_views t ~crossed)
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
   | Unbound, blocked ->
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
@@ -2918,50 +2928,192 @@ let find_seen t namespace path ~loc ~unbound =
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
 ;;
 
-(* The root paths naming the member of canonical [name] through the submodules
-   of the signatures of [t]'s seals enclosing it that describe a module
-   enclosing it (as [module N = M] in a module whose signature has [N] but not
-   [M]), in their order: code checked inside a module a signature hides names
-   its members so, and only these name them outside. *)
-let exposing_paths t name =
-  let path, member = split_name name in
-  List.concat_map (seals_on t path) ~f:(fun (sealed : module_) ->
-    let items = Option.value (sealed_items (at_end sealed)) ~default:[] in
-    List.concat_map
-      (levels ~sealed ~path:sealed.path sealed items)
-      ~f:(fun (level : Level.t) ->
-        List.filter_map
-          (List.init
-             (List.length path - List.length sealed.path)
-             ~f:(fun i -> List.length path - i))
-          ~f:(fun n ->
-            match module_at t (List.take path n) with
-            | Some enclosing
-              when Option.is_some level.items
-                   && phys_equal (final enclosing) (final level.described)
-                   && not ([%equal: string list] level.path (List.take path n))
-              -> Some (level.path @ List.drop path n @ [ member ])
-            | Some _ | None -> None)))
-  |> List.stable_dedup ~compare:(List.compare String.compare)
+(* The view [view] of a module enclosing [path], followed down to [path]: it and
+   the views within it that name the modules on the way, as a path through it
+   does, outermost first. [None] if it doesn't name them all, or a seal hides
+   one of them from [t]. *)
+let view_chain t (view : module_) ~path =
+  let target = final view in
+  if not (List.is_prefix path ~prefix:target.path ~equal:String.equal)
+  then None
+  else (
+    let visible ~through (module_ : module_) =
+      match module_.enclosing with
+      | None -> true
+      | Some enclosing ->
+        not
+          (hides
+             (seal_views
+                ~through
+                t
+                enclosing.module_
+                (List.last_exn module_.path))
+             Module)
+    in
+    let rec go (module_ : module_) ~through = function
+      | [] -> Some through
+      | name :: rest ->
+        !populate module_;
+        (match Hashtbl.find module_.modules name with
+         | None -> None
+         | Some sub ->
+           let sub_through =
+             if is_view sub then through @ [ sub ] else through
+           in
+           if is_view sub && not (visible ~through sub)
+           then None
+           else
+             go
+               (if is_view sub then sub else final sub)
+               ~through:sub_through
+               rest)
+    in
+    if visible ~through:[] view
+    then go view ~through:[ view ] (List.drop path (List.length target.path))
+    else None)
 ;;
 
-let resolved_seen t name namespace ~loc ~unbound =
-  match hiding_seal t name namespace with
-  | None -> Ok (name, crossed_seals t name)
-  | Some (sealed, erroneous) ->
-    List.find_map (exposing_paths t name) ~f:(fun path ->
-      Result.ok
-        (find_seen t namespace (Root (Path.of_list_exn path)) ~loc ~unbound))
-    |> Result.of_option
-         ~error:
-           (Typecheck_error.create
-              ~loc
-              (Hidden_by_signature
-                 { error = unbound (Decl_path.Path (Path.of_string name))
-                 ; module_ = sealed
-                 ; erroneous
-                 }))
+(* The views of the program and the prelude, but those within views, which
+   [view_chain] follows from the outermost. *)
+let all_views t =
+  let rec walk (module_ : module_) =
+    Hashtbl.data module_.modules
+    |> List.sort ~compare:(fun (a : module_) b ->
+      List.compare String.compare a.path b.path)
+    |> List.concat_map ~f:(fun (sub : module_) ->
+      if is_view sub
+      then [ sub ]
+      else (
+        match sub.alias with
+        | Some _ -> []
+        | None -> walk sub))
+  in
+  let rec roots (module_ : module_) =
+    module_
+    :: Option.value_map module_.program.outside ~default:[] ~f:(fun outside ->
+      roots (root outside).module_)
+  in
+  List.concat_map (roots (root t).module_) ~f:walk
 ;;
+
+module Seen_through = struct
+  type t =
+    { seals : Seal.t list
+    ; views : module_ list
+    }
+end
+
+(* The member of canonical [name] seen from [t] through [through], the views on
+   its path, outermost first. *)
+let seen_through t name namespace ~through : (Seen_through.t, _) Result.t =
+  let path, member = split_name name in
+  match module_at t path with
+  | None -> Error `Unbound
+  | Some module_ ->
+    let views = sealed_views ~through t module_ member in
+    (match
+       List.find views ~f:(fun (_, seals, _) ->
+         hides_seals seals (Member namespace))
+     with
+     | Some (sig_, _, dropped) ->
+       Error
+         (`Hidden
+           ( join sig_
+           , List.exists dropped ~f:(fun { Dropped.item; self = _ } ->
+               match item with
+               | None -> true
+               | Some item ->
+                 exposes
+                   { Seal.module_ = at_end module_
+                   ; items = [ item ]
+                   ; name = member
+                   }
+                   (Member namespace)) ))
+     | None ->
+       Ok
+         { Seen_through.seals =
+             List.concat_map views ~f:(fun (_, seals, _) -> seals)
+         ; views = through
+         })
+;;
+
+let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
+  let unbound_error () =
+    Typecheck_error.create
+      ~loc
+      (unbound (Decl_path.Path (Path.of_string decl.name)))
+  in
+  let hidden (sealed, erroneous) =
+    Typecheck_error.create
+      ~loc
+      (Hidden_by_signature
+         { error = unbound (Decl_path.Path (Path.of_string decl.name))
+         ; module_ = sealed
+         ; erroneous
+         })
+  in
+  let module_path, _ = split_name decl.name in
+  let chains views =
+    List.fold_result views ~init:[] ~f:(fun through (view : Decl_name.View.t) ->
+      match module_at t view.path with
+      | Some view when is_view view ->
+        (match view_chain t view ~path:module_path with
+         | Some chain -> Ok (through @ chain)
+         | None -> Error `View_hides)
+      | Some _ | None -> Error `Unbound)
+  in
+  let found (seen : Seen_through.t) = Ok (decl.name, seen.seals) in
+  match decl.views with
+  | _ :: _ ->
+    (match chains decl.views with
+     | Error `Unbound -> Error (unbound_error ())
+     | Error `View_hides ->
+       Error
+         (hidden
+            ( Option.value_map
+                (List.hd decl.views)
+                ~default:decl.name
+                ~f:(fun view -> join view.path)
+            , false ))
+     | Ok through ->
+       (match seen_through t decl.name namespace ~through with
+        | Ok seen -> found seen
+        | Error `Unbound -> Error (unbound_error ())
+        | Error (`Hidden hiding) -> Error (hidden hiding)))
+  | [] ->
+    (match seen_through t decl.name namespace ~through:[] with
+     | Ok seen -> found seen
+     | Error `Unbound -> Error (unbound_error ())
+     | Error (`Hidden hiding) ->
+       (* Named canonically, as code checked inside a module a signature hides
+          names its members: seen through the view exposing it, if one does. *)
+       (match
+          List.filter_map (all_views t) ~f:(fun view ->
+            let%bind.Option through = view_chain t view ~path:module_path in
+            Result.ok (seen_through t decl.name namespace ~through))
+        with
+        | [] -> Error (hidden hiding)
+        | [ seen ] -> found seen
+        | seen :: _ :: _ as several ->
+          let seal_paths (seen : Seen_through.t) =
+            List.map seen.seals ~f:(fun seal -> seal.module_.module_.path)
+          in
+          if List.for_all several ~f:(fun other ->
+               [%equal: string list list] (seal_paths seen) (seal_paths other))
+          then found seen
+          else
+            Error
+              (Typecheck_error.create
+                 ~loc
+                 (Ambiguous_view
+                    { name = decl.name
+                    ; views =
+                        List.map several ~f:(fun (seen : Seen_through.t) ->
+                          join (List.hd_exn seen.views).path)
+                    }))))
+;;
+
+let sees_all t = { t with sees_all = true }
 
 (* Prims are outside the root module, so found only where the program has
    nothing of their name: no value, or no module for a path. The prelude also
@@ -2991,7 +3143,7 @@ let find_value t path ~loc : (Value.t, _) Result.t =
          (Value.Toplevel
             { name
             ; seals = path_seals t name ~crossed
-            ; named_by = named_by path ~crossed
+            ; views = crossed_views t ~crossed
             })
      | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
      | Unbound, blocked ->
@@ -3171,22 +3323,40 @@ let path_from_splice splice toplevels namespace ~modules ~locals path =
   let resolve =
     resolve_in_expansion splice toplevels namespace ~modules ~locals
   in
-  let%bind.Option name =
+  let%bind.Option name, through_view =
     match (path : Decl_path.t) with
-    | Resolved name -> Some name
-    | Path _ | Root _ -> resolve path
+    | Resolved decl -> Some (decl.name, Decl_name.through_view decl)
+    | Path _ | Root _ -> Option.map (resolve path) ~f:(fun name -> name, None)
   in
   let resolves path =
     Option.some_if (Option.equal String.equal (resolve path) (Some name)) path
   in
-  let names = String.split name ~on:'.' in
-  List.init (List.length names) ~f:(fun i ->
-    Decl_path.Path
-      (Path.of_list_exn (List.drop names (List.length names - i - 1))))
+  (* Through a view, the path names the view, which sees it through it. *)
+  let names, shortest =
+    match through_view with
+    | Some names ->
+      let view_depth =
+        match path with
+        | Resolved { views = view :: _; _ } ->
+          List.length names - List.length view.path + 1
+        | Resolved { views = []; _ } | Path _ | Root _ -> 1
+      in
+      names, view_depth
+    | None -> String.split name ~on:'.', 1
+  in
+  List.init
+    (List.length names - shortest + 1)
+    ~f:(fun i ->
+      Decl_path.Path
+        (Path.of_list_exn (List.drop names (List.length names - shortest - i))))
   |> List.find_map ~f:resolves
   |> function
   | Some path -> Some path
-  | None -> resolves (Root (Path.of_string (Prelude_path.root_path name)))
+  | None ->
+    resolves
+      (Root
+         (Path.of_string
+            (Prelude_path.root_path (String.concat ~sep:"." names))))
 ;;
 
 let without t namespace name =
@@ -3295,7 +3465,7 @@ let printable_items t ~name items =
         | [] -> false)
     in
     match path.txt with
-    | Resolved canonical ->
+    | Resolved { name = canonical; views = _ } ->
       let shown =
         match Prelude_path.relative canonical with
         | Some _ ->
@@ -3391,7 +3561,7 @@ let member_path (path : Decl_path.t) name : Decl_path.t =
   match path with
   | Path names | Root names ->
     with_names path ((names :> string list) @ [ name ])
-  | Resolved prefix -> Resolved (prefix ^ "." ^ name)
+  | Resolved prefix -> Resolved { prefix with name = prefix.name ^ "." ^ name }
 ;;
 
 let alias_source t name =
@@ -3414,7 +3584,7 @@ let strengthened (decl : Type_decl.t) ~name : Type_decl.t =
         (Located.create
            ~loc:decl.name.loc
            (Type_expr.Con
-              (Located.create ~loc:decl.name.loc (Decl_path.Resolved name), args)))
+              (Located.create ~loc:decl.name.loc (Decl_path.resolved name), args)))
   }
 ;;
 

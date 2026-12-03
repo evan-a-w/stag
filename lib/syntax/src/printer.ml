@@ -24,7 +24,13 @@ end
 let decl_path_txt ~root_modules : Decl_path.t -> string = function
   | Path p -> Path.to_string p
   | Root p -> "." ^ Path.to_string p
-  | Resolved name -> Decl_path.resolved_source ~root_modules name
+  | Resolved name ->
+    Decl_path.resolved_source
+      ~root_modules
+      (Option.value_map
+         (Decl_name.through_view name)
+         ~default:name.name
+         ~f:(String.concat ~sep:"."))
 ;;
 
 let decl_path (roots : Env.t) (p : Decl_path.t Located.t) =
@@ -469,7 +475,8 @@ and variant roots r =
       match t.txt with
       | Con ({ txt = Root p; _ }, []) when Path.equal p (Path.name "unit") ->
         text ("`" ^ tag.txt)
-      | Con ({ txt = Resolved "unit"; _ }, []) -> text ("`" ^ tag.txt)
+      | Con ({ txt = Resolved { name = "unit"; views = [] }; _ }, []) ->
+        text ("`" ^ tag.txt)
       | _ ->
         definition ~sep:" of" (text ("`" ^ tag.txt)) (type_expr roots ~prec:0 t))
   in

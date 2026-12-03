@@ -341,7 +341,7 @@ let y = x
     ; ty = Type.error
     ; loc = Loc.none
     ; made = Typed.Expr.Made.none
-    ; named_by = None
+    ; views = []
     }
   in
   print_s

@@ -47,8 +47,8 @@ let is_syntax ty =
   | _ -> false
 ;;
 
-let expr_node ~loc ?(made = Typed.Expr.Made.none) ?named_by desc ty =
-  { Typed.Expr.desc; ty; loc; made; named_by }
+let expr_node ~loc ?(made = Typed.Expr.Made.none) ?(views = []) desc ty =
+  { Typed.Expr.desc; ty; loc; made; views }
 ;;
 
 let expr_fail (scope : Scope.t) ~loc ?(children = []) error =
@@ -108,17 +108,16 @@ let check_self_uses (scope : Scope.t) ~since ~body ~(ident : Typed.Ident.t) =
 ;;
 
 let rec var_type t scope ~at ~path ~loc =
-  let%map.Result ty, var_ref, (_ : Syntax.Path.t option) =
+  let%map.Result ty, var_ref, (_ : Syntax.Decl_name.View.t list) =
     named_var_type t scope ~at ~path ~loc
   in
   ty, var_ref
 
-(* As [var_type], with the root path naming the toplevel [path] names through
-   the aliases it crosses, if it does. *)
+(* As [var_type], with the views [path] crosses to the toplevel it names. *)
 and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
   let unnamed result =
     let%map.Result ty, var_ref = result in
-    ty, var_ref, None
+    ty, var_ref, []
   in
   let resolve ~name entry =
     unnamed
@@ -146,7 +145,7 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
      | None -> error ~loc (Forgotten name))
   | Some (_, Unbound) | None ->
     (match%bind.Result Module_scope.find_value scope.module_ path ~loc with
-     | Toplevel { name; seals; named_by } ->
+     | Toplevel { name; seals; views } ->
        let%map.Result ty, var_ref =
          seen_toplevel_type
            t
@@ -156,14 +155,14 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
            ~seals
            ~loc
        in
-       ty, var_ref, named_by
+       ty, var_ref, views
      | Prim prim ->
-       Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim, None)
+       Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim, [])
      | Intrinsic intrinsic ->
        Ok
          ( Prim_types.intrinsic_type t scope intrinsic ~loc
          , Typed.Var_ref.Intrinsic intrinsic
-         , None )
+         , [] )
      | Unbound ->
        (match scope.quote with
         | Some _ -> resolve ~name:(Syntax.Decl_path.to_string path) None
@@ -238,10 +237,12 @@ and toplevel_type t scope ~at (toplevel : Toplevel_binding.t) ~loc =
     ~loc
     (Resolution.of_entry scope ~name (Some entry))
 
-(* A [Stag.Value_ref.t]'s canonical name, resolved where the code it was erased
-   from was checked, so not looked up in [scope], but seen from it through the
-   seals between them, as a path written there would be. *)
-and resolved_value_type t (scope : Scope.t) ~at name ~loc =
+(* A [Stag.Value_ref.t]'s declaration, resolved where the code it was erased
+   from was checked, so not looked up in [scope], but seen from it through its
+   views and the seals between them, as a path written there would be. *)
+and resolved_value_type t (scope : Scope.t) ~at (decl : Syntax.Decl_name.t) ~loc
+  =
+  let name = decl.name in
   match
     Prim.of_canonical_name name, Program_env.find_toplevel scope.program name
   with
@@ -250,7 +251,7 @@ and resolved_value_type t (scope : Scope.t) ~at name ~loc =
     let%bind.Result found, seals =
       Module_scope.resolved_seen
         scope.module_
-        name
+        decl
         Value
         ~loc
         ~unbound:(fun path -> Not_in_scope path)
@@ -595,7 +596,7 @@ and check_external
     ; ty
     ; loc
     ; made = Typed.Expr.Made.none
-    ; named_by = None
+    ; views = []
     }
   in
   match
@@ -627,7 +628,7 @@ and check_external
        ; ty
        ; loc
        ; made = Typed.Expr.Made.none
-       ; named_by = None
+       ; views = []
        })
 
 (* Abandons the toplevels of [scc] with the splice whose code reached them, to
@@ -697,7 +698,7 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
         ; ty
         ; loc
         ; made = Typed.Expr.Made.none
-        ; named_by = None
+        ; views = []
         })
   , partials )
 
@@ -779,16 +780,16 @@ and expr_type
          ~var:(Scope.mode_var scope)
          ~loc
          (fun at ->
-            let%map.Result ty, var_ref, named_by =
+            let%map.Result ty, var_ref, views =
               match path with
               | Path _ | Root _ -> named_var_type t scope ~at ~path ~loc
-              | Resolved name ->
+              | Resolved decl ->
                 let%map.Result ty, var_ref =
-                  resolved_value_type t scope ~at name ~loc
+                  resolved_value_type t scope ~at decl ~loc
                 in
-                ty, var_ref, None
+                ty, var_ref, decl.views
             in
-            node ?named_by (Var var_ref) ty)
+            node ~views (Var var_ref) ty)
      with
      | Error error -> fail error
      | Ok var ->
@@ -1980,16 +1981,17 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   Mode_rules.runs modes at Nonportable ~loc ~why:"it assigns a variable";
   let target, (_ : Mode.Var.t) =
     Mode_rules.evaluate modes at ~loc ~why:"it is assigned to" (fun at ->
-      let unnamed result =
+      let with_views views result =
         let%map.Result ty, var_ref = result in
-        ty, var_ref, None
+        ty, var_ref, views
       in
       match var with
       | Path (path, _) ->
         (match path with
          | Path _ | Root _ -> named_var_type t scope ~at ~path ~loc
-         | Resolved name -> unnamed (resolved_value_type t scope ~at name ~loc))
-      | Ref var_ref -> unnamed (var_ref_type t scope ~at var_ref ~loc))
+         | Resolved decl ->
+           with_views decl.views (resolved_value_type t scope ~at decl ~loc))
+      | Ref var_ref -> with_views [] (var_ref_type t scope ~at var_ref ~loc))
   in
   let name =
     match var with
@@ -2003,12 +2005,12 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   let assignable : Typed.Var_ref.t -> _ = function
     | (Bound binder | Persistent binder) as var_ref ->
       let (Local ident | Toplevel ident) = binder in
-      let path =
+      let sealed_immutable =
         match var with
-        | Path (path, _) -> Some path
-        | Ref _ -> None
+        | Path (path, _) -> sealed_immutable scope binder ~path ~loc
+        | Ref _ -> false
       in
-      if sealed_immutable scope binder ?path ~loc
+      if sealed_immutable
       then error ~loc (Signature_immutable name)
       else if Program_env.is_mutable scope.program ident
       then Ok var_ref
@@ -2030,11 +2032,11 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
     | Prim _ | Intrinsic _ -> error ~loc (Assign_to_immutable name)
   in
   match
-    Result.bind target ~f:(fun (ty, var_ref, named_by) ->
-      Result.map (assignable var_ref) ~f:(fun var_ref -> ty, var_ref, named_by))
+    Result.bind target ~f:(fun (ty, var_ref, views) ->
+      Result.map (assignable var_ref) ~f:(fun var_ref -> ty, var_ref, views))
   with
   | Error error -> fail ~children:[ discarded value ] error
-  | Ok (ty, var_ref, named_by) ->
+  | Ok (ty, var_ref, views) ->
     let assigned, (held, crossed) =
       match var_ref with
       | Bound (Local ident) | Persistent (Local ident) ->
@@ -2071,7 +2073,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
         ~loc
         (fun at -> check_expr t scope ~at ~expr:value ~ty)
     in
-    node ?named_by (Assign (var_ref, value)) Type.unit
+    node ~views (Assign (var_ref, value)) Type.unit
 
 and quote_type
   ?expected
@@ -2430,7 +2432,7 @@ and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
              ( { Typed.Constructor_ref.type_name
                ; name = constructor.name
                ; index = constructor.index
-               ; named_by = None
+               ; views = []
                }
              , List.length constructor.args )))
     | Error (_ : Typecheck_error.t) -> None
@@ -2556,7 +2558,7 @@ and match_type
             ; ty = Type.error
             ; loc = body.loc
             ; made = Typed.Expr.Made.none
-            ; named_by = None
+            ; views = []
             })
     in
     (pattern, body), unified
@@ -2647,7 +2649,7 @@ and annotate
       desc = Annotated (var, annot)
     ; loc
     ; made = Typed.Expr.Made.none
-    ; named_by = None
+    ; views = []
     }
   | Some ty ->
     (match Scope.elaborate_resolved scope ty with
@@ -2657,7 +2659,7 @@ and annotate
          ; ty = (if Type.is_error var.ty then var.ty else annot_ty)
          ; loc
          ; made = Typed.Expr.Made.none
-         ; named_by = None
+         ; views = []
          }
        in
        if Scope.subtypes t scope ~lower:var.ty ~upper:annot_ty ~loc
@@ -2667,7 +2669,7 @@ and annotate
          ; ty = Type.error
          ; loc
          ; made = Typed.Expr.Made.none
-         ; named_by = None
+         ; views = []
          }
      | Error error ->
        Scope.report scope error;
@@ -2837,7 +2839,7 @@ and expand
     ; ty = in_.ty
     ; loc
     ; made = Typed.Expr.Made.none
-    ; named_by = None
+    ; views = []
     })
 
 and labelled_types t scope ~parts fields ~expected ~hint =
@@ -2874,7 +2876,7 @@ and check_expr ?expected ?hint ?applied ?alias t scope ~at ~expr ~ty =
     ; ty = Type.error
     ; loc = expr.loc
     ; made = Typed.Expr.Made.none
-    ; named_by = None
+    ; views = []
     }
 
 (* Returns the binder each entry that may be captured is captured by: entries
@@ -2980,7 +2982,7 @@ and substitute_entry
         t
         ~name
         ~assigned
-        ~mutable_:(binder_is_mutable scope entry.binder)
+        ~mutable_:(binder_is_mutable ~views:[] scope entry.binder)
         ~loc
     in
     let%map.Result () =
@@ -3047,7 +3049,7 @@ and substitute_tail
           Some
             ( name
             , Scope.fresh_presence t scope
-            , may_be_assigned t scope entry.binder
+            , may_be_assigned ~views:[] t scope entry.binder
             , Uses.instantiate_entry t scope entry ~loc
             , Some entry.binder )
         | Local _ | Unusable _ ->
@@ -3131,7 +3133,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
             ; ty
             ; loc = name_loc
             ; made = Typed.Expr.Made.none
-            ; named_by = None
+            ; views = []
             }
           | Some expr ->
             let expr, binding =
@@ -3162,7 +3164,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
           t
           scope
           ~at:(Mode_rules.Splice.captured at)
-          name
+          (Syntax.Decl_name.canonical name)
           ~loc
       in
       ( name
@@ -3170,7 +3172,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
         ; ty
         ; loc
         ; made = Typed.Expr.Made.none
-        ; named_by = None
+        ; views = []
         } )
       :: acc)
   in
@@ -3178,7 +3180,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
   let assigned (expr : Typed.Expr.t) : Type.presence =
     match expr.desc with
     | Var (Bound binder | Persistent binder) ->
-      may_be_assigned t scope binder ?named_by:expr.named_by
+      may_be_assigned t scope binder ~views:expr.views
     | _ -> Absent
   in
   let row =
@@ -3196,34 +3198,38 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
   in
   List.rev provided, !bindings
 
-and binder_is_mutable ?named_by (scope : Scope.t) (binder : Typed.Binder.t) =
+(* Of a variable the caller names, through [views]. *)
+and binder_is_mutable ~views (scope : Scope.t) (binder : Typed.Binder.t) =
   let (Local ident | Toplevel ident) = binder in
   Program_env.is_mutable scope.program ident
   && not
        (sealed_immutable
           scope
           binder
-          ?path:
-            (Option.map named_by ~f:(fun path -> Syntax.Decl_path.Root path))
+          ~path:(Resolved { name = ident.name; views })
           ~loc:Loc.none)
 
-(* Whether a seal [scope] sees the toplevel [binder] through, by [path] if
-   given, else by its canonical name, declares it [val], not [val mut], or hides
-   it. *)
-and sealed_immutable ?path (scope : Scope.t) (binder : Typed.Binder.t) ~loc =
+(* Whether a seal [scope] sees the toplevel [binder] through, named by [path],
+   declares it [val], not [val mut], or hides it. *)
+and sealed_immutable
+  ~(path : Syntax.Decl_path.t)
+  (scope : Scope.t)
+  (binder : Typed.Binder.t)
+  ~loc
+  =
   match binder with
   | Local _ -> false
-  | Toplevel ident ->
+  | Toplevel _ ->
     let seals =
       match path with
-      | Some ((Path _ | Root _) as path) ->
+      | (Path _ | Root _) as path ->
         (match Module_scope.find_value scope.module_ path ~loc with
          | Ok (Toplevel { seals; _ }) -> Some seals
          | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
-      | Some (Resolved _) | None ->
+      | Resolved decl ->
         Module_scope.resolved_seen
           scope.module_
-          ident.name
+          decl
           Value
           ~loc
           ~unbound:(fun path -> Not_in_scope path)
@@ -3239,8 +3245,8 @@ and sealed_immutable ?path (scope : Scope.t) (binder : Typed.Binder.t) ~loc =
 
 (* The assignedness of an entry provided by [binder]: code may assign it only if
    it is mutable. *)
-and may_be_assigned ?named_by t scope binder : Type.presence =
-  if binder_is_mutable ?named_by scope binder
+and may_be_assigned ~views t scope binder : Type.presence =
+  if binder_is_mutable ~views scope binder
   then Scope.fresh_presence t scope
   else Absent
 
@@ -3381,6 +3387,13 @@ let check_bench t program module_ ~name ~param ~body ~loc ~generated =
    is. *)
 let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
   let unfinished = Stack.length program.unfinished in
+  (* Erased typed code is encapsulated as the typed code is: it sees what it
+     names past the seals around the run site. *)
+  let module_ =
+    match (code : Run_code.t) with
+    | Typed _ -> module_
+    | Syntax _ -> Module_scope.sees_all module_
+  in
   let checked, errors =
     Program_env.isolated program ~f:(fun () ->
       let scope =
@@ -4823,7 +4836,7 @@ let rec match_items
       in
       let expected =
         match expected with
-        | Resolved name -> name
+        | Resolved { name; views = _ } -> name
         | Path _ | Root _ -> Syntax.Decl_path.to_string expected
       in
       (match Seen.module_ view alias_name.txt with
@@ -5050,8 +5063,8 @@ let rec sealed_signature
                    target
                    ~items
              })
-      | Module_alias (name, { txt = Resolved target; _ }) ->
-        Some (Module_alias { name = name.txt; target })
+      | Module_alias (name, { txt = Resolved { name = target; views = _ }; _ })
+        -> Some (Module_alias { name = name.txt; target })
       | Module_type (name, { txt = Sig items; _ }) ->
         Some (module_type_item sealed ~loc:name.loc ~name:name.txt items)
       | Module _ | Module_alias _ | Module_type _ | Include _ -> None)
@@ -5123,7 +5136,7 @@ let match_seal t program module_ ~name =
     | Ok (Some target), Some (from, path) ->
       Option.iter
         (match path with
-         | Resolved name -> Module_scope.root_path from name
+         | Resolved { name; views = _ } -> Module_scope.root_path from name
          | Path _ | Root _ -> Some path)
         ~f:(fun path ->
           match_items t program ~viewpoint:from ~path target ~items)

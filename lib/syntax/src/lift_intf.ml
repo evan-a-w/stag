@@ -21,7 +21,7 @@ module type Builder = sig
   val record : (string * t) list -> t
 
   (** A [Stag.Path.Ref]'s ref, of the declaration of canonical name [name]. *)
-  val ref_ : Decl_ref.Kind.t -> string -> t
+  val ref_ : Decl_ref.Kind.t -> Decl_name.t -> t
 
   (** The concatenation of two lists, for an antiquoted item. *)
   val append : t -> t -> t

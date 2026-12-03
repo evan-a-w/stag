@@ -980,7 +980,7 @@ let%expect_test "an update of fields by ref round trips" =
     expr
       (Record_update
          ( expr (Var (Path (Syntax.Path.name "v"), Syntax.Annot.none))
-         , [ at (Syntax.Decl_path.Resolved "A.N.x"), expr (Lit (Int 1))
+         , [ at (Syntax.Decl_path.resolved "A.N.x"), expr (Lit (Int 1))
            ; at (Syntax.Decl_path.Path (Syntax.Path.name "y")), expr (Lit Unit)
            ] ))
   in

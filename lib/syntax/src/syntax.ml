@@ -49,18 +49,23 @@ end
     local shadows), or a canonical name, which reflection and [Stag.Code.erase]
     give (see [Stag.Type_ref] in the prelude) and the parser never makes, naming
     the same declaration wherever it is. *)
+module Decl_name = Decl_name
+
 module Decl_path = struct
   type t =
     | Path of Path.t
     | Root of Path.t
-    | Resolved of string
+    | Resolved of Decl_name.t
   [@@deriving compare, equal]
 
-  (** As parsed, and a [Resolved] as [<name>]. *)
+  let resolved name = Resolved (Decl_name.canonical name)
+
+  (** As parsed, and a [Resolved] as [<name>], or [<name via V>] seen through
+      the view [V]. *)
   let to_string = function
     | Path path -> Path.to_string path
     | Root path -> "." ^ Path.to_string path
-    | Resolved name -> sprintf "<%s>" (Prelude_path.to_string_hum name)
+    | Resolved name -> sprintf "<%s>" (Decl_name.to_string_hum name)
   ;;
 
   let sexp_of_t t = Sexp.Atom (to_string t)

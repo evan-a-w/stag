@@ -31,7 +31,7 @@ let%expect_test "shared trees have a finite printing budget" =
     { Typed.Constructor_ref.type_name = "tree"
     ; name = "Node"
     ; index = 1
-    ; named_by = None
+    ; views = []
     }
   in
   let value =

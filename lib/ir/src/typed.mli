@@ -60,9 +60,8 @@ module Constructor_ref : sig
     { type_name : string
     ; name : string
     ; index : int
-    ; named_by : Syntax.Path.t option
-    (** Of a constructor named through aliases: the root path it was named by,
-        which sees it through their seals, as [Expr.t]'s [named_by]. *)
+    ; views : Syntax.Decl_name.View.t list
+    (** The views it was named through, as [Expr.t]'s [views]. *)
     }
   [@@deriving sexp_of]
 
@@ -424,10 +423,11 @@ module Expr : sig
     ; ty : Type.ty
     ; loc : Loc.t (** Of the syntax it was inferred from. *)
     ; made : Made.t
-    ; named_by : Syntax.Path.t option
-    (** Of a [Var] or [Assign] of a toplevel named through aliases: the root
-        path it was named by (eg. [A.N.x] for [M.x] of [module N = M]), which
-        sees it through their seals, so that [Stag.Code.erase] names it so. *)
+    ; views : Syntax.Decl_name.View.t list
+    (** Of a [Var] or [Assign] of a toplevel: the views it was named through,
+        outermost first (eg. [N] for [N.x] of [module N : S = M]), so that
+        [Stag.Code.erase] names it through them. A code value named through
+        views is seen through them: see [add_views]. *)
     }
   [@@deriving sexp_of]
 
@@ -461,6 +461,12 @@ module Expr : sig
   (** Whether [t] has an [Error] node or pattern: what failed to check. *)
   val has_error : t -> bool
 
+  (** [t] with each toplevel and constructor it names that is within the target
+      of one of [views] seen through it too, outside the views it is already
+      seen through: the code a toplevel of code type named through [views]
+      gives. *)
+  val add_views : t -> Syntax.Decl_name.View.t list -> t
+
   module Ref : sig
     type t =
       | Binder of Binder.t
@@ -474,6 +480,10 @@ module Expr : sig
   (** Whether [t] refers to a binder satisfying [f], by a [Bound] or
       [Persistent] variable, an [Assign] or an [Implicit] substitution. *)
   val refers_to : t -> f:(Binder.t -> bool) @ local -> bool
+
+  (** Code projected through [views] (a toplevel of code type named through
+      them): the refs within it are seen through them too, outside its own. *)
+  val seen_through : t -> Syntax.Decl_name.View.t list -> t
 end
 
 module Toplevel : sig

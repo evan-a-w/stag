@@ -1125,7 +1125,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       Runtime_state.alloc_handle
         state
         Runtime_objects.Decl_ref_val.handle_kind
-        { Decl_ref.kind = Type; name = "M.t" }
+        { Decl_ref.kind = Type; name = Syntax.Decl_name.canonical "M.t" }
     in
     let h_intr =
       Runtime_state.alloc_handle
@@ -1207,7 +1207,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       ; ty = Type.int
       ; loc = Loc.none
       ; made = Typed.Expr.Made.none
-      ; named_by = None
+      ; views = []
       }
     in
     let h_code_niche =
@@ -1359,7 +1359,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
       ; ty = Type.unit
       ; loc = Loc.none
       ; made = Typed.Expr.Made.none
-      ; named_by = None
+      ; views = []
       }
     in
     let mk_str_snap s =
@@ -2528,7 +2528,7 @@ type node = { tag : int; next : option[ptr[node]] }
       ; ty = Type.int
       ; loc = Loc.none
       ; made = Typed.Expr.Made.none
-      ; named_by = None
+      ; views = []
       }
     in
     let v_code_empty =
@@ -2641,11 +2641,16 @@ type node = { tag : int; next : option[ptr[node]] }
             Runtime_state.alloc_handle
               state
               Runtime_objects.Decl_ref_val.handle_kind
-              { Decl_ref.kind = Type; name = "Foo.bar" }
+              { Decl_ref.kind = Type
+              ; name = Syntax.Decl_name.canonical "Foo.bar"
+              }
           in
           Memory.store_addr dst_p h)
     in
-    let tv_ref = Treewalk.Value.Ref { kind = Type; name = "Foo.bar" } in
+    let tv_ref =
+      Treewalk.Value.Ref
+        { kind = Type; name = Syntax.Decl_name.canonical "Foo.bar" }
+    in
     let ref_parity =
       Sexp.equal (Value.sexp_of_t v_ref) (Treewalk.Value.sexp_of_t tv_ref)
       && String.equal
@@ -3317,7 +3322,7 @@ let%expect_test "Syntax_lift & Value.to_syntax: Type_expr, Type_decl.Kind, \
       Located.create
         ~loc:Loc.none
         (Syntax.Type_expr.Con
-           (Located.create ~loc:Loc.none (Syntax.Decl_path.Resolved "M.t"), []))
+           (Located.create ~loc:Loc.none (Syntax.Decl_path.resolved "M.t"), []))
     in
     let resolved_te_sexp =
       check_syntax_parity
@@ -3617,13 +3622,13 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
       Located.create
         ~loc:Loc.none
         (Syntax.Type_expr.Con
-           (Located.create ~loc:Loc.none (Syntax.Decl_path.Resolved "int"), []))
+           (Located.create ~loc:Loc.none (Syntax.Decl_path.resolved "int"), []))
     in
     let te_str =
       Located.create
         ~loc:Loc.none
         (Syntax.Type_expr.Con
-           ( Located.create ~loc:Loc.none (Syntax.Decl_path.Resolved "string")
+           ( Located.create ~loc:Loc.none (Syntax.Decl_path.resolved "string")
            , [] ))
     in
     let param_a =
@@ -3634,12 +3639,20 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
       ; ( "variant"
         , Some
             { Reflected_decl.params = [ param_a ]
-            ; kind = Variant [ "M.A", []; "M.B", [ te_int; te_str ] ]
+            ; kind =
+                Variant
+                  [ Syntax.Decl_name.canonical "M.A", []
+                  ; Syntax.Decl_name.canonical "M.B", [ te_int; te_str ]
+                  ]
             } )
       ; ( "record"
         , Some
             { Reflected_decl.params = []
-            ; kind = Record [ "M.x", te_int; "M.y", te_str ]
+            ; kind =
+                Record
+                  [ Syntax.Decl_name.canonical "M.x", te_int
+                  ; Syntax.Decl_name.canonical "M.y", te_str
+                  ]
             } )
       ; "alias", Some { Reflected_decl.params = []; kind = Alias te_int }
       ]

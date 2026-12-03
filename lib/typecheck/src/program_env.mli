@@ -142,7 +142,8 @@ exception Uses_unfinished
 val at_compile_time
   :  t
   -> viewpoint:Module_scope.t
-  -> (reflect:(string -> (Reflected_decl.Reflection.t, Error.t) Result.t)
+  -> (reflect:
+        (Syntax.Decl_name.t -> (Reflected_decl.Reflection.t, Error.t) Result.t)
       -> ('a, Error.t) Result.t)
   -> loc:Loc.t
   -> error:(Error.t -> Typecheck_error.t)

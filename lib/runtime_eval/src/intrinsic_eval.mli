@@ -15,7 +15,8 @@ val eval
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
   -> is_compile_time:bool
-  -> reflect:(string -> Reflected_decl.Reflection.t Or_error.t) option
+  -> reflect:
+       (Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t) option
   -> run_code:
        (Runtime_objects.Code.t
         -> result_ty:Type.ty

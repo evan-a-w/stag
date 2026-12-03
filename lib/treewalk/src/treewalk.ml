@@ -77,7 +77,7 @@ end
 module Phase = struct
   type t =
     | Run_time
-    | Compile_time of { reflect : string -> Value.t Or_error.t }
+    | Compile_time of { reflect : Syntax.Decl_name.t -> Value.t Or_error.t }
     | Expect_test of { on_expect : string Located.t -> unit }
 
   let is_compile_time = function
@@ -380,7 +380,7 @@ let splice_code
       ; ty = in_.ty
       ; loc = in_.loc
       ; made = Typed.Expr.Made.none
-      ; named_by = None
+      ; views = []
       })
 ;;
 
@@ -777,7 +777,17 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
        Eval_result.error_s [%message "[%expect] outside a running expect test"])
   | Var (Bound (Local ident | Toplevel ident))
   | Var (Persistent (Local ident | Toplevel ident)) ->
-    lookup t env ident ~loc:expr.loc
+    let value = lookup t env ident ~loc:expr.loc in
+    (* Code named through views is seen through them: see [Erase]. *)
+    (match expr.views with
+     | [] -> value
+     | _ :: _ ->
+       (match value with
+        | Ok { global = Code code } ->
+          Eval_result.return
+            (Value.Code
+               { code with expr = Typed.Expr.seen_through code.expr expr.views })
+        | value -> value))
   | Var (Free name) ->
     Eval_result.error_s [%message "Free variable of code evaluated" name]
   | Var (Prim prim) -> Eval_result.return (Value.Prim { prim; applied = [] })
@@ -1116,7 +1126,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
             ; name = Prelude_path.canonical "None"
             ; index = 0
-            ; named_by = None
+            ; views = []
             }
           , [] )
       in
@@ -1125,7 +1135,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
             ; name = Prelude_path.canonical "Some"
             ; index = 1
-            ; named_by = None
+            ; views = []
             }
           , [ v ] )
       in

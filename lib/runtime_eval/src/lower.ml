@@ -2998,7 +2998,12 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   =
   match expr.desc with
   | Lit lit -> Ok (Compiled.Expr.Lit lit)
-  | Var var_ref -> lower_var t ctx env expr ~tail var_ref
+  | Var var_ref ->
+    let%map code = lower_var t ctx env expr ~tail var_ref in
+    (match expr.views, Type.canonical_ty expr.ty with
+     | _ :: _, TCode _ ->
+       Compiled.Expr.Code_seen_through { code; views = expr.views }
+     | _ -> code)
   | App _ -> lower_app t ctx env expr ~tail
   | Annotated (inner, _) -> lower_expr t ctx env inner ~tail
   | Toplevel_splice { code = _; expansion } ->

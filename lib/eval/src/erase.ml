@@ -136,27 +136,33 @@ module Names = struct
   ;;
 end
 
-let ty_annot ty : Syntax.Annot.t = { ty; mode = None }
-let resolved name : Syntax.Decl_path.t = Resolved name
-
-(* A member named through aliases by the root path [named_by], which sees it
-   through their seals wherever it is, unlike its canonical name. *)
-let named name ~(named_by : Syntax.Path.t option) : Syntax.Decl_path.t =
-  match named_by with
-  | Some path -> Root path
-  | None -> Resolved name
+let resolved ?own name ~views : Syntax.Decl_path.t =
+  Resolved (Seen_through.name ?own name views)
 ;;
 
-let constructor_path (c : Typed.Constructor_ref.t) =
-  named c.name ~named_by:c.named_by
+let type_expr ~views ty = Seen_through.type_expr views ty
+
+let annot ~views (annot : Syntax.Annot.t) : Syntax.Annot.t =
+  { annot with ty = Option.map annot.ty ~f:(type_expr ~views) }
 ;;
 
+let ty_annot ~views ty : Syntax.Annot.t =
+  { ty = Option.map ty ~f:(type_expr ~views); mode = None }
+;;
+
+let constructor_path (c : Typed.Constructor_ref.t) ~views =
+  resolved c.name ~own:c.views ~views
+;;
+
+(* [views] holds the views of the nodes enclosing the one erased, which the refs
+   within it are seen through, outermost first: those a code value was projected
+   through, and those a variable was named through. *)
 let expr_or_error (expr : Typed.Expr.t) =
   let open Or_error.Let_syntax in
   let located loc txt = Located.create ~loc txt in
-  let rec pattern names (p : Typed.Pattern.t) : Syntax.Pattern.t =
-    let go = pattern names in
-    let decl_path name = located p.loc (resolved name) in
+  let rec pattern names ~views (p : Typed.Pattern.t) : Syntax.Pattern.t =
+    let go = pattern names ~views in
+    let decl_path name = located p.loc (resolved name ~views) in
     located
       p.loc
       (match p.desc with
@@ -169,7 +175,7 @@ let expr_or_error (expr : Typed.Expr.t) =
        | Array { items; open_ } -> Array { items = List.map items ~f:go; open_ }
        | Deref p -> Deref (go p)
        | Construct (c, ps) ->
-         Construct (located p.loc (constructor_path c), List.map ps ~f:go)
+         Construct (located p.loc (constructor_path c ~views), List.map ps ~f:go)
        | Record fields ->
          Record
            (List.map fields ~f:(fun (f, p) ->
@@ -187,12 +193,14 @@ let expr_or_error (expr : Typed.Expr.t) =
                 | Bind ident -> Bind (located p.loc (Names.binder names ident)))
            })
   in
-  let var_path (names : Names.t) ~named_by : Typed.Var_ref.t -> _ = function
+  let var_path (names : Names.t) ~views : Typed.Var_ref.t -> _ =
+    let resolved name = resolved name ~views in
+    function
     | Bound (Local ident) | Persistent (Local ident) ->
       let%map name = Names.local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
-      Ok (named ident.name ~named_by)
+      Ok (resolved ident.name)
     | Free name -> Ok (Path (Syntax.Path.of_string name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
     | Intrinsic Ptr_make -> Ok (resolved (Prelude_path.canonical "Ptr.make"))
@@ -247,7 +255,18 @@ let expr_or_error (expr : Typed.Expr.t) =
           "intrinsics are named only in the prelude, which quotes none"
             (intrinsic : Intrinsic.t)]
   in
-  let rec go (names : Names.t) (e : Typed.Expr.t) : Syntax.Expr.t Or_error.t =
+  let rec go (names : Names.t) ~views (e : Typed.Expr.t)
+    : Syntax.Expr.t Or_error.t
+    =
+    let views =
+      views
+      @ List.filter e.views ~f:(fun view ->
+        not (List.mem views view ~equal:Syntax.Decl_name.View.equal))
+    in
+    let go names e = go names ~views e in
+    let ty_annot = ty_annot ~views in
+    let pattern = pattern ~views in
+    let resolved name = resolved name ~views in
     let loc = e.loc in
     let node (desc : Syntax.Expr.desc) = Ok (located loc desc) in
     let label l = located loc l in
@@ -259,18 +278,19 @@ let expr_or_error (expr : Typed.Expr.t) =
       |> Or_error.all
     in
     let field_path f = located loc (resolved (Typed.Field_ref.name f)) in
+    let annot' = annot ~views in
     let binding names annots ident : Syntax.Binding.t =
       ( label (Names.binder names ident)
       , List.Assoc.find annots ident ~equal:Typed.Ident.equal
-        |> Option.value ~default:Syntax.Annot.none )
+        |> Option.value_map ~default:Syntax.Annot.none ~f:annot' )
     in
     match e.desc with
     | Lit lit -> node (Lit lit)
     | Var var_ref ->
-      let%bind path = var_path names var_ref ~named_by:e.named_by in
+      let%bind path = var_path names var_ref ~views in
       node (Var (path, Syntax.Annot.none))
     | Assign (var_ref, value) ->
-      let%bind path = var_path names var_ref ~named_by:e.named_by in
+      let%bind path = var_path names var_ref ~views in
       let%bind value = go names value in
       node (Assign (located loc path, value))
     | Store (target, value) ->
@@ -301,6 +321,7 @@ let expr_or_error (expr : Typed.Expr.t) =
          | Nontail -> Nontail e)
     | Annotated (e, annot) ->
       let%bind e = go names e in
+      let annot = annot' annot in
       (match e.txt with
        | Var (path, existing) when Syntax.Annot.is_none existing ->
          node (Var (path, annot))
@@ -419,7 +440,7 @@ let expr_or_error (expr : Typed.Expr.t) =
                  (located loc (Syntax.Expr.Deref pointer), offset))))
     | Construct (c, es) ->
       let%bind es = all es in
-      node (Construct (located loc (constructor_path c), es))
+      node (Construct (located loc (constructor_path c ~views), es))
     | Record { fields = fs; record = _ } ->
       let%bind fs = fields fs ~key:field_path in
       node (Record fs)
@@ -473,10 +494,10 @@ let expr_or_error (expr : Typed.Expr.t) =
     | Expect expected -> node (Expect expected)
     | External { symbol; signature = _; at_compile_time = _ } ->
       Or_error.error_s [%message "An external is not code" (symbol : string)]
-    | Type ty -> node (Type ty)
+    | Type ty -> node (Type (type_expr ~views ty))
     | Error (_ : Typed.Expr.t list) -> raise Reached
   in
-  go (Names.create expr) expr
+  go (Names.create expr) ~views:[] expr
 ;;
 
 let expr expr : (_, Error.t) Result.t =

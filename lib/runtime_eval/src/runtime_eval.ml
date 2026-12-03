@@ -28,7 +28,8 @@ module Phase = struct
   type t =
     | Run_time
     | Compile_time of
-        { reflect : string -> Reflected_decl.Reflection.t Or_error.t }
+        { reflect : Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t
+        }
     | Expect_test of { on_expect : string Located.t -> unit }
 
   let is_compile_time = function
@@ -1023,6 +1024,21 @@ let rec eval_expr
       ~src_p:(Rt.Global.ptrs entry.storage)
       ~dst_s
       ~dst_p;
+    Done
+  | Code_seen_through { code; views } ->
+    ignore (eval_expr t frame code ~tail:false ~dst_s ~dst_p : Step_result.t);
+    let addr = Memory.load_addr dst_p in
+    (match
+       Runtime_state.get_handle t.state Runtime_objects.Code.handle_kind addr
+     with
+     | Some code ->
+       Memory.store_addr
+         dst_p
+         (Runtime_state.alloc_handle
+            t.state
+            Runtime_objects.Code.handle_kind
+            { code with expr = Typed.Expr.seen_through code.expr views })
+     | None -> raise_s [%message "Code_seen_through: expected code handle"]);
     Done
   | Free_var { name; loc = _ } ->
     raise

@@ -268,6 +268,11 @@ module Expr = struct
         { name : string
         ; loc : Loc.t
         }
+    | Code_seen_through of
+        { code : t
+        ; views : Syntax.Decl_name.View.t list
+        }
+    (* [code]'s value, seen through [views] ([Typed.Expr.seen_through]). *)
     | Make_closure of
         { fn : Fn_id.t
         ; placement : Placement.t

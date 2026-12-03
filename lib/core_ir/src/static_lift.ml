@@ -186,7 +186,7 @@ let decl_ref_key (ref_ : Decl_ref.t) =
     | Field -> 2
     | Value -> 3
   in
-  sprintf "%d:%s" tag ref_.name
+  sprintf "%d:%s" tag ref_.name.name
 ;;
 
 let expect_prim_ty runtime_types ty expected =
@@ -213,7 +213,10 @@ let write_scalar_discriminant ~scalars ~off (scalar : Shape.Scalar.t) value =
           (scalar : Shape.Scalar.t)]
 ;;
 
+(* Compiled code keeps no views: only the checker resolves refs, at compile
+   time, and code compiled code runs is checked past the seals around it. *)
 let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
+  let ref_ = { ref_ with name = Syntax.Decl_name.canonical ref_.name.name } in
   let key = decl_ref_key ref_ in
   match Hashtbl.find t.decl_ref_memo key with
   | Some sid -> sid
@@ -530,7 +533,9 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
     | Unit -> Bin_writer.write_u8 w 4
   in
   let emit_ref kind name =
-    let sid = emit_decl_ref t { Decl_ref.kind; name } in
+    let sid =
+      emit_decl_ref t { Decl_ref.kind; name = Syntax.Decl_name.canonical name }
+    in
     Bin_writer.write_u32 w (intern_static_ptr sid)
   in
   let emit_var_ref : Typed.Var_ref.t -> unit Or_error.t = function

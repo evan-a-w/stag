@@ -255,33 +255,37 @@ val find_seen
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
   -> (string * Seal.t list, Typecheck_error.t) Result.t
 
-(** As [find_seen], and if [path] crosses aliases, the root path naming the
-    member through them, and so through their seals, from anywhere (but for the
-    prelude's members, which no program path names): a canonical name would name
-    it past them. *)
+(** As [find_seen], with the views [path] crosses, outermost first: those of the
+    sealed aliases and aliases a signature describes it crosses as views from
+    [t] (not those [t] is inside the seal of, where they are their targets). *)
 val find_seen_named
   :  t
   -> Namespace.t
   -> Syntax.Decl_path.t
   -> loc:Loc.t
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
-  -> (string * Seal.t list * Syntax.Path.t option, Typecheck_error.t) Result.t
+  -> ( string * Seal.t list * Syntax.Decl_name.View.t list
+       , Typecheck_error.t )
+       Result.t
 
-(** As [find_seen] of a path naming the member of canonical [name] (a [Resolved]
-    path's) from [t]. If a seal hides it, as the first path, in the order of the
-    signatures, naming it through a submodule of a signature enclosing it that
-    describes a module enclosing it, which it may be a view's own member
-    through: code checked inside a module a signature hides names its members
-    canonically, which no path written outside can. (A member named through
-    aliases is named by their path instead: see [find_seen_named].) An error if
-    there is none. *)
+(** As [find_seen] of a path naming [decl] (a [Resolved] path's) through its
+    views from [t], found structurally: each view by its canonical path,
+    followed down to the declaration through the views within it, gated by the
+    seals between [t] and them. A declaration without views that a seal hides is
+    seen through the view exposing it, if one does, or the views if several do
+    through the same seals, else an [Ambiguous_view] error: code checked inside
+    a module a signature hides names its members canonically. *)
 val resolved_seen
   :  t
-  -> string
+  -> Syntax.Decl_name.t
   -> Namespace.t
   -> loc:Loc.t
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
   -> (string * Seal.t list, Typecheck_error.t) Result.t
+
+(** [t], seeing past every seal: where typed code, which sees what it names as
+    where it was checked, is checked anew. *)
+val sees_all : t -> t
 
 val sig_val : Seal.t -> Sig_val.t option
 val sig_type : Seal.t -> Syntax.Type_decl.t option
@@ -329,9 +333,7 @@ module Value : sig
         { name : string (** Canonical. *)
         ; seals : Seal.t list
         (** As [crossed_seals], with the seals of the aliases its path crosses. *)
-        ; named_by : Syntax.Path.t option
-        (** If its path crosses aliases, the root path naming it through them
-            from anywhere, as [find_seen_named]'s. *)
+        ; views : Syntax.Decl_name.View.t list (** As [find_seen_named]'s. *)
         }
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t (** Found only from within the prelude. *)

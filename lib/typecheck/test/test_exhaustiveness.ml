@@ -16,8 +16,7 @@ let variant_constructors type_name =
   |> Option.map
        ~f:
          (List.mapi ~f:(fun index (name, arity) ->
-            ( { Typed.Constructor_ref.type_name; name; index; named_by = None }
-            , arity )))
+            { Typed.Constructor_ref.type_name; name; index; views = [] }, arity))
 ;;
 
 let make ?(ty = Type.error) desc : Typed.Pattern.t =
@@ -44,7 +43,7 @@ let construct type_name name args =
   in
   make
     ~ty:(TCon (type_name, []))
-    (Construct ({ type_name; name; index; named_by = None }, args))
+    (Construct ({ type_name; name; index; views = [] }, args))
 ;;
 
 let none = construct "option" "None" []
@@ -428,17 +427,13 @@ let%expect_test "many constructors" =
     |> Option.map
          ~f:
            (List.mapi ~f:(fun index (name, arity) ->
-              ( { Typed.Constructor_ref.type_name; name; index; named_by = None }
+              ( { Typed.Constructor_ref.type_name; name; index; views = [] }
               , arity )))
   in
   let k i p =
     make
       (Construct
-         ( { type_name = "big"
-           ; name = sprintf "K%d" i
-           ; index = i
-           ; named_by = None
-           }
+         ( { type_name = "big"; name = sprintf "K%d" i; index = i; views = [] }
          , [ p ] ))
   in
   let patterns =

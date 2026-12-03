@@ -253,6 +253,12 @@ module Pretty = struct
     | Self_closure -> Atom "Self_closure"
     | Global { id; loc = _ } -> [%sexp Global (id : Compiled.Global_id.t)]
     | Free_var { name; loc = _ } -> [%sexp Free_var (name : string)]
+    | Code_seen_through { code; views } ->
+      List
+        [ Atom "Code_seen_through"
+        ; expr code
+        ; [%sexp (views : Syntax.Decl_name.View.t list)]
+        ]
     | Make_closure { fn; placement; env_layout; captures } ->
       [%sexp
         Make_closure
@@ -2896,7 +2902,7 @@ let calls_good (x : int) : int = good x
   in
   let dummy_loc = Loc.none in
   let mk desc ty : Typed.Expr.t =
-    { desc; ty; loc = dummy_loc; made = Typed.Expr.Made.none; named_by = None }
+    { desc; ty; loc = dummy_loc; made = Typed.Expr.Made.none; views = [] }
   in
   let call_expr =
     mk

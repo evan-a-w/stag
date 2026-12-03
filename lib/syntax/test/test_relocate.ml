@@ -69,7 +69,8 @@ let%expect_test "relocating" =
                 kind =
                   Alias
                     { ty with
-                      txt = Con ({ path with txt = Resolved "M.t" }, [])
+                      txt =
+                        Con ({ path with txt = Decl_path.resolved "M.t" }, [])
                     }
               }
         }

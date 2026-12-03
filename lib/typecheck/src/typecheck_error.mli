@@ -142,6 +142,12 @@ module Kind : sig
     | Module_type_cycle of string
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)
+    | Ambiguous_view of
+        { name : string
+        ; views : string list
+        }
+    (** A canonical ref a seal hides, that several views expose through
+        different seals. *)
     | Duplicate_type of string
     | Duplicate_type_parameter of
         { type_name : string

@@ -55,6 +55,8 @@ module Region_summary = struct
           if exited_fn_region
           then direct_caller_region := true
           else direct_needs_region := true
+      | Code_seen_through { code; views = _ } ->
+        go ~region_depth ~exited_fn_region code
       | Make_closure { placement; captures; _ } ->
         note_placement ~region_depth ~exited_fn_region placement;
         if region_depth = 0
@@ -1843,6 +1845,9 @@ let lower_expr
            Builder.copy_layout b layout ~src_s ~src_p ~dst_s ~dst_p;
            if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
            Ok ())
+      | Code_seen_through { code; views = _ } ->
+        (* Compiled code keeps no views: see [Static_lift.emit_decl_ref]. *)
+        lower_expr ctx code ~tail ~dst_layout ~dst_s ~dst_p
       | Free_var { name; loc } ->
         let loc_cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
         let msg_cstr =
@@ -3738,6 +3743,7 @@ let collect_reachable_new
     | Expect _
     | Error _ -> ()
     | Self_closure -> Option.iter current_fn ~f:mark_closure
+    | Code_seen_through { code; views = _ } -> go code
     | Global { id; _ } ->
       mark_global id;
       (match (Eval_lower.global eval_lower id).kind with

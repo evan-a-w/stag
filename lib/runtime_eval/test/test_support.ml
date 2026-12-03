@@ -851,7 +851,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
     }
   in
   let mk_expr desc ty : Typed.Expr.t =
-    { desc; ty; loc = test_loc; made = Typed.Expr.Made.none; named_by = None }
+    { desc; ty; loc = test_loc; made = Typed.Expr.Made.none; views = [] }
   in
   let f_body =
     mk_expr
@@ -1002,7 +1002,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
       Hashtbl.set ident_info ~key:ident ~data:info
     in
     let mk_expr desc ty : Typed.Expr.t =
-      { desc; ty; loc = test_loc; made = Typed.Expr.Made.none; named_by = None }
+      { desc; ty; loc = test_loc; made = Typed.Expr.Made.none; views = [] }
     in
     let x_cell_id = Typed.Ident.fresh stamps "x_cell" in
     let fn_id_ident = Typed.Ident.fresh stamps "my_fn" in
@@ -1275,7 +1275,7 @@ let caller (u : unit) =
     ~info:{ ty = scheme_wrap; level = 0 };
   Lower.add_ident_info lower ~ident:wrap_param ~info:{ ty = beta; level = 0 };
   let mk desc ty : Typed.Expr.t =
-    { desc; ty; loc = test_loc; made = Typed.Expr.Made.none; named_by = None }
+    { desc; ty; loc = test_loc; made = Typed.Expr.Made.none; views = [] }
   in
   Lower.add_persistent
     lower

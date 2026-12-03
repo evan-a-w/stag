@@ -123,18 +123,14 @@ module Constructor_ref = struct
     { type_name : string
     ; name : string
     ; index : int
-    ; named_by : Syntax.Path.t option [@sexp.option]
+    ; views : Syntax.Decl_name.View.t list [@sexp.list]
     }
   [@@deriving sexp_of]
 
   let exception_index = -1
 
   let exception_ name =
-    { type_name = Type.exn_name
-    ; name
-    ; index = exception_index
-    ; named_by = None
-    }
+    { type_name = Type.exn_name; name; index = exception_index; views = [] }
   ;;
 
   let is_exception t = t.index = exception_index
@@ -490,7 +486,7 @@ module Expr = struct
     ; ty : Type.ty
     ; loc : Loc.t
     ; made : Made.t
-    ; named_by : Syntax.Path.t option
+    ; views : Syntax.Decl_name.View.t list
     }
 
   let rec sexp_of_t' t = Hum.typed (Desc.sexp_of_t sexp_of_t' t.desc) t.ty
@@ -705,11 +701,70 @@ module Expr = struct
     | _ -> List.exists (sub_exprs t) ~f:has_error
   ;;
 
+  let rec add_views t (added : Syntax.Decl_name.View.t list) =
+    let constructor (c : Constructor_ref.t) =
+      { c with views = Syntax.Decl_name.add_views c.name c.views ~added }
+    in
+    let rec pattern (p : Pattern.t) : Pattern.t =
+      { p with
+        desc =
+          (match p.desc with
+           | Construct (c, ps) ->
+             Construct (constructor c, List.map ps ~f:pattern)
+           | Any -> Any
+           | Var ident -> Var ident
+           | Lit lit -> Lit lit
+           | Tuple ps -> Tuple (List.map ps ~f:pattern)
+           | Array { items; open_ } ->
+             Array { items = List.map items ~f:pattern; open_ }
+           | Deref p -> Deref (pattern p)
+           | Record fields ->
+             Record (List.map fields ~f:(fun (f, p) -> f, pattern p))
+           | Poly_variant (tag, p) -> Poly_variant (tag, Option.map p ~f:pattern)
+           | Poly_record { fields; rest } ->
+             Poly_record
+               { fields = List.map fields ~f:(fun (l, p) -> l, pattern p)
+               ; rest
+               }
+           | Or (a, b) -> Or (pattern a, pattern b)
+           | Error ps -> Error (List.map ps ~f:pattern))
+      }
+    in
+    let cases = List.map ~f:(fun (p, e) -> pattern p, e) in
+    let t =
+      match t.desc with
+      | Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
+      | Assign ((Bound (Toplevel ident) | Persistent (Toplevel ident)), _) ->
+        { t with views = Syntax.Decl_name.add_views ident.name t.views ~added }
+      | Construct (c, args) -> { t with desc = Construct (constructor c, args) }
+      | Match { scrutinee; cases = cases'; exception_cases } ->
+        { t with
+          desc =
+            Match
+              { scrutinee
+              ; cases = cases cases'
+              ; exception_cases = cases exception_cases
+              }
+        }
+      | _ -> t
+    in
+    map_children t ~f:(fun _ child -> add_views child added)
+  ;;
+
   module Ref = struct
     type t =
       | Binder of Binder.t
       | Free of string
   end
+
+  let seen_through t views =
+    { t with
+      views =
+        views
+        @ List.filter t.views ~f:(fun view ->
+          not (List.mem views view ~equal:Syntax.Decl_name.View.equal))
+    }
+  ;;
 
   let iter_own_refs t ~(f @ local) =
     let var : Var_ref.t -> unit = function

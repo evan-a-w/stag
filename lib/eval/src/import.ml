@@ -16,3 +16,4 @@ module Parser = Stag_syntax.Parser
 module Intrinsic = Stag_ir.Intrinsic
 module Lift = Stag_syntax.Lift
 module Decl_ref = Stag_syntax.Decl_ref
+module Seen_through = Stag_syntax.Seen_through

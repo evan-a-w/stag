@@ -24,7 +24,7 @@ let status ~written generated ~column ~path =
           match decl_path.txt with
           | Path _ -> decl_path.txt
           | Root _ -> Option.value (shortest ()) ~default:decl_path.txt
-          | Resolved name ->
+          | Resolved { name; views = _ } ->
             Option.value_or_thunk (shortest ()) ~default:(fun () ->
               let name =
                 if Option.is_some (Prelude_path.relative name)

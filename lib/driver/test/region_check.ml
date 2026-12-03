@@ -766,7 +766,7 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
         ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
           ; name = Prelude_path.canonical "None"
           ; index = 0
-          ; named_by = None
+          ; views = []
           }
         , [] )
     in
@@ -775,7 +775,7 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
         ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
           ; name = Prelude_path.canonical "Some"
           ; index = 1
-          ; named_by = None
+          ; views = []
           }
         , [ v ] )
     in

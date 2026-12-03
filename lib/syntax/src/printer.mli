@@ -8,11 +8,12 @@ open! Import
     [()] and [{}], and a [Fun] of no parameters as its body.
 
     A [Decl_path.Resolved], which has no syntax of its own, is printed as the
-    root path naming its declaration from anywhere ([Decl_path.resolved_source]
-    given [root_modules], the program's root module names, none by default): it
-    parses as a [Decl_path.Root] naming the same declaration. Where no syntax
-    names it, it is printed as [<prelude.P>], which does not parse. A [Field] of
-    a [Root] or [Resolved] path is printed as [e.(.M.x)]. *)
+    root path naming its declaration from anywhere, through its outermost view
+    if it has one ([Decl_path.resolved_source] given [root_modules], the
+    program's root module names, none by default): it parses as a
+    [Decl_path.Root] naming the same declaration. Where no syntax names it, it
+    is printed as [<prelude.P>], which does not parse. A [Field] of a [Root] or
+    [Resolved] path is printed as [e.(.M.x)]. *)
 
 val type_expr
   :  ?width:int

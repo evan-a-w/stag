@@ -249,7 +249,7 @@ let find_resolved t module_ namespace path ~loc ~unbound ~find =
 
 let resolve_type module_ (path : Decl_path.t) ~loc =
   match path with
-  | Resolved name -> Ok name
+  | Resolved { name; views = _ } -> Ok name
   | Path _ | Root _ ->
     Module_scope.find module_ Type path ~loc ~unbound:(fun path ->
       Unbound_type path)
@@ -380,8 +380,8 @@ let find_type t module_ path ~loc =
   let%bind.Result name =
     match path with
     | Path _ | Root _ -> Ok name
-    | Resolved _ ->
-      Module_scope.resolved_seen module_ name Type ~loc ~unbound:(fun path ->
+    | Resolved decl ->
+      Module_scope.resolved_seen module_ decl Type ~loc ~unbound:(fun path ->
         Unbound_type path)
       |> Result.map ~f:fst
   in
@@ -1358,7 +1358,7 @@ and elaborate_con
   let args, args_syntax = List.unzip args in
   let syntax =
     Type_expr.Con
-      ( { located_path with txt = Resolved decl.name }
+      ( { located_path with txt = Decl_path.resolved decl.name }
       , Ptr_sugar.resugar sugar args_syntax )
   in
   let%bind.Result kind = definition decl ~loc in
@@ -1717,7 +1717,7 @@ let prepare_kind t (decl : Decl.t) =
         let%map.Result args = map_result args ~f:member in
         let args, syntax, modalities = List.unzip3 args in
         ( { Signature.Constructor.name = name.txt; args; modalities }
-        , (canonical_name name.txt, syntax) ))
+        , (Syntax.Decl_name.canonical (canonical_name name.txt), syntax) ))
     in
     let constructors, reflected = List.unzip constructors in
     ( Signature.Type_decl.Kind.Variant constructors
@@ -1727,7 +1727,7 @@ let prepare_kind t (decl : Decl.t) =
       map_result fields ~f:(fun ((name : Name.t), ty) ->
         let%map.Result ty, syntax, modality = member ty in
         ( { Signature.Field.name = name.txt; ty; modality }
-        , (canonical_name name.txt, syntax) ))
+        , (Syntax.Decl_name.canonical (canonical_name name.txt), syntax) ))
     in
     let fields, reflected = List.unzip fields in
     ( Signature.Type_decl.Kind.Record fields
@@ -2536,9 +2536,9 @@ let field t name ~loc =
 
 let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
   match path with
-  | Resolved name ->
+  | Resolved decl ->
     let%bind.Result name, (_ : Module_scope.Seal.t list) =
-      Module_scope.resolved_seen module_ name Field ~loc ~unbound:(fun path ->
+      Module_scope.resolved_seen module_ decl Field ~loc ~unbound:(fun path ->
         Unbound_field path)
     in
     field t name ~loc
@@ -2579,9 +2579,9 @@ let viewed_kind t (decl : Decl.t) ~viewpoint =
 
 (* A member of canonical name [name], of type [type_name], as seen from
    [module_]: unbound if a seal hides it. *)
-let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
+let view_member t module_ ~namespace ~type_name ~views name ~loc ~unbound ~f =
   let%map.Result (_ : string), seals =
-    Module_scope.resolved_seen module_ name namespace ~loc ~unbound
+    Module_scope.resolved_seen module_ { name; views } namespace ~loc ~unbound
   in
   match seals with
   | [] -> None
@@ -2621,7 +2621,14 @@ let view_exception t module_ ~seals (constructor : Constructor.t) =
     { constructor with args })
 ;;
 
-let view_seen_constructor ?seals t module_ (constructor : Constructor.t) ~loc =
+let view_seen_constructor
+  ?seals
+  ?(views = [])
+  t
+  module_
+  (constructor : Constructor.t)
+  ~loc
+  =
   if mem t t.exceptions constructor.name
   then (
     let seals =
@@ -2637,6 +2644,7 @@ let view_seen_constructor ?seals t module_ (constructor : Constructor.t) ~loc =
         module_
         ~namespace:Constructor
         ~type_name:constructor.type_name
+        ~views
         constructor.name
         ~loc
         ~unbound:(fun path -> Unbound_constructor path)
@@ -2657,11 +2665,11 @@ let find_named_constructor
   ({ txt = path; loc } : Decl_path.t Located.t)
   =
   match path with
-  | Resolved name ->
+  | Resolved decl ->
     let%bind.Result name, seals =
       Module_scope.resolved_seen
         module_
-        name
+        decl
         Constructor
         ~loc
         ~unbound:(fun path -> Unbound_constructor path)
@@ -2670,9 +2678,9 @@ let find_named_constructor
     let%map.Result constructor =
       view_seen_constructor ~seals t module_ constructor ~loc
     in
-    constructor, None
+    constructor, decl.views
   | Path _ | Root _ ->
-    let%bind.Result name, seals, named_by =
+    let%bind.Result name, seals, views =
       Module_scope.find_seen_named
         module_
         Constructor
@@ -2685,24 +2693,25 @@ let find_named_constructor
     let%map.Result constructor =
       view_seen_constructor ~seals t module_ constructor ~loc
     in
-    constructor, named_by
+    constructor, views
 ;;
 
 let find_constructor t module_ path =
   Result.map (find_named_constructor t module_ path) ~f:fst
 ;;
 
-let view_constructor t module_ constructor ~loc =
-  view_seen_constructor t module_ constructor ~loc
+let view_constructor ?views t module_ constructor ~loc =
+  view_seen_constructor ?views t module_ constructor ~loc
 ;;
 
-let view_field t module_ (field : Field.t) ~loc =
+let view_field ?(views = []) t module_ (field : Field.t) ~loc =
   let%map.Result viewed =
     view_member
       t
       module_
       ~namespace:Field
       ~type_name:field.record_type.name
+      ~views
       (Field.name field)
       ~loc
       ~unbound:(fun path -> Unbound_field path)
@@ -2715,48 +2724,41 @@ let view_field t module_ (field : Field.t) ~loc =
   Option.value viewed ~default:field
 ;;
 
-let reflect t name ~viewpoint =
-  let seen =
+let reflect t (decl : Decl_name.t) ~viewpoint =
+  match
     Module_scope.resolved_seen
       viewpoint
-      name
+      decl
       Type
       ~loc:Loc.none
       ~unbound:(fun path -> Unbound_type path)
-  in
-  let name =
-    match seen with
-    | Ok (found, _) -> found
-    | Error _ -> name
-  in
-  let hidden =
-    Module_scope.abstract_in_seal viewpoint name
-    ||
-    match seen with
-    | Error _ -> true
-    | Ok (_, seals) ->
-      (match List.filter_map seals ~f:Module_scope.sig_type with
-       | [] -> false
-       | declared ->
-         List.for_all declared ~f:(fun (decl : Type_decl.t) ->
-           match decl.kind with
-           | Abstract -> true
-           | Variant _ | Record _ | Alias _ | Splice _ | Malformed _ -> false))
-  in
-  if hidden
-  then Ok None
-  else (
-    let%bind.Result (_ : Signature.Type_decl.t) = check t name in
-    let decl = find_exn t t.types name in
-    let seen = seen_decl decl ~viewpoint in
-    if phys_equal seen decl
-    then Ok decl.reflected
-    else
-      Undo.permanent (fun () ->
-        viewed t ~viewpoint (fun () ->
-          let%map.Result _, reflected = prepare_kind t seen in
-          Option.map reflected ~f:(fun kind ->
-            { Reflected_decl.params = seen.decl.params; kind }))))
+  with
+  | Error _ -> Ok None
+  | Ok (name, seals) ->
+    let abstract_in_a_seal =
+      List.exists seals ~f:(fun seal ->
+        match Module_scope.sig_type seal with
+        | Some { kind = Abstract; _ } -> true
+        | Some
+            { kind = Variant _ | Record _ | Alias _ | Splice _ | Malformed _
+            ; _
+            }
+        | None -> false)
+    in
+    if abstract_in_a_seal
+    then Ok None
+    else (
+      let%bind.Result (_ : Signature.Type_decl.t) = check t name in
+      let decl = find_exn t t.types name in
+      let seen = seen_decl decl ~viewpoint in
+      if phys_equal seen decl
+      then Ok decl.reflected
+      else
+        Undo.permanent (fun () ->
+          viewed t ~viewpoint (fun () ->
+            let%map.Result _, reflected = prepare_kind t seen in
+            Option.map reflected ~f:(fun kind ->
+              { Reflected_decl.params = seen.decl.params; kind }))))
 ;;
 
 let modality (modality : Member_modality.t) ~(of_ : Type.ty) : Modality.t =
