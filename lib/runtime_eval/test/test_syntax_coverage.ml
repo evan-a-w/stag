@@ -96,7 +96,9 @@ let parse source =
 (* [Decl_path.Resolved] isn't written in source: it's made by erasure. *)
 let resolved : Syntax.Program.t =
   let at txt = Located.create ~loc:Loc.none txt in
-  let resolved name = at (Syntax.Decl_path.Resolved name) in
+  let resolved name =
+    at (Syntax.Decl_path.Resolved (Syntax.Decl_name.canonical name))
+  in
   let expr desc : Syntax.Expr.t = at desc in
   [ at
       (Syntax.Toplevel.Let
@@ -105,7 +107,10 @@ let resolved : Syntax.Program.t =
          , Syntax.Annot.none
          , expr
              (Tuple
-                [ expr (Var (Resolved "A.x", Syntax.Annot.none))
+                [ expr
+                    (Var
+                       ( Resolved (Syntax.Decl_name.canonical "A.x")
+                       , Syntax.Annot.none ))
                 ; expr (Construct (resolved "A.C", []))
                 ; expr
                     (Field
