@@ -3267,6 +3267,21 @@ let drop_all ~self =
   []
 ;;
 
+(* [f ()], expanding the module type [name]: [None] if it is defined in terms of
+   itself and this is the outermost expansion, which reports it. *)
+let expanding_named name ~loc ~report f =
+  let outermost = Hash_set.is_empty expanding in
+  Hash_set.add expanding name;
+  match Exn.protect ~f ~finally:(fun () -> Hash_set.remove expanding name) with
+  | result -> Some result
+  | exception Module_type_cycle name when outermost ->
+    report
+      (Typecheck_error.create
+         ~loc
+         (Module_type_cycle (Prelude_path.to_string_hum name)));
+    None
+;;
+
 let rec elaborate_sig
   (mty : Module_type.t)
   scope
@@ -3298,25 +3313,16 @@ let rec elaborate_sig
        note_dropped dropped;
        items
      | Ok (name, mty', at) ->
-       let outermost = Hash_set.is_empty expanding in
-       Hash_set.add expanding name;
        (match
-          Exn.protect
-            ~f:(fun () ->
-              collecting_dropped (fun () ->
-                elaborate_sig mty' at ~self ~outer:Outer.empty ~report:ignore))
-            ~finally:(fun () -> Hash_set.remove expanding name)
+          expanding_named name ~loc:mty.loc ~report (fun () ->
+            collecting_dropped (fun () ->
+              elaborate_sig mty' at ~self ~outer:Outer.empty ~report:ignore))
         with
-        | items, dropped ->
+        | Some (items, dropped) ->
           Hashtbl.set expansions ~key:{ name; self } ~data:(items, dropped);
           note_dropped dropped;
           items
-        | exception Module_type_cycle name when outermost ->
-          report
-            (Typecheck_error.create
-               ~loc:mty.loc
-               (Module_type_cycle (Prelude_path.to_string_hum name)));
-          drop_all ~self)
+        | None -> drop_all ~self)
      | Error error ->
        report error;
        drop_all ~self)
@@ -3371,10 +3377,12 @@ and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
      | Ok (name, ({ txt = Functor _; _ } as named), at)
        when not (Hash_set.mem expanding name) ->
        Option.iter !named_used ~f:(fun used -> Hash_set.add used name);
-       Hash_set.add expanding name;
-       Exn.protect
-         ~f:(fun () -> elaborate_mty named at ~self ~outer:Outer.empty ~report)
-         ~finally:(fun () -> Hash_set.remove expanding name)
+       (match
+          expanding_named name ~loc:mty.loc ~report (fun () ->
+            elaborate_mty named at ~self ~outer:Outer.empty ~report)
+        with
+        | Some mty -> mty
+        | None -> { mty with txt = Module_type.Sig (drop_all ~self) })
      | _ -> items ())
   | Sig _ | With _ -> items ()
 
