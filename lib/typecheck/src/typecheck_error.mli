@@ -137,6 +137,10 @@ module Kind : sig
     | Functor_instantiated_infinitely of string
     | Functor_applications_too_deep of int
     | Functor_argument_cut of string
+    | Struct_argument_named of
+        { argument : string
+        ; functor_ : string
+        }
     | Splice_differs_in_instance of
         { instance : string
         ; functor_ : string

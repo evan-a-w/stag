@@ -122,6 +122,10 @@ module Kind = struct
     | Functor_instantiated_infinitely of string
     | Functor_applications_too_deep of int
     | Functor_argument_cut of string
+    | Struct_argument_named of
+        { argument : string
+        ; functor_ : string
+        }
     | Splice_differs_in_instance of
         { instance : string
         ; functor_ : string
@@ -784,6 +788,12 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
        functor's splices must give the same code for every argument"
       (Prelude_path.to_string_hum instance)
       (Prelude_path.to_string_hum functor_)
+  | Struct_argument_named { argument; functor_ } ->
+    sprintf
+      "%s is a [struct] argument written in an application: it can only be \
+       named as that argument, not of %s"
+      argument
+      functor_
   | Functor_argument_cut name ->
     sprintf
       "The module %s is in an instance of a functor that applies it to ever \

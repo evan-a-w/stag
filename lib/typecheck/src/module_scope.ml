@@ -2463,6 +2463,31 @@ and populate_view module_ alias =
       in
       register module_ toplevels ~parent:None ~generated_by:None)
 
+(* Whether the generated [path] goes through a [struct] argument's hidden
+   module, [M#1]. *)
+and names_struct_arg (path : Decl_path.t) =
+  match path with
+  | Resolved _ | Path _ -> false
+  | Root names ->
+    List.exists
+      (names :> string list)
+      ~f:(fun name ->
+        Option.is_none (Dotted.application name) && String.mem name '#')
+
+(* Whether [arg] is the argument at [position] of an instance of [functor_]: a
+   [struct] argument's module is only named as that, so that it shows no more
+   than the instance it was written for. *)
+and is_struct_arg_of arg ~functor_ ~position =
+  Queue.exists arg.program.instances ~f:(fun (instance : module_) ->
+    match instance.instance with
+    | Some { functor_ = functor'; args; _ } ->
+      [%equal: string list] functor'.path functor_.path
+      &&
+        (match List.nth args position with
+        | Some arg' -> phys_equal arg' arg
+        | None -> false)
+    | None -> false)
+
 (* The instance the first functor application in [path] makes, and the names
    after it; [None] without any. *)
 and open_application t (path : Decl_path.t) ~loc =
@@ -2491,6 +2516,22 @@ and open_application t (path : Decl_path.t) ~loc =
          List.map arg_paths ~f:(fun arg -> find_module t arg ~loc) |> Result.all
        in
        let functor_name = Decl_path.to_string functor_path in
+       let%bind.Result () =
+         List.zip_exn arg_paths args
+         |> List.mapi ~f:(fun i (arg_path, arg) ->
+           if names_struct_arg arg_path
+              && not (is_struct_arg_of arg ~functor_ ~position:i)
+           then
+             Error
+               (Typecheck_error.create
+                  ~loc
+                  (Struct_argument_named
+                     { argument = Decl_path.to_string arg_path
+                     ; functor_ = functor_name
+                     }))
+           else Ok ())
+         |> Result.all_unit
+       in
        (match arity functor_ with
         | None ->
           Error (Typecheck_error.create ~loc (Not_a_functor functor_name))
