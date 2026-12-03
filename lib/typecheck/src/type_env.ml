@@ -88,7 +88,7 @@ module Type_splice = struct
   type t =
     { expr : Expr.t
     ; module_ : string list
-      (* A functor's instances evaluate its body's splices anew. *)
+        (* A functor's instances evaluate its body's splices anew. *)
     ; mutable state : State.t
     }
 end
@@ -147,7 +147,7 @@ type t =
       -> (Type_expr.t, Typecheck_error.t) Result.t
   ; type_splices : Type_splice.t list Loc.Table.t
       (* By location, then physically and by module: each splice is evaluated
-     once per module it is in. *)
+         once per module it is in. *)
   ; types : Decl.t String.Table.t
   ; exceptions : Exception_decl.t String.Table.t
   ; constructors : Constructor.t String.Table.t
@@ -303,8 +303,7 @@ let evaluate_splice t module_ (expr : Expr.t) ~loc =
   let path = Module_scope.path module_ in
   match
     List.find splices ~f:(fun splice ->
-      phys_equal splice.expr expr
-      && [%equal: string list] splice.module_ path)
+      phys_equal splice.expr expr && [%equal: string list] splice.module_ path)
   with
   | Some { state = Evaluated result; _ } -> result
   | Some { state = Evaluating; _ } ->
@@ -2726,10 +2725,11 @@ let rec reflect t name ~viewpoint =
         (Module_scope.rename_in_instance ~functor_ ~instance namespace name)
         ~default:name
     in
-    let ty = Module_scope.map_type_paths ~f:(fun path ->
-      match path.txt with
-      | Resolved name -> { path with txt = Resolved (rename Type name) }
-      | Path _ | Root _ -> path)
+    let ty =
+      Module_scope.map_type_paths ~f:(fun path ->
+        match path.txt with
+        | Resolved name -> { path with txt = Resolved (rename Type name) }
+        | Path _ | Root _ -> path)
     in
     let%map.Result reflected = reflect t generic ~viewpoint:functor_ in
     Option.map reflected ~f:(fun { Reflected_decl.params; kind } ->
@@ -2742,7 +2742,8 @@ let rec reflect t name ~viewpoint =
                   rename Constructor name, List.map args ~f:ty))
            | Record fields ->
              Record
-               (List.map fields ~f:(fun (name, arg) -> rename Field name, ty arg))
+               (List.map fields ~f:(fun (name, arg) ->
+                  rename Field name, ty arg))
            | Alias body -> Alias (ty body))
       })
   | None -> reflect_canonical t name ~viewpoint

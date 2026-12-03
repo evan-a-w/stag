@@ -850,11 +850,13 @@ end = struct ... end
   reporting mismatches at the application.
 - Applications are monomorphised: each distinct instance is the body
   specialised to its arguments, as a polymorphic function's instance is.
-- Splices in a functor's body are evaluated once, in the body, its parameters
-  seen through their signatures (`Stag.Type.decl (type O.t)` is `None` for an
-  abstract `O.t`, whatever the argument), and every instance shares that
-  expansion. A splice can't use a parameter's values, which are only known
-  per application.
+- Splices in a functor's body are evaluated in the body and in each instance,
+  and see the same in both: its parameters through their signatures, not the
+  arguments (`Stag.Type.decl (type O.t)` is `None` for an abstract `O.t`,
+  whatever the argument), and an instance's declarations named as the body's
+  (`Stag.Type_ref.path` of `F(A).u` is `F.u`). A splice can't use a
+  parameter's values, which are only known per application, directly or
+  through a toplevel that may use one when run.
 - A functor is not a module: it can only be applied (`module A = F` and `F.x`
   are errors). Functors are not values (first-class modules are step 3).
 - In a signature, `module F (X : S) : T` (or `module F : functor (X : S) -> T`)

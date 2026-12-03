@@ -458,14 +458,36 @@ together, shipping as two PRs (functors first):
      warns), as an instance can warn where the body doesn't (an exception arm
      unused when two parameters are given one module).
    - A functor body's splices (declaration, type and expression splices) are
-     evaluated once, in the body, where the parameters are their signatures
-     (abstract types abstract), and every instance reuses that expansion, its
-     names renamed to the instance's (`Module_scope.generic_view`,
-     `Instance_rename`): splices are pure, so this is consistent, and it is
-     what parametricity implies. So reflection (`Stag.Type.decl (type O.t)`)
-     never sees an argument's representation, and an instance's interface is
-     its body's. A splice can't use a parameter's values (they're only known
-     per application): that's an error at the splice.
+     evaluated in the body, where the parameters are their signatures
+     (abstract types abstract), and again in each instance, as ordinary code
+     of the instance (type splices are cached per module,
+     `Type_env.evaluate_splice`). What a splice can observe at compile time
+     is made the same in both by construction, so the expansions agree up to
+     the instance's names, and the guard rail catches a divergence:
+     - Reflection (`Stag.Type.decl`/`expr`, type splices, `reflect`) sees a
+       parameter's types through the parameter's signature, not strengthened:
+       a type reached through an instance's parameter is named by the
+       parameter (`F(A).O.t`, `Module_scope.find_type`), which typing
+       resolves to the argument's (`Module_scope.through_param`) and
+       reflection reflects as the body's parameter's
+       (`Type_env.reflect`), its names the instance's. Manifest types written
+       in the signature stay visible, as in the body.
+     - Seals in the body are viewed from the instance's own modules as from
+       the body's: a sealed submodule `N` sees its own `t`.
+     - A parameter's values can't be used at compile time, directly or
+       through a body's toplevel that may use one when run (`let k = O.n`,
+       `let h () = O.n`, a submodule's or an instance's toplevel applied to
+       the parameter): `Compile_time_use_of_param`, at the splice, found as
+       mutable toplevels are (`Toplevel_binding.Runtime_only`).
+     - `Stag.Type_ref.path` and the like name an instance's declarations by
+       the functor's (`F(A).u` is `F.u`, `Decl_ref.root_path`).
+     Known differences: a splice's side effects (printing) happen once per
+     instance and once in the body; a reference's canonical name, which
+     programs only see when a value holding it is printed (eg. the debug
+     printing of a code value), is the instance's (`F(A).K`); its
+     `Stag.*_ref.name` is the short name, the same. A functor matched against a signature's functor item is
+     instantiated hidden, its declaration splices expanded
+     (`Module_scope.force_includes`).
    - Applying a functor within an instance of it (lexically, or through the
      instances it was applied from) to arguments made from that instance's
      members is part of an unbounded recursion (`module G = F (P)` with `P`

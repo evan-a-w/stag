@@ -182,7 +182,8 @@ module F (O : S) = struct
 end
 module M = F (A)
 module N = F (B)
-|});
+|}
+    );
   [%expect
     {|
     (A.v 7)
@@ -202,8 +203,8 @@ module N = F (B)
     |}]
 ;;
 
-(* [describe ty] prints [ty] with the declarations reflection gives, three
-   deep, and is code of the string it printed. *)
+(* [describe ty] prints [ty] with the declarations reflection gives, three deep,
+   and is code of the string it printed. *)
 let describe =
   {|
 let path_name r =
@@ -287,8 +288,10 @@ module H (O : S) : sig type h val r : string end = struct
   let r = .~(describe (type h))
 end
 module HB = H (B)
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     F.Y.t=F.X.t{abstract}
     F.Z.t{K int{abstract} | L}
     F.Z.w=int{abstract}
@@ -320,8 +323,7 @@ module HB = H (B)
     |}]
 ;;
 
-let%expect_test "nested functors and views evaluate their splices per instance"
-  =
+let%expect_test "nested functors and views evaluate their splices per instance" =
   values
     (describe
      ^ typed
@@ -339,8 +341,10 @@ module FBA = FB.G (A)
 module type FS = sig module G (Y : S) : sig val v : A.t * Y.t end end
 module V : FS = F (A)
 module VB = V.G (B)
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
     F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
     F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
@@ -386,8 +390,10 @@ module A = struct type t = int end
 module X = M1.F (A)
 module Y = Impl.F (A)
 let main = (X.w, X.r, Y.w)
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     Impl.F.O.t{abstract}
     Impl.F.O.t{abstract}
     Impl.F.O.t{abstract}
@@ -420,8 +426,10 @@ module F (O : S) = struct
   include .~([Stag.Toplevel.let_ "v" [] (Stag.Expr.int (h 1))])
 end
 module M = F (A)
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     ((Compile_time_use_of_param (toplevel F.k) (param O) (direct false)) @
      t.stag:22:27-28)
     ((Compile_time_use_of_param (toplevel F.h) (param O) (direct false)) @
@@ -445,7 +453,9 @@ module A = struct
 end
 |}
   in
-  List.iter errors ~f:(fun error -> print_endline (Parser.Error.to_string error));
+  List.iter errors ~f:(fun error ->
+    print_endline (Parser.Error.to_string error));
   ignore (typecheck_program toplevels : t option);
-  [%expect {| t.stag:3:51-52: expected `)` to close this `(` (opened at 3:34), found `<` |}]
+  [%expect
+    {| t.stag:3:51-52: expected `)` to close this `(` (opened at 3:34), found `<` |}]
 ;;

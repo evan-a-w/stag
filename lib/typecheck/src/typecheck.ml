@@ -2245,9 +2245,7 @@ and splice_type
         if failed code
         then node (Error [ code ]) Type.error
         else (
-          match
-            splice_syntax t scope ~at ~code ~loc ?expected ~hint
-          with
+          match splice_syntax t scope ~at ~code ~loc ?expected ~hint with
           | Error error -> fail error ~children:[ code ]
           | Ok expansion ->
             node (Toplevel_splice { code; expansion }) expansion.ty))

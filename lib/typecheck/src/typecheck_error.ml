@@ -901,17 +901,22 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       (level_name var_level)
       (level_name used_at)
   | Compile_time_use_of_param { toplevel; param; direct } ->
-    let reason = "a functor's parameters' values are only known per application" in
+    let reason =
+      "a functor's parameters' values are only known per application"
+    in
     if direct
-    then sprintf "The parameter's value %s is used at compile time: %s" toplevel reason
+    then
+      sprintf
+        "The parameter's value %s is used at compile time: %s"
+        toplevel
+        reason
     else
       sprintf
-        "The toplevel %s is used at compile time, but it may use a value of the \
-         parameter %s when run: %s"
+        "The toplevel %s is used at compile time, but it may use a value of \
+         the parameter %s when run: %s"
         toplevel
         param
         reason
-
   | Compile_time_use_of_mutable { toplevel; mutable_ } ->
     if String.equal toplevel mutable_
     then

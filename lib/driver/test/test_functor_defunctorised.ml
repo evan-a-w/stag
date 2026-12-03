@@ -24,9 +24,9 @@ let paired ~functor_ ~written_out ~(output : unit -> string) =
         (List.filter_map
            (Sexp.of_string_many (String.concat ~sep:"\n" evaluated))
            ~f:(function
-           | List (Atom name :: _) as value when not (String.mem name '.') ->
-             Some value
-           | _ -> None))
+             | List (Atom name :: _) as value when not (String.mem name '.') ->
+               Some value
+             | _ -> None))
   in
   let outcomes = outcome functor_, outcome written_out in
   print_string before;
@@ -889,7 +889,8 @@ let main = (M.b, N.b, M.d, N.d, M.e, N.e)
 let main = ((match M.c with M.K x -> Int.add x 1 | M.L -> 0), (match N.c with N.K s -> s | N.L -> ""))
 |}
     ];
-  [%expect {|
+  [%expect
+    {|
     agree: accepted
     (abstract <fun>)
     (main (Tuple 7 (String s) (Tuple 7 1) (Tuple (String s) 1) 1 1))
@@ -942,9 +943,9 @@ end
 |}
     [ {|
 let main = M.r
-|}
-    ];
-  [%expect {|
+|} ];
+  [%expect
+    {|
     agree: accepted
     (abstract <fun>)
     (main

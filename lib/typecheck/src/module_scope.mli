@@ -546,8 +546,8 @@ val map_type_paths
 
 (** As [find] for a type, with the name reflection sees it by: through the
     parameter of a functor's instance (its alias of the argument), the
-    parameter's ([F(A).O.t]), which [through_param] resolves; else the
-    canonical name. *)
+    parameter's ([F(A).O.t]), which [through_param] resolves; else the canonical
+    name. *)
 val find_type
   :  t
   -> Syntax.Decl_path.t
@@ -564,8 +564,7 @@ module Param_type : sig
     }
 end
 
-(** Of a type's name as [find_type] gives it through an instance's
-    parameter. *)
+(** Of a type's name as [find_type] gives it through an instance's parameter. *)
 val through_param : t -> string -> Param_type.t option
 
 (** The canonical name, in [namespace], of what [name], in the body of

@@ -10,20 +10,21 @@ let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
   List.find_map members ~f:(fun member ->
     match Module_scope.param_of member.module_ with
     | Some param -> Some (Toplevel_binding.Runtime_only.Param param)
-    | None when Toplevel_binding.is_mut member -> Some (Mutable member.ident.name)
-    | None -> (
-      match member.state with
-      | In_progress { body = Some body; _ } ->
-        With_return.with_return (fun { return } ->
-          Init_check.run_toplevels body ~depth:0 ~f:(fun ident ->
-            if not (in_component ident)
-            then (
-              match (Program_env.toplevel program ident.name).state with
-              | Done { runtime_only = Some why; _ } -> return (Some why)
-              | Done { runtime_only = None; _ } | Unchecked | In_progress _ ->
-                ()));
-          None)
-      | In_progress { body = None; _ } | Unchecked | Done _ -> None))
+    | None when Toplevel_binding.is_mut member ->
+      Some (Mutable member.ident.name)
+    | None ->
+      (match member.state with
+       | In_progress { body = Some body; _ } ->
+         With_return.with_return (fun { return } ->
+           Init_check.run_toplevels body ~depth:0 ~f:(fun ident ->
+             if not (in_component ident)
+             then (
+               match (Program_env.toplevel program ident.name).state with
+               | Done { runtime_only = Some why; _ } -> return (Some why)
+               | Done { runtime_only = None; _ } | Unchecked | In_progress _ ->
+                 ()));
+           None)
+       | In_progress { body = None; _ } | Unchecked | Done _ -> None))
 ;;
 
 let kind (member : Toplevel_binding.t) ~args : Typed.Toplevel.Kind.t =

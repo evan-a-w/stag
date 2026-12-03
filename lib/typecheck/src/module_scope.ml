@@ -5031,8 +5031,7 @@ let find_type t path ~loc ~unbound =
                (join (module_.path @ rest))))
           ~default:name )
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
-  | Unbound, blocked ->
-    Error (unbound_head t Type path ~loc ~unbound ~blocked)
+  | Unbound, blocked -> Error (unbound_head t Type path ~loc ~unbound ~blocked)
 ;;
 
 module Param_type = struct
@@ -5072,12 +5071,9 @@ let through_param t name =
         match module_at t (List.take names i) with
         | None -> None
         | Some module_ when is_instance_param module_ ->
-          let instance =
-            at_end (Option.value_exn module_.enclosing).module_
-          in
+          let instance = at_end (Option.value_exn module_.enclosing).module_ in
           let functor_ =
-            at_end
-              (Option.value_exn instance.module_.instance).functor_
+            at_end (Option.value_exn instance.module_.instance).functor_
           in
           let path =
             Decl_path.Path (Path.of_list_exn (List.drop names (i - 1)))
