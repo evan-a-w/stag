@@ -801,6 +801,7 @@ let x @ const = stack_ (Some (f x [@nontail]), `A (g y [@nontail]))
 let mut counter : int @ static = 0
 let compose : ('b @ 'n -> 'c) -> ('a -> 'b @ 'm) -> 'a -> 'c with 'm <= 'n and portable <= 'm = compose
 let h (x : int @ 'm with 'm <= portable) = (x : int with const <= 'm)
+let offsets = ((.`y), (.x), (.x.`y))
 |}
   ]
 ;;
@@ -911,7 +912,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
        prelude.Stag.Expr.Forget prelude.Stag.Expr.Index
        prelude.Stag.Expr.Index_set prelude.Stag.Expr.Let_nonrec
-       prelude.Stag.Expr.Offset prelude.Stag.Expr.Region prelude.Stag.Expr.Store
+       prelude.Stag.Expr.Region prelude.Stag.Expr.Store
        prelude.Stag.Mode_expr.Atom.External
        prelude.Stag.Mode_expr.Atom.Nonportable
        prelude.Stag.Mode_expr.Atom.Read_only prelude.Stag.Mode_expr.Atom.Regional
@@ -924,7 +925,6 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Meet_terms
        prelude.Stag.Mode_expr.Term.Release
        prelude.Stag.Mode_expr.Term.Static_if_const prelude.Stag.Mode_expr.Var_at
-       prelude.Stag.Offset_step.Field prelude.Stag.Offset_step.Poly_field
        prelude.Stag.Pattern.Array prelude.Stag.Pattern.Deref
        prelude.Stag.Pattern.Or prelude.Stag.Toplevel.Attribute
        prelude.Stag.Toplevel.Attributed prelude.Stag.Toplevel.External
