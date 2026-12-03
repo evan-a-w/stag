@@ -29,6 +29,14 @@ module Fn_info : sig
     }
 end
 
+module Viewpoint_entry : sig
+  type t =
+    { viewpoint : Module_path.t option
+    ; views : Syntax.Decl_name.View.t list
+    ; sealed_ty : Type.ty option
+    }
+end
+
 module Prog_ctx : sig
   type t =
     { eval_lower : Eval_lower.t
@@ -59,6 +67,10 @@ module Prog_ctx : sig
     ; capture_tys : Type.ty Queue.t
     (** The type of each value code captures, by the index it passes
         [Runtime_fn.Quote_build_captured]. *)
+    ; viewpoints : Viewpoint_entry.t Queue.t
+    (** Viewpoints and views attached to quotes and [In_viewpoint] wrappers,
+        indexed by the id written into quote templates and
+        [Runtime_fn.Code_wrap_viewpoint]. *)
     }
 
   val create
@@ -100,6 +112,7 @@ module Prog_ctx : sig
     -> Global_id.t
 
   val intern_exn : t -> string -> int
+  val intern_viewpoint : t -> Viewpoint_entry.t -> int
 
   val intern_extern
     :  t

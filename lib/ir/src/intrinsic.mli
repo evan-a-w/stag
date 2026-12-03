@@ -65,7 +65,7 @@ type t =
   | Raw_ptr_memcpy (** [Unsafe.Raw_ptr.t -> Unsafe.Raw_ptr.t -> int -> unit] *)
   | Raw_ptr_memzero (** [Unsafe.Raw_ptr.t -> int -> unit] *)
   | Raw_ptr_static_buf (** [int -> Unsafe.Raw_ptr.t] *)
-[@@deriving sexp_of, equal]
+[@@deriving sexp, equal]
 
 val arity : t -> int
 

@@ -2811,7 +2811,7 @@ and run_code
         in
         let%bind expr =
           check_code
-            (Typed { expr; embedded = embedded_captures })
+            { Run_code.expr; embedded = embedded_captures }
             ~ty:result_ty
             ~level:(level - 1)
         in
@@ -3179,6 +3179,8 @@ let check_run_code t code ~ty ~level =
   | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
 ;;
 
+let stamps t = t.stamps
+
 let add_embedded t ~name ~ty =
   let ident = Typed.Ident.fresh t.stamps name in
   let info = { Typed.Ident_info.ty; level = 0 } in
@@ -3186,3 +3188,5 @@ let add_embedded t ~name ~ty =
   Hashtbl.set t.running_embedded ~key:ident ~data:info;
   ident
 ;;
+
+let remove_embedded t ident = Hashtbl.remove t.running_embedded ident

@@ -301,7 +301,11 @@ struct stag_ast {
       stag_ast_t *b;
       stag_ast_t *c;
     } tern; /* INDEX_SET */
-    stag_ast_t *unary; /* QUOTE, DEREF */
+    stag_ast_t *unary; /* DEREF, ADDR */
+    struct {
+      uint32_t vp_id;
+      stag_ast_t *body;
+    } viewpoint; /* QUOTE, VIEWPOINT */
     struct {
       stag_ident_t ident;
       stag_ident_t *args;
@@ -648,6 +652,9 @@ static void stag_ast_unref(stag_ast_t *ast) {
       stag_ast_unref(ast->u.tern.c);
       break;
     case STAG_EXPR_QUOTE:
+    case STAG_EXPR_VIEWPOINT:
+      stag_ast_unref(ast->u.viewpoint.body);
+      break;
     case STAG_EXPR_DEREF:
     case STAG_EXPR_ADDR:
       stag_ast_unref(ast->u.unary);
@@ -1829,7 +1836,12 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
       out->u.unary = inst_expr(ctx, depth, e->u.unary);
       break;
     case STAG_EXPR_QUOTE:
-      out->u.unary = inst_expr(ctx, depth + 1, e->u.unary);
+      out->u.viewpoint.vp_id = e->u.viewpoint.vp_id;
+      out->u.viewpoint.body = inst_expr(ctx, depth + 1, e->u.viewpoint.body);
+      break;
+    case STAG_EXPR_VIEWPOINT:
+      out->u.viewpoint.vp_id = e->u.viewpoint.vp_id;
+      out->u.viewpoint.body = inst_expr(ctx, depth, e->u.viewpoint.body);
       break;
     case STAG_EXPR_LET: {
       out->u.let_.ident = inst_fresh(ctx, &e->u.let_.ident);
@@ -2331,7 +2343,12 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       node->u.unary = parse_expr(ctx, depth);
       break;
     case STAG_EXPR_QUOTE:
-      node->u.unary = parse_expr(ctx, ctx->is_build ? (depth + 1) : 0);
+      node->u.viewpoint.vp_id = bin_u32(&ctx->r, where);
+      node->u.viewpoint.body = parse_expr(ctx, ctx->is_build ? (depth + 1) : 0);
+      break;
+    case STAG_EXPR_VIEWPOINT:
+      node->u.viewpoint.vp_id = bin_u32(&ctx->r, where);
+      node->u.viewpoint.body = parse_expr(ctx, depth);
       break;
     case STAG_EXPR_LET: {
       node->u.let_.ident = bin_ident(&ctx->r, where);
@@ -3452,31 +3469,7 @@ typedef struct {
   void *annot_none_ptr;
   erase_err_kind_t err_kind;
   char *err_msg;
-  /* For Stag.Code.run: captures become variables stag_capture__<index>. */
-  bool for_run;
-  stag_capture_t **run_caps;
-  size_t run_caps_len;
-  size_t run_caps_cap;
 } erase_ctx_t;
-
-static lift_node_t *erase_capture_path(erase_ctx_t *ctx, stag_capture_t *cap) {
-  size_t index = 0;
-  while (index < ctx->run_caps_len && ctx->run_caps[index] != cap) {
-    index++;
-  }
-  if (index == ctx->run_caps_len) {
-    if (ctx->run_caps_len == ctx->run_caps_cap) {
-      ctx->run_caps_cap = (ctx->run_caps_cap == 0U) ? 4U : ctx->run_caps_cap * 2U;
-      ctx->run_caps = (stag_capture_t **)xrealloc(
-          ctx->run_caps, ctx->run_caps_cap * sizeof(stag_capture_t *));
-    }
-    ctx->run_caps[ctx->run_caps_len++] = cap;
-  }
-  char buf[48];
-  int len = snprintf(buf, sizeof(buf), "stag_capture__%zu", index);
-  stag_str_t name = {buf, (uint32_t)len};
-  return lift_path_name(name);
-}
 
 static void erase_set_reached(erase_ctx_t *ctx) {
   if (ctx->err_kind == ERASE_OK) {
@@ -3587,6 +3580,12 @@ static uses_t erase_analyze(erase_ctx_t *ctx, const stag_ast_t *e) {
       break;
     }
     case STAG_EXPR_QUOTE:
+    case STAG_EXPR_VIEWPOINT: {
+      uses_t u = erase_analyze(ctx, e->u.viewpoint.body);
+      uses_union_into(&acc, &u);
+      uses_free(&u);
+      break;
+    }
     case STAG_EXPR_DEREF:
     case STAG_EXPR_ADDR: {
       uses_t u = erase_analyze(ctx, e->u.unary);
@@ -3954,9 +3953,6 @@ static lift_node_t *erase_var_path(erase_ctx_t *ctx, const stag_var_ref_t *vr) {
   switch (vr->tag) {
     case STAG_VAR_BOUND_LOCAL:
     case STAG_VAR_PERSISTENT_LOCAL: {
-      if (ctx->for_run && vr->capture != NULL) {
-        return erase_capture_path(ctx, vr->capture);
-      }
       const stag_str_t *name = erase_local_name(ctx, &vr->u.ident);
       if (name == NULL) {
         return NULL;
@@ -4498,12 +4494,15 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
     }
 
     case STAG_EXPR_QUOTE: {
-      lift_node_t *body = erase_expr(ctx, e->u.unary);
+      lift_node_t *body = erase_expr(ctx, e->u.viewpoint.body);
       if (body == NULL) {
         return NULL;
       }
       return lift_var1(STAG_LIFT_EXPR_QUOTE, lift_ptr(body));
     }
+
+    case STAG_EXPR_VIEWPOINT:
+      return erase_expr(ctx, e->u.viewpoint.body);
 
     case STAG_EXPR_TUPLE: {
       lift_node_t *lst = erase_expr_list(ctx, e->u.list.items, e->u.list.count);
@@ -4794,7 +4793,6 @@ static void erase_ctx_destroy(erase_ctx_t *ctx) {
   ident_str_map_free(&ctx->names);
   str_idents_map_free(&ctx->named);
   free(ctx->err_msg);
-  free(ctx->run_caps);
 }
 
 /* =========================================================================
@@ -5187,19 +5185,17 @@ static void stag_lift_write(stag_rt_t *rt,
   }
 }
 
-static void *code_erase_impl(stag_rt_t *rt,
+static void code_erase_impl(stag_rt_t *rt,
                             void *code_handle,
                             const void *layout_desc, uint64_t layout_desc_len,
                             const void *layout_static_ptrs,
                             const char *loc,
-                            void *dst_s, void **dst_p,
-                            bool for_run) {
+                            void *dst_s, void **dst_p) {
   stag_rt_require(rt, "stag_rt_code_erase");
   stag_ast_t *ast = unwrap_code_handle(code_handle, "stag_rt_code_erase");
 
   erase_ctx_t ctx;
   memset(&ctx, 0, sizeof(ctx));
-  ctx.for_run = for_run;
   str_set_init(&ctx.taken);
   scope_map_init(&ctx.scopes);
   ident_str_map_init(&ctx.names);
@@ -5226,9 +5222,6 @@ static void *code_erase_impl(stag_rt_t *rt,
     }
     stag_rt_runtime_error(rt, loc, msg);
   }
-  stag_capture_t **caps = ctx.run_caps;
-  size_t num_caps = ctx.run_caps_len;
-  ctx.run_caps = NULL;
   erase_ctx_destroy(&ctx);
 
   /* Parse layout_desc and lift into shadow-rooted staging buffers. */
@@ -5275,22 +5268,6 @@ static void *code_erase_impl(stag_rt_t *rt,
   }
   lift_layout_free(&layout);
   lift_node_free(root);
-
-  void *caps_block = NULL;
-  if (for_run) {
-    /* [count][type ids...] then the boxes; see stag_code_erase_run. */
-    caps_block = stag_rt_gc_alloc(
-        rt, stag_header_scanned((uint32_t)(1U + 2U * num_caps),
-                                (uint32_t)(1U + num_caps), STAG_COLOR_UNMARKED));
-    uint64_t *words = (uint64_t *)caps_block;
-    words[0] = (uint64_t)num_caps;
-    for (size_t i = 0; i < num_caps; i++) {
-      words[1U + i] = caps[i]->type_id;
-      ((void **)caps_block)[1U + num_caps + i] = *caps[i]->slot;
-    }
-  }
-  free(caps);
-  return caps_block;
 }
 
 #ifndef STAG_QUOTE_STANDALONE
@@ -5300,8 +5277,8 @@ void stag_rt_code_erase(stag_rt_t *rt,
                         const void *layout_static_ptrs,
                         const char *loc,
                         void *dst_s, void **dst_p) {
-  (void)code_erase_impl(rt, code_handle, layout_desc, layout_desc_len,
-                        layout_static_ptrs, loc, dst_s, dst_p, false);
+  code_erase_impl(rt, code_handle, layout_desc, layout_desc_len,
+                  layout_static_ptrs, loc, dst_s, dst_p);
 }
 #endif
 
@@ -5310,17 +5287,500 @@ void stag_code_erase(void *code_handle,
                      const void *layout_static_ptrs,
                      const char *loc,
                      void *dst_s, void **dst_p) {
-  (void)code_erase_impl(stag_rt_require_default("stag_code_erase"),
-                        code_handle, layout_desc, layout_desc_len,
-                        layout_static_ptrs, loc, dst_s, dst_p, false);
+  code_erase_impl(stag_rt_require_default("stag_code_erase"),
+                  code_handle, layout_desc, layout_desc_len,
+                  layout_static_ptrs, loc, dst_s, dst_p);
+}
+
+void *stag_code_wrap_viewpoint(void *code_handle, uint64_t vp_id) {
+  stag_rt_t *rt = stag_rt_require_default("stag_code_wrap_viewpoint");
+  stag_ast_t *inner = unwrap_code_handle(code_handle, "stag_code_wrap_viewpoint");
+  stag_ast_t *node = stag_ast_alloc(STAG_EXPR_VIEWPOINT);
+  node->u.viewpoint.vp_id = (uint32_t)vp_id;
+  node->u.viewpoint.body = stag_ast_ref(inner);
+  return alloc_code_handle(rt, node);
+}
+
+/* =========================================================================
+ * Direct Typed-AST Serialization for Stag.Code.run (JIT)
+ * ========================================================================= */
+
+typedef struct {
+  uint64_t orig_stamp;
+  stag_str_t name;
+} ser_ident_entry_t;
+
+typedef struct {
+  uint8_t *buf;
+  size_t len;
+  size_t cap;
+  stag_capture_t **run_caps;
+  size_t run_caps_len;
+  size_t run_caps_cap;
+  ser_ident_entry_t *idents;
+  size_t idents_len;
+  size_t idents_cap;
+  bool reached_error;
+} ser_ctx_t;
+
+static void ser_reserve(ser_ctx_t *ctx, size_t extra) {
+  if (ctx->len + extra <= ctx->cap) {
+    return;
+  }
+  size_t next = ctx->cap == 0U ? 256U : ctx->cap * 2U;
+  while (next < ctx->len + extra) {
+    next *= 2U;
+  }
+  ctx->buf = (uint8_t *)xrealloc(ctx->buf, next);
+  ctx->cap = next;
+}
+
+static void ser_u8(ser_ctx_t *ctx, uint8_t v) {
+  ser_reserve(ctx, 1U);
+  ctx->buf[ctx->len++] = v;
+}
+
+static void ser_u32(ser_ctx_t *ctx, uint32_t v) {
+  ser_reserve(ctx, 4U);
+  ctx->buf[ctx->len++] = (uint8_t)(v & 0xFFU);
+  ctx->buf[ctx->len++] = (uint8_t)((v >> 8) & 0xFFU);
+  ctx->buf[ctx->len++] = (uint8_t)((v >> 16) & 0xFFU);
+  ctx->buf[ctx->len++] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static void ser_i32(ser_ctx_t *ctx, int32_t v) {
+  ser_u32(ctx, (uint32_t)v);
+}
+
+static void ser_u64(ser_ctx_t *ctx, uint64_t v) {
+  ser_reserve(ctx, 8U);
+  for (int i = 0; i < 8; i++) {
+    ctx->buf[ctx->len++] = (uint8_t)((v >> (i * 8)) & 0xFFU);
+  }
+}
+
+static void ser_i64(ser_ctx_t *ctx, int64_t v) {
+  ser_u64(ctx, (uint64_t)v);
+}
+
+static void ser_ptr(ser_ctx_t *ctx, const void *p) {
+  ser_u64(ctx, (uint64_t)(uintptr_t)p);
+}
+
+static void ser_str(ser_ctx_t *ctx, stag_str_t s) {
+  ser_u32(ctx, s.len);
+  if (s.len > 0U) {
+    ser_reserve(ctx, (size_t)s.len);
+    memcpy(ctx->buf + ctx->len, s.data, (size_t)s.len);
+    ctx->len += (size_t)s.len;
+  }
+}
+
+static uint64_t ser_canon_stamp(ser_ctx_t *ctx, const stag_ident_t *id) {
+  for (size_t i = 0; i < ctx->idents_len; i++) {
+    if (ctx->idents[i].orig_stamp == id->stamp &&
+        str_equal(ctx->idents[i].name, id->name)) {
+      return (uint64_t)i;
+    }
+  }
+  if (ctx->idents_len == ctx->idents_cap) {
+    ctx->idents_cap = (ctx->idents_cap == 0U) ? 8U : ctx->idents_cap * 2U;
+    ctx->idents = (ser_ident_entry_t *)xrealloc(
+        ctx->idents, ctx->idents_cap * sizeof(ser_ident_entry_t));
+  }
+  size_t idx = ctx->idents_len++;
+  ctx->idents[idx].orig_stamp = id->stamp;
+  ctx->idents[idx].name = id->name;
+  return (uint64_t)idx;
+}
+
+static void ser_ident(ser_ctx_t *ctx, const stag_ident_t *id) {
+  ser_u64(ctx, ser_canon_stamp(ctx, id));
+  ser_str(ctx, id->name);
+  ser_i32(ctx, id->level);
+}
+
+static void ser_annot(ser_ctx_t *ctx, const stag_annot_t *a) {
+  if (a->is_none || a->ptr == NULL) {
+    ser_u8(ctx, 1U);
+  } else {
+    ser_u8(ctx, 0U);
+    ser_ptr(ctx, a->ptr);
+  }
+}
+
+static void ser_lit(ser_ctx_t *ctx, const stag_lit_t *l) {
+  ser_u8(ctx, (uint8_t)l->tag);
+  switch (l->tag) {
+    case STAG_LIT_INT:
+      ser_i64(ctx, l->u.i64);
+      break;
+    case STAG_LIT_BOOL:
+    case STAG_LIT_CHAR:
+      ser_u8(ctx, l->u.u8);
+      break;
+    case STAG_LIT_STRING:
+      ser_str(ctx, l->u.str);
+      break;
+    case STAG_LIT_UNIT:
+      break;
+  }
+}
+
+static uint32_t ser_intern_cap(ser_ctx_t *ctx, stag_capture_t *cap) {
+  size_t index = 0;
+  while (index < ctx->run_caps_len && ctx->run_caps[index] != cap) {
+    index++;
+  }
+  if (index == ctx->run_caps_len) {
+    if (ctx->run_caps_len == ctx->run_caps_cap) {
+      ctx->run_caps_cap =
+          (ctx->run_caps_cap == 0U) ? 4U : ctx->run_caps_cap * 2U;
+      ctx->run_caps = (stag_capture_t **)xrealloc(
+          ctx->run_caps, ctx->run_caps_cap * sizeof(stag_capture_t *));
+    }
+    ctx->run_caps[ctx->run_caps_len++] = cap;
+  }
+  return (uint32_t)index;
+}
+
+static void ser_var_ref(ser_ctx_t *ctx, const stag_var_ref_t *vr) {
+  ser_u8(ctx, (uint8_t)vr->tag);
+  switch (vr->tag) {
+    case STAG_VAR_BOUND_LOCAL:
+      ser_ident(ctx, &vr->u.ident);
+      break;
+    case STAG_VAR_PERSISTENT_LOCAL:
+      if (vr->capture != NULL) {
+        ser_u8(ctx, 1U);
+        ser_u32(ctx, ser_intern_cap(ctx, vr->capture));
+      } else {
+        ser_u8(ctx, 0U);
+        ser_ident(ctx, &vr->u.ident);
+      }
+      break;
+    case STAG_VAR_TOPLEVEL:
+    case STAG_VAR_RESOLVED:
+      ser_ptr(ctx, vr->u.ref_ptr);
+      break;
+    case STAG_VAR_FREE:
+    case STAG_VAR_INEXPRESSIBLE_INTRINSIC:
+      ser_str(ctx, vr->u.name);
+      break;
+  }
+}
+
+static bool ser_pat(ser_ctx_t *ctx, const stag_pat_t *p) {
+  if (p->tag == STAG_PAT_ERROR) {
+    ctx->reached_error = true;
+    return false;
+  }
+  ser_u8(ctx, (uint8_t)p->tag);
+  switch (p->tag) {
+    case STAG_PAT_ANY:
+      return true;
+    case STAG_PAT_VAR:
+      ser_ident(ctx, &p->u.var);
+      return true;
+    case STAG_PAT_LIT:
+      ser_lit(ctx, &p->u.lit);
+      return true;
+    case STAG_PAT_TUPLE:
+      ser_u32(ctx, p->u.list.count);
+      for (uint32_t i = 0; i < p->u.list.count; i++) {
+        if (!ser_pat(ctx, p->u.list.items[i])) return false;
+      }
+      return true;
+    case STAG_PAT_ARRAY:
+      ser_u8(ctx, p->u.array.open_ ? 1U : 0U);
+      ser_u32(ctx, p->u.array.count);
+      for (uint32_t i = 0; i < p->u.array.count; i++) {
+        if (!ser_pat(ctx, p->u.array.items[i])) return false;
+      }
+      return true;
+    case STAG_PAT_DEREF:
+      return ser_pat(ctx, p->u.deref);
+    case STAG_PAT_CONSTRUCT:
+      ser_ptr(ctx, p->u.construct.ctor_ref);
+      ser_u32(ctx, p->u.construct.count);
+      for (uint32_t i = 0; i < p->u.construct.count; i++) {
+        if (!ser_pat(ctx, p->u.construct.args[i])) return false;
+      }
+      return true;
+    case STAG_PAT_RECORD:
+      ser_u32(ctx, p->u.record.count);
+      for (uint32_t i = 0; i < p->u.record.count; i++) {
+        ser_ptr(ctx, p->u.record.field_refs[i]);
+        if (!ser_pat(ctx, p->u.record.pats[i])) return false;
+      }
+      return true;
+    case STAG_PAT_POLY_VARIANT:
+      ser_str(ctx, p->u.poly_variant.tag);
+      if (p->u.poly_variant.arg == NULL) {
+        ser_u8(ctx, 0U);
+        return true;
+      }
+      ser_u8(ctx, 1U);
+      return ser_pat(ctx, p->u.poly_variant.arg);
+    case STAG_PAT_POLY_RECORD:
+      ser_u32(ctx, p->u.poly_record.count);
+      for (uint32_t i = 0; i < p->u.poly_record.count; i++) {
+        ser_str(ctx, p->u.poly_record.labels[i]);
+        if (!ser_pat(ctx, p->u.poly_record.pats[i])) return false;
+      }
+      ser_u8(ctx, (uint8_t)p->u.poly_record.rest_tag);
+      if (p->u.poly_record.rest_tag == STAG_PAT_REST_BIND) {
+        ser_ident(ctx, &p->u.poly_record.rest_ident);
+      }
+      return true;
+    case STAG_PAT_OR:
+      return ser_pat(ctx, p->u.or_.left) && ser_pat(ctx, p->u.or_.right);
+    case STAG_PAT_ERROR:
+      ctx->reached_error = true;
+      return false;
+  }
+  stag_rt_fatal("ser_pat: invalid pattern tag");
+}
+
+static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e);
+
+static bool ser_subs(ser_ctx_t *ctx, const stag_subs_t *s) {
+  ser_u8(ctx, (uint8_t)s->tag);
+  switch (s->tag) {
+    case STAG_SUBS_EXPLICIT:
+      ser_u32(ctx, s->u.expl.count);
+      for (uint32_t i = 0; i < s->u.expl.count; i++) {
+        ser_str(ctx, s->u.expl.names[i]);
+        if (!ser_expr(ctx, s->u.expl.exprs[i])) return false;
+      }
+      return true;
+    case STAG_SUBS_IMPLICIT:
+      ser_u32(ctx, s->u.impl.count);
+      for (uint32_t i = 0; i < s->u.impl.count; i++) {
+        const stag_implicit_entry_t *ent = &s->u.impl.entries[i];
+        ser_str(ctx, ent->key);
+        if (ent->is_local) {
+          ser_u8(ctx, 1U);
+          ser_ident(ctx, &ent->ident);
+        } else {
+          ser_u8(ctx, 0U);
+          ser_ptr(ctx, ent->ref_ptr);
+        }
+      }
+      return true;
+  }
+  stag_rt_fatal("ser_subs: invalid subs tag");
+}
+
+static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
+  if (e->tag == STAG_EXPR_ERROR) {
+    ctx->reached_error = true;
+    return false;
+  }
+  ser_u8(ctx, (uint8_t)e->tag);
+  switch (e->tag) {
+    case STAG_EXPR_LIT:
+      ser_lit(ctx, &e->u.lit);
+      return true;
+    case STAG_EXPR_VAR:
+      ser_var_ref(ctx, &e->u.var);
+      return true;
+    case STAG_EXPR_APP:
+    case STAG_EXPR_SEQ:
+    case STAG_EXPR_INDEX:
+    case STAG_EXPR_STORE:
+    case STAG_EXPR_AT_OFFSET:
+      return ser_expr(ctx, e->u.bin.a) && ser_expr(ctx, e->u.bin.b);
+    case STAG_EXPR_INDEX_SET:
+      return ser_expr(ctx, e->u.tern.a) && ser_expr(ctx, e->u.tern.b) &&
+             ser_expr(ctx, e->u.tern.c);
+    case STAG_EXPR_DEREF:
+    case STAG_EXPR_ADDR:
+      return ser_expr(ctx, e->u.unary);
+    case STAG_EXPR_QUOTE:
+    case STAG_EXPR_VIEWPOINT:
+      ser_u32(ctx, e->u.viewpoint.vp_id);
+      return ser_expr(ctx, e->u.viewpoint.body);
+    case STAG_EXPR_LET:
+      ser_ident(ctx, &e->u.let_.ident);
+      ser_u32(ctx, e->u.let_.num_args);
+      for (uint32_t i = 0; i < e->u.let_.num_args; i++) {
+        ser_ident(ctx, &e->u.let_.args[i]);
+      }
+      ser_u32(ctx, e->u.let_.num_annots);
+      for (uint32_t i = 0; i < e->u.let_.num_annots; i++) {
+        ser_ident(ctx, &e->u.let_.annots[i].ident);
+        ser_annot(ctx, &e->u.let_.annots[i].annot);
+      }
+      ser_annot(ctx, &e->u.let_.result_annot);
+      return ser_expr(ctx, e->u.let_.body) && ser_expr(ctx, e->u.let_.in_);
+    case STAG_EXPR_LET_MUT:
+      ser_ident(ctx, &e->u.let_mut.ident);
+      ser_annot(ctx, &e->u.let_mut.annot);
+      return ser_expr(ctx, e->u.let_mut.body) &&
+             ser_expr(ctx, e->u.let_mut.in_);
+    case STAG_EXPR_ASSIGN:
+      ser_var_ref(ctx, &e->u.assign.target);
+      return ser_expr(ctx, e->u.assign.value);
+    case STAG_EXPR_FUN:
+      ser_u32(ctx, e->u.fun_.num_args);
+      for (uint32_t i = 0; i < e->u.fun_.num_args; i++) {
+        ser_ident(ctx, &e->u.fun_.args[i]);
+      }
+      ser_u32(ctx, e->u.fun_.num_annots);
+      for (uint32_t i = 0; i < e->u.fun_.num_annots; i++) {
+        ser_ident(ctx, &e->u.fun_.annots[i].ident);
+        ser_annot(ctx, &e->u.fun_.annots[i].annot);
+      }
+      return ser_expr(ctx, e->u.fun_.body);
+    case STAG_EXPR_ANNOTATED:
+      if (!ser_expr(ctx, e->u.annotated.inner)) return false;
+      ser_annot(ctx, &e->u.annotated.annot);
+      return true;
+    case STAG_EXPR_MARKED:
+      ser_u8(ctx, (uint8_t)e->u.marked.marker);
+      return ser_expr(ctx, e->u.marked.inner);
+    case STAG_EXPR_SPLICE:
+      return ser_expr(ctx, e->u.splice.code) &&
+             ser_subs(ctx, &e->u.splice.subs);
+    case STAG_EXPR_TUPLE:
+    case STAG_EXPR_ARRAY:
+      ser_u32(ctx, e->u.list.count);
+      for (uint32_t i = 0; i < e->u.list.count; i++) {
+        if (!ser_expr(ctx, e->u.list.items[i])) return false;
+      }
+      return true;
+    case STAG_EXPR_CONSTRUCT:
+      ser_ptr(ctx, e->u.construct.ctor_ref);
+      ser_u32(ctx, e->u.construct.count);
+      for (uint32_t i = 0; i < e->u.construct.count; i++) {
+        if (!ser_expr(ctx, e->u.construct.args[i])) return false;
+      }
+      return true;
+    case STAG_EXPR_RECORD:
+      ser_u32(ctx, e->u.record.count);
+      for (uint32_t i = 0; i < e->u.record.count; i++) {
+        ser_ptr(ctx, e->u.record.field_refs[i]);
+        if (!ser_expr(ctx, e->u.record.exprs[i])) return false;
+      }
+      return true;
+    case STAG_EXPR_FIELD:
+      if (!ser_expr(ctx, e->u.field.inner)) return false;
+      ser_ptr(ctx, e->u.field.field_ref);
+      return true;
+    case STAG_EXPR_RECORD_UPDATE:
+      if (!ser_expr(ctx, e->u.record_update.inner)) return false;
+      ser_u32(ctx, e->u.record_update.count);
+      for (uint32_t i = 0; i < e->u.record_update.count; i++) {
+        ser_ptr(ctx, e->u.record_update.field_refs[i]);
+        if (!ser_expr(ctx, e->u.record_update.exprs[i])) return false;
+      }
+      return true;
+    case STAG_EXPR_MATCH:
+      if (!ser_expr(ctx, e->u.match_.scrutinee)) return false;
+      ser_u32(ctx, e->u.match_.num_cases);
+      for (uint32_t i = 0; i < e->u.match_.num_cases; i++) {
+        if (!ser_pat(ctx, e->u.match_.cases[i].pat)) return false;
+        if (!ser_expr(ctx, e->u.match_.cases[i].body)) return false;
+      }
+      ser_u32(ctx, e->u.match_.num_exn_cases);
+      for (uint32_t i = 0; i < e->u.match_.num_exn_cases; i++) {
+        if (!ser_pat(ctx, e->u.match_.exn_cases[i].pat)) return false;
+        if (!ser_expr(ctx, e->u.match_.exn_cases[i].body)) return false;
+      }
+      return true;
+    case STAG_EXPR_POLY_RECORD:
+      ser_u32(ctx, e->u.poly_record.count);
+      for (uint32_t i = 0; i < e->u.poly_record.count; i++) {
+        ser_str(ctx, e->u.poly_record.labels[i]);
+        if (!ser_expr(ctx, e->u.poly_record.exprs[i])) return false;
+      }
+      return true;
+    case STAG_EXPR_POLY_FIELD:
+    case STAG_EXPR_POLY_RESTRICT:
+      if (!ser_expr(ctx, e->u.poly_label.inner)) return false;
+      ser_str(ctx, e->u.poly_label.label);
+      return true;
+    case STAG_EXPR_POLY_EXTEND:
+      ser_u32(ctx, e->u.poly_extend.count);
+      for (uint32_t i = 0; i < e->u.poly_extend.count; i++) {
+        ser_str(ctx, e->u.poly_extend.labels[i]);
+        if (!ser_expr(ctx, e->u.poly_extend.exprs[i])) return false;
+      }
+      return ser_expr(ctx, e->u.poly_extend.base);
+    case STAG_EXPR_POLY_UPDATE:
+      if (!ser_expr(ctx, e->u.poly_update.inner)) return false;
+      ser_u32(ctx, e->u.poly_update.count);
+      for (uint32_t i = 0; i < e->u.poly_update.count; i++) {
+        ser_str(ctx, e->u.poly_update.labels[i]);
+        if (!ser_expr(ctx, e->u.poly_update.exprs[i])) return false;
+      }
+      return true;
+    case STAG_EXPR_POLY_VARIANT:
+      ser_str(ctx, e->u.poly_variant.tag);
+      if (e->u.poly_variant.arg == NULL) {
+        ser_u8(ctx, 0U);
+        return true;
+      }
+      ser_u8(ctx, 1U);
+      return ser_expr(ctx, e->u.poly_variant.arg);
+    case STAG_EXPR_OFFSET:
+      ser_u32(ctx, e->u.offset.count);
+      for (uint32_t i = 0; i < e->u.offset.count; i++) {
+        ser_u8(ctx, e->u.offset.kinds[i]);
+        if (e->u.offset.kinds[i] == STAG_LIFT_OFFSET_STEP_FIELD) {
+          ser_ptr(ctx, e->u.offset.field_refs[i]);
+        } else {
+          ser_str(ctx, e->u.offset.labels[i]);
+        }
+      }
+      return true;
+    case STAG_EXPR_EXPECT:
+    case STAG_EXPR_EXTERNAL:
+      ser_str(ctx, e->u.str);
+      return true;
+    case STAG_EXPR_TYPE:
+      ser_ptr(ctx, e->u.type_expr_ptr);
+      return true;
+    case STAG_EXPR_ERROR:
+      ctx->reached_error = true;
+      return false;
+  }
+  stag_rt_fatal("ser_expr: invalid expr tag");
 }
 
 void *stag_code_erase_run(void *code_handle,
-                          const void *layout_desc, uint64_t layout_desc_len,
-                          const void *layout_static_ptrs,
                           const char *loc,
-                          void *dst_s, void **dst_p) {
-  return code_erase_impl(stag_rt_require_default("stag_code_erase_run"),
-                         code_handle, layout_desc, layout_desc_len,
-                         layout_static_ptrs, loc, dst_s, dst_p, true);
+                          void **dst_ast_bytes_p) {
+  stag_rt_t *rt = stag_rt_require_default("stag_code_erase_run");
+  stag_ast_t *ast = unwrap_code_handle(code_handle, "stag_code_erase_run");
+  ser_ctx_t ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  if (!ser_expr(&ctx, ast)) {
+    bool reached = ctx.reached_error;
+    free(ctx.buf);
+    free(ctx.run_caps);
+    free(ctx.idents);
+    if (reached) {
+      stag_rt_reached_error(rt, loc);
+    }
+    stag_rt_fatal("stag_code_erase_run: serialization failed");
+  }
+  void *ast_str = stag_rt_string_alloc(rt, (const char *)ctx.buf, ctx.len);
+  *dst_ast_bytes_p = ast_str;
+  free(ctx.buf);
+  free(ctx.idents);
+
+  size_t num_caps = ctx.run_caps_len;
+  void *caps_block = stag_rt_gc_alloc(
+      rt, stag_header_scanned((uint32_t)(1U + 2U * num_caps),
+                              (uint32_t)(1U + num_caps), STAG_COLOR_UNMARKED));
+  uint64_t *words = (uint64_t *)caps_block;
+  words[0] = (uint64_t)num_caps;
+  for (size_t i = 0; i < num_caps; i++) {
+    words[1U + i] = ctx.run_caps[i]->type_id;
+    ((void **)caps_block)[1U + num_caps + i] = *ctx.run_caps[i]->slot;
+  }
+  free(ctx.run_caps);
+  return caps_block;
 }

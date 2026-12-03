@@ -733,34 +733,15 @@ let lower_intrinsic_saturated
        Or_error.error_s
          [%message "Core_ir.Lower: Stag.Code.run without its result type"]
      | Some { program; lib }, Some (Run { result_ty }) ->
-       (* The code, erased, is compiled to a function writing its result to
-          [dst_s]/[dst_p]. *)
-       let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
-         Static_lift.emit_erase_layout_desc static_lift
-       in
-       let expr_layout = Static_lift.expr_layout static_lift in
-       let expr_s =
-         let bytes = round_up_word (Layout.scalar_bytes expr_layout) in
-         if bytes > 0
-         then
-           Builder.emit_val
-             b
-             (Ptr Raw)
-             (Scalar_slot_addr (Builder.alloc_scalar_slot b ~bytes ~align:8))
-         else Builder.null_ptr b Raw
-       in
-       let expr_p =
-         let words = Layout.ptr_words expr_layout in
-         if words > 0
-         then
-           Builder.emit_val
-             b
-             (Ptr Raw)
-             (Shadow_slot_addr (Builder.alloc_shadow_slots b words))
-         else Builder.null_ptr b Raw
+       (* The code's typed AST is serialized and compiled to a function writing
+          its result to [dst_s]/[dst_p]. *)
+       let ast_slot =
+         Builder.emit_val
+           b
+           (Ptr Raw)
+           (Shadow_slot_addr (Builder.alloc_shadow_slots b 1))
        in
        let code_ptr = Builder.load b ~ptr:args.(0).p ~offset:0 (Ptr Gc) in
-       let static_ptr sid = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
        let raw_static sid = Builder.emit_val b (Ptr Raw) (Static_addr sid) in
        let loc_ptr = raw_static (Prog_ctx.intern_cstr ctx.prog loc) in
        let caps =
@@ -768,17 +749,7 @@ let lower_intrinsic_saturated
            b
            (Ptr Gc)
            (Runtime_call
-              { fn = Code_erase_run
-              ; args =
-                  [ code_ptr
-                  ; static_ptr layout_desc_sid
-                  ; Builder.const_int b layout_desc_len
-                  ; static_ptr layout_static_ptrs_sid
-                  ; loc_ptr
-                  ; expr_s
-                  ; expr_p
-                  ]
-              })
+              { fn = Code_erase_run; args = [ code_ptr; loc_ptr; ast_slot ] })
        in
        let caps_slot =
          Builder.emit_val
@@ -799,8 +770,7 @@ let lower_intrinsic_saturated
                   [ raw_static (Prog_ctx.intern_cstr ctx.prog program)
                   ; raw_static (Prog_ctx.intern_cstr ctx.prog lib)
                   ; Builder.const_int b site
-                  ; expr_s
-                  ; expr_p
+                  ; Builder.load b ~ptr:ast_slot ~offset:0 (Ptr Gc)
                   ; Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc)
                   ]
               })
@@ -817,7 +787,8 @@ let lower_intrinsic_saturated
                     (Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc))
                 ]
             ; ret_ty = None
-            }))
+            });
+       Ok ())
   | Erase ->
     let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
       Static_lift.emit_erase_layout_desc static_lift
@@ -1845,8 +1816,47 @@ let lower_expr
            Builder.copy_layout b layout ~src_s ~src_p ~dst_s ~dst_p;
            if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
            Ok ())
-      | Seen_through { expr; _ } ->
-        lower_expr ctx expr ~tail ~dst_layout ~dst_s ~dst_p
+      | Seen_through { expr; ty; views } ->
+        let is_code =
+          Option.is_some ctx.prog.runtime_codegen
+          && (not (List.is_empty views))
+          &&
+          match
+            Type_layout_util.expand_ty
+              (Eval_lower.runtime_types ctx.prog.eval_lower)
+              ty
+          with
+          | TCode _ -> true
+          | _ -> false
+        in
+        let%map () =
+          lower_expr
+            ctx
+            expr
+            ~tail:(tail && not is_code)
+            ~dst_layout
+            ~dst_s
+            ~dst_p
+        in
+        if is_code
+        then (
+          let code_ptr = Builder.load b ~ptr:dst_p ~offset:0 (Ptr Gc) in
+          let vp_id =
+            Prog_ctx.intern_viewpoint
+              ctx.prog
+              { viewpoint = None; views; sealed_ty = None }
+          in
+          let wrapped =
+            Builder.emit_val
+              b
+              (Ptr Gc)
+              (Runtime_call
+                 { fn = Code_wrap_viewpoint
+                 ; args = [ code_ptr; Builder.const_int b vp_id ]
+                 })
+          in
+          Builder.store b ~ptr:dst_p ~offset:0 ~value:wrapped (Ptr Gc);
+          if tail then Fn_ctx.emit_return_from_dst ctx ~dst_s ~dst_p)
       | Free_var { name; loc } ->
         let loc_cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
         let msg_cstr =
@@ -2894,7 +2904,7 @@ let lower_expr
               ~join_bb_ref
           in
           Option.iter !join_bb_ref ~f:(Builder.switch_to b))
-      | Quote { body; viewpoint = _; splices; captures; placement = _; level }
+      | Quote { body; viewpoint; splices; captures; placement = _; level }
         ->
         let k = Array.length splices in
         let%bind () =
@@ -2923,17 +2933,17 @@ let lower_expr
                      cap.ident.name)
               in
               match cap.kind with
-              | Value { src = Local slot; is_cell = false; ty; capture_ty = _ }
-                -> value (Compiled.Expr.Local slot) ty slot.layout
+              | Value { src = Local slot; is_cell = false; ty = _; capture_ty }
+                -> value (Compiled.Expr.Local slot) capture_ty slot.layout
               | Value
                   { src = Outer_capture place
                   ; is_cell = false
-                  ; ty
-                  ; capture_ty = _
-                  } -> value (Capture place) ty place.layout
-              | Value { src = Self_closure; is_cell = false; ty; capture_ty = _ }
-                -> value Self_closure ty Eval_slot.ptr_layout
-              | Fn { fn_id; ty; capture_ty = _ } ->
+                  ; ty = _
+                  ; capture_ty
+                  } -> value (Capture place) capture_ty place.layout
+              | Value { src = Self_closure; is_cell = false; ty = _; capture_ty }
+                -> value Self_closure capture_ty Eval_slot.ptr_layout
+              | Fn { fn_id; ty = _; capture_ty } ->
                 value
                   (Make_closure
                      { fn = fn_id
@@ -2941,7 +2951,7 @@ let lower_expr
                      ; env_layout = Eval_slot.unit_layout
                      ; captures = [||]
                      })
-                  ty
+                  capture_ty
                   Eval_slot.ptr_layout
               | Value { is_cell = true; _ } ->
                 unsupported "the mutable variable"
@@ -2991,6 +3001,7 @@ let lower_expr
             Static_lift.emit_quote_template
               static_lift
               ~for_quote:true
+              ~viewpoint
               ~expected_splices:k
               body
           in
@@ -4610,6 +4621,8 @@ let with_harness eval_lower ?state ?runtime_codegen ~toplevels harness =
 ;;
 
 module Jit = struct
+  module Viewpoint_entry = Lower_ctx.Viewpoint_entry
+
   module Module = struct
     type t =
       { program : Program.t
@@ -4659,6 +4672,13 @@ module Jit = struct
   ;;
 
   let decl_refs t = Static_lift.decl_refs t.lowered.static_lift
+  let annots t = Static_lift.annots t.lowered.static_lift
+  let type_vals t = Static_lift.type_vals t.lowered.static_lift
+
+  let viewpoint t id =
+    let vps = t.lowered.prog.viewpoints in
+    if id >= 0 && id < Queue.length vps then Some (Queue.get vps id) else None
+  ;;
 
   let capture_ty t id =
     let tys = t.lowered.prog.capture_tys in

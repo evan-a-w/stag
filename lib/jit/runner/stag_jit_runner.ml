@@ -3,7 +3,7 @@ module Session = Stag_jit.Session
 
 let session = ref None
 
-let compile program lib site expr_s expr_p captures =
+let compile program lib site ast_bytes captures =
   let session =
     match !session with
     | Some session -> session
@@ -16,7 +16,7 @@ let compile program lib site expr_s expr_p captures =
   in
   match
     Or_error.bind session ~f:(fun session ->
-      Session.compile session ~site ~expr_s ~expr_p ~captures)
+      Session.compile session ~site ~ast_bytes ~captures)
   with
   | Ok entry -> Ok entry
   | Error error -> Error (Error.to_string_hum error)

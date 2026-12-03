@@ -54,7 +54,7 @@ type t =
   | Raw_ptr_memcpy
   | Raw_ptr_memzero
   | Raw_ptr_static_buf
-[@@deriving sexp_of, equal, enumerate]
+[@@deriving sexp, equal, enumerate]
 
 let arity = function
   | Type_expr

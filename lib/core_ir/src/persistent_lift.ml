@@ -1778,14 +1778,20 @@ let lower_persistent_global
               with
               | None ->
                 Or_error.error_string "Persistent_lift: expected Code handle"
-              | Some
-                  { expr; persistent = _; level = _; viewpoint = _; views = _ }
-                ->
+              | Some { expr; persistent = _; level = _; viewpoint; views } ->
+                let wrapped : Typed.Expr.t =
+                  { desc =
+                      In_viewpoint { viewpoint; views; sealed_ty = None; expr }
+                  ; ty = expr.ty
+                  ; loc = expr.loc
+                  ; made = Typed.Expr.Made.none
+                  }
+                in
                 let%bind tmpl_sid, tmpl_len, static_ptrs_opt =
                   Static_lift.emit_quote_template
                     static_lift
                     ~for_quote:false
-                    expr
+                    wrapped
                 in
                 with_dyn_node ~node_key (fun nb ~node_slot ->
                   let tmpl_ptr =

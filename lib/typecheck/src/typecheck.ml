@@ -3598,35 +3598,23 @@ let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
       in
       let at = Mode_rules.Expected.run_result (Scope.modes scope) ~ty in
       checking_code t scope (fun () ->
-        match (code : Run_code.t) with
-        | Typed { expr = code; embedded } ->
-          (match
-             List.find embedded ~f:(fun (_, ty) -> Type.has_weak_variable ty)
-           with
-           | Some (ident, capture_ty) ->
-             Scope.report
-               scope
-               (Typecheck_error.create
-                  ~loc:code.loc
-                  (Embedded_at_unknown_type
-                     { name = ident.name; ty = Type.to_string_hum capture_ty }));
-             { Typed.Expr.desc = Error []
-             ; ty
-             ; loc = code.loc
-             ; made = Typed.Expr.Made.none
-             }
-           | None -> check_expr t scope ~at ~expr:(Generated code) ~ty)
-        | Syntax { expr; embedded } ->
-          with_monomorphic_bindings
+        let ({ expr = code; embedded } : Run_code.t) = code in
+        match
+          List.find embedded ~f:(fun (_, ty) -> Type.has_weak_variable ty)
+        with
+        | Some (ident, capture_ty) ->
+          Scope.report
             scope
-            (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
-               ( ident
-               , ty
-               , Mode_rules.Binding.embedded
-                   (Scope.modes scope)
-                   ~name:ident.name
-                   ~loc:Loc.none )))
-            ~f:(fun () -> check_expr t scope ~at ~expr:(Syntax expr) ~ty)))
+            (Typecheck_error.create
+               ~loc:code.loc
+               (Embedded_at_unknown_type
+                  { name = ident.name; ty = Type.to_string_hum capture_ty }));
+          { Typed.Expr.desc = Error []
+          ; ty
+          ; loc = code.loc
+          ; made = Typed.Expr.Made.none
+          }
+        | None -> check_expr t scope ~at ~expr:(Generated code) ~ty))
   in
   while Stack.length program.unfinished > unfinished do
     Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
