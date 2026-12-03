@@ -943,7 +943,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
      rewriting a placeholder Var inside .< ext_placeholder >. into External. *)
   let rec rewrite_placeholder_to_external (e : Typed.Expr.t) : Typed.Expr.t =
     match e.desc with
-    | Var (Free "ext_placeholder") ->
+    | Var (Free "ext_placeholder", _) ->
       { e with
         desc =
           External
@@ -1390,15 +1390,17 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
           Runtime_eval.Lower.add_persistent
             lower
             ~ident:fresh
-            ~entry:(Value snap);
+            ~entry:(Value { snap; capture_ty = snap.ty });
           v)
       in
       let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =
         let e =
           match e.desc with
-          | Var (Bound (Toplevel ident)) | Var (Persistent (Toplevel ident)) ->
+          | Var (Bound (Toplevel ident), views)
+          | Var (Persistent (Toplevel ident), views) ->
             (match Map.find persist_map ident with
-             | Some fresh -> { e with desc = Var (Persistent (Local fresh)) }
+             | Some fresh ->
+               { e with desc = Var (Persistent (Local fresh), views) }
              | None -> e)
           | _ -> e
         in

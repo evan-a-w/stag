@@ -98,9 +98,9 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
        (core_exn.stag "Ok (758 fns)") (core_list.stag "Ok (1184 fns)")
        (core_lru.stag "Ok (584 fns)") (core_map.stag "Ok (964 fns)")
        (core_option.stag "Ok (442 fns)") (core_sexp.stag "Ok (890 fns)")
-       (core_sexp_conv.stag "Ok (1810 fns)") (core_shadowing.stag "Ok (411 fns)")
+       (core_sexp_conv.stag "Ok (1812 fns)") (core_shadowing.stag "Ok (411 fns)")
        (core_string.stag "Ok (539 fns)") (evaluation.stag "Ok (121 fns)")
-       (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (188 fns)")
+       (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (190 fns)")
        (places.stag "Ok (75 fns)") (sealing.stag "Ok (55 fns)"))))
     |}]
 ;;
@@ -120,7 +120,7 @@ let%expect_test "whole-corpus lowering and verification: bench/programs/*.stag" 
     (bench/programs/*.stag
      (results
       ((fib.stag "Ok (7 fns)") (loops.stag "Ok (10 fns)")
-       (matching.stag "Ok (38 fns)") (power.stag "Ok (13 fns)")
+       (matching.stag "Ok (38 fns)") (power.stag "Ok (16 fns)")
        (sort.stag "Ok (43 fns)") (strings.stag "Ok (22 fns)"))))
     |}]
 ;;

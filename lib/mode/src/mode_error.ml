@@ -41,10 +41,33 @@ type t =
 type error = t
 
 module Key = struct
+  let normalize_reasons reasons =
+    let said = Reason.Hash_set.create () in
+    let candidates =
+      List.filter_map reasons ~f:(fun (r : Reason.t) ->
+        match r.shown with
+        | Always -> Some (`Shown, r)
+        | If_alone -> Some (`If_alone, r)
+        | Once ->
+          Option.some_if
+            (Hash_set.strict_add said r |> Hash_set.Ok_or_duplicate.is_ok)
+            (`Shown, r))
+    in
+    let alone =
+      List.for_all candidates ~f:(function
+        | `If_alone, _ -> true
+        | `Shown, _ -> false)
+    in
+    List.filter_map candidates ~f:(fun (kind, r) ->
+      match kind with
+      | `Shown -> Some r
+      | `If_alone -> Option.some_if alone r)
+    |> List.remove_consecutive_duplicates ~equal:Reason.equal
+  ;;
+
   type t =
     | Mismatch of
-        { var : int
-        ; axis : int
+        { axis : int
         ; lower : int
         ; upper : int
         ; lower_because : Reason.t list
@@ -69,15 +92,14 @@ module Key = struct
   [@@deriving compare, equal, hash]
 
   let of_error : error -> t = function
-    | Mismatch { var; axis; lower; upper; lower_because; upper_because } ->
+    | Mismatch { var = _; axis; lower; upper; lower_because; upper_because } ->
       let module C = (val Axis.chain axis) in
       Mismatch
-        { var
-        ; axis = Axis.Any.index (T axis)
+        { axis = Axis.Any.index (T axis)
         ; lower = C.index lower
         ; upper = C.index upper
-        ; lower_because
-        ; upper_because
+        ; lower_because = normalize_reasons lower_because
+        ; upper_because = normalize_reasons upper_because
         }
     | Unequal { axis; first; second; because } ->
       let module C = (val Axis.chain axis) in
@@ -95,7 +117,8 @@ module Key = struct
         ; upper = C.index upper
         ; because
         }
-    | Has_pointers { because; bound } -> Has_pointers { because; bound }
+    | Has_pointers { because; bound } ->
+      Has_pointers { because = normalize_reasons because; bound }
   ;;
 end
 

@@ -28,6 +28,7 @@ type t =
   | Variant of row
   | Var of int
   | Cycle of int
+  | Struct_cycle of int
 
 and row =
   { entries : (string * Presence.t * Presence.t * t) list
@@ -48,19 +49,23 @@ and arg =
 module Ctx = struct
   type t =
     { ty_vars : int Int.Table.t
+    ; struct_ids : int Int.Table.t
     ; row_vars : int Int.Table.t
     ; pres_vars : int Int.Table.t
     ; mode_vars : int Int.Table.t
     ; active_tys : Int.Hash_set.t
+    ; active_structs : Int.Hash_set.t
     ; active_rows : Int.Hash_set.t
     }
 
   let create () =
     { ty_vars = Int.Table.create ()
+    ; struct_ids = Int.Table.create ()
     ; row_vars = Int.Table.create ()
     ; pres_vars = Int.Table.create ()
     ; mode_vars = Int.Table.create ()
     ; active_tys = Int.Hash_set.create ()
+    ; active_structs = Int.Hash_set.create ()
     ; active_rows = Int.Hash_set.create ()
     }
   ;;
@@ -119,8 +124,22 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
   | TArrow (a, b, _) -> Arrow (ty ctx a, ty ctx b)
   | TTuple ts -> Tuple (List.map ts ~f:(ty ctx))
   | TCode { inner; context } -> Code (ty ctx inner, row ctx context)
-  | TRecord { id = _; row = r } -> Record (row ctx r)
-  | TVariant { id = _; row = r } -> Variant (row ctx r)
+  | TRecord { id; row = r } ->
+    if Hash_set.mem ctx.active_structs id
+    then Struct_cycle (Ctx.intern ctx.struct_ids id)
+    else (
+      Hash_set.add ctx.active_structs id;
+      let result = Record (row ctx r) in
+      Hash_set.remove ctx.active_structs id;
+      result)
+  | TVariant { id; row = r } ->
+    if Hash_set.mem ctx.active_structs id
+    then Struct_cycle (Ctx.intern ctx.struct_ids id)
+    else (
+      Hash_set.add ctx.active_structs id;
+      let result = Variant (row ctx r) in
+      Hash_set.remove ctx.active_structs id;
+      result)
 
 and row (ctx : Ctx.t) (r : Type.row) : row =
   let seen = String.Hash_set.create () in

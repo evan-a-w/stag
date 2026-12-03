@@ -2288,7 +2288,10 @@ and in_viewpoint_type
       ; made = Typed.Expr.Made.none
       }
   | None ->
-    let checked = expr_type ?expected ~hint t inner_scope ~at ~expr in
+    let inner_expected = Option.first_some expected outer_ty in
+    let checked =
+      expr_type ?expected:inner_expected ~hint t inner_scope ~at ~expr
+    in
     let opened_result =
       Type_env.open_type_for_viewpoint
         t

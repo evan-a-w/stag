@@ -32,6 +32,7 @@ type t =
   | Variant of row
   | Var of int
   | Cycle of int
+  | Struct_cycle of int
 
 and row =
   { entries : (string * Presence.t * Presence.t * t) list

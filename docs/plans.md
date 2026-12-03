@@ -845,7 +845,10 @@ write-barrier step.
 Native code values don't carry views for `Stag.Code.erase` (see semantics.md,
 Modules): a ref's views for `erase` matter only when its syntax is spliced,
 which compiled code never does. (Under `-runtime-codegen`, `Stag.Code.run`
-preserves quote viewpoints and ref views via the JIT binary AST transfer.)
+preserves quote viewpoints and ref views via the JIT binary AST transfer;
+`Seen_through` wraps code values directly, direct calls returning code, and
+code inside flat products—tuples, nominal records, and polymorphic records—but
+does not yet dynamically traverse variants, boxes, closures, or arrays.)
 If compiled code ever splices (or exposes views through an intrinsic), code
 values will need a views component, and `stag_rt_code_erase` will need to
 make ref blocks with them at run time.

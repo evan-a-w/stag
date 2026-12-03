@@ -21,6 +21,8 @@ type t =
   }
 [@@deriving compare, equal, hash]
 
+include Hashable.S_plain with type t := t
+
 val create : ?loc:Loc.t -> ?shown:Shown.t -> string -> t
 
 (** [create ~shown:Once]. *)

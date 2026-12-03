@@ -284,6 +284,7 @@ module Error_key = struct
     [@@deriving compare, equal, hash, sexp_of]
 
     let rec of_kind : Typecheck_error.Kind.t -> t = function
+      | Unification_error (Bound_var e) -> Mode_error e
       | Unification_error e ->
         Unification_error (Type_key.Unification_error_key.of_error e)
       | Not_in_scope p -> Not_in_scope p

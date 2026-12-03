@@ -467,7 +467,9 @@ let deref t = match t with T r -> r.`next.*
        (RExtend y Present (TCon int ())
         (RVar
          (Link
-          (RExtend x (PVar (Unbound 44 1)) (TCon int ()) (RVar (Unbound 45 1))))))
+          (RVar
+           (Link
+            (RExtend x (PVar (Unbound 44 1)) (TCon int ()) (RVar (Unbound 45 1))))))))
        Cyclic_row))
      @ t.stag:2:38-50)
     ((Infinite_type_layout t) @ t.stag:2:5-6)

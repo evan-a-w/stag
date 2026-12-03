@@ -115,18 +115,17 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
   match Hashtbl.find t.entries key with
   | Some entry -> Ok entry
   | None ->
-    let%bind embedded =
-      List.mapi capture_type_ids ~f:(fun i type_id ->
+    let%bind capture_tys =
+      List.map capture_type_ids ~f:(fun type_id ->
         match Jit.capture_ty t.jit type_id with
         | None -> Or_error.error_s [%message "Unknown capture" (type_id : int)]
-        | Some ty ->
-          Ok
-            ( Runtime_eval.add_embedded
-                t.rt
-                ~name:(sprintf "stag_capture__%d" i)
-                ~ty
-            , ty ))
+        | Some ty -> Ok ty)
       |> Or_error.all
+    in
+    let embedded =
+      List.mapi capture_tys ~f:(fun i ty ->
+        ( Runtime_eval.add_embedded t.rt ~name:(sprintf "stag_capture__%d" i) ~ty
+        , ty ))
     in
     let capture_idents = Array.of_list_map embedded ~f:fst in
     let%bind typed =
