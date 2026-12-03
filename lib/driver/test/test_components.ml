@@ -142,8 +142,8 @@ let in_ptr (k : string) = let p = Ptr.make (k, ext "a") in match p.* with (a, _)
     val passed : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and external <= 'm1
     val boxed : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and external <= 'm1
     val annotated : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val mutable_ : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable external <= 'm1
-    val in_ptr : string @ 'm0 -> string @ 'm1 with 'm0 <= global writable and nonportable external <= 'm1
+    val mutable_ : string @ 'm0 -> string @ 'm1 with release(locality('m0)) <= locality('m1) and nonportable external <= 'm1
+    val in_ptr : string @ 'm0 -> string @ 'm1 with 'm0 <= global and nonportable external <= 'm1
     |}]
 ;;
 

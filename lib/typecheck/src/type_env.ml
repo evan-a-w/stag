@@ -2725,6 +2725,13 @@ let layout_of t ty : Var_layout.Layout_of.t =
   layout_of' t ~check:(check t) (`Ty ty)
 ;;
 
+(* The abstract builtins that hold no [ptr] or [array]: not [exn], whose
+   constructors may hold anything. *)
+let builtins_reaching_no_cell =
+  String.Set.of_list
+    [ "int"; "bool"; "string"; "char"; "unit"; Type.error_name ]
+;;
+
 let reaches_no_cell t ty =
   (* A conjunction over what is reachable, keyed by what is known of the
      arguments: a state seen before adds nothing. *)
@@ -2796,7 +2803,7 @@ let reaches_no_cell t ty =
         |> Int.Map.of_alist_exn
       in
       (match decl.kind with
-       | Abstract -> false
+       | Abstract -> Set.mem builtins_reaching_no_cell name
        | Alias body -> ty_ params body
        | Record fields ->
          List.for_all fields ~f:(fun (field : Signature.Field.t) ->

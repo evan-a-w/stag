@@ -665,7 +665,7 @@ external r : int -> C.int8 = "r"
   [%expect
     {|
     val strlen : string @ local -> int @ portable
-    val f : string @ 'm0 -> int @ _ with local <= 'm0 and 'm0 <= gc writable
+    val f : string @ 'm0 -> int @ _ with local <= 'm0 and 'm0 <= gc
     val r : int -> int
     |}];
   modes {|external c : C.int -> string = "c"|};

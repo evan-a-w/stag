@@ -236,3 +236,27 @@ let%expect_test "an annotation [@ local 'm] names 'm's access" =
     parameters, writable: ok
     |}]
 ;;
+
+let%expect_test "a type reaching no cell crosses access, so a cell may hold it" =
+  each
+    [ "list", "let f (x : list[int] @ read_only) = Ptr.make x"
+    ; "string", "let f (x : string @ read_only) = Ptr.make x"
+    ; "box", "let f (x : box[string] @ read_only) = Ptr.make x"
+    ; ( "a field"
+      , "type s = { l : list[int]; t : string }\n\
+         let f (x : s @ read_only) = (Ptr.make x.l, Ptr.make x.t)" )
+    ; "box of a pointer", "let f (x : box[ptr[int]] @ read_only) = Ptr.make x"
+    ; "list of pointers", "let f (x : list[ptr[int]] @ read_only) = Ptr.make x"
+    ; "exn", "let f (x : exn @ read_only) = Ptr.make x"
+    ];
+  [%expect
+    {|
+    list: ok
+    string: ok
+    box: ok
+    a field: ok
+    box of a pointer: but must be at most writable, because Ptr.make stores it in a cell, which holds only writable values
+    list of pointers: but must be at most writable, because Ptr.make stores it in a cell, which holds only writable values
+    exn: but must be at most writable, because Ptr.make stores it in a cell, which holds only writable values
+    |}]
+;;

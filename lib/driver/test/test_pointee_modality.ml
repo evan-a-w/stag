@@ -148,7 +148,7 @@ let rename_any (p : ptr[r @@ 'm]) s = p.*.name <- s
     val renumber : 'a @ _ -> unit @ _
     val plain : ptr[r]
     val renumber_plain : 'a @ _ -> unit @ _
-    val rename_any : ptr[r @@ 'm1] @ 'm0 -> (string @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= writable and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global writable and gc <= 'm2
+    val rename_any : ptr[r @@ 'm1] @ 'm0 -> (string @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= writable and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global and gc <= 'm2
     |}];
   provenance
     (ext

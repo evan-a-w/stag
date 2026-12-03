@@ -91,7 +91,7 @@ let ints (q : ptr[int]) = q.* <- 1
   [%expect
     {|
     val p : ptr[string]
-    val store : string @ 'm0 -> unit @ _ with 'm0 <= global gc writable
+    val store : string @ 'm0 -> unit @ _ with 'm0 <= global gc
     val literal : 'a @ _ -> unit @ _
     val ints : ptr[int] @ 'm0 -> unit @ _ with 'm0 <= writable
     |}];

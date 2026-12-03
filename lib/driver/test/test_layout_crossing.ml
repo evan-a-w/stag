@@ -391,7 +391,7 @@ let s = p.* <- "s"
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val p : ptr[string]
-    val g : string @ 'm0 -> unit @ _ with 'm0 <= global gc writable
+    val g : string @ 'm0 -> unit @ _ with 'm0 <= global gc
     val s : unit
     |}];
   (* A scheme keeps its guarded constraints, its instances adding them once the
@@ -408,9 +408,9 @@ let f3 = f 1
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val r : string
-    val f : 'a @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= global writable and gc <= 'm1
+    val f : 'a @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= global and gc <= 'm1
     val s : string
-    val f3 : string @ '_m0 -> unit @ '_m1 with '_m0 <= global writable
+    val f3 : string @ '_m0 -> unit @ '_m1 with '_m0 <= global
     |}]
 ;;
 

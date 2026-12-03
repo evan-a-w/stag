@@ -182,7 +182,7 @@ let fy (r : r2) = r.y
 |};
   [%expect
     {|
-    let fx_copy : r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) and access('m0) <= access('m1) = fx
+    let fx_copy : r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) = fx
     let fy_copy : r2 @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) = fy
     |}];
   (* [exclave_]: a regional value is local in the caller. *)
@@ -222,7 +222,7 @@ let pinned : string @ 'm -> string @ 'n with 'm <= const = fun s -> s
     {|
     let closure_copy : 'a @ 'm0 -> (int @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1 = closure
     let keep_copy : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) = keep
-    let pinned_copy : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= const = pinned
+    let pinned_copy : string @ 'm0 -> string @ 'm1 with release(locality('m0)) <= locality('m1) and 'm0 <= const = pinned
     |}]
 ;;
 
@@ -493,14 +493,14 @@ let swap_any p q = let v = p.* in p.* <- q.*; q.* <- v
     {|
     let ext_copy : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1 = ext
     let p_copy : ptr[string] = p
-    let store_copy : string @ 'm0 -> unit @ _ with 'm0 <= global gc writable = store
+    let store_copy : string @ 'm0 -> unit @ _ with 'm0 <= global gc = store
     let keep_copy : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= static = keep
     let in_ptr_copy : 'a @ _ -> ptr[string @@ 'm1] @ 'm0 with external <= 'm1 and nonportable gc <= 'm0 = in_ptr
     let k_copy : int @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1 = k
     let captures_copy : string @ 'm0 -> (int @ _ -> string @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1 = captures
     let closed_copy : 'a @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1 = closed
     let ints_copy : ptr[int] @ 'm0 -> unit @ _ with 'm0 <= writable = ints
-    let strings_copy : ptr[string] @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= global gc writable and gc <= 'm1 = strings
+    let strings_copy : ptr[string] @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= global gc and gc <= 'm1 = strings
     let get_any_copy : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2 = get_any
     let id_cell_copy : ptr['a @@ 'm1] @ 'm0 -> ptr['a @@ 'm1] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) = id_cell
     let static_cell_copy : ptr[string @@ static] = static_cell
@@ -732,7 +732,7 @@ let fixed (x : string @ portable) (y : string) = meet3 x y x
     let meet_fn_copy : ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm0 -> ('a @ 'm1 -> 'a @ 'm2 -> unit -> 'a @ 'm3) @ 'm4 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and meet('m1, 'm2) <= 'm3 = meet_fn
     let meet_loc_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with 'm0 <= global gc and 'm1 <= global gc and meet(access('m0), access('m1)) <= access('m2) = meet_loc
     let use_meet3_copy : string @ 'm0 -> (string @ 'm2 -> string @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc and 'm2 <= global gc and gc <= 'm1 = use_meet3
-    let fixed_copy : string @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc and 'm2 <= global gc and meet(provenance('m0), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m2)) <= access('m3) and gc <= 'm1 = fixed
+    let fixed_copy : string @ 'm0 -> (string @ 'm2 -> string @ 'm3) @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc and 'm2 <= global gc and meet(provenance('m0), provenance('m2)) <= provenance('m3) and gc <= 'm1 = fixed
     |}]
 ;;
 
