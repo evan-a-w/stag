@@ -449,7 +449,31 @@ together, shipping as two PRs (functors first):
      made from `O`, `F (struct type t = O.t end)`, `F(F(O)).u`): the instance
      is made, so type paths through it work, but its body isn't checked or
      emitted, nor its applications made. A use of one of its values from code
-     that runs (in no functor) is "functor instantiated infinitely".
+     that runs (in no functor) is "functor instantiated infinitely". Also cut:
+     an application of the functor to an argument that strictly contains an
+     argument of an enclosing instance of it as a subterm (`module W = Pair
+     (O)  module R = F (W)`, alternating between several functors). A cut
+     instance passed as an argument whose signature has values is reported
+     once, at the application (`Functor_argument_cut`).
+   - Backstop: an instance made by code nested in more than 100 instances
+     (`max_instance_depth`) is reported "functor applications nested too
+     deeply" at the application, and made empty: `type u = F(Pair(O)).u`
+     would otherwise expand without bound.
+   - Applications made by an instance's code are not matched against their
+     parameters again: the functor body's check covers them, and an
+     instance's view of its arguments (a sealed argument's values unsealed)
+     would give false errors.
+   - Each instance has its own weak variables: an instance's value is seen
+     with its functor's scheme renamed, with the variables not generalized
+     replaced by the instance's own at the same positions
+     (`Type.substitute_unbound`; if one has no counterpart, the instance's own
+     entry is used). The functor's printed interface keeps `'_a`.
+   - Initialization cycles found in an instance (`module R = F (A)  let v =
+     R.v`) are reported even though its other errors are muted, once per
+     location.
+   - Seals inside a functor's body can name the parameter (its parameters are
+     marked before the body is registered); instances' sealed types are
+     abstract and per instance.
    - `F(A).v` in an expression reports that a value path can't apply a
      functor (bind the instance with `module M = F(A)`).
    Known gaps of step 2:
@@ -459,7 +483,14 @@ together, shipping as two PRs (functors first):
      (`module S : sig module F (X : S) : T end`) fails to check in units
      (its hidden functor is made after the prelude is split), though it
      checks with the prelude in one environment. Printing an instance of a
-     prelude functor shows its arguments' internal `prelude.` names.
+     prelude functor shows its arguments' internal `prelude.` names. (The
+     instance is made in the shared prelude module tree and declared through
+     the prelude's `declare`, which queues it to a unit; it must instead live
+     in the program's state, undone after the check.)
+   - A type defined through ever larger instances reports, beside "nested
+     too deeply", an "Unbound type" at the same place.
+   - Weak mode variables of a functor's values are still shared by its
+     instances (only type, row and presence variables are per instance).
    - Struct quotes can't hold functors.
    - Arguments must be module paths or `struct ... end` (no `F (G (A))`
      arguments in declarations, though `F(G(A)).t` paths work).
