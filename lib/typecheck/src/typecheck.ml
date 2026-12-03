@@ -2951,7 +2951,7 @@ and substitute_entry
        Mode_rules.Splice.uses_mutable (Scope.modes scope) at ~name ~loc
      | None -> ());
     (match entry.held, Type.canonical_presence assigned with
-     | Some held, (Present | PVar _) ->
+     | Some held, Present ->
        Mode_rules.assign_mode
          (Scope.modes scope)
          ~held
@@ -2960,6 +2960,24 @@ and substitute_entry
          ~name
          ~loc
          entry_mode
+     | Some held, PVar _ ->
+       (match
+          Unify.constrain_if_assigned
+            t
+            ~assigned
+            { name
+            ; ty
+            ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
+            ; inner = Arrow_modes.Side.Var entry_mode
+            ; locks =
+                Mode_rules.lock_chain (Env.Entry.crossed entry ~locks:scope.locks)
+            }
+        with
+        | Ok () -> ()
+        | Error error ->
+          Scope.report
+            scope
+            (Typecheck_error.create ~loc (Unification_error error)))
      | None, _ | Some _, Absent -> ());
     Some entry.binder
   | Local _ ->
@@ -3024,7 +3042,7 @@ and substitute_tail
           let ty = Uses.instantiate_entry t scope entry ~loc in
           let assigned = may_be_assigned t scope entry.binder in
           (match entry.held, Type.canonical_presence assigned with
-           | Some held, (Present | PVar _) ->
+           | Some held, Present ->
              Mode_rules.assign_mode
                (Scope.modes scope)
                ~held
@@ -3033,6 +3051,25 @@ and substitute_tail
                ~name
                ~loc
                entry_mode
+           | Some held, PVar _ ->
+             (match
+                Unify.constrain_if_assigned
+                  t
+                  ~assigned
+                  { name
+                  ; ty
+                  ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
+                  ; inner = Arrow_modes.Side.Var entry_mode
+                  ; locks =
+                      Mode_rules.lock_chain
+                        (Env.Entry.crossed entry ~locks:scope.locks)
+                  }
+              with
+              | Ok () -> ()
+              | Error error ->
+                Scope.report
+                  scope
+                  (Typecheck_error.create ~loc (Unification_error error)))
            | None, _ | Some _, Absent -> ());
           Some
             ( name

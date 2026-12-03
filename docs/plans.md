@@ -860,12 +860,15 @@ checks below should be migrated to exhaustive matches on `Builtin_type.Kind.t`:
 - `lib/types/src/type.ml`: `Printer` sugar for `ptr` and `offset` (requires
   moving or splitting printer sugar after `Builtin_type`, since `Type` is
   compiled before `Builtin_type`).
-- `lib/core_ir/src/persistent_lift.ml`: lines 207–209, 396–401, 428, 718–726,
-  1106, 1491, 1670, 1829 (`raw_ptr`, `box`, `array`, `ptr`).
-- `lib/core_ir/src/static_lift.ml`: lines 364, 1210, 1227 (`box`).
-- `lib/runtime_eval/src/lower.ml`: lines 317, 371, 408 (`error`).
-- `lib/runtime_eval/src/value.ml`: lines 176–178, 231, 245, 302, 415–416,
-  532–533, 576, 582 (`offset`, `raw_ptr`, `box`, `array`).
-- `lib/runtime_eval/src/value_reencode.ml`: lines 170–171, 190 (`box`, `array`).
-- `lib/runtime_eval/src/syntax_decode.ml` (line 180) and
-  `lib/runtime_eval/src/syntax_lift.ml` (line 177) (`box`).
+- `lib/core_ir/src/persistent_lift.ml`: `iter_ptr_leaves`,
+  `collect_reachable_fns`, `is_pure_static_graph`, `lower_persistent_global`
+  (`raw_ptr`, `box`, `array`, `ptr`).
+- `lib/core_ir/src/static_lift.ml`: `emit_node_into`, `emit_erase_layout_desc`
+  (`box`).
+- `lib/runtime_eval/src/lower.ml`: `replace_error_with_unit`,
+  `shape_of_concrete_ty`, `layout_of_concrete_ty` (`error`).
+- `lib/runtime_eval/src/value.ml`: `sexp_of_mem`, `to_string_hum_mem`
+  (`offset`, `raw_ptr`, `box`, `array`).
+- `lib/runtime_eval/src/value_reencode.ml`: `reencode` (`box`, `array`).
+- `lib/runtime_eval/src/syntax_decode.ml` (`decode`) and
+  `lib/runtime_eval/src/syntax_lift.ml` (`emit_node`) (`box`).

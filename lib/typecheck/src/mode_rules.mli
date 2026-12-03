@@ -484,7 +484,8 @@ val part_cell
     outer (after cancelling splices). *)
 val inner_quote_locks : Env.Lock.t list -> Env.Lock.t list
 
-val row_locks : Env.Lock.t list -> Type.row_lock list
+val lock_chain : Env.Lock.t list -> Mode.Lock_chain.Lock.t list
+val row_locks : Env.Lock.t list -> Mode.Lock_chain.Lock.t list
 
 (** A free variable of the enclosing quote, provided where the code is spliced:
     its mode is unknown (used for open tails). *)

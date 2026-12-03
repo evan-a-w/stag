@@ -13,7 +13,8 @@ let tidy (var : (Type.presence, Type.presence_bound) Type.Var.t) =
         First (Some (`At_least, other))
       | (Some _ | None), (At_most _ | At_least _) -> First None
       | _, If_present (ty1, ty2) ->
-        if Type.same_ty ty1 ty2 then First None else Second bound)
+        if Type.same_ty ty1 ty2 then First None else Second bound
+      | _, If_assigned _ -> Second bound)
   in
   Type.Var.set_bounds
     var
@@ -218,117 +219,32 @@ let fits_mode
      | None -> false)
 ;;
 
-let row_locality_map ~assign (locks : Type.row_lock list) =
-  List.fold locks ~init:Mode.Locality_map.id ~f:(fun inner lock ->
-    let map : Mode.Locality_map.t =
-      match lock, assign with
-      | (Row_closure _ | Row_region), false | Row_exclave, true ->
-        Mode.Locality_map.borrow
-      | Row_exclave, false | (Row_closure _ | Row_region), true ->
-        Mode.Locality_map.release
-    in
-    if assign
-    then Mode.Locality_map.compose inner map
-    else Mode.Locality_map.compose map inner)
-;;
-
-let constrain_context_mode
-  state
-  ~name
-  ~crossing
-  ~(outer : Arrow_modes.Side.t)
-  ~(inner : Arrow_modes.Side.t)
-  ~assigned
-  ~locks
-  =
-  let assigned_absent = Type.same_presence assigned Absent in
-  match locks with
-  | [] ->
-    let%bind.Result () = Arrow_modes.sub_side ~crossing outer inner in
-    if assigned_absent
-    then Ok ()
-    else Arrow_modes.sub_side ~crossing inner outer
-  | _ ->
+let apply_lock_chain state ~assign (c : Type.assign_constraint) =
+  if List.is_empty c.locks && Arrow_modes.same_side c.outer c.inner
+  then Ok ()
+  else (
     let ids = Fresh.modes state.State.fresh in
     let rank_of side =
       Option.bind (Arrow_modes.Side.var side) ~f:Mode.Var.rank
     in
     let rank =
-      match rank_of outer, rank_of inner with
+      match rank_of c.outer, rank_of c.inner with
       | Some r1, Some r2 -> Int.max r1 r2
       | Some r, None | None, Some r -> r
       | None, None -> 0
     in
-    let outer_var = Arrow_modes.Side.to_var ids ~rank outer in
-    let inner_var = Arrow_modes.Side.to_var ids ~rank inner in
-    let reason =
-      Mode.Reason.create (sprintf "%s is a free variable of the quote" name)
-    in
-    let%bind.Result () =
-      List.foldi locks ~init:(Ok ()) ~f:(fun index acc lock ->
-        let%bind.Result () = acc in
-        match lock with
-        | Type.Row_closure closure ->
-          Mode.Var.submode ~crossing outer_var closure reason
-        | Row_exclave ->
-          let ended = Mode.Var.create ids ~rank in
-          let%bind.Result () =
-            Mode.Var.submode
-              ~crossing
-              ~locality:
-                (row_locality_map ~assign:false (List.drop locks (index + 1)))
-              outer_var
-              ended
-              reason
-          in
-          Mode.Var.at_most ended Locality Regional reason
-        | Row_region -> Ok ())
-    in
-    let%bind.Result () =
-      Mode.Var.submode
-        ~crossing
-        ~locality:(row_locality_map ~assign:false locks)
-        outer_var
-        inner_var
-        reason
-    in
-    if assigned_absent
-    then Ok ()
-    else (
-      let assign_reason =
-        Mode.Reason.create (sprintf "%s is assigned in the quote" name)
-      in
-      let%bind.Result () =
-        if List.exists locks ~f:(function
-             | Type.Row_closure _ -> true
-             | Row_region | Row_exclave -> false)
-        then Mode.Var.at_most ~crossing inner_var Locality Global assign_reason
-        else Ok ()
-      in
-      let%bind.Result () =
-        List.foldi locks ~init:(Ok ()) ~f:(fun index acc lock ->
-          let%bind.Result () = acc in
-          match lock with
-          | Type.Row_region ->
-            let ended = Mode.Var.create ids ~rank in
-            let%bind.Result () =
-              Mode.Var.submode
-                ~crossing
-                ~locality:
-                  (row_locality_map ~assign:true (List.take locks index))
-                inner_var
-                ended
-                assign_reason
-            in
-            Mode.Var.at_most ended Locality Regional assign_reason
-          | Row_closure _ | Row_exclave -> Ok ())
-      in
-      Mode.Var.submode
-        ~crossing
-        ~locality:(row_locality_map ~assign:true locks)
-        inner_var
-        outer_var
-        assign_reason)
+    let outer = Arrow_modes.Side.to_var ids ~rank c.outer in
+    let inner = Arrow_modes.Side.to_var ids ~rank c.inner in
+    let crossing = (Fresh.cons state.fresh).crossing c.ty in
+    Mode.Lock_chain.apply
+      ~ids
+      ~rank
+      ~crossing
+      ~assign
+      ~name:c.name
+      c.locks
+      ~outer
+      ~inner)
 ;;
 
 (* Whether entries of [presence] of types [ty1] and [ty2] are known to have
@@ -368,7 +284,7 @@ let equal_if_present presence ty1 ty2 =
       | If_present (ty1', ty2') ->
         (Type.same_ty ty1 ty1' && Type.same_ty ty2 ty2')
         || (Type.same_ty ty1 ty2' && Type.same_ty ty2 ty1')
-      | At_most _ | At_least _ -> false)
+      | If_assigned _ | At_most _ | At_least _ -> false)
 ;;
 
 (* The lists must have the same length. *)
@@ -940,15 +856,15 @@ and constrain_row' state ~row ~bound ~shadowed ~locks =
             if Fresh.is_ignoring_modes state.fresh
             then Ok ()
             else (
-              let crossing = (Fresh.cons state.fresh).crossing ty in
-              constrain_context_mode
-                state
-                ~name
-                ~crossing
-                ~outer
-                ~inner
-                ~assigned
-                ~locks
+              let assign_c : Type.assign_constraint =
+                { name; ty; outer; inner; locks }
+              in
+              let%bind.Result () =
+                apply_lock_chain state ~assign:false assign_c
+                |> Result.map_error ~f:(fun error ->
+                  Unification_error.Row_mismatch (row, bound, Modes (name, error)))
+              in
+              constrain_if_assigned' state ~assigned assign_c
               |> Result.map_error ~f:(fun error ->
                 Unification_error.Row_mismatch (row, bound, Modes (name, error))))
           | None, _ | _, None -> Ok ()
@@ -1008,7 +924,11 @@ and unify_presence' state ~presence1 ~presence2
           presence_at_most' state ~presence:lower ~bound:presence
         | If_present (ty1, ty2) ->
           unify_if_present' state ~presence ~ty1 ~ty2
-          |> Result.map_error ~f:Presence_error.unification)
+          |> Result.map_error ~f:Presence_error.unification
+        | If_assigned assign ->
+          constrain_if_assigned' state ~assigned:presence assign
+          |> Result.map_error ~f:(fun error ->
+            Presence_error.Unification (Bound_var error)))
     in
     (match Type.canonical_presence presence with
      | PVar var -> tidy var
@@ -1028,8 +948,8 @@ and presence_at_most' state ~presence ~bound =
           (match Type.canonical_presence presence with
            | PVar var -> phys_equal var other
            | Present | Absent -> false)
-        | (`At_most | `At_least), (At_most _ | At_least _ | If_present _) ->
-          false)
+        | ( (`At_most | `At_least)
+          , (At_most _ | At_least _ | If_present _ | If_assigned _) ) -> false)
     in
     let known =
       if Stdlib.List.compare_lengths lower.bounds upper.bounds <= 0
@@ -1067,6 +987,26 @@ and unify_if_present' state ~presence ~ty1 ~ty2 =
           (fun iter -> Type.iter_ty iter ty)
           (Presence_var var));
       Ok ())
+
+and constrain_if_assigned' state ~assigned (assign : Type.assign_constraint) =
+  if Fresh.is_ignoring_modes state.fresh
+  then Ok ()
+  else (
+    match Type.canonical_presence assigned with
+    | Absent -> Ok ()
+    | Present -> apply_lock_chain state ~assign:true assign
+    | PVar var ->
+      if List.exists var.bounds ~f:(function
+           | Type.If_assigned assign' ->
+             Type.same_assign_constraint assign assign'
+           | At_most _ | At_least _ | If_present _ -> false)
+      then Ok ()
+      else (
+        Type.Var.add_bound var (If_assigned assign);
+        record_in_bounds_of
+          (fun iter -> Type.iter_ty iter assign.ty)
+          (Presence_var var);
+        Ok ()))
 ;;
 
 (* [lower <= upper]: their structures are unified, but the modes inside them are
@@ -1512,6 +1452,11 @@ let in_record fresh row = in_record' (State.create fresh) row ~whole:row
 
 let constrain_row ?(locks = []) fresh ~row ~bound ~shadowed =
   constrain_row' (State.create fresh) ~row ~bound ~shadowed ~locks
+;;
+
+let constrain_if_assigned fresh ~assigned assign =
+  constrain_if_assigned' (State.create fresh) ~assigned assign
+  |> Result.map_error ~f:(fun error -> Unification_error.Bound_var error)
 ;;
 
 let present_entry ?(assigned = false) fresh ~row ~name ~rank =

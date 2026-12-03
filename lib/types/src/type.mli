@@ -86,6 +86,14 @@ and presence =
   | Absent
   | PVar of (presence, presence_bound) var
 
+and assign_constraint =
+  { name : string
+  ; ty : ty
+  ; outer : Arrow_modes.Side.t
+  ; inner : Arrow_modes.Side.t
+  ; locks : Mode.Lock_chain.Lock.t list
+  }
+
 (** [p <= q], as [At_most q] in the bounds of [p] and [At_least p] in those of
     [q]: if [p] is [Present] so is [q], and if [q] is [Absent] so is [p]. Bounds
     may relate variables of different ranks: a generic variable keeps its bounds
@@ -97,16 +105,14 @@ and presence_bound =
   | If_present of ty * ty
   (** The types of entries with this presence that must be equal if it is
       [Present]: the type of an entry it is absent from doesn't matter. *)
+  | If_assigned of assign_constraint
+  (** The assignment mode constraint for a quote context entry, deferred until
+      its [assigned] presence becomes [Present]. *)
 
 and arg =
   | ATy of ty
   | ARow of row
   | AMode of Mode_arg.t
-
-and row_lock =
-  | Row_closure of Mode.Var.t
-  | Row_region
-  | Row_exclave
 
 (** An upper bound of a row variable: every entry the variable gets must also be
     an entry of [row], unless shadowed where the bound arose. The variables of
@@ -115,7 +121,7 @@ and row_lock =
 and bound =
   { row : row
   ; shadowed : String.Set.t
-  ; locks : row_lock list
+  ; locks : Mode.Lock_chain.Lock.t list
   }
 
 and bounded =
@@ -136,6 +142,11 @@ and kept =
       ; presence : (presence, presence_bound) var
       ; ty1 : ty
       ; ty2 : ty
+      }
+  | If_assigned_kept of
+      { id : Id.t
+      ; presence : (presence, presence_bound) var
+      ; assign : assign_constraint
       }
 
 (** Why unifying failed: see [Unification_error], which re-exports it. A
@@ -331,7 +342,7 @@ val same_presence : presence -> presence -> bool
     names. Entries of types that are not the same are still the same if
     [same_entry_ty presence ty1 ty2] says those of [presence] of types [ty1] and
     [ty2] are interchangeable in a bound. *)
-val same_row_lock : row_lock -> row_lock -> bool
+val same_assign_constraint : assign_constraint -> assign_constraint -> bool
 
 val same_bound
   :  ?same_entry_ty:(presence -> ty -> ty -> bool)

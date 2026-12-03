@@ -69,25 +69,29 @@ and presence =
   | Absent
   | PVar of (presence, presence_bound) var
 
+and assign_constraint =
+  { name : string
+  ; ty : ty
+  ; outer : Arrow_modes.Side.t
+  ; inner : Arrow_modes.Side.t
+  ; locks : Mode.Lock_chain.Lock.t list
+  }
+
 and presence_bound =
   | At_most of presence
   | At_least of presence
   | If_present of ty * ty
+  | If_assigned of assign_constraint
 
 and arg =
   | ATy of ty
   | ARow of row
   | AMode of Mode_arg.t
 
-and row_lock =
-  | Row_closure of Mode.Var.t
-  | Row_region
-  | Row_exclave
-
 and bound =
   { row : row
   ; shadowed : String.Set.t
-  ; locks : row_lock list
+  ; locks : Mode.Lock_chain.Lock.t list
   }
 
 and bounded =
@@ -105,6 +109,11 @@ and kept =
       ; presence : (presence, presence_bound) var
       ; ty1 : ty
       ; ty2 : ty
+      }
+  | If_assigned_kept of
+      { id : Id.t
+      ; presence : (presence, presence_bound) var
+      ; assign : assign_constraint
       }
 
 and unification_error =
@@ -130,7 +139,8 @@ and row_mismatch_reason =
   | Cyclic_row
 
 let kept_id = function
-  | Row_bound { id; _ } | If_present_kept { id; _ } -> id
+  | Row_bound { id; _ } | If_present_kept { id; _ } | If_assigned_kept { id; _ }
+    -> id
 ;;
 
 module Var = struct
@@ -353,7 +363,7 @@ let presence_bound_var = function
     (match canonical_presence presence with
      | PVar var -> Some var
      | Present | Absent -> None)
-  | If_present _ -> None
+  | If_present _ | If_assigned _ -> None
 ;;
 
 (* Each part of a type a traversal looks at. *)
@@ -528,11 +538,12 @@ let comparison () = Link_pairs.create (), Link_pairs.create ()
 let same_ty ty1 ty2 = same_ty' (comparison ()) ty1 ty2
 let same_row row1 row2 = same_row' (comparison ()) row1 row2
 
-let same_row_lock lock1 lock2 =
-  match lock1, lock2 with
-  | Row_closure a, Row_closure b -> Mode.Var.id a = Mode.Var.id b
-  | Row_region, Row_region | Row_exclave, Row_exclave -> true
-  | (Row_closure _ | Row_region | Row_exclave), _ -> false
+let same_assign_constraint (a : assign_constraint) (b : assign_constraint) =
+  String.equal a.name b.name
+  && same_ty a.ty b.ty
+  && Arrow_modes.same_side a.outer b.outer
+  && Arrow_modes.same_side a.inner b.inner
+  && List.equal Mode.Lock_chain.Lock.equal a.locks b.locks
 ;;
 
 let same_bound ?(same_entry_ty = fun (_ : presence) -> same_ty) bound1 bound2 =
@@ -550,7 +561,7 @@ let same_bound ?(same_entry_ty = fun (_ : presence) -> same_ty) bound1 bound2 =
   in
   same_rows bound1.row bound2.row
   && Set.equal bound1.shadowed bound2.shadowed
-  && List.equal same_row_lock bound1.locks bound2.locks
+  && List.equal Mode.Lock_chain.Lock.equal bound1.locks bound2.locks
 ;;
 
 module Iter = struct
@@ -1272,6 +1283,8 @@ let sexp_of_presence_bound = function
   | At_most presence -> [%sexp At_most (sexp_of_presence presence : Sexp.t)]
   | At_least presence -> [%sexp At_least (sexp_of_presence presence : Sexp.t)]
   | If_present (ty1, ty2) -> [%sexp If_present (ty1 : ty), (ty2 : ty)]
+  | If_assigned { name; ty; outer = _; inner = _; locks } ->
+    [%sexp If_assigned (name : string), (ty : ty), (locks : Mode.Lock_chain.Lock.t list)]
 ;;
 
 let sexp_of_bound { row; shadowed; locks = _ } =
@@ -2044,8 +2057,8 @@ module Printer = struct
           (match canonical_presence other with
            | PVar other when not (phys_equal other var) -> Some other
            | PVar _ | Present | Absent -> None)
-        | `Upper, (At_least _ | If_present _)
-        | `Lower, (At_most _ | If_present _) -> None)
+        | `Upper, (At_least _ | If_present _ | If_assigned _)
+        | `Lower, (At_most _ | If_present _ | If_assigned _) -> None)
       |> List.dedup_and_sort ~compare:(fun (a : _ Var.t) b ->
         Int.compare a.id b.id)
     in
@@ -2055,7 +2068,7 @@ module Printer = struct
           (match canonical_presence bound with
            | PVar bound -> phys_equal bound var
            | Present | Absent -> false)
-        | At_least _ | If_present _ -> false)
+        | At_least _ | If_present _ | If_assigned _ -> false)
     in
     bounded_var_name t var ~prefix:"" ~bounds:(fun name ->
       let uppers =
@@ -2077,7 +2090,7 @@ module Printer = struct
         List.filter_map var.bounds ~f:(function
           | If_present (ty1, ty2) when not (same_ty ty1 ty2) ->
             Some (equality t name ty1 ty2)
-          | If_present _ | At_most _ | At_least _ -> None)
+          | If_present _ | If_assigned _ | At_most _ | At_least _ -> None)
       in
       uppers @ lowers @ equalities)
 
@@ -2161,6 +2174,7 @@ module Printer = struct
          in
          this :: bounds t
        | Absent -> bounds t)
+    | Some (Kept (If_assigned_kept _)) -> bounds t
   ;;
 
   (* Renders with [render] once, on a copy, to find the assignment variables

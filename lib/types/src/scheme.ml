@@ -43,20 +43,51 @@ let constrain_row_exn fresh ~row ~(bound : Type.bound) =
   |> ok_exn [%sexp_of: Unification_error.t] ~what:"row"
 ;;
 
+let constrain_if_assigned_exn fresh ~assigned assign =
+  Unify.constrain_if_assigned fresh ~assigned assign
+  |> ok_exn [%sexp_of: Unification_error.t] ~what:"assign"
+;;
+
+let iter_locks (iter : _ Type.Iter.t) locks =
+  List.fold_result locks ~init:() ~f:(fun () -> function
+    | Mode.Lock_chain.Lock.Closure closure -> iter.mode closure
+    | Region | Exclave -> Ok ())
+;;
+
+let map_locks (mapper : Type.Mapper.t) locks =
+  List.map locks ~f:(function
+    | Mode.Lock_chain.Lock.Closure closure ->
+      Mode.Lock_chain.Lock.Closure (mapper.mode closure)
+    | (Region | Exclave) as lock -> lock)
+;;
+
+let iter_assign (iter : _ Type.Iter.t) (assign : Type.assign_constraint) =
+  let%bind.Result () = Type.iter_ty iter assign.ty in
+  let%bind.Result () = Arrow_modes.iter_side assign.outer ~f:iter.mode in
+  let%bind.Result () = Arrow_modes.iter_side assign.inner ~f:iter.mode in
+  iter_locks iter assign.locks
+;;
+
+let map_assign (mapper : Type.Mapper.t) (assign : Type.assign_constraint)
+  : Type.assign_constraint
+  =
+  { assign with
+    ty = Type.map_ty mapper assign.ty
+  ; outer = Arrow_modes.map_side assign.outer ~f:mapper.mode
+  ; inner = Arrow_modes.map_side assign.inner ~f:mapper.mode
+  ; locks = map_locks mapper assign.locks
+  }
+;;
+
 let iter_bound (iter : _ Type.Iter.t) (bound : Type.bound) =
   let%bind.Result () = Type.iter_row iter bound.row in
-  List.fold_result bound.locks ~init:() ~f:(fun () -> function
-    | Type.Row_closure closure -> iter.mode closure
-    | Row_region | Row_exclave -> Ok ())
+  iter_locks iter bound.locks
 ;;
 
 let map_bound (mapper : Type.Mapper.t) (bound : Type.bound) =
   { bound with
     row = Type.map_row mapper bound.row
-  ; locks =
-      List.map bound.locks ~f:(function
-        | Type.Row_closure closure -> Type.Row_closure (mapper.mode closure)
-        | (Row_region | Row_exclave) as lock -> lock)
+  ; locks = map_locks mapper bound.locks
   }
 ;;
 
@@ -156,7 +187,12 @@ let rec add_instance_bounds fresh (mapper : Type.Mapper.t) pending =
           fresh
           ~presence:(PVar instance)
           ~ty1:(Type.map_ty mapper ty1)
-          ~ty2:(Type.map_ty mapper ty2));
+          ~ty2:(Type.map_ty mapper ty2)
+      | If_assigned assign ->
+        constrain_if_assigned_exn
+          fresh
+          ~assigned:(PVar instance)
+          (map_assign mapper assign));
     add_instance_bounds fresh mapper pending
   | Some (Row_bounds (var, instance)) ->
     List.iter (List.rev var.bounds) ~f:(fun bound ->
@@ -174,6 +210,12 @@ let rec add_instance_bounds fresh (mapper : Type.Mapper.t) pending =
       ~presence:(PVar presence)
       ~ty1:(Type.map_ty mapper ty1)
       ~ty2:(Type.map_ty mapper ty2);
+    add_instance_bounds fresh mapper pending
+  | Some (Kept (If_assigned_kept { presence; assign; _ })) ->
+    constrain_if_assigned_exn
+      fresh
+      ~assigned:(PVar presence)
+      (map_assign mapper assign);
     add_instance_bounds fresh mapper pending
 ;;
 
@@ -236,7 +278,8 @@ let iter_generalizable ~rank tys (visitor : Visitor.t) =
                  | None -> Ok ())
               | If_present (ty1, ty2) ->
                 let%bind.Result () = Type.iter_ty iter ty1 in
-                Type.iter_ty iter ty2))
+                Type.iter_ty iter ty2
+              | If_assigned assign -> iter_assign iter assign))
           else Ok ())
     ; mode =
         (fun var ->
@@ -294,18 +337,18 @@ let fix_joins fresh tys =
 let uppers (var : Presence_var.t) =
   List.filter_map var.bounds ~f:(function
     | At_most _ as bound -> Type.presence_bound_var bound
-    | At_least _ | If_present _ -> None)
+    | At_least _ | If_present _ | If_assigned _ -> None)
 ;;
 
 let lowers (var : Presence_var.t) =
   List.filter_map var.bounds ~f:(function
     | At_least _ as bound -> Type.presence_bound_var bound
-    | At_most _ | If_present _ -> None)
+    | At_most _ | If_present _ | If_assigned _ -> None)
 ;;
 
 let has_equalities (var : Presence_var.t) =
   List.exists var.bounds ~f:(function
-    | If_present _ -> true
+    | If_present _ | If_assigned _ -> true
     | At_most _ | At_least _ -> false)
 ;;
 
@@ -424,6 +467,7 @@ let iter_kept (kept : Type.kept) iter =
   | If_present_kept { ty1; ty2; _ } ->
     let%bind.Result () = Type.iter_ty iter ty1 in
     Type.iter_ty iter ty2
+  | If_assigned_kept { assign; _ } -> iter_assign iter assign
 ;;
 
 (* Each generalized variable of a kept bound keeps it, so that an instance of
@@ -457,6 +501,30 @@ let attach_kept ~is_generalized kept =
     | Error _ -> .)
 ;;
 
+let lock_mode_args locks =
+  List.filter_map locks ~f:(function
+    | Mode.Lock_chain.Lock.Closure closure -> Some (Type.AMode (Var closure))
+    | Region | Exclave -> None)
+;;
+
+let side_mode_args side =
+  Option.to_list
+    (Option.map (Arrow_modes.Side.var side) ~f:(fun var ->
+       Type.AMode (Var var)))
+;;
+
+let lower_locks_modes ~rank locks =
+  List.iter locks ~f:(function
+    | Mode.Lock_chain.Lock.Closure closure -> Mode.Var.lower_rank ~rank closure
+    | Region | Exclave -> ())
+;;
+
+let lower_assign_modes ~rank (assign : Type.assign_constraint) =
+  Option.iter (Arrow_modes.Side.var assign.outer) ~f:(Mode.Var.lower_rank ~rank);
+  Option.iter (Arrow_modes.Side.var assign.inner) ~f:(Mode.Var.lower_rank ~rank);
+  lower_locks_modes ~rank assign.locks
+;;
+
 let keep_row_bounds fresh (var : Row_var.t) ~rank =
   let kept, bounds =
     keep_with_generalized
@@ -464,12 +532,11 @@ let keep_row_bounds fresh (var : Row_var.t) ~rank =
       ~rank
       var.bounds
       ~args:(fun (bound : Type.bound) ->
-        Type.ARow bound.row
-        :: List.filter_map bound.locks ~f:(function
-          | Type.Row_closure closure -> Some (Type.AMode (Var closure))
-          | Row_region | Row_exclave -> None))
+        Type.ARow bound.row :: lock_mode_args bound.locks)
       ~kept:(fun bound ~id -> Type.Row_bound { id; lower = var; bound })
   in
+  List.iter bounds ~f:(fun (bound : Type.bound) ->
+    lower_locks_modes ~rank bound.locks);
   Type.Var.set_bounds var bounds;
   if not (List.is_empty kept) then Type.Var.lower_rank ~rank var;
   kept
@@ -483,13 +550,23 @@ let keep_equalities fresh (var : Presence_var.t) ~rank =
       var.bounds
       ~args:(function
         | Type.If_present (ty1, ty2) -> [ Type.ATy ty1; ATy ty2 ]
+        | If_assigned assign ->
+          Type.ATy assign.ty
+          :: (side_mode_args assign.outer
+              @ side_mode_args assign.inner
+              @ lock_mode_args assign.locks)
         | At_most _ | At_least _ -> [])
       ~kept:(fun bound ~id ->
         match bound with
         | If_present (ty1, ty2) ->
           Type.If_present_kept { id; presence = var; ty1; ty2 }
+        | If_assigned assign ->
+          Type.If_assigned_kept { id; presence = var; assign }
         | At_most _ | At_least _ -> assert false)
   in
+  List.iter bounds ~f:(function
+    | Type.If_assigned assign -> lower_assign_modes ~rank assign
+    | If_present _ | At_most _ | At_least _ -> ());
   Type.Var.set_bounds var bounds;
   if not (List.is_empty kept) then Type.Var.lower_rank ~rank var;
   kept
@@ -567,14 +644,16 @@ let trivial_witnesses ~kept ~(with_equalities : Presence_var.t list) =
          | None -> Ok ())
       | If_present (ty1, ty2) ->
         let%bind.Result () = Type.iter_ty counter ty1 in
-        Type.iter_ty counter ty2)
+        Type.iter_ty counter ty2
+      | If_assigned assign -> Type.iter_ty counter assign.ty)
   in
   (match
      List.fold_result kept ~init:() ~f:(fun () -> function
        | Type.Row_bound { bound; _ } -> Type.iter_row counter bound.row
        | If_present_kept { ty1; ty2; _ } ->
          let%bind.Result () = Type.iter_ty counter ty1 in
-         Type.iter_ty counter ty2)
+         Type.iter_ty counter ty2
+       | If_assigned_kept { assign; _ } -> Type.iter_ty counter assign.ty)
      |> Result.bind ~f:(fun () ->
        List.fold_result with_equalities ~init:() ~f:(fun () var ->
          counter.presence ~guarded:false var))
@@ -703,10 +782,10 @@ let outside_witnessed ~kept =
       Type.same_presence lower upper
       || has_bound lower ~f:(function
         | At_most other -> Type.same_presence other upper
-        | At_least _ | If_present _ -> false)
+        | At_least _ | If_present _ | If_assigned _ -> false)
       || has_bound upper ~f:(function
         | At_least other -> Type.same_presence other lower
-        | At_most _ | If_present _ -> false)
+        | At_most _ | If_present _ | If_assigned _ -> false)
   in
   let has_equality presence ty1 ty2 =
     Type.same_ty ty1 ty2
@@ -714,14 +793,14 @@ let outside_witnessed ~kept =
       | If_present (ty1', ty2') ->
         (Type.same_ty ty1 ty1' && Type.same_ty ty2 ty2')
         || (Type.same_ty ty1 ty2' && Type.same_ty ty2 ty1')
-      | At_most _ | At_least _ -> false)
+      | If_assigned _ | At_most _ | At_least _ -> false)
   in
   let row_bounds_match =
     List.for_all kept ~f:(function
       | Type.Row_bound { lower; bound; _ } ->
         List.exists lower.bounds ~f:(fun (bound' : Type.bound) ->
           Set.equal bound.shadowed bound'.shadowed
-          && List.equal Type.same_row_lock bound.locks bound'.locks
+          && List.equal Mode.Lock_chain.Lock.equal bound.locks bound'.locks
           &&
           let snapshot table = Hashtbl.copy table in
           let tys' = snapshot tys
@@ -740,7 +819,8 @@ let outside_witnessed ~kept =
           restore presences presences';
           restore modes modes';
           false)
-      | If_present_kept _ -> true)
+      | If_present_kept _ -> true
+      | If_assigned_kept _ -> false)
   in
   row_bounds_match
   && Mode.Var.witnessed (Hashtbl.data modes)
@@ -749,7 +829,8 @@ let outside_witnessed ~kept =
     | If_present_kept { presence; ty1; ty2; _ } ->
       (match instance_ty ty1, instance_ty ty2 with
        | Some ty1, Some ty2 -> has_equality (PVar presence) ty1 ty2
-       | None, _ | _, None -> false))
+       | None, _ | _, None -> false)
+    | If_assigned_kept _ -> false)
   && Hashtbl.for_all presences ~f:(fun ((var : Presence_var.t), witness) ->
     List.for_all var.bounds ~f:(function
       | At_most upper ->
@@ -765,7 +846,8 @@ let outside_witnessed ~kept =
       | If_present (ty1, ty2) ->
         (match instance_ty ty1, instance_ty ty2 with
          | Some ty1, Some ty2 -> has_equality witness ty1 ty2
-         | None, _ | _, None -> false)))
+         | None, _ | _, None -> false)
+      | If_assigned _ -> false))
 ;;
 
 let drop_subsumed_row_bounds (var : Row_var.t) =
@@ -813,8 +895,8 @@ let iter_used_vars
   in
   let iter_locks locks =
     List.iter locks ~f:(function
-      | Type.Row_closure var -> mode var
-      | Row_region | Row_exclave -> ())
+      | Mode.Lock_chain.Lock.Closure var -> mode var
+      | Region | Exclave -> ())
   in
   let rec iter_ty (ty : Type.ty) =
     match ty with
@@ -889,7 +971,12 @@ let iter_used_vars
       | If_present (ty1, ty2) when not (except_presence bound) ->
         iter_ty ty1;
         iter_ty ty2
-      | If_present _ | At_most _ | At_least _ -> ()));
+      | If_assigned assign when not (except_presence bound) ->
+        iter_ty assign.ty;
+        iter_side assign.outer;
+        iter_side assign.inner;
+        iter_locks assign.locks
+      | If_present _ | If_assigned _ | At_most _ | At_least _ -> ()));
   List.iter kept ~f:(function
     | Type.Row_bound { bound; _ } ->
       iter_locks bound.locks;
@@ -897,7 +984,13 @@ let iter_used_vars
     | If_present_kept { presence; ty1; ty2; _ } ->
       f presence.id;
       iter_ty ty1;
-      iter_ty ty2)
+      iter_ty ty2
+    | If_assigned_kept { presence; assign; _ } ->
+      f presence.id;
+      iter_ty assign.ty;
+      iter_side assign.outer;
+      iter_side assign.inner;
+      iter_locks assign.locks)
 ;;
 
 let used_vars ?except_row ?except_presence ~tys ~presences ~rows ~kept () =
@@ -988,7 +1081,7 @@ let drop_trivial_equalities
   in
   let candidates : Type.presence_bound -> _ = function
     | If_present (ty1, ty2) -> List.filter_opt [ free ty1; free ty2 ]
-    | At_most _ | At_least _ -> []
+    | If_assigned _ | At_most _ | At_least _ -> []
   in
   let used =
     used_vars
@@ -1013,7 +1106,7 @@ let drop_trivial_equalities
               (Hash_set.union vars1 vars2)
               ~f:(Hashtbl.incr references);
             bound, Some (ty1, vars1, vars2)
-          | If_present _ | At_most _ | At_least _ -> bound, None) ))
+          | If_present _ | If_assigned _ | At_most _ | At_least _ -> bound, None) ))
   in
   let trivial bound (ty1, vars1, vars2) =
     List.exists (candidates bound) ~f:(fun (var : _ Type.Var.t) ->
@@ -1109,7 +1202,8 @@ let drop_witnessed_row_bounds
           | TVariant _ -> ()
         in
         side ty1 ty2;
-        side ty2 ty1));
+        side ty2 ty1
+      | If_assigned _ -> ()));
   let has (owner : Presence_var.t) bound =
     List.exists owner.bounds ~f:(phys_equal bound)
   in
@@ -1203,10 +1297,10 @@ let drop_witnessed_row_bounds
       in
       bounded lower ~f:(function
         | At_most other -> Type.same_presence other upper
-        | At_least _ | If_present _ -> false)
+        | At_least _ | If_present _ | If_assigned _ -> false)
       || bounded upper ~f:(function
         | At_least other -> Type.same_presence other lower
-        | At_most _ | If_present _ -> false)
+        | At_most _ | If_present _ | If_assigned _ -> false)
   in
   let witnessed ~presences:local_presences ~tys:local_tys =
     let locals = Int.Hash_set.create () in
@@ -1234,7 +1328,7 @@ let drop_witnessed_row_bounds
       List.for_all var.bounds ~f:(function
         | At_most upper -> not_local upper && holds witness upper
         | At_least lower -> not_local lower && holds lower witness
-        | If_present _ -> false)
+        | If_present _ | If_assigned _ -> false)
       && List.for_all
            (Hashtbl.find_multi relations var.id)
            ~f:(fun ((owner : Presence_var.t), bound) ->
@@ -1244,7 +1338,7 @@ let drop_witnessed_row_bounds
                  match bound with
                  | At_most _ -> holds (PVar owner) witness
                  | At_least _ -> holds witness (PVar owner)
-                 | If_present _ -> false)))
+                 | If_present _ | If_assigned _ -> false)))
     && List.for_all
          local_tys
          ~f:(fun ((var : (Type.ty, Nothing.t) Type.Var.t), witness) ->
@@ -1259,7 +1353,7 @@ let drop_witnessed_row_bounds
                            (Type.same_ty ty1 other && Type.same_ty ty2 witness)
                            || (Type.same_ty ty1 witness
                                && Type.same_ty ty2 other)
-                         | At_most _ | At_least _ -> false)))))
+                         | If_assigned _ | At_most _ | At_least _ -> false)))))
   in
   let drop ~presences:local_presences ~tys:local_tys =
     let remove (owner : Presence_var.t) bound =
@@ -1282,7 +1376,7 @@ let drop_witnessed_row_bounds
         List.find_map row.bounds ~f:(fun (other : Type.bound) ->
           if phys_equal other bound
              || (not (Set.equal other.shadowed bound.shadowed))
-             || not (List.equal Type.same_row_lock other.locks bound.locks)
+             || not (List.equal Mode.Lock_chain.Lock.equal other.locks bound.locks)
           then None
           else (
             match
@@ -1308,7 +1402,10 @@ let drop_witnessed_row_bounds
                  && (not (Hash_set.mem dropped other.id))
                  && phys_equal other.lower lower
                  && Set.equal other.bound.shadowed bound.shadowed
-                 && List.equal Type.same_row_lock other.bound.locks bound.locks
+                 && List.equal
+                      Mode.Lock_chain.Lock.equal
+                      other.bound.locks
+                      bound.locks
             ->
             (match
                witness bound.row other.bound.row ~presences:[] ~tys:[] ~modes:[]
@@ -1317,15 +1414,15 @@ let drop_witnessed_row_bounds
                when Mode.Var.witnessed modes && witnessed ~presences ~tys ->
                Some (presences, tys)
              | Some _ | None -> None)
-          | Row_bound _ | If_present_kept _ -> None)
+          | Row_bound _ | If_present_kept _ | If_assigned_kept _ -> None)
       in
       Option.iter witness ~f:(fun (presences, tys) ->
         drop ~presences ~tys;
         Hash_set.add dropped id)
-    | If_present_kept _ -> ());
+    | If_present_kept _ | If_assigned_kept _ -> ());
   List.filter kept ~f:(function
     | Type.Row_bound { id; _ } -> not (Hash_set.mem dropped id)
-    | If_present_kept _ -> true)
+    | If_present_kept _ | If_assigned_kept _ -> true)
 ;;
 
 (* A generalized presence that nothing uses, which is not the upper bound of
@@ -1345,7 +1442,7 @@ let rec drop_unused_presences
     (not (Hash_set.mem used var.id))
     && List.for_all var.bounds ~f:(function
       | At_least _ -> false
-      | At_most _ | If_present _ -> true)
+      | At_most _ | If_present _ | If_assigned _ -> true)
     && only_generalized_bounds_have var ~is_generalized ~may_be_used
   in
   match List.partition_tf presences ~f:unused with
@@ -1357,7 +1454,7 @@ let rec drop_unused_presences
           upper
           (List.filter upper.bounds ~f:(function
             | At_least lower -> not (Type.same_presence lower (PVar var))
-            | At_most _ | If_present _ -> true)));
+            | At_most _ | If_present _ | If_assigned _ -> true)));
       Type.Var.set_state var (Link Absent);
       Type.Var.set_bounds var []);
     drop_unused_presences
@@ -1379,16 +1476,16 @@ let decide_clashing_presences (presences : Presence_var.t list) =
       when (not
               (List.exists var.bounds ~f:(function
                 | At_least _ -> true
-                | At_most _ | If_present _ -> false)))
+                | At_most _ | If_present _ | If_assigned _ -> false)))
            && List.exists var.bounds ~f:(function
              | If_present (ty1, ty2) -> Unify.clash ty1 ty2
-             | At_most _ | At_least _ -> false) ->
+             | If_assigned _ | At_most _ | At_least _ -> false) ->
       List.iter (uppers var) ~f:(fun (upper : Presence_var.t) ->
         Type.Var.set_bounds
           upper
           (List.filter upper.bounds ~f:(function
             | At_least lower -> not (Type.same_presence lower (PVar var))
-            | At_most _ | If_present _ -> true)));
+            | At_most _ | If_present _ | If_assigned _ -> true)));
       Type.Var.set_state var (Link Absent);
       Type.Var.set_bounds var []
     | Generic | Unbound _ | Link _ -> ())
@@ -1406,7 +1503,7 @@ let restore_reverse_bounds (var : Presence_var.t) =
           match existing, reverse with
           | At_most p, At_most q | At_least p, At_least q ->
             Type.same_presence p q
-          | (At_most _ | At_least _ | If_present _), _ -> false)
+          | (At_most _ | At_least _ | If_present _ | If_assigned _), _ -> false)
       in
       if not has_reverse then Type.Var.add_bound other reverse
     | Some _ | None -> ()
@@ -1415,7 +1512,7 @@ let restore_reverse_bounds (var : Presence_var.t) =
     match bound with
     | At_most _ -> restore bound ~reverse:(At_least (PVar var))
     | At_least _ -> restore bound ~reverse:(At_most (PVar var))
-    | If_present _ -> ())
+    | If_present _ | If_assigned _ -> ())
 ;;
 
 let reopen fresh ~rank tys =
@@ -1460,7 +1557,8 @@ let reopen fresh ~rank tys =
                  | None -> Ok ())
               | If_present (ty1, ty2) ->
                 let%bind.Result () = Type.iter_ty reopener ty1 in
-                Type.iter_ty reopener ty2))
+                Type.iter_ty reopener ty2
+              | If_assigned assign -> iter_assign reopener assign))
           else Ok ())
     ; mode =
         (fun var ->
@@ -1496,6 +1594,8 @@ let reopen fresh ~rank tys =
             ~shadowed:bound.shadowed
         | If_present_kept { presence; ty1; ty2; _ } ->
           Unify.unify_if_present fresh ~presence:(PVar presence) ~ty1 ~ty2
+        | If_assigned_kept { presence; assign; _ } ->
+          Unify.constrain_if_assigned fresh ~assigned:(PVar presence) assign
       in
       add_kept ()
     | Some (Presence_bounds _ | Row_bounds _) -> add_kept ()
@@ -1643,6 +1743,9 @@ let generalize fresh ~rank tys =
       | If_present_kept { ty1; ty2; _ } ->
         ignore (Type.map_ty mapper ty1 : Type.ty);
         ignore (Type.map_ty mapper ty2 : Type.ty);
+        enqueue_kept ~pending ~seen_kept kept
+      | If_assigned_kept { assign; _ } ->
+        ignore (map_assign mapper assign : Type.assign_constraint);
         enqueue_kept ~pending ~seen_kept kept);
     List.iter with_equalities ~f:(fun var ->
       ignore (mapper.presence var : Type.presence));

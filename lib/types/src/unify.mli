@@ -67,11 +67,19 @@ val in_record : Fresh.t -> Type.row -> (unit, Unification_error.t) Result.t
     constraint is about, so are not constrained. A variable [row] gets the bound
     whatever the ranks of the variables in it. *)
 val constrain_row
-  :  ?locks:Type.row_lock list
+  :  ?locks:Mode.Lock_chain.Lock.t list
   -> Fresh.t
   -> row:Type.row
   -> bound:Type.row
   -> shadowed:String.Set.t
+  -> (unit, Unification_error.t) Result.t
+
+(** Applies an assignment lock-chain constraint once [assigned] is or becomes
+    [Present]; dropped if [assigned] becomes [Absent]. *)
+val constrain_if_assigned
+  :  Fresh.t
+  -> assigned:Type.presence
+  -> Type.assign_constraint
   -> (unit, Unification_error.t) Result.t
 
 (** The type and mode of the first entry for [name] in [row], which must be
