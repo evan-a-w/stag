@@ -773,7 +773,7 @@ let bad (b : box[int] @ local) = let r = apply Box.make b in 0|}
     ----
     val mk : int @ _ -> box[int] @ 'm0 with gc <= 'm0
     val sum : box[int] @ _ -> int @ _
-    val wrap : box[int] @ 'm0 -> box[box[int]] @ 'm1 with local <= 'm0 and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and gc <= 'm1
+    val wrap : box[int] @ 'm0 -> box[box[int]] @ 'm1 with local <= 'm0 and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and access('m0) <= access('m1) and gc <= 'm1
     t.stag:2:19-29 Box in mk: heap
     t.stag:4:34-67 Box in wrap: heap
     ----
@@ -792,7 +792,7 @@ let bad (b : box[int] @ local) = let r = apply Box.make b in 0|}
     ----
     val mk : int @ _ -> box[int] @ 'm0 with gc <= 'm0
     val sum : box[int] @ _ -> int @ _
-    val f : box[int] @ 'm0 -> (unit @ _ -> box[int] @ 'm2) @ 'm1 with local <= 'm0 and provenance('m0) <= provenance('m2) and provenance('m0) <= provenance('m1) and nonportable <= 'm2 and nonportable gc <= 'm1
+    val f : box[int] @ 'm0 -> (unit @ _ -> box[int] @ 'm2) @ 'm1 with local <= 'm0 and provenance('m0) <= provenance('m2) and access('m0) <= access('m2) and provenance('m0) <= provenance('m1) and nonportable <= 'm2 and nonportable gc <= 'm1
     t.stag:2:19-29 Box in mk: heap
     t.stag:4:31-99 Cell in f: heap
     t.stag:4:78-99 Closure in f: heap, caller's region if res is local

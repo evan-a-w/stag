@@ -243,6 +243,8 @@ module Kind : sig
         [cell[t, local]]: mode arguments are on stage and provenance only. *)
     | Relative_locality_modality
     (** A [regional] or [local] modality on a field or constructor argument. *)
+    | Writable_modality
+    (** A [writable] modality on a field or constructor argument. *)
     | Mode_variable_in_declaration of string
     (** A mode variable in a declaration's type, whose arrows have fixed modes. *)
     | Anonymous_mode_in_constraint

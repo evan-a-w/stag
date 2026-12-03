@@ -444,7 +444,13 @@ let read_step ctx block (step : Modality.Step.t) ~loc ~why =
     ~loc
     (Result.all_unit
        [ (match step with
-          | Meet const -> Mode.Var.submode_meet block const read reason
+          | Meet const ->
+            (* Access is deep: no modality makes a part writable. *)
+            Mode.Var.submode_meet
+              block
+              { const with access = Read_only }
+              read
+              reason
           | Param mode ->
             Result.all_unit
               [ from_param mode ~meet:true
@@ -1612,6 +1618,15 @@ let const ctx mode ~loc ~why =
   ctx.Ctx.holds ~loc (Mode.Var.at_most mode Stage Const (reason ~loc why))
 ;;
 
+let run_result ctx (expected : Expected.t) ~ty ~loc =
+  Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+    Mode.Var.at_most_const
+      ~crossing
+      expected.mode
+      Arrow_modes.default_const
+      (reason ~loc "Stag.Code.run returns it, at its type's default mode"))
+;;
+
 module Toplevel = struct
   type t =
     { expected : Expected.t
@@ -1664,6 +1679,12 @@ let ptr_make ctx =
   let made = Mode.Reason.create "Ptr.make allocates it at run time" in
   Result.all_unit
     [ Mode.Var.at_most arg Locality Global reason
+    ; Mode.Var.at_most
+        arg
+        Access
+        Writable
+        (Mode.Reason.create
+           "Ptr.make stores it in a cell, which holds only writable values")
     ; Mode.Var.submode_on arg held Provenance reason
     ; Mode.Var.submode_on arg held Stage reason
     ; Mode.Var.at_least res Stage Nonportable made
@@ -1866,6 +1887,7 @@ let assume_global ctx =
   Result.all_unit
     [ Mode.Var.submode_on arg res Stage reason
     ; Mode.Var.submode_on arg res Provenance reason
+    ; Mode.Var.submode_on arg res Access reason
     ; Mode.Var.at_least
         arg
         Locality

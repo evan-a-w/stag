@@ -501,6 +501,10 @@ end
 (** Whether [mode] is at most [const], reporting it if not. *)
 val const : Ctx.t -> Mode.Var.t -> loc:Loc.t -> why:string -> bool
 
+(** Code run by [Stag.Code.run], of type [ty], gives a value at most the mode of
+    [Stag.Code.run]'s result. *)
+val run_result : Ctx.t -> Expected.t -> ty:Type.ty -> loc:Loc.t -> unit
+
 module Toplevel : sig
   type t = private
     { expected : Expected.t (** Of its value, unless a function. *)

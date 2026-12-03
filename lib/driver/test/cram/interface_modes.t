@@ -30,7 +30,7 @@ at exactly its inferred modes.
   val id : string @ 'm0 -> string @ 'm0 @@ const with release(locality('m0)) <= locality('m0)
   val stage_only : string @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
   val get : cell['a, 'm1] @ 'm0 -> 'a @ 'm2 @@ const with access('m0) <= access('m2) and 'm1 <= 'm2
-  val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 @@ const with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
+  val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 @@ const with 'm0 <= 'm2 and 'm0 <= global writable and portable <= 'm2 and nonportable gc <= 'm1
   val deref : ptr[string] @ 'm0 -> string @ 'm1 @@ const with access('m0) <= access('m1) and nonportable gc <= 'm1
   val boxed : string @ 'm0 -> box[string] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
   val unbox : box[string] @ 'm0 -> string @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
@@ -50,7 +50,7 @@ at exactly its inferred modes.
     val id : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)
     val stage_only : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val get : cell['a, 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
-    val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
+    val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= global writable and portable <= 'm2 and nonportable gc <= 'm1
     val deref : ptr[string] @ 'm0 -> string @ 'm1 with access('m0) <= access('m1) and nonportable gc <= 'm1
     val boxed : string @ 'm0 -> box[string] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
     val unbox : box[string] @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)

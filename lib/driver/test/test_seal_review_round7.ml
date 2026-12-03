@@ -182,8 +182,8 @@ let write (u : unit) = R.ro.* <- 2
 ;;
 
 let%expect_test "modalities are compared by what they mean" =
-  (* A field's [@@ read_only] is its default; [@@ writable] isn't, as reading
-     the field of a [read_only] record gives a [writable] value. *)
+  (* A field's [@@ read_only] is its default; [@@ portable] isn't, as reading
+     the field of a [nonportable] record gives a [portable] value. *)
   show
     {|
 module A : sig
@@ -217,7 +217,7 @@ module B : sig module type S = T end = struct module type S = S0 end
     |}];
   show
     {|
-module A : sig type s = { c : ptr[int] @@ writable } end = struct
+module A : sig type s = { c : ptr[int] @@ portable } end = struct
   type s = { c : ptr[int] }
 end
 |};

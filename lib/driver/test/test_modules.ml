@@ -874,3 +874,28 @@ let x = .~M.n
     ((Toplevel_splice_of_neither (TCon int ())) @ t.stag:5:10-13)
     |}]
 ;;
+
+let%expect_test "duplicate type parameters in signatures" =
+  check
+    {|
+module M : sig type t['a, 'a] = 'a  val x : t[int, int] end = struct
+  type t['a, 'b] = 'a
+  let x = 1
+end
+|};
+  check
+    {|
+module type S = sig type t end
+module M : S with type t['a, 'a] = 'a = struct type t = int end
+|};
+  check {|
+module type S = sig type t['a, 'b, 'a] end
+|};
+  [%expect
+    {|
+    ((Duplicate_type_parameter (type_name M.t) (param a)) @ t.stag:2:26-28)
+    ((Unbound_type t) @ t.stag:2:44-45)
+    ((Duplicate_type_parameter (type_name t) (param a)) @ t.stag:3:29-31)
+    ((Duplicate_type_parameter (type_name S.t) (param a)) @ t.stag:2:35-37)
+    |}]
+;;

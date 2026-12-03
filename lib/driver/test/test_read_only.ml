@@ -115,3 +115,102 @@ let%expect_test "a read_only closure's result is as declared" =
     [ "result", "let f (g : (unit -> ptr[int]) @ read_only) = (g ()).* <- 1" ];
   [%expect {| result: ok |}]
 ;;
+
+let%expect_test "a cell holds only writable values" =
+  (* Reads through a writable pointer are writable, so a [read_only] value
+     stored in a cell could be written through. *)
+  each
+    [ "Ptr.make", "let f (p : ptr[int] @ read_only) = (Ptr.make p).*.* <- 1"
+    ; ( "Ptr.make, read later"
+      , "let f (p : ptr[int] @ read_only) = let c = Ptr.make p in let w = c.* \
+         in w.* <- 1" )
+    ; "store", "let f (c : ptr[ptr[int]]) (p : ptr[int] @ read_only) = c.* <- p"
+    ; ( "Array.make"
+      , "let f (p : ptr[int] @ read_only) = (Array.make 1 p).[0].* <- 1" )
+    ; "literal", "let f (p : ptr[int] @ read_only) = [| p |].[0].* <- 1"
+    ; ( "Array.push"
+      , "let f (a : array[ptr[int]]) (p : ptr[int] @ read_only) = Array.push a \
+         p" )
+    ; ( "Array.set"
+      , "let f (a : array[ptr[int]]) (p : ptr[int] @ read_only) = Array.set a \
+         0 p" )
+    ; ( "index set"
+      , "let f (a : array[ptr[int]]) (p : ptr[int] @ read_only) = a.[0] <- p" )
+    ; ( "address of a let mut"
+      , "let f (p : ptr[int] @ read_only) = let mut c = p in (&c).*.* <- 1" )
+    ; ( "writable"
+      , "let f (p : ptr[int]) = (Ptr.make p).*.* <- 1; (Array.make 1 p).[0].* \
+         <- 1; let mut c = p in (&c).*.* <- 1" )
+    ];
+  [%expect
+    {|
+    Ptr.make: but must be at most writable, because Ptr.make stores it in a cell, which holds only writable values
+    Ptr.make, read later: but must be at most writable, because Ptr.make stores it in a cell, which holds only writable values
+    store: but must be at most writable, because it is stored into a cell, which holds only what fits its modality (at t.stag:5:62-63)
+    Array.make: but must be at most writable, because a function type fixes it, as a function is used at a type with other modes
+    literal: but must be at most writable, because it is stored in an array, which holds only gc values (at t.stag:5:38-39)
+    Array.push: but must be at most writable, because a function type fixes it, as a function is used at a type with other modes
+    Array.set: but must be at most writable, because a function type fixes it, as a function is used at a type with other modes
+    index set: but must be at most writable, because it is stored in an array, which holds only gc values (at t.stag:5:66-67)
+    address of a let mut: but must be at most writable, because the address of c is taken, so it holds what a pointer's cell may (at t.stag:5:52-56)
+    writable: ok
+    |}]
+;;
+
+let%expect_test "a box keeps its contents' access" =
+  each
+    [ "Box.make", "let f (p : ptr[int] @ read_only) = (Box.make p).*.* <- 1"
+    ; "read", "let f (p : ptr[int] @ read_only) = (Box.make p).*.*"
+    ];
+  [%expect
+    {|
+    Box.make: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:35-51)
+    read: ok
+    |}]
+;;
+
+let%expect_test "Unsafe.assume_global keeps access" =
+  each
+    [ ( "read_only"
+      , "let f (p : ptr[int] @ read_only) = (Unsafe.assume_global p).* <- 1" )
+    ; ( "writable"
+      , "let f (p : ptr[int] @ local) = (Unsafe.assume_global p).* <- 1" )
+    ];
+  [%expect
+    {|
+    read_only: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:35-61)
+    writable: ok
+    |}]
+;;
+
+let%expect_test "no modality makes a part writable" =
+  each
+    [ ( "store to a field"
+      , "type w = { x : int @@ writable }\n\
+         let f (p : ptr[w] @ read_only) = p.*.x <- 42" )
+    ; ( "field"
+      , "type w = { c : ptr[int] @@ writable }\n\
+         let f (x : w @ read_only) = x.c.* <- 1" )
+    ; ( "constructor argument"
+      , "type w = X of ptr[int] @@ writable\n\
+         let f (x : w @ read_only) = match x with X p -> p.* <- 1" )
+    ; "with other atoms", "type w = { c : ptr[int] @@ portable writable }"
+    ; ( "read_only, the identity"
+      , "type w = { c : ptr[int] @@ read_only }\n\
+         let f (x : w @ read_only) = x.c.* <- 1" )
+    ; ( "in a signature"
+      , "module M : sig type w = { c : ptr[int] @@ writable } end = struct \
+         type w = { c : ptr[int] } end" )
+    ];
+  [%expect
+    {|
+    store to a field: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
+    but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:33-38)
+    field: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
+    but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:28-33), then it is dereferenced (at t.stag:6:28-33), then it is read from a pointer's cell, which may hold it (at t.stag:6:28-33), then its field is read (at t.stag:6:28-31)
+    constructor argument: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
+    with other atoms: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
+    read_only, the identity: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:28-33)
+    in a signature: The type w does not match its declaration in the signature
+    |}]
+;;

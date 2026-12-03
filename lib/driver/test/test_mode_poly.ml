@@ -196,7 +196,7 @@ let wrap x = exclave_ stack_ (Ptr.make x)
     {|
     let mk_copy : ptr[int] @ 'm0 -> ptr[int @@ _] @ 'm1 with local <= 'm0 and local nonportable gc <= 'm1 = mk
     let pass_copy : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with local <= 'm0 and 'm0 <= 'm1 = pass
-    let wrap_copy : 'a @ 'm0 -> ptr['a @@ 'm2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and local nonportable gc <= 'm1 = wrap
+    let wrap_copy : 'a @ 'm0 -> ptr['a @@ 'm2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= global writable and portable <= 'm2 and local nonportable gc <= 'm1 = wrap
     |}];
   (* Crossing: an [int] is the same value at every mode. *)
   round_trip

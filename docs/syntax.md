@@ -729,7 +729,8 @@ module C : ORD = M                    (* a sealed view of M *)
   `M.t`); `with module M = P` makes the abstract types of `M` (recursively)
   aliases of `P`'s.
 - A `let mut` exported by a plain `val` is read-only outside; `val mut` keeps
-  it writable.
+  it writable. It is still mutable, so reading it is `nonportable`
+  and a plain `val` of it can't be `@@ portable` or `@@ const`.
 - A weakly polymorphic value (`'_a`, as a `let mut`'s contents always are)
   doesn't match a `val` with type variables in their place: uses from
   outside would take it at several types. So a `val mut`'s type, and a `val`

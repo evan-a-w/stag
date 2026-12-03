@@ -37,12 +37,13 @@ end
   [%expect
     {|
     The value r has type list['_a], which is not as general as the type list['a] of the signature
+    This is nonportable, because M.r is mutable (at t.stag:3:2-30), but must be at most portable, because the signature gives r mode portable (the value's mode needs no modality) (at t.stag:3:22-30)
     The value set_any has type '_a -> unit, which is not as general as the type 'a -> unit of the signature
     |}];
   show
     {|
 module M : sig
-  val r : list[int] @@ portable
+  val r : list[int]
   val set : int -> unit
 end = struct
   let mut r = Nil
@@ -438,7 +439,6 @@ end = struct
   let mk (x : int) : t = x
   let d = mk 5
 end
-module F : sig val n : int @@ portable end = struct let mut n = 1 end
 |};
   [%expect
     {|
@@ -459,10 +459,13 @@ module F : sig val n : int @@ portable end = struct let mut n = 1 end
       val mk : int -> t
       val d : t
     end
-    module F : sig
-      val n : int
-    end
     |}];
+  show
+    {|
+module F : sig val n : int @@ portable end = struct let mut n = 1 end
+|};
+  [%expect
+    {| This is nonportable, because F.n is mutable (at t.stag:2:15-38), but must be at most portable, because the signature gives n mode portable (the value's mode needs `@@ static`) (at t.stag:2:30-38) |}];
   show
     {|
 module F : sig val n : int @@ const end = struct let n = Int.add 1 2 end
@@ -666,4 +669,32 @@ end
 |};
   [%expect
     {| The value cb has type <string @ '_m0 -> unit @ '_m1>{..'_a}, which is not as general as the type <string @ 'm0 -> unit>{} of the signature |}]
+;;
+
+let%expect_test "a val's modality bounds a let mut's reads" =
+  show
+    {|
+module M : sig
+  val x : string @@ portable
+  val flip : unit -> unit
+end = struct
+  let mut x = "before"
+  let flip _ = x <- "after"
+end
+|};
+  [%expect
+    {| This is nonportable, because M.x is mutable (at t.stag:3:2-28), but must be at most portable, because the signature gives x mode portable (the value's mode needs `@@ static`) (at t.stag:3:20-28) |}];
+  show
+    {|
+module M : sig
+  val mut x : string @@ portable
+end = struct
+  let mut x = "before"
+end
+|};
+  [%expect {|
+    module M : sig
+      val mut x : string
+    end
+    |}]
 ;;

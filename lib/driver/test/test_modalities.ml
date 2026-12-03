@@ -24,7 +24,7 @@ let g (r @ local) = Ptr.make r.g
   [%expect
     {|
     type r = { g : ptr[int] @@ global; l : ptr[int] }
-    val g : r @ 'm0 -> ptr[ptr[int] @@ 'm2] @ 'm1 with local <= 'm0 and 'm0 <= 'm2 and portable <= 'm2 and nonportable gc <= 'm1
+    val g : r @ 'm0 -> ptr[ptr[int] @@ 'm2] @ 'm1 with local <= 'm0 and 'm0 <= 'm2 and 'm0 <= writable and portable <= 'm2 and nonportable gc <= 'm1
     |}];
   check
     {|
@@ -109,7 +109,7 @@ let a (x @ local) = match x with A s -> let s2 @ gc = s in Ptr.make s2 | B _ -> 
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     type t = A of string @@ portable gc global | B of string
-    val a : t @ 'm0 -> ptr[string @@ 'm2] @ 'm1 with local <= 'm0 and gc <= 'm2 and nonportable gc <= 'm1
+    val a : t @ 'm0 -> ptr[string @@ 'm2] @ 'm1 with local <= 'm0 and 'm0 <= writable and gc <= 'm2 and nonportable gc <= 'm1
     |}]
 ;;
 

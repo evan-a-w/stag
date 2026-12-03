@@ -198,6 +198,7 @@ module Kind = struct
     | Misplaced_modality
     | Locality_in_mode_argument
     | Relative_locality_modality
+    | Writable_modality
     | Mode_variable_in_declaration of string
     | Anonymous_mode_in_constraint
     | Invalid_mode of string
@@ -963,6 +964,9 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
      relative to a region, and a part read from a block returned to the \
      caller's region (with [exclave_]) would outlive the region it was \
      allocated in"
+  | Writable_modality ->
+    "A modality can't be [writable]: access is deep, so what is read from a \
+     [read_only] block is [read_only] whatever its field's modality"
   | Misplaced_mut ->
     "Only an entry of a code type's context can be [mut] or [immut], for a \
      variable the code assigns or doesn't"

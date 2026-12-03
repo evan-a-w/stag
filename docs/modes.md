@@ -124,6 +124,13 @@ matching), `&` of a part, `.@` and `Ptr.at`, and `Array.copy` (the copy shares
 the elements). A `read_only` closure's result is as its type says: it is not
 part of the closure. Arrow sides default to `writable`, so an unannotated function is unchanged; one may take
 `ptr[t] @ read_only` to promise not to store through it. `&x` is `writable`.
+A cell (a pointer's, an array's, a `let mut` whose address is taken) holds
+only `writable` values, so `Ptr.make`, `Array.make`, array literals and stores
+into cells need what they store `writable`; a box keeps its contents' access, as
+does `Unsafe.assume_global`. No modality makes a part writable: a `writable`
+modality on a field or constructor argument is an error. `Stag.Code.run`'s
+result is at its type's default mode (`global nonportable gc writable`), so the
+code it runs must give a value at most that.
 A type reaching no `ptr` or `array` (other than through a closure or code)
 crosses the axis, so its access is never constrained or printed; a printed
 `'m0 <= 'm1` holds on access too, where it is observable.

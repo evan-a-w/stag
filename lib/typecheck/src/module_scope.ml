@@ -297,6 +297,24 @@ let rec members (toplevel : Toplevel.t) : (Member.t * Name.t) list =
   | Expect_test _ | Bench _ | Include _ | Attribute _ -> []
 ;;
 
+(* The error of a type parameter that is not the first of its name. *)
+let duplicate_type_param ~type_name (decl : Type_decl.t) =
+  List.fold_until
+    decl.params
+    ~init:String.Set.empty
+    ~f:(fun seen { txt = param; loc } ->
+      let param = Type_decl.Param.name param in
+      if Set.mem seen param
+      then
+        Stop
+          (Some
+             (Typecheck_error.create
+                ~loc
+                (Duplicate_type_parameter { type_name; param })))
+      else Continue (Set.add seen param))
+    ~finish:(fun _ -> None)
+;;
+
 (* [toplevels] but those whose names, or type parameters, are taken by those
    before them or by [taken], the members of the module [path] they are added
    to, and with types' constructors and fields so taken left out, each reported. *)
@@ -309,18 +327,16 @@ let rec unique_among ~path taken toplevels ~report =
     let toplevel, _ = Toplevel.unattributed written in
     let params_unique =
       match toplevel.txt with
-      | Type { name; params; kind = _; nonrec_ = _ } ->
-        let type_name = join (path @ [ name.txt ]) in
-        List.fold_until
-          params
-          ~init:String.Set.empty
-          ~f:(fun seen { txt = param; loc } ->
-            let param = Type_decl.Param.name param in
-            if Set.mem seen param
-            then
-              Stop (error ~loc (Duplicate_type_parameter { type_name; param }))
-            else Continue (Set.add seen param))
-          ~finish:(fun _ -> Some ())
+      | Type decl ->
+        (match
+           duplicate_type_param
+             ~type_name:(join (path @ [ decl.name.txt ]))
+             decl
+         with
+         | Some duplicate ->
+           report duplicate;
+           None
+         | None -> Some ())
       | Let _
       | Let_nonrec _
       | Let_mut _
@@ -2280,7 +2296,21 @@ and elaborate_items items scope ~self ~outer ~report =
   let declared = ref Item_namespace.Name.Set.empty in
   (* A later item declaring a name again is an error, at it (or its [include]),
      and dropped; but for a [val], which, as in OCaml, replaces the earlier. *)
+  let params_unique (item : Module_type.Item.t) =
+    match item.txt with
+    | Type decl ->
+      (match
+         duplicate_type_param ~type_name:(join (self @ [ decl.name.txt ])) decl
+       with
+       | Some duplicate ->
+         report duplicate;
+         false
+       | None -> true)
+    | _ -> true
+  in
   let first ~(loc : Loc.t) (item : Module_type.Item.t) =
+    params_unique item
+    &&
     match Stag_syntax.Interface.declared_name item with
     | None | Some (Value, _) -> true
     | Some name when Set.mem !declared name ->
@@ -2686,9 +2716,15 @@ and constrain
     items
   | With_type ([], with_decl) ->
     let name = with_decl.name.txt in
-    (match map_decl_paths with_decl ~f:resolve with
+    (match
+       ( duplicate_type_param ~type_name:name with_decl
+       , map_decl_paths with_decl ~f:resolve )
+     with
      | exception Unresolved_sig_path -> items
-     | with_decl ->
+     | Some duplicate, _ ->
+       report duplicate;
+       items
+     | None, with_decl ->
        let items =
          replace_type name ~f:(fun (decl : Type_decl.t) ->
            match decl.kind with

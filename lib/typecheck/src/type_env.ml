@@ -1651,6 +1651,8 @@ let prepare_kind t (decl : Decl.t) =
                  | Read_only -> false) ->
           Error
             (Typecheck_error.create ~loc:mode.loc Relative_locality_modality)
+        | Atoms atoms when List.mem atoms Writable ~equal:Mode_expr.Atom.equal
+          -> Error (Typecheck_error.create ~loc:mode.loc Writable_modality)
         | Atoms atoms ->
           Mode_atoms.declared ~default:Mode.Const.max atoms ~loc:mode.loc
           |> Result.map ~f:Member_modality.of_atoms

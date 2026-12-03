@@ -108,3 +108,77 @@ let shown = match r with | n, s -> print_int n; print_endline s
     1one
     |}]
 ;;
+
+let%expect_test "Stag.Code.run gives a value at its result's mode" =
+  let run source =
+    check ~interpreter:Stag_runtime_eval.interpreter ~run:true source;
+    print_endline ""
+  in
+  run
+    {|
+let p = Ptr.make 0
+let ro : ptr[int] @ read_only = p
+let main = (Stag.Code.run .< ro >.).* <- 42; print_int p.*
+|};
+  run
+    {|
+let ext : string @ nonportable external = "hello"
+let main = let g : string @ gc = Stag.Code.run .< ext >. in print_endline g
+|};
+  run
+    {|
+let main =
+  let b : box[int] @ global = Stag.Code.run .< stack_ (Box.make 42) >. in
+  print_int b.*
+|};
+  run
+    {|
+let main =
+  let a : ptr[int] @ global = Stag.Code.run .< let mut x = 42 in &x >. in
+  print_int a.*
+|};
+  run
+    {|
+let p = Ptr.make 1
+let main =
+  (Stag.Code.run .< p >.).* <- 42;
+  let b = Stag.Code.run .< Box.make 2 >. in
+  print_int (Int.add p.* b.*)
+|};
+  [%expect
+    {|
+    module A : sig
+      val p : ptr[int]
+      val ro : ptr[int]
+      val main : unit
+    end
+    Error: a.stag:4:29-31: This is read_only, because it is annotated read_only (at a.stag:3:20-29), then A.ro is used (at a.stag:4:29-31), but must be at most writable, because Stag.Code.run returns it, at its type's default mode (at a.stag:4:29-31)
+    --- output ---
+
+    module A : sig
+      val ext : string
+      val main : unit
+    end
+    Error: a.stag:3:50-53: This is external, because it is annotated external (at a.stag:2:19-39), then A.ext is used (at a.stag:3:50-53), but must be at most gc, because Stag.Code.run returns it, at its type's default mode (at a.stag:3:50-53)
+    --- output ---
+
+    module A : sig
+      val main : unit
+    end
+    Error: a.stag:3:47-67: This is local, because it is allocated by [stack_] (at a.stag:3:47-67), then it is part of the value (at a.stag:3:47-67), but must be at most global, because Stag.Code.run returns it, at its type's default mode (at a.stag:3:47-67)
+    --- output ---
+
+    module A : sig
+      val main : unit
+    end
+    Error: a.stag:3:47-67: This is local, because it is the address of x, which may be in its region (at a.stag:3:65-67), then it is the address of x (at a.stag:3:65-67), but must be at most global, because Stag.Code.run returns it, at its type's default mode (at a.stag:3:47-67)
+    --- output ---
+
+    module A : sig
+      val p : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    44
+    |}]
+;;

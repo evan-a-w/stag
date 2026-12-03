@@ -3270,20 +3270,24 @@ let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
         toplevel_scope t program module_ ~level ~in_expect_test:false
       in
       let at = Mode_rules.Expected.fresh (Scope.modes scope) in
-      checking_code t scope (fun () ->
-        match (code : Run_code.t) with
-        | Typed code -> check_expr t scope ~at ~expr:(Generated code) ~ty
-        | Syntax { expr; embedded } ->
-          with_monomorphic_bindings
-            scope
-            (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
-               ( ident
-               , ty
-               , Mode_rules.Binding.embedded
-                   (Scope.modes scope)
-                   ~name:ident.name
-                   ~loc:Loc.none )))
-            ~f:(fun () -> check_expr t scope ~at ~expr:(Syntax expr) ~ty)))
+      let checked =
+        checking_code t scope (fun () ->
+          match (code : Run_code.t) with
+          | Typed code -> check_expr t scope ~at ~expr:(Generated code) ~ty
+          | Syntax { expr; embedded } ->
+            with_monomorphic_bindings
+              scope
+              (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
+                 ( ident
+                 , ty
+                 , Mode_rules.Binding.embedded
+                     (Scope.modes scope)
+                     ~name:ident.name
+                     ~loc:Loc.none )))
+              ~f:(fun () -> check_expr t scope ~at ~expr:(Syntax expr) ~ty))
+      in
+      Mode_rules.run_result (Scope.modes scope) at ~ty ~loc:checked.loc;
+      checked)
   in
   while Stack.length program.unfinished > unfinished do
     Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
@@ -4067,6 +4071,10 @@ let match_value
     match toplevel.state with
     | Done { entry = { mode; held; _ }; _ } ->
       let stage, provenance, access = value_mode ~mode ~held in
+      (* What reads a [let mut] as a [val] gets may change. *)
+      let stage : Mode.Stage.t =
+        if Option.is_some held && not sig_val.mut_ then Nonportable else stage
+      in
       (match Signature.value_modality ~stage ~provenance ~access with
        | "" -> " (the value's mode needs no modality)"
        | modality ->
@@ -4096,7 +4104,10 @@ let match_value
         ~why
         modes
         at
-        ~annot:(Option.some_if (Option.is_none held) sig_val.mode)
+        ~annot:
+          (Option.some_if
+             (not (sig_val.mut_ && Option.is_some held))
+             sig_val.mode)
         ~var:(Scope.mode_var scope)
         ~loc
         (fun at ->
