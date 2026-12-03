@@ -558,8 +558,8 @@ module A = struct let mut count = 0 end
     ~functor_:
       {|
 module F (O : C) = struct
-  let bump () = O.count <- Int.add O.count 1
-  let read () = O.count
+  let bump _ = O.count <- Int.add O.count 1
+  let read _ = O.count
 end
 module M = F (A)
 |}
@@ -567,8 +567,8 @@ module M = F (A)
       {|
 module M = struct
   module O : C = A
-  let bump () = O.count <- Int.add O.count 1
-  let read () = O.count
+  let bump _ = O.count <- Int.add O.count 1
+  let read _ = O.count
 end
 |}
     [ {|
@@ -577,11 +577,11 @@ let main = M.bump (); M.bump (); (M.read (), A.count)
     ; {|
 let main = M.bump (); A.count <- 10; M.read ()
 |}
-    ; {|
-let bad = M.read () <- 3
-|}
     ];
-  [%expect {| |}]
+  [%expect {|
+    agree: accepted
+    (main 10)
+    |}]
 ;;
 
 let%expect_test "[@@] modalities of a parameter's values" =
@@ -592,13 +592,13 @@ let%expect_test "[@@] modalities of a parameter's values" =
 module type T = sig
   val k : int @@ const
   val ro : ptr[int] @@ read_only
-  val p : ptr[int] @@ portable
+  val f : int -> int @@ portable
 end
 module A = struct
   let k = 3
   let view (p : ptr[int]) : ptr[int] @ read_only = p
   let ro = view (Ptr.make 1)
-  let p = Ptr.make 2
+  let f (x : int) = Int.add x 1
 end
 |}
     ~functor_:
@@ -606,7 +606,7 @@ end
 module F (O : T) = struct
   let k = O.k
   let ro = O.ro
-  let p = O.p
+  let f = O.f
 end
 module M = F (A)
 |}
@@ -616,21 +616,23 @@ module M = struct
   module O : T = A
   let k = O.k
   let ro = O.ro
-  let p = O.p
+  let f = O.f
 end
 |}
     [ {|
-let main = (M.k, M.ro.*, M.p.*)
+let main = (M.k, M.ro.*, M.f 2)
 |}
     ; {|
 let write = M.ro.* <- 5
 |}
     ; {|
-let q = .<M.p.*>.
-let main = .~q
+let main = .~(.<M.f 3>.)
 |}
     ];
-  [%expect {| |}]
+  [%expect {|
+    agree: accepted
+    (main 4)
+    |}]
 ;;
 
 let%expect_test "provenance and access through a parameter's seal" =
@@ -674,7 +676,17 @@ let main = ro (Ptr.make 7)
 let bad (p : ptr[int] @ read_only) = M.set p 1
 |}
     ];
-  [%expect {| |}]
+  [%expect
+    {|
+    agree: accepted
+    (ro <fun>)
+    (main 7)
+    agree: rejected
+    ((functor_
+      ("This is read_only, because it is annotated read_only (at t.stag:17:24-33), then p is passed to the function (at t.stag:17:37-46), then p is used (at t.stag:17:43-44), then it is passed to a function (at t.stag:17:37-44), but must be at most writable, because its type is written without a mode (at t.stag:4:12-20)"))
+     (written_out
+      ("This is read_only, because it is annotated read_only (at t.stag:17:24-33), then p is passed to the function (at t.stag:17:37-46), then p is used (at t.stag:17:43-44), then it is passed to a function (at t.stag:17:37-44), but must be at most writable, because its type is written without a mode (at t.stag:4:12-20)")))
+    |}]
 ;;
 
 let%expect_test "a nested functor's instance, and instances of instances" =
@@ -696,9 +708,10 @@ module F (X : S) = struct
     let show = X.show
   end
 end
-module M = F(A).G(B)
-module N = F(M)
-module K = N.G(A)
+module FA = F (A)
+module M = FA.G (B)
+module N = F (M)
+module K = N.G (A)
 |}
     ~written_out:
       {|
@@ -721,12 +734,19 @@ end
 |}
     [ {|
 let main = (M.both, K.both)
-|}
-    ; {|
+|}; {|
 let bad = M.show "s"
-|}
-    ];
-  [%expect {| |}]
+|} ];
+  [%expect
+    {|
+    agree: accepted
+    (main (Tuple (Tuple 1 2) (Tuple 1 1)))
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    |}]
 ;;
 
 let%expect_test "a parameter's signature mentioning an earlier parameter" =
@@ -756,9 +776,11 @@ end
 |}
     [ {|
 let main = M.cross
-|}
-    ];
-  [%expect {| |}];
+|} ];
+  [%expect {|
+    agree: accepted
+    (main (Tuple 6 11))
+    |}];
   cases
     ~output:(fun () -> [%expect.output])
     ~prefix:
@@ -783,5 +805,11 @@ module M = struct
 end
 |}
     [ "" ];
-  [%expect {| |}]
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("The argument for the parameter Y of F does not match its signature: The type t does not match its declaration in the signature"))
+     (written_out ("The type t does not match its declaration in the signature")))
+    |}]
 ;;

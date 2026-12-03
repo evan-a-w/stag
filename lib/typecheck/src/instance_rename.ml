@@ -22,7 +22,9 @@ let annot (annot : Annot.t) ~rename =
   { annot with ty = Option.map annot.ty ~f:(type_expr ~rename) }
 ;;
 
-let ident (ident : Typed.Ident.t) ~rename = { ident with name = rename ident.name }
+let ident (ident : Typed.Ident.t) ~rename =
+  { ident with name = rename ident.name }
+;;
 
 let binder (binder : Typed.Binder.t) ~rename : Typed.Binder.t =
   match binder with
@@ -41,7 +43,9 @@ let constructor (ref : Typed.Constructor_ref.t) ~rename =
   { ref with
     type_name = rename ref.type_name
   ; name =
-      (if Typed.Constructor_ref.is_exception ref then rename ref.name else ref.name)
+      (if Typed.Constructor_ref.is_exception ref
+       then rename ref.name
+       else ref.name)
   }
 ;;
 
@@ -59,14 +63,17 @@ let rec pattern (p : Typed.Pattern.t) ~rename : Typed.Pattern.t =
     match p.desc with
     | (Any | Var _ | Lit _) as desc -> desc
     | Tuple ps -> Tuple (List.map ps ~f:pattern)
-    | Array { items; open_ } -> Array { items = List.map items ~f:pattern; open_ }
+    | Array { items; open_ } ->
+      Array { items = List.map items ~f:pattern; open_ }
     | Deref p -> Deref (pattern p)
-    | Construct (c, ps) -> Construct (constructor c ~rename, List.map ps ~f:pattern)
+    | Construct (c, ps) ->
+      Construct (constructor c ~rename, List.map ps ~f:pattern)
     | Record fields ->
       Record (List.map fields ~f:(fun (f, p) -> field f ~rename, pattern p))
     | Poly_variant (tag, p) -> Poly_variant (tag, Option.map p ~f:pattern)
     | Poly_record { fields; rest } ->
-      Poly_record { fields = List.map fields ~f:(fun (l, p) -> l, pattern p); rest }
+      Poly_record
+        { fields = List.map fields ~f:(fun (l, p) -> l, pattern p); rest }
     | Or (a, b) -> Or (pattern a, pattern b)
     | Error ps -> Error (List.map ps ~f:pattern)
   in
@@ -87,7 +94,8 @@ let rec typed (e : Typed.Expr.t) ~rename : Typed.Expr.t =
           annots = annots l.annots
         ; result_annot = Option.map l.result_annot ~f:(type_expr ~rename)
         }
-    | Let_mut l -> Let_mut { l with annot = Option.map l.annot ~f:(type_expr ~rename) }
+    | Let_mut l ->
+      Let_mut { l with annot = Option.map l.annot ~f:(type_expr ~rename) }
     | Fun f -> Fun { f with annots = annots f.annots }
     | Annotated (inner, a) -> Annotated (inner, annot a ~rename)
     | Splice { code; subs = Implicit binders } ->
@@ -106,7 +114,8 @@ let rec typed (e : Typed.Expr.t) ~rename : Typed.Expr.t =
         ; fields = List.map fields ~f:(fun (f, v) -> field f ~rename, v)
         }
     | Match { scrutinee; cases = c; exception_cases } ->
-      Match { scrutinee; cases = cases c; exception_cases = cases exception_cases }
+      Match
+        { scrutinee; cases = cases c; exception_cases = cases exception_cases }
     | Type ty -> Type (type_expr ty ~rename)
     | desc -> desc
   in

@@ -290,7 +290,17 @@ let rec kind_has_splice : Type_decl.Kind.t -> bool = function
 (* What a splice gives may not contain splices, so that evaluating splices ends.
    If its evaluation is abandoned (raising [Uses_unfinished]), it is evaluated
    anew. *)
-let evaluate_splice t module_ (expr : Expr.t) ~loc =
+(* A splice in a functor's instance is its body's (see
+   [Module_scope.generic_view]): evaluated once, there, and renamed. *)
+let rec evaluate_splice t module_ (expr : Expr.t) ~loc =
+  match Module_scope.generic_view module_ with
+  | Some (generic, rename) ->
+    Result.map
+      (evaluate_splice t generic expr ~loc)
+      ~f:(Instance_rename.type_expr ~rename)
+  | None -> evaluate_generic_splice t module_ expr ~loc
+
+and evaluate_generic_splice t module_ (expr : Expr.t) ~loc =
   let splices = Hashtbl.find_multi t.type_splices expr.loc in
   match List.find splices ~f:(fun splice -> phys_equal splice.expr expr) with
   | Some { state = Evaluated result; _ } -> result

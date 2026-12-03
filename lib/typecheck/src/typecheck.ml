@@ -351,8 +351,9 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
      | _ when Component.failed component && at_compile_time ->
        (* Code that did not check is not run. *)
        Error Typecheck_error.already_reported
-     | _ when at_compile_time && Option.is_some (Module_scope.param_of toplevel.module_)
-       ->
+     | _
+       when at_compile_time
+            && Option.is_some (Module_scope.param_of toplevel.module_) ->
        error
          ~loc
          (Compile_time_use_of_param
@@ -2251,7 +2252,9 @@ and splice_type
         if failed code
         then node (Error [ code ]) Type.error
         else (
-          match splice_syntax t scope ~at ~code ~loc ?expected ~hint ?rename with
+          match
+            splice_syntax t scope ~at ~code ~loc ?expected ~hint ?rename
+          with
           | Error error -> fail error ~children:[ code ]
           | Ok expansion ->
             node (Toplevel_splice { code; expansion }) expansion.ty))
@@ -2684,16 +2687,7 @@ and annotate
 (* Runs the toplevel splice [code] of a [Stag.Expr.t], then infers the
    expression it gives here, checking it against [expected] so that a mismatch
    is reported as the expression's. *)
-and splice_syntax
-  ?expected
-  ?rename
-  ~hint
-  t
-  (scope : Scope.t)
-  ~at
-  ~code
-  ~loc
-  =
+and splice_syntax ?expected ?rename ~hint t (scope : Scope.t) ~at ~code ~loc =
   let program = scope.program in
   Type_env.ensure_expr_types program.type_env code;
   let%bind.Result value =
@@ -3479,9 +3473,9 @@ let run_at_compile_time t (program : Program_env.t) scope ~expr ~ty ~loc ~error 
     value)
 ;;
 
-(* Where a splice written at [module_] is evaluated: in a functor's instance,
-   at the same place in its body, as every instance shares its expansion,
-   renamed by [rename]. *)
+(* Where a splice written at [module_] is evaluated: in a functor's instance, at
+   the same place in its body, as every instance shares its expansion, renamed
+   by [rename]. *)
 let splice_view module_ =
   match Module_scope.generic_view module_ with
   | Some (view, rename) -> view, Some rename
@@ -3504,12 +3498,11 @@ let compile_time_scope t program module_ =
 let evaluate_type_splice t program module_ expr ~loc =
   Result.map_error ~f:(Module_scope.within module_)
   @@
-  let generic, rename = splice_view module_ in
   let%bind.Result value =
     run_at_compile_time
       t
       program
-      (compile_time_scope t program generic)
+      (compile_time_scope t program module_)
       ~expr
       ~ty:(stag_type "Stag.Type_expr.t")
       ~loc
@@ -3517,7 +3510,6 @@ let evaluate_type_splice t program module_ expr ~loc =
         Typecheck_error.create ~loc (Type_splice_failed error))
   in
   Interpreter.Value.to_syntax value Generated_syntax.Type_expr ~loc
-  |> Result.map ~f:(renamed rename ~f:Instance_rename.type_expr)
   |> Result.map_error ~f:(fun error ->
     Typecheck_error.create ~loc (Malformed_type_splice error))
 ;;

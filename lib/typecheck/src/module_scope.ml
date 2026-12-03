@@ -4980,10 +4980,15 @@ let rec generic_view (t : t) =
     | None, Some enclosing -> innermost enclosing.module_
     | None, None -> None
   in
-  let%bind.Option instance_module, { functor_; args; _ } = innermost t.module_ in
+  let%bind.Option instance_module, { functor_; args; _ } =
+    innermost t.module_
+  in
   let%bind.Option rel =
     Option.some_if
-      (List.is_prefix t.module_.path ~prefix:instance_module.path ~equal:String.equal)
+      (List.is_prefix
+         t.module_.path
+         ~prefix:instance_module.path
+         ~equal:String.equal)
       (List.drop t.module_.path (List.length instance_module.path))
   in
   let%map.Option counterpart =

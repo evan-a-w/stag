@@ -15,9 +15,9 @@ let abstract ty =
      | Some _ -> false)
   | _ -> false
 let gen ty =
-  if abstract ty
-  then [Stag.Toplevel.let_ "x" [] (Stag.Expr.int 1)]
-  else [Stag.Toplevel.let_ "x" [] (Stag.Expr.string "s")]
+  match abstract ty with
+  | true -> [Stag.Toplevel.let_ "x" [] (Stag.Expr.int 1)]
+  | false -> [Stag.Toplevel.let_ "x" [] (Stag.Expr.string "s")]
 |}
 ;;
 
@@ -36,7 +36,46 @@ module N = F (B)
 let main = (M.x, M.y, N.y)
 |}
     );
-  [%expect {| |}]
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val n : int
+    end
+    module A : sig
+      type t = int
+      val n : int
+    end
+    module B : sig
+      type t
+      val n : int
+    end
+    val abstract : Stag.Type.t['a] -> bool
+    val gen : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+    module F (O : sig
+      type t
+      val n : int
+    end) : sig
+      val x : int
+      val y : int
+    end
+    module M = F(A)
+    module N = F(B)
+    val main : int * int * int
+    -- evaluated at compile time
+    (abstract <fun>)
+    (gen <fun>)
+    -- evaluated
+    (A.n 3)
+    (B.n 4)
+    (abstract <fun>)
+    (gen <fun>)
+    ("F(A).x" 1)
+    ("F(A).y" 2)
+    ("F(B).x" 1)
+    ("F(B).y" 2)
+    (main (Tuple 1 2 2))
+    |}]
 ;;
 
 let%expect_test "a functor body's expression splices see its parameters' types \
@@ -46,16 +85,52 @@ let%expect_test "a functor body's expression splices see its parameters' types \
     (gen
      ^ {|
 module F (O : S) = struct
-  let a = .~(Stag.Expr.bool (abstract (type O.t)))
-  let b = .~(if abstract (type O.t) then .<true>. else .<false>.)
-  type u = .~(Stag.Type.expr (type O.t))
-  let c (v : u) : O.t = v
+  let a = .~(match abstract (type O.t) with true -> Stag.Expr.int 1 | false -> Stag.Expr.int 2)
+  let b = .~(match abstract (type O.t) with true -> .<true>. | false -> .<false>.)
+  let c (v : .~(Stag.Type.expr (type O.t))) : O.t = v
 end
 module M = F (A)
 let main = (M.a, M.b, M.c 5)
 |}
     );
-  [%expect {| |}]
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val n : int
+    end
+    module A : sig
+      type t = int
+      val n : int
+    end
+    module B : sig
+      type t
+      val n : int
+    end
+    val abstract : Stag.Type.t['a] -> bool
+    val gen : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+    module F (O : sig
+      type t
+      val n : int
+    end) : sig
+      val a : int
+      val b : bool
+      val c : O.t -> O.t
+    end
+    module M = F(A)
+    val main : int * bool * A.t
+    -- evaluated at compile time
+    (abstract <fun>)
+    -- evaluated
+    (A.n 3)
+    (B.n 4)
+    (abstract <fun>)
+    (gen <fun>)
+    ("F(A).a" 1)
+    ("F(A).b" true)
+    ("F(A).c" <fun>)
+    (main (Tuple 1 true 5))
+    |}]
 ;;
 
 let%expect_test "a functor body's splice can't use its parameters' values" =
@@ -69,5 +144,9 @@ end
 module M = F (A)
 |}
     );
-  [%expect {| |}]
+  [%expect
+    {|
+    ((Compile_time_use_of_param O) @ t.stag:18:27-30)
+    ((Compile_time_use_of_param O) @ t.stag:19:55-58)
+    |}]
 ;;
