@@ -834,12 +834,12 @@ module Changes = struct
        | Some vars ->
          List.exists vars ~f:(fun var' -> not (t.keeps var')), Int.max_value
        | None ->
-         let abbreviation =
-           match var'.abbreviation with
-           | Some { name; args } when t.renames -> con t name args
-           | Some _ | None -> none
-         in
          vertex t t.tys var'.id ~target:(fun () ->
+           let abbreviation =
+             match var'.abbreviation with
+             | Some { name; args } when t.renames -> con t name args
+             | Some _ | None -> none
+           in
            both abbreviation (ty t target)))
     | TVar var' -> var t var'
     | TCon (name, args) -> con t name args

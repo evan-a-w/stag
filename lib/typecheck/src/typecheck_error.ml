@@ -350,8 +350,8 @@ module In_scope = struct
     ; root_modules : String.Set.t
     }
 
-  let shadows t relative =
-    Prelude_path.shadowed relative ~has:(fun kind name ->
+  let shadows t kind relative =
+    Prelude_path.shadowed kind relative ~has:(fun kind name ->
       Set.mem
         (match kind with
          | `Type -> t.types
@@ -1229,18 +1229,17 @@ let message { kind; loc = _; in_scope } =
         [%message
           "Typecheck_error.message: not within a module" (kind : Kind.t)]
   in
-  let show ~shadowed name =
+  let show ~kind name =
     Prelude_path.to_string_hum
       name
-      ~shadowed
+      ~shadowed:(In_scope.shadows in_scope)
       ~root_modules:in_scope.root_modules
+      ~kind
   in
   kind_message
     kind
-    ~show_type:(show ~shadowed:(In_scope.shadows in_scope))
-    ~show_module:
-      (show ~shadowed:(fun relative ->
-         In_scope.shadows in_scope (relative ^ "._")))
+    ~show_type:(show ~kind:`Type)
+    ~show_module:(show ~kind:`Module)
 ;;
 
 let lift ~loc result = Result.map_error result ~f:(unification_error ~loc)

@@ -55,3 +55,17 @@ let split_last name =
   | [] | [ _ ] -> None
   | last :: rest -> Some (String.concat ~sep:"." (List.rev rest), last)
 ;;
+
+let unapplied name = Option.value_map (application name) ~default:name ~f:fst
+
+let map_args name ~f =
+  if not (String.mem name '(')
+  then name
+  else
+    split name
+    |> List.map ~f:(fun part ->
+      match application part with
+      | None -> part
+      | Some (base, args) -> apply base (List.map args ~f))
+    |> String.concat ~sep:"."
+;;

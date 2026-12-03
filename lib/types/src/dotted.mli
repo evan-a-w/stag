@@ -15,3 +15,9 @@ val application : string -> (string * string list) option
 
 (** The last name and what is before it, if anything. *)
 val split_last : string -> (string * string) option
+
+(** Without its functor application's arguments: [F] of [F(A)(B)]. *)
+val unapplied : string -> string
+
+(** [name] with each argument of its functor applications [f]'d. *)
+val map_args : string -> f:(string -> string) -> string

@@ -1218,3 +1218,35 @@ let%expect_test "a bad application in a prelude unit, reported where it's used" 
     The argument for the parameter O of prelude.Core.Bad_path.F does not match its signature: The value compare of the signature is not defined by the module
     |}]
 ;;
+
+let%expect_test "a reflected path roots the arguments of a prelude functor's \
+                 application"
+  =
+  run
+    {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+module B = Core.Functors.Box (My)
+let rooted ty =
+  match Stag.Type.expr ty with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+    (match Stag.Type_ref.path r with
+     | Stag.Type_ref.Path.Program names -> Core.String.concat "" ["."; Core.String.concat "." names]
+     | Stag.Type_ref.Path.Prelude names -> Core.String.concat "" ["."; Core.String.concat "." names])
+  | _ -> "?"
+let main =
+  print_endline .~(Stag.Expr.string (rooted (type B.t)));
+  print_endline .~(Stag.Expr.string (rooted (type Core.Functors.Int_box.t)))
+module Q = struct
+  module My = struct end
+  module Core = struct end
+  let x : .~(Stag.Type_expr.con (rooted (type B.t)) []) = B.Box 1
+  let y : .~(Stag.Type_expr.con (rooted (type .Core.Functors.Int_box.t)) []) =
+    .Core.Functors.Int_box.Box 2
+  let z = print_int (.Core.Functors.Int_box.get y)
+end |};
+  [%expect
+    {|
+    .Core.Functors.Box(.My).t
+    .Core.Functors.Box(.Core.Functors.Int_ord).t
+    2
+    |}]
+;;

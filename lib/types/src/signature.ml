@@ -202,8 +202,15 @@ module Scope = struct
       List.find enclosing ~f:(fun t -> is_target t || Set.mem t.types name)
       |> Option.exists ~f:is_target
     | first :: rest ->
-      List.find_map enclosing ~f:(fun t -> Map.find t.modules first)
+      List.find_map enclosing ~f:(fun t ->
+        Map.find t.modules (Dotted.unapplied first))
       |> Option.exists ~f:(fun (path, _) ->
+        let path =
+          match Dotted.application first with
+          | None -> path
+          | Some (_, args) ->
+            List.drop_last_exn path @ [ Dotted.apply (List.last_exn path) args ]
+        in
         [%equal: string list] (path @ List.drop_last_exn rest) target)
   ;;
 
@@ -211,16 +218,17 @@ module Scope = struct
      prelude type is named by its full path within it, unless the program
      shadows the path's first name, then from the root, unless a root module (of
      the outermost scope) does. *)
-  let prelude_name enclosing relative =
+  let prelude_name enclosing ~kind relative =
     Prelude_path.to_string_hum
       (Prelude_path.canonical relative)
-      ~shadowed:(fun relative ->
-        Prelude_path.shadowed relative ~has:(fun kind name ->
+      ~shadowed:(fun kind relative ->
+        Prelude_path.shadowed kind relative ~has:(fun kind name ->
           List.exists enclosing ~f:(fun t ->
             match kind with
             | `Type -> Set.mem t.types name
             | `Module -> Map.mem t.modules name)))
       ~root_modules:(Map.key_set (List.last_exn enclosing).modules)
+      ~kind
   ;;
 
   (* Whether [items] (all of an alias's, if [None]) have the type of path
@@ -238,33 +246,11 @@ module Scope = struct
         | Module { name; items = sub_items; _ } when String.equal name sub ->
           declares (Some sub_items) rest
         | Module_alias { name; _ } -> String.equal name sub
+        | Functor { name; items = result; _ } ->
+          String.equal name (Dotted.unapplied sub)
+          && Option.is_some (Dotted.application sub)
+          && declares (Some result) rest
         | _ -> false)
-  ;;
-
-  (* The shortest written path naming it: a suffix of its path, or through a
-     module whose path is a prefix of it, eg. an alias. *)
-  let program_name enclosing canonical_name =
-    let path = Dotted.split canonical_name in
-    let target = List.drop_last_exn path in
-    let through_modules =
-      List.concat_map enclosing ~f:(fun t ->
-        Map.to_alist t.modules
-        |> List.filter_map ~f:(fun (name, (module_path, items)) ->
-          let rest = List.drop path (List.length module_path) in
-          if List.is_prefix target ~prefix:module_path ~equal:String.equal
-             && declares items rest
-          then Some (name :: rest)
-          else None))
-    in
-    List.init (List.length path) ~f:(fun dropped ->
-      List.drop path (List.length path - 1 - dropped))
-    @ through_modules
-    |> List.stable_sort ~compare:(fun a b ->
-      Int.compare (List.length a) (List.length b))
-    |> List.find ~f:(resolves enclosing ~target)
-    |> Option.value_map
-         ~default:("." ^ canonical_name)
-         ~f:(String.concat ~sep:".")
   ;;
 
   (* The shortest suffix of the canonical module path [target] naming it from
@@ -277,25 +263,15 @@ module Scope = struct
           i, application))
     with
     | Some (i, (base, args)) ->
-      let named =
-        List.map ~f:(fun arg ->
-          match Prelude_path.relative arg with
-          | Some relative -> prelude_name enclosing relative
-          | None -> module_name enclosing arg)
-      in
       String.concat
         ~sep:"."
         (Dotted.apply
            (module_name
               enclosing
               (String.concat ~sep:"." (List.take path i @ [ base ])))
-           (named args)
-         :: List.map
-              (List.drop path (i + 1))
-              ~f:(fun name ->
-                match Dotted.application name with
-                | Some (base, args') -> Dotted.apply base (named args')
-                | None -> name))
+           args
+         :: List.drop path (i + 1))
+      |> Dotted.map_args ~f:(module_arg_name enclosing)
     | None ->
       let names_target written =
         match written with
@@ -312,12 +288,54 @@ module Scope = struct
         List.drop path (List.length path - 1 - dropped))
       |> List.find ~f:names_target
       |> Option.value_map ~default:("." ^ target) ~f:(String.concat ~sep:".")
+
+  (* A functor application's argument, named where the application is. *)
+  and module_arg_name enclosing arg =
+    match Prelude_path.relative arg with
+    | Some relative -> prelude_name enclosing ~kind:`Module relative
+    | None -> module_name enclosing arg
+  ;;
+
+  (* The shortest written path naming it: a suffix of its path, or through a
+     module whose path is a prefix of it, eg. an alias, which is preferred to a
+     functor application. *)
+  let program_name enclosing canonical_name =
+    let path = Dotted.split canonical_name in
+    let target = List.drop_last_exn path in
+    let through_modules =
+      List.concat_map enclosing ~f:(fun t ->
+        Map.to_alist t.modules
+        |> List.filter_map ~f:(fun (name, (module_path, items)) ->
+          let rest = List.drop path (List.length module_path) in
+          if List.is_prefix target ~prefix:module_path ~equal:String.equal
+             && declares items rest
+          then Some (name :: rest)
+          else None))
+    in
+    List.init (List.length path) ~f:(fun dropped ->
+      List.drop path (List.length path - 1 - dropped))
+    @ through_modules
+    |> List.stable_sort
+         ~compare:
+           (Comparable.lexicographic
+              [ Comparable.lift Int.compare ~f:List.length
+              ; Comparable.lift
+                  Int.compare
+                  ~f:
+                    (List.count ~f:(fun name ->
+                       Option.is_some (Dotted.application name)))
+              ])
+    |> List.find ~f:(resolves enclosing ~target)
+    |> Option.value_map
+         ~default:("." ^ canonical_name)
+         ~f:(String.concat ~sep:".")
+    |> Dotted.map_args ~f:(module_arg_name enclosing)
   ;;
 
   (* As written within the prelude, whose root its functor applications'
      arguments don't name. *)
   let within_prelude name =
-    Prelude_path.map_args name ~f:(fun arg ->
+    Dotted.map_args name ~f:(fun arg ->
       Option.value (Prelude_path.relative arg) ~default:arg)
   ;;
 
@@ -335,7 +353,7 @@ module Scope = struct
       program_name enclosing (within_prelude relative)
     | Some _ when in_printed_prelude enclosing canonical_name ->
       program_name enclosing canonical_name
-    | Some relative -> prelude_name enclosing relative
+    | Some relative -> prelude_name enclosing ~kind:`Type relative
     | None -> program_name enclosing canonical_name
   ;;
 
@@ -343,7 +361,7 @@ module Scope = struct
     match Prelude_path.relative target with
     | Some relative when of_prelude ->
       module_name enclosing (within_prelude relative)
-    | Some relative -> prelude_name enclosing relative
+    | Some relative -> prelude_name enclosing ~kind:`Module relative
     | None -> module_name enclosing target
   ;;
 end

@@ -28,27 +28,19 @@ let sexp_of_t { kind; name } =
 
 let short_name t = Prelude_path.short_name t.name
 
-(* [path]'s names, every functor application's arguments in them rooted. *)
-let rec rooted_names path =
-  List.map (Dotted.split path) ~f:(fun name ->
-    match Dotted.application name with
-    | Some (functor_, args) -> Dotted.apply functor_ (List.map args ~f:rooted)
-    | None -> name)
-
-and rooted path =
-  let path =
-    match Prelude_path.relative path with
-    | Some _ -> Prelude_path.root_path path
-    | None -> Option.value (String.chop_prefix path ~prefix:".") ~default:path
-  in
-  "." ^ String.concat ~sep:"." (rooted_names path)
+(* The path of canonical name [name] from the root scope, without its leading
+   [.], every functor application's arguments in it rooted. *)
+let rec unrooted name =
+  Dotted.map_args (Prelude_path.root_path name) ~f:(fun arg ->
+    "." ^ unrooted arg)
 ;;
 
 let root_path t =
+  let names = Dotted.split (unrooted t.name) in
   match Prelude_path.relative t.name with
-  | Some _ -> `Prelude (Dotted.split (Prelude_path.root_path t.name))
-  | None when not (String.mem t.name '.') -> `Prelude [ t.name ]
-  | None -> `Program (rooted_names t.name)
+  | Some _ -> `Prelude names
+  | None when not (String.mem t.name '.') -> `Prelude names
+  | None -> `Program names
 ;;
 
 let to_string_hum { kind; name } =

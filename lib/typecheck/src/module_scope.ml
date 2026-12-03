@@ -4661,43 +4661,53 @@ let printable t ~self mty =
         | Module (name, _) | Module_alias (name, _) -> Some name.txt
         | _ -> None) )
   in
-  let unresolve levels (path : Decl_path.t Located.t) =
-    let declared_within inner names =
+  let unresolve levels ~kind (path : Decl_path.t Located.t) =
+    let declared_within inner ~kind names =
       List.exists inner ~f:(fun (_, types, modules) ->
-        match names with
-        | [ name ] -> Set.mem types name
-        | first :: _ -> Set.mem modules first
-        | [] -> false)
+        match kind, names with
+        | `Type, [ name ] -> Set.mem types name
+        | `Type, first :: _ | `Module, first :: _ ->
+          Set.mem modules (Dotted.unapplied first)
+        | (`Type | `Module), [] -> false)
     in
-    let rec shown canonical =
+    let rec shown ~kind canonical : Decl_path.t =
       match Prelude_path.relative canonical with
       | Some _ ->
-        Prelude_path.to_string_hum canonical ~shadowed:(fun relative ->
-          Prelude_path.shadowed relative ~has:(fun kind name ->
-            List.exists levels ~f:(fun (_, types, modules) ->
-              match kind with
-              | `Type -> Set.mem types name
-              | `Module -> Set.mem modules name)))
+        Path
+          (Path.of_string
+             (Prelude_path.to_string_hum
+                canonical
+                ~shadowed:(fun kind relative ->
+                  Prelude_path.shadowed kind relative ~has:(fun kind name ->
+                    List.exists levels ~f:(fun (_, types, modules) ->
+                      match kind with
+                      | `Type -> Set.mem types name
+                      | `Module -> Set.mem modules name)))
+                ~kind))
       | None ->
         let names = Dotted.split canonical in
-        let rec relative inner = function
-          | [] -> canonical
+        let written names =
+          Path.of_list_exn
+            (List.map names ~f:(fun name ->
+               Dotted.map_args name ~f:(fun arg ->
+                 Decl_path.to_string (shown ~kind:`Module arg))))
+        in
+        let rec relative inner : _ -> Decl_path.t = function
+          | [] -> Root (written names)
           | ((self, _, _) as level) :: outer ->
             (match
                if List.is_prefix names ~prefix:self ~equal:String.equal
                then List.drop names (List.length self)
                else []
              with
-             | _ :: _ as rest when not (declared_within inner rest) ->
-               String.concat rest ~sep:"."
+             | _ :: _ as rest when not (declared_within inner ~kind rest) ->
+               Path (written rest)
              | _ -> relative (inner @ [ level ]) outer)
         in
         relative [] (levels @ Lazy.force modules_out)
-        |> Prelude_path.map_args ~f:shown
     in
     match path.txt with
-    | Resolved canonical ->
-      { path with txt = Decl_path.Path (Path.of_string (shown canonical)) }
+    | Resolved canonical -> { path with txt = shown ~kind canonical }
     | Path _ | Root _ -> path
   in
   (* A functor type's parameters are modules declared at [self] to its
@@ -4728,21 +4738,23 @@ let printable t ~self mty =
       }
     | Path _ | With _ -> mty
   and item levels (item : Module_type.Item.t) =
-    let unresolve = unresolve levels in
+    let unresolve_type = unresolve levels ~kind:`Type in
+    let unresolve_module = unresolve levels ~kind:`Module in
     let nested name mty =
       let self, _, _ = List.hd_exn levels in
       module_type levels ~self:(self @ [ name ]) ~params:[] mty
     in
     let txt : Module_type.Item.desc =
       match item.txt with
-      | Type decl -> Type (map_decl_paths decl ~f:unresolve)
+      | Type decl -> Type (map_decl_paths decl ~f:unresolve_type)
       | Val { name; mut_; ty } ->
-        Val { name; mut_; ty = map_type_paths ty ~f:unresolve }
+        Val { name; mut_; ty = map_type_paths ty ~f:unresolve_type }
       | Exception (name, tys) ->
-        Exception (name, List.map tys ~f:(map_type_paths ~f:unresolve))
+        Exception (name, List.map tys ~f:(map_type_paths ~f:unresolve_type))
       | Module (name, mty) -> Module (name, nested name.txt mty)
       | Module_type (name, mty) -> Module_type (name, nested name.txt mty)
-      | Module_alias (name, target) -> Module_alias (name, unresolve target)
+      | Module_alias (name, target) ->
+        Module_alias (name, unresolve_module target)
       | Include _ as txt -> txt
     in
     { item with txt }

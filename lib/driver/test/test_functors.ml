@@ -661,20 +661,20 @@ let gg : M.G.G.G.t = Nil
         module Q : sig
           type t = u
         end
-        type v = .F(F(F.H#1).Q).u
+        type v = F(F(F.H#1).Q).u
         type w = O.t
       end
       type u = Mk of O.t
       module Q : sig
         type t = u
       end
-      type v = .F(F.Q).u
+      type v = F(Q).u
       type w = O.t
     end
     module M = F(A)
     val w : int
     val g : list[A.t]
-    val v : .F(F(A).Q).u -> .F(F(A).Q).u
+    val v : F(F(A).Q).u -> F(F(A).Q).u
     val gg : list[list[list[A.t]]]
     |}]
 ;;
@@ -968,5 +968,93 @@ let y : int = WA.f 1
       val f : int -> int
     end
     val y : int
+    |}]
+;;
+
+let%expect_test "a functor application in a type's path names its arguments \
+                 from where it is printed"
+  =
+  check
+    {|
+module type S = sig type t end
+module Box (X : S) = struct
+  type b = B of X.t
+  let mk (x : X.t) = B x
+end
+module F (X : S) : sig type t = Box(X).b end = struct type t = Box(X).b end
+module A = struct type t = int end
+module P = struct
+  module BA = Box (A)
+  let mk (n : int) : Box(A).b = BA.mk n
+end
+module Q = struct
+  module BA = Box (A)
+  let mk = BA.mk
+  let wrapped (n : int) : Box(A).b = mk n
+end
+let unaliased = Q.wrapped 0
+module Inner = struct
+  module Box : sig end = struct end
+  let x : .Box(A).b = P.mk 1
+  module type T = sig val x : .Box(A).b end
+  module type U = sig module A : sig end val y : .Box(.A).b end
+end
+module Inner2 = struct
+  module A = struct end
+  let z : Box(.A).b = P.mk 2
+  module type W = sig val z : Box(.A).b end
+end
+module type V = sig val x : Box(A).b end
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+    end
+    module Box (X : sig
+      type t
+    end) : sig
+      type b = B of X.t
+      val mk : X.t -> b
+    end
+    module F (X : sig
+      type t
+    end) : sig
+      type t = Box(X).b
+    end
+    module A : sig
+      type t = int
+    end
+    module P : sig
+      module BA = Box(A)
+      val mk : int -> BA.b
+    end
+    module Q : sig
+      module BA = Box(A)
+      val mk : int -> BA.b
+      val wrapped : int -> BA.b
+    end
+    val unaliased : Box(A).b
+    module Inner : sig
+      module Box : sig end
+      val x : .Box(A).b
+      module type T = sig
+        val x : .Box(A).b
+      end
+      module type U = sig
+        module A : sig end
+        val y : .Box(.A).b
+      end
+    end
+    module Inner2 : sig
+      module A : sig end
+      val z : Box(.A).b
+      module type W = sig
+        val z : Box(.A).b
+      end
+    end
+    module type V = sig
+      val x : Box(A).b
+    end
     |}]
 ;;
