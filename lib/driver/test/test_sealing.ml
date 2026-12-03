@@ -516,7 +516,7 @@ end
   [%expect
     {|
     ((Mode_error
-      ("Mode mismatch" (var m112) (axis stage) (lower Nonportable) (upper Const)
+      ("Mode mismatch" (var m116) (axis stage) (lower Nonportable) (upper Const)
        (lower_because
         (("M.cnt is mutable" t.stag:11:18-21) ("c is bound" t.stag:11:10-51)
          ("M.f is used" t.stag:3:2-35)))
@@ -525,7 +525,7 @@ end
           t.stag:3:30-35)))))
      @ t.stag:3:30-35)
     ((Mode_error
-      ("Mode mismatch" (var m112) (axis provenance) (lower Gc) (upper Static)
+      ("Mode mismatch" (var m116) (axis provenance) (lower Gc) (upper Static)
        (lower_because
         (("M.cnt is mutable" t.stag:11:18-21)
          ("c is captured by a closure" t.stag:11:50-51)
@@ -539,7 +539,7 @@ end
     ((Invalid_mode "a signature item's modality can't be a variable") @
      t.stag:6:20-22)
     ((Mode_error
-      ("Mode mismatch" (var m130) (axis stage) (lower Portable) (upper Const)
+      ("Mode mismatch" (var m134) (axis stage) (lower Portable) (upper Const)
        (lower_because
         (("it is annotated portable" t.stag:9:14-22)
          ("the values n holds are read at the signature's mode" t.stag:7:2-29)))
@@ -777,22 +777,29 @@ let%expect_test "with type checks the kinds of the parameters" =
     {|
 module type S = sig
   type t['a]
-  type u['r : row]
+  type u[{..'r}]
   val x : t[int]
 end
 module M : S with type t['p : mode] = int = struct
   type t['p : mode] = int
-  type u['r : row] = int
+  type u[{..'r}] = int
   let x = 1
 end
-module N : S with type u['r : row] = int and type t['a] = int = struct
+module N : S with type t['a] = int = struct
   type t['a] = int
-  type u['r : row] = int
+  type u[{..'r}] = int
   let x = 1
 end
 let n : int = N.x
 |};
-  [%expect {| |}]
+  [%expect {|
+    ((Type_arg_kind_mismatch (type_name t) (param (Mode p))) @ t.stag:5:12-15)
+    ((Invalid_constraint
+      "The parameters of type t have different kinds in the signature")
+     @ t.stag:7:11-41)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:8:2-25)) @
+     t.stag:7:11-41)
+    |}]
 ;;
 
 let%expect_test "with module strengthens to the module's types" =
@@ -1031,4 +1038,28 @@ end = struct
 end
 |};
   [%expect {| ((Unbound_module M) @ t.stag:4:10-11) |}]
+;;
+
+let%expect_test "a signature's cyclic abbreviation is reported, not dropped" =
+  check
+    {|
+module M : sig type t = t  val x : t end = struct type t = int  let x = 1 end
+|};
+  [%expect {| ((Cyclic_type_alias M.t) @ t.stag:2:15-25) |}]
+;;
+
+let%expect_test "a value's type is shown as seen through its seals" =
+  check
+    {|
+module M : sig type t  val x : t end = struct type t = int  let x = 42 end
+module A = M
+module B : sig type t = int  val x : int end = A
+|};
+  [%expect {|
+    ((Signature_type_mismatch (name t) (defined_at t.stag:2:15-21)) @
+     t.stag:4:15-27)
+    ((Signature_value_mismatch (name x) (got M.t) (expected int)
+      (defined_at t.stag:2:23-32))
+     @ t.stag:4:29-40)
+    |}]
 ;;

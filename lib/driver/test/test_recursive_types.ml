@@ -678,7 +678,18 @@ type u = { m : M.t[u] }
 type box_like['a]
 type u = { b : box_like[u] }
 |};
-  [%expect {| |}]
+  [%expect {|
+    type t_off = { o : offset[t_off, int]; n : int }
+    type t_ty = T of Stag.Type.t[t_ty]
+    type t_both = { off : offset[{`x : t_both}, t_both @@ portable gc]; ty : Stag.Type.t[t_both * t_both] }
+    val r : t_off
+    val n : int
+    module M : sig
+      type t['a]
+    end
+    type u = { m : M.t[u] }
+    ((Infinite_type_layout u) @ t.stag:3:5-6)
+    |}]
 ;;
 
 let%expect_test "sexps of recursive aliases" =

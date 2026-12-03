@@ -598,6 +598,7 @@ let%expect_test "the prelude's signature" =
         val derive_failure : string -> exn
         val declared : Stag.Type.t['a] -> string * Stag.Type.Decl.t * list[string]
         val params : Stag.Type.Decl.t -> list[string]
+        val unmoded : Stag.Type_expr.t -> Stag.Type_expr.t
         val decl_bodies : Context.t -> Stag.Type.Decl.t -> Stag.Expr.t * Stag.Expr.t
         val decl_of_sexp : Context.t -> Stag.Type.Decl.t -> string -> list[string] -> Stag.Expr.t
       end
