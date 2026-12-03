@@ -842,11 +842,32 @@ write-barrier step.
 
 ### Refs through views at run time in compiled code
 
-Native code values don't carry views (see semantics.md, Modules): a ref's
-views matter only when its syntax is spliced, which compiled code never does.
+Native code values don't carry views for `Stag.Code.erase` (see semantics.md,
+Modules): a ref's views for `erase` matter only when its syntax is spliced,
+which compiled code never does. (Under `-runtime-codegen`, `Stag.Code.run`
+preserves quote viewpoints and ref views via the JIT binary AST transfer.)
 If compiled code ever splices (or exposes views through an intrinsic), code
 values will need a views component, and `stag_rt_code_erase` will need to
 make ref blocks with them at run time.
+
+### Converting remaining canonical-name strings to `Canonical_name.t` / `Module_path.t`
+
+`Module_path.t` and `Canonical_name.t` are used for refs, views, quote
+viewpoints, `Decl_name`, `Decl_ref`, `Ambiguous_view`, and `Module_scope`
+path/view lookups. Remaining compiler-internal canonical names still stored
+as dot-joined `string`s (queued for a follow-up mechanical refactor):
+- `Type.TCon` names and `Signature.Type_decl.t` / `Constructor.t` / `Field.t`
+  names (`lib/types/src/type.ml`, `signature.ml`, `prelude_path.ml`).
+- `Typed.Ident.name`, `Typed.Constructor_ref.{type_name; name}`,
+  `Typed.Record_type.{name; fields}` (`lib/ir/src/typed.ml`).
+- `Type_env` tables keyed by canonical `string` (`types`, `constructors`,
+  `fields`, `exceptions`, `viewed_kinds`) and `Program_env.toplevels`
+  (`lib/typecheck/src/type_env.ml`, `program_env.ml`, `seal_check.ml`,
+  `imports.ml`, `exception_views.ml`).
+- `Module_scope.canonical_name` return type and `Module_scope.module_.path`
+  internal segment lists (`lib/typecheck/src/module_scope.ml`).
+- `Runtime_types.Resolver`, `Core_ir` symbol/global names, and `Lsp.Index`
+  keys (`lib/runtime_types/`, `lib/core_ir/`, `lib/lsp/`).
 
 ## Open questions
 

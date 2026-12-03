@@ -214,11 +214,15 @@ let f : int -> int = .~(let f : int -> int = mk () in .< f >.)  (* ok *)
 let g : int -> int = .~(let f x = x in .< f >.)  (* ok: generalized *)
 ```
 
-The check is when the generated code first refers to the value: everything
-else that constrains the splice's types (its code, substitutions, the code
-type's own uses) is checked before it runs, so a weak variable known by then
-was known when it ran, unless an earlier embedded value fixed it, which is
-then the error.
+The check runs as soon as the splice finishes, on every value the generated
+code embeds — at its instantiated capture-site type (before defaulting weak
+variables), transitively including values captured inside embedded
+generalized functions and values. Everything that constrains the splice's
+types before it runs has already been checked, and checking before the
+generated code is re-checked ensures no later use can mask a weak variable
+the value was already made with. Monomorphic embedded values keep their
+instantiated capture-site type when re-checked, so they are never
+re-instantiated at an unrelated type.
 
 ### List literals
 
@@ -1468,11 +1472,17 @@ running splice generates is an error). Toplevels referred to from inside a
 quote but not yet checked are refs too (by symbol), so a splice never provides
 them.
 
-A ref is a declaration together with the *views* it is seen through: the
-sealed views (`module N : S = M`, or an alias `module N = M` that a signature
-describes) its path crossed, in order. Transparent aliases (`module L =
-Core.List`) are not views and are never recorded, so a ref written through a
-private alias still names the declaration itself. Spliced syntax is checked
+A ref is a structured declaration name (`Module_path.t` + member name)
+together with the *views* it is seen through: the sealed views (`module N :
+S = M`, or an alias `module N = M` that a signature describes) its path
+crossed, outermost first, each pairing the view's own `Module_path.t` with
+its immediate target's `Module_path.t` (transparent aliases followed,
+stopping at views). Transparent aliases (`module L = Core.List`) are not
+views and are never recorded, so a ref written through a private alias
+still names the declaration itself. Rewriting a ref through its views folds
+them innermost to outermost, checking prefix containment at each step, so
+nested views (a view inside a view, or a view of a module that already
+contains a view of a sibling) compose accurately. Spliced syntax is checked
 as a path written there would be, through the seals between there and the
 declaration (abstract types stay abstract, the signature's modalities apply,
 a hidden declaration is unbound, a `let mut` the signature declares `val`
@@ -1482,21 +1492,31 @@ can't be assigned), and through its views: a ref seen through `Outer.B` is
 module exist. Views apply to every kind of ref: values, constructors,
 fields, types, exceptions and offsets, the prelude's included.
 
-Code checked inside a module names that module's members without views. When
-a toplevel of code type is named through views (`Outer.B.q`), the code value
-it gives is seen through them: each ref in it to a declaration of the viewed
-module is seen through the view as well, so `Stag.Code.erase Outer.B.q`
-names `Outer.B`'s members. A ref with no view that a seal hides where it is
-spliced is seen through the view exposing it if exactly one does; if several
-views expose it and nothing says which, it is an ambiguity error, never a
-guess.
+Code checked inside a module names that module's members without views. A
+code value carries its own code-level views (for `Stag.Code.erase`) and the
+viewpoint where its quote was checked. Obtaining a code value through views
+— directly (`Outer.B.q`), through an abstract code type, inside a container
+(`Outer.B.pair`), or returned by a function (`Outer.B.mk ()`) — attaches
+those views to the code value itself; `Stag.Code.erase` applies a code
+value's views (and any spliced sub-quotes' views) to the refs it emits
+without leaking views across unrelated sub-expressions (such as from an
+assignment's target into its right-hand side). A ref with no view that a
+seal hides where it is spliced is seen through the view exposing it if
+exactly one does; if several views expose it and nothing says which, it is
+an ambiguity error, never a guess.
 
 Typed code is encapsulated like a closure: spliced as code (`.~S.q`) or run
-(`Stag.Code.run S.q`), its refs mean what they meant where the quote was
-checked, whatever seals are between there and the splice (so code a module
-exports may assign the module's private `let mut`). Only syntax is checked
-through the caller's seals: what `erase` gives, reflection, and generated
-syntax the caller builds, and the substitutions a splice supplies.
+(`Stag.Code.run S.q`, including under `-runtime-codegen`), each quote is
+re-checked from the viewpoint (module path) where that quote was originally
+type-checked, with each ref's own views intact. Code quoted inside a sealed
+module sees past that module's seal (so `S.code_mut` may assign `S`'s
+private `let mut`, and `S`'s abstract alias types open to their definitions
+at `S`'s viewpoint while staying abstract to the caller); code quoted
+outside a sealed module still respects its seal (its `@@ read_only` and
+`@@ nonportable` modalities, abstract types, nominal view types, and
+immutability). Only syntax is checked through the caller's seals: what
+`erase` gives, reflection, and generated syntax the caller builds, and the
+substitutions a splice supplies.
 
 A local the code embeds (a local function
 of the code that made it, used in the quote) has no name where the code is

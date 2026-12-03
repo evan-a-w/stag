@@ -757,10 +757,16 @@ Compile-time code is monomorphised like any other: a weak variable it
 still has when it runs is defaulted (`unit`, an empty row, absent). A value
 it makes and a toplevel splice's code embeds (see syntax.md, Quotes) keeps
 the representation it was made at, so the checker only lets generated code
-use it at that type: its type may have no weak variable once the splice has
-run (modes and whether code assigns a context entry aside, which no
-representation depends on), its generalized variables being made anew per
-instance. Then an
+use it at that type: every materialized persistent entry records its
+instantiated capture-site type (substituting generic variables before
+defaulting weak variables), transitively including captures inside
+`Poly_fn` and `Poly_value` entries. When the splice finishes, the checker
+verifies that none of these capture-site types contains a weak variable
+(modes, absent row payloads, and whether code assigns a context entry
+aside, which no representation depends on), and gives monomorphic `Value`
+snapshots their instantiated capture-site type so re-checking never
+re-instantiates them; generalized entries (`Poly_fn` / `Poly_value`) keep
+their own generalized variables and are made anew per instance. Then an
 embedded value's checked type, its type as made and its run-time type are
 the same, and its value is never converted between representations: no
 per-type argument (which parameters a representation depends on, through
@@ -800,26 +806,44 @@ every later stage uses.
   items, which stand for `M`'s definitions: abstract types of `S` are new
   types outside, and values keep `M`'s bindings.
 - **Refs and views.** A ref (what `Stag.Code.erase` and reflection give for a
-  declaration, and what typed code holds) is the declaration's canonical name
-  plus the views it is seen through: the canonical names of the sealed views
-  (sealed aliases, or aliases a signature describes) its path crossed,
-  outermost first; transparent aliases are dropped, so they never leak into
-  a ref. Checking a ref in syntax walks from the outermost view whose target
-  encloses the declaration down to it, structurally (by the module tree, not
-  by looking names up in a scope), exactly as the written path through those
-  views would, with the seals between the splice and the declaration gating
-  it; views whose target doesn't enclose it are ignored. Naming a toplevel of
-  code type through views adds them to every ref in the code value (at
-  compile time, in the interpreters; compiled code never splices, so native
-  code values don't carry them, and a ref's views can't be observed at run
-  time). A ref without views that a seal hides is seen through the unique view
-  exposing it, or is an ambiguity error if several do.
-- **Typed code is a closure.** Code spliced as code or run sees its refs as
-  where its quote was checked: the checker resolves the refs of generated
-  code (and of code `run` erases to compile it) from a viewpoint seeing every
-  declaration as itself, past every seal. Only syntax (erased, reflected or
-  built by the caller) and a splice's substitutions are checked through the
-  caller's seals.
+  declaration, and what ref nodes in typed code hold) is a structured
+  `Canonical_name.t` (`Module_path.t` with root `Prelude | Program` +
+  segments, and member name) plus the views it is seen through: `{ path :
+  Module_path.t; target : Module_path.t }` for each sealed view (sealed
+  alias, or alias a signature describes) its path crossed, outermost first,
+  where `target` is the immediate viewed module (transparent aliases
+  followed, stopping at views). Transparent aliases are never recorded.
+  Applying views folds innermost to outermost, checking prefix containment
+  at each step; adding outer views checks against the effective module
+  after existing views, so nested views compose cleanly. Checking a ref in
+  syntax walks the resulting path structurally (by the module tree, not by
+  looking names up in a scope), gated by the seals between the splice and
+  the declaration. Code-level views live on code values (`Runtime_objects.Code.t`
+  and `Treewalk`'s `Value.Code`), attached whenever a code value is obtained
+  through views (directly, through an abstract type, inside a container, or
+  returned by a function) at compile time in the interpreters; `erase`
+  applies them (alongside any spliced sub-quotes' views) to emitted refs.
+  Ref-level views live only on ref nodes (`Var`, `Assign` target,
+  `Constructor_ref`), never on general `Typed.Expr.t` nodes. A ref without
+  views that a seal hides is seen through the unique view exposing it, or
+  is an ambiguity error if several do.
+- **Typed code is a closure (viewpoint-scoped re-checking).** Every quote
+  records the `Module_path.t` viewpoint where it was type-checked, and
+  built/spliced code wraps each quote body in an `In_viewpoint` boundary
+  (carrying its viewpoint and code-level views). Splicing typed code
+  (`.~q`) or running it (`Stag.Code.run q`, in both the interpreter and
+  `-runtime-codegen` JIT) re-checks each quote body from its recorded
+  viewpoint rather than bypassing seals: refs respect the seals visible
+  from that viewpoint (preserving `@@ read_only`, `@@ nonportable`,
+  immutability, abstract types, and nominal view types when quoted outside
+  a seal, while still allowing code quoted inside a seal to access the
+  sealed module's private definitions and mutables). At an `In_viewpoint`
+  boundary, abstract alias types visible from the quote's viewpoint (and
+  nominal view types of views the code passed through) open while checking
+  the body, remaining abstract/nominal to the caller. `Stag.Code.run`
+  constrains the re-checked result mode to its return mode (`global`,
+  `writable`). Only syntax (erased, reflected or built by the caller) and a
+  splice's substitutions are checked through the caller's seals.
 - **Interface files** (`foo.stagi`, see [syntax.md](syntax.md#interface-files))
   are signatures sealing their file's module, or a library's module, with
   the same semantics as `module Foo : sig ... end`. They are parsed, not
