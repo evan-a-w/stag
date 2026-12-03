@@ -915,35 +915,143 @@ let ok = .~(Stag.Expr.var "F(A).x")
     |}]
 ;;
 
+(* Each interpreter's errors for [source], printed once if they agree. *)
+let located_errors_by_interpreter source =
+  let errors interpreter =
+    let stamps = Stamp_counter.create () in
+    let interpreter = Interpreter.create interpreter ~stamps in
+    Interpreter.set_limits interpreter limits;
+    let typecheck = Typecheck.create ~stamps ~interpreter () in
+    match Typecheck.typecheck typecheck ~program:(program source) with
+    | Ok (_ : Typecheck.Checked.t) -> [ "ok" ]
+    | Error { errors; partial = _ } ->
+      List.map errors ~f:(fun (error : Typecheck_error.t) ->
+        Loc.to_string error.loc ^ ": " ^ Typecheck_error.message error)
+  in
+  let treewalk = errors Treewalk.interpreter in
+  let runtime_eval = errors Stag_runtime_eval.interpreter in
+  if [%equal: string list] treewalk runtime_eval
+  then List.iter treewalk ~f:print_endline
+  else (
+    print_endline "treewalk:";
+    List.iter treewalk ~f:print_endline;
+    print_endline "runtime_eval:";
+    List.iter runtime_eval ~f:print_endline)
+;;
+
+let%expect_test "embedded values that print with [<] or name the functor's \
+                 types agree"
+  =
+  located_errors_by_interpreter
+    {|
+module type S = sig type t = A | B end
+module M = struct type t = A | B end
+module F (O : S) = struct
+  type u = U of int
+  let s = .~(let x = "a < b" in .< x >.)
+  let c = .~(let x = '<' in .< x >.)
+  let p = .~(let x = O.A in .< x >.)
+  let l = .~(let x = U 1 in .< x >.)
+end
+module I = F (M)
+|};
+  [%expect {| ok |}]
+;;
+
 let%expect_test "typed code embedding compile-time locals is compared by their \
                  values"
   =
   let case splice =
-    located_errors
+    located_errors_by_interpreter
       (name_of
        ^ {|
-module F (O : S) = struct
+module type C = sig type c = A | B end
+module CA = struct type c = A | B end
+let inc (x : int) = Int.add x 1
+module F (O : S) (P : C) = struct
   module GO = G (O)
+  type u = U of int
+  type r = { f : int; g : P.c }
+  exception E of P.c
   let w = .~(|}
        ^ splice
        ^ {|)
 end
-module I = F (A)
+module I = F (A) (CA)
 |})
   in
-  (* Functions can't be compared. *)
+  (* Immutable data is compared structurally: strings and chars whatever they
+     hold, and constructors, record types and exceptions of the functor's types
+     or its parameters' by their names relative to the body. *)
+  case {|let k = 3 in let s = "s" in .< (k, s) >.|};
+  [%expect {| ok |}];
+  case {|let x = "a < b" in .< x >.|};
+  [%expect {| ok |}];
+  case {|let x = '<' in .< x >.|};
+  [%expect {| ok |}];
+  case {|let x = P.A in .< x >.|};
+  [%expect {| ok |}];
+  case {|let x = U 1 in .< x >.|};
+  [%expect {| ok |}];
+  case {|let x = { f = 1; g = P.B } in .< x.f >.|};
+  [%expect {| ok |}];
+  case {|let x = E P.A in .< x >.|};
+  [%expect {| ok |}];
   case
-    {|let one u = 1 in let two u = 2 in
-     match name_of (type GO.X.t) with
-     | "A.t" -> .< one () >.
-     | _ -> .< two () >.|};
-  [%expect
-    {| t.stag:15:10-18:25: This splice's code can't be compared between F's body and its instance F(A): it embeds a local value of compile-time code that can't be compared, such as a function; a functor's splices must give the same code for every argument |}];
+    {|let x = (`T (U 2), Box.make [P.A; P.B], { f = 0; g = P.A }) in .< x >.|};
+  [%expect {| ok |}];
+  case {|let t = (type (P.c * u)) in .< t >.|};
+  [%expect {| ok |}];
   (* Values that differ per instance. *)
   case {|let k = Core.String.length (name_of (type GO.X.t)) in .< k >.|};
   [%expect
-    {| t.stag:15:10-75: This splice expands differently in the instance F(A) than in F's body: a functor's splices must give the same code for every argument |}];
-  (* Values that agree. *)
-  case {|let k = 3 in let s = "s" in .< (k, s) >.|};
+    {| t.stag:21:10-75: This splice expands differently in the instance F(A)(CA) than in F's body: a functor's splices must give the same code for every argument |}];
+  case {|let x = U (Core.String.length (name_of (type GO.X.t))) in .< x >.|};
+  [%expect
+    {| t.stag:21:10-79: This splice expands differently in the instance F(A)(CA) than in F's body: a functor's splices must give the same code for every argument |}];
+  case
+    {|let x = match Core.String.length (name_of (type GO.X.t)) with 3 -> P.A | _ -> P.B in .< x >.|};
+  [%expect
+    {| t.stag:21:10-106: This splice expands differently in the instance F(A)(CA) than in F's body: a functor's splices must give the same code for every argument |}];
+  (* Mutable cells can't be embedded. *)
+  case {|let p = Ptr.make 1 in .< p.* >.|};
+  [%expect
+    {| t.stag:21:38-39: The quote can't embed p, as it isn't portable. Write [forget p in ...] to make p a free variable of the quote |}];
+  (* A function is the same only as itself: the body's and the instance's each
+     make their own, but may embed a toplevel one. Runtime_eval has no value of
+     a local function, or of a polymorphic local, to compare. *)
+  case {|let one (u : unit) = 1 in .< one () >.|};
+  [%expect
+    {|
+    treewalk:
+    t.stag:21:10-52: This splice expands differently in the instance F(A)(CA) than in F's body: a functor's splices must give the same code for every argument
+    runtime_eval:
+    t.stag:21:10-52: This splice's code can't be compared between F's body and its instance F(A)(CA): it embeds a local value of compile-time code that the interpreter can't compare, such as a function or a polymorphic value; a functor's splices must give the same code for every argument
+    |}];
+  case {|let f = inc in .< f 1 >.|};
+  [%expect
+    {|
+    treewalk:
+    ok
+    runtime_eval:
+    t.stag:21:10-38: This splice's code can't be compared between F's body and its instance F(A)(CA): it embeds a local value of compile-time code that the interpreter can't compare, such as a function or a polymorphic value; a functor's splices must give the same code for every argument
+    |}];
+  case {|let one u = 1 in .< one () >.|};
+  [%expect
+    {|
+    treewalk:
+    t.stag:21:10-43: This splice expands differently in the instance F(A)(CA) than in F's body: a functor's splices must give the same code for every argument
+    runtime_eval:
+    t.stag:21:10-43: This splice's code can't be compared between F's body and its instance F(A)(CA): it embeds a local value of compile-time code that the interpreter can't compare, such as a function or a polymorphic value; a functor's splices must give the same code for every argument
+    |}];
+  case {|let x = [] in .< x >.|};
+  [%expect
+    {|
+    treewalk:
+    ok
+    runtime_eval:
+    t.stag:21:10-35: This splice's code can't be compared between F's body and its instance F(A)(CA): it embeds a local value of compile-time code that the interpreter can't compare, such as a function or a polymorphic value; a functor's splices must give the same code for every argument
+    |}];
+  case {|let x : list[u] = [] in .< x >.|};
   [%expect {| ok |}]
 ;;

@@ -6,6 +6,8 @@ module Syntax_value = Syntax_value
 module Value = struct
   include Value
 
+  let type_id = Type_equal.Id.create ~name:"Treewalk.Value" sexp_of_t
+
   let to_syntax : type a. a Generated_syntax.t -> t -> loc:Loc.t -> a Or_error.t
     =
     fun syntax value ~loc ->

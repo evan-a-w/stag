@@ -107,27 +107,21 @@ let check_self_uses (scope : Scope.t) ~since ~body ~(ident : Typed.Ident.t) =
          (Used_before_defined { name = ident.name; shadows }))
 ;;
 
-(* How a typed-code splice's [code] is compared with the body's. Code embedding
-   locals of the compile-time code names each with its value, which is
-   incomparable if it can't be shown in full (a function). *)
+(* How a typed-code splice's [code] is compared with the body's. *)
 let splice_expansion (program : Program_env.t) code =
   match Erase.expr code with
   | Ok expr -> Some (Splice_agreement.Expansion.Expr expr)
   | Error Reached_error -> None
   | Error (Inexpressible _) ->
-    let comparable = ref true in
+    let values = Queue.create () in
     let embedded (ident : Typed.Ident.t) =
-      match Interpreter.find program.interpreter ~ident with
-      | Ok value ->
-        let shown = Interpreter.Value.to_string_hum value in
-        if String.mem shown '<' then comparable := false;
-        sprintf "%s(%s)" ident.name shown
-      | Error _ ->
-        comparable := false;
-        ident.name
+      Queue.enqueue
+        values
+        (Result.ok (Interpreter.find program.interpreter ~ident));
+      ident.name
     in
     (match Erase.expr code ~embedded with
-     | Ok expr -> Some (Embedding { expr; comparable = !comparable })
+     | Ok expr -> Some (Embedding { expr; values = Queue.to_list values })
      | Error (Reached_error | Inexpressible _) -> None)
 ;;
 

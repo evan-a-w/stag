@@ -10,6 +10,10 @@ module Value : sig
 
   val to_string_hum : ?max_length:int -> t -> string
   val to_syntax : t -> 'a Generated_syntax.t -> loc:Loc.t -> 'a Or_error.t
+
+  (** [Interpreter_intf.Value.same], false of values of different kinds of
+      interpreter. *)
+  val same : t -> t -> same_name:(string -> string -> bool) -> bool
 end
 
 val create : (module Interpreter_intf.S) -> stamps:Stamp_counter.t -> t

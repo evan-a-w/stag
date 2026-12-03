@@ -6,6 +6,7 @@ module Kind = struct
     | Constructor
     | Field
     | Value
+  [@@deriving equal]
 
   let to_string = function
     | Type -> "type"

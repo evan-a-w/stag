@@ -11,6 +11,7 @@ module Kind : sig
     | Constructor
     | Field
     | Value
+  [@@deriving equal]
 end
 
 type t =

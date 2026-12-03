@@ -30,6 +30,7 @@ module Generated_syntax = Stag_eval.Generated_syntax
 module Ident_kind = Stag_eval.Ident_kind
 module Interpreter = Stag_eval.Interpreter
 module Interpreter_intf = Stag_eval.Interpreter_intf
+module Resolved_names = Stag_eval.Resolved_names
 module Prelude = Stag_eval.Prelude
 module Reflected_decl = Stag_eval.Reflected_decl
 module Reflector = Stag_eval.Reflector

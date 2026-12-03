@@ -12,11 +12,13 @@ module Expansion : sig
     | Toplevels of Syntax.Toplevel.t list
     | Embedding of
         { expr : Syntax.Expr.t
-        ; comparable : bool
+        ; values : Interpreter.Value.t option list
         }
-    (** Typed code embedding locals of the compile-time code, each named with
-        its value: [comparable] unless a value can't be shown (a function). An
-        instance's splice can't be checked against the body's otherwise. *)
+    (** Typed code embedding locals of the compile-time code, each named by its
+        name in [expr], and their values in order: [None] of one the interpreter
+        can't give (in Runtime_eval, a function or a polymorphic value), so an
+        instance's splice can't be checked against the body's. The body's and an
+        instance's values are compared by [Interpreter.Value.same]. *)
 end
 
 type t

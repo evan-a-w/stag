@@ -27,10 +27,10 @@ module Field_path : sig
     type t =
       | Field of int
       | Poly_field of string
-    [@@deriving sexp_of]
+    [@@deriving equal, sexp_of]
   end
 
-  type t = Step.t list [@@deriving sexp_of]
+  type t = Step.t list [@@deriving equal, sexp_of]
 end
 
 type t =
@@ -97,6 +97,9 @@ and cell =
       and writes the old buffer, unseen by the array. *)
 
 val same_cell : cell -> cell -> bool
+
+(** As [Interpreter_intf.Value.same]. *)
+val same : t -> t -> same_name:(string -> string -> bool) -> bool
 
 (** A pointer to a new cell holding [value]. *)
 val ptr : t -> t

@@ -706,6 +706,246 @@ let to_string_for_message_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p =
     ~src_p
 ;;
 
+module Place = struct
+  type t =
+    { ty : Type.ty
+    ; layout : Layout.t
+    ; s : Addr.t
+    ; p : Addr.t
+    }
+
+  let sub t ~ty path =
+    let place = Layout.place t.layout path in
+    { ty
+    ; layout = place.layout
+    ; s = Addr.add t.s place.scalar_offset
+    ; p = Addr.add t.p (place.ptr_index * 8)
+    }
+  ;;
+
+  (* What the pointer at [t] points to, of type [ty]. *)
+  let pointee t ~runtime_types ~ty =
+    let addr = Memory.load_addr t.p in
+    let layout = layout_of_ty_exn runtime_types ty in
+    { ty; layout; s = addr; p = Layout_mem.block_ptrs layout addr }
+  ;;
+
+  let pointer t = addr_to_nativeint (Memory.load_addr t.p)
+  let int64 t = Int64_u.to_int64 (Memory.load_64 t.s)
+  let i8 t = Layout_mem.load_scalar_int I8 t.s
+
+  let case t =
+    Layout_mem.read_discriminant
+      (Option.value_exn (Layout.discriminant t.layout))
+      ~src_s:t.s
+      ~src_p:t.p
+  ;;
+end
+
+let builtin_type_names =
+  Set.union
+    ref_type_names
+    (String.Set.of_list
+       [ "int"
+       ; "bool"
+       ; "char"
+       ; "string"
+       ; "unit"
+       ; "exn"
+       ; Runtime_types.ptr_name
+       ; Type.box_name
+       ; Type.array_name
+       ; Type.raw_ptr_name
+       ; Type.offset_name
+       ; stag_type_name
+       ])
+;;
+
+(* Values of different types (a functor body's and an instance's) are compared
+   by their types' structure, [same_name] pairing the names they declare. No
+   runtime allocation happens meanwhile, so addresses are stable. *)
+let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
+  let resolver = Runtime_types.resolver runtime_types in
+  let rec go (a : Place.t) (b : Place.t) =
+    let same_arity a_tys b_tys = List.length a_tys = List.length b_tys in
+    let fields_of (a : Place.t) (b : Place.t) a_tys b_tys ~path =
+      same_arity a_tys b_tys
+      && List.for_alli (List.zip_exn a_tys b_tys) ~f:(fun i (a_ty, b_ty) ->
+        go (Place.sub a ~ty:a_ty (path i)) (Place.sub b ~ty:b_ty (path i)))
+    in
+    let fields = fields_of a b in
+    let rows a_row b_row =
+      let a_entries = Mono_type.Subst.sorted_concrete_row_entries a_row in
+      let b_entries = Mono_type.Subst.sorted_concrete_row_entries b_row in
+      ( a_entries
+      , b_entries
+      , List.equal
+          (fun (a_label, _) (b_label, _) -> String.equal a_label b_label)
+          a_entries
+          b_entries )
+    in
+    match expand_ty runtime_types a.ty, expand_ty runtime_types b.ty with
+    | TVar _, TVar _ -> true
+    | TArrow _, TArrow _ | TCode _, TCode _ ->
+      Nativeint.equal (Place.pointer a) (Place.pointer b)
+    | TTuple a_tys, TTuple b_tys ->
+      fields a_tys b_tys ~path:(fun i -> [ Field i ])
+    | TRecord { row = a_row; _ }, TRecord { row = b_row; _ } ->
+      let a_entries, b_entries, same_labels = rows a_row b_row in
+      same_labels
+      && fields
+           (List.map a_entries ~f:snd)
+           (List.map b_entries ~f:snd)
+           ~path:(fun i -> [ Field i ])
+    | TVariant { row = a_row; _ }, TVariant { row = b_row; _ } ->
+      let a_entries, b_entries, same_labels = rows a_row b_row in
+      let a_case = Place.case a in
+      let b_case = Place.case b in
+      same_labels
+      && a_case = b_case
+      &&
+      let _, a_payload = List.nth_exn a_entries a_case in
+      let _, b_payload = List.nth_exn b_entries b_case in
+      (is_unit_ty runtime_types a_payload && is_unit_ty runtime_types b_payload)
+      || go
+           (Place.sub a ~ty:a_payload [ Case a_case; Field 0 ])
+           (Place.sub b ~ty:b_payload [ Case b_case; Field 0 ])
+    | TCon (a_name, a_args), TCon (b_name, b_args)
+      when Set.mem builtin_type_names a_name
+           || Set.mem builtin_type_names b_name ->
+      String.equal a_name b_name
+      &&
+        (match a_name with
+        | "unit" -> true
+        | "int" -> Int64.equal (Place.int64 a) (Place.int64 b)
+        | "bool" | "char" -> Place.i8 a = Place.i8 b
+        | "string" ->
+          String.equal
+            (Runtime_state.read_string (Memory.load_addr a.p))
+            (Runtime_state.read_string (Memory.load_addr b.p))
+        | "exn" ->
+          let payload (place : Place.t) =
+            let addr = Memory.load_addr place.p in
+            let desc =
+              Runtime_objects.Exn_table.find
+                (Runtime_state.exn_table state)
+                (Runtime_objects.exn_id addr)
+            in
+            ( desc
+            , { Place.ty = place.ty
+              ; layout = desc.payload_layout
+              ; s = Runtime_objects.exn_payload_scalars addr
+              ; p = Runtime_objects.exn_payload_ptrs desc.payload_layout addr
+              } )
+          in
+          let a_desc, a_payload = payload a in
+          let b_desc, b_payload = payload b in
+          same_name a_desc.name b_desc.name
+          &&
+          let a_tys = Array.to_list a_desc.arg_tys in
+          let b_tys = Array.to_list b_desc.arg_tys in
+          fields_of a_payload b_payload a_tys b_tys ~path:(fun i -> [ Field i ])
+        | _ when String.equal a_name Type.box_name ->
+          (match extract_single_ty_arg a_args, extract_single_ty_arg b_args with
+           | Some a_ty, Some b_ty ->
+             go
+               (Place.pointee a ~runtime_types ~ty:a_ty)
+               (Place.pointee b ~runtime_types ~ty:b_ty)
+           | None, _ | _, None -> false)
+        | _
+          when String.equal a_name Type.raw_ptr_name
+               || String.equal a_name Type.offset_name ->
+          Int64.equal (Place.int64 a) (Place.int64 b)
+        | _
+          when String.equal a_name Runtime_types.ptr_name
+               || String.equal a_name Type.array_name ->
+          Nativeint.equal (Place.pointer a) (Place.pointer b)
+        | _ when String.equal a_name stag_type_name ->
+          let type_expr (place : Place.t) =
+            Runtime_state.get_handle
+              state
+              Runtime_objects.Type_val.handle_kind
+              (Memory.load_addr place.p)
+            |> Option.value_exn
+          in
+          Resolved_names.same_type_expr (type_expr a) (type_expr b) ~same_name
+        | _ ->
+          let decl_ref (place : Place.t) =
+            Runtime_state.get_handle
+              state
+              Runtime_objects.Decl_ref_val.handle_kind
+              (Memory.load_addr place.p)
+            |> Option.value_exn
+          in
+          Resolved_names.same_decl_ref (decl_ref a) (decl_ref b) ~same_name)
+    | TCon (a_name, a_args), TCon (b_name, b_args) ->
+      (match
+         ( Runtime_types.Resolver.find resolver a_name
+         , Runtime_types.Resolver.find resolver b_name )
+       with
+       | Some a_decl, Some b_decl ->
+         let a_subst = subst_decl_params a_decl a_args in
+         let b_subst = subst_decl_params b_decl b_args in
+         (match a_decl.kind, b_decl.kind with
+          | Variant a_constructors, Variant b_constructors ->
+            let a_case = Place.case a in
+            let b_case = Place.case b in
+            let a_ctor = List.nth_exn a_constructors a_case in
+            let b_ctor = List.nth_exn b_constructors b_case in
+            a_case = b_case
+            && same_name
+                 (qualify_member ~type_name:a_name a_ctor.name)
+                 (qualify_member ~type_name:b_name b_ctor.name)
+            && fields
+                 (List.map a_ctor.args ~f:a_subst)
+                 (List.map b_ctor.args ~f:b_subst)
+                 ~path:(fun j -> [ Case a_case; Field j ])
+          | Record a_fields, Record b_fields ->
+            same_name a_name b_name
+            && fields
+                 (List.map a_fields ~f:(fun field -> a_subst field.ty))
+                 (List.map b_fields ~f:(fun field -> b_subst field.ty))
+                 ~path:(fun i -> [ Field i ])
+          | (Variant _ | Record _ | Alias _ | Abstract), _ -> false)
+       | None, _ | _, None -> false)
+    | ( ( TVar _
+        | TArrow _
+        | TCode _
+        | TTuple _
+        | TRecord _
+        | TVariant _
+        | TCon _ )
+      , _ ) -> false
+  in
+  go a b
+;;
+
+let same a b ~same_name =
+  ensure_alive a;
+  ensure_alive b;
+  phys_equal a.state b.state
+  && Runtime_state.with_snapshot a.state a.snapshot ~f:(fun ~scalars ~ptrs ->
+    let a_place =
+      { Place.ty = a.snapshot.ty
+      ; layout = a.snapshot.layout
+      ; s = scalars
+      ; p = ptrs
+      }
+    in
+    Runtime_state.with_snapshot b.state b.snapshot ~f:(fun ~scalars ~ptrs ->
+      same_mem
+        ~state:a.state
+        ~runtime_types:a.runtime_types
+        ~same_name
+        a_place
+        { ty = b.snapshot.ty
+        ; layout = b.snapshot.layout
+        ; s = scalars
+        ; p = ptrs
+        }))
+;;
+
+let type_id = Type_equal.Id.create ~name:"Runtime_eval.Value" sexp_of_t
 let reencode = Value_reencode.reencode
 
 let write_as t ~dst_ty ~dst_layout ~dst_s ~dst_p =

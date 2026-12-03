@@ -20,6 +20,7 @@ module Reflector = Stag_eval.Reflector
 module Ident_kind = Stag_eval.Ident_kind
 module Erase = Stag_eval.Erase
 module Interpreter_intf = Stag_eval.Interpreter_intf
+module Resolved_names = Stag_eval.Resolved_names
 module Syntax_value_intf = Stag_eval.Syntax_value_intf
 module Interpreter = Stag_eval.Interpreter
 module Generated_syntax = Stag_eval.Generated_syntax

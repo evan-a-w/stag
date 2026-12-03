@@ -10,6 +10,16 @@ module type Value = sig
       [max_length], it is cut there and followed by [...]. *)
   val to_string_hum : ?max_length:int -> t -> string
 
+  val type_id : t Type_equal.Id.t
+
+  (** Whether [a] and [b] are the same value: immutable data (scalars, strings,
+      tuples, records, constructors, boxes, types, refs) structurally, the names
+      it holds (of constructors, record types, ...) the same by
+      [same_name a_name b_name], and anything else (pointers and arrays, whose
+      contents may change, functions and code) only if it is the same object.
+      Functions made separately differ even when they would behave the same. *)
+  val same : t -> t -> same_name:(string -> string -> bool) -> bool
+
   (** The syntax [t] represents as a value of the [Prelude]'s type of it
       ([Stag.Expr.t] etc.), as [Syntax_value_intf.S.of_value]. *)
   val to_syntax : 'a Generated_syntax.t -> t -> loc:Loc.t -> 'a Or_error.t

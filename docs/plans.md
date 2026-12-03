@@ -583,9 +583,16 @@ together, shipping as two PRs (functors first):
      functor (bind the instance with `module M = F(A)`).
    Known gaps of step 2:
    - A functor body's typed-code splice whose code embeds locals of the
-     compile-time code is compared with its instances' by the locals' shown
-     values: one embedding a function (or anything else shown as `<...>`) is
-     rejected once the functor is applied, even if every instance would agree.
+     compile-time code is compared with its instances' by the locals' values
+     (`Interpreter.Value.same`): immutable data structurally, the names it
+     holds (constructors, record types, exceptions, types and refs)
+     body-relative as `Splice_agreement`'s other names, and functions,
+     pointers and arrays only by identity (quotes can't embed pointers). So one
+     embedding a function the body and the instance each make is rejected
+     once the functor is applied (`Splice_differs_in_instance`), even if
+     every instance would agree; Runtime_eval has no value of a local
+     function or of a polymorphic local (even immutable data, `[]`) to compare
+     at all (`Splice_incomparable_in_instance`), even of a toplevel function.
    - Struct quotes can't hold functors.
    - Arguments must be module paths or `struct ... end` (no `F (G (A))`
      arguments in declarations, though `F(G(A)).t` paths work).

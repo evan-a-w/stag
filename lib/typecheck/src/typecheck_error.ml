@@ -796,9 +796,9 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   | Splice_incomparable_in_instance { instance; functor_ } ->
     sprintf
       "This splice's code can't be compared between %s's body and its instance \
-       %s: it embeds a local value of compile-time code that can't be \
-       compared, such as a function; a functor's splices must give the same \
-       code for every argument"
+       %s: it embeds a local value of compile-time code that the interpreter \
+       can't compare, such as a function or a polymorphic value; a functor's \
+       splices must give the same code for every argument"
       (Prelude_path.to_string_hum functor_)
       (Prelude_path.to_string_hum instance)
   | Struct_argument_named { argument; functor_ } ->
