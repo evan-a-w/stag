@@ -1510,7 +1510,7 @@ and let_type
             not known yet, as a [let rec]'s isn't. *)
          match fn.args with
          | [] ->
-           let since = scope.program.reported in
+           let since = Program_env.mark scope.program in
            let body =
              defining
                (Mode_rules.Binding.defining modes inner_at ~name ~loc)

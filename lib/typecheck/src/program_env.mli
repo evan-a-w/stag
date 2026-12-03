@@ -32,7 +32,8 @@ type t = private
   ; mutable muted : bool
   (** Errors are not reported: of a functor instance's code. *)
   ; mutable muted_errors : (int * Typecheck_error.t) list
-  (** The errors muted, latest first, each with [reported] when it was. *)
+  (** The errors muted, latest first, each with [muted_count] once it was. *)
+  ; mutable muted_count : int (** How many errors were muted. *)
   ; splice_starts : int Stack.t
   (** The index each declaration splice being generated began at, innermost
       first. *)
@@ -94,9 +95,16 @@ val use_seals : t -> Seal_check.t -> unit
 (** An error of a declaration, which reports it only once. *)
 val report_declaration : t -> Typecheck_error.t -> unit
 
-(** Drops the errors [f] holds of among those reported since [t.reported] was
-    [since]: consequences of an error reported instead. *)
-val retract : t -> since:int -> f:(Typecheck_error.t -> bool) -> unit
+(** When some errors were reported or muted, to [retract] those since. *)
+module Mark : sig
+  type t
+end
+
+val mark : t -> Mark.t
+
+(** Drops the errors [f] holds of among those reported or muted since [since]:
+    consequences of an error reported instead. *)
+val retract : t -> since:Mark.t -> f:(Typecheck_error.t -> bool) -> unit
 
 (** A [fallback] error is shown only if no other of the component is. *)
 val report_by

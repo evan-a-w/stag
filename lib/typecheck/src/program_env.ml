@@ -28,7 +28,8 @@ type t =
   ; mutable syntax_errors : bool
   ; mutable muted : bool
   ; mutable muted_errors : (int * Typecheck_error.t) list
-      (* Of instances' code, by [reported] when muted. *)
+      (* Of instances' code, by [muted_count] once muted. *)
+  ; mutable muted_count : int
   ; splice_starts : int Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
   ; modes : Mode.Id_source.t
@@ -78,7 +79,9 @@ let rec report_as ~declaration ?component ?once ?(fallback = false) t error =
   if t.muted
   then (
     if not (Typecheck_error.is_already_reported error)
-    then t.muted_errors <- (t.reported, error) :: t.muted_errors)
+    then (
+      t.muted_count <- t.muted_count + 1;
+      t.muted_errors <- (t.muted_count, error) :: t.muted_errors))
   else (
     t.reported <- t.reported + 1;
     t.reports
@@ -108,15 +111,25 @@ let report ?component ?once ?fallback t error =
   report_as ~declaration:false ?component ?once ?fallback t error
 ;;
 
-let retract t ~since ~f =
+module Mark = struct
+  type t =
+    { reported : int
+    ; muted : int
+    }
+end
+
+let mark t = { Mark.reported = t.reported; muted = t.muted_count }
+
+let retract t ~(since : Mark.t) ~f =
   let recent, older =
-    List.split_while t.reports ~f:(fun { Report.seq; _ } -> seq > since)
+    List.split_while t.reports ~f:(fun { Report.seq; _ } ->
+      seq > since.reported)
   in
   t.reports
   <- List.filter recent ~f:(fun { Report.error; _ } -> not (f error)) @ older;
   t.muted_errors
   <- List.filter t.muted_errors ~f:(fun (seq, error) ->
-       seq < since || not (f error))
+       seq <= since.muted || not (f error))
 ;;
 
 let report_imported t ({ error; component; once; fallback } : Imports.Report.t) =
@@ -382,6 +395,7 @@ let create
       ; syntax_errors = false
       ; muted = false
       ; muted_errors = []
+      ; muted_count = 0
       ; splice_starts = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
       ; modes
