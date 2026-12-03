@@ -5850,6 +5850,7 @@ let rec check_unit
   units
   ~session
   ~name
+  ~made
   ~first_id
   ~stamps
   ~interpreter
@@ -5888,6 +5889,9 @@ let rec check_unit
     (Prelude_units.scope units)
     ~declare
     ~owns:(Prelude_units.owns units ~name)
+    ~made
+    ~import:(fun name ->
+      ignore (Imports.import program_env.imports name : bool))
     ~f:(fun () ->
       Interpreter.set_check_code
         interpreter
@@ -5897,6 +5901,7 @@ let rec check_unit
         program_env
         ~session
         ~own:name
+        ~made
         ~check:check_unit
         ();
       List.iter items ~f:(fun (module_, toplevel) ->
@@ -5936,8 +5941,9 @@ let rec check_unit
 ;;
 
 (* The program's root module, within the prelude. *)
-let root t program_env ~enclosing ~warnings =
+let root ?made t program_env ~enclosing ~warnings =
   Module_scope.create_root
+    ?made
     ~enclosing
     ~warnings
     ~types:(Set.to_list Type_env.builtin_names)
@@ -6167,13 +6173,16 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
           ~const_toplevels:t.const_toplevels
           ~interpreter
       in
+      let made = Module_scope.Made.create () in
       Prelude_units.prepare
         units
         program_env
         ~session:(Prelude_units.Session.create ())
+        ~made
         ~check:check_unit
         ();
       ( root
+          ~made
           fresh
           program_env
           ~enclosing:(Prelude_units.scope units)

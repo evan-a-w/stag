@@ -47,6 +47,22 @@ module Force_error : sig
     | Uses_unfinished
 end
 
+(** What a check made in modules of a root it doesn't own (the prelude's, which
+    several checks share): instances, and the views of instances that seals'
+    functors give, by the module they are in. *)
+module Made : sig
+  type t
+
+  val create : unit -> t
+
+  (** Those of [t] whose paths [own] holds. *)
+  val owned : t -> own:(string list -> bool) -> t
+
+  (** Adds [made]'s to [t], made by a check whose declarations [t]'s check adds:
+      none is in [t] already. *)
+  val adopt : t -> t -> unit
+end
+
 (** The end of a root module, of canonical names under [path] (none by default),
     whose only members are the types [types]. Names not found in it are looked
     up in [enclosing].
@@ -69,7 +85,7 @@ end
     paths, and its declarations are [declare]d. Before making one, [import] is
     told the functor's canonical name, to add what may already have made it.
     Unless [shared] (by default), by the roots within it, they are seen from it
-    too, as checked with them. *)
+    too, as checked with them. They are kept in [made] if given. *)
 val create_root
   :  ?enclosing:t
   -> ?path:string list
@@ -81,6 +97,7 @@ val create_root
   -> ?report_always:(Typecheck_error.t -> unit)
   -> ?import:(string -> unit)
   -> ?shared:bool
+  -> ?made:Made.t
   -> unit
   -> t
 
@@ -526,13 +543,16 @@ val in_functor_body : t -> bool
 (** Runs [f] as the check of a part of [t]'s root, which is shared by several
     checks (a prelude unit's): what the checker makes in the root's modules
     meanwhile (instances, the functors of signatures' functor items) is the
-    check's own, as a program's is, declared by [declare], and dropped after.
-    The applications made in the root before that are of the part if [owns]
-    their viewpoint's path: the check's too, checked as its own are. *)
+    check's own, as a program's is, declared by [declare], and kept in [made].
+    [import] adds what declares a canonical name, before an instance of that
+    name is made. The applications made in the root before that are of the part
+    if [owns] their viewpoint's path: the check's too, checked as its own are. *)
 val within_layer
   :  t
   -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> owns:(string list -> bool)
+  -> made:Made.t
+  -> import:(string -> unit)
   -> f:(unit -> 'a)
   -> 'a
 
