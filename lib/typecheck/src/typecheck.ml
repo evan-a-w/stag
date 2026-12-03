@@ -2704,6 +2704,10 @@ and splice_syntax ?expected ~hint t (scope : Scope.t) ~at ~code ~loc =
     ~viewpoint:scope.module_
     ~loc
     (Expr generated);
+  Hashtbl.set
+    program.syntax_splices
+    ~key:(Loc.to_string loc)
+    ~data:{ splice = loc; generated };
   let scope = { scope with syntax_splice = Some { splice = loc; generated } } in
   let expr = Source.Expr.Syntax generated in
   match expected with
@@ -5014,13 +5018,17 @@ let check_argument
       ~items
       ~report:(fun program error ->
         if not (Typecheck_error.is_already_reported error)
-        then
+        then (
+          let error =
+            Typecheck_error.create
+              ~loc
+              (Functor_argument_mismatch { functor_; param; error = error.kind })
+          in
           Program_env.report
             program
-            (Typecheck_error.create
-               ~loc
-               (Functor_argument_mismatch
-                  { functor_; param; error = error.kind })))
+            (match Hashtbl.find program.syntax_splices (Loc.to_string loc) with
+             | Some splice -> Syntax_splice.wrap_error splice error
+             | None -> error)))
 ;;
 
 (* Checks the sealed module [name] of [module_] against its signature: a sealed

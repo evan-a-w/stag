@@ -44,6 +44,7 @@ type t =
   ; deferred_seals : Deferred_seals.t
   ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
   ; splice_agreement : Splice_agreement.t
+  ; syntax_splices : Syntax_splice.t String.Table.t
   }
 
 let allocation_id t =
@@ -392,6 +393,7 @@ let create
       ; deferred_seals = Deferred_seals.create ()
       ; added = Queue.create ()
       ; splice_agreement = Splice_agreement.create ()
+      ; syntax_splices = String.Table.create ()
       }
   in
   Lazy.force t

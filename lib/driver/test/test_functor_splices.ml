@@ -706,3 +706,32 @@ module I = F (A)
   [%expect
     {| t.stag:16:10-54: This splice expands differently in the instance F(A) than in F's body: a functor's splices must give the same code for every argument |}]
 ;;
+
+let%expect_test "a generated path names a [struct] argument only as the \
+                 argument it was written as"
+  =
+  located_errors
+    {|
+module type S = sig type t val v : t end
+module type T = sig type t val v : t val secret : int end
+module H (O : S) = struct type t = O.t let v = O.v end
+module G (O : T) = struct let s = O.secret end
+module N = struct
+  module J = H (struct type t = int let v = 2 let secret = 3 end)
+end
+module P : sig end = struct
+  module J = H (struct type t = int let v = 2 end)
+end
+module A = struct type t = int let v = 1 end
+let x : int = .~(Stag.Expr.var ".H(.N.J#1).v")
+let y = .~(Stag.Expr.var ".G(.N.J#1).s")
+let z = .~(Stag.Expr.var ".H(.P.J#1).v")
+let w = .~(Stag.Expr.var ".G(.A).s")
+|};
+  [%expect
+    {|
+    t.stag:14:8-40: In the expression this splice gave: .N.J#1 is a [struct] argument written in an application: it can only be named as that argument, not of .G
+    t.stag:15:8-40: In the expression this splice gave: Unbound module .P.J#1
+    t.stag:16:8-36: In the expression this splice gave: The argument for the parameter O of G does not match its signature: The value secret of the signature is not defined by the module
+    |}]
+;;
