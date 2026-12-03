@@ -192,6 +192,34 @@ let argument x = forget x in .< x >. (* a free x: 'a -> <'b>{x : 'b; ..'c} *)
 let embedded (x @ portable) = .< x >. (* x's value: 'a -> <'a>{..'b} *)
 ```
 
+A toplevel splice's code runs before the code it generates is checked where
+it is spliced, so a value it embeds is made at the types it has when the
+splice has run: a weak variable (type, row or presence) not known then is
+taken as `unit`, an empty row or absent while it runs, and the generated code
+could use the value at another type, which it doesn't have. So a value the
+generated code embeds may not have a weak variable in its type when the splice
+has run (it is an error, asking to annotate it), whatever the type: functions,
+data (a weak `option['_a]` from `mk ()`), code (whose own embedded values were
+made when it was) and `Stag.Type.t['_a]` alike. A generalized value
+(`let f x = x in .< f >.`, `let n = None in .< n >.`) is made anew at each
+type the code uses it at, so may have generalized variables. Modes, and
+whether code assigns an entry of its context (`x : int` in
+`<int>{x : int}`, which may be either), don't change a value's
+representation, so they may be unknown:
+
+```ocaml
+let mk _ = fun x -> x
+let f : int -> int = .~(let f = mk () in .< f >.)  (* error: f : '_a -> '_a *)
+let f : int -> int = .~(let f : int -> int = mk () in .< f >.)  (* ok *)
+let g : int -> int = .~(let f x = x in .< f >.)  (* ok: generalized *)
+```
+
+The check is when the generated code first refers to the value: everything
+else that constrains the splice's types (its code, substitutions, the code
+type's own uses) is checked before it runs, so a weak variable known by then
+was known when it ran, unless an earlier embedded value fixed it, which is
+then the error.
+
 ### List literals
 
 `[a; b; c]` is sugar for `Cons (a, Cons (b, Cons (c, Nil)))` and `[]` for

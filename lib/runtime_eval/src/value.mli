@@ -35,19 +35,6 @@ val of_snapshot
     destination to have [t]'s exact [layout] and to be GC-rooted. *)
 val write_to_memory : t -> dst_s:Memory.Addr.t -> dst_p:Memory.Addr.t -> unit
 
-(** Writes [t] into GC-rooted [(dst_s, dst_p)] at [dst_ty]/[dst_layout],
-    re-encoding if [t]'s concrete type differs from [dst_ty].
-
-    On [Error], [(dst_s, dst_p)] may be partially written, though all pointer
-    slots remain GC-safe. *)
-val write_as
-  :  t
-  -> dst_ty:Type.ty
-  -> dst_layout:Layout.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
-  -> unit Or_error.t
-
 (** Immediately unregisters [t]'s [Root_table] entry, if any, and marks [t]
     released. Safe to call more than once. Calling formatting, decoding,
     writing, or [snapshot] after [release] raises [Invalid_argument]. *)
@@ -72,24 +59,3 @@ val to_string_for_message_mem
   -> src_s:Memory.Addr.t
   -> src_p:Memory.Addr.t
   -> string
-
-(** Layout-guided copy from GC-rooted [(src_s, src_p)] at [src_ty]/[src_layout]
-    into GC-rooted [(dst_s, dst_p)] at [dst_ty]/[dst_layout]. Copies directly
-    when both types have equal [Mono_type.Key.t]; otherwise walks both types and
-    re-encodes active cases, fields, and [box] contents.
-
-    Copies [ptr] directly when element types match (preserving aliasing) and
-    returns [Error] if a mutable [ptr] has differing element types. On [Error],
-    [(dst_s, dst_p)] may be partially written, though GC-safe. *)
-val reencode
-  :  state:Runtime_state.t
-  -> runtime_types:Runtime_types.t
-  -> src_ty:Type.ty
-  -> src_layout:Layout.t
-  -> src_s:Memory.Addr.t
-  -> src_p:Memory.Addr.t
-  -> dst_ty:Type.ty
-  -> dst_layout:Layout.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
-  -> unit Or_error.t

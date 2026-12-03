@@ -2719,18 +2719,13 @@ and force_global t gid : unit Or_error.t =
               Runtime_objects.Value_snapshot.write_to_memory snap ~dst_s ~dst_p;
               Ok ())
             else
-              Runtime_state.with_snapshot t.state snap ~f:(fun ~scalars ~ptrs ->
-                Value_reencode.reencode
-                  ~state:t.state
-                  ~runtime_types:(Lower.runtime_types t.lower)
-                  ~src_ty:snap.ty
-                  ~src_layout:snap.layout
-                  ~src_s:scalars
-                  ~src_p:ptrs
-                  ~dst_ty:g.ty
-                  ~dst_layout:g.layout
-                  ~dst_s
-                  ~dst_p)
+              Or_error.error_s
+                [%message
+                  "Runtime_eval: embedded value used at another type than it \
+                   was made at"
+                    (ident : Typed.Ident.t)
+                    ~made_at:(Type.to_string_hum snap.ty : string)
+                    ~used_at:(Type.to_string_hum g.ty : string)]
           in
           (match result with
            | Ok () ->

@@ -1,5 +1,6 @@
 A splice's code may embed a value only at the type it was made at: one whose
-layout depends on type variables unknown when the splice ran is rejected.
+type has a weak (type, row or presence) variable not known when the splice ran
+is rejected, whatever the type.
 
   $ cat > unknown_fn.stag <<'X'
   > let mk _ = fun x -> x
@@ -16,24 +17,6 @@ layout depends on type variables unknown when the splice ran is rejected.
   > X
   $ stag run unknown_offset.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
   Error: The code embeds o, of type offset[{`a : {`b : '_a; ..'_b}; ..'_c}, '_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate o's type
-
-Annotated, or as data, which is re-encoded, they run.
-
-  $ cat > annotated.stag <<'X'
-  > let mk _ = fun x -> x
-  > let id_int : int -> int = .~(let f : int -> int = mk () in .< f >.)
-  > let mk2 _ = Offset.compose (.`a) (.`b)
-  > let o : offset[{ `a : { `x : int; `b : int }; `y : int }, int] = .~(let o : offset[{ `a : { `x : int; `b : int }; `y : int }, int] = mk2 () in .< o >.)
-  > let mkl _ = []
-  > let l : list[int] = .~(let l = mkl () in .< l >.)
-  > let main = let p = Ptr.make { `a = { `x = 1; `b = 20 }; `y = 2 } in print_int (id_int 42); print_int p.*.@o; print_int (Core.List.length l); print_endline ""
-  > X
-  $ stag run annotated.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  42200
-
-
-Through the declarations of records and variants, and wherever a variable
-is reached from.
 
   $ cat > fn_record.stag <<'X'
   > type fn_rec['a] = { f : 'a -> 'a }
@@ -65,7 +48,46 @@ is reached from.
   $ stag run shared_var.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
   Error: The code embeds p, of type option['_a] * ('_a -> '_a), whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate p's type
 
-Data, and functions of known types in it, are re-encoded.
+Recursive declarations: [b]'s variable reaches a function only through a box
+of the mutually recursive [a], and in [w] after [a] was already seen.
+
+  $ cat > mutual.stag <<'X'
+  > type a['x] = A1 of box[b['x]] | A2 of ('x -> 'x)
+  > type b['x] = B1 of box[a['x]]
+  > let mk _ = B1 (Box.make (A2 (fun x -> x)))
+  > let v : b[int] = .~(let v = mk () in .< v >.)
+  > let mk2 _ = (A2 (fun x -> Core.Int.add x 1), B1 (Box.make (A2 (fun x -> x))))
+  > let w : a[int] * b[int] = .~(let w = mk2 () in .< w >.)
+  > let main = match w with (_, B1 bx) -> (match bx.* with A2 f -> print_int (f 42) | A1 _ -> ()); print_endline ""
+  > X
+  $ stag run mutual.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
+  Error: The code embeds v, of type Mutual.b['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate v's type
+  Error: The code embeds w, of type Mutual.a[int] * Mutual.b['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate w's type
+
+Code: its own embedded values were made when it was, at its types then.
+
+  $ cat > code.stag <<'X'
+  > let id (x @ portable) = x
+  > let mk _ = let f = id (fun x -> x) in .< f >.
+  > let c : <int -> int>{} = .~(let c = mk () in .< c >.)
+  > let main = print_int ((Stag.Code.run c) 42); print_endline ""
+  > X
+  $ stag run code.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
+  Error: The code embeds c, of type <'_a -> '_a>{..'_b}, whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate c's type
+
+Presence variables: [f] would be made where [`x] is absent from the record.
+
+  $ cat > presence.stag <<'X'
+  > let mk _ =
+  >   let k (c : <int>{..'r}) (r : {..'r}) = let _ = .<.~c.{x = 1}>. in r in
+  >   k
+  > let f : <int>{x : int} -> {`x : int} -> {`x : int} = .~(let f = mk () in .< f >.)
+  > let main = let x = 5 in print_int (f .<x>. {`x = 42}).`x; print_endline ""
+  > X
+  $ stag run presence.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
+  Error: The code embeds f, of type <int>{x?'_a : immut int} -> {`x?'_a : int} -> {`x?'_a : int}, whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate f's type
+
+Data, and reflected types, too.
 
   $ cat > data.stag <<'X'
   > let mk _ = `A 1
@@ -74,8 +96,66 @@ Data, and functions of known types in it, are re-encoded.
   > let n : option[int -> int] = .~(let n = mkn () in .< n >.)
   > let mkb _ = Box.make []
   > let b : box[list[string]] = .~(let b = mkb () in .< b >.)
-  > let main = (match v with `A i -> print_int i | `B s -> print_endline s); (match n with None -> print_int 0 | Some _ -> print_int 1); print_int (Core.List.length b.*); print_endline ""
+  > let mkt _ = type list['a]
+  > let t : Stag.Type.t[list[int]] = .~(let t = mkt () in .< t >.)
   > X
   $ stag run data.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  100
+  Error: The code embeds v, of type [`A of int; ..'_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate v's type
+  Error: The code embeds n, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate n's type
+  Error: The quote can't embed n, as it may not be portable. Bind it as (n @ portable) to embed it, or write [forget n in ...] to make n a free variable of the quote
+  Error: The code embeds b, of type box[list['_a]], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate b's type
+  Error: The code embeds t, of type Stag.Type.t[list['_a]], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate t's type
 
+Annotated, or generalized (made anew at each type the code uses it at), they
+run.
+
+  $ cat > annotated.stag <<'X'
+  > let mk _ = fun x -> x
+  > let id_int : int -> int = .~(let f : int -> int = mk () in .< f >.)
+  > let mk2 _ = Offset.compose (.`a) (.`b)
+  > let o : offset[{ `a : { `x : int; `b : int }; `y : int }, int] = .~(let o : offset[{ `a : { `x : int; `b : int }; `y : int }, int] = mk2 () in .< o >.)
+  > let mkl _ = []
+  > let l : list[int] = .~(let l : list[int] = mkl () in .< l >.)
+  > let nil : list[int -> int] = .~(let l = [] in .< l >.)
+  > let none : option[int -> int] = .~(let n = None in .< n >.)
+  > let poly : int -> int = .~(let f x = x in .< f >.)
+  > let main = let p = Ptr.make { `a = { `x = 1; `b = 20 }; `y = 2 } in print_int (id_int 42); print_int p.*.@o; print_int (Core.List.length l); print_int (Core.List.length nil); (match none with None -> print_int 0 | Some _ -> print_int 1); print_int (poly 7); print_endline ""
+  > X
+  $ stag run annotated.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
+  42200007
+
+  $ cat > annotated_repros.stag <<'X'
+  > type a['x] = A1 of box[b['x]] | A2 of ('x -> 'x)
+  > type b['x] = B1 of box[a['x]]
+  > let mk _ = (A2 (fun x -> Core.Int.add x 1), B1 (Box.make (A2 (fun x -> x))))
+  > let w : a[int] * b[int] = .~(let w : a[int] * b[int] = mk () in .< w >.)
+  > let id (x @ portable) = x
+  > let mkc _ = let f = id (fun x -> x) in .< f >.
+  > let c : <int -> int>{} = .~(let c : <int -> int>{} = mkc () in .< c >.)
+  > let mkf _ =
+  >   let k (c : <int>{..'r}) (r : {..'r}) = let _ = .<.~c.{x = 1}>. in r in
+  >   k
+  > let f : <int>{x : int} -> {`x : int} -> {`x : int} = .~(let f : <int>{x : int} -> {`x : int} -> {`x : int} = mkf () in .< f >.)
+  > let mkt _ = type list['a]
+  > let t : Stag.Type.t[list[int]] = .~(let t : Stag.Type.t[list[int]] = mkt () in .< t >.)
+  > let main =
+  >   (match w with (_, B1 bx) -> (match bx.* with A2 g -> print_int (g 42) | A1 _ -> ()));
+  >   print_int ((Stag.Code.run c) 42);
+  >   (let x = 5 in print_int (f .<x>. {`x = 43}).`x);
+  >   (match Stag.Type.expr t with Con (_, args) -> print_int (Core.List.length args) | _ -> print_int 0);
+  >   print_endline ""
+  > X
+  $ stag run annotated_repros.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
+  4242431
+
+Whether code assigns a context entry is no part of a value's representation:
+written [x : int], it may be either, so [cs] is accepted ([ds] is not, for its
+other variables).
+
+  $ cat > assigned.stag <<'Y'
+  > let mk _ = [.< x >.]
+  > let cs : list[<int>{x : int}] = .~(let cs : list[<int>{x : int}] = mk () in .< cs >.)
+  > let ds = .~(let ds = mk () in .< ds >.)
+  > Y
+  $ stag check assigned.stag 2>&1 | grep -E '^(Error|  val)'
+  Error: The code embeds ds, of type list[<'_a>{x : '_a; ..'_b}], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate ds's type

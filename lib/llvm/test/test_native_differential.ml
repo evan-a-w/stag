@@ -1103,7 +1103,7 @@ let persisted_test =
     let f_prim_part = String.append "pre-" in
     let tv = type list[string] in
     let code_v = .< Int.add x 5 >. in
-    let code_list = [.< Int.add x 1 >.; .< Int.mul x 2 >.] in
+    let code_list : list[<int>{x : int}] = [.< Int.add x 1 >.; .< Int.mul x 2 >.] in
     let mk_from_code y = .< Int.add .~code_v.{x = .~y} 100 >. in
     let exn_v = Pers_exn ("boom", 123) in
     .<
@@ -1630,7 +1630,7 @@ let _ =
     let shared_code = .< Int.add x 5 >. in
     let wrap1 (y : <int>{}) = .< Int.add .~shared_code.{x = .~y} 1 >. in
     let wrap2 (y : <int>{}) = .< Int.mul .~shared_code.{x = .~y} 2 >. in
-    let box1 = Box.make shared_code in
+    let box1 : box[<int>{x : int}] = Box.make shared_code in
     let box2 = box1 in
     .<
       let run (_ : unit) =
@@ -1816,10 +1816,10 @@ let%expect_test "intrinsic_and_external_persistent" =
 ;;
 
 let%expect_test "native parity: persistent Poly_variant, Poly_record, \
-                 Decl_ref, and Value_reencode widening"
+                 Decl_ref, and widening a generalized variant"
   =
   (* 1. Surface-language splice testing persistent Poly_variant, Poly_record,
-        and Value_reencode widening across splice boundary. *)
+        and widening a generalized variant across the splice boundary. *)
   let surface_source =
     {|
 let show_bool b = match b with | true -> "true" | false -> "false"
@@ -1863,13 +1863,13 @@ let _ =
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
     [%message
-      "surface_poly_and_reencode"
+      "surface_poly_and_widening"
         (tw_err : bool)
         (exact_stdout_match : bool)
         (native : Run_result.t)];
   [%expect
     {|
-    (surface_poly_and_reencode (tw_err false) (exact_stdout_match true)
+    (surface_poly_and_widening (tw_err false) (exact_stdout_match true)
      (native
       ((exit_code 0) (stdout "hello 99 pr=42:world:true m=3:7\n") (stderr ""))))
     |}];
