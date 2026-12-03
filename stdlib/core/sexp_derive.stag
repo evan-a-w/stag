@@ -530,16 +530,27 @@ let params (decl : Stag.Type.Decl.t) =
   in
   List.map param decl.params
 
+(* [ty], a field's type or a constructor's argument, without its modality,
+   which its conversions don't depend on. *)
+let unmoded ty =
+  match ty with
+  | Stag.Type_expr.Modality *(ty, _) -> ty
+  | _ -> ty
+
 (* The bodies of [derive]'s [sexp_of] and [of_sexp_exn] of [decl]. *)
 let decl_bodies ctx (decl : Stag.Type.Decl.t) =
   match decl.kind with
   | Stag.Type.Kind.Variant [] ->
     raise (derive_failure "empty variants are not supported")
   | Stag.Type.Kind.Variant cs ->
-    let cases = List.map nominal_case cs in
+    let unmoded_args c = match c with r, args -> (r, List.map unmoded args) in
+    let cases = List.map nominal_case (List.map unmoded_args cs) in
     (variant_to_sexp ctx cases (var "v") "v",
      variant_of_sexp ctx false cases "sexp" "v")
-  | Stag.Type.Kind.Record fields ->
+  | Stag.Type.Kind.Record declared ->
+    let fields =
+      List.map (fun f -> match f with r, ty -> (r, unmoded ty)) declared
+    in
     (record_to_sexp ctx fields, record_of_sexp ctx fields "sexp")
   | Stag.Type.Kind.Alias ty ->
     (to_sexp ctx ty (var "v") "v", of_sexp ctx ty "sexp" "v")

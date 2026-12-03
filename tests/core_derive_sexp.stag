@@ -1259,6 +1259,83 @@ let%expect_test "Core's error types" =
 
 (* A list of records in declared order, as [sexp_of] gives them, is read
    without checking for missing, extra or duplicate fields. *)
+(* Modalities of fields and constructors' arguments don't change the
+   conversions. *)
+type moded_record = { global_id : int @@ global; global_name : string @@ global }
+
+include%inline .~(Core.Sexp.derive (type moded_record))
+  let sexp_of_moded_record v =
+    Core.Sexp.List [
+      Core.Sexp.Deriving.field "global_id" (Core.Sexp.sexp_of_int v.global_id);
+      Core.Sexp.Deriving.field
+        "global_name"
+        (Core.Sexp.sexp_of_string v.global_name);
+    ]
+
+  let moded_record_of_sexp_exn sexp =
+    match
+      Core.Sexp.Deriving.record_fields
+        "moded_record_of_sexp"
+        ["global_id"; "global_name"]
+        sexp
+    with
+    | [global_id; global_name] ->
+      {
+        global_id = Core.Sexp.int_of_sexp_exn global_id;
+        global_name = Core.Sexp.string_of_sexp_exn global_name;
+      }
+    | _ -> raise (Failure "Sexp.Deriving.record_fields")
+
+  let moded_record_of_sexp sexp =
+    Core.Sexp.Deriving.catch moded_record_of_sexp_exn sexp
+end%inline
+
+type moded_variant =
+  | Global of int @@ global
+  | Mixed of string @@ global * int @@ portable
+
+include%inline .~(Core.Sexp.derive (type moded_variant))
+  let sexp_of_moded_variant v =
+    match v with
+    | Global v0 ->
+      Core.Sexp.List [Core.Sexp.Atom "Global"; Core.Sexp.sexp_of_int v0]
+    | Mixed (v0, v1) ->
+      Core.Sexp.List [
+        Core.Sexp.Atom "Mixed";
+        Core.Sexp.sexp_of_string v0;
+        Core.Sexp.sexp_of_int v1;
+      ]
+
+  let moded_variant_of_sexp_exn sexp =
+    match Core.Sexp.Deriving.capitalize sexp with
+    | Core.Sexp.List [Core.Sexp.Atom "Global"; v0] ->
+      Global (Core.Sexp.int_of_sexp_exn v0)
+    | Core.Sexp.List [Core.Sexp.Atom "Mixed"; v0; v1] ->
+      Mixed (Core.Sexp.string_of_sexp_exn v0, Core.Sexp.int_of_sexp_exn v1)
+    | _ ->
+      Core.Sexp.Deriving.variant_error
+        "moded_variant_of_sexp"
+        []
+        ["Global"; "Mixed"]
+        sexp
+
+  let moded_variant_of_sexp sexp =
+    Core.Sexp.Deriving.catch moded_variant_of_sexp_exn sexp
+end%inline
+
+let%expect_test "fields and arguments with modalities" =
+  round_trip
+    sexp_of_moded_record
+    moded_record_of_sexp
+    { global_id = 1; global_name = "one" };
+  round_trip sexp_of_moded_variant moded_variant_of_sexp (Global 2);
+  round_trip sexp_of_moded_variant moded_variant_of_sexp (Mixed ("three", 3));
+  [%expect {|
+    ((global_id 1) (global_name one))
+    (Global 2)
+    (Mixed three 3)
+    |}]
+
 type row = {
   row_id : int;
   row_label : string;

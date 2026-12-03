@@ -265,6 +265,9 @@ val box : ty -> ty
 val of_box : ty -> ty option
 val offset_name : string
 
+(** [Stag.Type.t]'s canonical name. *)
+val stag_type_name : string
+
 (** [offset[whole, part @@ modality]]: a path from a [whole] to a [part] inside
     it, through fields whose modalities compose to [modality] ([Const.top], the
     default, for none), a byte offset once monomorphised. *)

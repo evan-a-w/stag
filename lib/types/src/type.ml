@@ -314,6 +314,7 @@ let of_box ty =
 ;;
 
 let offset_name = Prelude_path.canonical "offset"
+let stag_type_name = Prelude_path.canonical "Stag.Type.t"
 
 let offset ?(modality = Mode_arg.Fixed Mode_arg.Const.top) whole part =
   TCon (offset_name, [ ATy whole; ATy part; AMode modality ])

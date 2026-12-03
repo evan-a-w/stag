@@ -1,6 +1,7 @@
 open! Import
 open Syntax
 module Value_layout = Stag_types.Value_layout
+module Abstract_layout = Stag_types.Abstract_layout
 
 module Constructor = struct
   type t =
@@ -374,14 +375,33 @@ let references t =
     |> List.sort ~compare:(Comparable.lift Loc.compare ~f:fst))
 ;;
 
+(* An error if a seal hides the member of canonical name [name] from [module_]. *)
+let check_not_hidden module_ ~namespace name ~loc ~unbound =
+  match Module_scope.hiding_seal module_ name namespace with
+  | Some (sealed, erroneous) ->
+    Error
+      (Typecheck_error.create
+         ~loc
+         (Hidden_by_signature
+            { error = unbound (Decl_path.Path (Path.of_string name))
+            ; module_ = sealed
+            ; erroneous
+            }))
+  | None -> Ok ()
+;;
+
 let find_type t module_ path ~loc =
   let%bind.Result name = resolve_type module_ path ~loc in
   match find t t.types name with
   | Some decl ->
-    (match path with
-     | Path _ | Root _ -> record_type_reference t name ~loc
-     | Resolved _ -> ());
-    Ok decl
+    let%map.Result () =
+      match path with
+      | Path _ | Root _ -> Ok (record_type_reference t name ~loc)
+      | Resolved _ ->
+        check_not_hidden module_ ~namespace:Type name ~loc ~unbound:(fun path ->
+          Unbound_type path)
+    in
+    decl
   | None ->
     Error
       (Typecheck_error.create ~loc (Unbound_type (Path (Path.of_string name))))
@@ -1088,7 +1108,7 @@ let viewed t ~viewpoint f =
 let seen_decl (decl : Decl.t) ~viewpoint =
   match Module_scope.sig_manifest viewpoint decl.name with
   | Some (module_, sig_decl)
-    when List.length sig_decl.params = List.length decl.decl.params ->
+    when Syntax.Type_decl.same_param_kinds sig_decl decl.decl ->
     (match sig_decl.kind, decl.decl.kind with
      | Alias _, Alias _ | Variant _, Variant _ | Record _, Record _ ->
        { decl with decl = { sig_decl with name = decl.decl.name }; module_ }
@@ -1766,7 +1786,8 @@ let value_parameters t (root : Decl.t) =
        | Splice _ ->
          complete := false;
          Ok None
-       | Abstract | Malformed _ -> Ok None
+       | Abstract -> Ok (Abstract_layout.stored_parameters decl.name)
+       | Malformed _ -> Ok None
        | Record _ | Variant _ | Alias _ ->
          Hash_set.add visiting decl.name;
          let%bind.Result kind, _ = prepare t decl in
@@ -2565,23 +2586,12 @@ let viewed_kind t (decl : Decl.t) ~viewpoint =
 (* A member of canonical name [name], of type [type_name], as seen from
    [module_]: unbound if a seal hides it. *)
 let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
-  match Module_scope.hiding_seal module_ name namespace with
-  | Some (sealed, erroneous) ->
-    Error
-      (Typecheck_error.create
-         ~loc
-         (Hidden_by_signature
-            { error = unbound (Decl_path.Path (Path.of_string name))
-            ; module_ = sealed
-            ; erroneous
-            }))
-  | None ->
-    (match Module_scope.crossed_seals module_ name with
-     | [] -> Ok None
-     | _ :: _ ->
-       Ok
-         (Option.bind (find t t.types type_name) ~f:(fun decl ->
-            Option.bind (viewed_kind t decl ~viewpoint:module_) ~f)))
+  let%map.Result () = check_not_hidden module_ ~namespace name ~loc ~unbound in
+  match Module_scope.crossed_seals module_ name with
+  | [] -> None
+  | _ :: _ ->
+    Option.bind (find t t.types type_name) ~f:(fun decl ->
+      Option.bind (viewed_kind t decl ~viewpoint:module_) ~f)
 ;;
 
 let elaborate_viewed_declared t module_ expr ~viewpoint =
@@ -2618,12 +2628,20 @@ let view_exception t module_ ~seals (constructor : Constructor.t) =
 let view_seen_constructor ?seals t module_ (constructor : Constructor.t) ~loc =
   if mem t t.exceptions constructor.name
   then (
+    let%map.Result () =
+      check_not_hidden
+        module_
+        ~namespace:Constructor
+        constructor.name
+        ~loc
+        ~unbound:(fun path -> Unbound_constructor path)
+    in
     let seals =
       match seals with
       | Some seals -> seals
       | None -> Module_scope.crossed_seals module_ constructor.name
     in
-    Ok (view_exception t module_ ~seals constructor))
+    view_exception t module_ ~seals constructor)
   else (
     let%map.Result viewed =
       view_member

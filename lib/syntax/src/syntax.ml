@@ -504,6 +504,12 @@ module Type_decl = struct
     let compare = compare_type_decl_param
     let equal = equal_type_decl_param
     let name (Ty name | Row name | Mode name) = name
+
+    let same_kind a b =
+      match a, b with
+      | Ty _, Ty _ | Row _, Row _ | Mode _, Mode _ -> true
+      | (Ty _ | Row _ | Mode _), _ -> false
+    ;;
   end
 
   module Kind = struct
@@ -530,6 +536,14 @@ module Type_decl = struct
   let sexp_of_t = sexp_of_type_decl
   let compare = compare_type_decl
   let equal = equal_type_decl
+
+  let same_param_kinds a b =
+    List.equal
+      (fun (p : Param.t Located.t) (q : Param.t Located.t) ->
+        Param.same_kind p.txt q.txt)
+      a.params
+      b.params
+  ;;
 end
 
 module Annot = struct

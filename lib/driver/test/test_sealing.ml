@@ -772,6 +772,29 @@ end
     |}]
 ;;
 
+let%expect_test "with type checks the kinds of the parameters" =
+  check
+    {|
+module type S = sig
+  type t['a]
+  type u['r : row]
+  val x : t[int]
+end
+module M : S with type t['p : mode] = int = struct
+  type t['p : mode] = int
+  type u['r : row] = int
+  let x = 1
+end
+module N : S with type u['r : row] = int and type t['a] = int = struct
+  type t['a] = int
+  type u['r : row] = int
+  let x = 1
+end
+let n : int = N.x
+|};
+  [%expect {| |}]
+;;
+
 let%expect_test "with module strengthens to the module's types" =
   check
     {|

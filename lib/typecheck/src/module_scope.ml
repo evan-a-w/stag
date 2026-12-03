@@ -2692,9 +2692,18 @@ and constrain
        let items =
          replace_type name ~f:(fun (decl : Type_decl.t) ->
            match decl.kind with
+           | Abstract when Type_decl.same_param_kinds decl with_decl ->
+             { with_decl with name = decl.name }
            | Abstract
              when List.length decl.params = List.length with_decl.params ->
-             { with_decl with name = decl.name }
+             report
+               (invalid_constraint
+                  ~loc
+                  (sprintf
+                     "The parameters of type %s have different kinds in the \
+                      signature"
+                     name));
+             decl
            | Abstract ->
              report
                (invalid_constraint

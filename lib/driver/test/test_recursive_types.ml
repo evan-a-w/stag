@@ -660,6 +660,27 @@ type t = [`A of int] -> t
     |}]
 ;;
 
+let%expect_test "offsets and type descriptions don't hold their parameters" =
+  check
+    {|
+type t_off = { o : offset[t_off, int]; n : int }
+type t_ty = T of Stag.Type.t[t_ty]
+type t_both = { off : offset[{`x : t_both}, t_both @@ portable]; ty : Stag.Type.t[t_both * t_both] }
+let r = { o = (.n); n = 4 }
+let n = (Ptr.make r).*.@(r.o)
+|};
+  check
+    {|
+module M : sig type t['a] end = struct type t['a] = int end
+type u = { m : M.t[u] }
+|};
+  check {|
+type box_like['a]
+type u = { b : box_like[u] }
+|};
+  [%expect {| |}]
+;;
+
 let%expect_test "sexps of recursive aliases" =
   Option.iter
     (typecheck
