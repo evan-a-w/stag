@@ -1592,24 +1592,11 @@ let param_items mty ~functor_path ~arg_paths =
       | Path _ | With _ | Functor _ -> [] ))
 ;;
 
+(* The items of the module [name] of the signature [items], for [with module]:
+   none for an alias, whose types are its target's. *)
 let sig_module items name =
-  (* An instance shows its functor's result. *)
-  let name, result =
-    match Dotted.application name with
-    | Some (base, _) -> base, true
-    | None -> name, false
-  in
-  let rec result_items (mty : Module_type.t) =
-    match mty.txt with
-    | Functor (_, result) -> result_items result
-    | Sig items -> Some items
-    | Path _ | With _ -> None
-  in
   List.find_map items ~f:(fun (item : Module_type.Item.t) ->
     match item.txt with
-    | Module (name', mty) when result && String.equal name'.txt name ->
-      result_items mty
-    | _ when result -> None
     | Module (name', { txt = Sig items; _ }) when String.equal name'.txt name ->
       Some items
     | Module_alias (name', _) when String.equal name'.txt name -> Some []
@@ -1631,11 +1618,6 @@ let followed (module_ : module_) =
     (match !follow_alias module_ alias with
      | Ok target -> target
      | Error _ -> module_)
-;;
-
-let rec fully_followed (module_ : module_) =
-  let target = followed module_ in
-  if phys_equal target module_ then module_ else fully_followed target
 ;;
 
 (* The root module [path] is in: the program's, or the prelude's around it. *)
