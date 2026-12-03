@@ -561,3 +561,109 @@ end
      @ t.stag:5:42-43)
     |}]
 ;;
+
+let%expect_test "a type's parameters stay distinct past the third" =
+  show
+    {|
+module M : sig
+  type t['a, 'b, 'c, 'd] = 'a * 'b * 'c * 'd
+  val make : 'a -> 'b -> 'c -> t['a, 'b, 'c, 'd]
+end = struct
+  type t['a, 'b, 'c, 'd] = 'a * 'b * 'c * 'a
+  let make a b c = (a, b, c, a)
+end
+let coerce (x : 'a) : 'd = match M.make x 0 0 with (_, _, _, d) -> d
+|};
+  [%expect {| The type t does not match its declaration in the signature |}];
+  show
+    {|
+module M : sig
+  type t['a, 'b, 'c, 'd, 'e] = 'a * 'b * 'c * 'd * 'e
+end = struct
+  type t['a, 'b, 'c, 'd, 'e] = 'a * 'b * 'c * 'd * 'b
+end
+|};
+  [%expect {| The type t does not match its declaration in the signature |}]
+;;
+
+let%expect_test "type variables in records, variants and rows stay general" =
+  show
+    {|
+module M : sig
+  val make : 'a -> {`x : 'b}
+end = struct
+  let make a = {`x = a}
+end
+|};
+  [%expect
+    {| The value make has type 'a -> {`x : 'a}, which is not as general as the type 'a -> {`x : 'b} of the signature |}];
+  show
+    {|
+module M : sig
+  val make : 'a -> [`A of 'b]
+end = struct
+  let make a = `A a
+end
+|};
+  [%expect
+    {| The value make has type 'a -> [`A of 'a; ..'b], which is not as general as the type 'a -> [`A of 'b] of the signature |}];
+  show
+    {|
+module M : sig
+  val f : {..'r} -> {..'s}
+end = struct
+  let f r = r
+end
+|};
+  [%expect
+    {| The value f has type 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1), which is not as general as the type {..'a} -> {..'b} of the signature |}];
+  show
+    {|
+module M : sig
+  val f : {`x : 'a; `y : 'b} -> 'a
+end = struct
+  let f r = r.`x
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      val f : {`x : 'a; `y : 'b} -> 'a
+    end
+    |}]
+;;
+
+let%expect_test "a weak mode within a record or code doesn't match a \
+                 signature's"
+  =
+  show
+    {|
+module M : sig
+  val cb : {`f : string @ 'm -> unit} @@ nonportable
+end = struct
+  let mut cb = {`f = fun (x : string) -> ()}
+end
+|};
+  [%expect
+    {| The value cb has type {`f : string @ '_m0 -> unit @ '_m1}, which is not as general as the type {`f : string @ 'm0 -> unit} of the signature |}];
+  show
+    {|
+module M : sig
+  val cb : [`F of string @ 'm -> unit] @@ nonportable
+end = struct
+  let mut cb = `F (fun (x : string) -> ())
+end
+|};
+  [%expect
+    {| The value cb has type [`F of string @ '_m0 -> unit @ '_m1; ..'_a], which is not as general as the type [`F of string @ 'm0 -> unit] of the signature |}];
+  show
+    {|
+module M : sig
+  val cb : <string @ 'm -> unit>{} @@ nonportable
+end = struct
+  let mut cb = .< fun (x : string) -> () >.
+end
+|};
+  [%expect
+    {| The value cb has type <string @ '_m0 -> unit @ '_m1>{..'_a}, which is not as general as the type <string @ 'm0 -> unit>{} of the signature |}]
+;;

@@ -1531,6 +1531,7 @@ let modes_constrained_by_weak ~weak ~rank tys =
   let weak = nodes (vars weak ~f:(fun rank' -> rank' < rank)) in
   (* The modes of functions' sides and types' mode arguments: [curry] relates
      only how local a tail call's partial application may be. *)
+  let visited = Int.Hash_set.create () in
   let rec sides (ty : Type.ty) =
     match Type.canonical_ty ty with
     | TArrow (arg, res, modes) ->
@@ -1542,10 +1543,22 @@ let modes_constrained_by_weak ~weak ~rank tys =
     | TCon (_, args) ->
       List.concat_map args ~f:(function
         | ATy ty -> sides ty
+        | ARow row -> row_sides row
         | AMode (Var var) -> [ var ]
-        | AMode (Fixed _) | ARow _ -> [])
+        | AMode (Fixed _) -> [])
     | TTuple tys -> List.concat_map tys ~f:sides
-    | TVar _ | TCode _ | TRecord _ | TVariant _ -> []
+    | TCode { inner; context } -> sides inner @ row_sides context
+    | TRecord { id; row } | TVariant { id; row } ->
+      if Hash_set.mem visited id
+      then []
+      else (
+        Hash_set.add visited id;
+        row_sides row)
+    | TVar _ -> []
+  and row_sides (row : Type.row) =
+    match Type.canonical_row row with
+    | RExtend (_, _, _, ty, rest) -> sides ty @ row_sides rest
+    | REmpty | RVar _ -> []
   in
   let general =
     nodes

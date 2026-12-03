@@ -3751,28 +3751,38 @@ let declare
     , _ ) -> ()
 ;;
 
-let rec ty_vars (ty : Type.ty) =
-  match Type.canonical_ty ty with
-  | TVar var -> [ var ]
-  | TCon (_, args) ->
-    List.concat_map args ~f:(function
-      | ATy ty -> ty_vars ty
-      | ARow _ | AMode _ -> [])
-  | TArrow (arg, res, _) -> ty_vars arg @ ty_vars res
-  | TTuple tys -> List.concat_map tys ~f:ty_vars
-  | TCode { inner; _ } -> ty_vars inner
-  | TRecord _ | TVariant _ -> []
+(* The type variables of [ty], each once, in order of appearance. *)
+let ty_vars (ty : Type.ty) =
+  let seen = Int.Hash_set.create () in
+  let vars = Queue.create () in
+  let (_ : (unit, Nothing.t) Result.t) =
+    Type.iter_ty
+      { ty =
+          (fun ~guarded:_ (var : (Type.ty, Nothing.t) Type.Var.t) ->
+            if not (Hash_set.mem seen var.id)
+            then (
+              Hash_set.add seen var.id;
+              Queue.enqueue vars var);
+            Ok ())
+      ; row = (fun ~guarded:_ _ -> Ok ())
+      ; presence = (fun ~guarded:_ _ -> Ok ())
+      ; mode = (fun _ -> Ok ())
+      }
+      ty
+  in
+  Queue.to_list vars
 ;;
 
 (* Whether [tys], variables before unification, are still distinct variables. *)
 let still_general tys =
-  let tys = List.map tys ~f:Type.canonical_ty in
-  List.for_all tys ~f:(function
-    | TVar { state = Unbound _; _ } -> true
-    | _ -> false)
-  && not
-       (List.contains_dup tys ~compare:(fun a b ->
-          if Type.same_ty a b then 0 else 1))
+  let ids =
+    List.map tys ~f:(fun ty ->
+      match Type.canonical_ty ty with
+      | TVar { state = Unbound _; id; _ } -> Some id
+      | _ -> None)
+  in
+  List.for_all ids ~f:Option.is_some
+  && not (List.contains_dup (List.filter_opt ids) ~compare:Type.Id.compare)
 ;;
 
 (* A toplevel's least stage, and the least provenance and access of what its
