@@ -53,6 +53,20 @@ val fresh : Mode.Id_source.t -> rank:int -> t
 (** Unifies the modes of two arrows. *)
 val equate : t -> t -> (unit, Mode.Error.t) Result.t
 
+(** Unifies the modes of two code types. *)
+val equate_code : Side.t -> Side.t -> (unit, Mode.Error.t) Result.t
+
+(** As [iter_result], [exists], [map] and [same], of one side. *)
+
+val iter_side
+  :  Side.t
+  -> f:(Mode.Var.t -> (unit, 'e) Result.t) @ local
+  -> (unit, 'e) Result.t
+
+val exists_side : Side.t -> f:(Mode.Var.t -> bool) @ local -> bool
+val map_side : Side.t -> f:(Mode.Var.t -> Mode.Var.t) -> Side.t
+val same_side : Side.t -> Side.t -> bool
+
 (** Applies [f] to each variable, stopping at the first error. *)
 val iter_result
   :  t

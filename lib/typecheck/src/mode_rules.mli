@@ -59,9 +59,9 @@ module Expected : sig
       but not what [stack_] applies to. *)
   val whole : t -> t
 
-  (** Of code in a quote: whether it is in tail position is decided where it is
-      spliced. *)
-  val quoted : Ctx.t -> t
+  (** Of code in a quote, and its mode, the mode of the code type: whether it is
+      in tail position is decided where it is spliced. *)
+  val quoted : Ctx.t -> t * Mode.Var.t
 
   (** [e [@nontail]]. *)
   val nontail : t -> t
@@ -489,6 +489,16 @@ module Splice : sig
       value. *)
   val captured : Expected.t -> Expected.t
 
+  (** The splice's value is at least [code], the mode of the spliced code's
+      value, of type [ty]. *)
+  val value
+    :  Ctx.t
+    -> Expected.t
+    -> code:Mode.Var.t
+    -> ty:Type.ty
+    -> loc:Loc.t
+    -> unit
+
   (** An explicit substitution, bound around the spliced code: its mode. *)
   val substitution
     :  Ctx.t
@@ -500,10 +510,6 @@ end
 
 (** Whether [mode] is at most [const], reporting it if not. *)
 val const : Ctx.t -> Mode.Var.t -> loc:Loc.t -> why:string -> bool
-
-(** Code run by [Stag.Code.run], of type [ty], gives a value at most the mode of
-    [Stag.Code.run]'s result. *)
-val run_result : Ctx.t -> Expected.t -> ty:Type.ty -> loc:Loc.t -> unit
 
 module Toplevel : sig
   type t = private

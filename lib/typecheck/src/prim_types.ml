@@ -234,4 +234,5 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
       intrinsic
       ~var:(fun () -> Scope.fresh_ty t scope)
       ~row:(fun () -> Scope.fresh_row t scope)
+      ~mode:(fun () -> Mode_rules.arrow_mode (Scope.modes scope))
 ;;

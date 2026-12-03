@@ -86,7 +86,7 @@ module Expected : sig
 
   val of_mode : Mode.Var.t -> t
   val fresh : Ctx.t -> t
-  val quoted : Ctx.t -> t
+  val quoted : Ctx.t -> t * Mode.Var.t
   val is_tail : t -> bool
 
   (** The same value. *)
@@ -128,7 +128,10 @@ end = struct
   ;;
 
   let fresh ctx = of_mode (Ctx.fresh ctx)
-  let quoted ctx = { (fresh ctx) with region = Quoted }
+  let quoted ctx =
+    let t = { (fresh ctx) with region = Quoted } in
+    t, t.mode
+  ;;
 
   let is_tail t =
     match t.region with
@@ -1610,6 +1613,10 @@ module Splice = struct
   let code ~code f = f (Expected.of_mode code)
   let captured = Expected.captured
 
+  let value ctx expected ~code ~ty ~loc =
+    joins ~ty ctx expected code ~loc ~why:"it is the value of the spliced code"
+  ;;
+
   let substitution ctx expected ~loc f =
     let (sub : Typed.Expr.t), mode =
       evaluate ctx expected ~loc ~why:"it is substituted into spliced code" f
@@ -1620,15 +1627,6 @@ end
 
 let const ctx mode ~loc ~why =
   ctx.Ctx.holds ~loc (Mode.Var.at_most mode Stage Const (reason ~loc why))
-;;
-
-let run_result ctx (expected : Expected.t) ~ty ~loc =
-  Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
-    Mode.Var.at_most_const
-      ~crossing
-      expected.mode
-      Arrow_modes.default_const
-      (reason ~loc "Stag.Code.run returns it, at its type's default mode"))
 ;;
 
 module Toplevel = struct

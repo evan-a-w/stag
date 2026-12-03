@@ -2520,7 +2520,7 @@ type node = { tag : int; next : option[ptr[node]] }
         Value.release v;
         out)
     in
-    let code_ty = Type.TCode { inner = Type.int; context = Type.REmpty } in
+    let code_ty = Type.code ~inner:Type.int ~context:Type.REmpty in
     let dummy_expr : Typed.Expr.t =
       { desc = Lit (Int 123)
       ; ty = Type.int

@@ -1188,9 +1188,21 @@ let rec elaborate'
       let tys, syntax = List.unzip tys in
       Type.TTuple tys, Type_expr.Tuple syntax
     | Code { inner; context } ->
-      let%bind.Result inner, inner_syntax = elaborate inner in
+      let default = Arrow_modes.default_const in
+      let%bind.Result inner, mode, inner_syntax =
+        match inner.txt with
+        | Moded (ty, written) ->
+          let%bind.Result elaborated, syntax = elaborate ty in
+          let%map.Result mode = Vars.mode_side vars written ~default in
+          ( elaborated
+          , mode
+          , { inner with txt = Type_expr.Moded (syntax, written) } )
+        | _ ->
+          let%map.Result elaborated, syntax = elaborate inner in
+          elaborated, Vars.unwritten vars ~default ~loc:inner.loc, syntax
+      in
       let%map.Result context, context_syntax = elaborate_row context in
-      ( Type.TCode { inner; context }
+      ( Type.TCode { inner; context; mode }
       , Type_expr.Code { inner = inner_syntax; context = context_syntax } )
     | Record row ->
       let%bind.Result row, syntax = elaborate_row row ~allow_mut:false in

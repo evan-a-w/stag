@@ -325,8 +325,8 @@ let replace_error_with_unit ~fresh_id ty =
             | Type.ATy t -> Type.ATy (go_ty t)
             | ARow r -> ARow (go_row r)
             | AMode _ as a -> a) )
-    | TCode { inner; context } ->
-      TCode { inner = go_ty inner; context = go_row context }
+    | TCode { inner; context; mode } ->
+      TCode { inner = go_ty inner; context = go_row context; mode }
     | TRecord { id; row } ->
       (match Hashtbl.find seen id with
        | Some existing -> existing

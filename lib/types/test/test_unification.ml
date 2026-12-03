@@ -5,7 +5,7 @@ let int = TCon ("int", [])
 let bool = TCon ("bool", [])
 let string = TCon ("string", [])
 let con ?(args = []) name = TCon (name, args)
-let code ?(inner = int) context = TCode { inner; context }
+let code ?(inner = int) context = Type.code ~inner ~context
 let tvar fresh ~rank = TVar (Fresh.var fresh ~rank)
 let rvar fresh ~rank = RVar (Fresh.var fresh ~rank)
 let pvar fresh ~rank = PVar (Fresh.var fresh ~rank)

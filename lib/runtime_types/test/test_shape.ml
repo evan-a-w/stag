@@ -83,7 +83,7 @@ let%expect_test "compound" =
   let t = Runtime_types.create Resolver.empty in
   shape t (Type.TTuple [ int; bool ]);
   shape t (Type.arrow int bool);
-  shape t (Type.TCode { inner = int; context = Type.REmpty });
+  shape t (Type.code ~inner:int ~context:Type.REmpty);
   layout t (Type.TTuple [ int; bool ]);
   [%expect
     {|

@@ -226,7 +226,7 @@ let public_name = function
 
 let prelude ?(args = []) name = Type.TCon (Prelude_path.canonical name, args)
 
-let ty t ~var ~row =
+let ty t ~var ~row ~mode =
   let name ref_ = Type.arrow (prelude ref_) Type.string in
   match t with
   | Type_expr ->
@@ -245,11 +245,23 @@ let ty t ~var ~row =
   | Value_ref_name -> name "Stag.Value_ref.t"
   | Erase ->
     Type.arrow
-      (TCode { inner = var (); context = row () })
+      (TCode { inner = var (); context = row (); mode = Var (mode ()) })
       (prelude "Stag.Expr.t")
   | Run ->
     let inner = var () in
-    Type.arrow (TCode { inner; context = REmpty }) inner
+    let mode : Arrow_modes.Side.t =
+      Var_at
+        { var = mode ()
+        ; locality = Global
+        ; why =
+            Mode.Reason.create
+              "Stag.Code.run gives it from code run in a region of its own"
+        }
+    in
+    TArrow
+      ( TCode { inner; context = REmpty; mode }
+      , inner
+      , { Arrow_modes.default with res = mode } )
   | Raise -> Type.arrow Type.exn (var ())
   | Exit -> Type.arrow Type.int (var ())
   | Ptr_make ->

@@ -6,3 +6,4 @@ module Type = Stag_types.Type
 module Arrow_modes = Stag_types.Arrow_modes
 module Syntax = Stag_syntax.Syntax
 module Prelude_path = Stag_types.Prelude_path
+module Mode = Stag_mode

@@ -2031,9 +2031,10 @@ and quote_type
   in
   let expected =
     match Option.map expected ~f:Type.canonical_ty with
-    | Some (TCode { inner; context = _ }) -> Some inner
+    | Some (TCode { inner; context = _; mode = _ }) -> Some inner
     | Some _ | None -> None
   in
+  let quoted, quoted_mode = Mode_rules.Expected.quoted modes in
   let inner =
     expr_type
       t
@@ -2042,7 +2043,7 @@ and quote_type
       ; quote = Some quote
       ; locks = { id = Fresh.id t; kind = Quote quote.mode } :: scope.locks
       }
-      ~at:(Mode_rules.Expected.quoted modes)
+      ~at:quoted
       ~expr
       ?expected
       ~hint:(Expectation.quoted hint)
@@ -2050,7 +2051,7 @@ and quote_type
   node
     ~made:{ Typed.Expr.Made.none with made }
     (Quote inner)
-    (TCode { inner = inner.ty; context = quote.context })
+    (TCode { inner = inner.ty; context = quote.context; mode = Var quoted_mode })
 
 and splice_type
   ?expected
@@ -2074,12 +2075,6 @@ and splice_type
   let (outside : Scope.t), check_code =
     match scope.quote with
     | Some quote ->
-      Mode_rules.runs
-        modes
-        at
-        Nonportable
-        ~loc
-        ~why:"the mode of spliced code is not known";
       ( { quote.outside with
           rank = scope.rank
         ; locks = { id = Fresh.id t; kind = Splice } :: scope.locks
@@ -2092,10 +2087,17 @@ and splice_type
   let reported = scope.program.reported in
   let inner = Scope.fresh_ty t scope in
   let context = Scope.fresh_row t scope in
+  let code_mode = Mode_rules.arrow_mode (Scope.modes outside) in
+  let code_ty : Type.ty = TCode { inner; context; mode = Var code_mode } in
   let code_expected =
     Option.map expected ~f:(fun inner ->
-      Type.TCode { inner; context = Scope.fresh_row t outside })
+      Type.TCode
+        { inner
+        ; context = Scope.fresh_row t outside
+        ; mode = Var (Mode_rules.arrow_mode (Scope.modes outside))
+        })
   in
+  let spliced () = Mode_rules.Splice.value modes at ~code:code_mode ~ty:inner ~loc in
   let substitutions () =
     match subs with
     | Implicit ->
@@ -2142,10 +2144,11 @@ and splice_type
           outside
           ~at
           ~expr:code
-          ~ty:(TCode { inner; context })
+          ~ty:code_ty
           ?expected:code_expected
           ~hint)
     in
+    spliced ();
     (match substitutions () with
      | Error error -> fail error ~children:[ code ]
      | Ok (subs, (_ : Binding.t String.Map.t)) ->
@@ -2177,7 +2180,7 @@ and splice_type
           | Ok expansion ->
             node (Toplevel_splice { code; expansion }) expansion.ty))
     else (
-      match Unify.unify_ty t ~ty1:(TCode { inner; context }) ~ty2:code.ty with
+      match Unify.unify_ty t ~ty1:code_ty ~ty2:code.ty with
       | Error _ ->
         fail
           (Typecheck_error.create
@@ -2188,6 +2191,7 @@ and splice_type
                    (Type.canonical_ty code.ty))))
           ~children:[ code ]
       | Ok () ->
+        spliced ();
         let listed = listed_entries context in
         (match substitutions () with
          | Error error -> fail error ~children:[ code ]
@@ -3288,7 +3292,6 @@ let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
                      ~loc:Loc.none )))
               ~f:(fun () -> check_expr t scope ~at ~expr:(Syntax expr) ~ty))
       in
-      Mode_rules.run_result (Scope.modes scope) at ~ty ~loc:checked.loc;
       checked)
   in
   while Stack.length program.unfinished > unfinished do

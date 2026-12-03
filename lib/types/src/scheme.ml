@@ -1522,7 +1522,10 @@ let general_modes ~rank tys =
         | AMode (Var var) -> [ var ]
         | AMode (Fixed _) -> [])
     | TTuple tys -> List.concat_map tys ~f:sides
-    | TCode { inner; context } -> sides inner @ row_sides context
+    | TCode { inner; context; mode } ->
+      Option.to_list (Arrow_modes.Side.var mode)
+      @ sides inner
+      @ row_sides context
     | TRecord { id; row } | TVariant { id; row } ->
       if Hash_set.mem visited id
       then []

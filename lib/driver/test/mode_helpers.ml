@@ -171,8 +171,9 @@ module Positions = struct
         ty_ ty2 ~seen;
         add modes.res ~ty:ty2 ~result:true ~mode_arg:false
       | TTuple tys -> List.iter tys ~f:(ty_ ~seen)
-      | TCode { inner; context } ->
+      | TCode { inner; context; mode } ->
         ty_ inner ~seen;
+        add mode ~ty:inner ~result:true ~mode_arg:false;
         row_ context ~seen
       | TRecord { id; row } | TVariant { id; row } ->
         if Set.mem seen id

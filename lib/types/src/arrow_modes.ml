@@ -118,13 +118,17 @@ let iter_result t ~(local_ f) =
      | Ok () -> iter_side t.curry ~f [@nontail])
 ;;
 
+let code_reason = Mode.Reason.create "the code types are unified"
+let equate_code side1 side2 = equate_side side1 side2 ~reason:code_reason
+
+let exists_side (side : Side.t) ~(local_ f) =
+  match Side.var side with
+  | Some var -> f var [@nontail]
+  | None -> false
+;;
+
 let exists t ~(local_ f) =
-  let side (side : Side.t) =
-    match Side.var side with
-    | Some var -> f var
-    | None -> false
-  in
-  side t.arg || side t.res || (side t.curry [@nontail])
+  exists_side t.arg ~f || exists_side t.res ~f || exists_side t.curry ~f
 ;;
 
 let map_side (side : Side.t) ~f : Side.t =

@@ -55,6 +55,7 @@ and ty =
   | TCode of
       { inner : ty
       ; context : row
+      ; mode : Arrow_modes.Side.t
       }
   | TRecord of
       { id : Id.t
@@ -237,6 +238,9 @@ val error : ty
 
 (** With the modes of an arrow in a declaration. *)
 val arrow : ty -> ty -> ty
+
+(** With the mode of a code type in a declaration. *)
+val code : inner:ty -> context:row -> ty
 
 val error_name : string
 val is_error : ty -> bool

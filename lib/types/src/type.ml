@@ -46,6 +46,7 @@ and ty =
   | TCode of
       { inner : ty
       ; context : row
+      ; mode : Arrow_modes.Side.t
       }
   | TRecord of
       { id : Id.t
@@ -236,6 +237,10 @@ let exn = TCon (exn_name, [])
 let error_name = "<error>"
 let error = TCon (error_name, [])
 let arrow arg res = TArrow (arg, res, Arrow_modes.default)
+
+let code ~inner ~context =
+  TCode { inner; context; mode = Fixed Arrow_modes.default_const }
+;;
 
 (* Path compression, for a [Link] not already to the canonical value. Its new
    [Link] is the only allocation of the [canonical_*] functions, and rare once
@@ -478,7 +483,9 @@ let rec same_ty' ((tys, _) as pairs) ty1 ty2 =
     Arrow_modes.same m1 m2 && same_ty' pairs a1 a2 && same_ty' pairs b1 b2
   | TTuple tys1, TTuple tys2 -> List.equal (same_ty' pairs) tys1 tys2
   | TCode c1, TCode c2 ->
-    same_ty' pairs c1.inner c2.inner && same_row' pairs c1.context c2.context
+    Arrow_modes.same_side c1.mode c2.mode
+    && same_ty' pairs c1.inner c2.inner
+    && same_row' pairs c1.context c2.context
   | TRecord { id = id1; _ }, TRecord { id = id2; _ }
   | TVariant { id = id1; _ }, TVariant { id = id2; _ } -> id1 = id2
   | ( (TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _)
@@ -626,8 +633,13 @@ let iterate
           | Ok () -> iter_ty ~guarded ty2
           | Error _ as error -> error))
     | TTuple tys -> iter_tys ~guarded tys
-    | TCode { inner; context } ->
-      (match iter_ty ~guarded inner with
+    | TCode { inner; context; mode } ->
+      (match
+         Arrow_modes.iter_side mode ~f:(fun var -> f.mode var)
+       with
+       | Error _ as error -> error
+       | Ok () ->
+      match iter_ty ~guarded inner with
        | Ok () -> iter_row ~guarded context
        | Error _ as error -> error)
     | TRecord { id; row } | TVariant { id; row } ->
@@ -710,7 +722,7 @@ let contains_error ty =
       String.equal name error_name || List.exists args ~f:has_arg
     | TArrow (ty1, ty2, _) -> has_ty ty1 || has_ty ty2
     | TTuple tys -> List.exists tys ~f:has_ty
-    | TCode { inner; context } -> has_ty inner || has_row context
+    | TCode { inner; context; mode = _ } -> has_ty inner || has_row context
     | TRecord { id; row } | TVariant { id; row } ->
       Visited.enter_node visited id && has_row row
   and has_arg = function
@@ -849,7 +861,12 @@ module Changes = struct
       both (changes, Int.max_value) (both (ty t ty1) (ty t ty2))
     | TTuple tys ->
       List.fold tys ~init:none ~f:(fun acc ty' -> both acc (ty t ty'))
-    | TCode { inner; context } -> both (ty t inner) (row t context)
+    | TCode { inner; context; mode } ->
+      let changes =
+        Arrow_modes.exists_side mode ~f:(fun var ->
+          not (phys_equal (t.mode var) var))
+      in
+      both (changes, Int.max_value) (both (ty t inner) (row t context))
     | TRecord { id; row = row' } | TVariant { id; row = row' } ->
       vertex t t.nodes id ~target:(fun () -> row t row')
 
@@ -958,12 +975,15 @@ let mapper (f : Mapper.t) =
     | TTuple tys ->
       let tys' = List.map tys ~f:map_ty in
       if List.for_all2_exn tys tys' ~f:phys_equal then ty else TTuple tys'
-    | TCode { inner; context } ->
+    | TCode { inner; context; mode } ->
       let inner' = map_ty inner in
       let context' = map_row context in
-      if phys_equal inner inner' && phys_equal context context'
+      let mode' = Arrow_modes.map_side mode ~f:f.mode in
+      if phys_equal inner inner'
+         && phys_equal context context'
+         && phys_equal mode mode'
       then ty
-      else TCode { inner = inner'; context = context' }
+      else TCode { inner = inner'; context = context'; mode = mode' }
     | TRecord { id; row } | TVariant { id; row } ->
       Copy.memo nodes id ~new_id:f.id ~f:(fun () ->
         if not (fst (Changes.ty changes ty))
@@ -1035,16 +1055,17 @@ let has_unbound_var ty =
 ;;
 
 (* Only the modes of an arrow that aren't the default of a declaration's. *)
-let sexp_of_modes ({ arg; res; curry = _ } : Arrow_modes.t) =
-  let side name : Arrow_modes.Side.t -> _ = function
+let sexp_of_side name : Arrow_modes.Side.t -> _ = function
     | Fixed const when Mode.Const.equal const Arrow_modes.default_const -> []
     | Fixed const -> [ [%sexp (name : string), (const : Mode.Const.t)] ]
     | Var _ -> []
     | Var_at { locality = Global; _ } -> []
     | Var_at { locality; _ } ->
       [ [%sexp (name : string), (locality : Mode.Locality.t)] ]
-  in
-  side "arg" arg @ side "res" res
+;;
+
+let sexp_of_modes ({ arg; res; curry = _ } : Arrow_modes.t) =
+  sexp_of_side "arg" arg @ sexp_of_side "res" res
 ;;
 
 module Sexper = struct
@@ -1139,12 +1160,13 @@ module Sexper = struct
       Sexp.List
         ([ Sexp.Atom "TArrow"; ty t ty1; ty t ty2 ] @ sexp_of_modes modes)
     | TTuple tys -> List [ Atom "TTuple"; List (List.map tys ~f:(ty t)) ]
-    | TCode { inner; context } ->
+    | TCode { inner; context; mode } ->
       List
-        [ Atom "TCode"
-        ; List [ Atom "inner"; ty t inner ]
-        ; List [ Atom "context"; row t context ]
-        ]
+        (Sexp.[ Atom "TCode"
+         ; List [ Atom "inner"; ty t inner ]
+         ; List [ Atom "context"; row t context ]
+         ]
+         @ sexp_of_side "mode" mode)
     | TRecord { id; row = r } -> node t id ~name:"TRecord" r
     | TVariant { id; row = r } -> node t id ~name:"TVariant" r
     | TVar { state = Link target; abbreviation = Some _; _ } -> ty t target
@@ -1922,11 +1944,13 @@ module Printer = struct
       parens_if
         (prec > 1)
         (List.map tys ~f:(ty_to_string t ~prec:2) |> String.concat ~sep:" * ")
-    | TCode { inner; context } ->
+    | TCode { inner; context; mode } ->
+      let mode = mode_side t mode ~ty:inner ~position:`Res in
       let inner = ty_to_string t ~prec:0 inner in
       sprintf
-        "<%s>%s"
+        "<%s%s>%s"
         inner
+        mode
         (row_to_string t context ~label:Fn.id ~context:true)
     | TRecord { row; _ } -> record_to_string t row
     | TVariant { row; _ } -> variant_to_string t row
@@ -2223,8 +2247,8 @@ module Snapshot = struct
     | TCon (name, args) -> TCon (name, List.map args ~f:(arg t))
     | TArrow (a, b, modes) -> TArrow (ty t a, ty t b, modes)
     | TTuple tys -> TTuple (List.map tys ~f:(ty t))
-    | TCode { inner; context } ->
-      TCode { inner = ty t inner; context = row t context }
+    | TCode { inner; context; mode } ->
+      TCode { inner = ty t inner; context = row t context; mode }
     | TRecord { id; row = r } -> TRecord { id; row = row t r }
     | TVariant { id; row = r } -> TVariant { id; row = row t r }
     | TVar v -> TVar (var t.tys v ~copy:(ty t))

@@ -201,8 +201,8 @@ let%expect_test "occurs check fails for unguarded cycles" =
   check (fun a -> Type.arrow a int);
   check (fun a -> TTuple [ a; int ]);
   check (fun a -> TCon ("list", [ ATy a ]));
-  check (fun a -> TCode { inner = int; context = row [ "x", a ] });
-  check (fun a -> TCode { inner = a; context = REmpty });
+  check (fun a -> Type.code ~inner:int ~context:(row [ "x", a ]));
+  check (fun a -> Type.code ~inner:a ~context:REmpty);
   check (fun a -> Type.arrow (record fresh [ "x", a ]) a);
   (* Records, variants and functions don't guard without a pointer. *)
   check (fun a -> variant fresh [ "A", Type.arrow a int ]);
@@ -215,7 +215,7 @@ let%expect_test "occurs check fails for unguarded cycles" =
          : (unit, Unification_error.t) Result.t)]
   in
   check_row (fun r -> row [ "x", int ] ~tail:r);
-  check_row (fun r -> row [ "x", TCode { inner = int; context = r } ]);
+  check_row (fun r -> row [ "x", Type.code ~inner:int ~context:r ]);
   check_row (fun r -> row [ "x", TCon ("t", [ ARow r ]) ]);
   (* Through a variable already bound to an unguarded cycle's part. *)
   let a = tvar fresh in
@@ -252,7 +252,7 @@ let%expect_test "guarded cycles" =
   check (fun a -> record fresh [ "x", TCon ("list", [ ATy (ptr a) ]) ]);
   check (fun a -> variant fresh [ "A", Type.arrow (ptr a) int ]);
   check (fun a ->
-    TCode { inner = int; context = row [ "x", record fresh [ "y", ptr a ] ] });
+    Type.code ~inner:int ~context:(row [ "x", record fresh [ "y", ptr a ] ]));
   check (fun a -> Type.arrow (variant fresh [ "A", ptr a ]) int);
   check (fun a -> Type.arrow (ptr a) int);
   (* Through another variable. *)
@@ -1121,7 +1121,7 @@ let%expect_test "occurs check through a link visited guarded, then unguarded" =
       [%sexp
         (Unify.unify_row fresh ~row1:r ~row2:(row [ "y", v ])
          : (unit, Unification_error.t) Result.t)];
-    unify fresh v (f (Type.TCode { inner = int; context = r }))
+    unify fresh v (f (Type.code ~inner:int ~context:r))
   in
   check_row (fun code -> TTuple [ ptr code; code ]);
   check_row (fun code -> TTuple [ code; ptr code ]);

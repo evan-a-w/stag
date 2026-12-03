@@ -551,10 +551,13 @@ and unify_structure state ~ty1 ~ty2 =
   | TTuple tys1, TTuple tys2 ->
     let%bind.Result () = same_length tys1 tys2 in
     iter2_all tys1 tys2 ~f:(fun ty1 ty2 -> unify_ty' state ~ty1 ~ty2)
-  | ( TCode { inner = inner1; context = row1 }
-    , TCode { inner = inner2; context = row2 } ) ->
+  | ( TCode { inner = inner1; context = row1; mode = mode1 }
+    , TCode { inner = inner2; context = row2; mode = mode2 } ) ->
     let%bind.Result () = unify_ty' state ~ty1:inner1 ~ty2:inner2 in
-    unify_row' state ~row1 ~row2
+    let%bind.Result () = unify_row' state ~row1 ~row2 in
+    Arrow_modes.equate_code mode1 mode2
+    |> Result.map_error ~f:(fun error ->
+      Unification_error.Type_mismatch (ty1, ty2, Modes error))
   | TRecord { id = id1; row = row1 }, TRecord { id = id2; row = row2 }
   | TVariant { id = id1; row = row1 }, TVariant { id = id2; row = row2 } ->
     if State.assume state.State.nodes id1 id2
@@ -956,8 +959,13 @@ let fresh_modes_copy fresh ~rank top =
           (TTuple
              (List.map2_exn tys copied ~f:(fun ty copied ->
                 Option.value copied ~default:ty)))
-    | TCode { inner; context } ->
-      Option.map (copy inner) ~f:(fun inner -> Type.TCode { inner; context })
+    | TCode { inner; context; mode = _ } ->
+      Some
+        (TCode
+           { inner = Option.value (copy inner) ~default:inner
+           ; context
+           ; mode = Var (var ())
+           })
   (* Copied once, behind a link of its own, as what a link points to is: a cycle
      back to it while it is copied is to that link. *)
   and shared ~key target =
@@ -1130,9 +1138,12 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
     |> Result.map_error ~f:modes_error
   | TTuple tys1, TTuple tys2 when List.length tys1 = List.length tys2 ->
     iter2_all tys1 tys2 ~f:(fun lower upper -> co ~lower ~upper)
-  | ( TCode { inner = inner1; context = row1 }
-    , TCode { inner = inner2; context = row2 } ) ->
+  | ( TCode { inner = inner1; context = row1; mode = mode1 }
+    , TCode { inner = inner2; context = row2; mode = mode2 } ) ->
     let%bind.Result () = co ~lower:inner1 ~upper:inner2 in
+    let%bind.Result () =
+      Arrow_modes.sub_side mode1 mode2 |> Result.map_error ~f:modes_error
+    in
     (match side with
      | Lower -> unify_row' state ~row1 ~row2
      | Upper -> unify_row' state ~row1:row2 ~row2:row1)
