@@ -435,15 +435,41 @@ together, shipping as two PRs (functors first):
      emitted once. Re-sealing a view (`module M3 : S' = M1`) matches `S'`'s
      functor item against the view's signature (as a hidden `F#sigN`), not
      the functor it is a view of.
-   - An instance is checked as its body written out for it, with each
-     parameter the argument sealed by the parameter's signature, strengthened
-     (OCaml's semantics: `O = (A : S with type t = A.t ...)`): its code sees
-     the parameter's values with the signature's types (written in terms of
-     the argument's, `Module_scope.param_seal`, a seal added to a value path
-     crossing the parameter's alias, decided by the path as written, so it
-     also applies where the argument reaches its submodules through aliases)
-     and modes, and its types as the
-     argument's. Uses of an instance's value see the instance's own entry, the
+   - An instance is checked as its body written out for it, each parameter
+     bound exactly as `module O : S' = A` would bind it there: a sealed view
+     of the argument, `S'` the parameter's signature strengthened by the
+     argument (OCaml's `S with type t = A.t ...`, earlier parameters
+     substituted; `Module_scope.elaborate_seal` and `strengthen`). Every
+     lookup through the parameter (values, modes and modalities, `val mut`,
+     submodules, module aliases and functors inside the signature and their
+     applications, exceptions) is the ordinary view and seal machinery's, as
+     for any other sealed alias, so seals the body or the functor's result put
+     around the parameter (`module VX : S2 = X`, `sig module M : S2 end` with
+     `module M = X`) compose as nested views. A parameter is
+     `is_strengthened`, as are the modules of its view: its types,
+     constructors and fields are its target's (`through_strengthened`
+     resolves a member found through one to its target's), so its types are
+     the argument's without seal equations, while its values keep the
+     signature's types and modes. Applying a functor to a strengthened view
+     names the instance by its target (`instance_arg`): `Pair(O)` in
+     `F(A)` is `Pair(A)`. An instance's parameters are not shown in its
+     signature, nor matched as seals (the application matches them).
+   - The functor's generic body sees each parameter as a stub module made
+     from its signature (`Interface_stub.of_items ~typed:true`): values,
+     submodules' values and `val mut` cells are typed, with their
+     modalities. The results of functors inside a parameter's signature stay
+     untyped stubs: their elaborated types name the stub functor's own
+     parameters by resolved path, which an instance of the stub doesn't
+     rebase onto its own parameters (instances check them through the view
+     anyway).
+   - Instances are cached per functor and canonical arguments, but every
+     application checks its argument against the parameter's signature as
+     seen from its own site (`instantiate` and `view_instance` enqueue the
+     application check even for a cached instance): an instance made where
+     the functor was seen with a weaker parameter signature (inside its
+     sealed module) doesn't let a later application outside skip the
+     stricter one.
+   - Uses of an instance's value see the instance's own entry, the
      single source of truth: its types, modes, weak type and mode variables
      and the constraints guarded by them are the instance's, so a use of one
      instance constrains only it (storing a local pointer in an instance's
