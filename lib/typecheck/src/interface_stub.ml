@@ -86,8 +86,8 @@ let rec items
       in
       let params, result = unfold mty [] in
       Option.map
-        (* Untyped: its signature's resolved paths name the functor's parameters,
-           not an instance's. *)
+        (* Untyped: its signature's resolved paths name the functor's
+           parameters, not an instance's. *)
         (of_module_type ~module_types:!module_types result)
         ~f:(fun body ->
           [ mark
