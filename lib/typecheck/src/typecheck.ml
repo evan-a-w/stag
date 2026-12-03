@@ -2013,23 +2013,16 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   let assignable : Typed.Var_ref.t -> _ = function
     | (Bound binder | Persistent binder) as var_ref ->
       let (Local ident | Toplevel ident) = binder in
-      let seals =
-        match var, binder with
-        | Path (((Path _ | Root _) as path), _), Toplevel _ ->
-          (match Module_scope.find_value scope.module_ path ~loc with
-           | Ok (Toplevel { seals; _ }) -> seals
-           | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> [])
-        | _ -> Module_scope.crossed_seals scope.module_ ident.name
+      let path =
+        match var with
+        | Path (path, _) -> Some path
+        | Ref _ -> None
       in
-      let sealed = List.filter_map seals ~f:Module_scope.sig_val in
-      (match
-         List.exists sealed ~f:(fun (sig_val : Sig_val.t) -> not sig_val.mut_)
-       with
-       | true -> error ~loc (Signature_immutable name)
-       | false ->
-         if Program_env.is_mutable scope.program ident
-         then Ok var_ref
-         else error ~loc (Assign_to_immutable name))
+      if sealed_immutable scope binder ?path ~loc
+      then error ~loc (Signature_immutable name)
+      else if Program_env.is_mutable scope.program ident
+      then Ok var_ref
+      else error ~loc (Assign_to_immutable name)
     | Free free_name as var_ref ->
       (match scope.quote with
        | None -> error ~loc (Assign_to_immutable name)
@@ -3199,6 +3192,32 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
 and binder_is_mutable (scope : Scope.t) (binder : Typed.Binder.t) =
   let (Local ident | Toplevel ident) = binder in
   Program_env.is_mutable scope.program ident
+  && not (sealed_immutable scope binder ~loc:Loc.none)
+
+(* Whether a seal [scope] sees the toplevel [binder] through, by [path] if
+   given, else by its canonical name, declares it [val], not [val mut]. *)
+and sealed_immutable ?path (scope : Scope.t) (binder : Typed.Binder.t) ~loc =
+  match binder with
+  | Local _ -> false
+  | Toplevel ident ->
+    let seals =
+      match path with
+      | Some ((Path _ | Root _) as path) ->
+        (match Module_scope.find_value scope.module_ path ~loc with
+         | Ok (Toplevel { seals; _ }) -> seals
+         | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> [])
+      | Some (Resolved _) | None ->
+        Module_scope.resolved_seen
+          scope.module_
+          ident.name
+          Value
+          ~loc
+          ~unbound:(fun path -> Not_in_scope path)
+        |> Result.ok
+        |> Option.value ~default:[]
+    in
+    List.exists (List.filter_map seals ~f:Module_scope.sig_val) ~f:(fun sig_val ->
+      not sig_val.mut_)
 
 (* The assignedness of an entry provided by [binder]: code may assign it only if
    it is mutable. *)
