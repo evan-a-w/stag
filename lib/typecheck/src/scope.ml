@@ -193,8 +193,7 @@ let mode_holds t ~loc = function
       match error with
       | Mode.Error.Mismatch { upper_because; _ } ->
         [%sexp (upper_because : Mode.Reason.t list)]
-      | Has_pointers { bound; _ } ->
-        [%sexp (bound.reason : Mode.Reason.t)]
+      | Has_pointers { bound; _ } -> [%sexp (bound.reason : Mode.Reason.t)]
       | Unequal _ | Exceeds _ -> [%sexp (error : Mode.Error.t)]
     in
     report t ~once (Typecheck_error.create ~loc (Mode_error error));

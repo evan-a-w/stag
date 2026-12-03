@@ -1801,8 +1801,8 @@ let value_parameters ?viewpoint t (root : Decl.t) =
        as itself. *)
     let seen =
       match viewpoint with
-      | Some viewpoint when Module_scope.abstract_in_seal viewpoint decl.name
-        -> `Sealed_abstract
+      | Some viewpoint when Module_scope.abstract_in_seal viewpoint decl.name ->
+        `Sealed_abstract
       | Some viewpoint ->
         (match Module_scope.sig_manifest viewpoint decl.name with
          | Some (_, sig_decl) -> `Viewed (viewpoint, sig_decl.name.loc)
@@ -1872,7 +1872,8 @@ let value_parameters ?viewpoint t (root : Decl.t) =
                   match find t t.types name with
                   | None -> Ok None
                   | Some target when target.failed -> Ok None
-                  | Some target -> visit target ~viewpoint:(Some inner_viewpoint))
+                  | Some target ->
+                    visit target ~viewpoint:(Some inner_viewpoint))
                 ~var:(fun id ->
                   Option.iter (Map.find params id) ~f:(fun index ->
                     stored := Set.add !stored index);
@@ -1951,8 +1952,8 @@ let variances t =
 let define t (decl : Decl.t) =
   let%bind.Result kind, reflected = prepare t decl in
   let%bind.Result (_ : Int.Set.t option) = value_parameters t decl in
-  (* As the seals around it describe it, as when the program is checked
-     against them. *)
+  (* As the seals around it describe it, as when the program is checked against
+     them. *)
   let%map.Result (_ : Int.Set.t option) =
     value_parameters t decl ~viewpoint:(Module_scope.root decl.module_)
   in
@@ -2968,8 +2969,7 @@ let create
     { value_parameters =
         (fun name ->
           Option.bind (find t t.types name) ~f:(fun decl ->
-            (* Unification doesn't know where it is: as from outside every
-               seal. *)
+            (* Unification doesn't know where it is: as from outside every seal. *)
             let viewpoint = Module_scope.root decl.module_ in
             match value_parameters t decl ~viewpoint with
             | Ok params -> params

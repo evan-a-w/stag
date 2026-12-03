@@ -4165,14 +4165,29 @@ let match_value
     Located.create ~loc (Syntax.Expr.Var (path, Syntax.Annot.none))
   in
   let suggestion =
-    match toplevel.state with
-    | Done { entry = { mode; held; _ }; _ } ->
-      let stage, provenance, access = value_mode ~mode ~held in
+    let modes =
+      (* Through a nested seal, the value's mode is as that seal gives it. *)
+      match
+        List.find_map seals ~f:(fun seal ->
+          match Module_scope.sig_val seal with
+          | Some ({ mode = { txt = Atoms _; _ }; _ } as seen) -> Some seen
+          | Some _ | None -> None)
+      with
+      | Some seen ->
+        Some (Sig_val.stage seen, Sig_val.provenance seen, Sig_val.access seen)
+      | None ->
+        (match toplevel.state with
+         | Done { entry = { mode; held; _ }; _ } ->
+           Some (value_mode ~mode ~held)
+         | In_progress _ | Unchecked -> None)
+    in
+    match modes with
+    | Some (stage, provenance, access) ->
       (match Signature.value_modality ~stage ~provenance ~access with
        | "" -> " (the value's mode needs no modality)"
        | modality ->
          sprintf " (the value's mode needs `%s`)" (String.strip modality))
-    | In_progress _ | Unchecked -> ""
+    | None -> ""
   in
   let why mode =
     sprintf "the signature gives %s mode %s%s" name mode suggestion
@@ -5090,10 +5105,10 @@ let check_seen_through_seal
       Program_env.report
         program
         ~once:
-          ([%sexp
-               (Module_scope.path sealed : string list)
-               , (Typecheck_error.create ~loc:Loc.none error.kind
-                  : Typecheck_error.t)])
+          [%sexp
+            (Module_scope.path sealed : string list)
+            , (Typecheck_error.create ~loc:Loc.none error.kind
+               : Typecheck_error.t)]
         (Module_scope.within module_ error))
   in
   ignore
@@ -5585,7 +5600,9 @@ let sorted_errors errors ~root =
       | _ -> false
     in
     (not blocked_again)
-    && Hash_set.strict_add seen { loc = error.loc; message = Typecheck_error.message error }
+    && Hash_set.strict_add
+         seen
+         { loc = error.loc; message = Typecheck_error.message error }
        |> Hash_set.Ok_or_duplicate.is_ok)
 ;;
 

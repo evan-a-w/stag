@@ -118,10 +118,10 @@ let report_use t (use : Quoted_use.t) error =
     t
     use.reporter
     ~once:
-      ([%sexp
-           (use.loc : Loc.t)
-           , (Typecheck_error.message (Reporter.wrap_error use.reporter error)
-              : string)])
+      [%sexp
+        (use.loc : Loc.t)
+        , (Typecheck_error.message (Reporter.wrap_error use.reporter error)
+           : string)]
     error;
   Component.fail use.reporter.component
 ;;
@@ -166,8 +166,7 @@ let shown reports =
       when not
              (Hash_set.strict_add
                 shown
-                ([%sexp
-                     "generated", (error.loc : Loc.t), (declaration : string)])
+                [%sexp "generated", (error.loc : Loc.t), (declaration : string)]
               |> Hash_set.Ok_or_duplicate.is_ok) ->
       (* An earlier error shows the declaration. *)
       { report with

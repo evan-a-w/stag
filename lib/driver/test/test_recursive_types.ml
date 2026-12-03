@@ -699,7 +699,8 @@ end
 type u = { m : M.a[u] }
 type v = { n : M.m[v] }
 |};
-  check {|
+  check
+    {|
 module M : sig type t['a] end = struct type t['a] = int end
 let f (x : 'a) = (x : M.t['a])
 |};
@@ -733,7 +734,8 @@ module M : sig type t['a] type w = { c : t[w] } end = struct
   type w = { c : t[w] }
 end
 |};
-  [%expect {|
+  [%expect
+    {|
     module M : sig
       type t['a]
       val n : int

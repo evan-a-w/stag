@@ -109,11 +109,10 @@ let resolved : Syntax.Program.t =
                 ; expr (Construct (resolved "A.C", []))
                 ; expr
                     (Field
-                       ( expr (Var (Path (Syntax.Path.name "v"), Syntax.Annot.none))
+                       ( expr
+                           (Var (Path (Syntax.Path.name "v"), Syntax.Annot.none))
                        , resolved "A.f" ))
-                ; expr
-                    (Type
-                       (at (Syntax.Type_expr.Con (resolved "A.t", []))))
+                ; expr (Type (at (Syntax.Type_expr.Con (resolved "A.t", []))))
                 ]) ))
   ]
 ;;
@@ -193,7 +192,8 @@ let%expect_test "every syntax constructor round trips in every runtime" =
     |> Fn.flip Set.diff (force syntax_constructors)
   in
   print_s [%message (unused : String.Set.t) (unknown : String.Set.t)];
-  [%expect {|
+  [%expect
+    {|
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((treewalk (Ok true)) (runtime_eval (Ok true)))

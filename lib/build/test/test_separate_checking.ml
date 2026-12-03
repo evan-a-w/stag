@@ -370,7 +370,8 @@ type a['x] = { f : t['x] }
   check {|type v = { c : Cell.Ops.m[v] }|};
   check {|let f (x : 'a) = (x : Cell.Ops.t['a])|};
   check {|let f (x : 'a) = (x : Cell.Ops.m['a])|};
-  [%expect {|
+  [%expect
+    {|
     (cell/ops.stag)
     File "bin/main.stag", line 1, characters 5-6:
     1 | type u = { c : Cell.Ops.t[u] }
@@ -414,12 +415,13 @@ type a['x] = { f : t['x] }
     end
     (the same as the whole program)
     |}];
-  (* Inside the seal, [t] is [int]: as its signature describes it, [w]
-     contains itself. *)
+  (* Inside the seal, [t] is [int]: as its signature describes it, [w] contains
+     itself. *)
   check ~impl:"type w = { c : t[w] }" "";
   check ~impl:"type w = { c : t[w] }" ~sig_:"  type w = { c : t[w] }\n" "";
   check ~impl:"type w = { c : t[w] }" ~sig_:"  type w\n" "";
-  [%expect {|
+  [%expect
+    {|
     (cell/ops.stag)
     module Cell : sig
       module Ops : sig
