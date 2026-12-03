@@ -901,7 +901,7 @@ let k (x : string @ 'm) (g : string @ local 'm -> int @ global 'm) = g x
   [%expect
     {|
     val f : (string @ local 'm1 -> int) @ 'm0 -> (string @ 'm1 -> int * string @ 'm3) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and gc <= 'm2
-    val h : 'a @ 'm0 -> string @ 'm1 with local <= 'm0 and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and 'm1 <= global
+    val h : 'a @ 'm0 -> string @ 'm1 with local <= 'm0 and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and access('m0) <= access('m1) and 'm1 <= 'm0 and 'm1 <= global
     val k : string @ 'm0 -> ((string @ local 'm0 -> int @ global 'm0) @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     |}];
   List.iter

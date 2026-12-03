@@ -323,15 +323,19 @@ let annotate
       let reason =
         reason ~loc (why (Syntax.Mode_expr.to_string { txt; loc }))
       in
-      List.iter [ Mode.Axis.Any.T Stage; T Provenance ] ~f:(fun (T axis) ->
-        Ctx.add
-          ctx
-          ~loc
-          (Mode.Var.submode_on mode annotated axis reason
-           |> Result.bind ~f:(fun () ->
-             if exact
-             then Mode.Var.submode_on annotated mode axis reason
-             else Ok ())))
+      (* Every axis but the locality it is at, as [Arrow_modes.Side.on_axis]. *)
+      List.iter Mode.Axis.Any.all ~f:(fun (T axis) ->
+        match axis with
+        | Locality -> ()
+        | Stage | Provenance | Access ->
+          Ctx.add
+            ctx
+            ~loc
+            (Mode.Var.submode_on mode annotated axis reason
+             |> Result.bind ~f:(fun () ->
+               if exact
+               then Mode.Var.submode_on annotated mode axis reason
+               else Ok ())))
     | Atoms atoms ->
       (match Mode_atoms.invalid atoms with
        | Some why -> ctx.report (Typecheck_error.create ~loc (Invalid_mode why))

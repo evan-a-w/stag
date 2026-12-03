@@ -214,3 +214,25 @@ let%expect_test "no modality makes a part writable" =
     in a signature: The type w does not match its declaration in the signature
     |}]
 ;;
+
+let%expect_test "an annotation [@ local 'm] names 'm's access" =
+  each
+    [ ( "let annotation"
+      , "let f (x : ptr[int] @ read_only) =\n\
+        \  let y : ptr[int] @ 'm with 'm <= writable = Ptr.make 0 in\n\
+        \  let _ = (x @ local 'm) in\n\
+        \  y" )
+    ; ( "parameters"
+      , "let f (x @ 'm) (y @ local 'm) = y.* <- 1; x\n\
+         let g (ro : ptr[int] @ read_only) (w : ptr[int]) = f ro w" )
+    ; ( "parameters, writable"
+      , "let f (x @ 'm) (y @ local 'm) = y.* <- 1; x\n\
+         let g (a : ptr[int]) (w : ptr[int]) = f a w" )
+    ];
+  [%expect
+    {|
+    let annotation: but must be at most writable, because it is annotated 'm <= writable (at t.stag:6:29-43)
+    parameters: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:32-35), then it is dereferenced (at t.stag:5:32-35), then it is read from a pointer's cell, which may hold it (at t.stag:5:32-35), then its type turned out to be ptr['_a], which has pointers, then y is used (at t.stag:5:32-33), then y is passed to the function (at t.stag:5:32-43), then it is annotated local 'm (at t.stag:5:20-28), then it is annotated 'm (at t.stag:5:11-13)
+    parameters, writable: ok
+    |}]
+;;
