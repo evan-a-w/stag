@@ -5292,15 +5292,6 @@ void stag_code_erase(void *code_handle,
                   layout_static_ptrs, loc, dst_s, dst_p);
 }
 
-void *stag_code_wrap_viewpoint(void *code_handle, uint64_t vp_id) {
-  stag_rt_t *rt = stag_rt_require_default("stag_code_wrap_viewpoint");
-  stag_ast_t *inner = unwrap_code_handle(code_handle, "stag_code_wrap_viewpoint");
-  stag_ast_t *node = stag_ast_alloc(STAG_EXPR_VIEWPOINT);
-  node->u.viewpoint.vp_id = (uint32_t)vp_id;
-  node->u.viewpoint.body = stag_ast_ref(inner);
-  return alloc_code_handle(rt, node);
-}
-
 /* =========================================================================
  * Direct Typed-AST Serialization for Stag.Code.run (JIT)
  * ========================================================================= */

@@ -237,7 +237,6 @@ module Expr = struct
       | Struct_quote of Syntax.Toplevel.t list
       | In_viewpoint of
           { viewpoint : Module_path.t
-          ; views : Syntax.Decl_name.View.t list
           ; sealed_ty : Type.ty option
           ; expr : t
           }
@@ -417,8 +416,8 @@ module Expr = struct
       raise_s [%message "Generated code has a toplevel splice"]
     | Error _ -> raise_s [%message "Generated code has an error"]
     | Quote { body; viewpoint = _ } -> Quote (sub body)
-    | In_viewpoint { viewpoint; views; sealed_ty; expr } ->
-      In_viewpoint { viewpoint; views; sealed_ty; expr = sub expr }
+    | In_viewpoint { viewpoint; sealed_ty; expr } ->
+      In_viewpoint { viewpoint; sealed_ty; expr = sub expr }
     | Tuple exprs -> Tuple (subs exprs)
     | Array exprs -> Array (subs exprs)
     | Index (arr, idx) -> Index (sub arr, sub idx)

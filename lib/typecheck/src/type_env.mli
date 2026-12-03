@@ -299,13 +299,12 @@ val ensure_types : t -> Type.ty -> unit
     patterns. *)
 val ensure_expr_types : t -> Typed.Expr.t -> unit
 
-(** Opens abstract type aliases visible from [viewpoint] and nominal view types
-    of [views] within [ty], preserving all unification and mode variables. *)
+(** Opens abstract type aliases and view types visible from [viewpoint] within
+    [ty], preserving all unification and mode variables. *)
 val open_type_for_viewpoint
   :  Fresh.t
   -> t
   -> viewpoint:Module_scope.t
-  -> views:Syntax.Decl_name.View.t list
   -> Type.ty
   -> Type.ty
 

@@ -31,8 +31,7 @@ end
 
 module Viewpoint_entry : sig
   type t =
-    { viewpoint : Module_path.t option
-    ; views : Syntax.Decl_name.View.t list
+    { viewpoint : Module_path.t
     ; sealed_ty : Type.ty option
     }
 end
@@ -68,9 +67,8 @@ module Prog_ctx : sig
     (** The type of each value code captures, by the index it passes
         [Runtime_fn.Quote_build_captured]. *)
     ; viewpoints : Viewpoint_entry.t Queue.t
-    (** Viewpoints and views attached to quotes and [In_viewpoint] wrappers,
-        indexed by the id written into quote templates and
-        [Runtime_fn.Code_wrap_viewpoint]. *)
+    (** Viewpoints attached to quotes and [In_viewpoint] wrappers, indexed by
+        the id written into quote templates. *)
     }
 
   val create

@@ -540,47 +540,6 @@ let expand_ty t subst ty =
   Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) concrete
 ;;
 
-let may_contain_code t (concrete_ty : Type.ty) : bool =
-  let seen = Mono_type.Key.Hash_set.create () in
-  let rec go (ty : Type.ty) =
-    let expanded =
-      Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) ty
-    in
-    match expanded with
-    | TCode _ -> true
-    | TArrow (_, res, _) -> go res
-    | TTuple ts -> List.exists ts ~f:go
-    | TRecord { row; _ } | TVariant { row; _ } ->
-      List.exists
-        (Mono_type.Subst.sorted_concrete_row_entries row)
-        ~f:(fun (_, entry_ty) -> go entry_ty)
-    | TCon (name, args) when String.equal name Type.box_name ->
-      (match Type_layout_util.extract_single_ty_arg args with
-       | Some elem_ty -> go elem_ty
-       | None -> false)
-    | TCon (name, args) ->
-      let key = Mono_type.Subst.key_of_concrete_ty expanded in
-      if Hash_set.mem seen key
-      then false
-      else (
-        Hash_set.add seen key;
-        match Runtime_types.Resolver.find (resolver t) name with
-        | None -> false
-        | Some decl ->
-          let subst = Type_layout_util.subst_decl_params decl args in
-          (match decl.kind with
-           | Variant constructors ->
-             List.exists constructors ~f:(fun ctor ->
-               List.exists ctor.args ~f:(fun arg_ty -> go (subst arg_ty)))
-           | Record fields ->
-             List.exists fields ~f:(fun field -> go (subst field.ty))
-           | Alias body -> go (subst body)
-           | Abstract -> false))
-    | TVar _ -> false
-  in
-  go concrete_ty
-;;
-
 let array_elem_ty t subst ty =
   let expanded = expand_ty t subst ty in
   match Type.of_array expanded with
@@ -1937,7 +1896,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
             in
             lower_chain_indirect t ctx env ~init:call ~rest_args:rest ~tail ~loc)
         | _, [] -> lower_expr t ctx env head ~tail)
-     | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident)), views) ->
+     | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident)), _) ->
        (match Hashtbl.find t.toplevels ident with
         | Some ({ kind = Function _; _ } as top) ->
           let instance_ty =
@@ -1946,33 +1905,24 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           let%bind fn_id, arity =
             specialize_toplevel_fn t ~parent_subst:ctx.subst top ~instance_ty
           in
-          let%bind res_ty, res_layout = layout_of_ty t ctx.subst expr.ty in
-          let wrap = (not (List.is_empty views)) && may_contain_code t res_ty in
-          let%map call =
-            lower_call_known_fn
-              t
-              ctx
-              env
-              ~fn_id
-              ~arity
-              ~make_fn_val:(fun () ->
-                let%map gid =
-                  specialize_toplevel_global
-                    t
-                    ~parent_subst:ctx.subst
-                    top
-                    ~instance_ty
-                in
-                Compiled.Expr.Global { id = gid; loc = head.loc })
-              ~args
-              ~tail:(tail && not wrap)
-              ~loc
-          in
-          if wrap
-          then
-            Compiled.Expr.Seen_through
-              { expr = call; ty = res_ty; layout = res_layout; views }
-          else call
+          lower_call_known_fn
+            t
+            ctx
+            env
+            ~fn_id
+            ~arity
+            ~make_fn_val:(fun () ->
+              let%map gid =
+                specialize_toplevel_global
+                  t
+                  ~parent_subst:ctx.subst
+                  top
+                  ~instance_ty
+              in
+              Compiled.Expr.Global { id = gid; loc = head.loc })
+            ~args
+            ~tail
+            ~loc
         | Some { kind = Value | Mut; _ } | None -> fallback_indirect ())
      | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
        (match Map.find env ident with
@@ -3115,15 +3065,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   =
   match expr.desc with
   | Lit lit -> Ok (Compiled.Expr.Lit lit)
-  | Var (var_ref, views) ->
-    let%bind code = lower_var t ctx env expr ~tail var_ref in
-    (match views with
-     | [] -> Ok code
-     | _ :: _ ->
-       let%map ty, layout = layout_of_ty t ctx.subst expr.ty in
-       if may_contain_code t ty
-       then Compiled.Expr.Seen_through { expr = code; ty; layout; views }
-       else code)
+  | Var (var_ref, _) -> lower_var t ctx env expr ~tail var_ref
   | App _ -> lower_app t ctx env expr ~tail
   | Annotated (inner, _) | In_viewpoint { expr = inner; _ } ->
     lower_expr t ctx env inner ~tail

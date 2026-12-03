@@ -36,8 +36,7 @@ end
 
 module Viewpoint_entry = struct
   type t =
-    { viewpoint : Module_path.t option
-    ; views : Syntax.Decl_name.View.t list
+    { viewpoint : Module_path.t
     ; sealed_ty : Type.ty option
     }
 end

@@ -301,7 +301,6 @@ let instantiate t (code : Typed.Expr.t) ~code_viewpoint ~splice_viewpoint ~entry
                desc =
                  In_viewpoint
                    { viewpoint = splice_viewpoint
-                   ; views = []
                    ; sealed_ty = None
                    ; expr = replaced
                    }
@@ -358,7 +357,6 @@ let splice_code
   t
   (code : Typed.Expr.t)
   ~code_viewpoint
-  ~code_views
   ~splice_viewpoint
   ~sealed_ty
   ~loc
@@ -367,13 +365,11 @@ let splice_code
   =
   let wrap instantiated =
     if Module_path.equal code_viewpoint splice_viewpoint
-       && List.is_empty code_views
     then instantiated
     else
       { Typed.Expr.desc =
           In_viewpoint
             { viewpoint = code_viewpoint
-            ; views = code_views
             ; sealed_ty = Some sealed_ty
             ; expr = instantiated
             }
@@ -611,49 +607,16 @@ let poly_field fields label : Value.t Eval_result.t @ local = exclave_
       [%message "Missing field" label (fields : Value.t String.Map.t)]
 ;;
 
-let rec seen_through_value ~views (value : Value.t) : Value.t =
-  match views with
-  | [] -> value
-  | _ :: _ ->
-    (match value with
-     | Code code -> Code { code with views = views @ code.views }
-     | Function fn ->
-       Function { fn with result_views = views @ fn.result_views }
-     | Tuple vs -> Tuple (List.map vs ~f:(seen_through_value ~views))
-     | Box v -> Box (seen_through_value ~views v)
-     | Construct (c, vs) ->
-       Construct (c, List.map vs ~f:(seen_through_value ~views))
-     | Record (r, arr) ->
-       Record (r, Array.map arr ~f:(seen_through_value ~views))
-     | Poly_record m -> Poly_record (Map.map m ~f:(seen_through_value ~views))
-     | Poly_variant (tag, v) -> Poly_variant (tag, seen_through_value ~views v)
-     | Int _
-     | Bool _
-     | String _
-     | Char _
-     | Unit
-     | Array _
-     | Ptr _
-     | Raw_ptr _
-     | Offset _
-     | Prim _
-     | External _
-     | Intrinsic _
-     | Type _
-     | Ref _ -> value)
-;;
-
 let code_of_value (value : Value.t)
   : (Typed.Expr.t
     * Value.t Typed.Ident.Map.t
     * (Typed.Ident.t * Type.ty) list
-    * Module_path.t
-    * Syntax.Decl_name.View.t list)
+    * Module_path.t)
       Eval_result.t @ local
   = exclave_
   match value with
-  | Code { expr; persistent; embedded_types; level = _; viewpoint; views } ->
-    Eval_result.return (expr, persistent, embedded_types, viewpoint, views)
+  | Code { expr; persistent; embedded_types; level = _; viewpoint } ->
+    Eval_result.return (expr, persistent, embedded_types, viewpoint)
   | _ ->
     Eval_result.error_s [%message "Spliced a non-code value" (value : Value.t)]
 ;;
@@ -945,7 +908,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   | Var
       ( ( Bound (Local ident | Toplevel ident)
         | Persistent (Local ident | Toplevel ident) )
-      , views ) ->
+      , _ ) ->
     (match lookup t env ident ~loc:expr.loc with
      | Error _ as err -> err
      | Ok { global = v } ->
@@ -965,13 +928,6 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
               Value.Function { fn with type_subst }
             | None -> v)
          | _ -> v
-       in
-       (* Code values (direct, in containers, or returned by functions) named
-          through views are seen through them. *)
-       let v =
-         match views with
-         | [] -> v
-         | _ :: _ -> seen_through_value ~views v
        in
        Eval_result.return v)
   | Var (Free name, _) ->
@@ -1036,7 +992,6 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
             ; embedded_types = List.rev embedded.types
             ; level = level + 1
             ; viewpoint
-            ; views = []
             })
      | Error error -> Eval_result.error error)
   | Tuple exprs ->
@@ -1292,38 +1247,21 @@ and closure t ~env ~level ~type_subst ~ident ~args ~body
   in
   match Env.of_captures env ~fallback:t.env ~captures with
   | Ok env ->
-    Eval_result.return
-      (Value.Function { args; body; env; level; result_views = []; type_subst })
+    Eval_result.return (Value.Function { args; body; env; level; type_subst })
   | Error error -> Eval_result.error error
 
 and apply t (f : Value.t) arg ~loc : Next.t =
   match f with
-  | Function
-      { args = param :: args; body; env; level; result_views; type_subst } ->
+  | Function { args = param :: args; body; env; level; type_subst } ->
     let env = Env.extend env in
     Env.set env ~ident:param ~value:arg;
     (match args with
-     | [] ->
-       (match result_views with
-        | [] -> exclave_ Eval { env; level; type_subst; expr = body }
-        | _ :: _ ->
-          (match eval t ~env ~level ~type_subst body with
-           | Error { global = error } -> exclave_ Failed error
-           | Ok { global = result } ->
-             exclave_ Value (seen_through_value ~views:result_views result)))
+     | [] -> exclave_ Eval { env; level; type_subst; expr = body }
      | _ :: _ ->
-       exclave_
-       Value (Function { args; body; env; level; result_views; type_subst }))
+       exclave_ Value (Function { args; body; env; level; type_subst }))
   | Intrinsic { intrinsic = Run; applied = [] } ->
     (match arg with
-     | Code
-         { expr
-         ; persistent
-         ; embedded_types = _
-         ; level
-         ; viewpoint = _
-         ; views = _
-         } ->
+     | Code { expr; persistent; embedded_types = _; level; viewpoint = _ } ->
        let env = Env.create () in
        Map.iteri persistent ~f:(fun ~key ~data ->
          Env.set env ~ident:key ~value:data);
@@ -1579,10 +1517,9 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
               ; embedded_types = _
               ; level = _
               ; viewpoint = _
-              ; views
               }
           ] ) ->
-        (match Erase.expr ~views expr with
+        (match Erase.expr expr with
          | Ok expr -> Eval_result.return (Syntax_value.Expr.to_value expr)
          | Error Reached_error -> reached_error ~loc
          | Error (Inexpressible error) ->
@@ -1682,7 +1619,7 @@ and build_step
     in
     { expr with desc = Var (Persistent (Local renamed), views) }
   | Splice { code; subs } when depth = 1 ->
-    let%bind code_expr, values, code_embedded_types, code_viewpoint, code_views =
+    let%bind code_expr, values, code_embedded_types, code_viewpoint =
       eval_code t ~env ~level ~type_subst code
     in
     let%bind (subs : Typed.Expr.t Typed.Expr.Subs.t) =
@@ -1704,7 +1641,6 @@ and build_step
       t
       code_expr
       ~code_viewpoint
-      ~code_views
       ~splice_viewpoint:viewpoint
       ~sealed_ty:expr.ty
       ~loc:expr.loc
@@ -1759,7 +1695,7 @@ let at_compile_time t ~reflect ~f =
 
 let splice t ~code ~level ~viewpoint ~entry ~reflect =
   at_compile_time t ~reflect ~f:(fun () ->
-    let%bind code_expr, embedded, embedded_types, code_viewpoint, code_views =
+    let%bind code_expr, embedded, embedded_types, code_viewpoint =
       eval_code t ~env:(Env.create ()) ~level ~type_subst:Type_subst.empty code
     in
     Map.iteri embedded ~f:(fun ~key ~data ->
@@ -1768,13 +1704,12 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
       instantiate t code_expr ~code_viewpoint ~splice_viewpoint:viewpoint ~entry
     in
     let expr =
-      if Module_path.equal code_viewpoint viewpoint && List.is_empty code_views
+      if Module_path.equal code_viewpoint viewpoint
       then instantiated
       else
         { Typed.Expr.desc =
             In_viewpoint
               { viewpoint = code_viewpoint
-              ; views = code_views
               ; sealed_ty = None
               ; expr = instantiated
               }

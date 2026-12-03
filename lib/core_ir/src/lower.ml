@@ -55,7 +55,6 @@ module Region_summary = struct
           if exited_fn_region
           then direct_caller_region := true
           else direct_needs_region := true
-      | Seen_through { expr; _ } -> go ~region_depth ~exited_fn_region expr
       | Make_closure { placement; captures; _ } ->
         note_placement ~region_depth ~exited_fn_region placement;
         if region_depth = 0
@@ -1815,74 +1814,6 @@ let lower_expr
            Builder.copy_layout b layout ~src_s ~src_p ~dst_s ~dst_p;
            if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
            Ok ())
-      | Seen_through { expr; ty; layout; views } ->
-        let ptr_indices =
-          if Option.is_none ctx.prog.runtime_codegen || List.is_empty views
-          then []
-          else (
-            let rt = Eval_lower.runtime_types ctx.prog.eval_lower in
-            let resolver = Runtime_types.resolver rt in
-            let rec go ~base_ptr ty layout =
-              match Type_layout_util.expand_ty rt ty with
-              | TCode _ -> [ base_ptr ]
-              | TTuple tys ->
-                List.concat_mapi tys ~f:(fun i elem_ty ->
-                  let place = Layout.place layout [ Field i ] in
-                  go ~base_ptr:(base_ptr + place.ptr_index) elem_ty place.layout)
-              | TRecord { row; _ } ->
-                let entries = Mono_type.Subst.sorted_concrete_row_entries row in
-                List.concat_mapi entries ~f:(fun i (_, field_ty) ->
-                  let place = Layout.place layout [ Field i ] in
-                  go
-                    ~base_ptr:(base_ptr + place.ptr_index)
-                    field_ty
-                    place.layout)
-              | TCon (name, args) ->
-                (match Runtime_types.Resolver.find resolver name with
-                 | Some ({ kind = Record fields; _ } as decl) ->
-                   let subst = Type_layout_util.subst_decl_params decl args in
-                   List.concat_mapi fields ~f:(fun i field ->
-                     let place = Layout.place layout [ Field i ] in
-                     go
-                       ~base_ptr:(base_ptr + place.ptr_index)
-                       (subst field.ty)
-                       place.layout)
-                 | Some { kind = Variant _ | Alias _ | Abstract; _ } | None ->
-                   [])
-              | _ -> []
-            in
-            go ~base_ptr:0 ty layout)
-        in
-        let has_wrap = not (List.is_empty ptr_indices) in
-        let%map () =
-          lower_expr
-            ctx
-            expr
-            ~tail:(tail && not has_wrap)
-            ~dst_layout
-            ~dst_s
-            ~dst_p
-        in
-        if has_wrap
-        then (
-          let vp_id =
-            Prog_ctx.intern_viewpoint
-              ctx.prog
-              { viewpoint = None; views; sealed_ty = None }
-          in
-          let vp_id_v = Builder.const_int b vp_id in
-          List.iter ptr_indices ~f:(fun ptr_index ->
-            let offset = ptr_index * 8 in
-            let code_ptr = Builder.load b ~ptr:dst_p ~offset (Ptr Gc) in
-            let wrapped =
-              Builder.emit_val
-                b
-                (Ptr Gc)
-                (Runtime_call
-                   { fn = Code_wrap_viewpoint; args = [ code_ptr; vp_id_v ] })
-            in
-            Builder.store b ~ptr:dst_p ~offset ~value:wrapped (Ptr Gc));
-          if tail then Fn_ctx.emit_return_from_dst ctx ~dst_s ~dst_p)
       | Free_var { name; loc } ->
         let loc_cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
         let msg_cstr =
@@ -3784,7 +3715,6 @@ let collect_reachable_new
     | Expect _
     | Error _ -> ()
     | Self_closure -> Option.iter current_fn ~f:mark_closure
-    | Seen_through { expr; _ } -> go expr
     | Global { id; _ } ->
       mark_global id;
       (match (Eval_lower.global eval_lower id).kind with

@@ -1492,18 +1492,19 @@ can't be assigned), and through its views: a ref seen through `Outer.B` is
 module exist. Views apply to every kind of ref: values, constructors,
 fields, types, exceptions and offsets, the prelude's included.
 
-Code checked inside a module names that module's members without views. A
-code value carries its own code-level views (for `Stag.Code.erase`) and the
-viewpoint where its quote was checked. Obtaining a code value through views
-— directly (`Outer.B.q`), through an abstract code type, inside a container
-(`Outer.B.pair`), or returned by a function (`Outer.B.mk ()`) — attaches
-those views to the code value itself; `Stag.Code.erase` applies a code
-value's views (and any spliced sub-quotes' views) to the refs it emits
-without leaking views across unrelated sub-expressions (such as from an
-assignment's target into its right-hand side). A ref with no view that a
-seal hides where it is spliced is seen through the view exposing it if
-exactly one does; if several views expose it and nothing says which, it is
-an ambiguity error, never a guess.
+Code checked inside a module names that module's members without views.
+Views are recorded only statically on ref nodes (from the path the user
+wrote), never attached to values at run time. `Stag.Code.erase` emits each
+ref with its own static views (without leaking views across unrelated
+sub-expressions, such as from an assignment's target into its right-hand
+side). When spliced syntax contains a view-less ref to a declaration that a
+seal hides at the splice site, it is resolved statically through the views
+that expose it: if all exposing views agree on the seals it resolves,
+otherwise it is an ambiguity error (`Ambiguous_view`), never a guess. As a
+consequence, code quoted inside a hidden module, obtained through one of
+two disagreeing views, and then erased is rejected as ambiguous when
+spliced; typed code (`.~q`, `Stag.Code.run q`) is unaffected because it
+re-checks from its quote's viewpoint.
 
 Typed code is encapsulated like a closure: spliced as code (`.~S.q`) or run
 (`Stag.Code.run S.q`, including under `-runtime-codegen`), each quote is

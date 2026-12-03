@@ -295,6 +295,11 @@ val sig_type : Seal.t -> Syntax.Type_decl.t option
 (** Whether the type of canonical [name] is abstract as seen from [t]. *)
 val abstract_in_seal : t -> string -> bool
 
+(** If [name] refers to a type through a view that is seen as its target from
+    [t] or whose target encloses [t], returns the corresponding canonical name
+    in the target module. *)
+val unview_for_viewpoint : t -> Canonical_name.t -> Canonical_name.t option
+
 (** The declaration a signature crossed to reach the type of canonical [name]
     from [t] gives it, if manifest (the outermost), and the scope it is written
     in. *)

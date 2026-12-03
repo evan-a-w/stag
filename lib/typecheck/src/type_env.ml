@@ -3111,27 +3111,11 @@ let subst_params fresh params args body =
     body
 ;;
 
-let open_type_for_viewpoint
-  fresh
-  t
-  ~(viewpoint : Module_scope.t)
-  ~(views : Decl_name.View.t list)
-  (ty : Type.ty)
+let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
   =
   let unview name =
-    let cn = Canonical_name.of_string name in
-    let mod_, changed =
-      List.fold
-        views
-        ~init:(cn.module_, false)
-        ~f:(fun (cur, changed) (view : Decl_name.View.t) ->
-          match Module_path.chop_prefix cur ~prefix:view.path with
-          | Some rest -> Module_path.append view.target rest, true
-          | None -> cur, changed)
-    in
-    if changed
-    then Some (Canonical_name.to_string (Canonical_name.create mod_ cn.name))
-    else None
+    Module_scope.unview_for_viewpoint viewpoint (Canonical_name.of_string name)
+    |> Option.map ~f:Canonical_name.to_string
   in
   let visited_ty = Int.Table.create () in
   let visited_row = Int.Table.create () in

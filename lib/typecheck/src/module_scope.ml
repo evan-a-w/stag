@@ -1830,6 +1830,53 @@ let abstract_in_seal t name =
         | _ -> false))
 ;;
 
+let unview_for_viewpoint (viewpoint : t) (name : Canonical_name.t)
+  : Canonical_name.t option
+  =
+  let vp_path = viewpoint.module_.path in
+  let rec view_target_for ~seen (m : module_) =
+    if (not (is_view m)) || List.exists seen ~f:(phys_equal m)
+    then None
+    else (
+      match m.alias with
+      | None -> None
+      | Some alias ->
+        (match !follow_alias m alias with
+         | Ok target ->
+           if seen_as_target m ~viewpoint
+              || List.is_prefix vp_path ~prefix:target.path ~equal:String.equal
+           then Some target.path
+           else view_target_for ~seen:(m :: seen) target
+         | Error _ -> None))
+  in
+  let rec step ~seen_paths segs =
+    if List.mem seen_paths segs ~equal:[%equal: string list]
+    then None
+    else (
+      let rec scan prefix rest =
+        match rest with
+        | [] -> None
+        | seg :: rest' ->
+          let prefix' = prefix @ [ seg ] in
+          (match module_at viewpoint prefix' with
+           | None -> None
+           | Some m ->
+             (match view_target_for ~seen:[] m with
+              | Some target_path ->
+                let rewritten = target_path @ rest' in
+                (match step ~seen_paths:(segs :: seen_paths) rewritten with
+                 | Some deeper -> Some deeper
+                 | None -> Some rewritten)
+              | None -> scan prefix' rest'))
+      in
+      scan [] segs)
+  in
+  Option.map
+    (step ~seen_paths:[] (Module_path.to_segments name.module_))
+    ~f:(fun segs ->
+      Canonical_name.create (Module_path.of_segments segs) name.name)
+;;
+
 (* Past a seal whose signature declares a type manifest, the type is as the
    signature writes it, in the scope of the signature's module: the outermost
    such seal. *)

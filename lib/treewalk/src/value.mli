@@ -57,7 +57,6 @@ type t =
       ; body : Typed.Expr.t
       ; env : t Env.t
       ; level : int
-      ; result_views : Syntax.Decl_name.View.t list
       ; type_subst : Type_subst.t
       }
   | Code of
@@ -67,7 +66,6 @@ type t =
       ; embedded_types : (Typed.Ident.t * Type.ty) list
       ; level : int (** Of [expr]: one above where the quote was built. *)
       ; viewpoint : Module_path.t
-      ; views : Syntax.Decl_name.View.t list
       }
   | Prim of
       { prim : Prim.t

@@ -374,11 +374,8 @@ let decode
       | 11 ->
         let vp_id = Reader.read_u32 r in
         let vp = find_viewpoint vp_id in
-        let viewpoint =
-          Option.value vp.viewpoint ~default:(Module_path.program [])
-        in
         let body = read_expr () in
-        mk_expr (Quote { body; viewpoint })
+        mk_expr (Quote { body; viewpoint = vp.viewpoint })
       | 12 ->
         let count = Reader.read_u32 r in
         mk_expr (Tuple (read_list count read_expr))
@@ -525,40 +522,9 @@ let decode
         let vp_id = Reader.read_u32 r in
         let vp = find_viewpoint vp_id in
         let body = read_expr () in
-        (match vp.viewpoint with
-         | Some viewpoint ->
-           mk_expr
-             (In_viewpoint
-                { viewpoint
-                ; views = vp.views
-                ; sealed_ty = vp.sealed_ty
-                ; expr = body
-                })
-         | None ->
-           (match body.desc with
-            | In_viewpoint
-                { viewpoint
-                ; views = inner_views
-                ; sealed_ty = inner_sealed
-                ; expr
-                } ->
-              { body with
-                desc =
-                  In_viewpoint
-                    { viewpoint
-                    ; views = vp.views @ inner_views
-                    ; sealed_ty = Option.first_some vp.sealed_ty inner_sealed
-                    ; expr
-                    }
-              }
-            | _ ->
-              mk_expr
-                (In_viewpoint
-                   { viewpoint = Module_path.program []
-                   ; views = vp.views
-                   ; sealed_ty = vp.sealed_ty
-                   ; expr = body
-                   })))
+        mk_expr
+          (In_viewpoint
+             { viewpoint = vp.viewpoint; sealed_ty = vp.sealed_ty; expr = body })
       | tag -> raise_s [%message "Ast_decode: invalid expr tag" (tag : int)]
     in
     let expr = read_expr () in

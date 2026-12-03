@@ -108,7 +108,6 @@ let instantiate
                desc =
                  In_viewpoint
                    { viewpoint = splice_viewpoint
-                   ; views = []
                    ; sealed_ty = None
                    ; expr = replaced
                    }
@@ -166,7 +165,6 @@ let splice_code
   ~find_ident_info
   ~add_ident_info
   ~code_viewpoint
-  ~code_views
   ~splice_viewpoint
   ~sealed_ty
   ~loc
@@ -176,13 +174,11 @@ let splice_code
   =
   let wrap instantiated =
     if Module_path.equal code_viewpoint splice_viewpoint
-       && List.is_empty code_views
     then instantiated
     else
       { Typed.Expr.desc =
           In_viewpoint
             { viewpoint = code_viewpoint
-            ; views = code_views
             ; sealed_ty = Some sealed_ty
             ; expr = instantiated
             }
@@ -476,7 +472,6 @@ let eval_quote
                 ; persistent = code_persistent
                 ; level = _
                 ; viewpoint = code_viewpoint
-                ; views = code_views
                 }
                  : Runtime_objects.Code.t)
         =
@@ -506,7 +501,6 @@ let eval_quote
         ~find_ident_info
         ~add_ident_info
         ~code_viewpoint
-        ~code_views
         ~splice_viewpoint:viewpoint
         ~sealed_ty:expr.ty
         ~loc:expr.loc
@@ -535,7 +529,6 @@ let eval_quote
           ; persistent = !persistent
           ; level = level + 1
           ; viewpoint
-          ; views = []
           }
       in
       Memory.store_addr dst_p handle)

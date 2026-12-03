@@ -840,18 +840,17 @@ write-barrier step.
   Later: foreign arenas tied to a region, freed when it ends and checked by
   locality.
 
-### Refs through views at run time in compiled code
+### Static views in code types
 
-Native code values don't carry views for `Stag.Code.erase` (see semantics.md,
-Modules): a ref's views for `erase` matter only when its syntax is spliced,
-which compiled code never does. (Under `-runtime-codegen`, `Stag.Code.run`
-preserves quote viewpoints and ref views via the JIT binary AST transfer;
-`Seen_through` wraps code values directly, direct calls returning code, and
-code inside flat products—tuples, nominal records, and polymorphic records—but
-does not yet dynamically traverse variants, boxes, closures, or arrays.)
-If compiled code ever splices (or exposes views through an intrinsic), code
-values will need a views component, and `stag_rt_code_erase` will need to
-make ref blocks with them at run time.
+Code values do not carry per-value views at run time (see semantics.md,
+Modules): views are recorded statically on ref nodes from the written path,
+and typed code (` .~q`, `Stag.Code.run q`, including under `-runtime-codegen`)
+re-checks from its quote's static viewpoint via `In_viewpoint`. Erasing code
+quoted inside a hidden module and obtained through one of two disagreeing
+views produces view-less refs that are rejected as `Ambiguous_view` when
+spliced. If the two-views erased-code case ever matters in practice, static
+views in code types (tracked at type-checking time rather than attached to
+values at run time) are a possible future extension.
 
 ### Converting remaining canonical-name strings to `Canonical_name.t` / `Module_path.t`
 

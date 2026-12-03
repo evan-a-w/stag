@@ -88,7 +88,6 @@ let reserved_extern_symbols =
      ; "stag_static_bytes"
      ; "stag_quote_build"
      ; "stag_quote_deserialize"
-     ; "stag_code_wrap_viewpoint"
      ; "stag_code_erase"
      ; "stag_jit_run"
      ]

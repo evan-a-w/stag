@@ -14,7 +14,6 @@ type t =
   ; locals : Env.t
   ; quote : quote option
   ; module_ : Module_scope.t
-  ; open_views : Syntax.Decl_name.View.t list
   ; scc : Scc_frame.t
   ; annotation_vars : Type_env.Annotation_vars.t
   ; in_expect_test : bool

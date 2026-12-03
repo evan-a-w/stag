@@ -272,12 +272,6 @@ module Expr = struct
         { name : string
         ; loc : Loc.t
         }
-    | Seen_through of
-        { expr : t
-        ; ty : Mono_type.Mono_ty.t
-        ; layout : Layout.t
-        ; views : Syntax.Decl_name.View.t list
-        }
     | Make_closure of
         { fn : Fn_id.t
         ; placement : Placement.t

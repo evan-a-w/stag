@@ -14,10 +14,6 @@ type t =
   ; locals : Env.t
   ; quote : quote option
   ; module_ : Module_scope.t
-  ; open_views : Syntax.Decl_name.View.t list
-  (** Views under which the current [In_viewpoint] quote was obtained: nominal
-      view types from these views open to their targets while re-checking the
-      quote body. *)
   ; scc : Scc_frame.t
   ; annotation_vars : Type_env.Annotation_vars.t
   ; in_expect_test : bool

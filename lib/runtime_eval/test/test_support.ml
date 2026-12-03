@@ -1114,7 +1114,6 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    ; persistent = Typed.Ident.Map.empty
                    ; level = 1
                    ; viewpoint = Module_path.program []
-                   ; views = []
                    }
                in
                Memory.store_addr dst_p h;

@@ -86,7 +86,6 @@ type t =
       ; body : Typed.Expr.t
       ; env : t Env.t
       ; level : int
-      ; result_views : Syntax.Decl_name.View.t list
       ; type_subst : Type_subst.t
       }
   | Code of
@@ -95,7 +94,6 @@ type t =
       ; embedded_types : (Typed.Ident.t * Type.ty) list
       ; level : int
       ; viewpoint : Module_path.t
-      ; views : Syntax.Decl_name.View.t list
       }
   | Prim of
       { prim : Prim.t
@@ -311,7 +309,7 @@ let sexp_of_t value =
       | Function _ | Prim _ | External _ | Intrinsic _ -> Atom "<fun>"
       | Type ty -> List [ Atom "Type"; Syntax.Type_expr.sexp_of_t ty ]
       | Ref ref_ -> List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
-      | Code { expr; persistent; level = _; viewpoint = _; views = _ } ->
+      | Code { expr; persistent; level = _; viewpoint = _ } ->
         List
           (Atom "Code"
            :: Typed.Expr.sexp_of_t expr

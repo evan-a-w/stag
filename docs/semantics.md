@@ -818,19 +818,19 @@ every later stage uses.
   after existing views, so nested views compose cleanly. Checking a ref in
   syntax walks the resulting path structurally (by the module tree, not by
   looking names up in a scope), gated by the seals between the splice and
-  the declaration. Code-level views live on code values (`Runtime_objects.Code.t`
-  and `Treewalk`'s `Value.Code`), attached whenever a code value is obtained
-  through views (directly, through an abstract type, inside a container, or
-  returned by a function) at compile time in the interpreters; `erase`
-  applies them (alongside any spliced sub-quotes' views) to emitted refs.
-  Ref-level views live only on ref nodes (`Var`, `Assign` target,
-  `Constructor_ref`), never on general `Typed.Expr.t` nodes. A ref without
-  views that a seal hides is seen through the unique view exposing it, or
-  is an ambiguity error if several do.
+  the declaration. Ref-level views live only on ref nodes (`Var`, `Assign`
+  target, `Constructor_ref`), recorded statically from the path the user
+  wrote; values do not carry runtime views. A view-less ref to a hidden
+  declaration is resolved statically through the views that expose it: if
+  they all agree on the seals it resolves, otherwise it is an
+  `Ambiguous_view` error (so code quoted inside a hidden module, obtained
+  through one of two disagreeing views, and then erased is rejected as
+  ambiguous).
 - **Typed code is a closure (viewpoint-scoped re-checking).** Every quote
   records the `Module_path.t` viewpoint where it was type-checked, and
   built/spliced code wraps each quote body in an `In_viewpoint` boundary
-  (carrying its viewpoint and code-level views). Splicing typed code
+  (carrying its viewpoint and, for spliced sub-quotes, its sealed type).
+  Splicing typed code
   (`.~q`) or running it (`Stag.Code.run q`, in both the interpreter and
   `-runtime-codegen` JIT) re-checks each quote body from its recorded
   viewpoint rather than bypassing seals: refs respect the seals visible
@@ -838,8 +838,9 @@ every later stage uses.
   immutability, abstract types, and nominal view types when quoted outside
   a seal, while still allowing code quoted inside a seal to access the
   sealed module's private definitions and mutables). At an `In_viewpoint`
-  boundary, abstract alias types visible from the quote's viewpoint (and
-  nominal view types of views the code passed through) open while checking
+  boundary, abstract alias types visible from the quote's viewpoint and
+  view types whose view target encloses (or is transparent to) the quote's
+  viewpoint open while checking
   the body, remaining abstract/nominal to the caller. `Stag.Code.run`
   constrains the re-checked result mode to its return mode (`global`,
   `writable`). Only syntax (erased, reflected or built by the caller) and a

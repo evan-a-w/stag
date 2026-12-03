@@ -19,7 +19,4 @@ module Error : sig
   [@@deriving sexp_of]
 end
 
-val expr
-  :  ?views:Syntax.Decl_name.View.t list
-  -> Typed.Expr.t
-  -> (Syntax.Expr.t, Error.t) Result.t
+val expr : Typed.Expr.t -> (Syntax.Expr.t, Error.t) Result.t

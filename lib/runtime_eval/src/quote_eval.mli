@@ -24,7 +24,6 @@ val splice_code
   -> find_ident_info:(Typed.Ident.t -> Typed.Ident_info.t)
   -> add_ident_info:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
   -> code_viewpoint:Module_path.t
-  -> code_views:Syntax.Decl_name.View.t list
   -> splice_viewpoint:Module_path.t
   -> sealed_ty:Type.ty
   -> loc:Loc.t

@@ -177,7 +177,6 @@ module Expr : sig
       | Struct_quote of Syntax.Toplevel.t list
       | In_viewpoint of
           { viewpoint : Module_path.t
-          ; views : Syntax.Decl_name.View.t list
           ; sealed_ty : Type.ty option
           ; expr : t
           }

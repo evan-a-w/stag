@@ -832,19 +832,13 @@ let emit_quote_template
     | Quote { body; viewpoint } ->
       Bin_writer.write_u8 w 11;
       let vp_id =
-        Prog_ctx.intern_viewpoint
-          t.prog
-          { viewpoint = Some viewpoint; views = []; sealed_ty = None }
+        Prog_ctx.intern_viewpoint t.prog { viewpoint; sealed_ty = None }
       in
       Bin_writer.write_u32 w vp_id;
       emit_expr ~depth:(if for_quote then depth + 1 else 0) body
-    | In_viewpoint { viewpoint; views; sealed_ty; expr = inner } ->
+    | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
       Bin_writer.write_u8 w 36;
-      let vp_id =
-        Prog_ctx.intern_viewpoint
-          t.prog
-          { viewpoint = Some viewpoint; views; sealed_ty }
-      in
+      let vp_id = Prog_ctx.intern_viewpoint t.prog { viewpoint; sealed_ty } in
       Bin_writer.write_u32 w vp_id;
       emit_expr ~depth inner
     | Tuple es ->
@@ -1000,9 +994,7 @@ let emit_quote_template
     | Some vp ->
       Bin_writer.write_u8 w 36;
       let vp_id =
-        Prog_ctx.intern_viewpoint
-          t.prog
-          { viewpoint = Some vp; views = []; sealed_ty = None }
+        Prog_ctx.intern_viewpoint t.prog { viewpoint = vp; sealed_ty = None }
       in
       Bin_writer.write_u32 w vp_id;
       emit_expr ~depth:(if for_quote then 1 else 0) expr

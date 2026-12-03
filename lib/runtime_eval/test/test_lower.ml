@@ -253,12 +253,6 @@ module Pretty = struct
     | Self_closure -> Atom "Self_closure"
     | Global { id; loc = _ } -> [%sexp Global (id : Compiled.Global_id.t)]
     | Free_var { name; loc = _ } -> [%sexp Free_var (name : string)]
-    | Seen_through { expr = inner; ty = _; layout = _; views } ->
-      List
-        [ Atom "Seen_through"
-        ; expr inner
-        ; [%sexp (views : Syntax.Decl_name.View.t list)]
-        ]
     | Make_closure { fn; placement; env_layout; captures } ->
       [%sexp
         Make_closure

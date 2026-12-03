@@ -271,14 +271,6 @@ module Expr : sig
         { name : string
         ; loc : Loc.t
         }
-    | Seen_through of
-        { expr : t
-        ; ty : Mono_type.Mono_ty.t
-        ; layout : Layout.t
-        ; views : Syntax.Decl_name.View.t list
-        }
-    (** Any code values inside [expr]'s result (directly, in containers, or
-        returned by functions) are seen through [views]. *)
     | Make_closure of
         { fn : Fn_id.t
         ; placement : Placement.t

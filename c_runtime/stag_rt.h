@@ -388,7 +388,6 @@ void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
                                 uint64_t num_captures);
 void *stag_quote_deserialize(const void *tmpl_bytes, uint64_t tmpl_len,
                              const void *static_ptrs);
-void *stag_code_wrap_viewpoint(void *code_handle, uint64_t vp_id);
 void stag_code_erase(void *code_handle,
                      const void *layout_desc, uint64_t layout_desc_len,
                      const void *layout_static_ptrs,

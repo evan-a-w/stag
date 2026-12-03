@@ -949,125 +949,6 @@ let find_matching_case
   loop 0
 ;;
 
-let seen_through_memory
-  t
-  ~(views : Syntax.Decl_name.View.t list)
-  ~(ty : Type.ty)
-  ~(layout : Layout.t)
-  ~s
-  ~p
-  =
-  if not (List.is_empty views)
-  then (
-    let runtime_types = Lower.runtime_types t.lower in
-    let resolver = Runtime_types.resolver runtime_types in
-    let rec go ty layout s p =
-      let sub ~ty ~(place : Layout.Place.t) =
-        go
-          ty
-          place.layout
-          (Addr.add s place.scalar_offset)
-          (Addr.add p (place.ptr_index * 8))
-      in
-      let expanded = Type_layout_util.expand_ty runtime_types ty in
-      match expanded with
-      | TCode _ ->
-        let addr = Memory.load_addr p in
-        (match
-           Runtime_state.get_handle
-             t.state
-             Runtime_objects.Code.handle_kind
-             addr
-         with
-         | Some code ->
-           Memory.store_addr
-             p
-             (Runtime_state.alloc_handle
-                t.state
-                Runtime_objects.Code.handle_kind
-                { code with views = views @ code.views })
-         | None -> raise_s [%message "Seen_through: expected code handle"])
-      | TArrow (_, res_ty, _) ->
-        let fn_addr = Memory.load_addr p in
-        let res_layout =
-          Type_layout_util.layout_of_ty_exn runtime_types res_ty
-        in
-        let handle =
-          Runtime_state.alloc_handle
-            t.state
-            Runtime_objects.Callable.handle_kind
-            (Viewed { inner = fn_addr; res_ty; res_layout; views })
-        in
-        Memory.store_addr p handle
-      | TTuple tys ->
-        List.iteri tys ~f:(fun i elem_ty ->
-          sub ~ty:elem_ty ~place:(Layout.place layout [ Field i ]))
-      | TRecord { row; _ } ->
-        let entries = Mono_type.Subst.sorted_concrete_row_entries row in
-        List.iteri entries ~f:(fun i (_, field_ty) ->
-          sub ~ty:field_ty ~place:(Layout.place layout [ Field i ]))
-      | TVariant { row; _ } ->
-        let entries = Mono_type.Subst.sorted_concrete_row_entries row in
-        let case =
-          Option.value_map
-            (Layout.discriminant layout)
-            ~default:0
-            ~f:(fun disc -> Layout_mem.read_discriminant disc ~src_s:s ~src_p:p)
-        in
-        let _, payload_ty = List.nth_exn entries case in
-        if not (Type_layout_util.is_unit_ty runtime_types payload_ty)
-        then
-          sub ~ty:payload_ty ~place:(Layout.place layout [ Case case; Field 0 ])
-      | TCon (name, args) when String.equal name Type.box_name ->
-        (match Type_layout_util.extract_single_ty_arg args with
-         | None -> ()
-         | Some elem_ty ->
-           let elem_layout =
-             Type_layout_util.layout_of_ty_exn runtime_types elem_ty
-           in
-           let new_blk =
-             Runtime_state.alloc_block t.state ~placement:Heap elem_layout
-           in
-           let old_blk = Memory.load_addr p in
-           let new_p = Layout_mem.block_ptrs elem_layout new_blk in
-           Layout_mem.copy
-             elem_layout
-             ~src_s:old_blk
-             ~src_p:(Layout_mem.block_ptrs elem_layout old_blk)
-             ~dst_s:new_blk
-             ~dst_p:new_p;
-           Memory.store_addr p new_blk;
-           go elem_ty elem_layout new_blk new_p)
-      | TCon (name, args) ->
-        (match Runtime_types.Resolver.find resolver name with
-         | None -> ()
-         | Some decl ->
-           let subst = Type_layout_util.subst_decl_params decl args in
-           (match decl.kind with
-            | Variant constructors ->
-              let case =
-                Option.value_map
-                  (Layout.discriminant layout)
-                  ~default:0
-                  ~f:(fun disc ->
-                    Layout_mem.read_discriminant disc ~src_s:s ~src_p:p)
-              in
-              let ctor = List.nth_exn constructors case in
-              List.iteri ctor.args ~f:(fun j arg_ty ->
-                sub
-                  ~ty:(subst arg_ty)
-                  ~place:(Layout.place layout [ Case case; Field j ]))
-            | Record fields ->
-              List.iteri fields ~f:(fun i field ->
-                sub
-                  ~ty:(subst field.ty)
-                  ~place:(Layout.place layout [ Field i ]))
-            | Alias _ | Abstract -> ()))
-      | TVar _ -> ()
-    in
-    go ty layout s p)
-;;
-
 let rec eval_expr
   t
   (frame : Frame.t)
@@ -1143,10 +1024,6 @@ let rec eval_expr
       ~src_p:(Rt.Global.ptrs entry.storage)
       ~dst_s
       ~dst_p;
-    Done
-  | Seen_through { expr; ty; layout; views } ->
-    ignore (eval_expr t frame expr ~tail:false ~dst_s ~dst_p : Step_result.t);
-    seen_through_memory t ~views ~ty ~layout ~s:dst_s ~p:dst_p;
     Done
   | Free_var { name; loc = _ } ->
     raise
@@ -2540,26 +2417,6 @@ and dispatch_indirect
          | Ok () -> Done
          | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
          | Error (Runtime_error msg) -> raise_runtime_error ~loc msg)
-     | Some (Viewed { inner; res_ty; res_layout; views }) ->
-       ignore
-         (dispatch_indirect
-            t
-            frame
-            ~callee_addr:inner
-            ~arg_slot
-            ~tail:false
-            ~loc
-            ~dst_s
-            ~dst_p
-          : Step_result.t);
-       seen_through_memory
-         t
-         ~views
-         ~ty:res_ty
-         ~layout:res_layout
-         ~s:dst_s
-         ~p:dst_p;
-       Done
      | None ->
        raise (Eval_failed (Error.create_s [%message "Applied a non-function"])))
   | Bytes | Free ->
@@ -2750,7 +2607,7 @@ and eval_in_fresh_frame
    entries, as a splice's do. *)
 and run_code
   t
-  ({ expr; persistent; level; viewpoint; views } : Runtime_objects.Code.t)
+  ({ expr; persistent; level; viewpoint } : Runtime_objects.Code.t)
   ~result_ty
   ~dst_s
   ~dst_p
@@ -2808,7 +2665,7 @@ and run_code
             ~entry:(fun _ -> None)
         in
         let expr : Typed.Expr.t =
-          { desc = In_viewpoint { viewpoint; views; sealed_ty = None; expr }
+          { desc = In_viewpoint { viewpoint; sealed_ty = None; expr }
           ; ty = expr.ty
           ; loc = expr.loc
           ; made = Typed.Expr.Made.none
@@ -2997,7 +2854,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
     (Compile_time { reflect })
     ~f:(fun () ->
       let%bind unit = Lower.compile_expr t.lower ~level code in
-      let%bind code_expr, code_viewpoint, code_views, embedded_captures =
+      let%bind code_expr, code_viewpoint, embedded_captures =
         Runtime_state.with_temp_value
           t.state
           Slot.ptr_layout
@@ -3031,7 +2888,6 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
                 ; persistent
                 ; level = _
                 ; viewpoint = code_viewpoint
-                ; views = code_views
                 } ->
               let embedded_captures =
                 Runtime_objects.Persistent_entry.collect_embedded_types
@@ -3041,7 +2897,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
               Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->
                 root_persistent_entry t p_entry;
                 Lower.add_persistent t.lower ~ident ~entry:p_entry);
-              Ok (code_expr, code_viewpoint, code_views, embedded_captures))
+              Ok (code_expr, code_viewpoint, embedded_captures))
       in
       let%map instantiated =
         Quote_eval.instantiate
@@ -3056,13 +2912,11 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
       in
       let expr =
         if Module_path.equal code_viewpoint viewpoint
-           && List.is_empty code_views
         then instantiated
         else
           { Typed.Expr.desc =
               In_viewpoint
                 { viewpoint = code_viewpoint
-                ; views = code_views
                 ; sealed_ty = None
                 ; expr = instantiated
                 }

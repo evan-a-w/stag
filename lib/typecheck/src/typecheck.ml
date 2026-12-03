@@ -284,7 +284,6 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
       t
       scope.program.type_env
       ~viewpoint:scope.module_
-      ~views:scope.open_views
       ty
   in
   let not_in_scope name =
@@ -469,7 +468,6 @@ and check_toplevel_in
     ; locals = Env.create ()
     ; quote = None
     ; module_ = toplevel.module_
-    ; open_views = []
     ; scc
     ; annotation_vars = Type_env.Annotation_vars.create program.type_env ~rank
     ; in_expect_test = false
@@ -978,7 +976,7 @@ and expr_type
          })
       ty
   | Quote expr -> quote_type ?expected ~hint t scope ~at ~loc expr
-  | In_viewpoint { viewpoint; views; sealed_ty; expr } ->
+  | In_viewpoint { viewpoint; sealed_ty; expr } ->
     in_viewpoint_type
       ?expected
       ~hint
@@ -987,7 +985,6 @@ and expr_type
       ~at
       ~loc
       ~viewpoint
-      ~views
       ~sealed_ty
       expr
   | Splice { code; subs } ->
@@ -2247,7 +2244,6 @@ and in_viewpoint_type
   ~(at : Mode_rules.Expected.t)
   ~loc
   ~viewpoint
-  ~views
   ~sealed_ty
   expr
   =
@@ -2255,10 +2251,7 @@ and in_viewpoint_type
     Module_scope.at_path scope.module_ viewpoint
     |> Option.value ~default:scope.module_
   in
-  let inner_open_views = scope.open_views @ views in
-  let inner_scope =
-    { scope with module_ = inner_module; open_views = inner_open_views }
-  in
+  let inner_scope = { scope with module_ = inner_module } in
   let outer_ty =
     match sealed_ty with
     | Some sty -> Some (freshen_sealed_ty t scope sty)
@@ -2271,7 +2264,6 @@ and in_viewpoint_type
           t
           scope.program.type_env
           ~viewpoint:inner_module
-          ~views:inner_open_views
           outer_ty
       in
       Option.some_if (not (phys_equal opened_ty outer_ty)) (outer_ty, opened_ty))
@@ -2297,7 +2289,6 @@ and in_viewpoint_type
         t
         scope.program.type_env
         ~viewpoint:scope.module_
-        ~views:scope.open_views
         checked.ty
     in
     if phys_equal opened_result checked.ty
@@ -3487,7 +3478,6 @@ let toplevel_scope ?generated t program module_ ~level ~in_expect_test =
   ; locals = Env.create ()
   ; quote = None
   ; module_
-  ; open_views = []
   ; scc
   ; annotation_vars = Type_env.Annotation_vars.create program.type_env ~rank
   ; in_expect_test

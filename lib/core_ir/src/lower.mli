@@ -91,13 +91,12 @@ module Jit : sig
 
   module Viewpoint_entry : sig
     type t =
-      { viewpoint : Module_path.t option
-      ; views : Syntax.Decl_name.View.t list
+      { viewpoint : Module_path.t
       ; sealed_ty : Type.ty option
       }
   end
 
-  (** Viewpoint/views entry recorded for [id]. *)
+  (** Viewpoint entry recorded for [id]. *)
   val viewpoint : t -> int -> Viewpoint_entry.t option
 
   (** Lowers a module whose entry runs [unit_]. If it fails, [t] is not usable

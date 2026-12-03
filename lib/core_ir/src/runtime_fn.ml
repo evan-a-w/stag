@@ -50,7 +50,6 @@ type t =
   | Quote_build
   | Quote_build_captured
   | Quote_deserialize
-  | Code_wrap_viewpoint
   | Code_erase
   | Code_erase_run
   | Jit_run
@@ -117,7 +116,6 @@ let c_name = function
   | Quote_build -> "stag_quote_build"
   | Quote_build_captured -> "stag_quote_build_captured"
   | Quote_deserialize -> "stag_quote_deserialize"
-  | Code_wrap_viewpoint -> "stag_code_wrap_viewpoint"
   | Code_erase -> "stag_code_erase"
   | Code_erase_run -> "stag_code_erase_run"
   | Jit_run -> "stag_jit_run"
@@ -184,7 +182,6 @@ let param_tys : t -> Ty.t list = function
   | Quote_build_captured ->
     [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64; Ptr Gc; Ptr Raw; I64 ]
   | Quote_deserialize -> [ Ptr Gc; I64; Ptr Gc ]
-  | Code_wrap_viewpoint -> [ Ptr Gc; I64 ]
   | Code_erase -> [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw ]
   | Code_erase_run -> [ Ptr Gc; Ptr Raw; Ptr Raw ]
   | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Gc; Ptr Gc ]
@@ -223,7 +220,6 @@ let ret_ty : t -> Ty.t option = function
   | Take_pending_exn
   | Quote_build
   | Quote_build_captured
-  | Code_wrap_viewpoint
   | Code_erase_run
   | Quote_deserialize -> Some (Ptr Gc)
   | String_data | Jit_run -> Some (Ptr Raw)

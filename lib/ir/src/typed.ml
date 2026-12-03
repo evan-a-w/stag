@@ -429,7 +429,6 @@ module Expr = struct
           }
       | In_viewpoint of
           { viewpoint : Module_path.t
-          ; views : Syntax.Decl_name.View.t list [@sexp.list]
           ; sealed_ty : Hum.Ty.t option [@sexp.option]
           ; expr : 'e
           }
@@ -608,9 +607,9 @@ module Expr = struct
         | Quote { body; viewpoint } ->
           let%bindl_fun body = f { Child.same with depth = 1 } body in
           M.return (Desc.Quote { body; viewpoint })
-        | In_viewpoint { viewpoint; views; sealed_ty; expr } ->
+        | In_viewpoint { viewpoint; sealed_ty; expr } ->
           let%bindl_fun expr = same expr in
-          M.return (Desc.In_viewpoint { viewpoint; views; sealed_ty; expr })
+          M.return (Desc.In_viewpoint { viewpoint; sealed_ty; expr })
         | Tuple es ->
           let%bindl_fun es = all es ~f:same in
           M.return (Desc.Tuple es)

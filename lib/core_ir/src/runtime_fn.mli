@@ -50,7 +50,6 @@ type t =
   | Quote_build
   | Quote_build_captured
   | Quote_deserialize
-  | Code_wrap_viewpoint
   | Code_erase
   | Code_erase_run
   | Jit_run
