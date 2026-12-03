@@ -2685,7 +2685,7 @@ let layout_of t ty : Var_layout.Layout_of.t =
   layout_of' t ~check:(check t) (`Ty ty)
 ;;
 
-let reaches_no_cell t ty =
+let reaches_no_cell' ~unbound_var t ty =
   (* A conjunction over what is reachable, keyed by what is known of the
      arguments: a state seen before adds nothing. *)
   let seen = Hash_set.Poly.create () in
@@ -2705,7 +2705,7 @@ let reaches_no_cell t ty =
     match ty with
     | TVar { id; state = Generic; _ } when Map.mem params id ->
       Map.find_exn params id
-    | TVar _ -> false
+    | TVar _ -> unbound_var
     | TArrow _ | TCode _ -> true
     | TCon (name, args) ->
       (match Builtin_type.find name with
@@ -2721,7 +2721,7 @@ let reaches_no_cell t ty =
     | REmpty -> true
     | RVar { id; state = Generic; _ } when Map.mem params id ->
       Map.find_exn params id
-    | RVar _ -> false
+    | RVar _ -> unbound_var
     | RExtend (_, presence, _, entry, rest) ->
       (match Type.canonical_presence presence with
        | Absent -> true
@@ -2765,26 +2765,37 @@ let reaches_no_cell t ty =
   ty_ Int.Map.empty ty
 ;;
 
+let reaches_no_cell t ty = reaches_no_cell' ~unbound_var:false t ty
+
 let crosses_access t ty =
   match layout_of t ty with
-  | Pointer_free -> true
-  | Has_pointers -> reaches_no_cell t ty
+  | Pointer_free | Has_pointers -> reaches_no_cell t ty
   | Depends _ -> false
 ;;
 
 let mode_crossing t ty =
+  let immediate () =
+    if reaches_no_cell t ty
+    then Mode.Crossing.immediate
+    else { Mode.Crossing.immediate with access = Never }
+  in
+  let guarded layout =
+    let crossing = Mode.Crossing.while_pointer_free layout in
+    if reaches_no_cell' ~unbound_var:true t ty
+    then crossing
+    else { crossing with access = Never }
+  in
   match layout_of t ty with
-  | Pointer_free -> Mode.Crossing.immediate
+  | Pointer_free -> immediate ()
   | Depends layouts
     when List.for_all layouts ~f:(fun layout ->
-           Option.is_some (Mode.Layout.bound layout)) -> Mode.Crossing.immediate
+           Option.is_some (Mode.Layout.bound layout)) -> immediate ()
   | Has_pointers ->
     if reaches_no_cell t ty
     then { Mode.Crossing.none with access = Always }
     else Mode.Crossing.none
-  | Depends [ layout ] -> Mode.Crossing.while_pointer_free layout
-  | Depends deps ->
-    Mode.Crossing.while_pointer_free (Var_layout.above (layouts t) deps)
+  | Depends [ layout ] -> guarded layout
+  | Depends deps -> guarded (Var_layout.above (layouts t) deps)
 ;;
 
 let create

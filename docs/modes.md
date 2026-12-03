@@ -166,9 +166,10 @@ A value used at a later stage than it is bound in (a local of a splice used in
 the quote it returns, or what a toplevel splice's code embedded) must be
 `portable`, so is deeply immutable: no cell is portable, and a block is as
 portable as what it holds. The code holds a copy of it, so at the use it is a
-`global const static` constant, even if it is an application's result (the
-application ran at compile time). A toplevel spliced from it is then `const`,
-so generalized. The binding itself keeps its mode, and so does the code
+`global const static` constant (keeping its access, e.g. a lifted
+`raw_ptr @ read_only` stays `read_only`), even if it is an application's result
+(the application ran at compile time). A toplevel spliced from it is then
+`const`, so generalized. The binding itself keeps its mode, and so does the code
 holding it.
 
 See [Arrow modes](#arrow-modes).
@@ -571,12 +572,10 @@ during its splice, and refers to `later` by symbol.
 
 A splice outside any quote runs at compile time, so may only use `const`
 values (the toplevel splice lock). Its value is at least the mode its code type
-records (see [Code modes](#code-modes)) in locality and access, as well as its
-expansion's, checked after it is generated: `.~(.<1>.)` is `const`,
-`.~(.<add 1 2>.)` is not. The code type's stage and provenance are of the code's
-value as made by the code at compile time, but what the code embeds from
-compile time is lifted into the expansion as a constant, so only the
-expansion knows them.
+records (see [Code modes](#code-modes)) on every axis (uniformly with splices
+inside quotes), as well as its expansion's, checked after it is generated:
+`.~(.<1>.)` is `const`, `.~(.<add 1 2>.)` is not, and splicing code whose code
+mode is `external` yields an `external` value even if the expansion is lifted.
 
 ## Code modes
 
@@ -607,6 +606,15 @@ type's mode is the default of a declaration's arrow, `global nonportable gc
 writable`; written `<t @ m>`, as on an arrow's side (a mode variable is
 `global` in a declaration unless written with a locality). The code's value
 crosses as its type does.
+
+**`exclave_` in quotes.** A quote's root expression is not in tail position of
+any function or `region_` (a code value may be spliced in any expression
+position or passed to `Stag.Code.run`, where ending a region would be invalid).
+Therefore `exclave_` is only permitted inside a quote in tail position of an
+enclosing `fun` or `region_` within that quote (`Exclave_not_in_tail_position`
+otherwise). A quote returning a local value carries `local` in its code mode
+(`<t @ local>{ctx}`), and the splice site places `exclave_ .~c` in its own tail
+position when returning that value to its caller's region.
 
 `Stag.Code.run` runs closed code in a region of its own, which ends when it
 returns, and at run time:

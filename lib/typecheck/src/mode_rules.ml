@@ -67,7 +67,6 @@ module Tail = struct
     | Ends of Mode.Var.t
     (** The [region_]'s result mode: the region ends after a call there, so it
         is not a tail call, but [exclave_] may end it early. *)
-    | Quoted (** Where the code is spliced decides. *)
 end
 
 module Expected : sig
@@ -130,14 +129,14 @@ end = struct
   let fresh ctx = of_mode (Ctx.fresh ctx)
 
   let quoted ctx =
-    let t = { (fresh ctx) with region = Quoted } in
+    let t = fresh ctx in
     t, t.mode
   ;;
 
   let is_tail t =
     match t.region with
     | Returns _ -> true
-    | Ends _ | Nontail | Quoted -> false
+    | Ends _ | Nontail -> false
   ;;
 
   let whole t = { t with stack = None; applied = false }
@@ -369,7 +368,7 @@ let annotated_use ?why ctx (expected : Expected.t) ~annot ~var ~loc f =
       match expected.region with
       | Returns _ -> Returns given_to
       | Ends _ -> Ends given_to
-      | (Nontail | Quoted) as region -> region
+      | Nontail -> Nontail
     in
     let used = Expected.annotated ctx expected ~region in
     let result = f used in
@@ -385,7 +384,7 @@ let annotated_use ?why ctx (expected : Expected.t) ~annot ~var ~loc f =
             given_to
             result
             (reason ~loc "it is given to the caller"))
-      | Nontail | Quoted -> ());
+      | Nontail -> ());
     result
 ;;
 
@@ -978,24 +977,11 @@ let region ctx expected ~loc f =
 ;;
 
 let exclave ctx (expected : Expected.t) ~loc f =
-  match expected.region with
-  | Nontail -> None
-  | (Returns _ | Ends _ | Quoted) as region ->
+  let run res_mode ~why =
     let inner = Expected.fresh ctx in
     let (result : Typed.Expr.t) = f inner in
-    (match region with
-     | Returns res_mode | Ends res_mode ->
-       Ctx.add_crossing ~ty:result.ty ctx ~loc (fun crossing ->
-         Mode.Var.submode
-           ~crossing
-           inner.mode
-           res_mode
-           (reason
-              ~loc
-              (match region with
-               | Ends _ -> "the [region_] gives it"
-               | Returns _ | Nontail | Quoted -> "the function returns it")))
-     | Nontail | Quoted -> ());
+    Ctx.add_crossing ~ty:result.ty ctx ~loc (fun crossing ->
+      Mode.Var.submode ~crossing inner.mode res_mode (reason ~loc why));
     held
       ctx
       expected
@@ -1003,6 +989,11 @@ let exclave ctx (expected : Expected.t) ~loc f =
       ~loc
       ~why:"it is returned in the caller's region";
     Some result
+  in
+  match expected.region with
+  | Nontail -> None
+  | Returns res_mode -> run res_mode ~why:"the function returns it"
+  | Ends res_mode -> run res_mode ~why:"the [region_] gives it"
 ;;
 
 let apply
@@ -1084,7 +1075,7 @@ let apply
          function_res
          (reason ~loc "the function returns it, by a tail call"));
      held ctx expected res_mode ~loc ~why:"the function returns it"
-   | Returns _ | Ends _ | Nontail | Quoted ->
+   | Returns _ | Ends _ | Nontail ->
      joins ctx expected res_mode ~ty:res_ty ~loc ~why:"the function returns it");
   f, x, allocation
 ;;
@@ -1319,13 +1310,15 @@ let use
   let own_ty = if mutable_ then None else Some ty in
   let crossed = Env.Entry.crossed entry ~locks in
   List.iteri crossed ~f:(fun index lock ->
+    let outside = List.drop crossed (index + 1) in
+    let already_lifted = lifted outside in
     match lock.kind with
     | Splice -> ()
     | (Closure _ | Exclave | Region) when toplevel -> ()
+    | Exclave when already_lifted -> ()
     | Exclave ->
       (* As seen where [exclave_] ends the region: what is local to it then is
          gone. *)
-      let outside = List.drop crossed (index + 1) in
       let ended ?ty ?(locality = locality_map outside) value ~why =
         Ctx.add_crossing ?ty ctx ~loc (fun crossing ->
           let ended = Ctx.fresh ctx in
@@ -1354,6 +1347,17 @@ let use
                (locality_map outside))
           mode
           ~why:"%s is mutable, so using it in an [exclave_] uses its cell"
+    | Closure closure when already_lifted ->
+      (* Already lifted into a later stage as a [global const static] constant:
+         only its access (e.g. a lifted [raw_ptr @ read_only]) flows into inner
+         closures. *)
+      Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
+        Mode.Var.submode_on
+          ~crossing
+          mode
+          closure
+          Access
+          (reason "%s is captured by a closure"))
     | Closure closure ->
       Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
         Mode.Var.submode
@@ -1381,6 +1385,14 @@ let use
              (reason "%s is captured by a closure in its own definition"))
     | Region -> ()
     | Quote _ when by_symbol -> ()
+    | Quote code when already_lifted ->
+      Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
+        Mode.Var.submode_on
+          ~crossing
+          mode
+          code
+          Access
+          (reason "%s is embedded in a quote"))
     | Quote code ->
       embedding (fun () ->
         Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
@@ -1434,7 +1446,7 @@ let use
   | None when lifted crossed ->
     (* A constant of the code: what it holds is portable, so deeply immutable,
        and copied into the code's static data, which can't refer outside the GC
-       heap. *)
+       heap. Preserve access (e.g. a lifted [raw_ptr @ read_only]). *)
     Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
       Mode.Var.at_most
         ~crossing
@@ -1447,7 +1459,14 @@ let use
       expected
       (constant ctx ~loc ~why:(sprintf "%s is lifted into the code" name))
       ~loc
-      ~why
+      ~why;
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Mode.Var.submode_on
+        ~crossing
+        mode
+        expected.mode
+        Access
+        (reason "%s is lifted into the code"))
   | None ->
     joins ctx expected mode ~ty ~locality ~loc ~why;
     Option.iter entry.shape ~f:(fun shape ->
@@ -1614,22 +1633,8 @@ module Splice = struct
   let code ~code f = f (Expected.of_mode code)
   let captured = Expected.captured
 
-  let value ctx (expected : Expected.t) ~code ~ty ~toplevel ~loc =
-    let why = "it is the value of the spliced code" in
-    if toplevel
-    then
-      Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
-        let on axis =
-          Mode.Var.submode_on
-            ~crossing
-            code
-            expected.mode
-            axis
-            (reason ~loc why)
-        in
-        let%bind.Result () = on Locality in
-        on Access)
-    else joins ~ty ctx expected code ~loc ~why
+  let value ctx (expected : Expected.t) ~code ~ty ~loc =
+    joins ~ty ctx expected code ~loc ~why:"it is the value of the spliced code"
   ;;
 
   let substitution ctx expected ~loc f =

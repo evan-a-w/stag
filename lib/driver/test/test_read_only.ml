@@ -282,3 +282,23 @@ let%expect_test "a modality in a module type is checked where it is declared" =
     used twice: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
     |}]
 ;;
+
+let%expect_test "lifted raw_ptr keeps read_only access" =
+  each
+    [ ( "lifted raw_ptr @ read_only"
+      , "let f (p : Unsafe.Raw_ptr.t @ read_only) : <Unsafe.Raw_ptr.t @ \
+         writable>{} = .< p >." )
+    ; ( "lifted raw_ptr in closure"
+      , "let f (p : Unsafe.Raw_ptr.t @ read_only) : <(unit -> \
+         Unsafe.Raw_ptr.t @ writable)>{} = .< fun _ -> p >." )
+    ; ( "lifted raw_ptr kept read_only"
+      , "let f (p : Unsafe.Raw_ptr.t @ read_only) : <Unsafe.Raw_ptr.t @ \
+         read_only>{} = .< p >." )
+    ];
+  [%expect
+    {|
+    lifted raw_ptr @ read_only: but must be at most writable, because it is annotated writable (at t.stag:5:63-71)
+    lifted raw_ptr in closure: but must be at most writable, because it is annotated writable (at t.stag:5:72-80)
+    lifted raw_ptr kept read_only: ok
+    |}]
+;;

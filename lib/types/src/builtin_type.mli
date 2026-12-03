@@ -28,8 +28,8 @@ end
 module Cells : sig
   type t =
     | None_reached
-    | Reached (** Those its argument reaches: [box]'s contents. *)
-    | Of_contents
+    | Reached
+    | Of_contents (** Those its argument reaches: [box]'s contents. *)
   [@@deriving sexp_of]
 end
 

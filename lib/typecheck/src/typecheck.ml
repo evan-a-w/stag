@@ -2098,13 +2098,7 @@ and splice_type
         })
   in
   let spliced () =
-    Mode_rules.Splice.value
-      modes
-      at
-      ~code:code_mode
-      ~ty:inner
-      ~toplevel:(Option.is_none scope.quote)
-      ~loc
+    Mode_rules.Splice.value modes at ~code:code_mode ~ty:inner ~loc
   in
   let substitutions () =
     match subs with

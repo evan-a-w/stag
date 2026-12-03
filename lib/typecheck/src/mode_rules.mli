@@ -343,8 +343,7 @@ val region
   -> (Expected.t -> Typed.Expr.t)
   -> Typed.Expr.t
 
-(** [exclave_ e]: [None] if not in tail position. In a quote, it is checked
-    where the code is spliced. *)
+(** [exclave_ e]: [None] if not in tail position of a function or [region_]. *)
 val exclave
   :  Ctx.t
   -> Expected.t
@@ -490,15 +489,12 @@ module Splice : sig
   val captured : Expected.t -> Expected.t
 
   (** The splice's value is at least [code], the mode of the spliced code's
-      value, of type [ty]; at [toplevel] only in locality and access, as what
-      the code embeds from compile time is lifted into it as constants, whose
-      stage and provenance the expansion is checked for. *)
+      value, of type [ty], across all axes. *)
   val value
     :  Ctx.t
     -> Expected.t
     -> code:Mode.Var.t
     -> ty:Type.ty
-    -> toplevel:bool
     -> loc:Loc.t
     -> unit
 
