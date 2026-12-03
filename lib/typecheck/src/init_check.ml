@@ -105,6 +105,7 @@ module Init_need = struct
 end
 
 let check_initialization_cycles
+  ?(in_instance = false)
   (program : Program_env.t)
   (members : Typed.Toplevel.t list)
   =
@@ -197,8 +198,15 @@ let check_initialization_cycles
           | [ name ] -> [ name; name ]
           | names -> names
         in
-        Program_env.report
-          program
-          (Typecheck_error.create ~loc (Toplevel_initialization_cycle names));
+        (* An instance's cycle may be its own, as through its arguments or an
+           application to the same ones: its functor's check does not find it,
+           and finds the others at the same place. *)
+        let error =
+          Typecheck_error.create ~loc (Toplevel_initialization_cycle names)
+        in
+        let once = "initialization cycle " ^ Loc.to_string loc in
+        if in_instance
+        then Program_env.report_unmuted ~once program error
+        else Program_env.report ~once program error;
         true))
 ;;

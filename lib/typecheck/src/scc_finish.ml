@@ -362,6 +362,9 @@ let finish_scc
     Component.failed component
     || (not recursive_uses_unified)
     || Init_check.check_initialization_cycles
+         ~in_instance:
+           (List.exists members ~f:(fun (member : Toplevel_binding.t) ->
+              Module_scope.in_instance member.module_))
          program
          (List.filter_map members ~f:(fun member ->
             match member.state with

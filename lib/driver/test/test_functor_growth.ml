@@ -349,3 +349,57 @@ let k (v : KR.u) = v
     );
   [%expect {| ((Functor_argument_cut FA.R) @ t.stag:20:12-13) |}]
 ;;
+
+let%expect_test "a value needing itself through an instance is a cycle" =
+  check
+    (pair
+     ^ {|
+module F (O : S) = struct
+  module R = F (A)
+  let v = R.v
+end
+module FA = F (A)
+let main = FA.v
+|}
+    );
+  check
+    (pair
+     ^ {|
+module F (O : S) = struct
+  module R = F (O)
+  let v = R.v
+end
+module FA = F (A)
+let main = FA.v
+|}
+    );
+  check
+    (pair ^ {|
+module F (O : S) = struct
+  module R = F (O)
+  let v = R.v
+end
+|});
+  [%expect
+    {|
+    ((Toplevel_initialization_cycle ("F(A).v" "F(A).v")) @ t.stag:14:10-13)
+    ((Toplevel_initialization_cycle ("F(F.O).v" "F(F.O).v")) @ t.stag:14:10-13)
+    ((Toplevel_initialization_cycle ("F(F.O).v" "F(F.O).v")) @ t.stag:14:10-13)
+    |}]
+;;
+
+let%expect_test "a cycle in a functor's body is reported once, as its own" =
+  check
+    (pair
+     ^ {|
+module F (O : S) = struct
+  let v = w
+  let w = v
+end
+module FA = F (A)
+let main = FA.v
+|}
+    );
+  [%expect
+    {| ((Toplevel_initialization_cycle (F.w F.v F.w)) @ t.stag:14:10-11) |}]
+;;

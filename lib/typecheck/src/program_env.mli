@@ -183,4 +183,4 @@ val imported_uses : t -> drop:(Typecheck_error.t -> bool) -> Imports.Uses.t
 val with_muted : t -> bool -> f:(unit -> 'a) -> 'a
 
 (** [report], even from an instance, whose errors are muted. *)
-val report_unmuted : t -> Typecheck_error.t -> unit
+val report_unmuted : ?once:string -> t -> Typecheck_error.t -> unit
