@@ -31,7 +31,6 @@ module Reflected_decl = Stag_eval.Reflected_decl
 module Printer = Stag_syntax.Printer
 module Decl_paths = Stag_syntax.Decl_paths
 module Relocate = Stag_syntax.Relocate
-module Traverse = Stag_syntax.Traverse
 module Struct_quote = Stag_syntax.Struct_quote
 module Mode = Stag_mode
 module C_int = Stag_ir.C_int

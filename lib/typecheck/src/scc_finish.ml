@@ -1,14 +1,17 @@
 open! Import
 
-(* The mutable toplevel a component may use when run, if any. *)
-let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list) =
+(* Why a component can't be run at compile time, if it can't. *)
+let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
+  : Toplevel_binding.Runtime_only.t option
+  =
   let in_component (ident : Typed.Ident.t) =
     List.exists members ~f:(fun member -> Typed.Ident.equal member.ident ident)
   in
   List.find_map members ~f:(fun member ->
-    if Toplevel_binding.is_mut member
-    then Some member.ident.name
-    else (
+    match Module_scope.param_of member.module_ with
+    | Some param -> Some (Toplevel_binding.Runtime_only.Param param)
+    | None when Toplevel_binding.is_mut member -> Some (Mutable member.ident.name)
+    | None -> (
       match member.state with
       | In_progress { body = Some body; _ } ->
         With_return.with_return (fun { return } ->
@@ -16,7 +19,7 @@ let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list) =
             if not (in_component ident)
             then (
               match (Program_env.toplevel program ident.name).state with
-              | Done { runtime_only = Some global; _ } -> return (Some global)
+              | Done { runtime_only = Some why; _ } -> return (Some why)
               | Done { runtime_only = None; _ } | Unchecked | In_progress _ ->
                 ()));
           None)

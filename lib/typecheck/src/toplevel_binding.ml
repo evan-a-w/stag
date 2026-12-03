@@ -18,6 +18,13 @@ module Kind = struct
   [@@deriving sexp_of]
 end
 
+module Runtime_only = struct
+  type t =
+    | Mutable of string
+    | Param of string
+  [@@deriving sexp_of]
+end
+
 module State = struct
   type t =
     | Unchecked
@@ -38,7 +45,7 @@ module State = struct
         { entry : Env.Entry.t
         ; typed : Typed.Toplevel.t
         ; component : (Component.t[@sexp.opaque])
-        ; runtime_only : string option
+        ; runtime_only : Runtime_only.t option
         ; awaiting : Awaiting.t option
         }
   [@@deriving sexp_of]

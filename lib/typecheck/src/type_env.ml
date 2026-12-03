@@ -87,6 +87,8 @@ module Type_splice = struct
 
   type t =
     { expr : Expr.t
+    ; module_ : string list
+      (* A functor's instances evaluate its body's splices anew. *)
     ; mutable state : State.t
     }
 end
@@ -144,7 +146,8 @@ type t =
       -> loc:Loc.t
       -> (Type_expr.t, Typecheck_error.t) Result.t
   ; type_splices : Type_splice.t list Loc.Table.t
-      (* By location, then physically: each splice is evaluated once. *)
+      (* By location, then physically and by module: each splice is evaluated
+     once per module it is in. *)
   ; types : Decl.t String.Table.t
   ; exceptions : Exception_decl.t String.Table.t
   ; constructors : Constructor.t String.Table.t
@@ -287,26 +290,22 @@ let rec kind_has_splice : Type_decl.Kind.t -> bool = function
   | Malformed kind -> kind_has_splice kind
 ;;
 
-(* A splice in a functor's instance is its body's (see
-   [Module_scope.generic_view]): evaluated once, there, and renamed. What a
-   splice gives may not contain splices, so that evaluating splices ends. If its
-   evaluation is abandoned (raising [Uses_unfinished]), it is evaluated anew. *)
-let rec evaluate_splice t module_ (expr : Expr.t) ~loc =
-  match Module_scope.generic_view module_ with
-  | Some (generic, rename) ->
-    Result.map
-      (evaluate_splice t generic expr ~loc)
-      ~f:(Instance_rename.type_expr ~rename)
-  | None -> evaluate_generic_splice t module_ expr ~loc
-
-and evaluate_generic_splice t module_ (expr : Expr.t) ~loc =
+(* What a splice gives may not contain splices, so that evaluating splices ends.
+   If its evaluation is abandoned (raising [Uses_unfinished]), it is evaluated
+   anew. *)
+let evaluate_splice t module_ (expr : Expr.t) ~loc =
   let splices = Hashtbl.find_multi t.type_splices expr.loc in
-  match List.find splices ~f:(fun splice -> phys_equal splice.expr expr) with
+  let path = Module_scope.path module_ in
+  match
+    List.find splices ~f:(fun splice ->
+      phys_equal splice.expr expr
+      && [%equal: string list] splice.module_ path)
+  with
   | Some { state = Evaluated result; _ } -> result
   | Some { state = Evaluating; _ } ->
     Error (Typecheck_error.create ~loc Type_splice_cycle)
   | None ->
-    let splice = { Type_splice.expr; state = Evaluating } in
+    let splice = { Type_splice.expr; module_ = path; state = Evaluating } in
     Hashtbl.add_multi t.type_splices ~key:expr.loc ~data:splice;
     (match t.evaluate_splice module_ expr ~loc with
      | exception exn ->
