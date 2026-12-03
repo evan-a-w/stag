@@ -4106,15 +4106,19 @@ let match_value
       let stage : Mode.Stage.t =
         if Option.is_some held && not sig_val.mut_ then Nonportable else stage
       in
-      (* A pointer-free value crosses provenance and access. *)
-      let provenance, access =
+      (* A pointer-free value crosses provenance, one reaching no cell access. *)
+      let provenance =
         match Type_env.layout_of program.type_env scheme with
         | Pointer_free ->
-          ( (match stage with
-             | Const -> Mode.Provenance.Static
-             | Portable | Nonportable -> Gc)
-          , Mode.Access.Writable )
-        | Has_pointers | Depends _ -> provenance, access
+          (match stage with
+           | Const -> Mode.Provenance.Static
+           | Portable | Nonportable -> Gc)
+        | Has_pointers | Depends _ -> provenance
+      in
+      let access : Mode.Access.t =
+        if Type_env.crosses_access program.type_env scheme
+        then Writable
+        else access
       in
       (match Signature.value_modality ~stage ~provenance ~access with
        | "" -> " (the value's mode needs no modality)"
@@ -4637,6 +4641,8 @@ let rec match_items
              ~defined_at
              ~loc:item.loc
        | _ -> missing ~namespace:Value ~kind:"value" item_name)
+    (* Its error is reported where the signature is elaborated. *)
+    | Type { kind = Malformed _; _ } -> ()
     | Type decl ->
       (match Seen.type_ view decl.name.txt with
        | None -> missing ~namespace:Type ~kind:"type" decl.name

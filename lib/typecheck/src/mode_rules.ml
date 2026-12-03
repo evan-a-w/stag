@@ -1887,22 +1887,32 @@ let prim ctx ~args =
 let assume_global ctx =
   let arg = Ctx.fresh ctx in
   let res = Ctx.fresh ctx in
-  let reason = Mode.Reason.create "Unsafe.assume_global keeps it" in
-  Result.all_unit
-    [ Mode.Var.submode_on arg res Stage reason
-    ; Mode.Var.submode_on arg res Provenance reason
-    ; Mode.Var.submode_on arg res Access reason
-    ; Mode.Var.at_least
-        arg
-        Locality
-        Local
-        (Mode.Reason.create "Unsafe.assume_global takes it")
-    ; Mode.Var.at_most
-        res
-        Locality
-        Global
-        (Mode.Reason.create "Unsafe.assume_global assumes it")
-    ]
+  let keeps axis =
+    Mode.Var.submode_on
+      arg
+      res
+      axis
+      (Mode.Reason.create "Unsafe.assume_global keeps it")
+  in
+  List.map Mode.Axis.Any.all ~f:(fun (T axis) ->
+    match axis with
+    | Stage -> keeps Stage
+    | Provenance -> keeps Provenance
+    | Access -> keeps Access
+    | Locality ->
+      Result.all_unit
+        [ Mode.Var.at_least
+            arg
+            Locality
+            Local
+            (Mode.Reason.create "Unsafe.assume_global takes it")
+        ; Mode.Var.at_most
+            res
+            Locality
+            Global
+            (Mode.Reason.create "Unsafe.assume_global assumes it")
+        ])
+  |> Result.all_unit
   |> Result.iter_error ~f:(fun error ->
     raise_s [%message "Unsafe.assume_global" (error : Mode.Error.t)]);
   arg, res

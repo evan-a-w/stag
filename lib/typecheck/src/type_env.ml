@@ -210,28 +210,18 @@ let create_tables
 ;;
 
 let builtins =
-  List.map
-    [ "int"; "bool"; "string"; "char"; "unit"; Type.exn_name; Type.error_name ]
-    ~f:(fun name ->
-      { Type_decl.name = Located.create name
-      ; params = []
-      ; kind = Abstract
-      ; nonrec_ = false
-      })
-  @ [ { Type_decl.name = Located.create "ptr"
-      ; params =
-          [ Located.create (Type_decl.Param.Ty "a")
-          ; Located.create (Type_decl.Param.Mode "p")
-          ]
-      ; kind = Abstract
-      ; nonrec_ = false
-      }
-    ; { Type_decl.name = Located.create Type.array_name
-      ; params = [ Located.create (Type_decl.Param.Ty "a") ]
-      ; kind = Abstract
-      ; nonrec_ = false
-      }
-    ]
+  List.filter_map Builtin_type.declared ~f:(fun builtin ->
+    let%map.Option params = builtin.declared in
+    { Type_decl.name = Located.create builtin.name
+    ; params =
+        List.map params ~f:(fun (param : Builtin_type.Param.t) ->
+          Located.create
+            (match param with
+             | Ty name -> Type_decl.Param.Ty name
+             | Mode name -> Type_decl.Param.Mode name))
+    ; kind = Abstract
+    ; nonrec_ = false
+    })
 ;;
 
 let builtin_names =
@@ -1635,42 +1625,7 @@ let prepare_kind t (decl : Decl.t) =
     match ty.txt with
     | Modality (inner, mode) ->
       let%bind.Result modality =
-        match mode.txt with
-        | Atoms atoms ->
-          (match Mode_atoms.modality_error atoms with
-           | Some kind -> Error (Typecheck_error.create ~loc:mode.loc kind)
-           | None ->
-             Mode_atoms.declared ~default:Mode.Const.max atoms ~loc:mode.loc
-             |> Result.map ~f:Member_modality.of_atoms)
-        | Var_at _ ->
-          Error
-            (Typecheck_error.create
-               ~loc:mode.loc
-               (Invalid_mode
-                  "a modality is a mode parameter or modes, not a locality \
-                   with a mode parameter"))
-        | Meet_vars _ ->
-          Error
-            (Typecheck_error.create
-               ~loc:mode.loc
-               (Invalid_mode "a modality of a declaration is not a `meet(...)`"))
-        | Var name ->
-          (match
-             List.findi decl.decl.params ~f:(fun _ param ->
-               String.equal (Type_decl.Param.name param.txt) name)
-           with
-           | Some (index, { txt = Mode _; _ }) ->
-             Ok (Member_modality.Param index)
-           | Some (_, { txt = Ty _ | Row _; _ }) ->
-             Error
-               (Typecheck_error.create
-                  ~loc:mode.loc
-                  (Type_variable_kind_mismatch name))
-           | None ->
-             Error
-               (Typecheck_error.create
-                  ~loc:mode.loc
-                  (Mode_variable_in_declaration name)))
+        Type_decl_check.member_modality ~params:decl.decl.params mode
       in
       let%map.Result elaborated, syntax = elaborate inner in
       elaborated, { ty with txt = Type_expr.Modality (syntax, mode) }, modality
@@ -1923,6 +1878,12 @@ let work = Work.create "typecheck.types"
 (* Whether [root] is pointer-free, taking the layouts not known yet, which it
    collects, to be: [`Nominal] is a declared type of arguments known to be
    pointer-free or not. *)
+let builtin_pointer_free (builtin : Builtin_type.t) =
+  match builtin.layout with
+  | Pointer_free -> true
+  | Has_pointers -> false
+;;
+
 let pointer_free' t ~check root =
   let collected = ref [] in
   let unknown layout =
@@ -1995,15 +1956,15 @@ let pointer_free' t ~check root =
       (match Type.canonical_ty ty with
        | TVar ({ state = Unbound _; _ } as var) -> unknown_var var
        | TVar _ | TArrow _ | TCode _ -> false
-       | TCon (("int" | "bool" | "char" | "unit"), []) -> true
-       | TCon (name, []) when String.equal name Type.raw_ptr_name -> true
-       | TCon (name, _) when String.equal name Type.offset_name -> true
-       | TCon (name, _) when Type.is_pointer_name name -> false
        | TCon (name, args) ->
-         (match find t t.types name with
-          | Some ({ decl = { kind = Splice _; _ }; checked = None; _ } as decl)
-            -> pending params decl args
-          | _ -> nominal name (List.map args ~f:(arg params)))
+         (match Builtin_type.find name with
+          | Some builtin -> builtin_pointer_free builtin
+          | None ->
+            (match find t t.types name with
+             | Some
+                 ({ decl = { kind = Splice _; _ }; checked = None; _ } as decl)
+               -> pending params decl args
+             | _ -> nominal name (List.map args ~f:(arg params))))
        | TTuple tys -> List.for_all tys ~f:(ty_ params)
        | TRecord { id; row } | TVariant { id; row } ->
          node params id ~f:(fun () -> row_ params row))
@@ -2142,7 +2103,8 @@ let pointer_free' t ~check root =
       in
       let result =
         match decl.kind with
-        | Abstract -> false
+        | Abstract ->
+          Option.exists (Builtin_type.find name) ~f:builtin_pointer_free
         | Alias body -> ty_ params body
         | Record fields ->
           List.for_all fields ~f:(fun (field : Signature.Field.t) ->
@@ -2711,26 +2673,21 @@ let layout_of t ty : Var_layout.Layout_of.t =
   layout_of' t ~check:(check t) (`Ty ty)
 ;;
 
-(* The abstract builtins that hold no [ptr] or [array]: not [exn], whose
-   constructors may hold anything. *)
-let builtins_reaching_no_cell =
-  String.Set.of_list
-    [ "int"; "bool"; "string"; "char"; "unit"; Type.error_name ]
-;;
-
 let reaches_no_cell t ty =
   (* A conjunction over what is reachable, keyed by what is known of the
      arguments: a state seen before adds nothing. *)
   let seen = Hash_set.Poly.create () in
-  let seen_ids = Int.Hash_set.create () in
+  let once key params f =
+    let key = key, Map.to_alist params in
+    Hash_set.mem seen key
+    ||
+    (Hash_set.add seen key;
+     f ())
+  in
   let rec ty_ params (ty : Type.ty) =
     match ty with
     | TVar { id; state = Link target; _ } ->
-      let key = `Link id, Map.to_alist params in
-      Hash_set.mem seen key
-      ||
-      (Hash_set.add seen key;
-       ty_ params target)
+      once (`Link id) params (fun () -> ty_ params target)
     | _ -> ty_canonical params (Type.canonical_ty ty)
   and ty_canonical params (ty : Type.ty) =
     match ty with
@@ -2738,20 +2695,15 @@ let reaches_no_cell t ty =
       Map.find_exn params id
     | TVar _ -> false
     | TArrow _ | TCode _ -> true
-    | TCon (name, _) when String.equal name Type.offset_name -> true
-    | TCon (name, [ ATy contents ]) when String.equal name Type.box_name ->
-      ty_ params contents
-    | TCon (name, _) when Type.is_pointer_name name -> false
-    | TCon (name, args) -> nominal name (List.map args ~f:(arg params))
+    | TCon (name, args) ->
+      (match Builtin_type.find name with
+       | Some { cells = None_reached; _ } -> true
+       | Some { cells = Reached; _ } -> false
+       | Some { cells = Of_contents; _ } -> List.for_all args ~f:(arg params)
+       | None -> nominal name (List.map args ~f:(arg params)))
     | TTuple tys -> List.for_all tys ~f:(ty_ params)
     | TRecord { id; row } | TVariant { id; row } ->
-      if Map.is_empty params
-      then
-        Hash_set.mem seen_ids id
-        ||
-        (Hash_set.add seen_ids id;
-         row_ params row)
-      else row_ params row
+      once (`Structural id) params (fun () -> row_ params row)
   and row_ params (row : Type.row) =
     match Type.canonical_row row with
     | REmpty -> true
@@ -2768,8 +2720,8 @@ let reaches_no_cell t ty =
     | ARow entry -> row_ params entry
     | AMode _ -> true
   and nominal name args =
-    Hash_set.mem seen (`Nominal (name, args), [])
-    ||
+    once (`Nominal (name, args)) Int.Map.empty
+    @@ fun () ->
     match
       match find t t.types name with
       | None -> None
@@ -2778,7 +2730,6 @@ let reaches_no_cell t ty =
       | Some _ -> Result.ok (check t name)
     with
     | Some decl ->
-      Hash_set.add seen (`Nominal (name, args), []);
       let params =
         List.zip_exn decl.params args
         |> List.filter_map ~f:(fun (param, holds) ->
@@ -2789,7 +2740,7 @@ let reaches_no_cell t ty =
         |> Int.Map.of_alist_exn
       in
       (match decl.kind with
-       | Abstract -> Set.mem builtins_reaching_no_cell name
+       | Abstract -> false
        | Alias body -> ty_ params body
        | Record fields ->
          List.for_all fields ~f:(fun (field : Signature.Field.t) ->
