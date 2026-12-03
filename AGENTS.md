@@ -68,6 +68,9 @@ Use subagents to
 Don't commit unless it's mentioned by the user or it's obvious that you are already in a branch specifically for the change that therefore can be kept up to date. If you are asked to commit or the context implies it, keep commit messages just as "😊". 
 
 When running tests or any code really, you should always use a time limit (even if it's very large relative to the time the tests take), to guard against infinite loops.
+Also cap memory, so a runaway test fails instead of taking down the machine,
+and build with `-j 2`: eg. `nix develop -c bash -c 'ulimit -v 8000000;
+timeout 1800 dune build -j 2 @lib/typecheck/test/runtest'`.
 
 The full test suite takes a long time. While working on a feature, run only
 the minimal set of tests that covers your change, by targeting their
