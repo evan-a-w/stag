@@ -2772,6 +2772,21 @@ let crosses_access t ty =
   | Depends _ -> false
 ;;
 
+let mode_crossing t ty =
+  match layout_of t ty with
+  | Pointer_free -> Mode.Crossing.immediate
+  | Depends layouts
+    when List.for_all layouts ~f:(fun layout ->
+           Option.is_some (Mode.Layout.bound layout)) -> Mode.Crossing.immediate
+  | Has_pointers ->
+    if reaches_no_cell t ty
+    then { Mode.Crossing.none with access = Always }
+    else Mode.Crossing.none
+  | Depends [ layout ] -> Mode.Crossing.while_pointer_free layout
+  | Depends deps ->
+    Mode.Crossing.while_pointer_free (Var_layout.above (layouts t) deps)
+;;
+
 let create
   ?(record_references = false)
   ?first_layout_id
@@ -2797,6 +2812,7 @@ let create
             | Ok params -> params
             | Error _ -> None))
     ; variances = variances t
+    ; crossing = mode_crossing t
     };
   Set_once.set_exn
     t.layouts

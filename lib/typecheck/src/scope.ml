@@ -109,25 +109,7 @@ let enter_closure ids t mode =
   }
 ;;
 
-(* Plain data may be used at any locality and provenance, and at a stage up to
-   [portable]: a copy of it is as good. Of a type not yet known, until it is
-   found to have pointers. What reaches no cell may be used at any access. *)
-let mode_crossing t ty =
-  match Type_env.layout_of t.program.type_env ty with
-  | Pointer_free -> Mode.Crossing.immediate
-  (* Annotated pointer-free, they never get pointers. *)
-  | Depends layouts
-    when List.for_all layouts ~f:(fun layout ->
-           Option.is_some (Mode.Layout.bound layout)) -> Mode.Crossing.immediate
-  | Has_pointers ->
-    if Type_env.reaches_no_cell t.program.type_env ty
-    then { Mode.Crossing.none with access = Always }
-    else Mode.Crossing.none
-  | Depends [ layout ] -> Mode.Crossing.while_pointer_free layout
-  | Depends layouts ->
-    Mode.Crossing.while_pointer_free
-      (Var_layout.above (Type_env.layouts t.program.type_env) layouts)
-;;
+let mode_crossing t ty = Type_env.mode_crossing t.program.type_env ty
 
 let embeddable t ty mode ~known_stage ~(finality : Var_layout.Finality.t) =
   let layout : [ `Pointer_free | `Has_pointers | `Unknown ] =

@@ -45,14 +45,14 @@ let qualified = forget used in .< Int.add 1 2 >.
     {|
     val argument : 'a @ _ -> <'b @ 'm0>{x : 'b; ..'c} @ _ with nonportable <= 'm0
     val inside : 'a @ _ -> <'b @ 'm0>{x : 'b; ..'c} @ _ with nonportable <= 'm0
-    val two : 'a @ 'm0 -> ('b @ _ -> <int @ _>{x : int; y : int; ..'c} @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
-    val filled : 'a @ _ -> <int @ _>{x : int; ..'b} @ _
+    val two : 'a @ 'm0 -> ('b @ _ -> <int @ 'm2>{x : int; y : int; ..'c} @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and portable <= 'm2 and gc <= 'm1
+    val filled : 'a @ _ -> <int @ 'm0>{x : int; ..'b} @ _ with portable <= 'm0
     val used : int
     val spliced : int @ _ -> int @ _
     val rebound : 'a @ _ -> <int @ _>{..'b} @ _
     val nested : 'a @ _ -> <<'b @ 'm0>{x : 'b; ..'c} @ _>{..'d} @ _ with nonportable <= 'm0
     val toplevel_forgotten : <'a @ 'm0>{used : 'a; ..'b} with nonportable <= 'm0
-    val qualified : <int @ _>{..'a}
+    val qualified : <int @ 'm0>{..'a} with portable <= 'm0
     |}]
 ;;
 
@@ -333,7 +333,7 @@ let c = .< (ident 1, ident "s") >.
   [%expect
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : <int * string @ _>{..'a}
+    val c : <int * string @ 'm0>{..'a} with portable <= 'm0
     |}]
 ;;
 
@@ -369,7 +369,7 @@ let c (u : unit) = .< (f 1, f "s") >.
   [%expect
     {|
     val f : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : unit @ _ -> <int * string @ _>{..'a} @ _
+    val c : unit @ _ -> <int * string @ 'm0>{..'a} @ _ with portable <= 'm0
     |}]
 ;;
 
@@ -459,9 +459,9 @@ let both = n ()
   [%expect
     {|
     val k : int @ _ -> int @ _
-    val m : <int @ _>{..'a} @ 'm0 -> <int @ _>{..'b} @ 'm1 where ..'a <= {..'b} with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
-    val n : unit @ _ -> <<int @ _>{..'a} @ 'm0>{..'b} @ _ with gc <= 'm0
-    val both : <<int @ '_m1>{..'_a} @ '_m0>{..'_b} with gc <= '_m0
+    val m : <int @ _>{..'a} @ 'm0 -> <int @ 'm2>{..'b} @ 'm1 where ..'a <= {..'b} with 'm0 <= 'm1 and 'm0 <= global and portable <= 'm2 and gc <= 'm1
+    val n : unit @ _ -> <<int @ 'm1>{..'a} @ 'm0>{..'b} @ _ with gc <= 'm0 and portable <= 'm1
+    val both : <<int @ '_m1>{..'_a} @ '_m0>{..'_b} with gc <= '_m0 and portable <= '_m1
     |}];
   show
     {|
@@ -487,7 +487,7 @@ let c (_ : int) = .< ident "s" >.
     {|
     val ident : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val p : int
-    val c : int @ _ -> <string @ _>{..'a} @ _
+    val c : int @ _ -> <string @ 'm0>{..'a} @ _ with portable <= 'm0
     |}];
   show
     {|
@@ -500,7 +500,7 @@ let q = .~(let _ = (fun (u : int) -> p) in .< 1 >.)
     {|
     val ident : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val p : int
-    val c : int @ _ -> <string @ _>{..'a} @ _
+    val c : int @ _ -> <string @ 'm0>{..'a} @ _ with portable <= 'm0
     val q : int
     |}]
 ;;

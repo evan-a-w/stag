@@ -2204,6 +2204,7 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
           | "box1" -> Some [ Covariant ]
           | "box2" -> Some [ Covariant; Covariant ]
           | _ -> None)
+    ; crossing = (fun _ -> Mode.Crossing.none)
     };
   let returning locality =
     TArrow

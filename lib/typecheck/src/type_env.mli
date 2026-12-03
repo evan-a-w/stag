@@ -268,6 +268,10 @@ val layout_of : t -> Type.ty -> Var_layout.Layout_of.t
     unknown variables and abstract types. *)
 val reaches_no_cell : t -> Type.ty -> bool
 
+(** Mode crossing of [ty]: plain data crosses locality, provenance, access, and
+    stage up to [portable]; values reaching no cell cross access. *)
+val mode_crossing : t -> Type.ty -> Mode.Crossing.t
+
 (** Whether every value of [ty] crosses the access axis: it is pointer-free or
     [reaches_no_cell]. *)
 val crosses_access : t -> Type.ty -> bool

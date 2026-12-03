@@ -93,3 +93,55 @@ let f (r : M.N.r) = M.N.field r
     val f : M.N.r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
     |}]
 ;;
+
+let%expect_test "C1: meet in sig cannot be satisfied by stronger edge in impl" =
+  show
+    {|
+module M : sig
+  val leak : ptr[int] @ global 'm -> (int @ global 'n -> ptr[int] @ global 'o) @ global 'c
+    with meet('m, 'n) <= 'o and 'm <= 'c and gc <= 'c
+end = struct
+  let leak x _ = x
+end
+|};
+  [%expect
+    {|
+    The value leak has type 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and gc <= 'm1, which is not as general as the type ptr[int] @ global 'm0 -> (int @ global 'm2 -> ptr[int] @ global 'm3) @ global 'm1 with 'm0 <= 'm1 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m2)) <= access('m3) and gc <= 'm1 of the signature
+    |}];
+  show
+    {|
+module M : sig
+  val leak : ((unit -> ptr[int] @ 'm) * (unit -> int @ 'n)) @ local -> ptr[int] @ 'o
+    with meet('m, 'n) <= 'o and nonportable <= 'o
+end = struct
+  let leak pair = match pair with | (f, _) -> exclave_ f ()
+end
+|};
+  [%expect
+    {|
+    The value leak has type (unit @ _ -> 'a @ 'm1) * 'b @ 'm0 -> 'a @ 'm2 with stage('m0) <= stage('m2) and 'm1 <= 'm2, which is not as general as the type (unit -> ptr[int] @ 'm0) * (unit -> int @ 'm1) @ local -> ptr[int] @ 'm2 with nonportable <= 'm2 and meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(locality('m0), locality('m1)) <= locality('m2) and meet(access('m0), access('m1)) <= access('m2) of the signature
+    |}]
+;;
+
+let%expect_test "C5: meet coupling sig var to weak outer variable is rejected" =
+  show
+    {|
+type r = { f : string }
+let pure_meet (_ : ptr[r @@ 'a]) (_ : offset[r, string @@ 'b]) : string @ 'c
+  with meet(provenance('a), provenance('b)) <= provenance('c) = "ok"
+module M : sig
+  val check : ptr[r @@ 'a] -> string @ gc
+  val mut saved : option[offset[r, string @@ external]]
+end = struct
+  let mut saved = None
+  let check (p : ptr[r @@ 'a]) =
+    match saved with
+    | None -> "ok"
+    | Some o -> let s @ gc = pure_meet p o in s
+end
+|};
+  [%expect
+    {|
+    The value check has type ptr[r @@ _] @ _ -> string @ 'm0 with nonportable gc <= 'm0, which is not as general as the type ptr[r @@ 'm0] -> string of the signature
+    |}]
+;;

@@ -249,3 +249,40 @@ showing the implementation's modes with their `with` clause to copy.
       ^^^^^^^^^^^^^^^^^^^^^^^^^
   Note: The module defines it here
   [1]
+
+Round-trip property: print-interface followed by check succeeds for meets
+through internal cells (S1.1), fixed lower-rank mutables (S1.2), code modes
+without a portable floor (S1.3), and a variety of mode-polymorphic programs.
+
+  $ cat > rt_s1_1.stag <<'X'
+  > let read pair = match pair with | (p, o) -> (Ptr.at p o).*
+  > X
+  $ stag print-interface rt_s1_1.stag > rt_s1_1.stagi
+  $ stag check rt_s1_1.stag > /dev/null
+  $ cat > rt_s1_2.stag <<'X'
+  > let mut x @ global nonportable gc = "a"
+  > let f (s : string @ 'm) = match true with | true -> exclave_ s | false -> x
+  > X
+  $ stag print-interface rt_s1_2.stag > rt_s1_2.stagi
+  $ stag check rt_s1_2.stag > /dev/null
+  $ cat > rt_s1_3.stag <<'X'
+  > let f _ = .< (fun x -> x) "hi" >.
+  > X
+  $ stag print-interface rt_s1_3.stag > rt_s1_3.stagi
+  $ stag check rt_s1_3.stag > /dev/null
+  $ cat > rt_many.stag <<'X'
+  > type r = { a : string @@ gc; b : ptr[int] }
+  > let mut g @ global nonportable gc = "g"
+  > let id x = x
+  > let apply f x = f x
+  > let compose f g x = f (g x)
+  > let deref_at p o = (Ptr.at p o).*
+  > let comp_off o1 o2 = Offset.compose o1 o2
+  > let code_id _ = .< fun x -> x >.
+  > let code_app _ = .< (fun x -> x) "s" >.
+  > let code_poly (f : (unit -> ptr[int] @ 'm) @ portable) = .< f () >.
+  > let pick (s : string @ 'm) b = match b with | true -> exclave_ s | false -> g
+  > let ro_read (p : ptr[int] @ read_only) = p.*
+  > X
+  $ stag print-interface rt_many.stag > rt_many.stagi
+  $ stag check rt_many.stag > /dev/null

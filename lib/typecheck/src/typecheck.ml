@@ -3992,39 +3992,54 @@ let matches_type_decl
       Type_env.elaborate_viewed env module_ vars ty ~viewpoint
       |> Result.map ~f:fst
     in
-    let params =
-      List.map2_exn decl.params defined.params ~f:(fun a b ->
-        let%map.Result var =
-          Type_env.Annotation_vars.param sig_vars a.txt ~loc:a.loc
-        in
-        Type_env.Annotation_vars.bind
-          impl_vars
-          (Syntax.Type_decl.Param.name b.txt)
-          var;
-        var)
+    let sig_params =
+      List.map decl.params ~f:(fun a ->
+        Type_env.Annotation_vars.param sig_vars a.txt ~loc:a.loc)
+      |> Result.all
+    in
+    let impl_params =
+      List.map defined.params ~f:(fun b ->
+        Type_env.Annotation_vars.param impl_vars b.txt ~loc:b.loc)
       |> Result.all
     in
     match
-      let%bind.Result params in
+      let%bind.Result sig_params in
+      let%bind.Result impl_params in
       Queue.to_list pairs
       |> List.map ~f:(fun (a, b) ->
         let%bind.Result a = elaborate sig_module sig_vars a in
         let%map.Result b = elaborate impl_module impl_vars b in
         a, b)
       |> Result.all
-      |> Result.map ~f:(fun pairs -> params, pairs)
+      |> Result.map ~f:(fun pairs -> sig_params, impl_params, pairs)
     with
     | Error error -> on_error error
-    | Ok (params, pairs) ->
+    | Ok (sig_params, impl_params, pairs) ->
       let tys, rows, modes =
-        List.partition3_map params ~f:(function
+        List.partition3_map sig_params ~f:(function
           | Ty ty -> `Fst ty
           | Row row -> `Snd row
           | Mode mode -> `Trd mode)
       in
       let modes_general = Mode.Var.Generality.take modes ~rank in
       let rows_general () = distinct_vars (List.map rows ~f:unbound_row_id) in
-      List.for_all pairs ~f:(fun (a, b) ->
+      let relate_param
+        (a : Type_env.Annotation_vars.Param_var.t)
+        (b : Type_env.Annotation_vars.Param_var.t)
+        =
+        match a, b with
+        | Ty a, Ty b -> Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b)
+        | Row a, Row b -> Result.is_ok (Unify.unify_row t ~row1:a ~row2:b)
+        | Mode a, Mode b ->
+          Result.is_ok
+            (Mode.Var.equate
+               a
+               b
+               (Mode.Reason.create "matching type declaration mode parameter"))
+        | (Ty _ | Row _ | Mode _), _ -> false
+      in
+      List.for_all2_exn sig_params impl_params ~f:relate_param
+      && List.for_all pairs ~f:(fun (a, b) ->
         Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b))
       && still_general tys
       && rows_general ()
@@ -4109,7 +4124,6 @@ let match_value
   in
   let modes = Scope.modes scope in
   let at = Mode_rules.Expected.fresh modes in
-  let got = Scope.fresh_ty t scope in
   let expr : Syntax.Expr.t =
     Located.create ~loc (Syntax.Expr.Var (path, Syntax.Annot.none))
   in
@@ -4147,43 +4161,48 @@ let match_value
   let annotated mode =
     Mode_rules.annotated ~why modes (Some mode) ~var:(Scope.mode_var scope)
   in
-  let assignable ~value ~held ~why =
-    Mode_rules.initializes ~ty:got ~why modes ~value ~held ~name ~loc
-  in
-  checking_code t scope (fun () ->
-    let held =
-      match toplevel_entry t scope toplevel ~loc with
-      | Ok { held = Some held; _ } ->
-        (match List.find_map seals ~f:Module_scope.sig_val with
-         | Some (seen : Sig_val.t) -> Some (annotated seen.mode)
-         | None -> Some (held :> Mode.Var.t))
-      | Ok { held = None; _ } | Error _ -> None
-    in
-    let (_ : (Typed.Expr.t, Nothing.t) Result.t) =
-      Mode_rules.annotated_use
-        ~why
-        modes
-        at
-        ~annot:
-          (Option.some_if
-             (not (sig_val.mut_ && Option.is_some held))
-             sig_val.mode)
-        ~var:(Scope.mode_var scope)
-        ~loc
-        (fun at ->
-          Ok (check_expr t scope ~at ~expr:(Source.Expr.Syntax expr) ~ty:got))
-    in
-    Option.iter held ~f:(fun held ->
-      assignable
-        ~value:held
-        ~held:(annotated sig_val.mode)
-        ~why:(sprintf "the values %s holds are read at the signature's mode");
-      if sig_val.mut_
-      then
+  let got =
+    checking_code t scope (fun () ->
+      let held =
+        match toplevel_entry t scope toplevel ~loc with
+        | Ok { held = Some held; _ } ->
+          (match List.find_map seals ~f:Module_scope.sig_val with
+           | Some (seen : Sig_val.t) -> Some (annotated seen.mode)
+           | None -> Some (held :> Mode.Var.t))
+        | Ok { held = None; _ } | Error _ -> None
+      in
+      let checked =
+        Mode_rules.annotated_use
+          ~why
+          modes
+          at
+          ~annot:
+            (Option.some_if
+               (not (sig_val.mut_ && Option.is_some held))
+               sig_val.mode)
+          ~var:(Scope.mode_var scope)
+          ~loc
+          (fun at -> Ok (expr_type t scope ~at ~expr:(Source.Expr.Syntax expr)))
+        |> Result.ok_exn
+      in
+      let got = checked.ty in
+      let assignable ~value ~held ~why =
+        Mode_rules.initializes ~ty:got ~why modes ~value ~held ~name ~loc
+      in
+      Option.iter held ~f:(fun held ->
         assignable
-          ~value:(annotated sig_val.mode)
-          ~held
-          ~why:(sprintf "the signature lets %s be assigned values of its mode")));
+          ~value:held
+          ~held:(annotated sig_val.mode)
+          ~why:(sprintf "the values %s holds are read at the signature's mode");
+        if sig_val.mut_
+        then
+          assignable
+            ~value:(annotated sig_val.mode)
+            ~held
+            ~why:
+              (sprintf "the signature lets %s be assigned values of its mode"));
+      got)
+  in
   let got_string =
     match toplevel.state with
     | Done { entry; _ } -> Type.to_string_hum entry.scheme

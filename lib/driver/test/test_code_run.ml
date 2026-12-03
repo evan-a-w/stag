@@ -459,3 +459,28 @@ let main = let k = 3 in print_int (Stag.Code.run .< Int.add k (add 38) >.)
     42
     |}]
 ;;
+
+let%expect_test "S3: code mode subtyping applies inner type's mode crossing" =
+  both
+    {|
+let run_local_int (c : <int @ local>{}) = Stag.Code.run c
+let main = print_int (run_local_int .< 42 >.)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val run_local_int : <int @ local>{} -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      val run_local_int : <int @ local>{} -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    |}]
+;;

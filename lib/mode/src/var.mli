@@ -246,14 +246,14 @@ module Instance : sig
   val instantiate : t -> var -> var
 end
 
-(** [Graph.Generality] of the variables' nodes on every axis. *)
+(** [Generality] of the variables' nodes on every axis. *)
 module Generality : sig
   type var := t
   type t
 
   val take : var list -> rank:int -> t
 
-  module Lost = Graph.Generality.Lost
+  module Lost = Generality.Lost
 
   val check : t -> (unit, Lost.t) Result.t
 end

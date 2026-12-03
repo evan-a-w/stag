@@ -1141,8 +1141,10 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
   | ( TCode { inner = inner1; context = row1; mode = mode1 }
     , TCode { inner = inner2; context = row2; mode = mode2 } ) ->
     let%bind.Result () = co ~lower:inner1 ~upper:inner2 in
+    let crossing = (Fresh.cons state.fresh).crossing inner1 in
     let%bind.Result () =
-      Arrow_modes.sub_side mode1 mode2 |> Result.map_error ~f:modes_error
+      Arrow_modes.sub_side ~crossing mode1 mode2
+      |> Result.map_error ~f:modes_error
     in
     (match side with
      | Lower -> unify_row' state ~row1 ~row2

@@ -1643,7 +1643,7 @@ module Printer = struct
            var
            ~side:
              (match position with
-              | `Arg -> `Arg
+              | `Arg | `Code -> `Arg
               | `Res -> `Res)
            ~reads_access:(not (t.crosses_access ty));
          " @ _"
@@ -1673,7 +1673,7 @@ module Printer = struct
            var
            ~side:
              (match position with
-              | `Arg -> `Mode_arg
+              | `Arg | `Code -> `Mode_arg
               | `Res -> `Res_at)
            ~reads_access:(not (t.crosses_access ty));
          at "_"
@@ -1944,7 +1944,7 @@ module Printer = struct
         (prec > 1)
         (List.map tys ~f:(ty_to_string t ~prec:2) |> String.concat ~sep:" * ")
     | TCode { inner; context; mode } ->
-      let mode = mode_side t mode ~ty:inner ~position:`Res in
+      let mode = mode_side t mode ~ty:inner ~position:`Code in
       let inner =
         ty_to_string t ~prec:(if String.is_empty mode then 0 else 1) inner
       in

@@ -122,6 +122,10 @@ module Layout : sig
   (** Whether it is not known yet: not annotated, and not yet found to have
       pointers or not. *)
   val is_unknown : t -> bool
+
+  val state : t -> [ `Pointer_free | `Has_pointers | `Unknown ]
+  val below : t -> t list
+  val conjunct_of : t -> (t * t) option
 end
 
 (** Makes generic the nodes in the list of rank greater than [rank]. Each keeps
@@ -241,32 +245,8 @@ module Guarded : sig
   val among : node list -> t list
 end
 
-(** Whether constraints added since leave nodes as general as they were: as of a
-    signature's mode variables, related to an implementation's. *)
-module Generality : sig
-  type node := t
-
-  (** What is lost, of the nodes taken: [Lowered] below the rank they were taken
-      at, [Bounds] tightened, [Related] newly below another of them (as
-      [lo <= m(hi)]), [Guarded] by a new guarded constraint among them, or
-      [Reaches_outer]: is above or below (through edges, meets not yet edges,
-      and dormant edges not fired, not through points or generic nodes) a node
-      of a lower rank, which the code outside shares, a point included. *)
-  module Lost : sig
-    type t =
-      | Lowered of node
-      | Bounds of node
-      | Related of node * Morphism.t * node
-      | Guarded
-      | Reaches_outer of node * node
-    [@@deriving sexp_of]
-  end
-
-  type t
-
-  (** Of the nodes not fixed to a point: their bounds, which are above which,
-      and the guarded constraints among them. *)
-  val take : node list -> rank:int -> t
-
-  val check : t -> (unit, Lost.t) Result.t
-end
+val id : t -> int
+val name : t -> string
+val succ : t -> (Morphism.t * t) list
+val pred : t -> (t * Morphism.t) list
+val dormant : t -> (Guarded.kind * Layout.t list) list

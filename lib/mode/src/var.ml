@@ -374,16 +374,16 @@ let lower_assuming (type a) t (axis : a Axis.t) ~(raised : int -> a option) : a 
 let waits_on t axis = snd (Graph.lower_sources (node t axis))
 
 module Generality = struct
-  module Lost = Graph.Generality.Lost
+  module Lost = Generality.Lost
 
-  type t = Graph.Generality.t
+  type t = Generality.t
 
   let take vars ~rank =
-    Graph.Generality.take
+    Generality.take
       (List.concat_map vars ~f:(fun var ->
          List.map Axis.Any.all ~f:(fun axis -> node_any var axis)))
       ~rank
   ;;
 
-  let check = Graph.Generality.check
+  let check = Generality.check
 end

@@ -700,33 +700,56 @@ a `const fn` may not assign a global) starts to matter.
 
 A `val` is matched by relating an instance of the value's type to the `val`'s
 (see syntax.md, Modules), whose mode variables are fresh, of the signature's
-rank. Whether the value is as general is decided on the mode graph
-(`Mode.Var.Generality`), never on printed types. Before relating them, the
-signature's variables' nodes not fixed to a point are taken, with their bounds
-and the constraints `lo <= m(hi)` between them, through other nodes (a meet
-`meet(a, b) <= c` counts as `a <= c` and `b <= c`, as what is below it may be
-below either side), and the guarded constraints among them. After, the value
-is as general only if:
+rank. Whether the value is as general is decided semantically on the mode graph
+(`Mode.Var.Generality`, implemented in `lib/mode/src/generality.ml`), never on
+printed types and without approximating meets as edges.
 
-- none of them was lowered to a lower rank (unified with a weak variable);
-- their bounds are unchanged;
-- each constraint between two of them is implied by those taken (composed,
-  `Morphism.le`) or by their bounds;
-- the guarded constraints among them are unchanged;
-- none reaches, above or below (through edges, meets not yet edges and dormant
-  edges not fired, not through points or a scheme's generic nodes), any node
-  of a lower rank. Such a node is shared by the code outside: a weak
-  variable, as the contents of a `let mut` the function captures, wherever it
-  is, in the value's type or not. That includes a point: a use relates the
-  instance to its weak type by variance, which may keep only one direction of
-  an equality (a `val mut c : cell['m]` of a `let mut` fixed at
-  `cell[external]` is related to `external` from below only), so being
-  related to such a node at all ties the variable to the module.
+Before relating the signature and implementation, `Generality.take` snapshots
+the non-fixed signature nodes $S$ (at the signature's `rank`) together with the
+signature's constraint system $\Phi_{\text{sig}}$ reachable from $S$ (bounds,
+monotone edges $lo \le m(hi)$, unresolved meets $\text{meet}(a, b) \le c$, and
+unfired guarded constraints, including any internal signature nodes $I_{\text{sig}}$
+such as intermediate nodes of multi-argument meets).
+
+After relating the signature and implementation, `Generality.check` collects the
+reachable implementation constraint system $\Phi_{\text{impl}}$ over:
+
+- $S$: the taken signature nodes (none may have had its rank lowered below `rank`);
+- $O$: non-fixed nodes of rank below `rank` (weak outer variables shared with
+  surrounding code, e.g. a mutable binding's contents), with their own
+  outer-only constraints $\Phi_{\text{outer}}$;
+- $I$: non-fixed internal nodes of rank at least `rank` not in $S$ (e.g. the
+  cell mode created by `Ptr.at` or `Offset.compose`);
+- fixed points (`lower = upper`), which are treated as constants rather than
+  variables (they cannot change later, so a fixed lower-rank constant such as a
+  fully annotated `let mut` imposes only its constant bound).
+
+For every assignment $\beta$ to the unknown root layouts guarding constraints
+(any layout appearing only in $\Phi_{\text{impl}}$ is set to `true` by
+monotonicity, so branching is only needed for layouts in
+$\Phi_{\text{sig}} \cup \Phi_{\text{outer}}$), generality holds iff:
+
+$$\forall \alpha_S, \alpha_O.\;
+  \bigl(\exists \alpha_{I_{\text{sig}}}.\; \Phi_{\text{sig}}(\beta) \land \Phi_{\text{outer}}(\beta)\bigr)
+  \implies
+  \bigl(\exists \alpha_I.\; \Phi_{\text{impl}}(\beta)\bigr)$$
+
+Because every constraint is a monotone Horn inequality over finite chains
+($m^*(x) \le y$ or $\min(a, b) \le c$), $\exists \alpha_I.\, \Phi_{\text{impl}}$
+holds iff the least fixpoint of upward propagation does not exceed any node's
+cap. Entailment is decided exactly by backward AND-OR proof-tree search for a
+derivation in $\Phi_{\text{impl}}$ that forces some target node above its cap
+from assumptions on $S \cup O$ consistent with
+$\Phi_{\text{sig}} \land \Phi_{\text{outer}}$ (checked in linear time by
+least-fixpoint propagation). Search steps and guard branching are bounded
+(`max_steps = 100_000`, `max_guard_vars = 16`); hitting a bound returns a
+conservative error (`Budget_exceeded`), never acceptance.
 
 Type variables of the signature still allow any layout after (a
 `'a : pointer_free` bound of the value's reaching one is a difference), as
 they are still distinct variables. A type declaration's mode parameters are
-checked the same way.
+checked the same way, with signature and implementation parameters elaborated
+separately and related only after `Generality.take`.
 
 ## Implementation plan
 

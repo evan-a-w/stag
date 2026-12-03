@@ -251,7 +251,7 @@ let code = .<labs 1>.
     {|
     val labs : int -> int
     val f : int -> int
-    val code : <int @ _>{..'a}
+    val code : <int @ 'm0>{..'a} with portable <= 'm0
     |}]
 ;;
 
