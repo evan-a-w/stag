@@ -4782,6 +4782,27 @@ module Functor_match = struct
     }
 end
 
+(* Its declaration splices, and its modules', forced so that its declarations
+   are all there to match. *)
+let rec force_includes (module_ : module_) =
+  let pending () =
+    Queue.find module_.includes ~f:(fun splice ->
+      match splice.state with
+      | Pending -> true
+      | Forcing | Done _ | Failed -> false)
+  in
+  let rec loop () =
+    match pending () with
+    | None -> ()
+    | Some splice ->
+      (match force splice with
+       | Forced | Failed -> loop ()
+       | Uses_unfinished -> ())
+  in
+  loop ();
+  Hashtbl.iter module_.modules ~f:force_includes
+;;
+
 let functor_match ~viewer t name mty ~self : Functor_match.t option =
   let%bind.Option functor_ = Hashtbl.find t.module_.modules name in
   (* A view of a functor is matched as its signature declares it: as a hidden
@@ -4809,6 +4830,7 @@ let functor_match ~viewer t name mty ~self : Functor_match.t option =
   let instance =
     instantiate ~within:viewer.module_ functor_ args ~application:None
   in
+  force_includes instance;
   let substitution =
     List.map args ~f:(fun arg -> arg.path, arg.path)
     @ [ stub.path, instance.path ]
