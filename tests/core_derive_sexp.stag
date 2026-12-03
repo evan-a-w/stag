@@ -1261,7 +1261,7 @@ let%expect_test "Core's error types" =
    without checking for missing, extra or duplicate fields. *)
 (* Modalities of fields and constructors' arguments don't change the
    conversions. *)
-type moded_record = { global_id : int @@ global; global_name : string @@ global }
+type moded_record = {global_id : int @@ global; global_name : string @@ global}
 
 include%inline .~(Core.Sexp.derive (type moded_record))
   let sexp_of_moded_record v =
@@ -1327,7 +1327,7 @@ let%expect_test "fields and arguments with modalities" =
   round_trip
     sexp_of_moded_record
     moded_record_of_sexp
-    { global_id = 1; global_name = "one" };
+    {global_id = 1; global_name = "one"};
   round_trip sexp_of_moded_variant moded_variant_of_sexp (Global 2);
   round_trip sexp_of_moded_variant moded_variant_of_sexp (Mixed ("three", 3));
   [%expect {|

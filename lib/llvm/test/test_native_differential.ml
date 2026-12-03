@@ -208,7 +208,7 @@ let%expect_test "native differential parity: all tests/*.stag" =
      (results
       ((arrays.stag (Matched (9 501))) (basics.stag (Matched (12 223)))
        (code_run.stag (Matched (13 122))) (core_basics.stag (Matched (5 941)))
-       (core_derive_sexp.stag (Matched (26 3915)))
+       (core_derive_sexp.stag (Matched (27 3976)))
        (core_exn.stag (Matched (4 1088))) (core_list.stag (Matched (18 1112)))
        (core_lru.stag (Matched (8 273))) (core_map.stag (Matched (10 544)))
        (core_option.stag (Matched (8 423))) (core_sexp.stag (Matched (15 4441)))
