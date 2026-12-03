@@ -725,7 +725,7 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
       Bin_writer.write_u8 w 0;
       emit_lit lit;
       Ok ()
-    | Var vr ->
+    | Var (vr, _) ->
       Bin_writer.write_u8 w 1;
       emit_var_ref vr
     | App (fn, arg) ->
@@ -760,7 +760,7 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
       emit_annot { Syntax.Annot.ty = annot; mode };
       let%bind () = emit_expr ~depth body in
       emit_expr ~depth in_
-    | Assign (vr, value) ->
+    | Assign (vr, _, value) ->
       Bin_writer.write_u8 w 6;
       let%bind () = emit_var_ref vr in
       emit_expr ~depth value
@@ -808,9 +808,10 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
           emit_expr ~depth:(if for_quote then depth - 1 else 0) code
         in
         emit_subs ~depth subs)
-    | Quote body ->
+    | Quote { body; viewpoint = _ } ->
       Bin_writer.write_u8 w 11;
       emit_expr ~depth:(if for_quote then depth + 1 else 0) body
+    | In_viewpoint { expr = inner; _ } -> emit_expr ~depth inner
     | Tuple es ->
       Bin_writer.write_u8 w 12;
       Bin_writer.write_u32 w (List.length es);

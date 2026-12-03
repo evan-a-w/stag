@@ -253,10 +253,10 @@ module Pretty = struct
     | Self_closure -> Atom "Self_closure"
     | Global { id; loc = _ } -> [%sexp Global (id : Compiled.Global_id.t)]
     | Free_var { name; loc = _ } -> [%sexp Free_var (name : string)]
-    | Code_seen_through { code; views } ->
+    | Seen_through { expr = inner; ty = _; layout = _; views } ->
       List
-        [ Atom "Code_seen_through"
-        ; expr code
+        [ Atom "Seen_through"
+        ; expr inner
         ; [%sexp (views : Syntax.Decl_name.View.t list)]
         ]
     | Make_closure { fn; placement; env_layout; captures } ->
@@ -557,7 +557,7 @@ module Pretty = struct
                 ~f:(fun { Compiled.Match_case.pattern = p; body } ->
                   Sexp.List [ pattern p; Atom "=>"; expr body ])
           }]
-    | Quote { body = _; splices; captures; placement; level } ->
+    | Quote { body = _; viewpoint = _; splices; captures; placement; level } ->
       [%sexp
         Quote
           { placement : Compiled.Placement.t

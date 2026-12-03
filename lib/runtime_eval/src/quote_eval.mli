@@ -11,8 +11,10 @@ val instantiate
   -> budget:Budget.t
   -> find_ident_info:(Typed.Ident.t -> Typed.Ident_info.t)
   -> add_ident_info:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
+  -> code_viewpoint:Module_path.t
+  -> splice_viewpoint:Module_path.t
   -> Typed.Expr.t
-  -> entry:(string -> Typed.Var_ref.t option)
+  -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
   -> Typed.Expr.t Or_error.t
 
 (** Instantiates [code] spliced at [level] with [subs]. *)
@@ -21,6 +23,11 @@ val splice_code
   -> budget:Budget.t
   -> find_ident_info:(Typed.Ident.t -> Typed.Ident_info.t)
   -> add_ident_info:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
+  -> code_viewpoint:Module_path.t
+  -> code_views:Syntax.Decl_name.View.t list
+  -> splice_viewpoint:Module_path.t
+  -> sealed_ty:Type.ty
+  -> loc:Loc.t
   -> Typed.Expr.t
   -> subs:Typed.Expr.t Typed.Expr.Subs.t
   -> level:int
@@ -46,6 +53,7 @@ val eval_quote
   -> env_p:Memory.Addr.t
   -> self_closure:Memory.Addr.t
   -> body:Typed.Expr.t
+  -> viewpoint:Module_path.t
   -> captures:Compiled.Quote_capture.t array
   -> level:int
   -> eval_splice:(int -> dst_p:Memory.Addr.t -> unit Or_error.t)

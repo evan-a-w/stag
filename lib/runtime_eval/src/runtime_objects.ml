@@ -319,6 +319,12 @@ module Callable = struct
         ; at_compile_time : Compile_time_c_calls.Policy.t
         ; applied : Value_snapshot.t list
         }
+    | Viewed of
+        { inner : (Memory.Addr.t[@sexp.opaque])
+        ; res_ty : Mono_type.Mono_ty.t
+        ; res_layout : Layout.t
+        ; views : Syntax.Decl_name.View.t list
+        }
   [@@deriving sexp_of]
 
   let refs = function
@@ -326,6 +332,8 @@ module Callable = struct
       concat_live_ptrs
         (List.map applied ~f:(fun (s : Value_snapshot.t) -> s.ptrs))
     | Intrinsic _ -> [||]
+    | Viewed { inner; _ } ->
+      if Addr.is_non_pointer inner then [||] else [| inner |]
   ;;
 
   let handle_kind = Handle_kind.create ~name:"callable" sexp_of_t ~refs
@@ -367,10 +375,12 @@ module Code = struct
     { expr : Typed.Expr.t
     ; persistent : Persistent_entry.t Typed.Ident.Map.t
     ; level : int
+    ; viewpoint : Module_path.t
+    ; views : Syntax.Decl_name.View.t list
     }
   [@@deriving sexp_of]
 
-  let refs { expr = _; persistent; level = _ } =
+  let refs { expr = _; persistent; level = _; viewpoint = _; views = _ } =
     let arrays =
       Map.fold persistent ~init:[] ~f:(fun ~key:_ ~data:entry acc ->
         Persistent_entry.collect_arrays acc entry)

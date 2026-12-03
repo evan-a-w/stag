@@ -359,7 +359,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
     | Intrinsic intrinsic -> Intrinsic.public_name intrinsic, None
   in
   (match e.desc with
-   | Var var ->
+   | Var (var, _) ->
      let label, target = var_target var in
      if is_arrow e.ty then add_function t e.loc;
      typed ~label ?target ()
@@ -371,7 +371,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      Option.iter (at syntax.Syntax_at.lets) ~f:(fun (name, _) ->
        local_binders t program [ name ] [ ident ])
-   | Assign (var, value) ->
+   | Assign (var, _, value) ->
      typed ();
      Option.iter (at syntax.assigned) ~f:(fun path ->
        let label, target = var_target var in
@@ -413,7 +413,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      List.iter (cases @ exception_cases) ~f:(fun (p, _) ->
        pattern t ~syntax ~program p)
-   | Annotated _ | Marked _ -> ()
+   | Annotated _ | Marked _ | In_viewpoint _ -> ()
    | Lit _
    | Store _
    | Seq _

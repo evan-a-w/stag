@@ -147,6 +147,12 @@ module Callable : sig
         ; at_compile_time : Compile_time_c_calls.Policy.t
         ; applied : Value_snapshot.t list
         }
+    | Viewed of
+        { inner : Memory.Addr.t
+        ; res_ty : Mono_type.Mono_ty.t
+        ; res_layout : Layout.t
+        ; views : Syntax.Decl_name.View.t list
+        }
   [@@deriving sexp_of]
 
   val handle_kind : t Handle_kind.t
@@ -181,6 +187,8 @@ module Code : sig
     { expr : Typed.Expr.t
     ; persistent : Persistent_entry.t Typed.Ident.Map.t
     ; level : int (** Of [expr]: one above where the quote was built. *)
+    ; viewpoint : Module_path.t
+    ; views : Syntax.Decl_name.View.t list
     }
   [@@deriving sexp_of]
 

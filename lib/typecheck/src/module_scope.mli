@@ -104,6 +104,12 @@ val canonical_name : t -> string -> string
 (** The full path of [t]'s module. *)
 val path : t -> string list
 
+(** The structured path of [t]'s module. *)
+val module_path : t -> Module_path.t
+
+(** The end of the module at [path], found structurally from [t]'s roots. *)
+val at_path : t -> Module_path.t -> t option
+
 (** The end of the member module [name] of [t]'s module, which must exist. *)
 val enter : t -> string -> t
 
@@ -282,10 +288,6 @@ val resolved_seen
   -> loc:Loc.t
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
   -> (string * Seal.t list, Typecheck_error.t) Result.t
-
-(** [t], seeing past every seal: where typed code, which sees what it names as
-    where it was checked, is checked anew. *)
-val sees_all : t -> t
 
 val sig_val : Seal.t -> Sig_val.t option
 val sig_type : Seal.t -> Syntax.Type_decl.t option

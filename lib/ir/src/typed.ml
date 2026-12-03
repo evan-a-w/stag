@@ -387,7 +387,7 @@ module Expr = struct
   module Desc = struct
     type 'e t =
       | Lit of Syntax.Lit.t
-      | Var of Var_ref.t
+      | Var of Var_ref.t * Syntax.Decl_name.View.t list
       | App of 'e * 'e
       | Let of
           { ident : Ident.t
@@ -407,7 +407,7 @@ module Expr = struct
           ; body : 'e
           ; in_ : 'e
           }
-      | Assign of Var_ref.t * 'e
+      | Assign of Var_ref.t * Syntax.Decl_name.View.t list * 'e
       | Fun of
           { args : Ident.t Nonempty_list.t
           ; annots : (Ident.t * Syntax.Annot.t) list [@sexp.list]
@@ -423,7 +423,16 @@ module Expr = struct
           { code : 'e
           ; expansion : 'e
           }
-      | Quote of 'e
+      | Quote of
+          { body : 'e
+          ; viewpoint : Module_path.t
+          }
+      | In_viewpoint of
+          { viewpoint : Module_path.t
+          ; views : Syntax.Decl_name.View.t list [@sexp.list]
+          ; sealed_ty : Hum.Ty.t option [@sexp.option]
+          ; expr : 'e
+          }
       | Tuple of 'e list
       | Array of 'e list
       | Index of 'e * 'e
@@ -468,6 +477,15 @@ module Expr = struct
       (** In place of what did not parse or check, with the parts of it that
           did. *)
     [@@deriving sexp_of]
+
+    let sexp_of_t sexp_of_e = function
+      | Var (ref_, []) -> Sexp.List [ Atom "Var"; Var_ref.sexp_of_t ref_ ]
+      | Assign (target, [], value) ->
+        Sexp.List [ Atom "Assign"; Var_ref.sexp_of_t target; sexp_of_e value ]
+      | Quote { body; viewpoint = _ } ->
+        Sexp.List [ Atom "Quote"; sexp_of_e body ]
+      | desc -> sexp_of_t sexp_of_e desc
+    ;;
   end
 
   module Made = struct
@@ -486,7 +504,6 @@ module Expr = struct
     ; ty : Type.ty
     ; loc : Loc.t
     ; made : Made.t
-    ; views : Syntax.Decl_name.View.t list
     }
 
   let rec sexp_of_t' t = Hum.typed (Desc.sexp_of_t sexp_of_t' t.desc) t.ty
@@ -557,9 +574,9 @@ module Expr = struct
           let%bindl_fun first = same first in
           let%bindl_fun second = same second in
           M.return (Desc.Seq (first, second))
-        | Assign (var_ref, value) ->
+        | Assign (var_ref, views, value) ->
           let%bindl_fun value = same value in
-          M.return (Desc.Assign (var_ref, value))
+          M.return (Desc.Assign (var_ref, views, value))
         | Store (target, value) ->
           let%bindl_fun target = same target in
           let%bindl_fun value = same value in
@@ -588,9 +605,12 @@ module Expr = struct
         | Toplevel_splice { code; expansion } ->
           let%bindl_fun expansion = same expansion in
           M.return (Desc.Toplevel_splice { code; expansion })
-        | Quote body ->
+        | Quote { body; viewpoint } ->
           let%bindl_fun body = f { Child.same with depth = 1 } body in
-          M.return (Desc.Quote body)
+          M.return (Desc.Quote { body; viewpoint })
+        | In_viewpoint { viewpoint; views; sealed_ty; expr } ->
+          let%bindl_fun expr = same expr in
+          M.return (Desc.In_viewpoint { viewpoint; views; sealed_ty; expr })
         | Tuple es ->
           let%bindl_fun es = all es ~f:same in
           M.return (Desc.Tuple es)
@@ -707,15 +727,6 @@ module Expr = struct
       | Free of string
   end
 
-  let seen_through t views =
-    { t with
-      views =
-        views
-        @ List.filter t.views ~f:(fun view ->
-          not (List.mem views view ~equal:Syntax.Decl_name.View.equal))
-    }
-  ;;
-
   let iter_own_refs t ~(f @ local) =
     let var : Var_ref.t -> unit = function
       | Bound binder | Persistent binder -> f (Ref.Binder binder)
@@ -723,7 +734,7 @@ module Expr = struct
       | Prim _ | Intrinsic _ -> ()
     in
     match t.desc with
-    | Var var_ref | Assign (var_ref, _) -> var var_ref [@nontail]
+    | Var (var_ref, _) | Assign (var_ref, _, _) -> var var_ref [@nontail]
     | Splice { subs = Implicit providers; _ } ->
       Map.iter providers ~f:(fun binder -> f (Binder binder)) [@nontail]
     | _ -> ()

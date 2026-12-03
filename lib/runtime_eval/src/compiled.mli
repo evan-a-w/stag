@@ -267,11 +267,14 @@ module Expr : sig
         { name : string
         ; loc : Loc.t
         }
-    | Code_seen_through of
-        { code : t
+    | Seen_through of
+        { expr : t
+        ; ty : Mono_type.Mono_ty.t
+        ; layout : Layout.t
         ; views : Syntax.Decl_name.View.t list
         }
-    (** [code]'s value, seen through [views] ([Typed.Expr.seen_through]). *)
+    (** Any code values inside [expr]'s result (directly, in containers, or
+        returned by functions) are seen through [views]. *)
     | Make_closure of
         { fn : Fn_id.t
         ; placement : Placement.t
@@ -515,6 +518,7 @@ module Expr : sig
         }
     | Quote of
         { body : Typed.Expr.t
+        ; viewpoint : Module_path.t
         ; splices : (t * Slot.t) array
         ; captures : Quote_capture.t array
         ; placement : Placement.t

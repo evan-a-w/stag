@@ -337,11 +337,10 @@ let y = x
   in
   let y = ident "y" in
   let use_y =
-    { Typed.Expr.desc = Var (Bound (Toplevel y))
+    { Typed.Expr.desc = Var (Bound (Toplevel y), [])
     ; ty = Type.error
     ; loc = Loc.none
     ; made = Typed.Expr.Made.none
-    ; views = []
     }
   in
   print_s

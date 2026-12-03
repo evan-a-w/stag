@@ -41,6 +41,23 @@ module Dyn_node_key = struct
   include Hashable.Make_plain (T)
 end
 
+let rec unwrap_viewed_callable state addr =
+  if Addr.is_non_pointer addr
+  then addr
+  else (
+    match Header.kind (Header.load addr) with
+    | Handle ->
+      (match
+         Runtime_state.get_handle
+           state
+           Runtime_objects.Callable.handle_kind
+           addr
+       with
+       | Some (Viewed { inner; _ }) -> unwrap_viewed_callable state inner
+       | _ -> addr)
+    | Scanned | Bytes | Free -> addr)
+;;
+
 type t =
   { eval_lower : Eval_lower.t
   ; state : Runtime_state.t option
@@ -486,7 +503,7 @@ let collect_reachable_fns
                 ~src_s:(Addr.add p_s place.scalar_offset)
                 ~src_p:(Addr.add p_p (place.ptr_index * 8))))
         | TArrow _ ->
-          let addr = Memory.load_addr src_p in
+          let addr = unwrap_viewed_callable state (Memory.load_addr src_p) in
           if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
@@ -526,7 +543,7 @@ let collect_reachable_fns
                          ~src_s:scalars
                          ~src_p:ptrs))
                | Some (Intrinsic _) -> Ok ()
-               | None ->
+               | Some (Viewed _) | None ->
                  Or_error.error_string
                    "Persistent_lift.collect_reachable_fns: unexpected handle \
                     for arrow type")
@@ -750,7 +767,7 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                 ~src_s:(Addr.add p_s place.scalar_offset)
                 ~src_p:(Addr.add p_p (place.ptr_index * 8)))))
       | TArrow _ ->
-        let addr = Memory.load_addr src_p in
+        let addr = unwrap_viewed_callable state (Memory.load_addr src_p) in
         if Addr.is_non_pointer addr
         then true
         else (
@@ -796,7 +813,7 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                          ~src_s:scalars
                          ~src_p:ptrs))
                | Some (Intrinsic _) -> true
-               | None -> false)
+               | Some (Viewed _) | None -> false)
             | Scanned ->
               let tag = Runtime_objects.closure_tag addr in
               if tag >= 0
@@ -1157,6 +1174,7 @@ let lower_persistent_global
                  "Persistent_lift: cannot emit static block for type"
                    ~ty:(Type.to_string_hum other : string)])
       and emit_static_arrow ~ty ~addr ~visit_key : Static_id.t Or_error.t =
+        let addr = unwrap_viewed_callable state addr in
         match Header.kind (Header.load addr) with
         | Handle ->
           (match
@@ -1215,7 +1233,7 @@ let lower_persistent_global
              in
              Hashtbl.set t.static_visited ~key:visit_key ~data:static_closure;
              static_closure
-           | None ->
+           | Some (Viewed _) | None ->
              Or_error.error_string
                "Persistent_lift: unexpected handle for arrow type")
         | Scanned ->
@@ -1760,7 +1778,9 @@ let lower_persistent_global
               with
               | None ->
                 Or_error.error_string "Persistent_lift: expected Code handle"
-              | Some { expr; persistent = _ } ->
+              | Some
+                  { expr; persistent = _; level = _; viewpoint = _; views = _ }
+                ->
                 let%bind tmpl_sid, tmpl_len, static_ptrs_opt =
                   Static_lift.emit_quote_template
                     static_lift
@@ -1898,6 +1918,7 @@ let lower_persistent_global
                  "Persistent_lift: cannot emit dynamic block for type"
                    ~ty:(Type.to_string_hum other : string)])
       and ensure_dyn_arrow ~ty ~addr ~node_key : Fn_id.t Or_error.t =
+        let addr = unwrap_viewed_callable state addr in
         match Header.kind (Header.load addr) with
         | Handle ->
           (* Prim.Base_type.t and C_signature.Arg.t only permit immutable/static

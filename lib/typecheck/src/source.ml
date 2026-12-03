@@ -161,7 +161,7 @@ module Expr = struct
   module Var = struct
     type t =
       | Path of Syntax.Decl_path.t * Syntax.Annot.t
-      | Ref of Typed.Var_ref.t
+      | Ref of Typed.Var_ref.t * Syntax.Decl_name.View.t list
   end
 
   module Subs = struct
@@ -235,6 +235,12 @@ module Expr = struct
       | Expect of string Located.t
       | Type of Syntax.Type_expr.t
       | Struct_quote of Syntax.Toplevel.t list
+      | In_viewpoint of
+          { viewpoint : Module_path.t
+          ; views : Syntax.Decl_name.View.t list
+          ; sealed_ty : Type.ty option
+          ; expr : t
+          }
       | Error
   end
 
@@ -370,7 +376,7 @@ module Expr = struct
     in
     match desc with
     | Lit lit -> Lit lit
-    | Var var_ref -> Var (Ref var_ref)
+    | Var (var_ref, views) -> Var (Ref (var_ref, views))
     | App (f, x) -> App (sub f, sub x)
     | Annotated (expr, annot) -> Annotated (sub expr, annot)
     | Marked (marker, expr) -> Marked (marker, sub expr)
@@ -390,7 +396,7 @@ module Expr = struct
       Let_mut
         { binder = Ident ident; annot; mode; body = sub body; in_ = sub in_ }
     | Seq (first, second) -> Seq (sub first, sub second)
-    | Assign (var_ref, value) -> Assign (Ref var_ref, sub value)
+    | Assign (var_ref, views, value) -> Assign (Ref (var_ref, views), sub value)
     | Store (target, value) -> Store (sub target, sub value)
     | Fun { args; annots; body } ->
       Fun
@@ -410,7 +416,9 @@ module Expr = struct
     | Toplevel_splice _ ->
       raise_s [%message "Generated code has a toplevel splice"]
     | Error _ -> raise_s [%message "Generated code has an error"]
-    | Quote expr -> Quote (sub expr)
+    | Quote { body; viewpoint = _ } -> Quote (sub body)
+    | In_viewpoint { viewpoint; views; sealed_ty; expr } ->
+      In_viewpoint { viewpoint; views; sealed_ty; expr = sub expr }
     | Tuple exprs -> Tuple (subs exprs)
     | Array exprs -> Array (subs exprs)
     | Index (arr, idx) -> Index (sub arr, sub idx)

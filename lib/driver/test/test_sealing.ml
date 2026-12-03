@@ -484,7 +484,7 @@ let set_ok u = N.w <- "ok"
          ("it is bound by an annotated let" t.stag:13:8-13)))))
      @ t.stag:13:16-19)
     ((Mode_error
-      ("Mode mismatch" (var m108) (axis stage) (lower Nonportable) (upper Const)
+      ("Mode mismatch" (var m102) (axis stage) (lower Nonportable) (upper Const)
        (lower_because
         (("cell is mutable" t.stag:21:19-23)
          ("it is assigned to N.w" t.stag:21:12-23)))

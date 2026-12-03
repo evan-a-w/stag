@@ -154,10 +154,15 @@ let constructor_path (c : Typed.Constructor_ref.t) ~views =
   resolved c.name ~own:c.views ~views
 ;;
 
-(* [views] holds the views of the nodes enclosing the one erased, which the refs
-   within it are seen through, outermost first: those a code value was projected
-   through, and those a variable was named through. *)
-let expr_or_error (expr : Typed.Expr.t) =
+let merge_views outer inner =
+  outer
+  @ List.filter inner ~f:(fun view ->
+    not (List.mem outer view ~equal:Syntax.Decl_name.View.equal))
+;;
+
+(* [views] holds the code-level views the code value (and any enclosing
+   [In_viewpoint] spliced sub-quotes) were obtained through, outermost first. *)
+let expr_or_error ~views (expr : Typed.Expr.t) =
   let open Or_error.Let_syntax in
   let located loc txt = Located.create ~loc txt in
   let rec pattern names ~views (p : Typed.Pattern.t) : Syntax.Pattern.t =
@@ -193,8 +198,8 @@ let expr_or_error (expr : Typed.Expr.t) =
                 | Bind ident -> Bind (located p.loc (Names.binder names ident)))
            })
   in
-  let var_path (names : Names.t) ~views : Typed.Var_ref.t -> _ =
-    let resolved name = resolved name ~views in
+  let var_path (names : Names.t) ?(own = []) ~views : Typed.Var_ref.t -> _ =
+    let resolved name = resolved ~own name ~views in
     function
     | Bound (Local ident) | Persistent (Local ident) ->
       let%map name = Names.local names ident in
@@ -258,11 +263,6 @@ let expr_or_error (expr : Typed.Expr.t) =
   let rec go (names : Names.t) ~views (e : Typed.Expr.t)
     : Syntax.Expr.t Or_error.t
     =
-    let views =
-      views
-      @ List.filter e.views ~f:(fun view ->
-        not (List.mem views view ~equal:Syntax.Decl_name.View.equal))
-    in
     let go names e = go names ~views e in
     let ty_annot = ty_annot ~views in
     let pattern = pattern ~views in
@@ -286,11 +286,11 @@ let expr_or_error (expr : Typed.Expr.t) =
     in
     match e.desc with
     | Lit lit -> node (Lit lit)
-    | Var var_ref ->
-      let%bind path = var_path names var_ref ~views in
+    | Var (var_ref, own) ->
+      let%bind path = var_path names var_ref ~own ~views in
       node (Var (path, Syntax.Annot.none))
-    | Assign (var_ref, value) ->
-      let%bind path = var_path names var_ref ~views in
+    | Assign (var_ref, own, value) ->
+      let%bind path = var_path names var_ref ~own ~views in
       let%bind value = go names value in
       node (Assign (located loc path, value))
     | Store (target, value) ->
@@ -395,9 +395,11 @@ let expr_or_error (expr : Typed.Expr.t) =
       in
       node (Splice { expr = code; subs })
     | Toplevel_splice { expansion; code = _ } -> go names expansion
-    | Quote body ->
+    | Quote { body; viewpoint = _ } ->
       let%bind body = go names body in
       node (Quote body)
+    | In_viewpoint { viewpoint = _; views = inner_views; sealed_ty = _; expr }
+      -> go_with_views names ~views:(merge_views views inner_views) expr
     | Tuple es ->
       let%bind es = all es in
       node (Tuple es)
@@ -496,12 +498,12 @@ let expr_or_error (expr : Typed.Expr.t) =
       Or_error.error_s [%message "An external is not code" (symbol : string)]
     | Type ty -> node (Type (type_expr ~views ty))
     | Error (_ : Typed.Expr.t list) -> raise Reached
-  in
-  go (Names.create expr) ~views:[] expr
+  and go_with_views names ~views e = go names ~views e in
+  go (Names.create expr) ~views expr
 ;;
 
-let expr expr : (_, Error.t) Result.t =
-  match expr_or_error expr with
+let expr ?(views = []) expr : (_, Error.t) Result.t =
+  match expr_or_error ~views expr with
   | Ok expr -> Ok expr
   | Error error -> Error (Inexpressible error)
   | exception Reached -> Error Reached_error

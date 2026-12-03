@@ -55,8 +55,8 @@ module Region_summary = struct
           if exited_fn_region
           then direct_caller_region := true
           else direct_needs_region := true
-      | Code_seen_through { code; views = _ } ->
-        go ~region_depth ~exited_fn_region code
+      | Seen_through { expr; _ } ->
+        go ~region_depth ~exited_fn_region expr
       | Make_closure { placement; captures; _ } ->
         note_placement ~region_depth ~exited_fn_region placement;
         if region_depth = 0
@@ -1845,9 +1845,8 @@ let lower_expr
            Builder.copy_layout b layout ~src_s ~src_p ~dst_s ~dst_p;
            if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
            Ok ())
-      | Code_seen_through { code; views = _ } ->
-        (* Compiled code keeps no views: see [Static_lift.emit_decl_ref]. *)
-        lower_expr ctx code ~tail ~dst_layout ~dst_s ~dst_p
+      | Seen_through { expr; _ } ->
+        lower_expr ctx expr ~tail ~dst_layout ~dst_s ~dst_p
       | Free_var { name; loc } ->
         let loc_cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
         let msg_cstr =
@@ -2895,7 +2894,8 @@ let lower_expr
               ~join_bb_ref
           in
           Option.iter !join_bb_ref ~f:(Builder.switch_to b))
-      | Quote { body; splices; captures; placement = _; level } ->
+      | Quote { body; viewpoint = _; splices; captures; placement = _; level }
+        ->
         let k = Array.length splices in
         let%bind () =
           Array.fold splices ~init:(Ok ()) ~f:(fun acc (sub, slot) ->
@@ -3743,7 +3743,7 @@ let collect_reachable_new
     | Expect _
     | Error _ -> ()
     | Self_closure -> Option.iter current_fn ~f:mark_closure
-    | Code_seen_through { code; views = _ } -> go code
+    | Seen_through { expr; _ } -> go expr
     | Global { id; _ } ->
       mark_global id;
       (match (Eval_lower.global eval_lower id).kind with

@@ -296,7 +296,7 @@ module Expr : sig
   module Desc : sig
     type 'e t =
       | Lit of Syntax.Lit.t
-      | Var of Var_ref.t
+      | Var of Var_ref.t * Syntax.Decl_name.View.t list
       | App of 'e * 'e
       | Let of
           { ident : Ident.t
@@ -320,7 +320,7 @@ module Expr : sig
           ; body : 'e (** [ident] is not bound in [body]. *)
           ; in_ : 'e
           }
-      | Assign of Var_ref.t * 'e
+      | Assign of Var_ref.t * Syntax.Decl_name.View.t list * 'e
       (** Of a [let mut] bound in the same quote, or a mutable toplevel. *)
       | Fun of
           { args : Ident.t Nonempty_list.t
@@ -340,7 +340,16 @@ module Expr : sig
           (** The code [code] evaluated to, instantiated and inferred here,
               within lets binding its explicit substitutions. *)
           } (** A splice outside any quote. *)
-      | Quote of 'e
+      | Quote of
+          { body : 'e
+          ; viewpoint : Module_path.t
+          }
+      | In_viewpoint of
+          { viewpoint : Module_path.t
+          ; views : Syntax.Decl_name.View.t list
+          ; sealed_ty : Type.ty option
+          ; expr : 'e
+          }
       | Tuple of 'e list
       | Array of 'e list
       | Index of 'e * 'e
@@ -423,10 +432,6 @@ module Expr : sig
     ; ty : Type.ty
     ; loc : Loc.t (** Of the syntax it was inferred from. *)
     ; made : Made.t
-    ; views : Syntax.Decl_name.View.t list
-    (** Of a [Var] or [Assign] of a toplevel: the views it was named through,
-        outermost first (eg. [N] for [N.x] of [module N : S = M]), so that
-        [Stag.Code.erase] names it through them. *)
     }
   [@@deriving sexp_of]
 
@@ -473,10 +478,6 @@ module Expr : sig
   (** Whether [t] refers to a binder satisfying [f], by a [Bound] or
       [Persistent] variable, an [Assign] or an [Implicit] substitution. *)
   val refers_to : t -> f:(Binder.t -> bool) @ local -> bool
-
-  (** Code projected through [views] (a toplevel of code type named through
-      them): the refs within it are seen through them too, outside its own. *)
-  val seen_through : t -> Syntax.Decl_name.View.t list -> t
 end
 
 module Toplevel : sig

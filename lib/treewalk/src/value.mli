@@ -57,12 +57,15 @@ type t =
       ; body : Typed.Expr.t
       ; env : t Env.t
       ; level : int
+      ; result_views : Syntax.Decl_name.View.t list
       }
   | Code of
       { expr : Typed.Expr.t
       ; persistent : t Typed.Ident.Map.t
       (** The values of the persistent binders [expr] embeds. *)
       ; level : int (** Of [expr]: one above where the quote was built. *)
+      ; viewpoint : Module_path.t
+      ; views : Syntax.Decl_name.View.t list
       }
   | Prim of
       { prim : Prim.t

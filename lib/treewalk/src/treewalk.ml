@@ -224,7 +224,13 @@ let fresh_like t (ident : Typed.Ident.t) ~info =
 
 (* A copy of [code] with fresh binders, so copies spliced into one program are
    distinct, and the entries of its context resolved by [entry]. *)
-let instantiate t (code : Typed.Expr.t) ~entry =
+let instantiate
+  t
+  (code : Typed.Expr.t)
+  ~code_viewpoint
+  ~splice_viewpoint
+  ~entry
+  =
   let renames = Typed.Ident.Table.create () in
   (* An or-pattern binds each of its idents on both sides. *)
   let fresh ident =
@@ -279,44 +285,67 @@ let instantiate t (code : Typed.Expr.t) ~entry =
     Budget.step t.budget ~loc:expr.loc ~f:(fun () -> go_step ~depth expr)
     [@nontail]
   and go_step ~depth (expr : Typed.Expr.t) =
-    let desc : Typed.Expr.t Typed.Expr.Desc.t =
-      match expr.desc with
-      | Var (Free name as var_ref) when depth = 0 ->
-        Var (Option.value (entry name) ~default:var_ref)
-      | Assign ((Free name as var_ref), value) when depth = 0 ->
-        Assign (Option.value (entry name) ~default:var_ref, value)
-      | Var (Bound binder) ->
-        Var (Bound (rename_binder ~persistent:false binder))
-      | Var (Persistent binder) ->
-        Var (Persistent (rename_binder ~persistent:true binder))
-      | Assign (Bound binder, value) ->
-        Assign (Bound (rename_binder ~persistent:false binder), value)
-      | Assign (Persistent binder, value) ->
-        Assign (Persistent (rename_binder ~persistent:true binder), value)
-      | Let_mut let_ -> Let_mut { let_ with ident = fresh let_.ident }
-      | Let let_ ->
-        let ident = fresh let_.ident in
-        let args = List.map let_.args ~f:fresh in
-        Let { let_ with ident; args; annots = rename_annots let_.annots }
-      | Fun fun_ ->
-        let args = Nonempty_list.map fun_.args ~f:fresh in
-        Fun { fun_ with args; annots = rename_annots fun_.annots }
-      | Match { scrutinee; cases; exception_cases } ->
-        let rename = List.map ~f:(fun (p, body) -> pattern p, body) in
-        Match
-          { scrutinee
-          ; cases = rename cases
-          ; exception_cases = rename exception_cases
-          }
-      | Splice { code; subs = Implicit providers } ->
-        Splice
-          { code
-          ; subs =
-              Implicit (Map.map providers ~f:(rename_binder ~persistent:false))
-          }
-      | desc -> desc
-    in
-    map_children ~depth { expr with desc } ~f:go
+    match expr.desc with
+    | Var (Free name, _) when depth = 0 ->
+      (match entry name with
+       | Some (var_ref, views) ->
+         let replaced = { expr with desc = Var (var_ref, views) } in
+         if Module_path.equal code_viewpoint splice_viewpoint
+         then Ok replaced
+         else
+           Ok
+             { expr with
+               desc =
+                 In_viewpoint
+                   { viewpoint = splice_viewpoint
+                   ; views = []
+                   ; sealed_ty = None
+                   ; expr = replaced
+                   }
+             }
+       | None -> Ok expr)
+    | _ ->
+      let desc : Typed.Expr.t Typed.Expr.Desc.t =
+        match expr.desc with
+        | Assign (Free name, views, value) when depth = 0 ->
+          let var_ref, views =
+            Option.value (entry name) ~default:(Typed.Var_ref.Free name, views)
+          in
+          Assign (var_ref, views, value)
+        | Var (Bound binder, views) ->
+          Var (Bound (rename_binder ~persistent:false binder), views)
+        | Var (Persistent binder, views) ->
+          Var (Persistent (rename_binder ~persistent:true binder), views)
+        | Assign (Bound binder, views, value) ->
+          Assign (Bound (rename_binder ~persistent:false binder), views, value)
+        | Assign (Persistent binder, views, value) ->
+          Assign
+            (Persistent (rename_binder ~persistent:true binder), views, value)
+        | Let_mut let_ -> Let_mut { let_ with ident = fresh let_.ident }
+        | Let let_ ->
+          let ident = fresh let_.ident in
+          let args = List.map let_.args ~f:fresh in
+          Let { let_ with ident; args; annots = rename_annots let_.annots }
+        | Fun fun_ ->
+          let args = Nonempty_list.map fun_.args ~f:fresh in
+          Fun { fun_ with args; annots = rename_annots fun_.annots }
+        | Match { scrutinee; cases; exception_cases } ->
+          let rename = List.map ~f:(fun (p, body) -> pattern p, body) in
+          Match
+            { scrutinee
+            ; cases = rename cases
+            ; exception_cases = rename exception_cases
+            }
+        | Splice { code; subs = Implicit providers } ->
+          Splice
+            { code
+            ; subs =
+                Implicit
+                  (Map.map providers ~f:(rename_binder ~persistent:false))
+            }
+        | desc -> desc
+      in
+      map_children ~depth { expr with desc } ~f:go
   in
   go ~depth:0 code
 ;;
@@ -325,21 +354,47 @@ let instantiate t (code : Typed.Expr.t) ~entry =
 let splice_code
   t
   (code : Typed.Expr.t)
+  ~code_viewpoint
+  ~code_views
+  ~splice_viewpoint
+  ~sealed_ty
+  ~loc
   ~(subs : Typed.Expr.t Typed.Expr.Subs.t)
   ~level
   =
+  let wrap instantiated =
+    if Module_path.equal code_viewpoint splice_viewpoint
+       && List.is_empty code_views
+    then instantiated
+    else
+      { Typed.Expr.desc =
+          In_viewpoint
+            { viewpoint = code_viewpoint
+            ; views = code_views
+            ; sealed_ty = Some sealed_ty
+            ; expr = instantiated
+            }
+      ; ty = sealed_ty
+      ; loc
+      ; made = Typed.Expr.Made.none
+      }
+  in
   match subs with
   | Implicit providers ->
-    instantiate t code ~entry:(fun name ->
-      Map.find providers name
-      |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder))
+    let%map code =
+      instantiate t code ~code_viewpoint ~splice_viewpoint ~entry:(fun name ->
+        Map.find providers name
+        |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder, []))
+    in
+    wrap code
   | Explicit subs ->
     (* A variable is substituted as itself, so that the code assigns it if it is
        mutable, and reads its value when it does. *)
     let subs =
       List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
         match sub.desc with
-        | Var ((Bound _ | Persistent _) as var_ref) -> name, First var_ref
+        | Var (((Bound _ | Persistent _) as var_ref), views) ->
+          name, First (var_ref, views)
         | _ ->
           ( name
           , Second
@@ -354,12 +409,20 @@ let splice_code
         (List.map subs ~f:(fun (name, sub) ->
            ( name
            , match sub with
-             | First var_ref -> var_ref
+             | First entry -> entry
              | Second ((ident : Typed.Ident.t), _) ->
-               Typed.Var_ref.Bound (Local ident) )))
+               Typed.Var_ref.Bound (Local ident), [] )))
         ~f:(fun first _ -> first)
     in
-    let%map code = instantiate t code ~entry:(Map.find entries) in
+    let%map code =
+      instantiate
+        t
+        code
+        ~code_viewpoint
+        ~splice_viewpoint
+        ~entry:(Map.find entries)
+    in
+    let code = wrap code in
     let subs =
       List.filter_map subs ~f:(fun (name, sub) ->
         Either.Second.to_option sub
@@ -380,7 +443,6 @@ let splice_code
       ; ty = in_.ty
       ; loc = in_.loc
       ; made = Typed.Expr.Made.none
-      ; views = []
       })
 ;;
 
@@ -546,11 +608,50 @@ let poly_field fields label : Value.t Eval_result.t @ local = exclave_
       [%message "Missing field" label (fields : Value.t String.Map.t)]
 ;;
 
+let rec seen_through_value ~views (value : Value.t) : Value.t =
+  match views with
+  | [] -> value
+  | _ :: _ ->
+    (match value with
+     | Code code -> Code { code with views = views @ code.views }
+     | Function fn ->
+       Function { fn with result_views = views @ fn.result_views }
+     | Tuple vs -> Tuple (List.map vs ~f:(seen_through_value ~views))
+     | Box v -> Box (seen_through_value ~views v)
+     | Construct (c, vs) ->
+       Construct (c, List.map vs ~f:(seen_through_value ~views))
+     | Record (r, arr) ->
+       Record (r, Array.map arr ~f:(seen_through_value ~views))
+     | Poly_record m -> Poly_record (Map.map m ~f:(seen_through_value ~views))
+     | Poly_variant (tag, v) ->
+       Poly_variant (tag, seen_through_value ~views v)
+     | Int _
+     | Bool _
+     | String _
+     | Char _
+     | Unit
+     | Array _
+     | Ptr _
+     | Raw_ptr _
+     | Offset _
+     | Prim _
+     | External _
+     | Intrinsic _
+     | Type _
+     | Ref _ -> value)
+;;
+
 let code_of_value (value : Value.t)
-  : (Typed.Expr.t * Value.t Typed.Ident.Map.t) Eval_result.t @ local
+  : (Typed.Expr.t
+    * Value.t Typed.Ident.Map.t
+    * Module_path.t
+    * Syntax.Decl_name.View.t list)
+      Eval_result.t
+  @ local
   = exclave_
   match value with
-  | Code { expr; persistent; level = _ } -> Eval_result.return (expr, persistent)
+  | Code { expr; persistent; level = _; viewpoint; views } ->
+    Eval_result.return (expr, persistent, viewpoint, views)
   | _ ->
     Eval_result.error_s [%message "Spliced a non-code value" (value : Value.t)]
 ;;
@@ -693,7 +794,7 @@ and store_place t ~env ~level (expr : Typed.Expr.t)
      | _ ->
        Eval_result.error_s
          [%message "Indexed a non-array" (arr : Value.t) (idx : Value.t)])
-  | Var (Bound (Local ident) | Persistent (Local ident)) ->
+  | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
     (match Env.find_slot env ~fallback:t.env ident with
      | This cell ->
        Eval_result.return { Store_place.cell = Slot cell; path = [] }
@@ -733,7 +834,8 @@ and step t ~env ~level (expr : Typed.Expr.t) : Next.t =
        (match eval t ~env ~level arg with
         | Error { global = error } -> exclave_ Failed error
         | Ok { global = arg } -> exclave_ apply t f arg ~loc:expr.loc))
-  | Annotated (expr, _) | Marked (_, expr) -> exclave_ Eval { env; level; expr }
+  | Annotated (expr, _) | Marked (_, expr) | In_viewpoint { expr; _ } ->
+    exclave_ Eval { env; level; expr }
   | Let { ident; args; body; in_; _ } ->
     (match bind_let t ~env ~level ~ident ~args ~body with
      | Error { global = error } -> exclave_ Failed error
@@ -775,29 +877,29 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
        Eval_result.return Value.Unit
      | Run_time | Compile_time _ ->
        Eval_result.error_s [%message "[%expect] outside a running expect test"])
-  | Var (Bound (Local ident | Toplevel ident))
-  | Var (Persistent (Local ident | Toplevel ident)) ->
+  | Var ((Bound (Local ident | Toplevel ident)
+         | Persistent (Local ident | Toplevel ident)), views) ->
     let value = lookup t env ident ~loc:expr.loc in
-    (* Code named through views is seen through them: see [Erase]. *)
-    (match expr.views with
+    (* Code values (direct, in containers, or returned by functions) named
+       through views are seen through them. *)
+    (match views with
      | [] -> value
      | _ :: _ ->
        (match value with
-        | Ok { global = Code code } ->
-          Eval_result.return
-            (Value.Code
-               { code with expr = Typed.Expr.seen_through code.expr expr.views })
-        | value -> value))
-  | Var (Free name) ->
+        | Ok { global = v } ->
+          Eval_result.return (seen_through_value ~views v)
+        | Error _ as err -> err))
+  | Var (Free name, _) ->
     Eval_result.error_s [%message "Free variable of code evaluated" name]
-  | Var (Prim prim) -> Eval_result.return (Value.Prim { prim; applied = [] })
+  | Var (Prim prim, _) ->
+    Eval_result.return (Value.Prim { prim; applied = [] })
   | External { symbol; signature; at_compile_time } ->
     Eval_result.return
       (Value.External { symbol; signature; at_compile_time; applied = [] })
-  | Var (Intrinsic intrinsic) ->
+  | Var (Intrinsic intrinsic, _) ->
     Eval_result.return (Value.Intrinsic { intrinsic; applied = [] })
   | Type ty -> Eval_result.return (Value.Type ty)
-  | Assign (var_ref, value) ->
+  | Assign (var_ref, _, value) ->
     let%bindl.Local_result { global = value } = eval t ~env ~level value in
     (match var_ref with
      | Bound (Local ident | Toplevel ident)
@@ -819,6 +921,7 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
   | Let_mut _
   | Annotated _
   | Marked _
+  | In_viewpoint _
   | Toplevel_splice _
   | Match _ -> run t ~env ~level expr
   | Fun { args = first :: _ as args; annots = _; body } ->
@@ -827,12 +930,18 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
   | Splice _ ->
     Eval_result.error_s [%message "Splice outside a quote evaluated"]
   | Error _ -> reached_error ~loc:expr.loc
-  | Quote body ->
+  | Quote { body; viewpoint } ->
     let embedded = Embedded.create () in
-    (match build t ~env ~level ~embedded ~depth:1 body with
+    (match build t ~env ~level ~viewpoint ~embedded ~depth:1 body with
      | Ok expr ->
        Eval_result.return
-         (Value.Code { expr; persistent = embedded.values; level = level + 1 })
+         (Value.Code
+            { expr
+            ; persistent = embedded.values
+            ; level = level + 1
+            ; viewpoint
+            ; views = []
+            })
      | Error error -> Eval_result.error error)
   | Tuple exprs ->
     let%mapl_fun.Local_result { global = values } =
@@ -1044,20 +1153,31 @@ and closure t ~env ~level ~ident ~args ~body : Value.t Eval_result.t @ local
       captures t ~ident ~args ~body)
   in
   match Env.of_captures env ~fallback:t.env ~captures with
-  | Ok env -> Eval_result.return (Value.Function { args; body; env; level })
+  | Ok env ->
+    Eval_result.return
+      (Value.Function { args; body; env; level; result_views = [] })
   | Error error -> Eval_result.error error
 
 and apply t (f : Value.t) arg ~loc : Next.t =
   match f with
-  | Function { args = param :: args; body; env; level } ->
+  | Function { args = param :: args; body; env; level; result_views } ->
     let env = Env.extend env in
     Env.set env ~ident:param ~value:arg;
     (match args with
-     | [] -> exclave_ Eval { env; level; expr = body }
-     | _ :: _ -> exclave_ Value (Function { args; body; env; level }))
+     | [] ->
+       (match result_views with
+        | [] -> exclave_ Eval { env; level; expr = body }
+        | _ :: _ ->
+          (match eval t ~env ~level body with
+           | Error { global = error } -> exclave_ Failed error
+           | Ok { global = result } ->
+             exclave_ Value (seen_through_value ~views:result_views result)))
+     | _ :: _ ->
+       exclave_
+       Value (Function { args; body; env; level; result_views }))
   | Intrinsic { intrinsic = Run; applied = [] } ->
     (match arg with
-     | Code { expr; persistent; level } ->
+     | Code { expr; persistent; level; viewpoint = _; views = _ } ->
        let env = Env.create () in
        Map.iteri persistent ~f:(fun ~key ~data ->
          Env.set env ~ident:key ~value:data);
@@ -1306,8 +1426,9 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           (sprintf
              "%s is only supported in native compilation"
              (Intrinsic.public_name intrinsic))
-      | Erase, [ Code { expr; persistent = _; level = _ } ] ->
-        (match Erase.expr expr with
+      | Erase, [ Code { expr; persistent = _; level = _; viewpoint = _; views } ]
+        ->
+        (match Erase.expr ~views expr with
          | Ok expr -> Eval_result.return (Syntax_value.Expr.to_value expr)
          | Error Reached_error -> reached_error ~loc
          | Error (Inexpressible error) ->
@@ -1364,22 +1485,25 @@ and handle t ~env ~level exn cases ~unhandled : Next.t =
    [depth] 1 are evaluated now, and the values of persistent binders of [level]
    or below are embedded under fresh idents. Building allocates the code anyway,
    so it uses [Or_error.t]s, as [map_children] does. *)
-and build t ~env ~level ~embedded ~depth expr : Typed.Expr.t Or_error.t =
+and build t ~env ~level ~viewpoint ~embedded ~depth expr
+  : Typed.Expr.t Or_error.t
+  =
   Budget.step t.budget ~loc:expr.loc ~f:(fun () ->
-    build_step t ~env ~level ~embedded ~depth expr)
+    build_step t ~env ~level ~viewpoint ~embedded ~depth expr)
   [@nontail]
 
 and build_step
   t
   ~env
   ~level
+  ~viewpoint
   ~(embedded : Embedded.t)
   ~depth
   (expr : Typed.Expr.t)
   : Typed.Expr.t Or_error.t
   =
   match expr.desc with
-  | Var (Persistent (Local ident))
+  | Var (Persistent (Local ident), views)
     when (Hashtbl.find_exn t.ident_info ident).level <= level ->
     let%map renamed =
       match Hashtbl.find embedded.renames ident with
@@ -1395,24 +1519,40 @@ and build_step
            Embedded.add embedded ~ident:renamed ~value;
            Ok renamed)
     in
-    { expr with desc = Var (Persistent (Local renamed)) }
+    { expr with desc = Var (Persistent (Local renamed), views) }
   | Splice { code; subs } when depth = 1 ->
-    let%bind code, values = eval_code t ~env ~level code in
+    let%bind code_expr, values, code_viewpoint, code_views =
+      eval_code t ~env ~level code
+    in
     let%bind (subs : Typed.Expr.t Typed.Expr.Subs.t) =
       match subs with
       | Explicit subs ->
         let%map subs =
-          map_fields subs ~f:(build t ~env ~level ~embedded ~depth)
+          map_fields subs ~f:(build t ~env ~level ~viewpoint ~embedded ~depth)
         in
         Typed.Expr.Subs.Explicit subs
       | Implicit _ -> Ok subs
     in
     Map.iteri values ~f:(fun ~key ~data ->
       Embedded.add embedded ~ident:key ~value:data);
-    splice_code t code ~subs ~level:(level + 1)
+    splice_code
+      t
+      code_expr
+      ~code_viewpoint
+      ~code_views
+      ~splice_viewpoint:viewpoint
+      ~sealed_ty:expr.ty
+      ~loc:expr.loc
+      ~subs
+      ~level:(level + 1)
+  | Quote { body; viewpoint = inner_vp } ->
+    let%map body =
+      build t ~env ~level ~viewpoint:inner_vp ~embedded ~depth:(depth + 1) body
+    in
+    { expr with desc = Quote { body; viewpoint = inner_vp } }
   | _ ->
     map_children ~depth expr ~f:(fun ~depth ->
-      build t ~env ~level ~embedded ~depth)
+      build t ~env ~level ~viewpoint ~embedded ~depth)
 
 and eval_code t ~env ~level code =
   Eval_result.to_or_error
@@ -1442,12 +1582,35 @@ let at_compile_time t ~reflect ~f =
     ~f
 ;;
 
-let splice t ~code ~level ~entry ~reflect =
+let splice t ~code ~level ~viewpoint ~entry ~reflect =
   at_compile_time t ~reflect ~f:(fun () ->
-    let%bind code, embedded = eval_code t ~env:(Env.create ()) ~level code in
+    let%bind code_expr, embedded, code_viewpoint, code_views =
+      eval_code t ~env:(Env.create ()) ~level code
+    in
     Map.iteri embedded ~f:(fun ~key ~data ->
       Env.set t.env ~ident:key ~value:data);
-    instantiate t code ~entry)
+    let%map instantiated =
+      instantiate
+        t
+        code_expr
+        ~code_viewpoint
+        ~splice_viewpoint:viewpoint
+        ~entry
+    in
+    if Module_path.equal code_viewpoint viewpoint && List.is_empty code_views
+    then instantiated
+    else
+      { Typed.Expr.desc =
+          In_viewpoint
+            { viewpoint = code_viewpoint
+            ; views = code_views
+            ; sealed_ty = None
+            ; expr = instantiated
+            }
+      ; ty = instantiated.ty
+      ; loc = instantiated.loc
+      ; made = Typed.Expr.Made.none
+      })
 ;;
 
 let eval_global t ~env ~level expr =

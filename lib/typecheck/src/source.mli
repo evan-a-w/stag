@@ -93,7 +93,7 @@ module Expr : sig
   module Var : sig
     type t =
       | Path of Syntax.Decl_path.t * Syntax.Annot.t
-      | Ref of Typed.Var_ref.t
+      | Ref of Typed.Var_ref.t * Syntax.Decl_name.View.t list
   end
 
   module Subs : sig
@@ -175,6 +175,12 @@ module Expr : sig
       | Expect of string Located.t
       | Type of Syntax.Type_expr.t
       | Struct_quote of Syntax.Toplevel.t list
+      | In_viewpoint of
+          { viewpoint : Module_path.t
+          ; views : Syntax.Decl_name.View.t list
+          ; sealed_ty : Type.ty option
+          ; expr : t
+          }
       | Error
   end
 

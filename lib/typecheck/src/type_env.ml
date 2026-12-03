@@ -2542,7 +2542,7 @@ let ensure_expr_types t root =
        List.iter cases ~f:(fun (pattern, _) -> walk_pattern pattern);
        List.iter exception_cases ~f:(fun (pattern, _) -> walk_pattern pattern)
      (* Compiled, [run] erases the code it runs. *)
-     | Var (Intrinsic Run) -> ensure_con (Prelude_path.canonical "Stag.Expr.t")
+     | Var (Intrinsic Run, _) -> ensure_con (Prelude_path.canonical "Stag.Expr.t")
      | _ -> ());
     Typed.Expr.iter_children expr ~f:(fun _ child -> walk_expr child)
   in
@@ -3071,4 +3071,176 @@ let freeze t (slice : Slice.t) =
   List.iter slice.exceptions ~f:(fun (name, _) ->
     t.attribute.within name (fun () ->
       ignore (check_exception t name : _ Result.t)))
+;;
+
+let subst_params fresh params args body =
+  let ty_map = Int.Table.create () in
+  let row_map = Int.Table.create () in
+  let mode_map = Int.Table.create () in
+  List.iter2_exn params args ~f:(fun (param : Type.arg) (arg : Type.arg) ->
+    match param, arg with
+    | ATy (TVar v), ATy ty -> Hashtbl.set ty_map ~key:v.id ~data:ty
+    | ARow (RVar v), ARow row -> Hashtbl.set row_map ~key:v.id ~data:row
+    | AMode (Var v), AMode (Var arg_v) ->
+      Hashtbl.set mode_map ~key:(Mode.Var.id v) ~data:arg_v
+    | _ -> ());
+  Type.map_ty
+    { ty = (fun v -> Hashtbl.find ty_map v.id |> Option.value ~default:(TVar v))
+    ; row =
+        (fun v -> Hashtbl.find row_map v.id |> Option.value ~default:(RVar v))
+    ; presence = (fun v -> PVar v)
+    ; keeps =
+        (fun (type a b) (v : (a, b) Type.Var.t) ->
+          not (Hashtbl.mem ty_map v.id || Hashtbl.mem row_map v.id))
+    ; id = (fun () -> Fresh.id fresh)
+    ; mode =
+        (fun v ->
+          Hashtbl.find mode_map (Mode.Var.id v) |> Option.value ~default:v)
+    }
+    body
+;;
+
+let open_type_for_viewpoint
+  fresh
+  t
+  ~(viewpoint : Module_scope.t)
+  ~(views : Decl_name.View.t list)
+  (ty : Type.ty)
+  =
+  let unview name =
+    let cn = Canonical_name.of_string name in
+    let mod_, changed =
+      List.fold
+        views
+        ~init:(cn.module_, false)
+        ~f:(fun (cur, changed) (view : Decl_name.View.t) ->
+          match Module_path.chop_prefix cur ~prefix:view.path with
+          | Some rest -> Module_path.append view.target rest, true
+          | None -> cur, changed)
+    in
+    if changed
+    then Some (Canonical_name.to_string (Canonical_name.create mod_ cn.name))
+    else None
+  in
+  let visited_ty = Int.Table.create () in
+  let visited_row = Int.Table.create () in
+  let rec go_ty ~expanding (ty : Type.ty) : Type.ty =
+    match ty with
+    | TVar { state = Link target; id; _ } ->
+      (match Hashtbl.find visited_ty id with
+       | Some res -> res
+       | None ->
+         Hashtbl.set visited_ty ~key:id ~data:ty;
+         let target' = go_ty ~expanding target in
+         let res = if phys_equal target' target then ty else target' in
+         Hashtbl.set visited_ty ~key:id ~data:res;
+         res)
+    | TVar { state = Unbound _ | Generic; _ } -> ty
+    | TCon (name, args) ->
+      let args' = List.map args ~f:(go_arg ~expanding) in
+      let args_changed =
+        List.exists2_exn args args' ~f:(fun a b -> not (phys_equal a b))
+      in
+      let name', name_changed =
+        match unview name with
+        | Some target_name when Option.is_some (find t t.types target_name) ->
+          target_name, true
+        | Some _ | None -> name, false
+      in
+      let expanded =
+        if (not (Set.mem expanding name'))
+           && not (Module_scope.abstract_in_seal viewpoint name')
+        then (
+          match find t t.types name' with
+          | Some decl ->
+            (match prepare t decl with
+             | Ok (Alias body, _)
+               when List.length (Decl.params decl) = List.length args' ->
+               Some
+                 (go_ty
+                    ~expanding:(Set.add expanding name')
+                    (subst_params fresh (Decl.params decl) args' body))
+             | Ok _ | Error _ -> None)
+          | None -> None)
+        else None
+      in
+      (match expanded with
+       | Some ty' -> ty'
+       | None ->
+         if args_changed || name_changed then TCon (name', args') else ty)
+    | TArrow (a, r, m) ->
+      let a' = go_ty ~expanding a in
+      let r' = go_ty ~expanding r in
+      if phys_equal a' a && phys_equal r' r then ty else TArrow (a', r', m)
+    | TTuple ts ->
+      let ts' = List.map ts ~f:(go_ty ~expanding) in
+      if List.for_all2_exn ts ts' ~f:phys_equal then ty else TTuple ts'
+    | TCode { inner; context } ->
+      let inner' = go_ty ~expanding inner in
+      let context' = go_row ~expanding context in
+      if phys_equal inner' inner && phys_equal context' context
+      then ty
+      else TCode { inner = inner'; context = context' }
+    | TRecord { id; row } ->
+      (match Hashtbl.find visited_ty id with
+       | Some res -> res
+       | None ->
+         let knot_var = Fresh.var fresh ~rank:0 in
+         let knot = Type.TVar knot_var in
+         Hashtbl.set visited_ty ~key:id ~data:knot;
+         let row' = go_row ~expanding row in
+         let res =
+           if phys_equal row' row
+           then ty
+           else TRecord { id = Fresh.id fresh; row = row' }
+         in
+         Type.Var.set_state knot_var (Link res);
+         Hashtbl.set visited_ty ~key:id ~data:res;
+         res)
+    | TVariant { id; row } ->
+      (match Hashtbl.find visited_ty id with
+       | Some res -> res
+       | None ->
+         let knot_var = Fresh.var fresh ~rank:0 in
+         let knot = Type.TVar knot_var in
+         Hashtbl.set visited_ty ~key:id ~data:knot;
+         let row' = go_row ~expanding row in
+         let res =
+           if phys_equal row' row
+           then ty
+           else TVariant { id = Fresh.id fresh; row = row' }
+         in
+         Type.Var.set_state knot_var (Link res);
+         Hashtbl.set visited_ty ~key:id ~data:res;
+         res)
+  and go_arg ~expanding (arg : Type.arg) : Type.arg =
+    match arg with
+    | ATy t ->
+      let t' = go_ty ~expanding t in
+      if phys_equal t' t then arg else ATy t'
+    | ARow r ->
+      let r' = go_row ~expanding r in
+      if phys_equal r' r then arg else ARow r'
+    | AMode _ -> arg
+  and go_row ~expanding (row : Type.row) : Type.row =
+    match row with
+    | REmpty -> row
+    | RVar { state = Link target; id; _ } ->
+      (match Hashtbl.find visited_row id with
+       | Some res -> res
+       | None ->
+         Hashtbl.set visited_row ~key:id ~data:row;
+         let target' = go_row ~expanding target in
+         let res = if phys_equal target' target then row else target' in
+         Hashtbl.set visited_row ~key:id ~data:res;
+         res)
+    | RVar { state = Unbound _ | Generic; _ } -> row
+    | RExtend (l, p, a, t, rest) ->
+      let t' = go_ty ~expanding t in
+      let rest' = go_row ~expanding rest in
+      if phys_equal t' t && phys_equal rest' rest
+      then row
+      else RExtend (l, p, a, t', rest')
+  in
+  go_ty ~expanding:String.Set.empty ty
 ;;

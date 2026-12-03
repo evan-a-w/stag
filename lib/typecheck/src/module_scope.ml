@@ -130,9 +130,7 @@ and t =
   ; position : Position.t
   ; warnings : Warning.Settings.t
   ; hidden : Member.t option
-      (* Not visible from here, but from the enclosing module: of [nonrec]. *)
-  ; sees_all : bool
-  (* Sees past every seal, as typed code sees what it names. *)
+  (* Not visible from here, but from the enclosing module: of [nonrec]. *)
   }
 
 and entry =
@@ -197,14 +195,10 @@ let join path = String.concat path ~sep:"."
 let sexp_of_t t = Sexp.Atom (join t.module_.path)
 let canonical_name t name = join (t.module_.path @ [ name ])
 let path t = t.module_.path
+let module_path t = Module_path.of_segments t.module_.path
 
 let at_end module_ =
-  { module_
-  ; position = End
-  ; warnings = module_.warnings
-  ; hidden = None
-  ; sees_all = false
-  }
+  { module_; position = End; warnings = module_.warnings; hidden = None }
 ;;
 
 let enter t name = at_end (Hashtbl.find_exn t.module_.modules name)
@@ -489,7 +483,6 @@ let rec register module_ toplevels ~parent ~generated_by =
          ; position = At (prefix @ [ Queue.length into ])
          ; warnings = Attribute.apply_warnings attributes warnings
          ; hidden = None
-         ; sees_all = false
          }
        in
        let splice (expr : Expr.t) ~expansion ~into =
@@ -1222,9 +1215,8 @@ let seals_on t path =
        | Some sub -> go sub names)
   in
   match root_of t path with
-  | Some root when not t.sees_all ->
-    go root (List.drop path (List.length root.path))
-  | Some _ | None -> []
+  | Some root -> go root (List.drop path (List.length root.path))
+  | None -> []
 ;;
 
 (* The member [name] of [module_] seen from [t], reached through the aliases
@@ -3093,7 +3085,9 @@ let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
                     }))))
 ;;
 
-let sees_all t = { t with sees_all = true }
+let at_path t (path : Module_path.t) =
+  Option.map (module_at t (Module_path.to_segments path)) ~f:at_end
+;;
 
 (* Prims are outside the root module, so found only where the program has
    nothing of their name: no value, or no module for a path. The prelude also

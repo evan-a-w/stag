@@ -66,8 +66,8 @@ module Known = struct
   ;;
 end
 
-(* With the views its path crosses. Generated code's constructors are seen as
-   where it was checked, past the seals around them. *)
+(* With the views its path crosses. Generated code's constructors are seen from
+   the quote's viewpoint ([scope.module_]). *)
 let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
   = function
   | Path path ->
@@ -95,8 +95,13 @@ let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
      | _ ->
        Type_env.find_named_constructor scope.program.type_env scope.module_ path)
   | Ref { name; views; _ } ->
-    Type_env.constructor scope.program.type_env name ~loc
-    |> Result.map ~f:(fun constructor -> constructor, views)
+    Type_env.find_named_constructor
+      scope.program.type_env
+      scope.module_
+      (Located.create
+         ~loc
+         (Syntax.Decl_path.Resolved
+            { name = Canonical_name.of_string name; views }))
 ;;
 
 (* Generated code's fields are at [loc], its node's. *)
@@ -128,7 +133,15 @@ let find_field (scope : Scope.t) ~loc ~known (field : Source.Field.t) =
            ~loc:path.loc)
      | _ -> Type_env.find_field scope.program.type_env scope.module_ path)
   | Ref field ->
-    Type_env.field scope.program.type_env (Typed.Field_ref.name field) ~loc
+    Type_env.find_field
+      scope.program.type_env
+      scope.module_
+      (Located.create
+         ~loc
+         (Syntax.Decl_path.Resolved
+            { name = Canonical_name.of_string (Typed.Field_ref.name field)
+            ; views = []
+            }))
 ;;
 
 let unify_known t ~expected ty ~loc =

@@ -508,8 +508,8 @@ let block_kind t (expr : Typed.Expr.t) =
 let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
   let rec go seen (expr : Typed.Expr.t) =
     match expr.desc with
-    | Var (Intrinsic intrinsic) -> Some intrinsic
-    | Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
+    | Var (Intrinsic intrinsic, _) -> Some intrinsic
+    | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident)), _)
       when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; _ } -> go (ident :: seen) body
@@ -524,7 +524,7 @@ let resolve_external t (expr : Typed.Expr.t) =
     match expr.desc with
     | External { symbol; signature; at_compile_time } ->
       Some (symbol, signature, at_compile_time)
-    | Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
+    | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident)), _)
       when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; _ } -> go (ident :: seen) body
@@ -537,6 +537,47 @@ let resolve_external t (expr : Typed.Expr.t) =
 let expand_ty t subst ty =
   let concrete = Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) ty in
   Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) concrete
+;;
+
+let may_contain_code t (concrete_ty : Type.ty) : bool =
+  let seen = Mono_type.Key.Hash_set.create () in
+  let rec go (ty : Type.ty) =
+    let expanded =
+      Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) ty
+    in
+    match expanded with
+    | TCode _ -> true
+    | TArrow (_, res, _) -> go res
+    | TTuple ts -> List.exists ts ~f:go
+    | TRecord { row; _ } | TVariant { row; _ } ->
+      List.exists
+        (Mono_type.Subst.sorted_concrete_row_entries row)
+        ~f:(fun (_, entry_ty) -> go entry_ty)
+    | TCon (name, args) when String.equal name Type.box_name ->
+      (match Type_layout_util.extract_single_ty_arg args with
+       | Some elem_ty -> go elem_ty
+       | None -> false)
+    | TCon (name, args) ->
+      let key = Mono_type.Subst.key_of_concrete_ty expanded in
+      if Hash_set.mem seen key
+      then false
+      else (
+        Hash_set.add seen key;
+        match Runtime_types.Resolver.find (resolver t) name with
+        | None -> false
+        | Some decl ->
+          let subst = Type_layout_util.subst_decl_params decl args in
+          (match decl.kind with
+           | Variant constructors ->
+             List.exists constructors ~f:(fun ctor ->
+               List.exists ctor.args ~f:(fun arg_ty -> go (subst arg_ty)))
+           | Record fields ->
+             List.exists fields ~f:(fun field -> go (subst field.ty))
+           | Alias body -> go (subst body)
+           | Abstract -> false))
+    | TVar _ -> false
+  in
+  go concrete_ty
 ;;
 
 let array_elem_ty t subst ty =
@@ -817,7 +858,7 @@ let rec is_addressed ident (expr : Typed.Expr.t) =
   match expr.desc with
   | Addr place ->
     (match (root place).desc with
-     | Var (Bound (Local id) | Persistent (Local id)) ->
+     | Var ((Bound (Local id) | Persistent (Local id)), _) ->
        Typed.Ident.equal id ident
      | _ -> is_addressed ident place)
   | _ -> List.exists (Typed.Expr.sub_exprs expr) ~f:(is_addressed ident)
@@ -1719,20 +1760,20 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
      directly via the intrinsic. *)
   match expr.desc, block_kind t expr with
   | App (_, arg), Some `Pointer
-  | App ({ desc = Var (Intrinsic Ptr_make); _ }, arg), _ ->
+  | App ({ desc = Var (Intrinsic Ptr_make, _); _ }, arg), _ ->
     let%bind _, content_layout = layout_of_ty t ctx.subst arg.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
     let%map value = lower_expr t ctx env arg ~tail:false in
     let placement = placement_of_made t ctx.subst expr.made.made in
     Compiled.Expr.Ptr_make { value; value_slot; content_layout; placement }
   | App (_, arg), Some `Box
-  | App ({ desc = Var (Intrinsic Box_make); _ }, arg), _ ->
+  | App ({ desc = Var (Intrinsic Box_make, _); _ }, arg), _ ->
     let%bind _, content_layout = layout_of_ty t ctx.subst arg.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
     let%map value = lower_expr t ctx env arg ~tail:false in
     let placement = placement_of_made t ctx.subst expr.made.made in
     Compiled.Expr.Box_make { value; value_slot; content_layout; placement }
-  | App ({ desc = Var (Intrinsic Assume_global); _ }, arg), _ ->
+  | App ({ desc = Var (Intrinsic Assume_global, _); _ }, arg), _ ->
     lower_expr t ctx env arg ~tail
   | App (fn_expr, arg_expr), _ ->
     let head, args = collect_spine t expr [] in
@@ -1741,7 +1782,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
       lower_single_indirect t ctx env ~fn_expr ~arg_expr ~tail ~loc
     in
     (match head.desc with
-     | Var (Prim prim) ->
+     | Var (Prim prim, _) ->
        let arity = Prim.arity prim in
        let given = List.length args in
        if given = arity
@@ -1853,7 +1894,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
             in
             lower_chain_indirect t ctx env ~init:call ~rest_args:rest ~tail ~loc)
         | _, [] -> lower_expr t ctx env head ~tail)
-     | Var (Bound (Toplevel ident) | Persistent (Toplevel ident)) ->
+     | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident)), views) ->
        (match Hashtbl.find t.toplevels ident with
         | Some ({ kind = Function _; _ } as top) ->
           let instance_ty =
@@ -1862,26 +1903,37 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           let%bind fn_id, arity =
             specialize_toplevel_fn t ~parent_subst:ctx.subst top ~instance_ty
           in
-          lower_call_known_fn
-            t
-            ctx
-            env
-            ~fn_id
-            ~arity
-            ~make_fn_val:(fun () ->
-              let%map gid =
-                specialize_toplevel_global
-                  t
-                  ~parent_subst:ctx.subst
-                  top
-                  ~instance_ty
-              in
-              Compiled.Expr.Global { id = gid; loc = head.loc })
-            ~args
-            ~tail
-            ~loc
+          let%bind res_ty, res_layout = layout_of_ty t ctx.subst expr.ty in
+          let wrap =
+            (not (List.is_empty views)) && may_contain_code t res_ty
+          in
+          let%map call =
+            lower_call_known_fn
+              t
+              ctx
+              env
+              ~fn_id
+              ~arity
+              ~make_fn_val:(fun () ->
+                let%map gid =
+                  specialize_toplevel_global
+                    t
+                    ~parent_subst:ctx.subst
+                    top
+                    ~instance_ty
+                in
+                Compiled.Expr.Global { id = gid; loc = head.loc })
+              ~args
+              ~tail:(tail && not wrap)
+              ~loc
+          in
+          if wrap
+          then
+            Compiled.Expr.Seen_through
+              { expr = call; ty = res_ty; layout = res_layout; views }
+          else call
         | Some { kind = Value | Mut; _ } | None -> fallback_indirect ())
-     | Var (Bound (Local ident) | Persistent (Local ident)) ->
+     | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
        (match Map.find env ident with
         | Some (Known_fn { fn_id; arity; placement; _ }) ->
           lower_call_known_fn
@@ -2928,7 +2980,8 @@ and capture_quote_ident
         }
     | None -> None)
 
-and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) body =
+and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body
+  =
   let splices = Queue.create () in
   let captures = Queue.create () in
   let seen_captures = Typed.Ident.Hash_set.create () in
@@ -2968,10 +3021,10 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) body =
     | Splice { code; subs = Implicit providers } ->
       record_implicit_providers providers;
       walk ~depth:(depth - 1) code
-    | Var (Persistent (Local ident)) ->
+    | Var (Persistent (Local ident), _) ->
       record_capture ident;
       Ok ()
-    | Assign (Persistent (Local ident), rhs) ->
+    | Assign (Persistent (Local ident), _, rhs) ->
       record_capture ident;
       walk ~depth rhs
     | _ ->
@@ -2987,6 +3040,7 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) body =
   let placement = placement_of_made t ctx.subst expr.made.made in
   Compiled.Expr.Quote
     { body
+    ; viewpoint
     ; splices = Queue.to_array splices
     ; captures = Queue.to_array captures
     ; placement
@@ -2998,14 +3052,18 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   =
   match expr.desc with
   | Lit lit -> Ok (Compiled.Expr.Lit lit)
-  | Var var_ref ->
-    let%map code = lower_var t ctx env expr ~tail var_ref in
-    (match expr.views, Type.canonical_ty expr.ty with
-     | _ :: _, TCode _ ->
-       Compiled.Expr.Code_seen_through { code; views = expr.views }
-     | _ -> code)
+  | Var (var_ref, views) ->
+    let%bind code = lower_var t ctx env expr ~tail var_ref in
+    (match views with
+     | [] -> Ok code
+     | _ :: _ ->
+       let%map ty, layout = layout_of_ty t ctx.subst expr.ty in
+       if may_contain_code t ty
+       then Compiled.Expr.Seen_through { expr = code; ty; layout; views }
+       else code)
   | App _ -> lower_app t ctx env expr ~tail
-  | Annotated (inner, _) -> lower_expr t ctx env inner ~tail
+  | Annotated (inner, _) | In_viewpoint { expr = inner; _ } ->
+    lower_expr t ctx env inner ~tail
   | Toplevel_splice { code = _; expansion } ->
     lower_expr t ctx env expansion ~tail
   | Marked (Stack, inner) -> lower_expr t ctx env inner ~tail
@@ -3207,7 +3265,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
      | Some offset ->
        let%map base =
          match root.desc with
-         | Var (Bound (Local ident) | Persistent (Local ident)) ->
+         | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
            (match Map.find env ident with
             | Some (Local { slot; is_cell = true; _ }) ->
               Ok (Compiled.Expr.Local slot)
@@ -3270,7 +3328,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let offset_slot = Frame_layout.Builder.alloc ctx.builder offset_layout in
     let%map offset = lower_expr t ctx env offset ~tail:false in
     Compiled.Expr.Interior_at { base; base_slot; offset; offset_slot }
-  | Assign (var_ref, value_expr) ->
+  | Assign (var_ref, _, value_expr) ->
     let%bind _, value_layout = layout_of_ty t ctx.subst value_expr.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder value_layout in
     let%bind value = lower_expr t ctx env value_expr ~tail:false in
@@ -3744,7 +3802,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       ; exception_cases = compiled_exn_cases
       ; loc = expr.loc
       }
-  | Quote body -> lower_quote t ctx env expr body
+  | Quote { body; viewpoint } -> lower_quote t ctx env expr ~viewpoint body
   | Type ty -> Ok (Compiled.Expr.Type_val ty)
   | Expect expected -> Ok (Compiled.Expr.Expect expected)
   | External { symbol; signature; at_compile_time } ->

@@ -114,6 +114,7 @@ module Expected : sig
 
   val shape : t -> Mode_shape.t option ref -> Mode_shape.t
   val gives : t -> Mode_shape.t -> unit
+  val run_result : Ctx.t -> ty:Type.ty -> t
 end = struct
   type t =
     { mode : Mode.Var.t
@@ -129,6 +130,16 @@ end = struct
 
   let fresh ctx = of_mode (Ctx.fresh ctx)
   let quoted ctx = { (fresh ctx) with region = Quoted }
+
+  let run_result ctx ~ty =
+    let t = fresh ctx in
+    let reason =
+      Mode.Reason.create "Stag.Code.run returns a global writable value"
+    in
+    Ctx.add_crossing ~ty ctx ~loc:Loc.none (fun crossing ->
+      Mode.Var.at_most_const ~crossing t.mode Arrow_modes.default_const reason);
+    t
+  ;;
 
   let is_tail t =
     match t.region with

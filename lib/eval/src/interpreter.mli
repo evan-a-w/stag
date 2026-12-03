@@ -38,7 +38,8 @@ val splice
   :  t
   -> code:Typed.Expr.t
   -> level:int
-  -> entry:(string -> Typed.Var_ref.t option)
+  -> viewpoint:Module_path.t
+  -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
   -> reflect:(Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t)
   -> Typed.Expr.t Or_error.t
 

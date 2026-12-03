@@ -355,23 +355,87 @@ Through [A], the same code can't assign [c], which [A] declares immutable.
   $ stag check two_views_order_a.stag 2>&1 | grep Error
   Error: In the expression this splice gave: The variable <Two_views_order_a.Outer.M.c via Two_views_order_a.Outer.A> is not mutable outside its module: its signature has [val], not [val mut]
 
-Code not named through a view (here returned by a function) keeps its refs
-canonical. Two views exposing them through different signatures leave it
-ambiguous which they are seen through: an error rather than a guess.
+Code obtained through a view — including returned by a function, held in a
+container, or typed through an abstract alias — carries that view on the code
+value itself. Code that is erased inside the enclosing module without going
+through either view keeps its refs canonical; two views exposing them through
+different signatures leave it ambiguous.
 
   $ cat > two_views_ambiguous.stag <<'X'
   > module Outer : sig
-  >   module A : sig type t  val x : t  val mk : unit -> <t>{} end
-  >   module B : sig type t  val x : t  val mk : unit -> <t>{} end
+  >   module A : sig type t  val x : t end
+  >   module B : sig type t  val x : t end
+  >   val gen : unit -> Stag.Expr.t
   > end = struct
-  >   module M = struct type t = int  let x = 42  let mk _ = .< x >. end
+  >   module M = struct type t = int  let x = 42 end
   >   module A = M
   >   module B = M
+  >   let gen _ = Stag.Code.erase .< M.x >.
   > end
-  > let b : Outer.B.t = .~(Stag.Code.erase (Outer.B.mk ()))
+  > let b : Outer.B.t = .~(Outer.gen ())
   > X
   $ stag check two_views_ambiguous.stag 2>&1 | grep Error
   Error: In the expression this splice gave: The reference to Two_views_ambiguous.Outer.M.x, which a signature hides here, is ambiguous: the views Two_views_ambiguous.Outer.A, Two_views_ambiguous.Outer.B each expose it differently, and nothing says which it is seen through
+
+  $ cat > view_code_containers.stag <<'X'
+  > module Outer : sig
+  >   module A : sig type t  val x : t  val mk : unit -> <t>{} end
+  >   module B : sig
+  >     type t
+  >     type code_t
+  >     type rec_t = { q : <t>{} }
+  >     val x : t
+  >     val to_int : t -> int
+  >     val mk : unit -> <t>{}
+  >     val mk2 : unit -> unit -> <t>{}
+  >     val pair : <t>{} * int
+  >     val rec_ : rec_t
+  >     val opt : option[<t>{}]
+  >     val boxed : box[<t>{}]
+  >     val abs_code : code_t
+  >     val erase_abs : code_t -> Stag.Expr.t
+  >   end
+  > end = struct
+  >   module M = struct
+  >     type t = int
+  >     type code_t = <t>{}
+  >     type rec_t = { q : <t>{} }
+  >     let x = 42
+  >     let to_int n = n
+  >     let mk _ = .< x >.
+  >     let mk2 _ = fun _ -> .< x >.
+  >     let pair = (.< x >., 1)
+  >     let rec_ = { q = .< x >. }
+  >     let opt = Some .< x >.
+  >     let boxed = Box.make .< x >.
+  >     let abs_code = .< x >.
+  >     let erase_abs c = Stag.Code.erase c
+  >   end
+  >   module A = M
+  >   module B = M
+  > end
+  > let b1 : Outer.B.t = .~(Stag.Code.erase (Outer.B.mk ()))
+  > let b2 : Outer.B.t = .~(let f = Outer.B.mk in Stag.Code.erase (f ()))
+  > let b3 : Outer.B.t = .~(Stag.Code.erase (Outer.B.mk2 () ()))
+  > let b4 : Outer.B.t = .~(match Outer.B.pair with (q, _) -> Stag.Code.erase q)
+  > let b5 : Outer.B.t = .~(Stag.Code.erase Outer.B.rec_.q)
+  > let b6 : Outer.B.t = .~(match Outer.B.opt with Some q -> Stag.Code.erase q | None -> Stag.Expr.int 0)
+  > let b7 : Outer.B.t = .~(Stag.Code.erase Outer.B.boxed.*)
+  > let b8 : Outer.B.t = .~(Outer.B.erase_abs Outer.B.abs_code)
+  > let main =
+  >   print_int (Outer.B.to_int b1); print_string " ";
+  >   print_int (Outer.B.to_int b2); print_string " ";
+  >   print_int (Outer.B.to_int b3); print_string " ";
+  >   print_int (Outer.B.to_int b4); print_string " ";
+  >   print_int (Outer.B.to_int b5); print_string " ";
+  >   print_int (Outer.B.to_int b6); print_string " ";
+  >   print_int (Outer.B.to_int b7); print_string " ";
+  >   print_int (Outer.B.to_int b8); print_endline ""
+  > X
+  $ stag run view_code_containers.stag
+  42 42 42 42 42 42 42 42
+  $ stag compile view_code_containers.stag -o view_code_containers && ./view_code_containers
+  42 42 42 42 42 42 42 42
 
 Transparent aliases are not views: code naming a private alias of another
 module refers to that module's members, which are visible wherever the code
@@ -526,3 +590,197 @@ and deeper than their target) resolve once without re-applying stale views.
   42 43 44
   $ stag compile field_view_depth.stag -o field_view_depth && ./field_view_depth
   42 43 44
+
+Quoting outside a seal preserves its modalities ([@@ read_only],
+[@@ nonportable]) in splices, [Stag.Code.run], and across [.stagi] boundaries,
+while code quoted inside the seal retains its inner viewpoint.
+
+  $ cat > seal_modality_splice.stag <<'X'
+  > module Secret : sig
+  >   val ro : ptr[int] @@ read_only
+  > end = struct
+  >   let ro = Ptr.make 0
+  > end
+  > let hack _ = (.~(.< Secret.ro >.)).* <- 999
+  > let main = hack (); print_int Secret.ro.*; print_endline ""
+  > X
+  $ stag check seal_modality_splice.stag 2>&1 | grep Error
+  Error: This is read_only, because the signature gives Seal_modality_splice.Secret.ro mode read_only (at seal_modality_splice.stag:2:23-32), then Seal_modality_splice.Secret.ro is used (at seal_modality_splice.stag:6:20-29), then it is read from a pointer's cell, which may hold it (at seal_modality_splice.stag:6:13-36), then it is dereferenced (at seal_modality_splice.stag:6:13-36), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at seal_modality_splice.stag:6:13-36)
+
+  $ cat > seal_modality_run.stag <<'X'
+  > module Secret : sig
+  >   val ro : ptr[int] @@ read_only
+  > end = struct
+  >   let ro = Ptr.make 0
+  > end
+  > let main = (Stag.Code.run .< Secret.ro >.).* <- 999; print_int Secret.ro.*; print_endline ""
+  > X
+  $ stag run seal_modality_run.stag 2>&1 | grep -i -E 'error|read_only'
+  Error: seal_modality_run.stag:6:29-38: This is read_only, because the signature gives Seal_modality_run.Secret.ro mode read_only (at seal_modality_run.stag:2:23-32), then Seal_modality_run.Secret.ro is used (at seal_modality_run.stag:6:29-38), but must be at most writable, because Stag.Code.run returns a global writable value
+
+  $ cat > seal_modality_nonportable.stag <<'X'
+  > module Secret : sig
+  >   val f : (int -> int) @@ nonportable
+  > end = struct
+  >   let f x = Int.add x 1
+  > end
+  > let embed (g @ portable) = .< g >.
+  > let q = embed (.~(.< Secret.f >.))
+  > X
+  $ stag check seal_modality_nonportable.stag 2>&1 | grep Error
+  Error: This is nonportable, because the signature gives Seal_modality_nonportable.Secret.f mode nonportable (at seal_modality_nonportable.stag:2:26-37), then Seal_modality_nonportable.Secret.f is used (at seal_modality_nonportable.stag:7:21-29), then it is passed to a function (at seal_modality_nonportable.stag:7:8-34), but must be at most portable, because it is annotated portable (at seal_modality_nonportable.stag:6:15-23)
+
+  $ cat > seal_modality_sub.stag <<'X'
+  > module Secret : sig
+  >   val ro : ptr[int] @@ read_only
+  >   val write_x : <unit>{ x : ptr[int] }
+  > end = struct
+  >   let ro = Ptr.make 0
+  >   let write_x = .< x.* <- 999 >.
+  > end
+  > let hack _ = .~(Secret.write_x).{x = Secret.ro}
+  > X
+  $ stag check seal_modality_sub.stag 2>&1 | grep Error
+  Error: This is read_only, because the signature gives Seal_modality_sub.Secret.ro mode read_only (at seal_modality_sub.stag:2:23-32), then Seal_modality_sub.Secret.ro is used (at seal_modality_sub.stag:6:19-20), then it is read from a pointer's cell, which may hold it (at seal_modality_sub.stag:6:19-22), then it is dereferenced (at seal_modality_sub.stag:6:19-22), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at seal_modality_sub.stag:6:19-22)
+
+[Erase] applies an assignment target's views only to the LHS, not the RHS.
+
+  $ cat > assign_views_no_leak.stag <<'X'
+  > module S : sig
+  >   module View1 : sig val mut x : int  val get_x : unit -> int end
+  >   module View2 : sig val y : int end
+  > end = struct
+  >   module M = struct let mut x = 1  let y = 42  let get_x _ = x end
+  >   module View1 = M
+  >   module View2 = M
+  > end
+  > let erased _ = .~(Stag.Code.erase .< S.View1.x <- S.View2.y >.)
+  > let main = erased (); print_int (S.View1.get_x ()); print_endline ""
+  > X
+  $ stag run assign_views_no_leak.stag
+  42
+  $ stag compile assign_views_no_leak.stag -o assign_views_no_leak && ./assign_views_no_leak
+  42
+
+  $ cat > assign_views_type_preserved.stag <<'X'
+  > module S : sig
+  >   module View1 : sig val mut x : int  val y : int end
+  >   module View2 : sig type t  val y : t end
+  > end = struct
+  >   module M = struct type t = int  let mut x = 1  let y = 42 end
+  >   module View1 = M
+  >   module View2 = M
+  > end
+  > let erased _ = .~(Stag.Code.erase .< S.View1.x <- S.View2.y >.)
+  > X
+  $ stag check assign_views_type_preserved.stag 2>&1 | grep Error
+  Error: This expression has type Assign_views_type_preserved.S.View2.t but an expression was expected of type int
+
+Typed code re-checks from its quote's viewpoint while preserving abstract and
+nominal view types across splices and [Stag.Code.run].
+
+  $ cat > typed_code_abstract.stag <<'X'
+  > module Secret : sig
+  >   type t
+  >   val make : int -> t
+  >   val q : <t>{}
+  >   val add1 : <int>{ y : t }
+  >   val to_int : t -> int
+  > end = struct
+  >   type t = int
+  >   let make n = n
+  >   let x : t = 42
+  >   let q = .< x >.
+  >   let add1 = .< Int.add y 1 >.
+  >   let to_int n = n
+  > end
+  > let main =
+  >   print_int (Secret.to_int (Stag.Code.run Secret.q)); print_string " ";
+  >   print_int (Secret.to_int .~Secret.q); print_string " ";
+  >   let v = Secret.make 41 in
+  >   print_int .~(Secret.add1).{y = v}; print_endline ""
+  > X
+  $ stag run typed_code_abstract.stag
+  42 42 42
+
+  $ cat > typed_code_abstract_splice.stag <<'X'
+  > module Secret : sig
+  >   type t
+  >   val make : int -> t
+  >   val q : <t>{}
+  >   val add1 : <int>{ y : t }
+  >   val to_int : t -> int
+  > end = struct
+  >   type t = int
+  >   let make n = n
+  >   let x : t = 42
+  >   let q = .< x >.
+  >   let add1 = .< Int.add y 1 >.
+  >   let to_int n = n
+  > end
+  > let main =
+  >   print_int (Secret.to_int .~Secret.q); print_string " ";
+  >   let v = Secret.make 41 in
+  >   print_int .~(Secret.add1).{y = v}; print_endline ""
+  > X
+  $ stag compile typed_code_abstract_splice.stag -o typed_code_abstract_splice && ./typed_code_abstract_splice
+  42 42
+
+  $ cat > typed_code_abstract_leak.stag <<'X'
+  > module Secret : sig
+  >   type t
+  >   val q : <t>{}
+  > end = struct
+  >   type t = int
+  >   let x : t = 42
+  >   let q = .< x >.
+  > end
+  > let bad : int = .~Secret.q
+  > X
+  $ stag check typed_code_abstract_leak.stag 2>&1 | grep Error
+  Error: This expression has type Typed_code_abstract_leak.Secret.t but an expression was expected of type int
+
+  $ cat > typed_code_view_nominal.stag <<'X'
+  > module M = struct
+  >   type r = { f : int }
+  >   let x = { f = 42 }
+  >   let q = .< x >.
+  > end
+  > module V : sig
+  >   type r = { f : int }
+  >   val x : r
+  >   val q : <r>{}
+  > end = M
+  > let c : <V.r>{} = .< V.x >.
+  > let main =
+  >   let r1 = Stag.Code.run c in
+  >   let r2 = .~(.< V.x >.) in
+  >   let r3 = Stag.Code.run V.q in
+  >   let r4 = .~V.q in
+  >   print_int r1.f; print_string " ";
+  >   print_int r2.f; print_string " ";
+  >   print_int r3.f; print_string " ";
+  >   print_int r4.f; print_endline ""
+  > X
+  $ stag run typed_code_view_nominal.stag
+  42 42 42 42
+
+  $ cat > typed_code_view_nominal_splice.stag <<'X'
+  > module M = struct
+  >   type r = { f : int }
+  >   let x = { f = 42 }
+  >   let q = .< x >.
+  > end
+  > module V : sig
+  >   type r = { f : int }
+  >   val x : r
+  >   val q : <r>{}
+  > end = M
+  > let main =
+  >   let r2 = .~(.< V.x >.) in
+  >   let r4 = .~V.q in
+  >   print_int r2.f; print_string " ";
+  >   print_int r4.f; print_endline ""
+  > X
+  $ stag compile typed_code_view_nominal_splice.stag -o typed_code_view_nominal_splice && ./typed_code_view_nominal_splice
+  42 42

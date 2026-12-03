@@ -47,8 +47,8 @@ let is_syntax ty =
   | _ -> false
 ;;
 
-let expr_node ~loc ?(made = Typed.Expr.Made.none) ?(views = []) desc ty =
-  { Typed.Expr.desc; ty; loc; made; views }
+let expr_node ~loc ?(made = Typed.Expr.Made.none) desc ty =
+  { Typed.Expr.desc; ty; loc; made }
 ;;
 
 let expr_fail (scope : Scope.t) ~loc ?(children = []) error =
@@ -191,29 +191,7 @@ and seen_toplevel_type
     let%bind.Result (entry : Env.Entry.t) =
       toplevel_entry t scope toplevel ~loc
     in
-    let mode =
-      Mode_rules.Binding.closure
-        (Mode_rules.annotated
-           ~why:(sprintf "the signature gives %s mode %s" toplevel.ident.name)
-           (Scope.modes scope)
-           (Some sig_val.mode)
-           ~var:(Scope.mode_var scope))
-    in
-    let entry : Env.Entry.t =
-      match entry.held with
-      | None -> { entry with mode }
-      | Some _ -> { entry with held = Some mode }
-    in
-    let%bind.Result (_ : Type.ty), var_ref =
-      Uses.resolution_type
-        t
-        scope
-        ~at
-        ~name:toplevel.ident.name
-        ~loc
-        (Resolution.of_entry scope ~name:toplevel.ident.name (Some entry))
-    in
-    let%map.Result sig_ty, (_ : Syntax.Type_expr.t) =
+    let%bind.Result sig_ty, (_ : Syntax.Type_expr.t) =
       Type_env.elaborate_viewed
         scope.program.type_env
         seal.module_
@@ -223,6 +201,29 @@ and seen_toplevel_type
            ~rank:scope.rank)
         sig_val.ty
         ~viewpoint:scope.module_
+    in
+    let mode =
+      Mode_rules.Binding.closure
+        (Mode_rules.annotated
+           ~why:(sprintf "the signature gives %s mode %s" toplevel.ident.name)
+           (Scope.modes scope)
+           (Some sig_val.mode)
+           ~var:(Scope.mode_var scope))
+    in
+    let entry : Env.Entry.t =
+      let entry = { entry with scheme = sig_ty } in
+      match entry.held with
+      | None -> { entry with mode }
+      | Some _ -> { entry with held = Some mode }
+    in
+    let%map.Result (_ : Type.ty), var_ref =
+      Uses.resolution_type
+        t
+        scope
+        ~at
+        ~name:toplevel.ident.name
+        ~loc
+        (Resolution.of_entry scope ~name:toplevel.ident.name (Some entry))
     in
     sig_ty, var_ref
 
@@ -265,8 +266,16 @@ and resolved_value_type t (scope : Scope.t) ~at (decl : Syntax.Decl_name.t) ~loc
   | None, None -> error ~loc (Not_in_scope (Path (Syntax.Path.of_string name)))
 
 (* Generated code's variables are already resolved, so are found by binder
-   rather than by name, which may be shadowed. *)
-and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
+   rather than by name, which may be shadowed, and seen from [scope.module_]
+   through [views]. *)
+and var_ref_type
+  t
+  (scope : Scope.t)
+  ~at
+  ~views
+  (var_ref : Typed.Var_ref.t)
+  ~loc
+  =
   let resolve ~name entry =
     Uses.resolution_type
       t
@@ -275,6 +284,14 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
       ~name
       ~loc
       (Resolution.of_entry scope ~name (Some entry))
+  in
+  let open_ty ty =
+    Type_env.open_type_for_viewpoint
+      t
+      scope.program.type_env
+      ~viewpoint:scope.module_
+      ~views:scope.open_views
+      ty
   in
   let not_in_scope name =
     error ~loc (Not_in_scope (Path (Syntax.Path.of_string name)))
@@ -295,17 +312,17 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
          (Outside_quote { quote; usable = None; unusable = None })
      | None -> not_in_scope name)
   | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
-    let%bind.Result entry =
-      toplevel_entry
-        t
-        scope
-        (Program_env.toplevel scope.program ident.name)
-        ~loc
-    in
-    resolve ~name:ident.name entry
+    resolved_value_type
+      t
+      scope
+      ~at
+      { name = Canonical_name.of_string ident.name; views }
+      ~loc
   | Bound (Local ident as binder) | Persistent (Local ident as binder) ->
     (match Env.find_binder scope.locals binder ~name:ident.name with
-     | Some entry -> resolve ~name:ident.name entry
+     | Some entry ->
+       let%map.Result ty, var_ref = resolve ~name:ident.name entry in
+       open_ty ty, var_ref
      | None ->
        (match Program_env.embedded scope.program ident with
         (* Made at the types it had when the splice ran, which its weak
@@ -336,7 +353,7 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
             ~name:ident.name
             ~loc;
           Ok
-            ( Scope.instantiate ~at:loc t scope info.ty
+            ( open_ty (Scope.instantiate ~at:loc t scope info.ty)
             , Typed.Var_ref.Persistent binder )
         | None -> not_in_scope ident.name))
 
@@ -458,6 +475,7 @@ and check_toplevel_in
     ; locals = Env.create ()
     ; quote = None
     ; module_ = toplevel.module_
+    ; open_views = []
     ; scc
     ; annotation_vars = Type_env.Annotation_vars.create program.type_env ~rank
     ; in_expect_test = false
@@ -597,7 +615,6 @@ and check_external
     ; ty
     ; loc
     ; made = Typed.Expr.Made.none
-    ; views = []
     }
   in
   match
@@ -629,7 +646,6 @@ and check_external
        ; ty
        ; loc
        ; made = Typed.Expr.Made.none
-       ; views = []
        })
 
 (* Abandons the toplevels of [scc] with the splice whose code reached them, to
@@ -699,7 +715,6 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
         ; ty
         ; loc
         ; made = Typed.Expr.Made.none
-        ; views = []
         })
   , partials )
 
@@ -790,7 +805,7 @@ and expr_type
                 in
                 ty, var_ref, decl.views
             in
-            node ~views (Var var_ref) ty)
+            node (Var (var_ref, views)) ty)
      with
      | Error error -> fail error
      | Ok var ->
@@ -891,11 +906,11 @@ and expr_type
       }
       ~at
       ~expr:inner
-  | Var (Ref var_ref) ->
-    (match var_ref_type t scope ~at var_ref ~loc with
+  | Var (Ref (var_ref, views)) ->
+    (match var_ref_type t scope ~at ~views var_ref ~loc with
      | Error error -> fail error
      | Ok (ty, var_ref) ->
-       let var = node (Var var_ref) ty in
+       let var = node (Var (var_ref, views)) ty in
        if applied then var else Prim_types.value_sites ~alias scope var)
   | App (f, x) -> application_type ?expected ~hint ~applied t scope ~at ~loc f x
   | Let { binder; nonrec_; args; annot; mode = mode_annot; body; in_ } ->
@@ -973,6 +988,18 @@ and expr_type
          })
       ty
   | Quote expr -> quote_type ?expected ~hint t scope ~at ~loc expr
+  | In_viewpoint { viewpoint; views; sealed_ty; expr } ->
+    in_viewpoint_type
+      ?expected
+      ~hint
+      t
+      scope
+      ~at
+      ~loc
+      ~viewpoint
+      ~views
+      ~sealed_ty
+      expr
   | Splice { code; subs } ->
     splice_type ?expected ~hint t scope ~at ~loc ~expr ~code ~subs
   | Deref pointer ->
@@ -1366,8 +1393,8 @@ and application_type
             else if given = arity
             then Prim_types.intrinsic_result_allocation intrinsic
             else None
-          | Var (Prim _), _, _ -> None
-          | Var var, _, _ -> Prim_types.value_allocation scope var
+          | Var (Prim _, _), _, _ -> None
+          | Var (var, _), _, _ -> Prim_types.value_allocation scope var
           | _ -> None
         in
         f, allocation)
@@ -1934,7 +1961,7 @@ and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
           | Bound entry -> Some (name, entry)
           | Forgotten | Unbound -> None)
        | _ -> None)
-    | Var (Ref (Bound (Local ident as binder))) ->
+    | Var (Ref (Bound (Local ident as binder), _)) ->
       Option.map
         (Env.find_binder scope.locals binder ~name:ident.name)
         ~f:(fun entry -> ident.name, entry)
@@ -1958,7 +1985,9 @@ and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
     then not_addressable "the variable is bound at another stage"
     else (
       let ty = Uses.instantiate_entry t scope entry ~loc in
-      let var = expr_node ~loc:(Source.Expr.loc root) (Var (Bound binder)) ty in
+      let var =
+        expr_node ~loc:(Source.Expr.loc root) (Var (Bound binder, [])) ty
+      in
       let (addr : Typed.Expr.t) =
         address var ~held:(Some (Var (held :> Mode.Var.t)))
       in
@@ -1992,16 +2021,17 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
          | Path _ | Root _ -> named_var_type t scope ~at ~path ~loc
          | Resolved decl ->
            with_views decl.views (resolved_value_type t scope ~at decl ~loc))
-      | Ref var_ref -> with_views [] (var_ref_type t scope ~at var_ref ~loc))
+      | Ref (var_ref, views) ->
+        with_views views (var_ref_type t scope ~at ~views var_ref ~loc))
   in
   let name =
     match var with
     | Path (path, _) -> Syntax.Decl_path.to_string path
-    | Ref (Bound (Local ident | Toplevel ident))
-    | Ref (Persistent (Local ident | Toplevel ident)) -> ident.name
-    | Ref (Free name) -> name
-    | Ref (Prim prim) -> Prim.canonical_name prim
-    | Ref (Intrinsic intrinsic) -> Intrinsic.public_name intrinsic
+    | Ref ((Bound (Local ident | Toplevel ident)
+           | Persistent (Local ident | Toplevel ident)), _) -> ident.name
+    | Ref (Free name, _) -> name
+    | Ref (Prim prim, _) -> Prim.canonical_name prim
+    | Ref (Intrinsic intrinsic, _) -> Intrinsic.public_name intrinsic
   in
   let assignable : Typed.Var_ref.t -> _ = function
     | (Bound binder | Persistent binder) as var_ref ->
@@ -2009,7 +2039,14 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
       let sealed_immutable =
         match var with
         | Path (path, _) -> sealed_immutable scope binder ~path ~loc
-        | Ref _ -> false
+        | Ref (_, views) ->
+          sealed_immutable
+            scope
+            binder
+            ~path:
+              (Resolved
+                 { name = Canonical_name.of_string ident.name; views })
+            ~loc
       in
       if sealed_immutable
       then error ~loc (Signature_immutable name)
@@ -2074,7 +2111,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
         ~loc
         (fun at -> check_expr t scope ~at ~expr:value ~ty)
     in
-    node ~views (Assign (var_ref, value)) Type.unit
+    node (Assign (var_ref, views, value)) Type.unit
 
 and quote_type
   ?expected
@@ -2115,8 +2152,165 @@ and quote_type
   in
   node
     ~made:{ Typed.Expr.Made.none with made }
-    (Quote inner)
+    (Quote { body = inner; viewpoint = Module_scope.module_path scope.module_ })
     (TCode { inner = inner.ty; context = quote.context })
+
+and freshen_sealed_ty t (scope : Scope.t) (sty : Type.ty) : Type.ty =
+  let ty_vars = Int.Table.create () in
+  let row_vars = Int.Table.create () in
+  let pres_vars = Int.Table.create () in
+  let mode_vars = Int.Table.create () in
+  let visited_ty = Int.Table.create () in
+  let visited_row = Int.Table.create () in
+  let fresh_mode v =
+    Hashtbl.find_or_add mode_vars (Mode.Var.id v) ~default:(fun () ->
+      Scope.arrow_mode scope)
+  in
+  let rec go_ty (ty : Type.ty) : Type.ty =
+    match ty with
+    | TVar { state = Link target; id; _ } ->
+      (match Hashtbl.find visited_ty id with
+       | Some res -> res
+       | None ->
+         let knot = Scope.fresh_ty t scope in
+         Hashtbl.set visited_ty ~key:id ~data:knot;
+         let res = go_ty target in
+         (match knot with
+          | TVar v -> Type.Var.set_state v (Link res)
+          | _ -> assert false);
+         Hashtbl.set visited_ty ~key:id ~data:res;
+         res)
+    | TVar { id; state = Unbound _ | Generic; _ } ->
+      Hashtbl.find_or_add ty_vars id ~default:(fun () -> Scope.fresh_ty t scope)
+    | TCon (name, args) -> TCon (name, List.map args ~f:go_arg)
+    | TArrow (a, r, m) ->
+      TArrow (go_ty a, go_ty r, Arrow_modes.map m ~f:fresh_mode)
+    | TTuple ts -> TTuple (List.map ts ~f:go_ty)
+    | TCode { inner; context } ->
+      TCode { inner = go_ty inner; context = go_row context }
+    | TRecord { id; row } ->
+      (match Hashtbl.find visited_ty id with
+       | Some res -> res
+       | None ->
+         let knot = Scope.fresh_ty t scope in
+         Hashtbl.set visited_ty ~key:id ~data:knot;
+         let res = Type.TRecord { id = Fresh.id t; row = go_row row } in
+         (match knot with
+          | TVar v -> Type.Var.set_state v (Link res)
+          | _ -> assert false);
+         Hashtbl.set visited_ty ~key:id ~data:res;
+         res)
+    | TVariant { id; row } ->
+      (match Hashtbl.find visited_ty id with
+       | Some res -> res
+       | None ->
+         let knot = Scope.fresh_ty t scope in
+         Hashtbl.set visited_ty ~key:id ~data:knot;
+         let res = Type.TVariant { id = Fresh.id t; row = go_row row } in
+         (match knot with
+          | TVar v -> Type.Var.set_state v (Link res)
+          | _ -> assert false);
+         Hashtbl.set visited_ty ~key:id ~data:res;
+         res)
+  and go_arg (arg : Type.arg) : Type.arg =
+    match arg with
+    | ATy ty -> ATy (go_ty ty)
+    | ARow r -> ARow (go_row r)
+    | AMode (Fixed _ as m) -> AMode m
+    | AMode (Var v) -> AMode (Var (fresh_mode v))
+  and go_pres (p : Type.presence) : Type.presence =
+    match p with
+    | Present | Absent -> p
+    | PVar { state = Link target; _ } -> go_pres target
+    | PVar { id; state = Unbound _ | Generic; _ } ->
+      Hashtbl.find_or_add pres_vars id ~default:(fun () ->
+        Scope.fresh_presence t scope)
+  and go_row (row : Type.row) : Type.row =
+    match row with
+    | REmpty -> REmpty
+    | RVar { state = Link target; id; _ } ->
+      (match Hashtbl.find visited_row id with
+       | Some res -> res
+       | None ->
+         let knot = Scope.fresh_row t scope in
+         Hashtbl.set visited_row ~key:id ~data:knot;
+         let res = go_row target in
+         (match knot with
+          | RVar v -> Type.Var.set_state v (Link res)
+          | _ -> assert false);
+         Hashtbl.set visited_row ~key:id ~data:res;
+         res)
+    | RVar { id; state = Unbound _ | Generic; _ } ->
+      Hashtbl.find_or_add row_vars id ~default:(fun () ->
+        Scope.fresh_row t scope)
+    | RExtend (l, p, a, ty, rest) ->
+      RExtend (l, go_pres p, go_pres a, go_ty ty, go_row rest)
+  in
+  go_ty sty
+
+and in_viewpoint_type
+  ?expected
+  ~hint
+  t
+  (scope : Scope.t)
+  ~(at : Mode_rules.Expected.t)
+  ~loc
+  ~viewpoint
+  ~views
+  ~sealed_ty
+  expr
+  =
+  let inner_module =
+    Module_scope.at_path scope.module_ viewpoint
+    |> Option.value ~default:scope.module_
+  in
+  let inner_open_views = scope.open_views @ views in
+  let inner_scope =
+    { scope with module_ = inner_module; open_views = inner_open_views }
+  in
+  let outer_ty =
+    match sealed_ty with
+    | Some sty -> Some (freshen_sealed_ty t scope sty)
+    | None -> expected
+  in
+  let opened =
+    Option.bind outer_ty ~f:(fun outer_ty ->
+      let opened_ty =
+        Type_env.open_type_for_viewpoint
+          t
+          scope.program.type_env
+          ~viewpoint:inner_module
+          ~views:inner_open_views
+          outer_ty
+      in
+      Option.some_if (not (phys_equal opened_ty outer_ty)) (outer_ty, opened_ty))
+  in
+  match opened with
+  | Some (outer_ty, opened_ty) ->
+    let checked =
+      expr_type t inner_scope ~at ~expr ~expected:opened_ty ~hint
+    in
+    if Scope.subtypes t inner_scope ~lower:checked.ty ~upper:opened_ty ~loc
+    then { checked with ty = outer_ty }
+    else
+      { Typed.Expr.desc = Error [ checked ]
+      ; ty = Type.error
+      ; loc
+      ; made = Typed.Expr.Made.none
+      }
+  | None ->
+    let checked = expr_type ?expected ~hint t inner_scope ~at ~expr in
+    let opened_result =
+      Type_env.open_type_for_viewpoint
+        t
+        scope.program.type_env
+        ~viewpoint:scope.module_
+        ~views:scope.open_views
+        checked.ty
+    in
+    if phys_equal opened_result checked.ty
+    then checked
+    else { checked with ty = opened_result }
 
 and splice_type
   ?expected
@@ -2559,7 +2753,6 @@ and match_type
             ; ty = Type.error
             ; loc = body.loc
             ; made = Typed.Expr.Made.none
-            ; views = []
             })
     in
     (pattern, body), unified
@@ -2650,7 +2843,6 @@ and annotate
       desc = Annotated (var, annot)
     ; loc
     ; made = Typed.Expr.Made.none
-    ; views = []
     }
   | Some ty ->
     (match Scope.elaborate_resolved scope ty with
@@ -2660,7 +2852,6 @@ and annotate
          ; ty = (if Type.is_error var.ty then var.ty else annot_ty)
          ; loc
          ; made = Typed.Expr.Made.none
-         ; views = []
          }
        in
        if Scope.subtypes t scope ~lower:var.ty ~upper:annot_ty ~loc
@@ -2670,7 +2861,6 @@ and annotate
          ; ty = Type.error
          ; loc
          ; made = Typed.Expr.Made.none
-         ; views = []
          }
      | Error error ->
        Scope.report scope error;
@@ -2740,14 +2930,15 @@ and expand
       ( []
       , fun name ->
           Map.find providers name
-          |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder) )
+          |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder, []) )
     | Explicit subs ->
       (* As [Interpreter_intf.S.splice] does: a variable is substituted as
          itself, so that the code may assign it. *)
       let subs =
         List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
           match sub.desc with
-          | Var ((Bound _ | Persistent _) as var_ref) -> name, First var_ref
+          | Var (((Bound _ | Persistent _) as var_ref), views) ->
+            name, First (var_ref, views)
           | _ ->
             ( name
             , Second
@@ -2763,9 +2954,9 @@ and expand
           (List.map subs ~f:(fun (name, sub) ->
              ( name
              , match sub with
-               | First var_ref -> var_ref
+               | First entry -> entry
                | Second ((ident : Typed.Ident.t), _) ->
-                 Typed.Var_ref.Bound (Local ident) )))
+                 Typed.Var_ref.Bound (Local ident), [] )))
           ~f:(fun first _ -> first)
       in
       ( List.filter_map subs ~f:(fun (_, sub) -> Either.Second.to_option sub)
@@ -2787,6 +2978,7 @@ and expand
           program.interpreter
           ~code
           ~level:(scope.level - 1)
+          ~viewpoint:(Module_scope.module_path scope.module_)
           ~entry
           ~reflect)
       ~error:(fun error ->
@@ -2840,7 +3032,6 @@ and expand
     ; ty = in_.ty
     ; loc
     ; made = Typed.Expr.Made.none
-    ; views = []
     })
 
 and labelled_types t scope ~parts fields ~expected ~hint =
@@ -2877,7 +3068,6 @@ and check_expr ?expected ?hint ?applied ?alias t scope ~at ~expr ~ty =
     ; ty = Type.error
     ; loc = expr.loc
     ; made = Typed.Expr.Made.none
-    ; views = []
     }
 
 (* Returns the binder each entry that may be captured is captured by: entries
@@ -3122,19 +3312,18 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
         let%map.Result expr =
           match expr with
           | None ->
-            let%map.Result ty, var_ref =
-              var_type
+            let%map.Result ty, var_ref, views =
+              named_var_type
                 t
                 scope
                 ~at:(Mode_rules.Splice.captured at)
                 ~path:(Path (Syntax.Path.of_string name))
                 ~loc:name_loc
             in
-            { Typed.Expr.desc = Var var_ref
+            { Typed.Expr.desc = Var (var_ref, views)
             ; ty
             ; loc = name_loc
             ; made = Typed.Expr.Made.none
-            ; views = []
             }
           | Some expr ->
             let expr, binding =
@@ -3169,19 +3358,18 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
           ~loc
       in
       ( name
-      , { Typed.Expr.desc = Var var_ref
+      , { Typed.Expr.desc = Var (var_ref, [])
         ; ty
         ; loc
         ; made = Typed.Expr.Made.none
-        ; views = []
         } )
       :: acc)
   in
   (* Only a variable that is mutable can be assigned, as itself. *)
   let assigned (expr : Typed.Expr.t) : Type.presence =
     match expr.desc with
-    | Var (Bound binder | Persistent binder) ->
-      may_be_assigned t scope binder ~views:expr.views
+    | Var ((Bound binder | Persistent binder), views) ->
+      may_be_assigned t scope binder ~views
     | _ -> Absent
   in
   let row =
@@ -3302,6 +3490,7 @@ let toplevel_scope ?generated t program module_ ~level ~in_expect_test =
   ; locals = Env.create ()
   ; quote = None
   ; module_
+  ; open_views = []
   ; scc
   ; annotation_vars = Type_env.Annotation_vars.create program.type_env ~rank
   ; in_expect_test
@@ -3390,19 +3579,12 @@ let check_bench t program module_ ~name ~param ~body ~loc ~generated =
    is. *)
 let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
   let unfinished = Stack.length program.unfinished in
-  (* Erased typed code is encapsulated as the typed code is: it sees what it
-     names past the seals around the run site. *)
-  let module_ =
-    match (code : Run_code.t) with
-    | Typed _ -> module_
-    | Syntax _ -> Module_scope.sees_all module_
-  in
   let checked, errors =
     Program_env.isolated program ~f:(fun () ->
       let scope =
         toplevel_scope t program module_ ~level ~in_expect_test:false
       in
-      let at = Mode_rules.Expected.fresh (Scope.modes scope) in
+      let at = Mode_rules.Expected.run_result (Scope.modes scope) ~ty in
       checking_code t scope (fun () ->
         match (code : Run_code.t) with
         | Typed code -> check_expr t scope ~at ~expr:(Generated code) ~ty
