@@ -1257,8 +1257,6 @@ let%expect_test "Core's error types" =
        (col 2))))
     |}]
 
-(* A list of records in declared order, as [sexp_of] gives them, is read
-   without checking for missing, extra or duplicate fields. *)
 (* Modalities of fields and constructors' arguments don't change the
    conversions. *)
 type moded_record = {global_id : int @@ global; global_name : string @@ global}
@@ -1336,6 +1334,8 @@ let%expect_test "fields and arguments with modalities" =
     (Mixed three 3)
     |}]
 
+(* A list of records in declared order, as [sexp_of] gives them, is read
+   without checking for missing, extra or duplicate fields. *)
 type row = {
   row_id : int;
   row_label : string;
