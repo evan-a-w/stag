@@ -358,7 +358,7 @@ module Expr = struct
     | Annotated (expr, annot) -> Annotated (sub expr, annot)
     | Forget (names, expr) -> Forget (names, sub expr)
     | Attributed (expr, attribute) -> Attributed (sub expr, attribute)
-    | Error -> Error
+    | Antiquote _ | Error -> Error
   ;;
 
   let annotated_args args annots =

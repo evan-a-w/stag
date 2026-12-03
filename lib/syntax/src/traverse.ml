@@ -178,7 +178,7 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
   let poly_fields = map_snd ~f:sub in
   let txt : Expr.desc =
     match e.txt with
-    | Lit _ | Expect _ | Error -> e.txt
+    | Lit _ | Expect _ | Antiquote _ | Error -> e.txt
     | Var (p, a) ->
       let p = decl_path Value { txt = p; loc = e.loc } in
       Var (p.txt, annot a)

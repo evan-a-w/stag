@@ -344,6 +344,8 @@ module Make (B : Builder) = struct
       | Attributed (e, a) -> con "Attributed" [ expr e; attribute a ]
       | Annotated (e, a) -> con "Annotated" [ expr e; annot a ]
       | Forget (names, e) -> con "Forget" [ list name names; expr e ]
+      | Antiquote i ->
+        raise_s [%message "Lift: unexpanded antiquote placeholder" (i : int)]
       | Error -> raise_s [%message "Lift: an expression that did not parse"]
 
     and toplevel ({ txt; loc = _ } : Toplevel.t) =

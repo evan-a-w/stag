@@ -243,6 +243,7 @@ let level (e : Expr.t) : Level.t =
   | Record_update _
   | Expect _
   | Annotated _
+  | Antiquote _
   | Error -> Atom
 ;;
 
@@ -812,6 +813,7 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     ^^ nest 2 (hardline ^^ toplevels roots ~indent:2 ts)
     ^^ hardline
     ^^ text "end >."
+  | Antiquote i -> text (sprintf "%%antiquote.%d" i)
   | Deref pointer -> postfix roots pointer ^^ text ".*"
   | Addr place -> text "&" ^^ postfix roots place
   | Offset steps ->

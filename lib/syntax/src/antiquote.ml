@@ -51,22 +51,10 @@ let iter toplevels ~f =
      : Toplevel.t list)
 ;;
 
-(* No program can name it: canonical names never start with [%]. *)
-let placeholder_prefix = "%antiquote."
-
-let placeholder i =
-  Located.create
-    ~loc:Loc.none
-    (Expr.Var
-       (Decl_path.resolved (placeholder_prefix ^ Int.to_string i), Annot.none))
-;;
+let placeholder i = Located.create ~loc:Loc.none (Expr.Antiquote i)
 
 let index (e : Expr.t) =
   match e.txt with
-  | Var (Resolved ({ views = []; _ } as decl), annot) when Annot.is_none annot ->
-    String.chop_prefix
-      (Decl_name.canonical_string decl)
-      ~prefix:placeholder_prefix
-    |> Option.map ~f:Int.of_string
+  | Antiquote i -> Some i
   | _ -> None
 ;;

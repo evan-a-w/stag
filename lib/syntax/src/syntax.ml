@@ -377,6 +377,8 @@ module Defs = struct
         [Var]'s. *)
     | Forget of Name.t list * expr
     (** [forget x, y in e]: [e] without the bindings of [x] and [y]. *)
+    | Antiquote of int
+    (** Placeholder for the [i]th antiquote while expanding a struct quote. *)
     | Error (** In place of what did not parse. *)
 
   and bench_param =
@@ -666,6 +668,7 @@ module Expr = struct
     | Attributed of t * Attribute.t
     | Annotated of t * Annot.t
     | Forget of Name.t list * t
+    | Antiquote of int
     | Error
 
   (** [(e : annot)], with an annotation of a plain variable kept as the

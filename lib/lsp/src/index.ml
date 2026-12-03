@@ -122,7 +122,7 @@ module Syntax_at = struct
     let recurse = expr t in
     let snds list = List.iter list ~f:(fun (_, e) -> recurse e) in
     match e.txt with
-    | Lit _ | Var _ | Type _ | Expect _ | Error -> ()
+    | Lit _ | Var _ | Type _ | Expect _ | Antiquote _ | Error -> ()
     | App (a, b) | Seq (a, b) ->
       recurse a;
       recurse b
