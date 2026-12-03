@@ -6,18 +6,20 @@ end
 
 module Int_s = struct
   type t = int
+
   let v = 7
   let show = Core.Int.to_string
 end
 
 module String_s = struct
   type t = string
+
   let v = "s"
   let show s = s
 end
 
-let fst p = match p with (a, _) -> a
-let snd p = match p with (_, b) -> b
+let fst p = match p with a, _ -> a
+let snd p = match p with _, b -> b
 
 let abstract ty =
   match Stag.Type.expr ty with
@@ -31,20 +33,31 @@ module Make (O : S) = struct
   type u = K of O.t | L
   exception E of u
 
-  let b = .~(.<O.v>.)
-  let c = .~(.<K O.v>.)
-  let d = .~(.<(O.v, 1)>.)
-  let raises = .~(.<fun (x : int) -> raise (E (K O.v))>.)
+  let b = .~(.< O.v >.)
+  let c = .~(.< K O.v >.)
+  let d = .~(.< (O.v, 1) >.)
+  let raises = .~(.< fun (x : int) -> raise (E (K O.v)) >.)
+
   let caught =
-    .~(.<match raises 0 with
-        | _ -> "none"
-        | exception E (K x) -> O.show x
-        | exception E L -> "L">.)
-  let pair = .~(.<(.~(.<L>.), [K O.v])>.)
-  let param_abstract = .~(match abstract (type O.t) with true -> .<"yes">. | false -> .<"no">.)
+    .~(.<
+         match raises 0 with
+         | _ -> "none"
+         | exception E (K x) -> O.show x
+         | exception E L -> "L"
+       >.)
+
+  let pair = .~(.< (.~(.< L >.), [K O.v]) >.)
+
+  let param_abstract =
+    .~(match abstract (type O.t) with
+       | true -> .< "yes" >.
+       | false -> .< "no" >.)
+
   include .~(match abstract (type u) with
-            | true -> [Stag.Toplevel.let_ "u_abstract" [] (Stag.Expr.string "yes")]
-            | false -> [Stag.Toplevel.let_ "u_abstract" [] (Stag.Expr.string "no")])
+             | true ->
+               [Stag.Toplevel.let_ "u_abstract" [] (Stag.Expr.string "yes")]
+             | false ->
+               [Stag.Toplevel.let_ "u_abstract" [] (Stag.Expr.string "no")])
 
   let show_u u =
     match u with
@@ -53,11 +66,12 @@ module Make (O : S) = struct
 end
 
 module Of_int = Make (Int_s)
+
 module Of_string = Make (String_s)
 
 let%expect_test "typed code of a parameter's and the body's types" =
   print_endline (Int_s.show Of_int.b);
-  print_endline (Of_string.b);
+  print_endline Of_string.b;
   print_endline (Of_int.show_u Of_int.c);
   print_endline (Of_string.show_u Of_string.c);
   print_endline (Int_s.show (fst Of_int.d));
@@ -65,7 +79,10 @@ let%expect_test "typed code of a parameter's and the body's types" =
   print_endline Of_int.caught;
   print_endline Of_string.caught;
   print_endline (Of_int.show_u (fst Of_int.pair));
-  print_endline (Core.String.concat "," (Core.List.map Of_string.show_u (snd Of_string.pair)));
+  print_endline
+    (Core.String.concat
+       ","
+       (Core.List.map Of_string.show_u (snd Of_string.pair)));
   [%expect {|
     7
     s
@@ -79,7 +96,7 @@ let%expect_test "typed code of a parameter's and the body's types" =
     K s
     |}]
 
-let%expect_test "reflection sees the parameter abstract, the body's own type not" =
+let%expect_test "reflection: the parameter abstract, the body's own type not" =
   print_endline Of_int.param_abstract;
   print_endline Of_string.param_abstract;
   print_endline Of_int.u_abstract;
