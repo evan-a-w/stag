@@ -206,15 +206,16 @@ module Outer (O : Sexpable) = struct
 end
 
 module Outer_v = Outer (Variant)
+
 module Outer_a = Outer (Atom)
+
 module Inner_va = Outer_v.Inner (Atom)
 
-let%expect_test "deriving of types naming the body's instances and nested \
-                 functors"
-  =
+let%expect_test "deriving types naming instances and nested functors" =
   let show sexp = print_endline (Core.Sexp.to_string sexp) in
   show (Outer_v.sexp_of_q (Outer_v.Q (Outer_v.PO.P (Variant.K, Variant.L))));
-  show (Outer_a.sexp_of_q (Outer_a.q_of_sexp_exn (Outer_a.sexp_of_q Outer_a.E)));
+  show
+    (Outer_a.sexp_of_q (Outer_a.q_of_sexp_exn (Outer_a.sexp_of_q Outer_a.E)));
   show (Inner_va.sexp_of_r (Inner_va.R (Variant.L, "x", Outer_v.E)));
   show (Outer_a.IO.sexp_of_r (Outer_a.IO.R ("y", "z", Outer_a.E)));
   [%expect {|
