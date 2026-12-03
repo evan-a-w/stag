@@ -15,8 +15,9 @@ type t =
   | Value_ref_name (** [Stag.Value_ref.t -> string] *)
   | Erase (** [<'a @ 'm>{..'r} -> Stag.Expr.t] *)
   | Run
-  (** [<'a @ 'm>{} -> 'a @ 'm], ['m] global: evaluates closed code, at run time or, in a toplevel
-      splice, at compile time. *)
+  (** [<'a @ global 'm>{} -> 'a @ 'n with 'm <= 'n and nonportable <= 'n]:
+      evaluates closed code, at run time or, in a toplevel splice, at compile
+      time. *)
   | Raise (** [exn -> 'a] *)
   | Exit (** [int -> 'a], ending the program with that exit code *)
   | Ptr_make (** ['a -> ptr['a]] *)

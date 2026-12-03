@@ -668,7 +668,7 @@ and type_atom t : Type_expr.t =
   | Lbracket | Lbracket_bar -> variant t
   | Less ->
     advance t;
-    let inner = type_expr t in
+    let inner = moded_type_expr t in
     close t Greater ~opener:Less ~open_loc:start;
     if not (is t Lbrace)
     then expected t "the code type's context, like `{..'r}`";

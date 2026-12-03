@@ -33,5 +33,5 @@ val check_run_code
   -> Typed.Expr.t Or_error.t
 
 (** A fresh ident of a value of type [ty] code embeds, to bind in
-    [Run_code.Syntax]. *)
+    [Run_code.embedded]. *)
 val add_embedded : t -> name:string -> ty:Type.ty -> Typed.Ident.t

@@ -76,7 +76,6 @@ type t =
       }
   | Intrinsic of
       { intrinsic : Intrinsic.t
-      ; ty : Type.ty (** Its type where it was used. *)
       ; applied : t list (** Fewer than its arity, latest first. *)
       }
   | Type of Syntax.Type_expr.t

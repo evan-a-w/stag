@@ -249,19 +249,26 @@ let ty t ~var ~row ~mode =
       (prelude "Stag.Expr.t")
   | Run ->
     let inner = var () in
-    let mode : Arrow_modes.Side.t =
-      Var_at
-        { var = mode ()
-        ; locality = Global
-        ; why =
-            Mode.Reason.create
-              "Stag.Code.run gives it from code run in a region of its own"
-        }
-    in
+    let code = mode () in
+    let result = mode () in
+    let why = Mode.Reason.create "Stag.Code.run gives it" in
+    Mode.Error.ok_exn (Mode.Var.submode code result why);
+    Mode.Error.ok_exn (Mode.Var.at_least result Stage Nonportable why);
     TArrow
-      ( TCode { inner; context = REmpty; mode }
+      ( TCode
+          { inner
+          ; context = REmpty
+          ; mode =
+              Var_at
+                { var = code
+                ; locality = Global
+                ; why =
+                    Mode.Reason.create
+                      "Stag.Code.run runs the code in a region of its own"
+                }
+          }
       , inner
-      , { Arrow_modes.default with res = mode } )
+      , { Arrow_modes.default with res = Var result } )
   | Raise -> Type.arrow Type.exn (var ())
   | Exit -> Type.arrow Type.int (var ())
   | Ptr_make ->

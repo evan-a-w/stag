@@ -128,9 +128,9 @@ A cell (a pointer's, an array's, a `let mut` whose address is taken) holds
 only `writable` values, so `Ptr.make`, `Array.make`, array literals and stores
 into cells need what they store `writable`; a box keeps its contents' access, as
 does `Unsafe.assume_global`. No modality makes a part writable: a `writable`
-modality on a field or constructor argument is an error. `Stag.Code.run`'s
-result is at its type's default mode (`global nonportable gc writable`), so the
-code it runs must give a value at most that.
+modality on a field or constructor argument is an error. A code type records
+its value's access as it does the other axes (see [Code modes](#code-modes)),
+so `Stag.Code.run` of code giving a `read_only` value gives a `read_only` one.
 A type reaching no `ptr` or `array` (other than through a closure or code)
 crosses the axis, so its access is never constrained or printed; a printed
 `'m0 <= 'm1` holds on access too, where it is observable.
@@ -145,11 +145,11 @@ crosses the axis, so its access is never constrained or printed; a printed
 | application `f x`          | the arrow's result mode, at least portable |
 | `e.*`, assignment          | nonportable                                 |
 | match                      | join of the scrutinee and the arms; its pattern variables have the scrutinee's mode (exception cases: nonportable) |
-| splice in a quote          | nonportable (the code's mode is not known)  |
-| toplevel splice            | the mode of its expansion: `.~(.<1>.)` is const |
+| splice in a quote          | at least the code type's mode               |
+| toplevel splice            | the join of its expansion's mode and the code type's: `.~(.<1>.)` is const |
 | value computed at compile time, used in generated code (lifted) | global const static: a constant of the code |
 | `let x = e1 in e2`         | join of `e1` and `e2`                       |
-| quote `<e>`                | join of the values it captures from outer levels (its free variables are resolved at the splice, so don't count) |
+| quote `<e>`                | join of the values it captures from outer levels (its free variables are resolved at the splice, so don't count); its type records `e`'s mode, see [Code modes](#code-modes) |
 | by-value tuple, record, constructor | the join of its components, each of which keeps its own mode (see below) |
 
 A by-value block (a tuple, record or constructor argument, not boxed) has a
@@ -469,9 +469,8 @@ nonportable, as is a closure around a splice providing such a variable.
 This is a known loss of precision: every code value has an open context
 (`.<1>.` included), so a closure in a quote containing a splice is never
 `const`. In `.< fun a -> let p = fun u -> .~(.<1>.) in (p 1, p true) >.`, `p`
-is not generalized. It goes once code types carry their mode (`<t @ m>`, see
-Toplevel splices). Annotating the spliced code with a closed context
-(`.~(c : <int>{})`) avoids it.
+is not generalized. Annotating the spliced code with a closed context
+(`.~(c : <int @ const>{})`) avoids it.
 
 ## Toplevels
 
@@ -571,13 +570,62 @@ during its splice, and refers to `later` by symbol.
 ## Toplevel splices
 
 A splice outside any quote runs at compile time, so may only use `const`
-values (the toplevel splice lock).
+values (the toplevel splice lock). Its value is at least the mode its code type
+records (see [Code modes](#code-modes)), as well as its expansion's, checked
+after it is generated: `.~(.<1>.)` is `const`, `.~(.<add 1 2>.)` is not.
 
-For `let cube = ~(power 3 <2>)` to be `const` in compiler mode, the *generated*
-code must be `const` too. That needs code types to record the mode of the
-expression they contain, `<t @ m>{ctx}`: `<1>` is `<int @ const>`,
-`<add 1 2>` is not, and splicing yields the code's mode. Deferred: until then a
-toplevel splice has the mode of its expansion, checked after it is generated.
+## Code modes
+
+A code type records the mode of the value of the code it types, as an arrow
+records its result's: `<t @ m>{ctx}`, covariant in `m` (code giving a
+`global` value may be used where code giving a `local` one is expected). A
+quote's is the mode its expression is checked at, polymorphic where that is:
+
+```
+let gen (f : (unit -> ptr[int] @ 'm) @ portable) = .< f () >.
+val gen : (unit -> ptr[int] @ 'm0) @ portable -> <ptr[int] @ 'm1>{..'a}
+  with 'm0 <= 'm1 and portable <= 'm1
+```
+
+A mode is relative to where the code is spliced, as for the value of the
+expression written there instead: `local` is local to the region the splice
+is in, `const` that the value is known without running anything. So a splice
+(`.~c`, in a quote or at toplevel) has at least the mode `c`'s type records,
+and where a value the code embeds was made polymorphic in its mode (as `f`
+above), the instance's mode is what the code type records: instantiating
+`gen` with a function giving `read_only` pointers gives code of
+`<ptr[int] @ read_only>`. What the spliced code's free variables are bound to
+where it is spliced is captured by the splice, so joins its mode as before:
+the code type doesn't record what its context entries will be.
+
+Written without a mode (`<t>{ctx}`), in an annotation or a declaration, a code
+type's mode is the default of a declaration's arrow, `global nonportable gc
+writable`; written `<t @ m>`, as on an arrow's side (a mode variable is
+`global` in a declaration unless written with a locality). The code's value
+crosses as its type does.
+
+`Stag.Code.run` runs closed code in a region of its own, which ends when it
+returns, and at run time:
+
+```
+Stag.Code.run : <'a @ global 'm>{} -> 'a @ 'n with 'm <= 'n and nonportable <= 'n
+```
+
+- **Locality**: the code's value must be `global`: what is local to the
+  code's region is gone once `run` returns. So `run .< stack_ (Box.make 1) >.`
+  is an error, as is running code built from a function giving local values.
+- **Stage**: `nonportable`, as the value was made at run time by the code
+  (compiled at run time, with `-runtime-codegen`).
+- **Provenance and access**: as the code's: running code giving a
+  `read_only` pointer gives a `read_only` pointer.
+
+This is checked where `run` is applied, statically, like any application.
+The code is still checked anew where it runs (to know its types, for
+compilation), but nothing is checked of its mode there: the static check
+covers it, as the code's mode is part of its type. Before code types
+recorded their mode, the mode of the result was checked when the code ran,
+which was unsound, as a mode the code's type was polymorphic in was gone by
+then (embedded closures are typed at their erased type).
 
 ## Behaviour changes
 

@@ -1946,7 +1946,9 @@ module Printer = struct
         (List.map tys ~f:(ty_to_string t ~prec:2) |> String.concat ~sep:" * ")
     | TCode { inner; context; mode } ->
       let mode = mode_side t mode ~ty:inner ~position:`Res in
-      let inner = ty_to_string t ~prec:0 inner in
+      let inner =
+        ty_to_string t ~prec:(if String.is_empty mode then 0 else 1) inner
+      in
       sprintf
         "<%s%s>%s"
         inner

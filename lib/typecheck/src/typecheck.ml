@@ -3266,33 +3266,37 @@ let check_bench t program module_ ~name ~param ~body ~loc ~generated =
    [level], in [module_]: whatever the code it was built from was checked at,
    each piece of it is inferred where it is spliced, as a toplevel splice's code
    is. *)
-let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
+let check_run_code
+  t
+  (program : Program_env.t)
+  module_
+  ({ expr; embedded } : Run_code.t)
+  ~ty
+  ~level
+  =
   let unfinished = Stack.length program.unfinished in
   let checked, errors =
     Program_env.isolated program ~f:(fun () ->
       let scope =
         toplevel_scope t program module_ ~level ~in_expect_test:false
       in
-      (* Treewalk runs code at a type that may still be generic. *)
-      let ty = Scheme.instantiate t ~rank:scope.rank ty in
       let at = Mode_rules.Expected.fresh (Scope.modes scope) in
-      let checked =
-        checking_code t scope (fun () ->
-          match (code : Run_code.t) with
-          | Typed code -> check_expr t scope ~at ~expr:(Generated code) ~ty
-          | Syntax { expr; embedded } ->
-            with_monomorphic_bindings
-              scope
-              (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
-                 ( ident
-                 , ty
-                 , Mode_rules.Binding.embedded
-                     (Scope.modes scope)
-                     ~name:ident.name
-                     ~loc:Loc.none )))
-              ~f:(fun () -> check_expr t scope ~at ~expr:(Syntax expr) ~ty))
+      let expr : Source.Expr.t =
+        match expr with
+        | Typed expr -> Generated expr
+        | Syntax expr -> Syntax expr
       in
-      checked)
+      checking_code t scope (fun () ->
+        with_monomorphic_bindings
+          scope
+          (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
+             ( ident
+             , ty
+             , Mode_rules.Binding.embedded
+                 (Scope.modes scope)
+                 ~name:ident.name
+                 ~loc:Loc.none )))
+          ~f:(fun () -> check_expr t scope ~at ~expr ~ty)))
   in
   while Stack.length program.unfinished > unfinished do
     Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)

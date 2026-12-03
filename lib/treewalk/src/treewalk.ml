@@ -99,10 +99,6 @@ type t =
   ; mutable argv : string list
   ; mutable phase : Phase.t
   ; c_functions : C_call.t
-  ; running_embedded : Typed.Ident.Hash_set.t
-  (** The values embedded in code [Stag.Code.run] is checking. *)
-  ; mutable check_code :
-      (Run_code.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t) option
   }
 
 let captures t ~ident ~args ~body =
@@ -148,8 +144,6 @@ let create ~stamps () =
   ; argv = []
   ; phase = Run_time
   ; c_functions = C_call.create ()
-  ; running_embedded = Typed.Ident.Hash_set.create ()
-  ; check_code = None
   }
 ;;
 
@@ -163,7 +157,7 @@ let with_output t output ~f =
 ;;
 
 let set_limits t limits = t.budget <- Budget.create limits
-let set_check_code t check = t.check_code <- Some check
+let set_check_code _ _ = ()
 
 let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info
@@ -185,9 +179,7 @@ let add_scc t (scc : Typed.Scc.t) ~allocations:_ =
 ;;
 
 let global_info t ~ident =
-  if Env.mem t.env ident || Hash_set.mem t.running_embedded ident
-  then Hashtbl.find t.ident_info ident
-  else None
+  if Env.mem t.env ident then Hashtbl.find t.ident_info ident else None
 ;;
 
 let map_result list ~(f @ local) =
@@ -327,28 +319,6 @@ let instantiate t (code : Typed.Expr.t) ~entry =
     map_children ~depth { expr with desc } ~f:go
   in
   go ~depth:0 code
-;;
-
-(* [code], of the [Stag.Code.run] of type [ty], checked anew at the type and
-   level it runs at, as Runtime_eval's is. Its embedded values are known to the
-   checker while it is checked. *)
-let run_code t ~(expr : Typed.Expr.t) ~persistent ~level ~ty =
-  let%bind check_code =
-    match t.check_code with
-    | Some check_code -> Ok check_code
-    | None -> Or_error.error_s [%message "no type checker"]
-  in
-  let%bind result_ty =
-    match Type.canonical_ty ty with
-    | TArrow (_, result_ty, _) -> Ok result_ty
-    | _ -> Or_error.error_s [%message "not a function" (ty : Type.ty)]
-  in
-  let%bind code = instantiate t expr ~entry:(fun _ -> None) in
-  Map.iter_keys persistent ~f:(Hash_set.add t.running_embedded);
-  Exn.protect
-    ~f:(fun () -> check_code (Typed code) ~ty:result_ty ~level:(level - 1))
-    ~finally:(fun () ->
-      Map.iter_keys persistent ~f:(Hash_set.remove t.running_embedded))
 ;;
 
 (* [code], spliced at [level] with [subs]. *)
@@ -814,8 +784,7 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
     Eval_result.return
       (Value.External { symbol; signature; at_compile_time; applied = [] })
   | Var (Intrinsic intrinsic) ->
-    Eval_result.return
-      (Value.Intrinsic { intrinsic; ty = expr.ty; applied = [] })
+    Eval_result.return (Value.Intrinsic { intrinsic; applied = [] })
   | Type ty -> Eval_result.return (Value.Type ty)
   | Assign (var_ref, value) ->
     let%bindl.Local_result { global = value } = eval t ~env ~level value in
@@ -1075,24 +1044,13 @@ and apply t (f : Value.t) arg ~loc : Next.t =
     (match args with
      | [] -> exclave_ Eval { env; level; expr = body }
      | _ :: _ -> exclave_ Value (Function { args; body; env; level }))
-  | Intrinsic { intrinsic = Run; ty; applied = [] } ->
+  | Intrinsic { intrinsic = Run; applied = [] } ->
     (match arg with
      | Code { expr; persistent; level } ->
-       (match run_code t ~expr ~persistent ~level ~ty with
-        | Ok expr ->
-          let env = Env.create () in
-          Map.iteri persistent ~f:(fun ~key ~data ->
-            Env.set env ~ident:key ~value:data);
-          exclave_ Eval { env; level; expr }
-        | Error error ->
-          exclave_
-          Next.of_local_result
-            (runtime_error
-               ~loc
-               (sprintf
-                  "%s: %s"
-                  (Intrinsic.public_name Run)
-                  (Error.to_string_hum error))))
+       let env = Env.create () in
+       Map.iteri persistent ~f:(fun ~key ~data ->
+         Env.set env ~ident:key ~value:data);
+       exclave_ Eval { env; level; expr }
      | _ ->
        raise_s
          [%message "Intrinsic applied to an ill-typed argument" (arg : Value.t)])
@@ -1146,10 +1104,10 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
            runtime_error
              ~loc
              (sprintf "The external %s could not be called: %s" symbol message)))
-  | Intrinsic { intrinsic; ty; applied } ->
+  | Intrinsic { intrinsic; applied } ->
     let applied = arg :: applied in
     if List.length applied < Intrinsic.arity intrinsic
-    then Eval_result.return (Value.Intrinsic { intrinsic; ty; applied })
+    then Eval_result.return (Value.Intrinsic { intrinsic; applied })
     else (
       let args = List.rev applied in
       let option_none =

@@ -68,6 +68,7 @@ int    list['a]    M.t    with_x[{..'a}]        (* args postfix in brackets *)
 {`x : int; `y : bool; ..'r}   {..'r}   {}       (* polymorphic record *)
 [`A of int | `B; ..'r]   [..'r]   []             (* polymorphic variant *)
 <'a>{x : int; ..'r}                              (* code type and context *)
+<'a @ 'm>{}   <(int -> int) @ local>{}          (* the mode of the code's value *)
 <unit>{x : mut int; ..'r}                        (* code assigning x *)
 <int>{x : immut int; ..'r}                       (* code not assigning x *)
 ```
@@ -81,7 +82,9 @@ everywhere except in the context of a code type, whose entries are variables,
 written without (`<int>{x : int}`). A context entry of type `mut t` is a
 variable the code assigns, one of type `immut t` a variable it doesn't, and
 one of type `t` either (`immut` is a keyword only there, before a type);
-`mut` and `immut` are only allowed there. Type arguments are written once, after the
+`mut` and `immut` are only allowed there. A code type's `@ m` is the mode of
+the code's value (see modes.md, Code modes); written without, it is a
+declaration's default, as on an arrow. Type arguments are written once, after the
 name (`list[int]`, not `int list` or `list[a][b]`). A constructor's argument of
 function type is parenthesized: `C of (int -> int)`. `C of int * int` has two
 arguments, `C of (int * int)` one, a tuple. Weak variables
@@ -1403,7 +1406,7 @@ is a runtime error at run time.
 Generated syntax refers to library values hygienically by erasing typed code:
 
 ```ocaml
-Stag.Code.erase : <'a>{..'r} -> Stag.Expr.t
+Stag.Code.erase : <'a @ 'm>{..'r} -> Stag.Expr.t
 Stag.Value_ref.name : Stag.Value_ref.t -> string
 ```
 
@@ -1455,7 +1458,7 @@ itself too, as names: `Stag.Expr.var ".raise"`, `Stag.Path.Name ".A.M.x"`.
 ### Running code
 
 ```ocaml
-Stag.Code.run : <'a>{} -> 'a
+Stag.Code.run : <'a @ global 'm>{} -> 'a @ 'n with 'm <= 'n and nonportable <= 'n
 ```
 
 `run c` evaluates closed code (an empty context: its free variables are all
@@ -1466,7 +1469,9 @@ inferred anew at the type `run` is used at, as a toplevel splice's code is, so
 polymorphic code runs at each type it is used at, and each piece of code
 spliced into it at its own instance. Exceptions the code raises escape `run`. In a
 toplevel splice, `run` runs at compile time, as the splice does. The result
-is `nonportable`.
+has the mode the code's type records (see modes.md, Code modes), but is
+`nonportable`, and the code's value must be `global`: it runs in a region of
+its own.
 
 ```ocaml
 let power n x =
