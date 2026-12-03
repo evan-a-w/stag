@@ -147,3 +147,120 @@ Code capturing a polymorphic local can't be compiled:
   $ stag compile -runtime-codegen poly.stag -o poly
   Error: poly.stag:3:19-23: code capturing the polymorphic local id can't be compiled with run-time code generation
   [1]
+
+Seals and viewpoints are preserved when running code at run time (abstract
+types, nominal view types, containers, functions, and encapsulated private
+mutable bindings):
+
+  $ cat > seals.stag <<'EOF'
+  > module Secret : sig
+  >   type t
+  >   val q : <t>{}
+  >   val to_int : t -> int
+  > end = struct
+  >   type t = int
+  >   let x : t = 42
+  >   let q = .< x >.
+  >   let to_int n = n
+  > end
+  > 
+  > module M = struct
+  >   type r = { f : int }
+  >   let x = { f = 42 }
+  >   let q = .< x >.
+  >   let mk _ = .< x >.
+  >   let pair = (.< x >., 1)
+  > end
+  > 
+  > module V : sig
+  >   type r = { f : int }
+  >   val x : r
+  >   val q : <r>{}
+  >   val mk : unit -> <r>{}
+  >   val pair : <r>{} * int
+  > end = M
+  > 
+  > module S : sig
+  >   val code_mut : <unit>{}
+  >   val get : unit -> int
+  > end = struct
+  >   let mut c = 0
+  >   let code_mut = .< c <- 5 >.
+  >   let get _ = c
+  > end
+  > 
+  > let c : <V.r>{} = .< V.x >.
+  > 
+  > let main =
+  >   print_int (Secret.to_int (Stag.Code.run Secret.q));
+  >   print_endline "";
+  >   print_int (Stag.Code.run .< Secret.to_int (.~Secret.q) >.);
+  >   print_endline "";
+  >   print_int (Stag.Code.run c).f;
+  >   print_endline "";
+  >   print_int (Stag.Code.run V.q).f;
+  >   print_endline "";
+  >   print_int (Stag.Code.run (V.mk ())).f;
+  >   print_endline "";
+  >   print_int (match V.pair with q, _ -> (Stag.Code.run q).f);
+  >   print_endline "";
+  >   Stag.Code.run S.code_mut;
+  >   print_int (S.get ());
+  >   print_endline ""
+  > EOF
+  $ stag run seals.stag
+  42
+  42
+  42
+  42
+  42
+  42
+  5
+  $ stag compile -runtime-codegen seals.stag -o seals
+  $ ./seals
+  42
+  42
+  42
+  42
+  42
+  42
+  5
+  $ stag compile -runtime-codegen -runtime stag seals.stag -o seals_stag_rt
+  $ ./seals_stag_rt
+  42
+  42
+  42
+  42
+  42
+  42
+  5
+
+Seal modalities (read_only) are enforced when running code quoted outside the
+sealed module:
+
+  $ cat > seals_ro.stag <<'EOF'
+  > module Secret : sig
+  >   val ro : ptr[int] @@ read_only
+  > end = struct
+  >   let ro = Ptr.make 0
+  > end
+  > let main =
+  >   (Stag.Code.run .< Secret.ro >.).* <- 999;
+  >   print_int Secret.ro.*;
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen seals_ro.stag -o seals_ro
+  $ (./seals_ro) 2>&1 | grep -o "Stag.Code.run: _none_: This is read_only"
+  Stag.Code.run: _none_: This is read_only
+
+Embedded values with unresolved weak type variables are rejected at run time:
+
+  $ cat > weak_capture.stag <<'EOF'
+  > let wrap (x @ portable) = .< let _ = Box.make x in 1 >.
+  > let main =
+  >   print_int (Stag.Code.run (wrap None));
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen weak_capture.stag -o weak_capture
+  $ (./weak_capture) 2>&1 | grep -o "Stag.Code.run: _none_: The code embeds stag_capture__0, of type option\['_a\]"
+  Stag.Code.run: _none_: The code embeds stag_capture__0, of type option['_a]
