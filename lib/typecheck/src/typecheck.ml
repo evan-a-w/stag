@@ -2097,7 +2097,15 @@ and splice_type
         ; mode = Var (Mode_rules.arrow_mode (Scope.modes outside))
         })
   in
-  let spliced () = Mode_rules.Splice.value modes at ~code:code_mode ~ty:inner ~loc in
+  let spliced () =
+    Mode_rules.Splice.value
+      modes
+      at
+      ~code:code_mode
+      ~ty:inner
+      ~toplevel:(Option.is_none scope.quote)
+      ~loc
+  in
   let substitutions () =
     match subs with
     | Implicit ->

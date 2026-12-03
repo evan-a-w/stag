@@ -279,7 +279,7 @@ let f (n : int) =
   match p with (_, s) -> .< s >.
 |};
   [%expect
-    {| val f : int @ _ -> <string>{..'a} @ 'm0 with nonportable <= 'm0 |}];
+    {| val f : int @ _ -> <string @ _>{..'a} @ 'm0 with nonportable <= 'm0 |}];
   check
     {|
 let f (n : int) =
@@ -301,7 +301,7 @@ let f (n : int) = let r = { cell = Ptr.make n; name = "s" } in let s = r.name in
   [%expect
     {|
     type r = { cell : ptr[int]; name : string }
-    val f : int @ _ -> <string>{..'a} @ 'm0 with nonportable <= 'm0
+    val f : int @ _ -> <string @ _>{..'a} @ 'm0 with nonportable <= 'm0
     |}]
 ;;
 

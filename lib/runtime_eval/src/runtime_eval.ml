@@ -2634,9 +2634,7 @@ and run_code
         in
         let%bind expr =
           check_code
-            { expr = Typed expr
-            ; embedded = bindings
-            }
+            { expr = Typed expr; embedded = bindings }
             ~ty:result_ty
             ~level:(level - 1)
         in

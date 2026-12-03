@@ -366,7 +366,9 @@ let instance_mode_vars ~resolver ~fresh_id ~scheme ~ty =
       (match expand_alias_once resolver ~fresh_id n2 args2 with
        | Some expanded' -> walk scheme expanded'
        | None -> ())
-    | TCode { inner; context }, TCode { inner = inner'; context = context' } ->
+    | ( TCode { inner; context; mode }
+      , TCode { inner = inner'; context = context'; mode = mode' } ) ->
+      side mode mode';
       walk inner inner';
       rows context context'
     | ( (TRecord { id; row } | TVariant { id; row })

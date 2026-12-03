@@ -152,7 +152,8 @@ let main =
   let b = Stag.Code.run .< Box.make 2 >. in
   print_int (Int.add p.* b.*)
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 4, characters 11-37:
     4 | let main = (Stag.Code.run .< ro >.).* <- 42; print_int p.*
                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -203,7 +204,8 @@ let f (c : <ptr[int] @ 'm>{}) : ptr[int] @ 'm = Stag.Code.run c
 let w = f .< ro >.
 let main = w.* <- 1
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 5, characters 29-37:
     5 | let default : <ptr[int]>{} = .< ro >.
                                      ^^^^^^^^
@@ -231,7 +233,8 @@ let run c = Stag.Code.run c
 let ro : ptr[int] @ read_only = Ptr.make 0
 let main = let w : ptr[int] = run .< ro >. in w.* <- 1
 |};
-  [%expect {|
+  [%expect
+    {|
     == treewalk
     module A : sig
       val run : <'a>{} -> 'a
@@ -275,7 +278,8 @@ let gen (f : (unit -> box[int] @ 'm) @ portable) = .< f () >.
 let clobber _ = let a @ local = stack_ (Box.make 111) in let b @ local = stack_ (Box.make 222) in Int.add a.* b.*
 let main = let b : box[int] @ global = Stag.Code.run (gen mk_local) in let _ = clobber () in print_int b.*
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 6, characters 60-63:
     6 | let main = let w : ptr[int] = Stag.Code.run (gen get_ro) in w.* <- 42; print_int p.*
                                                                     ^^^
@@ -307,7 +311,8 @@ let ro : ptr[int] @ read_only = Ptr.make 5
 let f (c : <ptr[int] @ read_only>{}) = .< (.~c).* >.
 let main = print_int (Stag.Code.run (f .< ro >.))
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 4, characters 28-44:
     4 | let b : box[int] @ global = .~(gen mk_local)
                                     ^^^^^^^^^^^^^^^^
@@ -342,7 +347,8 @@ let run c = Stag.Code.run c
 let ro_none : option['a] @ read_only = None
 let main = let _ = run .< ro_none >. in print_endline "ok"
 |};
-  [%expect {|
+  [%expect
+    {|
     == treewalk
     module A : sig
       val run : <'a>{} -> 'a
@@ -379,7 +385,8 @@ let main =
   let c2 = Stag.Code.run c1 in
   print_int (Stag.Code.run c2)
 |};
-  [%expect {|
+  [%expect
+    {|
     == treewalk
     module A : sig
       val main : unit
@@ -420,7 +427,8 @@ let main =
 let add k = Stag.Code.run .< Int.add k 1 >.
 let main = let k = 3 in print_int (Stag.Code.run .< Int.add k (add 38) >.)
 |};
-  [%expect {|
+  [%expect
+    {|
     == treewalk
     module A : sig
       val p : ptr[int]

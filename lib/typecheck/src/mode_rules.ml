@@ -128,6 +128,7 @@ end = struct
   ;;
 
   let fresh ctx = of_mode (Ctx.fresh ctx)
+
   let quoted ctx =
     let t = { (fresh ctx) with region = Quoted } in
     t, t.mode
@@ -1613,8 +1614,22 @@ module Splice = struct
   let code ~code f = f (Expected.of_mode code)
   let captured = Expected.captured
 
-  let value ctx expected ~code ~ty ~loc =
-    joins ~ty ctx expected code ~loc ~why:"it is the value of the spliced code"
+  let value ctx (expected : Expected.t) ~code ~ty ~toplevel ~loc =
+    let why = "it is the value of the spliced code" in
+    if toplevel
+    then
+      Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+        let on axis =
+          Mode.Var.submode_on
+            ~crossing
+            code
+            expected.mode
+            axis
+            (reason ~loc why)
+        in
+        let%bind.Result () = on Locality in
+        on Access)
+    else joins ~ty ctx expected code ~loc ~why
   ;;
 
   let substitution ctx expected ~loc f =

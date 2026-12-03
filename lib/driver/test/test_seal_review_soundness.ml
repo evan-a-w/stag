@@ -668,7 +668,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value cb has type <string @ '_m0 -> unit @ '_m1>{..'_a}, which is not as general as the type <string @ 'm0 -> unit>{} of the signature |}]
+    {| The value cb has type <(string @ '_m1 -> unit @ '_m2) @ '_m0>{..'_a}, which is not as general as the type <string @ 'm0 -> unit>{} of the signature |}]
 ;;
 
 let%expect_test "a val's modality bounds a let mut's reads" =

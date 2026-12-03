@@ -571,8 +571,12 @@ during its splice, and refers to `later` by symbol.
 
 A splice outside any quote runs at compile time, so may only use `const`
 values (the toplevel splice lock). Its value is at least the mode its code type
-records (see [Code modes](#code-modes)), as well as its expansion's, checked
-after it is generated: `.~(.<1>.)` is `const`, `.~(.<add 1 2>.)` is not.
+records (see [Code modes](#code-modes)) in locality and access, as well as its
+expansion's, checked after it is generated: `.~(.<1>.)` is `const`,
+`.~(.<add 1 2>.)` is not. The code type's stage and provenance are of the code's
+value as made by the code at compile time, but what the code embeds from
+compile time is lifted into the expansion as a constant, so only the
+expansion knows them.
 
 ## Code modes
 
@@ -583,8 +587,8 @@ quote's is the mode its expression is checked at, polymorphic where that is:
 
 ```
 let gen (f : (unit -> ptr[int] @ 'm) @ portable) = .< f () >.
-val gen : (unit -> ptr[int] @ 'm0) @ portable -> <ptr[int] @ 'm1>{..'a}
-  with 'm0 <= 'm1 and portable <= 'm1
+val gen : (unit -> ptr[int] @ 'm1) @ 'm0 -> <ptr[int] @ 'm3>{..'a} @ 'm2
+  with portable <= 'm0 and 'm0 <= global portable gc and 'm1 <= 'm3 and gc <= 'm2
 ```
 
 A mode is relative to where the code is spliced, as for the value of the

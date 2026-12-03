@@ -88,7 +88,7 @@ local, `stage_only` relates only stages, a `const` value is usable at
     val keep_local : string @ 'm0 -> string @ 'm1 with local <= 'm0 and 'm0 <= 'm1
     val c : int
     val field_of : A.r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
-    val in_quote : <int>{..'a}
+    val in_quote : <int @ _>{..'a}
   end
   $ cat > c.stag <<'X'
   > let escape (s @ local) = let r @ global = A.id s in r

@@ -73,8 +73,8 @@ val arity : t -> int
 (** Its name in the prelude, eg. [Stag.Type.expr]. *)
 val public_name : t -> string
 
-(** [var], [row] and [mode] make each type, row and mode variable, so [ty] is
-    an instance. *)
+(** [var], [row] and [mode] make each type, row and mode variable, so [ty] is an
+    instance. *)
 val ty
   :  t
   -> var:(unit -> Type.ty)

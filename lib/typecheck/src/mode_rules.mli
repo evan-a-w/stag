@@ -490,12 +490,15 @@ module Splice : sig
   val captured : Expected.t -> Expected.t
 
   (** The splice's value is at least [code], the mode of the spliced code's
-      value, of type [ty]. *)
+      value, of type [ty]; at [toplevel] only in locality and access, as what
+      the code embeds from compile time is lifted into it as constants, whose
+      stage and provenance the expansion is checked for. *)
   val value
     :  Ctx.t
     -> Expected.t
     -> code:Mode.Var.t
     -> ty:Type.ty
+    -> toplevel:bool
     -> loc:Loc.t
     -> unit
 

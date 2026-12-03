@@ -459,7 +459,7 @@ let read u = let s @ portable = p.* in .< s >.
   [%expect
     {|
     val p : ptr[string @@ portable]
-    val read : 'a @ _ -> <string>{..'b} @ 'm0 with gc <= 'm0
+    val read : 'a @ _ -> <string @ _>{..'b} @ 'm0 with gc <= 'm0
     |}];
   (* A cell may change between evaluations, so what is read from it is never
      [const], even from a [const] cell. *)
@@ -489,9 +489,9 @@ let constrained = .< fun (r : r) -> let s @ gc = r.any in s >.
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
     type r = { owned : string @@ gc; any : string }
-    val code : <cell[string, external] @ 'm0 -> unit @ _>{..'a} with 'm0 <= writable
-    val fields : <r @ 'm0 -> string @ 'm1>{..'a} with stage('m0) <= stage('m1) and release(locality('m0)) <= locality('m1) and gc <= 'm1
-    val constrained : <r @ 'm0 -> string @ 'm1>{..'a} with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= gc and gc <= 'm1
+    val code : <(cell[string, external] @ 'm0 -> unit @ _) @ _>{..'a} with 'm0 <= writable
+    val fields : <(r @ 'm0 -> string @ 'm1) @ _>{..'a} with stage('m0) <= stage('m1) and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val constrained : <(r @ 'm0 -> string @ 'm1) @ _>{..'a} with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= gc and gc <= 'm1
     |}]
 ;;
 

@@ -1025,7 +1025,7 @@ let%expect_test "instances of a scheme bounded by an outer presence" =
        (RExtend x (PVar (Link Absent)) (TVar (Link (TCon int ())))
         (RVar (Link (RVar (Unbound 80 1)))))
        (RExtend x (PVar (Link Present)) (TVar (Link (TCon int ())))
-        (RVar (Unbound 91 1)))
+        (RVar (Unbound 92 1)))
        (Presence_mismatch x)))
      @ t.stag:2:78-89)
     val closeit : <int>{} -> unit

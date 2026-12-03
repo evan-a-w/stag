@@ -336,7 +336,7 @@ let use_poly = .~poly (Ptr.make "a") "b"
   [%expect
     {|
     val ext : string -> string @ external
-    val code : <string>{..'a}
+    val code : <string @ external>{..'a}
     val spliced : string
     val poly : <ptr[string] -> string -> string>{..'a}
     val use_poly : string

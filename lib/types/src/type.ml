@@ -634,14 +634,12 @@ let iterate
           | Error _ as error -> error))
     | TTuple tys -> iter_tys ~guarded tys
     | TCode { inner; context; mode } ->
-      (match
-         Arrow_modes.iter_side mode ~f:(fun var -> f.mode var)
-       with
+      (match Arrow_modes.iter_side mode ~f:(fun var -> f.mode var) with
        | Error _ as error -> error
        | Ok () ->
-      match iter_ty ~guarded inner with
-       | Ok () -> iter_row ~guarded context
-       | Error _ as error -> error)
+         (match iter_ty ~guarded inner with
+          | Ok () -> iter_row ~guarded context
+          | Error _ as error -> error))
     | TRecord { id; row } | TVariant { id; row } ->
       if Visited.enter_node visited id
       then iter_row ~guarded:true row
@@ -1056,12 +1054,12 @@ let has_unbound_var ty =
 
 (* Only the modes of an arrow that aren't the default of a declaration's. *)
 let sexp_of_side name : Arrow_modes.Side.t -> _ = function
-    | Fixed const when Mode.Const.equal const Arrow_modes.default_const -> []
-    | Fixed const -> [ [%sexp (name : string), (const : Mode.Const.t)] ]
-    | Var _ -> []
-    | Var_at { locality = Global; _ } -> []
-    | Var_at { locality; _ } ->
-      [ [%sexp (name : string), (locality : Mode.Locality.t)] ]
+  | Fixed const when Mode.Const.equal const Arrow_modes.default_const -> []
+  | Fixed const -> [ [%sexp (name : string), (const : Mode.Const.t)] ]
+  | Var _ -> []
+  | Var_at { locality = Global; _ } -> []
+  | Var_at { locality; _ } ->
+    [ [%sexp (name : string), (locality : Mode.Locality.t)] ]
 ;;
 
 let sexp_of_modes ({ arg; res; curry = _ } : Arrow_modes.t) =
@@ -1162,10 +1160,11 @@ module Sexper = struct
     | TTuple tys -> List [ Atom "TTuple"; List (List.map tys ~f:(ty t)) ]
     | TCode { inner; context; mode } ->
       List
-        (Sexp.[ Atom "TCode"
-         ; List [ Atom "inner"; ty t inner ]
-         ; List [ Atom "context"; row t context ]
-         ]
+        (Sexp.
+           [ Atom "TCode"
+           ; List [ Atom "inner"; ty t inner ]
+           ; List [ Atom "context"; row t context ]
+           ]
          @ sexp_of_side "mode" mode)
     | TRecord { id; row = r } -> node t id ~name:"TRecord" r
     | TVariant { id; row = r } -> node t id ~name:"TVariant" r

@@ -430,7 +430,7 @@ let use (u : unit) = match f () with (n, c) -> keep.* <- c; Int.add n (sum keep.
     {|
     val keep : ptr[box[int]]
     val sum : box[int] @ _ -> int @ _
-    val code : <box[int]>{..'a}
+    val code : <box[int] @ 'm0>{..'a} with gc <= 'm0
     val f : unit @ _ -> int * box[int] @ 'm0 with gc <= 'm0
     val use : unit @ _ -> int @ _
     t.stag:2:27-48 Pointer in keep: heap

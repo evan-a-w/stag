@@ -200,9 +200,9 @@ let t2_in_let f = let r = f 1 in let g u = .<r>. in let k = Int.add r 0 in g ()
 |};
   [%expect
     {|
-    val t1 : (int @ _ -> int @ _) @ _ -> <int>{..'a} @ 'm0 with gc <= 'm0
-    val t2 : (int @ _ -> int @ _) @ _ -> <int>{..'a} @ 'm0 with gc <= 'm0
-    val t2_in_let : (int @ _ -> int @ _) @ _ -> <int>{..'a} @ 'm0 with gc <= 'm0
+    val t1 : (int @ _ -> int @ _) @ _ -> <int @ _>{..'a} @ 'm0 with gc <= 'm0
+    val t2 : (int @ _ -> int @ _) @ _ -> <int @ _>{..'a} @ 'm0 with gc <= 'm0
+    val t2_in_let : (int @ _ -> int @ _) @ _ -> <int @ _>{..'a} @ 'm0 with gc <= 'm0
     |}];
   (* Of a type with pointers, it must be portable however the function is used:
      a parameter's results may not be. *)

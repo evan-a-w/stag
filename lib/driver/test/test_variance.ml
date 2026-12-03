@@ -664,7 +664,7 @@ let%expect_test "a join reached through a code context's presence" =
 let f c = let id y = y in .<Int.add (.~c) (id 1)>.
 |};
   [%expect
-    {| val f : <int>{..'a} @ 'm0 -> <int>{..'b} @ 'm1 where ..'a <= {..'b} with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1 |}]
+    {| val f : <int @ _>{..'a} @ 'm0 -> <int @ _>{..'b} @ 'm1 where ..'a <= {..'b} with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1 |}]
 ;;
 
 let%expect_test "many joins take time comparable to unification" =
@@ -762,14 +762,14 @@ let%expect_test "a quote's use of a toplevel being checked is by variance" =
     {|
     val apply : (string -> int) @ _ -> int @ _
     val ident : string @ 'm0 -> int @ _ with local <= 'm0
-    val c : unit @ _ -> <int>{..'a} @ _
+    val c : unit @ _ -> <int @ _>{..'a} @ _
     val apply : (string -> int) @ _ -> int @ _
     val ident : string @ 'm0 -> int @ _ with local <= 'm0
-    val c : unit @ _ -> <int>{..'a} @ _
+    val c : unit @ _ -> <int @ _>{..'a} @ _
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ _ -> <(string @ 'm2 -> int @ 'm3) @ 'm1 -> (string @ 'm5 -> int @ 'm6) @ 'm4>{..'a} @ 'm0 with 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm3 <= 'm6 and 'm5 <= 'm2 and gc <= 'm0
+    val c : int @ _ -> <((string @ 'm3 -> int @ 'm4) @ 'm2 -> (string @ 'm6 -> int @ 'm7) @ 'm5) @ 'm1>{..'a} @ 'm0 with gc <= 'm1 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm4 <= 'm7 and 'm6 <= 'm3 and gc <= 'm0
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ _ -> <(string @ 'm2 -> int @ 'm3) @ 'm1 -> (string @ 'm5 -> int @ 'm6) @ 'm4>{..'a} @ 'm0 with 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm3 <= 'm6 and 'm5 <= 'm2 and gc <= 'm0
+    val c : int @ _ -> <((string @ 'm3 -> int @ 'm4) @ 'm2 -> (string @ 'm6 -> int @ 'm7) @ 'm5) @ 'm1>{..'a} @ 'm0 with gc <= 'm1 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm4 <= 'm7 and 'm6 <= 'm3 and gc <= 'm0
     |}]
 ;;
 
