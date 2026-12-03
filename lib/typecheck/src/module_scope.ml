@@ -3603,7 +3603,7 @@ and elaborate_items items scope ~self ~outer ~report =
     then Some (join (self @ [ name ]))
     else Map.find outer.modules name
   in
-  let elaborate_item = function
+  let rec elaborate_item = function
     | `Elaborated item -> Some item
     | `Written (item : Module_type.Item.t) ->
       (match
@@ -3615,43 +3615,20 @@ and elaborate_items items scope ~self ~outer ~report =
            Exception (name, List.map tys ~f:(map_type_paths ~f:resolve))
          | Module (name, mty) ->
            Module (name, nested name.txt mty ~sees:!ordered)
-         | Module_alias (name, ({ txt = Path names; _ } as target))
-           when Option.is_some
-                  (resolve_application
-                     scope
-                     (names :> string list)
-                     ~sibling
-                     ~loc:target.loc) ->
-           Module_alias
-             ( name
-             , { target with
-                 txt =
-                   Resolved
-                     (Option.value_exn
-                        (resolve_application
-                           scope
-                           (names :> string list)
-                           ~sibling
-                           ~loc:target.loc))
-               } )
          | Module_alias (name, target) ->
-           (match local_alias name.txt, target.txt with
-            | Error error, _ ->
-              report error;
-              raise Unresolved_sig_path
-            | Ok _, Path names
-              when let first = List.hd_exn (names :> string list) in
-                   is_module first || is_alias first ->
-              Module_alias
-                ( name
-                , { target with
-                    txt = Resolved (join (self @ (names :> string list)))
-                  } )
-            | Ok (Declared names), _ ->
-              Module_alias (name, { target with txt = Resolved (join names) })
-            | Ok (Module module_), _ ->
-              Module_alias
-                (name, { target with txt = Resolved (join module_.path) }))
+           (match
+              match target.txt with
+              | Path names ->
+                resolve_application
+                  scope
+                  (names :> string list)
+                  ~sibling
+                  ~loc:target.loc
+              | Root _ | Resolved _ -> None
+            with
+            | Some resolved ->
+              Module_alias (name, { target with txt = Resolved resolved })
+            | None -> alias_item name target)
          | Module_type (name, mty) ->
            Module_type (name, nested name.txt mty ~sees:!ordered)
          | Include _ -> assert false
@@ -3660,6 +3637,24 @@ and elaborate_items items scope ~self ~outer ~report =
        | exception Unresolved_sig_path ->
          note_dropped [ { Dropped.self; item = Some item } ];
          None)
+  and alias_item (name : Name.t) (target : Decl_path.t Located.t)
+    : Module_type.Item.desc
+    =
+    match local_alias name.txt, target.txt with
+    | Error error, _ ->
+      report error;
+      raise Unresolved_sig_path
+    | Ok _, Path names
+      when let first = List.hd_exn (names :> string list) in
+           is_module first || is_alias first ->
+      Module_alias
+        ( name
+        , { target with txt = Resolved (join (self @ (names :> string list))) }
+        )
+    | Ok (Declared names), _ ->
+      Module_alias (name, { target with txt = Resolved (join names) })
+    | Ok (Module module_), _ ->
+      Module_alias (name, { target with txt = Resolved (join module_.path) })
   in
   List.filter_map items ~f:(fun item ->
     let elaborated = elaborate_item item in
@@ -3679,36 +3674,54 @@ and elaborate_items items scope ~self ~outer ~report =
      | `Written _ | `Elaborated _ -> ());
     elaborated)
 
-(* [names], whose first applies a functor, its functor and arguments named by
-   [sibling] (declared alongside in a signature) or else found at [scope]: their
-   canonical name, if all are found. *)
+(* [names], if one of them applies a functor, its functors and arguments named
+   by [sibling] (declared alongside in a signature) or else found at [scope]:
+   their canonical name, if all are found. *)
 and resolve_application scope names ~sibling ~loc =
-  let module_name name =
-    match sibling name with
-    | Some canonical -> Some canonical
-    | None ->
-      (match find_module scope (Decl_path.Path (Path.of_string name)) ~loc with
-       | Ok module_ -> Some (join module_.path)
-       | Error _ -> None)
-  in
-  let rec dotted path =
-    match Dotted.split path with
-    | [] -> None
+  let module_name ?functor_ok names =
+    let found path =
+      match find_module ?functor_ok scope path ~loc with
+      | Ok module_ -> Some (join module_.path)
+      | Error _ -> None
+    in
+    match names with
+    | "" :: (_ :: _ as names) -> found (Root (Path.of_list_exn names))
     | first :: rest ->
-      let%map.Option first =
-        match Dotted.application first with
-        | Some (base, args) ->
-          let%bind.Option base = module_name base in
-          let%map.Option args = Option.all (List.map args ~f:dotted) in
-          Dotted.apply base args
-        | None -> module_name first
-      in
-      join (first :: rest)
+      (match sibling first with
+       | Some canonical -> Some (join (canonical :: rest))
+       | None -> found (Path (Path.of_list_exn names)))
+    | [] -> None
   in
-  match names with
-  | first :: rest when Option.is_some (Dotted.application first) ->
-    Option.map (dotted first) ~f:(fun first -> join (first :: rest))
-  | _ -> None
+  let rec applied names =
+    let%map.Option i, application =
+      List.findi names ~f:(fun _ name ->
+        Option.is_some (Dotted.application name))
+    in
+    let base, args = Option.value_exn (Dotted.application application) in
+    let%bind.Option base =
+      module_name ~functor_ok:true (List.take names i @ [ base ])
+    in
+    let%bind.Option args = Option.all (List.map args ~f:arg) in
+    let%map.Option rest =
+      Option.all
+        (List.map
+           (List.drop names (i + 1))
+           ~f:(fun name ->
+             match Dotted.application name with
+             | None -> Some name
+             | Some (base, args) ->
+               Option.map
+                 (Option.all (List.map args ~f:arg))
+                 ~f:(Dotted.apply base)))
+    in
+    join (Dotted.apply base args :: rest)
+  and arg path =
+    let names = Dotted.split path in
+    match applied names with
+    | Some resolved -> resolved
+    | None -> module_name names
+  in
+  Option.join (applied names)
 
 (* [path] to the type [rest] of the module [alias] names. *)
 and through_alias
@@ -3788,26 +3801,33 @@ and resolve_outer
     (match (names :> string list) with
      | [ name ] when Map.mem outer.types name ->
        resolved (Map.find_exn outer.types name)
-     | names
-       when Option.is_some
-              (resolve_application
-                 scope
-                 names
-                 ~sibling:(Map.find outer.modules)
-                 ~loc:path.loc) ->
-       resolved
-         (Option.value_exn
-            (resolve_application
-               scope
-               names
-               ~sibling:(Map.find outer.modules)
-               ~loc:path.loc))
-     | name :: (_ :: _ as rest) when Map.mem outer.modules name ->
-       resolved (join (Map.find_exn outer.modules name :: rest))
-     | name :: (_ :: _ as rest) when Map.mem outer.aliases name ->
-       through_alias scope (Map.find_exn outer.aliases name) rest path ~report
-     | _ -> resolve_at scope path ~report)
+     | names ->
+       (match
+          resolve_application
+            scope
+            names
+            ~sibling:(Map.find outer.modules)
+            ~loc:path.loc
+        with
+        | Some name -> resolved name
+        | None -> resolve_unapplied scope path names ~outer ~report))
   | Root _ -> resolve_at scope path ~report
+
+and resolve_unapplied
+  scope
+  (path : Decl_path.t Located.t)
+  names
+  ~(outer : Outer.t)
+  ~report
+  =
+  match names with
+  | name :: (_ :: _ as rest) when Map.mem outer.modules name ->
+    { path with
+      txt = Resolved (join (Map.find_exn outer.modules name :: rest))
+    }
+  | name :: (_ :: _ as rest) when Map.mem outer.aliases name ->
+    through_alias scope (Map.find_exn outer.aliases name) rest path ~report
+  | _ -> resolve_at scope path ~report
 
 and resolve_at scope (path : Decl_path.t Located.t) ~report =
   match
@@ -4567,34 +4587,35 @@ let printable t ~self mty =
         | first :: _ -> Set.mem modules first
         | [] -> false)
     in
+    let rec shown canonical =
+      match Prelude_path.relative canonical with
+      | Some _ ->
+        Prelude_path.to_string_hum canonical ~shadowed:(fun relative ->
+          Prelude_path.shadowed relative ~has:(fun kind name ->
+            List.exists levels ~f:(fun (_, types, modules) ->
+              match kind with
+              | `Type -> Set.mem types name
+              | `Module -> Set.mem modules name)))
+      | None ->
+        let names = Dotted.split canonical in
+        let rec relative inner = function
+          | [] -> canonical
+          | ((self, _, _) as level) :: outer ->
+            (match
+               if List.is_prefix names ~prefix:self ~equal:String.equal
+               then List.drop names (List.length self)
+               else []
+             with
+             | _ :: _ as rest when not (declared_within inner rest) ->
+               String.concat rest ~sep:"."
+             | _ -> relative (inner @ [ level ]) outer)
+        in
+        relative [] (levels @ Lazy.force modules_out)
+        |> Prelude_path.map_args ~f:shown
+    in
     match path.txt with
     | Resolved canonical ->
-      let shown =
-        match Prelude_path.relative canonical with
-        | Some _ ->
-          Prelude_path.to_string_hum canonical ~shadowed:(fun relative ->
-            Prelude_path.shadowed relative ~has:(fun kind name ->
-              List.exists levels ~f:(fun (_, types, modules) ->
-                match kind with
-                | `Type -> Set.mem types name
-                | `Module -> Set.mem modules name)))
-        | None ->
-          let names = Dotted.split canonical in
-          let rec relative inner = function
-            | [] -> canonical
-            | ((self, _, _) as level) :: outer ->
-              (match
-                 if List.is_prefix names ~prefix:self ~equal:String.equal
-                 then List.drop names (List.length self)
-                 else []
-               with
-               | _ :: _ as rest when not (declared_within inner rest) ->
-                 String.concat rest ~sep:"."
-               | _ -> relative (inner @ [ level ]) outer)
-          in
-          relative [] (levels @ Lazy.force modules_out)
-      in
-      { path with txt = Decl_path.Path (Path.of_string shown) }
+      { path with txt = Decl_path.Path (Path.of_string (shown canonical)) }
     | Path _ | Root _ -> path
   in
   (* A functor type's parameters are modules declared at [self] to its

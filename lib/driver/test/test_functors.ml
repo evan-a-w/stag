@@ -903,3 +903,70 @@ end
     end
     |}]
 ;;
+
+let%expect_test "functor applications in module types name parameters and \
+                 paths through modules"
+  =
+  check
+    {|
+module type T = sig type t end
+module A = struct type t = int end
+module F (X : T) = struct type u = X.t end
+module Outer = struct module F (X : T) = struct type u = X.t end end
+module type S1 = functor (X : T) -> sig module M = F(X) end
+module type S2 = functor (X : T) -> sig val f : Outer.F(X).u -> X.t end
+module type S3 = sig val f : Outer.F(A).u -> int end
+module W : sig module G : S2 end = struct
+  module G (X : T) = struct let f (x : Outer.F(X).u) : X.t = x end
+end
+module WA = W.G (A)
+module M3 : S3 = struct let f (x : int) = x end
+let y : int = WA.f 1
+|};
+  [%expect
+    {|
+    module type T = sig
+      type t
+    end
+    module A : sig
+      type t = int
+    end
+    module F (X : sig
+      type t
+    end) : sig
+      type u = X.t
+    end
+    module Outer : sig
+      module F (X : sig
+        type t
+      end) : sig
+        type u = X.t
+      end
+    end
+    module type S1 = functor (X : sig
+      type t
+    end) -> sig
+      module M = F(X)
+    end
+    module type S2 = functor (X : sig
+      type t
+    end) -> sig
+      val f : Outer.F(X).u -> X.t
+    end
+    module type S3 = sig
+      val f : Outer.F(A).u -> int
+    end
+    module W : sig
+      module G (X : sig
+        type t
+      end) : sig
+        val f : X.t -> X.t
+      end
+    end
+    module WA = W.G(A)
+    module M3 : sig
+      val f : int -> int
+    end
+    val y : int
+    |}]
+;;
