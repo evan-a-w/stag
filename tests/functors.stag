@@ -170,17 +170,21 @@ end
 
 module Doubled (O : ELT) = struct
   type t = O.t * O.t
+
   let x = (O.x, O.x)
 end
 
 module Growing (O : ELT) = struct
   module W = Doubled (O)
+
   module R = Growing (W)
+
   let y = O.x
 end
 
 module One = struct
   type t = int
+
   let x = 1
 end
 
@@ -190,6 +194,7 @@ module Sealed_one : ELT = One
 
 module Uses_doubled (O : ELT) = struct
   module D = Doubled (O)
+
   let d = D.x
 end
 
@@ -198,20 +203,29 @@ module Through_seal = Uses_doubled (Sealed_one)
 let%expect_test "growing arguments, and sealed ones applied further" =
   print_int Grown.y;
   print_string " ";
-  print_int (match Through_seal.d with a, _ -> (match a with _ -> 2));
+  print_int (match Through_seal.d with a, _ -> match a with _ -> 2);
   [%expect {| 1 2 |}]
 
 module Cell (O : ELT) = struct
   let mut cell = None
   let set y = cell <- Some (O.x, y)
-  let is_some _ = match cell with None -> false | Some _ -> true
-  let get d = match cell with None -> d | Some (_, y) -> y
+
+  let is_some _ =
+    match cell with
+    | None -> false
+    | Some _ -> true
+
+  let get d =
+    match cell with
+    | None -> d
+    | Some (_, y) -> y
 end
 
 module Int_cell = Cell (One)
 
 module Str = struct
   type t = string
+
   let x = "x"
 end
 
@@ -220,7 +234,10 @@ module Str_cell = Cell (Str)
 let%expect_test "each instance has its own weak variables" =
   Int_cell.set (7, "abc", 9);
   Str_cell.set 42;
-  print_string (match Int_cell.is_some () with true -> "some " | false -> "none ");
+  print_string
+    (match Int_cell.is_some () with
+     | true -> "some "
+     | false -> "none ");
   (match Int_cell.get (0, "", 0) with
    | a, b, c ->
      print_int a;
@@ -237,6 +254,7 @@ module Sealed_in (O : ELT) = struct
     val get : u -> O.t
   end = struct
     type u = O.t
+
     let make x = x
     let get x = x
   end
