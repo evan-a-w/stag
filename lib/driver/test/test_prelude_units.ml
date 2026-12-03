@@ -274,6 +274,45 @@ let ok = 1
 let f (x : F(No_compare).u) = x
 |}
     )
+  ; ( "good_path"
+    , {|
+module type S = sig type t end
+module F (O : S) = struct type u = U of O.t end
+module A = struct type t = int end
+let f (x : F(A).u) = x
+|}
+    )
+  ; ( "cross_path"
+    , {|
+module B = struct type t = string end
+module FB = Core.Good_path.F (B)
+let mk (s : string) : Core.Good_path.F(B).u = FB.U s
+let get (x : Core.Good_path.F(B).u) = match x with FB.U s -> s
+|}
+    )
+  ; ( "bad_nested_app"
+    , {|
+module type ORD = sig type t val compare : t -> t -> int end
+module No_compare = struct type t = int end
+module G (O : ORD) = struct type g = G of O.t end
+module F (X : sig end) = struct
+  module Bad = G (No_compare)
+  type u = Bad.g
+end
+module Empty = struct end
+let f (x : F(Empty).u) = x
+|}
+    )
+  ; ( "bad_nested_type"
+    , {|
+module type ORD = sig type t val compare : t -> t -> int end
+module No_compare = struct type t = int end
+module G (O : ORD) = struct type g = G of O.t end
+module F (X : sig end) = struct type u = G(No_compare).g end
+module Empty = struct end
+let f (x : F(Empty).u) = x
+|}
+    )
   ; ( "probe_sigty"
     , {|
 module T : sig type t val mk : nonexistent2 -> t end = struct
@@ -1181,25 +1220,25 @@ let%expect_test "a program's expansions of the prelude's module types are its \
   [%expect
     {|
     val x : int
-    (expansions 29)
+    (expansions 32)
     module X : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 30)
+    (expansions 33)
     module Y : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 30)
+    (expansions 33)
     module Z : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 30)
+    (expansions 33)
     |}]
 ;;
 
@@ -1248,5 +1287,95 @@ end |};
     .Core.Functors.Box(.My).t
     .Core.Functors.Box(.Core.Functors.Int_ord).t
     2
+    |}]
+;;
+
+let%expect_test "a program names an instance a prelude unit's types use" =
+  check
+    {| let g (x : Core.Good_path.F(Core.Good_path.A).u) = Core.Good_path.f x |};
+  check {| let h = Core.Good_path.f |};
+  [%expect
+    {|
+    val g : Core.Good_path.F(Core.Good_path.A).u -> Core.Good_path.F(Core.Good_path.A).u
+    val h : Core.Good_path.F(Core.Good_path.A).u -> Core.Good_path.F(Core.Good_path.A).u
+    |}]
+;;
+
+let%expect_test "a prelude unit's instance of another unit's functor" =
+  check {| let s = Core.Cross_path.get (Core.Cross_path.mk "a") |};
+  check
+    {| let s = Core.Cross_path.mk "a" let t = match s with Core.Cross_path.FB.U s -> s |};
+  check
+    {| let g (x : Core.Good_path.F(Core.Cross_path.B).u) = Core.Cross_path.get x |};
+  check {| let t = match Core.Cross_path.mk "a" with U s -> s |};
+  check {| let s = Core.Cross_path.mk "a" let t = Core.Good_path.f s |};
+  [%expect
+    {|
+    val s : Core.Cross_path.B.t
+    val s : Core.Good_path.F(Core.Cross_path.B).u
+    val t : Core.Cross_path.B.t
+    val g : Core.Good_path.F(Core.Cross_path.B).u -> Core.Cross_path.B.t
+    val t : Core.Cross_path.B.t
+    This expression has type Core.Good_path.F(Core.Cross_path.B).u but an expression was expected of type Core.Good_path.F(Core.Good_path.A).u
+    |}]
+;;
+
+let%expect_test "a program's applications of a prelude functor are its own" =
+  let stamps = Stamp_counter.create () in
+  let units =
+    Prelude_units.find
+      (force custom)
+      ~const_toplevels:false
+      ~interpreter:(Interpreter.create Treewalk.interpreter ~stamps)
+  in
+  let count () =
+    print_s
+      [%message
+        "" ~expansions:(Prelude_units.Private.expansion_count units : int)]
+  in
+  check {| let x = 1 |};
+  count ();
+  List.iter [ "A1"; "A2"; "A3" ] ~f:(fun name ->
+    check
+      [%string
+        {| module %{name} = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+module B = Core.Functors.Box (%{name})
+let b = B.Box 1 |}];
+    count ());
+  [%expect
+    {|
+    val x : int
+    (expansions 39)
+    module A1 : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(A1)
+    val b : Core.Functors.Box(A1).t
+    (expansions 39)
+    module A2 : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(A2)
+    val b : Core.Functors.Box(A2).t
+    (expansions 39)
+    module A3 : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(A3)
+    val b : Core.Functors.Box(A3).t
+    (expansions 39)
+    |}]
+;;
+
+let%expect_test "a bad application in a prelude functor's instance" =
+  check {| let a = Core.Bad_nested_app.f |};
+  check {| let a = Core.Bad_nested_type.f |};
+  [%expect
+    {|
+    The argument for the parameter O of prelude.Core.Bad_nested_app.G does not match its signature: The value compare of the signature is not defined by the module
+    The argument for the parameter O of prelude.Core.Bad_nested_type.G does not match its signature: The value compare of the signature is not defined by the module
     |}]
 ;;

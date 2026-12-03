@@ -262,6 +262,24 @@ end
 
 let join path = String.concat path ~sep:"."
 
+module Made = struct
+  type t = module_ String.Table.t String.Table.t
+
+  let create () = String.Table.create ()
+
+  let owned (t : t) ~own : t =
+    Hashtbl.filter_mapi t ~f:(fun ~key:_ ~data:made ->
+      let made = Hashtbl.filter made ~f:(fun module_ -> own module_.path) in
+      Option.some_if (not (Hashtbl.is_empty made)) made)
+  ;;
+
+  let adopt (t : t) (made : t) =
+    Hashtbl.iteri made ~f:(fun ~key ~data:made ->
+      let into = Hashtbl.find_or_add t key ~default:String.Table.create in
+      Hashtbl.iteri made ~f:(fun ~key ~data -> Hashtbl.add_exn into ~key ~data))
+  ;;
+end
+
 (* The module of [module S = F (struct ... end)]'s [i]th argument, which no path
    can name but a root path its instance's makes. *)
 let arg_module_name name i = sprintf "%s#%d" name (i + 1)
@@ -282,7 +300,7 @@ let warnings (t : t) = t.warnings
    (instances, signatures' functors) is its own, as a program's is. *)
 let layer : program option ref = ref None
 
-let within_layer (t : t) ~declare ~owns ~f =
+let within_layer (t : t) ~declare ~owns ~made ~import ~f =
   let outer = !layer in
   let applications =
     Queue.filter t.module_.program.applications ~f:(fun application ->
@@ -293,7 +311,8 @@ let within_layer (t : t) ~declare ~owns ~f =
        { t.module_.program with
          declare
        ; shared = false
-       ; foreign = String.Table.create ()
+       ; foreign = made
+       ; import
        ; sig_functors = String.Table.create ()
        ; instances = Queue.create ()
        ; applications
@@ -372,6 +391,7 @@ let create_root
   ?(report_always = report)
   ?(import = ignore)
   ?(shared = false)
+  ?made
   ()
   =
   let program =
@@ -388,10 +408,11 @@ let create_root
     ; top = None
     ; shared
     ; foreign =
-        (match enclosing with
-         | Some enclosing when not enclosing.module_.program.shared ->
+        (match made, enclosing with
+         | Some made, _ -> made
+         | None, Some enclosing when not enclosing.module_.program.shared ->
            enclosing.module_.program.foreign
-         | Some _ | None -> String.Table.create ())
+         | None, (Some _ | None) -> Made.create ())
     ; import
     }
   in
@@ -1709,10 +1730,6 @@ let rec instance_depth (module_ : module_) =
 
 let max_instance_depth = 100
 
-(* Whether an application from code of [within] is checked: one from an
-   instance's code holds as its functor's does, whose check reports its errors.
-   Checking it again would see the arguments differently, and could take long:
-   types of instances made ever deeper can grow without bound. *)
 let rec module_in_cut (module_ : module_) =
   match module_.instance, module_.enclosing with
   | Some { cut = true; _ }, _ -> true
@@ -1720,10 +1737,52 @@ let rec module_in_cut (module_ : module_) =
   | _, None -> false
 ;;
 
-let rec checks_application (within : module_) =
-  Option.is_none within.instance
-  && Option.for_all within.enclosing ~f:(fun enclosing ->
-    checks_application enclosing.module_)
+(* The arguments of the instances [module_] is in. *)
+let rec instance_args (module_ : module_) =
+  (match module_.instance with
+   | Some { args; _ } -> args
+   | None -> [])
+  @
+  match module_.enclosing with
+  | Some enclosing -> instance_args enclosing.module_
+  | None -> []
+;;
+
+let rec enclosing_instances (module_ : module_) =
+  (match module_.instance with
+   | Some instance -> [ module_, instance ]
+   | None -> [])
+  @
+  match module_.enclosing with
+  | Some enclosing -> enclosing_instances enclosing.module_
+  | None -> []
+;;
+
+let rec is_in (module_ : module_) ~(outer : module_) =
+  phys_equal module_ outer
+  || Option.exists module_.enclosing ~f:(fun enclosing ->
+    is_in enclosing.module_ ~outer)
+;;
+
+(* Whether [module_] is of [instances] (in one, or an argument of one), or
+   applies them. *)
+let rec mentions (module_ : module_) ~instances =
+  List.exists instances ~f:(fun ((outer : module_), (instance : instance)) ->
+    is_in module_ ~outer || List.mem instance.args module_ ~equal:phys_equal)
+  || List.exists (instance_args module_) ~f:(mentions ~instances)
+;;
+
+(* Whether an application from code of [within] of [functor_] to [args] (as
+   found) is checked. One of what the instances [within] is in were applied to
+   holds as its functor's body's does, whose check reports its errors: checking
+   it again would see the arguments differently, and could take long, as types
+   of instances made ever deeper can grow without bound. One of none of them is
+   the body's own, which a check sharing the body's module (the prelude's, in a
+   program checked with it) need not check otherwise. *)
+let checks_application (within : module_) ~functor_ ~args =
+  let instances = enclosing_instances within in
+  List.is_empty instances
+  || not (List.exists (functor_ :: args) ~f:(mentions ~instances))
 ;;
 
 (* Of a module made in [container], a module of [program], by code of [within]:
@@ -1768,8 +1827,9 @@ let add_made ~maker (container : module_) name module_ =
 ;;
 
 (* The instance of [functor_] (aliases followed) applied to [args] (aliases
-   followed): a module of the module enclosing it, made once. *)
-let instantiate ?within ?loc (functor_ : module_) args ~application =
+   followed): a module of the module enclosing it, made once. [application] is
+   checked if [checks] (see [checks_application]). *)
+let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
   let { params; result; body } = Option.value_exn functor_.functor_ in
   let declared = Option.value_exn functor_.enclosing in
   let container = declared.module_ in
@@ -1783,7 +1843,7 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
   | Some instance ->
     (* Made before, maybe where its argument was seen as matching a weaker
        signature: the argument is checked from here too. *)
-    if Option.for_all within ~f:checks_application
+    if checks
     then
       Option.iter application ~f:(fun application ->
         Queue.enqueue
@@ -1826,14 +1886,13 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
     add_made ~maker container name instance;
     Queue.enqueue program.instances instance;
     if not too_deep
-    then (
-      let checks = Option.for_all within ~f:checks_application in
+    then
       if checks || List.exists args ~f:module_in_cut
       then
         Option.iter application ~f:(fun application ->
           Queue.enqueue
             program.applications
-            { (application instance) with cut_only = not checks }));
+            { (application instance) with cut_only = not checks });
     (* Each parameter is its argument as [module O : S = A] sees it, [S]
        strengthened by [A]. *)
     let aliases =
@@ -1872,7 +1931,7 @@ let functor_view (module_ : module_) =
 (* The view [view] (as [functor_view]) applied to [args]: of the instance of the
    functor it is a view of, sealed by its functor type's result, made once per
    view, so as fresh as the view's types. *)
-let view_instance ?within ?loc (view : module_) args ~application =
+let view_instance ?within ?loc (view : module_) args ~application ~checks =
   let target, mty = Option.value_exn (functor_view view) in
   let enclosing = Option.value_exn view.enclosing in
   let container = enclosing.module_ in
@@ -1901,11 +1960,12 @@ let view_instance ?within ?loc (view : module_) args ~application =
   match find_made ~maker ~functor_:view container name with
   | Some instance ->
     (* As [instantiate]'s: checked from each application. *)
-    if Option.for_all within ~f:checks_application
-    then check instance ~checks:true;
+    if checks then check instance ~checks;
     instance
   | None ->
-    let instance = instantiate ?within ?loc target args ~application:None in
+    let instance =
+      instantiate ?within ?loc target args ~application:None ~checks:false
+    in
     let path = container.path @ [ name ] in
     let items =
       instance_items
@@ -1940,7 +2000,6 @@ let view_instance ?within ?loc (view : module_) args ~application =
     module_.seal <- Some ({ mty with txt = Sig items }, scope);
     module_.sig_ <- Some (items, []);
     add_made ~maker container name module_;
-    let checks = Option.for_all within ~f:checks_application in
     if checks || List.exists args ~f:module_in_cut then check module_ ~checks;
     !populate module_;
     module_
@@ -1958,6 +2017,7 @@ let rec instance_arg (module_ : module_) =
 
 (* [functor_], a functor or a view of one, applied to [args]. *)
 let apply ?within ?loc functor_ args ~application =
+  let checks = Option.for_all within ~f:(checks_application ~functor_ ~args) in
   let args = List.map args ~f:instance_arg in
   match functor_.functor_ with
   | Some _ ->
@@ -1969,7 +2029,8 @@ let apply ?within ?loc functor_ args ~application =
       ~application:
         (Option.map application ~f:(fun application instance ->
            application instance ~params:None))
-  | None -> view_instance ?within ?loc functor_ args ~application
+      ~checks
+  | None -> view_instance ?within ?loc functor_ args ~application ~checks
 ;;
 
 (* The parameters' count of [functor_], a functor or a view of one. *)
@@ -2099,17 +2160,6 @@ let rec levels ~viewer ~(sealed : module_) ~path (module_ : module_) items
 
 (* The sealed modules on [path] (it included) enclosing no module of [t]. *)
 let is_sig_stub name = String.is_substring name ~substring:"#sig"
-
-(* The arguments of the instances [module_] is in. *)
-let rec instance_args (module_ : module_) =
-  (match module_.instance with
-   | Some { args; _ } -> args
-   | None -> [])
-  @
-  match module_.enclosing with
-  | Some enclosing -> instance_args enclosing.module_
-  | None -> []
-;;
 
 (* The seals [t] sees the member [path] through. An instance's code sees its
    arguments as its application did, so not through the seals of modules
@@ -3340,27 +3390,12 @@ let drop_all ~self =
   []
 ;;
 
-(* The program whose module type the outermost expansion under way elaborates:
-   the expansions it makes are its own, though they elaborate module types of
-   the prelude, which other programs share. *)
-let expanding_for : program option ref = ref None
-
-let expansions scope =
-  (Option.value !expanding_for ~default:scope.module_.program).expansions
-;;
-
-(* [f ()], expanding the module type [name] for [scope]: [None] if it is defined
-   in terms of itself and this is the outermost expansion, which reports it. *)
-let expanding_named name scope ~loc ~report f =
+(* [f ()], expanding the module type [name]: [None] if it is defined in terms of
+   itself and this is the outermost expansion, which reports it. *)
+let expanding_named name ~loc ~report f =
   let outermost = Hash_set.is_empty expanding in
-  let expanding_for' = !expanding_for in
-  if outermost then expanding_for := Some scope.module_.program;
   Hash_set.add expanding name;
-  match
-    Exn.protect ~f ~finally:(fun () ->
-      Hash_set.remove expanding name;
-      expanding_for := expanding_for')
-  with
+  match Exn.protect ~f ~finally:(fun () -> Hash_set.remove expanding name) with
   | result -> Some result
   | exception Module_type_cycle name when outermost ->
     report
@@ -3370,15 +3405,18 @@ let expanding_named name scope ~loc ~report f =
     None
 ;;
 
+(* [owner] is the program the elaboration is for, whose [expansions] those it
+   makes are, even of module types of the prelude, which other programs share. *)
 let rec elaborate_sig
   (mty : Module_type.t)
   scope
+  ~(owner : program)
   ~self
   ~(outer : Outer.t)
   ~report
   =
   match mty.txt with
-  | Sig items -> elaborate_items items scope ~self ~outer ~report
+  | Sig items -> elaborate_items items scope ~owner ~self ~outer ~report
   | Path (Path names)
     when match (names :> string list) with
          | [ name ] -> Map.mem outer.module_types name
@@ -3386,9 +3424,9 @@ let rec elaborate_sig
     let { Outer.mty; outer } =
       Map.find_exn outer.module_types (List.hd_exn (names :> string list))
     in
-    elaborate_sig mty scope ~self ~outer ~report:ignore
+    elaborate_sig mty scope ~owner ~self ~outer ~report:ignore
   | Path path ->
-    let expansions = expansions scope in
+    let expansions = owner.expansions in
     let named = named_sig scope path ~loc:mty.loc in
     (match named, !named_used with
      | Ok (name, _, _), Some used -> Hash_set.add used name
@@ -3402,9 +3440,15 @@ let rec elaborate_sig
        items
      | Ok (name, mty', at) ->
        (match
-          expanding_named name scope ~loc:mty.loc ~report (fun () ->
+          expanding_named name ~loc:mty.loc ~report (fun () ->
             collecting_dropped (fun () ->
-              elaborate_sig mty' at ~self ~outer:Outer.empty ~report:ignore))
+              elaborate_sig
+                mty'
+                at
+                ~owner
+                ~self
+                ~outer:Outer.empty
+                ~report:ignore))
         with
         | Some (items, dropped) ->
           Hashtbl.set expansions ~key:{ name; self } ~data:(items, dropped);
@@ -3415,7 +3459,7 @@ let rec elaborate_sig
        report error;
        drop_all ~self)
   | With (inner, constraint_) ->
-    let items = elaborate_sig inner scope ~self ~outer ~report in
+    let items = elaborate_sig inner scope ~owner ~self ~outer ~report in
     constrain items constraint_ scope ~outer ~report ~loc:mty.loc
   | Functor _ ->
     report
@@ -3427,12 +3471,19 @@ let rec elaborate_sig
 (* [mty] elaborated as [elaborate_sig]'s items, or a functor type, whose
    parameters' signatures are elaborated describing modules of [self], and its
    result describing [self], where the parameters name those modules. *)
-and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
+and elaborate_mty
+  (mty : Module_type.t)
+  scope
+  ~owner
+  ~self
+  ~(outer : Outer.t)
+  ~report
   : Module_type.t
   =
   let items () =
     { mty with
-      txt = Module_type.Sig (elaborate_sig mty scope ~self ~outer ~report)
+      txt =
+        Module_type.Sig (elaborate_sig mty scope ~owner ~self ~outer ~report)
     }
   in
   match mty.txt with
@@ -3442,13 +3493,14 @@ and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
       { param with
         txt =
           Module_type.Sig
-            (elaborate_sig param scope ~self:param_self ~outer ~report)
+            (elaborate_sig param scope ~owner ~self:param_self ~outer ~report)
       }
     in
     let outer = Outer.add_module outer name.txt (join param_self) in
     { mty with
       txt =
-        Functor ((name, param), elaborate_mty result scope ~self ~outer ~report)
+        Functor
+          ((name, param), elaborate_mty result scope ~owner ~self ~outer ~report)
     }
   | Path (Path names)
     when match (names :> string list) with
@@ -3458,7 +3510,7 @@ and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
       Map.find_exn outer.module_types (List.hd_exn (names :> string list))
     in
     (match named.txt with
-     | Functor _ -> elaborate_mty named scope ~self ~outer ~report
+     | Functor _ -> elaborate_mty named scope ~owner ~self ~outer ~report
      | _ -> items ())
   | Path path ->
     (match named_sig scope path ~loc:mty.loc with
@@ -3466,15 +3518,15 @@ and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
        when not (Hash_set.mem expanding name) ->
        Option.iter !named_used ~f:(fun used -> Hash_set.add used name);
        (match
-          expanding_named name scope ~loc:mty.loc ~report (fun () ->
-            elaborate_mty named at ~self ~outer:Outer.empty ~report)
+          expanding_named name ~loc:mty.loc ~report (fun () ->
+            elaborate_mty named at ~owner ~self ~outer:Outer.empty ~report)
         with
         | Some mty -> mty
         | None -> { mty with txt = Module_type.Sig (drop_all ~self) })
      | _ -> items ())
   | Sig _ | With _ -> items ()
 
-and elaborate_items items scope ~self ~outer ~report =
+and elaborate_items items scope ~owner ~self ~outer ~report =
   Work.incr work;
   let declared = ref Item_namespace.Name.Set.empty in
   (* A later item declaring a name again is an error, at it (or its [include]),
@@ -3526,7 +3578,7 @@ and elaborate_items items scope ~self ~outer ~report =
       match item.txt with
       | Include mty ->
         List.filter_map
-          (elaborate_sig mty scope ~self ~outer:!before ~report)
+          (elaborate_sig mty scope ~owner ~self ~outer:!before ~report)
           ~f:(fun included ->
             let included = included_at included ~loc:item.loc in
             saw included;
@@ -3666,6 +3718,7 @@ and elaborate_items items scope ~self ~outer ~report =
     elaborate_mty
       mty
       scope
+      ~owner
       ~self:(self @ [ name ])
       ~outer:{ sees with module_types = !module_types }
       ~report
@@ -4155,7 +4208,13 @@ let () =
   elaborate_seal
   := fun module_ mty scope ->
        let elaborate ~outer =
-         elaborate_sig mty scope ~self:module_.path ~outer ~report:ignore
+         elaborate_sig
+           mty
+           scope
+           ~owner:module_.program
+           ~self:module_.path
+           ~outer
+           ~report:ignore
        in
        match module_.param, module_.functor_, module_.instance with
        | None, None, None when is_instance_param module_ ->
@@ -4228,7 +4287,13 @@ let elaborate_signature t mty ~self ~report : Elaborated_signature.t =
     Exn.protect
       ~f:(fun () ->
         collecting_dropped (fun () ->
-          elaborate_mty mty t ~self ~outer:Outer.empty ~report))
+          elaborate_mty
+            mty
+            t
+            ~owner:t.module_.program
+            ~self
+            ~outer:Outer.empty
+            ~report))
       ~finally:(fun () -> named_used := outer)
   in
   { mty
@@ -4264,7 +4329,7 @@ let not_in_scope path = Typecheck_error.Kind.Not_in_scope path
 
 (* The items of the signatures of [functor_]'s parameters, by name, describing
    the modules [args]. *)
-let param_signatures (functor_ : module_) (args : module_ list) =
+let param_signatures ~(viewer : t) (functor_ : module_) (args : module_ list) =
   let { params; _ } = Option.value_exn functor_.functor_ in
   let declared = Option.value_exn functor_.enclosing in
   let outer before =
@@ -4280,6 +4345,7 @@ let param_signatures (functor_ : module_) (args : module_ list) =
     , elaborate_sig
         mty
         declared
+        ~owner:viewer.module_.program
         ~self:(List.nth_exn args i).path
         ~outer:(outer (List.take params i))
         ~report:ignore ))
@@ -4849,13 +4915,20 @@ let check_functor_signature declared name ~params ~result ~report =
       (elaborate_sig
          mty
          declared
+         ~owner:declared.module_.program
          ~self:(path @ [ param.txt ])
          ~outer:(outer (List.take params i))
          ~report
        : Module_type.Item.t list));
   Option.iter result ~f:(fun mty ->
     ignore
-      (elaborate_sig mty declared ~self:path ~outer:(outer params) ~report
+      (elaborate_sig
+         mty
+         declared
+         ~owner:declared.module_.program
+         ~self:path
+         ~outer:(outer params)
+         ~report
        : Module_type.Item.t list))
 ;;
 
@@ -4900,7 +4973,7 @@ let check_applications t ~f =
         | None, Some { functor_; _ } ->
           (match sealed_param_signatures viewpoint functor_ args with
            | Some params -> params
-           | None -> param_signatures functor_ args)
+           | None -> param_signatures ~viewer:viewpoint functor_ args)
       in
       Option.iter
         (zipped params (List.zip_exn args arg_paths))
@@ -5084,11 +5157,16 @@ let functor_match ~viewer t name mty ~self : Functor_match.t option =
   in
   let%map.Option impl_params =
     if List.length args = List.length impl_params
-    then zipped impl_params (param_signatures functor_ args)
+    then zipped impl_params (param_signatures ~viewer functor_ args)
     else None
   in
   let instance =
-    instantiate ~within:viewer.module_ functor_ args ~application:None
+    instantiate
+      ~within:viewer.module_
+      functor_
+      args
+      ~application:None
+      ~checks:false
   in
   force_includes instance;
   let substitution =

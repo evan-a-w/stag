@@ -58,14 +58,16 @@ module Session : sig
 end
 
 (** Checks the unit [name], whose declarations are [items], in order, in a
-    [Program_env.t] it makes, [prepare]d with [~own:name] and [session], whose
-    ids, idents, layout and allocation ids start at [first_id], with
+    [Program_env.t] it makes, [prepare]d with [~own:name], [session] and [made],
+    whose ids, idents, layout and allocation ids start at [first_id], with
     [interpreter], made with [stamps], and [on_type_decl] told of each type
-    declaration checked. Gives the [Fresh.t] it checked with. *)
+    declaration checked. What it makes in the prelude's modules is kept in
+    [made]. Gives the [Fresh.t] it checked with. *)
 type check =
   t
   -> session:Session.t
   -> name:string
+  -> made:Module_scope.Made.t
   -> first_id:int
   -> stamps:Stamp_counter.t
   -> interpreter:Interpreter.t
@@ -76,14 +78,16 @@ type check =
 (** Readies [env] to see the prelude: declares the builtin types, and the
     prelude's externals, reports the errors of declaring its names, and adds the
     units [env] uses as it first looks up a name of each, [check]ing them if not
-    yet checked for all checks or [session]. [own], the unit [env] checks, if
-    any, is not added. Each unit checked counts a step of
-    [typecheck.prelude_units] ([Work]). *)
+    yet checked for all checks or [session], and adding to [made], what [env]'s
+    check makes in the prelude's modules, what each unit's check made in its
+    own. [own], the unit [env] checks, if any, is not added. Each unit checked
+    counts a step of [typecheck.prelude_units] ([Work]). *)
 val prepare
   :  t
   -> Program_env.t
   -> session:Session.t
   -> ?own:string
+  -> made:Module_scope.Made.t
   -> check:check
   -> unit
   -> unit
