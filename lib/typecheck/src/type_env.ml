@@ -1368,8 +1368,14 @@ and elaborate_con
           List.find instances ~f:(fun expansion ->
             Expansion.same_args expansion args)
         with
+        | Some expansion when expansion.expanded ->
+          Ok
+            (Fresh.abbreviation
+               t.fresh
+               { name = decl.name; args }
+               ~target:(Type.TVar expansion.knot))
         | Some expansion ->
-          if not expansion.expanded then expansion.reached_back <- true;
+          expansion.reached_back <- true;
           Ok (Type.TVar expansion.knot)
         | None ->
           if List.exists instances ~f:(fun expansion -> not expansion.expanded)

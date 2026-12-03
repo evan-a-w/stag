@@ -535,3 +535,10 @@ val within_layer
 (** Whether the canonical name is in (or applies) a functor made of a
     signature's functor item. *)
 val is_sig_stub : string -> bool
+
+(** Of [t] in a functor's instance: the same place in the functor's body (in
+    the innermost functor that isn't itself an instance's), and the renaming of
+    the body's canonical names to the instance's. A splice in an instance is
+    evaluated there, so its expansion is the body's, renamed: it doesn't
+    depend on the arguments. *)
+val generic_view : t -> (t * (string -> string)) option

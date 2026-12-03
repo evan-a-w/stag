@@ -4972,3 +4972,39 @@ let in_functor_body t =
   in
   go t.module_
 ;;
+
+let rec generic_view (t : t) =
+  let rec innermost (module_ : module_) =
+    match module_.instance, module_.enclosing with
+    | Some instance, _ -> Some (module_, instance)
+    | None, Some enclosing -> innermost enclosing.module_
+    | None, None -> None
+  in
+  let%bind.Option instance_module, { functor_; args; _ } = innermost t.module_ in
+  let%bind.Option rel =
+    Option.some_if
+      (List.is_prefix t.module_.path ~prefix:instance_module.path ~equal:String.equal)
+      (List.drop t.module_.path (List.length instance_module.path))
+  in
+  let%map.Option counterpart =
+    List.fold_until
+      rel
+      ~init:functor_
+      ~f:(fun module_ name ->
+        match find_sub ~viewer:t.module_.program module_ name with
+        | Some sub -> Continue sub
+        | None -> Stop None)
+      ~finish:Option.some
+  in
+  let { params; _ } = Option.value_exn functor_.functor_ in
+  let substitution =
+    List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
+      functor_.path @ [ param.txt ], arg.path)
+    @ [ functor_.path, instance_module.path ]
+  in
+  let rename = substituted_name substitution in
+  let view = { t with module_ = counterpart } in
+  match generic_view view with
+  | Some (view, rename') -> view, fun name -> rename (rename' name)
+  | None -> view, rename
+;;
