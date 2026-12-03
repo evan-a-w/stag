@@ -912,8 +912,8 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
         reason
     else
       sprintf
-        "The toplevel %s is used at compile time, but it may use a value of \
-         %s when run: %s"
+        "The toplevel %s is used at compile time, but it may use a value of %s \
+         when run: %s"
         toplevel
         (match Dotted.split_last param with
          | Some (functor_, name) ->

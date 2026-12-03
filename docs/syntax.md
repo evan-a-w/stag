@@ -855,7 +855,7 @@ end = struct ... end
   arguments (`Stag.Type.decl (type O.t)` is `None` for an abstract `O.t`,
   whatever the argument). Reflected paths are code that names the
   declaration where the splice is: an instance's member by its application
-  (`Stag.Type_ref.path` of `F(A).u` is `Program ["T"; "F(.T.A)"; "u"]`), so
+  (`Stag.Type_ref.path` of `F(A).u` ends `["F(.A)"; "u"]`), so
   they differ between the body (`F.u`) and instances, and between instances.
   Outside an instance, its parameter's types reflect as the argument's. A
   splice can't use a

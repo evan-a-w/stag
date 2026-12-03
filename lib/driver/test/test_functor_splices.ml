@@ -477,8 +477,10 @@ end
 module M = F (A)
 let outside = .~(describe (type M.O.t))
 let u = .~(describe (type M.u))
-|});
-  [%expect {|
+|}
+    );
+  [%expect
+    {|
     F.O.t{abstract}
     F(.A).O.t{abstract}
     A.t{K | L}
@@ -509,6 +511,8 @@ end
 |}
   with
   | Ok () -> print_endline "ok"
-  | Error errors -> List.iter errors ~f:(fun (_, message) -> print_endline message);
-  [%expect {| The toplevel G(F.O).k is used at compile time, but it may use a value of the parameter O of the functor F when run: a functor's parameters' values are only known per application |}]
+  | Error errors ->
+    List.iter errors ~f:(fun (_, message) -> print_endline message);
+    [%expect
+      {| The toplevel G(F.O).k is used at compile time, but it may use a value of the parameter O of the functor F when run: a functor's parameters' values are only known per application |}]
 ;;

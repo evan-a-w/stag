@@ -2751,15 +2751,16 @@ let rec reflect t name ~viewpoint =
         (Module_scope.rename_in_instance ~functor_ ~instance namespace name)
         ~default:name)
   | None ->
-    (* An instance's declarations name its parameters' types by the
-       parameter, for its own code: outside it, they are the arguments'. *)
+    (* An instance's declarations name its parameters' types by the parameter,
+       for its own code: outside it, they are the arguments'. *)
     let%map.Result reflected = reflect_canonical t name ~viewpoint in
     rename_reflected reflected ~rename:(fun namespace name ->
       match namespace with
       | Type ->
         (match Module_scope.through_param viewpoint name with
          | Some { canonical; instance; _ }
-           when not (Module_scope.is_within viewpoint ~outer:instance) -> canonical
+           when not (Module_scope.is_within viewpoint ~outer:instance) ->
+           canonical
          | Some _ | None -> name)
       | Constructor | Field | Value | Module_type -> name)
 

@@ -2319,34 +2319,36 @@ let rec open_module
   with
   | Some enclosing -> Ok enclosing
   | None ->
-  let%bind.Result () =
-    if is_functor && not functor_ok
+    let%bind.Result () =
+      if is_functor && not functor_ok
+      then
+        Error
+          (Typecheck_error.create
+             ~loc
+             (Functor_as_module (Decl_path.to_string (module_prefix path ~rest))))
+      else Ok ()
+    in
+    if hides
+         (seal_views ~through:(Crossed.modules crossed) viewpoint parent name)
+         Module
     then
       Error
         (Typecheck_error.create
            ~loc
-           (Functor_as_module (Decl_path.to_string (module_prefix path ~rest))))
-    else Ok ()
-  in
-  if hides
-       (seal_views ~through:(Crossed.modules crossed) viewpoint parent name)
-       Module
-  then
-    Error
-      (Typecheck_error.create ~loc (Unbound_module (module_prefix path ~rest)))
-  else (
-    match module_.alias with
-    | None -> Ok module_
-    | Some alias ->
-      (match is_view module_ && not (seen_as_target module_ ~viewpoint) with
-       | true ->
-         populate_view module_ alias;
-         Crossed.add crossed module_ ~rest ~through:alias.through;
-         Ok module_
-       | false ->
-         let%map.Result target = alias_target module_ alias in
-         Crossed.add crossed module_ ~rest ~through:alias.through;
-         target))
+           (Unbound_module (module_prefix path ~rest)))
+    else (
+      match module_.alias with
+      | None -> Ok module_
+      | Some alias ->
+        (match is_view module_ && not (seen_as_target module_ ~viewpoint) with
+         | true ->
+           populate_view module_ alias;
+           Crossed.add crossed module_ ~rest ~through:alias.through;
+           Ok module_
+         | false ->
+           let%map.Result target = alias_target module_ alias in
+           Crossed.add crossed module_ ~rest ~through:alias.through;
+           target))
 
 and alias_target module_ alias =
   match alias.state with
