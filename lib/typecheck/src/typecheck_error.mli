@@ -8,7 +8,7 @@ module Unusable_in_quote : sig
     ; var_level : Env.Level.t
     ; used_at : Env.Level.t
     }
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 (** Why a quote can't embed a local of an earlier level. *)
@@ -19,7 +19,7 @@ module Not_embeddable_why : sig
     (** Its stage isn't known to be [portable], though it could be: eg. an
         unannotated parameter. *)
     | Nonportable (** Its value is known not to be [portable]. *)
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 (** What generates declarations: an include (or a spliced module), or the splice
@@ -28,7 +28,7 @@ module Splice_kind : sig
   type t =
     | Include
     | Type_definition
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 module Kind : sig

@@ -20,7 +20,7 @@ end
 
 module Path : sig
   (** Non-empty. Rendered as its names joined with [.]. *)
-  type t = private string list [@@deriving sexp, compare, equal]
+  type t = private string list [@@deriving sexp, compare, equal, hash]
 
   val of_list_exn : string list -> t
   val name : string -> t
@@ -30,7 +30,7 @@ module Path : sig
 
   val to_string : t -> string
 end = struct
-  type t = string list [@@deriving compare, equal]
+  type t = string list [@@deriving compare, equal, hash]
 
   let of_list_exn = function
     | [] -> raise_s [%message "Path.of_list_exn: empty path"]
@@ -56,7 +56,7 @@ module Decl_path = struct
     | Path of Path.t
     | Root of Path.t
     | Resolved of Decl_name.t
-  [@@deriving compare, equal]
+  [@@deriving compare, equal, hash]
 
   let resolved name = Resolved (Decl_name.canonical name)
 

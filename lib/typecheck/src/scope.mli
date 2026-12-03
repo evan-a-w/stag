@@ -106,7 +106,7 @@ val instantiate : ?at:Loc.t -> Fresh.t -> t -> Type.ty -> Type.ty
 val splices : t -> bool
 
 val reporter : t -> Reporter.t
-val report : ?once:Sexp.t -> t -> Typecheck_error.t -> unit
+val report : ?once:Once_key.t -> t -> Typecheck_error.t -> unit
 
 (** Reports [warning], of the warning [name], as [t.warnings] say: not at all,
     as a warning, or as an error. *)

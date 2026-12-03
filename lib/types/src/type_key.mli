@@ -1,0 +1,84 @@
+open! Import
+
+(** Structural, cycle-safe keys for types, rows, arguments, and unification
+    errors, with encounter-order variable numbering so alpha-equivalent
+    snapshotted errors share a key without printing or sexp serialization. *)
+
+module Presence : sig
+  type t =
+    | Present
+    | Absent
+    | Var of int
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
+module Mode_arg_key : sig
+  type t =
+    | Fixed of
+        { stage : int
+        ; provenance : int
+        }
+    | Var of int
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
+type t =
+  | Con of string * arg list
+  | Abbrev of string * arg list
+  | Arrow of t * t
+  | Tuple of t list
+  | Code of t * row
+  | Record of row
+  | Variant of row
+  | Var of int
+  | Cycle of int
+
+and row =
+  { entries : (string * Presence.t * Presence.t * t) list
+  ; tail : row_tail
+  }
+
+and row_tail =
+  | Empty
+  | Var of int
+  | Cycle of int
+
+and arg =
+  | Ty of t
+  | Row of row
+  | Mode of Mode_arg_key.t
+[@@deriving compare, equal, hash, sexp_of]
+
+val of_ty : Type.ty -> t
+
+module Unification_error_key : sig
+  module Type_mismatch_reason : sig
+    type t =
+      | Base_types_not_equal of string * string
+      | Args_length_mismatch of int * int
+      | Mismatch_arg_kind of arg * arg
+      | Structural_mismatch
+      | Modes of Mode.Error.t
+      | Unknown_variances of string * Mode.Error.t
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  module Row_mismatch_reason : sig
+    type t =
+      | Missing_label of string
+      | Presence_mismatch of string
+      | Assigned of string
+      | Cyclic_row
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  type nonrec t =
+    | Type_mismatch of t * t * Type_mismatch_reason.t
+    | Row_mismatch of row * row * Row_mismatch_reason.t
+    | Occurs_check_failed of arg
+    | Assigned_in_record of string * row
+    | Bound_var of Mode.Error.t
+  [@@deriving compare, equal, hash, sexp_of]
+
+  val of_error : Unification_error.t -> t
+end

@@ -5,7 +5,7 @@ module Report = struct
     { error : Typecheck_error.t
     ; component : Component.t option
     (** Of the code it is in, if its checking may be abandoned. *)
-    ; once : Sexp.t option
+    ; once : Once_key.t option
     (** Only the first error reported with this key is shown. *)
     ; fallback : bool (** Shown only if no other error of [component] is. *)
     ; seq : int (** [reported] once it was. *)
@@ -118,10 +118,11 @@ let report_use t (use : Quoted_use.t) error =
     t
     use.reporter
     ~once:
-      [%sexp
-        (use.loc : Loc.t)
-        , (Typecheck_error.message (Reporter.wrap_error use.reporter error)
-           : string)]
+      (Quoted_use
+         { loc = use.loc
+         ; error =
+             Once_key.Error_key.of_error (Reporter.wrap_error use.reporter error)
+         })
     error;
   Component.fail use.reporter.component
 ;;
@@ -137,11 +138,6 @@ let warn t (reporter : Reporter.t) ?once warning =
      }
      :: t.warnings
 ;;
-
-module Once_key = struct
-  include Sexp
-  include functor Hashable.Make_plain
-end
 
 let shown reports =
   let reports =
@@ -171,7 +167,7 @@ let shown reports =
       when not
              (Hash_set.strict_add
                 shown
-                [%sexp "generated", (error.loc : Loc.t), (declaration : string)]
+                (Generated_declaration { loc = error.loc; declaration })
               |> Hash_set.Ok_or_duplicate.is_ok) ->
       (* An earlier error shows the declaration. *)
       { report with

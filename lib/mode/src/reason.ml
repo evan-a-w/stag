@@ -5,6 +5,7 @@ module Shown = struct
     | Always
     | Once
     | If_alone
+  [@@deriving compare, equal, hash]
 end
 
 type t =
@@ -12,6 +13,7 @@ type t =
   ; what : string
   ; shown : Shown.t
   }
+[@@deriving compare, equal, hash]
 
 let create ?(loc = Loc.none) ?(shown = Shown.Always) what = { loc; what; shown }
 let layout ?loc what = create ?loc ~shown:Once what

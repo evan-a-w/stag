@@ -14,6 +14,7 @@ module Fresh = Stag_types.Fresh
 module Var_layout = Stag_types.Var_layout
 module Unify = Stag_types.Unify
 module Unification_error = Stag_types.Unification_error
+module Type_key = Stag_types.Type_key
 module Scheme = Stag_types.Scheme
 module Signature = Stag_types.Signature
 module Syntax = Stag_syntax.Syntax

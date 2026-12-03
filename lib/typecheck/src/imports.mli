@@ -35,7 +35,7 @@ module Report : sig
   type t =
     { error : Typecheck_error.t
     ; component : Component.t option
-    ; once : Sexp.t option
+    ; once : Once_key.t option
     ; fallback : bool
     }
 end

@@ -6,7 +6,7 @@ module Unusable_in_quote = struct
     ; var_level : Env.Level.t
     ; used_at : Env.Level.t
     }
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 module Not_embeddable_why = struct
@@ -14,14 +14,14 @@ module Not_embeddable_why = struct
     | Defining
     | Unknown
     | Nonportable
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 module Splice_kind = struct
   type t =
     | Include
     | Type_definition
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 module Kind = struct

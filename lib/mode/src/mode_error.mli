@@ -7,7 +7,7 @@ module Bound : sig
     { reason : Reason.t
     ; instance : Loc.t option
     }
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 type t =
@@ -43,7 +43,7 @@ type t =
       }
       -> t
   (** A type variable annotated pointer-free bound to a type with pointers. *)
-[@@deriving sexp_of]
+[@@deriving compare, equal, hash, sexp_of]
 
 (** [Unequal] unless the points are equal. *)
 val equal_on : 'a Axis.t -> 'a -> 'a -> Reason.t -> (unit, t) Result.t
