@@ -430,4 +430,5 @@ let find toplevels ~const_toplevels ~interpreter =
 
 module Private = struct
   let set_id_block size = id_block_override := size
+  let expansion_count t = Module_scope.expansion_count t.scope
 end

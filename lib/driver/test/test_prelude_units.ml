@@ -250,6 +250,12 @@ module Y : sig type u = M.t end = struct type u = int end
 let ok = 1
 |}
     )
+  ; ( "nested_mty"
+    , {|
+module type Inner = sig val x : int end
+module type Outer = sig module M : Inner end
+|}
+    )
   ; ( "probe_sigty"
     , {|
 module T : sig type t val mk : nonexistent2 -> t end = struct
@@ -1129,5 +1135,52 @@ let main =
   [%expect {|
     412cell34
     412cell34
+    |}]
+;;
+
+let%expect_test "a program's expansions of the prelude's module types are its \
+                 own"
+  =
+  let stamps = Stamp_counter.create () in
+  let units =
+    Prelude_units.find
+      (force custom)
+      ~const_toplevels:false
+      ~interpreter:(Interpreter.create Treewalk.interpreter ~stamps)
+  in
+  let count () =
+    print_s
+      [%message
+        "" ~expansions:(Prelude_units.Private.expansion_count units : int)]
+  in
+  check {| let x = 1 |};
+  count ();
+  List.iter [ "X"; "Y"; "Z" ] ~f:(fun name ->
+    check
+      [%string
+        {| module %{name} : Core.Nested_mty.Outer = struct module M = struct let x = 1 end end |}];
+    count ());
+  [%expect
+    {|
+    val x : int
+    (expansions 21)
+    module X : sig
+      module M : sig
+        val x : int
+      end
+    end
+    (expansions 22)
+    module Y : sig
+      module M : sig
+        val x : int
+      end
+    end
+    (expansions 22)
+    module Z : sig
+      module M : sig
+        val x : int
+      end
+    end
+    (expansions 22)
     |}]
 ;;

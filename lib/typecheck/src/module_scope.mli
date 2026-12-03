@@ -150,6 +150,9 @@ val canonical_name : t -> string -> string
 (** The full path of [t]'s module. *)
 val path : t -> string list
 
+(** How many expansions of named module types [t]'s program keeps. *)
+val expansion_count : t -> int
+
 (** Whether the canonical [name] is of a member of [t]'s module, or of a module
     in it. *)
 val encloses : t -> string -> bool

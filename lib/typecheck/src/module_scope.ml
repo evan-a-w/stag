@@ -268,6 +268,7 @@ let arg_module_name name i = sprintf "%s#%d" name (i + 1)
 let sexp_of_t t = Sexp.Atom (join t.module_.path)
 let canonical_name t name = join (t.module_.path @ [ name ])
 let path t = t.module_.path
+let expansion_count t = Hashtbl.length t.module_.program.expansions
 let encloses t name = String.is_prefix name ~prefix:(join (path t) ^ ".")
 
 let at_end module_ =
@@ -3267,12 +3268,27 @@ let drop_all ~self =
   []
 ;;
 
-(* [f ()], expanding the module type [name]: [None] if it is defined in terms of
-   itself and this is the outermost expansion, which reports it. *)
-let expanding_named name ~loc ~report f =
+(* The program whose module type the outermost expansion under way elaborates:
+   the expansions it makes are its own, though they elaborate module types of
+   the prelude, which other programs share. *)
+let expanding_for : program option ref = ref None
+
+let expansions scope =
+  (Option.value !expanding_for ~default:scope.module_.program).expansions
+;;
+
+(* [f ()], expanding the module type [name] for [scope]: [None] if it is defined
+   in terms of itself and this is the outermost expansion, which reports it. *)
+let expanding_named name scope ~loc ~report f =
   let outermost = Hash_set.is_empty expanding in
+  let expanding_for' = !expanding_for in
+  if outermost then expanding_for := Some scope.module_.program;
   Hash_set.add expanding name;
-  match Exn.protect ~f ~finally:(fun () -> Hash_set.remove expanding name) with
+  match
+    Exn.protect ~f ~finally:(fun () ->
+      Hash_set.remove expanding name;
+      expanding_for := expanding_for')
+  with
   | result -> Some result
   | exception Module_type_cycle name when outermost ->
     report
@@ -3300,7 +3316,7 @@ let rec elaborate_sig
     in
     elaborate_sig mty scope ~self ~outer ~report:ignore
   | Path path ->
-    let expansions = scope.module_.program.expansions in
+    let expansions = expansions scope in
     let named = named_sig scope path ~loc:mty.loc in
     (match named, !named_used with
      | Ok (name, _, _), Some used -> Hash_set.add used name
@@ -3314,7 +3330,7 @@ let rec elaborate_sig
        items
      | Ok (name, mty', at) ->
        (match
-          expanding_named name ~loc:mty.loc ~report (fun () ->
+          expanding_named name scope ~loc:mty.loc ~report (fun () ->
             collecting_dropped (fun () ->
               elaborate_sig mty' at ~self ~outer:Outer.empty ~report:ignore))
         with
@@ -3378,7 +3394,7 @@ and elaborate_mty (mty : Module_type.t) scope ~self ~(outer : Outer.t) ~report
        when not (Hash_set.mem expanding name) ->
        Option.iter !named_used ~f:(fun used -> Hash_set.add used name);
        (match
-          expanding_named name ~loc:mty.loc ~report (fun () ->
+          expanding_named name scope ~loc:mty.loc ~report (fun () ->
             elaborate_mty named at ~self ~outer:Outer.empty ~report)
         with
         | Some mty -> mty

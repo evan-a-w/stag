@@ -93,4 +93,7 @@ module Private : sig
   (** Makes the blocks of ids of the units made after, and of a program, of
       [size] ids, if smaller than they would be, to test running out. *)
   val set_id_block : int option -> unit
+
+  (** How many expansions of named module types the prelude keeps. *)
+  val expansion_count : t -> int
 end
