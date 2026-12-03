@@ -15,6 +15,7 @@ module Ident : sig
   type t =
     { name : string
     ; stamp : int
+    ; wildcard : bool
     }
 
   (** As [name/stamp], or [name] for those marked by [mark_prelude_toplevel]. *)
@@ -27,7 +28,9 @@ module Ident : sig
   include Comparable.S_plain with type t := t
   include Hashable.S_plain with type t := t
 
+  val create : name:string -> stamp:int -> t
   val fresh : Stamp_counter.t -> string -> t
+  val fresh_wildcard : Stamp_counter.t -> t
 end
 
 module Binder : sig

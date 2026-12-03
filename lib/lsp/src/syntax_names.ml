@@ -107,10 +107,10 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
     match toplevel.txt with
     | Let (binder, bindings, annot, body)
     | Let_nonrec (binder, bindings, annot, body) ->
-      let_ ~add ~type_expr binder bindings annot body;
+      let_ ~add ~type_expr (Syntax.Binder.Name binder) bindings annot body;
       expr body
     | Let_mut (binder, annot, body) ->
-      let_ ~add ~type_expr binder [] annot body;
+      let_ ~add ~type_expr (Syntax.Binder.Name binder) [] annot body;
       expr body
     | Type decl -> type_decl decl
     | Exception (exn, args) | Malformed_exception (exn, args) ->
@@ -154,7 +154,14 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
     | Some (expansion : Syntax.Toplevel.t list Located.t)
       when walk_expansion expansion -> walk_toplevels expansion.txt
     | Some _ | None -> ()
-  and let_ ~(add : add) ~type_expr (binder : Syntax.Name.t) bindings annot body =
+  and let_
+    ~(add : add)
+    ~type_expr
+    (binder : Syntax.Binder.t)
+    bindings
+    annot
+    body
+    =
     let is_function =
       (not (List.is_empty bindings))
       ||
@@ -165,13 +172,17 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
     add
       ~declaration:true
       ~kind:(Kind.Let { is_function })
-      ~loc:binder.loc
-      [ binder.txt ];
+      ~loc:(Syntax.Binder.loc binder)
+      [ Syntax.Binder.to_string binder ];
     walk_bindings ~add ~type_expr bindings;
     Option.iter annot.Syntax.Annot.ty ~f:type_expr
   and walk_bindings ~(add : add) ~type_expr bindings =
-    List.iter bindings ~f:(fun ((name : Syntax.Name.t), annot) ->
-      add ~declaration:true ~kind:Kind.Parameter ~loc:name.loc [ name.txt ];
+    List.iter bindings ~f:(fun ((binder : Syntax.Binder.t), annot) ->
+      add
+        ~declaration:true
+        ~kind:Kind.Parameter
+        ~loc:(Syntax.Binder.loc binder)
+        [ Syntax.Binder.to_string binder ];
       Option.iter annot.Syntax.Annot.ty ~f:type_expr)
   and walk_type_expr ~(add : add) ~expr (ty : Syntax.Type_expr.t) =
     let recurse = walk_type_expr ~add ~expr in

@@ -246,8 +246,13 @@ let expr_or_error (expr : Typed.Expr.t) =
       |> Or_error.all
     in
     let field_path f = located loc (resolved (Typed.Field_ref.name f)) in
+    let binder names (ident : Typed.Ident.t) : Syntax.Binder.t =
+      if ident.wildcard
+      then Wildcard loc
+      else Name (label (Names.binder names ident))
+    in
     let binding names annots ident : Syntax.Binding.t =
-      ( label (Names.binder names ident)
+      ( binder names ident
       , List.Assoc.find annots ident ~equal:Typed.Ident.equal
         |> Option.value ~default:Syntax.Annot.none )
     in
@@ -273,11 +278,7 @@ let expr_or_error (expr : Typed.Expr.t) =
       let names = Names.bind names [ ident ] in
       let%bind in_ = go names in_ in
       node
-        (Let_mut
-           ( label (Names.binder names ident)
-           , { (ty_annot annot) with mode }
-           , body
-           , in_ ))
+        (Let_mut (binder names ident, { (ty_annot annot) with mode }, body, in_))
     | Marked (marker, e) ->
       let%bind e = go names e in
       node
@@ -305,7 +306,7 @@ let expr_or_error (expr : Typed.Expr.t) =
       let%bind in_ = go outer in_ in
       node
         (Let
-           ( label (Names.binder outer ident)
+           ( binder outer ident
            , List.map args ~f:(binding inner annots)
            , { (ty_annot result_annot) with mode }
            , body

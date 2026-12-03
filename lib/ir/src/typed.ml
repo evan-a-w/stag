@@ -66,6 +66,7 @@ module Ident = struct
   type t =
     { name : string
     ; stamp : int
+    ; wildcard : bool [@compare.ignore]
     }
   [@@deriving compare]
 
@@ -98,7 +99,12 @@ module Ident = struct
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
-  let fresh stamps name = { name; stamp = Stamp_counter.next stamps }
+  let create ~name ~stamp = { name; stamp; wildcard = false }
+  let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
+
+  let fresh_wildcard stamps =
+    { name = "_"; stamp = Stamp_counter.next stamps; wildcard = true }
+  ;;
 end
 
 module Binder = struct

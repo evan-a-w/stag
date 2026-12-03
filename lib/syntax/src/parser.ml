@@ -1149,13 +1149,13 @@ let annot t : Annot.t =
 
 (** [x], [_], [(x : t)], [(x @ m)] or [(x : t @ m)]. *)
 let param t : Binding.t =
-  let binder t =
+  let binder t : Binder.t =
     match peek t with
     | Underscore ->
       let loc = loc t in
       advance t;
-      located ~loc "_"
-    | _ -> lident t ~what:"a parameter"
+      Wildcard loc
+    | _ -> Name (lident t ~what:"a parameter")
   in
   match peek t with
   | Lparen ->
@@ -1215,7 +1215,7 @@ let rec expr ?(seq = true) t : Expr.t =
       expr_at ~loc:(Loc.merge first.loc second.loc) (Seq (first, second)))
     else first
 
-and binding_name t =
+and binding_name t : Binder.t =
   if is t Rec
   then fail (loc t) "lets are recursive unless `nonrec`; remove `rec`";
   if is t Nonrec
@@ -1224,8 +1224,8 @@ and binding_name t =
   | Underscore ->
     let loc = loc t in
     advance t;
-    located ~loc "_"
-  | _ -> lident t ~what:"a name to bind"
+    Wildcard loc
+  | _ -> Name (lident t ~what:"a name to bind")
 
 (** [name params : t @ m = e], after [let]. *)
 and binding t =
@@ -1241,7 +1241,7 @@ and mut_binding t =
   if is t Nonrec then fail (loc t) mut_nonrec;
   let name = binding_name t in
   if not (List.is_empty (params t))
-  then fail name.loc "a mutable variable has no parameters";
+  then fail (Binder.loc name) "a mutable variable has no parameters";
   let annot = annot t in
   expect t Equal;
   name, annot, expr t
@@ -2080,7 +2080,12 @@ and item t : Toplevel.t =
   match peek t with
   | Let when Token.equal (peek_at t 1) Mut ->
     advance t;
-    let name, annot, equal = mut_binding t in
+    let binder, annot, equal = mut_binding t in
+    let name =
+      match binder with
+      | Name name -> name
+      | Wildcard loc -> located ~loc "_"
+    in
     if is t In
     then
       fail
@@ -2095,7 +2100,11 @@ and item t : Toplevel.t =
       then Let_nonrec (name, params, annot, body)
       else Let (name, params, annot, body)
     in
-    let name = binding_name t in
+    let name =
+      match binding_name t with
+      | Name name -> name
+      | Wildcard loc -> located ~loc "_"
+    in
     salvage t (fun error -> let_ name [] Annot.none error);
     let params = params t in
     salvage t (fun error -> let_ name params Annot.none error);

@@ -166,7 +166,7 @@ let splice_code
               ( fresh_like
                   ~stamps
                   ~add_ident_info
-                  { name; stamp = 0 }
+                  (Typed.Ident.create ~name ~stamp:0)
                   ~info:{ Typed.Ident_info.ty = sub.ty; level }
               , sub ) ))
     in

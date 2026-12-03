@@ -1216,7 +1216,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
         { expr = dummy_expr
         ; persistent =
             Typed.Ident.Map.singleton
-              { Typed.Ident.name = "none_opt"; stamp = 1 }
+              (Typed.Ident.create ~name:"none_opt" ~stamp:1)
               (Runtime_objects.Persistent_entry.Value none_snap)
         ; level = 1
         }
@@ -1371,10 +1371,10 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
     in
     (* Build a Code handle referencing strings directly and via nested
        Poly_fn/Poly_value *)
-    let id1 : Typed.Ident.t = { name = "x"; stamp = 1 } in
-    let id2 : Typed.Ident.t = { name = "f"; stamp = 2 } in
-    let id3 : Typed.Ident.t = { name = "v"; stamp = 3 } in
-    let id_cap : Typed.Ident.t = { name = "cap"; stamp = 4 } in
+    let id1 = Typed.Ident.create ~name:"x" ~stamp:1 in
+    let id2 = Typed.Ident.create ~name:"f" ~stamp:2 in
+    let id3 = Typed.Ident.create ~name:"v" ~stamp:3 in
+    let id_cap = Typed.Ident.create ~name:"cap" ~stamp:4 in
     let s1 = mk_str_snap "direct-persistent" in
     let s2 = mk_str_snap "poly-fn-capture" in
     let s3 = mk_str_snap "poly-val-capture" in
@@ -2568,13 +2568,13 @@ type node = { tag : int; next : option[ptr[node]] }
         make_value state rt code_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
           let persistent =
             Typed.Ident.Map.of_alist_exn
-              [ ( { Typed.Ident.name = "n"; stamp = 1 }
+              [ ( Typed.Ident.create ~name:"n" ~stamp:1
                 , Runtime_objects.Persistent_entry.Value int_snap )
-              ; ( { Typed.Ident.name = "s"; stamp = 4 }
+              ; ( Typed.Ident.create ~name:"s" ~stamp:4
                 , Runtime_objects.Persistent_entry.Value str_snap )
-              ; ( { name = "f"; stamp = 2 }
+              ; ( Typed.Ident.create ~name:"f" ~stamp:2
                 , Poly_fn
-                    { ident = { name = "f"; stamp = 2 }
+                    { ident = Typed.Ident.create ~name:"f" ~stamp:2
                     ; params = []
                     ; body = dummy_expr
                     ; partials = []
@@ -2584,7 +2584,7 @@ type node = { tag : int; next : option[ptr[node]] }
                     ; parent_subst = Mono_type.Subst.empty
                     ; level = 0
                     } )
-              ; ( { name = "p"; stamp = 3 }
+              ; ( Typed.Ident.create ~name:"p" ~stamp:3
                 , Poly_value
                     { body = dummy_expr
                     ; scheme = Type.int

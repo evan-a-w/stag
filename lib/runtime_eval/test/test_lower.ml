@@ -2893,9 +2893,7 @@ let calls_good (x : int) : int = good x
       List.find scc.members ~f:(fun top ->
         Typed.Ident.equal top.ident calls_good_ident))
   in
-  let bogus_ident : Typed.Ident.t =
-    { name = "unbound_bogus"; stamp = 999_999 }
-  in
+  let bogus_ident = Typed.Ident.create ~name:"unbound_bogus" ~stamp:999_999 in
   let dummy_loc = Loc.none in
   let mk desc ty : Typed.Expr.t =
     { desc; ty; loc = dummy_loc; made = Typed.Expr.Made.none }

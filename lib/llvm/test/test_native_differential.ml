@@ -1379,7 +1379,7 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
           ~f:(fun acc ident ->
             let stamp = !next_stamp in
             incr next_stamp;
-            let fresh = { Typed.Ident.name = ident.name; stamp } in
+            let fresh = { ident with stamp } in
             Map.set acc ~key:ident ~data:fresh)
       in
       let rooted_vals =

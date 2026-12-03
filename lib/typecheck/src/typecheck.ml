@@ -616,8 +616,11 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
   let scope =
     { (Scope.enter_closure t scope closure) with
       params =
-        List.map2_exn fn_params fn.arg_modes ~f:(fun (_, ty) mode ->
-          { Scope.Param.ty; mode })
+        List.map2_exn
+          fn_params
+          fn.arg_modes
+          ~f:(fun (param : Function_type.Param.t) mode ->
+            { Scope.Param.ty = param.ty; mode })
         @ scope.params
     }
   in
@@ -629,14 +632,15 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
       ~ty:fn.res_ty
       (fun at ->
          let params =
-           List.map2_exn
-             fn_params
-             fn.arg_modes
-             ~f:(fun ((ident : Typed.Ident.t), ty) arg_mode ->
-               let mode =
-                 Mode_rules.Function.param modes ~arg_mode ~name:ident.name ~loc
-               in
-               ident.name, Scope.entry scope ~ident ~scheme:ty ~mode)
+           List.filter_map
+             (List.zip_exn fn_params fn.arg_modes)
+             ~f:(fun ((param : Function_type.Param.t), arg_mode) ->
+               Option.map param.binding_name ~f:(fun name ->
+                 let mode =
+                   Mode_rules.Function.param modes ~arg_mode ~name ~loc
+                 in
+                 ( name
+                 , Scope.entry scope ~ident:param.ident ~scheme:param.ty ~mode )))
          in
          Env.with_bindings scope.locals params ~f:(fun () ->
            check_expr t scope ~at ~expr:fn.body ~ty:fn.res_ty))
@@ -1441,15 +1445,19 @@ and let_type
            { inner with owner = Option.first_some !frame inner.owner }
          in
          let defining mode ~f =
-           if nonrec_
-           then f ()
-           else
-             Env.with_bindings
-               scope.locals
-               [ ( name
-                 , Scope.entry scope ~defining:true ~ident ~scheme:fn.ty ~mode )
-               ]
-               ~f
+           match Source.Binder.binding_name binder with
+           | None -> f ()
+           | Some name ->
+             if nonrec_
+             then f ()
+             else
+               Env.with_bindings
+                 scope.locals
+                 [ ( name
+                   , Scope.entry scope ~defining:true ~ident ~scheme:fn.ty ~mode
+                   )
+                 ]
+                 ~f
          in
          (* A closure may refer to itself, but a value referring to itself is
             not known yet, as a [let rec]'s isn't. *)
@@ -1511,25 +1519,26 @@ and let_type
   let in_ =
     Env.with_bindings
       scope.locals
-      [ ( name
-        , Scope.entry
-            scope
-            ~ident
-            ~scheme:ty
-            ?shape:
-              (if (not is_function) && Option.is_none mode_annot
-               then Some shape
-               else None)
-            ~mode:
-              (if is_function
-               then Mode_rules.Binding.closure mode
-               else
-                 Mode_rules.Binding.value
-                   modes
-                   mode
-                   mode_annot
-                   ~var:(Scope.mode_var scope)) )
-      ]
+      (Option.to_list
+         (Option.map (Source.Binder.binding_name binder) ~f:(fun name ->
+            ( name
+            , Scope.entry
+                scope
+                ~ident
+                ~scheme:ty
+                ?shape:
+                  (if (not is_function) && Option.is_none mode_annot
+                   then Some shape
+                   else None)
+                ~mode:
+                  (if is_function
+                   then Mode_rules.Binding.closure mode
+                   else
+                     Mode_rules.Binding.value
+                       modes
+                       mode
+                       mode_annot
+                       ~var:(Scope.mode_var scope)) ))))
       ~f:(fun () ->
         expr_type
           t
@@ -1615,7 +1624,9 @@ and let_mut_type
   let in_ =
     Env.with_bindings
       scope.locals
-      [ name, Scope.entry scope ~ident ~scheme:ty ~mode ~held ]
+      (Option.to_list
+         (Option.map (Source.Binder.binding_name binder) ~f:(fun name ->
+            name, Scope.entry scope ~ident ~scheme:ty ~mode ~held)))
       ~f:(fun () ->
         expr_type
           t

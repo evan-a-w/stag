@@ -1335,13 +1335,16 @@ let%expect_test "names" =
           expr (Match (unit, [ at (Syntax.Pattern.Var name), unit ]))) )
     ; ( "let"
       , of_expr (fun name ->
-          expr (Let (at name, [], Syntax.Annot.none, unit, unit))) )
+          expr
+            (Let
+               (Syntax.Binder.Name (at name), [], Syntax.Annot.none, unit, unit)))
+      )
     ; ( "param"
       , of_expr (fun name ->
           expr
             (Let
-               ( at "f"
-               , [ at name, Syntax.Annot.none ]
+               ( Syntax.Binder.Name (at "f")
+               , [ Syntax.Binder.Name (at name), Syntax.Annot.none ]
                , Syntax.Annot.none
                , unit
                , unit ))) )

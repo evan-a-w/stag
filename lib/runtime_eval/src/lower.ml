@@ -213,7 +213,7 @@ let set_global t id g =
 let register_synthetic_persistent t ~name entry =
   let stamp = t.next_synthetic_stamp in
   t.next_synthetic_stamp <- stamp - 1;
-  let ident : Typed.Ident.t = { name; stamp } in
+  let ident = Typed.Ident.create ~name ~stamp in
   Hashtbl.set t.persistent ~key:ident ~data:entry;
   Option.iter t.active_tx ~f:(fun tx ->
     tx.added_persistent <- ident :: tx.added_persistent);

@@ -299,8 +299,14 @@ Wildcard binders never produce context-row labels (even with open contexts):
 
   $ cat > wild_open.stag <<'X'
   > let f c = .< fun _ -> .~c >.
+  > let g c = .< let _ = 1 in .~c >.
+  > let h c = .< let mut _ = 1 in .~c >.
+  > let k c = .< match 1 with | _ -> .~c >.
   > X
   $ stag check wild_open.stag
   module Wild_open : sig
     val f : <'a>{..'b} -> <'c -> 'a>{..'d} where ..'b <= {..'d}
+    val g : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
+    val h : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
+    val k : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
   end

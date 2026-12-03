@@ -3,16 +3,30 @@ open! Import
 module Binder = struct
   type t =
     | Name of Syntax.Name.t
+    | Wildcard of Loc.t
     | Ident of Typed.Ident.t
+
+  let of_syntax : Syntax.Binder.t -> t = function
+    | Name name -> Name name
+    | Wildcard loc -> Wildcard loc
+  ;;
 
   let name = function
     | Name name -> name.txt
+    | Wildcard _ -> "_"
     | Ident ident -> ident.name
+  ;;
+
+  let binding_name = function
+    | Name name -> Some name.txt
+    | Wildcard _ -> None
+    | Ident ident -> Option.some_if (not ident.wildcard) ident.name
   ;;
 
   let loc t ~enclosing =
     match t with
     | Name name -> name.loc
+    | Wildcard loc -> loc
     | Ident _ -> enclosing
   ;;
 end
@@ -238,7 +252,9 @@ module Expr = struct
       | Error
   end
 
-  let binding (name, (annot : Syntax.Annot.t)) = Binder.Name name, annot
+  let binding (binder, (annot : Syntax.Annot.t)) =
+    Binder.of_syntax binder, annot
+  ;;
 
   (* What a case matches of an exception the scrutinee raises, if it is
      [exception p] or alternatives each of which is. *)
@@ -260,9 +276,9 @@ module Expr = struct
     | Lit lit -> Lit lit
     | Var (path, annot) -> Var (Path (path, annot))
     | App (f, x) -> App (sub f, sub x)
-    | Let (name, args, annot, equal, in_) ->
+    | Let (binder, args, annot, equal, in_) ->
       Let
-        { binder = Name name
+        { binder = Binder.of_syntax binder
         ; nonrec_ = false
         ; args = List.map args ~f:binding
         ; annot = annot.ty
@@ -270,9 +286,9 @@ module Expr = struct
         ; body = sub equal
         ; in_ = sub in_
         }
-    | Let_nonrec (name, args, annot, equal, in_) ->
+    | Let_nonrec (binder, args, annot, equal, in_) ->
       Let
-        { binder = Name name
+        { binder = Binder.of_syntax binder
         ; nonrec_ = true
         ; args = List.map args ~f:binding
         ; annot = annot.ty
@@ -281,9 +297,9 @@ module Expr = struct
         ; in_ = sub in_
         }
     | Seq (first, second) -> Seq (sub first, sub second)
-    | Let_mut (name, annot, equal, in_) ->
+    | Let_mut (binder, annot, equal, in_) ->
       Let_mut
-        { binder = Name name
+        { binder = Binder.of_syntax binder
         ; annot = annot.ty
         ; mode = annot.mode
         ; body = sub equal

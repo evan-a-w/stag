@@ -14,9 +14,14 @@ open! Import
 module Binder : sig
   type t =
     | Name of Syntax.Name.t
+    | Wildcard of Loc.t
     | Ident of Typed.Ident.t
 
+  val of_syntax : Syntax.Binder.t -> t
   val name : t -> string
+
+  (** [None] for a wildcard binder, which does not enter scope. *)
+  val binding_name : t -> string option
 
   (** [enclosing], the location of the node it is in, for generated code's. *)
   val loc : t -> enclosing:Loc.t -> Loc.t

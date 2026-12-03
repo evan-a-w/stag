@@ -268,7 +268,8 @@ module Make (B : Builder) = struct
       | Field p -> B.con "Stag.Offset_step.Field" [ decl_path Field p ]
       | Poly_field label -> B.con "Stag.Offset_step.Poly_field" [ name label ]
 
-    and binding b = pair name annot b
+    and binder (b : Binder.t) = B.string (Binder.to_string b)
+    and binding b = pair binder annot b
 
     and annot ({ ty; mode } : Annot.t) =
       B.record [ "ty", option type_expr ty; "mode", option mode_expr mode ]
@@ -283,14 +284,14 @@ module Make (B : Builder) = struct
       | Let (var, bindings, a, equal, body) ->
         con
           "Let"
-          [ name var; list binding bindings; annot a; expr equal; expr body ]
+          [ binder var; list binding bindings; annot a; expr equal; expr body ]
       | Let_nonrec (var, bindings, a, equal, body) ->
         con
           "Let_nonrec"
-          [ name var; list binding bindings; annot a; expr equal; expr body ]
+          [ binder var; list binding bindings; annot a; expr equal; expr body ]
       | Seq (first, second) -> con "Seq" [ expr first; expr second ]
       | Let_mut (var, a, equal, body) ->
-        con "Let_mut" [ name var; annot a; expr equal; expr body ]
+        con "Let_mut" [ binder var; annot a; expr equal; expr body ]
       | Assign (p, value) ->
         con "Assign" [ decl_path_txt Value p.txt; expr value ]
       | Store (target, value) -> con "Store" [ expr target; expr value ]

@@ -51,7 +51,7 @@ type t =
 (* The syntax at a typed node's location that names what it doesn't keep. *)
 module Syntax_at = struct
   type t =
-    { lets : (Syntax.Name.t * Syntax.Binding.t list) Span.Table.t
+    { lets : (Syntax.Binder.t * Syntax.Binding.t list) Span.Table.t
     ; funs : Syntax.Binding.t list Span.Table.t
     ; constructors : Syntax.Decl_path.t Located.t Span.Table.t
     ; fields : Syntax.Decl_path.t Located.t list Span.Table.t
@@ -242,13 +242,20 @@ let add_binder t (name : Syntax.Name.t) ~label ~ty ~ident =
     }
 ;;
 
-let local_binders t (program : Typed.Program.t) names idents =
-  match List.zip names idents with
+let local_binders t (program : Typed.Program.t) binders idents =
+  match List.zip binders idents with
   | Unequal_lengths -> ()
   | Ok pairs ->
-    List.iter pairs ~f:(fun ((name : Syntax.Name.t), (ident : Typed.Ident.t)) ->
-      Option.iter (Map.find program.ident_info ident) ~f:(fun info ->
-        add_binder t name ~label:ident.name ~ty:info.ty ~ident:(Some ident)))
+    List.iter
+      pairs
+      ~f:(fun ((binder : Syntax.Binder.t), (ident : Typed.Ident.t)) ->
+        let name =
+          Located.create
+            ~loc:(Syntax.Binder.loc binder)
+            (Syntax.Binder.to_string binder)
+        in
+        Option.iter (Map.find program.ident_info ident) ~f:(fun info ->
+          add_binder t name ~label:ident.name ~ty:info.ty ~ident:(Some ident)))
 ;;
 
 let last_name (path : Syntax.Decl_path.t) =
@@ -325,7 +332,8 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
   | Poly_record { fields; rest } ->
     typed ();
     (match rest, at syntax.rests with
-     | Bind ident, Some name -> local_binders t program [ name ] [ ident ]
+     | Bind ident, Some name ->
+       local_binders t program [ Syntax.Binder.Name name ] [ ident ]
      | (Bind _ | Closed | Open), _ -> ());
     List.iter fields ~f:(fun (_, p) -> recurse p)
 ;;

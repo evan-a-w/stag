@@ -91,6 +91,34 @@ module Name = struct
   type t = string Located.t [@@deriving sexp_of, compare, equal]
 end
 
+(** A binder in a [let], [let mut], or parameter list: a name or wildcard [_]. *)
+module Binder = struct
+  type t =
+    | Name of Name.t
+    | Wildcard of (Loc.t[@compare.ignore] [@equal.ignore])
+  [@@deriving compare, equal]
+
+  let sexp_of_t = function
+    | Name name -> Name.sexp_of_t name
+    | Wildcard _ -> Sexp.Atom "_"
+  ;;
+
+  let loc = function
+    | Name name -> name.loc
+    | Wildcard loc -> loc
+  ;;
+
+  let name = function
+    | Name name -> Some name
+    | Wildcard _ -> None
+  ;;
+
+  let to_string = function
+    | Name name -> name.txt
+    | Wildcard _ -> "_"
+  ;;
+end
+
 module Warning = Warning
 
 (** A step of an offset literal [(.a.`b)]. *)
@@ -277,7 +305,7 @@ module Defs = struct
     ; mode : Mode_expr.t option [@sexp.option]
     }
 
-  and binding = Name.t * annot
+  and binding = Binder.t * annot
 
   and pattern_rest =
     | Closed (** There are none. *)
@@ -316,11 +344,11 @@ module Defs = struct
     | Lit of Lit.t
     | Var of Decl_path.t * annot
     | App of expr * expr
-    | Let of Name.t * binding list * annot * expr * expr
-    | Let_nonrec of Name.t * binding list * annot * expr * expr
+    | Let of Binder.t * binding list * annot * expr * expr
+    | Let_nonrec of Binder.t * binding list * annot * expr * expr
     (** [let nonrec x = e in body]: [x] is not bound in [e]. *)
     | Seq of expr * expr (** [e1; e2] *)
-    | Let_mut of Name.t * annot * expr * expr
+    | Let_mut of Binder.t * annot * expr * expr
     (** [let mut x = e in body]: not recursive. *)
     | Assign of Decl_path.t Located.t * expr (** [x <- e] *)
     | Store of expr * expr
@@ -606,10 +634,10 @@ module Expr = struct
     | Lit of Lit.t
     | Var of Decl_path.t * Annot.t
     | App of t * t
-    | Let of Name.t * Binding.t list * Annot.t * t * t
-    | Let_nonrec of Name.t * Binding.t list * Annot.t * t * t
+    | Let of Binder.t * Binding.t list * Annot.t * t * t
+    | Let_nonrec of Binder.t * Binding.t list * Annot.t * t * t
     | Seq of t * t
-    | Let_mut of Name.t * Annot.t * t * t
+    | Let_mut of Binder.t * Annot.t * t * t
     | Assign of Decl_path.t Located.t * t
     | Store of t * t
     | Fun of Binding.t list * t

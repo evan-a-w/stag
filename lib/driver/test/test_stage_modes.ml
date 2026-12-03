@@ -279,7 +279,7 @@ let%expect_test "splices leave the locks of their quote" =
   let y : Env.Entry.t =
     { (Env.Entry.toplevel
          ~defining:false
-         ~ident:{ Typed.Ident.name = "y"; stamp = 0 }
+         ~ident:(Typed.Ident.create ~name:"y" ~stamp:0)
          ~scheme:Type.error
          ~mode:(Binding.of_mode (mode ()))
          ~held:None)
