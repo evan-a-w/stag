@@ -780,6 +780,27 @@ every later stage uses.
   arguments are its signature's. A sealed alias `module N : S = M` has its own names for `S`'s
   items, which stand for `M`'s definitions: abstract types of `S` are new
   types outside, and values keep `M`'s bindings.
+- **Refs and views.** A ref (what `Stag.Code.erase` and reflection give for a
+  declaration, and what typed code holds) is the declaration's canonical name
+  plus the views it is seen through: the canonical names of the sealed views
+  (sealed aliases, or aliases a signature describes) its path crossed,
+  outermost first; transparent aliases are dropped, so they never leak into
+  a ref. Checking a ref in syntax walks from the outermost view whose target
+  encloses the declaration down to it, structurally (by the module tree, not
+  by looking names up in a scope), exactly as the written path through those
+  views would, with the seals between the splice and the declaration gating
+  it; views whose target doesn't enclose it are ignored. Naming a toplevel of
+  code type through views adds them to every ref in the code value (at
+  compile time, in the interpreters; compiled code never splices, so native
+  code values don't carry them, and a ref's views can't be observed at run
+  time). A ref without views that a seal hides is seen through the unique view
+  exposing it, or is an ambiguity error if several do.
+- **Typed code is a closure.** Code spliced as code or run sees its refs as
+  where its quote was checked: the checker resolves the refs of generated
+  code (and of code `run` erases to compile it) from a viewpoint seeing every
+  declaration as itself, past every seal. Only syntax (erased, reflected or
+  built by the caller) and a splice's substitutions are checked through the
+  caller's seals.
 - **Interface files** (`foo.stagi`, see [syntax.md](syntax.md#interface-files))
   are signatures sealing their file's module, or a library's module, with
   the same semantics as `module Foo : sig ... end`. They are parsed, not

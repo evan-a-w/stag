@@ -840,6 +840,14 @@ write-barrier step.
   Later: foreign arenas tied to a region, freed when it ends and checked by
   locality.
 
+### Refs through views at run time in compiled code
+
+Native code values don't carry views (see semantics.md, Modules): a ref's
+views matter only when its syntax is spliced, which compiled code never does.
+If compiled code ever splices (or exposes views through an intrinsic), code
+values will need a views component, and `stag_rt_code_erase` will need to
+make ref blocks with them at run time.
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).
