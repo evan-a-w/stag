@@ -256,7 +256,10 @@ let%expect_test "Ptr.at is the field's address" =
   [%expect {| 9 8 |}]
 
 let erased_read (p : ptr[segment]) = .~(Stag.Code.erase .< p.*.@seg_to_y >.)
-let erased_store (p : ptr[segment]) = .~(Stag.Code.erase .< p.*.@(.from.x) <- 6 >.)
+
+let erased_store (p : ptr[segment]) =
+  .~(Stag.Code.erase .< p.*.@(.from.x) <- 6 >.)
+
 let erased_addr (p : ptr[point]) = .~(Stag.Code.erase .< &p.*.@to_y >.)
 
 let%expect_test "erased code at an offset reads, stores and addresses" =
