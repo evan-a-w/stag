@@ -269,9 +269,6 @@ val array_name : string
 val raw_ptr_name : string
 val raw_ptr : ty
 
-(** [ptr], [box] or [array]: a pointer, through which types may be recursive. *)
-val is_pointer_name : string -> bool
-
 (** [box[contents]]: an immutable block holding [contents], read as a part of
     the box (at most the box's mode). *)
 val box : ty -> ty

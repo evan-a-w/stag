@@ -335,20 +335,34 @@ and builtin ~name ~args : (Shape.t, Error.t) Result.t option =
   let with_arity expected shape =
     Some (Result.map (arity ~name ~args expected) ~f:(fun () -> shape))
   in
-  match name with
-  | "int" -> with_arity 0 (scalar Scalar.I64)
-  | "char" -> with_arity 0 (scalar Scalar.I8)
-  | "bool" ->
-    with_arity 0 (Shape.Scalar { scalar = Scalar.I8; valid = Some (0, 1) })
-  | "unit" -> with_arity 0 (Struct { repr = Repr.Default; fields = [] })
-  | "string" | "exn" -> with_arity 0 Ptr
-  | _ when String.equal name Type.raw_ptr_name ->
-    with_arity 0 (scalar Scalar.I64)
-  | _ when String.equal name Type.offset_name ->
-    with_arity 3 (scalar Scalar.I64)
-  | _ when String.equal name stag_type_name -> with_arity 1 Ptr
-  | _ when Set.mem nullary_meta_names name -> with_arity 0 Ptr
-  | _ -> None
+  let ptr_with_arity () =
+    let args =
+      List.filter args ~f:(function
+        | AMode _ -> false
+        | ATy _ | ARow _ -> true)
+    in
+    Some (Result.map (arity ~name ~args 1) ~f:(fun () -> Shape.Ptr))
+  in
+  match Builtin_type.find name with
+  | Some builtin ->
+    (match builtin.kind with
+     | Int -> with_arity 0 (scalar Scalar.I64)
+     | Char -> with_arity 0 (scalar Scalar.I8)
+     | Bool ->
+       with_arity 0 (Shape.Scalar { scalar = Scalar.I8; valid = Some (0, 1) })
+     | Unit -> with_arity 0 (Struct { repr = Repr.Default; fields = [] })
+     | String | Exn -> with_arity 0 Ptr
+     | Raw_ptr -> with_arity 0 (scalar Scalar.I64)
+     | Offset -> with_arity 3 (scalar Scalar.I64)
+     | Box | Array -> ptr_with_arity ()
+     | Ptr -> None
+     | Error -> Some (Error Error.Error_type))
+  | None ->
+    if String.equal name stag_type_name
+    then with_arity 1 Ptr
+    else if Set.mem nullary_meta_names name
+    then with_arity 0 Ptr
+    else None
 
 and subst_args context args =
   map_result args ~f:(function
@@ -496,8 +510,6 @@ and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
      | None -> Error (Error.Unresolved_ty id))
   | TCon (name, args) ->
     if String.equal name t.ptr_name
-       || String.equal name Type.box_name
-       || String.equal name Type.array_name
     then (
       let args =
         List.filter args ~f:(function
@@ -508,10 +520,7 @@ and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
     else (
       match builtin ~name ~args with
       | Some shape -> shape
-      | None ->
-        if String.equal name Type.error_name
-        then Error Error.Error_type
-        else declared t context ~name ~args)
+      | None -> declared t context ~name ~args)
   | TArrow _ | TCode _ -> Ok Ptr
   | TTuple tys -> struct_ t context tys
   | TRecord { id; row } ->

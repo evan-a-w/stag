@@ -311,12 +311,6 @@ let array_name = "array"
 let raw_ptr_name = Prelude_path.canonical "Unsafe.Raw_ptr.t"
 let raw_ptr = TCon (raw_ptr_name, [])
 
-let is_pointer_name name =
-  String.equal name ptr_name
-  || String.equal name box_name
-  || String.equal name array_name
-;;
-
 let box contents = TCon (box_name, [ ATy contents ])
 
 let of_box ty =

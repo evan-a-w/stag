@@ -33,12 +33,43 @@ module Cells : sig
   [@@deriving sexp_of]
 end
 
+module Kind : sig
+  type t =
+    | Int
+    | Bool
+    | Char
+    | Unit
+    | String
+    | Exn
+    | Error
+    | Ptr
+    | Array
+    | Box
+    | Offset
+    | Raw_ptr
+  [@@deriving sexp_of, equal, compare]
+end
+
+module Mode_sugar : sig
+  type t =
+    { arity : int
+    ; default : Mode_arg.Const.t
+    }
+  [@@deriving sexp_of]
+end
+
 type t =
   { name : string
+  ; kind : Kind.t
   ; declared : Param.t list option
   (** The checker declares it, with these parameters; [None]: the prelude does. *)
   ; layout : Layout.t
   ; cells : Cells.t
+  ; variances : Variance.t list
+  ; mode_sugar : Mode_sugar.t option
+  (** Types with [t[.., a @@ m]] sugar and an omitted-mode default. *)
+  ; by_value_indirection : bool
+  (** Stores its type argument behind a pointer rather than inline by value. *)
   }
 [@@deriving sexp_of]
 
@@ -48,3 +79,4 @@ val all : t list
 val declared : t list
 
 val find : string -> t option
+val by_value_indirection : string -> bool

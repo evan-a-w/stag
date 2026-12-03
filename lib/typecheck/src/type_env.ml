@@ -511,7 +511,26 @@ module Ptr_sugar = struct
     | Default
     | Args
 
+  let mode_arg_atoms ({ stage; provenance } : Mode_arg.Const.t)
+    : Mode_expr.Atom.t list
+    =
+    let stage : Mode_expr.Atom.t =
+      match stage with
+      | Const -> Const
+      | Portable -> Portable
+      | Nonportable -> Nonportable
+    in
+    let provenance : Mode_expr.Atom.t =
+      match provenance with
+      | Static -> Static
+      | Gc -> Gc
+      | External -> External
+    in
+    [ stage; provenance ]
+  ;;
+
   let desugar (args : Type_expr.arg list) ~arity ~default ~loc =
+    let default = mode_arg_atoms default in
     if List.length args <> arity - 1
     then args, Args
     else (
@@ -1328,12 +1347,11 @@ and elaborate_con
     if decl.failed then Error Typecheck_error.already_reported else Ok ()
   in
   let args, sugar =
-    match decl.name with
-    | name when String.equal name Type.ptr_name ->
-      Ptr_sugar.desugar args ~arity:2 ~default:[ Nonportable; Gc ] ~loc
-    | name when String.equal name Type.offset_name ->
-      Ptr_sugar.desugar args ~arity:3 ~default:[ Nonportable; External ] ~loc
-    | _ -> args, Ptr_sugar.Args
+    match
+      Option.bind (Builtin_type.find decl.name) ~f:(fun b -> b.mode_sugar)
+    with
+    | Some { arity; default } -> Ptr_sugar.desugar args ~arity ~default ~loc
+    | None -> args, Ptr_sugar.Args
   in
   let expected = List.length decl.decl.params in
   let got = List.length args in
@@ -1797,12 +1815,9 @@ let variances t =
   let assumed = String.Table.create () in
   let complete = ref true in
   let rec lookup name =
-    match name with
-    | name when String.equal name Type.ptr_name ->
-      Some [ Variance.Invariant; Invariant ]
-    | name when String.equal name Type.box_name -> Some [ Variance.Covariant ]
-    | name when String.equal name Type.array_name -> Some [ Variance.Invariant ]
-    | _ -> Option.bind (find t t.types name) ~f:of_decl
+    match Builtin_type.find name with
+    | Some builtin -> Some builtin.variances
+    | None -> Option.bind (find t t.types name) ~f:of_decl
   and of_decl (decl : Decl.t) =
     match decl.variances with
     | Some variances -> Some variances
@@ -2292,7 +2307,7 @@ let decl_reaches_splice t root =
          let target = find t t.types name in
          let is_opaque_ptr =
            match target with
-           | Some d -> Type.is_pointer_name d.name
+           | Some d -> Builtin_type.by_value_indirection d.name
            | None -> false
          in
          let arg_by_value = by_value && not is_opaque_ptr in

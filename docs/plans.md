@@ -848,3 +848,24 @@ write-barrier step.
 - Syntax: `=>>` and the `a => b` shorthand.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
+
+## Remaining builtin-type name checks
+
+`Stag_types.Builtin_type` now holds the metadata table (`Kind.t`, `declared`,
+`layout`, `cells`, `variances`, `mode_sugar`, `by_value_indirection`), used by
+`type_env.ml`, `value_layout.ml`, `c_signature.ml`, and
+`stag_runtime_types.ml`. The remaining scattered `String.equal name Type.*_name`
+checks below should be migrated to exhaustive matches on `Builtin_type.Kind.t`:
+
+- `lib/types/src/type.ml`: `Printer` sugar for `ptr` and `offset` (requires
+  moving or splitting printer sugar after `Builtin_type`, since `Type` is
+  compiled before `Builtin_type`).
+- `lib/core_ir/src/persistent_lift.ml`: lines 207–209, 396–401, 428, 718–726,
+  1106, 1491, 1670, 1829 (`raw_ptr`, `box`, `array`, `ptr`).
+- `lib/core_ir/src/static_lift.ml`: lines 364, 1210, 1227 (`box`).
+- `lib/runtime_eval/src/lower.ml`: lines 317, 371, 408 (`error`).
+- `lib/runtime_eval/src/value.ml`: lines 176–178, 231, 245, 302, 415–416,
+  532–533, 576, 582 (`offset`, `raw_ptr`, `box`, `array`).
+- `lib/runtime_eval/src/value_reencode.ml`: lines 170–171, 190 (`box`, `array`).
+- `lib/runtime_eval/src/syntax_decode.ml` (line 180) and
+  `lib/runtime_eval/src/syntax_lift.ml` (line 177) (`box`).
