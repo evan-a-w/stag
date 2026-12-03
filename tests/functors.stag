@@ -275,6 +275,7 @@ end
 module Weak_cell (O : VAL) = struct
   let mut r = None
   let set _ = r <- Some O.x
+
   let get d =
     match r with
     | None -> d
@@ -282,6 +283,7 @@ module Weak_cell (O : VAL) = struct
 
   let mut fr = None
   let set_f _ = fr <- Some O.f
+
   let call x =
     match fr with
     | None -> x
@@ -290,6 +292,7 @@ end
 
 module Poly_val = struct
   type t = int
+
   let x = 41
   let f x = x
 end
