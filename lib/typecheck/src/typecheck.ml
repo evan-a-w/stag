@@ -2140,6 +2140,11 @@ and splice_type
   let node = expr_node ~loc in
   let fail = expr_fail scope ~loc in
   let source_subs = subs in
+  let code_syntax =
+    match (code : Source.Expr.t) with
+    | Syntax code -> Some code
+    | Generated code -> Result.ok (Erase.expr code)
+  in
   (match scope.quote, expr with
    | None, Generated _ ->
      raise_s [%message "Generated code has a splice outside any quote"]
@@ -2245,7 +2250,9 @@ and splice_type
         if failed code
         then node (Error [ code ]) Type.error
         else (
-          match splice_syntax t scope ~at ~code ~loc ?expected ~hint with
+          match
+            splice_syntax t scope ~at ~code ~code_syntax ~loc ?expected ~hint
+          with
           | Error error -> fail error ~children:[ code ]
           | Ok expansion ->
             node (Toplevel_splice { code; expansion }) expansion.ty))
@@ -2298,6 +2305,7 @@ and splice_type
                  ~name_locs
                  ~ty:inner
                  ~loc
+                 ~code_syntax
              with
              | Error error -> fail error ~children:[ code ]
              | Ok expansion -> node (Toplevel_splice { code; expansion }) inner)))
@@ -2677,7 +2685,16 @@ and annotate
 (* Runs the toplevel splice [code] of a [Stag.Expr.t], then infers the
    expression it gives here, checking it against [expected] so that a mismatch
    is reported as the expression's. *)
-and splice_syntax ?expected ~hint t (scope : Scope.t) ~at ~code ~loc =
+and splice_syntax
+  ?expected
+  ~hint
+  t
+  (scope : Scope.t)
+  ~at
+  ~code
+  ~code_syntax
+  ~loc
+  =
   let program = scope.program in
   Type_env.ensure_expr_types program.type_env code;
   let%bind.Result value =
@@ -2703,6 +2720,7 @@ and splice_syntax ?expected ~hint t (scope : Scope.t) ~at ~code ~loc =
     program
     ~viewpoint:scope.module_
     ~loc
+    ~code:code_syntax
     (Expr generated);
   Hashtbl.set
     program.syntax_splices
@@ -2739,6 +2757,7 @@ and expand
   ~name_locs
   ~ty
   ~loc
+  ~code_syntax
   =
   let program = scope.program in
   let bindings, entry =
@@ -2799,6 +2818,14 @@ and expand
       ~error:(fun error ->
         Typecheck_error.create ~loc (Splice_evaluation_failed { code; error }))
   in
+  (* Code embedding what no syntax names (a local function) is not compared. *)
+  Result.iter (Erase.expr generated) ~f:(fun erased ->
+    Program_env.record_splice
+      program
+      ~viewpoint:scope.module_
+      ~loc
+      ~code:code_syntax
+      (Expr erased));
   let%map.Result () =
     match subs with
     | Implicit _ -> Ok ()
@@ -3488,7 +3515,12 @@ let evaluate_type_splice t program module_ expr ~loc =
   |> Result.map_error ~f:(fun error ->
     Typecheck_error.create ~loc (Malformed_type_splice error))
   |> Result.map ~f:(fun ty ->
-    Program_env.record_splice program ~viewpoint:module_ ~loc (Type_expr ty);
+    Program_env.record_splice
+      program
+      ~viewpoint:module_
+      ~loc
+      ~code:(Some expr)
+      (Type_expr ty);
     ty)
 ;;
 
@@ -3585,6 +3617,7 @@ let generate t (program : Program_env.t) splice
     program
     ~viewpoint:(Module_scope.Splice.module_ splice)
     ~loc:(Module_scope.Splice.loc splice)
+    ~code:(Some (Module_scope.Splice.expr splice))
     (Toplevels generated);
   generated
 ;;
@@ -3618,6 +3651,10 @@ let check_signature
           (Typecheck_error.create
              ~loc
              (Invalid_mode "a signature item's modality can't be a variable"))
+      | Type { kind = Splice _; _ } ->
+        Program_env.report
+          program
+          (Typecheck_error.create ~loc:item.loc Splice_in_signature)
       | Module (_, mty) | Module_type (_, mty) -> check_mty mty
       | _ -> ())
   in
@@ -4755,6 +4792,7 @@ let rec match_items
          let matches =
            match decl.kind with
            | Abstract -> same_kinds
+           | Splice _ -> true (* [Splice_in_signature]. *)
            | _ -> matches_type_decl ~impl_module decl defined
          in
          if not matches
@@ -6004,6 +6042,25 @@ let check_module t (program_env : Program_env.t) module_
                          (Typecheck_error.message
                             (Module_scope.within module_ error)
                           : string)]))))
+    | []
+      when (not program_env.syntax_errors)
+           && not
+                (List.is_empty
+                   (Splice_agreement.unmatched program_env.splice_agreement)) ->
+      (* A splice of an instance is one of its functor's body, checked too. *)
+      List.map
+        (Splice_agreement.unmatched program_env.splice_agreement)
+        ~f:(fun (loc, instance) ->
+          Module_scope.within
+            module_
+            (Typecheck_error.create
+               ~loc
+               (Internal_error
+                  (Error.create_s
+                     [%message
+                       "a splice of a functor instance was not expanded in its \
+                        functor's body"
+                         (instance : string)]))))
     | [] when (not program_env.syntax_errors) && Typed.Program.has_error program
       ->
       (* Something failed to check, so the program must not run, though its

@@ -1,8 +1,9 @@
 open! Import
 
 (** Checks that each of a functor body's splices expands, in every instance of
-    the functor, as it does in the body: the instance's names named as the
-    body's ([Module_scope.body_relative]). *)
+    the functor, as it does in the body: the same but for names, each of the
+    instance's naming what the body's does there ([Module_scope.body_relative],
+    an argument also as its parameter). *)
 
 module Expansion : sig
   type t =
@@ -15,13 +16,20 @@ type t
 
 val create : unit -> t
 
-(** Records that the splice at [loc], written in [viewpoint]'s module, expanded
-    to [expansion] there: an error if it is in a functor's body or instance, and
-    it expanded differently in the body than in an instance (reported at the
-    instance's expansion, even if the body's comes later). *)
+(** Records that the splice of [code] at [loc], written in [viewpoint]'s module,
+    expanded to [expansion] there (splices a splice generates have its [loc],
+    but not its [code]; [None] if no syntax expresses [code]): an error if it is
+    in a functor's body or instance, and it expanded differently in the body
+    than in an instance (reported at the instance's expansion, even if the
+    body's comes later). *)
 val record
   :  t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
+  -> code:Syntax.Expr.t option
   -> Expansion.t
   -> Typecheck_error.t option
+
+(** The splices expanded in an instance, with the instance, whose body's
+    expansion was never recorded. *)
+val unmatched : t -> (Loc.t * string) list

@@ -486,8 +486,8 @@ let report_unmuted ?once t error =
   with_muted t false ~f:(fun () -> report ?once t error)
 ;;
 
-let record_splice t ~viewpoint ~loc expansion =
+let record_splice t ~viewpoint ~loc ~code expansion =
   Option.iter
-    (Splice_agreement.record t.splice_agreement ~viewpoint ~loc expansion)
+    (Splice_agreement.record t.splice_agreement ~viewpoint ~loc ~code expansion)
     ~f:(report_unmuted t)
 ;;

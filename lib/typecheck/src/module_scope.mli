@@ -584,9 +584,15 @@ val rename_in_instance
     of would name it, its instances' members by their functors', and their
     arguments by their parameters, innermost first: [F(A).G(A).x] as [F.G.x]
     within [F(A).G(A)], and as [F.G(F.O).x] within [F(A)] only, [O] being [F]'s
-    parameter. Code within no instance names it [name]. An argument also written
-    in the body as itself is named by the parameter. *)
+    parameter. Code within no instance names it [name]. An argument is named by
+    its parameter only within an application, by the innermost parameter it is
+    the argument of. *)
 val body_relative : t -> string -> string
+
+(** Every name the body may have written for what [name] names at [t]: as
+    [body_relative], but each argument both as itself and as each parameter it
+    is the argument of (an instance can't tell which the body wrote). *)
+val body_names : t -> string -> String.Set.t
 
 (** The canonical names of the innermost functor instance [t] is in, and of its
     functor. *)

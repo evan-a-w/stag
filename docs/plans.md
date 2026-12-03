@@ -507,14 +507,19 @@ together, shipping as two PRs (functors first):
        (`Module_scope.in_body`, `Type_env.reflect`), so declarations
        reflect the same too.
      - Backstop (`Splice_agreement`): each splice's expansion in an
-       instance (declarations, type definitions, type and expression
-       splices), its resolved names made body-relative, is compared with
-       the body's; a difference is `Splice_differs_in_instance` at the
-       splice, reported even from the instance. Known source: within
-       `F (A)`, `G (A)` and `G (O)` (and so `G(O).X.t` and `A.t`) are the
-       same module, named by the argument, so a splice telling the body's
-       `G (A)` from `G (O)`, or reflecting a type reached through an
-       instance the body made from `O`'s parameter, differs.
+       instance (declarations, type definitions, type, expression and
+       typed-code splices, and splices those generate), its resolved names
+       made body-relative (arguments as parameters), is compared with the
+       body's, matched by module, location and the splice's code; a
+       difference is `Splice_differs_in_instance` at the splice, reported
+       even from the instance, and an instance expansion with no body
+       expansion is an internal error. Known source (false positives, a
+       rejection, not unsound): an instance names a module by its
+       argument, not by how it was reached. Within `F (A)`, `G (A)` and
+       `G (O)` (so `G(O).X.t` and `A.t`) are the same module, and within
+       `F(B).H(B)` `G(B)` is both the body's `G (O)` and `G (P)`: a
+       reflected path or declaration there can't be the body's. Fixing it
+       means names recording the parameter an argument was reached by.
      Known differences: a splice's side effects (printing) happen once per
      instance and once in the body. Canonical names a printed value shows
      are the instance's (`F(A).K`); `Stag.*_ref.name` is the short name, the

@@ -735,3 +735,96 @@ let w = .~(Stag.Expr.var ".G(.A).s")
     t.stag:16:8-36: In the expression this splice gave: The argument for the parameter O of G does not match its signature: The value secret of the signature is not defined by the module
     |}]
 ;;
+
+let%expect_test "a typed-code splice can't differ per instance" =
+  located_errors
+    (name_of
+     ^ {|
+module F (O : S) = struct
+  let v = .~(match name_of (type O.t) with
+     | "F.O.t" -> .< 1 >.
+     | _ -> .< 2 >.)
+  module GO = G (O)
+  let w = .~(match name_of (type GO.X.t) with
+     | "A.t" -> .< "a" >.
+     | _ -> .< "other" >.)
+end
+module I = F (A)
+|}
+    );
+  [%expect
+    {| t.stag:18:10-20:26: This splice expands differently in the instance F(A) than in F's body: a functor's splices must give the same code for every argument |}]
+;;
+
+let%expect_test "a splice a splice generates is compared with the body's" =
+  values
+    (name_of
+     ^ {|
+module F (O : S) = struct
+  let w =
+    .~(Stag.Expr.Splice
+         (Ptr.make
+            {`expr = Stag.Code.erase .< Stag.Expr.int 1 >.; `subs = None}))
+  let n =
+    .~(Stag.Expr.Splice
+         (Ptr.make
+            {`expr = Stag.Code.erase .< Stag.Expr.string (name_of (type O.t)) >.
+            ; `subs = None}))
+end
+module I = F (A)
+|}
+    );
+  [%expect
+    {|
+    (name_of <fun>)
+    ("F(A).w" 1)
+    ("F(A).n" (String F.O.t))
+    |}]
+;;
+
+(* Known gap: an instance names a module by its argument, not by how it was
+   reached, so where one argument is bound to two parameters, or a module
+   reached through a parameter is also written as itself, reflection can't give
+   the body's path, and the splice is rejected (safely). *)
+let%expect_test "an argument bound to two parameters, or named by the body \
+                 itself"
+  =
+  values
+    (name_of
+     ^ {|
+module B = struct type t = string end
+module F (O : S) = struct
+  module H (P : S) = struct
+    let u = .~(Stag.Expr.string (name_of (type G(O).g)))
+    let p = .~(Stag.Expr.string (name_of (type G(P).g)))
+  end
+  module GO = G (O)
+  module GA = G (A)
+  let o = .~(Stag.Expr.string (name_of (type GO.X.t)))
+  let a = .~(Stag.Expr.string (name_of (type GA.X.t)))
+end
+module I0 = F (B)
+module I2 = I0.H (B)
+module I3 = F (A)
+|}
+    );
+  [%expect
+    {|
+    ((Splice_differs_in_instance (instance "F(B).H(B)") (functor_ "F(B).H")) @
+     t.stag:16:12-56)
+    ((Splice_differs_in_instance (instance "F(B)") (functor_ F)) @
+     t.stag:21:10-54)
+    ((Splice_differs_in_instance (instance "F(A)") (functor_ F)) @
+     t.stag:21:10-54)
+    |}]
+;;
+
+let%expect_test "a splice in a signature's type definition" =
+  located_errors
+    {|
+module type S = sig type t = .~(Stag.Type.expr (type int)) end
+module A : S = struct type t = int end
+|};
+  [%expect
+    {| t.stag:2:20-58: Splices aren't allowed in signatures' type definitions: a signature is not evaluated |}]
+;;

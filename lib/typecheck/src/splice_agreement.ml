@@ -25,17 +25,47 @@ module Expansion = struct
   ;;
 end
 
+(* An expansion with its resolved names taken out, in order: two expansions
+   agree when their shapes are equal and their names pairwise. *)
+module Shape = struct
+  type 'name t =
+    { shape : Expansion.t
+    ; names : 'name list
+    }
+
+  let of_expansion expansion ~f =
+    let names = Queue.create () in
+    let shape =
+      Expansion.map_resolved expansion ~f:(fun name ->
+        Queue.enqueue names (f name);
+        "")
+    in
+    { shape; names = Queue.to_list names }
+  ;;
+end
+
 module Instance_expansion = struct
   type t =
     { instance : string
     ; functor_ : string
     ; loc : Loc.t
-    ; expansion : Expansion.t
+    ; expansion : String.Set.t Shape.t
+    (* Each name as the body may have written it: in an instance, an argument is
+       also its parameter. *)
     }
 
-  let check { instance; functor_; loc; expansion } ~body =
+  let agrees { expansion; _ } ~(body : string Shape.t) =
+    Expansion.equal expansion.shape body.shape
+    &&
+    match List.zip expansion.names body.names with
+    | Ok pairs ->
+      List.for_all pairs ~f:(fun (names, name) -> Set.mem names name)
+    | Unequal_lengths -> false
+  ;;
+
+  let check ({ instance; functor_; loc; expansion = _ } as t) ~body =
     Option.some_if
-      (not (Expansion.equal expansion body))
+      (not (agrees t ~body))
       (Typecheck_error.create
          ~loc
          (Splice_differs_in_instance { instance; functor_ }))
@@ -44,7 +74,7 @@ end
 
 module Splice = struct
   type t =
-    | Body of Expansion.t
+    | Body of string Shape.t
     | Instances of Instance_expansion.t list
   (* Expanded in instances only, so far. *)
 end
@@ -53,36 +83,50 @@ type t = Splice.t String.Table.t
 
 let create () = String.Table.create ()
 
-let record t ~viewpoint ~loc expansion =
+let record t ~viewpoint ~loc ~code expansion =
   let in_instance = Module_scope.innermost_instance viewpoint in
   if Option.is_none in_instance && not (Module_scope.in_functor_body viewpoint)
   then None
   else (
-    let relative = Module_scope.body_relative viewpoint in
+    (* Splices a splice generates have its location, but other code. *)
+    let code =
+      Option.map code ~f:(fun code ->
+        (Shape.of_expansion (Expr code) ~f:ignore).shape)
+    in
     let key =
       Sexp.to_string
         [%sexp
-          (relative (String.concat ~sep:"." (Module_scope.path viewpoint))
+          (Module_scope.body_relative
+             viewpoint
+             (String.concat ~sep:"." (Module_scope.path viewpoint))
            : string)
-          , (loc : Loc.t)]
+          , (loc : Loc.t)
+          , (Md5.digest_string
+               (Sexp.to_string
+                  (match code with
+                   | Some (Expr code) -> [%sexp (code : Syntax.Expr.t)]
+                   | Some (Type_expr _ | Toplevels _) | None -> [%sexp ()]))
+             : Md5.t)]
     in
     match in_instance with
     | None ->
+      let body = Shape.of_expansion expansion ~f:Fn.id in
       (match Hashtbl.find t key with
        | Some (Splice.Body _) -> None
        | Some (Instances instances) ->
-         Hashtbl.set t ~key ~data:(Body expansion);
+         Hashtbl.set t ~key ~data:(Body body);
          List.find_map (List.rev instances) ~f:(fun instance ->
-           Instance_expansion.check instance ~body:expansion)
+           Instance_expansion.check instance ~body)
        | None ->
-         Hashtbl.set t ~key ~data:(Body expansion);
+         Hashtbl.set t ~key ~data:(Body body);
          None)
     | Some (instance, functor_) ->
       let instance =
         { Instance_expansion.instance
         ; functor_
         ; loc
-        ; expansion = Expansion.map_resolved expansion ~f:relative
+        ; expansion =
+            Shape.of_expansion expansion ~f:(Module_scope.body_names viewpoint)
         }
       in
       (match Hashtbl.find t key with
@@ -93,4 +137,13 @@ let record t ~viewpoint ~loc expansion =
        | None ->
          Hashtbl.set t ~key ~data:(Instances [ instance ]);
          None))
+;;
+
+let unmatched t =
+  Hashtbl.data t
+  |> List.concat_map ~f:(function
+    | Splice.Body _ -> []
+    | Instances instances ->
+      List.map instances ~f:(fun { Instance_expansion.loc; instance; _ } ->
+        loc, instance))
 ;;

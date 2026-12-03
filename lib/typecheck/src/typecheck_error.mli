@@ -276,6 +276,7 @@ module Kind : sig
         antiquotes, eg. one with an antiquote where a name is expected: the
         message says why. *)
     | Misplaced_type_splice
+    | Splice_in_signature
     (** A type splice within a quote or compile-time code, where nothing
         evaluates it. *)
     | Misplaced_mut

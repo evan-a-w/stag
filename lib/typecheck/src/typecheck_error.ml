@@ -237,6 +237,7 @@ module Kind = struct
     | Malformed_declarations of Error.t
     | Malformed_struct_quote of string
     | Misplaced_type_splice
+    | Splice_in_signature
     | Misplaced_mut
     | Misplaced_modality
     | Locality_in_mode_argument
@@ -1118,6 +1119,9 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   | Misplaced_mut ->
     "Only an entry of a code type's context can be [mut] or [immut], for a \
      variable the code assigns or doesn't"
+  | Splice_in_signature ->
+    "Splices aren't allowed in signatures' type definitions: a signature is \
+     not evaluated"
   | Misplaced_type_splice ->
     "A type splice runs at compile time, so it may be in a declaration, but \
      not within a quote or a compile-time expression"

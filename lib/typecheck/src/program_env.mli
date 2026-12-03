@@ -195,5 +195,6 @@ val record_splice
   :  t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
+  -> code:Syntax.Expr.t option
   -> Splice_agreement.Expansion.t
   -> unit

@@ -5245,6 +5245,53 @@ let rec unsubstituted_name
          kept names (List.drop_last_exn instance_path)))
 ;;
 
+(* Every name the body may have written for what an instance names [name]: as
+   [unsubstituted_name], but an argument both as itself and as each parameter it
+   is the argument of. *)
+let rec unsubstituted_names ~instance_path ~functor_path ~params name =
+  let names = Dotted.split name in
+  let in_args name =
+    match Dotted.application name with
+    | None -> [ name ]
+    | Some (functor_, args) ->
+      List.map
+        (List.Cartesian_product.all
+           (List.map
+              args
+              ~f:(unsubstituted_names ~instance_path ~functor_path ~params)))
+        ~f:(Dotted.apply functor_)
+  in
+  let rests names = List.Cartesian_product.all (List.map names ~f:in_args) in
+  let replaced prefix replacement =
+    if List.is_prefix names ~prefix ~equal:String.equal
+    then
+      List.map
+        (rests (List.drop names (List.length prefix)))
+        ~f:(fun rest -> replacement @ rest)
+    else []
+  in
+  let kept =
+    let rec length names container =
+      match names, container with
+      | name :: names, name' :: container when String.equal name name' ->
+        1 + length names container
+      | _ -> 0
+    in
+    let n = length names (List.drop_last_exn instance_path) in
+    List.map
+      (rests (List.drop names n))
+      ~f:(fun rest -> List.take names n @ rest)
+  in
+  (match replaced instance_path functor_path with
+   | _ :: _ as replaced -> replaced
+   | [] ->
+     List.concat_map params ~f:(fun (param, arg) ->
+       replaced arg (functor_path @ [ param ]))
+     @ kept)
+  |> List.map ~f:(String.concat ~sep:".")
+  |> List.dedup_and_sort ~compare:String.compare
+;;
+
 (* The inverse of [unsubstituted_name]. *)
 let rec resubstituted_name
   ?(in_arg = false)
@@ -5325,6 +5372,17 @@ let unsubstituted levels name =
 ;;
 
 let body_relative t name = unsubstituted (instance_levels t.module_) name
+
+let body_names t name =
+  List.fold
+    (instance_levels t.module_)
+    ~init:(String.Set.singleton name)
+    ~f:(fun names { Instance_level.instance_path; functor_path; params } ->
+      Set.to_list names
+      |> List.concat_map
+           ~f:(unsubstituted_names ~instance_path ~functor_path ~params)
+      |> String.Set.of_list)
+;;
 
 let in_body t name =
   match instance_levels t.module_ with

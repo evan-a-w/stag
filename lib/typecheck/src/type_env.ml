@@ -2743,7 +2743,11 @@ let rename_reflected
 ;;
 
 (* In an instance, as the body reflects it, so that its splices see what the
-   body's do, but named as the instance's code names it. *)
+   body's do, but named as the instance's code names it. Where the body names no
+   such declaration (the instance reached it by a name the body didn't write,
+   eg. [G (A)] for the body's [G (O)] or the reverse), it is reflected as the
+   instance sees it: if a splice's expansion then differs from the body's,
+   [Splice_agreement] reports it. *)
 let rec reflect t name ~viewpoint =
   match
     let%bind.Option body_name, body, rename =
