@@ -1,0 +1,203 @@
+open! Import
+
+(* Programs that together use every constructor of the prelude's syntax types,
+   each round tripped through the representation of each runtime. *)
+let sources =
+  [ {stag|
+[@@@warning "-all"]
+type nat = Z | S of nat
+type list['a] = Nil | Cons of box['a * list['a]]
+type with_x[{..'r}] = {`x : int; ..'r}
+type point = {x : int; y : M.t}
+type t
+type nonrec u = t
+type f = int -> bool * string
+type tags[{..'r}] = [`A of int | `B; ..'r]
+type code['a] = <'a>{x : int; y : bool; ..'r} -> <int>{}
+type assigns = <unit>{x : mut int; y : mut (int -> int); z : immut int}
+type moded['m : mode] = {f : (int @ local -> int @ 'm) @@ global; g : int @@ external}
+type args = moded[local const] * with_x[{`y : int}] * list[{}]
+type spliced = .~kind
+exception E of int * string
+external c_abs : int -> int = "abs"
+module M = struct
+  let x = 1
+end
+module N = M.Sub
+module G = .~(gen 1)
+include .~gen
+let%expect_test "test" =
+  [%expect {| |}]
+let%bench "b" = ()
+let%bench "b2" n in [1; 2] = n
+let f x = x [@@warning "-all"]
+let nonrec g = g
+let mut c : int = 0
+|stag}
+  ; {|
+let lits = (1, true, 'c', "s", ())
+let app = f x (y : int) ((z : int @ local) : int)
+let fns = fun x (y : int) -> x
+let l = let z = 1 in let nonrec w = z in let mut v = 0 in v <- 1; M.c <- v
+let places = ((p.* <- 1), &p.*, a.[0], (a.[0] <- 1), [|1; 2|], p.*.@o, (p.*.@o <- 1), (.x.`y))
+let c = (C, M.C (1, 2))
+let r = ({x = 1; M.y = 2}, r.x, {r with x = 1})
+let poly = ({`x = 1}, r.`x, {`x = v | r}, r \ `x, {r with `x = v}, `A, `A e)
+let staged = (.< .~e >., .~(f x), .~e.{x = e1; y})
+let quoted = .< struct let x = 1 end >.
+let types = (type (int * t), fun (x : .~ty) -> x)
+let exp = [%expect "out"]
+let markers = region_ (exclave_ stack_ (f x [@nontail]))
+let forgotten = forget x, y in x
+let attributed = f x [@warning "-all"]
+let m =
+  match e with
+  | _ -> 1
+  | x -> 2
+  | 'c' -> 3
+  | (a, b) -> 4
+  | [|a; b|] -> 5
+  | [|a; ..|] -> 6
+  | *p -> 7
+  | C -> 8
+  | M.C (p, q) -> 9
+  | {x = p; M.y = q} -> 10
+  | `A -> 11
+  | `A p -> 12
+  | {`x = p} -> 13
+  | {`x = p; ..} -> 14
+  | {`x = p; ..rest} -> 15
+  | A | B -> 16
+  | exception E -> 17
+|}
+  ; {|
+let modes
+  (a : int @ const static global writable)
+  (b : int @ portable gc regional read_only)
+  (c : int @ nonportable external local)
+  (d : int @ local 'm)
+  (e : int @ meet('m, 'n))
+  = ()
+let constrained (x : 'a with 'm <= portable and 'a : pointer_free) =
+  (x : int with provenance('m) <= static_if_const(stage('n))
+           and stage('m) <= const_if_static(provenance('n))
+           and release(meet(locality('m), global)) <= locality('n)
+           and meet(access('m), access('n)) <= access('o))
+|}
+  ]
+;;
+
+let parse source =
+  match Parser.program ~file:"t.stag" source with
+  | Ok program -> program
+  | Error error -> raise_s [%sexp (error : Parser.Error.t)]
+;;
+
+(* [Decl_path.Resolved] isn't written in source: it's made by erasure. *)
+let resolved : Syntax.Program.t =
+  let at txt = Located.create ~loc:Loc.none txt in
+  let resolved name = at (Syntax.Decl_path.Resolved name) in
+  let expr desc : Syntax.Expr.t = at desc in
+  [ at
+      (Syntax.Toplevel.Let
+         ( at "resolved"
+         , []
+         , Syntax.Annot.none
+         , expr
+             (Tuple
+                [ expr (Var (Resolved "A.x", Syntax.Annot.none))
+                ; expr (Construct (resolved "A.C", []))
+                ; expr
+                    (Field
+                       ( expr (Var (Path (Syntax.Path.name "v"), Syntax.Annot.none))
+                       , resolved "A.f" ))
+                ; expr
+                    (Type
+                       (at (Syntax.Type_expr.Con (resolved "A.t", []))))
+                ]) ))
+  ]
+;;
+
+let programs = List.map sources ~f:parse @ [ resolved ]
+
+(* The constructors [value] uses, by name. *)
+let rec constructors_of (value : Treewalk.Value.t) =
+  let union values =
+    List.map values ~f:constructors_of |> String.Set.union_list
+  in
+  match value with
+  | Construct (ref, args) -> Set.add (union args) ref.name
+  | Tuple values -> union values
+  | Poly_record fields -> union (Map.data fields)
+  | Ptr { cell; path } ->
+    constructors_of (Treewalk.Value.load ~cell ~path |> Or_error.ok_exn)
+  | Box value -> constructors_of value
+  | _ -> String.Set.empty
+;;
+
+(* The constructors of the prelude's syntax types: those of [Stag] but its
+   reflection of declarations ([Type] and [Type_ref]). *)
+let syntax_constructors =
+  lazy
+    (let stamps = Stamp_counter.create () in
+     let signature =
+       Typecheck.prelude_signature
+         (Typecheck.create
+            ~stamps
+            ~interpreter:(Interpreter.create Treewalk.interpreter ~stamps)
+            ())
+     in
+     let rec go path (items : Signature.t) =
+       List.concat_map items ~f:(function
+         | Module { name; items } ->
+           (match path, name with
+            | [ "Stag" ], ("Type" | "Type_ref") -> []
+            | _ -> go (path @ [ name ]) items)
+         | Type { kind = Variant constructors; _ }
+           when List.is_prefix path ~prefix:[ "Stag" ] ~equal:String.equal ->
+           List.map constructors ~f:(fun { name; _ } ->
+             String.concat ~sep:"." ("prelude" :: (path @ [ name ])))
+         | _ -> [])
+     in
+     go [] signature |> String.Set.of_list)
+;;
+
+let%expect_test "every syntax constructor round trips in every runtime" =
+  let runtime_types = force Test_values.prelude_runtime_types in
+  let used =
+    Test_values.with_state (fun state ->
+      List.map programs ~f:(fun program ->
+        let value = Treewalk.Syntax_value.Program.to_value program in
+        let treewalk =
+          Treewalk.Syntax_value.Program.of_value value ~loc:Loc.none
+          |> Or_error.map ~f:(Syntax.Program.equal program)
+        in
+        let runtime_eval =
+          let value = Syntax_lift.program ~state ~runtime_types program in
+          let decoded =
+            Value.to_syntax Program value ~loc:Loc.none
+            |> Or_error.map ~f:(Syntax.Program.equal program)
+          in
+          Value.release value;
+          decoded
+        in
+        print_s
+          [%message
+            (treewalk : bool Or_error.t) (runtime_eval : bool Or_error.t)];
+        constructors_of value)
+      |> String.Set.union_list)
+  in
+  let unused = Set.diff (force syntax_constructors) used in
+  let unknown =
+    Set.filter used ~f:(String.is_prefix ~prefix:"prelude.Stag.")
+    |> Fn.flip Set.diff (force syntax_constructors)
+  in
+  print_s [%message (unused : String.Set.t) (unknown : String.Set.t)];
+  [%expect {|
+    ((treewalk (Ok true)) (runtime_eval (Ok true)))
+    ((treewalk (Ok true)) (runtime_eval (Ok true)))
+    ((treewalk (Ok true)) (runtime_eval (Ok true)))
+    ((treewalk (Ok true)) (runtime_eval (Ok true)))
+    ((unused ()) (unknown ()))
+    |}]
+;;
