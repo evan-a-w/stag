@@ -5,7 +5,7 @@ module Report = struct
     { error : Typecheck_error.t
     ; component : Component.t option
     (** Of the code it is in, if its checking may be abandoned. *)
-    ; once : string option
+    ; once : Sexp.t option
     (** Only the first error reported with this key is shown. *)
     ; fallback : bool (** Shown only if no other error of [component] is. *)
     ; seq : int (** [reported] once it was. *)
@@ -118,8 +118,7 @@ let report_use t (use : Quoted_use.t) error =
     t
     use.reporter
     ~once:
-      (Sexp.to_string
-         [%sexp
+      ([%sexp
            (use.loc : Loc.t)
            , (Typecheck_error.message (Reporter.wrap_error use.reporter error)
               : string)])
@@ -151,7 +150,7 @@ let shown reports =
       then None
       else component)
   in
-  let shown = String.Hash_set.create () in
+  let shown = Hash_set.create (module Sexp) in
   reports
   |> List.filter ~f:(fun { Report.error; component; once; fallback; _ } ->
     (not (Typecheck_error.is_already_reported error))
@@ -167,8 +166,7 @@ let shown reports =
       when not
              (Hash_set.strict_add
                 shown
-                (Sexp.to_string
-                   [%sexp
+                ([%sexp
                      "generated", (error.loc : Loc.t), (declaration : string)])
               |> Hash_set.Ok_or_duplicate.is_ok) ->
       (* An earlier error shows the declaration. *)

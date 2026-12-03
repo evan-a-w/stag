@@ -69,7 +69,7 @@ val allocation_id : t -> Typed.Allocation.Id.t
 
 val report
   :  ?component:Component.t
-  -> ?once:string
+  -> ?once:Sexp.t
   -> ?fallback:bool
   -> t
   -> Typecheck_error.t
@@ -95,7 +95,7 @@ val report_by
   :  ?fallback:bool
   -> t
   -> Reporter.t
-  -> ?once:string
+  -> ?once:Sexp.t
   -> Typecheck_error.t
   -> unit
 
@@ -114,7 +114,7 @@ val isolated : t -> f:(unit -> 'a) -> 'a * Typecheck_error.t list
 
 (** Reports a warning, shown by [warnings] as [report_by]'s errors are by
     [errors]. *)
-val warn : t -> Reporter.t -> ?once:string -> Typecheck_error.t -> unit
+val warn : t -> Reporter.t -> ?once:Sexp.t -> Typecheck_error.t -> unit
 
 val warnings : t -> Typecheck_error.t list
 val fresh_ident : t -> string -> Typed.Ident.t

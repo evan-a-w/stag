@@ -5090,8 +5090,7 @@ let check_seen_through_seal
       Program_env.report
         program
         ~once:
-          (Sexp.to_string
-             [%sexp
+          ([%sexp
                (Module_scope.path sealed : string list)
                , (Typecheck_error.create ~loc:Loc.none error.kind
                   : Typecheck_error.t)])
@@ -5554,12 +5553,25 @@ let root t program_env ~enclosing ~warnings =
     ()
 ;;
 
+module Shown = struct
+  module T = struct
+    type t =
+      { loc : Loc.t
+      ; message : string
+      }
+    [@@deriving compare, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 (* Each once, by location, then in the order reported. A splice blocking one
    name its code uses blocks the others too, and doesn't run, so the first is
    enough. *)
 let sorted_errors errors ~root =
-  let seen = Hash_set.Poly.create () in
-  let blocking = Hash_set.Poly.create () in
+  let seen = Shown.Hash_set.create () in
+  let blocking = Loc.Hash_set.create () in
   List.rev_map errors ~f:(Module_scope.within root)
   |> List.stable_sort ~compare:(fun (a : Typecheck_error.t) b ->
     Loc.compare a.loc b.loc)
@@ -5573,7 +5585,7 @@ let sorted_errors errors ~root =
       | _ -> false
     in
     (not blocked_again)
-    && Hash_set.strict_add seen (error.loc, Typecheck_error.message error)
+    && Hash_set.strict_add seen { loc = error.loc; message = Typecheck_error.message error }
        |> Hash_set.Ok_or_duplicate.is_ok)
 ;;
 

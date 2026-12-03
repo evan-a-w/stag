@@ -2016,6 +2016,29 @@ let work = Work.create "typecheck.types"
 (* Whether [root] is pointer-free, taking the layouts not known yet, which it
    collects, to be: [`Nominal] is a declared type of arguments known to be
    pointer-free or not. *)
+module Nominal_key = struct
+  module T = struct
+    type t = string * bool list [@@deriving compare, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+(* Of [reaches_no_cell]: a link with what is known of the parameters, or a
+   nominal type with what is known of its arguments. *)
+module Reach_key = struct
+  module T = struct
+    type t =
+      | Link of int * (int * bool) list
+      | Nominal of Nominal_key.t
+    [@@deriving compare, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 let pointer_free' t ~check root =
   let collected = ref [] in
   let unknown layout =
@@ -2046,7 +2069,7 @@ let pointer_free' t ~check root =
   let visiting = String.Hash_set.create () in
   let visiting_ids = Int.Hash_set.create () in
   (* Shared aliases and nodes are visited once: a DAG of them is linear. *)
-  let nominals = Hashtbl.Poly.create () in
+  let nominals = Nominal_key.Table.create () in
   let nodes = Int.Table.create () in
   let links = Int.Table.create () in
   let visit id ~f =
@@ -2836,12 +2859,12 @@ let layout_of t ty : Var_layout.Layout_of.t =
 let reaches_no_cell t ty =
   (* A conjunction over what is reachable, keyed by what is known of the
      arguments: a state seen before adds nothing. *)
-  let seen = Hash_set.Poly.create () in
+  let seen = Reach_key.Hash_set.create () in
   let seen_ids = Int.Hash_set.create () in
   let rec ty_ params (ty : Type.ty) =
     match ty with
     | TVar { id; state = Link target; _ } ->
-      let key = `Link id, Map.to_alist params in
+      let key = Reach_key.Link (id, Map.to_alist params) in
       Hash_set.mem seen key
       ||
       (Hash_set.add seen key;
@@ -2883,7 +2906,7 @@ let reaches_no_cell t ty =
     | ARow entry -> row_ params entry
     | AMode _ -> true
   and nominal name args =
-    Hash_set.mem seen (`Nominal (name, args), [])
+    Hash_set.mem seen (Nominal (name, args))
     ||
     match
       match find t t.types name with
@@ -2893,7 +2916,7 @@ let reaches_no_cell t ty =
       | Some _ -> Result.ok (check t name)
     with
     | Some decl ->
-      Hash_set.add seen (`Nominal (name, args), []);
+      Hash_set.add seen (Nominal (name, args));
       let params =
         List.zip_exn decl.params args
         |> List.filter_map ~f:(fun (param, holds) ->
