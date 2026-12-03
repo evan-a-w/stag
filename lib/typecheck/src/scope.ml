@@ -182,6 +182,10 @@ let warning t name (warning : Typecheck_error.t) =
   let once = Sexp.to_string [%sexp (warning : Typecheck_error.t)] in
   match Warning.Settings.level t.warnings name with
   | Off -> ()
+  | (Warn | Error) when t.program.muted ->
+    (* An instance's code: its functor's body warns, and an instance can warn
+       where the body doesn't (two parameters given one exception). *)
+    ()
   | Warn -> Program_env.warn t.program (reporter t) ~once warning
   | Error -> report t ~once warning
 ;;

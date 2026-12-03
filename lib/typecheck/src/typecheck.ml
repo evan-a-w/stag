@@ -5945,19 +5945,9 @@ let check_module t (program_env : Program_env.t) module_
   in
   let errors =
     match sorted_errors (Program_env.errors program_env) ~root:module_ with
-    | [] when (not program_env.syntax_errors) && Typed.Program.has_error program
-      ->
-      (* Something failed to check, so the program must not run, though its
-         error was lost. *)
-      [ Module_scope.within
-          module_
-          (Typecheck_error.create
-             ~loc:Loc.none
-             (Internal_error
-                (Error.of_string
-                   "code failed to check but no error was reported")))
-      ]
-    | [] when not program_env.syntax_errors ->
+    | []
+      when (not program_env.syntax_errors)
+           && not (List.is_empty program_env.muted_errors) ->
       (* An instance's code checks where its functor's body and its application
          do, so fails only with them. *)
       List.rev_map program_env.muted_errors ~f:(fun (_, error) ->
@@ -5973,6 +5963,18 @@ let check_module t (program_env : Program_env.t) module_
                          (Typecheck_error.message
                             (Module_scope.within module_ error)
                           : string)]))))
+    | [] when (not program_env.syntax_errors) && Typed.Program.has_error program
+      ->
+      (* Something failed to check, so the program must not run, though its
+         error was lost. *)
+      [ Module_scope.within
+          module_
+          (Typecheck_error.create
+             ~loc:Loc.none
+             (Internal_error
+                (Error.of_string
+                   "code failed to check but no error was reported")))
+      ]
     | errors -> errors
   in
   let checked =
