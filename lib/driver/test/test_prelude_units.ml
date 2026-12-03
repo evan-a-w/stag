@@ -117,6 +117,45 @@ module Box (O : ORD) = struct
   let get b = match b with Box x -> x
 end
 module Int_box = Box (Int_ord)
+module Str_ord = struct
+  type t = string
+  let compare (a : string) (b : string) = 0
+end
+module Cell (O : ORD) = struct
+  let mut r = None
+  let set x = r <- Some x
+  let get d = match r with None -> d | Some x -> x
+end
+module Sealed_box : sig
+  module Make (O : ORD) : sig
+    type t
+    val make : O.t -> t
+    val get : t -> O.t
+  end
+end = struct
+  module Make (O : ORD) = struct
+    type t = O.t
+    let make x = x
+    let get x = x
+  end
+end
+module Int_sealed = Sealed_box.Make (Int_ord)
+module type MAKER = sig
+  module Make (O : ORD) : sig
+    type t
+    val make : O.t -> t
+  end
+end
+module Named : MAKER = Sealed_box
+module Bad : sig
+  module Make (O : ORD) : sig
+    val make : O.t -> string
+  end
+end = struct
+  module Make (O : ORD) = struct
+    let make x = x
+  end
+end
 |}
     )
   ; ( "viewer"
@@ -809,4 +848,109 @@ end
       end
     end
     |}]
+;;
+
+let%expect_test "probe" =
+  check {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+module B = Core.Functors.Box (My)
+let b = B.Box 1
+let n = B.get b |};
+  check {| module B = Core.Functors.Box (struct type t = string let compare (a : string) (b : string) = 0 end)
+let b = B.Box "x" |};
+  check {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+module B = Core.Functors.Box (My)
+let b = B.Box 1 |};
+  check {| module B = Core.Functors.Box (Core.Functors.Int_ord)
+let b : Core.Functors.Int_box.t = B.Box 1 |};
+  [%expect {| |}]
+;;
+
+let%expect_test "probe2" =
+  check {| module Box (O : Core.Functors.ORD) = struct
+  type t = Box of O.t
+  let get b = match b with Box x -> x
+end
+module B = Box (struct type t = string let compare (a : string) (b : string) = 0 end)
+let b = B.Box "x" |};
+  [%expect {| |}]
+;;
+let%expect_test "probe3" =
+  check {| let a = Core.Functors.Int_sealed.get (Core.Functors.Int_sealed.make 3) |};
+  check {| module S = Core.Functors.Sealed_box.Make (Core.Functors.Str_ord)
+let a : string = S.get (S.make "x") |};
+  check {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
+let u = C.set "a" |};
+  check {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
+let x = C.r |};
+  check {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
+let u = C.set 1 |};
+  [%expect {| |}]
+;;
+
+let%expect_test "probe4" =
+  check {| module N = Core.Functors.Named.Make (Core.Functors.Str_ord)
+let a = N.make "x" |};
+  check {| module N = Core.Functors.Bad.Make (Core.Functors.Str_ord)
+let a = N.make "x" |};
+  check {| let a = Core.Functors.Int_box.get (Core.Functors.Int_box.Box 2) |};
+  [%expect {| |}]
+;;
+
+let%expect_test "probe5" =
+  check {| module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Sealed_box : sig
+  module Make (O : ORD) : sig
+    type t
+    val make : O.t -> t
+    val get : t -> O.t
+  end
+end = struct
+  module Make (O : ORD) = struct
+    type t = O.t
+    let make x = x
+    let get x = x
+  end
+end
+module type MAKER = sig
+  module Make (O : ORD) : sig
+    type t
+    val make : O.t -> t
+  end
+end
+module Named : MAKER = Sealed_box |};
+  [%expect {| |}]
+;;
+
+let%expect_test "probe6" =
+  check {| module type M2 = sig
+  module Make (O : Core.Functors.ORD) : sig
+    type t
+    val make : O.t -> t
+  end
+end
+module X : M2 = Core.Functors.Sealed_box
+module N = X.Make (Core.Functors.Str_ord)
+let a = N.make "x" |};
+  check {| module type M2 = sig
+  module Make (O : sig type t end) : sig
+    type t
+  end
+end
+module X : M2 = Core.Functors.Sealed_box |};
+  [%expect {| |}]
+;;
+
+let%expect_test "probe7" =
+  Typecheck.Private.set_single_env true;
+  print_string (check_once ~const_toplevels:false ~prelude:(force custom) {| module type M2 = sig
+  module Make (O : sig type t end) : sig
+    type t
+  end
+end
+module X : M2 = Core.Functors.Sealed_box |});
+  Typecheck.Private.set_single_env false;
+  [%expect {| |}]
 ;;

@@ -303,16 +303,25 @@ module Scope = struct
       |> Option.value_map ~default:("." ^ target) ~f:(String.concat ~sep:".")
   ;;
 
+  (* As written within the prelude, whose root its functor applications'
+     arguments don't name. *)
+  let within_prelude name =
+    Prelude_path.map_args name ~f:(fun arg ->
+      Option.value (Prelude_path.relative arg) ~default:arg)
+  ;;
+
   let relative_name ~of_prelude enclosing canonical_name =
     match Prelude_path.relative canonical_name with
-    | Some relative when of_prelude -> program_name enclosing relative
+    | Some relative when of_prelude ->
+      program_name enclosing (within_prelude relative)
     | Some relative -> prelude_name enclosing relative
     | None -> program_name enclosing canonical_name
   ;;
 
   let relative_module_name ~of_prelude enclosing target =
     match Prelude_path.relative target with
-    | Some relative when of_prelude -> module_name enclosing relative
+    | Some relative when of_prelude ->
+      module_name enclosing (within_prelude relative)
     | Some relative -> prelude_name enclosing relative
     | None -> module_name enclosing target
   ;;

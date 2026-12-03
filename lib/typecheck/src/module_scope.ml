@@ -205,7 +205,18 @@ and program =
   ; sig_functors : (module_ * Module_type.Item.t list) String.Table.t
       (* By [sig_functor]'s key: the functor, and its result's items. *)
   ; unvisited : module_ Queue.t
-  (* Hidden modules made since [iter_declarations] last visited them. *)
+      (* Hidden modules made since [iter_declarations] last visited them. *)
+  ; mutable top : module_ option
+      (* The root module of the program whose state this is: past it, a
+         resolved path is looked for outside. *)
+  ; shared : bool (* By several programs within it. *)
+  ; foreign : module_ String.Table.t String.Table.t
+      (* The instances this program made of functors outside it, by the path
+         of the module they are in, then name: not in that module's [modules],
+         which other programs may share. Also those of the roots around it
+         that aren't [shared], checked with it. *)
+  ; import : string -> unit
+  (* Adds what declares the canonical name, if outside the program. *)
   }
 
 (* An instance first made by applying its functor at [loc], from [viewpoint], to
@@ -256,8 +267,64 @@ let at_end module_ =
   { module_; position = End; warnings = module_.warnings; hidden = None }
 ;;
 
-let enter t name = at_end (Hashtbl.find_exn t.module_.modules name)
 let warnings (t : t) = t.warnings
+
+(* The state of the check of a part of a [shared] root (a prelude unit) under
+   way: what the checker makes in the shared modules while it is under way
+   (instances, signatures' functors) is its own, as a program's is. *)
+let layer : program option ref = ref None
+
+let within_layer (t : t) ~declare ~f =
+  let outer = !layer in
+  layer
+  := Some
+       { t.module_.program with
+         declare
+       ; shared = false
+       ; foreign = String.Table.create ()
+       ; sig_functors = String.Table.create ()
+       ; instances = Queue.create ()
+       ; applications = Queue.create ()
+       ; unvisited = Queue.create ()
+       };
+  Exn.protect ~f ~finally:(fun () -> layer := outer)
+;;
+
+(* What [viewer] made, in the state it is checked with. *)
+let made_by (viewer : program) =
+  match !layer with
+  | Some layer when viewer.shared -> layer
+  | Some _ | None -> viewer
+;;
+
+(* The module [name] of [module_], or the instance of that name [viewer]'s
+   program made in it. *)
+let find_sub ~(viewer : program) (module_ : module_) name =
+  match Hashtbl.find module_.modules name with
+  | Some _ as found -> found
+  | None ->
+    Option.bind
+      (Hashtbl.find (made_by viewer).foreign (join module_.path))
+      ~f:(fun made -> Hashtbl.find made name)
+;;
+
+(* The modules of [module_], with the instances [viewer]'s program made in it. *)
+let modules_seen ~(viewer : program) (module_ : module_) =
+  Hashtbl.to_alist module_.modules
+  @ Option.value_map
+      (Hashtbl.find (made_by viewer).foreign (join module_.path))
+      ~default:[]
+      ~f:Hashtbl.to_alist
+;;
+
+let enter ?viewer t name =
+  match viewer with
+  | None -> at_end (Hashtbl.find_exn t.module_.modules name)
+  | Some viewer ->
+    at_end
+      (Option.value_exn
+         (find_sub ~viewer:viewer.module_.program t.module_ name))
+
 
 let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
   { members = Member.Table.create ()
@@ -291,29 +358,35 @@ let create_root
   ~force
   ~report
   ?(report_always = report)
+  ?(import = ignore)
+  ?(shared = false)
   ()
   =
-  let module_ =
-    create
-      ~path
-      ~loc:Loc.none
-      ~enclosing
-      ~splice:None
-      ~program:
-        { declare
-        ; force
-        ; report
-        ; report_always
-        ; outside = enclosing
-        ; expansions = Expansion.Table.create ()
-        ; instances = Queue.create ()
-        ; applications = Queue.create ()
-        ; sig_functors = String.Table.create ()
-        ; unvisited = Queue.create ()
-        }
-      ~warnings
-      ()
+  let program =
+    { declare
+    ; force
+    ; report
+    ; report_always
+    ; outside = enclosing
+    ; expansions = Expansion.Table.create ()
+    ; instances = Queue.create ()
+    ; applications = Queue.create ()
+    ; sig_functors = String.Table.create ()
+    ; unvisited = Queue.create ()
+    ; top = None
+    ; shared
+    ; foreign =
+        (match enclosing with
+         | Some enclosing when not enclosing.module_.program.shared ->
+           enclosing.module_.program.foreign
+         | Some _ | None -> String.Table.create ())
+    ; import
+    }
   in
+  let module_ =
+    create ~path ~loc:Loc.none ~enclosing ~splice:None ~program ~warnings ()
+  in
+  program.top <- Some module_;
   List.iter types ~f:(fun name ->
     Hashtbl.set module_.members ~key:(Member Type, name) ~data:None);
   at_end module_
@@ -581,7 +654,7 @@ let unique module_ toplevels ~report =
     ~report
 ;;
 
-let submodule ?alias (scope : t) (name : Name.t) ~splice =
+let submodule ?alias ?program ?add (scope : t) (name : Name.t) ~splice =
   let module_ =
     create
       ?alias
@@ -589,11 +662,13 @@ let submodule ?alias (scope : t) (name : Name.t) ~splice =
       ~loc:name.loc
       ~enclosing:(Some scope)
       ~splice
-      ~program:scope.module_.program
+      ~program:(Option.value program ~default:scope.module_.program)
       ~warnings:scope.warnings
       ()
   in
-  Hashtbl.add_exn scope.module_.modules ~key:name.txt ~data:module_;
+  (match add with
+   | Some add -> add module_
+   | None -> Hashtbl.add_exn scope.module_.modules ~key:name.txt ~data:module_);
   module_
 ;;
 
@@ -779,8 +854,8 @@ let rec register module_ toplevels ~parent ~generated_by =
          warnings)
      : Warning.Settings.t)
 
-and functor_module scope name ~params ~result ~body ~generated_by =
-  let functor_ = submodule scope name ~splice:None in
+and functor_module ?program ?add scope name ~params ~result ~body ~generated_by =
+  let functor_ = submodule ?program ?add scope name ~splice:None in
   functor_.functor_ <- Some { params; result; body };
   functor_.seal <- Option.map result ~f:(fun result -> result, scope);
   register
@@ -1517,7 +1592,10 @@ let followed (module_ : module_) =
 
 (* The root module [path] is in: the program's, or the prelude's around it. *)
 let rec root_of t path =
-  let root = (root t).module_ in
+  let root =
+    Option.value_or_thunk t.module_.program.top ~default:(fun () ->
+      (root t).module_)
+  in
   (* The program's root has the empty path, the prelude's [prelude]. *)
   match
     Option.bind root.program.outside ~f:(fun outside -> root_of outside path)
@@ -1611,6 +1689,47 @@ let rec checks_application (within : module_) =
     checks_application enclosing.module_)
 ;;
 
+(* Of a module made in [container], a module of [program], by code of [within]:
+   the program it is made by, if it is outside [program]'s, whose state it is
+   in, so that the other programs [program]'s modules are outside of don't see
+   it. Its code is [program]'s, as it sees root paths. *)
+let maker ~within (program : program) =
+  match within with
+  | Some (within : module_)
+    when not (Option.equal phys_equal within.program.top program.top) ->
+    Some { within.program with outside = program.outside }
+  | Some _ | None ->
+    (match !layer with
+     | Some layer when program.shared -> Some layer
+     | Some _ | None -> None)
+;;
+
+(* The module [name] of [container] made by [maker], if made, after adding what
+   declares [functor_] to [maker]'s program, where the module may be. *)
+let find_made ~maker ~(functor_ : module_) (container : module_) name =
+  match maker with
+  | None -> find_sub ~viewer:functor_.program container name
+  | Some maker ->
+    (match find_sub ~viewer:maker container name with
+     | Some _ as found -> found
+     | None ->
+       maker.import (join functor_.path);
+       find_sub ~viewer:maker container name)
+;;
+
+let add_made ~maker (container : module_) name module_ =
+  match maker with
+  | None -> Hashtbl.add_exn container.modules ~key:name ~data:module_
+  | Some maker ->
+    Hashtbl.add_exn
+      (Hashtbl.find_or_add
+         maker.foreign
+         (join container.path)
+         ~default:String.Table.create)
+      ~key:name
+      ~data:module_
+;;
+
 (* The instance of [functor_] (aliases followed) applied to [args] (aliases
    followed): a module of the module enclosing it, made once. *)
 let instantiate ?within ?loc (functor_ : module_) args ~application =
@@ -1622,10 +1741,11 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
       (List.last_exn functor_.path)
       (List.map args ~f:(fun arg -> join arg.path))
   in
-  match Hashtbl.find container.modules name with
+  let maker = maker ~within functor_.program in
+  match find_made ~maker ~functor_ container name with
   | Some instance -> instance
   | None ->
-    let program = functor_.program in
+    let program = Option.value maker ~default:functor_.program in
     let depth = 1 + Option.value_map within ~default:0 ~f:instance_depth in
     let too_deep = depth > max_instance_depth in
     if too_deep
@@ -1656,7 +1776,7 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
          ; depth
          };
     instance.seal <- Option.map result ~f:(fun result -> result, declared);
-    Hashtbl.add_exn container.modules ~key:name ~data:instance;
+    add_made ~maker container name instance;
     Queue.enqueue program.instances instance;
     if (not too_deep) && Option.for_all within ~f:checks_application
     then
@@ -1707,7 +1827,9 @@ let view_instance ?within ?loc (view : module_) args ~application =
       (List.last_exn view.path)
       (List.map args ~f:(fun arg -> join arg.path))
   in
-  match Hashtbl.find container.modules name with
+  let maker = maker ~within view.program in
+  let program = Option.value maker ~default:view.program in
+  match find_made ~maker ~functor_:view container name with
   | Some instance -> instance
   | None ->
     let instance = instantiate ?within ?loc target args ~application:None in
@@ -1738,18 +1860,18 @@ let view_instance ?within ?loc (view : module_) args ~application =
         ~loc:view.loc
         ~enclosing:(Some enclosing)
         ~splice:None
-        ~program:view.program
+        ~program
         ~warnings:view.warnings
         ()
     in
     module_.seal <- Some ({ mty with txt = Sig items }, scope);
     module_.sig_ <- Some (items, []);
-    Hashtbl.add_exn container.modules ~key:name ~data:module_;
+    add_made ~maker container name module_;
     if Option.for_all within ~f:checks_application
     then
       Option.iter application ~f:(fun application ->
         Queue.enqueue
-          view.program.applications
+          program.applications
           (application
              module_
              ~params:
@@ -1785,7 +1907,8 @@ let arity (functor_ : module_) =
   | None, None -> None
 ;;
 
-let rec module_at t names =
+let rec module_at ?viewer t names =
+  let viewer = Option.value viewer ~default:t.module_.program in
   match root_of t names with
   | None -> None
   | Some root ->
@@ -1793,7 +1916,7 @@ let rec module_at t names =
       (List.drop names (List.length root.path))
       ~init:root
       ~f:(fun module_ name ->
-        match Hashtbl.find module_.modules name, Dotted.application name with
+        match find_sub ~viewer module_ name, Dotted.application name with
         | Some module_, _ ->
           populate_param module_;
           Continue module_
@@ -1808,7 +1931,7 @@ let rec module_at t names =
                  | None -> followed base)
              , List.map args ~f:(fun arg ->
                  Option.map
-                   (module_at t (Dotted.split arg))
+                   (module_at ~viewer t (Dotted.split arg))
                    ~f:(fun arg ->
                      match arg.alias, arg.seal with
                      | Some _, Some _ -> arg
@@ -1837,7 +1960,7 @@ module Level = struct
     }
 end
 
-let rec levels ~(sealed : module_) ~path (module_ : module_) items
+let rec levels ~viewer ~(sealed : module_) ~path (module_ : module_) items
   : Level.t list
   =
   let scope =
@@ -1852,10 +1975,13 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
     match item.txt with
     | Module (name, { txt = Sig items; _ }) ->
       (match Hashtbl.find scope.modules name.txt with
-       | Some sub -> levels ~sealed ~path:(path @ [ name.txt ]) sub items
+       | Some sub -> levels ~viewer ~sealed ~path:(path @ [ name.txt ]) sub items
        | None -> [])
     | Module (name, ({ txt = Functor _; _ } as mty)) ->
-      Hashtbl.fold scope.modules ~init:[] ~f:(fun ~key ~data:instance levels' ->
+      List.fold
+        (modules_seen ~viewer scope)
+        ~init:[]
+        ~f:(fun levels' (key, instance) ->
         match Dotted.application key, instance.instance with
         | Some (base, _), Some { args; _ } when String.equal base name.txt ->
           (match
@@ -1866,13 +1992,15 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
                ~arg_paths:(List.map args ~f:(fun arg -> arg.path))
            with
            | Some items ->
-             levels ~sealed ~path:(path @ [ key ]) instance items @ levels'
+             levels ~viewer ~sealed ~path:(path @ [ key ]) instance items
+             @ levels'
            | None -> levels')
         | Some (base, _), None when String.equal base name.txt ->
           (* A view's instance, sealed by the functor type's result. *)
           (match instance.sig_ with
            | Some (items, _) ->
-             levels ~sealed ~path:(path @ [ key ]) instance items @ levels'
+             levels ~viewer ~sealed ~path:(path @ [ key ]) instance items
+             @ levels'
            | None -> levels')
         | _ -> levels')
     | Module_alias (name, { txt = Resolved target; _ }) ->
@@ -1880,7 +2008,7 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
       if List.is_prefix target ~prefix:sealed.path ~equal:String.equal
       then []
       else (
-        match module_at (at_end sealed) target with
+        match module_at ~viewer (at_end sealed) target with
         | Some target ->
           let target = followed target in
           [ { path = path @ [ name.txt ]
@@ -1894,6 +2022,8 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
 ;;
 
 (* The sealed modules on [path] (it included) enclosing no module of [t]. *)
+let is_sig_stub name = String.is_substring name ~substring:"#sig"
+
 let seals_on t path =
   let rec go (module_ : module_) names =
     let here =
@@ -1906,14 +2036,15 @@ let seals_on t path =
                   ~equal:String.equal) -> [ module_ ]
       | Some _ | None -> []
     in
-    here
-    @
     match names with
-    | [] -> []
+    | [] -> here
     | name :: names ->
-      (match Hashtbl.find module_.modules name with
-       | None -> []
-       | Some sub -> go sub names)
+      (match find_sub ~viewer:t.module_.program module_ name with
+       | None -> here
+       | Some sub when is_sig_stub name ->
+         (* Made by the checker to match a signature, as if outside them. *)
+         go sub names
+       | Some sub -> here @ go sub names)
   in
   match root_of t path with
   | Some root -> go root (List.drop path (List.length root.path))
@@ -1945,7 +2076,9 @@ let sealed_views ?(through = []) t (module_ : module_) name =
     List.compare String.compare a.path b.path)
   |> List.filter_map ~f:(fun sealed ->
     let items = Option.value (sealed_items (at_end sealed)) ~default:[] in
-    let levels = levels ~sealed ~path:sealed.path sealed items in
+    let levels =
+      levels ~viewer:t.module_.program ~sealed ~path:sealed.path sealed items
+    in
     let describing =
       List.find_map described ~f:(fun described ->
         match
@@ -4320,8 +4453,9 @@ let followed_path t name =
     ~f:(fun module_ -> (followed module_).path)
 ;;
 
-let functor_params t name =
-  Option.bind (Hashtbl.find t.module_.modules name) ~f:(fun module_ ->
+let functor_params ?viewer t name =
+  let viewer = Option.value viewer ~default:t in
+  Option.bind (find_sub ~viewer:viewer.module_.program t.module_ name) ~f:(fun module_ ->
     match module_.functor_, functor_view module_ with
     | Some { params; _ }, _ ->
       Some (List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
@@ -4439,16 +4573,31 @@ let sig_functor_key t name mty =
    [name] of [t]'s module, when [self] is the module's path in the signature: a
    hidden module of [t]'s, made once, with the signature's parameters, and of
    stubs of its result, which it is sealed by. *)
-let sig_functor t name mty ~self =
-  let program = t.module_.program in
+let sig_functor ~viewer t name mty ~self =
+  let program = made_by viewer.module_.program in
   let key = sig_functor_key t name mty in
-  match Hashtbl.find program.sig_functors key with
+  match
+    Option.first_some
+      (Hashtbl.find program.sig_functors key)
+      (Hashtbl.find t.module_.program.sig_functors key)
+  with
   | Some found -> Some found
   | None ->
     (* Not in a view, where its members would be hidden. *)
     let holder = followed t.module_ in
+    (* A module outside the program (the prelude's) is shared: what the program
+       makes in it is its own. *)
+    let maker = maker ~within:(Some viewer.module_) holder.program in
+    (* Numbered within [holder], so the same however the prelude is split. *)
     let stub_name =
-      sprintf "%s#sig%d" name (Hashtbl.length program.sig_functors + 1)
+      let prefix = name ^ "#sig" in
+      sprintf
+        "%s%d"
+        prefix
+        (List.count
+           (modules_seen ~viewer:program holder)
+           ~f:(fun (name, _) -> String.is_prefix name ~prefix)
+         + 1)
     in
     let mty =
       map_module_type_paths
@@ -4476,6 +4625,9 @@ let sig_functor t name mty ~self =
            ] ) ->
        let functor_ =
          functor_module
+           ?program:maker
+           ~add:(fun functor_ ->
+             add_made ~maker holder (List.last_exn functor_.path) functor_)
            (at_end holder)
            stub_name
            ~params:stub_params
@@ -4491,13 +4643,15 @@ let sig_functor t name mty ~self =
          | Sig items ->
            (Hashtbl.find_exn functor_.modules param.txt).sig_ <- Some (items, [])
          | Path _ | With _ | Functor _ -> ());
+       List.iter params ~f:(fun ((param : Name.t), _) ->
+         populate_param (Hashtbl.find_exn functor_.modules param.txt));
        Hashtbl.set program.sig_functors ~key ~data:(functor_, result);
        Queue.enqueue program.unvisited functor_;
        Some (functor_, result)
      | _ -> None)
 ;;
 
-let find_sig_functor t name mty =
+let find_sig_functor ~viewer t name mty =
   (* A view's functor was matched against the signature as its target's. *)
   let t, name =
     match Hashtbl.find t.module_.modules name with
@@ -4506,8 +4660,11 @@ let find_sig_functor t name mty =
       Option.value_exn target.enclosing, List.last_exn target.path
     | Some _ | None -> t, name
   in
+  let key = sig_functor_key t name mty in
   Option.map
-    (Hashtbl.find t.module_.program.sig_functors (sig_functor_key t name mty))
+    (Option.first_some
+       (Hashtbl.find (made_by viewer.module_.program).sig_functors key)
+       (Hashtbl.find t.module_.program.sig_functors key))
     ~f:(fun ((functor_ : module_), result) ->
       Option.value_exn functor_.enclosing, List.last_exn functor_.path, result)
 ;;
@@ -4520,18 +4677,18 @@ module Functor_match = struct
     }
 end
 
-let functor_match t name mty ~self : Functor_match.t option =
+let functor_match ~viewer t name mty ~self : Functor_match.t option =
   let%bind.Option functor_ = Hashtbl.find t.module_.modules name in
   (* A view of a functor is matched as its signature declares it: as a hidden
      functor made of its functor type. *)
   let%bind.Option functor_ =
     match functor_view functor_ with
     | Some (_, view_mty) ->
-      Option.map (sig_functor t name view_mty ~self:t.module_.path) ~f:fst
+      Option.map (sig_functor ~viewer t name view_mty ~self:t.module_.path) ~f:fst
     | None -> Some functor_
   in
   let%bind.Option { params = impl_params; _ } = functor_.functor_ in
-  let%bind.Option stub, result = sig_functor t name mty ~self in
+  let%bind.Option stub, result = sig_functor ~viewer t name mty ~self in
   let { params; _ } = Option.value_exn stub.functor_ in
   let args =
     List.map params ~f:(fun ((param : Name.t), _) ->
@@ -4561,12 +4718,14 @@ let functor_match t name mty ~self : Functor_match.t option =
   }
 ;;
 
-let first_emitted t =
+let first_emitted t ~from =
   match t.module_.instance with
-  | Some ({ emitted = false; cut = false; _ } as instance) ->
+  | Some ({ emitted = false; cut = false; _ } as instance)
+    when Option.equal phys_equal t.module_.program.top from.module_.program.top
+    ->
     instance.emitted <- true;
     true
-  | Some { emitted = true; _ } | Some { cut = true; _ } | None -> false
+  | Some _ | None -> false
 ;;
 
 let in_instance t =
@@ -4626,7 +4785,7 @@ let instance_origin t name =
     match rest with
     | [] -> found
     | name :: rest ->
-      (match Hashtbl.find module_.modules name with
+      (match find_sub ~viewer:t.module_.program module_ name with
        | Some sub -> innermost sub (prefix @ [ name ]) rest found
        | None -> found)
   in
@@ -4657,7 +4816,7 @@ let in_cut_instance t name =
   let rec go (module_ : module_) = function
     | [] -> false
     | name :: rest ->
-      (match Hashtbl.find module_.modules name with
+      (match find_sub ~viewer:t.module_.program module_ name with
        | Some { instance = Some { cut = true; _ }; _ } -> true
        | Some sub -> go sub rest
        | None -> false)

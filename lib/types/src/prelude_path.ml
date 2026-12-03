@@ -18,17 +18,33 @@ let first_module relative =
   | [ _ ] | [] -> None
 ;;
 
-let to_string_hum
+(* [name] with each functor application's arguments [f]'d. *)
+let map_args name ~f =
+  if not (String.mem name '(')
+  then name
+  else
+    Dotted.split name
+    |> List.map ~f:(fun part ->
+      match Dotted.application part with
+      | None -> part
+      | Some (base, args) -> Dotted.apply base (List.map args ~f))
+    |> String.concat ~sep:"."
+;;
+
+let rec to_string_hum
   ?(shadowed = fun _ -> false)
   ?(root_modules = String.Set.empty)
   name
   =
-  match relative name with
-  | Some relative when not (shadowed relative) -> relative
-  | Some relative
-    when not (Option.exists (first_module relative) ~f:(Set.mem root_modules))
-    -> "." ^ relative
-  | Some _ | None -> name
+  let name =
+    match relative name with
+    | Some relative when not (shadowed relative) -> relative
+    | Some relative
+      when not (Option.exists (first_module relative) ~f:(Set.mem root_modules))
+      -> "." ^ relative
+    | Some _ | None -> name
+  in
+  map_args name ~f:(to_string_hum ~shadowed ~root_modules)
 ;;
 
 let prim_prefix = "Prim."

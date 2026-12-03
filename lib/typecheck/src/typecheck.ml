@@ -3654,6 +3654,12 @@ let declare
   ~generated_by
   =
   let toplevel, attrs = Syntax.Toplevel.unattributed toplevel in
+  (* An instance the program made of a prelude functor is of the prelude too. *)
+  let in_prelude =
+    in_prelude
+    || Option.is_some
+         (Prelude_path.relative (Module_scope.canonical_name module_ "_"))
+  in
   let generated =
     Option.map generated_by ~f:(fun splice -> Generated.create splice toplevel)
   in
@@ -4819,7 +4825,12 @@ let rec match_items
               (Functor_signature_mismatch { name = module_name.txt; reason })
           | None ->
             Option.iter
-              (Module_scope.functor_match target module_name.txt spec ~self)
+              (Module_scope.functor_match
+                 ~viewer:viewpoint
+                 target
+                 module_name.txt
+                 spec
+                 ~self)
               ~f:(fun { stub; params; result = instance, result } ->
                 let failed = ref false in
                 let nested ~kind _ (error : Typecheck_error.t) =
@@ -5215,7 +5226,7 @@ let rec items (program_env : Program_env.t) module_ =
         in
         let instance =
           match Module_scope.underlying module_ name with
-          | Ok instance when Module_scope.first_emitted instance ->
+          | Ok instance when Module_scope.first_emitted instance ~from:module_ ->
             [ Typed.Program.Item.Module (name, items program_env instance) ]
           | Ok _ | Error _ -> []
         in
@@ -5487,9 +5498,10 @@ let rec sealed_signature
       | Module (name, ({ txt = Functor _; _ } as mty))
         when Option.is_some (Module_scope.functor_params sealed name.txt) ->
         Some
-          (match Module_scope.find_sig_functor sealed name.txt mty with
+          (match Module_scope.find_sig_functor ~viewer:outside sealed name.txt mty with
            | Some (holder, stub, result) ->
              functor_signature
+               ~viewer:outside
                ~declared:(name.txt, result)
                t
                program_env
@@ -5670,12 +5682,12 @@ and signature t (program_env : Program_env.t) module_ ~complete =
 
 (* [declared]: the name of the functor of a signature [name] is the stub of, and
    its result's items. *)
-and functor_signature ?declared t program_env module_ name ~complete
+and functor_signature ?viewer ?declared t program_env module_ name ~complete
   : Signature.Item.t
   =
-  let functor_ = Module_scope.enter module_ name in
+  let functor_ = Module_scope.enter ?viewer module_ name in
   let param_names =
-    Option.value (Module_scope.functor_params module_ name) ~default:[]
+    Option.value (Module_scope.functor_params ?viewer module_ name) ~default:[]
   in
   let params =
     List.map param_names ~f:(fun param ->
@@ -5769,6 +5781,14 @@ let rec check_unit
       ~compile_time_c_calls:Compile_time_c_calls.none
       interpreter
   in
+  let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
+  let declare =
+    declare
+      program_env
+      ~in_prelude:true
+      ~seal:(fun check ~match_:_ ~check:run -> within_seal check ~f:run)
+  in
+  Module_scope.within_layer (Prelude_units.scope units) ~declare ~f:(fun () ->
   Interpreter.set_check_code
     interpreter
     (check_run_code fresh program_env (Prelude_units.scope units));
@@ -5779,15 +5799,8 @@ let rec check_unit
     ~own:name
     ~check:check_unit
     ();
-  let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   List.iter items ~f:(fun (module_, toplevel) ->
-    declare
-      program_env
-      ~in_prelude:true
-      module_
-      toplevel
-      ~generated_by:None
-      ~seal:(fun check ~match_:_ ~check:run -> within_seal check ~f:run));
+    declare module_ toplevel ~generated_by:None);
   let pending = Pending.create () in
   List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
     let check () =
@@ -5818,7 +5831,7 @@ let rec check_unit
       (Prelude_units.scope units)
       pending
   in
-  program_env, fresh
+  program_env, fresh)
 ;;
 
 (* The program's root module, within the prelude. *)
@@ -5831,6 +5844,7 @@ let root t program_env ~enclosing ~warnings =
     ~force:(generate t program_env)
     ~report:(Program_env.report program_env)
     ~report_always:(Program_env.report_unmuted program_env)
+    ~import:(fun name -> ignore (Imports.import program_env.imports name : bool))
     ()
 ;;
 

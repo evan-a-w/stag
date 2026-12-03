@@ -62,7 +62,14 @@ end
     Errors not returned are passed to [report]: a splice's error, once, after
     which it generates nothing, and those of declarations whose names are not
     unique, which are dropped. Names not found where a failed splice may have
-    generated them are [Typecheck_error.already_reported]. *)
+    generated them are [Typecheck_error.already_reported].
+
+    An instance that code of the root makes of a functor outside it (of the
+    prelude) is the root's own: only the root sees it, through the functor's
+    paths, and its declarations are [declare]d. Before making one, [import] is
+    told the functor's canonical name, to add what may already have made it.
+    Unless [shared] (by default), by the roots within it, they are seen from it
+    too, as checked with them. *)
 val create_root
   :  ?enclosing:t
   -> ?path:string list
@@ -72,6 +79,8 @@ val create_root
   -> force:(Splice.t -> (Syntax.Toplevel.t list, Force_error.t) Result.t)
   -> report:(Typecheck_error.t -> unit)
   -> ?report_always:(Typecheck_error.t -> unit)
+  -> ?import:(string -> unit)
+  -> ?shared:bool
   -> unit
   -> t
 
@@ -105,8 +114,9 @@ val iter_new_instances
 val arg_module_name : string -> int -> string
 
 (** Whether [t] is a functor instance first asked this, so its items are
-    evaluated where it is asked. *)
-val first_emitted : t -> bool
+    evaluated where it is asked, from [from]: one the root of [from] made, not
+    the prelude's, whose items are evaluated as the prelude's are. *)
+val first_emitted : t -> from:t -> bool
 
 (** Whether [t] is an instance made in an unbounded recursion of applications,
     whose body is not checked: its types are usable, its values not. *)
@@ -137,8 +147,9 @@ val canonical_name : t -> string -> string
 (** The full path of [t]'s module. *)
 val path : t -> string list
 
-(** The end of the member module [name] of [t]'s module, which must exist. *)
-val enter : t -> string -> t
+(** The end of the member module [name] of [t]'s module, which must exist, or
+    one [viewer]'s program made in it. *)
+val enter : ?viewer:t -> t -> string -> t
 
 module Namespace : sig
   type t =
@@ -398,7 +409,7 @@ val strengthened : Syntax.Type_decl.t -> name:string -> Syntax.Type_decl.t
 val followed_path : t -> string -> string list option
 
 (** The names of the parameters of the functor [name] of [t], if it is one. *)
-val functor_params : t -> string -> string list option
+val functor_params : ?viewer:t -> t -> string -> string list option
 
 (** Whether [path] names a functor (or a view of one) from [t]. *)
 val names_functor : t -> Syntax.Decl_path.t -> bool
@@ -438,7 +449,8 @@ val outer_view : t -> t -> Seal.t option
     target's module, if a view), its name, if it has, and the items of its
     result. *)
 val find_sig_functor
-  :  t
+  :  viewer:t
+  -> t
   -> string
   -> Syntax.Module_type.t
   -> (t * string * Syntax.Module_type.Item.t list) option
@@ -465,7 +477,8 @@ end
     parameters are made a hidden functor of [t]'s module, whose result is stubs
     of the signature's. *)
 val functor_match
-  :  t
+  :  viewer:t
+  -> t
   -> string
   -> Syntax.Module_type.t
   -> self:string list
@@ -497,3 +510,17 @@ val instance_params : t -> string list
 
 (** Whether [t] is in a functor's body (not an instance's): no path names it. *)
 val in_functor_body : t -> bool
+
+(** Runs [f] as the check of a part of [t]'s root, which is shared by several
+    checks (a prelude unit's): what the checker makes in the root's modules
+    meanwhile (instances, the functors of signatures' functor items) is the
+    check's own, as a program's is, declared by [declare], and dropped after. *)
+val within_layer
+  :  t
+  -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
+  -> f:(unit -> 'a)
+  -> 'a
+
+(** Whether the canonical name is in (or applies) a functor made of a
+    signature's functor item. *)
+val is_sig_stub : string -> bool
