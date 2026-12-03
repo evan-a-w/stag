@@ -123,6 +123,8 @@ and instance =
   { functor_ : module_
   ; args : module_ list
   ; mutable iterated : bool (* By [iter_declarations]. *)
+  ; mutable param_items : (string * Module_type.Item.t list) list option
+      (* Its parameters' signatures, describing its arguments, once needed. *)
   ; mutable emitted : bool
   ; creator : module_ option
       (* The module whose code applied the functor, first. *)
@@ -1781,6 +1783,7 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
          { functor_
          ; args
          ; iterated = cut
+         ; param_items = None
          ; emitted = false
          ; creator = within
          ; cut
@@ -3958,14 +3961,100 @@ end
 
 let not_in_scope path = Typecheck_error.Kind.Not_in_scope path
 
+(* The items of the signatures of [functor_]'s parameters, by name, describing
+   the modules [args]. *)
+let param_signatures (functor_ : module_) (args : module_ list) =
+  let { params; _ } = Option.value_exn functor_.functor_ in
+  let declared = Option.value_exn functor_.enclosing in
+  let outer before =
+    params_outer before ~path:(fun name ->
+      let i, _ =
+        List.findi_exn params ~f:(fun _ ((param : Name.t), _) ->
+          String.equal param.txt name)
+      in
+      (List.nth_exn args i).path)
+  in
+  List.mapi params ~f:(fun i ((param : Name.t), mty) ->
+    ( param.txt
+    , elaborate_sig
+        mty
+        declared
+        ~self:(List.nth_exn args i).path
+        ~outer:(outer (List.take params i))
+        ~report:ignore ))
+;;
+
+(* Of [module_], a parameter of a functor's instance (the alias of its
+   argument), the seal of its signature over the member [name] of the module
+   [path] of its argument, if it describes it. As the functor's body sees its
+   parameter, so its instance's code sees its argument through it: its values
+   with the signature's types and modes, the signature's types being the
+   argument's. *)
+let param_seal (module_ : module_) ~path ~name =
+  let%bind.Option instance =
+    Option.bind module_.enclosing ~f:(fun enclosing ->
+      enclosing.module_.instance)
+  in
+  let%bind.Option param_items =
+    match instance.param_items with
+    | Some param_items -> Some param_items
+    | None when Option.is_some module_.alias ->
+      let param_items = param_signatures instance.functor_ instance.args in
+      instance.param_items <- Some param_items;
+      Some param_items
+    | None -> None
+  in
+  let%bind.Option items =
+    List.Assoc.find param_items (List.last_exn module_.path) ~equal:String.equal
+  in
+  let rec final module_ =
+    let next = followed module_ in
+    if phys_equal next module_ then module_ else final next
+  in
+  let target = final module_ in
+  let%bind.Option rest =
+    Option.some_if
+      (List.is_prefix path ~prefix:target.path ~equal:String.equal)
+      (List.drop path (List.length target.path))
+  in
+  let%bind.Option arg =
+    List.findi instance.args ~f:(fun i _ ->
+      let (param : Name.t), _ =
+        List.nth_exn
+          (Option.value_exn instance.functor_.functor_).params
+          i
+      in
+      String.equal param.txt (List.last_exn module_.path))
+  in
+  let%map.Option described, items =
+    List.fold_until
+      rest
+      ~init:(snd arg, items)
+      ~f:(fun (described, items) sub ->
+        match
+          ( find_sub ~viewer:described.program described sub
+          , sig_module items sub )
+        with
+        | Some described, Some items -> Continue (described, items)
+        | _ -> Stop None)
+      ~finish:Option.some
+  in
+  { Seal.module_ = at_end described; items; self = described.path; name }
+;;
+
 (* The seals crossed to reach [name] along the path [crossed] records, outermost
    first. *)
-let path_seals t name ~(crossed : Crossed.t) =
+let path_seals ?(params = false) t name ~(crossed : Crossed.t) =
   let module_path, member = split_name name in
   match module_at t module_path with
   | None -> []
   | Some module_ ->
-    List.concat (seal_views ~through:crossed.through t module_ member)
+    (if params
+     then
+       List.filter_map crossed.through ~f:(fun crossed ->
+         param_seal crossed ~path:module_path ~name:member)
+     else [])
+    @ List.concat (seal_views ~through:crossed.through t module_ member)
 ;;
 
 let find_seen t namespace path ~loc ~unbound =
@@ -4001,7 +4090,9 @@ let find_value t path ~loc : (Value.t, _) Result.t =
        find_path ~crossed t Value path ~loc ~unbound:not_in_scope
      with
      | Found name, None ->
-       Ok (Value.Toplevel { name; seals = path_seals t name ~crossed })
+       Ok
+         (Value.Toplevel
+            { name; seals = path_seals ~params:true t name ~crossed })
      | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
      | Unbound, blocked ->
        let intrinsic =
@@ -4513,29 +4604,6 @@ let check_functor_signature declared name ~params ~result ~report =
     ignore
       (elaborate_sig mty declared ~self:path ~outer:(outer params) ~report
        : Module_type.Item.t list))
-;;
-
-(* The items of the signatures of [functor_]'s parameters, by name, describing
-   the modules [args]. *)
-let param_signatures (functor_ : module_) (args : module_ list) =
-  let { params; _ } = Option.value_exn functor_.functor_ in
-  let declared = Option.value_exn functor_.enclosing in
-  let outer before =
-    params_outer before ~path:(fun name ->
-      let i, _ =
-        List.findi_exn params ~f:(fun _ ((param : Name.t), _) ->
-          String.equal param.txt name)
-      in
-      (List.nth_exn args i).path)
-  in
-  List.mapi params ~f:(fun i ((param : Name.t), mty) ->
-    ( param.txt
-    , elaborate_sig
-        mty
-        declared
-        ~self:(List.nth_exn args i).path
-        ~outer:(outer (List.take params i))
-        ~report:ignore ))
 ;;
 
 (* The items of the signatures of [functor_]'s parameters describing [args], as

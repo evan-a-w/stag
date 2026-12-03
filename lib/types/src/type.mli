@@ -357,14 +357,6 @@ val rename_cons
   -> id:(unit -> Id.t)
   -> ty
 
-(** [ty], the type of a functor instance's value as its own code has it, seen as
-    abstractly as [abstract] (its functor's, renamed to the instance's) has it:
-    [abstract]'s at the positions where it has a generalized variable, or a type
-    constructor [ty] has not (a parameter's type the instance sees through) and
-    no weak variable (the functor's own), and [ty]'s elsewhere, with its modes
-    and weak variables. *)
-val with_abstraction : ty -> abstract:ty -> id:(unit -> Id.t) -> ty
-
 (** Visits the variables that are not [Link]s, stopping at the first error.
     [guarded] is whether the occurrence is within a [TRecord] or [TVariant] of
     the type iterated over. An occurrence may be visited more than once, but

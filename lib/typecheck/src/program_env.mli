@@ -31,6 +31,8 @@ type t = private
   (** Whether the program has code that did not parse, reported by the parser. *)
   ; mutable muted : bool
   (** Errors are not reported: of a functor instance's code. *)
+  ; mutable muted_errors : (int * Typecheck_error.t) list
+  (** The errors muted, latest first, each with [reported] when it was. *)
   ; splice_starts : int Stack.t
   (** The index each declaration splice being generated began at, innermost
       first. *)

@@ -143,7 +143,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
           (* Code that doesn't run needs no instance: it sees the value as the
              functor's body has it. *)
           let%bind.Result (generic_entry : Env.Entry.t) =
-            instance_entry
+            toplevel_entry
               t
               scope
               (Program_env.toplevel scope.program generic)
@@ -193,21 +193,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
             Option.map (Module_scope.sig_val seal) ~f:(fun sig_val ->
               seal, sig_val))
         with
-        | None ->
-          (match Module_scope.instance_origin scope.module_ name with
-           | None -> toplevel_type t scope ~at toplevel ~loc
-           | Some _ ->
-             let%bind.Result entry = instance_entry t scope toplevel ~loc in
-             Uses.resolution_type
-               t
-               scope
-               ~at
-               ~name:toplevel.ident.name
-               ~loc
-               (Resolution.of_entry
-                  scope
-                  ~name:toplevel.ident.name
-                  (Some entry)))
+        | None -> toplevel_type t scope ~at toplevel ~loc
         | Some (seal, sig_val) ->
           let%bind.Result (entry : Env.Entry.t) =
             toplevel_entry t scope toplevel ~loc
@@ -255,61 +241,6 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
        (match scope.quote with
         | Some _ -> resolve ~name:(Syntax.Decl_path.to_string path) None
         | None -> Error (Module_scope.unbound_value scope.module_ path ~loc)))
-
-(* The entry of a functor instance's value as its uses see it: its own, as its
-   code has it, with types as abstract as the functor's body has them (the
-   functor's types renamed to the instance's). *)
-and instance_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
-  let%bind.Result entry = toplevel_entry t scope toplevel ~loc in
-  match Module_scope.instance_origin scope.module_ toplevel.ident.name with
-  | None -> Ok entry
-  | Some (generic, rename) ->
-    (match Program_env.find_toplevel scope.program generic with
-     | None -> Ok entry
-     | Some generic ->
-       let%map.Result (generic : Env.Entry.t) =
-         instance_entry t scope generic ~loc
-       in
-       let id () = Fresh.id t in
-       let scheme =
-         Type.with_abstraction
-           entry.scheme
-           ~abstract:
-             (Type.rename_cons
-                generic.scheme
-                ~rename
-                ~con:
-                  (Type_env.con scope.program.type_env ~viewpoint:scope.module_)
-                ~id)
-           ~id
-       in
-       (* Holds by construction: the instance's code is the functor's body, its
-          parameters' types (sealed as its arguments are) the arguments'. Its
-          code's uses of its own values (checked apart, seeing them as here) get
-          what the body fixed of their types. *)
-       (match
-          Unify.unify_ty
-            t
-            ~ty1:(Scheme.instantiate t ~rank:scope.rank entry.scheme)
-            ~ty2:(Scheme.instantiate t ~rank:scope.rank scheme)
-        with
-        | Ok () -> ()
-        | Error error ->
-          Program_env.report_unmuted
-            ~once:toplevel.ident.name
-            scope.program
-            (Typecheck_error.create
-               ~loc
-               (Internal_error
-                  (Error.create_s
-                     [%message
-                       "a functor instance's value doesn't have its functor's \
-                        type"
-                         ~value:(toplevel.ident.name : string)
-                         ~own:(Type.to_string_hum entry.scheme : string)
-                         ~functor_:(Type.to_string_hum scheme : string)
-                         (error : Unification_error.t)]))));
-       { entry with scheme })
 
 and toplevel_type t scope ~at (toplevel : Toplevel_binding.t) ~loc =
   let%bind.Result entry = toplevel_entry t scope toplevel ~loc in

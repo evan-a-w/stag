@@ -27,6 +27,8 @@ type t =
   ; mutable reported : int
   ; mutable syntax_errors : bool
   ; mutable muted : bool
+  ; mutable muted_errors : (int * Typecheck_error.t) list
+      (* Of instances' code, by [reported] when muted. *)
   ; splice_starts : int Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
   ; modes : Mode.Id_source.t
@@ -71,8 +73,11 @@ let rec report_as ~declaration ?component ?once ?(fallback = false) t error =
       then { error with Typecheck_error.kind = Already_reported }
       else error
   in
-  if not t.muted
+  if t.muted
   then (
+    if not (Typecheck_error.is_already_reported error)
+    then t.muted_errors <- (t.reported, error) :: t.muted_errors)
+  else (
     t.reported <- t.reported + 1;
     t.reports
     <- { Report.error
@@ -107,6 +112,9 @@ let retract t ~since ~f =
   in
   t.reports
   <- List.filter recent ~f:(fun { Report.error; _ } -> not (f error)) @ older
+;
+  t.muted_errors
+  <- List.filter t.muted_errors ~f:(fun (seq, error) -> seq < since || not (f error))
 ;;
 
 let report_imported t ({ error; component; once; fallback } : Imports.Report.t) =
@@ -363,6 +371,7 @@ let create
       ; reported = 0
       ; syntax_errors = false
       ; muted = false
+      ; muted_errors = []
       ; splice_starts = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
       ; modes
