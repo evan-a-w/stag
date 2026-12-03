@@ -1065,3 +1065,29 @@ module B : sig type t = int  val x : int end = A
      @ t.stag:4:29-40)
     |}]
 ;;
+
+let%expect_test "a spliced module matches its signature" =
+  check
+    {|
+module M : sig module Sub : sig val x : int end end = struct
+  module Sub = .~([ Stag.Toplevel.let_ "x" [] (Stag.Expr.int 1) ])
+end
+let x : int = M.Sub.x
+|};
+  check
+    {|
+module M : sig module Sub : sig val y : int end end = struct
+  module Sub = .~([ Stag.Toplevel.let_ "x" [] (Stag.Expr.int 1) ])
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      module Sub : sig
+        val x : int
+      end
+    end
+    val x : int
+    ((Signature_missing (kind value) (name y)) @ t.stag:2:36-37)
+    |}]
+;;

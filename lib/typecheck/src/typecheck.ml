@@ -4390,6 +4390,7 @@ module Seen = struct
         | Syntax.Toplevel.Module (name', _)
         | Sealed_module (name', _, _)
         | Module_alias (name', _, _)
+        | Module_splice (name', _, _)
           when String.equal name'.txt name -> Some ()
         | _ -> None)
       ~item:(function
@@ -4962,7 +4963,8 @@ let rec sealed_signature
                match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
                | Module (name', _)
                | Sealed_module (name', _, _)
-               | Module_alias (name', _, _) -> String.equal name'.txt name.txt
+               | Module_alias (name', _, _)
+               | Module_splice (name', _, _) -> String.equal name'.txt name.txt
                | _ -> false) ->
         let target, implementation, exceptions_in =
           match Module_scope.resolve_alias sealed name.txt with
