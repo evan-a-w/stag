@@ -364,7 +364,11 @@ module Base_system = struct
     !ok
   ;;
 
-  let create ~(sig_snapshot : Snapshot.t) ~(outer_snapshot : Snapshot.t) ~assign
+  let create
+    ~(sig_snapshot : Snapshot.t)
+    ~(outer_snapshot : Snapshot.t)
+    ~below_rank
+    ~assign
     =
     let node_table = Int.Table.create () in
     List.iter sig_snapshot.nodes ~f:(fun node ->
@@ -381,17 +385,25 @@ module Base_system = struct
     Array.iteri nodes ~f:(fun i node ->
       Hashtbl.set index ~key:(Graph.id node) ~data:i);
     let idx node = Hashtbl.find_exn index (Graph.id node) in
+    (* Outer nodes always use their current bounds, which are permanent global
+       facts (including any constraints from guards that fire later). *)
     let lo0 =
       Array.map nodes ~f:(fun node ->
-        match Hashtbl.find sig_snapshot.bounds (Graph.id node) with
-        | Some (lo, _) -> lo
-        | None -> Graph.lower node)
+        if below_rank node
+        then Graph.lower node
+        else (
+          match Hashtbl.find sig_snapshot.bounds (Graph.id node) with
+          | Some (lo, _) -> lo
+          | None -> Graph.lower node))
     in
     let hi0 =
       Array.map nodes ~f:(fun node ->
-        match Hashtbl.find sig_snapshot.bounds (Graph.id node) with
-        | Some (_, hi) -> hi
-        | None -> Graph.upper node)
+        if below_rank node
+        then Graph.upper node
+        else (
+          match Hashtbl.find sig_snapshot.bounds (Graph.id node) with
+          | Some (_, hi) -> hi
+          | None -> Graph.upper node))
     in
     let succ = Array.create ~len:n [] in
     let pred = Array.create ~len:n [] in
@@ -449,7 +461,6 @@ module Impl_system = struct
     ; hi : int array
     ; pred_edges : (int * Morphism.t) list array
     ; pred_meets : (int * int) list array
-    ; has_meets : bool
     }
 
   let create ~(impl_snapshot : Snapshot.t) ~assign =
@@ -468,7 +479,6 @@ module Impl_system = struct
     let pred_meets = Array.create ~len:n [] in
     let seen_edges = Edge_key.Hash_set.create () in
     let seen_meets = Meet_key.Hash_set.create () in
-    let has_meets = ref false in
     let add_edge u_node m v_node =
       let u = idx u_node
       and v = idx v_node in
@@ -484,9 +494,7 @@ module Impl_system = struct
       and ic = idx c in
       let key = Int.min ia ib, Int.max ia ib, ic in
       if Hash_set.strict_add seen_meets key |> Hash_set.Ok_or_duplicate.is_ok
-      then (
-        has_meets := true;
-        pred_meets.(ic) <- (ia, ib) :: pred_meets.(ic)));
+      then pred_meets.(ic) <- (ia, ib) :: pred_meets.(ic));
     List.iter impl_snapshot.dormant ~f:(fun (kind, guards) ->
       if Layout_eval.active ~assign guards
       then (
@@ -498,15 +506,7 @@ module Impl_system = struct
         | Lower (node, point) ->
           let i = idx node in
           lo.(i) <- Int.max lo.(i) point));
-    { nodes
-    ; index
-    ; max_point
-    ; lo
-    ; hi
-    ; pred_edges
-    ; pred_meets
-    ; has_meets = !has_meets
-    }
+    { nodes; index; max_point; lo; hi; pred_edges; pred_meets }
   ;;
 end
 
@@ -519,10 +519,34 @@ let check_for_assignment
   ~universal_of_impl
   ~guards_report
   =
-  let steps = ref 0 in
-  let tick () =
-    incr steps;
-    if !steps > max_steps then raise Budget_exceeded_exn
+  let n_impl = Array.length impl.nodes in
+  (* Backward search stops at universal nodes, so a target's backward cone can
+     only reach a meet if that meet is at the target itself or at a
+     non-universal predecessor reachable via non-universal nodes. *)
+  let cone_has_meet =
+    let succ_all = Array.create ~len:n_impl [] in
+    Array.iteri impl.pred_edges ~f:(fun v edges ->
+      List.iter edges ~f:(fun (u, _) -> succ_all.(u) <- v :: succ_all.(u)));
+    Array.iteri impl.pred_meets ~f:(fun c meets ->
+      List.iter meets ~f:(fun (a, b) ->
+        succ_all.(a) <- c :: succ_all.(a);
+        if b <> a then succ_all.(b) <- c :: succ_all.(b)));
+    let has = Array.create ~len:n_impl false in
+    let q = Queue.create () in
+    Array.iteri impl.pred_meets ~f:(fun v meets ->
+      if not (List.is_empty meets)
+      then (
+        has.(v) <- true;
+        if Option.is_none universal_of_impl.(v) then Queue.enqueue q v));
+    while not (Queue.is_empty q) do
+      let u = Queue.dequeue_exn q in
+      List.iter succ_all.(u) ~f:(fun w ->
+        if not has.(w)
+        then (
+          has.(w) <- true;
+          if Option.is_none universal_of_impl.(w) then Queue.enqueue q w))
+    done;
+    has
   in
   let extract_assignment base_lo =
     List.map universal_base_indices ~f:(fun bi -> base.nodes.(bi), base_lo.(bi))
@@ -538,7 +562,6 @@ let check_for_assignment
   in
   (* Fast check: direct bound tightening on universal (taken or outer) nodes. *)
   let check_direct_bounds () =
-    let n_impl = Array.length impl.nodes in
     let rec loop ii =
       if ii >= n_impl
       then Ok ()
@@ -574,7 +597,11 @@ let check_for_assignment
     if impl.lo.(target_ii) >= target_p
     then Some lo0
     else (
-      let n_impl = Array.length impl.nodes in
+      let steps = ref 0 in
+      let tick () =
+        incr steps;
+        if !steps > max_steps then raise Budget_exceeded_exn
+      in
       let visited = Array.create ~len:n_impl 0 in
       let q = Queue.create () in
       let enqueue u q' =
@@ -611,8 +638,14 @@ let check_for_assignment
       done;
       !found)
   in
-  (* General backward AND-OR search when meets are present in [impl]. *)
+  (* General backward AND-OR search when the target's backward cone contains a
+     meet. Each search gets its own [max_steps] budget. *)
   let search_with_meets ~target_ii ~target_p ~lo0 ~hi0 =
+    let steps = ref 0 in
+    let tick () =
+      incr steps;
+      if !steps > max_steps then raise Budget_exceeded_exn
+    in
     let shadowed ancestors v q =
       List.exists ancestors ~f:(fun (av, aq) -> av = v && aq <= q)
     in
@@ -661,9 +694,12 @@ let check_for_assignment
     then Some lo0
     else expand ~ancestors:[] target_ii target_p [] lo0
   in
-  let search = if impl.has_meets then search_with_meets else search_meet_free in
+  let search ~target_ii ~target_p ~lo0 ~hi0 =
+    if cone_has_meet.(target_ii)
+    then search_with_meets ~target_ii ~target_p ~lo0 ~hi0
+    else search_meet_free ~target_ii ~target_p ~lo0 ~hi0
+  in
   let%bind.Result () = check_direct_bounds () in
-  let n_impl = Array.length impl.nodes in
   let rec check_targets ii =
     if ii >= n_impl
     then Ok ()
@@ -781,7 +817,11 @@ let check { rank; taken; sig_snapshot } =
                 |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
               in
               match
-                Base_system.create ~sig_snapshot ~outer_snapshot ~assign
+                Base_system.create
+                  ~sig_snapshot
+                  ~outer_snapshot
+                  ~below_rank
+                  ~assign
               with
               | None -> loop (mask + 1)
               | Some base ->
@@ -819,4 +859,22 @@ let check { rank; taken; sig_snapshot } =
         with
         | Budget_exceeded_exn ->
           Error (Lost.Budget_exceeded { steps = max_steps })))
+;;
+
+let outer_reasons { rank; _ } (lost : Lost.t) =
+  let below_rank node =
+    match Graph.rank node with
+    | Some r -> r < rank
+    | None -> false
+  in
+  let outer_node =
+    match lost with
+    | Lowered node -> Some node
+    | Counterexample { target; assignment; _ } ->
+      List.find (target :: List.map assignment ~f:fst) ~f:below_rank
+    | Budget_exceeded _ -> None
+  in
+  Option.bind outer_node ~f:(fun node ->
+    let reasons = Graph.reason_from_rank node ~rank in
+    Option.some_if (not (List.is_empty reasons)) reasons)
 ;;

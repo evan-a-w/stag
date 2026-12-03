@@ -188,7 +188,7 @@ let g c = let mut m = 0 in m <- 1; .< .~c >.
 |};
   [%expect
     {|
-    val f : <int>{m : int} @ 'm0 -> <int @ 'm2>{m : mut?'a int @ 'm3; ..'b} @ 'm1 where 'c <= 'a with 'm0 <= 'm1 and 'm0 <= global and nonportable <= 'm2 and portable <= 'm3 and gc <= 'm1
+    val f : <int>{m : int} @ 'm0 -> <int @ 'm2>{m : mut?'a int @ _; ..'b} @ 'm1 where 'c <= 'a with 'm0 <= 'm1 and 'm0 <= global and nonportable <= 'm2 and gc <= 'm1
     val h : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm3 and nonportable <= 'm3 and nonportable gc <= 'm2
     val g : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm3 and nonportable <= 'm3 and nonportable gc <= 'm2
     |}]

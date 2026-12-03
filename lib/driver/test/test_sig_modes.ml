@@ -161,3 +161,17 @@ end
 |};
   [%expect {| The type f does not match its declaration in the signature |}]
 ;;
+
+let%expect_test "R4.6: generality error mentions outer binding constraint" =
+  show
+    {|
+module M : sig
+  val stash : ptr[int] @ global 'm -> unit
+end = struct
+  let mut cell = None
+  let stash (p : ptr[int] @ global 'm) = cell <- Some p
+end
+|};
+  [%expect
+    {| The value stash has type ptr[int] @ 'm0 -> unit @ _ with 'm0 <= global, which is not as general as the type ptr[int] @ global 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:41-55), then p is used (at t.stag:6:54-55), then it is held (at t.stag:6:54-55), then it is assigned to M.cell (at t.stag:6:41-55)) |}]
+;;

@@ -217,14 +217,13 @@ and resolved_value_type t (scope : Scope.t) ~at name ~loc =
 (* Generated code's variables are already resolved, so are found by binder
    rather than by name, which may be shadowed. *)
 and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
-  let resolve ~name entry =
-    Uses.resolution_type
-      t
-      scope
-      ~at
-      ~name
-      ~loc
-      (Resolution.of_entry scope ~name (Some entry))
+  let resolve ~name ~static entry =
+    let resolution =
+      if not scope.check_modes
+      then static entry
+      else Resolution.of_entry scope ~name (Some entry)
+    in
+    Uses.resolution_type t scope ~at ~name ~loc resolution
   in
   let not_in_scope name =
     error ~loc (Not_in_scope (Path (Syntax.Path.of_string name)))
@@ -244,7 +243,7 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
          ~loc
          (Outside_quote { quote; usable = None; unusable = None })
      | None -> not_in_scope name)
-  | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
+  | (Bound (Toplevel ident) | Persistent (Toplevel ident)) as var_ref ->
     let%bind.Result entry =
       toplevel_entry
         t
@@ -252,10 +251,28 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
         (Program_env.toplevel scope.program ident.name)
         ~loc
     in
-    resolve ~name:ident.name entry
-  | Bound (Local ident as binder) | Persistent (Local ident as binder) ->
+    let static entry =
+      match var_ref, scope.quote with
+      | Persistent _, Some quote ->
+        Resolution.Outside_quote { quote; usable = Some entry; unusable = None }
+      | Bound _, Some _ -> Resolution.By_symbol entry
+      | (Bound _ | Persistent _), None -> Resolution.Local entry
+      | (Free _ | Prim _ | Intrinsic _), _ -> assert false
+    in
+    resolve ~name:ident.name ~static entry
+  | (Bound (Local ident as binder) | Persistent (Local ident as binder)) as
+    var_ref ->
     (match Env.find_binder scope.locals binder ~name:ident.name with
-     | Some entry -> resolve ~name:ident.name entry
+     | Some entry ->
+       let static entry =
+         match var_ref, scope.quote with
+         | Persistent _, Some quote ->
+           Resolution.Outside_quote
+             { quote; usable = Some entry; unusable = None }
+         | Bound _, _ | Persistent _, None -> Resolution.Local entry
+         | (Free _ | Prim _ | Intrinsic _), _ -> assert false
+       in
+       resolve ~name:ident.name ~static entry
      | None ->
        (match Program_env.embedded scope.program ident with
         | Some info ->
@@ -2120,7 +2137,7 @@ and splice_type
           ~at:(Mode_rules.Splice.captured at)
           ~context
           ~loc
-          ~may_capture:(fun _ _ -> true)
+          ~providers:None
       in
       Typed.Expr.Subs.Implicit captures, String.Map.empty
     | Providers providers ->
@@ -2131,10 +2148,7 @@ and splice_type
           ~at:(Mode_rules.Splice.captured at)
           ~context
           ~loc
-          ~may_capture:(fun name binder ->
-            [%equal: Typed.Binder.t option]
-              (Map.find providers name)
-              (Some binder))
+          ~providers:(Some providers)
       in
       Typed.Expr.Subs.Implicit captures, String.Map.empty
     | Explicit subs ->
@@ -2820,8 +2834,8 @@ and check_expr ?expected ?hint ?applied ?alias t scope ~at ~expr ~ty =
     }
 
 (* Returns the binder each entry that may be captured is captured by: entries
-   bound in the quote may be captured by their binders if [may_capture]. *)
-and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~may_capture =
+   bound in the quote may be captured by their binders if [providers] allows. *)
+and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~providers =
   let rec go context ~seen ~captures =
     match Type.canonical_row context with
     | REmpty -> Ok captures
@@ -2841,7 +2855,7 @@ and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~may_capture =
             ~mode
             ~ty
             ~loc
-            ~may_capture
+            ~providers
       in
       let captures =
         Option.fold captured ~init:captures ~f:(fun captures binder ->
@@ -2857,12 +2871,31 @@ and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~may_capture =
          captures
        | Some quote ->
          let%map.Result captured =
-           substitute_tail t scope ~at quote ~tail ~seen ~loc ~may_capture
+           substitute_tail t scope ~at quote ~tail ~seen ~loc ~providers
          in
          captured @ captures)
   in
   let%map.Result captures = go context ~seen:String.Set.empty ~captures:[] in
   String.Map.of_alist_exn captures
+
+and resolve_spliced_entry
+  (scope : Scope.t)
+  ~providers
+  ~name
+  (entry : Env.Entry.t)
+  =
+  match providers with
+  | Some providers when not scope.check_modes ->
+    if [%equal: Typed.Binder.t option]
+         (Map.find providers name)
+         (Some entry.binder)
+    then Resolution.Local entry
+    else (
+      match scope.quote with
+      | Some quote when entry.level < scope.level ->
+        Resolution.Outside_quote { quote; usable = None; unusable = Some entry }
+      | Some _ | None -> Resolution.Local entry)
+  | Some _ | None -> Resolution.of_entry ~spliced:true scope ~name (Some entry)
 
 and substitute_entry
   t
@@ -2874,12 +2907,17 @@ and substitute_entry
   ~mode
   ~ty
   ~loc
-  ~may_capture
+  ~providers
   =
+  let may_capture name binder =
+    match providers with
+    | None -> true
+    | Some providers ->
+      [%equal: Typed.Binder.t option] (Map.find providers name) (Some binder)
+  in
   let%bind.Result resolution =
     match Env.lookup scope.locals name ~level:scope.level, scope.quote with
-    | Bound entry, _ ->
-      Ok (Resolution.of_entry ~spliced:true scope ~name (Some entry))
+    | Bound entry, _ -> Ok (resolve_spliced_entry scope ~providers ~name entry)
     | Forgotten, None -> Ok (Resolution.Unusable (Forgotten name))
     (* Within a quote, a name no local binds stays a free variable of it. *)
     | (Forgotten | Unbound), Some _ ->
@@ -2970,7 +3008,8 @@ and substitute_entry
             ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
             ; inner = Arrow_modes.Side.Var entry_mode
             ; locks =
-                Mode_rules.lock_chain (Env.Entry.crossed entry ~locks:scope.locks)
+                Mode_rules.lock_chain
+                  (Env.Entry.crossed entry ~locks:scope.locks)
             }
         with
         | Ok () -> ()
@@ -3021,15 +3060,21 @@ and substitute_tail
   ~tail
   ~seen
   ~loc
-  ~may_capture
+  ~providers
   =
+  let may_capture name binder =
+    match providers with
+    | None -> true
+    | Some providers ->
+      [%equal: Typed.Binder.t option] (Map.find providers name) (Some binder)
+  in
   let captured =
     Env.visible scope.locals ~level:scope.level
     |> List.filter_map ~f:(fun (name, entry) ->
       if Set.mem seen name
       then None
       else (
-        match Resolution.of_entry ~spliced:true scope ~name (Some entry) with
+        match resolve_spliced_entry scope ~providers ~name entry with
         | Local entry when may_capture name entry.binder ->
           (* Whether the code uses it is not known: assume it does. *)
           let entry_mode = Mode_rules.arrow_mode (Scope.modes scope) in
@@ -4443,11 +4488,18 @@ let match_value
          && vars_general ()
          && not (weak_left ())
        in
-       if not
-            (types_general
-             && Result.is_ok (Mode.Var.Generality.check modes_general)
-             && layouts_general ())
+       let modes_result =
+         if types_general
+         then Mode.Var.Generality.check modes_general
+         else Ok ()
+       in
+       if not (types_general && Result.is_ok modes_result && layouts_general ())
        then (
+         let outer_reasons =
+           match modes_result with
+           | Error lost -> Mode.Var.Generality.outer_reasons modes_general lost
+           | Ok () -> None
+         in
          (* Only the modes differing, the implementation's are shown in full,
             with its [with] constraints, to be copied into the signature, and
             the signature's with each mode variable named. *)
@@ -4472,7 +4524,8 @@ let match_value
            program
            (Typecheck_error.create
               ~loc
-              (Signature_value_mismatch { name; got; expected; defined_at }))))
+              (Signature_value_mismatch
+                 { name; got; expected; outer_reasons; defined_at }))))
 ;;
 
 (* [mty] with each [val]'s modality of atoms written out in full, defaults

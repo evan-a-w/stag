@@ -1863,6 +1863,30 @@ let dormant t =
     Option.some_if (not dormant.fired) (dormant.kind, dormant.guards))
 ;;
 
+let reason_from_rank t ~rank:target_rank =
+  let at_or_above node =
+    match rank node with
+    | Some r -> r >= target_rank
+    | None -> true
+  in
+  let non_empty reasons =
+    Option.some_if (not (List.is_empty reasons)) reasons
+  in
+  let first_some fs = List.find_map fs ~f:(fun f -> f ()) in
+  first_some
+    [ (fun () ->
+        List.find_map t.pred ~f:(fun edge ->
+          if at_or_above edge.lo then non_empty edge.reasons else None))
+    ; (fun () ->
+        List.find_map t.succ ~f:(fun edge ->
+          if at_or_above edge.hi then non_empty edge.reasons else None))
+    ; (fun () ->
+        List.find_map t.meets ~f:(fun meet ->
+          if not meet.resolved then non_empty meet.meet_reasons else None))
+    ]
+  |> Option.value ~default:[]
+;;
+
 let witnessed pairs =
   let subst = Int.Table.create ~size:(List.length pairs) () in
   List.iter pairs ~f:(fun (node, img) ->

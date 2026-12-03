@@ -583,11 +583,11 @@ let escape _ =
     6 |   .~(f c_bad)
                ^^^^^
     Error: The row {x : mut '_b @ local; ..'_c} is incompatible with the row {x : mut ptr[int @@ 'm0] @ local; ..'_a}
-    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:32-51), then it is part of the value (at a.stag:3:32-51), then it is assigned to x (at a.stag:3:27-51), then x is assigned in the quote, but must be at most regional, because x is assigned in the quote
-    File "a.stag", line 5, characters 2-29:
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:32-51), then it is part of the value (at a.stag:3:32-51), then it is assigned to x (at a.stag:3:27-51), then it is assigned to x, but must be at most regional, because x outlives the [region_], which it is assigned in
+    File "a.stag", lines 4-5, characters 2-29:
+    4 |   let x = stack_ (Ptr.make 42) in
     5 |   .~(f .< forget x in x.* >.)
-          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: This is local, because it is allocated by [stack_] (at a.stag:4:10-30), then it is part of the value (at a.stag:4:10-30), then x is used (at a.stag:5:2-29), but must be at most global, because x is assigned in the quote, then x is a free variable of the quote
+    Error: This is local, because it is allocated by [stack_] (at a.stag:4:10-30), then it is part of the value (at a.stag:4:10-30), then x is used (at a.stag:5:2-29), then x is captured by a closure, then the closure is made (at a.stag:2:13-40), then g is used (at a.stag:2:39-40), then the code types are unified, then it is the value of the spliced code (at a.stag:5:2-29), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at a.stag:4:2-5:29)
     |}]
 ;;
 
@@ -624,5 +624,136 @@ let main =
     --- output ---
     1
     42
+    |}]
+;;
+
+let%expect_test "R4.1: open-tail closure/exclave locks do not add assignment \
+                 constraints for unread-only entries"
+  =
+  both
+    {|
+let f c = .< let g _ = .~c in let r = g () in r >.
+let ok _ =
+  let x = stack_ (Ptr.make 42) in
+  .~(f .< forget x in x.* >.)
+let main = print_int (ok ())
+|};
+  both
+    {|
+let wrap c = .< fun _ -> exclave_ (.~c) >.
+let ok _ =
+  let x = stack_ (Ptr.make 42) in
+  let f = .~(wrap (forget x in .< x >.)) in
+  let r = f () in
+  r.*
+let main = print_int (ok ())
+|};
+  check
+    {|
+let f c = .< let g _ = .~c in g () >.
+let bad_assign _ =
+  let mut x = stack_ (Ptr.make 0) in
+  .~(f .< forget x in x <- stack_ (Ptr.make 1) >.)
+|};
+  check
+    {|
+let wrap c = .< fun _ -> .~c >.
+let bad_closure _ =
+  let x = stack_ (Ptr.make 42) in
+  let g @ global = .~(wrap (forget x in .< x.* >.)) in
+  g
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val f : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val ok : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      val f : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val ok : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == treewalk
+    module A : sig
+      val wrap : <'a>{..'b} -> <'c -> 'a>{..'d} where ..'b <= {..'d}
+      val ok : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      val wrap : <'a>{..'b} -> <'c -> 'a>{..'d} where ..'b <= {..'d}
+      val ok : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    File "a.stag", line 5, characters 7-49:
+    5 |   .~(f .< forget x in x <- stack_ (Ptr.make 1) >.)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The row {x : mut '_b @ local; ..'_c} is incompatible with the row {x : mut ptr[int @@ 'm0] @ local; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:5:27-46), then it is part of the value (at a.stag:5:27-46), then it is assigned to x (at a.stag:5:22-46), but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region
+    File "a.stag", line 5, characters 10-16:
+    5 |   let g @ global = .~(wrap (forget x in .< x.* >.)) in
+                  ^^^^^^
+    Error: This is local, because it is allocated by [stack_] (at a.stag:4:10-30), then it is part of the value (at a.stag:4:10-30), then x is used (at a.stag:5:19-51), then x is captured by a closure, then the closure is made (at a.stag:2:16-28), then the code types are unified, then it is the value of the spliced code (at a.stag:5:19-51), then it is bound by an annotated let (at a.stag:5:10-16), but must be at most global, because it is annotated global (at a.stag:5:10-16)
+    |}]
+;;
+
+let%expect_test "R4.5: run-time code elaboration preserves static name \
+                 resolution in nested quotes"
+  =
+  both
+    {|
+let read_x = .< forget x in x.* >.
+let prog = .<
+  let x = Ptr.make 1 in
+  let c = .< .~read_x >. in
+  Stag.Code.run .< let x = Ptr.make 99 in .~c >.
+>.
+let main = print_int (Stag.Code.run prog)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val read_x : <'a>{x : ptr['a]; ..'b}
+      val prog : <int>{..'a}
+      val main : unit
+    end
+    --- output ---
+    99
+    == runtime_eval
+    module A : sig
+      val read_x : <'a>{x : ptr['a]; ..'b}
+      val prog : <int>{..'a}
+      val main : unit
+    end
+    --- output ---
+    99
+    |}]
+;;
+
+let%expect_test "R4.6: summary prints constrained Var_at code modes" =
+  check
+    {|
+let run_static c : string @ static = Stag.Code.run c
+let keep_portable (c : <string @ global 'm>{}) : <string @ global 'm>{} with 'm <= portable = c
+|};
+  [%expect
+    {|
+    module A : sig
+      val run_static : <string @ static>{} -> string @ static
+      val keep_portable : <string @ portable>{} -> <string @ portable>{}
+    end
     |}]
 ;;

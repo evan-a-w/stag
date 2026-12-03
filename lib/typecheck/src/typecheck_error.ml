@@ -84,6 +84,7 @@ module Kind = struct
         { name : string
         ; got : string
         ; expected : string
+        ; outer_reasons : Mode.Reason.t list option [@sexp.option]
         ; defined_at : Loc.t
         }
     | Signature_value_returns_function of
@@ -663,13 +664,27 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       name
   | Signature_missing { kind; name } ->
     sprintf "The %s %s of the signature is not defined by the module" kind name
-  | Signature_value_mismatch { name; got; expected; defined_at = _ } ->
+  | Signature_value_mismatch
+      { name; got; expected; outer_reasons; defined_at = _ } ->
+    let outer =
+      match outer_reasons with
+      | None -> ""
+      | Some reasons ->
+        let why = mode_reasons reasons in
+        if String.is_empty why
+        then " (a mode variable is constrained by an outer binding)"
+        else
+          sprintf
+            " (a mode variable is constrained by an outer binding: %s)"
+            why
+    in
     sprintf
       "The value %s has type %s, which is not as general as the type %s of the \
-       signature"
+       signature%s"
       name
       got
       expected
+      outer
   | Signature_value_returns_function { name; suggested; defined_at = _ } ->
     sprintf
       "The value %s returns a function value that may be local, but the \

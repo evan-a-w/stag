@@ -288,6 +288,19 @@ without a portable floor (S1.3), and a variety of mode-polymorphic programs.
   > let ctx_id = .< forget x in x >.
   > let ctx_assign_local = .< forget x in x <- stack_ (Ptr.make 1) >.
   > let ctx_arrow = .< forget f in f 1 >.
+  > let wildcard_closed (c : <int>{}) = .< fun _ -> .~c >.
+  > let wildcard_splice = .< fun _ -> .~(.< 1 >.) >.
+  > let wildcard_let = .< let _ = 1 in forget x in x >.
   > X
   $ stag print-interface rt_many.stag > rt_many.stagi
   $ stag check rt_many.stag > /dev/null
+
+Wildcard binders never produce context-row labels (even with open contexts):
+
+  $ cat > wild_open.stag <<'X'
+  > let f c = .< fun _ -> .~c >.
+  > X
+  $ stag check wild_open.stag
+  module Wild_open : sig
+    val f : <'a>{..'b} -> <'c -> 'a>{..'d} where ..'b <= {..'d}
+  end

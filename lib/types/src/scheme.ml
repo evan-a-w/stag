@@ -509,8 +509,7 @@ let lock_mode_args locks =
 
 let side_mode_args side =
   Option.to_list
-    (Option.map (Arrow_modes.Side.var side) ~f:(fun var ->
-       Type.AMode (Var var)))
+    (Option.map (Arrow_modes.Side.var side) ~f:(fun var -> Type.AMode (Var var)))
 ;;
 
 let lower_locks_modes ~rank locks =
@@ -1106,7 +1105,8 @@ let drop_trivial_equalities
               (Hash_set.union vars1 vars2)
               ~f:(Hashtbl.incr references);
             bound, Some (ty1, vars1, vars2)
-          | If_present _ | If_assigned _ | At_most _ | At_least _ -> bound, None) ))
+          | If_present _ | If_assigned _ | At_most _ | At_least _ -> bound, None)
+      ))
   in
   let trivial bound (ty1, vars1, vars2) =
     List.exists (candidates bound) ~f:(fun (var : _ Type.Var.t) ->
@@ -1182,6 +1182,7 @@ let drop_witnessed_row_bounds
   let presences = List.filter presences ~f:(fun var -> not (outside var)) in
   let relations = Int.Table.create () in
   let equalities = Int.Table.create () in
+  let assigns = Int.Table.create () in
   List.iter presences ~f:(fun owner ->
     List.iter owner.bounds ~f:(fun bound ->
       match bound with
@@ -1203,7 +1204,14 @@ let drop_witnessed_row_bounds
         in
         side ty1 ty2;
         side ty2 ty1
-      | If_assigned _ -> ()));
+      | If_assigned assign ->
+        (match assign.outer with
+         | Arrow_modes.Side.Var var when Mode.Var.is_generic var ->
+           Hashtbl.add_multi
+             assigns
+             ~key:(Mode.Var.id var)
+             ~data:(owner, bound, assign)
+         | Var _ | Fixed _ | Var_at _ -> ())));
   let has (owner : Presence_var.t) bound =
     List.exists owner.bounds ~f:(phys_equal bound)
   in
@@ -1238,7 +1246,9 @@ let drop_witnessed_row_bounds
     | Some (Arrow_modes.Side.Var var)
       when Mode.Var.is_generic var
            && is_generalized_mode (Mode.Var.id var)
-           && mode_count (Mode.Var.id var) = 1 -> Some var
+           && mode_count (Mode.Var.id var)
+              = 1 + List.length (Hashtbl.find_multi assigns (Mode.Var.id var))
+      -> Some var
     | Some (Var _ | Fixed _ | Var_at _) | None -> None
   in
   (* The variables of [L] with what they are in [row'], if [row] is [row'] but
@@ -1302,12 +1312,15 @@ let drop_witnessed_row_bounds
         | At_least other -> Type.same_presence other lower
         | At_most _ | If_present _ | If_assigned _ -> false)
   in
-  let witnessed ~presences:local_presences ~tys:local_tys =
+  let witnessed ~presences:local_presences ~tys:local_tys ~modes:local_modes =
     let locals = Int.Hash_set.create () in
     List.iter local_presences ~f:(fun ((var : Presence_var.t), _) ->
       Hash_set.add locals var.id);
     List.iter local_tys ~f:(fun ((var : (Type.ty, Nothing.t) Type.Var.t), _) ->
       Hash_set.add locals var.id);
+    let local_mode_ids = Int.Hash_set.create () in
+    List.iter local_modes ~f:(fun (var, _) ->
+      Hash_set.add local_mode_ids (Mode.Var.id var));
     let not_local (presence : Type.presence) =
       match Type.canonical_presence presence with
       | PVar var -> not (Hash_set.mem locals var.id)
@@ -1321,8 +1334,25 @@ let drop_witnessed_row_bounds
         ~rows:[]
         ~kept:[]
         ~f:(fun id -> if Hash_set.mem locals id then found := true)
+        ~mode:(fun var ->
+          if Hash_set.mem local_mode_ids (Mode.Var.id var) then found := true)
         ();
       not !found
+    in
+    let side_has_no_local_mode side =
+      match Arrow_modes.Side.var side with
+      | Some var -> not (Hash_set.mem local_mode_ids (Mode.Var.id var))
+      | None -> true
+    in
+    let locks_have_no_local_mode locks =
+      List.for_all locks ~f:(function
+        | Mode.Lock_chain.Lock.Closure var ->
+          not (Hash_set.mem local_mode_ids (Mode.Var.id var))
+        | Region | Exclave -> true)
+    in
+    let side_of_target = function
+      | `Var var -> Arrow_modes.Side.Var var
+      | `Const const -> Arrow_modes.Side.Fixed const
     in
     List.for_all local_presences ~f:(fun ((var : Presence_var.t), witness) ->
       List.for_all var.bounds ~f:(function
@@ -1354,8 +1384,27 @@ let drop_witnessed_row_bounds
                            || (Type.same_ty ty1 witness
                                && Type.same_ty ty2 other)
                          | If_assigned _ | At_most _ | At_least _ -> false)))))
+    && List.for_all local_modes ~f:(fun (var, target) ->
+      let outer' = side_of_target target in
+      List.for_all
+        (Hashtbl.find_multi assigns (Mode.Var.id var))
+        ~f:
+          (fun
+            ((owner : Presence_var.t), bound, (assign : Type.assign_constraint))
+          ->
+          (not (has owner bound))
+          || (not_local (PVar owner)
+              && no_locals assign.ty
+              && side_has_no_local_mode assign.inner
+              && locks_have_no_local_mode assign.locks
+              && List.exists owner.bounds ~f:(function
+                | If_assigned assign' ->
+                  Type.same_assign_constraint
+                    { assign with outer = outer' }
+                    assign'
+                | If_present _ | At_most _ | At_least _ -> false))))
   in
-  let drop ~presences:local_presences ~tys:local_tys =
+  let drop ~presences:local_presences ~tys:local_tys ~modes:local_modes =
     let remove (owner : Presence_var.t) bound =
       Type.Var.set_bounds
         owner
@@ -1368,6 +1417,10 @@ let drop_witnessed_row_bounds
     List.iter local_tys ~f:(fun ((var : (Type.ty, Nothing.t) Type.Var.t), _) ->
       List.iter
         (Hashtbl.find_multi equalities var.id)
+        ~f:(fun (owner, bound, _) -> remove owner bound));
+    List.iter local_modes ~f:(fun (var, _) ->
+      List.iter
+        (Hashtbl.find_multi assigns (Mode.Var.id var))
         ~f:(fun (owner, bound, _) -> remove owner bound))
   in
   List.iter rows ~f:(fun row ->
@@ -1376,19 +1429,23 @@ let drop_witnessed_row_bounds
         List.find_map row.bounds ~f:(fun (other : Type.bound) ->
           if phys_equal other bound
              || (not (Set.equal other.shadowed bound.shadowed))
-             || not (List.equal Mode.Lock_chain.Lock.equal other.locks bound.locks)
+             || not
+                  (List.equal
+                     Mode.Lock_chain.Lock.equal
+                     other.locks
+                     bound.locks)
           then None
           else (
             match
               witness bound.row other.row ~presences:[] ~tys:[] ~modes:[]
             with
             | Some (presences, tys, modes)
-              when Mode.Var.witnessed modes && witnessed ~presences ~tys ->
-              Some (presences, tys)
+              when Mode.Var.witnessed modes && witnessed ~presences ~tys ~modes
+              -> Some (presences, tys, modes)
             | Some _ | None -> None))
       in
-      Option.iter witness ~f:(fun (presences, tys) ->
-        drop ~presences ~tys;
+      Option.iter witness ~f:(fun (presences, tys, modes) ->
+        drop ~presences ~tys ~modes;
         Type.Var.set_bounds
           row
           (List.filter row.bounds ~f:(fun other -> not (phys_equal other bound))))));
@@ -1405,19 +1462,18 @@ let drop_witnessed_row_bounds
                  && List.equal
                       Mode.Lock_chain.Lock.equal
                       other.bound.locks
-                      bound.locks
-            ->
+                      bound.locks ->
             (match
                witness bound.row other.bound.row ~presences:[] ~tys:[] ~modes:[]
              with
              | Some (presences, tys, modes)
-               when Mode.Var.witnessed modes && witnessed ~presences ~tys ->
-               Some (presences, tys)
+               when Mode.Var.witnessed modes && witnessed ~presences ~tys ~modes
+               -> Some (presences, tys, modes)
              | Some _ | None -> None)
           | Row_bound _ | If_present_kept _ | If_assigned_kept _ -> None)
       in
-      Option.iter witness ~f:(fun (presences, tys) ->
-        drop ~presences ~tys;
+      Option.iter witness ~f:(fun (presences, tys, modes) ->
+        drop ~presences ~tys ~modes;
         Hash_set.add dropped id)
     | If_present_kept _ | If_assigned_kept _ -> ());
   List.filter kept ~f:(function

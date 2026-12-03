@@ -24,3 +24,7 @@ val max_steps : int
 val max_guard_vars : int
 val take : Graph.t list -> rank:int -> t
 val check : t -> (unit, Lost.t) Result.t
+
+(** If [lost] involves a lower-rank (outer) node, returns [Some reasons] with
+    the reasons on constraints touching the outer node(s); else [None]. *)
+val outer_reasons : t -> Lost.t -> Reason.t list option

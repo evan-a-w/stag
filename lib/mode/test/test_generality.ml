@@ -413,3 +413,59 @@ let%expect_test "guard-fixed universal node receiving an edge from another \
       (guards (l2 true))))
     |}]
 ;;
+
+let%expect_test "large meet-free diamond alongside a meet stays within budget" =
+  let ids = Id_source.create () in
+  let x = Var.create ids ~rank:1
+  and y = Var.create ids ~rank:1
+  and a = Var.create ids ~rank:1
+  and b = Var.create ids ~rank:1
+  and c = Var.create ids ~rank:1 in
+  (* Signature already has [x <= y] and [meet(a, b) <= c]. *)
+  ok (Var.submode x y (reason "sig x <= y"));
+  ok (Var.submode_meets a b c (reason "sig meet(a, b) <= c"));
+  let taken = Var.Generality.take [ x; y; a; b; c ] ~rank:1 in
+  (* Implementation connects [x] to [y] through a 25-stage diamond of internal
+     nodes (2^25 distinct paths): AND-OR path search would blow through
+     [max_steps], but [y]'s backward cone contains no meet so it uses O(|V|+|E|)
+     BFS, while [c] uses AND-OR only on its own small cone. *)
+  let rec diamond cur depth =
+    if depth = 0
+    then cur
+    else (
+      let l = Var.create ids ~rank:1
+      and r = Var.create ids ~rank:1
+      and next = Var.create ids ~rank:1 in
+      ok (Var.submode cur l (reason "l"));
+      ok (Var.submode cur r (reason "r"));
+      ok (Var.submode l next (reason "l->next"));
+      ok (Var.submode r next (reason "r->next"));
+      diamond next (depth - 1))
+  in
+  let end_ = diamond x 25 in
+  ok (Var.submode end_ y (reason "end <= y"));
+  let cell = Var.create ids ~rank:1 in
+  ok (Var.submode_meets a b cell (reason "meet(a, b) <= cell"));
+  ok (Var.submode cell c (reason "cell <= c"));
+  print_s
+    [%sexp
+      (Var.Generality.check taken : (unit, Var.Generality.Lost.t) Result.t)];
+  [%expect {| (Ok ()) |}]
+;;
+
+let%expect_test "outer node reached at take uses current permanent bounds" =
+  let ids = Id_source.create () in
+  let outer = Var.create ids ~rank:0 in
+  let m = Var.create ids ~rank:1 in
+  (* Signature already relates [m <= outer] at take time. *)
+  ok (Var.submode_on m outer Provenance (reason "sig m <= outer"));
+  let taken = Var.Generality.take [ m ] ~rank:1 in
+  (* Suppose outer's bound tightens permanently (e.g., from a guard firing):
+     both [base] and [impl] see outer's current permanent bound, so no spurious
+     counterexample arises from stale take-time bounds on [outer]. *)
+  ok (Var.at_least outer Provenance Gc (reason "outer >= gc"));
+  print_s
+    [%sexp
+      (Var.Generality.check taken : (unit, Var.Generality.Lost.t) Result.t)];
+  [%expect {| (Ok ()) |}]
+;;

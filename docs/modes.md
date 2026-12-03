@@ -647,14 +647,20 @@ This is checked where `run` is applied, statically, like any application; the
 static check is the single source of truth for modes. At run time,
 `check_run_code` (shared by `runtime_eval` and the JIT) elaborates the generated
 code's types for lowering without re-checking modes (`Mode_rules` and mode
-constraints in `Unify` are disabled, and embedded values are accepted without
-re-checking embeddability). Run-time lowering places allocations in generated
-code on the heap (`allocations = None`), so modes are not needed there, and
-erased/shared `Mono_type` snapshots of embedded closures cannot cause false
-run-time rejections. Treewalk, `runtime_eval`, and the JIT therefore behave
-identically; any failure reported by `check_run_code` is an internal compiler
-error. Before code types and quote context entries recorded their modes, modes
-were re-checked when code ran, which was both unsound and rejected valid
+constraints in `Unify` are disabled). Name resolution is not changed by
+disabling modes: on `Typed.Expr.t` (`runtime_eval`), `var_ref_type` and
+`substitute_from_scope` reuse the static `Bound`/`Persistent`/`Free` and
+`Providers` resolutions recorded in the typed tree; on decoded `Syntax.Expr.t`
+(JIT), toplevels and spliced captures still use the real mode-based
+`embeddable` check, and only direct variable references to immutable outer
+locals (whose only statically valid resolution is `Persistent`) bypass
+`embeddable`. Run-time lowering places allocations in generated code on the
+heap (`allocations = None`), so modes are not needed there, and erased/shared
+`Mono_type` snapshots of embedded closures cannot cause false run-time
+rejections. Treewalk, `runtime_eval`, and the JIT therefore behave identically;
+any failure reported by `check_run_code` is an internal compiler error. Before
+code types and quote context entries recorded their modes, modes were
+re-checked when code ran, which was both unsound and rejected valid
 mode-polymorphic programs.
 
 ## Behaviour changes
@@ -743,7 +749,10 @@ reachable implementation constraint system $\Phi_{\text{impl}}$ over:
 - $S$: the taken signature nodes (none may have had its rank lowered below `rank`);
 - $O$: non-fixed nodes of rank below `rank` (weak outer variables shared with
   surrounding code, e.g. a mutable binding's contents), with their own
-  outer-only constraints $\Phi_{\text{outer}}$;
+  outer-only constraints $\Phi_{\text{outer}}$. Outer nodes always use their
+  current bounds (never take-time bounds), as the generality check's soundness
+  depends on constraints on outer nodes being permanent global facts, including
+  those from guards that fire later;
 - $I$: non-fixed internal nodes of rank at least `rank` not in $S$ (e.g. the
   cell mode created by `Ptr.at` or `Offset.compose`);
 - fixed points (`lower = upper`), which are treated as constants rather than
@@ -763,13 +772,16 @@ $$\forall \alpha_S, \alpha_O.\;
 Because every constraint is a monotone Horn inequality over finite chains
 ($m^*(x) \le y$ or $\min(a, b) \le c$), $\exists \alpha_I.\, \Phi_{\text{impl}}$
 holds iff the least fixpoint of upward propagation does not exceed any node's
-cap. Entailment is decided exactly by backward AND-OR proof-tree search for a
-derivation in $\Phi_{\text{impl}}$ that forces some target node above its cap
-from assumptions on $S \cup O$ consistent with
+cap. Entailment is decided per target: targets whose backward cone (stopping at
+universal nodes $S \cup O$) contains no meets use linear BFS, while targets
+whose backward cone contains a meet use backward AND-OR proof-tree search for a
+derivation in $\Phi_{\text{impl}}$ that forces the target above its cap from
+assumptions on $S \cup O$ consistent with
 $\Phi_{\text{sig}} \land \Phi_{\text{outer}}$ (checked in linear time by
-least-fixpoint propagation). Search steps and guard branching are bounded
-(`max_steps = 100_000`, `max_guard_vars = 16`); hitting a bound returns a
-conservative error (`Budget_exceeded`), never acceptance.
+least-fixpoint propagation). Each individual search gets its own step budget
+(`max_steps = 100_000`), and guard branching is bounded
+(`max_guard_vars = 16`); hitting either bound returns a conservative error
+(`Budget_exceeded`), never acceptance.
 
 Type variables of the signature still allow any layout after (a
 `'a : pointer_free` bound of the value's reaching one is a difference), as

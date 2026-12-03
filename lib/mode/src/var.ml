@@ -386,6 +386,7 @@ module Generality = struct
   ;;
 
   let check = Generality.check
+  let outer_reasons = Generality.outer_reasons
 end
 
 let witnessed pairs =

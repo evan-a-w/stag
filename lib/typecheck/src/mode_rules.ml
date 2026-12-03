@@ -1590,7 +1590,8 @@ let use_free ctx expected ~locks ~loc ~why =
   runs ctx expected Nonportable ~loc ~why
 ;;
 
-let use_free_entry ctx (expected : Expected.t) ~entry_mode ~ty ~locks ~name ~loc =
+let use_free_entry ctx (expected : Expected.t) ~entry_mode ~ty ~locks ~name ~loc
+  =
   let chain = row_locks locks in
   List.iter chain ~f:(function
     | Closure closure ->

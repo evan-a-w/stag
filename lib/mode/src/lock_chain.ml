@@ -27,7 +27,17 @@ let locality_map ?(assign = false) (locks : Lock.t list) =
     else Locality_map.compose map inner)
 ;;
 
-let apply ~ids ~rank ~crossing ~assign ~name ?loc (locks : Lock.t list) ~outer ~inner =
+let apply
+  ~ids
+  ~rank
+  ~crossing
+  ~assign
+  ~name
+  ?loc
+  (locks : Lock.t list)
+  ~outer
+  ~inner
+  =
   let reason fmt = ksprintf (Reason.create ?loc) fmt in
   if not assign
   then (

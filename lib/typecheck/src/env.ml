@@ -135,7 +135,8 @@ let with_slots t slots ~(local_ f) =
 let with_bindings t bindings ~(local_ f) =
   with_slots
     t
-    (List.map bindings ~f:(fun (name, entry) -> name, Slot.Bound entry))
+    (List.filter_map bindings ~f:(fun (name, entry) ->
+       if String.equal name "_" then None else Some (name, Slot.Bound entry)))
     ~f
 ;;
 

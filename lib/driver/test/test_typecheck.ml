@@ -1053,9 +1053,9 @@ let spliced e k =
   [%expect
     {|
     val closeit : <int>{} -> unit
-    val unused : <'a>{_?'b : immut 'a; ..'c} -> <'a>{_?'b : immut 'a; ..'c}
-    val used : <'a>{_?'b : immut 'a; ..'c} -> <'a>{_?'b : immut 'a; ..'c}
-    val partial : <'a>{_?'b : immut 'a; ..'c} -> <'d>{_?'e : immut 'a; ..'f} -> <'d>{..'g} where ..'c <= {..'g}, ..'f <= {..'g}
+    val unused : <'a>{..'b} -> <'a>{..'b}
+    val used : <'a>{..'b} -> <'a>{..'b}
+    val partial : <'a>{..'b} -> <'c>{..'d} -> <'c>{..'e} where ..'b <= {..'e}, ..'d <= {..'e}
     val lh : 'a -> <<'b>{x?'c : immut int; ..'d} -> <'b>{x?'e : mut?'f 'g; ..'h}>{e : <'b>{x?'e : mut?'f 'g; ..'h}; ..'i} where 'c <= 'e, 'c => int = 'g, ..'d <= {x?'e : mut?'f 'g; ..'h}
     val not_spliced : 'a -> <int>{} -> <int>{e : <'b>{x?'c : 'd; ..'e}; ..'f}
     val spliced : 'a -> <int>{} -> <int>{e : <'b>{x?'c : 'd; ..'e}; ..'f}
@@ -1078,22 +1078,22 @@ let partial e = let h c = .< let _ = .~e in .~c >. in let _ = h .< 1 >. in h
   [%expect
     {|
     val closeit : <int>{} -> unit
-    val f : <'a>{_?'b : immut 'a; ..'c} -> <int>{..'d} where ..'c <= {..'d}
-    val partial : <'a>{_?'b : immut 'a; ..'c} -> <'d>{_?'e : immut 'a; ..'f} -> <'d>{..'g} where ..'c <= {..'g}, ..'f <= {..'g}
+    val f : <'a>{..'b} -> <int>{..'c} where ..'b <= {..'c}
+    val partial : <'a>{..'b} -> <'c>{..'d} -> <'c>{..'e} where ..'b <= {..'e}, ..'d <= {..'e}
     val closeit : <int>{} -> unit
-    val f : <'a>{_?'b : immut 'a; ..'c} -> <int>{..'d} where ..'c <= {..'d}
-    val partial : <'a>{_?'b : immut 'a; ..'c} -> <'d>{_?'e : immut 'a; ..'f} -> <'d>{..'g} where ..'c <= {..'g}, ..'f <= {..'g}
+    val f : <'a>{..'b} -> <int>{..'c} where ..'b <= {..'c}
+    val partial : <'a>{..'b} -> <'c>{..'d} -> <'c>{..'e} where ..'b <= {..'e}, ..'d <= {..'e}
     val ok : <int>{..'_a}
     ((Unification_error
       (Row_mismatch
-       (RExtend y (PVar (Link Present)) (TVar (Unbound 128 1))
-        (RVar (Unbound 131 1)))
+       (RExtend y (PVar (Link Present)) (TVar (Unbound 115 1))
+        (RVar (Unbound 116 1)))
        (RVar (Link REmpty)) (Missing_label y)))
      @ t.stag:4:21-28)
     ((Unification_error
       (Row_mismatch REmpty
-       (RExtend y (PVar (Link Present)) (TVar (Unbound 142 1))
-        (RVar (Unbound 143 1)))
+       (RExtend y (PVar (Link Present)) (TVar (Unbound 126 1))
+        (RVar (Unbound 127 1)))
        (Missing_label y)))
      @ t.stag:4:18-43)
     |}]

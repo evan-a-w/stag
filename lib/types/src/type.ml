@@ -1284,7 +1284,10 @@ let sexp_of_presence_bound = function
   | At_least presence -> [%sexp At_least (sexp_of_presence presence : Sexp.t)]
   | If_present (ty1, ty2) -> [%sexp If_present (ty1 : ty), (ty2 : ty)]
   | If_assigned { name; ty; outer = _; inner = _; locks } ->
-    [%sexp If_assigned (name : string), (ty : ty), (locks : Mode.Lock_chain.Lock.t list)]
+    [%sexp
+      If_assigned (name : string)
+      , (ty : ty)
+      , (locks : Mode.Lock_chain.Lock.t list)]
 ;;
 
 let sexp_of_bound { row; shadowed; locks = _ } =
@@ -1595,24 +1598,8 @@ module Printer = struct
     Sexp.to_string (Mode.Locality.sexp_of_t locality) |> String.lowercase
   ;;
 
-  (* Where modes aren't printed in full, what restricts a side's uses: its
-     locality unless [global], and [external] if its variable is known to be. As
-     [@ local external] would read back. *)
-  let var_at_atoms var locality =
-    (if Mode.Locality.equal locality Global
-     then []
-     else [ locality_atom locality ])
-    @ (if Mode.Provenance.equal (Mode.Var.lower var).provenance External
-       then [ "external" ]
-       else [])
-    @
-    if Mode.Access.equal (Mode.Var.lower var).access Read_only
-    then [ "read_only" ]
-    else []
-  ;;
-
-  (* Without a modes printer, what a variable reads back as: on each axis, as
-     [var_at_atoms] shows it, within its bounds. *)
+  (* Without a modes printer, what a variable reads back as on each axis, within
+     its bounds. *)
   let shown var : Mode.Const.t =
     let lower = Mode.Var.lower var in
     let upper = Mode.Var.upper var in
@@ -1656,7 +1643,8 @@ module Printer = struct
     | Some var, None, _ when not t.declaration ->
       (match side with
        | Var _ -> Fixed (shown var)
-       | Fixed _ | Var_at _ -> side)
+       | Var_at { var; locality } -> Fixed { (shown var) with locality }
+       | Fixed _ -> side)
     | (Some _ | None), _, _ -> side
   ;;
 
@@ -1674,12 +1662,7 @@ module Printer = struct
     | Fixed const ->
       List.is_empty
         (side_atoms ~access:(not (crosses_access t ty)) const ~curried)
-    | Var _ -> false
-    | Var_at { var; locality } ->
-      (match t.modes with
-       | None ->
-         (not t.declaration) && List.is_empty (var_at_atoms var locality)
-       | Some _ -> false)
+    | Var _ | Var_at _ -> false
   ;;
 
   let mode_var_name t var =
@@ -1721,11 +1704,7 @@ module Printer = struct
         ^ name
       in
       (match t.modes, t.counting with
-       | None, _ when t.declaration -> at (mode_var_name t var)
-       | None, _ ->
-         (match var_at_atoms var locality with
-          | [] -> ""
-          | atoms -> " @ " ^ String.concat ~sep:" " atoms)
+       | None, _ -> at (mode_var_name t var)
        | Some modes, Some _ ->
          Mode_printing.count
            modes

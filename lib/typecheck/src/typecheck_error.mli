@@ -98,6 +98,7 @@ module Kind : sig
         { name : string
         ; got : string
         ; expected : string
+        ; outer_reasons : Mode.Reason.t list option
         ; defined_at : Loc.t
         }
     | Signature_value_returns_function of

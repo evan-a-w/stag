@@ -32,25 +32,29 @@ let of_entry
      value yet. One that may be, once what isn't known yet is, is until then
      ([Scope.embeddable]). *)
   let embeddable (entry : Env.Entry.t) =
-    if not scope.check_modes
-    then true
-    else (
-      match entry.binder with
-      | Local _ when not (is_mutable_local entry) ->
-        (match
-           Scope.embeddable
-             scope
-             entry.scheme
-             (entry.mode :> Mode.Var.t)
-             ~known_stage:(Scope.known_stage scope ~bounds:Live)
-             ~finality:Provisional
-         with
-         | `Yes | `Wait -> true
-         | `No -> false)
-      | Local _ | Toplevel _ ->
-        Mode.Stage.le
-          (Scope.known_stage scope ~bounds:Live (entry.mode :> Mode.Var.t))
-          Portable)
+    match entry.binder with
+    | Local _ when not (is_mutable_local entry) ->
+      (* Direct references to an immutable outer local in decoded [Syntax] code
+         under [check_run_code] already passed static embeddability checking,
+         even if erased [Mono_type] snapshots dropped [@ portable]. Spliced
+         captures and toplevels always use the real mode check. *)
+      if (not scope.check_modes) && not spliced
+      then true
+      else (
+        match
+          Scope.embeddable
+            scope
+            entry.scheme
+            (entry.mode :> Mode.Var.t)
+            ~known_stage:(Scope.known_stage scope ~bounds:Live)
+            ~finality:Provisional
+        with
+        | `Yes | `Wait -> true
+        | `No -> false)
+    | Local _ | Toplevel _ ->
+      Mode.Stage.le
+        (Scope.known_stage scope ~bounds:Live (entry.mode :> Mode.Var.t))
+        Portable
   in
   (* Crossing a quote lock needs [portable]: so far, as only its lower bound is
      final, the constraint being added where it is used. A local of this level

@@ -862,7 +862,8 @@ and constrain_row' state ~row ~bound ~shadowed ~locks =
               let%bind.Result () =
                 apply_lock_chain state ~assign:false assign_c
                 |> Result.map_error ~f:(fun error ->
-                  Unification_error.Row_mismatch (row, bound, Modes (name, error)))
+                  Unification_error.Row_mismatch
+                    (row, bound, Modes (name, error)))
               in
               constrain_if_assigned' state ~assigned assign_c
               |> Result.map_error ~f:(fun error ->

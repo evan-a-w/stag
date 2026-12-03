@@ -47,6 +47,17 @@ Stag.Code.run code, compiling it at run time against the program.
   >   [%expect {|
   >     1
   >     42 |}]
+  > 
+  > let read_x = .< forget x in x.* >.
+  > 
+  > let%expect_test "R4.5: nested splice keeps nonportable outer local free" =
+  >   let prog = .<
+  >     let x = Ptr.make 1 in
+  >     let c = .< .~read_x >. in
+  >     Stag.Code.run .< let x = Ptr.make 99 in .~c >.
+  >   >. in
+  >   print_endline (Int.to_string (Stag.Code.run prog));
+  >   [%expect {| 99 |}]
   > EOF
 
 Interpreted, run needs nothing:
@@ -57,7 +68,8 @@ Compiled, it needs the field:
 
   $ stag-build test app_test -compiled
   Error: ("test/app_test.stag:4:18-75: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)"
-   "test/app_test.stag:18:31-49: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
+   "test/app_test.stag:18:31-49: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)"
+   "test/app_test.stag:32:31-51: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
   [1]
   $ stag-build bench -compiled -samples 3 -no-alloc | grep -v '^ '
   Error: bin/main.stag:2:18-61: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)

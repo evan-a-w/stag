@@ -256,6 +256,7 @@ module Generality : sig
   module Lost = Generality.Lost
 
   val check : t -> (unit, Lost.t) Result.t
+  val outer_reasons : t -> Lost.t -> Reason.t list option
 end
 
 (** Whether every constraint of each generic variable in [pairs] (bounds and
