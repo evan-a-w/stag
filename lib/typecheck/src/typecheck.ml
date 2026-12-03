@@ -3836,6 +3836,20 @@ let vars_still_general (ty : Type.ty) =
   fun () -> distinct_vars (List.map ids ~f:(fun id -> id ()))
 ;;
 
+(* Whether the type variables of [ty], a signature's, still allow any layout:
+   [ty] is taken now, the result asked after unifying. *)
+let layouts_still_general (ty : Type.ty) =
+  let bounded var =
+    match Type.canonical_ty (TVar var) with
+    | TVar var ->
+      Option.exists (Type.Var.layout var) ~f:(fun layout ->
+        Option.is_some (Mode.Layout.bound layout))
+    | _ -> true
+  in
+  let free = List.filter (ty_vars ty) ~f:(fun var -> not (bounded var)) in
+  fun () -> not (List.exists free ~f:bounded)
+;;
+
 (* A toplevel's least stage, and the least provenance and access of what its
    uses see: of a [let mut], what it holds. *)
 let value_mode ~(mode : Binding.t) ~(held : Binding.t option) =
@@ -3993,33 +4007,13 @@ let matches_type_decl
           | Row row -> `Snd row
           | Mode mode -> `Trd mode)
       in
-      let bounds =
-        List.map modes ~f:(fun mode -> Mode.Var.lower mode, Mode.Var.upper mode)
-      in
+      let modes_general = Mode.Var.Generality.take modes ~rank in
       let rows_general () = distinct_vars (List.map rows ~f:unbound_row_id) in
-      (* Unconstrained: their bounds kept, and none below another. *)
-      let modes_general () =
-        let ids = List.map modes ~f:Mode.Var.id in
-        List.for_all2_exn modes bounds ~f:(fun mode (lower, upper) ->
-          Mode.Const.equal (Mode.Var.lower mode) lower
-          && Mode.Const.equal (Mode.Var.upper mode) upper
-          && List.for_all Mode.Axis.Any.all ~f:(fun (T axis) ->
-            List.for_all
-              (Mode.Var.Node.above
-                 [ Mode.Var.node mode axis ]
-                 ~more:(fun node ->
-                   List.concat_map
-                     (Mode.Var.Node.meets node)
-                     ~f:(fun (a, b, c) -> [ a; b; c ])))
-              ~f:(fun node ->
-                let id = Mode.Var.Node.var_id node in
-                id = Mode.Var.id mode || not (List.mem ids id ~equal:Int.equal))))
-      in
       List.for_all pairs ~f:(fun (a, b) ->
         Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b))
       && still_general tys
       && rows_general ()
-      && modes_general ())
+      && Result.is_ok (Mode.Var.Generality.check modes_general))
 ;;
 
 (* Whether [expected], a signature's type, bounds a curry on the result spine
@@ -4214,9 +4208,6 @@ let match_value
             (Signature_value_returns_function { name; suggested; defined_at }))
      | true ->
        let vars_general = vars_still_general expected in
-       (* The signature's modes are as general as written if unifying adds no
-          constraint between them: their exact printing is unchanged. *)
-       let expected_moded = with_modes expected in
        (* Weak variables of the implementation left unbound by unifying stand
           for variables of the signature, which outside uses would instantiate
           at several types. *)
@@ -4228,17 +4219,12 @@ let match_value
                 (Scheme.reachable_ids ~rank:(-1) [ entry.scheme ]))
          | In_progress _ | Unchecked -> false
        in
-       (* Taken before unifying, which may lower them to a weak variable's rank. *)
-       let general_modes = Scheme.general_modes ~rank:scope.rank [ expected ] in
-       let weak_modes () =
-         match toplevel.state with
-         | Done { entry; _ } ->
-           Scheme.modes_constrained_by_weak
-             ~weak:entry.scheme
-             ~rank:scope.rank
-             general_modes
-         | In_progress _ | Unchecked -> false
+       let modes_general =
+         Mode.Var.Generality.take
+           (Scheme.general_modes ~rank:scope.rank [ expected ])
+           ~rank:scope.rank
        in
+       let layouts_general = layouts_still_general expected in
        let types_general =
          Result.is_ok (sub_value t scope ~exact:sig_val.mut_ ~got ~expected)
          && vars_general ()
@@ -4246,8 +4232,8 @@ let match_value
        in
        if not
             (types_general
-             && (not (weak_modes ()))
-             && String.equal expected_moded (with_modes expected))
+             && Result.is_ok (Mode.Var.Generality.check modes_general)
+             && layouts_general ())
        then (
          (* Only the modes differing, the implementation's are shown in full,
             with its [with] constraints, to be copied into the signature, and

@@ -62,12 +62,3 @@ val reachable_ids : rank:Type.Rank.t -> Type.ty list -> Int.Hash_set.t
 (** The mode variables of [tys] of rank at least [rank] that functions' sides
     and types' mode arguments name. *)
 val general_modes : rank:Type.Rank.t -> Type.ty list -> Mode.Var.t list
-
-(** Whether a mode variable of [general] (from [general_modes ~rank], taken
-    before unifying) was lowered below [rank], or is constrained one below or
-    above a weak one of [weak] (of a lower rank). *)
-val modes_constrained_by_weak
-  :  weak:Type.ty
-  -> rank:Type.Rank.t
-  -> Mode.Var.t list
-  -> bool

@@ -644,6 +644,38 @@ the base's; the pointer's cell is the base cell's held mode met with the
 fields' modalities along the path (an array element's cell is `gc`). Later: with mutation, effect purity (eg.
 a `const fn` may not assign a global) starts to matter.
 
+## Signature mode generality
+
+A `val` is matched by relating an instance of the value's type to the `val`'s
+(see syntax.md, Modules), whose mode variables are fresh, of the signature's
+rank. Whether the value is as general is decided on the mode graph
+(`Mode.Var.Generality`), never on printed types. Before relating them, the
+signature's variables' nodes not fixed to a point are taken, with their bounds
+and the constraints `lo <= m(hi)` between them, through other nodes (a meet
+`meet(a, b) <= c` counts as `a <= c` and `b <= c`, as what is below it may be
+below either side), and the guarded constraints among them. After, the value
+is as general only if:
+
+- none of them was lowered to a lower rank (unified with a weak variable);
+- their bounds are unchanged;
+- each constraint between two of them is implied by those taken (composed,
+  `Morphism.le`) or by their bounds;
+- the guarded constraints among them are unchanged;
+- none reaches, above or below (through edges, meets not yet edges and dormant
+  edges not fired, not through points or a scheme's generic nodes), any node
+  of a lower rank. Such a node is shared by the code outside: a weak
+  variable, as the contents of a `let mut` the function captures, wherever it
+  is, in the value's type or not. That includes a point: a use relates the
+  instance to its weak type by variance, which may keep only one direction of
+  an equality (a `val mut c : cell['m]` of a `let mut` fixed at
+  `cell[external]` is related to `external` from below only), so being
+  related to such a node at all ties the variable to the module.
+
+Type variables of the signature still allow any layout after (a
+`'a : pointer_free` bound of the value's reaching one is a difference), as
+they are still distinct variables. A type declaration's mode parameters are
+checked the same way.
+
 ## Implementation plan
 
 Each step is a branch stacked on the previous one.
