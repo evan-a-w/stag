@@ -454,7 +454,13 @@ together, shipping as two PRs (functors first):
      argument of an enclosing instance of it as a subterm (`module W = Pair
      (O)  module R = F (W)`, alternating between several functors). A cut
      instance passed as an argument whose signature has values is reported
-     once, at the application (`Functor_argument_cut`).
+     once, at the application (`Functor_argument_cut`), also when the
+     application is made by an instance's code (otherwise unchecked); one
+     bound under a seal whose signature has values (`module Rv : T = R`), once,
+     at the binding, and uses through that seal are not reported again. An
+     instance applied to a module of a functor's body (`module N : S = ...
+     module R = F (N)` in `F`) has no path naming it: its seals are matched
+     without one, as the body's.
    - Backstop: an instance made by code nested in more than 100 instances
      (`max_instance_depth`) is reported "functor applications nested too
      deeply" at the application, and made empty: `type u = F(Pair(O)).u`
@@ -467,7 +473,27 @@ together, shipping as two PRs (functors first):
      with its functor's scheme renamed, with the variables not generalized
      replaced by the instance's own at the same positions
      (`Type.substitute_unbound`; if one has no counterpart, the instance's own
-     entry is used). The functor's printed interface keeps `'_a`.
+     entry is used). The functor's printed interface keeps `'_a`. The
+     instance's own entry, which its code (checked apart, its uses of its own
+     values seeing them so) has, is unified with what its uses see, so what
+     the functor's body fixed of a weak variable (`let mut r = None  let set _
+     = r <- Some O.x`) is fixed in the instance's code too.
+   - Prelude units: an instance a program makes of a prelude functor (to its
+     own modules, `struct ... end`, or prelude modules the prelude didn't
+     apply it to) is the program's: kept in the program's state (beside the
+     shared module tree, by the path of the module it is in), declared and
+     emitted with the program, and dropped after it, so programs checked in
+     one process each make their own. Instances the prelude makes itself are
+     made before it is split, and shared: a program's application the prelude
+     made finds the prelude's (its unit imported first), so its types are the
+     prelude's. Likewise what a unit's check makes in the shared tree (the
+     hidden functors of signatures' functor items, and instances matching
+     them) is that check's own (`Module_scope.within_layer`), declared in its
+     environment and left out of the unit's types; numbered within their
+     module, they are named alike however the prelude is split. Hidden
+     functors of signatures are seen through their module's seal.
+   - The prelude's names print as written, arguments of functor
+     applications included (`Core.Functors.Box(Core.Functors.Int_ord).t`).
    - Initialization cycles found in an instance (`module R = F (A)  let v =
      R.v`) are reported even though its other errors are muted, once per
      location.
@@ -477,20 +503,13 @@ together, shipping as two PRs (functors first):
    - `F(A).v` in an expression reports that a value path can't apply a
      functor (bind the instance with `module M = F(A)`).
    Known gaps of step 2:
-   - Prelude units: a prelude functor applied by a program to a program
-     module (or `struct ... end`) is declared to no unit, and checking it
-     raises (`Type_env: not found`); a prelude signature's functor item
-     (`module S : sig module F (X : S) : T end`) fails to check in units
-     (its hidden functor is made after the prelude is split), though it
-     checks with the prelude in one environment. Printing an instance of a
-     prelude functor shows its arguments' internal `prelude.` names. (The
-     instance is made in the shared prelude module tree and declared through
-     the prelude's `declare`, which queues it to a unit; it must instead live
-     in the program's state, undone after the check.)
-   - A type defined through ever larger instances reports, beside "nested
-     too deeply", an "Unbound type" at the same place.
-   - Weak mode variables of a functor's values are still shared by its
-     instances (only type, row and presence variables are per instance).
+   - Weak mode variables are not per instance: those in types (arrows') are
+     the functor's, whose uses constrain every instance (sound, as each
+     instance's code is unified with what its uses see, but over-restrictive),
+     and a value's binding mode as uses see it is the functor's, not linked
+     to the instance's own.
+   - Printing a module type naming a prelude module type shows root paths
+     (`val compare : t -> t -> .int`), as for other module types.
    - Struct quotes can't hold functors.
    - Arguments must be module paths or `struct ... end` (no `F (G (A))`
      arguments in declarations, though `F(G(A)).t` paths work).
