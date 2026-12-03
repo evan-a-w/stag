@@ -785,12 +785,14 @@ and functor_module scope name ~params ~result ~body ~generated_by =
   functor_.seal <- Option.map result ~f:(fun result -> result, scope);
   register
     functor_
-    (List.map params ~f:param_toplevel @ body)
+    (List.map params ~f:param_toplevel)
     ~parent:None
     ~generated_by;
+  (* Before the body, whose seals may name them. *)
   List.iter params ~f:(fun (param, _) ->
     (Hashtbl.find_exn functor_.modules param.txt).param
     <- Some { populated = false });
+  register functor_ body ~parent:None ~generated_by;
   functor_
 ;;
 
@@ -4687,6 +4689,17 @@ let has_cut_argument t =
     (match module_.instance with
      | Some { args; _ } -> List.exists args ~f:module_in_cut
      | None -> false)
+    ||
+    match module_.enclosing with
+    | Some enclosing -> go enclosing.module_
+    | None -> false
+  in
+  go t.module_
+;;
+
+let in_functor_body t =
+  let rec go (module_ : module_) =
+    Option.is_some module_.functor_
     ||
     match module_.enclosing with
     | Some enclosing -> go enclosing.module_

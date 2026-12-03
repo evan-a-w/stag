@@ -494,3 +494,6 @@ val params_written
 (** The parameters of the functor [t] is an instance of, aliases in [t] of its
     arguments. *)
 val instance_params : t -> string list
+
+(** Whether [t] is in a functor's body (not an instance's): no path names it. *)
+val in_functor_body : t -> bool

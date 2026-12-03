@@ -5012,9 +5012,12 @@ let match_seal t program module_ ~name =
     | Ok None, _ ->
       let path =
         (* No path names a functor's members. *)
-        match Module_scope.functor_params module_ name with
-        | Some _ -> None
-        | None ->
+        match
+          ( Module_scope.functor_params module_ name
+          , Module_scope.in_functor_body module_ )
+        with
+        | Some _, _ | _, true -> None
+        | None, false ->
           Module_scope.root_path
             sealed
             (String.concat ~sep:"." (Module_scope.path sealed))

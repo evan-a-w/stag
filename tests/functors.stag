@@ -229,3 +229,21 @@ let%expect_test "each instance has its own weak variables" =
   print_string " ";
   print_int (Str_cell.get 0);
   [%expect {| some 7abc9 42 |}]
+
+module Sealed_in (O : ELT) = struct
+  module M : sig
+    type u
+    val make : O.t -> u
+    val get : u -> O.t
+  end = struct
+    type u = O.t
+    let make x = x
+    let get x = x
+  end
+end
+
+module Sealed_one_in = Sealed_in (One)
+
+let%expect_test "seals in a functor's body" =
+  print_int (Sealed_one_in.M.get (Sealed_one_in.M.make 5));
+  [%expect {| 5 |}]
