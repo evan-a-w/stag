@@ -168,6 +168,7 @@ let create toplevels ~const_toplevels ~interpreter =
 ;;
 
 let group t unit = Hashtbl.find t.group unit |> Option.value ~default:unit
+let owns t ~name path = String.equal (group t (unit_of_path path)) name
 
 let members t name =
   Hashtbl.keys t.index

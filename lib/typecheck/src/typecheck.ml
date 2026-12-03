@@ -5234,18 +5234,21 @@ let check_pending
   =
   Module_scope.check_applications
     module_
-    ~f:(fun ~viewpoint ~path ~loc ~cut_only ~param ~functor_ arg ~items ->
-      check_argument
-        t
-        program
-        ~viewpoint
-        ~path
-        ~loc
-        ~cut_only
-        ~param
-        ~functor_
-        arg
-        ~items);
+    ~f:
+      (fun
+        ~viewpoint ~applied ~path ~loc ~cut_only ~param ~functor_ arg ~items ->
+      within_seal (Seal_check.Module applied) ~f:(fun () ->
+        check_argument
+          t
+          program
+          ~viewpoint
+          ~path
+          ~loc
+          ~cut_only
+          ~param
+          ~functor_
+          arg
+          ~items));
   Queue.iter pending.seals ~f:(fun (module_, name) ->
     within_seal
       (Seal_check.Module (Module_scope.canonical_name module_ name))
@@ -5859,51 +5862,55 @@ let rec check_unit
       ~in_prelude:true
       ~seal:(fun check ~match_:_ ~check:run -> within_seal check ~f:run)
   in
-  Module_scope.within_layer (Prelude_units.scope units) ~declare ~f:(fun () ->
-    Interpreter.set_check_code
-      interpreter
-      (check_run_code fresh program_env (Prelude_units.scope units));
-    Prelude_units.prepare
-      units
-      program_env
-      ~session
-      ~own:name
-      ~check:check_unit
-      ();
-    List.iter items ~f:(fun (module_, toplevel) ->
-      declare module_ toplevel ~generated_by:None);
-    let pending = Pending.create () in
-    List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
-      let check () =
-        check_declaration
+  Module_scope.within_layer
+    (Prelude_units.scope units)
+    ~declare
+    ~owns:(Prelude_units.owns units ~name)
+    ~f:(fun () ->
+      Interpreter.set_check_code
+        interpreter
+        (check_run_code fresh program_env (Prelude_units.scope units));
+      Prelude_units.prepare
+        units
+        program_env
+        ~session
+        ~own:name
+        ~check:check_unit
+        ();
+      List.iter items ~f:(fun (module_, toplevel) ->
+        declare module_ toplevel ~generated_by:None);
+      let pending = Pending.create () in
+      List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
+        let check () =
+          check_declaration
+            fresh
+            program_env
+            ~pending
+            module_
+            toplevel
+            ~generated_by:None
+        in
+        match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+        | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _)
+          ->
+          Imports.within
+            program_env.imports
+            (Decl (Module_scope.canonical_name module_ name.txt))
+            ~f:check
+        | Module_alias (name, _, _) | Module_apply { name; _ } ->
+          within_seal
+            (Module (Module_scope.canonical_name module_ name.txt))
+            ~f:check
+        | _ -> check ());
+      let (_ : _ list) =
+        check_pending
+          ~within_seal
           fresh
           program_env
-          ~pending
-          module_
-          toplevel
-          ~generated_by:None
+          (Prelude_units.scope units)
+          pending
       in
-      match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-      | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _)
-        ->
-        Imports.within
-          program_env.imports
-          (Decl (Module_scope.canonical_name module_ name.txt))
-          ~f:check
-      | Module_alias (name, _, _) ->
-        within_seal
-          (Module (Module_scope.canonical_name module_ name.txt))
-          ~f:check
-      | _ -> check ());
-    let (_ : _ list) =
-      check_pending
-        ~within_seal
-        fresh
-        program_env
-        (Prelude_units.scope units)
-        pending
-    in
-    program_env, fresh)
+      program_env, fresh)
 ;;
 
 (* The program's root module, within the prelude. *)

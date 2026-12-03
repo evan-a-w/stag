@@ -40,6 +40,9 @@ val clear_shared : unit -> unit
 (** The prelude's root module, outside a program's. *)
 val scope : t -> Module_scope.t
 
+(** Whether the module at [path] is checked by the unit (group) [name]. *)
+val owns : t -> name:string -> string list -> bool
+
 val const_toplevels : t -> bool
 
 (** The splices of the prelude, which has none, fail. *)

@@ -282,8 +282,12 @@ let warnings (t : t) = t.warnings
    (instances, signatures' functors) is its own, as a program's is. *)
 let layer : program option ref = ref None
 
-let within_layer (t : t) ~declare ~f =
+let within_layer (t : t) ~declare ~owns ~f =
   let outer = !layer in
+  let applications =
+    Queue.filter t.module_.program.applications ~f:(fun application ->
+      owns application.viewpoint.module_.path)
+  in
   layer
   := Some
        { t.module_.program with
@@ -292,7 +296,7 @@ let within_layer (t : t) ~declare ~f =
        ; foreign = String.Table.create ()
        ; sig_functors = String.Table.create ()
        ; instances = Queue.create ()
-       ; applications = Queue.create ()
+       ; applications
        ; unvisited = Queue.create ()
        };
   Exn.protect ~f ~finally:(fun () -> layer := outer)
@@ -4793,43 +4797,54 @@ let sealed_param_signatures viewpoint (functor_ : module_) args =
 ;;
 
 let check_applications t ~f =
-  let applications = (made_by t.module_.program).applications in
-  while not (Queue.is_empty applications) do
-    let { applied
-        ; viewpoint
-        ; args = arg_paths
-        ; loc
-        ; functor_name
-        ; arg_modules = args
-        ; params
-        ; cut_only
-        }
-      =
-      Queue.dequeue_exn applications
-    in
-    let params =
-      match params, applied.instance with
-      | Some params, _ -> params
-      | None, None -> []
-      | None, Some { functor_; _ } ->
-        (match sealed_param_signatures viewpoint functor_ args with
-         | Some params -> params
-         | None -> param_signatures functor_ args)
-    in
-    Option.iter
-      (zipped params (List.zip_exn args arg_paths))
-      ~f:
-        (List.iter ~f:(fun ((param, items), (arg, arg_path)) ->
-           f
-             ~viewpoint
-             ~path:arg_path
-             ~loc
-             ~cut_only
-             ~param
-             ~functor_:functor_name
-             (at_end arg)
-             ~items))
-  done
+  let check applications =
+    while not (Queue.is_empty applications) do
+      let { applied
+          ; viewpoint
+          ; args = arg_paths
+          ; loc
+          ; functor_name
+          ; arg_modules = args
+          ; params
+          ; cut_only
+          }
+        =
+        Queue.dequeue_exn applications
+      in
+      let params =
+        match params, applied.instance with
+        | Some params, _ -> params
+        | None, None -> []
+        | None, Some { functor_; _ } ->
+          (match sealed_param_signatures viewpoint functor_ args with
+           | Some params -> params
+           | None -> param_signatures functor_ args)
+      in
+      Option.iter
+        (zipped params (List.zip_exn args arg_paths))
+        ~f:
+          (List.iter ~f:(fun ((param, items), (arg, arg_path)) ->
+             f
+               ~viewpoint
+               ~applied:(join applied.path)
+               ~path:arg_path
+               ~loc
+               ~cut_only
+               ~param
+               ~functor_:functor_name
+               (at_end arg)
+               ~items))
+    done
+  in
+  check (made_by t.module_.program).applications;
+  (* The roots around it that aren't shared are checked with it. *)
+  let rec outside (program : program) =
+    Option.iter program.outside ~f:(fun (scope : t) ->
+      if not scope.module_.program.shared
+      then check scope.module_.program.applications;
+      outside scope.module_.program)
+  in
+  outside t.module_.program
 ;;
 
 let sig_functor_key t name mty =

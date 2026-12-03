@@ -444,6 +444,7 @@ val check_applications
   :  t
   -> f:
        (viewpoint:t
+        -> applied:string
         -> path:Syntax.Decl_path.t
         -> loc:Loc.t
         -> cut_only:bool
@@ -522,10 +523,13 @@ val in_functor_body : t -> bool
 (** Runs [f] as the check of a part of [t]'s root, which is shared by several
     checks (a prelude unit's): what the checker makes in the root's modules
     meanwhile (instances, the functors of signatures' functor items) is the
-    check's own, as a program's is, declared by [declare], and dropped after. *)
+    check's own, as a program's is, declared by [declare], and dropped after.
+    The applications made in the root before that are of the part if [owns]
+    their viewpoint's path: the check's too, checked as its own are. *)
 val within_layer
   :  t
   -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
+  -> owns:(string list -> bool)
   -> f:(unit -> 'a)
   -> 'a
 
