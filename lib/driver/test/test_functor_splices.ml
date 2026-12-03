@@ -828,3 +828,31 @@ module A : S = struct type t = int end
   [%expect
     {| t.stag:2:20-58: Splices aren't allowed in signatures' type definitions: a signature is not evaluated |}]
 ;;
+
+let%expect_test "a type splice in an instance names an application of an outer \
+                 parameter's argument"
+  =
+  values
+    {|
+module type S = sig type t end
+module A = struct type t = int end
+module G (Y : S) = struct type g = G of Y.t end
+module F (O : S) = struct
+  module GA = G (O)
+  type u = GA.g
+  let mk (x : GA.g) : .~(
+    match Stag.Type.expr (type u) with
+    | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+      (match Stag.Type.decl r with
+       | Some {kind = Stag.Type.Kind.Alias ty; _} -> ty
+       | _ -> Stag.Type_expr.con "int" [])
+    | _ -> Stag.Type_expr.con "int" []) = x
+end
+module FA = F (A)
+let x = FA.mk (FA.GA.G 1)
+|};
+  [%expect {|
+    ("F(A).mk" <fun>)
+    (x ("G(A).G" 1))
+    |}]
+;;

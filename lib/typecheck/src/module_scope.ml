@@ -5329,9 +5329,10 @@ let rec resubstituted_name
   in
   String.concat
     ~sep:"."
-    (List.find_map params ~f:(fun (param, arg) ->
-       if in_arg then replaced (functor_path @ [ param ]) arg else None)
-     |> Option.first_some (replaced functor_path instance_path)
+    (Option.first_some
+       (List.find_map params ~f:(fun (param, arg) ->
+          if in_arg then replaced (functor_path @ [ param ]) arg else None))
+       (replaced functor_path instance_path)
      |> Option.value_or_thunk ~default:(fun () -> List.map names ~f:in_args))
 ;;
 

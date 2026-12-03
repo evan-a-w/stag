@@ -224,3 +224,38 @@ let%expect_test "deriving types naming instances and nested functors" =
     (R L x E)
     (R y z E)
     |}]
+
+module type Typ = sig
+  type t
+end
+
+module Wrap (Y : Typ) = struct
+  type g = G of Y.t
+end
+
+module Via_wrap (O : Typ) = struct
+  module W = Wrap (O)
+
+  type u = W.g
+
+  let mk (x : W.g)
+    : .~(match Stag.Type.expr (type u) with
+         | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+           (match Stag.Type.decl r with
+            | Some { kind = Stag.Type.Kind.Alias ty; _ } -> ty
+            | _ -> Stag.Type_expr.con "int" [])
+         | _ -> Stag.Type_expr.con "int" [])
+    =
+    x
+end
+
+module Int_typ = struct
+  type t = int
+end
+
+module Via_int = Via_wrap (Int_typ)
+
+let%expect_test "a type splice naming an application of a parameter" =
+  (match Via_int.mk (Via_int.W.G 3) with
+   | Via_int.W.G n -> print_int n);
+  [%expect {| 3 |}]
