@@ -413,3 +413,127 @@ let local (y : int) = let p = stack_ (Ptr.make y) in M.call p [@nontail]
       ("This is local, because it is allocated by [stack_] (at t.stag:15:30-49), then it is part of the value (at t.stag:15:30-49), then p is used (at t.stag:15:60-61), then it is passed to a function (at t.stag:15:53-61), but must be at most global, because it is annotated global (at t.stag:3:21-27), then it is passed to a function (at t.stag:11:28-33), then p is used (at t.stag:11:32-33), then p is passed to the function (at t.stag:11:28-33)")))
     |}]
 ;;
+
+let%expect_test "a parameter's seal covers the argument's submodule aliases" =
+  let case ~args ~arg =
+    let functor_ =
+      {|
+module type T = sig module Sub : sig val g : int -> int end end
+|}
+      ^ args
+      ^ {|
+module F (O : T) = struct
+  let h = O.Sub.g
+  module P = O
+  let k = P.Sub.g
+end
+module M = F (|}
+      ^ arg
+      ^ {|)
+|}
+    in
+    let written_out =
+      {|
+module type T = sig module Sub : sig val g : int -> int end end
+|}
+      ^ args
+      ^ {|
+module M = struct
+  module O : T = |}
+      ^ arg
+      ^ {|
+  let h = O.Sub.g
+  module P = O
+  let k = P.Sub.g
+end
+|}
+    in
+    List.iter
+      [ {|
+let main = (M.h 1, M.k 2)
+|}
+      ; {|
+let main = M.h "str"
+|}
+      ; {|
+let main = M.k "str"
+|}
+      ]
+      ~f:(fun use ->
+        paired
+          ~output:(fun () -> [%expect.output])
+          ~functor_:(functor_ ^ use)
+          ~written_out:(written_out ^ use))
+  in
+  let b = {|
+module B = struct let g x = x end
+|} in
+  case ~args:(b ^ {|
+module A = struct module Sub = B end
+|}) ~arg:"A";
+  [%expect
+    {|
+    agree: accepted
+    (main (Tuple 1 2))
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    |}];
+  case
+    ~args:
+      (b
+       ^ {|
+module C = B
+module A0 = struct module Sub = C end
+module A = A0
+|}
+      )
+    ~arg:"A";
+  [%expect
+    {|
+    agree: accepted
+    (main (Tuple 1 2))
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    |}];
+  case
+    ~args:
+      (b
+       ^ {|
+module type U = sig module Sub : sig val g : 'a -> 'a end end
+module A = struct module Sub = B end
+module V : U = A
+|}
+      )
+    ~arg:"V";
+  [%expect
+    {|
+    agree: accepted
+    (main (Tuple 1 2))
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    |}]
+;;

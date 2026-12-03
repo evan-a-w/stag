@@ -147,8 +147,9 @@ and alias =
   ; mutable state : alias_state
   ; mutable viewed : bool (* Of a view: [populate_view] done. *)
   ; mutable implied : Implied.t
-  ; mutable through : module_ list
-  (* The aliases its target's path crosses, once resolved. *)
+  ; mutable through : (module_ * string list) list
+  (* The aliases its target's path crosses, once resolved, each with the names
+     its path has after it. *)
   }
 
 and alias_state =
@@ -2250,11 +2251,22 @@ let open_module_here module_ name ~path ~loc =
   module_
 ;;
 
-(* The aliases a path crosses. *)
+(* The aliases a path crosses, each with the names the path has after it, as
+   written. *)
 module Crossed = struct
-  type t = { mutable through : module_ list }
+  type t = { mutable through : (module_ * string list) list }
 
   let create () = { through = [] }
+  let modules t = List.map t.through ~f:fst
+
+  (* [module_], then the aliases its alias's target path [through] crosses. *)
+  let add t module_ ~rest ~through =
+    t.through
+    <- t.through
+       @ ((module_, rest)
+          :: List.map through ~f:(fun (crossed, after) -> crossed, after @ rest)
+         )
+  ;;
 end
 
 (* [path] cut to the module whose path ends before [rest]. *)
@@ -2293,7 +2305,9 @@ let rec open_module
            (Functor_as_module (Decl_path.to_string (module_prefix path ~rest))))
     else Ok ()
   in
-  if hides (seal_views ~through:crossed.through viewpoint parent name) Module
+  if hides
+       (seal_views ~through:(Crossed.modules crossed) viewpoint parent name)
+       Module
   then
     Error
       (Typecheck_error.create ~loc (Unbound_module (module_prefix path ~rest)))
@@ -2304,11 +2318,11 @@ let rec open_module
       (match is_view module_ && not (seen_as_target module_ ~viewpoint) with
        | true ->
          populate_view module_ alias;
-         crossed.through <- crossed.through @ (module_ :: alias.through);
+         Crossed.add crossed module_ ~rest ~through:alias.through;
          Ok module_
        | false ->
          let%map.Result target = alias_target module_ alias in
-         crossed.through <- crossed.through @ (module_ :: alias.through);
+         Crossed.add crossed module_ ~rest ~through:alias.through;
          target))
 
 and alias_target module_ alias =
@@ -2480,7 +2494,7 @@ and find_module
         | Some alias
           when is_view module_ && not (seen_as_target module_ ~viewpoint) ->
           populate_view module_ alias;
-          crossed.through <- crossed.through @ (module_ :: alias.through);
+          Crossed.add crossed module_ ~rest:[] ~through:alias.through;
           Ok module_
         | Some alias -> alias_target module_ alias
         | None -> Ok module_))
@@ -2507,8 +2521,7 @@ and find_module
     in
     (match%bind.Result open_application t path ~loc with
      | Some (instance, rest) ->
-       if is_view instance
-       then crossed.through <- crossed.through @ [ instance ];
+       if is_view instance then Crossed.add crossed instance ~rest ~through:[];
        members instance rest
      | None ->
        let t, names = start t path in
@@ -2810,7 +2823,7 @@ let find_path
   let viewpoint = t in
   (* Members a seal hides are unbound, however they are reached. *)
   let sealed_check name ~blocked =
-    match sealed_hiding ~through:crossed.through t name namespace with
+    match sealed_hiding ~through:(Crossed.modules crossed) t name namespace with
     | None -> Ok (Resolved.Found name, blocked)
     | Some (module_, erroneous) ->
       Error
@@ -2821,7 +2834,8 @@ let find_path
   match%bind.Result open_application t path ~loc with
   | Some (_, []) -> Error (Typecheck_error.create ~loc (unbound path))
   | Some (instance, member :: rest) ->
-    if is_view instance then crossed.through <- crossed.through @ [ instance ];
+    if is_view instance
+    then Crossed.add crossed instance ~rest:(member :: rest) ~through:[];
     let%bind.Result name =
       find_member
         ~viewpoint
@@ -3989,8 +4003,9 @@ let param_signatures (functor_ : module_) (args : module_ list) =
    [path] of its argument, if it describes it. As the functor's body sees its
    parameter, so its instance's code sees its argument through it: its values
    with the signature's types and modes, the signature's types being the
-   argument's. *)
-let param_seal (module_ : module_) ~path ~name =
+   argument's. [rest] is the modules the written path names after [module_]: as
+   written, as the argument may reach them through aliases. *)
+let param_seal (module_ : module_) ~rest ~name =
   let%bind.Option instance =
     Option.bind module_.enclosing ~f:(fun enclosing ->
       enclosing.module_.instance)
@@ -4006,16 +4021,6 @@ let param_seal (module_ : module_) ~path ~name =
   in
   let%bind.Option items =
     List.Assoc.find param_items (List.last_exn module_.path) ~equal:String.equal
-  in
-  let rec final module_ =
-    let next = followed module_ in
-    if phys_equal next module_ then module_ else final next
-  in
-  let target = final module_ in
-  let%bind.Option rest =
-    Option.some_if
-      (List.is_prefix path ~prefix:target.path ~equal:String.equal)
-      (List.drop path (List.length target.path))
   in
   let%bind.Option arg =
     List.findi instance.args ~f:(fun i _ ->
@@ -4048,10 +4053,12 @@ let path_seals ?(params = false) t name ~(crossed : Crossed.t) =
   | Some module_ ->
     (if params
      then
-       List.filter_map crossed.through ~f:(fun crossed ->
-         param_seal crossed ~path:module_path ~name:member)
+       List.filter_map crossed.through ~f:(fun (crossed, rest) ->
+         let%bind.Option rest = List.drop_last rest in
+         param_seal crossed ~rest ~name:member)
      else [])
-    @ List.concat (seal_views ~through:crossed.through t module_ member)
+    @ List.concat
+        (seal_views ~through:(Crossed.modules crossed) t module_ member)
 ;;
 
 let find_seen t namespace path ~loc ~unbound =
