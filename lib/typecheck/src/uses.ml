@@ -149,7 +149,10 @@ let generalizes (scope : Scope.t) mode ~is_function ~loc =
    [portable], as embedding it requires: were it not embeddable, that would only
    add errors. *)
 let embedding (scope : Scope.t) (entry : Env.Entry.t) ~name ~loc =
-  match entry.binder with
+  if not scope.check_modes
+  then None
+  else
+    match entry.binder with
   | Local ident
     when entry.level < scope.level
          && not (Program_env.is_mutable scope.program ident) ->

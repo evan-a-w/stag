@@ -655,17 +655,23 @@ and unify_structure state ~ty1 ~ty2 =
         | ATy ty1, ATy ty2 -> unify_ty' state ~ty1 ~ty2
         | ARow row1, ARow row2 -> unify_row' state ~row1 ~row2
         | AMode mode1, AMode mode2 ->
-          Mode_arg.equate mode1 mode2
-          |> Result.map_error ~f:(fun error ->
-            Unification_error.Type_mismatch (ty1, ty2, Modes error))
+          if Fresh.is_ignoring_modes state.fresh
+          then Ok ()
+          else
+            Mode_arg.equate mode1 mode2
+            |> Result.map_error ~f:(fun error ->
+              Unification_error.Type_mismatch (ty1, ty2, Modes error))
         | (ATy _ | ARow _ | AMode _), _ ->
           Error (Type_mismatch (ty1, ty2, Mismatch_arg_kind (arg1, arg2)))))
   | TArrow (arg1, res1, modes1), TArrow (arg2, res2, modes2) ->
     let%bind.Result () = unify_ty' state ~ty1:arg1 ~ty2:arg2 in
     let%bind.Result () = unify_ty' state ~ty1:res1 ~ty2:res2 in
-    Arrow_modes.equate modes1 modes2
-    |> Result.map_error ~f:(fun error ->
-      Unification_error.Type_mismatch (ty1, ty2, Modes error))
+    if Fresh.is_ignoring_modes state.fresh
+    then Ok ()
+    else
+      Arrow_modes.equate modes1 modes2
+      |> Result.map_error ~f:(fun error ->
+        Unification_error.Type_mismatch (ty1, ty2, Modes error))
   | TTuple tys1, TTuple tys2 ->
     let%bind.Result () = same_length tys1 tys2 in
     iter2_all tys1 tys2 ~f:(fun ty1 ty2 -> unify_ty' state ~ty1 ~ty2)
@@ -673,9 +679,12 @@ and unify_structure state ~ty1 ~ty2 =
     , TCode { inner = inner2; context = row2; mode = mode2 } ) ->
     let%bind.Result () = unify_ty' state ~ty1:inner1 ~ty2:inner2 in
     let%bind.Result () = unify_row' state ~row1 ~row2 in
-    Arrow_modes.equate_code mode1 mode2
-    |> Result.map_error ~f:(fun error ->
-      Unification_error.Type_mismatch (ty1, ty2, Modes error))
+    if Fresh.is_ignoring_modes state.fresh
+    then Ok ()
+    else
+      Arrow_modes.equate_code mode1 mode2
+      |> Result.map_error ~f:(fun error ->
+        Unification_error.Type_mismatch (ty1, ty2, Modes error))
   | TRecord { id = id1; row = row1 }, TRecord { id = id2; row = row2 }
   | TVariant { id = id1; row = row1 }, TVariant { id = id2; row = row2 } ->
     if State.assume state.State.nodes id1 id2
@@ -802,9 +811,12 @@ and unify_row_structure state ~row1 ~row2 =
       match Type.canonical_presence p1, m1, m2 with
       | Absent, _, _ | _, None, _ | _, _, None -> Ok ()
       | (Present | PVar _), Some s1, Some s2 ->
-        Arrow_modes.equate_code s1 s2
-        |> Result.map_error ~f:(fun error ->
-          Unification_error.Row_mismatch (row1, row2, Modes (x, error)))
+        if Fresh.is_ignoring_modes state.fresh
+        then Ok ()
+        else
+          Arrow_modes.equate_code s1 s2
+          |> Result.map_error ~f:(fun error ->
+            Unification_error.Row_mismatch (row1, row2, Modes (x, error)))
     in
     let%bind.Result () =
       match t2 with
@@ -911,17 +923,20 @@ and constrain_row' state ~row ~bound ~shadowed ~locks =
         let%bind.Result () =
           match mode, bound_mode with
           | Some inner, Some outer ->
-            let crossing = (Fresh.cons state.fresh).crossing ty in
-            constrain_context_mode
-              state
-              ~name
-              ~crossing
-              ~outer
-              ~inner
-              ~assigned
-              ~locks
-            |> Result.map_error ~f:(fun error ->
-              Unification_error.Row_mismatch (row, bound, Modes (name, error)))
+            if Fresh.is_ignoring_modes state.fresh
+            then Ok ()
+            else (
+              let crossing = (Fresh.cons state.fresh).crossing ty in
+              constrain_context_mode
+                state
+                ~name
+                ~crossing
+                ~outer
+                ~inner
+                ~assigned
+                ~locks
+              |> Result.map_error ~f:(fun error ->
+                Unification_error.Row_mismatch (row, bound, Modes (name, error))))
           | None, _ | _, None -> Ok ()
         in
         (match bound_ty with
@@ -1241,14 +1256,17 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
     | Upper -> unify_ty' state ~ty1:upper ~ty2:lower
   in
   let mode_arg (variance : Variance.t) mode1 mode2 =
-    (match variance with
-     | Covariant -> Mode_arg.sub ~lower:mode1 ~upper:mode2
-     | Contravariant -> Mode_arg.sub ~lower:mode2 ~upper:mode1
-     | Invariant | Bivariant ->
-       (match side with
-        | Lower -> Mode_arg.equate mode1 mode2
-        | Upper -> Mode_arg.equate mode2 mode1))
-    |> Result.map_error ~f:modes_error
+    if Fresh.is_ignoring_modes state.fresh
+    then Ok ()
+    else
+      (match variance with
+       | Covariant -> Mode_arg.sub ~lower:mode1 ~upper:mode2
+       | Contravariant -> Mode_arg.sub ~lower:mode2 ~upper:mode1
+       | Invariant | Bivariant ->
+         (match side with
+          | Lower -> Mode_arg.equate mode1 mode2
+          | Upper -> Mode_arg.equate mode2 mode1))
+      |> Result.map_error ~f:modes_error
   in
   (* [var], not bound yet, takes [ty]'s structure with modes and variables of
      its own, which [ty]'s are related to by variance: [ty]'s structure equal,
@@ -1313,17 +1331,23 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
   | TArrow (arg1, res1, modes1), TArrow (arg2, res2, modes2) ->
     let%bind.Result () = contra ~lower:arg2 ~upper:arg1 in
     let%bind.Result () = co ~lower:res1 ~upper:res2 in
-    Arrow_modes.sub ~lower:modes1 ~upper:modes2
-    |> Result.map_error ~f:modes_error
+    if Fresh.is_ignoring_modes state.fresh
+    then Ok ()
+    else
+      Arrow_modes.sub ~lower:modes1 ~upper:modes2
+      |> Result.map_error ~f:modes_error
   | TTuple tys1, TTuple tys2 when List.length tys1 = List.length tys2 ->
     iter2_all tys1 tys2 ~f:(fun lower upper -> co ~lower ~upper)
   | ( TCode { inner = inner1; context = row1; mode = mode1 }
     , TCode { inner = inner2; context = row2; mode = mode2 } ) ->
     let%bind.Result () = co ~lower:inner1 ~upper:inner2 in
-    let crossing = (Fresh.cons state.fresh).crossing inner1 in
     let%bind.Result () =
-      Arrow_modes.sub_side ~crossing mode1 mode2
-      |> Result.map_error ~f:modes_error
+      if Fresh.is_ignoring_modes state.fresh
+      then Ok ()
+      else (
+        let crossing = (Fresh.cons state.fresh).crossing inner1 in
+        Arrow_modes.sub_side ~crossing mode1 mode2
+        |> Result.map_error ~f:modes_error)
     in
     (match side with
      | Lower -> unify_row' state ~row1 ~row2

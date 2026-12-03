@@ -587,3 +587,37 @@ let escape _ =
     Error: This is local, because it is allocated by [stack_] (at a.stag:4:10-30), then it is part of the value (at a.stag:4:10-30), then x is used (at a.stag:5:2-29), but must be at most global, because x is assigned in the quote, then x is a free variable of the quote
     |}]
 ;;
+
+let%expect_test "C6: run-time code elaboration does not re-check modes against erased snapshots" =
+  both
+    {|
+let wrap (x : 'a @ portable) = .< x >.
+let main =
+  let f_global (p : ptr[int] @ global) = p.* in
+  let f_local (p : ptr[int] @ local) = p.* in
+  let c1 = .< let g = .~(wrap f_global) in let p = Ptr.make 1 in g p >. in
+  let c2 = .< let g = .~(wrap f_local) in let p = stack_ (Ptr.make 42) in g p >. in
+  print_endline (Int.to_string (Stag.Code.run c1));
+  print_endline (Int.to_string (Stag.Code.run c2))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+    |}]
+;;

@@ -26,6 +26,7 @@ type t =
   ; uses : Local_uses.t
   ; expansion : bool
   ; warnings : Warning.Settings.t
+  ; check_modes : bool
   }
 
 and quote =
@@ -170,6 +171,7 @@ let warning t name (warning : Typecheck_error.t) =
 
 let mode_holds t ~loc = function
   | Ok () -> true
+  | Error _ when not t.check_modes -> true
   | Error error ->
     let once =
       match error with
@@ -189,7 +191,7 @@ let modes t =
     ~rank:t.rank
     ~holds:(mode_holds t)
     ~crossing:(mode_crossing t)
-    ~report:(report t)
+    ~report:(if t.check_modes then report t else ignore)
     ~allocated:
       (match t.allocations, t.quote with
        | Some sites, None when t.level = 0 ->

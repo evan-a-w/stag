@@ -413,6 +413,7 @@ and check_toplevel_in
     ; uses = Uses.of_code program scc
     ; expansion = false
     ; warnings = Module_scope.warnings toplevel.module_
+    ; check_modes = true
     }
   in
   let modes = Scope.modes scope in
@@ -3296,7 +3297,15 @@ let checking_code t scope f =
   Exn.protect ~f ~finally:(fun () -> Uses.code_checked t scope)
 ;;
 
-let toplevel_scope ?generated t program module_ ~level ~in_expect_test =
+let toplevel_scope
+  ?generated
+  ?(check_modes = true)
+  t
+  program
+  module_
+  ~level
+  ~in_expect_test
+  =
   let rank = 1 in
   let scc =
     Scc_frame.create
@@ -3321,6 +3330,7 @@ let toplevel_scope ?generated t program module_ ~level ~in_expect_test =
   ; uses = Uses.of_code program scc
   ; expansion = false
   ; warnings = Module_scope.warnings module_
+  ; check_modes
   }
 ;;
 
@@ -3406,26 +3416,33 @@ let check_run_code
   let unfinished = Stack.length program.unfinished in
   let checked, errors =
     Program_env.isolated program ~f:(fun () ->
-      let scope =
-        toplevel_scope t program module_ ~level ~in_expect_test:false
-      in
-      let at = Mode_rules.Expected.fresh (Scope.modes scope) in
-      let expr : Source.Expr.t =
-        match expr with
-        | Typed expr -> Generated expr
-        | Syntax expr -> Syntax expr
-      in
-      checking_code t scope (fun () ->
-        with_monomorphic_bindings
-          scope
-          (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
-             ( ident
-             , ty
-             , Mode_rules.Binding.embedded
-                 (Scope.modes scope)
-                 ~name:ident.name
-                 ~loc:Loc.none )))
-          ~f:(fun () -> check_expr t scope ~at ~expr ~ty)))
+      Fresh.ignoring_modes t (fun () ->
+        let scope =
+          toplevel_scope
+            ~check_modes:false
+            t
+            program
+            module_
+            ~level
+            ~in_expect_test:false
+        in
+        let at = Mode_rules.Expected.fresh (Scope.modes scope) in
+        let expr : Source.Expr.t =
+          match expr with
+          | Typed expr -> Generated expr
+          | Syntax expr -> Syntax expr
+        in
+        checking_code t scope (fun () ->
+          with_monomorphic_bindings
+            scope
+            (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
+               ( ident
+               , ty
+               , Mode_rules.Binding.embedded
+                   (Scope.modes scope)
+                   ~name:ident.name
+                   ~loc:Loc.none )))
+            ~f:(fun () -> check_expr t scope ~at ~expr ~ty))))
   in
   while Stack.length program.unfinished > unfinished do
     Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)

@@ -32,22 +32,25 @@ let of_entry
      value yet. One that may be, once what isn't known yet is, is until then
      ([Scope.embeddable]). *)
   let embeddable (entry : Env.Entry.t) =
-    match entry.binder with
-    | Local _ when not (is_mutable_local entry) ->
-      (match
-         Scope.embeddable
-           scope
-           entry.scheme
-           (entry.mode :> Mode.Var.t)
-           ~known_stage:(Scope.known_stage scope ~bounds:Live)
-           ~finality:Provisional
-       with
-       | `Yes | `Wait -> true
-       | `No -> false)
-    | Local _ | Toplevel _ ->
-      Mode.Stage.le
-        (Scope.known_stage scope ~bounds:Live (entry.mode :> Mode.Var.t))
-        Portable
+    if not scope.check_modes
+    then true
+    else (
+      match entry.binder with
+      | Local _ when not (is_mutable_local entry) ->
+        (match
+           Scope.embeddable
+             scope
+             entry.scheme
+             (entry.mode :> Mode.Var.t)
+             ~known_stage:(Scope.known_stage scope ~bounds:Live)
+             ~finality:Provisional
+         with
+         | `Yes | `Wait -> true
+         | `No -> false)
+      | Local _ | Toplevel _ ->
+        Mode.Stage.le
+          (Scope.known_stage scope ~bounds:Live (entry.mode :> Mode.Var.t))
+          Portable)
   in
   (* Crossing a quote lock needs [portable]: so far, as only its lower bound is
      final, the constraint being added where it is used. A local of this level

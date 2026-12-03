@@ -643,13 +643,19 @@ Stag.Code.run : <'a @ global 'm>{} -> 'a @ 'n with 'm <= 'n and nonportable <= '
 - **Provenance and access**: as the code's: running code giving a
   `read_only` pointer gives a `read_only` pointer.
 
-This is checked where `run` is applied, statically, like any application.
-The code is still checked anew where it runs (to know its types, for
-compilation), but nothing is checked of its mode there: the static check
-covers it, as the code's mode is part of its type. Before code types
-recorded their mode, the mode of the result was checked when the code ran,
-which was unsound, as a mode the code's type was polymorphic in was gone by
-then (embedded closures are typed at their erased type).
+This is checked where `run` is applied, statically, like any application; the
+static check is the single source of truth for modes. At run time,
+`check_run_code` (shared by `runtime_eval` and the JIT) elaborates the generated
+code's types for lowering without re-checking modes (`Mode_rules` and mode
+constraints in `Unify` are disabled, and embedded values are accepted without
+re-checking embeddability). Run-time lowering places allocations in generated
+code on the heap (`allocations = None`), so modes are not needed there, and
+erased/shared `Mono_type` snapshots of embedded closures cannot cause false
+run-time rejections. Treewalk, `runtime_eval`, and the JIT therefore behave
+identically; any failure reported by `check_run_code` is an internal compiler
+error. Before code types and quote context entries recorded their modes, modes
+were re-checked when code ran, which was both unsound and rejected valid
+mode-polymorphic programs.
 
 ## Behaviour changes
 

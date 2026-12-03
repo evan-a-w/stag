@@ -34,6 +34,19 @@ Stag.Code.run code, compiling it at run time against the program.
   >   Mylib.Arith.add 1;
   >   Mylib.Show.show (Stag.Code.run .< Mylib.Arith.total >.);
   >   [%expect {| 6 |}]
+  > 
+  > let wrap (x : 'a @ portable) = .< x >.
+  > 
+  > let%expect_test "C6: mode-polymorphic code run under JIT" =
+  >   let f_global (p : ptr[int] @ global) = p.* in
+  >   let f_local (p : ptr[int] @ local) = p.* in
+  >   let c1 = .< let g = .~(wrap f_global) in let p = Ptr.make 1 in g p >. in
+  >   let c2 = .< let g = .~(wrap f_local) in let p = stack_ (Ptr.make 42) in g p >. in
+  >   print_endline (Int.to_string (Stag.Code.run c1));
+  >   print_endline (Int.to_string (Stag.Code.run c2));
+  >   [%expect {|
+  >     1
+  >     42 |}]
   > EOF
 
 Interpreted, run needs nothing:
@@ -43,7 +56,8 @@ Interpreted, run needs nothing:
 Compiled, it needs the field:
 
   $ stag-build test app_test -compiled
-  Error: test/app_test.stag:4:18-75: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)
+  Error: ("test/app_test.stag:4:18-75: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)"
+   "test/app_test.stag:18:31-49: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
   [1]
   $ stag-build bench -compiled -samples 3 -no-alloc | grep -v '^ '
   Error: bin/main.stag:2:18-61: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)
