@@ -14,7 +14,7 @@ signature's [val] makes it immutable.
   > let main = set (); print_int (A.N.get ()); print_endline ""
   > X
   $ stag run erased.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  Error: In the expression this splice gave: The variable <Erased.A.M.c> is not mutable outside its module: its signature has [val], not [val mut]
+  Error: In the expression this splice gave: The variable <Erased.A.M.c via Erased.A.N> is not mutable outside its module: its signature has [val], not [val mut]
 
   $ cat > erased_code.stag <<'X'
   > module A : sig
@@ -27,7 +27,7 @@ signature's [val] makes it immutable.
   > let main = set (); print_int (A.N.get ()); print_endline ""
   > X
   $ stag run erased_code.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  Error: In the expression this splice gave: The variable <Erased_code.A.M.c> is not mutable outside its module: its signature has [val], not [val mut]
+  Error: In the expression this splice gave: The variable <Erased_code.A.M.c via Erased_code.A.N> is not mutable outside its module: its signature has [val], not [val mut]
 
   $ cat > substituted.stag <<'X'
   > module A : sig
