@@ -377,7 +377,8 @@ end
 val iter_ty : 'e Iter.t @ local -> ty -> (unit, 'e) Result.t
 val iter_row : 'e Iter.t @ local -> row -> (unit, 'e) Result.t
 
-(** Whether [ty] reaches an [Unbound] (weak) type, row or presence variable. *)
+(** Whether [ty] reaches an [Unbound] (weak) type, row or presence variable.
+    Whether a context's entry is assigned is not a type: it is not looked at. *)
 val has_weak_variable : ty -> bool
 
 (** Renders types for humans. Variables are named in order of appearance,

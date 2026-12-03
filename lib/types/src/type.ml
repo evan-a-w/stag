@@ -701,15 +701,36 @@ let iter_row f row =
 ;;
 
 let has_weak_variable ty =
-  let weak ~guarded:_ (var : (_, _) Var.t) =
-    match var.state with
-    | Unbound _ -> Error ()
-    | Generic | Link _ -> Ok ()
+  let visited = stack_ { Visited.unremembered = 64; table = Null } in
+  let rec has_ty ty =
+    match ty with
+    | TVar ({ state = Link target; _ } as var) ->
+      Visited.enter_link visited ~id:var.id ~guarded:true && has_ty target
+    | TVar { state = Unbound _; _ } -> true
+    | TVar { state = Generic; _ } -> false
+    | TCon (_, args) -> List.exists args ~f:has_arg
+    | TArrow (ty1, ty2, _) -> has_ty ty1 || has_ty ty2
+    | TTuple tys -> List.exists tys ~f:has_ty
+    | TCode { inner; context } -> has_ty inner || has_row context
+    | TRecord { id; row } | TVariant { id; row } ->
+      Visited.enter_node visited id && has_row row
+  and has_arg = function
+    | ATy ty -> has_ty ty
+    | ARow row -> has_row row
+    | AMode _ -> false
+  and has_row row =
+    match row with
+    | REmpty -> false
+    | RExtend (_, presence, _assigned, ty, rest) ->
+      (match canonical_presence presence with
+       | PVar { state = Unbound _; _ } -> true
+       | PVar _ | Present | Absent -> has_ty ty || has_row rest)
+    | RVar ({ state = Link target; _ } as var) ->
+      Visited.enter_link visited ~id:var.id ~guarded:true && has_row target
+    | RVar { state = Unbound _; _ } -> true
+    | RVar { state = Generic; _ } -> false
   in
-  Result.is_error
-    (iter_ty
-       { ty = weak; row = weak; presence = weak; mode = (fun _ -> Ok ()) }
-       ty)
+  has_ty ty [@nontail]
 ;;
 
 let contains_error ty =

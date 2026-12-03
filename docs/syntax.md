@@ -202,8 +202,10 @@ has run (it is an error, asking to annotate it), whatever the type: functions,
 data (a weak `option['_a]` from `mk ()`), code (whose own embedded values were
 made when it was) and `Stag.Type.t['_a]` alike. A generalized value
 (`let f x = x in .< f >.`, `let n = None in .< n >.`) is made anew at each
-type the code uses it at, so may have generalized variables, and modes, which
-don't change a value's representation, may be unknown:
+type the code uses it at, so may have generalized variables. Modes, and
+whether code assigns an entry of its context (`x : int` in
+`<int>{x : int}`, which may be either), don't change a value's
+representation, so they may be unknown:
 
 ```ocaml
 let mk _ = fun x -> x
