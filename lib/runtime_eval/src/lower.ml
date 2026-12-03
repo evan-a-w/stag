@@ -7,6 +7,7 @@ module Mono_key = struct
       { scope_id : int
       ; ident : Typed.Ident.t
       ; key : Mono_type.Key.t
+      ; weak_key : Mono_type.Key.t option
       ; local_sides : Mono_type.Local_sides.t
       ; mode_pins : Mono_type.Mode_pins.t
       }
@@ -1145,10 +1146,19 @@ let rec specialize_toplevel_fn
   let key =
     Mono_type.Subst.key_of_ty child_subst ~fresh_id:(fresh_id t) top.scheme
   in
+  let weak_key =
+    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) top.scheme
+  in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mono_key =
-    { Mono_key.scope_id = 0; ident = top.ident; key; local_sides; mode_pins }
+    { Mono_key.scope_id = 0
+    ; ident = top.ident
+    ; key
+    ; weak_key
+    ; local_sides
+    ; mode_pins
+    }
   in
   match Hashtbl.find t.fn_memo mono_key with
   | Some (fn_id, arity) -> Ok (fn_id, arity)
@@ -1222,10 +1232,19 @@ and specialize_toplevel_global
   let key =
     Mono_type.Subst.key_of_ty child_subst ~fresh_id:(fresh_id t) top.scheme
   in
+  let weak_key =
+    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) top.scheme
+  in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mono_key =
-    { Mono_key.scope_id = 0; ident = top.ident; key; local_sides; mode_pins }
+    { Mono_key.scope_id = 0
+    ; ident = top.ident
+    ; key
+    ; weak_key
+    ; local_sides
+    ; mode_pins
+    }
   in
   match Hashtbl.find t.global_memo mono_key with
   | Some gid -> Ok gid
@@ -1376,9 +1395,14 @@ and specialize_generic_fn
     Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
   in
   let key = Mono_type.Subst.key_of_concrete_ty fn_ty in
+  let weak_key =
+    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) scheme
+  in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
-  let mono_key = { Mono_key.scope_id; ident; key; local_sides; mode_pins } in
+  let mono_key =
+    { Mono_key.scope_id; ident; key; weak_key; local_sides; mode_pins }
+  in
   let cap_idents =
     collect_capture_idents ~env ~params ~self:(Some ident) body
   in
@@ -1425,7 +1449,7 @@ and bind_persistent_captures
   =
   List.fold captures ~init:env ~f:(fun env (cap_ident, entry) ->
     match entry with
-    | Runtime_objects.Persistent_entry.Value snap ->
+    | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
       let persistent_ident =
         register_synthetic_persistent t ~name:cap_ident.name entry
       in
@@ -1491,6 +1515,7 @@ and specialize_persistent_value
     { Mono_key.scope_id = 0
     ; ident = persistent_ident
     ; key
+    ; weak_key = None
     ; local_sides = Mono_type.Local_sides.empty
     ; mode_pins = Mono_type.Mode_pins.empty
     }
@@ -1532,8 +1557,8 @@ and specialize_persistent_poly_fn
   ~instance_ty
   =
   let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
-  let concrete_instance =
-    Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) instance_ty
+  let exact_instance =
+    Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) instance_ty
   in
   let child_subst =
     Mono_type.Subst.match_scheme
@@ -1545,16 +1570,25 @@ and specialize_persistent_poly_fn
       ~owner_sides:(owner_sides t)
       ~parent:parent_subst
       ~scheme
-      ~instance:concrete_instance
+      ~instance:exact_instance
   in
   let fn_ty =
     Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
   in
   let key = Mono_type.Subst.key_of_concrete_ty fn_ty in
+  let weak_key =
+    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) scheme
+  in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mono_key =
-    { Mono_key.scope_id; ident = memo_ident; key; local_sides; mode_pins }
+    { Mono_key.scope_id
+    ; ident = memo_ident
+    ; key
+    ; weak_key
+    ; local_sides
+    ; mode_pins
+    }
   in
   let placement = placement_of_made t child_subst made in
   let arity = List.length params in
@@ -1619,8 +1653,8 @@ and specialize_persistent_poly_value
   ~loc
   =
   let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
-  let concrete_instance =
-    Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) instance_ty
+  let exact_instance =
+    Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) instance_ty
   in
   let child_subst =
     Mono_type.Subst.match_scheme
@@ -1632,16 +1666,25 @@ and specialize_persistent_poly_value
       ~owner_sides:(owner_sides t)
       ~parent:parent_subst
       ~scheme
-      ~instance:concrete_instance
+      ~instance:exact_instance
   in
   let concrete_ty =
     Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
   in
   let key = Mono_type.Subst.key_of_concrete_ty concrete_ty in
+  let weak_key =
+    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) scheme
+  in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mono_key =
-    { Mono_key.scope_id; ident = memo_ident; key; local_sides; mode_pins }
+    { Mono_key.scope_id
+    ; ident = memo_ident
+    ; key
+    ; weak_key
+    ; local_sides
+    ; mode_pins
+    }
   in
   match Hashtbl.find t.global_memo mono_key with
   | Some gid -> Ok (Compiled.Expr.Global { id = gid; loc })
@@ -2852,25 +2895,52 @@ and capture_quote_ident
   if Set.mem visiting ident
   then None
   else (
+    let capture_ty_of fallback_ty =
+      match Hashtbl.find t.ident_info ident with
+      | Some info ->
+        Mono_type.Subst.instantiate subst ~fresh_id:(fresh_id t) info.ty
+      | None -> fallback_ty
+    in
     match Map.find env ident with
     | Some (Local { slot; is_cell; ty }) ->
       Some
         { Compiled.Quote_capture.ident
-        ; kind = Value { src = Local slot; is_cell; ty }
+        ; kind =
+            Value
+              { src = Local slot
+              ; is_cell
+              ; ty
+              ; capture_ty = capture_ty_of ty
+              }
         }
     | Some (Capture { place; is_cell; ty }) ->
       Some
         { Compiled.Quote_capture.ident
-        ; kind = Value { src = Outer_capture place; is_cell; ty }
+        ; kind =
+            Value
+              { src = Outer_capture place
+              ; is_cell
+              ; ty
+              ; capture_ty = capture_ty_of ty
+              }
         }
     | Some (Self_fn { has_captures = true; ty; _ }) ->
       Some
         { Compiled.Quote_capture.ident
-        ; kind = Value { src = Self_closure; is_cell = false; ty }
+        ; kind =
+            Value
+              { src = Self_closure
+              ; is_cell = false
+              ; ty
+              ; capture_ty = capture_ty_of ty
+              }
         }
     | Some (Known_fn { fn_id; ty; _ })
     | Some (Self_fn { fn_id; has_captures = false; ty; _ }) ->
-      Some { Compiled.Quote_capture.ident; kind = Fn { fn_id; ty } }
+      Some
+        { Compiled.Quote_capture.ident
+        ; kind = Fn { fn_id; ty; capture_ty = capture_ty_of ty }
+        }
     | Some (Persistent_value { persistent_ident; _ }) ->
       Some { Compiled.Quote_capture.ident; kind = Persistent persistent_ident }
     | Some

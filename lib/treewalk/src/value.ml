@@ -87,10 +87,12 @@ type t =
       ; env : t Env.t
       ; level : int
       ; result_views : Syntax.Decl_name.View.t list
+      ; type_subst : Type_subst.t
       }
   | Code of
       { expr : Typed.Expr.t
       ; persistent : t Typed.Ident.Map.t
+      ; embedded_types : (Typed.Ident.t * Type.ty) list
       ; level : int
       ; viewpoint : Module_path.t
       ; views : Syntax.Decl_name.View.t list

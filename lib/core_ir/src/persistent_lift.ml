@@ -281,7 +281,7 @@ let prepare_snapshot t (g : Compiled.Global.t) ~ident
   | None ->
     let%bind snap =
       match Eval_lower.persistent_entry t.eval_lower ident with
-      | Some (Value snap) -> Ok snap
+      | Some (Value { snap; capture_ty = _ }) -> Ok snap
       | Some (Poly_fn _ | Poly_value _) ->
         Or_error.error_s
           [%message

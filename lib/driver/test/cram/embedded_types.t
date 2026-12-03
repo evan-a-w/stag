@@ -102,7 +102,6 @@ Data, and reflected types, too.
   $ stag run data.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
   Error: The code embeds v, of type [`A of int; ..'_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate v's type
   Error: The code embeds n, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate n's type
-  Error: The quote can't embed n, as it may not be portable. Bind it as (n @ portable) to embed it, or write [forget n in ...] to make n a free variable of the quote
   Error: The code embeds b, of type box[list['_a]], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate b's type
   Error: The code embeds t, of type Stag.Type.t[list['_a]], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate t's type
 
@@ -159,3 +158,54 @@ other variables).
   > Y
   $ stag check assigned.stag 2>&1 | grep -E '^(Error|  val)'
   Error: The code embeds ds, of type list[<'_a>{x : '_a; ..'_b}], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate ds's type
+
+Polymorphic helper embedding its parameter: a weak variable instantiated at the
+call site is rejected (even when a concrete call at the defaulted type preceded
+it), while a concrete value keeps its instantiated type when re-checked and
+compiled (no re-instantiation of the parameter's generic variable).
+
+  $ cat > poly_wrap_weak.stag <<'X'
+  > let wrap (x @ portable) = .< x >.
+  > let ok : option[unit] = .~(wrap (Some ()))
+  > let bad : option[int] = .~(let c = wrap None in c)
+  > X
+  $ stag check poly_wrap_weak.stag 2>&1 | grep -E '^(Error|  val)'
+  Error: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+
+  $ cat > poly_wrap_concrete.stag <<'X'
+  > let wrap (x @ portable) = .< let b = Box.make x in 1 >.
+  > let r = .~(wrap (42, "hello"))
+  > let main = print_int r; print_endline ""
+  > X
+  $ stag run poly_wrap_concrete.stag
+  1
+  $ stag compile poly_wrap_concrete.stag -o poly_wrap_concrete && ./poly_wrap_concrete
+  1
+
+Polymorphic embedded function transitively capturing a weak local is rejected
+before re-checking generated code (both when the weak type appears in the
+function's signature and when it is only used internally).
+
+  $ cat > poly_fn_weak_capture.stag <<'X'
+  > let mk _ = fun z -> z
+  > let q_and_h =
+  >   let f = mk () in
+  >   let h (_ : 'b) = let _ = Box.make f in 42 in
+  >   (f, .< h 1 >.)
+  > let a = .~(match q_and_h with (_, q) -> q)
+  > let force_int : int * string -> int * string = match q_and_h with (f, _) -> f
+  > let main = print_int a; print_endline ""
+  > X
+  $ stag check poly_fn_weak_capture.stag 2>&1 | grep -E '^(Error|  val)'
+  Error: The code embeds f, of type '_a -> '_a, whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate f's type
+
+  $ cat > poly_fn_hidden_weak_capture.stag <<'X'
+  > let mk _ = None
+  > let make _ =
+  >   let f = mk () in
+  >   let h y = let _ = f in y in
+  >   .< (h 1, h "a") >.
+  > let r = .~(make ())
+  > X
+  $ stag check poly_fn_hidden_weak_capture.stag 2>&1 | grep -E '^(Error|  val)'
+  Error: The code embeds f, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate f's type

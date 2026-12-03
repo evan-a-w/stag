@@ -877,3 +877,65 @@ let%expect_test "containers" =
     --- output ---
     |}]
 ;;
+
+let%expect_test "treewalk embedded capture types: weak param, concrete param, \
+                 and transitive poly_fn capture"
+  =
+  check_files
+    ~run:true
+    [ ( "a.stag"
+      , {stag|
+let wrap (x @ portable) = .< let _ = x in 1 >.
+let ok = .~(wrap (Some ()))
+let bad = .~(wrap None)
+|stag}
+      )
+    ];
+  [%expect
+    {|
+    File "a.stag", line 4, characters 10-23:
+    4 | let bad = .~(wrap None)
+                  ^^^^^^^^^^^^^
+    Error: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+    |}];
+  check_files
+    ~run:true
+    [ ( "b.stag"
+      , {stag|
+let wrap (x @ portable) = .< let b = Box.make x in 1 >.
+let r = .~(wrap (42, "hello"))
+let%expect_test "ok" =
+  print_int r; print_endline "";
+  [%expect {| 1 |}]
+|stag}
+      )
+    ];
+  [%expect
+    {|
+    module B : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val r : int
+    end
+    --- output ---
+    |}];
+  check_files
+    ~run:true
+    [ ( "c.stag"
+      , {stag|
+let mk _ = fun z -> z
+let q_and_h =
+  let f = mk () in
+  let h (_ : 'b) = let _ = Box.make f in 42 in
+  (f, .< h 1 >.)
+let a = .~(match q_and_h with (_, q) -> q)
+|stag}
+      )
+    ];
+  [%expect
+    {|
+    File "c.stag", line 7, characters 8-42:
+    7 | let a = .~(match q_and_h with (_, q) -> q)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The code embeds f, of type '_a -> '_a, whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate f's type
+    |}]
+;;

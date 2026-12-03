@@ -313,7 +313,7 @@ let eval_quote
     : Runtime_objects.Persistent_entry.t Or_error.t
     =
     match cap.kind with
-    | Value { src; is_cell; ty } ->
+    | Value { src; is_cell; ty; capture_ty } ->
       let snap =
         match src, is_cell with
         | Self_closure, false ->
@@ -358,8 +358,8 @@ let eval_quote
             ~src_p:(Layout_mem.block_ptrs content_layout cell_addr)
       in
       root_ptrs snap.ptrs;
-      Ok (Runtime_objects.Persistent_entry.Value snap)
-    | Fn { fn_id; ty } ->
+      Ok (Runtime_objects.Persistent_entry.Value { snap; capture_ty })
+    | Fn { fn_id; ty; capture_ty } ->
       let block =
         Runtime_state.alloc_closure_block
           state
@@ -370,10 +370,13 @@ let eval_quote
       root_addr block;
       Ok
         (Runtime_objects.Persistent_entry.Value
-           { ty
-           ; layout = Slot.ptr_layout
-           ; scalars = Bytes.create 0
-           ; ptrs = [| block |]
+           { snap =
+               { ty
+               ; layout = Slot.ptr_layout
+               ; scalars = Bytes.create 0
+               ; ptrs = [| block |]
+               }
+           ; capture_ty
            })
     | Generic_fn
         { params; body; partials; made; scheme; captures; parent_subst } ->
@@ -444,13 +447,19 @@ let eval_quote
         | Some renamed -> Ok renamed
         | None ->
           let%map entry = lookup_persistent_entry ident in
-          let renamed =
-            fresh_like
-              ~stamps
-              ~add_ident_info
-              ident
-              ~info:(find_ident_info ident)
+          let orig_info = find_ident_info ident in
+          let info =
+            match entry with
+            | Value { snap = _; capture_ty } ->
+              { orig_info with ty = capture_ty }
+            | Poly_fn { scheme; parent_subst; _ }
+            | Poly_value { scheme; parent_subst; _ } ->
+              let ty =
+                Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
+              in
+              { orig_info with ty }
           in
+          let renamed = fresh_like ~stamps ~add_ident_info ident ~info in
           Hashtbl.set renames ~key:ident ~data:renamed;
           add_persistent_entry ~ident:renamed ~entry;
           renamed

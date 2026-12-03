@@ -95,7 +95,7 @@ module type S = sig
     -> viewpoint:Module_path.t
     -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
     -> reflect:(Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t)
-    -> Typed.Expr.t Or_error.t
+    -> (Typed.Expr.t * (Typed.Ident.t * Type.ty) list) Or_error.t
 
   (** Evaluates [expr] at compile time, as [splice], at [level] in an empty env,
       eg. a declaration splice's expression. *)

@@ -114,10 +114,12 @@ module Quote_capture : sig
         { src : Capture_src.t
         ; is_cell : bool
         ; ty : Mono_type.Mono_ty.t
+        ; capture_ty : Mono_type.Mono_ty.t
         }
     | Fn of
         { fn_id : Fn_id.t
         ; ty : Mono_type.Mono_ty.t
+        ; capture_ty : Mono_type.Mono_ty.t
         }
     | Generic_fn of
         { params : Typed.Ident.t list
@@ -145,10 +147,12 @@ module Quote_capture : sig
           { src : Capture_src.t
           ; is_cell : bool
           ; ty : Mono_type.Mono_ty.t
+          ; capture_ty : Mono_type.Mono_ty.t
           }
       | Fn of
           { fn_id : Fn_id.t
           ; ty : Mono_type.Mono_ty.t
+          ; capture_ty : Mono_type.Mono_ty.t
           }
       | Generic_fn of
           { params : Typed.Ident.t list

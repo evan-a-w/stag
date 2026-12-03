@@ -362,7 +362,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
     (entry : Runtime_objects.Persistent_entry.t)
     =
     match entry with
-    | Value snap ->
+    | Value { snap; capture_ty = _ } ->
       Runtime_state.with_snapshot state snap ~f:(fun ~scalars ~ptrs ->
         sexp depth pointers snap.ty snap.layout scalars ptrs)
     | Poly_fn _ -> Atom "<fun>"

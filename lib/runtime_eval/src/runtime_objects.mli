@@ -160,7 +160,10 @@ end
 
 module Persistent_entry : sig
   type t =
-    | Value of Value_snapshot.t
+    | Value of
+        { snap : Value_snapshot.t
+        ; capture_ty : Mono_type.Mono_ty.t
+        }
     | Poly_fn of
         { ident : Typed.Ident.t
         ; params : Typed.Ident.t list
@@ -180,6 +183,11 @@ module Persistent_entry : sig
         ; level : int
         }
   [@@deriving sexp_of]
+
+  val collect_embedded_types
+    :  fresh_id:(unit -> int)
+    -> t Typed.Ident.Map.t
+    -> (Typed.Ident.t * Type.ty) list
 end
 
 module Code : sig

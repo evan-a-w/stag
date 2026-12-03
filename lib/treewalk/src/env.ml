@@ -98,3 +98,13 @@ let of_captures t ~fallback ~captures =
   in
   env
 ;;
+
+let rec iter t ~f =
+  Hashtbl.iteri t.values ~f:(fun ~key:ident ~data:slot ->
+    match slot.value with
+    | Null -> ()
+    | This value -> f ~ident ~value);
+  match t.parent with
+  | Null -> ()
+  | This parent -> iter parent ~f
+;;

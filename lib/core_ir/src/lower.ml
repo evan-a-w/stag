@@ -2923,13 +2923,17 @@ let lower_expr
                      cap.ident.name)
               in
               match cap.kind with
-              | Value { src = Local slot; is_cell = false; ty } ->
-                value (Compiled.Expr.Local slot) ty slot.layout
-              | Value { src = Outer_capture place; is_cell = false; ty } ->
-                value (Capture place) ty place.layout
-              | Value { src = Self_closure; is_cell = false; ty } ->
-                value Self_closure ty Eval_slot.ptr_layout
-              | Fn { fn_id; ty } ->
+              | Value { src = Local slot; is_cell = false; ty; capture_ty = _ }
+                -> value (Compiled.Expr.Local slot) ty slot.layout
+              | Value
+                  { src = Outer_capture place
+                  ; is_cell = false
+                  ; ty
+                  ; capture_ty = _
+                  } -> value (Capture place) ty place.layout
+              | Value { src = Self_closure; is_cell = false; ty; capture_ty = _ }
+                -> value Self_closure ty Eval_slot.ptr_layout
+              | Fn { fn_id; ty; capture_ty = _ } ->
                 value
                   (Make_closure
                      { fn = fn_id

@@ -796,7 +796,7 @@ let%expect_test "printing" =
     ~ident:x_ident
     ~info:{ ty = Type.int; level = 0 };
   let mk desc ty : Typed.Expr.t =
-    { desc; ty; loc = Loc.none; made = Typed.Expr.Made.none; views = [] }
+    { desc; ty; loc = Loc.none; made = Typed.Expr.Made.none }
   in
   let expr =
     mk
@@ -804,12 +804,12 @@ let%expect_test "printing" =
          ( mk
              (App
                 ( mk
-                    (Var (Bound (Toplevel mult_ident)))
+                    (Var (Bound (Toplevel mult_ident), []))
                     (Type.TArrow
                        ( Type.int
                        , Type.TArrow (Type.int, Type.int, Arrow_modes.default)
                        , Arrow_modes.default ))
-                , mk (Var (Bound (Local x_ident))) Type.int ))
+                , mk (Var (Bound (Local x_ident), [])) Type.int ))
              (Type.TArrow (Type.int, Type.int, Arrow_modes.default))
          , mk (Lit (Int 6)) Type.int ))
       Type.int

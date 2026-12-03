@@ -58,11 +58,13 @@ type t =
       ; env : t Env.t
       ; level : int
       ; result_views : Syntax.Decl_name.View.t list
+      ; type_subst : Type_subst.t
       }
   | Code of
       { expr : Typed.Expr.t
       ; persistent : t Typed.Ident.Map.t
       (** The values of the persistent binders [expr] embeds. *)
+      ; embedded_types : (Typed.Ident.t * Type.ty) list
       ; level : int (** Of [expr]: one above where the quote was built. *)
       ; viewpoint : Module_path.t
       ; views : Syntax.Decl_name.View.t list

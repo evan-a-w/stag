@@ -865,7 +865,7 @@ let rec captures_use_self_closure (captures : Compiled.Quote_capture.t array) =
 let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t) =
   let rt = Runtime_state.rt t.state in
   let rec count_ptrs = function
-    | Runtime_objects.Persistent_entry.Value snap ->
+    | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
       let mutable n = 0 in
       for i = 0 to Array.length snap.ptrs - 1 do
         let a = snap.ptrs.(i) in
@@ -888,7 +888,7 @@ let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t) =
     let live = Array.create ~len:total (Addr.null ()) in
     let pos = ref 0 in
     let rec fill = function
-      | Runtime_objects.Persistent_entry.Value snap ->
+      | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
         for i = 0 to Array.length snap.ptrs - 1 do
           let a = snap.ptrs.(i) in
           if not (Addr.is_non_pointer a)
@@ -2757,8 +2757,14 @@ and run_code
   in
   let embedded =
     Map.filter_map persistent ~f:(function
-      | Runtime_objects.Persistent_entry.Value snap -> Some snap
+      | Runtime_objects.Persistent_entry.Value { snap; capture_ty } ->
+        Some (snap, capture_ty)
       | Poly_fn _ | Poly_value _ -> None)
+  in
+  let embedded_captures =
+    Runtime_objects.Persistent_entry.collect_embedded_types
+      ~fresh_id:Type_layout_util.fresh_id
+      persistent
   in
   Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
     match entry with
@@ -2772,7 +2778,7 @@ and run_code
   let%map unit =
     Exn.protect
       ~f:(fun () ->
-        Map.iteri embedded ~f:(fun ~key:ident ~data:snap ->
+        Map.iteri embedded ~f:(fun ~key:ident ~data:(_snap, capture_ty) ->
           let level =
             Hashtbl.find t.ident_info ident
             |> Option.value_map
@@ -2782,7 +2788,7 @@ and run_code
           Hashtbl.set
             t.running_embedded
             ~key:ident
-            ~data:{ Typed.Ident_info.ty = snap.ty; level });
+            ~data:{ Typed.Ident_info.ty = capture_ty; level });
         let%bind expr =
           Quote_eval.instantiate
             ~stamps:t.stamps
@@ -2804,7 +2810,10 @@ and run_code
           }
         in
         let%bind expr =
-          check_code (Typed expr) ~ty:result_ty ~level:(level - 1)
+          check_code
+            (Typed { expr; embedded = embedded_captures })
+            ~ty:result_ty
+            ~level:(level - 1)
         in
         (* Code built while it runs instantiates the binders of its quotes. *)
         if has_quote expr then Queue.clear binders;
@@ -2814,8 +2823,8 @@ and run_code
           ~bindings:
             (Map.to_alist embedded
              |> List.map
-                  ~f:(fun (ident, (snap : Runtime_objects.Value_snapshot.t)) ->
-                    ident, snap.ty))
+                  ~f:(fun (ident, ((snap : Runtime_objects.Value_snapshot.t), _))
+                     -> ident, snap.ty))
           expr)
       ~finally:(fun () ->
         Map.iter_keys embedded ~f:(Hashtbl.remove t.running_embedded);
@@ -2823,7 +2832,7 @@ and run_code
           Hashtbl.remove t.ident_info ident;
           Lower.remove_ident_info t.lower ident))
   in
-  let snaps = Map.data embedded in
+  let snaps = Map.data embedded |> List.map ~f:fst in
   eval_in_fresh_frame
     t
     ~frame_layout:unit.frame
@@ -2855,7 +2864,7 @@ and force_global t gid : unit Or_error.t =
        Ok ()
      | Persistent ident ->
        (match Lower.persistent_entry t.lower ident with
-        | Some (Value snap) ->
+        | Some (Value { snap; capture_ty = _ }) ->
           let result =
             if Mono_type.Key.equal
                  (Mono_type.Subst.key_of_concrete_ty snap.ty)
@@ -2981,7 +2990,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
     (Compile_time { reflect })
     ~f:(fun () ->
       let%bind unit = Lower.compile_expr t.lower ~level code in
-      let%bind code_expr, code_viewpoint, code_views =
+      let%bind code_expr, code_viewpoint, code_views, embedded_captures =
         Runtime_state.with_temp_value
           t.state
           Slot.ptr_layout
@@ -3017,10 +3026,15 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
                 ; viewpoint = code_viewpoint
                 ; views = code_views
                 } ->
+              let embedded_captures =
+                Runtime_objects.Persistent_entry.collect_embedded_types
+                  ~fresh_id:Type_layout_util.fresh_id
+                  persistent
+              in
               Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->
                 root_persistent_entry t p_entry;
                 Lower.add_persistent t.lower ~ident ~entry:p_entry);
-              Ok (code_expr, code_viewpoint, code_views))
+              Ok (code_expr, code_viewpoint, code_views, embedded_captures))
       in
       let%map instantiated =
         Quote_eval.instantiate
@@ -3033,20 +3047,23 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
           code_expr
           ~entry
       in
-      if Module_path.equal code_viewpoint viewpoint && List.is_empty code_views
-      then instantiated
-      else
-        { Typed.Expr.desc =
-            In_viewpoint
-              { viewpoint = code_viewpoint
-              ; views = code_views
-              ; sealed_ty = None
-              ; expr = instantiated
-              }
-        ; ty = instantiated.ty
-        ; loc = instantiated.loc
-        ; made = Typed.Expr.Made.none
-        })
+      let expr =
+        if Module_path.equal code_viewpoint viewpoint && List.is_empty code_views
+        then instantiated
+        else
+          { Typed.Expr.desc =
+              In_viewpoint
+                { viewpoint = code_viewpoint
+                ; views = code_views
+                ; sealed_ty = None
+                ; expr = instantiated
+                }
+          ; ty = instantiated.ty
+          ; loc = instantiated.loc
+          ; made = Typed.Expr.Made.none
+          }
+      in
+      expr, embedded_captures)
 ;;
 
 let run t expr ~level ~reflect =
@@ -3146,7 +3163,7 @@ let find t ~ident =
       Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
   else (
     match Lower.persistent_entry t.lower ident with
-    | Some (Value snap) ->
+    | Some (Value { snap; capture_ty = _ }) ->
       Ok
         (Value.of_snapshot
            ~state:t.state

@@ -341,7 +341,10 @@ end
 
 module Persistent_entry = struct
   type t =
-    | Value of Value_snapshot.t
+    | Value of
+        { snap : Value_snapshot.t
+        ; capture_ty : Mono_type.Mono_ty.t
+        }
     | Poly_fn of
         { ident : Typed.Ident.t
         ; params : Typed.Ident.t list
@@ -363,10 +366,30 @@ module Persistent_entry = struct
   [@@deriving sexp_of]
 
   let rec collect_arrays acc = function
-    | Value snap -> if Array.length snap.ptrs > 0 then snap.ptrs :: acc else acc
+    | Value { snap; capture_ty = _ } ->
+      if Array.length snap.ptrs > 0 then snap.ptrs :: acc else acc
     | Poly_fn { captures; _ } | Poly_value { captures; _ } ->
       List.fold captures ~init:acc ~f:(fun acc (_, entry) ->
         collect_arrays acc entry)
+  ;;
+
+  let collect_embedded_types ~fresh_id persistent =
+    let rec walk acc ident = function
+      | Value { snap = _; capture_ty } -> (ident, capture_ty) :: acc
+      | Poly_fn { scheme; captures; parent_subst; _ }
+      | Poly_value { scheme; captures; parent_subst; _ } ->
+        let acc =
+          List.fold captures ~init:acc ~f:(fun acc (cap_ident, entry) ->
+            walk acc cap_ident entry)
+        in
+        let instantiated =
+          Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
+        in
+        (ident, instantiated) :: acc
+    in
+    Map.fold persistent ~init:[] ~f:(fun ~key:ident ~data:entry acc ->
+      walk acc ident entry)
+    |> List.rev
   ;;
 end
 

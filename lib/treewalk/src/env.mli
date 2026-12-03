@@ -50,3 +50,5 @@ val of_captures
   -> fallback:'value t
   -> captures:Typed.Ident.Hash_set.t
   -> 'value t Or_error.t
+
+val iter : 'value t -> f:(ident:Typed.Ident.t -> value:'value -> unit) -> unit

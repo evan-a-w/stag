@@ -2968,7 +2968,7 @@ and expand
     entry name
   in
   Type_env.ensure_expr_types program.type_env code;
-  let%bind.Result generated =
+  let%bind.Result generated, embedded_captures =
     Program_env.at_compile_time
       ~viewpoint:scope.module_
       ~loc
@@ -2983,6 +2983,18 @@ and expand
           ~reflect)
       ~error:(fun error ->
         Typecheck_error.create ~loc (Splice_evaluation_failed { code; error }))
+  in
+  let%bind.Result () =
+    match
+      List.find embedded_captures ~f:(fun (_, ty) ->
+        Type.has_weak_variable ty)
+    with
+    | None -> Ok ()
+    | Some (ident, ty) ->
+      error
+        ~loc
+        (Embedded_at_unknown_type
+           { name = ident.name; ty = Type.to_string_hum ty })
   in
   let%map.Result () =
     match subs with
@@ -3587,7 +3599,23 @@ let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
       let at = Mode_rules.Expected.run_result (Scope.modes scope) ~ty in
       checking_code t scope (fun () ->
         match (code : Run_code.t) with
-        | Typed code -> check_expr t scope ~at ~expr:(Generated code) ~ty
+        | Typed { expr = code; embedded } ->
+          (match
+             List.find embedded ~f:(fun (_, ty) -> Type.has_weak_variable ty)
+           with
+           | Some (ident, capture_ty) ->
+             Scope.report
+               scope
+               (Typecheck_error.create
+                  ~loc:code.loc
+                  (Embedded_at_unknown_type
+                     { name = ident.name; ty = Type.to_string_hum capture_ty }));
+             { Typed.Expr.desc = Error []
+             ; ty
+             ; loc = code.loc
+             ; made = Typed.Expr.Made.none
+             }
+           | None -> check_expr t scope ~at ~expr:(Generated code) ~ty)
         | Syntax { expr; embedded } ->
           with_monomorphic_bindings
             scope
