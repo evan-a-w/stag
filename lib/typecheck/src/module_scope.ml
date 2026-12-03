@@ -315,6 +315,22 @@ let duplicate_type_param ~type_name (decl : Type_decl.t) =
     ~finish:(fun _ -> None)
 ;;
 
+(* The error of a member's modality that no declaration may have. *)
+let invalid_modality (decl : Type_decl.t) =
+  let rec members : Type_decl.Kind.t -> Type_expr.t list = function
+    | Record fields -> List.map fields ~f:snd
+    | Variant constructors -> List.concat_map constructors ~f:snd
+    | Malformed kind -> members kind
+    | Alias _ | Abstract | Splice _ -> []
+  in
+  List.find_map (members decl.kind) ~f:(fun member ->
+    match member.txt with
+    | Modality (_, { txt = Atoms atoms; loc }) ->
+      Mode_atoms.modality_error atoms
+      |> Option.map ~f:(Typecheck_error.create ~loc)
+    | _ -> None)
+;;
+
 (* [toplevels] but those whose names, or type parameters, are taken by those
    before them or by [taken], the members of the module [path] they are added
    to, and with types' constructors and fields so taken left out, each reported. *)
@@ -2296,20 +2312,23 @@ and elaborate_items items scope ~self ~outer ~report =
   let declared = ref Item_namespace.Name.Set.empty in
   (* A later item declaring a name again is an error, at it (or its [include]),
      and dropped; but for a [val], which, as in OCaml, replaces the earlier. *)
-  let params_unique (item : Module_type.Item.t) =
+  (* A type whose parameters or members' modalities are invalid is reported
+     here, as a module type is elaborated only where used, and dropped. *)
+  let valid_type (item : Module_type.Item.t) =
     match item.txt with
     | Type decl ->
       (match
-         duplicate_type_param ~type_name:(join (self @ [ decl.name.txt ])) decl
+         ( duplicate_type_param ~type_name:(join (self @ [ decl.name.txt ])) decl
+         , invalid_modality decl )
        with
-       | Some duplicate ->
-         report duplicate;
+       | Some error, _ | None, Some error ->
+         report error;
          false
-       | None -> true)
+       | None, None -> true)
     | _ -> true
   in
   let first ~(loc : Loc.t) (item : Module_type.Item.t) =
-    params_unique item
+    valid_type item
     &&
     match Stag_syntax.Interface.declared_name item with
     | None | Some (Value, _) -> true

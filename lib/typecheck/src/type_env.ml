@@ -1636,26 +1636,12 @@ let prepare_kind t (decl : Decl.t) =
     | Modality (inner, mode) ->
       let%bind.Result modality =
         match mode.txt with
-        | Atoms atoms
-          when List.exists atoms ~f:(fun (atom : Mode_expr.Atom.t) ->
-                 match atom with
-                 | Regional | Local -> true
-                 | Global
-                 | Const
-                 | Portable
-                 | Nonportable
-                 | Static
-                 | Gc
-                 | External
-                 | Writable
-                 | Read_only -> false) ->
-          Error
-            (Typecheck_error.create ~loc:mode.loc Relative_locality_modality)
-        | Atoms atoms when List.mem atoms Writable ~equal:Mode_expr.Atom.equal
-          -> Error (Typecheck_error.create ~loc:mode.loc Writable_modality)
         | Atoms atoms ->
-          Mode_atoms.declared ~default:Mode.Const.max atoms ~loc:mode.loc
-          |> Result.map ~f:Member_modality.of_atoms
+          (match Mode_atoms.modality_error atoms with
+           | Some kind -> Error (Typecheck_error.create ~loc:mode.loc kind)
+           | None ->
+             Mode_atoms.declared ~default:Mode.Const.max atoms ~loc:mode.loc
+             |> Result.map ~f:Member_modality.of_atoms)
         | Var_at _ ->
           Error
             (Typecheck_error.create

@@ -104,3 +104,17 @@ val flip : unit -> unit|}
     Error: This is nonportable, because A.x is mutable (at a.stagi:1:0-23), but must be at most const, because the signature gives x mode const (the value's mode needs `@@ static`) (at a.stagi:1:18-23)
     |}]
 ;;
+
+let%expect_test "an interface's modalities are checked" =
+  File_check.check_files
+    [ "a.stag", {|type w = { c : ptr[int] }|}
+    ; "a.stagi", {|type w = { c : ptr[int] @@ writable }|}
+    ];
+  [%expect
+    {|
+    File "a.stagi", line 1, characters 27-35:
+    1 | type w = { c : ptr[int] @@ writable }
+                                   ^^^^^^^^
+    Error: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
+    |}]
+;;

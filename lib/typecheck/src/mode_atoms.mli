@@ -19,3 +19,8 @@ val declared
 
 (** The locality written with a mode variable, as [local] in [@ local 'm]. *)
 val locality : Syntax.Mode_expr.Atom.t -> Mode.Locality.t
+
+(** Why the atoms can't be a field's or constructor argument's modality. *)
+val modality_error
+  :  Syntax.Mode_expr.Atom.t list
+  -> Typecheck_error.Kind.t option

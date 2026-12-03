@@ -211,7 +211,7 @@ let%expect_test "no modality makes a part writable" =
     constructor argument: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
     with other atoms: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
     read_only, the identity: but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:28-33)
-    in a signature: The type w does not match its declaration in the signature
+    in a signature: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
     |}]
 ;;
 
@@ -258,5 +258,27 @@ let%expect_test "a type reaching no cell crosses access, so a cell may hold it" 
     box of a pointer: but must be at most writable, because Ptr.make stores it in a cell, which holds only writable values
     list of pointers: but must be at most writable, because Ptr.make stores it in a cell, which holds only writable values
     exn: but must be at most writable, because Ptr.make stores it in a cell, which holds only writable values
+    |}]
+;;
+
+let%expect_test "a modality in a module type is checked where it is declared" =
+  each
+    [ ( "writable field"
+      , "module type S = sig type w = { c : ptr[int] @@ writable } end" )
+    ; ( "writable constructor argument"
+      , "module type S = sig type w = A of ptr[int] @@ writable end" )
+    ; ( "local field"
+      , "module type S = sig type w = { c : ptr[int] @@ local } end" )
+    ; ( "used twice"
+      , "module type S = sig type w = { c : ptr[int] @@ writable } end\n\
+         module A : S = struct type w = { c : ptr[int] } end\n\
+         module B : S = struct type w = { c : ptr[int] } end" )
+    ];
+  [%expect
+    {|
+    writable field: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
+    writable constructor argument: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
+    local field: A modality's locality can only be [global]: [regional] and [local] are relative to a region, and a part read from a block returned to the caller's region (with [exclave_]) would outlive the region it was allocated in
+    used twice: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
     |}]
 ;;
