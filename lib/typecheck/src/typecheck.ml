@@ -4842,10 +4842,17 @@ let rec match_items
                       (kind
                          (Typecheck_error.Kind.map_printed
                             error.kind
-                            ~f:
-                              (String.substr_replace_all
-                                 ~pattern:(stub ^ ".")
-                                 ~with_:"")))
+                            ~f:(fun printed ->
+                              List.fold
+                                (stub
+                                 :: Option.to_list (Prelude_path.relative stub)
+                                )
+                                ~init:printed
+                                ~f:(fun printed stub ->
+                                  String.substr_replace_all
+                                    printed
+                                    ~pattern:(stub ^ ".")
+                                    ~with_:""))))
                 in
                 List.iter params ~f:(fun (param, impl_param, module_, items) ->
                   (* Its values are stubs: errors of their modes too are the
@@ -5226,8 +5233,8 @@ let rec items (program_env : Program_env.t) module_ =
         in
         let instance =
           match Module_scope.underlying module_ name with
-          | Ok instance when Module_scope.first_emitted instance ~from:module_ ->
-            [ Typed.Program.Item.Module (name, items program_env instance) ]
+          | Ok instance when Module_scope.first_emitted instance ~from:module_
+            -> [ Typed.Program.Item.Module (name, items program_env instance) ]
           | Ok _ | Error _ -> []
         in
         (match args @ instance with
@@ -5498,7 +5505,9 @@ let rec sealed_signature
       | Module (name, ({ txt = Functor _; _ } as mty))
         when Option.is_some (Module_scope.functor_params sealed name.txt) ->
         Some
-          (match Module_scope.find_sig_functor ~viewer:outside sealed name.txt mty with
+          (match
+             Module_scope.find_sig_functor ~viewer:outside sealed name.txt mty
+           with
            | Some (holder, stub, result) ->
              functor_signature
                ~viewer:outside
@@ -5789,49 +5798,50 @@ let rec check_unit
       ~seal:(fun check ~match_:_ ~check:run -> within_seal check ~f:run)
   in
   Module_scope.within_layer (Prelude_units.scope units) ~declare ~f:(fun () ->
-  Interpreter.set_check_code
-    interpreter
-    (check_run_code fresh program_env (Prelude_units.scope units));
-  Prelude_units.prepare
-    units
-    program_env
-    ~session
-    ~own:name
-    ~check:check_unit
-    ();
-  List.iter items ~f:(fun (module_, toplevel) ->
-    declare module_ toplevel ~generated_by:None);
-  let pending = Pending.create () in
-  List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
-    let check () =
-      check_declaration
+    Interpreter.set_check_code
+      interpreter
+      (check_run_code fresh program_env (Prelude_units.scope units));
+    Prelude_units.prepare
+      units
+      program_env
+      ~session
+      ~own:name
+      ~check:check_unit
+      ();
+    List.iter items ~f:(fun (module_, toplevel) ->
+      declare module_ toplevel ~generated_by:None);
+    let pending = Pending.create () in
+    List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
+      let check () =
+        check_declaration
+          fresh
+          program_env
+          ~pending
+          module_
+          toplevel
+          ~generated_by:None
+      in
+      match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+      | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _)
+        ->
+        Imports.within
+          program_env.imports
+          (Decl (Module_scope.canonical_name module_ name.txt))
+          ~f:check
+      | Module_alias (name, _, _) ->
+        within_seal
+          (Module (Module_scope.canonical_name module_ name.txt))
+          ~f:check
+      | _ -> check ());
+    let (_ : _ list) =
+      check_pending
+        ~within_seal
         fresh
         program_env
-        ~pending
-        module_
-        toplevel
-        ~generated_by:None
+        (Prelude_units.scope units)
+        pending
     in
-    match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-    | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _) ->
-      Imports.within
-        program_env.imports
-        (Decl (Module_scope.canonical_name module_ name.txt))
-        ~f:check
-    | Module_alias (name, _, _) ->
-      within_seal
-        (Module (Module_scope.canonical_name module_ name.txt))
-        ~f:check
-    | _ -> check ());
-  let (_ : _ list) =
-    check_pending
-      ~within_seal
-      fresh
-      program_env
-      (Prelude_units.scope units)
-      pending
-  in
-  program_env, fresh)
+    program_env, fresh)
 ;;
 
 (* The program's root module, within the prelude. *)
@@ -5844,7 +5854,8 @@ let root t program_env ~enclosing ~warnings =
     ~force:(generate t program_env)
     ~report:(Program_env.report program_env)
     ~report_always:(Program_env.report_unmuted program_env)
-    ~import:(fun name -> ignore (Imports.import program_env.imports name : bool))
+    ~import:(fun name ->
+      ignore (Imports.import program_env.imports name : bool))
     ()
 ;;
 

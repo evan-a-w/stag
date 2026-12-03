@@ -603,8 +603,6 @@ let%expect_test "seals, module types and views in the prelude" =
 ;;
 
 let%expect_test "functors in the prelude" =
-  (* Applications by the program are not tested: in units, a prelude functor's
-     instance at a program module is declared to no unit (see plans.md). *)
   check
     {| let b = Core.Functors.Int_box.Box 1 let n = Core.Functors.Int_box.get b |};
   check
@@ -613,11 +611,11 @@ let same (b : B.t) : Core.Functors.Int_box.t = b |};
   check {| let forged : Core.Functors.Int_box.t = 1 |};
   [%expect
     {|
-    val b : Core.Functors.Box(prelude.Core.Functors.Int_ord).t
+    val b : Core.Functors.Box(Core.Functors.Int_ord).t
     val n : int
-    module B = Core.Functors.Box(prelude.Core.Functors.Int_ord)
-    val same : Core.Functors.Box(prelude.Core.Functors.Int_ord).t -> Core.Functors.Box(prelude.Core.Functors.Int_ord).t
-    This expression has type int but an expression was expected of type Core.Functors.Box(prelude.Core.Functors.Int_ord).t
+    module B = Core.Functors.Box(Core.Functors.Int_ord)
+    val same : Core.Functors.Box(Core.Functors.Int_ord).t -> Core.Functors.Box(Core.Functors.Int_ord).t
+    This expression has type int but an expression was expected of type Core.Functors.Box(Core.Functors.Int_ord).t
     |}]
 ;;
 
@@ -850,82 +848,123 @@ end
     |}]
 ;;
 
-let%expect_test "probe" =
-  check {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+let%expect_test "a program applies a prelude functor to its own modules" =
+  let my =
+    {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
 module B = Core.Functors.Box (My)
 let b = B.Box 1
-let n = B.get b |};
-  check {| module B = Core.Functors.Box (struct type t = string let compare (a : string) (b : string) = 0 end)
-let b = B.Box "x" |};
-  check {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
-module B = Core.Functors.Box (My)
-let b = B.Box 1 |};
-  check {| module B = Core.Functors.Box (Core.Functors.Int_ord)
-let b : Core.Functors.Int_box.t = B.Box 1 |};
-  [%expect {| |}]
+let n = B.get b |}
+  in
+  let struct_arg =
+    {| module B = Core.Functors.Box (struct type t = string let compare (a : string) (b : string) = 0 end)
+let b = B.Box "x"
+let s : string = B.get b |}
+  in
+  let unbound = {| let b : Core.Functors.Box(My).t = 1 |} in
+  check my;
+  check struct_arg;
+  check unbound;
+  check my;
+  check struct_arg;
+  [%expect
+    {|
+    module My : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(My)
+    val b : Core.Functors.Box(My).t
+    val n : int
+    module B : sig
+      type t = Box of string
+      val get : t -> string
+    end
+    val b : Core.Functors.Box(B#1).t
+    val s : string
+    Unbound module My
+    module My : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(My)
+    val b : Core.Functors.Box(My).t
+    val n : int
+    module B : sig
+      type t = Box of string
+      val get : t -> string
+    end
+    val b : Core.Functors.Box(B#1).t
+    val s : string
+    |}]
 ;;
 
-let%expect_test "probe2" =
-  check {| module Box (O : Core.Functors.ORD) = struct
-  type t = Box of O.t
-  let get b = match b with Box x -> x
-end
-module B = Box (struct type t = string let compare (a : string) (b : string) = 0 end)
-let b = B.Box "x" |};
-  [%expect {| |}]
-;;
-let%expect_test "probe3" =
-  check {| let a = Core.Functors.Int_sealed.get (Core.Functors.Int_sealed.make 3) |};
-  check {| module S = Core.Functors.Sealed_box.Make (Core.Functors.Str_ord)
+let%expect_test "a program's instances of prelude modules are its own" =
+  let set =
+    {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
+let u = C.set "a" |}
+  in
+  let read =
+    {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
+let x = C.r |}
+  in
+  let set_int =
+    {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
+let u = C.set 1  let x = C.r |}
+  in
+  check read;
+  check set;
+  check read;
+  check set_int;
+  check read;
+  check
+    {| module S = Core.Functors.Sealed_box.Make (Core.Functors.Str_ord)
 let a : string = S.get (S.make "x") |};
-  check {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
-let u = C.set "a" |};
-  check {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
-let x = C.r |};
-  check {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
-let u = C.set 1 |};
-  [%expect {| |}]
+  check
+    {| module B = Core.Functors.Box (Core.Functors.Int_ord)
+let b : Core.Functors.Int_box.t = B.Box 1 |};
+  [%expect
+    {|
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val x : option['_a]
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val u : unit
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val x : option['_a]
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val u : unit
+    val x : option[int]
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val x : option['_a]
+    module S = Core.Functors.Sealed_box.Make(Core.Functors.Str_ord)
+    val a : string
+    module B = Core.Functors.Box(Core.Functors.Int_ord)
+    val b : Core.Functors.Box(Core.Functors.Int_ord).t
+    |}]
 ;;
 
-let%expect_test "probe4" =
-  check {| module N = Core.Functors.Named.Make (Core.Functors.Str_ord)
+let%expect_test "signatures' functor items in the prelude" =
+  check
+    {| let a = Core.Functors.Int_sealed.get (Core.Functors.Int_sealed.make 3) |};
+  check {| let a : int = Core.Functors.Int_sealed.make 3 |};
+  check
+    {| module N = Core.Functors.Named.Make (Core.Functors.Str_ord)
 let a = N.make "x" |};
-  check {| module N = Core.Functors.Bad.Make (Core.Functors.Str_ord)
+  check
+    {| module N = Core.Functors.Bad.Make (Core.Functors.Str_ord)
 let a = N.make "x" |};
-  check {| let a = Core.Functors.Int_box.get (Core.Functors.Int_box.Box 2) |};
-  [%expect {| |}]
+  [%expect
+    {|
+    val a : Core.Functors.Int_ord.t
+    This expression has type Core.Functors.Sealed_box.Make(Core.Functors.Int_ord).t but an expression was expected of type int
+    module N = Core.Functors.Named.Make(Core.Functors.Str_ord)
+    val a : Core.Functors.Named.Make(Core.Functors.Str_ord).t
+    The functor Make does not match its declaration in the signature: its result does not match the signature's: The value make has type 'a -> 'a, which is not as general as the type O.t -> string of the signature
+    |}]
 ;;
 
-let%expect_test "probe5" =
-  check {| module type ORD = sig
-  type t
-  val compare : t -> t -> int
-end
-module Sealed_box : sig
-  module Make (O : ORD) : sig
-    type t
-    val make : O.t -> t
-    val get : t -> O.t
-  end
-end = struct
-  module Make (O : ORD) = struct
-    type t = O.t
-    let make x = x
-    let get x = x
-  end
-end
-module type MAKER = sig
-  module Make (O : ORD) : sig
-    type t
-    val make : O.t -> t
-  end
-end
-module Named : MAKER = Sealed_box |};
-  [%expect {| |}]
-;;
-
-let%expect_test "probe6" =
-  check {| module type M2 = sig
+let%expect_test "a program re-seals a prelude module with a functor" =
+  let reseal =
+    {| module type M2 = sig
   module Make (O : Core.Functors.ORD) : sig
     type t
     val make : O.t -> t
@@ -933,24 +972,119 @@ let%expect_test "probe6" =
 end
 module X : M2 = Core.Functors.Sealed_box
 module N = X.Make (Core.Functors.Str_ord)
-let a = N.make "x" |};
-  check {| module type M2 = sig
+let a = N.make "x" |}
+  in
+  let wider =
+    {| module type M2 = sig
   module Make (O : sig type t end) : sig
     type t
   end
 end
-module X : M2 = Core.Functors.Sealed_box |};
-  [%expect {| |}]
+module X : M2 = Core.Functors.Sealed_box |}
+  in
+  check reseal;
+  check wider;
+  check reseal;
+  [%expect
+    {|
+    module type M2 = sig
+      module Make (O : sig
+        type t
+        val compare : t -> t -> .int
+      end) : sig
+        type t
+        val make : .M2.Make.O.t -> t
+      end
+    end
+    module X : sig
+      module Make (O : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        type t
+        val make : O.t -> t
+      end
+    end
+    module N = X.Make(Core.Functors.Str_ord)
+    val a : N.t
+    The functor Make does not match its declaration in the signature: its parameter O must accept every module the signature's parameter O accepts, but O does not match O's signature: The value compare of the signature is not defined by the module
+    module type M2 = sig
+      module Make (O : sig
+        type t
+        val compare : t -> t -> .int
+      end) : sig
+        type t
+        val make : .M2.Make.O.t -> t
+      end
+    end
+    module X : sig
+      module Make (O : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        type t
+        val make : O.t -> t
+      end
+    end
+    module N = X.Make(Core.Functors.Str_ord)
+    val a : N.t
+    |}]
 ;;
 
-let%expect_test "probe7" =
+(* Checks and runs [source] on the treewalk interpreter, in both modes. *)
+let run source =
+  let run_once () =
+    let output = Buffer.create 64 in
+    let program =
+      Parser.program ~file:"a.stag" source
+      |> Result.map_error ~f:(fun e ->
+        Error.create_s [%sexp (e : Parser.Error.t)])
+      |> Or_error.ok_exn
+    in
+    (match
+       Driver.check
+         ~output:(Buffer.add_string output)
+         ~prelude:(force custom)
+         program
+     with
+     | Error { errors; partial = _ } ->
+       List.iter errors ~f:(fun error ->
+         Buffer.add_string output (Typecheck_error.message error ^ "\n"))
+     | Ok driver ->
+       (match Driver.eval driver with
+        | Ok () -> ()
+        | Error error -> Buffer.add_string output (Error.to_string_hum error)));
+    Buffer.contents output
+  in
+  let units = run_once () in
   Typecheck.Private.set_single_env true;
-  print_string (check_once ~const_toplevels:false ~prelude:(force custom) {| module type M2 = sig
-  module Make (O : sig type t end) : sig
-    type t
-  end
-end
-module X : M2 = Core.Functors.Sealed_box |});
-  Typecheck.Private.set_single_env false;
-  [%expect {| |}]
+  let single =
+    Exn.protect ~f:run_once ~finally:(fun () ->
+      Typecheck.Private.set_single_env false)
+  in
+  print_endline units;
+  if not (String.equal units single)
+  then print_s [%message "With the prelude checked with the program" single]
+;;
+
+let%expect_test "running instances of prelude functors" =
+  let program =
+    {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+module B = Core.Functors.Box (My)
+module C = Core.Functors.Cell (Core.Functors.Str_ord)
+module S = Core.Functors.Sealed_box.Make (Core.Functors.Int_ord)
+let main =
+  print_int (B.get (B.Box 41));
+  print_int (Core.Functors.Int_box.get (Core.Functors.Int_box.Box 2));
+  C.set "cell";
+  print_string (C.get "none");
+  print_int (Core.Functors.Int_sealed.get (Core.Functors.Int_sealed.make 3));
+  print_int (S.get (S.make 4)) |}
+  in
+  run program;
+  run program;
+  [%expect {|
+    412cell34
+    412cell34
+    |}]
 ;;

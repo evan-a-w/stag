@@ -283,7 +283,10 @@ module Scope = struct
            (module_name
               enclosing
               (String.concat ~sep:"." (List.take path i @ [ base ])))
-           (List.map args ~f:(module_name enclosing))
+           (List.map args ~f:(fun arg ->
+              match Prelude_path.relative arg with
+              | Some relative -> prelude_name enclosing relative
+              | None -> module_name enclosing arg))
          :: List.drop path (i + 1))
     | None ->
       let names_target written =
@@ -310,10 +313,20 @@ module Scope = struct
       Option.value (Prelude_path.relative arg) ~default:arg)
   ;;
 
+  (* Whether [canonical_name] is in a prelude module whose items are printed. *)
+  let in_printed_prelude enclosing canonical_name =
+    let path = Dotted.split canonical_name in
+    List.exists enclosing ~f:(fun t ->
+      Option.is_some (Prelude_path.relative (String.concat t.path ~sep:"."))
+      && List.is_prefix path ~prefix:t.path ~equal:String.equal)
+  ;;
+
   let relative_name ~of_prelude enclosing canonical_name =
     match Prelude_path.relative canonical_name with
     | Some relative when of_prelude ->
       program_name enclosing (within_prelude relative)
+    | Some _ when in_printed_prelude enclosing canonical_name ->
+      program_name enclosing canonical_name
     | Some relative -> prelude_name enclosing relative
     | None -> program_name enclosing canonical_name
   ;;

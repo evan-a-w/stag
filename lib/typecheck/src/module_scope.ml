@@ -207,14 +207,14 @@ and program =
   ; unvisited : module_ Queue.t
       (* Hidden modules made since [iter_declarations] last visited them. *)
   ; mutable top : module_ option
-      (* The root module of the program whose state this is: past it, a
-         resolved path is looked for outside. *)
+      (* The root module of the program whose state this is: past it, a resolved
+         path is looked for outside. *)
   ; shared : bool (* By several programs within it. *)
   ; foreign : module_ String.Table.t String.Table.t
-      (* The instances this program made of functors outside it, by the path
-         of the module they are in, then name: not in that module's [modules],
-         which other programs may share. Also those of the roots around it
-         that aren't [shared], checked with it. *)
+      (* The instances this program made of functors outside it, by the path of
+         the module they are in, then name: not in that module's [modules],
+         which other programs may share. Also those of the roots around it that
+         aren't [shared], checked with it. *)
   ; import : string -> unit
   (* Adds what declares the canonical name, if outside the program. *)
   }
@@ -324,7 +324,7 @@ let enter ?viewer t name =
     at_end
       (Option.value_exn
          (find_sub ~viewer:viewer.module_.program t.module_ name))
-
+;;
 
 let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
   { members = Member.Table.create ()
@@ -1975,34 +1975,35 @@ let rec levels ~viewer ~(sealed : module_) ~path (module_ : module_) items
     match item.txt with
     | Module (name, { txt = Sig items; _ }) ->
       (match Hashtbl.find scope.modules name.txt with
-       | Some sub -> levels ~viewer ~sealed ~path:(path @ [ name.txt ]) sub items
+       | Some sub ->
+         levels ~viewer ~sealed ~path:(path @ [ name.txt ]) sub items
        | None -> [])
     | Module (name, ({ txt = Functor _; _ } as mty)) ->
       List.fold
         (modules_seen ~viewer scope)
         ~init:[]
         ~f:(fun levels' (key, instance) ->
-        match Dotted.application key, instance.instance with
-        | Some (base, _), Some { args; _ } when String.equal base name.txt ->
-          (match
-             instance_items
-               mty
-               ~functor_path:(scope.path @ [ name.txt ])
-               ~instance_path:instance.path
-               ~arg_paths:(List.map args ~f:(fun arg -> arg.path))
-           with
-           | Some items ->
-             levels ~viewer ~sealed ~path:(path @ [ key ]) instance items
-             @ levels'
-           | None -> levels')
-        | Some (base, _), None when String.equal base name.txt ->
-          (* A view's instance, sealed by the functor type's result. *)
-          (match instance.sig_ with
-           | Some (items, _) ->
-             levels ~viewer ~sealed ~path:(path @ [ key ]) instance items
-             @ levels'
-           | None -> levels')
-        | _ -> levels')
+          match Dotted.application key, instance.instance with
+          | Some (base, _), Some { args; _ } when String.equal base name.txt ->
+            (match
+               instance_items
+                 mty
+                 ~functor_path:(scope.path @ [ name.txt ])
+                 ~instance_path:instance.path
+                 ~arg_paths:(List.map args ~f:(fun arg -> arg.path))
+             with
+             | Some items ->
+               levels ~viewer ~sealed ~path:(path @ [ key ]) instance items
+               @ levels'
+             | None -> levels')
+          | Some (base, _), None when String.equal base name.txt ->
+            (* A view's instance, sealed by the functor type's result. *)
+            (match instance.sig_ with
+             | Some (items, _) ->
+               levels ~viewer ~sealed ~path:(path @ [ key ]) instance items
+               @ levels'
+             | None -> levels')
+          | _ -> levels')
     | Module_alias (name, { txt = Resolved target; _ }) ->
       let target = Dotted.split target in
       if List.is_prefix target ~prefix:sealed.path ~equal:String.equal
@@ -4455,14 +4456,16 @@ let followed_path t name =
 
 let functor_params ?viewer t name =
   let viewer = Option.value viewer ~default:t in
-  Option.bind (find_sub ~viewer:viewer.module_.program t.module_ name) ~f:(fun module_ ->
-    match module_.functor_, functor_view module_ with
-    | Some { params; _ }, _ ->
-      Some (List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
-    | None, Some (_, mty) ->
-      Option.map (functor_parts mty) ~f:(fun (params, _) ->
-        List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
-    | None, None -> None)
+  Option.bind
+    (find_sub ~viewer:viewer.module_.program t.module_ name)
+    ~f:(fun module_ ->
+      match module_.functor_, functor_view module_ with
+      | Some { params; _ }, _ ->
+        Some (List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
+      | None, Some (_, mty) ->
+        Option.map (functor_parts mty) ~f:(fun (params, _) ->
+          List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
+      | None, None -> None)
 ;;
 
 let check_functor_signature declared name ~params ~result ~report =
@@ -4594,9 +4597,8 @@ let sig_functor ~viewer t name mty ~self =
       sprintf
         "%s%d"
         prefix
-        (List.count
-           (modules_seen ~viewer:program holder)
-           ~f:(fun (name, _) -> String.is_prefix name ~prefix)
+        (List.count (modules_seen ~viewer:program holder) ~f:(fun (name, _) ->
+           String.is_prefix name ~prefix)
          + 1)
     in
     let mty =
@@ -4684,7 +4686,9 @@ let functor_match ~viewer t name mty ~self : Functor_match.t option =
   let%bind.Option functor_ =
     match functor_view functor_ with
     | Some (_, view_mty) ->
-      Option.map (sig_functor ~viewer t name view_mty ~self:t.module_.path) ~f:fst
+      Option.map
+        (sig_functor ~viewer t name view_mty ~self:t.module_.path)
+        ~f:fst
     | None -> Some functor_
   in
   let%bind.Option { params = impl_params; _ } = functor_.functor_ in
@@ -4699,7 +4703,9 @@ let functor_match ~viewer t name mty ~self : Functor_match.t option =
     then zipped impl_params (param_signatures functor_ args)
     else None
   in
-  let instance = instantiate functor_ args ~application:None in
+  let instance =
+    instantiate ~within:viewer.module_ functor_ args ~application:None
+  in
   let substitution =
     List.map args ~f:(fun arg -> arg.path, arg.path)
     @ [ stub.path, instance.path ]
