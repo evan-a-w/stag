@@ -101,6 +101,14 @@ val find_constructor
   -> Syntax.Decl_path.t Located.t
   -> (Constructor.t, Typecheck_error.t) Result.t
 
+(** As [find_constructor], with the root path naming it through the aliases the
+    path crosses, if it does (see [Module_scope.find_seen_named]). *)
+val find_named_constructor
+  :  t
+  -> Module_scope.t
+  -> Syntax.Decl_path.t Located.t
+  -> (Constructor.t * Syntax.Path.t option, Typecheck_error.t) Result.t
+
 val find_field
   :  t
   -> Module_scope.t

@@ -107,15 +107,28 @@ let check_self_uses (scope : Scope.t) ~since ~body ~(ident : Typed.Ident.t) =
          (Used_before_defined { name = ident.name; shadows }))
 ;;
 
-let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
+let rec var_type t scope ~at ~path ~loc =
+  let%map.Result ty, var_ref, (_ : Syntax.Path.t option) =
+    named_var_type t scope ~at ~path ~loc
+  in
+  ty, var_ref
+
+(* As [var_type], with the root path naming the toplevel [path] names through
+   the aliases it crosses, if it does. *)
+and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
+  let unnamed result =
+    let%map.Result ty, var_ref = result in
+    ty, var_ref, None
+  in
   let resolve ~name entry =
-    Uses.resolution_type
-      t
-      scope
-      ~at
-      ~name
-      ~loc
-      (Resolution.of_entry scope ~name entry)
+    unnamed
+    @@ Uses.resolution_type
+         t
+         scope
+         ~at
+         ~name
+         ~loc
+         (Resolution.of_entry scope ~name entry)
   in
   let local : (string * Env.Lookup.t) option =
     match path with
@@ -133,19 +146,24 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
      | None -> error ~loc (Forgotten name))
   | Some (_, Unbound) | None ->
     (match%bind.Result Module_scope.find_value scope.module_ path ~loc with
-     | Toplevel { name; seals } ->
-       seen_toplevel_type
-         t
-         scope
-         ~at
-         (Program_env.toplevel scope.program name)
-         ~seals
-         ~loc
-     | Prim prim -> Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim)
+     | Toplevel { name; seals; named_by } ->
+       let%map.Result ty, var_ref =
+         seen_toplevel_type
+           t
+           scope
+           ~at
+           (Program_env.toplevel scope.program name)
+           ~seals
+           ~loc
+       in
+       ty, var_ref, named_by
+     | Prim prim ->
+       Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim, None)
      | Intrinsic intrinsic ->
        Ok
          ( Prim_types.intrinsic_type t scope intrinsic ~loc
-         , Typed.Var_ref.Intrinsic intrinsic )
+         , Typed.Var_ref.Intrinsic intrinsic
+         , None )
      | Unbound ->
        (match scope.quote with
         | Some _ -> resolve ~name:(Syntax.Decl_path.to_string path) None
@@ -761,12 +779,16 @@ and expr_type
          ~var:(Scope.mode_var scope)
          ~loc
          (fun at ->
-            let%map.Result ty, var_ref =
+            let%map.Result ty, var_ref, named_by =
               match path with
-              | Path _ | Root _ -> var_type t scope ~at ~path ~loc
-              | Resolved name -> resolved_value_type t scope ~at name ~loc
+              | Path _ | Root _ -> named_var_type t scope ~at ~path ~loc
+              | Resolved name ->
+                let%map.Result ty, var_ref =
+                  resolved_value_type t scope ~at name ~loc
+                in
+                ty, var_ref, None
             in
-            node (Var var_ref) ty)
+            node ?named_by (Var var_ref) ty)
      with
      | Error error -> fail error
      | Ok var ->
@@ -1958,12 +1980,16 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   Mode_rules.runs modes at Nonportable ~loc ~why:"it assigns a variable";
   let target, (_ : Mode.Var.t) =
     Mode_rules.evaluate modes at ~loc ~why:"it is assigned to" (fun at ->
+      let unnamed result =
+        let%map.Result ty, var_ref = result in
+        ty, var_ref, None
+      in
       match var with
       | Path (path, _) ->
         (match path with
-         | Path _ | Root _ -> var_type t scope ~at ~path ~loc
-         | Resolved name -> resolved_value_type t scope ~at name ~loc)
-      | Ref var_ref -> var_ref_type t scope ~at var_ref ~loc)
+         | Path _ | Root _ -> named_var_type t scope ~at ~path ~loc
+         | Resolved name -> unnamed (resolved_value_type t scope ~at name ~loc))
+      | Ref var_ref -> unnamed (var_ref_type t scope ~at var_ref ~loc))
   in
   let name =
     match var with
@@ -2004,11 +2030,11 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
     | Prim _ | Intrinsic _ -> error ~loc (Assign_to_immutable name)
   in
   match
-    Result.bind target ~f:(fun (ty, var_ref) ->
-      Result.map (assignable var_ref) ~f:(fun var_ref -> ty, var_ref))
+    Result.bind target ~f:(fun (ty, var_ref, named_by) ->
+      Result.map (assignable var_ref) ~f:(fun var_ref -> ty, var_ref, named_by))
   with
   | Error error -> fail ~children:[ discarded value ] error
-  | Ok (ty, var_ref) ->
+  | Ok (ty, var_ref, named_by) ->
     let assigned, (held, crossed) =
       match var_ref with
       | Bound (Local ident) | Persistent (Local ident) ->
@@ -2045,7 +2071,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
         ~loc
         (fun at -> check_expr t scope ~at ~expr:value ~ty)
     in
-    node (Assign (var_ref, value)) Type.unit
+    node ?named_by (Assign (var_ref, value)) Type.unit
 
 and quote_type
   ?expected
@@ -3151,7 +3177,8 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
   (* Only a variable that is mutable can be assigned, as itself. *)
   let assigned (expr : Typed.Expr.t) : Type.presence =
     match expr.desc with
-    | Var (Bound binder | Persistent binder) -> may_be_assigned t scope binder
+    | Var (Bound binder | Persistent binder) ->
+      may_be_assigned t scope binder ?named_by:expr.named_by
     | _ -> Absent
   in
   let row =
@@ -3169,13 +3196,20 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
   in
   List.rev provided, !bindings
 
-and binder_is_mutable (scope : Scope.t) (binder : Typed.Binder.t) =
+and binder_is_mutable ?named_by (scope : Scope.t) (binder : Typed.Binder.t) =
   let (Local ident | Toplevel ident) = binder in
   Program_env.is_mutable scope.program ident
-  && not (sealed_immutable scope binder ~loc:Loc.none)
+  && not
+       (sealed_immutable
+          scope
+          binder
+          ?path:
+            (Option.map named_by ~f:(fun path -> Syntax.Decl_path.Root path))
+          ~loc:Loc.none)
 
 (* Whether a seal [scope] sees the toplevel [binder] through, by [path] if
-   given, else by its canonical name, declares it [val], not [val mut]. *)
+   given, else by its canonical name, declares it [val], not [val mut], or hides
+   it. *)
 and sealed_immutable ?path (scope : Scope.t) (binder : Typed.Binder.t) ~loc =
   match binder with
   | Local _ -> false
@@ -3184,8 +3218,8 @@ and sealed_immutable ?path (scope : Scope.t) (binder : Typed.Binder.t) ~loc =
       match path with
       | Some ((Path _ | Root _) as path) ->
         (match Module_scope.find_value scope.module_ path ~loc with
-         | Ok (Toplevel { seals; _ }) -> seals
-         | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> [])
+         | Ok (Toplevel { seals; _ }) -> Some seals
+         | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
       | Some (Resolved _) | None ->
         Module_scope.resolved_seen
           scope.module_
@@ -3194,16 +3228,19 @@ and sealed_immutable ?path (scope : Scope.t) (binder : Typed.Binder.t) ~loc =
           ~loc
           ~unbound:(fun path -> Not_in_scope path)
         |> Result.ok
-        |> Option.value_map ~default:[] ~f:snd
+        |> Option.map ~f:snd
     in
-    List.exists
-      (List.filter_map seals ~f:Module_scope.sig_val)
-      ~f:(fun sig_val -> not sig_val.mut_)
+    (match seals with
+     | None -> true
+     | Some seals ->
+       List.exists
+         (List.filter_map seals ~f:Module_scope.sig_val)
+         ~f:(fun sig_val -> not sig_val.mut_))
 
 (* The assignedness of an entry provided by [binder]: code may assign it only if
    it is mutable. *)
-and may_be_assigned t scope binder : Type.presence =
-  if binder_is_mutable scope binder
+and may_be_assigned ?named_by t scope binder : Type.presence =
+  if binder_is_mutable ?named_by scope binder
   then Scope.fresh_presence t scope
   else Absent
 

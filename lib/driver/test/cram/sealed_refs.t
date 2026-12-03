@@ -143,9 +143,28 @@ visible by that alias, as the alias's types, constructors and fields.
   $ stag check alias_s4.stag 2>&1 | grep Error
   [1]
 
-Of two views of one hidden module, the first by name is used.
+A ref written through an alias names the member by that path, so of two views
+of one hidden module, each ref is seen through the view it was written
+through: its types, constructors and exceptions are that view's.
 
   $ cat > two_views.stag <<'X'
+  > module Outer : sig
+  >   module A : sig type t  val x : t  val show : t -> int end
+  >   module B : sig type t  val x : t  exception E of t  val show : t -> int end
+  > end = struct
+  >   module M = struct type t = int  let x = 42  exception E of t  let show y = y end
+  >   module A = M
+  >   module B = M
+  > end
+  > let a : Outer.A.t = .~(Stag.Code.erase .< Outer.A.x >.)
+  > let b : Outer.B.t = .~(Stag.Code.erase .< Outer.B.x >.)
+  > let caught : int = .~(Stag.Code.erase .< match raise (Outer.B.E Outer.B.x) with () -> 0 | exception Outer.B.E y -> Outer.B.show y >.)
+  > let main = print_int (Outer.A.show a); print_int (Outer.B.show b); print_int caught; print_endline ""
+  > X
+  $ stag run two_views.stag
+  424242
+
+  $ cat > two_views_mixed.stag <<'X'
   > module Outer : sig
   >   module A : sig type t  val x : t end
   >   module B : sig type t  val x : t end
@@ -154,11 +173,47 @@ Of two views of one hidden module, the first by name is used.
   >   module A = M
   >   module B = M
   > end
-  > let a : Outer.A.t = .~(Stag.Code.erase .< Outer.A.x >.)
-  > let b : Outer.B.t = .~(Stag.Code.erase .< Outer.B.x >.)
+  > let b : Outer.B.t = .~(Stag.Code.erase .< Outer.A.x >.)
   > X
-  $ stag check two_views.stag 2>&1 | grep Error
-  Error: In the expression this splice gave: This expression has type Two_views.Outer.A.t but an expression was expected of type Two_views.Outer.B.t
+  $ stag check two_views_mixed.stag 2>&1 | grep Error
+  Error: In the expression this splice gave: This expression has type Two_views_mixed.Outer.A.t but an expression was expected of type Two_views_mixed.Outer.B.t
+
+Code checked inside the hidden module names its members canonically, which
+nothing outside can: it is seen through the first submodule, in the
+signature's order, that describes it.
+
+  $ cat > two_views_inside.stag <<'X'
+  > module Outer : sig
+  >   module A : sig type t  val x : t  val q : <t>{} end
+  >   module B : sig type t  val x : t  val q : <t>{} end
+  > end = struct
+  >   module M = struct type t = int  let x = 42  let q = .< x >. end
+  >   module A = M
+  >   module B = M
+  > end
+  > let a : Outer.A.t = .~(Stag.Code.erase Outer.B.q)
+  > let b : Outer.B.t = .~(Stag.Code.erase Outer.B.q)
+  > X
+  $ stag check two_views_inside.stag 2>&1 | grep Error
+  Error: In the expression this splice gave: This expression has type Two_views_inside.Outer.A.t but an expression was expected of type Two_views_inside.Outer.B.t
+
+A ref written inside the sealed module through an alias still works there,
+and outside through another alias of the view.
+
+  $ cat > alias_inside.stag <<'X'
+  > module Outer : sig
+  >   module B : sig type t  val x : t end
+  > end = struct
+  >   module M = struct type t = int  let x = 42 end
+  >   module B = M
+  >   let r = .< B.x >.
+  >   let inside : int = .~(Stag.Code.erase r)
+  > end
+  > module P = Outer.B
+  > let o : Outer.B.t = .~(Stag.Code.erase .< P.x >.)
+  > X
+  $ stag check alias_inside.stag 2>&1 | grep Error
+  [1]
 
 A [let mut] the signature declares [val] can't be assigned.
 

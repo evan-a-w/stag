@@ -66,6 +66,8 @@ module Known = struct
   ;;
 end
 
+(* With the root path naming it through the aliases its path crosses, if it
+   does. *)
 let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
   = function
   | Path path ->
@@ -89,8 +91,12 @@ let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
            scope.module_
            constructor
            ~loc:path.loc)
-     | _ -> Type_env.find_constructor scope.program.type_env scope.module_ path)
-  | Ref { name; _ } -> Type_env.constructor scope.program.type_env name ~loc
+       |> Result.map ~f:(fun constructor -> constructor, None)
+     | _ ->
+       Type_env.find_named_constructor scope.program.type_env scope.module_ path)
+  | Ref { name; _ } ->
+    Type_env.constructor scope.program.type_env name ~loc
+    |> Result.map ~f:(fun constructor -> constructor, None)
 ;;
 
 (* Generated code's fields are at [loc], its node's. *)
@@ -145,7 +151,7 @@ let constructor_types
   ~loc
   =
   let%bind.Result known = Known.variant scope expected in
-  let%bind.Result (constructor : Type_env.Constructor.t) =
+  let%bind.Result (constructor : Type_env.Constructor.t), named_by =
     find_constructor scope constructor ~loc ~known
   in
   let args =
@@ -166,7 +172,7 @@ let constructor_types
     let inst = Scope.instantiate t scope in
     let result = inst constructor.result in
     let%map.Result () = unify_known t ~expected result ~loc in
-    ( constructor_ref constructor
+    ( constructor_ref ?named_by constructor
     , List.map2_exn args constructor.modalities ~f:(fun (arg, ty) modality ->
         arg, inst ty, Type_env.modality modality ~of_:result)
     , result )

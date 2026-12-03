@@ -255,10 +255,26 @@ val find_seen
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
   -> (string * Seal.t list, Typecheck_error.t) Result.t
 
+(** As [find_seen], and if [path] crosses aliases, the root path naming the
+    member through them, and so through their seals, from anywhere (but for the
+    prelude's members, which no program path names): a canonical name would name
+    it past them. *)
+val find_seen_named
+  :  t
+  -> Namespace.t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> (string * Seal.t list * Syntax.Path.t option, Typecheck_error.t) Result.t
+
 (** As [find_seen] of a path naming the member of canonical [name] (a [Resolved]
-    path's) from [t]: its canonical one, or else the first, in order, through
-    aliases of the modules enclosing it, which may find a view's own member
-    standing for it. An error if seals hide it on all of them. *)
+    path's) from [t]. If a seal hides it, as the first path, in the order of the
+    signatures, naming it through a submodule of a signature enclosing it that
+    describes a module enclosing it, which it may be a view's own member
+    through: code checked inside a module a signature hides names its members
+    canonically, which no path written outside can. (A member named through
+    aliases is named by their path instead: see [find_seen_named].) An error if
+    there is none. *)
 val resolved_seen
   :  t
   -> string
@@ -313,6 +329,9 @@ module Value : sig
         { name : string (** Canonical. *)
         ; seals : Seal.t list
         (** As [crossed_seals], with the seals of the aliases its path crosses. *)
+        ; named_by : Syntax.Path.t option
+        (** If its path crosses aliases, the root path naming it through them
+            from anywhere, as [find_seen_named]'s. *)
         }
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t (** Found only from within the prelude. *)

@@ -61,7 +61,7 @@ module Constructor_ref : sig
     ; name : string
     ; index : int
     ; named_by : Syntax.Path.t option
-    (** Of an exception named through aliases: the root path it was named by,
+    (** Of a constructor named through aliases: the root path it was named by,
         which sees it through their seals, as [Expr.t]'s [named_by]. *)
     }
   [@@deriving sexp_of]

@@ -2651,7 +2651,11 @@ let view_seen_constructor ?seals t module_ (constructor : Constructor.t) ~loc =
     Option.value viewed ~default:constructor)
 ;;
 
-let find_constructor t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
+let find_named_constructor
+  t
+  module_
+  ({ txt = path; loc } : Decl_path.t Located.t)
+  =
   match path with
   | Resolved name ->
     let%bind.Result name, seals =
@@ -2663,15 +2667,29 @@ let find_constructor t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
         ~unbound:(fun path -> Unbound_constructor path)
     in
     let%bind.Result constructor = constructor t name ~loc in
-    view_seen_constructor ~seals t module_ constructor ~loc
+    let%map.Result constructor =
+      view_seen_constructor ~seals t module_ constructor ~loc
+    in
+    constructor, None
   | Path _ | Root _ ->
-    let%bind.Result name, seals =
-      Module_scope.find_seen module_ Constructor path ~loc ~unbound:(fun path ->
-        Unbound_constructor path)
+    let%bind.Result name, seals, named_by =
+      Module_scope.find_seen_named
+        module_
+        Constructor
+        path
+        ~loc
+        ~unbound:(fun path -> Unbound_constructor path)
     in
     let%bind.Result constructor = constructor t name ~loc in
     record_member_reference t constructor.name ~loc;
-    view_seen_constructor ~seals t module_ constructor ~loc
+    let%map.Result constructor =
+      view_seen_constructor ~seals t module_ constructor ~loc
+    in
+    constructor, named_by
+;;
+
+let find_constructor t module_ path =
+  Result.map (find_named_constructor t module_ path) ~f:fst
 ;;
 
 let view_constructor t module_ constructor ~loc =

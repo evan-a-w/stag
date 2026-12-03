@@ -139,6 +139,18 @@ end
 let ty_annot ty : Syntax.Annot.t = { ty; mode = None }
 let resolved name : Syntax.Decl_path.t = Resolved name
 
+(* A member named through aliases by the root path [named_by], which sees it
+   through their seals wherever it is, unlike its canonical name. *)
+let named name ~(named_by : Syntax.Path.t option) : Syntax.Decl_path.t =
+  match named_by with
+  | Some path -> Root path
+  | None -> Resolved name
+;;
+
+let constructor_path (c : Typed.Constructor_ref.t) =
+  named c.name ~named_by:c.named_by
+;;
+
 let expr_or_error (expr : Typed.Expr.t) =
   let open Or_error.Let_syntax in
   let located loc txt = Located.create ~loc txt in
@@ -156,7 +168,8 @@ let expr_or_error (expr : Typed.Expr.t) =
        | Tuple ps -> Tuple (List.map ps ~f:go)
        | Array { items; open_ } -> Array { items = List.map items ~f:go; open_ }
        | Deref p -> Deref (go p)
-       | Construct (c, ps) -> Construct (decl_path c.name, List.map ps ~f:go)
+       | Construct (c, ps) ->
+         Construct (located p.loc (constructor_path c), List.map ps ~f:go)
        | Record fields ->
          Record
            (List.map fields ~f:(fun (f, p) ->
@@ -174,12 +187,12 @@ let expr_or_error (expr : Typed.Expr.t) =
                 | Bind ident -> Bind (located p.loc (Names.binder names ident)))
            })
   in
-  let var_path (names : Names.t) : Typed.Var_ref.t -> _ = function
+  let var_path (names : Names.t) ~named_by : Typed.Var_ref.t -> _ = function
     | Bound (Local ident) | Persistent (Local ident) ->
       let%map name = Names.local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
-      Ok (resolved ident.name)
+      Ok (named ident.name ~named_by)
     | Free name -> Ok (Path (Syntax.Path.of_string name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
     | Intrinsic Ptr_make -> Ok (resolved (Prelude_path.canonical "Ptr.make"))
@@ -254,10 +267,10 @@ let expr_or_error (expr : Typed.Expr.t) =
     match e.desc with
     | Lit lit -> node (Lit lit)
     | Var var_ref ->
-      let%bind path = var_path names var_ref in
+      let%bind path = var_path names var_ref ~named_by:e.named_by in
       node (Var (path, Syntax.Annot.none))
     | Assign (var_ref, value) ->
-      let%bind path = var_path names var_ref in
+      let%bind path = var_path names var_ref ~named_by:e.named_by in
       let%bind value = go names value in
       node (Assign (located loc path, value))
     | Store (target, value) ->
@@ -406,7 +419,7 @@ let expr_or_error (expr : Typed.Expr.t) =
                  (located loc (Syntax.Expr.Deref pointer), offset))))
     | Construct (c, es) ->
       let%bind es = all es in
-      node (Construct (located loc (resolved c.name), es))
+      node (Construct (located loc (constructor_path c), es))
     | Record { fields = fs; record = _ } ->
       let%bind fs = fields fs ~key:field_path in
       node (Record fs)
