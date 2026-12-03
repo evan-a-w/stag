@@ -377,15 +377,16 @@ val find_value
 (** The error for the name [path] that [find_value] finds [Unbound]. *)
 val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
 
-(** Elaborated signature items with their resolved paths written as found from a
-    signature describing the module [self] (under [t]'s module), for printing:
-    relative to the innermost enclosing signature or module that names them
-    unshadowed by the signatures within it. *)
-val printable_items
+(** An elaborated module type describing the module [self] (under [t]'s module),
+    with its resolved paths written as found from where they are in it, for
+    printing: relative to the innermost enclosing signature, functor type (whose
+    parameters it declares) or module that names them unshadowed by the
+    signatures within it. *)
+val printable
   :  t
   -> self:string list
-  -> Syntax.Module_type.Item.t list
-  -> Syntax.Module_type.Item.t list
+  -> Syntax.Module_type.t
+  -> Syntax.Module_type.t
 
 (** How a module is seen from a position. *)
 module View : sig
@@ -509,13 +510,6 @@ val instance_origin : t -> string -> (string * (string -> string option)) option
 
 (** Whether [name] is a parameter of the functor [t]. *)
 val is_param : t -> string -> bool
-
-(** The elaborated functor type [mty] of [self], with the paths of its
-    parameters' members written as from within it, for printing. *)
-val params_written
-  :  Syntax.Module_type.t
-  -> self:string list
-  -> Syntax.Module_type.t
 
 (** The parameters of the functor [t] is an instance of, aliases in [t] of its
     arguments. *)

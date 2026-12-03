@@ -459,8 +459,8 @@ let r = R.get (R.mk 1)
         val v : t
       end) : sig
         type u
-        val mk : .S.F.X.t -> u
-        val get : u -> .int
+        val mk : X.t -> u
+        val get : u -> int
       end
     end
     module A : sig
@@ -862,5 +862,44 @@ module FG2 = FA.G (FA)
     module FA = F(A)
     module FG = F(A).G(Core.List)
     module FG2 = F(A).G(F(A))
+    |}]
+;;
+
+let%expect_test "functors nested in module types print their parameters' paths \
+                 as written"
+  =
+  check
+    {|
+module type S = sig module F (O : sig type t end) : sig val id : O.t -> O.t end end
+module type T = sig
+  module type G = functor (P : sig type t end) (P2 : sig val p : P.t end) -> sig
+    val f : P.t -> P.t
+    module H (Q : sig type u end) : sig val g : P.t -> Q.u end
+  end
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      module F (O : sig
+        type t
+      end) : sig
+        val id : O.t -> O.t
+      end
+    end
+    module type T = sig
+      module type G = functor (P : sig
+        type t
+      end) (P2 : sig
+        val p : P.t
+      end) -> sig
+        val f : P.t -> P.t
+        module H (Q : sig
+          type u
+        end) : sig
+          val g : P.t -> Q.u
+        end
+      end
+    end
     |}]
 ;;

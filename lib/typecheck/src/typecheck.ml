@@ -5365,26 +5365,12 @@ let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
 let module_type_item scope ~(loc : Loc.t) ~name (mty : Syntax.Module_type.t)
   : Signature.Item.t
   =
-  let rec printable ~self (mty : Syntax.Module_type.t) : Syntax.Module_type.t =
-    match mty.txt with
-    | Sig items ->
-      { mty with txt = Sig (Module_scope.printable_items scope ~self items) }
-    | Functor ((param_name, param), result) ->
-      { mty with
-        txt =
-          Functor
-            ( (param_name, printable ~self:(self @ [ param_name.txt ]) param)
-            , printable ~self result )
-      }
-    | Path _ | With _ -> mty
-  in
   let self = Module_scope.path scope @ [ name ] in
   let printed =
     Stag_syntax.Printer.toplevel
       { txt =
           Module_type
-            ( { txt = name; loc }
-            , printable ~self (Module_scope.params_written mty ~self) )
+            ({ txt = name; loc }, Module_scope.printable scope ~self mty)
       ; loc
       }
   in

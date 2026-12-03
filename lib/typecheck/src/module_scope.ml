@@ -4525,7 +4525,7 @@ let checked_as_target t name ~viewpoint =
   seen_as_target (Hashtbl.find_exn t.module_.modules name) ~viewpoint
 ;;
 
-let printable_items t ~self items =
+let printable t ~self mty =
   (* [t]'s module and those enclosing it, with the types and modules they
      declare. *)
   let modules_out =
@@ -4597,14 +4597,38 @@ let printable_items t ~self items =
       { path with txt = Decl_path.Path (Path.of_string shown) }
     | Path _ | Root _ -> path
   in
-  let rec items_ levels items =
-    let levels = levels items in
-    List.map items ~f:(item levels)
+  (* A functor type's parameters are modules declared at [self] to its
+     parameters after them and its result. *)
+  let rec module_type levels ~self ~params (mty : Module_type.t) =
+    let with_params levels =
+      if List.is_empty params
+      then levels
+      else (self, String.Set.empty, String.Set.of_list params) :: levels
+    in
+    match mty.txt with
+    | Sig items ->
+      let levels = with_params (level self items :: levels) in
+      { mty with txt = Module_type.Sig (List.map items ~f:(item levels)) }
+    | Functor ((name, param), result) ->
+      let param =
+        module_type
+          (with_params levels)
+          ~self:(self @ [ name.txt ])
+          ~params:[]
+          param
+      in
+      { mty with
+        txt =
+          Functor
+            ( (name, param)
+            , module_type levels ~self ~params:(params @ [ name.txt ]) result )
+      }
+    | Path _ | With _ -> mty
   and item levels (item : Module_type.Item.t) =
     let unresolve = unresolve levels in
-    let nested name (sub : Module_type.Item.t list) =
+    let nested name mty =
       let self, _, _ = List.hd_exn levels in
-      items_ (fun sub -> level (self @ [ name ]) sub :: levels) sub
+      module_type levels ~self:(self @ [ name ]) ~params:[] mty
     in
     let txt : Module_type.Item.desc =
       match item.txt with
@@ -4613,16 +4637,14 @@ let printable_items t ~self items =
         Val { name; mut_; ty = map_type_paths ty ~f:unresolve }
       | Exception (name, tys) ->
         Exception (name, List.map tys ~f:(map_type_paths ~f:unresolve))
-      | Module (name, ({ txt = Sig sub; _ } as mty)) ->
-        Module (name, { mty with txt = Sig (nested name.txt sub) })
-      | Module_type (name, ({ txt = Sig sub; _ } as mty)) ->
-        Module_type (name, { mty with txt = Sig (nested name.txt sub) })
+      | Module (name, mty) -> Module (name, nested name.txt mty)
+      | Module_type (name, mty) -> Module_type (name, nested name.txt mty)
       | Module_alias (name, target) -> Module_alias (name, unresolve target)
-      | (Module _ | Module_type _ | Include _) as txt -> txt
+      | Include _ as txt -> txt
     in
     { item with txt }
   in
-  items_ (fun items -> [ level self items ]) items
+  module_type [] ~self ~params:[] mty
 ;;
 
 module View = struct
@@ -4995,26 +5017,6 @@ let is_param t name =
     List.exists params ~f:(fun ((param : Name.t), _) ->
       String.equal param.txt name)
   | None -> false
-;;
-
-let params_written (mty : Module_type.t) ~self =
-  let rec params (mty : Module_type.t) =
-    match mty.txt with
-    | Functor ((name, _), result) -> name.txt :: params result
-    | Sig _ | Path _ | With _ -> []
-  in
-  let params = params mty in
-  map_module_type_paths mty ~f:(fun (path : Decl_path.t Located.t) ->
-    match path.txt with
-    | Resolved name ->
-      let names = Dotted.split name in
-      (match List.drop names (List.length self) with
-       | param :: (_ :: _ as rest)
-         when List.is_prefix names ~prefix:self ~equal:String.equal
-              && List.mem params param ~equal:String.equal ->
-         { path with txt = Path (Path.of_list_exn (param :: rest)) }
-       | _ -> path)
-    | Path _ | Root _ -> path)
 ;;
 
 let instance_params t =

@@ -1039,10 +1039,10 @@ module X : M2 = Core.Functors.Sealed_box |}
     module type M2 = sig
       module Make (O : sig
         type t
-        val compare : t -> t -> .int
+        val compare : t -> t -> int
       end) : sig
         type t
-        val make : .M2.Make.O.t -> t
+        val make : O.t -> t
       end
     end
     module X : sig
@@ -1060,10 +1060,10 @@ module X : M2 = Core.Functors.Sealed_box |}
     module type M2 = sig
       module Make (O : sig
         type t
-        val compare : t -> t -> .int
+        val compare : t -> t -> int
       end) : sig
         type t
-        val make : .M2.Make.O.t -> t
+        val make : O.t -> t
       end
     end
     module X : sig
