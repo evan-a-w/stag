@@ -21,8 +21,9 @@ let paired ~functor_ ~written_out ~(output : unit -> string) =
         |> List.rev
       in
       `Accepted
-        (List.filter_map evaluated ~f:(fun line ->
-           match Sexp.of_string line with
+        (List.filter_map
+           (Sexp.of_string_many (String.concat ~sep:"\n" evaluated))
+           ~f:(function
            | List (Atom name :: _) as value when not (String.mem name '.') ->
              Some value
            | _ -> None))
@@ -828,5 +829,126 @@ end
     ((functor_
       ("The argument for the parameter Y of F does not match its signature: The type t does not match its declaration in the signature"))
      (written_out ("The type t does not match its declaration in the signature")))
+    |}]
+;;
+
+let%expect_test "typed code splices of a parameter's and the body's types" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type S = sig type t val v : t end
+module A = struct type t = int let v = 7 end
+module B = struct type t = string let v = "s" end
+let abstract ty =
+  match Stag.Type.expr ty with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+    (match Stag.Type.decl r with
+     | None -> .<"abstract">.
+     | Some _ -> .<"declared">.)
+  | _ -> .<"other">.
+|}
+    ~functor_:
+      {|
+module F (O : S) = struct
+  type u = K of O.t | L
+  exception E of u
+  let b = .~(.<O.v>.)
+  let c = .~(.<K O.v>.)
+  let d = .~(.<(O.v, 1)>.)
+  let e = .~(.<match raise (E L) with _ -> 0 | exception E L -> 1>.)
+end
+module M = F (A)
+module N = F (B)
+|}
+    ~written_out:
+      {|
+module M = struct
+  module O : S with type t = A.t = A
+  type u = K of O.t | L
+  exception E of u
+  let b = .~(.<O.v>.)
+  let c = .~(.<K O.v>.)
+  let d = .~(.<(O.v, 1)>.)
+  let e = .~(.<match raise (E L) with _ -> 0 | exception E L -> 1>.)
+end
+module N = struct
+  module O : S with type t = B.t = B
+  type u = K of O.t | L
+  exception E of u
+  let b = .~(.<O.v>.)
+  let c = .~(.<K O.v>.)
+  let d = .~(.<(O.v, 1)>.)
+  let e = .~(.<match raise (E L) with _ -> 0 | exception E L -> 1>.)
+end
+|}
+    [ {|
+let main = (M.b, N.b, M.d, N.d, M.e, N.e)
+|}
+    ; {|
+let main = ((match M.c with M.K x -> Int.add x 1 | M.L -> 0), (match N.c with N.K s -> s | N.L -> ""))
+|}
+    ];
+  [%expect {|
+    agree: accepted
+    (abstract <fun>)
+    (main (Tuple 7 (String s) (Tuple 7 1) (Tuple (String s) 1) 1 1))
+    agree: accepted
+    (abstract <fun>)
+    (main (Tuple 8 (String s)))
+    |}]
+;;
+
+(* Reflection sees a parameter through its signature, not strengthened by the
+   argument's types. *)
+let%expect_test "reflection in a functor's body" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type S = sig type t type m = int val v : t end
+module A = struct type t = int type m = int let v = 7 end
+let abstract ty =
+  match Stag.Type.expr ty with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+    (match Stag.Type.decl r with
+     | None -> .<"abstract">.
+     | Some _ -> .<"declared">.)
+  | _ -> .<"other">.
+|}
+    ~functor_:
+      {|
+module F (O : S) = struct
+  type u = K of O.t | L
+  module N : sig type n val x : string end = struct
+    type n = int
+    let x = .~(abstract (type n))
+  end
+  let r = (.~(abstract (type O.t)), .~(abstract (type O.m)), .~(abstract (type u)), .~(abstract (type N.n)), N.x)
+end
+module M = F (A)
+|}
+    ~written_out:
+      {|
+module M = struct
+  module O : S = A
+  type u = K of O.t | L
+  module N : sig type n val x : string end = struct
+    type n = int
+    let x = .~(abstract (type n))
+  end
+  let r = (.~(abstract (type O.t)), .~(abstract (type O.m)), .~(abstract (type u)), .~(abstract (type N.n)), N.x)
+end
+|}
+    [ {|
+let main = M.r
+|}
+    ];
+  [%expect {|
+    agree: accepted
+    (abstract <fun>)
+    (main
+     (Tuple (String abstract) (String declared) (String declared)
+      (String abstract) (String declared)))
     |}]
 ;;
