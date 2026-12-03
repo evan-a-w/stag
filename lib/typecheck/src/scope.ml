@@ -86,6 +86,16 @@ let known_stage t ~(bounds : Bounds.t) =
       | Error _ -> .);
   List.iter t.params ~f:(fun { ty = _; mode } ->
     Hashtbl.set raised ~key:(Mode.Var.id mode) ~data:mode);
+  let rec walk_quotes quote =
+    match quote with
+    | None -> ()
+    | Some { context; outside; _ } ->
+      (match Type.iter_row iter context with
+       | Ok () -> ()
+       | Error _ -> .);
+      walk_quotes outside.quote
+  in
+  walk_quotes t.quote;
   let upper var = (Mode.Var.upper var).stage in
   let find id =
     match Hashtbl.find raised id with

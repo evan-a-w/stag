@@ -680,7 +680,7 @@ let twice (u : unit) =
 |};
   [%expect
     {|
-    val twice : unit @ _ -> box[int] * box[int] @ 'm0 with gc <= 'm0
+    val twice : unit @ _ -> box[int] * box[int] @ 'm0 with nonportable gc <= 'm0
     t.stag:3:17-52 Closure in twice: region
     t.stag:3:17-52 Closure in twice: region
     t.stag:3:35-45 Box in twice.g#1: heap

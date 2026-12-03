@@ -303,7 +303,8 @@ let in_quote = .<.~(.~(.<.<1>.>.))>.
   [%expect
     {|
     (five/4
-     (Toplevel_splice (code (Quote (Lit (Int 5) : int) : <int>{}))
+     (Toplevel_splice
+      (code (Quote (Lit (Int 5) : int) : "<int @ const static>{}"))
       (expansion (Lit (Int 5) : int)) : int))
     (captured/5
      (Toplevel_splice
@@ -332,7 +333,8 @@ let in_quote = .<.~(.~(.<.<1>.>.))>.
        (code
         (Toplevel_splice
          (code
-          (Quote (Quote (Lit (Int 1) : int) : <int>{..'_a}) : <<int>{..'_a}>{}))
+          (Quote (Quote (Lit (Int 1) : int) : <int>{..'_a}) :
+           "<<int>{..'_a} @ const static>{}"))
          (expansion (Quote (Lit (Int 1) : int) : <int>{..'_a})) : <int>{..'_a}))
        (subs (Implicit ())) : int)
       : <int>{..'b} (where "..'_a <= {..'b}")))
@@ -356,8 +358,8 @@ let fails_at_expansion = .~(match C with A -> .<0>.)
         (scrutinee (Construct ((type_name abc) (name C) (index 2)) () : abc))
         (cases
          (((Construct ((type_name abc) (name A) (index 0)) () : abc)
-           (Quote (Lit (Int 0) : int) : <int>{}))))
-        : <int>{}))
+           (Quote (Lit (Int 0) : int) : "<int @ const static>{}"))))
+        : "<int @ const static>{}"))
       (error ("Match failure: no case matches the value C" @ t.stag:4:27-52)))
      @ t.stag:4:25-52)
     |}]

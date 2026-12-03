@@ -1057,7 +1057,7 @@ let%expect_test "re-inference of a local bounded by an outer row" =
     -- not annotated
     val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
     val needx : <int>{x : int} -> unit
-    val direct : <int>{x?'a : immut int; ..'b} -> <int>{x : mut?'c int} -> unit where 'a <= 'd, 'a => int = 'e, ..'b <= {x : mut?'c int}, ..'b <= {x : int; y : int; ..'f}, ..'b <= {x?'d : 'e; ..'g}
+    val direct : <int>{x?'a : immut int; ..'b} -> <int>{x : mut?'c int} -> unit where ..'b <= {x : mut?'c int}, ..'b <= {x : int; y : int; ..'d}
     -- evaluated at compile time
     -- generated
     val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}

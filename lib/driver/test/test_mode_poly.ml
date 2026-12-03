@@ -63,7 +63,7 @@ type t = { k : int @ portable -> int }
 |};
   [%expect
     {|
-    val f : 'a @ 'm0 -> <'a @ _>{..'b} @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1
+    val f : 'a @ 'm0 -> <'a @ 'm2>{..'b} @ 'm1 with portable <= 'm0 and access('m0) <= access('m2) and 'm0 <= global portable gc and gc <= 'm1
     val g : 'a @ 'm0 -> 'a @ 'm0 with release(locality('m0)) <= locality('m0)
     val h : int @ 'm0 -> int @ 'm0
     type t = { k : int @ portable -> int }
@@ -140,8 +140,8 @@ let g x = let h u = x in forget h in .<h>.
 |};
   [%expect
     {|
-    val f : 'a @ _ -> <'b @ 'm0>{x : 'b; ..'c} @ _ with nonportable <= 'm0
-    val g : 'a @ 'm0 -> <'b @ 'm2>{h : 'b; ..'c} @ 'm1 with stage('m0) <= stage('m1) and nonportable <= 'm2
+    val f : 'a @ _ -> <'b @ 'm0>{x : 'b @ 'm1; ..'c} @ _ with 'm1 <= 'm0
+    val g : 'a @ 'm0 -> <'b @ 'm2>{h : 'b @ 'm3; ..'c} @ 'm1 with stage('m0) <= stage('m1) and 'm3 <= 'm2
     |}]
 ;;
 
@@ -265,8 +265,8 @@ let fixed (x @ portable) : int @ portable = x
     let apply_copy : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> ('a @ 'm4 -> 'b @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and gc <= 'm3 = apply
     let const__copy : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1 = const_
     let chain_copy : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5) and gc <= 'm7 and gc <= 'm3 = chain
-    let f_copy : 'a @ 'm0 -> <'a @ _>{..'b} @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1 = f
-    let g_copy : 'a @ 'm0 -> <'b @ 'm2>{h : 'b; ..'c} @ 'm1 with stage('m0) <= stage('m1) and nonportable <= 'm2 = g
+    let f_copy : 'a @ 'm0 -> <'a @ 'm2>{..'b} @ 'm1 with portable <= 'm0 and access('m0) <= access('m2) and 'm0 <= global portable gc and gc <= 'm1 = f
+    let g_copy : 'a @ 'm0 -> <'b @ 'm2>{h : 'b @ 'm3; ..'c} @ 'm1 with stage('m0) <= stage('m1) and 'm3 <= 'm2 = g
     let h_copy : int @ 'm0 -> int @ 'm0 = h
     let fixed_copy : int @ 'm0 -> int @ 'm1 with portable <= 'm0 and 'm0 <= portable and 'm1 <= portable = fixed
     |}]
@@ -320,10 +320,10 @@ let prov = .< let mut cell = "a" in let f (u : string) = cell in .~both >.
   [%expect
     {|
     val f : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val user : <<'a @ 'm1>{r : 'a; ..'b} @ 'm0>{..'c} with nonportable <= 'm0 and nonportable <= 'm1
+    val user : <<'a @ 'm1>{r : 'a @ 'm2; ..'b} @ 'm0>{..'c} with nonportable <= 'm0 and 'm2 <= 'm1
     val pair : <'a @ 'm1>{..'b} @ 'm0 -> (<'c @ 'm4>{..'d} @ 'm3 -> <'a * 'c @ 'm6>{..'e} @ 'm5) @ 'm2 where ..'b <= {..'e}, ..'d <= {..'e} with 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm6 and 'm3 <= 'm5 and 'm3 <= global and 'm4 <= 'm6 and nonportable <= 'm6 and gc <= 'm5 and gc <= 'm2
-    val both : <<'_a @ '_m1>{r : '_a; ..'_b} * string @ '_m0>{cell?'_c : string; f?'_d : immut string @ '_m2 -> string @ '_m3; ..'_e} where ..'_e <= {..'_f} with nonportable gc <= '_m0 and nonportable <= '_m1 and nonportable <= '_m3
-    val prov : <<'_a @ '_m1>{r : '_a; ..'_b} * string @ '_m0>{..'_c} with nonportable gc <= '_m0 and nonportable <= '_m1
+    val both : <<'_a @ '_m1>{r : '_a @ '_m2; ..'_b} * string @ '_m0>{cell?'_c : string @ '_m3; f?'_d : immut (string @ '_m5 -> string @ '_m6) @ '_m4; ..'_e} where ..'_e <= {..'_f} with nonportable gc <= '_m0 and '_m2 <= '_m1 and nonportable <= '_m3 and '_m3 <= '_m4 and release(locality('_m3)) <= locality('_m4) and '_m3 <= '_m6 and release(locality('_m3)) <= locality('_m6) and gc <= '_m4
+    val prov : <<'_a @ '_m1>{r : '_a @ '_m2; ..'_b} * string @ '_m0>{..'_c} with nonportable gc <= '_m0 and '_m2 <= '_m1
     |}]
 ;;
 
@@ -336,8 +336,8 @@ let s = .~(r 1)
 |};
   [%expect
     {|
-    val q : <('a @ 'm0 -> <'a @ _>{..'b} @ 'm1) @ _>{..'c} with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1
-    val r : 'a @ 'm0 -> <'a @ _>{..'b} @ 'm1 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1
+    val q : <('a @ 'm0 -> <'a @ 'm2>{..'b} @ 'm1) @ _>{..'c} with portable <= 'm0 and access('m0) <= access('m2) and 'm0 <= global portable gc and gc <= 'm1
+    val r : 'a @ 'm0 -> <'a @ 'm2>{..'b} @ 'm1 with portable <= 'm0 and access('m0) <= access('m2) and 'm0 <= global portable gc and gc <= 'm1
     val s : int
     |}]
 ;;

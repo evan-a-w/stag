@@ -504,7 +504,8 @@ let closed = .~(.<1>.)
     ((members
       (((ident closed/7) (kind Value) (scheme int)
         (body
-         (Toplevel_splice (code (Quote (Lit (Int 1) : int) : <int>{}))
+         (Toplevel_splice
+          (code (Quote (Lit (Int 1) : int) : "<int @ const static>{}"))
           (expansion (Lit (Int 1) : int)) : int))))))
     ((closed/7 (int 0)) (f/6 ("int -> int" 0)) (m/5 (int 0)) (n/4 (int 0))
      (x/16 (int 0)))
@@ -725,7 +726,9 @@ let n_shadowed = let n = 1 in .~(.<n>.)
           (body (Lit (Int 1) : int))
           (in_
            (Toplevel_splice
-            (code (Quote (Var (Free n) : int) : "<int>{n : immut int}"))
+            (code
+             (Quote (Var (Free n) : int) :
+              "<int @ const static>{n : immut int @ const static}"))
             (expansion (Var (Bound (Local n/23)) : int)) : int))
           : int))))))
     ((c/20 ("<'a>{x?'b : immut int; ..'c} where ..'c <= {..'d}" 0))
@@ -779,13 +782,14 @@ let deep =
                 (in_
                  (App
                   (Var (Bound (Local k/16)) :
-                   "<<int>{}>{x : immut <int>{}} -> <<int>{}>{x : immut <int>{}}")
-                  (Quote (Var (Free x) : <int>{}) :
-                   "<<int>{}>{x : immut <int>{}}")
-                  : "<<int>{}>{x : immut <int>{}}"))
-                : "<<int>{}>{x : immut <int>{}}"))
-              (expansion (Var (Bound (Local x/14)) : <int>{})) : <int>{}))
-            : <int>{}))
+                   "<<int @ const static>{}>{x : immut <int @ const static>{}} -> <<int @ const static>{}>{x : immut <int @ const static>{}}")
+                  (Quote (Var (Free x) : "<int @ const static>{}") :
+                   "<<int @ const static>{}>{x : immut <int @ const static>{}}")
+                  : "<<int @ const static>{}>{x : immut <int @ const static>{}}"))
+                : "<<int @ const static>{}>{x : immut <int @ const static>{}}"))
+              (expansion (Var (Bound (Local x/14)) : "<int @ const static>{}")) :
+              "<int @ const static>{}"))
+            : "<int @ const static>{}"))
           (expansion (Lit (Int 1) : int)) : int))))))
     ((c/15 ("<'a>{n?'b : immut int; ..'c}" -2)) (deep/5 (int 0))
      (k/16 ("<'a>{n?'b : immut int; ..'c} -> <'a>{n?'b : immut int; ..'c}" -2))
@@ -818,14 +822,16 @@ let deep = .~(let x = .<1>. in .~(let n = 5 in .<n; x>.))
                 (in_
                  (Quote
                   (Seq (Var (Persistent (Local n/15)) : int)
-                   (Var (Free x) : <int>{}) : <int>{})
-                  : "<<int>{}>{x : immut <int>{}}"))
-                : "<<int>{}>{x : immut <int>{}}"))
+                   (Var (Free x) : "<int @ const static>{}") :
+                   "<int @ const static>{}")
+                  : "<<int @ const static>{}>{x : immut <int @ const static>{}}"))
+                : "<<int @ const static>{}>{x : immut <int @ const static>{}}"))
               (expansion
                (Seq (Var (Persistent (Local n/16)) : int)
-                (Var (Bound (Local x/14)) : <int>{}) : <int>{}))
-              : <int>{}))
-            : <int>{}))
+                (Var (Bound (Local x/14)) : "<int @ const static>{}") :
+                "<int @ const static>{}"))
+              : "<int @ const static>{}"))
+            : "<int @ const static>{}"))
           (expansion (Lit (Int 1) : int)) : int))))))
     |}]
 ;;

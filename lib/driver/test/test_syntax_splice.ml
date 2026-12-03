@@ -609,7 +609,7 @@ let main = match a with A -> print_endline (Core.Int.to_string h) | B -> ()
       module N : sig
         type u = A | B
       end
-      val q : ptr[<int>{}]
+      val q : ptr[<int @ const static>{}]
       val h : int
       val a : M.t
       val main : unit

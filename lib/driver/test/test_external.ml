@@ -362,9 +362,11 @@ let at_compile_time = .~(match labs 1 with 1 -> .<true>. | _ -> .<false>.)
          (App (Var (Bound (Toplevel labs/4)) : "int -> int") (Lit (Int 1) : int)
           : int))
         (cases
-         (((Lit (Int 1) : int) (Quote (Lit (Bool true) : bool) : <bool>{}))
-          ((Any : int) (Quote (Lit (Bool false) : bool) : <bool>{}))))
-        : <bool>{}))
+         (((Lit (Int 1) : int)
+           (Quote (Lit (Bool true) : bool) : "<bool @ const static>{}"))
+          ((Any : int)
+           (Quote (Lit (Bool false) : bool) : "<bool @ const static>{}"))))
+        : "<bool @ const static>{}"))
       (error
        ("The external labs can't be called at compile time: C calls at compile time are only allowed in libraries that allow them"
         @ t.stag:3:31-37)))

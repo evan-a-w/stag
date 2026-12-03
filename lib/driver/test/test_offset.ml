@@ -65,7 +65,7 @@ let quoted (o : offset[t, int]) = .< (fun (p : ptr[t]) -> p.*.@o) >.
     val global : offset[t, int] @ 'm0 -> offset[t, int] @ _ with local nonportable <= 'm0
     val read_only : offset[t, int] @ 'm0 -> (ptr[t] @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= writable and gc <= 'm1
     val int_read_only : int @ 'm0 -> (ptr[t] @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= writable and gc <= 'm1
-    val quoted : offset[t, int] @ _ -> <(ptr[t] @ _ -> int @ _) @ 'm1>{..'a} @ 'm0 with gc <= 'm1 and gc <= 'm0
+    val quoted : offset[t, int] @ _ -> <(ptr[t] @ _ -> int @ _) @ _>{..'a} @ 'm0 with gc <= 'm0
     |}]
 ;;
 

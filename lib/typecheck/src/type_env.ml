@@ -136,6 +136,35 @@ module Link_layout = struct
   ;;
 end
 
+module Link_no_cell = struct
+  type t =
+    { target : Type.ty
+    ; frontier : (Type.ty, Nothing.t) Type.Var.t list
+    ; generic : bool list
+    ; no_cell : bool
+    }
+
+  let set table (var : (Type.ty, Nothing.t) Type.Var.t) t =
+    let old = Hashtbl.find table var.id in
+    Mode.Private.Undo.change
+      ~undo:(fun () ->
+        match old with
+        | Some old -> Hashtbl.set table ~key:var.id ~data:old
+        | None -> Hashtbl.remove table var.id)
+      (fun () -> Hashtbl.set table ~key:var.id ~data:t)
+  ;;
+
+  let find table (var : (Type.ty, Nothing.t) Type.Var.t) ~target ~frontier =
+    match Hashtbl.find table var.id with
+    | Some t
+      when phys_equal t.target target
+           && List.equal phys_equal t.frontier frontier
+           && List.equal Bool.equal t.generic (Link_layout.generic frontier) ->
+      Some t.no_cell
+    | Some _ | None -> None
+  ;;
+end
+
 type t =
   { fresh : Fresh.t
   ; evaluate_splice :
@@ -164,6 +193,8 @@ type t =
   (** Set by [create]: what a layout is depends on the types declared. *)
   ; link_layouts : Link_layout.t Int.Table.t
   (** Of [Link]s of type variables, by id. *)
+  ; link_no_cell_strict : Link_no_cell.t Int.Table.t
+  ; link_no_cell_optimistic : Link_no_cell.t Int.Table.t
   ; mutable viewpoint : Module_scope.t option
   (** Where types are seen from, if not where they are resolved: a sealed
       module's abstract types are opaque outside it. *)
@@ -201,6 +232,8 @@ let create_tables
   ; references = Option.some_if record_references (Loc.Table.create ())
   ; layouts = Set_once.create ()
   ; link_layouts = Int.Table.create ()
+  ; link_no_cell_strict = Int.Table.create ()
+  ; link_no_cell_optimistic = Int.Table.create ()
   ; viewpoint = None
   ; viewed_kinds = String.Table.create ()
   ; import = (fun _ -> false)
@@ -2724,18 +2757,51 @@ let layout_of t ty : Var_layout.Layout_of.t =
 let reaches_no_cell' ~unbound_var t ty =
   (* A conjunction over what is reachable, keyed by what is known of the
      arguments: a state seen before adds nothing. *)
+  let cache =
+    if unbound_var then t.link_no_cell_optimistic else t.link_no_cell_strict
+  in
+  let can_cache =
+    Option.is_none t.viewpoint && Mode.Private.Undo.cacheable ()
+  in
   let seen = Hash_set.Poly.create () in
+  let uncacheable = ref false in
   let once key params f =
     let key = key, Map.to_alist params in
-    Hash_set.mem seen key
-    ||
-    (Hash_set.add seen key;
-     f ())
+    if Hash_set.mem seen key
+    then (
+      uncacheable := true;
+      true)
+    else (
+      Hash_set.add seen key;
+      f ())
   in
   let rec ty_ params (ty : Type.ty) =
     match ty with
-    | TVar { id; state = Link target; _ } ->
-      once (`Link id) params (fun () -> ty_ params target)
+    | TVar ({ id; state = Link target; _ } as var) ->
+      (match Type.frontier var with
+       | Some frontier when can_cache && Map.is_empty params ->
+         (match Link_no_cell.find cache var ~target ~frontier with
+          | Some no_cell -> no_cell
+          | None ->
+            let outer_uncacheable = !uncacheable in
+            uncacheable := false;
+            let no_cell =
+              once (`Link id) params (fun () -> ty_ params target)
+            in
+            let sub_uncacheable = !uncacheable in
+            uncacheable := sub_uncacheable || outer_uncacheable;
+            if not sub_uncacheable
+            then
+              Link_no_cell.set
+                cache
+                var
+                { target
+                ; frontier
+                ; generic = Link_layout.generic frontier
+                ; no_cell
+                };
+            no_cell)
+       | Some _ | None -> once (`Link id) params (fun () -> ty_ params target))
     | _ -> ty_canonical params (Type.canonical_ty ty)
   and ty_canonical params (ty : Type.ty) =
     match ty with
@@ -2774,7 +2840,9 @@ let reaches_no_cell' ~unbound_var t ty =
       match find t t.types name with
       | None -> None
       | Some { checked = Some checked; _ } -> Some checked
-      | Some { decl = { kind = Splice _; _ }; _ } -> None
+      | Some { decl = { kind = Splice _; _ }; _ } ->
+        uncacheable := true;
+        None
       | Some _ -> Result.ok (check t name)
     with
     | Some decl ->

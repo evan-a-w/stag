@@ -181,9 +181,9 @@ let keep : 'a @ 'm -> 'a @ global = fun x -> x
 |};
   [%expect
     {|
-    val keep : 'a @ _ -> 'a with 'a : pointer_free
+    val keep : 'a @ 'm0 -> 'a with 'a : pointer_free and 'm0 <= writable
     val local_int : int @ 'm0 -> int @ _ with local <= 'm0
-    let keep_copy : 'a @ _ -> 'a with 'a : pointer_free = keep
+    let keep_copy : 'a @ 'm0 -> 'a with 'a : pointer_free and 'm0 <= writable = keep
     This type has pointers, because its type turned out to be string, which has pointers (at t.stag:3:13-16), but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:2:11-56)
     val keep : 'a @ 'm0 -> 'a with 'm0 <= global gc writable
     |}]
@@ -296,7 +296,7 @@ let absent c = let r = loop () in let q = .<let y = "s" in .~(c : <int>{..'r})>.
     This is local, because it is annotated local (at t.stag:3:111-116), then l is used (at t.stag:3:135-136), then a field of the row turned out to be present, but must be at most global, because it is annotated global (at t.stag:3:93-99), then it is bound by an annotated let (at t.stag:3:93-99)
     This is local, because it is annotated local (at t.stag:4:146-151), then l is used (at t.stag:4:170-171), then it is bound by an annotated let (at t.stag:4:128-134), but must be at most global, because it is annotated global (at t.stag:4:128-134)
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
-    val pointer_free : <int>{y : immut int} @ _ -> int @ _
+    val pointer_free : <int>{y : immut int @ _} @ _ -> int @ _
     val absent : <int>{} @ _ -> int @ _
     |}]
 ;;

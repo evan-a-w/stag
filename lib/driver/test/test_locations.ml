@@ -382,8 +382,10 @@ let%expect_test "staging" =
     ((Splice_evaluation_failed
       (code
        (Match (scrutinee (Lit (Int 1) : int))
-        (cases (((Lit (Int 2) : int) (Quote (Lit (Int 1) : int) : <int>{})))) :
-        <int>{}))
+        (cases
+         (((Lit (Int 2) : int)
+           (Quote (Lit (Int 1) : int) : "<int @ const static>{}"))))
+        : "<int @ const static>{}"))
       (error ("Match failure: no case matches the value 1" @ t.stag:1:10-35)))
      @ t.stag:1:8-35)
     |}]
