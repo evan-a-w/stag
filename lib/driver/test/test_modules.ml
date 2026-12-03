@@ -888,6 +888,11 @@ end
 module type S = sig type t end
 module M : S with type t['a, 'a] = 'a = struct type t = int end
 |};
+  check
+    {|
+module type S = sig type t end
+module M : S with type t['a, 'a] = Nope.t['a] = struct type t = int end
+|};
   check {|
 module type S = sig type t['a, 'b, 'a] end
 |};
@@ -895,6 +900,7 @@ module type S = sig type t['a, 'b, 'a] end
     {|
     ((Duplicate_type_parameter (type_name M.t) (param a)) @ t.stag:2:26-28)
     ((Unbound_type t) @ t.stag:2:44-45)
+    ((Duplicate_type_parameter (type_name t) (param a)) @ t.stag:3:29-31)
     ((Duplicate_type_parameter (type_name t) (param a)) @ t.stag:3:29-31)
     ((Duplicate_type_parameter (type_name S.t) (param a)) @ t.stag:2:35-37)
     |}]

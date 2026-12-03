@@ -3779,16 +3779,61 @@ let ty_vars (ty : Type.ty) =
   Queue.to_list vars
 ;;
 
-(* Whether [tys], variables before unification, are still distinct variables. *)
-let still_general tys =
-  let ids =
-    List.map tys ~f:(fun ty ->
-      match Type.canonical_ty ty with
-      | TVar { state = Unbound _; id; _ } -> Some id
-      | _ -> None)
-  in
+(* Whether the ids, of what were distinct variables before unification, are all
+   still of distinct variables. *)
+let distinct_vars ids =
   List.for_all ids ~f:Option.is_some
   && not (List.contains_dup (List.filter_opt ids) ~compare:Type.Id.compare)
+;;
+
+let unbound_ty_id ty =
+  match Type.canonical_ty ty with
+  | TVar { state = Unbound _; id; _ } -> Some id
+  | _ -> None
+;;
+
+let unbound_row_id row =
+  match Type.canonical_row row with
+  | RVar { state = Unbound _; id; _ } -> Some id
+  | _ -> None
+;;
+
+let still_general tys = distinct_vars (List.map tys ~f:unbound_ty_id)
+
+(* Whether the type, row and presence variables of [ty], a signature's, are
+   still distinct variables: [ty] is taken now, the result asked after unifying. *)
+let vars_still_general (ty : Type.ty) =
+  let seen = Int.Hash_set.create () in
+  let ids = Queue.create () in
+  let add id f =
+    if not (Hash_set.mem seen id)
+    then (
+      Hash_set.add seen id;
+      Queue.enqueue ids f)
+  in
+  let (_ : (unit, Nothing.t) Result.t) =
+    Type.iter_ty
+      { ty =
+          (fun ~guarded:_ var ->
+            add var.id (fun () -> unbound_ty_id (TVar var));
+            Ok ())
+      ; row =
+          (fun ~guarded:_ var ->
+            add var.id (fun () -> unbound_row_id (RVar var));
+            Ok ())
+      ; presence =
+          (fun ~guarded:_ var ->
+            add var.id (fun () ->
+              match Type.canonical_presence (PVar var) with
+              | PVar { state = Unbound _; id; _ } -> Some id
+              | Absent | Present | PVar _ -> None);
+            Ok ())
+      ; mode = (fun _ -> Ok ())
+      }
+      ty
+  in
+  let ids = Queue.to_list ids in
+  fun () -> distinct_vars (List.map ids ~f:(fun id -> id ()))
 ;;
 
 (* A toplevel's least stage, and the least provenance and access of what its
@@ -3951,17 +3996,7 @@ let matches_type_decl
       let bounds =
         List.map modes ~f:(fun mode -> Mode.Var.lower mode, Mode.Var.upper mode)
       in
-      let rows_general () =
-        let ids =
-          List.map rows ~f:(fun row ->
-            match Type.canonical_row row with
-            | RVar { state = Unbound _; id; _ } -> Some id
-            | _ -> None)
-        in
-        List.for_all ids ~f:Option.is_some
-        && not
-             (List.contains_dup (List.filter_opt ids) ~compare:Type.Id.compare)
-      in
+      let rows_general () = distinct_vars (List.map rows ~f:unbound_row_id) in
       (* Unconstrained: their bounds kept, and none below another. *)
       let modes_general () =
         let ids = List.map modes ~f:Mode.Var.id in
@@ -4071,11 +4106,21 @@ let match_value
   in
   let suggestion =
     match toplevel.state with
-    | Done { entry = { mode; held; _ }; _ } ->
+    | Done { entry = { mode; held; scheme; _ }; _ } ->
       let stage, provenance, access = value_mode ~mode ~held in
       (* What reads a [let mut] as a [val] gets may change. *)
       let stage : Mode.Stage.t =
         if Option.is_some held && not sig_val.mut_ then Nonportable else stage
+      in
+      (* A pointer-free value crosses provenance and access. *)
+      let provenance, access =
+        match Type_env.layout_of program.type_env scheme with
+        | Pointer_free ->
+          ( (match stage with
+             | Const -> Mode.Provenance.Static
+             | Portable | Nonportable -> Gc)
+          , Mode.Access.Writable )
+        | Has_pointers | Depends _ -> provenance, access
       in
       (match Signature.value_modality ~stage ~provenance ~access with
        | "" -> " (the value's mode needs no modality)"
@@ -4168,10 +4213,7 @@ let match_value
             ~loc
             (Signature_value_returns_function { name; suggested; defined_at }))
      | true ->
-       let vars =
-         List.dedup_and_sort (ty_vars expected) ~compare:(fun a b ->
-           Type.Id.compare a.id b.id)
-       in
+       let vars_general = vars_still_general expected in
        (* The signature's modes are as general as written if unifying adds no
           constraint between them: their exact printing is unchanged. *)
        let expected_moded = with_modes expected in
@@ -4199,7 +4241,7 @@ let match_value
        in
        let types_general =
          Result.is_ok (sub_value t scope ~exact:sig_val.mut_ ~got ~expected)
-         && still_general (List.map vars ~f:(fun var -> Type.TVar var))
+         && vars_general ()
          && not (weak_left ())
        in
        if not

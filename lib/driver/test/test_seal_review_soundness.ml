@@ -465,7 +465,7 @@ end
 module F : sig val n : int @@ portable end = struct let mut n = 1 end
 |};
   [%expect
-    {| This is nonportable, because F.n is mutable (at t.stag:2:15-38), but must be at most portable, because the signature gives n mode portable (the value's mode needs `@@ static`) (at t.stag:2:30-38) |}];
+    {| This is nonportable, because F.n is mutable (at t.stag:2:15-38), but must be at most portable, because the signature gives n mode portable (the value's mode needs no modality) (at t.stag:2:30-38) |}];
   show
     {|
 module F : sig val n : int @@ const end = struct let n = Int.add 1 2 end
@@ -475,7 +475,7 @@ end
 |};
   [%expect
     {|
-    This is portable, because it applies a function (at t.stag:2:57-68), then F.n is used (at t.stag:2:15-35), but must be at most const, because the signature gives n mode const (the value's mode needs `@@ portable static`) (at t.stag:2:30-35)
+    This is portable, because it applies a function (at t.stag:2:57-68), then F.n is used (at t.stag:2:15-35), but must be at most const, because the signature gives n mode const (the value's mode needs `@@ portable`) (at t.stag:2:30-35)
     This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at t.stag:4:10-31), then G.s is used (at t.stag:3:15-41), but must be at most portable, because the signature gives s mode portable (the value's mode needs no modality) (at t.stag:3:33-41)
     |}]
 ;;
@@ -619,7 +619,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value f has type 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1), which is not as general as the type {..'a} -> {..'b} of the signature |}];
+    {| The value f has type 'a -> 'a, which is not as general as the type {..'a} -> {..'b} of the signature |}];
   show
     {|
 module M : sig

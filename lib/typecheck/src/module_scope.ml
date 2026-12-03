@@ -2735,48 +2735,47 @@ and constrain
     items
   | With_type ([], with_decl) ->
     let name = with_decl.name.txt in
-    (match
-       ( duplicate_type_param ~type_name:name with_decl
-       , map_decl_paths with_decl ~f:resolve )
-     with
-     | exception Unresolved_sig_path -> items
-     | Some duplicate, _ ->
+    (match duplicate_type_param ~type_name:name with_decl with
+     | Some duplicate ->
        report duplicate;
        items
-     | None, with_decl ->
-       let items =
-         replace_type name ~f:(fun (decl : Type_decl.t) ->
-           match decl.kind with
-           | Abstract
-             when List.length decl.params = List.length with_decl.params ->
-             { with_decl with name = decl.name }
-           | Abstract ->
-             report
-               (invalid_constraint
-                  ~loc
-                  (sprintf
-                     "The type %s has %d parameters in the signature, not %d"
-                     name
-                     (List.length decl.params)
-                     (List.length with_decl.params)));
-             decl
-           | _ ->
-             report
-               (invalid_constraint
-                  ~loc
-                  (sprintf
-                     "The type %s can't be constrained: the signature already \
-                      defines it"
-                     name));
-             decl)
-       in
-       if not !replaced
-       then
-         report
-           (invalid_constraint
-              ~loc
-              (sprintf "The signature has no type %s" name));
-       items)
+     | None ->
+       (match map_decl_paths with_decl ~f:resolve with
+        | exception Unresolved_sig_path -> items
+        | with_decl ->
+          let items =
+            replace_type name ~f:(fun (decl : Type_decl.t) ->
+              match decl.kind with
+              | Abstract
+                when List.length decl.params = List.length with_decl.params ->
+                { with_decl with name = decl.name }
+              | Abstract ->
+                report
+                  (invalid_constraint
+                     ~loc
+                     (sprintf
+                        "The type %s has %d parameters in the signature, not %d"
+                        name
+                        (List.length decl.params)
+                        (List.length with_decl.params)));
+                decl
+              | _ ->
+                report
+                  (invalid_constraint
+                     ~loc
+                     (sprintf
+                        "The type %s can't be constrained: the signature \
+                         already defines it"
+                        name));
+                decl)
+          in
+          if not !replaced
+          then
+            report
+              (invalid_constraint
+                 ~loc
+                 (sprintf "The signature has no type %s" name));
+          items))
   | With_module (name, target) ->
     (match sig_module items name.txt with
      | None ->
