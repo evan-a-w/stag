@@ -1798,7 +1798,16 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
   in
   let maker = maker ~within functor_.program in
   match find_made ~maker ~functor_ container name with
-  | Some instance -> instance
+  | Some instance ->
+    (* Made before, maybe where its argument was seen as matching a weaker
+       signature: the argument is checked from here too. *)
+    if Option.for_all within ~f:checks_application
+    then
+      Option.iter application ~f:(fun application ->
+        Queue.enqueue
+          (Option.value maker ~default:functor_.program).applications
+          (application instance));
+    instance
   | None ->
     let program = Option.value maker ~default:functor_.program in
     let depth = 1 + Option.value_map within ~default:0 ~f:instance_depth in
@@ -1892,8 +1901,27 @@ let view_instance ?within ?loc (view : module_) args ~application =
   in
   let maker = maker ~within view.program in
   let program = Option.value maker ~default:view.program in
+  let check module_ ~checks =
+    Option.iter application ~f:(fun application ->
+      Queue.enqueue
+        program.applications
+        { (application
+             module_
+             ~params:
+               (param_items
+                  mty
+                  ~functor_path:view.path
+                  ~arg_paths:(List.map args ~f:(fun arg -> arg.path))))
+          with
+          cut_only = not checks
+        })
+  in
   match find_made ~maker ~functor_:view container name with
-  | Some instance -> instance
+  | Some instance ->
+    (* As [instantiate]'s: checked from each application. *)
+    if Option.for_all within ~f:checks_application
+    then check instance ~checks:true;
+    instance
   | None ->
     let instance = instantiate ?within ?loc target args ~application:None in
     let path = container.path @ [ name ] in
@@ -1931,21 +1959,7 @@ let view_instance ?within ?loc (view : module_) args ~application =
     module_.sig_ <- Some (items, []);
     add_made ~maker container name module_;
     let checks = Option.for_all within ~f:checks_application in
-    if checks || List.exists args ~f:module_in_cut
-    then
-      Option.iter application ~f:(fun application ->
-        Queue.enqueue
-          program.applications
-          { (application
-               module_
-               ~params:
-                 (param_items
-                    mty
-                    ~functor_path:view.path
-                    ~arg_paths:(List.map args ~f:(fun arg -> arg.path))))
-            with
-            cut_only = not checks
-          });
+    if checks || List.exists args ~f:module_in_cut then check module_ ~checks;
     !populate module_;
     module_
 ;;
@@ -2969,8 +2983,7 @@ let rec through_strengthened t namespace name =
        let target = followed module_ in
        if phys_equal target module_
        then name
-       else
-         through_strengthened t namespace (join (target.path @ [ member ]))
+       else through_strengthened t namespace (join (target.path @ [ member ]))
      | Some _ | None -> name)
 ;;
 

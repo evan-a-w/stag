@@ -1026,3 +1026,313 @@ let main = M.r
       (String abstract) (String declared)))
     |}]
 ;;
+
+let%expect_test "a view as an argument: the parameter's types are the view's" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module Real = struct module Inner = struct type t = int let v = 1 let id (x : t) : t = x end end
+module type S = sig module Inner : sig type t val v : t val id : t -> t end end
+module V : S = Real
+|}
+    ~functor_:
+      {|
+module F (X : S) = struct
+  let x = X.Inner.v
+  let f (y : X.Inner.t) : X.Inner.t = X.Inner.id y
+end
+module I = F (V)
+|}
+    ~written_out:
+      {|
+module I = struct
+  module X = V
+  let x = X.Inner.v
+  let f (y : X.Inner.t) : X.Inner.t = X.Inner.id y
+end
+|}
+    [ {|
+let leak : int = I.x
+|}; {|
+let ok : V.Inner.t = I.f I.x
+|} ];
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This expression has type V.Inner.t but an expression was expected of type int"))
+     (written_out
+      ("This expression has type V.Inner.t but an expression was expected of type int")))
+    agree: accepted
+    (ok 1)
+    |}]
+;;
+
+let%expect_test "a seal over a parameter in the body or the result restricts it"
+  =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:{|
+module P_arg = struct let p = Ptr.make 10 end
+|}
+    ~functor_:
+      {|
+module F1 (X : sig val p : ptr[int] end) = struct
+  module VX : sig val p : ptr[int] @@ read_only end = X
+end
+module F2 (X : sig val p : ptr[int] end)
+  : sig module M : sig val p : ptr[int] @@ read_only end end = struct
+  module M = X
+end
+module I1 = F1 (P_arg)
+module I2 = F2 (P_arg)
+|}
+    ~written_out:
+      {|
+module I1 = struct
+  module X : sig val p : ptr[int] end = P_arg
+  module VX : sig val p : ptr[int] @@ read_only end = X
+end
+module I2 : sig module M : sig val p : ptr[int] @@ read_only end end = struct
+  module X : sig val p : ptr[int] end = P_arg
+  module M = X
+end
+|}
+    [ {|
+let main = I1.VX.p.* <- 77
+|}
+    ; {|
+let main = I2.M.p.* <- 88
+|}
+    ; {|
+let main = Int.add I1.VX.p.* I2.M.p.*
+|}
+    ];
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This is read_only, because the signature gives P_arg.p mode read_only (at t.stag:5:38-47), then P_arg.p is used (at t.stag:14:11-18), then it is read from a pointer's cell, which may hold it (at t.stag:14:11-20), then it is dereferenced (at t.stag:14:11-20), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:14:11-20)"))
+     (written_out
+      ("This is read_only, because the signature gives P_arg.p mode read_only (at t.stag:6:38-47), then P_arg.p is used (at t.stag:13:11-18), then it is read from a pointer's cell, which may hold it (at t.stag:13:11-20), then it is dereferenced (at t.stag:13:11-20), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:13:11-20)")))
+    agree: rejected
+    ((functor_
+      ("This is read_only, because the signature gives P_arg.p mode read_only (at t.stag:8:43-52), then P_arg.p is used (at t.stag:14:11-17), then it is read from a pointer's cell, which may hold it (at t.stag:14:11-19), then it is dereferenced (at t.stag:14:11-19), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:14:11-19)"))
+     (written_out
+      ("This is read_only, because the signature gives P_arg.p mode read_only (at t.stag:8:51-60), then P_arg.p is used (at t.stag:13:11-17), then it is read from a pointer's cell, which may hold it (at t.stag:13:11-19), then it is dereferenced (at t.stag:13:11-19), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:13:11-19)")))
+    agree: accepted
+    (main 20)
+    |}]
+;;
+
+let%expect_test "a functor's result signature keeps a parameter's types \
+                 abstract"
+  =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type S = sig type t val v : t end
+module A = struct type t = int let v = 1 end
+|}
+    ~functor_:
+      {|
+module F2 (X : S) : sig module M : S end = struct module M = X end
+module I2 = F2 (A)
+|}
+    ~written_out:
+      {|
+module I2 : sig module M : S end = struct
+  module X : S with type t = A.t = A
+  module M = X
+end
+|}
+    [ {|
+let leak : int = I2.M.v
+|}; {|
+let ok : I2.M.t = I2.M.v
+|} ];
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This expression has type F2(A).M.t but an expression was expected of type int"))
+     (written_out
+      ("This expression has type I2.M.t but an expression was expected of type int")))
+    agree: accepted
+    (ok 1)
+    |}]
+;;
+
+let%expect_test "a module alias in the parameter's signature is a view too" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type S = sig
+  module A : sig
+    val keep : string @ global -> string @ global
+    val f : int -> int
+  end
+  module B = A
+end
+module Real = struct
+  let keep (s : string @ local) : string @ global = "ok"
+  let f x = x
+end
+module Arg = struct module A = Real  module B = A end
+|}
+    ~functor_:
+      {|
+module F (X : S) = struct
+  let use_b s = X.B.keep s
+  let fb x = X.B.f x
+end
+module I = F (Arg)
+|}
+    ~written_out:
+      {|
+module I = struct
+  module X : S = Arg
+  let use_b s = X.B.keep s
+  let fb x = X.B.f x
+end
+|}
+    [ {|
+let test_b u = let s @ local = "hi" in let r @ global = I.use_b s in r
+|}
+    ; {|
+let poly_b = I.fb "str"
+|}
+    ; {|
+let main = I.fb 3
+|}
+    ];
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This is local, because it is annotated local (at t.stag:21:23-28), then s is used (at t.stag:21:64-65), then it is passed to a function (at t.stag:21:56-65), but must be at most global, because it is annotated global (at t.stag:4:24-30), then it is passed to a function (at t.stag:16:16-26), then its type turned out to be string, which has pointers, then s is used (at t.stag:16:25-26), then s is passed to the function (at t.stag:16:16-26)"))
+     (written_out
+      ("This is local, because it is annotated local (at t.stag:21:23-28), then s is used (at t.stag:21:64-65), then it is passed to a function (at t.stag:21:56-65), but must be at most global, because it is annotated global (at t.stag:4:24-30), then it is passed to a function (at t.stag:17:16-26), then its type turned out to be string, which has pointers, then s is used (at t.stag:17:25-26), then s is passed to the function (at t.stag:17:16-26)")))
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    agree: accepted
+    (main 3)
+    |}]
+;;
+
+let%expect_test "a functor in the parameter's signature is a view too" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type T = sig type t end
+module type S = sig
+  module G (Y : T) : sig val id : Y.t -> Y.t  val get : unit -> int end
+end
+module Arg = struct module G (Y : T) = struct let id x = x  let get x = 1 end end
+|}
+    ~functor_:
+      {|
+module F (X : S) = struct
+  module B = struct type t = int end
+  module R = X.G (B)
+  let use_id x = R.id x
+  let use_get x = R.get x
+end
+module I = F (Arg)
+|}
+    ~written_out:
+      {|
+module I = struct
+  module X : S = Arg
+  module B = struct type t = int end
+  module R = X.G (B)
+  let use_id x = R.id x
+  let use_get x = R.get x
+end
+|}
+    [ {|
+let bad_id = I.use_id "not_an_int"
+|}
+    ; {|
+let bad_get = I.use_get "not_unit"
+|}
+    ; {|
+let main = (I.use_id 2, I.use_get ())
+|}
+    ];
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type unit"))
+     (written_out
+      ("This expression has type string but an expression was expected of type unit")))
+    agree: accepted
+    (main (Tuple 2 1))
+    |}]
+;;
+
+let%expect_test "a parameter's modalities, in submodules and of [val mut]" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type S = sig
+  module A : sig val p : ptr[int] @@ read_only end
+  val mut q : ptr[int] @@ read_only
+end
+module Arg = struct
+  module A = struct let p = Ptr.make 1 end
+  let mut q = Ptr.make 2
+end
+|}
+    ~functor_:
+      {|
+module F (X : S) = struct
+  let read u = Int.add X.A.p.* X.q.*
+|}
+    ~written_out:
+      {|
+module I = struct
+  module X : S = Arg
+  let read u = Int.add X.A.p.* X.q.*
+|}
+    [ {|
+  let write u = X.A.p.* <- 99
+end
+|}
+    ; {|
+  let write u = X.q.* <- 99
+end
+|}
+    ; {|
+end
+|}
+    ];
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This is read_only, because the signature gives F.X.A.p mode read_only (at t.stag:3:37-46), then F.X.A.p is used (at t.stag:14:16-21), then it is read from a pointer's cell, which may hold it (at t.stag:14:16-23), then it is dereferenced (at t.stag:14:16-23), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:14:16-23)"))
+     (written_out
+      ("This is read_only, because the signature gives Arg.A.p mode read_only (at t.stag:3:37-46), then Arg.A.p is used (at t.stag:15:16-21), then it is read from a pointer's cell, which may hold it (at t.stag:15:16-23), then it is dereferenced (at t.stag:15:16-23), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:15:16-23)")))
+    agree: rejected
+    ((functor_
+      ("This is read_only, because the signature gives F.X.q mode read_only (at t.stag:4:26-35), then F.X.q is used (at t.stag:14:16-19), then it is read from a pointer's cell, which may hold it (at t.stag:14:16-21), then it is dereferenced (at t.stag:14:16-21), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:14:16-21)"))
+     (written_out
+      ("This is read_only, because the signature gives Arg.q mode read_only (at t.stag:4:26-35), then Arg.q is used (at t.stag:15:16-19), then it is read from a pointer's cell, which may hold it (at t.stag:15:16-21), then it is dereferenced (at t.stag:15:16-21), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:15:16-21)")))
+    agree: accepted
+    |}]
+;;

@@ -254,3 +254,29 @@ let z : N3.J.t = N3.J.x
     (z 5)
     |}]
 ;;
+
+let%expect_test "each application checks its argument, though the instance was \
+                 made where a weaker signature was seen"
+  =
+  run
+    {|
+module type S_small = sig type t end
+module type S_big = sig type t val compare : t -> t -> int end
+module A = struct type t = int end
+module M : sig module F (X : S_big) : sig type u end end = struct
+  module F (X : S_small) = struct type u = X.t end
+  module Internal = F (A)
+end
+module Bad = M.F (A)
+let f (x : M.F(A).u) = x
+|};
+  [%expect
+    {|
+    ((Functor_argument_mismatch (functor_ M.F) (param X)
+      (error (Signature_missing (kind value) (name compare))))
+     @ t.stag:9:13-16)
+    ((Functor_argument_mismatch (functor_ M.F) (param X)
+      (error (Signature_missing (kind value) (name compare))))
+     @ t.stag:10:11-19)
+    |}]
+;;
