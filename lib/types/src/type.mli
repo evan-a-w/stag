@@ -332,6 +332,7 @@ val same_presence : presence -> presence -> bool
     [same_entry_ty presence ty1 ty2] says those of [presence] of types [ty1] and
     [ty2] are interchangeable in a bound. *)
 val same_row_lock : row_lock -> row_lock -> bool
+
 val same_bound
   :  ?same_entry_ty:(presence -> ty -> ty -> bool)
   -> bound

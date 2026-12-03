@@ -145,3 +145,19 @@ end
     The value check has type ptr[r @@ _] @ _ -> string @ 'm0 with nonportable gc <= 'm0, which is not as general as the type ptr[r @@ 'm0] -> string of the signature
     |}]
 ;;
+
+let%expect_test "S2: type declaration mode parameter constraints added by impl \
+                 are rejected"
+  =
+  show
+    {|
+type res['p : mode] = unit -> string @ 'p
+type ignore_res['a] = int
+module M : sig
+  type f['p : mode] = int
+end = struct
+  type f['p : mode] = ignore_res[res['p]]
+end
+|};
+  [%expect {| The type f does not match its declaration in the signature |}]
+;;

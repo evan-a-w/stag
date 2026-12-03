@@ -257,3 +257,8 @@ module Generality : sig
 
   val check : t -> (unit, Lost.t) Result.t
 end
+
+(** Whether every constraint of each generic variable in [pairs] (bounds and
+    edges, with no guarded constraints or meets) already holds when each is
+    replaced by its witness. *)
+val witnessed : (t * [ `Var of t | `Const of Const.t ]) list -> bool

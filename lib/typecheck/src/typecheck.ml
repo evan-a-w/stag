@@ -1843,10 +1843,9 @@ and address_type t (scope : Scope.t) ~at ~loc place =
             a zeroed pointer"
        in
        List.iter layouts ~f:(fun layout ->
-         match Mode.Layout.bound_by layout reason with
-         | Ok () -> ()
-         | Error error ->
-           Scope.report scope (Typecheck_error.create ~loc (Mode_error error))));
+         ignore
+           (Scope.mode_holds scope ~loc (Mode.Layout.bound_by layout reason)
+            : bool)));
     address
       (expr_node ~loc:(Source.Expr.loc root) (Index (arr, idx)) elem_ty)
       ~held:(Some Mode_arg.gc)
@@ -2921,7 +2920,8 @@ and substitute_entry
     (* Whether the code uses it may not be known yet: assume it does. *)
     let entry_mode =
       match mode with
-      | Some side -> Arrow_modes.Side.to_var (Fresh.modes t) ~rank:scope.rank side
+      | Some side ->
+        Arrow_modes.Side.to_var (Fresh.modes t) ~rank:scope.rank side
       | None -> Mode_rules.arrow_mode (Scope.modes scope)
     in
     Uses.use_entry

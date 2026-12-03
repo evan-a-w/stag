@@ -166,10 +166,7 @@ let rec add_instance_bounds fresh (mapper : Type.Mapper.t) pending =
         ~bound:(map_bound mapper bound));
     add_instance_bounds fresh mapper pending
   | Some (Kept (Row_bound { lower; bound; _ })) ->
-    constrain_row_exn
-      fresh
-      ~row:(RVar lower)
-      ~bound:(map_bound mapper bound);
+    constrain_row_exn fresh ~row:(RVar lower) ~bound:(map_bound mapper bound);
     add_instance_bounds fresh mapper pending
   | Some (Kept (If_present_kept { presence; ty1; ty2; _ })) ->
     unify_if_present_exn
@@ -413,10 +410,7 @@ let keep_with_generalized fresh ~rank ~args ~kept bounds =
            { ty = lowerer
            ; row = lowerer
            ; presence = lowerer
-           ; mode =
-               (fun var ->
-                 Mode.Var.lower_rank var ~rank;
-                 Ok ())
+           ; mode = (fun _ -> Ok ())
            }
        with
        | Ok () -> ()
@@ -601,15 +595,38 @@ let trivial_witnesses ~kept ~(with_equalities : Presence_var.t list) =
    and the bounds of the variables assigned hold, so the variables of the
    instance, used nowhere else, can be chosen as such. Only bounds that are the
    same once assigned are recognized. *)
+let side_witness
+  : Arrow_modes.Side.t -> [ `Var of Mode.Var.t | `Const of Mode.Const.t ] option
+  = function
+  | Var var -> Some (`Var var)
+  | Fixed const -> Some (`Const const)
+  | Var_at _ -> None
+;;
+
+let same_mode_witness a b =
+  match a, b with
+  | `Var a, `Var b -> Mode.Var.id a = Mode.Var.id b
+  | `Const a, `Const b -> Mode.Const.equal a b
+  | (`Var _ | `Const _), _ -> false
+;;
+
 let outside_witnessed ~kept =
   let tys = Int.Table.create () in
   let rows = Int.Table.create () in
   let presences = Int.Table.create () in
+  let modes = Int.Table.create () in
   let assign table (var : _ Type.Var.t) witness ~same =
     match Hashtbl.find table var.id with
     | Some (_, assigned) -> same assigned witness
     | None ->
       Hashtbl.set table ~key:var.id ~data:(var, witness);
+      true
+  in
+  let assign_mode var witness =
+    match Hashtbl.find modes (Mode.Var.id var) with
+    | Some (_, assigned) -> same_mode_witness assigned witness
+    | None ->
+      Hashtbl.set modes ~key:(Mode.Var.id var) ~data:(var, witness);
       true
   in
   let generic_free ty =
@@ -638,6 +655,15 @@ let outside_witnessed ~kept =
       assign presences var presence' ~same:Type.same_presence
     | presence -> Type.same_presence presence presence'
   in
+  let match_mode mode mode' =
+    match mode, mode' with
+    | Some (Arrow_modes.Side.Var var), Some side' when Mode.Var.is_generic var
+      ->
+      (match side_witness side' with
+       | Some witness -> assign_mode var witness
+       | None -> Option.equal Arrow_modes.same_side mode mode')
+    | _ -> Option.equal Arrow_modes.same_side mode mode'
+  in
   let rec match_row row row' =
     match Type.canonical_row row, Type.canonical_row row' with
     | ( RExtend (label, presence, assigned, mode, ty, rest)
@@ -645,7 +671,7 @@ let outside_witnessed ~kept =
       String.equal label label'
       && match_presence presence presence'
       && match_presence assigned assigned'
-      && Option.equal Arrow_modes.same_side mode mode'
+      && match_mode mode mode'
       && match_ty ty ty'
       && match_row rest rest'
     | RVar ({ state = Generic; bounds = []; _ } as var), row' ->
@@ -700,7 +726,8 @@ let outside_witnessed ~kept =
           let snapshot table = Hashtbl.copy table in
           let tys' = snapshot tys
           and rows' = snapshot rows
-          and presences' = snapshot presences in
+          and presences' = snapshot presences
+          and modes' = snapshot modes in
           match_row bound.row bound'.row
           ||
           let restore table saved =
@@ -711,10 +738,12 @@ let outside_witnessed ~kept =
           restore tys tys';
           restore rows rows';
           restore presences presences';
+          restore modes modes';
           false)
       | If_present_kept _ -> true)
   in
   row_bounds_match
+  && Mode.Var.witnessed (Hashtbl.data modes)
   && List.for_all kept ~f:(function
     | Type.Row_bound _ -> true
     | If_present_kept { presence; ty1; ty2; _ } ->
@@ -767,6 +796,7 @@ let drop_subsumed_row_bounds (var : Row_var.t) =
    [link] on each occurrence of a [Link]. *)
 let iter_used_vars
   ?(link = fun (_ : Type.Id.t) -> ())
+  ?(mode = fun (_ : Mode.Var.t) -> ())
   ?(except_row = fun (_ : Type.bound) -> false)
   ?(except_presence = fun (_ : Type.presence_bound) -> false)
   ~tys
@@ -778,6 +808,14 @@ let iter_used_vars
   =
   let nodes = Int.Hash_set.create () in
   let links = Int.Hash_set.create () in
+  let iter_side (side : Arrow_modes.Side.t) =
+    Option.iter (Arrow_modes.Side.var side) ~f:mode
+  in
+  let iter_locks locks =
+    List.iter locks ~f:(function
+      | Type.Row_closure var -> mode var
+      | Row_region | Row_exclave -> ())
+  in
   let rec iter_ty (ty : Type.ty) =
     match ty with
     | TVar { state = Link target; id; _ } ->
@@ -789,14 +827,29 @@ let iter_used_vars
       List.iter args ~f:(function
         | ATy ty -> iter_ty ty
         | ARow row -> iter_row row
-        | AMode _ -> ())
-    | TArrow (ty1, ty2, _) ->
+        | AMode m ->
+          (match
+             Mode_arg.iter_result m ~f:(fun v ->
+               mode v;
+               Ok ())
+           with
+           | Ok () -> ()
+           | Error (_ : Nothing.t) -> .))
+    | TArrow (ty1, ty2, modes) ->
       iter_ty ty1;
-      iter_ty ty2
+      iter_ty ty2;
+      (match
+         Arrow_modes.iter_result modes ~f:(fun v ->
+           mode v;
+           Ok ())
+       with
+       | Ok () -> ()
+       | Error (_ : Nothing.t) -> .)
     | TTuple tys -> List.iter tys ~f:iter_ty
-    | TCode { inner; context } ->
+    | TCode { inner; context; mode = m } ->
       iter_ty inner;
-      iter_row context
+      iter_row context;
+      iter_side m
     | TRecord { id; row } | TVariant { id; row } ->
       if Hash_set.strict_add nodes id |> Hash_set.Ok_or_duplicate.is_ok
       then iter_row row
@@ -808,12 +861,15 @@ let iter_used_vars
       then iter_row target
     | RVar var -> f var.id
     | REmpty -> ()
-    | RExtend (_, presence, assigned, _, ty, rest) ->
+    | RExtend (_, presence, assigned, entry_mode, ty, rest) ->
       (match Type.canonical_presence presence with
        | Absent -> ()
-       | Present -> iter_ty ty
+       | Present ->
+         Option.iter entry_mode ~f:iter_side;
+         iter_ty ty
        | PVar var ->
          f var.id;
+         Option.iter entry_mode ~f:iter_side;
          iter_ty ty);
       (match Type.canonical_presence assigned with
        | Absent | Present -> ()
@@ -823,7 +879,10 @@ let iter_used_vars
   List.iter tys ~f:iter_ty;
   List.iter rows ~f:(fun var ->
     List.iter var.bounds ~f:(fun (bound : Type.bound) ->
-      if not (except_row bound) then iter_row bound.row));
+      if not (except_row bound)
+      then (
+        iter_locks bound.locks;
+        iter_row bound.row)));
   List.iter presences ~f:(fun var ->
     List.iter var.bounds ~f:(fun bound ->
       match bound with
@@ -832,7 +891,9 @@ let iter_used_vars
         iter_ty ty2
       | If_present _ | At_most _ | At_least _ -> ()));
   List.iter kept ~f:(function
-    | Type.Row_bound { bound; _ } -> iter_row bound.row
+    | Type.Row_bound { bound; _ } ->
+      iter_locks bound.locks;
+      iter_row bound.row
     | If_present_kept { presence; ty1; ty2; _ } ->
       f presence.id;
       iter_ty ty1;
@@ -984,6 +1045,7 @@ let drop_trivial_equalities
 let drop_witnessed_row_bounds
   ~tys
   ~is_generalized
+  ~is_generalized_mode
   ~may_be_used
   ~(presences : Presence_var.t list)
   ~(rows : Row_var.t list)
@@ -991,9 +1053,11 @@ let drop_witnessed_row_bounds
   ~(with_equalities : Presence_var.t list)
   =
   let counts = Int.Table.create () in
+  let mode_counts = Int.Table.create () in
   let links = Int.Table.create () in
   iter_used_vars
     ~link:(Hashtbl.incr links)
+    ~mode:(fun var -> Hashtbl.incr mode_counts (Mode.Var.id var))
     ~tys
     ~presences
     ~rows
@@ -1001,6 +1065,7 @@ let drop_witnessed_row_bounds
     ~f:(Hashtbl.incr counts)
     ();
   let count id = Hashtbl.find counts id |> Option.value ~default:0 in
+  let mode_count id = Hashtbl.find mode_counts id |> Option.value ~default:0 in
   let rec unshared_ty (ty : Type.ty) =
     match ty with
     | TVar { state = Link target; id; _ } ->
@@ -1074,15 +1139,34 @@ let drop_witnessed_row_bounds
       when count var.id = 1 && usable var -> true
     | RVar _ | REmpty | RExtend _ -> false
   in
+  let local_mode mode =
+    match mode with
+    | Some (Arrow_modes.Side.Var var)
+      when Mode.Var.is_generic var
+           && is_generalized_mode (Mode.Var.id var)
+           && mode_count (Mode.Var.id var) = 1 -> Some var
+    | Some (Var _ | Fixed _ | Var_at _) | None -> None
+  in
   (* The variables of [L] with what they are in [row'], if [row] is [row'] but
      for them. The positions of [L] are reached through [Link]s used nowhere
      else, as [iter_used_vars] counts what they reach once. *)
-  let rec witness row (row' : Type.row) ~presences ~tys =
+  let rec witness row (row' : Type.row) ~presences ~tys ~modes =
     match unshared_row row, Type.canonical_row row' with
     | ( RExtend (label, presence, assigned, mode, ty, rest)
       , RExtend (label', presence', assigned', mode', ty', rest') )
-      when String.equal label label'
-           && Option.equal Arrow_modes.same_side mode mode' ->
+      when String.equal label label' ->
+      let%bind.Option modes =
+        match local_mode mode, mode' with
+        | Some var, Some side' ->
+          (match side_witness side' with
+           | Some target -> Some ((var, target) :: modes)
+           | None ->
+             Option.some_if
+               (Option.equal Arrow_modes.same_side mode mode')
+               modes)
+        | _ ->
+          Option.some_if (Option.equal Arrow_modes.same_side mode mode') modes
+      in
       let witness_presence presence presence' presences =
         match local_presence presence with
         | Some var -> Some ((var, presence') :: presences)
@@ -1100,10 +1184,12 @@ let drop_witnessed_row_bounds
         | Some var -> Some ((var, ty') :: tys)
         | None -> Option.some_if (Type.same_ty ty ty') tys
       in
-      witness rest rest' ~presences ~tys
+      witness rest rest' ~presences ~tys ~modes
     | RExtend _, _ | RVar { state = Link _; _ }, _ -> None
     | (RVar _ | REmpty), row' ->
-      Option.some_if (local_row row || Type.same_row row row') (presences, tys)
+      Option.some_if
+        (local_row row || Type.same_row row row')
+        (presences, tys, modes)
   in
   let holds (lower : Type.presence) (upper : Type.presence) =
     match Type.canonical_presence lower, Type.canonical_presence upper with
@@ -1195,12 +1281,15 @@ let drop_witnessed_row_bounds
       let witness =
         List.find_map row.bounds ~f:(fun (other : Type.bound) ->
           if phys_equal other bound
-             || not (Set.equal other.shadowed bound.shadowed)
+             || (not (Set.equal other.shadowed bound.shadowed))
              || not (List.equal Type.same_row_lock other.locks bound.locks)
           then None
           else (
-            match witness bound.row other.row ~presences:[] ~tys:[] with
-            | Some (presences, tys) when witnessed ~presences ~tys ->
+            match
+              witness bound.row other.row ~presences:[] ~tys:[] ~modes:[]
+            with
+            | Some (presences, tys, modes)
+              when Mode.Var.witnessed modes && witnessed ~presences ~tys ->
               Some (presences, tys)
             | Some _ | None -> None))
       in
@@ -1208,7 +1297,35 @@ let drop_witnessed_row_bounds
         drop ~presences ~tys;
         Type.Var.set_bounds
           row
-          (List.filter row.bounds ~f:(fun other -> not (phys_equal other bound))))))
+          (List.filter row.bounds ~f:(fun other -> not (phys_equal other bound))))));
+  let dropped = Int.Hash_set.create () in
+  List.iter kept ~f:(function
+    | Type.Row_bound { id; lower; bound } ->
+      let witness =
+        List.find_map kept ~f:(function
+          | Type.Row_bound other
+            when other.id <> id
+                 && (not (Hash_set.mem dropped other.id))
+                 && phys_equal other.lower lower
+                 && Set.equal other.bound.shadowed bound.shadowed
+                 && List.equal Type.same_row_lock other.bound.locks bound.locks
+            ->
+            (match
+               witness bound.row other.bound.row ~presences:[] ~tys:[] ~modes:[]
+             with
+             | Some (presences, tys, modes)
+               when Mode.Var.witnessed modes && witnessed ~presences ~tys ->
+               Some (presences, tys)
+             | Some _ | None -> None)
+          | Row_bound _ | If_present_kept _ -> None)
+      in
+      Option.iter witness ~f:(fun (presences, tys) ->
+        drop ~presences ~tys;
+        Hash_set.add dropped id)
+    | If_present_kept _ -> ());
+  List.filter kept ~f:(function
+    | Type.Row_bound { id; _ } -> not (Hash_set.mem dropped id)
+    | If_present_kept _ -> true)
 ;;
 
 (* A generalized presence that nothing uses, which is not the upper bound of
@@ -1414,10 +1531,6 @@ let generalize fresh ~rank tys =
     ; mode = (fun var -> Hashtbl.set modes ~key:(Mode.Var.id var) ~data:var)
     };
   let is_generalized = Hash_set.mem generalized in
-  Mode.Var.generalize
-    (Hashtbl.data modes
-     |> List.sort ~compare:(Comparable.lift Int.compare ~f:Mode.Var.id))
-    ~rank;
   let may_be_used = may_be_used ~rank in
   let bounded = Int.Hash_set.create () in
   let kept =
@@ -1437,6 +1550,29 @@ let generalize fresh ~rank tys =
         -> keep_equalities fresh presence_var ~rank
       | Row_var _ | Presence_var _ -> [])
   in
+  let collect_kept_mode var =
+    (match Mode.Var.rank var with
+     | Some rank' when rank' > rank ->
+       Hashtbl.set modes ~key:(Mode.Var.id var) ~data:var
+     | Some _ | None -> ());
+    Ok ()
+  in
+  List.iter kept ~f:(fun kept ->
+    match
+      iter_kept
+        kept
+        { ty = (fun ~guarded:_ _ -> Ok ())
+        ; row = (fun ~guarded:_ _ -> Ok ())
+        ; presence = (fun ~guarded:_ _ -> Ok ())
+        ; mode = collect_kept_mode
+        }
+    with
+    | Ok () -> ()
+    | Error (_ : Nothing.t) -> .);
+  Mode.Var.generalize
+    (Hashtbl.data modes
+     |> List.sort ~compare:(Comparable.lift Int.compare ~f:Mode.Var.id))
+    ~rank;
   decide_clashing_presences (Queue.to_list presences);
   Entry_types.simplify
     ~is_generalized
@@ -1464,14 +1600,17 @@ let generalize fresh ~rank tys =
     ~presences:(Queue.to_list presences)
     ~rows:(Queue.to_list rows)
     ~kept;
-  drop_witnessed_row_bounds
-    ~tys
-    ~is_generalized
-    ~may_be_used
-    ~presences:(Queue.to_list presences)
-    ~rows:(Queue.to_list rows)
-    ~kept
-    ~with_equalities;
+  let kept =
+    drop_witnessed_row_bounds
+      ~tys
+      ~is_generalized
+      ~is_generalized_mode:(Hashtbl.mem modes)
+      ~may_be_used
+      ~presences:(Queue.to_list presences)
+      ~rows:(Queue.to_list rows)
+      ~kept
+      ~with_equalities
+  in
   drop_unused_presences
     ~tys
     ~is_generalized

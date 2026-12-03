@@ -206,7 +206,10 @@ let fits_presence presence ~(var : (Type.row, Type.bound) Type.Var.t) =
      | Generic | Link _ -> false)
 ;;
 
-let fits_mode (mode : Arrow_modes.Side.t) ~(var : (Type.row, Type.bound) Type.Var.t) =
+let fits_mode
+  (mode : Arrow_modes.Side.t)
+  ~(var : (Type.row, Type.bound) Type.Var.t)
+  =
   match Arrow_modes.Side.var mode with
   | None -> true
   | Some var' ->
@@ -242,7 +245,9 @@ let constrain_context_mode
   match locks with
   | [] ->
     let%bind.Result () = Arrow_modes.sub_side ~crossing outer inner in
-    if assigned_absent then Ok () else Arrow_modes.sub_side ~crossing inner outer
+    if assigned_absent
+    then Ok ()
+    else Arrow_modes.sub_side ~crossing inner outer
   | _ ->
     let ids = Fresh.modes state.State.fresh in
     let rank_of side =
@@ -270,7 +275,8 @@ let constrain_context_mode
           let%bind.Result () =
             Mode.Var.submode
               ~crossing
-              ~locality:(row_locality_map ~assign:false (List.drop locks (index + 1)))
+              ~locality:
+                (row_locality_map ~assign:false (List.drop locks (index + 1)))
               outer_var
               ended
               reason
@@ -308,7 +314,8 @@ let constrain_context_mode
             let%bind.Result () =
               Mode.Var.submode
                 ~crossing
-                ~locality:(row_locality_map ~assign:true (List.take locks index))
+                ~locality:
+                  (row_locality_map ~assign:true (List.take locks index))
                 inner_var
                 ended
                 assign_reason
@@ -839,7 +846,14 @@ and unify_row_structure state ~row1 ~row2 =
    can be bound there as is: the entry has that type if present, so this is as
    general as a fresh type equal to it if present. Its [assigned] is the one
    given if so (the entry is to be unified with one that has it), else fresh. *)
-and rewrite ?(with_mode = false) ?mode ?entry ?assigned state name (row : Type.row)
+and rewrite
+  ?(with_mode = false)
+  ?mode
+  ?entry
+  ?assigned
+  state
+  name
+  (row : Type.row)
   : ( Type.presence
       * Type.presence
       * Arrow_modes.Side.t option

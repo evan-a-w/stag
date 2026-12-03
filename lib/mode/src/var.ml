@@ -387,3 +387,23 @@ module Generality = struct
 
   let check = Generality.check
 end
+
+let witnessed pairs =
+  let node_pairs =
+    List.concat_map pairs ~f:(fun (var, target) ->
+      match target with
+      | `Var w ->
+        [ var.stage, `Node w.stage
+        ; var.provenance, `Node w.provenance
+        ; var.locality, `Node w.locality
+        ; var.access, `Node w.access
+        ]
+      | `Const (c : Const.t) ->
+        [ var.stage, `Point (index Stage c.stage)
+        ; var.provenance, `Point (index Provenance c.provenance)
+        ; var.locality, `Point (index Locality c.locality)
+        ; var.access, `Point (index Access c.access)
+        ])
+  in
+  Graph.witnessed node_pairs
+;;

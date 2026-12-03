@@ -289,8 +289,8 @@ let%expect_test "lifted raw_ptr keeps read_only access" =
       , "let f (p : Unsafe.Raw_ptr.t @ read_only) : <Unsafe.Raw_ptr.t @ \
          writable>{} = .< p >." )
     ; ( "lifted raw_ptr in closure"
-      , "let f (p : Unsafe.Raw_ptr.t @ read_only) : <(unit -> \
-         Unsafe.Raw_ptr.t @ writable)>{} = .< fun _ -> p >." )
+      , "let f (p : Unsafe.Raw_ptr.t @ read_only) : <(unit -> Unsafe.Raw_ptr.t \
+         @ writable)>{} = .< fun _ -> p >." )
     ; ( "lifted raw_ptr kept read_only"
       , "let f (p : Unsafe.Raw_ptr.t @ read_only) : <Unsafe.Raw_ptr.t @ \
          read_only>{} = .< p >." )

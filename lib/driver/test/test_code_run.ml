@@ -485,7 +485,9 @@ let main = print_int (run_local_int .< 42 >.)
     |}]
 ;;
 
-let%expect_test "C3: quote context entries carry modes and reject mode violations statically" =
+let%expect_test "C3: quote context entries carry modes and reject mode \
+                 violations statically"
+  =
   (* Repro 1: write_x spliced with read_only via toplevel splice *)
   check
     {|
@@ -553,7 +555,8 @@ let escape _ =
   let x = stack_ (Ptr.make 42) in
   .~(f .< forget x in x.* >.)
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 6, characters 17-23:
     6 | let main = .~(mk get_ro); print_endline (Int.to_string p_ro.*)
                          ^^^^^^
@@ -588,7 +591,9 @@ let escape _ =
     |}]
 ;;
 
-let%expect_test "C6: run-time code elaboration does not re-check modes against erased snapshots" =
+let%expect_test "C6: run-time code elaboration does not re-check modes against \
+                 erased snapshots"
+  =
   both
     {|
 let wrap (x : 'a @ portable) = .< x >.

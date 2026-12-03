@@ -16,9 +16,7 @@ module Lost = struct
 
   let sexp_of_binding (node, point) =
     Sexp.List
-      [ Atom (Graph.name node)
-      ; Axis.Any.sexp_of_point (Graph.axis node) point
-      ]
+      [ Atom (Graph.name node); Axis.Any.sexp_of_point (Graph.axis node) point ]
   ;;
 
   let sexp_of_t = function
@@ -47,7 +45,8 @@ module Lost = struct
       in
       List (Atom "Counterexample" :: fields)
     | Budget_exceeded { steps } ->
-      List [ Atom "Budget_exceeded"; List [ Atom "steps"; Int.sexp_of_t steps ] ]
+      List
+        [ Atom "Budget_exceeded"; List [ Atom "steps"; Int.sexp_of_t steps ] ]
   ;;
 end
 
@@ -311,12 +310,12 @@ module Base_system = struct
         then (
           let p = Morphism.left m val_u in
           if p > lo.(v)
-          then (
+          then
             if p > hi.(v)
             then ok := false
             else (
               lo.(v) <- p;
-              enqueue v))));
+              enqueue v)));
       if !ok
       then
         List.iter t.meets_by_arg.(u) ~f:(fun (a, b, c) ->
@@ -324,12 +323,12 @@ module Base_system = struct
           then (
             let p = Int.min lo.(a) lo.(b) in
             if p > lo.(c)
-            then (
+            then
               if p > hi.(c)
               then ok := false
               else (
                 lo.(c) <- p;
-                enqueue c))))
+                enqueue c)))
     done;
     !ok
   ;;
@@ -355,20 +354,17 @@ module Base_system = struct
         then (
           let p = Morphism.right m val_v in
           if p < hi.(u)
-          then (
+          then
             if lo.(u) > p
             then ok := false
             else (
               hi.(u) <- p;
-              enqueue u))))
+              enqueue u)))
     done;
     !ok
   ;;
 
-  let create
-    ~(sig_snapshot : Snapshot.t)
-    ~(outer_snapshot : Snapshot.t)
-    ~assign
+  let create ~(sig_snapshot : Snapshot.t) ~(outer_snapshot : Snapshot.t) ~assign
     =
     let node_table = Int.Table.create () in
     List.iter sig_snapshot.nodes ~f:(fun node ->
@@ -665,9 +661,7 @@ let check_for_assignment
     then Some lo0
     else expand ~ancestors:[] target_ii target_p [] lo0
   in
-  let search =
-    if impl.has_meets then search_with_meets else search_meet_free
-  in
+  let search = if impl.has_meets then search_with_meets else search_meet_free in
   let%bind.Result () = check_direct_bounds () in
   let n_impl = Array.length impl.nodes in
   let rec check_targets ii =
@@ -677,8 +671,9 @@ let check_for_assignment
       let node = impl.nodes.(ii) in
       match universal_of_impl.(ii) with
       | Some bi ->
+        let max_p = Int.min (base.hi0.(bi) + 1) impl.max_point.(ii) in
         let rec check_p p =
-          if p > base.hi0.(bi)
+          if p > max_p
           then check_targets (ii + 1)
           else (
             let lo0 = Array.copy base.lo0 in
@@ -747,9 +742,7 @@ let check { rank; taken; sig_snapshot } =
             ~allow_node:below_rank
             ~expand_node:(fun node -> not (is_point node))
       in
-      let all_guards_of (s : Snapshot.t) =
-        List.concat_map s.dormant ~f:snd
-      in
+      let all_guards_of (s : Snapshot.t) = List.concat_map s.dormant ~f:snd in
       let branch_guards =
         Layout_eval.unknown_leaves
           (all_guards_of sig_snapshot @ all_guards_of outer_snapshot)
@@ -824,5 +817,6 @@ let check { rank; taken; sig_snapshot } =
           in
           loop 0
         with
-        | Budget_exceeded_exn -> Error (Lost.Budget_exceeded { steps = max_steps })))
+        | Budget_exceeded_exn ->
+          Error (Lost.Budget_exceeded { steps = max_steps })))
 ;;

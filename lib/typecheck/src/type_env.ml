@@ -1281,11 +1281,11 @@ and elaborate_row
       | Extend (({ txt = name; loc = _ } as label), entry, rest) ->
         let elaborate_entry (inner : Type_expr.t) =
           if not allow_mut
-          then
+          then (
             let%map.Result ty, syntax =
               elaborate' t module_ vars ~splices ~expansions inner
             in
-            None, ty, syntax
+            None, ty, syntax)
           else (
             let default = Arrow_modes.default_const in
             match inner.txt with

@@ -250,3 +250,8 @@ val name : t -> string
 val succ : t -> (Morphism.t * t) list
 val pred : t -> (t * Morphism.t) list
 val dormant : t -> (Guarded.kind * Layout.t list) list
+
+(** Whether every bound and edge of each generic node in [pairs] (with no
+    guarded constraints or meets) already holds when each is replaced by its
+    witness. *)
+val witnessed : (t * [ `Node of t | `Point of int ]) list -> bool

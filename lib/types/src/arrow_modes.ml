@@ -252,7 +252,11 @@ let sub_side ?(crossing = Mode.Crossing.none) (lower : Side.t) (upper : Side.t) 
       else (
         match Side.on_axis lower axis, Side.on_axis upper axis with
         | Point (lower, _), Point (upper, _) ->
-          Mode.Error.le_on axis ~lower:(lower_point axis lower) ~upper sub_reason
+          Mode.Error.le_on
+            axis
+            ~lower:(lower_point axis lower)
+            ~upper
+            sub_reason
         | Var var, Point (p, why) ->
           Mode.Var.at_most
             ~crossing

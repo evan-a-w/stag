@@ -619,10 +619,11 @@ let wrong_type = .<let x = true in .~(.<add x 1>.)>.
          (Match (scrutinee (Lit (Int 1) : int))
           (cases
            (((Lit (Int 2) : int)
-             (App (Var (Bound (Local opaque/14)) : "int -> <'_c>{}")
-              (Lit (Int 1) : int) : <'_d>{}))))
-          : <'_e>{}))
-        : <'_e>{}))
+             (App
+              (Var (Bound (Local opaque/14)) : "int -> <'_c @ const static>{}")
+              (Lit (Int 1) : int) : "<'_d @ const static>{}"))))
+          : "<'_e @ const static>{}"))
+        : "<'_e @ const static>{}"))
       (error ("Match failure: no case matches the value 1" @ t.stag:3:32-58)))
      @ t.stag:3:2-59)
     ((Unification_error

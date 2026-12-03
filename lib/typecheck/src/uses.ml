@@ -151,41 +151,41 @@ let generalizes (scope : Scope.t) mode ~is_function ~loc =
 let embedding (scope : Scope.t) (entry : Env.Entry.t) ~name ~loc =
   if not scope.check_modes
   then None
-  else
+  else (
     match entry.binder with
-  | Local ident
-    when entry.level < scope.level
-         && not (Program_env.is_mutable scope.program ident) ->
-    let known_stage = Scope.known_stage scope ~bounds:Snapshot in
-    let embeddable finality =
-      Scope.embeddable
-        scope
-        entry.scheme
-        (entry.mode :> Mode.Var.t)
-        ~known_stage
-        ~finality
-    in
-    (match embeddable Provisional with
-     | `Yes | `No -> None
-     | `Wait ->
-       Some
-         (fun require ->
-           Var_layout.wait
-             (Type_env.layouts scope.program.type_env)
-             (fun finality ->
-                match embeddable finality with
-                | `Yes ->
-                  require ();
-                  true
-                | `Wait -> false
-                | `No ->
-                  Scope.report
-                    scope
-                    (Typecheck_error.create
-                       ~loc
-                       (Not_embeddable { name; why = Unknown }));
-                  true)))
-  | Local _ | Toplevel _ -> None
+    | Local ident
+      when entry.level < scope.level
+           && not (Program_env.is_mutable scope.program ident) ->
+      let known_stage = Scope.known_stage scope ~bounds:Snapshot in
+      let embeddable finality =
+        Scope.embeddable
+          scope
+          entry.scheme
+          (entry.mode :> Mode.Var.t)
+          ~known_stage
+          ~finality
+      in
+      (match embeddable Provisional with
+       | `Yes | `No -> None
+       | `Wait ->
+         Some
+           (fun require ->
+             Var_layout.wait
+               (Type_env.layouts scope.program.type_env)
+               (fun finality ->
+                  match embeddable finality with
+                  | `Yes ->
+                    require ();
+                    true
+                  | `Wait -> false
+                  | `No ->
+                    Scope.report
+                      scope
+                      (Typecheck_error.create
+                         ~loc
+                         (Not_embeddable { name; why = Unknown }));
+                    true)))
+    | Local _ | Toplevel _ -> None)
 ;;
 
 let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
@@ -209,7 +209,10 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
       |> Typecheck_error.lift ~loc
     in
     let entry_mode =
-      Arrow_modes.Side.to_var (Fresh.modes t) ~rank:quote.outside.rank entry_side
+      Arrow_modes.Side.to_var
+        (Fresh.modes t)
+        ~rank:quote.outside.rank
+        entry_side
     in
     use_free_entry scope ~at ~entry_mode ~ty ~name ~loc;
     Option.iter unusable ~f:(fun entry ->

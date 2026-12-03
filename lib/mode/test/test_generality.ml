@@ -84,8 +84,8 @@ let%expect_test "meets: exact semantic entailment (C1, S1.1)" =
     let i = Var.create ids ~rank:1 in
     ok (Var.submode_meets m i n (reason "meet(m, i) <= n")));
   [%expect {| (Ok ()) |}];
-  (* Constrained internal [i >= Nonportable]: [meet(m, i) <= n] forces
-     [m <= n] on stage. *)
+  (* Constrained internal [i >= Nonportable]: [meet(m, i) <= n] forces [m <= n]
+     on stage. *)
   check (fun ids m n ->
     let i = Var.create ids ~rank:1 in
     ok (Var.at_least i Stage Nonportable (reason "i nonportable"));
@@ -98,9 +98,9 @@ let%expect_test "meets: exact semantic entailment (C1, S1.1)" =
        (m0.access Writable) (m1.stage Const) (m1.provenance Static)
        (m1.locality Global) (m1.access Writable))))
     |}];
-  (* C1: signature has [meet(m, n) <= o], implementation has [m <= o].
-     Must be rejected: [m = Read_only, n = Writable, o = Writable] satisfies
-     the signature but violates [m <= o]. *)
+  (* C1: signature has [meet(m, n) <= o], implementation has [m <= o]. Must be
+     rejected: [m = Read_only, n = Writable, o = Writable] satisfies the
+     signature but violates [m <= o]. *)
   (let ids = Id_source.create () in
    let m = Var.create ids ~rank:1
    and n = Var.create ids ~rank:1
@@ -152,8 +152,8 @@ let%expect_test "meets: exact semantic entailment (C1, S1.1)" =
      [%sexp
        (Var.Generality.check taken : (unit, Var.Generality.Lost.t) Result.t)]);
   [%expect {| (Ok ()) |}];
-  (* Sibling goals passing through the same internal node [i1]:
-     [m <= i1], [i1 <= i2], [meet(i1, i2) <= n] is equivalent to [m <= n]. *)
+  (* Sibling goals passing through the same internal node [i1]: [m <= i1],
+     [i1 <= i2], [meet(i1, i2) <= n] is equivalent to [m <= n]. *)
   check (fun ids m n ->
     let i1 = Var.create ids ~rank:1
     and i2 = Var.create ids ~rank:1 in
@@ -266,8 +266,8 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
        (m1.locality Global) (m1.access Writable) (m2.locality Global))
       (guards (l1 true))))
     |}];
-  (* C5: [meet(m, weak) <= gc] couples [m] to an unfixed outer [weak].
-     Must be rejected: [m = External, weak = External] fails [meet <= gc]. *)
+  (* C5: [meet(m, weak) <= gc] couples [m] to an unfixed outer [weak]. Must be
+     rejected: [m = External, weak = External] fails [meet <= gc]. *)
   check (fun ids m _ ->
     let weak = Var.create ids ~rank:0 in
     let c = Var.create ids ~rank:1 in
@@ -289,7 +289,11 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
       of_const
         ids
         ~rank:1
-        { stage = Nonportable; provenance = Gc; locality = Global; access = Writable }
+        { stage = Nonportable
+        ; provenance = Gc
+        ; locality = Global
+        ; access = Writable
+        }
     in
     ok (Var.submode_meets_on m weak c Provenance (reason "meet(m, weak) <= gc")));
   [%expect
@@ -314,7 +318,11 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
      of_const
        ids
        ~rank:0
-       { stage = Nonportable; provenance = Gc; locality = Global; access = Writable }
+       { stage = Nonportable
+       ; provenance = Gc
+       ; locality = Global
+       ; access = Writable
+       }
    in
    ok (Var.submode fixed_outer n (reason "fixed outer <= n"));
    print_s
@@ -328,7 +336,11 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
       of_const
         ids
         ~rank:0
-        { stage = Nonportable; provenance = External; locality = Global; access = Writable }
+        { stage = Nonportable
+        ; provenance = External
+        ; locality = Global
+        ; access = Writable
+        }
     in
     ok (Var.submode fixed_outer n (reason "fixed external <= n")));
   [%expect
@@ -358,4 +370,46 @@ let%expect_test "outer variables and fixed points (C5, S1.2)" =
     let i = Var.create ids ~rank:1 in
     ok (Var.submode i weak (reason "i is weak")));
   [%expect {| (Ok ()) |}]
+;;
+
+let%expect_test "guard-fixed universal node receiving an edge from another \
+                 universal node"
+  =
+  let ids = Id_source.create () in
+  let m = Var.create ids ~rank:1
+  and n = Var.create ids ~rank:1 in
+  let layout = Layout.create layouts in
+  (* In signature: when [layout] has pointers, [n.locality] is forced to
+     [Regional] (both lower and upper = Regional). *)
+  ok (Var.at_least n Locality Regional (reason "n >= regional"));
+  ok
+    (Var.at_most
+       ~crossing:(Crossing.while_pointer_free layout)
+       n
+       Locality
+       Regional
+       (reason "n <= regional when ptr"));
+  let taken = Var.Generality.take [ m; n ] ~rank:1 in
+  (* Implementation adds [m <= n] on locality guarded by [layout]: when
+     [layout = true], [n] is fixed at [Regional] while [m] can be [Local],
+     violating [m <= n]. *)
+  ok
+    (Var.submode_on
+       ~crossing:(Crossing.while_pointer_free layout)
+       m
+       n
+       Locality
+       (reason "m <= n when ptr"));
+  print_s
+    [%sexp
+      (Var.Generality.check taken : (unit, Var.Generality.Lost.t) Result.t)];
+  [%expect
+    {|
+    (Error
+     (Counterexample (target m1.locality) (required Local)
+      (assignment (m0.stage Const) (m0.provenance Static) (m0.locality Local)
+       (m0.access Writable) (m1.stage Const) (m1.provenance Static)
+       (m1.locality Regional) (m1.access Writable))
+      (guards (l2 true))))
+    |}]
 ;;

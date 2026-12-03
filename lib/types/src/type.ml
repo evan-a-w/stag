@@ -310,7 +310,6 @@ let box_name = Prelude_path.canonical "box"
 let array_name = "array"
 let raw_ptr_name = Prelude_path.canonical "Unsafe.Raw_ptr.t"
 let raw_ptr = TCon (raw_ptr_name, [])
-
 let box contents = TCon (box_name, [ ATy contents ])
 
 let of_box ty =
@@ -344,7 +343,8 @@ let of_array ty =
 let rec tail_var row =
   match row with
   | REmpty -> None
-  | RExtend (_, _, _, _, _, row') | RVar { state = Link row'; _ } -> tail_var row'
+  | RExtend (_, _, _, _, _, row') | RVar { state = Link row'; _ } ->
+    tail_var row'
   | RVar var -> Some var
 ;;
 
@@ -700,7 +700,8 @@ let iterate
             (match
                match mode with
                | None -> Ok ()
-               | Some mode -> Arrow_modes.iter_side mode ~f:(fun var -> f.mode var)
+               | Some mode ->
+                 Arrow_modes.iter_side mode ~f:(fun var -> f.mode var)
              with
              | Error _ as error -> error
              | Ok () ->

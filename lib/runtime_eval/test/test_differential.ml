@@ -688,18 +688,18 @@ let b = Int.add a 1|}
      (loc err.stag:1:14-21))
     (exit_at_compile_time (kind Compile_time_error)
      (msg
-      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(result_annot((Con(<int> @ err.stag:1:19-22)())@ err.stag:1:19-22))(generalized false)(body(App(Var(Bound(Toplevel prelude.exit)):\"int -> int\")(Lit(Int 1): int): int))(in_(Quote(Lit(Int 0): int): <int>{})): <int>{}))(error(\"exit can't be called at compile time\"@ err.stag:1:25-31)))@ err.stag:1:8-43)")
+      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(result_annot((Con(<int> @ err.stag:1:19-22)())@ err.stag:1:19-22))(generalized false)(body(App(Var(Bound(Toplevel prelude.exit)):\"int -> int\")(Lit(Int 1): int): int))(in_(Quote(Lit(Int 0): int):\"<int @ const static>{}\")):\"<int @ const static>{}\"))(error(\"exit can't be called at compile time\"@ err.stag:1:25-31)))@ err.stag:1:8-43)")
      (loc ""))
     (argv_at_compile_time (kind Compile_time_error)
      (msg
-      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(generalized false)(body(App(Var(Prim argv):\"unit -> list[string]\")(Lit Unit : unit): list[string]))(in_(Quote(Lit(Int 0): int): <int>{})): <int>{}))(error(\"argv can't be called at compile time\"@ err.stag:1:19-26)))@ err.stag:1:8-38)")
+      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(generalized false)(body(App(Var(Prim argv):\"unit -> list[string]\")(Lit Unit : unit): list[string]))(in_(Quote(Lit(Int 0): int):\"<int @ const static>{}\")):\"<int @ const static>{}\"))(error(\"argv can't be called at compile time\"@ err.stag:1:19-26)))@ err.stag:1:8-38)")
      (loc ""))
     (reflect_at_runtime (kind Message)
      (msg "Stag.Type.decl is only available at compile time")
      (loc err.stag:4:22-38))
     (c_call_at_compile_time_denied (kind Compile_time_error)
      (msg
-      "((Splice_evaluation_failed(code(Let(ident _/2)(args())(generalized false)(body(App(Var(Bound(Toplevel c_abs/0)):\"int -> int\")(Lit(Int -3): int): int))(in_(Quote(Lit(Int 0): int): <int>{})): <int>{}))(error(\"The external c_abs can't be called at compile time: C calls at compile time are only allowed in libraries that allow them\"@ err.stag:2:19-29)))@ err.stag:2:8-41)")
+      "((Splice_evaluation_failed(code(Let(ident _/2)(args())(generalized false)(body(App(Var(Bound(Toplevel c_abs/0)):\"int -> int\")(Lit(Int -3): int): int))(in_(Quote(Lit(Int 0): int):\"<int @ const static>{}\")):\"<int @ const static>{}\"))(error(\"The external c_abs can't be called at compile time: C calls at compile time are only allowed in libraries that allow them\"@ err.stag:2:19-29)))@ err.stag:2:8-41)")
      (loc ""))
     (fuel_limit (kind Message)
      (msg "Out of fuel: evaluation took more than 50 steps") (loc <any-loc>))
