@@ -892,3 +892,25 @@ end
     (Q.y ("F(Core.List).A" 2))
     |}]
 ;;
+
+let%expect_test "a spliced path with text after a functor application's \
+                 arguments"
+  =
+  located_errors
+    {|
+module A = struct end
+module F (X : sig end) = struct let x = 1 end
+let a = .~(Stag.Expr.var "F(A)junk.x")
+let b = .~(Stag.Expr.var "F(A)foo(B).x")
+let c = .~(Stag.Expr.var "F(A)).x")
+let d = .~(Stag.Expr.var "F(A)(B.x")
+let ok = .~(Stag.Expr.var "F(A).x")
+|};
+  [%expect
+    {|
+    t.stag:4:8-38: This splice gave malformed syntax: Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got "F(A)junk.x", within Stag.Expr.Var argument 0 > Stag.Path.Name
+    t.stag:5:8-40: This splice gave malformed syntax: Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got "F(A)foo(B).x", within Stag.Expr.Var argument 0 > Stag.Path.Name
+    t.stag:6:8-35: This splice gave malformed syntax: Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got "F(A)).x", within Stag.Expr.Var argument 0 > Stag.Path.Name
+    t.stag:7:8-36: This splice gave malformed syntax: Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got "F(A)(B.x", within Stag.Expr.Var argument 0 > Stag.Path.Name
+    |}]
+;;

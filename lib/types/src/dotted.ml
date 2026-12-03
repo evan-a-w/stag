@@ -28,22 +28,26 @@ let application name =
   match String.index name '(' with
   | None -> None
   | Some open_ ->
-    let args = ref [] in
-    let depth = ref 0 in
-    let start = ref 0 in
-    String.iteri name ~f:(fun i c ->
-      if i >= open_
-      then (
-        match c with
-        | '(' ->
-          if !depth = 0 then start := i + 1;
-          incr depth
-        | ')' ->
-          decr depth;
-          if !depth = 0
-          then args := String.sub name ~pos:!start ~len:(i - !start) :: !args
-        | _ -> ()));
-    Some (String.prefix name open_, List.rev !args)
+    let rec groups i ~depth ~start args =
+      if i = String.length name
+      then Option.some_if (depth = 0) (List.rev args)
+      else (
+        match name.[i], depth with
+        | '(', 0 -> groups (i + 1) ~depth:1 ~start:(i + 1) args
+        | _, 0 -> None
+        | '(', _ -> groups (i + 1) ~depth:(depth + 1) ~start args
+        | ')', 1 ->
+          groups
+            (i + 1)
+            ~depth:0
+            ~start
+            (String.sub name ~pos:start ~len:(i - start) :: args)
+        | ')', _ -> groups (i + 1) ~depth:(depth - 1) ~start args
+        | _, _ -> groups (i + 1) ~depth ~start args)
+    in
+    (match groups open_ ~depth:0 ~start:open_ [] with
+     | Some (_ :: _ as args) -> Some (String.prefix name open_, args)
+     | Some [] | None -> None)
 ;;
 
 let split_last name =
