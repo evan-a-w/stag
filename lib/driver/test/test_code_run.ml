@@ -484,3 +484,106 @@ let main = print_int (run_local_int .< 42 >.)
     42
     |}]
 ;;
+
+let%expect_test "C3: quote context entries carry modes and reject mode violations statically" =
+  (* Repro 1: write_x spliced with read_only via toplevel splice *)
+  check
+    {|
+let write_x = .< forget x in x.* <- 42 >.
+let mk (get : (unit -> ptr[int] @ 'm) @ portable) = .< let x = get () in .~write_x >.
+let p_ro = Ptr.make 1
+let get_ro _ : ptr[int] @ read_only = p_ro
+let main = .~(mk get_ro); print_endline (Int.to_string p_ro.*)
+|};
+  (* Repro 2: write_x via Stag.Code.run *)
+  check
+    {|
+let write_x = .< forget x in x.* <- 42 >.
+let mk (get : (unit -> ptr[int] @ 'm) @ portable) = .< let x = get () in .~write_x >.
+let p_rw = Ptr.make 1
+let p_ro = Ptr.make 1
+let get_rw _ = p_rw
+let get_ro _ : ptr[int] @ read_only = p_ro
+let main =
+  Stag.Code.run (mk get_rw);
+  Stag.Code.run (mk get_ro)
+|};
+  (* Repro 3: stack escape via store_x *)
+  check
+    {|
+let mut leak : option[ptr[int]] = None
+let store_x = .< forget x in leak <- Some x >.
+let main =
+  let x = stack_ (Ptr.make 42) in
+  .~store_x
+|};
+  (* Repro 4: prog = .< fun (x : ptr[int] @ read_only) -> .~write_x >. *)
+  check
+    {|
+let write_x = .< forget x in x.* <- 42 >.
+let prog = .< fun (x : ptr[int] @ read_only) -> .~write_x >.
+let main =
+  let f = Stag.Code.run prog in
+  let p = Ptr.make 1 in
+  let ro @ read_only = p in
+  f ro; print_endline (Int.to_string p.*)
+|};
+  (* Assigning a local into a global mutable via a quote *)
+  check
+    {|
+let assign_local = .< forget x in x <- stack_ (Ptr.make 1) >.
+let main =
+  let mut x @ global = Ptr.make 0 in
+  .~assign_local
+|};
+  (* Assigning a local inside region_ via an open-tail quote *)
+  check
+    {|
+let f (c : <unit>{..'r}) = .< region_ (.~c) >.
+let c_bad = .< forget x in x <- stack_ (Ptr.make 1) >.
+let main =
+  let mut x @ local = stack_ (Ptr.make 0) in
+  .~(f c_bad)
+|};
+  (* Global closure inside a quote capturing a local via an open-tail quote *)
+  check
+    {|
+let f c = .< let g _ @ global = .~c in g >.
+let escape _ =
+  let x = stack_ (Ptr.make 42) in
+  .~(f .< forget x in x.* >.)
+|};
+  [%expect {|
+    File "a.stag", line 6, characters 17-23:
+    6 | let main = .~(mk get_ro); print_endline (Int.to_string p_ro.*)
+                         ^^^^^^
+    Error: This expression has type unit -> ptr[int] @ read_only but an expression was expected of type unit -> ptr[int]
+    Their modes differ: This is read_only, because it is annotated read_only (at a.stag:5:26-35), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:2:29-32), then it is dereferenced (at a.stag:2:29-32), then it is read from a pointer's cell, which may hold it (at a.stag:2:29-32), then its type turned out to be ptr['_a], which has pointers, then x is used (at a.stag:2:29-30), then x is used (at a.stag:3:73-82), then the function returns it (at a.stag:3:63-69)
+    File "a.stag", line 10, characters 20-26:
+    10 |   Stag.Code.run (mk get_ro)
+                             ^^^^^^
+    Error: This expression has type unit -> ptr[int] @ read_only but an expression was expected of type unit -> ptr[int]
+    Their modes differ: This is read_only, because it is annotated read_only (at a.stag:7:26-35), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:2:29-32), then it is dereferenced (at a.stag:2:29-32), then it is read from a pointer's cell, which may hold it (at a.stag:2:29-32), then its type turned out to be ptr['_a], which has pointers, then x is used (at a.stag:2:29-30), then x is used (at a.stag:3:73-82), then the function returns it (at a.stag:3:63-69)
+    File "a.stag", line 6, characters 2-11:
+    6 |   .~store_x
+          ^^^^^^^^^
+    Error: This is local, because it is allocated by [stack_] (at a.stag:5:10-30), then it is part of the value (at a.stag:5:10-30), then x is used (at a.stag:6:2-11), but must be at most global, because A.leak is a toplevel (at a.stag:2:34-38), then A.leak holds it (at a.stag:2:34-38), then it is assigned to A.leak (at a.stag:3:29-43), then it is held (at a.stag:3:42-43), then its type turned out to be ptr[int], which has pointers, then x is used (at a.stag:3:42-43)
+    File "a.stag", line 3, characters 48-57:
+    3 | let prog = .< fun (x : ptr[int] @ read_only) -> .~write_x >.
+                                                        ^^^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:3:34-43), then x is passed to the function (at a.stag:3:14-57), then x is used (at a.stag:3:48-57), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:2:29-32), then it is dereferenced (at a.stag:2:29-32), then it is read from a pointer's cell, which may hold it (at a.stag:2:29-32), then its type turned out to be ptr['_a], which has pointers, then x is used (at a.stag:2:29-30)
+    File "a.stag", line 5, characters 2-16:
+    5 |   .~assign_local
+          ^^^^^^^^^^^^^^
+    Error: This is local, because it is allocated by [stack_] (at a.stag:2:39-58), then it is part of the value (at a.stag:2:39-58), then it is assigned to x (at a.stag:2:34-58), then it is assigned to x (at a.stag:5:2-16), but must be at most global, because it is annotated global (at a.stag:4:14-20)
+    File "a.stag", line 6, characters 7-12:
+    6 |   .~(f c_bad)
+               ^^^^^
+    Error: The row {x : mut '_b @ local; ..'_c} is incompatible with the row {x : mut ptr[int @@ 'm0] @ local; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:32-51), then it is part of the value (at a.stag:3:32-51), then it is assigned to x (at a.stag:3:27-51), then x is assigned in the quote, but must be at most regional, because x is assigned in the quote
+    File "a.stag", line 5, characters 2-29:
+    5 |   .~(f .< forget x in x.* >.)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This is local, because it is allocated by [stack_] (at a.stag:4:10-30), then it is part of the value (at a.stag:4:10-30), then x is used (at a.stag:5:2-29), but must be at most global, because x is assigned in the quote, then x is a free variable of the quote
+    |}]
+;;

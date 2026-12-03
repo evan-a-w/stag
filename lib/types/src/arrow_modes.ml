@@ -15,6 +15,30 @@ module Side = struct
     | Var var | Var_at { var; _ } -> Some var
   ;;
 
+  let fixed_var_reason =
+    Mode.Reason.create "the mode is fixed by a type annotation"
+  ;;
+
+  let to_var ids ~rank = function
+    | Var var -> var
+    | Fixed const ->
+      let var = Mode.Var.create ids ~rank in
+      Mode.Error.ok_exn (Mode.Var.at_least_const var const fixed_var_reason);
+      Mode.Error.ok_exn (Mode.Var.at_most_const var const fixed_var_reason);
+      var
+    | Var_at { var; locality; why } ->
+      let v = Mode.Var.create ids ~rank in
+      List.iter Mode.Axis.Any.all ~f:(fun (T axis) ->
+        match axis with
+        | Locality ->
+          Mode.Error.ok_exn (Mode.Var.at_least v Locality locality why);
+          Mode.Error.ok_exn (Mode.Var.at_most v Locality locality why)
+        | Stage | Provenance | Access ->
+          Mode.Error.ok_exn (Mode.Var.submode_on v var axis why);
+          Mode.Error.ok_exn (Mode.Var.submode_on var v axis why));
+      v
+  ;;
+
   module On_axis = struct
     type 'a t =
       | Point of 'a * Mode.Reason.t option

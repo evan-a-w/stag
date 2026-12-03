@@ -39,7 +39,7 @@ module Variant_row = struct
         match Type.canonical_row row with
         | Type.REmpty -> { tags = List.rev tags; open_ }
         | RVar _ -> { tags = List.rev tags; open_ = true }
-        | RExtend (tag, presence, _, ty, rest) ->
+        | RExtend (tag, presence, _, _, ty, rest) ->
           let shadowed = Set.mem seen tag in
           let seen = Set.add seen tag in
           (match shadowed, Type.canonical_presence presence with

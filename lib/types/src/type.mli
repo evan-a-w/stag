@@ -69,11 +69,13 @@ and ty =
 
 and row =
   | REmpty
-  | RExtend of string * presence * presence * ty * row
-  (** [RExtend (name, presence, assigned, ty, rest)]. Labels are scoped: the
-      first entry for a name shadows later ones. [assigned] is [Present] for an
-      entry of a context the code assigns, which only a mutable variable can
-      provide, and [Absent] in records and variants. *)
+  | RExtend of
+      string * presence * presence * Arrow_modes.Side.t option * ty * row
+  (** [RExtend (name, presence, assigned, mode, ty, rest)]. Labels are scoped:
+      the first entry for a name shadows later ones. [assigned] is [Present] for
+      an entry of a context the code assigns, which only a mutable variable can
+      provide, and [Absent] in records and variants. [mode] is [Some] for quote
+      contexts and [None] for records and variants. *)
   | RVar of (row, bound) var
 
 (** Whether an entry is in the row (for a context, whether code uses it). An
@@ -101,12 +103,19 @@ and arg =
   | ARow of row
   | AMode of Mode_arg.t
 
+and row_lock =
+  | Row_closure of Mode.Var.t
+  | Row_region
+  | Row_exclave
+
 (** An upper bound of a row variable: every entry the variable gets must also be
     an entry of [row], unless shadowed where the bound arose. The variables of
-    [row] may have any ranks. *)
+    [row] may have any ranks. [locks] are the locks (inner to outer) between the
+    outer quote root and the splice site where the bound arose. *)
 and bound =
   { row : row
   ; shadowed : String.Set.t
+  ; locks : row_lock list
   }
 
 and bounded =
@@ -150,6 +159,7 @@ and row_mismatch_reason =
   | Missing_label of string
   | Presence_mismatch of string
   | Assigned of string
+  | Modes of string * Mode.Error.t
   | Cyclic_row
 
 val kept_id : kept -> Id.t
@@ -324,6 +334,7 @@ val same_presence : presence -> presence -> bool
     names. Entries of types that are not the same are still the same if
     [same_entry_ty presence ty1 ty2] says those of [presence] of types [ty1] and
     [ty2] are interchangeable in a bound. *)
+val same_row_lock : row_lock -> row_lock -> bool
 val same_bound
   :  ?same_entry_ty:(presence -> ty -> ty -> bool)
   -> bound

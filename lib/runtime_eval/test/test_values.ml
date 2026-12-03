@@ -134,7 +134,7 @@ let box_ty a = Type.TCon (Type.box_name, [ Type.ATy a ])
 
 let poly_row entries =
   List.fold_right entries ~init:Type.REmpty ~f:(fun (label, ty) rest ->
-    Type.RExtend (label, Type.Present, Type.Absent, ty, rest))
+    Type.RExtend (label, Type.Present, Type.Absent, None, ty, rest))
 ;;
 
 let poly_record_ty id entries = Type.TRecord { id; row = poly_row entries }

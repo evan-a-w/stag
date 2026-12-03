@@ -64,7 +64,7 @@ let is_closed_variant scrutinee =
       match Type.canonical_row row with
       | Type.REmpty -> true
       | RVar _ -> false
-      | RExtend (tag, presence, _, _, rest) ->
+      | RExtend (tag, presence, _, _, _, rest) ->
         let shadowed = Set.mem seen tag in
         let seen = Set.add seen tag in
         (match shadowed, Type.canonical_presence presence with

@@ -102,7 +102,7 @@ let sides start =
   and row (row' : Type.row) ~(steps : Typed.Allocation.Side.Step.t list) =
     match row' with
     | REmpty -> ()
-    | RExtend (name, _, _, ty', rest) ->
+    | RExtend (name, _, _, _, ty', rest) ->
       ty ty' ~steps:(Field name :: steps);
       row rest ~steps
     | RVar { id; state = Link target; _ } -> if first id then row target ~steps

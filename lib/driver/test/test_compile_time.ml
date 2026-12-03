@@ -206,7 +206,8 @@ let spliced = .~(fails; .<1>.)
     ((Splice_evaluation_failed
       (code
        (Seq (Var (Bound (Toplevel fails/4)) : int)
-        (Quote (Lit (Int 1) : int) : <int>{}) : <int>{}))
+        (Quote (Lit (Int 1) : int) : "<int @ const static>{}") :
+        "<int @ const static>{}"))
       (error ("Match failure: no case matches the value B" @ t.stag:3:12-31)))
      @ t.stag:4:14-30)
     |}]
@@ -226,8 +227,8 @@ let x = .~(match B with A -> .<0>.)
         (scrutinee (Construct ((type_name abc) (name B) (index 1)) () : abc))
         (cases
          (((Construct ((type_name abc) (name A) (index 0)) () : abc)
-           (Quote (Lit (Int 0) : int) : <int>{}))))
-        : <int>{}))
+           (Quote (Lit (Int 0) : int) : "<int @ const static>{}"))))
+        : "<int @ const static>{}"))
       (error ("Match failure: no case matches the value B" @ t.stag:3:10-35)))
      @ t.stag:3:8-35)
     |}]
@@ -266,7 +267,7 @@ let applied = implicit false
      (Toplevel_splice
       (code
        (Var (Bound (Toplevel code/5)) :
-        "<bool * int>{n : immut bool; x : immut int}"))
+        "<bool * int @ const static>{n : immut bool @ const static; x : immut int @ const static}"))
       (expansion
        (Let (ident n/19) (args ()) (generalized false)
         (body (Lit (Bool true) : bool))
@@ -319,8 +320,10 @@ let in_quote = .<.~(.~inner)>.
     (nested/5
      (Toplevel_splice
       (code
-       (Toplevel_splice (code (Var (Bound (Toplevel inner/4)) : <<int>{}>{}))
-        (expansion (Quote (Lit (Int 1) : int) : <int>{})) : <int>{}))
+       (Toplevel_splice
+        (code (Var (Bound (Toplevel inner/4)) : "<<int @ const static>{}>{}"))
+        (expansion (Quote (Lit (Int 1) : int) : "<int @ const static>{}")) :
+        "<int @ const static>{}"))
       (expansion (Lit (Int 1) : int)) : int))
     -- evaluated at compile time
     (inner (Code (Quote (Lit (Int 1) : int) : <int>{..'a})))
@@ -583,7 +586,8 @@ end
       val y : int
     end
     (M.x/5
-     (Toplevel_splice (code (Var (Bound (Toplevel code/4)) : "<t * r>{}"))
+     (Toplevel_splice
+      (code (Var (Bound (Toplevel code/4)) : "<t * r @ const static>{}"))
       (expansion
        (Tuple
         ((Construct ((type_name t) (name B) (index 1)) () : t)
@@ -595,7 +599,8 @@ end
     (M.y/6
      (Match
       (scrutinee
-       (Toplevel_splice (code (Var (Bound (Toplevel code/4)) : "<t * r>{}"))
+       (Toplevel_splice
+        (code (Var (Bound (Toplevel code/4)) : "<t * r @ const static>{}"))
         (expansion
          (Tuple
           ((Construct ((type_name t) (name B) (index 1)) () : t)
@@ -726,11 +731,15 @@ let deep = .~(.~(n; .< .<n>. >.))
        (Toplevel_splice
         (code
          (Seq (Var (Bound (Toplevel n/4)) : int)
-          (Quote (Quote (Var (Persistent (Toplevel n/4)) : int) : <int>{}) :
-           <<int>{}>{})
-          : <<int>{}>{}))
-        (expansion (Quote (Var (Persistent (Toplevel n/4)) : int) : <int>{})) :
-        <int>{}))
+          (Quote
+           (Quote (Var (Persistent (Toplevel n/4)) : int) :
+            "<int @ const static>{}")
+           : "<<int @ const static>{}>{}")
+          : "<<int @ const static>{}>{}"))
+        (expansion
+         (Quote (Var (Persistent (Toplevel n/4)) : int) :
+          "<int @ const static>{}"))
+        : "<int @ const static>{}"))
       (expansion (Var (Bound (Toplevel n/4)) : int)) : int))
     -- evaluated at compile time
     (n 2)
@@ -919,7 +928,7 @@ let s = .~(w .<1>.)
     {|
     val x : int
     val k : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'b : immut int; ..'c}
-    val w : <int>{} -> <int>{}
+    val w : <int @ const static>{} -> <int @ const static>{}
     val s : int
     val t : int
     -- evaluated at compile time
@@ -933,7 +942,7 @@ let s = .~(w .<1>.)
     (t 5)
     val x : int
     val k : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'b : immut int; ..'c}
-    val w : <int>{} -> <int>{}
+    val w : <int @ const static>{} -> <int @ const static>{}
     val t : int
     val s : int
     -- evaluated at compile time
@@ -1048,7 +1057,7 @@ let%expect_test "re-inference of a local bounded by an outer row" =
     -- not annotated
     val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
     val needx : <int>{x : int} -> unit
-    val direct : <int>{x?'a : immut int; ..'b} -> <int>{x : mut?'c int} -> unit where ..'b <= {x : mut?'c int}, ..'b <= {x : int; y : int; ..'d}
+    val direct : <int>{x?'a : immut int; ..'b} -> <int>{x : mut?'c int} -> unit where 'a <= 'd, 'a => int = 'e, ..'b <= {x : mut?'c int}, ..'b <= {x : int; y : int; ..'f}, ..'b <= {x?'d : 'e; ..'g}
     -- evaluated at compile time
     -- generated
     val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
@@ -1183,7 +1192,7 @@ let%expect_test "the order of splices deciding a weak variable matters" =
     ((Unused_substitution x) @ t.stag:5:24-25)
     val needx : <int>{x : int} -> unit
     val f0 : 'a -> 'b -> 'b
-    val w0 : <int>{}
+    val w0 : <int @ const static>{}
     val under_lets : int
     -- evaluated at compile time
     (f0 <fun>)

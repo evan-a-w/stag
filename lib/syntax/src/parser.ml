@@ -632,6 +632,7 @@ and type_arg t : Type_expr.arg =
 and record_row t =
   row
     t
+    ~allow_modes:false
     ~entry_label:(fun t ->
       match peek t with
       | Lident name ->
@@ -675,6 +676,7 @@ and type_atom t : Type_expr.t =
     let context =
       row
         t
+        ~allow_modes:true
         ~entry_label:(fun t ->
           match peek t with
           | Label name ->
@@ -719,9 +721,10 @@ and row_tail t : Type_expr.row =
 (** [{l : t; ...; ..'r}], located with its braces. An entry's type may be
     [mut t] or [immut t], for a context: [immut] is a keyword only there, before
     a type. *)
-and row t ~entry_label ~what : Type_expr.row =
+and row t ~allow_modes ~entry_label ~what : Type_expr.row =
   let open_loc = loc t in
   expect t Lbrace;
+  let entry_type () = if allow_modes then moded_type_expr t else type_expr t in
   let rec loop () : Type_expr.row =
     match peek t with
     | Rbrace -> empty_row t
@@ -734,14 +737,14 @@ and row t ~entry_label ~what : Type_expr.row =
         | Mut ->
           let start = loc t in
           advance t;
-          let ty = type_expr t in
+          let ty = entry_type () in
           since t start (Type_expr.Mut ty)
         | Lident "immut" when starts_type (peek_at t 1) ->
           let start = loc t in
           advance t;
-          let ty = type_expr t in
+          let ty = entry_type () in
           since t start (Type_expr.Immut ty)
-        | _ -> type_expr t
+        | _ -> entry_type ()
       in
       let rest =
         match peek t with

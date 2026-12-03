@@ -1118,58 +1118,62 @@ let is_closure (lock : Env.Lock.t) =
   | Quote _ | Splice | Exclave | Region -> false
 ;;
 
+let assign_mode ctx ~held ~crossed ~ty ~name ~loc value_mode =
+  let held = (held : Binding.t :> Mode.Var.t) in
+  (* A closure may be called from a region shorter than the variable's, so may
+     only store what outlives every region. *)
+  if List.exists crossed ~f:is_closure
+  then
+    locality_at_most
+      ~report_loc:loc
+      ctx
+      value_mode
+      ~ty
+      Global
+      ~loc
+      ~why:
+        (sprintf
+           "it is assigned to %s from a closure, which may be called from a \
+            shorter region"
+           name);
+  (* What is local to a [region_] is gone once it ends. *)
+  List.iteri crossed ~f:(fun index (lock : Env.Lock.t) ->
+    match lock.kind with
+    | Region ->
+      let ended = Ctx.fresh ctx in
+      Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+        Mode.Var.submode
+          ~crossing
+          ~locality:(locality_map ~assign:true (List.take crossed index))
+          value_mode
+          ended
+          (reason ~loc (sprintf "it is assigned to %s" name))
+        |> Result.bind ~f:(fun () ->
+          Mode.Var.at_most
+            ended
+            Locality
+            Regional
+            (reason
+               ~loc
+               (sprintf
+                  "%s outlives the [region_], which it is assigned in"
+                  name))))
+    | Closure _ | Quote _ | Splice | Exclave -> ());
+  Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+    Mode.Var.submode
+      ~crossing
+      ~locality:(locality_map ~assign:true crossed)
+      value_mode
+      held
+      (reason ~loc (sprintf "it is assigned to %s" name)))
+;;
+
 let assign ctx expected ~held ~crossed ~ty ~name ~loc f =
   let value = Expected.fresh ctx in
   let result = f value in
   evaluated ctx expected value.mode ~loc ~why:"it is assigned";
   Option.iter held ~f:(fun held ->
-    let held = (held : Binding.t :> Mode.Var.t) in
-    (* A closure may be called from a region shorter than the variable's, so may
-       only store what outlives every region. *)
-    if List.exists crossed ~f:is_closure
-    then
-      locality_at_most
-        ~report_loc:loc
-        ctx
-        value.mode
-        ~ty
-        Global
-        ~loc
-        ~why:
-          (sprintf
-             "it is assigned to %s from a closure, which may be called from a \
-              shorter region"
-             name);
-    (* What is local to a [region_] is gone once it ends. *)
-    List.iteri crossed ~f:(fun index (lock : Env.Lock.t) ->
-      match lock.kind with
-      | Region ->
-        let ended = Ctx.fresh ctx in
-        Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
-          Mode.Var.submode
-            ~crossing
-            ~locality:(locality_map ~assign:true (List.take crossed index))
-            value.mode
-            ended
-            (reason ~loc (sprintf "it is assigned to %s" name))
-          |> Result.bind ~f:(fun () ->
-            Mode.Var.at_most
-              ended
-              Locality
-              Regional
-              (reason
-                 ~loc
-                 (sprintf
-                    "%s outlives the [region_], which it is assigned in"
-                    name))))
-      | Closure _ | Quote _ | Splice | Exclave -> ());
-    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
-      Mode.Var.submode
-        ~crossing
-        ~locality:(locality_map ~assign:true crossed)
-        value.mode
-        held
-        (reason ~loc (sprintf "it is assigned to %s" name))));
+    assign_mode ctx ~held ~crossed ~ty ~name ~loc value.mode);
   result
 ;;
 
@@ -1612,12 +1616,25 @@ let part_cell ctx ~held modality ~loc =
   meet_cells ctx held (path_modality ctx modality ~loc) ~loc
 ;;
 
-let use_free ctx expected ~locks ~loc ~why =
+let inner_quote_locks locks =
   Env.Lock.cancel_splices locks
   |> List.take_while ~f:(fun (lock : Env.Lock.t) ->
     match lock.kind with
     | Closure _ | Exclave | Region -> true
     | Quote _ | Splice -> false)
+;;
+
+let row_locks locks =
+  List.filter_map (inner_quote_locks locks) ~f:(fun (lock : Env.Lock.t) ->
+    match lock.kind with
+    | Closure closure -> Some (Type.Row_closure closure)
+    | Region -> Some Row_region
+    | Exclave -> Some Row_exclave
+    | Quote _ | Splice -> None)
+;;
+
+let use_free ctx expected ~locks ~loc ~why =
+  inner_quote_locks locks
   |> List.iter ~f:(fun (lock : Env.Lock.t) ->
     match lock.kind with
     | Closure closure ->
@@ -1629,9 +1646,71 @@ let use_free ctx expected ~locks ~loc ~why =
   runs ctx expected Nonportable ~loc ~why
 ;;
 
+let use_free_entry ctx expected ~entry_mode ~ty ~locks ~name ~loc =
+  let reason what = reason ~loc (sprintf what name) in
+  let inner = inner_quote_locks locks in
+  List.iteri inner ~f:(fun index (lock : Env.Lock.t) ->
+    let outside = List.drop inner (index + 1) in
+    match lock.kind with
+    | Closure closure ->
+      Ctx.add
+        ctx
+        ~loc
+        (Mode.Var.at_least
+           closure
+           Stage
+           Nonportable
+           (reason "%s is a free variable of the quote"));
+      Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+        Mode.Var.submode
+          ~crossing
+          entry_mode
+          closure
+          (reason "%s is captured by a closure"))
+    | Exclave ->
+      let ended = Ctx.fresh ctx in
+      Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+        Mode.Var.submode
+          ~crossing
+          ~locality:(locality_map outside)
+          entry_mode
+          ended
+          (reason "%s is used in an [exclave_]")
+        |> Result.bind ~f:(fun () ->
+          Mode.Var.at_most
+            ended
+            Locality
+            Regional
+            (Mode.Reason.create ~loc "the [exclave_] has ended its region")))
+    | Region | Quote _ | Splice -> ());
+  joins
+    ctx
+    expected
+    entry_mode
+    ~ty
+    ~locality:(locality_map inner)
+    ~loc
+    ~why:(sprintf "%s is used" name)
+;;
+
 module Splice = struct
   let code ~code f = f (Expected.of_mode code)
   let captured = Expected.captured
+  let entry = Expected.of_mode
+
+  let provide_entry ctx ~entry ~value ~ty ~loc =
+    joins
+      ~ty
+      ctx
+      (Expected.of_mode entry)
+      value
+      ~loc
+      ~why:"it is substituted into spliced code"
+  ;;
+
+  let uses_mutable ctx expected ~name ~loc =
+    runs ctx expected Nonportable ~loc ~why:(sprintf "%s is mutable" name)
+  ;;
 
   let value ctx (expected : Expected.t) ~code ~ty ~loc =
     joins ~ty ctx expected code ~loc ~why:"it is the value of the spliced code"

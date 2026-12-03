@@ -498,7 +498,7 @@ let unification_message (error : Unification_error.t) ~show_type =
     | Row_mismatch (expected, actual, reason) ->
       let row =
         match reason with
-        | Assigned _ -> Type.Printer.context printer
+        | Assigned _ | Modes _ -> Type.Printer.context printer
         | Missing_label _ | Presence_mismatch _ | Cyclic_row -> row
       in
       let expected = row expected in
@@ -514,6 +514,8 @@ let unification_message (error : Unification_error.t) ~show_type =
           sprintf
             "\nThe code of one assigns %s, which the other requires it not to."
             label
+        | Modes (label, error) ->
+          sprintf "\nThe modes of %s don't match: %s" label (mode_message error)
         | Cyclic_row -> "\nThe row would be cyclic."
       in
       sprintf

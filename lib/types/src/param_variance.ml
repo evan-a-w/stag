@@ -79,7 +79,9 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
   and row variance (row' : Type.row) =
     match row' with
     | REmpty -> ()
-    | RExtend (_, _, _, t, rest) ->
+    | RExtend (_, _, _, mode, t, rest) ->
+      Option.iter mode ~f:(fun mode ->
+        Option.iter (Arrow_modes.Side.var mode) ~f:(mode_var variance));
       ty variance t;
       row variance rest
     | RVar { id; state = Link target; _ } ->

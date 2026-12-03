@@ -283,6 +283,11 @@ without a portable floor (S1.3), and a variety of mode-polymorphic programs.
   > let code_poly (f : (unit -> ptr[int] @ 'm) @ portable) = .< f () >.
   > let pick (s : string @ 'm) b = match b with | true -> exclave_ s | false -> g
   > let ro_read (p : ptr[int] @ read_only) = p.*
+  > let ctx_write = .< forget x in x.* <- 42 >.
+  > let ctx_read = .< forget x in x.* >.
+  > let ctx_id = .< forget x in x >.
+  > let ctx_assign_local = .< forget x in x <- stack_ (Ptr.make 1) >.
+  > let ctx_arrow = .< forget f in f 1 >.
   > X
   $ stag print-interface rt_many.stag > rt_many.stagi
   $ stag check rt_many.stag > /dev/null

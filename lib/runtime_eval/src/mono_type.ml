@@ -205,7 +205,7 @@ let side_of (ty : Type.ty) (side : Typed.Allocation.Side.t)
   =
   let rec field (row : Type.row) name =
     match Type.canonical_row row with
-    | RExtend (name', _, _, ty, rest) ->
+    | RExtend (name', _, _, _, ty, rest) ->
       if String.equal name name' then Some ty else field rest name
     | REmpty | RVar _ -> None
   in
@@ -380,10 +380,10 @@ let instance_mode_vars ~resolver ~fresh_id ~scheme ~ty =
     | _ -> ()
   and rows (row : Type.row) (row' : Type.row) =
     match row with
-    | RExtend (name, _, _, ty, rest) ->
+    | RExtend (name, _, _, _, ty, rest) ->
       let rec find (row' : Type.row) =
         match Type.canonical_row row' with
-        | RExtend (name', pres', _, ty', rest') ->
+        | RExtend (name', pres', _, _, ty', rest') ->
           if String.equal name name'
           then (
             match Type.canonical_presence pres' with
@@ -549,7 +549,7 @@ module Subst = struct
     let rec go seen acc (row : Type.row) =
       match Type.canonical_row row with
       | REmpty | RVar _ -> acc
-      | RExtend (label, pres, _assigned, ty, rest) ->
+      | RExtend (label, pres, _assigned, _mode, ty, rest) ->
         if Set.mem seen label
         then go seen acc rest
         else (
@@ -873,7 +873,7 @@ module Subst = struct
       let rec collect_inst seen acc (row : Type.row) =
         match Type.canonical_row row with
         | REmpty | RVar _ -> acc
-        | RExtend (label, pres, _assigned, ty, rest) ->
+        | RExtend (label, pres, _assigned, _mode, ty, rest) ->
           if Set.mem seen label
           then collect_inst seen acc rest
           else (
@@ -897,11 +897,11 @@ module Subst = struct
               ~f:(fun ~key:label ~data:(pres, ty) acc ->
                 if Set.mem consumed label
                 then acc
-                else Type.RExtend (label, pres, Type.Absent, ty, acc))
+                else Type.RExtend (label, pres, Type.Absent, None, ty, acc))
           in
           row_map := Map.set !row_map ~key:id ~data:residual
         | RVar _ -> ()
-        | RExtend (label, s_pres, _assigned, s_ty, s_rest) ->
+        | RExtend (label, s_pres, _assigned, _mode, s_ty, s_rest) ->
           if Set.mem consumed label
           then walk_scheme consumed s_rest
           else (

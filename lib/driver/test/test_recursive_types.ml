@@ -11,7 +11,7 @@ module T = struct
 
   let row ?(tail = REmpty) entries =
     List.fold_right entries ~init:tail ~f:(fun (name, ty) rest ->
-      RExtend (name, Present, Absent, ty, rest))
+      RExtend (name, Present, Absent, None, ty, rest))
   ;;
 
   let variant fresh ?tail entries = Fresh.variant fresh (row ?tail entries)
@@ -984,7 +984,7 @@ let print_parts ty =
   and go_row (row : Type.row) =
     match row with
     | REmpty -> ()
-    | RExtend (_, _, _, ty, rest) ->
+    | RExtend (_, _, _, _, ty, rest) ->
       go_ty ty;
       go_row rest
     | RVar ({ state = Link target; _ } as var) ->
@@ -1179,7 +1179,7 @@ let field ty name =
   | TRecord { row; _ } | TVariant { row; _ } ->
     let rec find row =
       match Type.canonical_row row with
-      | Type.RExtend (name', _, _, ty, rest) ->
+      | Type.RExtend (name', _, _, _, ty, rest) ->
         if String.equal name name' then ty else find rest
       | REmpty | RVar _ -> raise_s [%message "no field" name]
     in
@@ -1260,8 +1260,9 @@ let%expect_test "instantiation copies generic presences and bounds" =
           ( "x"
           , PVar (generic ())
           , Absent
+          , None
           , int
-          , RExtend ("self", Present, Absent, ptr knot, REmpty) )));
+          , RExtend ("self", Present, Absent, None, ptr knot, REmpty) )));
   (* [{..'r} where ..'r <= {x : 'g}] *)
   let r = generic () in
   print_s

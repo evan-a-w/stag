@@ -18,6 +18,7 @@ module Side : sig
         locality is [global]. *)
 
   val var : t -> Mode.Var.t option
+  val to_var : Mode.Id_source.t -> rank:int -> t -> Mode.Var.t
 
   module On_axis : sig
     type 'a t =

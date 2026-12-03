@@ -123,6 +123,17 @@ let use_free (scope : Scope.t) ~at ~why ~loc =
   Mode_rules.use_free (Scope.modes scope) at ~locks:scope.locks ~loc ~why
 ;;
 
+let use_free_entry (scope : Scope.t) ~at ~entry_mode ~ty ~name ~loc =
+  Mode_rules.use_free_entry
+    (Scope.modes scope)
+    at
+    ~entry_mode
+    ~ty
+    ~locks:scope.locks
+    ~name
+    ~loc
+;;
+
 let generalizes (scope : Scope.t) mode ~is_function ~loc =
   is_function
   || (* Raising parameters only raises the stage, so a mode already above
@@ -190,15 +201,14 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
   | Outside_quote { quote; usable = None; unusable } ->
     (* Only a local bound in another quote of this level: a toplevel is referred
        to by symbol. *)
-    use_free
-      scope
-      ~at
-      ~why:(sprintf "%s is a free variable of the quote" name)
-      ~loc;
-    let%map.Result ty =
+    let%map.Result ty, entry_side =
       Unify.present_entry t ~row:quote.context ~name ~rank:quote.outside.rank
       |> Typecheck_error.lift ~loc
     in
+    let entry_mode =
+      Arrow_modes.Side.to_var (Fresh.modes t) ~rank:quote.outside.rank entry_side
+    in
+    use_free_entry scope ~at ~entry_mode ~ty ~name ~loc;
     Option.iter unusable ~f:(fun entry ->
       Unusable_in_quotes.record
         ~entry:ty

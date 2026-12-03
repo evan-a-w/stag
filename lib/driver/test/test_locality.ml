@@ -433,7 +433,10 @@ let%expect_test "explicit substitutions are bound at their own modes" =
 let f (q : ptr[ptr[int]]) = .~(.<q.* <- x>.).{q; x = stack_ (Ptr.make 1)}
 |};
   [%expect
-    {| This is local, because it is allocated by [stack_] (at t.stag:2:53-72), then it is part of the value (at t.stag:2:53-72), then x is used (at t.stag:2:40-41), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:2:40-41) |}];
+    {|
+    The row {x : immut ptr[int @@ 'm0] @ local} is incompatible with the row {x : immut ptr[int]; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at t.stag:2:53-72), then it is part of the value (at t.stag:2:53-72), then it is substituted into spliced code (at t.stag:2:53-72), then the code types are unified, but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:2:40-41), then its type turned out to be ptr[int], which has pointers, then x is used (at t.stag:2:40-41)
+    |}];
   locality
     {|
 let f (q : ptr[ptr[int]]) = .~(.<q.* <- x>.).{q; x = Ptr.make 1}
@@ -460,7 +463,7 @@ let f u = exclave_ .~(.<stack_ (Ptr.make (1, 2))>.)
 let g u = let p = stack_ (Ptr.make (1, 2)) in .~(.<p>.)
 |};
   [%expect
-    {| This is local, because it is allocated by [stack_] (at t.stag:3:18-42), then it is part of the value (at t.stag:3:18-42), then p is used (at t.stag:3:46-55), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:3:10-55) |}];
+    {| This is local, because it is allocated by [stack_] (at t.stag:3:18-42), then it is part of the value (at t.stag:3:18-42), then p is used (at t.stag:3:46-55), then p is used (at t.stag:3:51-52), then its type turned out to be ptr[int * int], which has pointers, then the code types are unified, then it is the value of the spliced code (at t.stag:3:46-55), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:3:10-55) |}];
   (* Bare [exclave_] at the root of a quote is rejected statically (C2): a quote
      has no enclosing function or [region_] to end. *)
   locality {|

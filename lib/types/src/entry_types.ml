@@ -117,7 +117,7 @@ let simplify ~is_generalized ~tys ~presences ~rows ~kept =
       if Hash_set.strict_add links var.id |> Hash_set.Ok_or_duplicate.is_ok
       then walk_row target
     | RVar _ -> ()
-    | RExtend (_, presence, _, ty, rest) ->
+    | RExtend (_, presence, _, _, ty, rest) ->
       entry presence ty;
       walk_row rest
   and entry presence ty =

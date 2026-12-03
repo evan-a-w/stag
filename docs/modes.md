@@ -597,9 +597,21 @@ is in, `const` that the value is known without running anything. So a splice
 and where a value the code embeds was made polymorphic in its mode (as `f`
 above), the instance's mode is what the code type records: instantiating
 `gen` with a function giving `read_only` pointers gives code of
-`<ptr[int] @ read_only>`. What the spliced code's free variables are bound to
-where it is spliced is captured by the splice, so joins its mode as before:
-the code type doesn't record what its context entries will be.
+`<ptr[int] @ read_only>`.
+
+**Context entry modes.** Each entry of a code type's context carries a mode:
+`{x : t @ m}` (or `{x : mut t @ m}`, `{x : immut t @ m}`). Inside a quote, each
+free variable gets a fresh mode variable inferred from how the quote uses it
+(polymorphic where possible: e.g. `.< forget x in x.* <- 42 >.` requires `x` to
+be `writable`, `.< forget x in leak <- Some x >.` requires `x` to be `global`,
+and `.< forget x in x >.` relates `x`'s mode to the code mode). Uses inside
+closures or regions inside the quote cross those inner locks as for a local
+bound at the quote root, and assigning `x <- e` checks `mode e <= m`. At a
+splice site (implicit capture or explicit substitution), the binding or
+expression in scope must satisfy `provider_mode <= m` (and `m <= held` if the
+code may assign a mutable binding). Written without a mode (`{x : t}`), a
+context entry's mode is the default `global nonportable gc writable`, consistent
+with bare `<t>{ctx}`.
 
 Written without a mode (`<t>{ctx}`), in an annotation or a declaration, a code
 type's mode is the default of a declaration's arrow, `global nonportable gc

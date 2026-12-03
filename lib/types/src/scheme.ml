@@ -34,8 +34,30 @@ let unify_if_present_exn fresh ~presence ~ty1 ~ty2 =
 ;;
 
 let constrain_row_exn fresh ~row ~(bound : Type.bound) =
-  Unify.constrain_row fresh ~row ~bound:bound.row ~shadowed:bound.shadowed
+  Unify.constrain_row
+    ~locks:bound.locks
+    fresh
+    ~row
+    ~bound:bound.row
+    ~shadowed:bound.shadowed
   |> ok_exn [%sexp_of: Unification_error.t] ~what:"row"
+;;
+
+let iter_bound (iter : _ Type.Iter.t) (bound : Type.bound) =
+  let%bind.Result () = Type.iter_row iter bound.row in
+  List.fold_result bound.locks ~init:() ~f:(fun () -> function
+    | Type.Row_closure closure -> iter.mode closure
+    | Row_region | Row_exclave -> Ok ())
+;;
+
+let map_bound (mapper : Type.Mapper.t) (bound : Type.bound) =
+  { bound with
+    row = Type.map_row mapper bound.row
+  ; locks =
+      List.map bound.locks ~f:(function
+        | Type.Row_closure closure -> Type.Row_closure (mapper.mode closure)
+        | (Row_region | Row_exclave) as lock -> lock)
+  }
 ;;
 
 let enqueue_kept ~pending ~seen_kept kept =
@@ -141,13 +163,13 @@ let rec add_instance_bounds fresh (mapper : Type.Mapper.t) pending =
       constrain_row_exn
         fresh
         ~row:(RVar instance)
-        ~bound:{ bound with row = Type.map_row mapper bound.row });
+        ~bound:(map_bound mapper bound));
     add_instance_bounds fresh mapper pending
   | Some (Kept (Row_bound { lower; bound; _ })) ->
     constrain_row_exn
       fresh
       ~row:(RVar lower)
-      ~bound:{ bound with row = Type.map_row mapper bound.row };
+      ~bound:(map_bound mapper bound);
     add_instance_bounds fresh mapper pending
   | Some (Kept (If_present_kept { presence; ty1; ty2; _ })) ->
     unify_if_present_exn
@@ -202,7 +224,7 @@ let iter_generalizable ~rank tys (visitor : Visitor.t) =
             List.fold_result
               var.bounds
               ~init:()
-              ~f:(fun () (bound : Type.bound) -> Type.iter_row iter bound.row))
+              ~f:(fun () (bound : Type.bound) -> iter_bound iter bound))
           else Ok ())
     ; presence =
         (fun ~guarded var ->
@@ -362,7 +384,7 @@ let keep_with_generalized fresh ~rank ~args ~kept bounds =
     List.fold_result (args bound) ~init:() ~f:(fun () -> function
       | Type.ATy ty -> Type.iter_ty iter ty
       | ARow row -> Type.iter_row iter row
-      | AMode _ -> Ok ())
+      | AMode mode -> Mode_arg.iter_result mode ~f:iter.mode)
   in
   let has_generalized ~guarded:_ (var : _ Type.Var.t) =
     match var.state with
@@ -404,7 +426,7 @@ let keep_with_generalized fresh ~rank ~args ~kept bounds =
 
 let iter_kept (kept : Type.kept) iter =
   match kept with
-  | Row_bound { bound; _ } -> Type.iter_row iter bound.row
+  | Row_bound { bound; _ } -> iter_bound iter bound
   | If_present_kept { ty1; ty2; _ } ->
     let%bind.Result () = Type.iter_ty iter ty1 in
     Type.iter_ty iter ty2
@@ -447,7 +469,11 @@ let keep_row_bounds fresh (var : Row_var.t) ~rank =
       fresh
       ~rank
       var.bounds
-      ~args:(fun (bound : Type.bound) -> [ Type.ARow bound.row ])
+      ~args:(fun (bound : Type.bound) ->
+        Type.ARow bound.row
+        :: List.filter_map bound.locks ~f:(function
+          | Type.Row_closure closure -> Some (Type.AMode (Var closure))
+          | Row_region | Row_exclave -> None))
       ~kept:(fun bound ~id -> Type.Row_bound { id; lower = var; bound })
   in
   Type.Var.set_bounds var bounds;
@@ -614,11 +640,12 @@ let outside_witnessed ~kept =
   in
   let rec match_row row row' =
     match Type.canonical_row row, Type.canonical_row row' with
-    | ( RExtend (label, presence, assigned, ty, rest)
-      , RExtend (label', presence', assigned', ty', rest') ) ->
+    | ( RExtend (label, presence, assigned, mode, ty, rest)
+      , RExtend (label', presence', assigned', mode', ty', rest') ) ->
       String.equal label label'
       && match_presence presence presence'
       && match_presence assigned assigned'
+      && Option.equal Arrow_modes.same_side mode mode'
       && match_ty ty ty'
       && match_row rest rest'
     | RVar ({ state = Generic; bounds = []; _ } as var), row' ->
@@ -668,6 +695,7 @@ let outside_witnessed ~kept =
       | Type.Row_bound { lower; bound; _ } ->
         List.exists lower.bounds ~f:(fun (bound' : Type.bound) ->
           Set.equal bound.shadowed bound'.shadowed
+          && List.equal Type.same_row_lock bound.locks bound'.locks
           &&
           let snapshot table = Hashtbl.copy table in
           let tys' = snapshot tys
@@ -715,7 +743,7 @@ let drop_subsumed_row_bounds (var : Row_var.t) =
   let rec empty row =
     match Type.canonical_row row with
     | REmpty -> true
-    | RExtend (_, presence, _, _, rest) ->
+    | RExtend (_, presence, _, _, _, rest) ->
       (match Type.canonical_presence presence with
        | Absent -> empty rest
        | Present | PVar _ -> false)
@@ -780,7 +808,7 @@ let iter_used_vars
       then iter_row target
     | RVar var -> f var.id
     | REmpty -> ()
-    | RExtend (_, presence, assigned, ty, rest) ->
+    | RExtend (_, presence, assigned, _, ty, rest) ->
       (match Type.canonical_presence presence with
        | Absent -> ()
        | Present -> iter_ty ty
@@ -1051,9 +1079,10 @@ let drop_witnessed_row_bounds
      else, as [iter_used_vars] counts what they reach once. *)
   let rec witness row (row' : Type.row) ~presences ~tys =
     match unshared_row row, Type.canonical_row row' with
-    | ( RExtend (label, presence, assigned, ty, rest)
-      , RExtend (label', presence', assigned', ty', rest') )
-      when String.equal label label' ->
+    | ( RExtend (label, presence, assigned, mode, ty, rest)
+      , RExtend (label', presence', assigned', mode', ty', rest') )
+      when String.equal label label'
+           && Option.equal Arrow_modes.same_side mode mode' ->
       let witness_presence presence presence' presences =
         match local_presence presence with
         | Some var -> Some ((var, presence') :: presences)
@@ -1167,6 +1196,7 @@ let drop_witnessed_row_bounds
         List.find_map row.bounds ~f:(fun (other : Type.bound) ->
           if phys_equal other bound
              || not (Set.equal other.shadowed bound.shadowed)
+             || not (List.equal Type.same_row_lock other.locks bound.locks)
           then None
           else (
             match witness bound.row other.row ~presences:[] ~tys:[] with
@@ -1342,6 +1372,7 @@ let reopen fresh ~rank tys =
         match kept' with
         | Row_bound { lower; bound; _ } ->
           Unify.constrain_row
+            ~locks:bound.locks
             fresh
             ~row:(RVar lower)
             ~bound:bound.row
@@ -1535,7 +1566,10 @@ let general_modes ~rank tys =
     | TVar _ -> []
   and row_sides (row : Type.row) =
     match Type.canonical_row row with
-    | RExtend (_, _, _, ty, rest) -> sides ty @ row_sides rest
+    | RExtend (_, _, _, mode, ty, rest) ->
+      Option.to_list (Option.bind mode ~f:Arrow_modes.Side.var)
+      @ sides ty
+      @ row_sides rest
     | REmpty | RVar _ -> []
   in
   List.concat_map tys ~f:sides

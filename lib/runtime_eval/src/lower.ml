@@ -354,8 +354,8 @@ let replace_error_with_unit ~fresh_id ty =
   and go_row (row : Type.row) : Type.row =
     match Type.canonical_row row with
     | (REmpty | RVar _) as r -> r
-    | RExtend (label, pres, assigned, ty, rest) ->
-      RExtend (label, pres, assigned, go_ty ty, go_row rest)
+    | RExtend (label, pres, assigned, mode, ty, rest) ->
+      RExtend (label, pres, assigned, mode, go_ty ty, go_row rest)
   in
   go_ty ty
 ;;

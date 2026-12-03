@@ -1260,28 +1260,49 @@ and elaborate_row
       | Extend ({ txt = name; loc }, _, _) when Set.mem seen name ->
         Error (Typecheck_error.create ~loc (Duplicate_row_entry name))
       | Extend (({ txt = name; loc = _ } as label), entry, rest) ->
-        let marked (assigned : Type.presence) inner ~mark =
-          let%map.Result ty, inner_syntax =
-            elaborate' t module_ vars ~splices ~expansions inner
-          in
-          assigned, ty, { entry with txt = mark inner_syntax }
+        let elaborate_entry (inner : Type_expr.t) =
+          if not allow_mut
+          then
+            let%map.Result ty, syntax =
+              elaborate' t module_ vars ~splices ~expansions inner
+            in
+            None, ty, syntax
+          else (
+            let default = Arrow_modes.default_const in
+            match inner.txt with
+            | Moded (ty_expr, written) ->
+              let%bind.Result ty, syntax =
+                elaborate' t module_ vars ~splices ~expansions ty_expr
+              in
+              let%map.Result mode = Vars.mode_side vars written ~default in
+              ( Some mode
+              , ty
+              , { inner with txt = Type_expr.Moded (syntax, written) } )
+            | _ ->
+              let%map.Result ty, syntax =
+                elaborate' t module_ vars ~splices ~expansions inner
+              in
+              Some (Vars.unwritten vars ~default ~loc:inner.loc), ty, syntax)
         in
-        let%bind.Result (assigned : Type.presence), ty, ty_syntax =
+        let marked (assigned : Type.presence) inner ~mark =
+          let%map.Result mode, ty, inner_syntax = elaborate_entry inner in
+          assigned, mode, ty, { entry with txt = mark inner_syntax }
+        in
+        let%bind.Result (assigned : Type.presence), mode, ty, ty_syntax =
           match entry.txt with
           | Mut inner when allow_mut ->
             marked Present inner ~mark:(fun ty -> Type_expr.Mut ty)
           | Immut inner when allow_mut ->
             marked Absent inner ~mark:(fun ty -> Type_expr.Immut ty)
           | _ ->
-            let%map.Result ty, ty_syntax =
-              elaborate' t module_ vars ~splices ~expansions entry
-            in
+            let%map.Result mode, ty, ty_syntax = elaborate_entry entry in
             ( (if allow_mut then Vars.assigned vars else Type.Absent)
+            , mode
             , ty
             , ty_syntax )
         in
         let%map.Result rest, rest_syntax = go rest ~seen:(Set.add seen name) in
-        ( Type.RExtend (name, Present, assigned, ty, rest)
+        ( Type.RExtend (name, Present, assigned, mode, ty, rest)
         , Type_expr.Extend (label, ty_syntax, rest_syntax) )
       | Var { txt = name; loc } ->
         let%map.Result var = Vars.row vars name ~loc in
@@ -1332,7 +1353,7 @@ and elaborate_con
       (* [{...}] parses as a row, but is a record type for a type parameter. *)
       | Ty _, Some (Row row) ->
         let%map.Result row, syntax =
-          elaborate_row t module_ vars ~splices ~expansions row
+          elaborate_row ~allow_mut:false t module_ vars ~splices ~expansions row
         in
         Type.ATy (Fresh.record t.fresh row), Type_expr.Row syntax
       | (Row _ | Mode _), Some (Row row) ->
@@ -1992,7 +2013,7 @@ let pointer_free' t ~check root =
        | RVar ({ state = Unbound _; _ } as var) ->
          unknown (Var_layout.of_row (layouts t) var)
        | RVar _ -> false
-       | RExtend (_, presence, _, entry, rest) ->
+       | RExtend (_, presence, _, _, entry, rest) ->
          (match Type.canonical_presence presence with
           | Absent -> true
           | Present -> ty_ params entry
@@ -2331,7 +2352,7 @@ let ensure_with t ~visited =
     | REmpty -> ()
     | RVar { id; state = Link next; _ } -> if visit id then walk_row next
     | RVar { state = Unbound _ | Generic; _ } -> ()
-    | RExtend (_, _, _, ty, rest) ->
+    | RExtend (_, _, _, _, ty, rest) ->
       walk_ty ty;
       walk_row rest
   and ensure_con name =
@@ -2722,7 +2743,7 @@ let reaches_no_cell' ~unbound_var t ty =
     | RVar { id; state = Generic; _ } when Map.mem params id ->
       Map.find_exn params id
     | RVar _ -> unbound_var
-    | RExtend (_, presence, _, entry, rest) ->
+    | RExtend (_, presence, _, _, entry, rest) ->
       (match Type.canonical_presence presence with
        | Absent -> true
        | Present | PVar _ -> ty_ params entry)

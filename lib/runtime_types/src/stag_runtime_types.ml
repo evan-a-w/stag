@@ -271,7 +271,7 @@ and entries t context row =
          else go seen_labels (Set.add seen_vars id) acc row
        | Some (Binding.Ty _) -> Error (Error.Row_expected id)
        | None -> Error (Error.Unresolved_row id))
-    | RExtend (label, presence, _assigned, entry, rest) ->
+    | RExtend (label, presence, _assigned, _mode, entry, rest) ->
       if Set.mem seen_labels label
       then go seen_labels seen_vars acc rest
       else (

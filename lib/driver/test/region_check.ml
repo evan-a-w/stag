@@ -349,7 +349,7 @@ let make ?also t ctx (allocation : Allocation.t) payload =
 let side_of (ty : Type.ty) (side : Allocation.Side.t) =
   let rec field (row : Type.row) name =
     match Type.canonical_row row with
-    | RExtend (name', _, _, ty, rest) ->
+    | RExtend (name', _, _, _, ty, rest) ->
       if String.equal name name' then ty else field rest name
     | REmpty | RVar _ -> unsupported "no field %s" name
   in
@@ -464,10 +464,10 @@ let instance_vars ~scheme ~ty =
     | _ -> unsupported "an instance of another shape"
   and rows (row : Type.row) (row' : Type.row) =
     match row with
-    | RExtend (name, _, _, ty, rest) ->
+    | RExtend (name, _, _, _, ty, rest) ->
       let rec find (row' : Type.row) =
         match Type.canonical_row row' with
-        | RExtend (name', _, _, ty', rest') ->
+        | RExtend (name', _, _, _, ty', rest') ->
           if String.equal name name' then Some ty' else find rest'
         | REmpty | RVar _ -> None
       in

@@ -183,7 +183,7 @@ module Positions = struct
     and row_ (row : Type.row) ~seen =
       match Type.canonical_row row with
       | REmpty | RVar _ -> ()
-      | RExtend (_, _, _, ty, rest) ->
+      | RExtend (_, _, _, _, ty, rest) ->
         ty_ ty ~seen;
         row_ rest ~seen
     in
