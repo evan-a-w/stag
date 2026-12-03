@@ -2928,53 +2928,64 @@ let find_seen t namespace path ~loc ~unbound =
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
 ;;
 
-(* The view [view] of a module enclosing [path], followed down to [path]: it and
-   the views within it that name the modules on the way, as a path through it
-   does, outermost first. [None] if it doesn't name them all, or a seal hides
-   one of them from [t]. *)
-let view_chain t (view : module_) ~path =
-  let target = final view in
-  if not (List.is_prefix path ~prefix:target.path ~equal:String.equal)
-  then None
-  else (
-    let visible ~through (module_ : module_) =
-      match module_.enclosing with
-      | None -> true
-      | Some enclosing ->
-        not
-          (hides
-             (seal_views
-                ~through
-                t
-                enclosing.module_
-                (List.last_exn module_.path))
-             Module)
-    in
-    let rec go (module_ : module_) ~through = function
-      | [] -> Some through
-      | name :: rest ->
-        !populate module_;
-        (match Hashtbl.find module_.modules name with
-         | None -> None
-         | Some sub ->
-           let sub_through =
-             if is_view sub then through @ [ sub ] else through
-           in
-           if is_view sub && not (visible ~through sub)
-           then None
-           else
-             go
-               (if is_view sub then sub else final sub)
-               ~through:sub_through
-               rest)
-    in
-    if visible ~through:[] view
-    then go view ~through:[ view ] (List.drop path (List.length target.path))
-    else None)
+(* The member [decl] names seen from [t] through its outermost view, as the root
+   path naming it through the view (its canonical path, then the names of the
+   declaration within the module it views) would be: each module found
+   structurally, from the root of the view's canonical path, gated by the seals
+   between [t] and it, so it is the view's declaration of the member and seen
+   through the view's seals. *)
+let find_through_view t namespace (decl : Decl_name.t) ~loc ~unbound =
+  let names = Option.value_exn (Decl_name.through_view decl) in
+  let path = Decl_path.Root (Path.of_list_exn names) in
+  let crossed = Crossed.create () in
+  let unbound_error () = Typecheck_error.create ~loc (unbound path) in
+  match root_of t names with
+  | None -> Error (unbound_error ())
+  | Some root ->
+    (match List.drop names (List.length root.path) with
+     | [] | [ _ ] -> Error (unbound_error ())
+     | head :: member :: rest ->
+       if not (Hashtbl.mem root.modules head)
+       then Error (unbound_error ())
+       else (
+         crossed.from <- Some root;
+         let%bind.Result module_ =
+           open_module
+             ~crossed
+             root
+             head
+             ~rest:(member :: rest)
+             ~viewpoint:t
+             ~path
+             ~loc
+         in
+         let%bind.Result name =
+           find_member
+             ~viewpoint:t
+             ~crossed
+             module_
+             namespace
+             member
+             rest
+             ~path
+             ~written:[ head ]
+             ~loc
+             ~unbound
+             ~blocked:None
+             ~hint:Fn.id
+         in
+         match sealed_hiding ~through:crossed.through t name namespace with
+         | Some (module_, erroneous) ->
+           Error
+             (Typecheck_error.create
+                ~loc
+                (Hidden_by_signature
+                   { error = unbound path; module_; erroneous }))
+         | None -> Ok (name, path_seals t name ~crossed)))
 ;;
 
-(* The views of the program and the prelude, but those within views, which
-   [view_chain] follows from the outermost. *)
+(* The views of the program and the prelude, but those within views, which a
+   path through them crosses. *)
 let all_views t =
   let rec walk (module_ : module_) =
     Hashtbl.data module_.modules
@@ -2996,111 +3007,52 @@ let all_views t =
   List.concat_map (roots (root t).module_) ~f:walk
 ;;
 
-module Seen_through = struct
-  type t =
-    { seals : Seal.t list
-    ; views : module_ list
-    }
-end
-
-(* The member of canonical [name] seen from [t] through [through], the views on
-   its path, outermost first. *)
-let seen_through t name namespace ~through : (Seen_through.t, _) Result.t =
-  let path, member = split_name name in
-  match module_at t path with
-  | None -> Error `Unbound
-  | Some module_ ->
-    let views = sealed_views ~through t module_ member in
-    (match
-       List.find views ~f:(fun (_, seals, _) ->
-         hides_seals seals (Member namespace))
-     with
-     | Some (sig_, _, dropped) ->
-       Error
-         (`Hidden
-           ( join sig_
-           , List.exists dropped ~f:(fun { Dropped.item; self = _ } ->
-               match item with
-               | None -> true
-               | Some item ->
-                 exposes
-                   { Seal.module_ = at_end module_
-                   ; items = [ item ]
-                   ; name = member
-                   }
-                   (Member namespace)) ))
-     | None ->
-       Ok
-         { Seen_through.seals =
-             List.concat_map views ~f:(fun (_, seals, _) -> seals)
-         ; views = through
-         })
-;;
-
 let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
-  let unbound_error () =
-    Typecheck_error.create
-      ~loc
-      (unbound (Decl_path.Path (Path.of_string decl.name)))
-  in
-  let hidden (sealed, erroneous) =
-    Typecheck_error.create
-      ~loc
-      (Hidden_by_signature
-         { error = unbound (Decl_path.Path (Path.of_string decl.name))
-         ; module_ = sealed
-         ; erroneous
-         })
-  in
-  let module_path, _ = split_name decl.name in
-  let chains views =
-    List.fold_result views ~init:[] ~f:(fun through (view : Decl_name.View.t) ->
-      match module_at t view.path with
-      | Some view when is_view view ->
-        (match view_chain t view ~path:module_path with
-         | Some chain -> Ok (through @ chain)
-         | None -> Error `View_hides)
-      | Some _ | None -> Error `Unbound)
-  in
-  let found (seen : Seen_through.t) = Ok (decl.name, seen.seals) in
   match decl.views with
-  | _ :: _ ->
-    (match chains decl.views with
-     | Error `Unbound -> Error (unbound_error ())
-     | Error `View_hides ->
-       Error
-         (hidden
-            ( Option.value_map
-                (List.hd decl.views)
-                ~default:decl.name
-                ~f:(fun view -> join view.path)
-            , false ))
-     | Ok through ->
-       (match seen_through t decl.name namespace ~through with
-        | Ok seen -> found seen
-        | Error `Unbound -> Error (unbound_error ())
-        | Error (`Hidden hiding) -> Error (hidden hiding)))
+  | _ :: _ -> find_through_view t namespace decl ~loc ~unbound
   | [] ->
-    (match seen_through t decl.name namespace ~through:[] with
-     | Ok seen -> found seen
-     | Error `Unbound -> Error (unbound_error ())
-     | Error (`Hidden hiding) ->
+    (match hiding_seal t decl.name namespace with
+     | None -> Ok (decl.name, crossed_seals t decl.name)
+     | Some (sealed, erroneous) ->
        (* Named canonically, as code checked inside a module a signature hides
-          names its members: seen through the view exposing it, if one does. *)
-       (match
-          List.filter_map (all_views t) ~f:(fun view ->
-            let%bind.Option through = view_chain t view ~path:module_path in
-            Result.ok (seen_through t decl.name namespace ~through))
-        with
-        | [] -> Error (hidden hiding)
-        | [ seen ] -> found seen
-        | seen :: _ :: _ as several ->
-          let seal_paths (seen : Seen_through.t) =
-            List.map seen.seals ~f:(fun seal -> seal.module_.module_.path)
-          in
-          if List.for_all several ~f:(fun other ->
-               [%equal: string list list] (seal_paths seen) (seal_paths other))
-          then found seen
+          names its members: seen through the view exposing it, if one does, or
+          the views if all that do expose it alike. *)
+       let seen =
+         List.filter_map (all_views t) ~f:(fun (view : module_) ->
+           let target = (final view).path in
+           if Decl_name.within decl.name ~module_:target
+           then
+             find_through_view
+               t
+               namespace
+               { decl with views = [ { path = view.path; target } ] }
+               ~loc
+               ~unbound
+             |> Result.ok
+             |> Option.map ~f:(fun seen -> view, seen)
+           else None)
+       in
+       let key (name, seals) =
+         ( name
+         , List.map seals ~f:(fun (seal : Seal.t) ->
+             seal.module_.module_.path, seal.name) )
+       in
+       (match seen with
+        | [] ->
+          Error
+            (Typecheck_error.create
+               ~loc
+               (Hidden_by_signature
+                  { error = unbound (Decl_path.Path (Path.of_string decl.name))
+                  ; module_ = sealed
+                  ; erroneous
+                  }))
+        | (_, first) :: others ->
+          if List.for_all others ~f:(fun (_, other) ->
+               [%equal: string * (string list * string) list]
+                 (key first)
+                 (key other))
+          then Ok first
           else
             Error
               (Typecheck_error.create
@@ -3108,8 +3060,8 @@ let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
                  (Ambiguous_view
                     { name = decl.name
                     ; views =
-                        List.map several ~f:(fun (seen : Seen_through.t) ->
-                          join (List.hd_exn seen.views).path)
+                        List.map seen ~f:(fun ((view : module_), _) ->
+                          join view.path)
                     }))))
 ;;
 

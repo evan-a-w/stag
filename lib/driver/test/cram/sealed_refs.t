@@ -179,8 +179,9 @@ through: its types, constructors and exceptions are that view's.
   Error: In the expression this splice gave: This expression has type Two_views_mixed.Outer.A.t but an expression was expected of type Two_views_mixed.Outer.B.t
 
 Code checked inside the hidden module names its members canonically, which
-nothing outside can: it is seen through the first submodule, in the
-signature's order, that describes it.
+nothing outside can. Named through a view, the code is seen through it: its
+refs into the module the view views are seen through the view, whichever
+other view also describes it.
 
   $ cat > two_views_inside.stag <<'X'
   > module Outer : sig
@@ -195,7 +196,7 @@ signature's order, that describes it.
   > let b : Outer.B.t = .~(Stag.Code.erase Outer.B.q)
   > X
   $ stag check two_views_inside.stag 2>&1 | grep Error
-  Error: In the expression this splice gave: This expression has type Two_views_inside.Outer.A.t but an expression was expected of type Two_views_inside.Outer.B.t
+  Error: In the expression this splice gave: This expression has type Two_views_inside.Outer.B.t but an expression was expected of type Two_views_inside.Outer.A.t
 
 A ref written inside the sealed module through an alias still works there,
 and outside through another alias of the view.
@@ -311,3 +312,127 @@ Across files, a ref written through an alias names it by its root path too.
   > X
   $ stag run views.stag user.stag
   7
+
+The view a code value is named through decides, whatever the signature's
+order: through [B], [c] is mutable and [t] is [B]'s, though [A] comes first
+and declares [c] immutable.
+
+  $ cat > two_views_order.stag <<'X'
+  > module Outer : sig
+  >   module A : sig type t  val c : int  val x : t end
+  >   module B : sig
+  >     type t  val mut c : int  val x : t
+  >     val q : <unit>{}  val qx : <t>{}  val get : unit -> int  val show : t -> int
+  >   end
+  > end = struct
+  >   module M = struct
+  >     type t = int  let mut c = 0  let x = 42
+  >     let q = .< c <- 5 >.  let qx = .< x >.  let get _ = c  let show y = y
+  >   end
+  >   module A = M
+  >   module B = M
+  > end
+  > let set _ = .~(Stag.Code.erase Outer.B.q)
+  > let b : Outer.B.t = .~(Stag.Code.erase Outer.B.qx)
+  > let main = set (); print_int (Outer.B.get ()); print_string " "; print_int (Outer.B.show b); print_endline ""
+  > X
+  $ stag run two_views_order.stag
+  5 42
+
+Through [A], the same code can't assign [c], which [A] declares immutable.
+
+  $ cat > two_views_order_a.stag <<'X'
+  > module Outer : sig
+  >   module A : sig val c : int  val q : <unit>{} end
+  >   module B : sig val mut c : int  val q : <unit>{} end
+  > end = struct
+  >   module M = struct let mut c = 0  let q = .< c <- 5 >. end
+  >   module A = M
+  >   module B = M
+  > end
+  > let set _ = .~(Stag.Code.erase Outer.A.q)
+  > X
+  $ stag check two_views_order_a.stag 2>&1 | grep Error
+  Error: In the expression this splice gave: The variable <Two_views_order_a.Outer.M.c via Two_views_order_a.Outer.A> is not mutable outside its module: its signature has [val], not [val mut]
+
+Code not named through a view (here returned by a function) keeps its refs
+canonical. Two views exposing them through different signatures leave it
+ambiguous which they are seen through: an error rather than a guess.
+
+  $ cat > two_views_ambiguous.stag <<'X'
+  > module Outer : sig
+  >   module A : sig type t  val x : t  val mk : unit -> <t>{} end
+  >   module B : sig type t  val x : t  val mk : unit -> <t>{} end
+  > end = struct
+  >   module M = struct type t = int  let x = 42  let mk _ = .< x >. end
+  >   module A = M
+  >   module B = M
+  > end
+  > let b : Outer.B.t = .~(Stag.Code.erase (Outer.B.mk ()))
+  > X
+  $ stag check two_views_ambiguous.stag 2>&1 | grep Error
+  Error: In the expression this splice gave: The reference to Two_views_ambiguous.Outer.M.x, which a signature hides here, is ambiguous: the views Two_views_ambiguous.Outer.A, Two_views_ambiguous.Outer.B each expose it differently, and nothing says which it is seen through
+
+Transparent aliases are not views: code naming a private alias of another
+module refers to that module's members, which are visible wherever the code
+is spliced.
+
+  $ cat > private_alias.stag <<'X'
+  > module M : sig val gen : unit -> Stag.Expr.t  val gen_sexp : unit -> Stag.Expr.t end = struct
+  >   module L = Core.List
+  >   module S = Core.Sexp
+  >   let gen _ = Stag.Code.erase .< L.length [1; 2; 3] >.
+  >   let gen_sexp _ = Stag.Code.erase .< S.Atom "hi" >.
+  > end
+  > let n = .~(M.gen ())
+  > let s = .~(M.gen_sexp ())
+  > let main = print_int n; print_string " "; print_endline (Core.Sexp.to_string s)
+  > X
+  $ stag run private_alias.stag
+  3 hi
+
+Typed code is encapsulated as a closure is: spliced or run outside the
+module that checked it, it may still assign the [let mut] its signature
+hides.
+
+  $ cat > code_mut.stag <<'X'
+  > module S : sig val code_mut : <unit>{}  val get : unit -> int end = struct
+  >   let mut c = 0
+  >   let code_mut = .< c <- 5 >.
+  >   let get _ = c
+  > end
+  > let set _ = .~S.code_mut
+  > let main = set (); print_int (S.get ()); print_endline ""
+  > X
+  $ stag run code_mut.stag
+  5
+
+  $ cat > code_mut_run.stag <<'X'
+  > module S : sig val code_mut : <unit>{}  val get : unit -> int end = struct
+  >   let mut c = 0
+  >   let code_mut = .< c <- 7 >.
+  >   let get _ = c
+  > end
+  > let main = Stag.Code.run S.code_mut; print_int (S.get ()); print_endline ""
+  > X
+  $ stag run code_mut_run.stag
+  7
+
+Reflection sees a type as abstract if any seal it is seen through declares it
+abstract, however deep.
+
+  $ cat > reflect_nested.stag <<'X'
+  > module O : sig module I : sig type t end end = struct
+  >   module I : sig type t = A | B end = struct type t = A | B end
+  > end
+  > let s : string = .~(
+  >   match Stag.Type.expr (type O.I.t) with
+  >   | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+  >     (match Stag.Type.decl r with
+  >      | None -> Stag.Expr.string "abstract"
+  >      | Some _ -> Stag.Expr.string "visible")
+  >   | _ -> Stag.Expr.string "UNEXPECTED")
+  > let main = print_endline s
+  > X
+  $ stag run reflect_nested.stag
+  abstract
