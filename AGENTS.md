@@ -34,6 +34,18 @@ cleaner, or remove/reword comments, and you should respect that.
 
 Don't write useless comments.
 
+Avoid hacks: they are almost always error-prone designs. Never decide typing,
+equality or soundness by comparing printed forms (strings), by string
+manipulation of paths/names, or by keeping two sources of truth in sync by hand.
+Use structural representations (typed paths, real equality functions,
+variables compared by identity) and single-source-of-truth constructions. If
+only a hacky fix is feasible right now, say so explicitly in your report and
+record it in docs/plans.md as a gap to redesign.
+
+Reviewers (of a diff or of the whole repo) should flag hacks like these, and
+workarounds that patch symptoms case by case, and propose the better overall
+design that removes the class of bug, not just the instance.
+
 Test comprehensively, such that we can be fully confident in correctness, and
 don't consider work done until tests are present and working. Prefer
 having human readable test output (in expect test style) rather than checking
