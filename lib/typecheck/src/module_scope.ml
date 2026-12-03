@@ -2896,9 +2896,12 @@ let alias_paths t name =
     if phys_equal followed module_ then module_ else final followed
   in
   let enclosing =
-    List.filter_map (List.init (List.length path) ~f:(fun i -> i + 1)) ~f:(fun n ->
-      Option.map (module_at t (List.take path n)) ~f:(fun module_ ->
-        module_, List.drop path n))
+    List.filter_map
+      (List.init (List.length path) ~f:(fun i -> i + 1))
+      ~f:(fun n ->
+        Option.map
+          (module_at t (List.take path n))
+          ~f:(fun module_ -> module_, List.drop path n))
   in
   let rec aliases (module_ : module_) =
     let here =
@@ -2922,12 +2925,7 @@ let resolved_seen t name namespace ~loc ~unbound =
   | Some (sealed, erroneous) ->
     List.find_map (alias_paths t name) ~f:(fun names ->
       match
-        find_seen
-          t
-          namespace
-          (Root (Path.of_string (join names)))
-          ~loc
-          ~unbound
+        find_seen t namespace (Root (Path.of_string (join names))) ~loc ~unbound
       with
       | Ok (found, seals) when String.equal found name -> Some seals
       | Ok _ | Error _ -> None)

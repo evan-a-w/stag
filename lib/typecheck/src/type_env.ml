@@ -399,8 +399,12 @@ let find_type t module_ path ~loc =
       | Path _ | Root _ -> Ok (record_type_reference t name ~loc)
       | Resolved _ ->
         Result.ignore_m
-          (Module_scope.resolved_seen module_ name Type ~loc ~unbound:(fun path ->
-             Unbound_type path))
+          (Module_scope.resolved_seen
+             module_
+             name
+             Type
+             ~loc
+             ~unbound:(fun path -> Unbound_type path))
     in
     decl
   | None ->

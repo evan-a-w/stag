@@ -44,6 +44,10 @@ module Kind = struct
         { name : string
         ; why : Not_embeddable_why.t
         }
+    | Embedded_at_unknown_type of
+        { name : string
+        ; ty : string
+        }
     | Forgotten of string
     | Duplicate_forget of string
     | Unbound_module of Syntax.Decl_path.t
@@ -596,6 +600,14 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
        ...] to make %s a free variable of the quote"
       name
       name
+      name
+  | Embedded_at_unknown_type { name; ty } ->
+    sprintf
+      "The code embeds %s, of type %s, whose type variables were not known \
+       when the splice ran, so it was made at another type than it may be used \
+       at. Annotate %s's type"
+      name
+      ty
       name
   | Duplicate_forget name -> sprintf "%s is forgotten twice" name
   | Forgotten name ->

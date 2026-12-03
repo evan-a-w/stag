@@ -58,6 +58,12 @@ module Kind : sig
         { name : string
         ; why : Not_embeddable_why.t
         }
+    | Embedded_at_unknown_type of
+        { name : string
+        ; ty : string
+        }
+    (** The code a splice gave embeds [name], of type [ty], whose layout depends
+        on type variables not known when the splice ran. *)
     | Forgotten of string
     | Duplicate_forget of string
     | Unbound_module of Syntax.Decl_path.t

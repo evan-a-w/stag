@@ -792,7 +792,8 @@ module N : S with type t['a] = int = struct
 end
 let n : int = N.x
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Type_arg_kind_mismatch (type_name t) (param (Mode p))) @ t.stag:5:12-15)
     ((Invalid_constraint
       "The parameters of type t have different kinds in the signature")
@@ -1055,7 +1056,8 @@ module M : sig type t  val x : t end = struct type t = int  let x = 42 end
 module A = M
 module B : sig type t = int  val x : int end = A
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Signature_type_mismatch (name t) (defined_at t.stag:2:15-21)) @
      t.stag:4:15-27)
     ((Signature_value_mismatch (name x) (got M.t) (expected int)
