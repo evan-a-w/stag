@@ -287,11 +287,10 @@ let rec kind_has_splice : Type_decl.Kind.t -> bool = function
   | Malformed kind -> kind_has_splice kind
 ;;
 
-(* What a splice gives may not contain splices, so that evaluating splices ends.
-   If its evaluation is abandoned (raising [Uses_unfinished]), it is evaluated
-   anew. *)
 (* A splice in a functor's instance is its body's (see
-   [Module_scope.generic_view]): evaluated once, there, and renamed. *)
+   [Module_scope.generic_view]): evaluated once, there, and renamed. What a
+   splice gives may not contain splices, so that evaluating splices ends. If its
+   evaluation is abandoned (raising [Uses_unfinished]), it is evaluated anew. *)
 let rec evaluate_splice t module_ (expr : Expr.t) ~loc =
   match Module_scope.generic_view module_ with
   | Some (generic, rename) ->
@@ -1378,14 +1377,8 @@ and elaborate_con
           List.find instances ~f:(fun expansion ->
             Expansion.same_args expansion args)
         with
-        | Some expansion when expansion.expanded ->
-          Ok
-            (Fresh.abbreviation
-               t.fresh
-               { name = decl.name; args }
-               ~target:(Type.TVar expansion.knot))
         | Some expansion ->
-          expansion.reached_back <- true;
+          if not expansion.expanded then expansion.reached_back <- true;
           Ok (Type.TVar expansion.knot)
         | None ->
           if List.exists instances ~f:(fun expansion -> not expansion.expanded)

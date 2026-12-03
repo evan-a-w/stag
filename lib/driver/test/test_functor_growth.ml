@@ -190,7 +190,7 @@ let y = FA.R.y
       val y : O.t
     end
     module FA = F(A)
-    val y : A.t * A.t
+    val y : A.t * int
     -- evaluated at compile time
     -- evaluated
     (A.x 1)
