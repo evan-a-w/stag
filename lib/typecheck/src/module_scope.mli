@@ -591,3 +591,8 @@ val body_relative : t -> string -> string
 (** The canonical names of the innermost functor instance [t] is in, and of its
     functor. *)
 val innermost_instance : t -> (string * string) option
+
+(** Of code at [t] in a functor's instance: [name] as [body_relative] gives it,
+    the module of the functor's body [t]'s is the instance of, and the renaming
+    of names of the body to the instance's, which undoes [body_relative]. *)
+val in_body : t -> string -> (string * t * (string -> string)) option

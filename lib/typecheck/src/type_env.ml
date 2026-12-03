@@ -2742,7 +2742,22 @@ let rename_reflected
     })
 ;;
 
+(* In an instance, as the body reflects it, so that its splices see what the
+   body's do, but named as the instance's code names it. *)
 let rec reflect t name ~viewpoint =
+  match
+    let%bind.Option body_name, body, rename =
+      Module_scope.in_body viewpoint name
+    in
+    let%map.Option reflected =
+      Result.ok (reflect_outside_instance t body_name ~viewpoint:body)
+    in
+    rename_reflected reflected ~rename:(fun _ name -> rename name)
+  with
+  | Some reflected -> Ok reflected
+  | None -> reflect_outside_instance t name ~viewpoint
+
+and reflect_outside_instance t name ~viewpoint =
   match Module_scope.through_param viewpoint name with
   | Some { generic; instance; functor_; canonical = _ } ->
     let%map.Result reflected = reflect t generic ~viewpoint:functor_ in

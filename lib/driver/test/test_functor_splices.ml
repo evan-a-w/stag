@@ -643,3 +643,66 @@ module FA = F (A)
     t.stag:18:10-20:41: This splice expands differently in the instance F(A) than in F's body: a functor's splices must give the same code for every argument
     |}]
 ;;
+
+let%expect_test "reflection of an instance the body makes from its parameter \
+                 is the same in the body and its instances"
+  =
+  values
+    (name_of
+     ^ {|
+module H (X : S) = struct type g = X.t type h = H of X.t end
+let describe ty =
+  match Stag.Type.expr ty with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+    Core.String.concat " "
+      [ name_of ty
+      ; (match Stag.Type.decl r with
+         | None -> "abstract"
+         | Some d ->
+           (match d.kind with
+            | Stag.Type.Kind.Alias (Stag.Type_expr.Con (Stag.Path.Ref r2, _)) ->
+              (match Stag.Type.decl r2 with
+               | None -> "= abstract"
+               | Some _ -> "= concrete")
+            | Stag.Type.Kind.Variant [(_, [Stag.Type_expr.Con (Stag.Path.Ref r2, _)])] ->
+              (match Stag.Type.decl r2 with
+               | None -> "of abstract"
+               | Some _ -> "of concrete")
+            | _ -> "other")) ]
+  | _ -> "?"
+module F (O : S) = struct
+  module HO = H (O)
+  let g = .~(Stag.Expr.string (describe (type HO.g)))
+  let h = .~(Stag.Expr.string (describe (type HO.h)))
+end
+module I = F (A)
+|}
+    );
+  [%expect
+    {|
+    (name_of <fun>)
+    (describe <fun>)
+    ("F(A).g" (String "H(.F.O).g = abstract"))
+    ("F(A).h" (String "H(.F.O).h of abstract"))
+    |}]
+;;
+
+(* [HO.X] and [A] are the same module in [F (A)], which can't tell it was
+   reached through [O]. *)
+let%expect_test "a parameter reached through an instance the body makes from \
+                 it reflects as the argument in an instance"
+  =
+  located_errors
+    (name_of
+     ^ {|
+module H (X : S) = struct type g = X.t end
+module F (O : S) = struct
+  module HO = H (O)
+  let x = .~(Stag.Expr.string (name_of (type HO.X.t)))
+end
+module I = F (A)
+|}
+    );
+  [%expect
+    {| t.stag:16:10-54: This splice expands differently in the instance F(A) than in F's body: a functor's splices must give the same code for every argument |}]
+;;

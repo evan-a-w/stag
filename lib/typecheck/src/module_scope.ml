@@ -5204,30 +5204,102 @@ let rec unsubstituted_name
          kept names (List.drop_last_exn instance_path)))
 ;;
 
-let body_relative t name =
-  let rec go (module_ : module_) name =
-    let name =
-      match module_.instance with
-      | Some { functor_; args; _ } ->
-        let params =
-          match functor_.functor_ with
-          | Some { params; _ } ->
-            List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
-              param.txt, arg.path)
-          | None -> []
-        in
-        unsubstituted_name
-          ~instance_path:module_.path
-          ~functor_path:functor_.path
-          ~params
-          name
-      | None -> name
-    in
-    match module_.enclosing with
-    | Some enclosing -> go enclosing.module_ name
+(* The inverse of [unsubstituted_name]. *)
+let rec resubstituted_name
+  ?(in_arg = false)
+  ~instance_path
+  ~functor_path
+  ~params
+  name
+  =
+  let names = Dotted.split name in
+  let in_args name =
+    match Dotted.application name with
     | None -> name
+    | Some (functor_, args) ->
+      Dotted.apply
+        functor_
+        (List.map
+           args
+           ~f:
+             (resubstituted_name
+                ~in_arg:true
+                ~instance_path
+                ~functor_path
+                ~params))
   in
-  go t.module_ name
+  let replaced prefix replacement =
+    Option.some_if
+      (List.is_prefix names ~prefix ~equal:String.equal)
+      (replacement @ List.map (List.drop names (List.length prefix)) ~f:in_args)
+  in
+  String.concat
+    ~sep:"."
+    (List.find_map params ~f:(fun (param, arg) ->
+       if in_arg then replaced (functor_path @ [ param ]) arg else None)
+     |> Option.first_some (replaced functor_path instance_path)
+     |> Option.value_or_thunk ~default:(fun () -> List.map names ~f:in_args))
+;;
+
+module Instance_level = struct
+  type t =
+    { instance_path : string list
+    ; functor_path : string list
+    ; params : (string * string list) list
+    }
+end
+
+(* The instances [module_] is in, innermost first. *)
+let instance_levels (module_ : module_) =
+  let rec go (module_ : module_) =
+    (match module_.instance with
+     | Some { functor_; args; _ } ->
+       let params =
+         match functor_.functor_ with
+         | Some { params; _ } ->
+           List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
+             param.txt, arg.path)
+         | None -> []
+       in
+       [ { Instance_level.instance_path = module_.path
+         ; functor_path = functor_.path
+         ; params
+         }
+       ]
+     | None -> [])
+    @
+    match module_.enclosing with
+    | Some enclosing -> go enclosing.module_
+    | None -> []
+  in
+  go module_
+;;
+
+let unsubstituted levels name =
+  List.fold
+    levels
+    ~init:name
+    ~f:(fun name { Instance_level.instance_path; functor_path; params } ->
+      unsubstituted_name ~instance_path ~functor_path ~params name)
+;;
+
+let body_relative t name = unsubstituted (instance_levels t.module_) name
+
+let in_body t name =
+  match instance_levels t.module_ with
+  | [] -> None
+  | levels ->
+    let%map.Option body =
+      module_at t (Dotted.split (unsubstituted levels (join t.module_.path)))
+    in
+    ( unsubstituted levels name
+    , at_end body
+    , fun name ->
+        List.fold
+          (List.rev levels)
+          ~init:name
+          ~f:(fun name { Instance_level.instance_path; functor_path; params } ->
+            resubstituted_name ~instance_path ~functor_path ~params name) )
 ;;
 
 let innermost_instance t =
