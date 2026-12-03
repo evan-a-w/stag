@@ -550,6 +550,31 @@ end
     |}]
 ;;
 
+let%expect_test "the modality hint is of the mode a nested seal gives" =
+  check
+    {|
+module O : sig
+  module I : sig val r : ptr[int] end
+end = struct
+  module I : sig val r : ptr[int] @@ read_only end = struct
+    let r = Ptr.make 1
+  end
+end
+|};
+  [%expect
+    {|
+    ((Mode_error
+      ("Mode mismatch" (var m78) (axis access) (lower Read_only) (upper Writable)
+       (lower_because
+        (("the signature gives O.I.r mode read_only" t.stag:5:37-46)
+         ("O.I.r is used" t.stag:3:17-33)))
+       (upper_because
+        (("the signature gives r mode writable (the value's mode needs `@@ read_only`)"
+          t.stag:3:25-33)))))
+     @ t.stag:3:25-33)
+    |}]
+;;
+
 let%expect_test "the signature output shows a sealed module as seen from \
                  outside"
   =

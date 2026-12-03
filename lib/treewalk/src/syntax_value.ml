@@ -765,6 +765,7 @@ module Of_value = struct
          | "Poly_field", 2 ->
            Poly_field (arg 0 (expr ~loc), arg 1 (name Label ~loc))
          | "Offset", 1 -> Offset (arg 0 (list (offset_step ~loc)))
+         | "At_offset", 2 -> At_offset (arg 0 (expr ~loc), arg 1 (expr ~loc))
          | "Poly_extend", 2 -> Poly_extend (arg 0 labelled, arg 1 (expr ~loc))
          | "Poly_restrict", 2 ->
            Poly_restrict (arg 0 (expr ~loc), arg 1 (name Label ~loc))

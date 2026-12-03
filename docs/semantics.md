@@ -76,7 +76,11 @@ if it reaches itself through by-value occurrences, i.e. constructor arguments
 and fields, and type arguments of types that contain that parameter by value
 (each declaration records which parameters it contains by value, so
 `type t = T of wrap[t]` with `type wrap['a] = W of 'a` is an error, but
-`type t = T of wrap[ptr[t]]` is not). Cyclic structural types
+`type t = T of wrap[ptr[t]]` is not). Past a seal, a type is as its signature
+describes it: an abstract type of the signature contains all its parameters by
+value, whatever its definition, so checking against a `.stagi` and checking
+the whole program agree; a declaration in a sealed module is also checked as
+its signature writes it. Cyclic structural types
 (`` [`Nil | `Cons of int * 'a] as 'a ``) are likewise errors unless every
 cycle goes through a `ptr`; this is checked where unification closes the
 cycle (the occurs check). A function type is not a `ptr`, so it does not

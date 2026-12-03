@@ -319,6 +319,9 @@ val is_described_view : t -> string -> bool
     declares, if it is a view. *)
 val view_exceptions : t -> string -> Syntax.Name.t list
 
+(** The end of the root module of [t]: the program's or the prelude's. *)
+val root : t -> t
+
 (** [t], then the modules enclosing it, each at its end, to the root. *)
 val scopes_out : t -> t list
 

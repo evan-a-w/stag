@@ -669,15 +669,6 @@ type t_both = { off : offset[{`x : t_both}, t_both @@ portable]; ty : Stag.Type.
 let r = { o = (.n); n = 4 }
 let n = (Ptr.make r).*.@(r.o)
 |};
-  check
-    {|
-module M : sig type t['a] end = struct type t['a] = int end
-type u = { m : M.t[u] }
-|};
-  check {|
-type box_like['a]
-type u = { b : box_like[u] }
-|};
   [%expect
     {|
     type t_off = { o : offset[t_off, int]; n : int }
@@ -685,11 +676,71 @@ type u = { b : box_like[u] }
     type t_both = { off : offset[{`x : t_both}, t_both @@ portable gc]; ty : Stag.Type.t[t_both * t_both] }
     val r : t_off
     val n : int
+    |}]
+;;
+
+let%expect_test "an abstract type holds its parameters, past a seal too" =
+  check {|
+type box_like['a]
+type u = { b : box_like[u] }
+|};
+  check
+    {|
+module M : sig type t['a] end = struct type t['a] = int end
+type u = { m : M.t[u] }
+|};
+  check
+    {|
+module M : sig type t['a] type a['x] = { f : t['x] } type m['a] = t['a] end = struct
+  type t['a] = int
+  type a['x] = { f : t['x] }
+  type m['a] = t['a]
+end
+type u = { m : M.a[u] }
+type v = { n : M.m[v] }
+|};
+  check
+    {|
+module M : sig type t['a] end = struct type t['a] = int end
+let f (x : 'a) = (x : M.t['a])
+|};
+  [%expect
+    {|
+    ((Infinite_type_layout u) @ t.stag:3:5-6)
+    ((Infinite_type_layout u) @ t.stag:3:5-6)
+    ((Infinite_type_layout u) @ t.stag:7:5-6)
+    ((Infinite_type_layout v) @ t.stag:8:5-6)
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 25 1))))) @
+     t.stag:3:17-30)
+    |}]
+;;
+
+let%expect_test "inside a seal, its abstract types are as defined, but not in \
+                 its signature"
+  =
+  check
+    {|
+module M : sig type t['a] val n : int end = struct
+  type t['a] = int
+  type w = { c : t[w] }
+  let f (x : 'a) = (x : t['a])
+  let n = 1
+end
+|};
+  check
+    {|
+module M : sig type t['a] type w = { c : t[w] } end = struct
+  type t['a] = int
+  type w = { c : t[w] }
+end
+|};
+  [%expect
+    {|
     module M : sig
       type t['a]
+      val n : int
     end
-    type u = { m : M.t[u] }
-    ((Infinite_type_layout u) @ t.stag:3:5-6)
+    ((Infinite_type_layout M.w) @ t.stag:2:31-32)
     |}]
 ;;
 

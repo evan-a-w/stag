@@ -706,6 +706,7 @@ let decode
            | "Poly_record", 1 -> Poly_record (arg 0 labelled)
            | "Poly_field", 2 -> Poly_field (arg 0 expr, arg 1 (name Label))
            | "Offset", 1 -> Offset (arg 0 (list offset_step))
+           | "At_offset", 2 -> At_offset (arg 0 expr, arg 1 expr)
            | "Poly_extend", 2 -> Poly_extend (arg 0 labelled, arg 1 expr)
            | "Poly_restrict", 2 -> Poly_restrict (arg 0 expr, arg 1 (name Label))
            | "Poly_update", 2 -> Poly_update (arg 0 expr, arg 1 labelled)
