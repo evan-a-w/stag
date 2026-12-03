@@ -296,20 +296,9 @@ module Of_value = struct
   (* The modules of a path are capitalized, its last name of [kind]. A leading
      [.] makes it a root path. *)
   let path kind value : Decl_path.t =
-    let text = string value in
-    let root, text =
-      match String.chop_prefix text ~prefix:"." with
-      | Some text -> true, text
-      | None -> false, text
-    in
-    let names = String.split text ~on:'.' in
-    let #(modules, last) = List.split_n names (List.length names - 1) in
-    if List.for_all modules ~f:(Ident_kind.accepts Upper)
-       && List.for_all last ~f:(Ident_kind.accepts kind)
-    then (
-      let path = Path.of_list_exn names in
-      if root then Root path else Path path)
-    else
+    match Ident_kind.parse_path kind (string value) with
+    | Some path -> path
+    | None ->
       unexpected
         ~expected:
           (sprintf

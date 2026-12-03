@@ -2281,6 +2281,22 @@ let module_prefix (path : Decl_path.t) ~rest : Decl_path.t =
 (* The member module [name] of [module_], with its declarations generated, and
    aliases followed but sealed ones (views of their targets): a written path's
    [rest] is what follows [name] in it. *)
+(* Within [functor_]'s body or an instance of it, the innermost such: a path
+   reflection gives there names the body's members through the functor
+   ([Decl_ref.root_path]), as code there means them. *)
+let enclosing_of_functor (viewpoint : t) (functor_ : module_) =
+  let rec go (module_ : module_) =
+    if phys_equal module_ functor_
+    then Some module_
+    else (
+      match module_.instance with
+      | Some { functor_ = f; _ } when phys_equal f functor_ -> Some module_
+      | Some _ | None ->
+        Option.bind module_.enclosing ~f:(fun enclosing -> go enclosing.module_))
+  in
+  go viewpoint.module_
+;;
+
 let rec open_module
   ?(crossed = Crossed.create ())
   ?(functor_ok = false)
@@ -2296,6 +2312,13 @@ let rec open_module
   let is_functor =
     Option.is_some module_.functor_ || Option.is_some (functor_view module_)
   in
+  match
+    if is_functor && not functor_ok
+    then enclosing_of_functor viewpoint module_
+    else None
+  with
+  | Some enclosing -> Ok enclosing
+  | None ->
   let%bind.Result () =
     if is_functor && not functor_ok
     then
@@ -5018,6 +5041,21 @@ let is_instance_param (module_ : module_) =
   | Some _ | None -> false
 ;;
 
+(* Whether [t] is in the module enclosing [module_]. *)
+let within_enclosing t (module_ : module_) =
+  match module_.enclosing with
+  | None -> false
+  | Some enclosing ->
+    let rec go (m : module_) =
+      phys_equal m enclosing.module_
+      ||
+      match m.enclosing with
+      | Some e -> go e.module_
+      | None -> false
+    in
+    go t.module_
+;;
+
 let find_type t path ~loc ~unbound =
   let crossed = Crossed.create () in
   match%bind.Result find_path ~crossed t Type path ~loc ~unbound with
@@ -5027,7 +5065,7 @@ let find_type t path ~loc ~unbound =
       , Option.value
           (List.find_map crossed.through ~f:(fun (module_, rest) ->
              Option.some_if
-               (is_instance_param module_)
+               (is_instance_param module_ && within_enclosing t module_)
                (join (module_.path @ rest))))
           ~default:name )
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)

@@ -16,3 +16,10 @@ val describe : t -> string
 (** Whether [text] is exactly one token of the kind as the lexer reads it, so
     printed syntax would parse back. *)
 val accepts : t -> string -> bool
+
+(** Of a path written as text, its modules capitalized, its last name of the
+    kind, from the root with a leading [.]. A module may be a functor's
+    application to rooted paths, as reflection names an instance's members
+    ([.M.F(.M.A).x], [Decl_ref.root_path]), which source can't write in a
+    value's path. *)
+val parse_path : t -> string -> Syntax.Decl_path.t option
