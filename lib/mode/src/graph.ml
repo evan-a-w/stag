@@ -1840,3 +1840,214 @@ module Guarded = struct
         else None))
   ;;
 end
+
+let reach sources ~(direction : Direction.t) =
+  let is_point node = node.lower = node.upper in
+  let seen = Int.Hash_set.create () in
+  let found = Queue.create () in
+  let todo = Stack.of_list sources in
+  while not (Stack.is_empty todo) do
+    let node = Stack.pop_exn todo in
+    Work.incr work;
+    if Hash_set.strict_add seen node.id |> Hash_set.Ok_or_duplicate.is_ok
+    then (
+      Queue.enqueue found node;
+      (* A point relates nothing through it, and a scheme's node only its
+         instances. *)
+      if not (is_point node || is_generic node)
+      then (
+        (match direction with
+         | Up -> List.iter node.succ ~f:(fun edge -> Stack.push todo edge.hi)
+         | Down -> List.iter node.pred ~f:(fun edge -> Stack.push todo edge.lo));
+        List.iter node.meets ~f:(fun meet ->
+          if not meet.resolved
+          then (
+            match direction with
+            | Up -> if not (phys_equal meet.c node) then Stack.push todo meet.c
+            | Down ->
+              if phys_equal meet.c node
+              then (
+                Stack.push todo meet.a;
+                Stack.push todo meet.b)));
+        List.iter node.dormant ~f:(fun dormant ->
+          match dormant.kind, direction with
+          | _ when dormant.fired -> ()
+          | Edge (lo, _, hi), Up when phys_equal lo node -> Stack.push todo hi
+          | Edge (lo, _, hi), Down when phys_equal hi node -> Stack.push todo lo
+          | (Edge _ | Upper _ | Lower _), _ -> ())))
+  done;
+  Queue.to_list found
+;;
+
+module Generality = struct
+  type node = t
+
+  module Lost = struct
+    type t =
+      | Lowered of node
+      | Bounds of node
+      | Related of node * Morphism.t * node
+      | Guarded
+      | Reaches_outer of node * node
+
+    let sexp_of_t t =
+      let name node = Sexp.Atom (name node) in
+      match t with
+      | Lowered node -> Sexp.List [ Atom "Lowered"; name node ]
+      | Bounds node -> List [ Atom "Bounds"; sexp_of_t node ]
+      | Related (lo, morphism, hi) ->
+        List [ Atom "Related"; name lo; Atom "<="; sexp_of_applied morphism hi ]
+      | Guarded -> Atom "Guarded"
+      | Reaches_outer (a, b) -> List [ Atom "Reaches_outer"; name a; name b ]
+    ;;
+  end
+
+  module Guard_key = struct
+    type t =
+      | Edge of int * int * int
+      | Upper of int * int
+      | Lower of int * int
+    [@@deriving compare]
+  end
+
+  module Taken = struct
+    type t =
+      { node : node
+      ; lower : int
+      ; upper : int
+      ; above : (node * Morphism.t) list
+      (** [node <= m(other)], [other] taken, through nodes not taken. *)
+      }
+  end
+
+  type t =
+    { rank : int
+    ; taken : Taken.t list
+    ; guarded : (Guard_key.t * int list * bool) list
+    }
+
+  let is_point node = node.lower = node.upper
+
+  (* A meet is taken as edges from both its sides: what is below it may be below
+     each. *)
+  let above_among ~is_taken start =
+    let seen = Hash_set.Poly.create () in
+    let found = Queue.create () in
+    let rec visit node morphism =
+      let step other morphism' =
+        let morphism = Morphism.compose morphism morphism' in
+        if Hash_set.strict_add seen (other.id, Morphism.code morphism)
+           |> Hash_set.Ok_or_duplicate.is_ok
+        then
+          if is_taken other
+          then Queue.enqueue found (other, morphism)
+          else if not (is_point other || is_generic other)
+          then visit other morphism
+      in
+      List.iter node.succ ~f:(fun edge -> step edge.hi edge.morphism);
+      List.iter node.meets ~f:(fun meet ->
+        if (not meet.resolved) && not (phys_equal meet.c node)
+        then step meet.c (Morphism.identity meet.c.axis))
+    in
+    visit start (Morphism.identity start.axis);
+    Queue.to_list found
+    |> List.filter ~f:(fun (other, morphism) ->
+      not (phys_equal other start && Morphism.is_inflationary morphism))
+  ;;
+
+  let guarded nodes =
+    Guarded.among nodes
+    |> List.map ~f:(fun { Guarded.kind; guards; holds } ->
+      let kind : Guard_key.t =
+        match kind with
+        | Edge (lo, morphism, hi) -> Edge (lo.id, Morphism.code morphism, hi.id)
+        | Upper (node, point) -> Upper (node.id, point)
+        | Lower (node, point) -> Lower (node.id, point)
+      in
+      ( kind
+      , List.map guards ~f:(fun layout -> layout.layout_id)
+        |> List.sort ~compare:Int.compare
+      , holds ))
+    |> List.sort ~compare:[%compare: Guard_key.t * int list * bool]
+  ;;
+
+  let taken_ids taken =
+    Int.Hash_set.of_list (List.map taken ~f:(fun { Taken.node; _ } -> node.id))
+  ;;
+
+  let take nodes ~rank =
+    let nodes =
+      List.filter nodes ~f:(fun node -> not (is_point node))
+      |> List.dedup_and_sort ~compare:(fun a b -> Int.compare a.id b.id)
+    in
+    let ids = Int.Hash_set.of_list (List.map nodes ~f:(fun node -> node.id)) in
+    let is_taken node = Hash_set.mem ids node.id in
+    { rank
+    ; taken =
+        List.map nodes ~f:(fun node ->
+          { Taken.node
+          ; lower = node.lower
+          ; upper = node.upper
+          ; above = above_among ~is_taken node
+          })
+    ; guarded = guarded nodes
+    }
+  ;;
+
+  (* Whether [lo <= m(hi)] held already: by the bounds, or by the constraints
+     among the nodes taken, composed. *)
+  let implied (taken : Taken.t list) (lo : node) morphism (hi : node) =
+    let above_of node =
+      List.find_map taken ~f:(fun (taken : Taken.t) ->
+        Option.some_if (phys_equal taken.node node) taken.above)
+      |> Option.value ~default:[]
+    in
+    let seen = Hash_set.Poly.create () in
+    let rec holds node morphism' =
+      (phys_equal node hi && Morphism.le morphism' morphism)
+      || List.exists (above_of node) ~f:(fun (other, step) ->
+        let morphism' = Morphism.compose morphism' step in
+        Hash_set.strict_add seen (other.id, Morphism.code morphism')
+        |> Hash_set.Ok_or_duplicate.is_ok
+        && holds other morphism')
+    in
+    lo.upper <= Morphism.right morphism hi.lower
+    || holds lo (Morphism.identity lo.axis)
+  ;;
+
+  let check { rank; taken; guarded = guarded_before } =
+    let below_rank node =
+      match node.state with
+      | Rank r -> r < rank
+      | Generic _ -> false
+    in
+    let ids = taken_ids taken in
+    let is_taken node = Hash_set.mem ids node.id in
+    let%bind.Result () =
+      List.fold_result taken ~init:() ~f:(fun () { node; lower; upper; _ } ->
+        if below_rank node
+        then Error (Lost.Lowered node)
+        else if node.lower <> lower || node.upper <> upper
+        then Error (Bounds node)
+        else (
+          match
+            List.find (above_among ~is_taken node) ~f:(fun (other, morphism) ->
+              not (implied taken node morphism other))
+          with
+          | Some (other, morphism) -> Error (Related (node, morphism, other))
+          | None ->
+            (match
+               List.find
+                 (reach [ node ] ~direction:Up @ reach [ node ] ~direction:Down)
+                 ~f:(fun reached -> below_rank reached)
+             with
+             | Some reached -> Error (Reaches_outer (node, reached))
+             | None -> Ok ())))
+    in
+    if [%compare.equal: (Guard_key.t * int list * bool) list]
+         guarded_before
+         (guarded (List.map taken ~f:(fun { node; _ } -> node)))
+    then Ok ()
+    else Error Guarded
+  ;;
+end

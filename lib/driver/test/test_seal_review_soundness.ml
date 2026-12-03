@@ -764,3 +764,96 @@ end
     end
     |}]
 ;;
+
+let%expect_test "a signature's mode variable constrained through a weak \
+                 variable outside its type isn't general"
+  =
+  (* The weak variable is of [cell], not of [step]'s type. *)
+  show
+    {|
+module M : sig
+  val step : (ptr[int] @ 'm -> unit) -> ptr[int] @ 'm -> unit with portable <= 'm
+end = struct
+  let mut cell = fun (p : ptr[int]) -> ()
+  let step f p = let old = cell in cell <- (fun q -> f q); old p
+end
+let p = Ptr.make 0
+let ro : ptr[int] @ read_only = p
+let main = M.step (fun (q : ptr[int]) -> q.* <- 42) p; M.step (fun _ -> ()) ro; print_int p.*
+|};
+  [%expect
+    {| The value step has type (ptr[int] @ 'm1 -> unit @ _) @ 'm0 -> (ptr[int] @ 'm3 -> unit @ _) @ 'm2 with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and 'm0 <= global and portable <= 'm1 and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) and gc <= 'm2, which is not as general as the type (ptr[int] @ 'm0 -> unit) -> ptr[int] @ 'm0 -> unit with portable <= 'm0 of the signature |}];
+  show
+    {|
+module M : sig
+  val set : (box[int] @ 'm -> unit) -> unit with portable <= 'm
+  val call : box[int] @ 'm -> unit
+end = struct
+  let mut cell = fun (b : box[int]) -> ()
+  let set f = cell <- (fun b -> f b)
+  let call b = cell b
+end
+let saved : ptr[option[box[int]]] = Ptr.make None
+let make_escape _ = let b @ local = stack_ (Box.make 999) in let _ = M.call b in ()
+let clobber _ = let x @ local = stack_ (Box.make 111) in let y @ local = stack_ (Box.make 222) in Int.add x.* y.*
+let main = M.set (fun (b : box[int]) -> saved.* <- Some b); make_escape (); let _ = clobber () in match saved.* with None -> print_endline "none" | Some b -> print_int b.*
+|};
+  [%expect
+    {|
+    The value set has type (box[int] @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (box[int] @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature
+    The value call has type box[int] @ _ -> unit @ _, which is not as general as the type box[int] @ 'm0 -> unit of the signature
+    |}];
+  (* Strings, through an external value. *)
+  show
+    {|
+module M : sig
+  val set : (string @ 'm -> unit) -> unit with portable <= 'm
+  val call : string @ 'm -> unit
+end = struct
+  let mut cell = fun (s : string) -> ()
+  let set f = cell <- (fun s -> f s)
+  let call s = cell s
+end
+let ext : string @ nonportable external = "hello"
+let main = M.set (fun (s : string) -> print_endline s); M.call ext
+|};
+  [%expect
+    {|
+    The value set has type (string @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (string @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature
+    The value call has type string @ _ -> unit @ _, which is not as general as the type string @ 'm0 -> unit of the signature
+    |}];
+  (* [set] polymorphic, [call] fixed: [call]'s read_only argument reaches
+     [set]'s callbacks. *)
+  show
+    {|
+module M : sig
+  val set : (ptr[int] @ 'm -> unit) -> unit with portable <= 'm
+  val call : ptr[int] @ read_only -> unit
+end = struct
+  let mut cell = fun (p : ptr[int] @ read_only) -> ()
+  let set f = cell <- (fun p -> f p)
+  let call p = cell p
+end
+|};
+  [%expect
+    {| The value set has type (ptr[int] @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (ptr[int] @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature |}];
+  (* Without the weak variable, the same shapes match. *)
+  show
+    {|
+module M : sig
+  val step : (ptr[int] @ 'm -> unit) -> ptr[int] @ 'm -> unit with portable <= 'm
+  val call : ptr[int] @ read_only -> unit
+end = struct
+  let step f p = f p
+  let mut cell = fun (p : ptr[int] @ read_only) -> ()
+  let call p = cell p
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      val step : (ptr[int] @ 'm0 -> unit) -> ptr[int] @ 'm0 -> unit with portable <= 'm0
+      val call : ptr[int] @ read_only -> unit
+    end
+    |}]
+;;

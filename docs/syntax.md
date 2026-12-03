@@ -762,7 +762,10 @@ module C : ORD = M                    (* a sealed view of M *)
   (`val f : int -> int` matches `let f (x : int @ local) = x`, and `val get :
   ptr[int] -> int` one taking a `read_only` pointer) and giving results at
   modes no more general than its (axes a side's type crosses don't count). Its mode
-  variables are related only as the `val`'s constraints do; the error shows
+  variables are related only as the `val`'s constraints do, and not to any
+  mode the module's other values share (as a `let mut`'s contents, captured by
+  the function, or a weak type's mode argument), even one not in the value's
+  type (see [modes.md](modes.md#signature-mode-generality)); the error shows
   the value's modes with its `with` constraints, to copy. A `val mut`'s type,
   written to as well as read, must be the module's exactly.
 - A curried arrow's result written without a mode (`val f : int @ local -> int
