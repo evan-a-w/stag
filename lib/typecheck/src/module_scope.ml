@@ -4332,11 +4332,12 @@ let iter t ~f ~instances_only =
   if not instances_only then iter_module t.module_;
   let iterated = ref false in
   let rec drain () =
-    let unvisited = t.module_.program.unvisited in
+    let program = made_by t.module_.program in
+    let unvisited = program.unvisited in
     let hidden = Queue.to_list unvisited in
     Queue.clear unvisited;
     let pending =
-      Queue.filter t.module_.program.instances ~f:(fun (instance : module_) ->
+      Queue.filter program.instances ~f:(fun (instance : module_) ->
         match instance.instance with
         | Some { iterated; _ } -> not iterated
         | None -> false)
@@ -4792,7 +4793,7 @@ let sealed_param_signatures viewpoint (functor_ : module_) args =
 ;;
 
 let check_applications t ~f =
-  let applications = t.module_.program.applications in
+  let applications = (made_by t.module_.program).applications in
   while not (Queue.is_empty applications) do
     let { applied
         ; viewpoint

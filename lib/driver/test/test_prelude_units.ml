@@ -256,6 +256,24 @@ module type Inner = sig val x : int end
 module type Outer = sig module M : Inner end
 |}
     )
+  ; ( "bad_app"
+    , {|
+module type ORD = sig type t val compare : t -> t -> int end
+module F (O : ORD) = struct type u = U of O.t end
+module No_compare = struct type t = int end
+module Applied = F (No_compare)
+let ok = 1
+|}
+    )
+  ; ( "bad_path"
+    , {|
+module type ORD = sig type t val compare : t -> t -> int end
+module F (O : ORD) = struct type u = U of O.t end
+module No_compare = struct type t = int end
+let ok = 1
+let f (x : F(No_compare).u) = x
+|}
+    )
   ; ( "probe_sigty"
     , {|
 module T : sig type t val mk : nonexistent2 -> t end = struct
@@ -574,7 +592,7 @@ let%expect_test "ids beyond a unit's or a program's block" =
               sprintf "let f%d x = Core.List.map (fun y -> (x, y)) [ x ]\n" i)))));
   [%expect
     {|
-    ("The prelude unit prelude takes more type variables than it can be given"
+    ("The prelude unit prelude takes more mode variables than it can be given"
      (limit 2000))
     ("The program takes more type variables than it can be given" (limit 100000))
     |}]
@@ -1182,5 +1200,24 @@ let%expect_test "a program's expansions of the prelude's module types are its \
       end
     end
     (expansions 22)
+    |}]
+;;
+
+let%expect_test "a bad application in a prelude unit, reported where it's used" =
+  check {| let a = Core.Weak.n |};
+  check {| let a = Core.Bad_app.ok |};
+  check {| let a = Core.Bad_app.Applied.U 1 |};
+  check {| let a = Core.Bad_path.ok |};
+  check {| let a = Core.Bad_path.f |};
+  [%expect
+    {|
+    val a : int
+    val a : int
+    val a : Core.Bad_app.F(Core.Bad_app.No_compare).u
+    The argument for the parameter O of prelude.Core.Bad_path.F does not match its signature: The value compare of the signature is not defined by the module
+    ("With the prelude checked with the program" "val a : int\n")
+    The argument for the parameter O of prelude.Core.Bad_path.F does not match its signature: The value compare of the signature is not defined by the module
+    ("With the prelude checked with the program"
+     "val a : Core.Bad_path.F(Core.Bad_path.No_compare).u -> Core.Bad_path.F(Core.Bad_path.No_compare).u\n")
     |}]
 ;;
