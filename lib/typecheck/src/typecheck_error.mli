@@ -220,7 +220,7 @@ module Kind : sig
         ; direct : bool
         }
     (** Of [toplevel], which is ([direct]) or may use when run a value of the
-        parameter [param] of the functor whose body it is in. *)
+        functor's parameter [param], by its canonical name ([F.O]). *)
     | Mode_error of Mode.Error.t
     (** A value whose mode exceeds what its use allows, eg. a [nonportable] one
         captured by a closure used in a quote. *)

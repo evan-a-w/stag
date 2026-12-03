@@ -5026,7 +5026,7 @@ let param_of t =
       (match enclosing.module_.functor_, List.last module_.path with
        | Some { params; _ }, Some name
          when List.exists params ~f:(fun ((param : Name.t), _) ->
-                String.equal param.txt name) -> Some name
+                String.equal param.txt name) -> Some (join module_.path)
        | _ -> go enclosing.module_)
   in
   go t.module_

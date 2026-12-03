@@ -146,9 +146,9 @@ module M = F (A)
     );
   [%expect
     {|
-    ((Compile_time_use_of_param (toplevel F.O.n) (param O) (direct true)) @
+    ((Compile_time_use_of_param (toplevel F.O.n) (param F.O) (direct true)) @
      t.stag:18:27-30)
-    ((Compile_time_use_of_param (toplevel F.O.n) (param O) (direct true)) @
+    ((Compile_time_use_of_param (toplevel F.O.n) (param F.O) (direct true)) @
      t.stag:19:55-58)
     |}]
 ;;
@@ -434,13 +434,13 @@ module M = F (A)
     );
   [%expect
     {|
-    ((Compile_time_use_of_param (toplevel F.k) (param O) (direct false)) @
+    ((Compile_time_use_of_param (toplevel F.k) (param F.O) (direct false)) @
      t.stag:22:27-28)
-    ((Compile_time_use_of_param (toplevel F.h) (param O) (direct false)) @
+    ((Compile_time_use_of_param (toplevel F.h) (param F.O) (direct false)) @
      t.stag:23:28-29)
-    ((Compile_time_use_of_param (toplevel F.unused) (param O) (direct false)) @
+    ((Compile_time_use_of_param (toplevel F.unused) (param F.O) (direct false)) @
      t.stag:24:21-27)
-    ((Compile_time_use_of_param (toplevel F.h) (param O) (direct false)) @
+    ((Compile_time_use_of_param (toplevel F.h) (param F.O) (direct false)) @
      t.stag:26:56-57)
     |}]
 ;;
@@ -492,4 +492,23 @@ let u = .~(describe (type M.u))
     (outside (String "A.t{K | L}"))
     (u (String "F(.A).u{U A.t{K | L}}"))
     |}]
+;;
+
+let%expect_test "a splice using a parameter's value through another functor's \
+                 instance names whose parameter it is"
+  =
+  match
+    Mode_helpers.located_errors
+      {|
+module type S = sig val n : int end
+module G (P : S) = struct let k = P.n end
+module F (O : S) = struct
+  module H = G (O)
+  let x = .~(Stag.Expr.int H.k)
+end
+|}
+  with
+  | Ok () -> print_endline "ok"
+  | Error errors -> List.iter errors ~f:(fun (_, message) -> print_endline message);
+  [%expect {| The toplevel G(F.O).k is used at compile time, but it may use a value of the parameter O of the functor F when run: a functor's parameters' values are only known per application |}]
 ;;

@@ -464,14 +464,16 @@ together, shipping as two PRs (functors first):
      `Type_env.evaluate_splice`). What a splice can observe at compile time
      is made the same in both by construction, so the expansions agree up to
      the instance's names, and the guard rail catches a divergence:
-     - Reflection (`Stag.Type.decl`/`expr`, type splices, `reflect`) sees a
-       parameter's types through the parameter's signature, not strengthened:
-       a type reached through an instance's parameter is named by the
-       parameter (`F(A).O.t`, `Module_scope.find_type`), which typing
-       resolves to the argument's (`Module_scope.through_param`) and
-       reflection reflects as the body's parameter's
-       (`Type_env.reflect`), its names the instance's. Manifest types written
-       in the signature stay visible, as in the body.
+     - Reflection (`Stag.Type.decl`/`expr`, type splices, `reflect`) in an
+       instance sees a parameter's types through the parameter's signature,
+       not strengthened: a type reached through the parameter from within
+       the instance is named by the parameter (`F(A).O.t`,
+       `Module_scope.find_type`), which typing resolves to the argument's
+       (`Module_scope.through_param`) and reflection reflects as the body's
+       parameter's (`Type_env.reflect`), its names the instance's. Manifest
+       types written in the signature stay visible, as in the body. Outside
+       the instance, its parameter's types are the arguments' (`M.O.t` and
+       `M.u`'s `U of O.t` reflect `A.t`).
      - Seals in the body are viewed from the instance's own modules as from
        the body's: a sealed submodule `N` sees its own `t`.
      - A parameter's values can't be used at compile time, directly or
@@ -479,14 +481,23 @@ together, shipping as two PRs (functors first):
        `let h () = O.n`, a submodule's or an instance's toplevel applied to
        the parameter): `Compile_time_use_of_param`, at the splice, found as
        mutable toplevels are (`Toplevel_binding.Runtime_only`).
-     - `Stag.Type_ref.path` and the like name an instance's declarations by
-       the functor's (`F(A).u` is `F.u`, `Decl_ref.root_path`).
+     - Paths from reflection are code that means the reflected declaration
+       where the splice is (so `Core.Sexp.derive` works in a functor's body
+       and on instances' types outside it): `Stag.Type_ref.path` names an
+       instance's member by its application, its arguments from the root
+       (`F(.A).u`, `Decl_ref.root_path`; a `struct` argument by its hidden
+       module, `F(.P#1).u`), which generated paths may contain
+       (`Ident_kind.parse_path`) though source can't write it in a value's
+       path; the body's members are named through the functor (`.T.F.u`,
+       `.T.F.O.sexp_of_t`), which resolves, within the body or an instance
+       of it, to the innermost such module (`Module_scope.enclosing_of_functor`).
      Known differences: a splice's side effects (printing) happen once per
-     instance and once in the body; a reference's canonical name, which
-     programs only see when a value holding it is printed (eg. the debug
-     printing of a code value), is the instance's (`F(A).K`); its
-     `Stag.*_ref.name` is the short name, the same. A functor matched against a signature's functor item is
-     instantiated hidden, its declaration splices expanded
+     instance and once in the body. A reflected reference's path is the
+     instance's (`F(.A).u` in `F(A)`, `F.u` in the body), as are canonical
+     names a printed value shows (`F(A).K`); `Stag.*_ref.name` is the short
+     name, the same. So different instances' references differ by path. A
+     functor matched against a signature's functor item is instantiated
+     hidden, its declaration splices expanded
      (`Module_scope.force_includes`).
    - Applying a functor within an instance of it (lexically, or through the
      instances it was applied from) to arguments made from that instance's

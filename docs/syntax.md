@@ -853,8 +853,12 @@ end = struct ... end
 - Splices in a functor's body are evaluated in the body and in each instance,
   and see the same in both: its parameters through their signatures, not the
   arguments (`Stag.Type.decl (type O.t)` is `None` for an abstract `O.t`,
-  whatever the argument), and an instance's declarations named as the body's
-  (`Stag.Type_ref.path` of `F(A).u` is `F.u`). A splice can't use a
+  whatever the argument). Reflected paths are code that names the
+  declaration where the splice is: an instance's member by its application
+  (`Stag.Type_ref.path` of `F(A).u` is `Program ["T"; "F(.T.A)"; "u"]`), so
+  they differ between the body (`F.u`) and instances, and between instances.
+  Outside an instance, its parameter's types reflect as the argument's. A
+  splice can't use a
   parameter's values, which are only known per application, directly or
   through a toplevel that may use one when run.
 - A functor is not a module: it can only be applied (`module A = F` and `F.x`

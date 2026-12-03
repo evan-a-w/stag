@@ -913,9 +913,12 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
     else
       sprintf
         "The toplevel %s is used at compile time, but it may use a value of \
-         the parameter %s when run: %s"
+         %s when run: %s"
         toplevel
-        param
+        (match Dotted.split_last param with
+         | Some (functor_, name) ->
+           sprintf "the parameter %s of the functor %s" name functor_
+         | None -> "the parameter " ^ param)
         reason
   | Compile_time_use_of_mutable { toplevel; mutable_ } ->
     if String.equal toplevel mutable_

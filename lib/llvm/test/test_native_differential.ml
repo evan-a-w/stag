@@ -218,7 +218,7 @@ let%expect_test "native differential parity: all tests/*.stag" =
        (functor_instances.stag (Matched (1 12)))
        (functor_interfaces.stag (Matched (1 4)))
        (functor_signatures.stag (Matched (1 5)))
-       (functor_splices.stag (Matched (2 40))) (functors.stag (Matched (9 73)))
+       (functor_splices.stag (Matched (3 127))) (functors.stag (Matched (9 73)))
        (interfaces.stag (Matched (1 4))) (list_literals.stag (Matched (4 86)))
        (places.stag (Matched (22 216))) (sealing.stag (Matched (4 14))))))
     |}]

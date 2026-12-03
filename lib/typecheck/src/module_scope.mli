@@ -536,7 +536,8 @@ val within_layer
     signature's functor item. *)
 val is_sig_stub : string -> bool
 
-(** The parameter of a functor that [t] is (or is in), in the functor's body. *)
+(** The canonical name of the parameter of a functor that [t] is (or is in), in
+    the functor's body: [F.O]. *)
 val param_of : t -> string option
 
 val map_type_paths
