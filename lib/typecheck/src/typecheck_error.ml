@@ -125,8 +125,8 @@ module Kind = struct
     | Module_type_cycle of string
     | Signature_immutable of string
     | Ambiguous_view of
-        { name : string
-        ; views : string list
+        { name : Canonical_name.t
+        ; views : Module_path.t list
         }
     | Duplicate_type of string
     | Duplicate_type_parameter of
@@ -551,7 +551,7 @@ let unification_message (error : Unification_error.t) ~show_type =
 let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   let decl_path : Syntax.Decl_path.t -> string = function
     | (Path _ | Root _) as path -> Syntax.Decl_path.to_string path
-    | Resolved name -> show_type name.name
+    | Resolved name -> show_type (Syntax.Decl_name.canonical_string name)
   in
   match kind with
   | Unification_error error -> unification_message error ~show_type
@@ -739,8 +739,10 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       "The reference to %s, which a signature hides here, is ambiguous: the \
        views %s each expose it differently, and nothing says which it is seen \
        through"
-      (show_type name)
-      (String.concat ~sep:", " (List.map views ~f:show_module))
+      (show_type (Canonical_name.to_string name))
+      (String.concat
+         ~sep:", "
+         (List.map views ~f:(fun v -> show_module (Module_path.to_string v))))
   | Signature_immutable name ->
     sprintf
       "The variable %s is not mutable outside its module: its signature has \

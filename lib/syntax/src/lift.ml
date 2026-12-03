@@ -374,7 +374,7 @@ module Make (B : Builder) = struct
           match target.txt with
           | Path p -> Path.to_string p
           | Root p -> "." ^ Path.to_string p
-          | Resolved { name; views = _ } -> name
+          | Resolved decl -> Decl_name.canonical_string decl
         in
         con "Module_alias" [ name alias_name; B.string target ]
       | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->

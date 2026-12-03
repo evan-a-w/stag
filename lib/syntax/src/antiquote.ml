@@ -63,8 +63,10 @@ let placeholder i =
 
 let index (e : Expr.t) =
   match e.txt with
-  | Var (Resolved { name; views = [] }, annot) when Annot.is_none annot ->
-    String.chop_prefix name ~prefix:placeholder_prefix
+  | Var (Resolved ({ views = []; _ } as decl), annot) when Annot.is_none annot ->
+    String.chop_prefix
+      (Decl_name.canonical_string decl)
+      ~prefix:placeholder_prefix
     |> Option.map ~f:Int.of_string
   | _ -> None
 ;;

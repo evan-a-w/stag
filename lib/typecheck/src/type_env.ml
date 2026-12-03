@@ -262,7 +262,7 @@ let find_resolved t module_ namespace path ~loc ~unbound ~find =
 
 let resolve_type module_ (path : Decl_path.t) ~loc =
   match path with
-  | Resolved { name; views = _ } -> Ok name
+  | Resolved decl -> Ok (Decl_name.canonical_string decl)
   | Path _ | Root _ ->
     Module_scope.find module_ Type path ~loc ~unbound:(fun path ->
       Unbound_type path)
@@ -2629,40 +2629,71 @@ let field t name ~loc =
     ~unbound:(fun path -> Unbound_field path)
 ;;
 
-let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
-  match path with
-  | Resolved decl ->
-    let%bind.Result name, (_ : Module_scope.Seal.t list) =
-      Module_scope.resolved_seen module_ decl Field ~loc ~unbound:(fun path ->
-        Unbound_field path)
-    in
-    field t name ~loc
-  | Path _ | Root _ ->
-    let%map.Result field =
-      find_resolved
-        t
-        module_
-        Field
-        path
-        ~loc
-        ~unbound:(fun path -> Unbound_field path)
-        ~find:field
-    in
-    record_member_reference t (Field.name field) ~loc;
-    field
-;;
-
 (* A member of canonical name [name], of type [type_name], as seen from
-   [module_]: unbound if a seal hides it. *)
-let view_member t module_ ~namespace ~type_name ~views name ~loc ~unbound ~f =
-  let%map.Result (_ : string), seals =
-    Module_scope.resolved_seen module_ { name; views } namespace ~loc ~unbound
-  in
+   [module_]: unbound if a seal hides it. When [seals] is already known (from
+   [resolved_seen] or [find_seen]), reuses it rather than resolving again. *)
+let view_member_with_seals t module_ ~type_name ~seals ~f =
   match seals with
   | [] -> None
   | _ :: _ ->
     Option.bind (find t t.types type_name) ~f:(fun decl ->
       Option.bind (viewed_kind t decl ~viewpoint:module_) ~f)
+;;
+
+let view_member ?seals t module_ ~namespace ~type_name ~views name ~loc ~unbound ~f
+  =
+  match seals with
+  | Some seals -> Ok (view_member_with_seals t module_ ~type_name ~seals ~f)
+  | None ->
+    let%map.Result (_ : string), seals =
+      Module_scope.resolved_seen
+        module_
+        { name = Canonical_name.of_string name; views }
+        namespace
+        ~loc
+        ~unbound
+    in
+    view_member_with_seals t module_ ~type_name ~seals ~f
+;;
+
+let view_seen_field ?seals ?(views = []) t module_ (field : Field.t) ~loc =
+  let%map.Result viewed =
+    view_member
+      ?seals
+      t
+      module_
+      ~namespace:Field
+      ~type_name:field.record_type.name
+      ~views
+      (Field.name field)
+      ~loc
+      ~unbound:(fun path -> Unbound_field path)
+      ~f:(function
+        | Record fields ->
+          let { Signature.Field.ty; _ } = List.nth_exn fields field.index in
+          Some { field with ty }
+        | Variant _ | Alias _ | Abstract -> None)
+  in
+  Option.value viewed ~default:field
+;;
+
+let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
+  match path with
+  | Resolved decl ->
+    let%bind.Result name, seals =
+      Module_scope.resolved_seen module_ decl Field ~loc ~unbound:(fun path ->
+        Unbound_field path)
+    in
+    let%bind.Result field = field t name ~loc in
+    view_seen_field ~seals t module_ field ~loc
+  | Path _ | Root _ ->
+    let%bind.Result name, seals =
+      Module_scope.find_seen module_ Field path ~loc ~unbound:(fun path ->
+        Unbound_field path)
+    in
+    let%bind.Result field = field t name ~loc in
+    record_member_reference t (Field.name field) ~loc;
+    view_seen_field ~seals t module_ field ~loc
 ;;
 
 let elaborate_viewed_declared t module_ expr ~viewpoint =
@@ -2715,6 +2746,7 @@ let view_seen_constructor
   else (
     let%map.Result viewed =
       view_member
+        ?seals
         t
         module_
         ~namespace:Constructor
@@ -2753,7 +2785,13 @@ let find_named_constructor
     let%map.Result constructor =
       view_seen_constructor ~seals t module_ constructor ~loc
     in
-    constructor, decl.views
+    let views =
+      Decl_name.add_views
+        (Canonical_name.of_string constructor.name)
+        []
+        ~added:decl.views
+    in
+    constructor, views
   | Path _ | Root _ ->
     let%bind.Result name, seals, views =
       Module_scope.find_seen_named
@@ -2768,6 +2806,12 @@ let find_named_constructor
     let%map.Result constructor =
       view_seen_constructor ~seals t module_ constructor ~loc
     in
+    let views =
+      Decl_name.add_views
+        (Canonical_name.of_string constructor.name)
+        []
+        ~added:views
+    in
     constructor, views
 ;;
 
@@ -2779,24 +2823,8 @@ let view_constructor ?views t module_ constructor ~loc =
   view_seen_constructor ?views t module_ constructor ~loc
 ;;
 
-let view_field ?(views = []) t module_ (field : Field.t) ~loc =
-  let%map.Result viewed =
-    view_member
-      t
-      module_
-      ~namespace:Field
-      ~type_name:field.record_type.name
-      ~views
-      (Field.name field)
-      ~loc
-      ~unbound:(fun path -> Unbound_field path)
-      ~f:(function
-        | Record fields ->
-          let { Signature.Field.ty; _ } = List.nth_exn fields field.index in
-          Some { field with ty }
-        | Variant _ | Alias _ | Abstract -> None)
-  in
-  Option.value viewed ~default:field
+let view_field ?views t module_ (field : Field.t) ~loc =
+  view_seen_field ?views t module_ field ~loc
 ;;
 
 let reflect t (decl : Decl_name.t) ~viewpoint =

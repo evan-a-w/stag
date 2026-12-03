@@ -436,3 +436,93 @@ abstract, however deep.
   > X
   $ stag run reflect_nested.stag
   abstract
+
+Nested views fold innermost to outermost (both written directly and when an
+outer view is attached to code containing an inner view of a sibling module).
+
+  $ cat > nested_views.stag <<'X'
+  > module Outer = struct
+  >   module Inner = struct type t = int let mut x = 42 end
+  >   module A : sig type t val x : t end = Inner
+  > end
+  > module V : sig
+  >   module Inner : sig type t = int val mut x : int end
+  >   module A : sig type t val x : t end
+  > end = Outer
+  > let erased_as_int : int = .~(Stag.Code.erase .< V.A.x >.)
+  > X
+  $ stag check nested_views.stag 2>&1 | grep Error
+  Error: In the expression this splice gave: This expression has type Nested_views.V.A.t but an expression was expected of type int
+
+  $ cat > nested_views_ok.stag <<'X'
+  > module Outer = struct
+  >   module Inner = struct type t = int let mut x = 42 end
+  >   module A : sig type t val x : t end = Inner
+  > end
+  > module V : sig
+  >   module A : sig type t val x : t end
+  > end = Outer
+  > let erased_as_t : V.A.t = .~(Stag.Code.erase .< V.A.x >.)
+  > module S : sig
+  >   module V : sig
+  >     module A : sig type t val x : t val to_int : t -> int end
+  >     val q : <A.t>{}
+  >   end
+  > end = struct
+  >   module Other = struct type t = int let mut x = 42 let to_int n = n end
+  >   module Outer = struct
+  >     module A : sig type t = int val mut x : int val to_int : t -> int end = Other
+  >     let q = .< A.x >.
+  >   end
+  >   module V : sig module A : sig type t val x : t val to_int : t -> int end val q : <A.t>{} end = Outer
+  > end
+  > let erased : S.V.A.t = .~(Stag.Code.erase S.V.q)
+  > let main = print_int (S.V.A.to_int erased); print_endline ""
+  > X
+  $ stag run nested_views_ok.stag
+  42
+  $ stag compile nested_views_ok.stag -o nested_views_ok && ./nested_views_ok
+  42
+
+Fields and offsets through views at different module depths (both shallower
+and deeper than their target) resolve once without re-applying stale views.
+
+  $ cat > field_view_depth.stag <<'X'
+  > module M : sig
+  >   module View : sig type r = { f : int } val make : int -> r val q : <r -> int>{} val qo : <offset[r, int]>{} end
+  > end = struct
+  >   module Deep = struct
+  >     module Inner = struct
+  >       type r = { f : int }
+  >       let make x = { f = x }
+  >       let q = .< fun (x : r) -> x.f >.
+  >       let qo = .< (.f) >.
+  >     end
+  >   end
+  >   module View = Deep.Inner
+  > end
+  > module M2 : sig
+  >   module Deep : sig module View : sig type r = { f : int } val make : int -> r val q : <r -> int>{} end end
+  > end = struct
+  >   module Inner = struct
+  >     type r = { f : int }
+  >     let make x = { f = x }
+  >     let q = .< fun (x : r) -> x.f >.
+  >   end
+  >   module Deep = struct
+  >     module View = Inner
+  >   end
+  > end
+  > let g = .~(Stag.Code.erase M.View.q)
+  > let o = .~(Stag.Code.erase M.View.qo)
+  > let g2 = .~(Stag.Code.erase M2.Deep.View.q)
+  > let main =
+  >   print_int (g (M.View.make 42)); print_string " ";
+  >   print_int (g2 (M2.Deep.View.make 43)); print_string " ";
+  >   let p = Ptr.make (M.View.make 44) in
+  >   print_int p.*.@o; print_endline ""
+  > X
+  $ stag run field_view_depth.stag
+  42 43 44
+  $ stag compile field_view_depth.stag -o field_view_depth && ./field_view_depth
+  42 43 44

@@ -426,8 +426,7 @@ module Expr : sig
     ; views : Syntax.Decl_name.View.t list
     (** Of a [Var] or [Assign] of a toplevel: the views it was named through,
         outermost first (eg. [N] for [N.x] of [module N : S = M]), so that
-        [Stag.Code.erase] names it through them. A code value named through
-        views is seen through them: see [add_views]. *)
+        [Stag.Code.erase] names it through them. *)
     }
   [@@deriving sexp_of]
 
@@ -460,12 +459,6 @@ module Expr : sig
 
   (** Whether [t] has an [Error] node or pattern: what failed to check. *)
   val has_error : t -> bool
-
-  (** [t] with each toplevel and constructor it names that is within the target
-      of one of [views] seen through it too, outside the views it is already
-      seen through: the code a toplevel of code type named through [views]
-      gives. *)
-  val add_views : t -> Syntax.Decl_name.View.t list -> t
 
   module Ref : sig
     type t =

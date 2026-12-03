@@ -116,23 +116,17 @@ let find_field (scope : Scope.t) ~loc ~known (field : Source.Field.t) =
          ~member_name:Type_env.Field.name
          ~loc:path.loc
          ~missing:(fun ~type_name field -> No_such_field { type_name; field })
-       |> Result.map ~f:(fun field ->
+       |> Result.bind ~f:(fun field ->
          Type_env.record_member_reference
            scope.program.type_env
            (Type_env.Field.name field)
            ~loc:path.loc;
-         field)
+         Type_env.view_field
+           scope.program.type_env
+           scope.module_
+           field
+           ~loc:path.loc)
      | _ -> Type_env.find_field scope.program.type_env scope.module_ path)
-    |> Result.bind
-         ~f:
-           (Type_env.view_field
-              ~views:
-                (match path.txt with
-                 | Resolved decl -> decl.views
-                 | Path _ | Root _ -> [])
-              scope.program.type_env
-              scope.module_
-              ~loc:path.loc)
   | Ref field ->
     Type_env.field scope.program.type_env (Typed.Field_ref.name field) ~loc
 ;;

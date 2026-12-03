@@ -242,7 +242,7 @@ and toplevel_type t scope ~at (toplevel : Toplevel_binding.t) ~loc =
    views and the seals between them, as a path written there would be. *)
 and resolved_value_type t (scope : Scope.t) ~at (decl : Syntax.Decl_name.t) ~loc
   =
-  let name = decl.name in
+  let name = Syntax.Decl_name.canonical_string decl in
   match
     Prim.of_canonical_name name, Program_env.find_toplevel scope.program name
   with
@@ -3207,7 +3207,9 @@ and binder_is_mutable ~views (scope : Scope.t) (binder : Typed.Binder.t) =
        (sealed_immutable
           scope
           binder
-          ~path:(Resolved { name = ident.name; views })
+          ~path:
+            (Resolved
+               { name = Canonical_name.of_string ident.name; views })
           ~loc:Loc.none)
 
 (* Whether a seal [scope] sees the toplevel [binder] through, named by [path],
@@ -4852,7 +4854,7 @@ let rec match_items
       in
       let expected =
         match expected with
-        | Resolved { name; views = _ } -> name
+        | Resolved decl -> Syntax.Decl_name.canonical_string decl
         | Path _ | Root _ -> Syntax.Decl_path.to_string expected
       in
       (match Seen.module_ view alias_name.txt with
@@ -5079,8 +5081,12 @@ let rec sealed_signature
                    target
                    ~items
              })
-      | Module_alias (name, { txt = Resolved { name = target; views = _ }; _ })
-        -> Some (Module_alias { name = name.txt; target })
+      | Module_alias (name, { txt = Resolved target; _ }) ->
+        Some
+          (Module_alias
+             { name = name.txt
+             ; target = Syntax.Decl_name.canonical_string target
+             })
       | Module_type (name, { txt = Sig items; _ }) ->
         Some (module_type_item sealed ~loc:name.loc ~name:name.txt items)
       | Module _ | Module_alias _ | Module_type _ | Include _ -> None)
@@ -5151,7 +5157,8 @@ let match_seal t program module_ ~name =
     | Ok (Some target), Some (from, path) ->
       Option.iter
         (match path with
-         | Resolved { name; views = _ } -> Module_scope.root_path from name
+         | Resolved decl ->
+           Module_scope.root_path from (Syntax.Decl_name.canonical_string decl)
          | Path _ | Root _ -> Some path)
         ~f:(fun path ->
           match_items t program ~viewpoint:from ~path target ~items)

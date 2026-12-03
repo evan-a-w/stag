@@ -143,8 +143,8 @@ module Kind : sig
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)
     | Ambiguous_view of
-        { name : string
-        ; views : string list
+        { name : Canonical_name.t
+        ; views : Module_path.t list
         }
     (** A canonical ref a seal hides, that several views expose through
         different seals. *)

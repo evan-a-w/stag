@@ -534,7 +534,7 @@ let params (decl : Stag.Type.Decl.t) =
    which its conversions don't depend on. *)
 let unmoded ty =
   match ty with
-  | Stag.Type_expr.Modality *(ty, _) -> ty
+  | Stag.Type_expr.Modality *(ty, _) -> unmoded ty
   | _ -> ty
 
 (* The bodies of [derive]'s [sexp_of] and [of_sexp_exn] of [decl]. *)

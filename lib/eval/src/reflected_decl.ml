@@ -15,7 +15,7 @@ type t =
 let seen_through { params; kind } views =
   let ty = Seen_through.type_expr views in
   let name (decl : Syntax.Decl_name.t) =
-    Seen_through.name decl.name views ~own:decl.views
+    Seen_through.canonical decl.name views ~own:decl.views
   in
   { params
   ; kind =

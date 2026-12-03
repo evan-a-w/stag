@@ -724,7 +724,8 @@ let has_weak_variable ty =
     | RExtend (_, presence, _assigned, ty, rest) ->
       (match canonical_presence presence with
        | PVar { state = Unbound _; _ } -> true
-       | PVar _ | Present | Absent -> has_ty ty || has_row rest)
+       | Absent -> has_row rest
+       | PVar _ | Present -> has_ty ty || has_row rest)
     | RVar ({ state = Link target; _ } as var) ->
       Visited.enter_link visited ~id:var.id ~guarded:true && has_row target
     | RVar { state = Unbound _; _ } -> true

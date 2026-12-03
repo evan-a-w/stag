@@ -138,6 +138,11 @@ let warn t (reporter : Reporter.t) ?once warning =
      :: t.warnings
 ;;
 
+module Once_key = struct
+  include Sexp
+  include functor Hashable.Make_plain
+end
+
 let shown reports =
   let reports =
     List.rev reports
@@ -150,7 +155,7 @@ let shown reports =
       then None
       else component)
   in
-  let shown = Hash_set.create (module Sexp) in
+  let shown = Once_key.Hash_set.create () in
   reports
   |> List.filter ~f:(fun { Report.error; component; once; fallback; _ } ->
     (not (Typecheck_error.is_already_reported error))

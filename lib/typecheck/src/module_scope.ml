@@ -115,6 +115,8 @@ and alias =
   ; mutable implied : Implied.t
   ; mutable through : module_ list
   (* The aliases its target's path crosses, once resolved. *)
+  ; mutable through_views : Decl_name.View.t list
+  (* The views crossed as views while resolving its target. *)
   }
 
 and alias_state =
@@ -549,6 +551,7 @@ let rec register module_ toplevels ~parent ~generated_by =
                   ; viewed = false
                   ; implied = Unknown
                   ; through = []
+                  ; through_views = []
                   }
             in
             module_.seal <- Option.map mty ~f:(fun mty -> mty, scope)
@@ -1178,8 +1181,8 @@ let rec levels ~(sealed : module_) ~path (module_ : module_) items
       (match Hashtbl.find scope.modules name.txt with
        | Some sub -> levels ~sealed ~path:(path @ [ name.txt ]) sub items
        | None -> [])
-    | Module_alias (name, { txt = Resolved { name = target; views = _ }; _ }) ->
-      let target = String.split target ~on:'.' in
+    | Module_alias (name, { txt = Resolved target; _ }) ->
+      let target = Canonical_name.to_segments target.name in
       if List.is_prefix target ~prefix:sealed.path ~equal:String.equal
       then []
       else (
@@ -1284,14 +1287,9 @@ let seal_views ?through t module_ name =
     seals)
 ;;
 
-let split_name name =
-  let names = String.split name ~on:'.' in
-  List.drop_last_exn names, List.last_exn names
-;;
-
 let crossed_seals t name =
-  let path, name = split_name name in
-  match module_at t path with
+  let { Canonical_name.module_; name } = Canonical_name.of_string name in
+  match module_at t (Module_path.to_segments module_) with
   | None -> []
   | Some module_ -> List.concat (seal_views t module_ name)
 ;;
@@ -1338,8 +1336,8 @@ let hides views kind =
 ;;
 
 let sealed_hiding ?through t name namespace =
-  let path, name = split_name name in
-  match module_at t path with
+  let { Canonical_name.module_; name } = Canonical_name.of_string name in
+  match module_at t (Module_path.to_segments module_) with
   | None -> None
   | Some module_ ->
     List.find_map
@@ -1384,11 +1382,22 @@ let open_module_here module_ name ~path ~loc =
 module Crossed = struct
   type t =
     { mutable through : module_ list
+    ; mutable views : Decl_name.View.t list
     ; mutable from : module_ option
     }
 
-  let create () = { through = []; from = None }
+  let create () = { through = []; views = []; from = None }
 end
+
+let view_of (module_ : module_) (alias : alias) =
+  match alias.state with
+  | Resolved target ->
+    Some
+      { Decl_name.View.path = Module_path.of_segments module_.path
+      ; target = Module_path.of_segments target.path
+      }
+  | Unresolved | Resolving | Unresolvable _ -> None
+;;
 
 (* [path] cut to the module whose path ends before [rest]. *)
 let module_prefix (path : Decl_path.t) ~rest : Decl_path.t =
@@ -1425,10 +1434,15 @@ let rec open_module
        | true ->
          populate_view module_ alias;
          crossed.through <- crossed.through @ (module_ :: alias.through);
+         crossed.views
+         <- crossed.views
+            @ Option.to_list (view_of module_ alias)
+            @ alias.through_views;
          Ok module_
        | false ->
          let%map.Result target = alias_target module_ alias in
          crossed.through <- crossed.through @ (module_ :: alias.through);
+         crossed.views <- crossed.views @ alias.through_views;
          target))
 
 and alias_target module_ alias =
@@ -1447,6 +1461,7 @@ and alias_target module_ alias =
       find_module ~crossed alias.from alias.target.txt ~loc:alias.target.loc
     in
     alias.through <- crossed.through;
+    alias.through_views <- crossed.views;
     alias.state
     <- (match result with
         | Ok target -> Resolved target
@@ -1532,16 +1547,25 @@ and find_module
   let viewpoint = t in
   let unbound () = Error (Typecheck_error.create ~loc (Unbound_module path)) in
   match path with
-  | Resolved { name; views = _ } ->
-    (match module_at t (String.split name ~on:'.') with
+  | Resolved decl ->
+    (match module_at t (Canonical_name.to_segments decl.name) with
      | None -> unbound ()
      | Some module_ ->
        (match module_.alias with
         | Some alias
           when is_view module_ && not (seen_as_target module_ ~viewpoint) ->
           populate_view module_ alias;
+          crossed.through <- crossed.through @ (module_ :: alias.through);
+          crossed.views
+          <- crossed.views
+             @ Option.to_list (view_of module_ alias)
+             @ alias.through_views;
           Ok module_
-        | Some alias -> alias_target module_ alias
+        | Some alias ->
+          let%map.Result target = alias_target module_ alias in
+          crossed.through <- crossed.through @ (module_ :: alias.through);
+          crossed.views <- crossed.views @ alias.through_views;
+          target
         | None -> Ok module_))
   | Path _ | Root _ ->
     let t, names = start t path in
@@ -1799,8 +1823,10 @@ end
    be named past the seal: it shows only where its signature was checked to
    agree with its definition. *)
 let abstract_in_seal t name =
-  let path, type_name = split_name name in
-  match module_at t path with
+  let { Canonical_name.module_; name = type_name } =
+    Canonical_name.of_string name
+  in
+  match module_at t (Module_path.to_segments module_) with
   | None -> false
   | Some module_ ->
     List.exists (seal_views t module_ type_name) ~f:(fun seals ->
@@ -1816,8 +1842,10 @@ let abstract_in_seal t name =
    signature writes it, in the scope of the signature's module: the outermost
    such seal. *)
 let sig_manifest t name =
-  let path, type_name = split_name name in
-  match module_at t path with
+  let { Canonical_name.module_; name = type_name } =
+    Canonical_name.of_string name
+  in
+  match module_at t (Module_path.to_segments module_) with
   | None -> None
   | Some module_ ->
     List.find_map (seal_views t module_ type_name) ~f:(fun seals ->
@@ -2010,7 +2038,7 @@ let rec find_member_unforced (module_ : module_) namespace names =
 
 let peek t namespace (path : Decl_path.t) : Peek.t =
   match path with
-  | Resolved { name; views = _ } -> Found name
+  | Resolved decl -> Found (Decl_name.canonical_string decl)
   | Path _ | Root _ ->
     let t, names = start t path in
     (match (names :> string list) with
@@ -2428,8 +2456,8 @@ and elaborate_items items scope ~self ~outer ~report =
     let found =
       match target.txt with
       | Path names -> local (names :> string list)
-      | Resolved { name; views = _ } ->
-        let names = String.split name ~on:'.' in
+      | Resolved decl ->
+        let names = Canonical_name.to_segments decl.name in
         if List.length names > List.length self
            && List.is_prefix names ~prefix:self ~equal:String.equal
         then local (List.drop names (List.length self))
@@ -2611,8 +2639,8 @@ and sig_alias scope (target : Decl_path.t Located.t) ~(outer : Outer.t)
          ~loc:target.loc
      | _ -> found ())
   | Root _ -> found ()
-  | Resolved { name; views = _ } ->
-    let names = String.split name ~on:'.' in
+  | Resolved decl ->
+    let names = Canonical_name.to_segments decl.name in
     (match module_at scope names with
      | Some module_ -> Ok (Module (followed module_))
      | None -> Ok (Declared names))
@@ -2774,11 +2802,12 @@ and constrain
                  Root
                    (Path.of_list_exn
                       ((names :> string list) @ prefix @ [ decl.name.txt ]))
-               | Decl_path.Resolved { name = target; views = _ } ->
+               | Decl_path.Resolved target ->
                  Decl_path.resolved
                    (String.concat
                       ~sep:"."
-                      ((target :: prefix) @ [ decl.name.txt ]))
+                      ((Decl_name.canonical_string target :: prefix)
+                       @ [ decl.name.txt ]))
              in
              (match resolve { target with txt = path } with
               | exception Unresolved_sig_path -> None
@@ -2892,28 +2921,23 @@ let not_in_scope path = Typecheck_error.Kind.Not_in_scope path
 (* The seals crossed to reach [name] along the path [crossed] records, outermost
    first. *)
 let path_seals t name ~(crossed : Crossed.t) =
-  let module_path, member = split_name name in
-  match module_at t module_path with
+  let { Canonical_name.module_; name = member } = Canonical_name.of_string name in
+  match module_at t (Module_path.to_segments module_) with
   | None -> []
   | Some module_ ->
     List.concat (seal_views ~through:crossed.through t module_ member)
 ;;
 
-(* The views [crossed] records seen as views from [t], outermost first. *)
-let crossed_views t ~(crossed : Crossed.t) =
-  List.filter crossed.through ~f:(fun module_ ->
-    is_view module_ && not (seen_as_target module_ ~viewpoint:t))
-  |> List.stable_dedup ~compare:(fun (a : module_) b ->
-    List.compare String.compare a.path b.path)
-  |> List.map ~f:(fun module_ ->
-    { Decl_name.View.path = module_.path; target = (final module_).path })
+(* The views [crossed] records seen as views, outermost first. *)
+let crossed_views ~(crossed : Crossed.t) =
+  List.stable_dedup crossed.views ~compare:Decl_name.View.compare
 ;;
 
 let find_seen_named t namespace path ~loc ~unbound =
   let crossed = Crossed.create () in
   match%bind.Result find_path ~crossed t namespace path ~loc ~unbound with
   | Found name, None ->
-    Ok (name, path_seals t name ~crossed, crossed_views t ~crossed)
+    Ok (name, path_seals t name ~crossed, crossed_views ~crossed)
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
   | Unbound, blocked ->
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
@@ -2928,14 +2952,14 @@ let find_seen t namespace path ~loc ~unbound =
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
 ;;
 
-(* The member [decl] names seen from [t] through its outermost view, as the root
-   path naming it through the view (its canonical path, then the names of the
-   declaration within the module it views) would be: each module found
-   structurally, from the root of the view's canonical path, gated by the seals
-   between [t] and it, so it is the view's declaration of the member and seen
-   through the view's seals. *)
+(* The member [decl] names seen from [t] through its views (folded innermost to
+   outermost), as the root path naming it through them would be: each module
+   found structurally, from the root of the resulting canonical path, gated by
+   the seals between [t] and it. *)
 let find_through_view t namespace (decl : Decl_name.t) ~loc ~unbound =
-  let names = Option.value_exn (Decl_name.through_view decl) in
+  let names =
+    Canonical_name.to_segments (Option.value_exn (Decl_name.through_view decl))
+  in
   let path = Decl_path.Root (Path.of_list_exn names) in
   let crossed = Crossed.create () in
   let unbound_error () = Typecheck_error.create ~loc (unbound path) in
@@ -3008,24 +3032,28 @@ let all_views t =
 ;;
 
 let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
-  match decl.views with
-  | _ :: _ -> find_through_view t namespace decl ~loc ~unbound
-  | [] ->
-    (match hiding_seal t decl.name namespace with
-     | None -> Ok (decl.name, crossed_seals t decl.name)
+  match Decl_name.through_view decl with
+  | Some _ -> find_through_view t namespace decl ~loc ~unbound
+  | None ->
+    let canonical = Decl_name.canonical_string decl in
+    (match hiding_seal t canonical namespace with
+     | None -> Ok (canonical, crossed_seals t canonical)
      | Some (sealed, erroneous) ->
        (* Named canonically, as code checked inside a module a signature hides
           names its members: seen through the view exposing it, if one does, or
           the views if all that do expose it alike. *)
        let seen =
          List.filter_map (all_views t) ~f:(fun (view : module_) ->
-           let target = (final view).path in
+           let target = Module_path.of_segments (final view).path in
            if Decl_name.within decl.name ~module_:target
            then
              find_through_view
                t
                namespace
-               { decl with views = [ { path = view.path; target } ] }
+               { decl with
+                 views =
+                   [ { path = Module_path.of_segments view.path; target } ]
+               }
                ~loc
                ~unbound
              |> Result.ok
@@ -3043,7 +3071,7 @@ let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
             (Typecheck_error.create
                ~loc
                (Hidden_by_signature
-                  { error = unbound (Decl_path.Path (Path.of_string decl.name))
+                  { error = unbound (Decl_path.Path (Path.of_string canonical))
                   ; module_ = sealed
                   ; erroneous
                   }))
@@ -3061,7 +3089,7 @@ let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
                     { name = decl.name
                     ; views =
                         List.map seen ~f:(fun ((view : module_), _) ->
-                          join view.path)
+                          Module_path.of_segments view.path)
                     }))))
 ;;
 
@@ -3095,7 +3123,7 @@ let find_value t path ~loc : (Value.t, _) Result.t =
          (Value.Toplevel
             { name
             ; seals = path_seals t name ~crossed
-            ; views = crossed_views t ~crossed
+            ; views = crossed_views ~crossed
             })
      | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
      | Unbound, blocked ->
@@ -3277,7 +3305,11 @@ let path_from_splice splice toplevels namespace ~modules ~locals path =
   in
   let%bind.Option name, through_view =
     match (path : Decl_path.t) with
-    | Resolved decl -> Some (decl.name, Decl_name.through_view decl)
+    | Resolved decl ->
+      Some
+        ( Decl_name.canonical_string decl
+        , Option.map (Decl_name.through_view decl) ~f:Canonical_name.to_segments
+        )
     | Path _ | Root _ -> Option.map (resolve path) ~f:(fun name -> name, None)
   in
   let resolves path =
@@ -3290,7 +3322,7 @@ let path_from_splice splice toplevels namespace ~modules ~locals path =
       let view_depth =
         match path with
         | Resolved { views = view :: _; _ } ->
-          List.length names - List.length view.path + 1
+          List.length names - List.length (Module_path.to_segments view.path) + 1
         | Resolved { views = []; _ } | Path _ | Root _ -> 1
       in
       names, view_depth
@@ -3417,7 +3449,8 @@ let printable_items t ~name items =
         | [] -> false)
     in
     match path.txt with
-    | Resolved { name = canonical; views = _ } ->
+    | Resolved decl ->
+      let canonical = Decl_name.canonical_string decl in
       let shown =
         match Prelude_path.relative canonical with
         | Some _ ->
@@ -3513,7 +3546,14 @@ let member_path (path : Decl_path.t) name : Decl_path.t =
   match path with
   | Path names | Root names ->
     with_names path ((names :> string list) @ [ name ])
-  | Resolved prefix -> Resolved { prefix with name = prefix.name ^ "." ^ name }
+  | Resolved prefix ->
+    Resolved
+      { prefix with
+        name =
+          Canonical_name.create
+            (Module_path.child prefix.name.module_ prefix.name.name)
+            name
+      }
 ;;
 
 let alias_source t name =

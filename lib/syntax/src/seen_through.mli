@@ -2,7 +2,14 @@ open! Import
 open Syntax
 
 (** Declarations seen through views: those of the views that view a module
-    enclosing a declaration are added outside the views it already has. *)
+    enclosing a declaration (after its inner views) are added outside the views
+    it already has. *)
+
+val canonical
+  :  ?own:Decl_name.View.t list
+  -> Canonical_name.t
+  -> Decl_name.View.t list
+  -> Decl_name.t
 
 val name
   :  ?own:Decl_name.View.t list

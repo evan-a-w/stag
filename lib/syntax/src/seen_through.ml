@@ -1,7 +1,7 @@
 open! Import
 open Syntax
 
-let name ?(own = []) name views =
+let canonical ?(own = []) name views =
   { Decl_name.name
   ; views =
       Decl_name.add_views
@@ -11,9 +11,11 @@ let name ?(own = []) name views =
   }
 ;;
 
+let name ?own name views = canonical ?own (Canonical_name.of_string name) views
+
 let decl_path views (path : Decl_path.t) : Decl_path.t =
   match path with
-  | Resolved decl -> Resolved (name decl.name views ~own:decl.views)
+  | Resolved decl -> Resolved (canonical decl.name views ~own:decl.views)
   | Path _ | Root _ -> path
 ;;
 
