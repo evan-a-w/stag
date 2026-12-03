@@ -1816,10 +1816,10 @@ let%expect_test "intrinsic_and_external_persistent" =
 ;;
 
 let%expect_test "native parity: persistent Poly_variant, Poly_record, \
-                 Decl_ref, and Value_reencode widening"
+                 Decl_ref, and widening a generalized variant"
   =
   (* 1. Surface-language splice testing persistent Poly_variant, Poly_record,
-        and Value_reencode widening across splice boundary. *)
+        and widening a generalized variant across the splice boundary. *)
   let surface_source =
     {|
 let show_bool b = match b with | true -> "true" | false -> "false"
@@ -1863,13 +1863,13 @@ let _ =
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
     [%message
-      "surface_poly_and_reencode"
+      "surface_poly_and_widening"
         (tw_err : bool)
         (exact_stdout_match : bool)
         (native : Run_result.t)];
   [%expect
     {|
-    (surface_poly_and_reencode (tw_err false) (exact_stdout_match true)
+    (surface_poly_and_widening (tw_err false) (exact_stdout_match true)
      (native
       ((exit_code 0) (stdout "hello 99 pr=42:world:true m=3:7\n") (stderr ""))))
     |}];

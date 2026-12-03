@@ -147,3 +147,15 @@ run.
   > X
   $ stag run annotated_repros.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
   4242431
+
+Whether code assigns a context entry is no part of a value's representation:
+written [x : int], it may be either, so [cs] is accepted ([ds] is not, for its
+other variables).
+
+  $ cat > assigned.stag <<'Y'
+  > let mk _ = [.< x >.]
+  > let cs : list[<int>{x : int}] = .~(let cs : list[<int>{x : int}] = mk () in .< cs >.)
+  > let ds = .~(let ds = mk () in .< ds >.)
+  > Y
+  $ stag check assigned.stag 2>&1 | grep -E '^(Error|  val)'
+  Error: The code embeds ds, of type list[<'_a>{x : '_a; ..'_b}], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate ds's type

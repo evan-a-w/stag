@@ -33,7 +33,6 @@ module Layout_mem = Layout_mem
 module Array_mem = Array_mem
 module Runtime_objects = Runtime_objects
 module Runtime_state = Runtime_state
-module Value_reencode = Value_reencode
 module Syntax_lift = Syntax_lift
 module Syntax_decode = Syntax_decode
 module Type_layout_util = Type_layout_util

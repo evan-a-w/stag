@@ -307,8 +307,9 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
      | Some entry -> resolve ~name:ident.name entry
      | None ->
        (match Program_env.embedded scope.program ident with
-        | Some info when Type.has_weak_variable info.ty
-          ->
+        (* Made at the types it had when the splice ran, which its weak
+           variables still have at its first reference (see syntax.md). *)
+        | Some info when Type.has_weak_variable info.ty ->
           error
             ~loc
             (Embedded_at_unknown_type

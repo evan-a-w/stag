@@ -706,24 +706,6 @@ let to_string_for_message_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p =
     ~src_p
 ;;
 
-let reencode = Value_reencode.reencode
-
-let write_as t ~dst_ty ~dst_layout ~dst_s ~dst_p =
-  ensure_alive t;
-  Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~scalars ~ptrs ->
-    Value_reencode.reencode
-      ~state:t.state
-      ~runtime_types:t.runtime_types
-      ~src_ty:t.snapshot.ty
-      ~src_layout:t.snapshot.layout
-      ~src_s:scalars
-      ~src_p:ptrs
-      ~dst_ty
-      ~dst_layout
-      ~dst_s
-      ~dst_p)
-;;
-
 let to_syntax kind t ~loc =
   ensure_alive t;
   Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~scalars ~ptrs ->
