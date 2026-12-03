@@ -147,3 +147,23 @@ Code capturing a polymorphic local can't be compiled:
   $ stag compile -runtime-codegen poly.stag -o poly
   Error: poly.stag:3:19-23: code capturing the polymorphic local id can't be compiled with run-time code generation
   [1]
+
+The code's value must fit the mode of Stag.Code.run's result, as checked when it
+runs:
+
+  $ cat > ro.stag <<'EOF'
+  > let p = Ptr.make 0
+  > let ro : ptr[int] @ read_only = p
+  > let main = (Stag.Code.run .< ro >.).* <- 42; print_int p.*
+  > EOF
+  $ stag compile -runtime-codegen ro.stag -o ro
+  $ ./ro 2>&1 | head -1
+  stag runtime fatal error: Stag.Code.run: _none_: This is read_only, because it is annotated read_only (at ro.stag:2:20-29), then Ro.ro is used, but must be at most writable, because Stag.Code.run returns it, at its type's default mode
+  $ cat > stack.stag <<'EOF'
+  > let main =
+  >   let b : box[int] @ global = Stag.Code.run .< stack_ (Box.make 42) >. in
+  >   print_int b.*
+  > EOF
+  $ stag compile -runtime-codegen stack.stag -o stack
+  $ ./stack 2>&1 | head -1
+  stag runtime fatal error: Stag.Code.run: _none_: This is local, because it is allocated by [stack_], then it is part of the value, but must be at most global, because Stag.Code.run returns it, at its type's default mode

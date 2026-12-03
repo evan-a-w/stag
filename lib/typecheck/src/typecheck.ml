@@ -3269,6 +3269,8 @@ let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
       let scope =
         toplevel_scope t program module_ ~level ~in_expect_test:false
       in
+      (* Treewalk runs code at a type that may still be generic. *)
+      let ty = Scheme.instantiate t ~rank:scope.rank ty in
       let at = Mode_rules.Expected.fresh (Scope.modes scope) in
       let checked =
         checking_code t scope (fun () ->

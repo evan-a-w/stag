@@ -111,8 +111,14 @@ let shown = match r with | n, s -> print_int n; print_endline s
 
 let%expect_test "Stag.Code.run gives a value at its result's mode" =
   let run source =
-    check ~interpreter:Stag_runtime_eval.interpreter ~run:true source;
-    print_endline ""
+    List.iter
+      [ "treewalk", Treewalk.interpreter
+      ; "runtime_eval", Stag_runtime_eval.interpreter
+      ]
+      ~f:(fun (name, interpreter) ->
+        print_endline ("== " ^ name);
+        check ~interpreter ~run:true source;
+        print_endline "")
   in
   run
     {|
@@ -147,6 +153,19 @@ let main =
 |};
   [%expect
     {|
+    == treewalk
+    module A : sig
+      val p : ptr[int]
+      val ro : ptr[int]
+      val main : unit
+    end
+    File "a.stag", line 4, characters 11-35:
+    4 | let main = (Stag.Code.run .< ro >.).* <- 42; print_int p.*
+                   ^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: Stag.Code.run: a.stag:4:29-31: This is read_only, because it is annotated read_only (at a.stag:3:20-29), then A.ro is used (at a.stag:4:29-31), but must be at most writable, because Stag.Code.run returns it, at its type's default mode (at a.stag:4:29-31)
+    --- output ---
+
+    == runtime_eval
     module A : sig
       val p : ptr[int]
       val ro : ptr[int]
@@ -155,6 +174,18 @@ let main =
     Error: a.stag:4:29-31: This is read_only, because it is annotated read_only (at a.stag:3:20-29), then A.ro is used (at a.stag:4:29-31), but must be at most writable, because Stag.Code.run returns it, at its type's default mode (at a.stag:4:29-31)
     --- output ---
 
+    == treewalk
+    module A : sig
+      val ext : string
+      val main : unit
+    end
+    File "a.stag", line 3, characters 33-56:
+    3 | let main = let g : string @ gc = Stag.Code.run .< ext >. in print_endline g
+                                         ^^^^^^^^^^^^^^^^^^^^^^^
+    Error: Stag.Code.run: a.stag:3:50-53: This is external, because it is annotated external (at a.stag:2:19-39), then A.ext is used (at a.stag:3:50-53), but must be at most gc, because Stag.Code.run returns it, at its type's default mode (at a.stag:3:50-53)
+    --- output ---
+
+    == runtime_eval
     module A : sig
       val ext : string
       val main : unit
@@ -162,18 +193,48 @@ let main =
     Error: a.stag:3:50-53: This is external, because it is annotated external (at a.stag:2:19-39), then A.ext is used (at a.stag:3:50-53), but must be at most gc, because Stag.Code.run returns it, at its type's default mode (at a.stag:3:50-53)
     --- output ---
 
+    == treewalk
+    module A : sig
+      val main : unit
+    end
+    File "a.stag", line 3, characters 30-70:
+    3 |   let b : box[int] @ global = Stag.Code.run .< stack_ (Box.make 42) >. in
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: Stag.Code.run: a.stag:3:47-67: This is local, because it is allocated by [stack_] (at a.stag:3:47-67), then it is part of the value (at a.stag:3:47-67), but must be at most global, because Stag.Code.run returns it, at its type's default mode (at a.stag:3:47-67)
+    --- output ---
+
+    == runtime_eval
     module A : sig
       val main : unit
     end
     Error: a.stag:3:47-67: This is local, because it is allocated by [stack_] (at a.stag:3:47-67), then it is part of the value (at a.stag:3:47-67), but must be at most global, because Stag.Code.run returns it, at its type's default mode (at a.stag:3:47-67)
     --- output ---
 
+    == treewalk
+    module A : sig
+      val main : unit
+    end
+    File "a.stag", line 3, characters 30-70:
+    3 |   let a : ptr[int] @ global = Stag.Code.run .< let mut x = 42 in &x >. in
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: Stag.Code.run: a.stag:3:47-67: This is local, because it is the address of x, which may be in its region (at a.stag:3:65-67), then it is the address of x (at a.stag:3:65-67), but must be at most global, because Stag.Code.run returns it, at its type's default mode (at a.stag:3:47-67)
+    --- output ---
+
+    == runtime_eval
     module A : sig
       val main : unit
     end
     Error: a.stag:3:47-67: This is local, because it is the address of x, which may be in its region (at a.stag:3:65-67), then it is the address of x (at a.stag:3:65-67), but must be at most global, because Stag.Code.run returns it, at its type's default mode (at a.stag:3:47-67)
     --- output ---
 
+    == treewalk
+    module A : sig
+      val p : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    44
+    == runtime_eval
     module A : sig
       val p : ptr[int]
       val main : unit

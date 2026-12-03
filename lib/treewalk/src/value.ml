@@ -104,6 +104,7 @@ type t =
       }
   | Intrinsic of
       { intrinsic : Intrinsic.t
+      ; ty : Type.ty
       ; applied : t list
       }
   | Type of Syntax.Type_expr.t
