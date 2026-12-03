@@ -249,11 +249,16 @@ let find_resolved t module_ namespace path ~loc ~unbound ~find =
   find t name ~loc
 ;;
 
+(* The canonical name, and the name reflection sees it by (see
+   [Module_scope.find_type]). *)
 let resolve_type module_ (path : Decl_path.t) ~loc =
   match path with
-  | Resolved name -> Ok name
+  | Resolved name ->
+    (match Module_scope.through_param module_ name with
+     | Some { canonical; _ } -> Ok (canonical, name)
+     | None -> Ok (name, name))
   | Path _ | Root _ ->
-    Module_scope.find module_ Type path ~loc ~unbound:(fun path ->
+    Module_scope.find_type module_ path ~loc ~unbound:(fun path ->
       Unbound_type path)
 ;;
 
@@ -383,13 +388,13 @@ let references t =
 ;;
 
 let find_type t module_ path ~loc =
-  let%bind.Result name = resolve_type module_ path ~loc in
+  let%bind.Result name, reflected = resolve_type module_ path ~loc in
   match find t t.types name with
   | Some decl ->
     (match path with
      | Path _ | Root _ -> record_type_reference t name ~loc
      | Resolved _ -> ());
-    Ok decl
+    Ok (decl, reflected)
   | None ->
     Error
       (Typecheck_error.create ~loc (Unbound_type (Path (Path.of_string name))))
@@ -1308,7 +1313,7 @@ and elaborate_con
   ~loc
   =
   let error ~loc kind = Error (Typecheck_error.create ~loc kind) in
-  let%bind.Result decl = find_type t module_ path ~loc:path_loc in
+  let%bind.Result decl, reflected = find_type t module_ path ~loc:path_loc in
   let%bind.Result () =
     if decl.failed then Error Typecheck_error.already_reported else Ok ()
   in
@@ -1357,7 +1362,7 @@ and elaborate_con
   let args, args_syntax = List.unzip args in
   let syntax =
     Type_expr.Con
-      ( { located_path with txt = Resolved decl.name }
+      ( { located_path with txt = Resolved reflected }
       , Ptr_sugar.resugar sugar args_syntax )
   in
   let%bind.Result kind = definition decl ~loc in
@@ -2710,7 +2715,39 @@ let view_field t module_ (field : Field.t) ~loc =
   Option.value viewed ~default:field
 ;;
 
-let reflect t name ~viewpoint =
+(* A type of a functor instance's parameter is reflected as its body's
+   parameter's, the parameter's signature's, with the body's names the
+   instance's: as in the body, whatever the argument is. *)
+let rec reflect t name ~viewpoint =
+  match Module_scope.through_param viewpoint name with
+  | Some { generic; instance; functor_; canonical = _ } ->
+    let rename namespace name =
+      Option.value
+        (Module_scope.rename_in_instance ~functor_ ~instance namespace name)
+        ~default:name
+    in
+    let ty = Module_scope.map_type_paths ~f:(fun path ->
+      match path.txt with
+      | Resolved name -> { path with txt = Resolved (rename Type name) }
+      | Path _ | Root _ -> path)
+    in
+    let%map.Result reflected = reflect t generic ~viewpoint:functor_ in
+    Option.map reflected ~f:(fun { Reflected_decl.params; kind } ->
+      { Reflected_decl.params
+      ; kind =
+          (match kind with
+           | Variant constructors ->
+             Variant
+               (List.map constructors ~f:(fun (name, args) ->
+                  rename Constructor name, List.map args ~f:ty))
+           | Record fields ->
+             Record
+               (List.map fields ~f:(fun (name, arg) -> rename Field name, ty arg))
+           | Alias body -> Alias (ty body))
+      })
+  | None -> reflect_canonical t name ~viewpoint
+
+and reflect_canonical t name ~viewpoint =
   if Module_scope.abstract_in_seal viewpoint name
   then Ok None
   else (

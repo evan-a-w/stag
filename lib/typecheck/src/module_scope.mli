@@ -538,3 +538,41 @@ val is_sig_stub : string -> bool
 
 (** The parameter of a functor that [t] is (or is in), in the functor's body. *)
 val param_of : t -> string option
+
+val map_type_paths
+  :  Syntax.Type_expr.t
+  -> f:(Syntax.Decl_path.t Located.t -> Syntax.Decl_path.t Located.t)
+  -> Syntax.Type_expr.t
+
+(** As [find] for a type, with the name reflection sees it by: through the
+    parameter of a functor's instance (its alias of the argument), the
+    parameter's ([F(A).O.t]), which [through_param] resolves; else the
+    canonical name. *)
+val find_type
+  :  t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> (string * string, Typecheck_error.t) Result.t
+
+module Param_type : sig
+  type nonrec t =
+    { canonical : string (** The type it stands for. *)
+    ; generic : string (** The same type of the functor's body's parameter. *)
+    ; instance : t
+    ; functor_ : t (** Of [instance]. *)
+    }
+end
+
+(** Of a type's name as [find_type] gives it through an instance's
+    parameter. *)
+val through_param : t -> string -> Param_type.t option
+
+(** The canonical name, in [namespace], of what [name], in the body of
+    [functor_], is in its instance [instance], if [name] is in the body. *)
+val rename_in_instance
+  :  functor_:t
+  -> instance:t
+  -> Namespace.t
+  -> string
+  -> string option

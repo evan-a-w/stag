@@ -28,7 +28,12 @@ let sexp_of_t { kind; name } =
 let short_name t = Prelude_path.short_name t.name
 
 let root_path t =
-  let names path = String.split path ~on:'.' in
+  let names path =
+    List.map (Dotted.split path) ~f:(fun name ->
+      match Dotted.application name with
+      | Some (functor_, _) -> functor_
+      | None -> name)
+  in
   match Prelude_path.relative t.name with
   | Some _ -> `Prelude (names (Prelude_path.root_path t.name))
   | None when not (String.mem t.name '.') -> `Prelude [ t.name ]

@@ -4986,3 +4986,86 @@ let param_of t =
   in
   go t.module_
 ;;
+
+let is_instance_param (module_ : module_) =
+  Option.is_some module_.alias
+  &&
+  match module_.enclosing with
+  | Some { module_ = { instance = Some { functor_; _ }; _ }; _ } ->
+    is_param (at_end functor_) (List.last_exn module_.path)
+  | Some _ | None -> false
+;;
+
+let find_type t path ~loc ~unbound =
+  let crossed = Crossed.create () in
+  match%bind.Result find_path ~crossed t Type path ~loc ~unbound with
+  | Found name, None ->
+    Ok
+      ( name
+      , Option.value
+          (List.find_map crossed.through ~f:(fun (module_, rest) ->
+             Option.some_if
+               (is_instance_param module_)
+               (join (module_.path @ rest))))
+          ~default:name )
+  | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
+  | Unbound, blocked ->
+    Error (unbound_head t Type path ~loc ~unbound ~blocked)
+;;
+
+module Param_type = struct
+  type nonrec t =
+    { canonical : string
+    ; generic : string
+    ; instance : t
+    ; functor_ : t
+    }
+end
+
+let rename_in_instance ~functor_ ~instance namespace name =
+  let names = Dotted.split name in
+  let%bind.Option rel =
+    Option.some_if
+      (List.is_prefix names ~prefix:functor_.module_.path ~equal:String.equal)
+      (List.drop names (List.length functor_.module_.path))
+  in
+  let path = Decl_path.Path (Path.of_list_exn rel) in
+  let unbound path = not_in_scope path in
+  match (namespace : Namespace.t) with
+  | Type ->
+    Result.ok (find_type instance path ~loc:Loc.none ~unbound)
+    |> Option.map ~f:snd
+  | _ -> Result.ok (find instance namespace path ~loc:Loc.none ~unbound)
+;;
+
+let through_param t name =
+  if not (String.mem name '(')
+  then None
+  else (
+    let names = Dotted.split name in
+    let rec go i =
+      if i >= List.length names
+      then None
+      else (
+        match module_at t (List.take names i) with
+        | None -> None
+        | Some module_ when is_instance_param module_ ->
+          let instance =
+            at_end (Option.value_exn module_.enclosing).module_
+          in
+          let functor_ =
+            at_end
+              (Option.value_exn instance.module_.instance).functor_
+          in
+          let path =
+            Decl_path.Path (Path.of_list_exn (List.drop names (i - 1)))
+          in
+          let find t = find t Type path ~loc:Loc.none ~unbound:not_in_scope in
+          (match find instance, find functor_ with
+           | Ok canonical, Ok generic ->
+             Some { Param_type.canonical; generic; instance; functor_ }
+           | Error _, _ | _, Error _ -> None)
+        | Some _ -> go (i + 1))
+    in
+    go 1)
+;;
