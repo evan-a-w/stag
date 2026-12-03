@@ -145,6 +145,10 @@ module Kind : sig
         { instance : string
         ; functor_ : string
         }
+    | Splice_incomparable_in_instance of
+        { instance : string
+        ; functor_ : string
+        }
     | Functor_application_in_value_path of string
     | Not_a_functor of string
     | Functor_arity of

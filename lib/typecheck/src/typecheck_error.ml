@@ -130,6 +130,10 @@ module Kind = struct
         { instance : string
         ; functor_ : string
         }
+    | Splice_incomparable_in_instance of
+        { instance : string
+        ; functor_ : string
+        }
     | Functor_application_in_value_path of string
     | Not_a_functor of string
     | Functor_arity of
@@ -789,6 +793,14 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
        functor's splices must give the same code for every argument"
       (Prelude_path.to_string_hum instance)
       (Prelude_path.to_string_hum functor_)
+  | Splice_incomparable_in_instance { instance; functor_ } ->
+    sprintf
+      "This splice's code can't be compared between %s's body and its \
+       instance %s: it embeds a local value of compile-time code that can't \
+       be compared, such as a function; a functor's splices must give the same \
+       code for every argument"
+      (Prelude_path.to_string_hum functor_)
+      (Prelude_path.to_string_hum instance)
   | Struct_argument_named { argument; functor_ } ->
     sprintf
       "%s is a [struct] argument written in an application: it can only be \

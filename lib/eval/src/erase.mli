@@ -19,4 +19,9 @@ module Error : sig
   [@@deriving sexp_of]
 end
 
-val expr : Typed.Expr.t -> (Syntax.Expr.t, Error.t) Result.t
+(** With [embedded], a local the code embeds is named [embedded] of it, rather
+    than an error: syntax to compare code by, not to splice. *)
+val expr
+  :  ?embedded:(Typed.Ident.t -> string)
+  -> Typed.Expr.t
+  -> (Syntax.Expr.t, Error.t) Result.t

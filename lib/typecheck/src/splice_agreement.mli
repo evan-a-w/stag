@@ -10,6 +10,13 @@ module Expansion : sig
     | Expr of Syntax.Expr.t
     | Type_expr of Syntax.Type_expr.t
     | Toplevels of Syntax.Toplevel.t list
+    | Embedding of
+        { expr : Syntax.Expr.t
+        ; comparable : bool
+        }
+    (** Typed code embedding locals of the compile-time code, each named with
+        its value: [comparable] unless a value can't be shown (a function).
+        An instance's splice can't be checked against the body's otherwise. *)
 end
 
 type t

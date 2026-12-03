@@ -5,6 +5,10 @@ module Expansion = struct
     | Expr of Syntax.Expr.t
     | Type_expr of Syntax.Type_expr.t
     | Toplevels of Syntax.Toplevel.t list
+    | Embedding of
+        { expr : Syntax.Expr.t
+        ; comparable : bool
+        }
   [@@deriving equal]
 
   let map_resolved t ~f =
@@ -22,6 +26,13 @@ module Expansion = struct
     | Type_expr ty -> Type_expr (Traverse.type_expr visitor () ty)
     | Toplevels toplevels ->
       Toplevels (List.map toplevels ~f:(Traverse.toplevel visitor ()))
+    | Embedding { expr; comparable } ->
+      Embedding { expr = Traverse.expr visitor () expr; comparable }
+  ;;
+
+  let comparable = function
+    | Embedding { comparable; _ } -> comparable
+    | Expr _ | Type_expr _ | Toplevels _ -> true
   ;;
 end
 
@@ -63,12 +74,19 @@ module Instance_expansion = struct
     | Unequal_lengths -> false
   ;;
 
-  let check ({ instance; functor_; loc; expansion = _ } as t) ~body =
-    Option.some_if
-      (not (agrees t ~body))
-      (Typecheck_error.create
-         ~loc
-         (Splice_differs_in_instance { instance; functor_ }))
+  let check ({ instance; functor_; loc; expansion } as t) ~(body : _ Shape.t) =
+    if not (Expansion.comparable body.shape && Expansion.comparable expansion.shape)
+    then
+      Some
+        (Typecheck_error.create
+           ~loc
+           (Splice_incomparable_in_instance { instance; functor_ }))
+    else
+      Option.some_if
+        (not (agrees t ~body))
+        (Typecheck_error.create
+           ~loc
+           (Splice_differs_in_instance { instance; functor_ }))
   ;;
 end
 
@@ -105,7 +123,8 @@ let record t ~viewpoint ~loc ~code expansion =
                (Sexp.to_string
                   (match code with
                    | Some (Expr code) -> [%sexp (code : Syntax.Expr.t)]
-                   | Some (Type_expr _ | Toplevels _) | None -> [%sexp ()]))
+                   | Some (Type_expr _ | Toplevels _ | Embedding _) | None ->
+                     [%sexp ()]))
              : Md5.t)]
     in
     match in_instance with
