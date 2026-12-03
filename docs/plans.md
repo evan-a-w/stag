@@ -459,7 +459,9 @@ together, shipping as two PRs (functors first):
      made from `O`, `F (struct type t = O.t end)`, `F(F(O)).u`): the instance
      is made, so type paths through it work, but its body isn't checked or
      emitted, nor its applications made. A use of one of its values from code
-     that runs (in no functor) is "functor instantiated infinitely". Also cut:
+     that runs (in no functor) is "functor instantiated infinitely"; code
+     that doesn't run (a functor's body) sees it as the functor's value, its
+     types renamed to the instance's (`Type.rename_cons`). Also cut:
      an application of the functor to an argument that strictly contains an
      argument of an enclosing instance of it as a subterm (`module W = Pair
      (O)  module R = F (W)`, alternating between several functors). A cut

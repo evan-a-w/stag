@@ -741,6 +741,7 @@ let%expect_test "the project's sources round trip and are formatted" =
     (../../../tests/core_shadowing.stag (formatted true) (long_lines 0))
     (../../../tests/core_string.stag (formatted true) (long_lines 0))
     (../../../tests/evaluation.stag (formatted true) (long_lines 1))
+    (../../../tests/functor_instances.stag (formatted true) (long_lines 0))
     (../../../tests/functor_interfaces.stag (formatted true) (long_lines 0))
     (../../../tests/functor_signatures.stag (formatted true) (long_lines 0))
     (../../../tests/functors.stag (formatted true) (long_lines 0))

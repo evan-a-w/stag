@@ -927,6 +927,7 @@ let write u = match CELL.r with Some p -> p.* <- 1 | None -> () |};
     This is read_only, because it is annotated read_only (at a.stag:1:25-34), then p is passed to the function (at a.stag:1:38-66), then p is used (at a.stag:1:65-66), then it is passed to a function (at a.stag:1:38-66), then x is passed to the function (at <core>/functors.stag:21:14-25), then x is used (at <core>/functors.stag:21:24-25), then it is held (at <core>/functors.stag:21:24-25), then it is assigned to prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r (at <core>/functors.stag:21:14-25), then its type turned out to be ptr[int], which has pointers, then prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r is used (at a.stag:2:20-44), then p is used (at a.stag:2:60-61), then it is read from a pointer's cell, which may hold it (at a.stag:2:60-63), then it is dereferenced (at a.stag:2:60-63), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:2:60-63)
     This is local, because it is allocated by [stack_] (at a.stag:1:30-49), then it is part of the value (at a.stag:1:30-49), then p is used (at a.stag:1:80-81), then it is passed to a function (at a.stag:1:53-81), but must be at most global, because prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r is a toplevel (at <core>/functors.stag:20:14-18), then its type turned out to be ptr[int], which has pointers, then prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r holds it (at <core>/functors.stag:20:14-18), then it is assigned to prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r (at <core>/functors.stag:21:14-25), then it is held (at <core>/functors.stag:21:24-25), then x is used (at <core>/functors.stag:21:24-25), then x is passed to the function (at <core>/functors.stag:21:14-25)
     val fill : int -> unit
+    val s : unit
     module C = Core.Functors.Cell(Core.Functors.Str_ord)
     val set : ptr[int] @ read_only -> unit
     module C = Core.Functors.Cell(Core.Functors.Str_ord)
@@ -935,6 +936,8 @@ let write u = match CELL.r with Some p -> p.* <- 1 | None -> () |};
     This is local, because it is allocated by [stack_] (at a.stag:1:85-104), then it is part of the value (at a.stag:1:85-104), then p is used (at a.stag:1:114-115), then it is passed to a function (at a.stag:1:108-115), but must be at most global, because prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r is a toplevel (at <core>/functors.stag:20:14-18), then its type turned out to be ptr[int], which has pointers, then prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r holds it (at <core>/functors.stag:20:14-18), then it is assigned to prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r (at <core>/functors.stag:21:14-25), then it is held (at <core>/functors.stag:21:24-25), then x is used (at <core>/functors.stag:21:24-25), then x is passed to the function (at <core>/functors.stag:21:14-25)
     module C = Core.Functors.Cell(Core.Functors.Str_ord)
     val fill : int -> unit
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val s : unit
     |}]
 ;;
 

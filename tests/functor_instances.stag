@@ -9,6 +9,7 @@ end
 
 module Str = struct
   type t = string
+
   let v = "str"
   let show (s : string) = s
 end
@@ -19,15 +20,24 @@ module Cell (X : SHOW) = struct
   let mut r = None
   let set x = r <- Some x
   let init = set X.v
-  let shown u = match r with Some x -> X.show x | None -> "none"
+
+  let shown u =
+    match r with
+    | Some x -> X.show x
+    | None -> "none"
 end
 
 module Written_out = struct
   module X : SHOW with type t = Sealed.t = Sealed
+
   let mut r = None
   let set x = r <- Some x
   let init = set X.v
-  let shown u = match r with Some x -> X.show x | None -> "none"
+
+  let shown u =
+    match r with
+    | Some x -> X.show x
+    | None -> "none"
 end
 
 module A = Cell (Sealed)
@@ -54,6 +64,10 @@ let%expect_test "instances and their written out bodies" =
   print_string " ";
   I.store 3;
   J.store (Ptr.make 4);
-  (match I.get () with Some n -> print_int n | None -> ());
-  (match J.get () with Some p -> print_int p.* | None -> ());
+  (match I.get () with
+   | Some n -> print_int n
+   | None -> ());
+  (match J.get () with
+   | Some p -> print_int p.*
+   | None -> ());
   [%expect {| str str b 34 |}]

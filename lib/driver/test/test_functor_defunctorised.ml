@@ -1,24 +1,46 @@
 open! Import
 
-(* A program using a functor is accepted, and prints the same, as the program
-   with the functor's body written out for each instance, its parameter a module
-   sealed by the parameter's signature with the argument's types. Prints the
-   outcome of the functor's program, and the written out one's where they
-   differ. *)
-let paired ~functor_ ~written_out =
+(* A program using a functor is accepted as the program with the functor's body
+   written out for each instance, its parameter a module sealed by the
+   parameter's signature with the argument's types, its toplevels outside
+   modules evaluating the same. Prints whether they agree, then each one's
+   errors, or those toplevels' values. *)
+let paired ~functor_ ~written_out ~(output : unit -> string) =
   let outcome source =
     match Mode_helpers.located_errors source with
-    | Error errors -> sprintf "rejected (%d errors)" (List.length errors)
+    | Error errors -> `Rejected (List.map errors ~f:snd)
     | Ok () ->
       Source_helpers.run source;
-      let output = [%expect.output] in
-      "accepted: " ^ String.strip output
+      let evaluated =
+        String.split_lines (output ())
+        |> List.rev
+        |> List.take_while ~f:(fun line ->
+          not (String.equal line "-- evaluated"))
+        |> List.rev
+      in
+      `Accepted
+        (List.filter_map evaluated ~f:(fun line ->
+           match Sexp.of_string line with
+           | List (Atom name :: _) as value when not (String.mem name '.') ->
+             Some value
+           | _ -> None))
   in
-  let functor_ = outcome functor_ in
-  let written_out = outcome written_out in
-  if String.equal functor_ written_out
-  then print_endline functor_
-  else print_s [%message "differ" functor_ written_out]
+  match outcome functor_, outcome written_out with
+  | `Accepted functor_, `Accepted written_out
+    when [%equal: Sexp.t list] functor_ written_out ->
+    print_endline "agree: accepted";
+    List.iter functor_ ~f:print_s
+  | `Rejected functor_, `Rejected written_out
+    when List.length functor_ = List.length written_out ->
+    print_endline "agree: rejected";
+    print_s [%message (functor_ : string list) (written_out : string list)]
+  | functor_, written_out ->
+    print_s
+      [%message
+        "differ"
+          (functor_ : [ `Accepted of Sexp.t list | `Rejected of string list ])
+          (written_out
+           : [ `Accepted of Sexp.t list | `Rejected of string list ])]
 ;;
 
 let cell_functor =
@@ -49,8 +71,61 @@ let fill (y : int) = let p = stack_ (Ptr.make y) in I.store p [@nontail]
 let main = fill 5; match I.get () with Some p -> p.* | None -> 0
 |}
   in
-  paired ~functor_:(cell_functor ^ uses) ~written_out:(cell_written_out ^ uses);
-  [%expect {| rejected (1 errors) |}]
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(cell_functor ^ uses)
+    ~written_out:(cell_written_out ^ uses);
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This is local, because it is allocated by [stack_] (at t.stag:9:29-48), then it is part of the value (at t.stag:9:29-48), then p is used (at t.stag:9:60-61), then it is passed to a function (at t.stag:9:52-61), but must be at most global, because F(I#1).cell is a toplevel (at t.stag:3:17-21), then its type turned out to be ptr[int], which has pointers, then F(I#1).cell holds it (at t.stag:3:17-21), then it is assigned to F(I#1).cell (at t.stag:4:16-30), then it is held (at t.stag:4:29-30), then x is used (at t.stag:4:29-30), then x is passed to the function (at t.stag:4:16-30)"))
+     (written_out
+      ("This is local, because it is allocated by [stack_] (at t.stag:8:29-48), then it is part of the value (at t.stag:8:29-48), then p is used (at t.stag:8:60-61), then it is passed to a function (at t.stag:8:52-61), but must be at most global, because I.cell is a toplevel (at t.stag:3:17-21), then its type turned out to be ptr[int], which has pointers, then I.cell holds it (at t.stag:3:17-21), then it is assigned to I.cell (at t.stag:4:16-30), then it is held (at t.stag:4:29-30), then x is used (at t.stag:4:29-30), then x is passed to the function (at t.stag:4:16-30)")))
+    |}]
+;;
+
+let%expect_test "a local value stored in a weak cell, read after its region" =
+  let uses =
+    {|
+let fill (y : int) = let p = stack_ (Ptr.make y) in I.store p [@nontail]
+let deep n = match n with | 0 -> 0 | _ -> let q = stack_ (Ptr.make (Int.mul n 1000)) in Int.add (deep (Int.sub n 1)) q.* [@nontail]
+let main = fill 5; let _ = deep 10 in match I.get () with | Some p -> print_int p.* | None -> ()
+|}
+  in
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(cell_functor ^ uses)
+    ~written_out:(cell_written_out ^ uses);
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This is local, because it is allocated by [stack_] (at t.stag:9:29-48), then it is part of the value (at t.stag:9:29-48), then p is used (at t.stag:9:60-61), then it is passed to a function (at t.stag:9:52-61), but must be at most global, because F(I#1).cell is a toplevel (at t.stag:3:17-21), then its type turned out to be ptr[int], which has pointers, then F(I#1).cell holds it (at t.stag:3:17-21), then it is assigned to F(I#1).cell (at t.stag:4:16-30), then it is held (at t.stag:4:29-30), then x is used (at t.stag:4:29-30), then x is passed to the function (at t.stag:4:16-30)"))
+     (written_out
+      ("This is local, because it is allocated by [stack_] (at t.stag:8:29-48), then it is part of the value (at t.stag:8:29-48), then p is used (at t.stag:8:60-61), then it is passed to a function (at t.stag:8:52-61), but must be at most global, because I.cell is a toplevel (at t.stag:3:17-21), then its type turned out to be ptr[int], which has pointers, then I.cell holds it (at t.stag:3:17-21), then it is assigned to I.cell (at t.stag:4:16-30), then it is held (at t.stag:4:29-30), then x is used (at t.stag:4:29-30), then x is passed to the function (at t.stag:4:16-30)")))
+    |}]
+;;
+
+let%expect_test "a nonportable value of a weak cell used in a quote" =
+  let uses =
+    {|
+let fill (f : int -> int) = I.store f
+let code = match I.get () with Some f -> .< f 1 >. | None -> .< 0 >.
+|}
+  in
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(cell_functor ^ uses)
+    ~written_out:(cell_written_out ^ uses);
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("The quote can't embed f, as it isn't portable. Write [forget f in ...] to make f a free variable of the quote"))
+     (written_out
+      ("The quote can't embed f, as it isn't portable. Write [forget f in ...] to make f a free variable of the quote")))
+    |}]
 ;;
 
 let%expect_test "a global value stored in a weak cell" =
@@ -60,8 +135,15 @@ let fill (y : int) = I.store (Ptr.make y)
 let main = fill 5; match I.get () with Some p -> p.* | None -> 0
 |}
   in
-  paired ~functor_:(cell_functor ^ uses) ~written_out:(cell_written_out ^ uses);
-  [%expect {| accepted: (main 5) |}]
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(cell_functor ^ uses)
+    ~written_out:(cell_written_out ^ uses);
+  [%expect {|
+    agree: accepted
+    (fill <fun>)
+    (main 5)
+    |}]
 ;;
 
 let%expect_test "a pointer-free value stored in a weak cell" =
@@ -71,8 +153,15 @@ let fill (y : int) = I.store y
 let main = fill 5; match I.get () with Some n -> n | None -> 0
 |}
   in
-  paired ~functor_:(cell_functor ^ uses) ~written_out:(cell_written_out ^ uses);
-  [%expect {| accepted: (main 5) |}]
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(cell_functor ^ uses)
+    ~written_out:(cell_written_out ^ uses);
+  [%expect {|
+    agree: accepted
+    (fill <fun>)
+    (main 5)
+    |}]
 ;;
 
 let%expect_test "a nonportable value of a weak cell used as portable" =
@@ -82,8 +171,18 @@ let fill (f : int -> int) = I.store f
 let use u = match I.get () with Some f -> let g @ portable = f in g 1 | None -> 0
 |}
   in
-  paired ~functor_:(cell_functor ^ uses) ~written_out:(cell_written_out ^ uses);
-  [%expect {| rejected (1 errors) |}]
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(cell_functor ^ uses)
+    ~written_out:(cell_written_out ^ uses);
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This is nonportable, because F(I#1).cell is mutable (at t.stag:5:14-18), then the function returns it (at t.stag:5:14-18), then its type turned out to be int -> int, which has pointers, then the function returns it (at t.stag:10:18-26), then f is used (at t.stag:10:61-62), then it is bound by an annotated let (at t.stag:10:50-58), but must be at most portable, because it is annotated portable (at t.stag:10:50-58)"))
+     (written_out
+      ("This is nonportable, because I.cell is mutable (at t.stag:5:14-18), then the function returns it (at t.stag:5:14-18), then its type turned out to be int -> int, which has pointers, then the function returns it (at t.stag:9:18-26), then f is used (at t.stag:9:61-62), then it is bound by an annotated let (at t.stag:9:50-58), but must be at most portable, because it is annotated portable (at t.stag:9:50-58)")))
+    |}]
 ;;
 
 let%expect_test "a read_only value of a weak cell written through" =
@@ -93,8 +192,18 @@ let fill (p : ptr[int] @ read_only) = I.store p
 let main = match I.get () with Some p -> p.* <- 1 | None -> ()
 |}
   in
-  paired ~functor_:(cell_functor ^ uses) ~written_out:(cell_written_out ^ uses);
-  [%expect {| rejected (1 errors) |}]
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(cell_functor ^ uses)
+    ~written_out:(cell_written_out ^ uses);
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This is read_only, because it is annotated read_only (at t.stag:9:25-34), then p is passed to the function (at t.stag:9:38-47), then p is used (at t.stag:9:46-47), then it is passed to a function (at t.stag:9:38-47), then x is passed to the function (at t.stag:4:16-30), then x is used (at t.stag:4:29-30), then it is held (at t.stag:4:29-30), then it is assigned to F(I#1).cell (at t.stag:4:16-30), then its type turned out to be ptr[int], which has pointers, then F(I#1).cell is used (at t.stag:5:14-18), then the function returns it (at t.stag:5:14-18), then the function returns it (at t.stag:10:17-25), then p is used (at t.stag:10:41-42), then it is read from a pointer's cell, which may hold it (at t.stag:10:41-44), then it is dereferenced (at t.stag:10:41-44), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:10:41-44)"))
+     (written_out
+      ("This is read_only, because it is annotated read_only (at t.stag:8:25-34), then p is passed to the function (at t.stag:8:38-47), then p is used (at t.stag:8:46-47), then it is passed to a function (at t.stag:8:38-47), then x is passed to the function (at t.stag:4:16-30), then x is used (at t.stag:4:29-30), then it is held (at t.stag:4:29-30), then it is assigned to I.cell (at t.stag:4:16-30), then its type turned out to be ptr[int], which has pointers, then I.cell is used (at t.stag:5:14-18), then the function returns it (at t.stag:5:14-18), then the function returns it (at t.stag:9:17-25), then p is used (at t.stag:9:41-42), then it is read from a pointer's cell, which may hold it (at t.stag:9:41-44), then it is dereferenced (at t.stag:9:41-44), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:9:41-44)")))
+    |}]
 ;;
 
 let%expect_test "two instances, each with its own uses" =
@@ -120,8 +229,14 @@ let b (y : int) = J.store (Ptr.make y)
 let main = a 1; b 2; (I.get (), match J.get () with Some p -> p.* | None -> 0)
 |}
   in
-  paired ~functor_ ~written_out;
-  [%expect {| accepted: (main ((Some 1) 2)) |}]
+  paired ~output:(fun () -> [%expect.output]) ~functor_ ~written_out;
+  [%expect
+    {|
+    agree: accepted
+    (a <fun>)
+    (b <fun>)
+    (main (Tuple (Some 1) 2))
+    |}]
 ;;
 
 let sealed_arg =
@@ -167,13 +282,26 @@ end
 let main = I.shown ()
 |}
   in
-  paired ~functor_ ~written_out;
-  [%expect {| accepted: (main hello) |}];
+  paired ~output:(fun () -> [%expect.output]) ~functor_ ~written_out;
+  [%expect {|
+    agree: accepted
+    (main (String hello))
+    |}];
   let uses = {|
 let bad = I.set "str"
 |} in
-  paired ~functor_:(functor_ ^ uses) ~written_out:(written_out ^ uses);
-  [%expect {| rejected (1 errors) |}]
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(functor_ ^ uses)
+    ~written_out:(written_out ^ uses);
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type V.t"))
+     (written_out
+      ("This expression has type string but an expression was expected of type V.t")))
+    |}]
 ;;
 
 let poly_arg =
@@ -211,13 +339,29 @@ end
   let int_use = {|
 let main = M.h 1
 |} in
-  paired ~functor_:(functor_ ^ int_use) ~written_out:(written_out ^ int_use);
-  [%expect {| accepted: (main 1) |}];
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(functor_ ^ int_use)
+    ~written_out:(written_out ^ int_use);
+  [%expect {|
+    agree: accepted
+    (main 1)
+    |}];
   let str_use = {|
 let main = M.h "str"
 |} in
-  paired ~functor_:(functor_ ^ str_use) ~written_out:(written_out ^ str_use);
-  [%expect {| rejected (1 errors) |}]
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(functor_ ^ str_use)
+    ~written_out:(written_out ^ str_use);
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This expression has type string but an expression was expected of type int"))
+     (written_out
+      ("This expression has type string but an expression was expected of type int")))
+    |}]
 ;;
 
 let%expect_test "a parameter's signature giving a value a stricter mode" =
@@ -238,7 +382,7 @@ module F (O : T) = struct
   let call (p : ptr[int]) = O.f p
 end
 module M = F (A)
-let main (y : int) = let p = stack_ (Ptr.make y) in A.f p
+let main (y : int) = let p = stack_ (Ptr.make y) in A.f p [@nontail]
 |}
   in
   let written_out =
@@ -248,14 +392,24 @@ module M = struct
   module O : T = A
   let call (p : ptr[int]) = O.f p
 end
-let main (y : int) = let p = stack_ (Ptr.make y) in A.f p
+let main (y : int) = let p = stack_ (Ptr.make y) in A.f p [@nontail]
 |}
   in
   let use =
     {|
-let local (y : int) = let p = stack_ (Ptr.make y) in M.call p
+let local (y : int) = let p = stack_ (Ptr.make y) in M.call p [@nontail]
 |}
   in
-  paired ~functor_:(functor_ ^ use) ~written_out:(written_out ^ use);
-  [%expect {| rejected (1 errors) |}]
+  paired
+    ~output:(fun () -> [%expect.output])
+    ~functor_:(functor_ ^ use)
+    ~written_out:(written_out ^ use);
+  [%expect
+    {|
+    agree: rejected
+    ((functor_
+      ("This is local, because it is allocated by [stack_] (at t.stag:15:30-49), then it is part of the value (at t.stag:15:30-49), then p is used (at t.stag:15:60-61), then it is passed to a function (at t.stag:15:53-61), but must be at most global, because it is annotated global (at t.stag:3:21-27), then it is passed to a function (at t.stag:10:28-33), then p is used (at t.stag:10:32-33), then p is passed to the function (at t.stag:10:28-33)"))
+     (written_out
+      ("This is local, because it is allocated by [stack_] (at t.stag:15:30-49), then it is part of the value (at t.stag:15:30-49), then p is used (at t.stag:15:60-61), then it is passed to a function (at t.stag:15:53-61), but must be at most global, because it is annotated global (at t.stag:3:21-27), then it is passed to a function (at t.stag:11:28-33), then p is used (at t.stag:11:32-33), then p is passed to the function (at t.stag:11:28-33)")))
+    |}]
 ;;
