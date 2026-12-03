@@ -28,7 +28,11 @@ let%expect_test "pointers expose values, not object identities" =
 
 let%expect_test "shared trees have a finite printing budget" =
   let node =
-    { Typed.Constructor_ref.type_name = "tree"; name = "Node"; index = 1 }
+    { Typed.Constructor_ref.type_name = "tree"
+    ; name = "Node"
+    ; index = 1
+    ; named_by = None
+    }
   in
   let value =
     ref (Value.Construct ({ node with name = "Leaf"; index = 0 }, []))

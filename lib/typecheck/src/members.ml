@@ -1,9 +1,10 @@
 open! Import
 
-let constructor_ref (constructor : Type_env.Constructor.t) =
+let constructor_ref ?named_by (constructor : Type_env.Constructor.t) =
   { Typed.Constructor_ref.type_name = constructor.type_name
   ; name = constructor.name
   ; index = constructor.index
+  ; named_by
   }
 ;;
 

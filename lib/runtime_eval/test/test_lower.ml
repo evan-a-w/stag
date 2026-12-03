@@ -2896,7 +2896,7 @@ let calls_good (x : int) : int = good x
   in
   let dummy_loc = Loc.none in
   let mk desc ty : Typed.Expr.t =
-    { desc; ty; loc = dummy_loc; made = Typed.Expr.Made.none }
+    { desc; ty; loc = dummy_loc; made = Typed.Expr.Made.none; named_by = None }
   in
   let call_expr =
     mk

@@ -380,6 +380,7 @@ let splice_code
       ; ty = in_.ty
       ; loc = in_.loc
       ; made = Typed.Expr.Made.none
+      ; named_by = None
       })
 ;;
 
@@ -1115,6 +1116,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
             ; name = Prelude_path.canonical "None"
             ; index = 0
+            ; named_by = None
             }
           , [] )
       in
@@ -1123,6 +1125,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
             ; name = Prelude_path.canonical "Some"
             ; index = 1
+            ; named_by = None
             }
           , [ v ] )
       in

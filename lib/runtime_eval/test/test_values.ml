@@ -1207,6 +1207,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       ; ty = Type.int
       ; loc = Loc.none
       ; made = Typed.Expr.Made.none
+      ; named_by = None
       }
     in
     let h_code_niche =
@@ -1358,6 +1359,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
       ; ty = Type.unit
       ; loc = Loc.none
       ; made = Typed.Expr.Made.none
+      ; named_by = None
       }
     in
     let mk_str_snap s =
@@ -2526,6 +2528,7 @@ type node = { tag : int; next : option[ptr[node]] }
       ; ty = Type.int
       ; loc = Loc.none
       ; made = Typed.Expr.Made.none
+      ; named_by = None
       }
     in
     let v_code_empty =

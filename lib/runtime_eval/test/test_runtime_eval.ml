@@ -796,7 +796,7 @@ let%expect_test "printing" =
     ~ident:x_ident
     ~info:{ ty = Type.int; level = 0 };
   let mk desc ty : Typed.Expr.t =
-    { desc; ty; loc = Loc.none; made = Typed.Expr.Made.none }
+    { desc; ty; loc = Loc.none; made = Typed.Expr.Made.none; named_by = None }
   in
   let expr =
     mk

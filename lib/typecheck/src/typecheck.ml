@@ -47,8 +47,8 @@ let is_syntax ty =
   | _ -> false
 ;;
 
-let expr_node ~loc ?(made = Typed.Expr.Made.none) desc ty =
-  { Typed.Expr.desc; ty; loc; made }
+let expr_node ~loc ?(made = Typed.Expr.Made.none) ?named_by desc ty =
+  { Typed.Expr.desc; ty; loc; made; named_by }
 ;;
 
 let expr_fail (scope : Scope.t) ~loc ?(children = []) error =
@@ -573,7 +573,12 @@ and check_external
   let error error =
     Scope.report scope error;
     ignore (Scope.unifies t scope ~ty1:ty ~ty2:Type.error ~loc : bool);
-    { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
+    { Typed.Expr.desc = Error []
+    ; ty
+    ; loc
+    ; made = Typed.Expr.Made.none
+    ; named_by = None
+    }
   in
   match
     Type_env.elaborate_declared scope.program.type_env scope.module_ declared
@@ -604,6 +609,7 @@ and check_external
        ; ty
        ; loc
        ; made = Typed.Expr.Made.none
+       ; named_by = None
        })
 
 (* Abandons the toplevels of [scc] with the splice whose code reached them, to
@@ -673,6 +679,7 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
         ; ty
         ; loc
         ; made = Typed.Expr.Made.none
+        ; named_by = None
         })
   , partials )
 
@@ -2397,6 +2404,7 @@ and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
              ( { Typed.Constructor_ref.type_name
                ; name = constructor.name
                ; index = constructor.index
+               ; named_by = None
                }
              , List.length constructor.args )))
     | Error (_ : Typecheck_error.t) -> None
@@ -2522,6 +2530,7 @@ and match_type
             ; ty = Type.error
             ; loc = body.loc
             ; made = Typed.Expr.Made.none
+            ; named_by = None
             })
     in
     (pattern, body), unified
@@ -2608,7 +2617,12 @@ and annotate
   match annot.ty with
   | None when Option.is_none annot.mode -> var
   | None ->
-    { var with desc = Annotated (var, annot); loc; made = Typed.Expr.Made.none }
+    { var with
+      desc = Annotated (var, annot)
+    ; loc
+    ; made = Typed.Expr.Made.none
+    ; named_by = None
+    }
   | Some ty ->
     (match Scope.elaborate_resolved scope ty with
      | Ok (annot_ty, resolved) ->
@@ -2617,6 +2631,7 @@ and annotate
          ; ty = (if Type.is_error var.ty then var.ty else annot_ty)
          ; loc
          ; made = Typed.Expr.Made.none
+         ; named_by = None
          }
        in
        if Scope.subtypes t scope ~lower:var.ty ~upper:annot_ty ~loc
@@ -2626,6 +2641,7 @@ and annotate
          ; ty = Type.error
          ; loc
          ; made = Typed.Expr.Made.none
+         ; named_by = None
          }
      | Error error ->
        Scope.report scope error;
@@ -2795,6 +2811,7 @@ and expand
     ; ty = in_.ty
     ; loc
     ; made = Typed.Expr.Made.none
+    ; named_by = None
     })
 
 and labelled_types t scope ~parts fields ~expected ~hint =
@@ -2831,6 +2848,7 @@ and check_expr ?expected ?hint ?applied ?alias t scope ~at ~expr ~ty =
     ; ty = Type.error
     ; loc = expr.loc
     ; made = Typed.Expr.Made.none
+    ; named_by = None
     }
 
 (* Returns the binder each entry that may be captured is captured by: entries
@@ -3087,6 +3105,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
             ; ty
             ; loc = name_loc
             ; made = Typed.Expr.Made.none
+            ; named_by = None
             }
           | Some expr ->
             let expr, binding =
@@ -3121,8 +3140,12 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
           ~loc
       in
       ( name
-      , { Typed.Expr.desc = Var var_ref; ty; loc; made = Typed.Expr.Made.none }
-      )
+      , { Typed.Expr.desc = Var var_ref
+        ; ty
+        ; loc
+        ; made = Typed.Expr.Made.none
+        ; named_by = None
+        } )
       :: acc)
   in
   (* Only a variable that is mutable can be assigned, as itself. *)

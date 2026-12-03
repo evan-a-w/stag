@@ -622,6 +622,7 @@ let b = Int.add a 1|}
     ; ty = Type.int
     ; loc = err_loc
     ; made = Typed.Expr.Made.none
+    ; named_by = None
     }
   in
   let tw = Treewalk.create ~stamps:(Stamp_counter.create ()) () in

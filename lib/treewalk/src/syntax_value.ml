@@ -22,7 +22,8 @@ let constructor_refs =
            Hashtbl.add_exn
              refs
              ~key:name
-             ~data:{ Typed.Constructor_ref.type_name; name; index })
+             ~data:
+               { Typed.Constructor_ref.type_name; name; index; named_by = None })
        | Type _
        | Exception _
        | External _

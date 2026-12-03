@@ -60,6 +60,9 @@ module Constructor_ref : sig
     { type_name : string
     ; name : string
     ; index : int
+    ; named_by : Syntax.Path.t option
+    (** Of an exception named through aliases: the root path it was named by,
+        which sees it through their seals, as [Expr.t]'s [named_by]. *)
     }
   [@@deriving sexp_of]
 
@@ -421,6 +424,10 @@ module Expr : sig
     ; ty : Type.ty
     ; loc : Loc.t (** Of the syntax it was inferred from. *)
     ; made : Made.t
+    ; named_by : Syntax.Path.t option
+    (** Of a [Var] or [Assign] of a toplevel named through aliases: the root
+        path it was named by (eg. [A.N.x] for [M.x] of [module N = M]), which
+        sees it through their seals, so that [Stag.Code.erase] names it so. *)
     }
   [@@deriving sexp_of]
 

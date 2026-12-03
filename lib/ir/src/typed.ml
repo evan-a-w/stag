@@ -123,13 +123,18 @@ module Constructor_ref = struct
     { type_name : string
     ; name : string
     ; index : int
+    ; named_by : Syntax.Path.t option [@sexp.option]
     }
   [@@deriving sexp_of]
 
   let exception_index = -1
 
   let exception_ name =
-    { type_name = Type.exn_name; name; index = exception_index }
+    { type_name = Type.exn_name
+    ; name
+    ; index = exception_index
+    ; named_by = None
+    }
   ;;
 
   let is_exception t = t.index = exception_index
@@ -485,6 +490,7 @@ module Expr = struct
     ; ty : Type.ty
     ; loc : Loc.t
     ; made : Made.t
+    ; named_by : Syntax.Path.t option
     }
 
   let rec sexp_of_t' t = Hum.typed (Desc.sexp_of_t sexp_of_t' t.desc) t.ty
