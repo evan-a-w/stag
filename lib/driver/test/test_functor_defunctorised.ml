@@ -6,6 +6,8 @@ open! Import
    modules evaluating the same. Prints whether they agree, then each one's
    errors, or those toplevels' values. *)
 let paired ~functor_ ~written_out ~(output : unit -> string) =
+  (* What was printed before, which running the programs would take. *)
+  let before = output () in
   let outcome source =
     match Mode_helpers.located_errors source with
     | Error errors -> `Rejected (List.map errors ~f:snd)
@@ -25,7 +27,9 @@ let paired ~functor_ ~written_out ~(output : unit -> string) =
              Some value
            | _ -> None))
   in
-  match outcome functor_, outcome written_out with
+  let outcomes = outcome functor_, outcome written_out in
+  print_string before;
+  match outcomes with
   | `Accepted functor_, `Accepted written_out
     when [%equal: Sexp.t list] functor_ written_out ->
     print_endline "agree: accepted";
@@ -578,7 +582,10 @@ let main = M.bump (); M.bump (); (M.read (), A.count)
 let main = M.bump (); A.count <- 10; M.read ()
 |}
     ];
-  [%expect {|
+  [%expect
+    {|
+    agree: accepted
+    (main (Tuple 2 2))
     agree: accepted
     (main 10)
     |}]
@@ -629,7 +636,15 @@ let write = M.ro.* <- 5
 let main = .~(.<M.f 3>.)
 |}
     ];
-  [%expect {|
+  [%expect
+    {|
+    agree: accepted
+    (main (Tuple 3 1 3))
+    agree: rejected
+    ((functor_
+      ("This is read_only, because the signature gives A.ro mode read_only (at t.stag:4:23-32), then A.ro is used (at t.stag:16:11-15), then F(A).ro is used (at t.stag:21:12-16), then it is read from a pointer's cell, which may hold it (at t.stag:21:12-18), then it is dereferenced (at t.stag:21:12-18), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:21:12-18)"))
+     (written_out
+      ("This is read_only, because the signature gives A.ro mode read_only (at t.stag:4:23-32), then A.ro is used (at t.stag:17:11-15), then M.ro is used (at t.stag:21:12-16), then it is read from a pointer's cell, which may hold it (at t.stag:21:12-18), then it is dereferenced (at t.stag:21:12-18), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:21:12-18)")))
     agree: accepted
     (main 4)
     |}]
@@ -678,6 +693,8 @@ let bad (p : ptr[int] @ read_only) = M.set p 1
     ];
   [%expect
     {|
+    agree: accepted
+    (main 4)
     agree: accepted
     (ro <fun>)
     (main 7)
