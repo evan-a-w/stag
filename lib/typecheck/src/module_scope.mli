@@ -255,6 +255,18 @@ val find_seen
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
   -> (string * Seal.t list, Typecheck_error.t) Result.t
 
+(** The seals the member of canonical [name], found as a [Resolved] path, is
+    seen through from [t], as by [find_seen] of a path naming it there: its
+    canonical one, or one through aliases of the modules enclosing it. An error
+    if seals hide it on all of them. *)
+val resolved_seen
+  :  t
+  -> string
+  -> Namespace.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> (Seal.t list, Typecheck_error.t) Result.t
+
 val sig_val : Seal.t -> Sig_val.t option
 
 (** Whether the type of canonical [name] is abstract as seen from [t]. *)

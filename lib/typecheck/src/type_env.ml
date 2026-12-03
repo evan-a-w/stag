@@ -398,8 +398,9 @@ let find_type t module_ path ~loc =
       match path with
       | Path _ | Root _ -> Ok (record_type_reference t name ~loc)
       | Resolved _ ->
-        check_not_hidden module_ ~namespace:Type name ~loc ~unbound:(fun path ->
-          Unbound_type path)
+        Result.ignore_m
+          (Module_scope.resolved_seen module_ name Type ~loc ~unbound:(fun path ->
+             Unbound_type path))
     in
     decl
   | None ->
@@ -2628,20 +2629,12 @@ let view_exception t module_ ~seals (constructor : Constructor.t) =
 let view_seen_constructor ?seals t module_ (constructor : Constructor.t) ~loc =
   if mem t t.exceptions constructor.name
   then (
-    let%map.Result () =
-      check_not_hidden
-        module_
-        ~namespace:Constructor
-        constructor.name
-        ~loc
-        ~unbound:(fun path -> Unbound_constructor path)
-    in
     let seals =
       match seals with
       | Some seals -> seals
       | None -> Module_scope.crossed_seals module_ constructor.name
     in
-    view_exception t module_ ~seals constructor)
+    Ok (view_exception t module_ ~seals constructor))
   else (
     let%map.Result viewed =
       view_member
@@ -2667,7 +2660,18 @@ let find_constructor t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
   match path with
   | Resolved name ->
     let%bind.Result constructor = constructor t name ~loc in
-    view_seen_constructor t module_ constructor ~loc
+    if mem t t.exceptions constructor.name
+    then (
+      let%bind.Result seals =
+        Module_scope.resolved_seen
+          module_
+          constructor.name
+          Constructor
+          ~loc
+          ~unbound:(fun path -> Unbound_constructor path)
+      in
+      view_seen_constructor ~seals t module_ constructor ~loc)
+    else view_seen_constructor t module_ constructor ~loc
   | Path _ | Root _ ->
     let%bind.Result name, seals =
       Module_scope.find_seen module_ Constructor path ~loc ~unbound:(fun path ->

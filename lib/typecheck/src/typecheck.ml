@@ -229,23 +229,11 @@ and resolved_value_type t (scope : Scope.t) ~at name ~loc =
   with
   | Some prim, _ -> Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim)
   | None, Some toplevel ->
-    (match Module_scope.hiding_seal scope.module_ name Value with
-     | Some (module_, erroneous) ->
-       error
-         ~loc
-         (Hidden_by_signature
-            { error = Not_in_scope (Path (Syntax.Path.of_string name))
-            ; module_
-            ; erroneous
-            })
-     | None ->
-       seen_toplevel_type
-         t
-         scope
-         ~at
-         toplevel
-         ~seals:(Module_scope.crossed_seals scope.module_ name)
-         ~loc)
+    let%bind.Result seals =
+      Module_scope.resolved_seen scope.module_ name Value ~loc ~unbound:(fun path ->
+        Not_in_scope path)
+    in
+    seen_toplevel_type t scope ~at toplevel ~seals ~loc
   | None, None -> error ~loc (Not_in_scope (Path (Syntax.Path.of_string name)))
 
 (* Generated code's variables are already resolved, so are found by binder

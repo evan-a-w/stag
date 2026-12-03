@@ -2887,6 +2887,61 @@ let find_seen t namespace path ~loc ~unbound =
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
 ;;
 
+(* The written paths, from the root, of the member of canonical [name] through
+   the aliases of the modules enclosing it. *)
+let alias_paths t name =
+  let path, member = split_name name in
+  let rec final module_ =
+    let followed = followed module_ in
+    if phys_equal followed module_ then module_ else final followed
+  in
+  let enclosing =
+    List.filter_map (List.init (List.length path) ~f:(fun i -> i + 1)) ~f:(fun n ->
+      Option.map (module_at t (List.take path n)) ~f:(fun module_ ->
+        module_, List.drop path n))
+  in
+  let rec aliases (module_ : module_) =
+    let here =
+      match module_.alias with
+      | None -> []
+      | Some _ ->
+        let target = final module_ in
+        List.filter_map enclosing ~f:(fun (enclosing, rest) ->
+          Option.some_if
+            (phys_equal enclosing target)
+            (module_.path @ rest @ [ member ]))
+    in
+    here @ List.concat_map (Hashtbl.data module_.modules) ~f:aliases
+  in
+  aliases (root t).module_
+;;
+
+let resolved_seen t name namespace ~loc ~unbound =
+  match hiding_seal t name namespace with
+  | None -> Ok (crossed_seals t name)
+  | Some (sealed, erroneous) ->
+    List.find_map (alias_paths t name) ~f:(fun names ->
+      match
+        find_seen
+          t
+          namespace
+          (Root (Path.of_string (join names)))
+          ~loc
+          ~unbound
+      with
+      | Ok (found, seals) when String.equal found name -> Some seals
+      | Ok _ | Error _ -> None)
+    |> Result.of_option
+         ~error:
+           (Typecheck_error.create
+              ~loc
+              (Hidden_by_signature
+                 { error = unbound (Decl_path.Path (Path.of_string name))
+                 ; module_ = sealed
+                 ; erroneous
+                 }))
+;;
+
 (* Prims are outside the root module, so found only where the program has
    nothing of their name: no value, or no module for a path. The prelude also
    names them as [Prim.<prim>] (eg. [Prim.String.length], as [Core.String] hides
