@@ -1,10 +1,8 @@
 Code erased from a quote names what it refers to by canonical name. Spliced
 elsewhere, those names are seen through the seals between there and their
-declarations, as a path written there would be.
-
-Inside the sealed module the quote was written in, they work as written; from
-outside, abstract types stay abstract, modalities apply, and hidden or
-immutable-in-the-signature bindings can't be used or assigned.
+declarations, as a path written there would be: abstract types stay
+abstract, modalities apply, and hidden or immutable-in-the-signature
+bindings can't be used or assigned.
 
   $ cat > secret.stag <<'X'
   > module Secret : sig
@@ -33,251 +31,16 @@ immutable-in-the-signature bindings can't be used or assigned.
   >   write_ro (); print_int Secret.ro.*; print_string " ";
   >   mutate_private (); print_int (Secret.get_private_mut ()); print_endline ""
   > X
-  $ stag run secret.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
+  $ stag run secret.stag 2>&1 | grep Error
   Error: In the expression this splice gave: This expression has type Secret.Secret.t but an expression was expected of type int
   Error: In the expression this splice gave: This is read_only, because the signature gives Secret.Secret.ro mode read_only (at secret.stag:4:23-32), then Secret.Secret.ro is used (at secret.stag:20:17-171), then it is read from a pointer's cell, which may hold it (at secret.stag:20:17-171), then it is dereferenced (at secret.stag:20:17-171), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at secret.stag:20:17-171)
   Error: In the expression this splice gave: Unbound value Secret.Secret.private_c (the signature of Secret.Secret hides it)
 
-Hidden values, constructors, fields, exceptions and types are unbound.
+One module's refs to what its signature hides, spliced by the other files.
+Within the module itself, they work.
 
-  $ cat > hidden0.stag <<'X'
-  > module M : sig
-  >   type t
-  >   type r
-  >   type v
-  >   exception Hidden_exn
-  >   val q : <int>{}
-  >   val code_mut : <unit>{}
-  >   val get : unit -> int
-  >   val refs : unit -> list[Stag.Expr.t]
-  >   val types : unit -> list[Stag.Type_expr.t]
-  > end = struct
-  >   type t = int
-  >   type r = { f : int }
-  >   type v = A of int
-  >   type hidden = H
-  >   exception Hidden_exn
-  >   exception Private_exn
-  >   let helper _ = 1
-  >   let mut c = 0
-  >   let q = .< Int.add (helper ()) 1 >.
-  >   let code_mut = .< c <- 5 >.
-  >   let get _ = c
-  >   let refs _ = [
-  >     Stag.Code.erase .< helper () >.;
-  >     Stag.Code.erase .< A 1 >.;
-  >     Stag.Code.erase .< (fun (x : r) -> x.f) >.;
-  >     Stag.Code.erase .< raise Private_exn >.;
-  >     Stag.Code.erase .< H >.;
-  >   ]
-  >   let types _ = [ Stag.Type.expr (type t); Stag.Type.expr (type hidden); Stag.Type.expr (type r) ]
-  >   (* Inside, the refs keep working. *)
-  >   let inside : int = .~(Core.List.hd_exn (refs ()))
-  > end
-  > let x0 = .~(Core.List.nth_exn (M.refs ()) 0)
-  > X
-  $ stag check hidden0.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  Error: In the expression this splice gave: Unbound value Hidden0.M.helper (the signature of Hidden0.M hides it)
-
-  $ cat > hidden1.stag <<'X'
-  > module M : sig
-  >   type t
-  >   type r
-  >   type v
-  >   exception Hidden_exn
-  >   val q : <int>{}
-  >   val code_mut : <unit>{}
-  >   val get : unit -> int
-  >   val refs : unit -> list[Stag.Expr.t]
-  >   val types : unit -> list[Stag.Type_expr.t]
-  > end = struct
-  >   type t = int
-  >   type r = { f : int }
-  >   type v = A of int
-  >   type hidden = H
-  >   exception Hidden_exn
-  >   exception Private_exn
-  >   let helper _ = 1
-  >   let mut c = 0
-  >   let q = .< Int.add (helper ()) 1 >.
-  >   let code_mut = .< c <- 5 >.
-  >   let get _ = c
-  >   let refs _ = [
-  >     Stag.Code.erase .< helper () >.;
-  >     Stag.Code.erase .< A 1 >.;
-  >     Stag.Code.erase .< (fun (x : r) -> x.f) >.;
-  >     Stag.Code.erase .< raise Private_exn >.;
-  >     Stag.Code.erase .< H >.;
-  >   ]
-  >   let types _ = [ Stag.Type.expr (type t); Stag.Type.expr (type hidden); Stag.Type.expr (type r) ]
-  >   (* Inside, the refs keep working. *)
-  >   let inside : int = .~(Core.List.hd_exn (refs ()))
-  > end
-  > let x1 = .~(Core.List.nth_exn (M.refs ()) 1)
-  > X
-  $ stag check hidden1.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  Error: In the expression this splice gave: Unbound constructor Hidden1.M.A (the signature of Hidden1.M hides it)
-
-  $ cat > hidden2.stag <<'X'
-  > module M : sig
-  >   type t
-  >   type r
-  >   type v
-  >   exception Hidden_exn
-  >   val q : <int>{}
-  >   val code_mut : <unit>{}
-  >   val get : unit -> int
-  >   val refs : unit -> list[Stag.Expr.t]
-  >   val types : unit -> list[Stag.Type_expr.t]
-  > end = struct
-  >   type t = int
-  >   type r = { f : int }
-  >   type v = A of int
-  >   type hidden = H
-  >   exception Hidden_exn
-  >   exception Private_exn
-  >   let helper _ = 1
-  >   let mut c = 0
-  >   let q = .< Int.add (helper ()) 1 >.
-  >   let code_mut = .< c <- 5 >.
-  >   let get _ = c
-  >   let refs _ = [
-  >     Stag.Code.erase .< helper () >.;
-  >     Stag.Code.erase .< A 1 >.;
-  >     Stag.Code.erase .< (fun (x : r) -> x.f) >.;
-  >     Stag.Code.erase .< raise Private_exn >.;
-  >     Stag.Code.erase .< H >.;
-  >   ]
-  >   let types _ = [ Stag.Type.expr (type t); Stag.Type.expr (type hidden); Stag.Type.expr (type r) ]
-  >   (* Inside, the refs keep working. *)
-  >   let inside : int = .~(Core.List.hd_exn (refs ()))
-  > end
-  > let x2 = .~(Core.List.nth_exn (M.refs ()) 2)
-  > X
-  $ stag check hidden2.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  Error: In the expression this splice gave: Unbound record field Hidden2.M.f (the signature of Hidden2.M hides it)
-
-  $ cat > hidden3.stag <<'X'
-  > module M : sig
-  >   type t
-  >   type r
-  >   type v
-  >   exception Hidden_exn
-  >   val q : <int>{}
-  >   val code_mut : <unit>{}
-  >   val get : unit -> int
-  >   val refs : unit -> list[Stag.Expr.t]
-  >   val types : unit -> list[Stag.Type_expr.t]
-  > end = struct
-  >   type t = int
-  >   type r = { f : int }
-  >   type v = A of int
-  >   type hidden = H
-  >   exception Hidden_exn
-  >   exception Private_exn
-  >   let helper _ = 1
-  >   let mut c = 0
-  >   let q = .< Int.add (helper ()) 1 >.
-  >   let code_mut = .< c <- 5 >.
-  >   let get _ = c
-  >   let refs _ = [
-  >     Stag.Code.erase .< helper () >.;
-  >     Stag.Code.erase .< A 1 >.;
-  >     Stag.Code.erase .< (fun (x : r) -> x.f) >.;
-  >     Stag.Code.erase .< raise Private_exn >.;
-  >     Stag.Code.erase .< H >.;
-  >   ]
-  >   let types _ = [ Stag.Type.expr (type t); Stag.Type.expr (type hidden); Stag.Type.expr (type r) ]
-  >   (* Inside, the refs keep working. *)
-  >   let inside : int = .~(Core.List.hd_exn (refs ()))
-  > end
-  > let x3 = .~(Core.List.nth_exn (M.refs ()) 3)
-  > X
-  $ stag check hidden3.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  Error: In the expression this splice gave: Unbound constructor Hidden3.M.Private_exn (the signature of Hidden3.M hides it)
-
-  $ cat > hidden4.stag <<'X'
-  > module M : sig
-  >   type t
-  >   type r
-  >   type v
-  >   exception Hidden_exn
-  >   val q : <int>{}
-  >   val code_mut : <unit>{}
-  >   val get : unit -> int
-  >   val refs : unit -> list[Stag.Expr.t]
-  >   val types : unit -> list[Stag.Type_expr.t]
-  > end = struct
-  >   type t = int
-  >   type r = { f : int }
-  >   type v = A of int
-  >   type hidden = H
-  >   exception Hidden_exn
-  >   exception Private_exn
-  >   let helper _ = 1
-  >   let mut c = 0
-  >   let q = .< Int.add (helper ()) 1 >.
-  >   let code_mut = .< c <- 5 >.
-  >   let get _ = c
-  >   let refs _ = [
-  >     Stag.Code.erase .< helper () >.;
-  >     Stag.Code.erase .< A 1 >.;
-  >     Stag.Code.erase .< (fun (x : r) -> x.f) >.;
-  >     Stag.Code.erase .< raise Private_exn >.;
-  >     Stag.Code.erase .< H >.;
-  >   ]
-  >   let types _ = [ Stag.Type.expr (type t); Stag.Type.expr (type hidden); Stag.Type.expr (type r) ]
-  >   (* Inside, the refs keep working. *)
-  >   let inside : int = .~(Core.List.hd_exn (refs ()))
-  > end
-  > let x4 = .~(Core.List.nth_exn (M.refs ()) 4)
-  > X
-  $ stag check hidden4.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  Error: In the expression this splice gave: Unbound constructor Hidden4.M.H (the signature of Hidden4.M hides it)
-
-  $ cat > hidden_type.stag <<'X'
-  > module M : sig
-  >   type t
-  >   type r
-  >   type v
-  >   exception Hidden_exn
-  >   val q : <int>{}
-  >   val code_mut : <unit>{}
-  >   val get : unit -> int
-  >   val refs : unit -> list[Stag.Expr.t]
-  >   val types : unit -> list[Stag.Type_expr.t]
-  > end = struct
-  >   type t = int
-  >   type r = { f : int }
-  >   type v = A of int
-  >   type hidden = H
-  >   exception Hidden_exn
-  >   exception Private_exn
-  >   let helper _ = 1
-  >   let mut c = 0
-  >   let q = .< Int.add (helper ()) 1 >.
-  >   let code_mut = .< c <- 5 >.
-  >   let get _ = c
-  >   let refs _ = [
-  >     Stag.Code.erase .< helper () >.;
-  >     Stag.Code.erase .< A 1 >.;
-  >     Stag.Code.erase .< (fun (x : r) -> x.f) >.;
-  >     Stag.Code.erase .< raise Private_exn >.;
-  >     Stag.Code.erase .< H >.;
-  >   ]
-  >   let types _ = [ Stag.Type.expr (type t); Stag.Type.expr (type hidden); Stag.Type.expr (type r) ]
-  >   (* Inside, the refs keep working. *)
-  >   let inside : int = .~(Core.List.hd_exn (refs ()))
-  > end
-  > let y1 = .~(Stag.Expr.Annotated (Ptr.make (Stag.Code.erase .< raise (Failure "no") >., { `ty = Some (Core.List.nth_exn (M.types ()) 1); `mode = None })))
-  > X
-  $ stag check hidden_type.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
-  Error: In the expression this splice gave: Unbound type Hidden_type.M.hidden (the signature of Hidden_type.M hides it)
-
-Within the module, and for what its signature exposes, they work.
-
-  $ cat > inside.stag <<'X'
-  > module M : sig
+  $ cat > m.stag <<'X'
+  > module S : sig
   >   type t
   >   type r
   >   type v
@@ -311,13 +74,37 @@ Within the module, and for what its signature exposes, they work.
   >   let inside : int = .~(Core.List.hd_exn (refs ()))
   > end
   > X
-  $ stag check inside.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
+  $ stag check m.stag 2>&1 | grep Error
   [1]
 
-A member exposed through an alias of a module the signature hides is
-visible by that alias.
+  $ for i in 0 1 2 3 4; do
+  >   echo "let x = .~(Core.List.nth_exn (M.S.refs ()) $i)" > hidden.stag
+  >   stag check m.stag hidden.stag 2>&1 | grep Error
+  > done
+  Error: In the expression this splice gave: Unbound value M.S.helper (the signature of M.S hides it)
+  Error: In the expression this splice gave: Unbound constructor M.S.A (the signature of M.S hides it)
+  Error: In the expression this splice gave: Unbound record field M.S.f (the signature of M.S hides it)
+  Error: In the expression this splice gave: Unbound constructor M.S.Private_exn (the signature of M.S hides it)
+  Error: In the expression this splice gave: Unbound constructor M.S.H (the signature of M.S hides it)
+  $ cat > hidden_type.stag <<'X'
+  > let y = .~(Stag.Expr.Annotated (Ptr.make (Stag.Code.erase .< raise (Failure "no") >., { `ty = Some (Core.List.nth_exn (M.S.types ()) 1); `mode = None })))
+  > X
+  $ stag check m.stag hidden_type.stag 2>&1 | grep Error
+  Error: In the expression this splice gave: Unbound type M.S.hidden (the signature of M.S hides it)
 
-  $ cat > aliased.stag <<'X'
+What the signature exposes is usable, at the signature's types.
+
+  $ cat > exposed.stag <<'X'
+  > let a = .~M.S.q
+  > let main = print_int a; print_endline ""
+  > X
+  $ stag run m.stag exposed.stag
+  2
+
+A member exposed through an alias of a module the signature hides is
+visible by that alias, as the alias's types, constructors and fields.
+
+  $ cat > alias_al3.stag <<'X'
   > module A : sig
   >   module N : sig type t val x : t val f : t -> int exception E of t end
   > end = struct
@@ -331,8 +118,47 @@ visible by that alias.
   > let k = .~(Stag.Expr.Annotated (Ptr.make (Stag.Code.erase .< A.N.x >., { `ty = Some (Core.List.nth_exn (tys ()) 0); `mode = None })))
   > let l : int = g k
   > X
-  $ stag check aliased.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
+  $ stag check alias_al3.stag 2>&1 | grep Error
   [1]
+
+  $ cat > alias_s4.stag <<'X'
+  > module A : sig
+  >   module N : sig
+  >     type r = { f : int }  type v = C of int
+  >     val mk_r : unit -> r  val mk_v : unit -> v
+  >     val q_f : <int>{}  val q_c : <int>{}
+  >   end
+  > end = struct
+  >   module M = struct
+  >     type r = { f : int }  type v = C of int
+  >     let mk_r _ = { f = 42 }  let mk_v _ = C 99
+  >     let q_f = .< (mk_r ()).f >.
+  >     let q_c = .< match mk_v () with C x -> x >.
+  >   end
+  >   module N = M
+  > end
+  > let ok_f : int = .~(Stag.Code.erase A.N.q_f)
+  > let ok_c : int = .~(Stag.Code.erase A.N.q_c)
+  > X
+  $ stag check alias_s4.stag 2>&1 | grep Error
+  [1]
+
+Of two views of one hidden module, the first by name is used.
+
+  $ cat > two_views.stag <<'X'
+  > module Outer : sig
+  >   module A : sig type t  val x : t end
+  >   module B : sig type t  val x : t end
+  > end = struct
+  >   module M = struct type t = int  let x = 42 end
+  >   module A = M
+  >   module B = M
+  > end
+  > let a : Outer.A.t = .~(Stag.Code.erase .< Outer.A.x >.)
+  > let b : Outer.B.t = .~(Stag.Code.erase .< Outer.B.x >.)
+  > X
+  $ stag check two_views.stag 2>&1 | grep Error
+  Error: In the expression this splice gave: This expression has type Two_views.Outer.A.t but an expression was expected of type Two_views.Outer.B.t
 
 A [let mut] the signature declares [val] can't be assigned.
 
@@ -347,6 +173,66 @@ A [let mut] the signature declares [val] can't be assigned.
   > let e _ = match Stag.Code.erase M.q with Stag.Expr.Assign *(r, _) -> r | _ -> raise (Failure "x")
   > let set _ = .~(Stag.Expr.Assign (Ptr.make (e (), Stag.Expr.int 5)))
   > X
-  $ stag check immutable.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
+  $ stag check immutable.stag 2>&1 | grep Error
   Error: In the expression this splice gave: The variable <Immutable.M.c> is not mutable outside its module: its signature has [val], not [val mut]
 
+Reflection sees a hidden type as abstract: [Stag.Type.decl] gives [None],
+but a type exposed by an alias, as the signature gives it.
+
+  $ cat > reflect_c2.stag <<'X'
+  > module M : sig val ty : unit -> Stag.Type_expr.t end = struct
+  >   type secret = { pin : int }
+  >   let ty _ = Stag.Type.expr (type secret)
+  > end
+  > let leaked : string = .~(
+  >   match M.ty () with
+  >   | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+  >     (match Stag.Type.decl r with
+  >      | None -> Stag.Expr.string "NONE"
+  >      | Some d -> (match d.kind with Stag.Type.Kind.Record [(f, _)] -> Stag.Expr.string (Stag.Field_ref.name f) | _ -> Stag.Expr.string "OTHER"))
+  >   | _ -> Stag.Expr.string "UNEXPECTED")
+  > let main = print_endline leaked
+  > X
+  $ stag run reflect_c2.stag
+  NONE
+
+  $ cat > reflect_c.stag <<'X'
+  > module A : sig
+  >   module N : sig type r = { f : int } val ty : unit -> Stag.Type_expr.t end
+  > end = struct
+  >   module M = struct type r = { f : int } let ty _ = Stag.Type.expr (type r) end
+  >   module N = M
+  > end
+  > let shown : string = .~(
+  >   match A.N.ty () with
+  >   | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+  >     (match Stag.Type.decl r with
+  >      | None -> Stag.Expr.string "NONE"
+  >      | Some d -> (match d.kind with Stag.Type.Kind.Record [(f, _)] -> Stag.Expr.string (Stag.Field_ref.name f) | _ -> Stag.Expr.string "OTHER"))
+  >   | _ -> Stag.Expr.string "UNEXPECTED")
+  > let main = print_endline shown
+  > X
+  $ stag run reflect_c.stag
+  f
+
+Also across a file's interface.
+
+  $ cat > a.stagi <<'X'
+  > val ty : unit -> Stag.Type_expr.t
+  > X
+  $ cat > a.stag <<'X'
+  > type secret = { pin : int }
+  > let ty _ = Stag.Type.expr (type secret)
+  > X
+  $ cat > b.stag <<'X'
+  > let leaked : string = .~(
+  >   match A.ty () with
+  >   | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+  >     (match Stag.Type.decl r with
+  >      | None -> Stag.Expr.string "NONE"
+  >      | Some _ -> Stag.Expr.string "SOME")
+  >   | _ -> Stag.Expr.string "UNEXPECTED")
+  > let main = print_endline leaked
+  > X
+  $ stag run a.stagi a.stag b.stag
+  NONE

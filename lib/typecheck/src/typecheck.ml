@@ -229,13 +229,18 @@ and resolved_value_type t (scope : Scope.t) ~at name ~loc =
   with
   | Some prim, _ -> Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim)
   | None, Some toplevel ->
-    let%bind.Result seals =
+    let%bind.Result found, seals =
       Module_scope.resolved_seen
         scope.module_
         name
         Value
         ~loc
         ~unbound:(fun path -> Not_in_scope path)
+    in
+    let toplevel =
+      Option.value
+        (Program_env.find_toplevel scope.program found)
+        ~default:toplevel
     in
     seen_toplevel_type t scope ~at toplevel ~seals ~loc
   | None, None -> error ~loc (Not_in_scope (Path (Syntax.Path.of_string name)))
@@ -3214,10 +3219,11 @@ and sealed_immutable ?path (scope : Scope.t) (binder : Typed.Binder.t) ~loc =
           ~loc
           ~unbound:(fun path -> Not_in_scope path)
         |> Result.ok
-        |> Option.value ~default:[]
+        |> Option.value_map ~default:[] ~f:snd
     in
-    List.exists (List.filter_map seals ~f:Module_scope.sig_val) ~f:(fun sig_val ->
-      not sig_val.mut_)
+    List.exists
+      (List.filter_map seals ~f:Module_scope.sig_val)
+      ~f:(fun sig_val -> not sig_val.mut_)
 
 (* The assignedness of an entry provided by [binder]: code may assign it only if
    it is mutable. *)

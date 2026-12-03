@@ -1220,13 +1220,15 @@ let seals_on t path =
    [through], not [t]), outermost first, the modules of its signature describing
    [module_]. A seal whose signature declares an alias of all of it is left out;
    one with no such module hides it. *)
+(* [module_] with its aliases followed. *)
+let rec final module_ =
+  let followed = followed module_ in
+  if phys_equal followed module_ then module_ else final followed
+;;
+
 let sealed_views ?(through = []) t (module_ : module_) name =
   (* The modules the member may be described as: the views of its module the
      written path crosses, outermost first, then the module. *)
-  let rec final module_ =
-    let followed = followed module_ in
-    if phys_equal followed module_ then module_ else final followed
-  in
   let described =
     let target = final module_ in
     Option.to_list (Option.some_if (is_view module_) module_)
@@ -2887,14 +2889,10 @@ let find_seen t namespace path ~loc ~unbound =
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
 ;;
 
-(* The written paths, from the root, of the member of canonical [name] through
-   the aliases of the modules enclosing it. *)
-let alias_paths t name =
+(* The names of the member of canonical [name] through the aliases of the
+   modules enclosing it, sorted, as canonical names. *)
+let alias_names t name =
   let path, member = split_name name in
-  let rec final module_ =
-    let followed = followed module_ in
-    if phys_equal followed module_ then module_ else final followed
-  in
   let enclosing =
     List.filter_map
       (List.init (List.length path) ~f:(fun i -> i + 1))
@@ -2912,23 +2910,41 @@ let alias_paths t name =
         List.filter_map enclosing ~f:(fun (enclosing, rest) ->
           Option.some_if
             (phys_equal enclosing target)
-            (module_.path @ rest @ [ member ]))
+            (join (module_.path @ rest @ [ member ])))
     in
-    here @ List.concat_map (Hashtbl.data module_.modules) ~f:aliases
+    here
+    @ List.concat_map
+        (Hashtbl.to_alist module_.modules
+         |> List.sort ~compare:(Comparable.lift String.compare ~f:fst))
+        ~f:(fun (_, module_) -> aliases module_)
   in
-  aliases (root t).module_
+  (* The program's aliases, and the prelude's, for a member of the prelude. *)
+  List.concat_map
+    (List.stable_dedup
+       ~compare:(fun (a : module_) b ->
+         List.compare String.compare a.path b.path)
+       ((root t).module_ :: Option.to_list (root_of t path)))
+    ~f:aliases
+  |> List.dedup_and_sort ~compare:String.compare
 ;;
 
 let resolved_seen t name namespace ~loc ~unbound =
   match hiding_seal t name namespace with
-  | None -> Ok (crossed_seals t name)
+  | None -> Ok (name, crossed_seals t name)
   | Some (sealed, erroneous) ->
-    List.find_map (alias_paths t name) ~f:(fun names ->
+    (* Through the first alias, in order, that a seal doesn't hide it behind:
+       the view's own member, of a view, is as the target's. *)
+    List.find_map (alias_names t name) ~f:(fun alias ->
       match
-        find_seen t namespace (Root (Path.of_string (join names))) ~loc ~unbound
+        find_seen
+          t
+          namespace
+          (Root (Path.of_string (Prelude_path.root_path alias)))
+          ~loc
+          ~unbound
       with
-      | Ok (found, seals) when String.equal found name -> Some seals
-      | Ok _ | Error _ -> None)
+      | Ok found -> Some found
+      | Error _ -> None)
     |> Result.of_option
          ~error:
            (Typecheck_error.create

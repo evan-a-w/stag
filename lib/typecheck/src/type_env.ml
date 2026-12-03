@@ -375,38 +375,22 @@ let references t =
     |> List.sort ~compare:(Comparable.lift Loc.compare ~f:fst))
 ;;
 
-(* An error if a seal hides the member of canonical name [name] from [module_]. *)
-let check_not_hidden module_ ~namespace name ~loc ~unbound =
-  match Module_scope.hiding_seal module_ name namespace with
-  | Some (sealed, erroneous) ->
-    Error
-      (Typecheck_error.create
-         ~loc
-         (Hidden_by_signature
-            { error = unbound (Decl_path.Path (Path.of_string name))
-            ; module_ = sealed
-            ; erroneous
-            }))
-  | None -> Ok ()
-;;
-
 let find_type t module_ path ~loc =
   let%bind.Result name = resolve_type module_ path ~loc in
+  let%bind.Result name =
+    match path with
+    | Path _ | Root _ -> Ok name
+    | Resolved _ ->
+      Module_scope.resolved_seen module_ name Type ~loc ~unbound:(fun path ->
+        Unbound_type path)
+      |> Result.map ~f:fst
+  in
   match find t t.types name with
   | Some decl ->
-    let%map.Result () =
-      match path with
-      | Path _ | Root _ -> Ok (record_type_reference t name ~loc)
-      | Resolved _ ->
-        Result.ignore_m
-          (Module_scope.resolved_seen
-             module_
-             name
-             Type
-             ~loc
-             ~unbound:(fun path -> Unbound_type path))
-    in
-    decl
+    (match path with
+     | Path _ | Root _ -> record_type_reference t name ~loc
+     | Resolved _ -> ());
+    Ok decl
   | None ->
     Error
       (Typecheck_error.create ~loc (Unbound_type (Path (Path.of_string name))))
@@ -2552,7 +2536,12 @@ let field t name ~loc =
 
 let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
   match path with
-  | Resolved name -> field t name ~loc
+  | Resolved name ->
+    let%bind.Result name, (_ : Module_scope.Seal.t list) =
+      Module_scope.resolved_seen module_ name Field ~loc ~unbound:(fun path ->
+        Unbound_field path)
+    in
+    field t name ~loc
   | Path _ | Root _ ->
     let%map.Result field =
       find_resolved
@@ -2591,8 +2580,10 @@ let viewed_kind t (decl : Decl.t) ~viewpoint =
 (* A member of canonical name [name], of type [type_name], as seen from
    [module_]: unbound if a seal hides it. *)
 let view_member t module_ ~namespace ~type_name name ~loc ~unbound ~f =
-  let%map.Result () = check_not_hidden module_ ~namespace name ~loc ~unbound in
-  match Module_scope.crossed_seals module_ name with
+  let%map.Result (_ : string), seals =
+    Module_scope.resolved_seen module_ name namespace ~loc ~unbound
+  in
+  match seals with
   | [] -> None
   | _ :: _ ->
     Option.bind (find t t.types type_name) ~f:(fun decl ->
@@ -2663,19 +2654,16 @@ let view_seen_constructor ?seals t module_ (constructor : Constructor.t) ~loc =
 let find_constructor t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
   match path with
   | Resolved name ->
+    let%bind.Result name, seals =
+      Module_scope.resolved_seen
+        module_
+        name
+        Constructor
+        ~loc
+        ~unbound:(fun path -> Unbound_constructor path)
+    in
     let%bind.Result constructor = constructor t name ~loc in
-    if mem t t.exceptions constructor.name
-    then (
-      let%bind.Result seals =
-        Module_scope.resolved_seen
-          module_
-          constructor.name
-          Constructor
-          ~loc
-          ~unbound:(fun path -> Unbound_constructor path)
-      in
-      view_seen_constructor ~seals t module_ constructor ~loc)
-    else view_seen_constructor t module_ constructor ~loc
+    view_seen_constructor ~seals t module_ constructor ~loc
   | Path _ | Root _ ->
     let%bind.Result name, seals =
       Module_scope.find_seen module_ Constructor path ~loc ~unbound:(fun path ->
@@ -2710,7 +2698,34 @@ let view_field t module_ (field : Field.t) ~loc =
 ;;
 
 let reflect t name ~viewpoint =
-  if Module_scope.abstract_in_seal viewpoint name
+  let seen =
+    Module_scope.resolved_seen
+      viewpoint
+      name
+      Type
+      ~loc:Loc.none
+      ~unbound:(fun path -> Unbound_type path)
+  in
+  let name =
+    match seen with
+    | Ok (found, _) -> found
+    | Error _ -> name
+  in
+  let hidden =
+    Module_scope.abstract_in_seal viewpoint name
+    ||
+    match seen with
+    | Error _ -> true
+    | Ok (_, seals) ->
+      (match List.filter_map seals ~f:Module_scope.sig_type with
+       | [] -> false
+       | declared ->
+         List.for_all declared ~f:(fun (decl : Type_decl.t) ->
+           match decl.kind with
+           | Abstract -> true
+           | Variant _ | Record _ | Alias _ | Splice _ | Malformed _ -> false))
+  in
+  if hidden
   then Ok None
   else (
     let%bind.Result (_ : Signature.Type_decl.t) = check t name in
