@@ -195,6 +195,7 @@ module Kind = struct
         { toplevel : string
         ; mutable_ : string
         }
+    | Compile_time_use_of_param of string
     | Mode_error of Mode.Error.t
     | Mutable_used_outside_its_code of
         { name : string
@@ -895,6 +896,11 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       name
       (level_name var_level)
       (level_name used_at)
+  | Compile_time_use_of_param param ->
+    sprintf
+      "a splice in a functor's body can't use the parameter %s's values: \
+       they're only known per application"
+      param
   | Compile_time_use_of_mutable { toplevel; mutable_ } ->
     if String.equal toplevel mutable_
     then

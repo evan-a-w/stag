@@ -214,6 +214,8 @@ module Kind : sig
         }
     (** Of [toplevel], which may use the mutable toplevel [mutable_] when run:
         mutable toplevels have only a runtime instance. *)
+    | Compile_time_use_of_param of string
+    (** A use of a functor's parameter's value by a splice in its body. *)
     | Mode_error of Mode.Error.t
     (** A value whose mode exceeds what its use allows, eg. a [nonportable] one
         captured by a closure used in a quote. *)

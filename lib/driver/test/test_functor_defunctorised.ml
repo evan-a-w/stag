@@ -537,3 +537,251 @@ module V : U = A
       ("This expression has type string but an expression was expected of type int")))
     |}]
 ;;
+
+(* [paired] on each use, after [prefix], [functor_] or [written_out]. *)
+let cases ~prefix ~functor_ ~written_out ~output uses =
+  List.iter uses ~f:(fun use ->
+    paired
+      ~output
+      ~functor_:(prefix ^ functor_ ^ use)
+      ~written_out:(prefix ^ written_out ^ use))
+;;
+
+let%expect_test "a [val mut] parameter assigned through the instance" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type C = sig val mut count : int end
+module A = struct let mut count = 0 end
+|}
+    ~functor_:
+      {|
+module F (O : C) = struct
+  let bump () = O.count <- Int.add O.count 1
+  let read () = O.count
+end
+module M = F (A)
+|}
+    ~written_out:
+      {|
+module M = struct
+  module O : C = A
+  let bump () = O.count <- Int.add O.count 1
+  let read () = O.count
+end
+|}
+    [ {|
+let main = M.bump (); M.bump (); (M.read (), A.count)
+|}
+    ; {|
+let main = M.bump (); A.count <- 10; M.read ()
+|}
+    ; {|
+let bad = M.read () <- 3
+|}
+    ];
+  [%expect {| |}]
+;;
+
+let%expect_test "[@@] modalities of a parameter's values" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type T = sig
+  val k : int @@ const
+  val ro : ptr[int] @@ read_only
+  val p : ptr[int] @@ portable
+end
+module A = struct
+  let k = 3
+  let view (p : ptr[int]) : ptr[int] @ read_only = p
+  let ro = view (Ptr.make 1)
+  let p = Ptr.make 2
+end
+|}
+    ~functor_:
+      {|
+module F (O : T) = struct
+  let k = O.k
+  let ro = O.ro
+  let p = O.p
+end
+module M = F (A)
+|}
+    ~written_out:
+      {|
+module M = struct
+  module O : T = A
+  let k = O.k
+  let ro = O.ro
+  let p = O.p
+end
+|}
+    [ {|
+let main = (M.k, M.ro.*, M.p.*)
+|}
+    ; {|
+let write = M.ro.* <- 5
+|}
+    ; {|
+let q = .<M.p.*>.
+let main = .~q
+|}
+    ];
+  [%expect {| |}]
+;;
+
+let%expect_test "provenance and access through a parameter's seal" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type T = sig
+  val get : ptr[int] @ read_only -> int
+  val set : ptr[int] -> int -> unit
+end
+module A = struct
+  let get (p : ptr[int]) = p.*
+  let set (p : ptr[int]) v = p.* <- v
+end
+|}
+    ~functor_:
+      {|
+module F (O : T) = struct
+  let get = O.get
+  let set = O.set
+end
+module M = F (A)
+|}
+    ~written_out:
+      {|
+module M = struct
+  module O : T = A
+  let get = O.get
+  let set = O.set
+end
+|}
+    [ {|
+let main = let p = Ptr.make 1 in M.set p 4; M.get p
+|}
+    ; {|
+let ro (p : ptr[int] @ read_only) = M.get p
+let main = ro (Ptr.make 7)
+|}
+    ; {|
+let bad (p : ptr[int] @ read_only) = M.set p 1
+|}
+    ];
+  [%expect {| |}]
+;;
+
+let%expect_test "a nested functor's instance, and instances of instances" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type S = sig type t val x : t val show : t -> int end
+module A = struct type t = int let x = 1 let show (v : int) = v end
+module B = struct type t = string let x = "b" let show (s : string) = 2 end
+|}
+    ~functor_:
+      {|
+module F (X : S) = struct
+  module G (Y : S) = struct
+    let both = (X.show X.x, Y.show Y.x)
+    type t = X.t
+    let x = X.x
+    let show = X.show
+  end
+end
+module M = F(A).G(B)
+module N = F(M)
+module K = N.G(A)
+|}
+    ~written_out:
+      {|
+module M = struct
+  module X : S with type t = A.t = A
+  module Y : S with type t = B.t = B
+  let both = (X.show X.x, Y.show Y.x)
+  type t = X.t
+  let x = X.x
+  let show = X.show
+end
+module K = struct
+  module X : S with type t = M.t = M
+  module Y : S with type t = A.t = A
+  let both = (X.show X.x, Y.show Y.x)
+  type t = X.t
+  let x = X.x
+  let show = X.show
+end
+|}
+    [ {|
+let main = (M.both, K.both)
+|}
+    ; {|
+let bad = M.show "s"
+|}
+    ];
+  [%expect {| |}]
+;;
+
+let%expect_test "a parameter's signature mentioning an earlier parameter" =
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type S = sig type t val x : t val f : t -> int end
+module A = struct type t = int let x = 1 let f (v : int) = Int.add v 1 end
+module C = struct type t = int let x = 5 let f (v : int) = Int.add v 10 end
+module D = struct type t = string let x = "d" let f (s : string) = 0 end
+|}
+    ~functor_:
+      {|
+module F (X : S) (Y : S with type t = X.t) = struct
+  let cross = (X.f Y.x, Y.f X.x)
+end
+module M = F (A) (C)
+|}
+    ~written_out:
+      {|
+module M = struct
+  module X : S with type t = A.t = A
+  module Y : S with type t = X.t = C
+  let cross = (X.f Y.x, Y.f X.x)
+end
+|}
+    [ {|
+let main = M.cross
+|}
+    ];
+  [%expect {| |}];
+  cases
+    ~output:(fun () -> [%expect.output])
+    ~prefix:
+      {|
+module type S = sig type t val x : t val f : t -> int end
+module A = struct type t = int let x = 1 let f (v : int) = Int.add v 1 end
+module D = struct type t = string let x = "d" let f (s : string) = 0 end
+|}
+    ~functor_:
+      {|
+module F (X : S) (Y : S with type t = X.t) = struct
+  let cross = (X.f Y.x, Y.f X.x)
+end
+module M = F (A) (D)
+|}
+    ~written_out:
+      {|
+module M = struct
+  module X : S with type t = A.t = A
+  module Y : S with type t = X.t = D
+  let cross = (X.f Y.x, Y.f X.x)
+end
+|}
+    [ "" ];
+  [%expect {| |}]
+;;

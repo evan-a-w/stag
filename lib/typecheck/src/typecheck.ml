@@ -351,6 +351,12 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
      | _ when Component.failed component && at_compile_time ->
        (* Code that did not check is not run. *)
        Error Typecheck_error.already_reported
+     | _ when at_compile_time && Option.is_some (Module_scope.param_of toplevel.module_)
+       ->
+       error
+         ~loc
+         (Compile_time_use_of_param
+            (Option.value_exn (Module_scope.param_of toplevel.module_)))
      | Some global when at_compile_time ->
        error
          ~loc
@@ -2133,6 +2139,14 @@ and splice_type
    | None, Generated _ ->
      raise_s [%message "Generated code has a splice outside any quote"]
    | None, Syntax _ | Some _, _ -> ());
+  (* A toplevel splice in a functor's instance runs in its body: see
+     [splice_view]. *)
+  let generic =
+    match scope.quote with
+    | Some _ -> None
+    | None -> Module_scope.generic_view scope.module_
+  in
+  let rename = Option.map generic ~f:snd in
   let (outside : Scope.t), check_code =
     match scope.quote with
     | Some quote ->
@@ -2148,7 +2162,10 @@ and splice_type
         }
       , fun check -> Mode_rules.Splice.code ~code:quote.mode check )
     | None ->
-      ( { scope with level = scope.level - 1 }
+      ( { scope with
+          level = scope.level - 1
+        ; module_ = Option.value_map generic ~default:scope.module_ ~f:fst
+        }
       , fun check -> check (Mode_rules.Expected.fresh modes) )
   in
   let reported = scope.program.reported in
@@ -2234,7 +2251,7 @@ and splice_type
         if failed code
         then node (Error [ code ]) Type.error
         else (
-          match splice_syntax t scope ~at ~code ~loc ?expected ~hint with
+          match splice_syntax t scope ~at ~code ~loc ?expected ~hint ?rename with
           | Error error -> fail error ~children:[ code ]
           | Ok expansion ->
             node (Toplevel_splice { code; expansion }) expansion.ty))
@@ -2287,6 +2304,7 @@ and splice_type
                  ~name_locs
                  ~ty:inner
                  ~loc
+                 ~rename
              with
              | Error error -> fail error ~children:[ code ]
              | Ok expansion -> node (Toplevel_splice { code; expansion }) inner)))
@@ -2666,7 +2684,16 @@ and annotate
 (* Runs the toplevel splice [code] of a [Stag.Expr.t], then infers the
    expression it gives here, checking it against [expected] so that a mismatch
    is reported as the expression's. *)
-and splice_syntax ?expected ~hint t (scope : Scope.t) ~at ~code ~loc =
+and splice_syntax
+  ?expected
+  ?rename
+  ~hint
+  t
+  (scope : Scope.t)
+  ~at
+  ~code
+  ~loc
+  =
   let program = scope.program in
   Type_env.ensure_expr_types program.type_env code;
   let%bind.Result value =
@@ -2687,6 +2714,10 @@ and splice_syntax ?expected ~hint t (scope : Scope.t) ~at ~code ~loc =
     Interpreter.Value.to_syntax value Generated_syntax.Expr ~loc
     |> Result.map_error ~f:(fun error ->
       Typecheck_error.create ~loc (Malformed_syntax_splice error))
+  in
+  let generated =
+    Option.value_map rename ~default:generated ~f:(fun rename ->
+      Instance_rename.expr generated ~rename)
   in
   let scope = { scope with syntax_splice = Some { splice = loc; generated } } in
   let expr = Source.Expr.Syntax generated in
@@ -2716,6 +2747,7 @@ and expand
   ~subs
   ~bindings:modes
   ~listed
+  ~rename
   ~name_locs
   ~ty
   ~loc
@@ -2778,6 +2810,10 @@ and expand
           ~reflect)
       ~error:(fun error ->
         Typecheck_error.create ~loc (Splice_evaluation_failed { code; error }))
+  in
+  let generated =
+    Option.value_map rename ~default:generated ~f:(fun rename ->
+      Instance_rename.typed generated ~rename)
   in
   let%map.Result () =
     match subs with

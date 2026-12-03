@@ -440,7 +440,9 @@ together, shipping as two PRs (functors first):
      (OCaml's semantics: `O = (A : S with type t = A.t ...)`): its code sees
      the parameter's values with the signature's types (written in terms of
      the argument's, `Module_scope.param_seal`, a seal added to a value path
-     crossing the parameter's alias) and modes, and its types as the
+     crossing the parameter's alias, decided by the path as written, so it
+     also applies where the argument reaches its submodules through aliases)
+     and modes, and its types as the
      argument's. Uses of an instance's value see the instance's own entry, the
      single source of truth: its types, modes, weak type and mode variables
      and the constraints guarded by them are the instance's, so a use of one
@@ -452,7 +454,18 @@ together, shipping as two PRs (functors first):
      body for the arguments. Guard rail: an error in an instance's code (muted,
      as its functor's body reports it) when the program otherwise has none is
      an internal error, as the body and the application checking imply the
-     instance does.
+     instance does. Warnings of an instance's code are muted too (its body
+     warns), as an instance can warn where the body doesn't (an exception arm
+     unused when two parameters are given one module).
+   - A functor body's splices (declaration, type and expression splices) are
+     evaluated once, in the body, where the parameters are their signatures
+     (abstract types abstract), and every instance reuses that expansion, its
+     names renamed to the instance's (`Module_scope.generic_view`,
+     `Instance_rename`): splices are pure, so this is consistent, and it is
+     what parametricity implies. So reflection (`Stag.Type.decl (type O.t)`)
+     never sees an argument's representation, and an instance's interface is
+     its body's. A splice can't use a parameter's values (they're only known
+     per application): that's an error at the splice.
    - Applying a functor within an instance of it (lexically, or through the
      instances it was applied from) to arguments made from that instance's
      members is part of an unbounded recursion (`module G = F (P)` with `P`

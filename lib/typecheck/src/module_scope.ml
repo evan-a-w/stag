@@ -5008,3 +5008,17 @@ let rec generic_view (t : t) =
   | Some (view, rename') -> view, fun name -> rename (rename' name)
   | None -> view, rename
 ;;
+
+let param_of t =
+  let rec go (module_ : module_) =
+    match module_.enclosing with
+    | None -> None
+    | Some enclosing ->
+      (match enclosing.module_.functor_, List.last module_.path with
+       | Some { params; _ }, Some name
+         when List.exists params ~f:(fun ((param : Name.t), _) ->
+                String.equal param.txt name) -> Some name
+       | _ -> go enclosing.module_)
+  in
+  go t.module_
+;;

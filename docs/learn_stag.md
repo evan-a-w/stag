@@ -385,6 +385,10 @@ module Pick (A : ORD) (B : ORD) : sig val first : A.t -> B.t -> A.t end =
 module Also = functor (O : ORD) -> struct let same a = O.compare a a end
 ```
 
+A splice in a functor's body is evaluated once, with the parameters as their
+signatures describe them (abstract types stay abstract), and every application
+shares what it generated; it can't use a parameter's values.
+
 An argument written as `struct ... end` makes a fresh instance (and fresh
 types) each time, as in OCaml. Applications to the same module paths share one
 instance, its state and exceptions included.

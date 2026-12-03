@@ -542,3 +542,6 @@ val is_sig_stub : string -> bool
     evaluated there, so its expansion is the body's, renamed: it doesn't
     depend on the arguments. *)
 val generic_view : t -> (t * (string -> string)) option
+
+(** The parameter of a functor that [t] is (or is in), in the functor's body. *)
+val param_of : t -> string option
