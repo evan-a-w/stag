@@ -303,6 +303,24 @@ let y = Make.x
     |}]
 ;;
 
+let%expect_test "a functor's body can't name the functor's members through it" =
+  check
+    (ord
+     ^ {|
+module Make (O : ORD) = struct
+  let a = Make.b
+  module N = struct let c = Make.b end
+  let b = "late"
+end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_as_module Make) @ t.stag:12:10-16)
+    ((Functor_as_module Make) @ t.stag:13:28-34)
+    |}]
+;;
+
 let%expect_test "a sealed module's functors print as the module's" =
   check
     (ord

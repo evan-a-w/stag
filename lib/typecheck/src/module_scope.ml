@@ -2049,7 +2049,28 @@ let rec levels ~viewer ~(sealed : module_) ~path (module_ : module_) items
 (* The sealed modules on [path] (it included) enclosing no module of [t]. *)
 let is_sig_stub name = String.is_substring name ~substring:"#sig"
 
+(* The arguments of the instances [module_] is in. *)
+let rec instance_args (module_ : module_) =
+  (match module_.instance with
+   | Some { args; _ } -> args
+   | None -> [])
+  @
+  match module_.enclosing with
+  | Some enclosing -> instance_args enclosing.module_
+  | None -> []
+;;
+
+(* The seals [t] sees the member [path] through. An instance's code sees its
+   arguments as its application did, so not through the seals of modules
+   enclosing them (where the application is, a [struct] argument's hidden module
+   among them). *)
 let seals_on t path =
+  let args = lazy (instance_args t.module_) in
+  let encloses_arg (module_ : module_) =
+    List.exists (Lazy.force args) ~f:(fun (arg : module_) ->
+      List.length arg.path > List.length module_.path
+      && List.is_prefix arg.path ~prefix:module_.path ~equal:String.equal)
+  in
   let rec go (module_ : module_) names =
     let here =
       match module_.seal with
@@ -2058,7 +2079,8 @@ let seals_on t path =
                (List.is_prefix
                   t.module_.path
                   ~prefix:module_.path
-                  ~equal:String.equal) -> [ module_ ]
+                  ~equal:String.equal
+                || encloses_arg module_) -> [ module_ ]
       | Some _ | None -> []
     in
     match names with
@@ -2278,9 +2300,6 @@ let module_prefix (path : Decl_path.t) ~rest : Decl_path.t =
   | Resolved _ -> path
 ;;
 
-(* The member module [name] of [module_], with its declarations generated, and
-   aliases followed but sealed ones (views of their targets): a written path's
-   [rest] is what follows [name] in it. *)
 (* Within [functor_]'s body or an instance of it, the innermost such: a path
    reflection gives there names the body's members through the functor
    ([Decl_ref.root_path]), as code there means them. *)
@@ -2297,6 +2316,9 @@ let enclosing_of_functor (viewpoint : t) (functor_ : module_) =
   go viewpoint.module_
 ;;
 
+(* The member module [name] of [module_], with its declarations generated, and
+   aliases followed but sealed ones (views of their targets): a written path's
+   [rest] is what follows [name] in it. *)
 let rec open_module
   ?(crossed = Crossed.create ())
   ?(functor_ok = false)
@@ -2313,9 +2335,10 @@ let rec open_module
     Option.is_some module_.functor_ || Option.is_some (functor_view module_)
   in
   match
-    if is_functor && not functor_ok
-    then enclosing_of_functor viewpoint module_
-    else None
+    match path with
+    | Root _ when is_functor && not functor_ok ->
+      enclosing_of_functor viewpoint module_
+    | Root _ | Path _ | Resolved _ -> None
   with
   | Some enclosing -> Ok enclosing
   | None ->

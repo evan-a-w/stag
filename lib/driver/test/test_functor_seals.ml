@@ -176,3 +176,81 @@ let v : int = FA.M.y
     (v 1)
     |}]
 ;;
+
+let%expect_test "an instance sees an argument a seal around its application \
+                 hides"
+  =
+  run
+    (elt
+     ^ {|
+module H (O : S) = struct type t = O.t let x = O.x end
+module N : sig end = struct
+  module J = H (struct type t = int let x = 3 end)
+  let y = J.x
+end
+module N2 : sig val y : int end = struct
+  module K = struct type t = int let x = 4 end
+  module J = H (K)
+  let y = J.x
+end
+module N3 : sig
+  module K : sig type t val x : t end
+  module J : sig type t val x : t end
+end = struct
+  module K = struct type t = int let x = 5 end
+  module J = H (K)
+end
+let z : N3.J.t = N3.J.x
+|}
+    );
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : t
+    end
+    module A : sig
+      type t = int
+      val x : int
+    end
+    module B : sig
+      type t = int
+      val x : int
+    end
+    module H (O : sig
+      type t
+      val x : t
+    end) : sig
+      type t = O.t
+      val x : O.t
+    end
+    module N : sig end
+    module N2 : sig
+      val y : int
+    end
+    module N3 : sig
+      module K : sig
+        type t
+        val x : t
+      end
+      module J : sig
+        type t
+        val x : t
+      end
+    end
+    val z : N3.J.t
+    -- evaluated at compile time
+    -- evaluated
+    (A.x 1)
+    (B.x 2)
+    (N.J#1.x 3)
+    ("H(N.J#1).x" 3)
+    (N.y 3)
+    (N2.K.x 4)
+    ("H(N2.K).x" 4)
+    (N2.y 4)
+    (N3.K.x 5)
+    ("H(N3.K).x" 5)
+    (z 5)
+    |}]
+;;
