@@ -1380,6 +1380,37 @@ let is_view (module_ : module_) =
   && (Option.is_some module_.seal || Option.is_some (implied_items module_))
 ;;
 
+let is_param t name =
+  match t.module_.functor_ with
+  | Some { params; _ } ->
+    List.exists params ~f:(fun ((param : Name.t), _) ->
+      String.equal param.txt name)
+  | None -> false
+;;
+
+(* A parameter of a functor's instance: a view of its argument, sealed by the
+   parameter's signature strengthened by the argument. *)
+let is_instance_param (module_ : module_) =
+  Option.is_some module_.alias
+  &&
+  match module_.enclosing with
+  | Some { module_ = { instance = Some { functor_; _ }; _ }; _ } ->
+    is_param (at_end functor_) (List.last_exn module_.path)
+  | Some _ | None -> false
+;;
+
+(* Whether the view [module_] is its target's as OCaml's strengthening makes it:
+   an instance's parameter, or a module of one. Its signature's types are its
+   target's, nominal ones included. *)
+let rec is_strengthened (module_ : module_) =
+  is_instance_param module_
+  || (Option.is_some module_.alias
+      &&
+      match module_.enclosing with
+      | Some enclosing -> is_strengthened enclosing.module_
+      | None -> false)
+;;
+
 let view_items (module_ : module_) =
   match module_.seal with
   | Some _ -> sealed_items (at_end module_)
@@ -1812,13 +1843,15 @@ let instantiate ?within ?loc (functor_ : module_) args ~application =
           Queue.enqueue
             program.applications
             { (application instance) with cut_only = not checks }));
+    (* Each parameter is its argument as [module O : S = A] sees it, [S]
+       strengthened by [A]. *)
     let aliases =
-      List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
+      List.map2_exn params args ~f:(fun ((param : Name.t), mty) arg ->
         Located.create
           ~loc:param.loc
           (Toplevel.Module_alias
              ( param
-             , None
+             , Some mty
              , Located.create
                  ~loc:param.loc
                  (Decl_path.Resolved (join arg.path)) )))
@@ -1917,8 +1950,19 @@ let view_instance ?within ?loc (view : module_) args ~application =
     module_
 ;;
 
+(* [module_] as an argument names it: a strengthened view as its target, as an
+   instance's parameter names its argument. *)
+let rec instance_arg (module_ : module_) =
+  if is_strengthened module_
+  then (
+    let target = followed module_ in
+    if phys_equal target module_ then module_ else instance_arg target)
+  else module_
+;;
+
 (* [functor_], a functor or a view of one, applied to [args]. *)
 let apply ?within ?loc functor_ args ~application =
+  let args = List.map args ~f:instance_arg in
   match functor_.functor_ with
   | Some _ ->
     instantiate
@@ -1967,6 +2011,7 @@ let rec module_at ?viewer t names =
                  Option.map
                    (module_at ~viewer t (Dotted.split arg))
                    ~f:(fun arg ->
+                     let arg = instance_arg arg in
                      match arg.alias, arg.seal with
                      | Some _, Some _ -> arg
                      | _ -> followed arg))
@@ -2419,6 +2464,9 @@ and populate_view module_ alias =
     match alias_target module_ alias with
     | Error error -> module_.program.report error
     | Ok target ->
+      Option.iter target.alias ~f:(fun target_alias ->
+        if is_view target then populate_view target target_alias);
+      let strengthened = is_strengthened module_ in
       (* Several seals may describe it: each restricts it from outside, but it
          declares each member once, as the innermost describes it. *)
       let items =
@@ -2439,7 +2487,8 @@ and populate_view module_ alias =
           let toplevel txt = Some { item with txt } in
           match item.txt with
           | Type ({ kind = Variant _ | Record _; _ } as decl)
-            when Hashtbl.mem target.members (Member Type, decl.name.txt) ->
+            when (not strengthened)
+                 && Hashtbl.mem target.members (Member Type, decl.name.txt) ->
             (* Its own nominal type, as its signature declares it, over the
                view's types: as the target's, checked when the signature is. *)
             toplevel (Toplevel.Type decl)
@@ -2469,6 +2518,13 @@ and populate_view module_ alias =
             toplevel
               (Toplevel.Module_alias
                  (name, mty, { txt = resolved name.txt; loc = name.loc }))
+          | Module_alias (name, ({ txt = Resolved path; _ } as target))
+            when List.is_prefix
+                   (Dotted.split path)
+                   ~prefix:module_.path
+                   ~equal:String.equal ->
+            (* An alias of a module of the signature: of the view's. *)
+            toplevel (Toplevel.Module_alias (name, None, target))
           | _ -> None)
       in
       register module_ toplevels ~parent:None ~generated_by:None)
@@ -4025,6 +4081,64 @@ let params_outer params ~path =
   }
 ;;
 
+let strengthened (decl : Type_decl.t) ~name : Type_decl.t =
+  let args =
+    List.map decl.params ~f:(fun param ->
+      match param.txt with
+      | Ty var -> Type_expr.Ty { param with txt = Var var }
+      | Row var ->
+        Type_expr.Row { param with txt = Var { param with txt = var } }
+      | Mode var -> Type_expr.Mode { param with txt = Var var })
+  in
+  { decl with
+    kind =
+      Alias
+        (Located.create
+           ~loc:decl.name.loc
+           (Type_expr.Con
+              (Located.create ~loc:decl.name.loc (Decl_path.Resolved name), args)))
+  }
+;;
+
+(* The module [name] of [module_] as a view of it sees it: views kept, other
+   aliases followed. *)
+let viewed_module (module_ : module_) name =
+  let%bind.Option sub = Hashtbl.find module_.modules name in
+  populate_param sub;
+  match sub.alias with
+  | None -> Some sub
+  | Some alias when is_view sub ->
+    populate_view sub alias;
+    Some sub
+  | Some alias -> Result.ok (alias_target sub alias)
+;;
+
+(* [items], a signature describing [target], strengthened by it: its abstract
+   types are [target]'s, as OCaml's [S with type t = A.t ...]. *)
+let rec strengthen items ~(target : module_) =
+  populate_param target;
+  Option.iter target.alias ~f:(fun alias ->
+    if is_view target then populate_view target alias);
+  List.map items ~f:(fun (item : Module_type.Item.t) ->
+    match item.txt with
+    | Type ({ kind = Abstract; _ } as decl)
+      when Hashtbl.mem target.members (Member Type, decl.name.txt) ->
+      { item with
+        txt =
+          Module_type.Item.Type
+            (strengthened decl ~name:(join (target.path @ [ decl.name.txt ])))
+      }
+    | Module (name, ({ txt = Sig items; _ } as mty)) ->
+      (match viewed_module target name.txt with
+       | Some sub ->
+         { item with
+           txt =
+             Module (name, { mty with txt = Sig (strengthen items ~target:sub) })
+         }
+       | None -> item)
+    | _ -> item)
+;;
+
 let () =
   elaborate_seal
   := fun module_ mty scope ->
@@ -4032,6 +4146,25 @@ let () =
          elaborate_sig mty scope ~self:module_.path ~outer ~report:ignore
        in
        match module_.param, module_.functor_, module_.instance with
+       | None, None, None when is_instance_param module_ ->
+         let instance = (Option.value_exn module_.enclosing).module_ in
+         let { params; _ } =
+           Option.value_exn
+             (Option.value_exn instance.instance).functor_.functor_
+         in
+         let name = List.last_exn module_.path in
+         let before =
+           List.take_while params ~f:(fun ((param : Name.t), _) ->
+             not (String.equal param.txt name))
+         in
+         let items =
+           elaborate
+             ~outer:
+               (params_outer before ~path:(fun name -> instance.path @ [ name ]))
+         in
+         (match alias_target module_ (Option.value_exn module_.alias) with
+          | Ok target -> strengthen items ~target
+          | Error _ -> items)
        | Some _, _, _ ->
          let functor_ = (Option.value_exn module_.enclosing).module_ in
          let { params; _ } = Option.value_exn functor_.functor_ in
@@ -4140,68 +4273,14 @@ let param_signatures (functor_ : module_) (args : module_ list) =
         ~report:ignore ))
 ;;
 
-(* Of [module_], a parameter of a functor's instance (the alias of its
-   argument), the seal of its signature over the member [name] of the module
-   [path] of its argument, if it describes it. As the functor's body sees its
-   parameter, so its instance's code sees its argument through it: its values
-   with the signature's types and modes, the signature's types being the
-   argument's. [rest] is the modules the written path names after [module_]: as
-   written, as the argument may reach them through aliases. *)
-let param_seal (module_ : module_) ~rest ~name =
-  let%bind.Option instance =
-    Option.bind module_.enclosing ~f:(fun enclosing ->
-      enclosing.module_.instance)
-  in
-  let%bind.Option param_items =
-    match instance.param_items with
-    | Some param_items -> Some param_items
-    | None when Option.is_some module_.alias ->
-      let param_items = param_signatures instance.functor_ instance.args in
-      instance.param_items <- Some param_items;
-      Some param_items
-    | None -> None
-  in
-  let%bind.Option items =
-    List.Assoc.find param_items (List.last_exn module_.path) ~equal:String.equal
-  in
-  let%bind.Option arg =
-    List.findi instance.args ~f:(fun i _ ->
-      let (param : Name.t), _ =
-        List.nth_exn (Option.value_exn instance.functor_.functor_).params i
-      in
-      String.equal param.txt (List.last_exn module_.path))
-  in
-  let%map.Option described, items =
-    List.fold_until
-      rest
-      ~init:(snd arg, items)
-      ~f:(fun (described, items) sub ->
-        match
-          ( find_sub ~viewer:module_.program (fully_followed described) sub
-          , sig_module items sub )
-        with
-        | Some described, Some items -> Continue (described, items)
-        | _ -> Stop None)
-      ~finish:Option.some
-  in
-  { Seal.module_ = at_end described; items; self = described.path; name }
-;;
-
 (* The seals crossed to reach [name] along the path [crossed] records, outermost
    first. *)
-let path_seals ?(params = false) t name ~(crossed : Crossed.t) =
+let path_seals t name ~(crossed : Crossed.t) =
   let module_path, member = split_name name in
   match module_at t module_path with
   | None -> []
   | Some module_ ->
-    (if params
-     then
-       List.filter_map crossed.through ~f:(fun (crossed, rest) ->
-         let%bind.Option rest = List.drop_last rest in
-         param_seal crossed ~rest ~name:member)
-     else [])
-    @ List.concat
-        (seal_views ~through:(Crossed.modules crossed) t module_ member)
+    List.concat (seal_views ~through:(Crossed.modules crossed) t module_ member)
 ;;
 
 let find_seen t namespace path ~loc ~unbound =
@@ -4237,9 +4316,7 @@ let find_value t path ~loc : (Value.t, _) Result.t =
        find_path ~crossed t Value path ~loc ~unbound:not_in_scope
      with
      | Found name, None ->
-       Ok
-         (Value.Toplevel
-            { name; seals = path_seals ~params:true t name ~crossed })
+       Ok (Value.Toplevel { name; seals = path_seals t name ~crossed })
      | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
      | Unbound, blocked ->
        let intrinsic =
@@ -4720,25 +4797,6 @@ let alias_source t name =
     Option.map module_.alias ~f:(fun alias -> alias.from, alias.target.txt))
 ;;
 
-let strengthened (decl : Type_decl.t) ~name : Type_decl.t =
-  let args =
-    List.map decl.params ~f:(fun param ->
-      match param.txt with
-      | Ty var -> Type_expr.Ty { param with txt = Var var }
-      | Row var ->
-        Type_expr.Row { param with txt = Var { param with txt = var } }
-      | Mode var -> Type_expr.Mode { param with txt = Var var })
-  in
-  { decl with
-    kind =
-      Alias
-        (Located.create
-           ~loc:decl.name.loc
-           (Type_expr.Con
-              (Located.create ~loc:decl.name.loc (Decl_path.Resolved name), args)))
-  }
-;;
-
 let followed_path t name =
   Option.map
     (module_at t (Dotted.split name))
@@ -5048,19 +5106,15 @@ let in_instance t =
   in_instance t.module_
 ;;
 
-let is_param t name =
-  match t.module_.functor_ with
-  | Some { params; _ } ->
-    List.exists params ~f:(fun ((param : Name.t), _) ->
-      String.equal param.txt name)
-  | None -> false
-;;
-
 let instance_params t =
   match t.module_.instance with
   | Some { functor_ = { functor_ = Some { params; _ }; _ }; _ } ->
     List.map params ~f:(fun ((param : Name.t), _) -> param.txt)
   | Some _ | None -> []
+;;
+
+let has_instance_param t name =
+  List.mem (instance_params t) name ~equal:String.equal
 ;;
 
 let instance_origin t name =
@@ -5165,15 +5219,6 @@ let param_of t =
        | _ -> go enclosing.module_)
   in
   go t.module_
-;;
-
-let is_instance_param (module_ : module_) =
-  Option.is_some module_.alias
-  &&
-  match module_.enclosing with
-  | Some { module_ = { instance = Some { functor_; _ }; _ }; _ } ->
-    is_param (at_end functor_) (List.last_exn module_.path)
-  | Some _ | None -> false
 ;;
 
 let is_within t ~outer =

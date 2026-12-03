@@ -516,6 +516,9 @@ val is_param : t -> string -> bool
     arguments. *)
 val instance_params : t -> string list
 
+(** Whether [name] is a parameter of the functor [t] is an instance of. *)
+val has_instance_param : t -> string -> bool
+
 (** Whether [t] is in a functor's body (not an instance's), or an instance of a
     module in one: no path names it. *)
 val in_functor_body : t -> bool

@@ -31,6 +31,12 @@ let raising =
            "Interface_stub: template" (error : Stag_syntax.Parser.Error.t)])
 ;;
 
+let rec unmoded (ty : Syntax.Type_expr.t) =
+  match ty.txt with
+  | Modality (ty, _) | Constrained (ty, _) -> unmoded ty
+  | _ -> ty
+;;
+
 let rec items
   ?(typed = false)
   ~module_types
@@ -44,11 +50,6 @@ let rec items
     match item.txt with
     | Type decl -> toplevel (Syntax.Toplevel.Type decl)
     | Val { name; mut_ = false; ty } when typed ->
-      let rec unmoded (ty : Syntax.Type_expr.t) =
-        match ty.txt with
-        | Modality (ty, _) | Constrained (ty, _) -> unmoded ty
-        | _ -> ty
-      in
       let ty = unmoded ty in
       let body : Syntax.Expr.t =
         match ty.txt with
@@ -63,6 +64,12 @@ let rec items
       toplevel (Let (name, [], { Syntax.Annot.none with ty = Some ty }, body))
     | Val { name; mut_ = false; ty = _ } ->
       toplevel (Let (name, [], Syntax.Annot.none, force raising))
+    | Val { name; mut_ = true; ty } when typed ->
+      toplevel
+        (Let_mut
+           ( name
+           , { Syntax.Annot.none with ty = Some (unmoded ty) }
+           , force raising ))
     | Val { name; mut_ = true; ty = _ } ->
       toplevel (Let_mut (name, Syntax.Annot.none, force raising))
     | Exception (name, args) -> toplevel (Exception (name, args))
@@ -79,7 +86,7 @@ let rec items
       in
       let params, result = unfold mty [] in
       Option.map
-        (of_module_type ~module_types:!module_types result)
+        (of_module_type ~typed ~module_types:!module_types result)
         ~f:(fun body ->
           [ mark
               (Located.create
@@ -89,16 +96,16 @@ let rec items
           ])
     | Module (name, mty) ->
       Option.map
-        (of_module_type ~module_types:!module_types mty)
+        (of_module_type ~typed ~module_types:!module_types mty)
         ~f:(fun body ->
           [ Located.create ~loc:item.loc (Syntax.Toplevel.Module (name, body)) ])
-    | Include mty -> of_module_type ~module_types:!module_types mty)
+    | Include mty -> of_module_type ~typed ~module_types:!module_types mty)
   |> Option.all
   |> Option.map ~f:List.concat
 
-and of_module_type ~module_types (mty : Syntax.Module_type.t) =
+and of_module_type ?typed ~module_types (mty : Syntax.Module_type.t) =
   match mty.txt with
-  | Sig sig_items -> items ~module_types sig_items
+  | Sig sig_items -> items ?typed ~module_types sig_items
   | Path (Path path) ->
     (match (path :> string list) with
      | [ name ] ->
@@ -107,12 +114,14 @@ and of_module_type ~module_types (mty : Syntax.Module_type.t) =
           List.drop_while module_types ~f:(fun (name', _) ->
             not (String.equal name name'))
         with
-        | (_, mty) :: before -> of_module_type ~module_types:before mty
+        | (_, mty) :: before -> of_module_type ?typed ~module_types:before mty
         | [] -> None)
      | _ -> None)
   | Path (Root _ | Resolved _) | With (_, With_module _) | Functor _ -> None
   | With (inner, With_type (modules, (decl : Syntax.Type_decl.t))) ->
-    Option.bind (of_module_type ~module_types inner) ~f:(with_type modules decl)
+    Option.bind
+      (of_module_type ?typed ~module_types inner)
+      ~f:(with_type modules decl)
 
 (* The stub of [S with type M.t = ...]: [M.t]'s declaration replaced. *)
 and with_type
