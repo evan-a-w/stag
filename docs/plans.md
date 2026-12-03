@@ -8,6 +8,22 @@ hidden offset words, and coroutines' frames and `resume`, would otherwise
 be built on the two-base model and then redone. Section 4 (running
 generated code at run time) is independent of them. Names marked *(tentative)* are open.
 
+Before more features, bug fixes and refactors that make bugs less likely
+come first, in this order:
+
+1. Bug-proneness refactors: one generality/equivalence check built on
+   `Type.Iter` (replacing the scattered comparators and printed-form
+   comparisons); an `Error_sink` whose errors carry a "reported" witness,
+   so none are silently dropped; per-check state instead of globals; a
+   typed `Module_path.t` instead of string paths.
+2. Performance quick wins: skip `guarded_implied` when there are no
+   dormant constraints; deduplicate `Graph.add_edge'`; build compiled
+   tests at `-O0` against a cached runtime archive.
+3. After functors: `Compiled_sig.t`; one prelude pipeline; split
+   `typecheck.ml` and `module_scope.ml`; merge `Abstract_layout` with the
+   reaches-cell table.
+4. Later: incremental `Mode_model.reduce`; an on-disk stdlib cache.
+
 ## 1. Places and offsets
 
 ### Background
