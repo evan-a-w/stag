@@ -277,17 +277,25 @@ module Scope = struct
           i, application))
     with
     | Some (i, (base, args)) ->
+      let named =
+        List.map ~f:(fun arg ->
+          match Prelude_path.relative arg with
+          | Some relative -> prelude_name enclosing relative
+          | None -> module_name enclosing arg)
+      in
       String.concat
         ~sep:"."
         (Dotted.apply
            (module_name
               enclosing
               (String.concat ~sep:"." (List.take path i @ [ base ])))
-           (List.map args ~f:(fun arg ->
-              match Prelude_path.relative arg with
-              | Some relative -> prelude_name enclosing relative
-              | None -> module_name enclosing arg))
-         :: List.drop path (i + 1))
+           (named args)
+         :: List.map
+              (List.drop path (i + 1))
+              ~f:(fun name ->
+                match Dotted.application name with
+                | Some (base, args') -> Dotted.apply base (named args')
+                | None -> name))
     | None ->
       let names_target written =
         match written with

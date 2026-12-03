@@ -841,3 +841,26 @@ let x = M.v
     ((Functor_application_in_value_path F) @ t.stag:6:8-9)
     |}]
 ;;
+
+let%expect_test "every application in an instance's path prints as written" =
+  check
+    {|
+module A = struct end
+module F (X : sig end) = struct module G (Y : sig end) = struct type t = int end end
+module FA = F (A)
+module FG = FA.G (Core.List)
+module FG2 = FA.G (FA)
+|};
+  [%expect
+    {|
+    module A : sig end
+    module F (X : sig end) : sig
+      module G (Y : sig end) : sig
+        type t = int
+      end
+    end
+    module FA = F(A)
+    module FG = F(A).G(Core.List)
+    module FG2 = F(A).G(F(A))
+    |}]
+;;
