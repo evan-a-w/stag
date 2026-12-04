@@ -777,8 +777,8 @@ let e_literal = Stag.Code.erase .< match [x; [1]] with [y; []] -> [] | _ -> [y] 
     |}]
 ;;
 
-let%expect_test "treewalk attaches views to code returned by functions, \
-                 containers, and abstract types"
+let%expect_test "erased code from two disagreeing views via functions, \
+                 containers, and abstract types is ambiguous"
   =
   check_files
     ~run:true
@@ -828,16 +828,114 @@ let b5 : Outer.B.t = .~(Stag.Code.erase Outer.B.rec_.q)
 let b6 : Outer.B.t = .~(match Outer.B.opt with Some q -> Stag.Code.erase q | None -> Stag.Expr.int 0)
 let b7 : Outer.B.t = .~(Stag.Code.erase Outer.B.boxed.*)
 let b8 : Outer.B.t = .~(Outer.B.erase_abs Outer.B.abs_code)
-let%expect_test "containers" =
+|stag}
+      )
+    ];
+  [%expect
+    {|
+    File "a.stag", line 38, characters 21-56:
+    38 | let b1 : Outer.B.t = .~(Stag.Code.erase (Outer.B.mk ()))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
+    Note: The splice gave the expression:
+      .A.Outer.M.x
+    File "a.stag", line 39, characters 21-69:
+    39 | let b2 : Outer.B.t = .~(let f = Outer.B.mk in Stag.Code.erase (f ()))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
+    Note: The splice gave the expression:
+      .A.Outer.M.x
+    File "a.stag", line 40, characters 21-60:
+    40 | let b3 : Outer.B.t = .~(Stag.Code.erase (Outer.B.mk2 () ()))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
+    Note: The splice gave the expression:
+      .A.Outer.M.x
+    File "a.stag", line 41, characters 21-76:
+    41 | let b4 : Outer.B.t = .~(match Outer.B.pair with (q, _) -> Stag.Code.erase q)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
+    Note: The splice gave the expression:
+      .A.Outer.M.x
+    File "a.stag", line 42, characters 21-55:
+    42 | let b5 : Outer.B.t = .~(Stag.Code.erase Outer.B.rec_.q)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
+    Note: The splice gave the expression:
+      .A.Outer.M.x
+    File "a.stag", line 43, characters 21-101:
+    43 | let b6 : Outer.B.t = .~(match Outer.B.opt with Some q -> Stag.Code.erase q | None -> Stag.Expr.int 0)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
+    Note: The splice gave the expression:
+      .A.Outer.M.x
+    File "a.stag", line 44, characters 21-56:
+    44 | let b7 : Outer.B.t = .~(Stag.Code.erase Outer.B.boxed.*)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
+    Note: The splice gave the expression:
+      .A.Outer.M.x
+    File "a.stag", line 45, characters 21-59:
+    45 | let b8 : Outer.B.t = .~(Outer.B.erase_abs Outer.B.abs_code)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
+    Note: The splice gave the expression:
+      .A.Outer.M.x
+    |}]
+;;
+
+let%expect_test "typed code from two disagreeing views via functions and \
+                 containers succeeds via quote viewpoint"
+  =
+  check_files
+    ~run:true
+    [ ( "a.stag"
+      , {stag|
+module Outer : sig
+  module A : sig type t  val x : t  val mk : unit -> <t>{} end
+  module B : sig
+    type t
+    type rec_t = { q : <t>{} }
+    val x : t
+    val to_int : t -> int
+    val mk : unit -> <t>{}
+    val mk2 : unit -> unit -> <t>{}
+    val pair : <t>{} * int
+    val rec_ : rec_t
+    val opt : option[<t>{}]
+    val boxed : box[<t>{}]
+  end
+end = struct
+  module M = struct
+    type t = int
+    type rec_t = { q : <t>{} }
+    let x = 42
+    let to_int n = n
+    let mk _ = .< x >.
+    let mk2 _ = fun _ -> .< x >.
+    let pair = (.< x >., 1)
+    let rec_ = { q = .< x >. }
+    let opt = Some .< x >.
+    let boxed = Box.make .< x >.
+  end
+  module A = M
+  module B = M
+end
+let b1 : Outer.B.t = .~(Outer.B.mk ())
+let b2 : Outer.B.t = .~(let f = Outer.B.mk in f ())
+let b3 : Outer.B.t = .~(Outer.B.mk2 () ())
+let b4 : Outer.B.t = .~(match Outer.B.pair with (q, _) -> q)
+let b5 : Outer.B.t = .~(Outer.B.rec_.q)
+let b6 : Outer.B.t = .~(match Outer.B.opt with Some q -> q | None -> Outer.B.mk ())
+let b7 : Outer.B.t = .~(Outer.B.boxed.*)
+let main =
   print_int (Outer.B.to_int b1); print_string " ";
   print_int (Outer.B.to_int b2); print_string " ";
   print_int (Outer.B.to_int b3); print_string " ";
   print_int (Outer.B.to_int b4); print_string " ";
   print_int (Outer.B.to_int b5); print_string " ";
   print_int (Outer.B.to_int b6); print_string " ";
-  print_int (Outer.B.to_int b7); print_string " ";
-  print_int (Outer.B.to_int b8); print_endline "";
-  [%expect {| 42 42 42 42 42 42 42 42 |}]
+  print_int (Outer.B.to_int b7); print_endline ""
 |stag}
       )
     ];
@@ -852,7 +950,6 @@ let%expect_test "containers" =
         end
         module B : sig
           type t
-          type code_t
           type rec_t = { q : <t>{} }
           val x : t
           val to_int : t -> int
@@ -862,8 +959,6 @@ let%expect_test "containers" =
           val rec_ : rec_t
           val opt : option[<t>{}]
           val boxed : box[<t>{}]
-          val abs_code : code_t
-          val erase_abs : code_t -> Stag.Expr.t
         end
       end
       val b1 : Outer.B.t
@@ -873,9 +968,10 @@ let%expect_test "containers" =
       val b5 : Outer.B.t
       val b6 : Outer.B.t
       val b7 : Outer.B.t
-      val b8 : Outer.B.t
+      val main : unit
     end
     --- output ---
+    42 42 42 42 42 42 42
     |}]
 ;;
 
