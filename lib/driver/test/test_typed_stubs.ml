@@ -339,19 +339,16 @@ end = Sealed_box
      @ t.stag:18:8-13)
     ((Functor_signature_result_mismatch (name Make)
       (error
-       (Signature_value_mismatch (name get)
-        (got "Sealed_box.Make#sig1(O).t -> O.t")
-        (expected "Sealed_box.Make#sig1(O).t -> string")
-        (defined_at t.stag:4:59-77))))
+       (Signature_value_mismatch (name get) (got "Sealed_box.Make(O).t -> O.t")
+        (expected "Sealed_box.Make(O).t -> string") (defined_at t.stag:4:59-77))))
      @ t.stag:20:2-63)
     ((Functor_signature_result_mismatch (name Make)
       (error (Signature_type_mismatch (name t) (defined_at t.stag:4:30-36))))
      @ t.stag:23:2-67)
     ((Functor_signature_result_mismatch (name Make)
       (error
-       (Signature_value_mismatch (name make)
-        (got "O.t -> Sealed_box.Make#sig1(O).t") (expected "O.t -> O.t")
-        (defined_at t.stag:4:38-57))))
+       (Signature_value_mismatch (name make) (got "O.t -> Sealed_box.Make(O).t")
+        (expected "O.t -> O.t") (defined_at t.stag:4:38-57))))
      @ t.stag:26:2-55)
     |}]
 ;;

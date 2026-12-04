@@ -128,12 +128,12 @@ module Item = struct
     | Exception of Constructor.t
     | Module of
         { name : string
-        ; implementation : string option [@sexp.option]
+        ; implementation : Module_path.t option [@sexp.option]
         ; items : t list
         }
     | Module_alias of
         { name : string
-        ; target : string (** Canonical. *)
+        ; target : Module_path.t
         }
     | Module_type of
         { name : string
@@ -141,7 +141,7 @@ module Item = struct
         }
     | Functor of
         { name : string
-        ; implementation : string option [@sexp.option]
+        ; implementation : Module_path.t option [@sexp.option]
         ; params : (string * t list) list
         ; items : t list (** Of its result. *)
         }
@@ -150,13 +150,14 @@ end
 
 module Scope = struct
   type t =
-    { path : string list (** Canonical. *)
+    { path : Module_path.t
     ; types : String.Set.t
-    ; modules : (string list * Item.t list option) String.Map.t
+    ; modules : (Module_path.t * Item.t list option) String.Map.t
     (** To their canonical paths, and their items, unless aliases. *)
     }
 
   let create path (items : Item.t list) =
+    let child name = Module_path.child path (Name name) in
     { path
     ; types =
         List.filter_map items ~f:(function
@@ -170,199 +171,227 @@ module Scope = struct
         |> String.Set.of_list
     ; modules =
         List.filter_map items ~f:(function
-          | Module { name; implementation = None; items } ->
-            Some (name, (path @ [ name ], Some items))
-          | Module { name; implementation = Some target; items } ->
-            Some (name, (Dotted.split target, Some items))
-          | Module_alias { name; target } ->
-            Some (name, (Dotted.split target, None))
-          | Functor { name; implementation; _ } ->
+          | Module { name; implementation; items } ->
             Some
               ( name
-              , ( Option.value_map
-                    implementation
-                    ~f:Dotted.split
-                    ~default:(path @ [ name ])
-                , None ) )
+              , (Option.value implementation ~default:(child name), Some items)
+              )
+          | Module_alias { name; target } -> Some (name, (target, None))
+          | Functor { name; implementation; _ } ->
+            Some
+              (name, (Option.value implementation ~default:(child name), None))
           | Value _ | Type _ | Exception _ | Module_type _ -> None)
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
     }
   ;;
 
-  let canonical_name t name = String.concat (t.path @ [ name ]) ~sep:"."
+  let canonical_name t name =
+    Canonical_name.to_string (Canonical_name.create t.path name)
+  ;;
 
   (* Whether [written], resolved lexically from the innermost of [enclosing],
      names the type declared in module [target]. The type exists, so a walk
      reaching [target] succeeds, even for the builtins, which are not items. *)
-  let resolves enclosing written ~target =
-    let is_target t = [%equal: string list] t.path target in
+  let resolves enclosing (written : Module_path.segment list) ~target =
+    let is_target t = Module_path.equal t.path target in
     match written with
     | [] -> false
-    | [ name ] ->
-      List.find enclosing ~f:(fun t -> is_target t || Set.mem t.types name)
+    | [ last ] ->
+      List.find enclosing ~f:(fun t ->
+        is_target t || Set.mem t.types (Module_path.Segment.name last))
       |> Option.exists ~f:is_target
     | first :: rest ->
       List.find_map enclosing ~f:(fun t ->
-        Map.find t.modules (Dotted.unapplied first))
+        Map.find t.modules (Module_path.Segment.name first))
       |> Option.exists ~f:(fun (path, _) ->
         let path =
-          match Dotted.application first with
-          | None -> path
-          | Some (_, args) ->
-            List.drop_last_exn path @ [ Dotted.apply (List.last_exn path) args ]
+          match first, Module_path.split_last path with
+          | Apply (_, args), Some (enclosing, last) ->
+            Module_path.child enclosing (Apply (last, args))
+          | (Name _ | Struct_arg _ | Sig_stub _ | Apply _), _ -> path
         in
-        [%equal: string list] (path @ List.drop_last_exn rest) target)
+        Module_path.equal
+          (Module_path.append path (List.drop_last_exn rest))
+          target)
   ;;
 
   (* The program's scopes are within the prelude, never inside its modules, so a
      prelude type is named by its full path within it, unless the program
      shadows the path's first name, then from the root, unless a root module (of
      the outermost scope) does. *)
-  let prelude_name enclosing ~kind relative =
-    Prelude_path.to_string_hum
-      (Prelude_path.canonical relative)
-      ~shadowed:(fun kind relative ->
-        Prelude_path.shadowed kind relative ~has:(fun kind name ->
-          List.exists enclosing ~f:(fun t ->
-            match kind with
-            | `Type -> Set.mem t.types name
-            | `Module -> Map.mem t.modules name)))
+  let prelude_name enclosing ~kind path =
+    Module_path.to_string_hum
+      path
+      ~shadowed:(fun kind name ->
+        List.exists enclosing ~f:(fun t ->
+          match kind with
+          | `Type -> Set.mem t.types name
+          | `Module -> Map.mem t.modules name))
       ~root_modules:(Map.key_set (List.last_exn enclosing).modules)
       ~kind
   ;;
 
   (* Whether [items] (all of an alias's, if [None]) have the type of path
      [rest]. *)
-  let rec declares (items : Item.t list option) rest =
+  let rec declares
+    (items : Item.t list option)
+    (rest : Module_path.segment list)
+    =
     match items, rest with
     | None, _ -> true
     | Some _, [] -> false
-    | Some items, [ name ] ->
+    | Some items, [ Name name ] ->
       List.exists items ~f:(function
         | Type decl -> String.equal decl.name name
         | _ -> false)
+    | Some _, [ (Apply _ | Struct_arg _ | Sig_stub _) ] -> false
     | Some items, sub :: rest ->
-      List.exists items ~f:(function
-        | Module { name; items = sub_items; _ } when String.equal name sub ->
-          declares (Some sub_items) rest
-        | Module_alias { name; _ } -> String.equal name sub
-        | Functor { name; items = result; _ } ->
-          String.equal name (Dotted.unapplied sub)
-          && Option.is_some (Dotted.application sub)
+      List.exists items ~f:(fun (item : Item.t) ->
+        match item, sub with
+        | Module { name; items = sub_items; _ }, Name sub ->
+          String.equal name sub && declares (Some sub_items) rest
+        | Module_alias { name; _ }, Name sub -> String.equal name sub
+        | Functor { name; items = result; _ }, Apply (functor_, _) ->
+          String.equal name (Module_path.Segment.name functor_)
           && declares (Some result) rest
         | _ -> false)
   ;;
 
+  let rec segments_name enclosing segments =
+    String.concat ~sep:"." (List.map segments ~f:(segment_name enclosing))
+
+  and segment_name enclosing : Module_path.segment -> string = function
+    | Name name | Sig_stub (name, _) -> name
+    | Struct_arg (name, i) -> sprintf "%s#%d" name (i + 1)
+    | Apply (functor_, args) ->
+      segment_name enclosing functor_
+      ^ String.concat
+          (List.map args ~f:(fun arg ->
+             "(" ^ module_arg_name enclosing arg ^ ")"))
+
   (* The shortest suffix of the canonical module path [target] naming it from
      the innermost of [enclosing], else its root path. *)
-  let rec module_name enclosing target =
-    let path = Dotted.split target in
+  and module_name enclosing (target : Module_path.t) =
     match
-      List.find_mapi path ~f:(fun i name ->
-        Option.map (Dotted.application name) ~f:(fun application ->
-          i, application))
+      List.findi target.segments ~f:(fun _ segment ->
+        match segment with
+        | Apply _ -> true
+        | Name _ | Struct_arg _ | Sig_stub _ -> false)
     with
-    | Some (i, (base, args)) ->
+    | Some (i, Apply (functor_, args)) ->
       String.concat
         ~sep:"."
-        (Dotted.apply
-           (module_name
-              enclosing
-              (String.concat ~sep:"." (List.take path i @ [ base ])))
-           args
-         :: List.drop path (i + 1))
-      |> Dotted.map_args ~f:(module_arg_name enclosing)
-    | None ->
-      let names_target written =
+        ((module_name
+            enclosing
+            { target with
+              segments = List.take target.segments i @ [ functor_ ]
+            }
+          ^ String.concat
+              (List.map args ~f:(fun arg ->
+                 "(" ^ module_arg_name enclosing arg ^ ")")))
+         :: List.map
+              (List.drop target.segments (i + 1))
+              ~f:(segment_name enclosing))
+    | Some (_, (Name _ | Struct_arg _ | Sig_stub _)) | None ->
+      let names_target (written : Module_path.segment list) =
         match written with
         | [] -> false
         | first :: rest ->
           List.find_map enclosing ~f:(fun t ->
-            if Map.mem t.modules first
-            then Some (t, Map.find_exn t.modules first)
-            else None)
-          |> Option.exists ~f:(fun (_, (module_path, _)) ->
-            [%equal: string list] (module_path @ rest) path)
+            Map.find t.modules (Module_path.Segment.name first))
+          |> Option.exists ~f:(fun (module_path, _) ->
+            Module_path.equal (Module_path.append module_path rest) target)
       in
-      List.init (List.length path) ~f:(fun dropped ->
-        List.drop path (List.length path - 1 - dropped))
+      let length = List.length target.segments in
+      List.init length ~f:(fun dropped ->
+        List.drop target.segments (length - 1 - dropped))
       |> List.find ~f:names_target
-      |> Option.value_map ~default:("." ^ target) ~f:(String.concat ~sep:".")
+      |> Option.value_map
+           ~default:("." ^ segments_name enclosing target.segments)
+           ~f:(segments_name enclosing)
 
   (* A functor application's argument, named where the application is. *)
-  and module_arg_name enclosing arg =
-    match Prelude_path.relative arg with
-    | Some relative -> prelude_name enclosing ~kind:`Module relative
-    | None -> module_name enclosing arg
+  and module_arg_name enclosing (arg : Module_path.t) =
+    match arg.root with
+    | Prelude -> prelude_name enclosing ~kind:`Module arg
+    | Program -> module_name enclosing arg
   ;;
 
-  (* The shortest written path naming it: a suffix of its path, or through a
-     module whose path is a prefix of it, eg. an alias, which is preferred to a
-     functor application. *)
-  let program_name enclosing canonical_name =
-    let path = Dotted.split canonical_name in
-    let target = List.drop_last_exn path in
+  let count_applications segments =
+    List.count segments ~f:(function
+      | Module_path.Segment.Apply _ -> true
+      | Name _ | Struct_arg _ | Sig_stub _ -> false)
+  ;;
+
+  (* The shortest written path naming the type of full path [path]: a suffix of
+     it, or through a module whose path is a prefix of it, eg. an alias, which
+     is preferred to a functor application. *)
+  let program_name enclosing (path : Module_path.t) =
+    let target =
+      Option.value_map (Module_path.split_last path) ~default:path ~f:fst
+    in
     let through_modules =
       List.concat_map enclosing ~f:(fun t ->
         Map.to_alist t.modules
         |> List.filter_map ~f:(fun (name, (module_path, items)) ->
-          let rest = List.drop path (List.length module_path) in
-          if List.is_prefix target ~prefix:module_path ~equal:String.equal
-             && declares items rest
-          then Some (name :: rest)
-          else None))
+          match Module_path.chop_prefix path ~prefix:module_path with
+          | Some rest
+            when Module_path.is_prefix target ~prefix:module_path
+                 && declares items rest ->
+            Some (Module_path.Segment.Name name :: rest)
+          | Some _ | None -> None))
     in
-    List.init (List.length path) ~f:(fun dropped ->
-      List.drop path (List.length path - 1 - dropped))
+    let length = List.length path.segments in
+    List.init length ~f:(fun dropped ->
+      List.drop path.segments (length - 1 - dropped))
     @ through_modules
     |> List.stable_sort
          ~compare:
            (Comparable.lexicographic
               [ Comparable.lift Int.compare ~f:List.length
-              ; Comparable.lift
-                  Int.compare
-                  ~f:
-                    (List.count ~f:(fun name ->
-                       Option.is_some (Dotted.application name)))
+              ; Comparable.lift Int.compare ~f:count_applications
               ])
     |> List.find ~f:(resolves enclosing ~target)
     |> Option.value_map
-         ~default:("." ^ canonical_name)
-         ~f:(String.concat ~sep:".")
-    |> Dotted.map_args ~f:(module_arg_name enclosing)
+         ~default:("." ^ segments_name enclosing path.segments)
+         ~f:(segments_name enclosing)
   ;;
 
   (* As written within the prelude, whose root its functor applications'
      arguments don't name. *)
-  let within_prelude name =
-    Dotted.map_args name ~f:(fun arg ->
-      Option.value (Prelude_path.relative arg) ~default:arg)
+  let rec within_prelude (path : Module_path.t) : Module_path.t =
+    { root = Program
+    ; segments = List.map path.segments ~f:within_prelude_segment
+    }
+
+  and within_prelude_segment : Module_path.segment -> Module_path.segment
+    = function
+    | Apply (functor_, args) -> Apply (functor_, List.map args ~f:within_prelude)
+    | (Name _ | Struct_arg _ | Sig_stub _) as segment -> segment
   ;;
 
-  (* Whether [canonical_name] is in a prelude module whose items are printed. *)
-  let in_printed_prelude enclosing canonical_name =
-    let path = Dotted.split canonical_name in
+  (* Whether [path] is in a prelude module whose items are printed. *)
+  let in_printed_prelude enclosing (path : Module_path.t) =
     List.exists enclosing ~f:(fun t ->
-      Option.is_some (Prelude_path.relative (String.concat t.path ~sep:"."))
-      && List.is_prefix path ~prefix:t.path ~equal:String.equal)
+      Module_path.Root.equal t.path.root Prelude
+      && Module_path.is_prefix path ~prefix:t.path)
   ;;
 
   let relative_name ~of_prelude enclosing canonical_name =
-    match Prelude_path.relative canonical_name with
-    | Some relative when of_prelude ->
-      program_name enclosing (within_prelude relative)
-    | Some _ when in_printed_prelude enclosing canonical_name ->
-      program_name enclosing canonical_name
-    | Some relative -> prelude_name enclosing ~kind:`Type relative
-    | None -> program_name enclosing canonical_name
+    let path = Canonical_name.path (Canonical_name.of_string canonical_name) in
+    match path.root with
+    | Prelude when of_prelude -> program_name enclosing (within_prelude path)
+    | Prelude when in_printed_prelude enclosing path ->
+      program_name enclosing path
+    | Prelude -> prelude_name enclosing ~kind:`Type path
+    | Program -> program_name enclosing path
   ;;
 
-  let relative_module_name ~of_prelude enclosing target =
-    match Prelude_path.relative target with
-    | Some relative when of_prelude ->
-      module_name enclosing (within_prelude relative)
-    | Some relative -> prelude_name enclosing ~kind:`Module relative
-    | None -> module_name enclosing target
+  let relative_module_name ~of_prelude enclosing (target : Module_path.t) =
+    match target.root with
+    | Prelude when of_prelude -> module_name enclosing (within_prelude target)
+    | Prelude -> prelude_name enclosing ~kind:`Module target
+    | Program -> module_name enclosing target
   ;;
 end
 
@@ -500,9 +529,9 @@ let rec lines
   | Module_type { name = _; lines } -> lines
   | Functor { name; implementation; params; items } ->
     let path =
-      match implementation with
-      | Some path -> Dotted.split path
-      | None -> scope.path @ [ name ]
+      Option.value
+        implementation
+        ~default:(Module_path.child scope.path (Name name))
     in
     let indented enclosing items =
       List.concat_map items ~f:(fun item ->
@@ -530,7 +559,7 @@ let rec lines
     let params =
       List.mapi params ~f:(fun i (param, items) ->
         let enclosing =
-          Scope.create (path @ [ param ]) items
+          Scope.create (Module_path.child path (Name param)) items
           :: functor_scope ~before:i []
           :: enclosing
         in
@@ -556,9 +585,9 @@ let rec lines
     [ sprintf "module %s : sig end" name ]
   | Module { name; implementation; items } ->
     let path =
-      match implementation with
-      | Some path -> Dotted.split path
-      | None -> scope.path @ [ name ]
+      Option.value
+        implementation
+        ~default:(Module_path.child scope.path (Name name))
     in
     let enclosing = Scope.create path items :: enclosing in
     (sprintf "module %s : sig" name
@@ -583,19 +612,27 @@ type t = Item.t list [@@deriving sexp_of]
 (* Whether the type of canonical name [name] is declared by [t], so can be named
    where [t] is. *)
 let declares_type t name =
-  let rec declares (items : Item.t list) = function
-    | [] -> false
-    | [ name ] ->
+  let rec declares
+    (items : Item.t list)
+    (module_ : Module_path.segment list)
+    name
+    =
+    match module_ with
+    | [] ->
       List.exists items ~f:(function
         | Type decl -> String.equal decl.name name
         | _ -> false)
-    | sub :: rest ->
+    | Name sub :: rest ->
       List.exists items ~f:(function
-        | Module { name; implementation = None; items } ->
-          String.equal name sub && declares items rest
+        | Module { name = name'; implementation = None; items } ->
+          String.equal name' sub && declares items rest name
         | _ -> false)
+    | (Apply _ | Struct_arg _ | Sig_stub _) :: _ -> false
   in
-  Option.is_some (Prelude_path.relative name) || declares t (Dotted.split name)
+  let { Canonical_name.module_; name } = Canonical_name.of_string name in
+  match module_.root with
+  | Prelude -> true
+  | Program -> declares t module_.segments name
 ;;
 
 let to_string_hum
@@ -613,7 +650,7 @@ let to_string_hum
            ~modes
            ~crosses_access
            ~abbreviations:(declares_type t)
-           [ Scope.create [] t ])
+           [ Scope.create (Module_path.program []) t ])
     |> List.map ~f:(fun line -> line ^ "\n")
     |> String.concat)
 ;;
@@ -638,7 +675,11 @@ let interface_lines
   List.find_map t ~f:(function
     | Item.Module { name = name'; implementation = None; items }
       when String.equal name name' ->
-      let enclosing = [ Scope.create [ name ] items; Scope.create [] t ] in
+      let enclosing =
+        [ Scope.create (Module_path.program [ Name name ]) items
+        ; Scope.create (Module_path.program []) t
+        ]
+      in
       let unprintable = Queue.create () in
       let printed =
         List.filter items ~f:only

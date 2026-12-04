@@ -85,7 +85,7 @@ let shadows (scope : Scope.t) ~name =
     (match
        Module_scope.find_value
          scope.module_
-         (Path (Syntax.Path.of_string name))
+         (Syntax.Decl_path.of_canonical name)
          ~loc:Loc.none
      with
      | Ok (Toplevel _ | Prim _ | Intrinsic _) -> true
@@ -150,9 +150,7 @@ let sig_val_type
 
 let use_seals (program : Program_env.t) seals =
   List.iter seals ~f:(fun (seal : Module_scope.Seal.t) ->
-    Program_env.use_seals
-      program
-      (Module (String.concat ~sep:"." (Module_scope.path seal.module_))))
+    Program_env.use_seals program (Module (Module_scope.path seal.module_)))
 ;;
 
 let rec var_type t scope ~at ~path ~loc =
@@ -180,10 +178,11 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
   let local : (string * Env.Lookup.t) option =
     match path with
     | Path path ->
-      (match (path :> string list) with
-       | [ name ] -> Some (name, Env.lookup scope.locals name ~level:scope.level)
+      (match path with
+       | [ Name name ] ->
+         Some (name, Env.lookup scope.locals name ~level:scope.level)
        | _ -> None)
-    | Root _ | Resolved _ -> None
+    | Root _ | Resolved _ | Resolved_module _ -> None
   in
   match local with
   | Some (name, Bound entry) -> resolve ~name (Some entry)
@@ -284,7 +283,7 @@ and seen_toplevel_type
     t
     scope
     ~at
-    ~name:toplevel.ident.name
+    ~name:(Toplevel_binding.shown_name toplevel)
     ~loc
     (toplevel_resolution ?static scope ~name:toplevel.ident.name entry)
 
@@ -310,7 +309,10 @@ and seen_toplevel_entry
     let mode =
       Mode_rules.Binding.closure
         (Mode_rules.annotated
-           ~why:(sprintf "the signature gives %s mode %s" toplevel.ident.name)
+           ~why:
+             (sprintf
+                "the signature gives %s mode %s"
+                (Toplevel_binding.shown_name toplevel))
            (Scope.modes scope)
            (Some sig_val.mode)
            ~var:(Scope.mode_var scope))
@@ -359,7 +361,7 @@ and resolved_value_type
         ~default:toplevel
     in
     seen_toplevel_type ?static t scope ~at toplevel ~seals ~loc
-  | None, None -> error ~loc (Not_in_scope (Path (Syntax.Path.of_string name)))
+  | None, None -> error ~loc (Not_in_scope (Syntax.Decl_path.of_canonical name))
 
 (* Generated code's variables are already resolved, so are found by binder
    rather than by name, which may be shadowed, and seen from [scope.module_]
@@ -386,7 +388,7 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
       ty
   in
   let not_in_scope name =
-    error ~loc (Not_in_scope (Path (Syntax.Path.of_string name)))
+    error ~loc (Not_in_scope (Syntax.Decl_path.of_canonical name))
   in
   match var_ref with
   | Prim prim -> Ok (Prim_types.prim_type scope prim, var_ref)
@@ -503,7 +505,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
             (entry
                (Mode_rules.Binding.being_checked
                   (Scope.modes scope)
-                  ~name:toplevel.ident.name
+                  ~name:(Toplevel_binding.shown_name toplevel)
                   ~loc)))
      | Some _ when not (Toplevel_binding.is_mut toplevel) ->
        (* Its mode isn't known yet, so the code refers to it by symbol: the
@@ -517,7 +519,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
                ~scheme:ty
                (Mode_rules.Binding.being_checked
                   (Scope.modes scope)
-                  ~name:toplevel.ident.name
+                  ~name:(Toplevel_binding.shown_name toplevel)
                   ~loc)))
      | None when scope.level < 0 ->
        (match Stack.top scope.program.splice_starts with
@@ -619,7 +621,7 @@ and check_toplevel_in
   | Unchecked ->
     Stack.push program.unfinished ty;
     let loc = toplevel.expr.loc in
-    let name = toplevel.ident.name in
+    let name = Toplevel_binding.shown_name toplevel in
     let rules =
       if toplevel.declared
       then
@@ -917,7 +919,8 @@ and expr_type
          (fun at ->
             let%map.Result ty, var_ref, views =
               match path with
-              | Path _ | Root _ -> named_var_type t scope ~at ~path ~loc
+              | Path _ | Root _ | Resolved_module _ ->
+                named_var_type t scope ~at ~path ~loc
               | Resolved decl ->
                 let%map.Result ty, var_ref =
                   resolved_value_type t scope ~at decl ~loc
@@ -2099,8 +2102,8 @@ and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
   let entry : (string * Env.Entry.t) option =
     match Source.Expr.view root with
     | Var (Path (Path path, _)) ->
-      (match (path :> string list) with
-       | [ name ] ->
+      (match path with
+       | [ Name name ] ->
          (match Env.lookup scope.locals name ~level:scope.level with
           | Bound entry -> Some (name, entry)
           | Forgotten | Unbound -> None)
@@ -2162,7 +2165,8 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
       match var with
       | Path (path, _) ->
         (match path with
-         | Path _ | Root _ -> named_var_type t scope ~at ~path ~loc
+         | Path _ | Root _ | Resolved_module _ ->
+           named_var_type t scope ~at ~path ~loc
          | Resolved decl ->
            with_views decl.views (resolved_value_type t scope ~at decl ~loc))
       | Ref (var_ref, views) ->
@@ -2316,7 +2320,7 @@ and quote_type
   in
   node
     ~made:{ Typed.Expr.Made.none with made }
-    (Quote { body = inner; viewpoint = Module_scope.module_path scope.module_ })
+    (Quote { body = inner; viewpoint = Module_scope.path scope.module_ })
     (TCode { inner = inner.ty; context = quote.context; mode = Var quoted_mode })
 
 and freshen_sealed_ty t (scope : Scope.t) (sty : Type.ty) : Type.ty =
@@ -2828,14 +2832,20 @@ and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
   in
   (* Relative to the innermost enclosing module that has it. *)
   let name canonical =
-    match Prelude_path.relative canonical with
-    | Some _ -> Prelude_path.to_string_hum canonical
-    | None ->
+    let decl = Canonical_name.of_string canonical in
+    match decl.module_.root with
+    | Prelude -> Canonical_name.to_string_hum decl
+    | Program ->
       let path = Module_scope.path scope.module_ in
-      List.init (List.length path) ~f:(fun n ->
-        String.concat (List.take path (List.length path - n)) ~sep:"." ^ ".")
-      |> List.find_map ~f:(fun prefix -> String.chop_prefix canonical ~prefix)
-      |> Option.value ~default:canonical
+      let length = List.length path.segments in
+      List.init (length + 1) ~f:(fun n ->
+        { path with segments = List.take path.segments (length - n) })
+      |> List.find_map ~f:(fun prefix ->
+        Module_path.chop_prefix decl.module_ ~prefix)
+      |> Option.value_exn
+      |> fun rest ->
+      Canonical_name.to_string_hum
+        { decl with module_ = Module_path.program rest }
   in
   let { Exhaustiveness.Result.missing; unused } =
     Exhaustiveness.check_match ~variant_constructors ~name ~scrutinee cases
@@ -3191,7 +3201,7 @@ and expand
           program.interpreter
           ~code
           ~level:(scope.level - 1)
-          ~viewpoint:(Module_scope.module_path scope.module_)
+          ~viewpoint:(Module_scope.path scope.module_)
           ~entry
           ~reflect)
       ~error:(fun error ->
@@ -3694,7 +3704,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
                 t
                 scope
                 ~at:(Mode_rules.Splice.entry entry_mode)
-                ~path:(Path (Syntax.Path.of_string name))
+                ~path:(Syntax.Decl_path.of_canonical name)
                 ~loc:name_loc
             in
             ( { Typed.Expr.desc = Var (var_ref, views)
@@ -3870,7 +3880,7 @@ and sealed_immutable
   | Toplevel _ ->
     let seals =
       match path with
-      | (Path _ | Root _) as path ->
+      | (Path _ | Root _ | Resolved_module _) as path ->
         (match Module_scope.find_value scope.module_ path ~loc with
          | Ok (Toplevel { seals; _ }) -> Some seals
          | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
@@ -4362,7 +4372,7 @@ let check_signature
     Module_scope.elaborate_signature
       module_
       mty
-      ~self:(Module_scope.path module_ @ [ name.txt ])
+      ~self:(Module_path.child (Module_scope.path module_) (Name name.txt))
       ~report:(Program_env.report program)
   in
   check_mty mty;
@@ -4385,8 +4395,7 @@ let declare
   (* An instance the program made of a prelude functor is of the prelude too. *)
   let in_prelude =
     in_prelude
-    || Option.is_some
-         (Prelude_path.relative (Module_scope.canonical_name module_ "_"))
+    || Module_path.Root.equal (Module_scope.path module_).root Prelude
   in
   let generated =
     Option.map generated_by ~f:(fun splice -> Generated.create splice toplevel)
@@ -4400,7 +4409,7 @@ let declare
   in
   let sealed (name : Syntax.Name.t) mty =
     seal
-      (Seal_check.Module (Module_scope.canonical_name module_ name.txt))
+      (Seal_check.submodule (Module_scope.path module_) name.txt)
       ~match_:
         (Option.some_if
            (not (Interface_stub.is_stub attrs))
@@ -4547,9 +4556,7 @@ let declare
     add_toplevel ~nonrec_ ~export kind name annot expr
   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
   | Module_alias (name, mty, _), _ ->
-    let check =
-      Seal_check.Module (Module_scope.canonical_name module_ name.txt)
-    in
+    let check = Seal_check.submodule (Module_scope.path module_) name.txt in
     alias check ~check:(fun () ->
       match Module_scope.resolve_alias module_ name.txt with
       | Error error -> Program_env.report program error
@@ -4562,7 +4569,7 @@ let declare
   | Module_apply { name; mty = Some mty; _ }, _ -> sealed name mty
   | Functor { name; params; result; body = _ }, _ ->
     seal
-      (Seal_check.Module (Module_scope.canonical_name module_ name.txt))
+      (Seal_check.submodule (Module_scope.path module_) name.txt)
       ~match_:
         (Option.some_if
            (Option.is_some result && not (Interface_stub.is_stub attrs))
@@ -4576,7 +4583,8 @@ let declare
           ~report:(Program_env.report program))
   | Module_type (name, mty), _ ->
     seal
-      (Seal_check.Module_type (Module_scope.canonical_name module_ name.txt))
+      (Seal_check.Module_type
+         (Canonical_name.create (Module_scope.path module_) name.txt))
       ~match_:None
       ~check:(fun () ->
         check_signature
@@ -5041,7 +5049,7 @@ let match_value
                   t
                   scope
                   ~at
-                  ~name:toplevel.ident.name
+                  ~name:(Toplevel_binding.shown_name toplevel)
                   ~loc
                   (toplevel_resolution scope ~name:toplevel.ident.name entry)
               in
@@ -5316,7 +5324,7 @@ module Seen = struct
           when String.equal name'.txt name -> Some (`Elaborated mty)
         | _ -> None)
     |> Option.map ~f:(fun (module_, mty, loc) ->
-      let self = Module_scope.path module_ @ [ name ] in
+      let self = Module_path.child (Module_scope.path module_) (Name name) in
       let mty, complete =
         match mty with
         | `Elaborated mty -> mty, not (Module_scope.dropped_within module_ self)
@@ -5634,7 +5642,7 @@ let rec match_items
          in
          let expected = arity spec in
          let reason =
-           match Module_scope.functor_params target module_name.txt with
+           match Module_scope.functor_params target (Name module_name.txt) with
            | Some params when List.length params = expected -> None
            | Some params ->
              Some
@@ -5657,28 +5665,12 @@ let rec match_items
                  module_name.txt
                  spec
                  ~self)
-              ~f:(fun { stub; params; result = instance, result } ->
+              ~f:(fun { stub = _; params; result = instance, result } ->
                 let failed = ref false in
                 let nested ~kind _ (error : Typecheck_error.t) =
                   failed := true;
                   if not (Typecheck_error.is_already_reported error)
-                  then
-                    mismatch
-                      ~loc:item.loc
-                      (kind
-                         (Typecheck_error.Kind.map_printed
-                            error.kind
-                            ~f:(fun printed ->
-                              List.fold
-                                (stub
-                                 :: Option.to_list (Prelude_path.relative stub)
-                                )
-                                ~init:printed
-                                ~f:(fun printed stub ->
-                                  String.substr_replace_all
-                                    printed
-                                    ~pattern:(stub ^ ".")
-                                    ~with_:""))))
+                  then mismatch ~loc:item.loc (kind error.kind)
                 in
                 List.iter params ~f:(fun (param, impl_param, module_, items) ->
                   (* Its values are stubs: errors of their modes too are the
@@ -5727,7 +5719,7 @@ let rec match_items
          let match_ target =
            match_items
              ~report
-             ~self:(self @ [ module_name.txt ])
+             ~self:(Module_path.child self (Name module_name.txt))
              t
              program
              ~viewpoint
@@ -5758,7 +5750,9 @@ let rec match_items
             && (not
                   (Module_scope.dropped_within
                      target
-                     (Module_scope.path target @ [ mty_name.txt ])))
+                     (Module_path.child
+                        (Module_scope.path target)
+                        (Name mty_name.txt))))
             && not
                  (equivalent_module_types
                     t
@@ -5779,10 +5773,16 @@ let rec match_items
           program
           (Module_scope.within viewpoint (Typecheck_error.create ~loc kind))
       in
-      let expected =
+      let expected_path =
         match expected with
-        | Resolved decl -> Syntax.Decl_name.canonical_string decl
-        | Path _ | Root _ -> Syntax.Decl_path.to_string expected
+        | Resolved_module path -> Some path
+        | Resolved decl -> Some (Canonical_name.path decl.name)
+        | Path _ | Root _ -> None
+      in
+      let expected =
+        match expected_path with
+        | Some path -> Module_path.to_string path
+        | None -> Syntax.Decl_path.to_string expected
       in
       (match Seen.module_ view alias_name.txt with
        | None -> missing ~kind:"module" alias_name
@@ -5790,9 +5790,11 @@ let rec match_items
          (match Module_scope.resolve_alias target alias_name.txt with
           | Error _ -> ()
           | Ok (Some sub)
-            when [%equal: string list option]
+            when [%equal: Module_path.t option]
                    (Some (Module_scope.path sub))
-                   (Module_scope.followed_path target expected) -> ()
+                   (Option.bind
+                      expected_path
+                      ~f:(Module_scope.followed_path target)) -> ()
           | Ok _ ->
             mismatch
               ~loc:item.loc
@@ -5871,7 +5873,7 @@ let check_argument
 let module_type_item scope ~(loc : Loc.t) ~name (mty : Syntax.Module_type.t)
   : Signature.Item.t
   =
-  let self = Module_scope.path scope @ [ name ] in
+  let self = Module_path.child (Module_scope.path scope) (Name name) in
   let printed =
     Stag_syntax.Printer.toplevel
       { txt =
@@ -6000,9 +6002,7 @@ let rec sealed_signature
          with
          | Ok decl ->
            let canonical_name =
-             Canonical_name.create
-               (Module_scope.module_path sealed)
-               sig_decl.name.txt
+             Canonical_name.create (Module_scope.path sealed) sig_decl.name.txt
            in
            let canonical = Canonical_name.to_string canonical_name in
            (match sig_decl.kind with
@@ -6064,10 +6064,7 @@ let rec sealed_signature
           match Module_scope.resolve_alias sealed name.txt with
           | Ok (Some target) when Module_scope.is_view sealed name.txt ->
             Module_scope.enter sealed name.txt, None, Some target
-          | Ok (Some target) ->
-            ( target
-            , Some (String.concat ~sep:"." (Module_scope.path target))
-            , None )
+          | Ok (Some target) -> target, Some (Module_scope.path target), None
           | Ok None | Error _ -> Module_scope.enter sealed name.txt, None, None
         in
         Some
@@ -6085,17 +6082,18 @@ let rec sealed_signature
                    target
                    ~items
              })
+      | Module_alias (name, { txt = Resolved_module target; _ }) ->
+        Some (Module_alias { name = name.txt; target })
       | Module_alias (name, { txt = Resolved target; _ }) ->
         Some
           (Module_alias
-             { name = name.txt
-             ; target = Syntax.Decl_name.canonical_string target
-             })
+             { name = name.txt; target = Canonical_name.path target.name })
       | Module_type (name, mty) ->
         Some (module_type_item sealed ~loc:name.loc ~name:name.txt mty)
       | Module (_, { txt = Functor _; _ }) when not functors -> None
       | Module (name, ({ txt = Functor _; _ } as mty))
-        when Option.is_some (Module_scope.functor_params sealed name.txt) ->
+        when Option.is_some (Module_scope.functor_params sealed (Name name.txt))
+        ->
         Some
           (match
              Module_scope.declared_functor
@@ -6115,7 +6113,12 @@ let rec sealed_signature
                stub
                ~complete:true
            | None ->
-             functor_signature t program_env sealed name.txt ~complete:true)
+             functor_signature
+               t
+               program_env
+               sealed
+               (Name name.txt)
+               ~complete:true)
       | Module _ | Module_alias _ | Include _ -> None)
 
 (* Without [complete], what did not check is left out. *)
@@ -6140,11 +6143,14 @@ and signature t (program_env : Program_env.t) module_ ~complete =
              (Module_scope.elaborate_signature
                 (Module_scope.module_type_scope module_ name.txt)
                 mty
-                ~self:(Module_scope.path module_ @ [ name.txt ])
+                ~self:
+                  (Module_path.child
+                     (Module_scope.path module_)
+                     (Name name.txt))
                 ~report:ignore)
                .mty)
       | Functor { name = { txt = name; loc = _ }; _ } ->
-        Some (functor_signature t program_env module_ name ~complete)
+        Some (functor_signature t program_env module_ (Name name) ~complete)
       | Module_apply { name = { txt = name; loc = _ }; mty = None; args; _ }
         when List.exists args ~f:(function
                | Syntax.Module_arg.Arg_struct _ -> true
@@ -6180,8 +6186,7 @@ and signature t (program_env : Program_env.t) module_ ~complete =
            Some
              (Module
                 { name
-                ; implementation =
-                    Some (String.concat ~sep:"." (Module_scope.path instance))
+                ; implementation = Some (Module_scope.path instance)
                 ; items
                 })
          | Ok None | Error _ -> None)
@@ -6189,11 +6194,7 @@ and signature t (program_env : Program_env.t) module_ ~complete =
       | Module_alias ({ txt = name; loc = _ }, None, _) ->
         (match Module_scope.resolve_alias module_ name with
          | Ok (Some target) ->
-           Some
-             (Module_alias
-                { name
-                ; target = String.concat ~sep:"." (Module_scope.path target)
-                })
+           Some (Module_alias { name; target = Module_scope.path target })
          | Ok None | Error _ -> None)
       | Module_apply { name = { txt = name; loc = _ }; mty = Some _; _ }
       | Module_alias ({ txt = name; loc = _ }, Some _, _) ->
@@ -6289,12 +6290,15 @@ and signature t (program_env : Program_env.t) module_ ~complete =
 
 (* [declared]: the name of the functor of a signature [name] is the stub of, and
    its result's items. *)
-and functor_signature ?viewer ?declared t program_env module_ name ~complete
+and functor_signature ?viewer ?declared t program_env module_ segment ~complete
   : Signature.Item.t
   =
-  let functor_ = Module_scope.enter ?viewer module_ name in
+  let name = Module_path.Segment.name segment in
+  let functor_ = Module_scope.enter_segment ?viewer module_ segment in
   let param_names =
-    Option.value (Module_scope.functor_params ?viewer module_ name) ~default:[]
+    Option.value
+      (Module_scope.functor_params ?viewer module_ segment)
+      ~default:[]
   in
   let params =
     List.map param_names ~f:(fun param ->
@@ -6322,7 +6326,7 @@ and functor_signature ?viewer ?declared t program_env module_ name ~complete
   | Some (shown_as, _) ->
     Functor
       { name = shown_as
-      ; implementation = Some (Module_scope.canonical_name module_ name)
+      ; implementation = Some (Module_scope.path functor_)
       ; params
       ; items
       }
@@ -6387,18 +6391,16 @@ let match_seal t program module_ ~name =
       let path =
         (* No path names a functor's members. *)
         match
-          ( Module_scope.functor_params module_ name
+          ( Module_scope.functor_params module_ (Name name)
           , Module_scope.in_functor_body module_ )
         with
         | Some _, _ | _, true -> None
         | None, false ->
-          Module_scope.root_path
-            sealed
-            (String.concat ~sep:"." (Module_scope.path sealed))
+          Module_scope.root_path sealed (Module_scope.path sealed)
       in
       match_items t program ~viewpoint:sealed ~path sealed ~items
     | Ok (Some _), Some _
-      when Option.is_some (Module_scope.functor_params module_ name) ->
+      when Option.is_some (Module_scope.functor_params module_ (Name name)) ->
       (* A view of a functor: its signature's functor type is matched with the
          seal declaring it. *)
       ()
@@ -6418,7 +6420,8 @@ let match_seal t program module_ ~name =
       Option.iter
         (match path with
          | Resolved decl ->
-           Module_scope.root_path from (Syntax.Decl_name.canonical_string decl)
+           Module_scope.root_path from (Canonical_name.path decl.name)
+         | Resolved_module target -> Module_scope.root_path from target
          | Path _ | Root _ -> Some path)
         ~f:(fun path ->
           match_items
@@ -6511,9 +6514,7 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
        | Error error -> Program_env.report program error
        | Ok None -> ()
        | Ok (Some target) ->
-         Program_env.use_seals
-           program
-           (Module (String.concat ~sep:"." (Module_scope.path target))));
+         Program_env.use_seals program (Module (Module_scope.path target)));
       if Option.is_some mty
          && not (Module_scope.has_instance_param module_ name.txt)
       then Queue.enqueue seals (module_, name.txt);
@@ -6558,7 +6559,7 @@ let check_pending
           ~items));
   Queue.iter pending.seals ~f:(fun (module_, name) ->
     within_seal
-      (Seal_check.Module (Module_scope.canonical_name module_ name))
+      (Seal_check.submodule (Module_scope.path module_) name)
       ~f:(fun () -> match_seal t program module_ ~name));
   Exception_views.check program (Queue.to_list pending.views);
   Queue.to_list pending.deferred
@@ -6609,10 +6610,11 @@ let rec items (program_env : Program_env.t) module_ =
             match arg with
             | Arg_path _ -> []
             | Arg_struct _ ->
-              let arg_name = Module_scope.arg_module_name name i in
+              let arg : Module_path.segment = Struct_arg (name, i) in
               [ Typed.Program.Item.Module
-                  ( arg_name
-                  , items program_env (Module_scope.enter module_ arg_name) )
+                  ( Module_path.Segment.to_string arg
+                  , items program_env (Module_scope.enter_segment module_ arg)
+                  )
               ])
         in
         let instance =
@@ -6657,7 +6659,7 @@ let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
   let prelude =
     Module_scope.create_root
       ~enclosing:builtins
-      ~path:[ Prelude_path.root ]
+      ~path:(Module_path.prelude [])
       ~warnings
       ~types:[]
       ~declare:(declare ?seal ?alias program ~in_prelude:true)
@@ -6779,7 +6781,7 @@ let rec check_unit
             ~f:check
         | Module_alias (name, _, _) | Module_apply { name; _ } ->
           within_seal
-            (Module (Module_scope.canonical_name module_ name.txt))
+            (Seal_check.submodule (Module_scope.path module_) name.txt)
             ~f:check
         | _ -> check ());
       let (_ : _ list) =

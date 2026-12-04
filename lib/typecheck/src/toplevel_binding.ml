@@ -21,7 +21,7 @@ end
 module Runtime_only = struct
   type t =
     | Mutable of string
-    | Param of string
+    | Param of Module_path.t
   [@@deriving sexp_of]
 end
 
@@ -120,4 +120,11 @@ let args t =
   match t.kind with
   | Function args -> Nonempty_list.to_list args
   | Value | Mut | External _ -> []
+;;
+
+let shown_name t =
+  Canonical_name.to_string
+    (Canonical_name.create
+       (Module_path.as_written (Module_scope.path t.module_))
+       (Prelude_path.short_name t.ident.name))
 ;;

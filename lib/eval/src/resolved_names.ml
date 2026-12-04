@@ -10,8 +10,10 @@ let blanked ty =
           match path.txt with
           | Resolved decl ->
             Queue.enqueue names (Syntax.Decl_name.canonical_string decl);
-            { path with txt = Syntax.Decl_path.resolved "" }
-          | Path _ | Root _ -> path)
+            { path with
+              txt = Resolved_module (Stag_types.Module_path.program [])
+            }
+          | Path _ | Root _ | Resolved_module _ -> path)
     }
   in
   let ty = Traverse.type_expr visitor () ty in

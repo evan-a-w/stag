@@ -31,6 +31,7 @@ let decl_path_txt ~root_modules : Decl_path.t -> string = function
          (Decl_name.through_view name)
          ~default:(Decl_name.canonical_string name)
          ~f:Canonical_name.to_string)
+  | Resolved_module _ as path -> Decl_path.to_string path
 ;;
 
 let decl_path (roots : Env.t) (p : Decl_path.t Located.t) =
@@ -849,7 +850,7 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     let field =
       match p.txt with
       | Path _ -> decl_path roots p
-      | Root _ | Resolved _ -> parens (decl_path roots p)
+      | Root _ | Resolved _ | Resolved_module _ -> parens (decl_path roots p)
     in
     postfix roots record ^^ text "." ^^ field
   | Poly_field (record, label) -> postfix roots record ^^ text (".`" ^ label.txt)

@@ -1,37 +1,53 @@
 open! Import
 
-type t =
-  { module_ : Module_path.t
-  ; name : string
-  }
-[@@deriving compare, equal, hash]
+module T = struct
+  type t =
+    { module_ : Module_path.t
+    ; name : string
+    }
+  [@@deriving compare, equal, hash]
+
+  let to_string { module_; name } =
+    match module_ with
+    | { root = Program; segments = [] } -> name
+    | _ -> Module_path.to_string module_ ^ "." ^ name
+  ;;
+
+  let sexp_of_t t = Sexp.Atom (to_string t)
+end
+
+include T
+include Hashable.Make_plain (T)
 
 let create module_ name = { module_; name }
+let path { module_; name } = Module_path.child module_ (Name name)
 
-let of_string s =
-  match Prelude_path.relative s with
-  | Some rel ->
-    let parts = Dotted.split rel in
-    { module_ = Module_path.prelude (List.drop_last_exn parts)
-    ; name = List.last_exn parts
-    }
-  | None ->
-    let parts = Dotted.split s in
-    { module_ = Module_path.program (List.drop_last_exn parts)
-    ; name = List.last_exn parts
-    }
+let of_path (path : Module_path.t) =
+  match Module_path.split_last path with
+  | Some (module_, Name name) -> Some { module_; name }
+  | Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | None -> None
 ;;
 
-let to_segments { module_; name } = Module_path.to_segments module_ @ [ name ]
-let to_string t = String.concat ~sep:"." (to_segments t)
-let to_string_hum t = Prelude_path.to_string_hum (to_string t)
-let sexp_of_t t = Sexp.Atom (to_string t)
+let of_string string =
+  match of_path (Module_path.of_string string) with
+  | Some t -> t
+  | None -> raise_s [%message "Canonical_name.of_string" string]
+;;
+
+let to_string_hum ?shadowed ?root_modules ?kind t =
+  Module_path.to_string_hum ?shadowed ?root_modules ?kind (path t)
+;;
+
+let string_hum ?shadowed ?root_modules ?kind string =
+  Module_path.to_string_hum
+    ?shadowed
+    ?root_modules
+    ?kind
+    (Module_path.of_string string)
+;;
+
 let within t ~module_ = Module_path.is_prefix t.module_ ~prefix:module_
 
-let root_path { module_; name } =
-  match module_.root, module_.segments with
-  | Prelude, "Prim" :: rest -> `Prelude (rest @ [ name ])
-  | Prelude, segments -> `Prelude (segments @ [ name ])
-  | Program, [] -> `Prelude [ name ]
-  | Program, segments -> `Program (segments @ [ name ])
+let as_written string =
+  Module_path.to_string (Module_path.as_written (Module_path.of_string string))
 ;;

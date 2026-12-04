@@ -1198,3 +1198,72 @@ end
      t.stag:14:19-34)
     |}]
 ;;
+
+let%expect_test "chained applications" =
+  check
+    {|
+module type S = sig type t end
+module IntM = struct type t = int end
+module StrM = struct type t = string end
+module F (A : S) = struct
+  module G (B : S) = struct
+    type u = A.t * B.t
+    let pair (a : A.t) (b : B.t) : u = a, b
+  end
+end
+type x = F(IntM).G(StrM).u
+module H = F(IntM).G(StrM)
+let p : x = H.pair 1 "a"
+let q : int * string = p
+module K = F (IntM).G (StrM)
+let r : K.u = p
+let s : F(StrM).G(IntM).u = "a", 1
+let t : F(StrM).G(IntM).u = 1, "a"
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon string ()) (TCon int ())
+       (Base_types_not_equal string int)))
+     @ t.stag:18:28-34)
+    |}]
+;;
+
+let%expect_test "chained applications through a seal" =
+  check
+    {|
+module type S = sig type t end
+module IntM = struct type t = int end
+module StrM = struct type t = string end
+module Impl = struct
+  module F (A : S) = struct
+    module G (B : S) = struct
+      type u = A.t * B.t
+      let make (a : A.t) (b : B.t) : u = a, b
+    end
+  end
+end
+module V : sig
+  module F (A : S) : sig
+    module G (B : S) : sig type u val make : A.t -> B.t -> u end
+  end
+end = Impl
+module W = V.F(IntM).G(StrM)
+let a : V.F(IntM).G(StrM).u = W.make 1 "a"
+let b : V.F(IntM).G(IntM).u = W.make 1 "a"
+let c : int * string = W.make 1 "a"
+let d : Impl.F(IntM).G(StrM).u = 1, "a"
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon "V.F(IntM).G(IntM).u" ())
+       (TCon "V.F(IntM).G(StrM).u" ())
+       (Base_types_not_equal "V.F(IntM).G(IntM).u" "V.F(IntM).G(StrM).u")))
+     @ t.stag:20:30-42)
+    ((Unification_error
+      (Type_mismatch (TTuple ((TCon int ()) (TCon string ())))
+       (TCon "V.F(IntM).G(StrM).u" ()) Structural_mismatch))
+     @ t.stag:21:23-35)
+    |}]
+;;

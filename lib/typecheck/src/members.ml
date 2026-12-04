@@ -40,10 +40,10 @@ module Known = struct
      a ref names its declaration. *)
   let unqualified : Syntax.Decl_path.t Located.t -> string option = function
     | { txt = Path path; loc = _ } ->
-      (match (path :> string list) with
-       | [ name ] -> Some name
+      (match path with
+       | [ Name name ] -> Some name
        | _ -> None)
-    | { txt = Root _ | Resolved _; loc = _ } -> None
+    | { txt = Root _ | Resolved _ | Resolved_module _; loc = _ } -> None
   ;;
 
   let unqualified_field : Source.Field.t -> string option = function

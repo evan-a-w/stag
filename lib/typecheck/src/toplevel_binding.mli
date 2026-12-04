@@ -28,7 +28,7 @@ end
 module Runtime_only : sig
   type t =
     | Mutable of string
-    | Param of string
+    | Param of Module_path.t
   [@@deriving sexp_of]
 end
 
@@ -111,3 +111,7 @@ val take_awaited_by : t -> Awaiting.t list
 val is_function : t -> bool
 val is_mut : t -> bool
 val args : t -> Syntax.Binding.t list
+
+(** Its canonical name as [Module_path.as_written] gives its module's path, for
+    messages. *)
+val shown_name : t -> string

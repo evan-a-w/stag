@@ -370,7 +370,12 @@ let all =
 ;;
 
 let by_name = String.Map.of_alist_exn (List.map all ~f:(fun t -> t.name, t))
-let find path = Map.find by_name (Syntax.Path.to_string path)
+
+let find path =
+  Option.bind (Syntax.Path.names path) ~f:(fun names ->
+    Map.find by_name (String.concat names ~sep:"."))
+;;
+
 let canonical_name t = Prelude_path.canonical (Prelude_path.prim_prefix ^ t.name)
 
 let of_canonical_name name =

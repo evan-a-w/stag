@@ -416,8 +416,8 @@ end
         ("Mode mismatch" (var m172) (axis access) (lower Read_only)
          (upper Writable)
          (lower_because
-          (("the signature gives L.Bad#sig1.X.p mode read_only" t.stag:20:42-51)
-           ("L.Bad#sig1.X.p is used" t.stag:25:22-38)))
+          (("the signature gives X.p mode read_only" t.stag:20:42-51)
+           ("X.p is used" t.stag:25:22-38)))
          (upper_because
           (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
             t.stag:25:30-38)))))))

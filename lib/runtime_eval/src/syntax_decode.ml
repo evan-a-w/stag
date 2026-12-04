@@ -129,7 +129,7 @@ let decode
          in
          let ctor = List.nth_exn constructors case in
          let canon_name = qualify_member ~type_name:type_name' ctor.name in
-         let hum_name = Prelude_path.to_string_hum canon_name in
+         let hum_name = Canonical_name.string_hum canon_name in
          let arg_cursors =
            List.mapi ctor.args ~f:(fun j arg_ty ->
              let place = Layout.place cursor.layout [ Case case; Field j ] in
