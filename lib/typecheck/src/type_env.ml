@@ -1382,7 +1382,11 @@ and elaborate_con
       Ok (Type.TCon (decl.name, args))
     | Alias body ->
       let viewpoint = Option.value t.viewpoint ~default:module_ in
-      if Module_scope.abstract_in_seal viewpoint decl.name
+      if Module_scope.Type_visibility.equal
+           (Module_scope.type_visibility
+              viewpoint
+              (Canonical_name.of_string decl.name))
+           Abstract
       then Ok (Type.TCon (decl.name, args))
       else (
         let instances = Hashtbl.find_multi expansions decl.name in
@@ -1801,8 +1805,12 @@ let value_parameters ?viewpoint t (root : Decl.t) =
        as itself. *)
     let seen =
       match viewpoint with
-      | Some viewpoint when Module_scope.abstract_in_seal viewpoint decl.name ->
-        `Sealed_abstract
+      | Some viewpoint
+        when Module_scope.Type_visibility.equal
+               (Module_scope.type_visibility
+                  viewpoint
+                  (Canonical_name.of_string decl.name))
+               Abstract -> `Sealed_abstract
       | Some viewpoint ->
         (match Module_scope.sig_manifest viewpoint decl.name with
          | Some (_, sig_decl) -> `Viewed (viewpoint, sig_decl.name.loc)
@@ -3113,10 +3121,6 @@ let subst_params fresh params args body =
 
 let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
   =
-  let unview name =
-    Module_scope.unview_for_viewpoint viewpoint (Canonical_name.of_string name)
-    |> Option.map ~f:Canonical_name.to_string
-  in
   let visited_ty = Int.Table.create () in
   let visited_row = Int.Table.create () in
   let rec go_ty ~expanding (ty : Type.ty) : Type.ty =
@@ -3136,28 +3140,31 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
       let args_changed =
         List.exists2_exn args args' ~f:(fun a b -> not (phys_equal a b))
       in
-      let name', name_changed =
-        match unview name with
-        | Some target_name when Option.is_some (find t t.types target_name) ->
-          target_name, true
-        | Some _ | None -> name, false
+      let cn = Canonical_name.of_string name in
+      let cn', name', name_changed =
+        match Module_scope.unview_for_viewpoint viewpoint cn with
+        | Some target_cn ->
+          let target_name = Canonical_name.to_string target_cn in
+          if Option.is_some (find t t.types target_name)
+          then target_cn, target_name, true
+          else cn, name, false
+        | None -> cn, name, false
       in
       let expanded =
-        if (not (Set.mem expanding name'))
-           && not (Module_scope.abstract_in_seal viewpoint name')
-        then (
-          match find t t.types name' with
-          | Some decl ->
-            (match prepare t decl with
-             | Ok (Alias body, _)
-               when List.length (Decl.params decl) = List.length args' ->
-               Some
-                 (go_ty
-                    ~expanding:(Set.add expanding name')
-                    (subst_params fresh (Decl.params decl) args' body))
-             | Ok _ | Error _ -> None)
-          | None -> None)
-        else None
+        match Module_scope.type_visibility viewpoint cn' with
+        | Transparent when not (Set.mem expanding name') ->
+          (match find t t.types name' with
+           | Some decl ->
+             (match prepare t decl with
+              | Ok (Alias body, _)
+                when List.length (Decl.params decl) = List.length args' ->
+                Some
+                  (go_ty
+                     ~expanding:(Set.add expanding name')
+                     (subst_params fresh (Decl.params decl) args' body))
+              | Ok _ | Error _ -> None)
+           | None -> None)
+        | Transparent | Abstract | Hidden -> None
       in
       (match expanded with
        | Some ty' -> ty'

@@ -1810,24 +1810,39 @@ module Resolved = struct
     | Unbound (* Its first name is not found. *)
 end
 
-(* A type is abstract past a seal whose signature declares it, by every module
-   describing its module, only abstract. One the signature doesn't declare can't
-   be named past the seal: it shows only where its signature was checked to
-   agree with its definition. *)
-let abstract_in_seal t name =
-  let { Canonical_name.module_; name = type_name } =
-    Canonical_name.of_string name
-  in
+module Type_visibility = struct
+  type t =
+    | Transparent
+    | Abstract
+    | Hidden
+  [@@deriving sexp_of, compare, equal]
+end
+
+(* A type is [Abstract] past a seal whose signature declares it, by every module
+   describing its module, only abstract; [Hidden] past a seal that omits it
+   completely (so it can't be named past the seal, though values of it may flow
+   out through polymorphism); otherwise [Transparent]. *)
+let type_visibility
+  t
+  ({ Canonical_name.module_; name = type_name } : Canonical_name.t)
+  : Type_visibility.t
+  =
   match module_at t (Module_path.to_segments module_) with
-  | None -> false
+  | None -> Transparent
   | Some module_ ->
-    List.exists (seal_views t module_ type_name) ~f:(fun seals ->
-      let declared = List.filter_map seals ~f:sig_type in
-      (not (List.is_empty declared))
-      && List.for_all declared ~f:(fun (decl : Type_decl.t) ->
-        match decl.kind with
-        | Abstract -> true
-        | _ -> false))
+    let views = seal_views t module_ type_name in
+    if List.exists views ~f:(fun seals ->
+         let declared = List.filter_map seals ~f:sig_type in
+         (not (List.is_empty declared))
+         && List.for_all declared ~f:(fun (decl : Type_decl.t) ->
+           match decl.kind with
+           | Abstract -> true
+           | _ -> false))
+    then Abstract
+    else if List.exists views ~f:(fun seals ->
+              List.is_empty (List.filter_map seals ~f:sig_type))
+    then Hidden
+    else Transparent
 ;;
 
 let unview_for_viewpoint (viewpoint : t) (name : Canonical_name.t)

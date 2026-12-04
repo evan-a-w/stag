@@ -2248,8 +2248,12 @@ and in_viewpoint_type
   expr
   =
   let inner_module =
-    Module_scope.at_path scope.module_ viewpoint
-    |> Option.value ~default:scope.module_
+    match Module_scope.at_path scope.module_ viewpoint with
+    | Some m -> m
+    | None ->
+      raise_s
+        [%message
+          "In_viewpoint: unknown module viewpoint" (viewpoint : Module_path.t)]
   in
   let inner_scope = { scope with module_ = inner_module } in
   let outer_ty =
@@ -5177,12 +5181,18 @@ let rec sealed_signature
              (Module_scope.canonical_name sealed sig_decl.name.txt)
          with
          | Ok decl ->
-           let canonical =
-             Module_scope.canonical_name sealed sig_decl.name.txt
+           let canonical_name =
+             Canonical_name.create
+               (Module_scope.module_path sealed)
+               sig_decl.name.txt
            in
+           let canonical = Canonical_name.to_string canonical_name in
            (match sig_decl.kind with
             | Abstract -> Some (Type { decl with kind = Abstract })
-            | _ when Module_scope.abstract_in_seal outside canonical ->
+            | _
+              when Module_scope.Type_visibility.equal
+                     (Module_scope.type_visibility outside canonical_name)
+                     Abstract ->
               Some
                 (Type { decl with kind = Alias (TCon (canonical, decl.params)) })
             | _ ->

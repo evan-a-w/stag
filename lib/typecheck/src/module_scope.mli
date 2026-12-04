@@ -292,8 +292,18 @@ val resolved_seen
 val sig_val : Seal.t -> Sig_val.t option
 val sig_type : Seal.t -> Syntax.Type_decl.t option
 
-(** Whether the type of canonical [name] is abstract as seen from [t]. *)
-val abstract_in_seal : t -> string -> bool
+module Type_visibility : sig
+  type t =
+    | Transparent
+    | Abstract
+    | Hidden
+  [@@deriving sexp_of, compare, equal]
+end
+
+(** Visibility of the type [name] as seen from [t]: [Abstract] if a crossed seal
+    declares it only abstract, [Hidden] if a crossed seal omits it entirely, or
+    [Transparent] if no crossed seal abstracts or hides it. *)
+val type_visibility : t -> Canonical_name.t -> Type_visibility.t
 
 (** If [name] refers to a type through a view that is seen as its target from
     [t] or whose target encloses [t], returns the corresponding canonical name
