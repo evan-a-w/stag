@@ -263,3 +263,14 @@ A type only known after the splice ran does not constrain it.
   > X
   $ stag check poly_fn_constrained_later.stag 2>&1 | grep -E '^(Error|  val)'
   Error: The code embeds h, of type option['_a] * option['_b], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate h's type
+
+An annotation's type splices run before the splices of what it annotates:
+
+  $ cat > annotation_splice_order.stag <<'X'
+  > let v = (.~(print_endline "expr splice"; .< 1 >.) : .~(print_endline "type splice"; Stag.Type.expr (type int)))
+  > let main = print_int v; print_endline ""
+  > X
+  $ stag run annotation_splice_order.stag
+  type splice
+  expr splice
+  1

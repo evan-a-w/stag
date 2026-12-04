@@ -1401,6 +1401,50 @@ and specialize_generic_fn
     in
     fn_id, arity, env_layout, captures, placement
 
+(* A binding in [env], else a value or function made at compile time, which
+   [t.persistent] holds for the whole program. *)
+and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option =
+  match Map.find env ident with
+  | Some _ as binding -> binding
+  | None ->
+    Option.map (Hashtbl.find t.persistent ident) ~f:(function
+      | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
+        Binding.Persistent_value { persistent_ident = ident; ty = snap.ty }
+      | Poly_fn
+          { ident = self
+          ; params
+          ; body
+          ; partials
+          ; made
+          ; scheme
+          ; captures
+          ; parent_subst
+          ; level
+          } ->
+        Persistent_poly_fn
+          { memo_ident = ident
+          ; self
+          ; params
+          ; body
+          ; partials
+          ; made
+          ; scheme
+          ; captures
+          ; parent_subst
+          ; level
+          ; scope_id = 0
+          }
+      | Poly_value { body; scheme; captures; parent_subst; level } ->
+        Persistent_poly_value
+          { memo_ident = ident
+          ; body
+          ; scheme
+          ; captures
+          ; parent_subst
+          ; level
+          ; scope_id = 0
+          })
+
 and bind_persistent_captures
   t
   ~(captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list)
@@ -1948,7 +1992,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
             ~loc
         | Some { kind = Value | Mut; _ } | None -> fallback_indirect ())
      | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
-       (match Map.find env ident with
+       (match find_binding t env ident with
         | Some (Known_fn { fn_id; arity; placement; _ }) ->
           lower_call_known_fn
             t
@@ -2092,55 +2136,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
             | Self_fn { has_captures = true; _ }
             | Generic_value _ | Persistent_value _ | Persistent_poly_value _ )
           -> fallback_indirect ()
-        | None ->
-          (match Hashtbl.find t.persistent ident with
-           | Some
-               (Poly_fn
-                 { ident = self
-                 ; params
-                 ; body
-                 ; partials
-                 ; made
-                 ; scheme
-                 ; captures
-                 ; parent_subst
-                 ; level
-                 }) ->
-             let%bind fn_id, arity, placement =
-               specialize_persistent_poly_fn
-                 t
-                 ctx
-                 ~memo_ident:ident
-                 ~self
-                 ~params
-                 ~body
-                 ~partials
-                 ~made
-                 ~scheme
-                 ~captures
-                 ~parent_subst
-                 ~level
-                 ~scope_id:0
-                 ~instance_ty:head.ty
-             in
-             lower_call_known_fn
-               t
-               ctx
-               env
-               ~fn_id
-               ~arity
-               ~make_fn_val:(fun () ->
-                 Ok
-                   (Compiled.Expr.Make_closure
-                      { fn = fn_id
-                      ; placement
-                      ; env_layout = Slot.unit_layout
-                      ; captures = [||]
-                      }))
-               ~args
-               ~tail
-               ~loc
-           | Some (Value _ | Poly_value _) | None -> fallback_indirect ()))
+        | None -> fallback_indirect ())
      | _ -> fallback_indirect ())
   | _ ->
     Or_error.error_s
@@ -2155,7 +2151,7 @@ and lower_var
   : Typed.Var_ref.t -> Compiled.Expr.t Or_error.t
   = function
   | Bound (Local ident) | Persistent (Local ident) ->
-    (match Map.find env ident with
+    (match find_binding t env ident with
      | Some (Local { slot; is_cell = false; _ }) ->
        Ok (Compiled.Expr.Local slot)
      | Some (Local { slot; is_cell = true; ty }) ->
@@ -2302,65 +2298,8 @@ and lower_var
          ~instance_ty:expr.ty
          ~loc:expr.loc
      | None ->
-       (match Hashtbl.find t.persistent ident with
-        | Some (Value _) ->
-          specialize_persistent_value
-            t
-            ctx
-            ~persistent_ident:ident
-            ~expr_ty:expr.ty
-            ~loc:expr.loc
-        | Some
-            (Poly_fn
-              { ident = self
-              ; params
-              ; body
-              ; partials
-              ; made
-              ; scheme
-              ; captures
-              ; parent_subst
-              ; level
-              }) ->
-          let%map fn_id, _arity, placement =
-            specialize_persistent_poly_fn
-              t
-              ctx
-              ~memo_ident:ident
-              ~self
-              ~params
-              ~body
-              ~partials
-              ~made
-              ~scheme
-              ~captures
-              ~parent_subst
-              ~level
-              ~scope_id:0
-              ~instance_ty:expr.ty
-          in
-          Compiled.Expr.Make_closure
-            { fn = fn_id
-            ; placement
-            ; env_layout = Slot.unit_layout
-            ; captures = [||]
-            }
-        | Some (Poly_value { body; scheme; captures; parent_subst; level }) ->
-          specialize_persistent_poly_value
-            t
-            ctx
-            ~memo_ident:ident
-            ~body
-            ~scheme
-            ~captures
-            ~parent_subst
-            ~level
-            ~scope_id:0
-            ~instance_ty:expr.ty
-            ~loc:expr.loc
-        | None ->
-          Or_error.error_s
-            [%message "Lower: unbound local ident" (ident : Typed.Ident.t)]))
+       Or_error.error_s
+         [%message "Lower: unbound local ident" (ident : Typed.Ident.t)])
   | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
     (match block_kind t expr with
      | Some `Pointer ->
@@ -2873,7 +2812,7 @@ and capture_quote_ident
       | None -> fallback_ty
     in
     let%map kind =
-      ((match Map.find env ident with
+      ((match find_binding t env ident with
         | Some (Local { slot; is_cell; ty }) ->
           Ok
             (Some
@@ -3005,10 +2944,7 @@ and capture_quote_ident
                   ; captures
                   ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
                   }))
-        | None ->
-          if Hashtbl.mem t.persistent ident
-          then persistent_capture t ~subst ~persistent_ident:ident
-          else Ok None)
+        | None -> Ok None)
        : Compiled.Quote_capture.Kind.t option Or_error.t)
     in
     Option.map kind ~f:(fun kind -> { Compiled.Quote_capture.ident; kind }))
@@ -3053,9 +2989,11 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
       let%bind () = record_implicit_providers providers in
       walk ~depth:(depth - 1) code
     | Var (Persistent (Local ident), _) -> record_capture ident
-    | Assign (Persistent (Local ident), _, rhs) ->
-      let%bind () = record_capture ident in
-      walk ~depth rhs
+    | Assign (Persistent (Local ident), _, _) ->
+      Or_error.error_s
+        [%message
+          "Lower: code assigns a value made at compile time"
+            (ident : Typed.Ident.t)]
     | _ ->
       let children =
         Typed.Expr.fold_children e ~init:[] ~f:(fun acc child sub ->

@@ -1080,11 +1080,7 @@ and expr_type
       (Array items)
       (Type.array elem_ty)
   | Index (arr, idx) ->
-    let elem_ty =
-      match expected with
-      | Some expected when Expectation.is_required hint -> expected
-      | Some _ | None -> Scope.fresh_ty t scope
-    in
+    let elem_ty = Scope.fresh_ty t scope in
     let arr, idx =
       Mode_rules.array_index
         modes
@@ -1092,7 +1088,14 @@ and expr_type
         ~loc
         ~elem_ty
         ~arr:(fun sub ->
-          check_expr t scope ~at:sub ~expr:arr ~ty:(Type.array elem_ty))
+          check_expr
+            t
+            scope
+            ~at:sub
+            ~expr:arr
+            ~ty:(Type.array elem_ty)
+            ?expected:(Option.map expected ~f:Type.array)
+            ~hint:Expectation.Hint)
         ~idx:(fun sub -> check_expr t scope ~at:sub ~expr:idx ~ty:Type.int)
     in
     node (Index (arr, idx)) elem_ty
@@ -1735,12 +1738,9 @@ and deref_type ?expected ~hint t (scope : Scope.t) ~at ~loc pointer =
         let held =
           Option.value_map (Type.of_ptr pointer.ty) ~default:fresh_held ~f:snd
         in
-        let pointee =
-          match expected with
-          | Some expected when Expectation.is_required hint -> expected
-          | Some _ | None -> Scope.fresh_ty t scope
-        in
-        (pointee, pointer, Some held), Modality.of_cell held, None)
+        ( (Scope.fresh_ty t scope, pointer, Some held)
+        , Modality.of_cell held
+        , None ))
   in
   match held with
   | None -> node (Deref pointer) pointee
