@@ -208,3 +208,177 @@ let%expect_test "weakened bounds are rejected" =
     Error: This is local, because it is allocated by [stack_] (at b.stag:2:10-30), then it is part of the value (at b.stag:2...
     |}]
 ;;
+
+(* A signature may only state what its implementation's bounds are entailed by,
+   choosing only the implementation's own variables: a weak variable of another
+   declaration is the program's, not the signature's to choose. *)
+let%expect_test "weak variables are not the signature's to choose" =
+  let check ~impl ~intf =
+    File_check.check_files [ "a.stag", impl; "a.stagi", intf ]
+  in
+  let impl =
+    {|let mut cell = .< 1 >.
+let f c = cell <- .< Int.add .~c .~cell >.|}
+  in
+  let permuted =
+    {|let mut cell = .< 1 >.
+let f c = cell <- .< Int.add .~cell .~c >.|}
+  in
+  List.iter
+    [ impl, "val f : <int>{..'a} -> unit\nval mut cell : <int>{}"
+    ; impl, "val mut cell : <int>{}\nval f : <int>{..'a} -> unit"
+    ; permuted, "val f : <int>{..'a} -> unit\nval mut cell : <int>{}"
+    ; ( "let mut cell : <int>{} = .< 1 >.\n\
+         let f c = cell <- .< Int.add .~c .~cell >."
+      , "val f : <int>{..'a} -> unit\nval mut cell : <int>{}" )
+    ; ( impl
+      , "val f : <int>{..'a} -> unit where ..'a <= {..'b}\n\
+         val mut cell : <int>{}" )
+    ; ( "let mut cell = .< 1 >.\nlet f c = cell <- c"
+      , "val f : <int>{..'a} -> unit\nval mut cell : <int>{}" )
+    ; impl, "val f : <int>{..'a} -> unit"
+    ]
+    ~f:(fun (impl, intf) ->
+      print_endline "----";
+      check ~impl ~intf);
+  [%expect
+    {|
+    ----
+    File "a.stagi", line 1, characters 0-27:
+    1 | val f : <int>{..'a} -> unit
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type <int>{..'a} -> unit where ..'a <= {..'_b}, which is not as general as the type <int>{..'a} -> unit of the signature
+    File "a.stag", line 2, characters 0-42:
+    2 | let f c = cell <- .< Int.add .~c .~cell >.
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    ----
+    File "a.stagi", line 2, characters 0-27:
+    2 | val f : <int>{..'a} -> unit
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type <int>{..'a} -> unit where ..'a <= {}, which is not as general as the type <int>{..'a} -> unit of the signature
+    File "a.stag", line 2, characters 0-42:
+    2 | let f c = cell <- .< Int.add .~c .~cell >.
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    ----
+    File "a.stagi", line 1, characters 0-27:
+    1 | val f : <int>{..'a} -> unit
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type <int>{..'a} -> unit where ..'a <= {..'_b}, which is not as general as the type <int>{..'a} -> unit of the signature
+    File "a.stag", line 2, characters 0-42:
+    2 | let f c = cell <- .< Int.add .~cell .~c >.
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    ----
+    File "a.stagi", line 1, characters 0-27:
+    1 | val f : <int>{..'a} -> unit
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type <int>{..'a} -> unit where ..'a <= {}, which is not as general as the type <int>{..'a} -> unit of the signature
+    File "a.stag", line 2, characters 0-42:
+    2 | let f c = cell <- .< Int.add .~c .~cell >.
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    ----
+    File "a.stagi", line 1, characters 0-48:
+    1 | val f : <int>{..'a} -> unit where ..'a <= {..'b}
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type <int>{..'a} -> unit where ..'a <= {..'_b}, which is not as general as the type <int>{..'a} -> unit of the signature
+    File "a.stag", line 2, characters 0-42:
+    2 | let f c = cell <- .< Int.add .~c .~cell >.
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    ----
+    File "a.stagi", line 1, characters 0-27:
+    1 | val f : <int>{..'a} -> unit
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type <int>{..'_a} -> unit, which is not as general as the type <int>{..'a} -> unit of the signature
+    File "a.stag", line 2, characters 0-19:
+    2 | let f c = cell <- c
+        ^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    ----
+    File "a.stagi", line 1, characters 0-27:
+    1 | val f : <int>{..'a} -> unit
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type <int>{..'a} -> unit where ..'a <= {..'_b}, which is not as general as the type <int>{..'a} -> unit of the signature
+    File "a.stag", line 2, characters 0-42:
+    2 | let f c = cell <- .< Int.add .~c .~cell >.
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    |}]
+;;
+
+let%expect_test "bounds the signature's entail" =
+  let check intf =
+    File_check.check_files
+      [ ( "a.stag"
+        , {|let f a b = .< .~a; .~b >.
+let power n x =
+  match Int.equal n 0 with
+  | true -> .< 1 >.
+  | false -> .< Int.mul .~x .~(power (Int.sub n 1) x) >.
+|}
+        )
+      ; "a.stagi", intf
+      ]
+  in
+  (* Through a variable only the bounds have, or transitively through the
+     signature's. *)
+  check
+    {|val f : <unit>{..'a} -> <unit>{..'b} -> <unit>{..'c} where ..'a <= {..'b}, ..'b <= {..'c}
+val power : int -> <int>{..'a} -> <int>{..'c} where ..'a <= {..'b}, ..'b <= {..'c}|};
+  (* A stronger bound. *)
+  check
+    {|val f : <unit>{..'a} -> <unit>{..'b} -> <unit>{..'c} where ..'a <= {}, ..'b <= {..'c}
+val power : int -> <int>{} -> <int>{..'c}|};
+  (* Too weak. *)
+  check
+    {|val f : <unit>{..'a} -> <unit>{..'b} -> <unit>{..'c} where ..'b <= {..'c}
+val power : int -> <int>{..'a} -> <int>{..'c}|};
+  [%expect
+    {|
+    module A : sig
+      val f : <unit>{..'a} -> <unit>{..'b} -> <unit>{..'c} where ..'a <= {..'b}, ..'b <= {..'c}
+      val power : int -> <int>{..'a} -> <int>{..'b} where ..'a <= {..'c}, ..'c <= {..'b}
+    end
+    module A : sig
+      val f : <unit>{..'a} -> <unit>{..'b} -> <unit>{..'c} where ..'a <= {}, ..'b <= {..'c}
+      val power : int -> <int>{} -> <int>{..'a}
+    end
+    File "a.stagi", line 1, characters 0-73:
+    1 | val f : <unit>{..'a} -> <unit>{..'b} -> <unit>{..'c} where ..'b <= {..'c}
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type <'a>{..'b} -> <'c>{..'d} -> <'c>{..'e} where ..'b <= {..'e}, ..'d <= {..'e}, which is not as general as the type <unit>{..'a} -> <unit>{..'b} -> <unit>{..'c} where ..'b <= {..'c} of the signature
+    File "a.stag", line 1, characters 0-26:
+    1 | let f a b = .< .~a; .~b >.
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    File "a.stagi", line 2, characters 0-45:
+    2 | val power : int -> <int>{..'a} -> <int>{..'c}
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value power has type int -> <int>{..'a} -> <int>{..'b} where ..'a <= {..'b}, which is not as general as the type int -> <int>{..'a} -> <int>{..'b} of the signature
+    File "a.stag", lines 2-5, characters 0-56:
+    2 | let power n x =
+    3 |   match Int.equal n 0 with
+    4 |   | true -> .< 1 >.
+    5 |   | false -> .< Int.mul .~x .~(power (Int.sub n 1) x) >.
+    Note: The module defines it here
+    |}]
+;;
+
+(* A guarded equality is the same either way round. *)
+let%expect_test "symmetric equalities" =
+  File_check.check_files
+    [ "a.stag", {|let tw c = .<let x = 1 in .~c>.; .<.~c>.|}
+    ; ( "a.stagi"
+      , {|val tw : <'a @ 'm1>{x?'b : immut int @ 'm2; ..'c} @ 'm0 -> <'a @ 'm4>{x?'d : mut?'e 'f @ 'm5 <- 'm6; ..'g} @ 'm3 @@ const where 'b <= 'd, 'b => 'f = int, ..'c <= {x?'d : mut?'e 'f @ 'm5 <- 'm6; ..'g} except [x] with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and 'm0 <= global and 'm1 <= 'm4 and nonportable <= 'm4 and meet(stage('m5), portable) <= stage('m2) and gc <= 'm3|}
+      )
+    ];
+  [%expect
+    {|
+    module A : sig
+      val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => 'f = int, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+    end
+    |}]
+;;
