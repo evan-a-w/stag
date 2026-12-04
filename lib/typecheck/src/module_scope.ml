@@ -1028,7 +1028,14 @@ let root t =
                 phys_equal outside.module_ enclosing.module_)) -> go enclosing
     | Some _ | None -> { t with position = End; hidden = None }
   in
-  go t
+  let root = go t in
+  (* An instance another program made of a functor outside it (the prelude's)
+     is seen by that program's root, not by the functor's, whose program did
+     not make it. *)
+  match t.module_.program.top with
+  | Some top when not (phys_equal root.module_.program t.module_.program) ->
+    { root with module_ = top; position = End; hidden = None }
+  | Some _ | None -> root
 ;;
 
 (* Where a written path is found from, and its segments. *)
@@ -1037,7 +1044,7 @@ let start t (path : Decl_path.t) =
   | Path segments -> t, segments
   | Root segments -> root t, segments
   | Resolved _ | Resolved_module _ ->
-    raise_s [%message "Module_scope: a resolved path is not looked up"]
+    raise_s [%message "Module_scope: a resolved path is not looked up" (path : Decl_path.t)]
 ;;
 
 (* [path] with the segments [segments], from where it is. *)
@@ -3189,7 +3196,10 @@ let type_visibility
        raise_s
          [%message
            "Module_scope.type_visibility: unknown module"
-             (canonical_name : Canonical_name.t)]
+             (canonical_name : Canonical_name.t)
+             ~viewpoint:(t.module_.path : Module_path.t)
+             ~root:(Option.map (root_of t module_) ~f:(fun (m : module_) -> m.path) : Module_path.t option)
+             ~made:(Hashtbl.to_alist (made_by t.module_.program).foreign |> List.map ~f:(fun (k, v) -> k, Hashtbl.keys v) : (Module_path.t * Module_path.segment list) list)]
      | Some module_ ->
        let views = seal_views t module_ type_name in
        if List.exists views ~f:(fun seals ->
@@ -3317,6 +3327,19 @@ let find_path
            ~loc
            (Hidden_by_signature { error = unbound path; module_; erroneous }))
   in
+  match path with
+  | Resolved_module _ -> Error (Typecheck_error.create ~loc (unbound path))
+  | Resolved decl ->
+    (* A member of a module the checker named, such as a [struct] argument's. *)
+    (match module_at t decl.name.module_ with
+     | Some module_
+       when Option.is_some
+              (Hashtbl.find
+                 module_.members
+                 (Member namespace, decl.name.name)) ->
+       sealed_check (Decl_name.canonical_string decl) ~blocked:None
+     | Some _ | None -> Ok (Resolved.Unbound, None))
+  | Path _ | Root _ ->
   let t, segments = start t path in
   match segments with
   | [] -> assert false
@@ -5167,7 +5190,7 @@ let resolve_in_expansion
   in
   match path with
   | Resolved _ | Resolved_module _ ->
-    raise_s [%message "Module_scope: a resolved path is not looked up"]
+    raise_s [%message "Module_scope: a resolved path is not looked up" (path : Decl_path.t)]
   | Root _ -> from_splice path
   | Path segments ->
     let body modules =
