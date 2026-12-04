@@ -378,22 +378,22 @@ let%expect_test "a recursive group is generalized at once, in any order" =
     "let g c d = let _ = .< .~c >. in let _ = .< let x = 1 in .~c >. in f c d";
   [%expect
     {|
-    val f : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> 'g where 'b <= 'h, 'b => 'c = int, 'b => int = 'i, ..'d <= {..'j}, ..'d <= {x?'h : 'i; ..'k}, ..'f <= {..'j}
-    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> 'g where 'b <= 'h, 'b => 'd = int, 'b => int = 'i, ..'c <= {..'j}, ..'c <= {x?'h : 'i; ..'k}, ..'f <= {..'j}
+    val f : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> 'g where 'b <= 'h, 'b => 'c = int, 'b => int = 'i, ..'d <= {..'j} except [x], ..'d <= {x?'h : 'i; ..'k} except [x], ..'f <= {..'j} except [x]
+    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> 'g where 'b <= 'h, 'b => 'd = int, 'b => int = 'i, ..'c <= {..'j} except [x], ..'c <= {x?'h : 'i; ..'k} except [x], ..'f <= {..'j} except [x]
     ---
-    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> 'g where 'b <= 'h, 'b => int = 'd, 'b => int = 'i, ..'c <= {x?'h : 'i; ..'j}, ..'c <= {..'k}, ..'f <= {..'k}
-    val f : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> 'g where 'b <= 'h, 'b => int = 'c, 'b => int = 'i, ..'d <= {x?'h : 'i; ..'j}, ..'d <= {..'k}, ..'f <= {..'k}
+    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> 'g where 'b <= 'h, 'b => int = 'd, 'b => int = 'i, ..'c <= {x?'h : 'i; ..'j} except [x], ..'c <= {..'k} except [x], ..'f <= {..'k} except [x]
+    val f : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> 'g where 'b <= 'h, 'b => int = 'c, 'b => int = 'i, ..'d <= {x?'h : 'i; ..'j} except [x], ..'d <= {..'k} except [x], ..'f <= {..'k} except [x]
     |}];
   both_orders
     "let f c = let _ = g c in .< let x = 1 in .~c >."
     "let g c y = cond true (f c) .< let x = .~y in .~c >.";
   [%expect
     {|
-    val f : <'a>{x?'b : immut 'c; ..'d} -> <'a>{..'e} where 'b => 'c = int, ..'d <= {..'e}
-    val g : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> <'a>{..'g} where 'b => 'c = int, ..'d <= {..'g}, ..'f <= {..'g}
+    val f : <'a>{x?'b : immut 'c; ..'d} -> <'a>{..'e} where 'b => 'c = int, ..'d <= {..'e} except [x]
+    val g : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> <'a>{..'g} where 'b => 'c = int, ..'d <= {..'g} except [x], ..'f <= {..'g} except [x]
     ---
-    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> <'a>{..'g} where 'b => int = 'd, ..'c <= {..'g}, ..'f <= {..'g}
-    val f : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where 'b => int = 'e, ..'c <= {..'d}
+    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> <'a>{..'g} where 'b => int = 'd, ..'c <= {..'g} except [x], ..'f <= {..'g} except [x]
+    val f : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where 'b => int = 'e, ..'c <= {..'d} except [x]
     |}]
 ;;
 
@@ -437,13 +437,13 @@ let pre d e = .< let y = .~d in let x = .~e in .~(w .<2>.) >.|}
        (Base_types_not_equal bool int)))
      @ t.stag:5:24-56)
     ---
-    val w : <int>{x?'_a : immut '_b; y?'_c : immut '_d; ..'_e} -> <int>{x?'_a : immut '_b; y?'_c : immut '_d; ..'_e} where '_a => '_b = ('_f -> '_f) * bool, '_a => '_b = (bool -> bool) * '_g, '_a => '_b = ('_h -> '_h) * '_i, '_c => '_d = bool, '_c => '_d = '_g, '_c => '_d = '_i, ..'_e <= {..'_j}, ..'_e <= {..'_k}
-    val pre : <'_a>{y?'b : immut '_a; ..'c} -> <'_d>{x?'e : immut '_d; y?'f : immut '_a; ..'g} -> <int>{..'h} where ..'c <= {..'h}, ..'g <= {..'h}, ..'_i <= {..'h}, ..'_i <= {..'_j}, ..'_i <= {..'_k}
-    val f : <'a>{y?'b : immut 'a; ..'c} -> <int>{x?'_d : immut '_e; y?'_f : immut '_g; ..'_h} -> <int>{..'i} where '_f => '_g = 'a, '_d => '_e = ('j -> 'j) * 'a, ..'c <= {..'i}, '_d => '_e = ('_k -> '_k) * bool, '_d => '_e = (bool -> bool) * '_l, '_d => '_e = ('_m -> '_m) * '_n, '_f => '_g = bool, '_f => '_g = '_l, '_f => '_g = '_n, ..'_h <= {..'_o}, ..'_h <= {..'_p}, ..'_h <= {..'i}
-    val g : unit -> <'a -> 'a>{x?'b : immut ('a -> 'a) * 'c; y?'d : immut 'c; ..'e} where '_f => '_g = ('a -> 'a) * 'c, '_h => '_i = 'c, ..'e <= {..'j}, '_f => '_g = ('_k -> '_k) * bool, '_f => '_g = (bool -> bool) * '_l, '_f => '_g = ('_m -> '_m) * '_n, '_h => '_i = bool, '_h => '_i = '_l, '_h => '_i = '_n, ..'_o <= {..'j}, ..'_o <= {..'_p}, ..'_o <= {..'_q}
+    val w : <int>{x?'_a : immut '_b; y?'_c : immut '_d; ..'_e} -> <int>{x?'_a : immut '_b; y?'_c : immut '_d; ..'_e} where '_a => '_b = ('_f -> '_f) * bool, '_a => '_b = (bool -> bool) * '_g, '_a => '_b = ('_h -> '_h) * '_i, '_c => '_d = bool, '_c => '_d = '_g, '_c => '_d = '_i, ..'_e <= {..'_j} except [x; y], ..'_e <= {..'_k} except [x; y]
+    val pre : <'_a>{y?'b : immut '_a; ..'c} -> <'_d>{x?'e : immut '_d; y?'f : immut '_a; ..'g} -> <int>{..'h} where ..'c <= {..'h} except [y], ..'g <= {..'h} except [x; y], ..'_i <= {..'h} except [x; y], ..'_i <= {..'_j} except [x; y], ..'_i <= {..'_k} except [x; y]
+    val f : <'a>{y?'b : immut 'a; ..'c} -> <int>{x?'_d : immut '_e; y?'_f : immut '_g; ..'_h} -> <int>{..'i} where '_f => '_g = 'a, '_d => '_e = ('j -> 'j) * 'a, ..'c <= {..'i} except [y], '_d => '_e = ('_k -> '_k) * bool, '_d => '_e = (bool -> bool) * '_l, '_d => '_e = ('_m -> '_m) * '_n, '_f => '_g = bool, '_f => '_g = '_l, '_f => '_g = '_n, ..'_h <= {..'_o} except [x; y], ..'_h <= {..'_p} except [x; y], ..'_h <= {..'i} except [x; y]
+    val g : unit -> <'a -> 'a>{x?'b : immut ('a -> 'a) * 'c; y?'d : immut 'c; ..'e} where '_f => '_g = ('a -> 'a) * 'c, '_h => '_i = 'c, ..'e <= {..'j} except [x; y], '_f => '_g = ('_k -> '_k) * bool, '_f => '_g = (bool -> bool) * '_l, '_f => '_g = ('_m -> '_m) * '_n, '_h => '_i = bool, '_h => '_i = '_l, '_h => '_i = '_n, ..'_o <= {..'j} except [x; y], ..'_o <= {..'_p} except [x; y], ..'_o <= {..'_q} except [x; y]
     val r : <bool -> bool>{}
     val t : bool
-    val q : <int>{x?'_a : immut '_b; y?'_c : immut '_d; ..'_e} -> <int>{..'_f} where '_a => '_b = ('_g -> '_g) * bool, '_a => '_b = (bool -> bool) * '_h, '_a => '_b = ('_i -> '_i) * '_j, '_c => '_d = bool, '_c => '_d = '_h, '_c => '_d = '_j, ..'_e <= {..'_f}, ..'_e <= {..'_k}
+    val q : <int>{x?'_a : immut '_b; y?'_c : immut '_d; ..'_e} -> <int>{..'_f} where '_a => '_b = ('_g -> '_g) * bool, '_a => '_b = (bool -> bool) * '_h, '_a => '_b = ('_i -> '_i) * '_j, '_c => '_d = bool, '_c => '_d = '_h, '_c => '_d = '_j, ..'_e <= {..'_f} except [x; y], ..'_e <= {..'_k} except [x; y]
     |}]
 ;;
 
@@ -602,7 +602,7 @@ let wrong_type = .<let x = true in .~(.<add x 1>.)>.
     val unknown_context : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
     val explicit_unknown : <'a>{x?'b : immut int} -> <'a>{..'c}
     val two_unknown : <int>{..'a} -> <int>{..'b} -> <int>{..'c} where ..'a <= {..'c}, ..'b <= {..'c}
-    val known_and_unknown : <int>{x : immut int; ..'a} -> <int>{..'b} where ..'a <= {..'b}
+    val known_and_unknown : <int>{x : immut int; ..'a} -> <int>{..'b} where ..'a <= {..'b} except [x]
     val with_free_var : <int>{..'a} -> <int>{y : mut?'b int; ..'c} where ..'a <= {y : mut?'b int; ..'c}
     val instantiated : <int>{y : int; z : mut?'_a int; ..'_b} where '_c <= '_a
     ((Unification_error
@@ -720,7 +720,7 @@ let uses_closed = captures_x closed
   check (captures_x ^ "let wrong_type = captures_x .<add x 1>.\n");
   [%expect
     {|
-    val captures_x : <'a>{x?'b : immut bool; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+    val captures_x : <'a>{x?'b : immut bool; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [x]
     val closed : <int>{}
     val uses_x : <int>{..'_a}
     val uses_y : <int>{y : mut?'_a int; ..'_b} where '_c <= '_a
@@ -742,7 +742,7 @@ let unknown_applied = unknown .<add x y>.
   [%expect
     {|
     val known : <int>{y : int; ..'a}
-    val unknown : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+    val unknown : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [x]
     val unknown_applied : <int>{y : mut?'_a int; ..'_b} where '_c <= '_a
     |}]
 ;;
@@ -761,11 +761,11 @@ let direct_use c = .<let y = .~(.<let x = true in .~c>.) in x>.
 |};
   [%expect
     {|
-    val twice : <'a>{x?'b : immut bool; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => bool = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val twice : <'a>{x?'b : immut bool; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => bool = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val propagates : <int>{x : bool; ..'_a}
     val not_used : <int>{x?'_a : '_b; ..'_c} where '_d <= '_a, '_d => bool = '_b
-    val instance : <'a>{x?'b : immut bool; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => bool = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
-    val direct_use : <'a>{x?'b : immut bool; ..'c} -> <'d>{x : mut?'e 'd; ..'f} where ..'c <= {y?'g : immut 'a; ..'h}, ..'h <= {x : mut?'e 'd; ..'f}
+    val instance : <'a>{x?'b : immut bool; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => bool = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+    val direct_use : <'a>{x?'b : immut bool; ..'c} -> <'d>{x : mut?'e 'd; ..'f} where ..'c <= {y?'g : immut 'a; ..'h} except [x], ..'h <= {x : mut?'e 'd; ..'f} except [y]
     |}]
 ;;
 
@@ -795,7 +795,7 @@ let known_z c =
 |};
   [%expect
     {|
-    val inner_splice : <<'a>{z?'b : immut int; ..'c}>{-z; ..'d} -> <<'a>{..'e}>{..'f} where ..'c <= {..'e}, ..'d <= {..'f}
+    val inner_splice : <<'a>{z?'b : immut int; ..'c}>{-z; ..'d} -> <<'a>{..'e}>{..'f} where ..'c <= {..'e} except [z], ..'d <= {..'f} except [z]
     val uses_z : <<int>{..'_a}>{..'_b}
     ((Unification_error
       (Row_mismatch
@@ -861,12 +861,12 @@ let pong n c = .<add .~(ping (add n -1) c) y>.
   check (ping_pong ^ "let uses_z_as_closed : <int>{} = ping 2 .<z>.\n");
   [%expect
     {|
-    val ping : int -> <int>{y : mut?'a int; ..'b} -> <int>{y : mut?'a int; ..'b} where 'a <= 'c, ..'b <= {x?'d : immut int; y : mut?'c int; ..'e}, 'c <= 'a, ..'e <= {y : mut?'a int; ..'b}
-    val pong : int -> <int>{y : mut?'a int; ..'b} -> <int>{x?'c : immut int; y : mut?'d int; ..'e} where 'a <= 'd, ..'b <= {x?'c : immut int; y : mut?'d int; ..'e}, 'd <= 'a, ..'e <= {y : mut?'a int; ..'b}
-    val ping : int -> <int>{y : mut?'a int; ..'b} -> <int>{y : mut?'a int; ..'b} where 'a <= 'c, ..'b <= {x?'d : immut int; y : mut?'c int; ..'e}, 'c <= 'a, ..'e <= {y : mut?'a int; ..'b}
-    val pong : int -> <int>{y : mut?'a int; ..'b} -> <int>{x?'c : immut int; y : mut?'d int; ..'e} where 'a <= 'd, ..'b <= {x?'c : immut int; y : mut?'d int; ..'e}, 'd <= 'a, ..'e <= {y : mut?'a int; ..'b}
-    val uses_x : <int>{x : immut int; y : mut?'_a int; ..'_b} where '_a <= '_c, ..'_b <= {x : immut int; y : mut?'_c int; ..'_d}, '_c <= '_a, ..'_d <= {x : immut int; y : mut?'_a int; ..'_b}
-    val uses_z : <int>{y : mut?'_a int; z : mut?'_b int; ..'_c} where '_a <= '_d, '_b <= '_e, ..'_c <= {x?'_f : immut int; y : mut?'_d int; z : mut?'_e int; ..'_g}, '_d <= '_a, '_e <= '_b, ..'_g <= {y : mut?'_a int; z : mut?'_b int; ..'_c}
+    val ping : int -> <int>{y : mut?'a int; ..'b} -> <int>{y : mut?'a int; ..'b} where 'a <= 'c, ..'b <= {x?'d : immut int; y : mut?'c int; ..'e} except [y], 'c <= 'a, ..'e <= {y : mut?'a int; ..'b} except [x; y]
+    val pong : int -> <int>{y : mut?'a int; ..'b} -> <int>{x?'c : immut int; y : mut?'d int; ..'e} where 'a <= 'd, ..'b <= {x?'c : immut int; y : mut?'d int; ..'e} except [y], 'd <= 'a, ..'e <= {y : mut?'a int; ..'b} except [x; y]
+    val ping : int -> <int>{y : mut?'a int; ..'b} -> <int>{y : mut?'a int; ..'b} where 'a <= 'c, ..'b <= {x?'d : immut int; y : mut?'c int; ..'e} except [y], 'c <= 'a, ..'e <= {y : mut?'a int; ..'b} except [x; y]
+    val pong : int -> <int>{y : mut?'a int; ..'b} -> <int>{x?'c : immut int; y : mut?'d int; ..'e} where 'a <= 'd, ..'b <= {x?'c : immut int; y : mut?'d int; ..'e} except [y], 'd <= 'a, ..'e <= {y : mut?'a int; ..'b} except [x; y]
+    val uses_x : <int>{x : immut int; y : mut?'_a int; ..'_b} where '_a <= '_c, ..'_b <= {x : immut int; y : mut?'_c int; ..'_d} except [x; y], '_c <= '_a, ..'_d <= {x : immut int; y : mut?'_a int; ..'_b} except [x; y]
+    val uses_z : <int>{y : mut?'_a int; z : mut?'_b int; ..'_c} where '_a <= '_d, '_b <= '_e, ..'_c <= {x?'_f : immut int; y : mut?'_d int; z : mut?'_e int; ..'_g} except [y; z], '_d <= '_a, '_e <= '_b, ..'_g <= {y : mut?'_a int; z : mut?'_b int; ..'_c} except [x; y; z]
     ((Unification_error
       (Row_mismatch REmpty
        (RExtend y (PVar (Link Present)) (TVar (Link (TCon int ())))
@@ -929,11 +929,11 @@ let%expect_test "using a name before or after splicing code that may use it" =
   [%expect
     {|
     val closed : <int>{}
-    val uses_x_then_splices : <int>{x?'a : immut int; ..'b} -> <int>{x?'a : immut int; ..'b} where ..'b <= {x : int; ..'c}
-    val splices_then_uses_x : <int>{x?'a : immut int; ..'b} -> <int>{x?'a : immut int; ..'b} where ..'b <= {x : int; ..'c}
+    val uses_x_then_splices : <int>{x?'a : immut int; ..'b} -> <int>{x?'a : immut int; ..'b} where ..'b <= {x : int; ..'c} except [x]
+    val splices_then_uses_x : <int>{x?'a : immut int; ..'b} -> <int>{x?'a : immut int; ..'b} where ..'b <= {x : int; ..'c} except [x]
     val uses_x_then_splices_closed : <int>{}
     val closed : <int>{}
-    val splices_then_uses_x : <int>{x?'a : immut int; ..'b} -> <int>{x?'a : immut int; ..'b} where ..'b <= {x : int; ..'c}
+    val splices_then_uses_x : <int>{x?'a : immut int; ..'b} -> <int>{x?'a : immut int; ..'b} where ..'b <= {x : int; ..'c} except [x]
     val splices_then_uses_x_closed : <int>{}
     |}]
 ;;
@@ -1056,7 +1056,7 @@ let spliced e k =
     val unused : <'a>{..'b} -> <'a>{..'b}
     val used : <'a>{..'b} -> <'a>{..'b}
     val partial : <'a>{..'b} -> <'c>{..'d} -> <'c>{..'e} where ..'b <= {..'e}, ..'d <= {..'e}
-    val lh : 'a -> <<'b>{x?'c : immut int; ..'d} -> <'b>{x?'e : mut?'f 'g; ..'h}>{e : <'b>{x?'e : mut?'f 'g; ..'h}; ..'i} where 'c <= 'e, 'c => int = 'g, ..'d <= {x?'e : mut?'f 'g; ..'h}
+    val lh : 'a -> <<'b>{x?'c : immut int; ..'d} -> <'b>{x?'e : mut?'f 'g; ..'h}>{e : <'b>{x?'e : mut?'f 'g; ..'h}; ..'i} where 'c <= 'e, 'c => int = 'g, ..'d <= {x?'e : mut?'f 'g; ..'h} except [x]
     val not_spliced : 'a -> <int>{} -> <int>{e : <'b>{x?'c : 'd; ..'e}; ..'f}
     val spliced : 'a -> <int>{} -> <int>{e : <'b>{x?'c : 'd; ..'e}; ..'f}
     |}]
@@ -1113,10 +1113,10 @@ let arg_closed (c : <int>{}) = twice c
          uses_x);
   [%expect
     {|
-    val twice : <'a>{x?'b : immut bool; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => bool = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val twice : <'a>{x?'b : immut bool; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => bool = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val closeit : <int>{} -> unit
     val arg_uses_x : <int>{x : bool; ..'_a}
-    val result_closed : <int>{-x; ..'a} -> <int>{-x; ..'a} where ..'a <= {}
+    val result_closed : <int>{-x; ..'a} -> <int>{-x; ..'a} where ..'a <= {} except [x]
     val arg_closed : <int>{} -> <int>{x?'a : 'b; ..'c}
     |}]
 ;;
@@ -1195,23 +1195,23 @@ let%expect_test "row bounds are solved in any order" =
     closed before
     val closeit : <int>{} -> unit
     val needx : <int>{x : int} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val f : <int>{} -> <int>{} -> unit
     closed between
     val closeit : <int>{} -> unit
     val needx : <int>{x : int} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val f : <int>{} -> <int>{} -> unit
     closed after
     val closeit : <int>{} -> unit
     val needx : <int>{x : int} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val f : <int>{} -> <int>{} -> unit
     never closed
     val closeit : <int>{} -> unit
     val needx : <int>{x : int} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
-    val f : <int>{-x; ..'a} -> <int>{} -> unit where ..'a <= {}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+    val f : <int>{-x; ..'a} -> <int>{} -> unit where ..'a <= {} except [x]
     |}]
 ;;
 
@@ -1238,23 +1238,23 @@ let%expect_test "instances of a scheme bounded by an outer row" =
     unused
     val closeit : <int>{} -> unit
     val needy : <int>{y : int; ..'a} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
-    val f : <int>{x?'a : immut int; ..'b} -> <int>{x?'c : mut?'d 'e; ..'f} -> <int>{x?'c : mut?'d 'e; ..'f} where 'a <= 'c, 'a => int = 'e, ..'b <= {x?'c : mut?'d 'e; ..'f}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+    val f : <int>{x?'a : immut int; ..'b} -> <int>{x?'c : mut?'d 'e; ..'f} -> <int>{x?'c : mut?'d 'e; ..'f} where 'a <= 'c, 'a => int = 'e, ..'b <= {x?'c : mut?'d 'e; ..'f} except [x]
     unused, k closed
     val closeit : <int>{} -> unit
     val needy : <int>{y : int; ..'a} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
-    val f : <int>{-x; ..'a} -> <int>{} -> unit where ..'a <= {}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+    val f : <int>{-x; ..'a} -> <int>{} -> unit where ..'a <= {} except [x]
     used before
     val closeit : <int>{} -> unit
     val needy : <int>{y : int; ..'a} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
-    val f : <int>{x?'a : immut int; y : int; ..'b} -> <int>{x?'c : mut?'d 'e; y : mut?'f int; ..'g} -> <int>{x?'c : mut?'d 'e; y : mut?'f int; ..'g} where 'a <= 'c, 'a => int = 'e, ..'b <= {x?'c : mut?'d 'e; y : mut?'f int; ..'g}, 'h <= 'f
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+    val f : <int>{x?'a : immut int; y : int; ..'b} -> <int>{x?'c : mut?'d 'e; y : mut?'f int; ..'g} -> <int>{x?'c : mut?'d 'e; y : mut?'f int; ..'g} where 'a <= 'c, 'a => int = 'e, ..'b <= {x?'c : mut?'d 'e; y : mut?'f int; ..'g} except [x; y], 'h <= 'f
     used after
     val closeit : <int>{} -> unit
     val needy : <int>{y : int; ..'a} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
-    val f : <int>{x?'a : immut int; y : int; ..'b} -> <int>{x?'c : mut?'d 'e; y : mut?'f int; ..'g} -> unit where 'a <= 'c, 'a => int = 'e, ..'b <= {x?'c : mut?'d 'e; y : mut?'f int; ..'g}, 'h <= 'f
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+    val f : <int>{x?'a : immut int; y : int; ..'b} -> <int>{x?'c : mut?'d 'e; y : mut?'f int; ..'g} -> unit where 'a <= 'c, 'a => int = 'e, ..'b <= {x?'c : mut?'d 'e; y : mut?'f int; ..'g} except [x; y], 'h <= 'f
     used before, k closed
     ((Unification_error
       (Row_mismatch REmpty
@@ -1326,17 +1326,17 @@ let%expect_test "an entry code may use only gets a type if it is present" =
   [%expect
     {|
     val closeit : <int>{} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val closed_first : <int>{} -> <int>{..'a}
     val closeit : <int>{} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val closed_between : <int>{} -> <int>{..'a}
     val closeit : <int>{} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val closed_last : <int>{} -> unit
     val closeit : <int>{} -> unit
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
-    val never_closed : <'a>{-x; ..'b} -> <'a>{..'c} where ..'b <= {..'c}, ..'b <= {x?'d : 'e; ..'f}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+    val never_closed : <'a>{-x; ..'b} -> <'a>{..'c} where ..'b <= {..'c} except [x], ..'b <= {x?'d : 'e; ..'f} except [x]
     |}]
 ;;
 
@@ -1363,7 +1363,7 @@ let%expect_test "a chain of lets each instantiating the previous one" =
   print_s [%message (constraints : int)];
   [%expect
     {|
-    val f : <int>{x?'a : immut int; ..'b} -> <int>{x?'c : mut?'d 'e; ..'f} -> <int>{x?'c : mut?'d 'e; ..'f} where 'a <= 'c, 'a => int = 'e, ..'b <= {x?'c : mut?'d 'e; ..'f}
+    val f : <int>{x?'a : immut int; ..'b} -> <int>{x?'c : mut?'d 'e; ..'f} -> <int>{x?'c : mut?'d 'e; ..'f} where 'a <= 'c, 'a => int = 'e, ..'b <= {x?'c : mut?'d 'e; ..'f} except [x]
     (constraints 3)
     |}]
 ;;

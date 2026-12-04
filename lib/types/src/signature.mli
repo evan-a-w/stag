@@ -106,32 +106,33 @@ val to_string_hum
   -> t
   -> string
 
-(** The items of the root module [name] of [t], as [to_string_hum] prints them
-    within it: the interface of a file. [None] if [t] has no module [name].
-    Modes are printed in full, values' modes as [@@] modalities other than the
-    default, so the text reads back as a signature of exactly these items:
-    unconstrained modes of function types' sides of types satisfying [crosses]
-    (crossing every mode axis) are left out. *)
+(** The items of the module at [path] of [t] (eg. [["Core"; "List"]]), as
+    [to_string_hum] prints them within it: the interface of a file. [None] if
+    [t] has no such module. Modes are printed in full, values' modes as [@@]
+    modalities other than the default, so the text reads back as a signature of
+    exactly these items: unconstrained modes of function types' sides of types
+    satisfying [crosses] (crossing every mode axis) are left out. *)
 val interface_to_string_hum
-  :  ?crosses:(Type.ty -> bool)
+  :  ?of_prelude:bool
+  -> ?crosses:(Type.ty -> bool)
   -> ?crosses_access:(Type.ty -> bool)
   -> t
-  -> name:string
-  -> (string, string list) Result.t option
+  -> path:string list
+  -> string option
 
 (** The lines of [interface_to_string_hum], of the items satisfying [only].
     Types are named by the aliases they were written as, if [t] declares them
     and they satisfy [abbreviation] (given their canonical names), else
-    expanded. Returns [Error reasons] if any printed item has constraints with
-    no [.stagi] syntax (e.g. presence-guarded [If_assigned] or row bounds). *)
+    expanded. *)
 val interface_lines
   :  ?only:(Item.t -> bool)
   -> ?abbreviation:(string -> bool)
+  -> ?of_prelude:bool
   -> ?crosses:(Type.ty -> bool)
   -> ?crosses_access:(Type.ty -> bool)
   -> t
-  -> name:string
-  -> (string list, string list) Result.t option
+  -> path:string list
+  -> string list option
 
 (** Its namespace and name, as [Stag_syntax.Interface.declared_name]. *)
 val declared_name : Item.t -> Item_namespace.Name.t

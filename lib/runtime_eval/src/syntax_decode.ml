@@ -390,6 +390,10 @@ let decode
            | "Variant", 1 -> Variant (arg 0 (row ~labels:Label))
            | "Mut", 1 -> Mut (arg 0 type_expr)
            | "Immut", 1 -> Immut (arg 0 type_expr)
+           | "Maybe_mut", 2 -> Maybe_mut (arg 0 (name Tyvar), arg 1 type_expr)
+           | "Maybe_present", 2 ->
+             Maybe_present (arg 0 (name Tyvar), arg 1 type_expr)
+           | "Recursive", 2 -> Recursive (arg 0 type_expr, arg 1 (name Tyvar))
            | "Splice", 1 -> Splice (arg 0 expr)
            | "Moded", 2 ->
              (match at with
@@ -484,10 +488,16 @@ let decode
         | "Static_if_const", 1 -> Static_if_const (arg 0 mode_term)
         | "Const_if_static", 1 -> Const_if_static (arg 0 mode_term)
         | _ -> raise Bad_arguments)
-  and mode_var cursor =
-    match string cursor with
-    | "_" -> "_"
-    | _ -> ident Tyvar cursor
+  and mode_var cursor : Mode_expr.Var_name.t =
+    variant
+      "Stag.Mode_expr.Var_name.t"
+      cursor
+      ~f:(fun ctor constructor values : Mode_expr.Var_name.t ->
+        let arg i read = read_arg ~constructor values i read in
+        match ctor, args_count values with
+        | "Named", 1 -> Named (arg 0 (ident Tyvar))
+        | "Anonymous", 0 -> Anonymous
+        | _ -> raise Bad_arguments)
   and mode_expr cursor : Mode_expr.t =
     Located.create
       ~loc
@@ -532,6 +542,7 @@ let decode
            | "Empty", 0 -> Empty
            | "Extend", 3 ->
              Extend (arg 0 (name labels), arg 1 type_expr, arg 2 (row ~labels))
+           | "Absent", 2 -> Absent (arg 0 (name labels), arg 1 (row ~labels))
            | "Var", 1 -> Var (arg 0 (name Tyvar))
            | _ -> raise Bad_arguments))
   and type_arg cursor =

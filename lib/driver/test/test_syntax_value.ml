@@ -161,7 +161,10 @@ let%expect_test "the prelude's signature" =
         module Atom : sig
           type t = Const | Portable | Nonportable | Static | Gc | External | Global | Regional | Local | Writable | Read_only
         end
-        type t = Var of string | Atoms of list[Atom.t] | Var_at of Atom.t * string | Meet_vars of string * string
+        module Var_name : sig
+          type t = Named of string | Anonymous
+        end
+        type t = Var of Var_name.t | Atoms of list[Atom.t] | Var_at of Atom.t * Var_name.t | Meet_vars of Var_name.t * Var_name.t
         module Term : sig
           type t = Mode of Mode_expr.t | Axis of Axis.t * Mode_expr.t | Meet of ptr[t * Atom.t] | Meet_terms of ptr[t * t] | Release of ptr[t] | Static_if_const of ptr[t] | Const_if_static of ptr[t]
         end
@@ -170,9 +173,9 @@ let%expect_test "the prelude's signature" =
         end
       end
       module Type_expr : sig
-        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t]
+        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Maybe_mut of ptr[string * t] | Maybe_present of ptr[string * t] | Recursive of ptr[t * string] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t]
         module Row : sig
-          type t = Empty | Extend of ptr[string * Type_expr.t * t] | Var of string
+          type t = Empty | Extend of ptr[string * Type_expr.t * t] | Absent of ptr[string * t] | Var of string
         end
         module Arg : sig
           type t = Ty of Type_expr.t | Row of Row.t | Mode of Mode_expr.t
@@ -906,7 +909,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 145)
+    ((constructors 151)
      (reflected
       (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
@@ -925,15 +928,17 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Meet_terms
        prelude.Stag.Mode_expr.Term.Release
        prelude.Stag.Mode_expr.Term.Static_if_const prelude.Stag.Mode_expr.Var_at
-       prelude.Stag.Pattern.Array prelude.Stag.Pattern.Deref
-       prelude.Stag.Pattern.Or prelude.Stag.Toplevel.Attribute
-       prelude.Stag.Toplevel.Attributed prelude.Stag.Toplevel.External
-       prelude.Stag.Toplevel.Let_nonrec prelude.Stag.Toplevel.Module_alias
-       prelude.Stag.Toplevel.Type_nonrec prelude.Stag.Type.Kind.Alias
-       prelude.Stag.Type.Kind.Record prelude.Stag.Type.Kind.Variant
-       prelude.Stag.Type_decl.Param.Mode prelude.Stag.Type_expr.Arg.Mode
-       prelude.Stag.Type_expr.Write_mode prelude.Stag.Type_ref.Path.Prelude
-       prelude.Stag.Type_ref.Path.Program))
+       prelude.Stag.Mode_expr.Var_name.Anonymous prelude.Stag.Pattern.Array
+       prelude.Stag.Pattern.Deref prelude.Stag.Pattern.Or
+       prelude.Stag.Toplevel.Attribute prelude.Stag.Toplevel.Attributed
+       prelude.Stag.Toplevel.External prelude.Stag.Toplevel.Let_nonrec
+       prelude.Stag.Toplevel.Module_alias prelude.Stag.Toplevel.Type_nonrec
+       prelude.Stag.Type.Kind.Alias prelude.Stag.Type.Kind.Record
+       prelude.Stag.Type.Kind.Variant prelude.Stag.Type_decl.Param.Mode
+       prelude.Stag.Type_expr.Arg.Mode prelude.Stag.Type_expr.Maybe_mut
+       prelude.Stag.Type_expr.Maybe_present prelude.Stag.Type_expr.Recursive
+       prelude.Stag.Type_expr.Row.Absent prelude.Stag.Type_expr.Write_mode
+       prelude.Stag.Type_ref.Path.Prelude prelude.Stag.Type_ref.Path.Program))
      (others_same_as_to_value true))
     |}]
 ;;
@@ -1642,7 +1647,7 @@ let%expect_test "modes and modalities only where the parser puts them" =
     Malformed syntax: expected a type without a mode: a mode is only on a function type's argument or result, got Stag.Type_expr.Moded (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil))))), within element 0 > Stag.Toplevel.Type > field `kind > Stag.Type_decl.Kind.Alias
     Malformed syntax: expected a type without a modality: a modality is only on a type argument, a record field or a constructor's argument, as in [ptr[t @@ external]], got Stag.Type_expr.Modality (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Global, Nil))))), within element 0 > Stag.Toplevel.Exception argument 1 > element 0
     |}];
-  let m = at (Syntax.Mode_expr.Var "m") in
+  let m = at (Syntax.Mode_expr.Var (Named "m")) in
   let constrained ?(lower = m) ?(upper = local) ty =
     at
       (Syntax.Type_expr.Constrained
@@ -1661,10 +1666,10 @@ let%expect_test "modes and modalities only where the parser puts them" =
     let v = (x : int @ 'm with 'm <= local)
 
     Malformed syntax: expected a well-formed mode constraint (a mode constraint relates a mode variable, as in `'m <= 'n` or `'m <= portable`), got Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty > Stag.Type_expr.Constrained argument 1 > element 0
-    Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var "m"), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil)))), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty > Stag.Type_expr.Arrow argument 1
+    Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m")), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil)))), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty > Stag.Type_expr.Arrow argument 1
     Malformed syntax: expected at least one mode constraint, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Nil)), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty
-    Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var "m"), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil))))
-    Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var "m"), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil)))), within element 0 > Stag.Toplevel.Type > field `kind > Stag.Type_decl.Kind.Alias
+    Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m")), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil))))
+    Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m")), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil)))), within element 0 > Stag.Toplevel.Type > field `kind > Stag.Type_decl.Kind.Alias
     |}]
 ;;
 
@@ -1923,14 +1928,16 @@ end >.
       ((name t) (params ())
        (kind
         (Variant ((A ((Modality (Con int ()) (Atoms (Global))) (Con int ()))))))))
-     (Let f ((x ((mode (Atoms (Local))))) (y ((ty (Con int ())) (mode (Var m)))))
+     (Let f
+      ((x ((mode (Atoms (Local)))))
+       (y ((ty (Con int ())) (mode (Var (Named m))))))
       ((ty (Con int ())) (mode (Atoms (Global Portable))))
       (Exclave (Stack (Tuple ((Var x ()) (Var y ()))))))
      (Let g
       ((h
         ((ty
           (Arrow (Moded (Con int ()) (Atoms (Local)))
-           (Moded (Con int ()) (Var m)))))))
+           (Moded (Con int ()) (Var (Named m))))))))
       () (Nontail (App (Var h ()) (Lit (Int 1)))))
      (Let annotated () ()
       (Var f
@@ -1946,13 +1953,15 @@ end >.
       ((x
         ((ty
           (Constrained (Con int ())
-           ((Submode (lower (Mode (Var m))) (upper (Mode (Atoms (Portable))))))))
-         (mode (Var m)))))
+           ((Submode (lower (Mode (Var (Named m))))
+             (upper (Mode (Atoms (Portable))))))))
+         (mode (Var (Named m))))))
       ((ty
         (Constrained (Con int ())
-         ((Submode (lower (Mode (Var m))) (upper (Mode (Var n))))
-          (Submode (lower (Mode (Var n))) (upper (Mode (Atoms (Nonportable))))))))
-       (mode (Var n)))
+         ((Submode (lower (Mode (Var (Named m)))) (upper (Mode (Var (Named n)))))
+          (Submode (lower (Mode (Var (Named n))))
+           (upper (Mode (Atoms (Nonportable))))))))
+       (mode (Var (Named n))))
       (Var x ())))
     type r = {x : int @@ global; y : int}
     type t = A of int @@ global * int

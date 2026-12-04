@@ -21,4 +21,4 @@ val iter_result
 
 val exists : t -> f:(Mode.Var.t -> bool) @ local -> bool
 val map : t -> f:(Mode.Var.t -> Mode.Var.t) -> t
-val same : t -> t -> bool
+val same : ?same_var:(Mode.Var.t -> Mode.Var.t -> bool) -> t -> t -> bool

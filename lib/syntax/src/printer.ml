@@ -388,6 +388,13 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
   | Variant r -> variant roots r
   | Mut t -> paren_if (prec > 0) (text "mut " ^^ type_expr roots ~prec:0 t)
   | Immut t -> paren_if (prec > 0) (text "immut " ^^ type_expr roots ~prec:0 t)
+  | Maybe_mut (presence, t) ->
+    paren_if
+      (prec > 0)
+      (text ("mut?'" ^ presence.txt ^ " ") ^^ type_expr roots ~prec:0 t)
+  | Maybe_present (presence, t) ->
+    (* Only as a row's entry, where [row] prints it after the label. *)
+    text ("?'" ^ presence.txt ^ " : ") ^^ type_expr roots ~prec:0 t
   | Splice e -> spliced roots e
   | Moded (t, mode) ->
     paren_if (prec > 1) (type_expr roots ~prec:1 t ^^ mode_doc mode)
@@ -399,12 +406,82 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
     paren_if
       (prec > 0)
       (type_expr roots ~prec:0 t ^^ constraints_doc constraints)
+  | Recursive (t, var) ->
+    text "(" ^^ type_expr roots ~prec:0 t ^^ text (" as '" ^ var.txt ^ ")")
+  | Bounded (t, bounds) ->
+    paren_if (prec > 0) (type_expr roots ~prec:0 t ^^ bounds_doc roots bounds)
   | Modality (t, mode) ->
     (* Only where [maybe_modality] or a type argument parses it. *)
     type_expr roots ~prec:(Int.max prec 1) t
     ^^ text (" @@ " ^ Mode_expr.to_string mode)
 
 and mode_doc mode = text (" @ " ^ Mode_expr.to_string mode)
+
+and bounds_doc roots bounds =
+  group
+    (nest
+       2
+       (line
+        ^^ text "where "
+        ^^ group
+             (separate (text "," ^^ line) (List.map bounds ~f:(bound roots)))))
+
+and bound roots (b : Type_expr.Bound.t) =
+  let guarded guard doc =
+    match guard with
+    | None -> doc
+    | Some (guard : Name.t) -> text ("'" ^ guard.txt ^ " => ") ^^ doc
+  in
+  match b.txt with
+  | Row_bound { lower; upper; except; locks } ->
+    (match lower.txt with
+     | Var name -> text ("..'" ^ name.txt)
+     | _ -> row roots ~label:Fn.id lower)
+    ^^ text " <= "
+    ^^ row roots ~label:Fn.id upper
+    ^^ (match except with
+        | [] -> empty
+        | except ->
+          text
+            (" except ["
+             ^ String.concat
+                 ~sep:"; "
+                 (List.map except ~f:(fun (name : Name.t) -> name.txt))
+             ^ "]"))
+    ^^ locks_doc locks
+  | Presence_bound { lower; upper } ->
+    text ("'" ^ lower.txt ^ " <= '" ^ upper.txt)
+  | Equal { guard; left; right } ->
+    guarded
+      guard
+      (type_expr roots ~prec:0 left
+       ^^ text " = "
+       ^^ type_expr roots ~prec:0 right)
+  | Assign { guard; name; ty; inner; outer; locks } ->
+    guarded
+      guard
+      (text ("assign(" ^ name.txt ^ " : ")
+       ^^ type_expr roots ~prec:1 ty
+       ^^ mode_doc inner
+       ^^ text (" <= " ^ Mode_expr.to_string outer)
+       ^^ locks_doc locks
+       ^^ text ")")
+
+and locks_doc locks =
+  match locks with
+  | [] -> empty
+  | locks ->
+    text
+      (" under ["
+       ^ String.concat
+           ~sep:"; "
+           (List.map locks ~f:(fun (lock : Type_expr.Bound.Lock.t Located.t) ->
+              match lock.txt with
+              | Closure None -> "closure"
+              | Closure (Some mode) -> "closure " ^ Mode_expr.to_string mode
+              | Region -> "region"
+              | Exclave -> "exclave"))
+       ^ "]")
 
 and constraints_doc constraints =
   group
@@ -439,9 +516,18 @@ and starts_with_record (t : Type_expr.t) =
   | Moded (first, _)
   | Write_mode (first, _)
   | Constrained (first, _)
+  | Bounded (first, _)
   | Modality (first, _) -> starts_with_record first
-  | Var _ | Con _ | Tuple [] | Code _ | Variant _ | Mut _ | Immut _ | Splice _
-    -> false
+  | Var _ | Con _
+  | Tuple []
+  | Code _
+  | Variant _
+  | Mut _
+  | Immut _
+  | Maybe_mut _
+  | Maybe_present _
+  | Recursive _
+  | Splice _ -> false
 
 (* Whether [t], printed at precedence 0, starts with a splice, which would read
    as a definition's splice after [type t =]. *)
@@ -453,49 +539,77 @@ and starts_with_splice (t : Type_expr.t) =
   | Moded (first, _)
   | Write_mode (first, _)
   | Constrained (first, _)
+  | Bounded (first, _)
   | Modality (first, _) -> starts_with_splice first
-  | Var _ | Con _ | Tuple [] | Code _ | Record _ | Variant _ | Mut _ | Immut _
-    -> false
+  | Var _ | Con _
+  | Tuple []
+  | Code _
+  | Record _
+  | Variant _
+  | Mut _
+  | Immut _
+  | Maybe_mut _
+  | Maybe_present _
+  | Recursive _ -> false
 
-and row_entries roots (r : Type_expr.row) =
+(* Each entry: its name, and its type unless absent. *)
+and row_entries (r : Type_expr.row) =
   match r.txt with
   | Empty -> [], None
   | Var name -> [], Some (text ("..'" ^ name.txt))
   | Extend (name, t, rest) ->
-    let entries, tail = row_entries roots rest in
-    (name, t) :: entries, tail
+    let entries, tail = row_entries rest in
+    (name, Some t) :: entries, tail
+  | Absent (name, rest) ->
+    let entries, tail = row_entries rest in
+    (name, None) :: entries, tail
+
+(* An entry's label, with its presence if written, and its type. *)
+and entry_label ~label (name : Name.t) (t : Type_expr.t) =
+  match t.txt with
+  | Maybe_present (presence, t) -> label name.txt ^ "?'" ^ presence.txt, t
+  | _ -> label name.txt, t
 
 and row roots ~label r =
-  let entries, tail = row_entries roots r in
+  let entries, tail = row_entries r in
   let entries =
     List.map entries ~f:(fun ((name : Name.t), t) ->
-      definition ~sep:" :" (text (label name.txt)) (type_expr roots ~prec:0 t))
+      match t with
+      | None -> text ("-" ^ label name.txt)
+      | Some t ->
+        let name, t = entry_label ~label name t in
+        definition ~sep:" :" (text name) (type_expr roots ~prec:0 t))
   in
   text "{"
   ^^ align (group (separate (text ";" ^^ line) (entries @ Option.to_list tail)))
   ^^ text "}"
 
 and variant roots r =
-  let entries, tail = row_entries roots r in
+  let entries, tail = row_entries r in
   let tags =
-    List.map entries ~f:(fun ((tag : Name.t), (t : Type_expr.t)) ->
-      match t.txt with
-      | Con ({ txt = Root p; _ }, []) when Path.equal p (Path.name "unit") ->
-        text ("`" ^ tag.txt)
-      | Con
-          ( { txt =
-                Resolved
-                  { name =
-                      { module_ = { root = Program; segments = [] }
-                      ; name = "unit"
-                      }
-                  ; views = []
-                  }
-            ; _
-            }
-          , [] ) -> text ("`" ^ tag.txt)
-      | _ ->
-        definition ~sep:" of" (text ("`" ^ tag.txt)) (type_expr roots ~prec:0 t))
+    List.map entries ~f:(fun ((tag : Name.t), t) ->
+      match t with
+      | None -> text ("-`" ^ tag.txt)
+      | Some t ->
+        let tag, (t : Type_expr.t) =
+          entry_label ~label:(fun tag -> "`" ^ tag) tag t
+        in
+        (match t.txt with
+         | Con ({ txt = Root p; _ }, []) when Path.equal p (Path.name "unit") ->
+           text tag
+         | Con
+             ( { txt =
+                   Resolved
+                     { name =
+                         { module_ = { root = Program; segments = [] }
+                         ; name = "unit"
+                         }
+                     ; views = []
+                     }
+               ; _
+               }
+             , [] ) -> text tag
+         | _ -> definition ~sep:" of" (text tag) (type_expr roots ~prec:0 t)))
   in
   let tags = separate (text " |" ^^ line) tags in
   let body =
@@ -1134,12 +1248,29 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
     definition
       ~sep:" :"
       (text ((if mut_ then "val mut " else "val ") ^ name.txt))
-      (match ty.txt with
-       | Modality ({ txt = Constrained (inner, constraints); _ }, mode) ->
-         type_expr roots ~prec:1 inner
-         ^^ text (" @@ " ^ Mode_expr.to_string mode)
-         ^^ constraints_doc constraints
-       | _ -> type_expr_doc roots ty)
+      (let ty, modality =
+         match ty.txt with
+         | Modality (inner, mode) -> inner, Some mode
+         | _ -> ty, None
+       in
+       let ty, constraints =
+         match ty.txt with
+         | Constrained (inner, constraints) ->
+           inner, constraints_doc constraints
+         | _ -> ty, empty
+       in
+       let ty, bounds =
+         match ty.txt with
+         | Bounded (inner, bounds) -> inner, bounds_doc roots bounds
+         | _ -> ty, empty
+       in
+       let ty =
+         match modality with
+         | None -> type_expr_doc roots ty
+         | Some mode ->
+           type_expr roots ~prec:1 ty ^^ text (" @@ " ^ Mode_expr.to_string mode)
+       in
+       ty ^^ bounds ^^ constraints)
   | Exception (name, args) ->
     text "exception " ^^ constructor_decl roots (name, args)
   | Module (name, mty) ->

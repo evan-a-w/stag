@@ -131,12 +131,12 @@ let%expect_test "negative literals" =
      (((Lit (Int -1)) (Lit (Int 0))) ((Lit (Int 0)) (Lit (Int -1)))
       ((Construct Some ((Lit (Int -2)))) (Lit (Int 1)))
       ((Tuple ((Lit (Int -3)) Any)) (Lit (Int 2)))))
-    t.stag:1:0-1: illegal character '-'
-    t.stag:1:0-1: illegal character '-'
-    t.stag:1:2-3: illegal character '-'
+    t.stag:1:0-1: expected an expression, found `-`
+    t.stag:1:0-1: expected an expression, found `-`
+    t.stag:1:2-3: expected end of file, found `-`
     (Lit (Int -1))
     (Construct Some ((Lit (Int -1))))
-    t.stag:1:0-1: illegal character '-'
+    t.stag:1:0-1: expected a pattern, found `-`
     |}]
 ;;
 

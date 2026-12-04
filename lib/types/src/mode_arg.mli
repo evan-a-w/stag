@@ -55,8 +55,8 @@ val exists : t -> f:(Mode.Var.t -> bool) @ local -> bool
 (** Keeps [t] (physically) if [f] keeps the variable. *)
 val map : t -> f:(Mode.Var.t -> Mode.Var.t) -> t
 
-(** Equal constants, or the same variable. *)
-val same : t -> t -> bool
+(** Equal constants, or the same variable, or ones [same_var] matches. *)
+val same : ?same_var:(Mode.Var.t -> Mode.Var.t -> bool) -> t -> t -> bool
 
 (** The constant it is fixed to: [Fixed], or a variable whose bounds meet on
     stage and provenance. *)

@@ -14,11 +14,16 @@ module Sources : sig
   type t =
     { prelude : Source_file.t
     ; core : Source_file.t list (** The modules of [Core], by name. *)
+    ; interfaces : Source_file.t list
+    (** The [.stagi] files sealing modules of [core], of the same names. *)
     }
 
-  (** As embedded in stag, at the files of their locations: [path] and
-      [<core>/<x>.stag]. *)
+  (** As embedded in stag, at the files of their locations: [path],
+      [<core>/<x>.stag] and [<core>/<x>.stagi]. *)
   val embedded : t
+
+  (** The prelude, then [core], then [interfaces]. *)
+  val files : t -> Source_file.t list
 end
 
 (** The module [Core] is located at its first file, or the prelude's if it has

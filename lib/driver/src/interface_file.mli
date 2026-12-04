@@ -26,10 +26,11 @@ val corrections
 (** The error of a stale block at [loc]. *)
 val stale_diagnostic : Loc.t -> Diagnostic.t
 
-(** The interface of module [name] of [checked], as print-interface prints it:
-    [None] if it isn't a module of the program, or [Some (Error reasons)] if an
-    item's type has constraints with no [.stagi] syntax. *)
+(** The interface of the module at [path] of [checked], as print-interface
+    prints it: [None] if it isn't a module of the program. With [of_prelude],
+    [checked] is the prelude's, whose names are printed as within it. *)
 val print
-  :  Typecheck.Checked.t
-  -> name:string
-  -> (string, string list) Result.t option
+  :  ?of_prelude:bool
+  -> Typecheck.Checked.t
+  -> path:string list
+  -> string option

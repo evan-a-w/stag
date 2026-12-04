@@ -34,21 +34,28 @@ module Atom : sig
   val of_string : string -> t option
 end
 
+module Var_name : sig
+  type t =
+    | Named of string (** ['m] *)
+    | Anonymous (** [_] *)
+  [@@deriving sexp_of, compare, equal, hash]
+
+  (** ['m] or [_]. *)
+  val to_string : t -> string
+end
+
 type desc =
-  | Var of string (** [@ 'm], standing for every axis. *)
+  | Var of Var_name.t (** [@ 'm], standing for every axis. *)
   | Atoms of Atom.t list (** Non-empty, at most one of each axis. *)
-  | Var_at of Atom.t * string
+  | Var_at of Atom.t * Var_name.t
   (** [@ local 'm]: a locality, and a variable for the other axes. *)
-  | Meet_vars of string * string
+  | Meet_vars of Var_name.t * Var_name.t
   (** [@@ meet('m, 'n)]: a mode argument, the meet of two variables. *)
 [@@deriving sexp_of, compare, equal]
 
 type t = desc Located.t [@@deriving sexp_of, compare, equal]
 
 val to_string : t -> string
-
-(** ['m], or [_] for an unnamed variable. *)
-val var_to_string : string -> string
 
 (** Why [meet('m, 'n)] isn't a mode here. *)
 val meet_vars_not_mode_argument : string

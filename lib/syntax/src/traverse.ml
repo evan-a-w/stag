@@ -111,10 +111,16 @@ let rec type_expr (v : _ Visitor_type.t) ctx (t : Type_expr.t) : Type_expr.t =
     | Variant r -> Variant (row v ctx r)
     | Mut t -> Mut (sub t)
     | Immut t -> Immut (sub t)
+    | Maybe_mut (p, t) -> Maybe_mut (p, sub t)
+    | Maybe_present (p, t) -> Maybe_present (p, sub t)
     | Moded (t, m) -> Moded (sub t, m)
     | Write_mode (t, m) -> Write_mode (sub t, m)
     | Modality (t, m) -> Modality (sub t, m)
     | Constrained (t, cs) -> Constrained (sub t, cs)
+    | Recursive (t, var) -> Recursive (sub t, var)
+    | Bounded (t, bounds) ->
+      let t = sub t in
+      Bounded (t, map bounds ~f:(bound v ctx))
     | Splice e ->
       let child = Child.splice Type_expr ~loc:t.loc ~has_subs:false in
       Splice (v.expr v (v.enter ctx child) child e)
@@ -127,6 +133,23 @@ and row v ctx (r : Type_expr.row) : Type_expr.row =
   | Extend (n, t, rest) ->
     let t = v.type_expr v (v.enter ctx Child.same) t in
     { r with txt = Extend (n, t, row v ctx rest) }
+  | Absent (n, rest) -> { r with txt = Absent (n, row v ctx rest) }
+
+and bound v ctx (b : Type_expr.Bound.t) : Type_expr.Bound.t =
+  let sub = v.type_expr v (v.enter ctx Child.same) in
+  let txt : Type_expr.Bound.desc =
+    match b.txt with
+    | Row_bound { lower; upper; except; locks } ->
+      Row_bound
+        { lower = row v ctx lower; upper = row v ctx upper; except; locks }
+    | Presence_bound _ -> b.txt
+    | Equal { guard; left; right } ->
+      let left = sub left in
+      Equal { guard; left; right = sub right }
+    | Assign { guard; name; ty; inner; outer; locks } ->
+      Assign { guard; name; ty = sub ty; inner; outer; locks }
+  in
+  { b with txt }
 
 and arg v ctx : Type_expr.arg -> Type_expr.arg = function
   | Ty t -> Ty (v.type_expr v (v.enter ctx Child.same) t)

@@ -81,6 +81,22 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
   | Immut t, Immut t' ->
     let+ t = type_expr t t' in
     Type_expr.Immut t
+  | Maybe_mut (p, t), Maybe_mut (p', t') ->
+    let* p = name p p' in
+    let+ t = type_expr t t' in
+    Type_expr.Maybe_mut (p, t)
+  | Maybe_present (p, t), Maybe_present (p', t') ->
+    let* p = name p p' in
+    let+ t = type_expr t t' in
+    Type_expr.Maybe_present (p, t)
+  | Recursive (t, var), Recursive (t', var') ->
+    let* t = type_expr t t' in
+    let+ var = name var var' in
+    Type_expr.Recursive (t, var)
+  | Bounded (t, bs), Bounded (t', bs') ->
+    let* t = type_expr t t' in
+    let+ bs = list bound bs bs' in
+    Type_expr.Bounded (t, bs)
   | Splice e, Splice e' ->
     let+ e = expr e e' in
     Type_expr.Splice e
@@ -109,12 +125,69 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
       | Variant _
       | Mut _
       | Immut _
+      | Maybe_mut _
+      | Maybe_present _
       | Splice _
       | Moded _
       | Write_mode _
       | Constrained _
+      | Bounded _
+      | Recursive _
       | Modality _ )
     , _ ) -> None
+
+and bound g w = located bound_desc g w
+
+and bound_desc (g : Type_expr.Bound.desc) (w : Type_expr.Bound.desc) =
+  match g, w with
+  | ( Row_bound { lower; upper; except; locks }
+    , Row_bound
+        { lower = lower'; upper = upper'; except = except'; locks = locks' } )
+    ->
+    let* lower = row lower lower' in
+    let* upper = row upper upper' in
+    let* except = list name except except' in
+    let+ locks = list lock locks locks' in
+    Type_expr.Bound.Row_bound { lower; upper; except; locks }
+  | ( Presence_bound { lower; upper }
+    , Presence_bound { lower = lower'; upper = upper' } ) ->
+    let* lower = name lower lower' in
+    let+ upper = name upper upper' in
+    Type_expr.Bound.Presence_bound { lower; upper }
+  | ( Equal { guard; left; right }
+    , Equal { guard = guard'; left = left'; right = right' } ) ->
+    let* guard = option name guard guard' in
+    let* left = type_expr left left' in
+    let+ right = type_expr right right' in
+    Type_expr.Bound.Equal { guard; left; right }
+  | ( Assign { guard; name = n; ty; inner; outer; locks }
+    , Assign
+        { guard = guard'
+        ; name = n'
+        ; ty = ty'
+        ; inner = inner'
+        ; outer = outer'
+        ; locks = locks'
+        } ) ->
+    let* guard = option name guard guard' in
+    let* n = name n n' in
+    let* ty = type_expr ty ty' in
+    let* inner = mode_expr inner inner' in
+    let* outer = mode_expr outer outer' in
+    let+ locks = list lock locks locks' in
+    Type_expr.Bound.Assign { guard; name = n; ty; inner; outer; locks }
+  | (Row_bound _ | Presence_bound _ | Equal _ | Assign _), _ -> None
+
+and lock g w = located lock_desc g w
+
+and lock_desc (g : Type_expr.Bound.Lock.t) (w : Type_expr.Bound.Lock.t) =
+  match g, w with
+  | Closure None, Closure None -> Some g
+  | Closure (Some m), Closure (Some m') ->
+    let+ m = mode_expr m m' in
+    Type_expr.Bound.Lock.Closure (Some m)
+  | Region, Region | Exclave, Exclave -> Some g
+  | (Closure _ | Region | Exclave), _ -> None
 
 and mode_expr m m' = located (same Mode_expr.equal_desc) m m'
 
@@ -181,10 +254,14 @@ and row_desc (g : Type_expr.row_desc) (w : Type_expr.row_desc) =
     let* t = type_expr t t' in
     let+ r = row r r' in
     Type_expr.Extend (n, t, r)
+  | Absent (n, r), Absent (n', r') ->
+    let* n = name n n' in
+    let+ r = row r r' in
+    Type_expr.Absent (n, r)
   | Var n, Var n' ->
     let+ n = name n n' in
     Type_expr.Var n
-  | (Empty | Extend _ | Var _), _ -> None
+  | (Empty | Extend _ | Absent _ | Var _), _ -> None
 
 and arg (g : Type_expr.arg) (w : Type_expr.arg) =
   match g, w with

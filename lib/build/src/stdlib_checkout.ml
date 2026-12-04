@@ -34,7 +34,8 @@ let of_source path =
     if String.equal path (parent ^/ prelude_file)
     then Some parent
     else if String.equal dir (parent ^/ core_dir)
-            && String.is_suffix path ~suffix:Source_file.extension
+            && (String.is_suffix path ~suffix:Source_file.extension
+                || Source_file.is_interface path)
     then Some parent
     else None
   in
@@ -65,7 +66,9 @@ let core_paths t =
     Fs.read_dir ~error:(Queue.enqueue errors) ~root:t.root core_dir
     |> List.filter_map ~f:(fun (name, (kind : Fs.Kind.t)) ->
       match kind with
-      | File when String.is_suffix name ~suffix:Source_file.extension ->
+      | File
+        when String.is_suffix name ~suffix:Source_file.extension
+             || Source_file.is_interface name ->
         Some (t.root ^/ core_dir ^/ name)
       | File | Directory | Other -> None)
   in
@@ -94,8 +97,12 @@ let sources ?(contents = Fn.const None) t =
   in
   let%bind.Result prelude = read (prelude_path t) in
   let%bind.Result core_paths = core_paths t in
-  let%map.Result core = List.map core_paths ~f:read |> Result.all in
-  { Prelude.Sources.prelude; core }
+  let%map.Result files = List.map core_paths ~f:read |> Result.all in
+  let interfaces, core =
+    List.partition_tf files ~f:(fun (file : Source_file.t) ->
+      Source_file.is_interface file.path)
+  in
+  { Prelude.Sources.prelude; core; interfaces }
 ;;
 
 let prelude ?contents t =
@@ -145,11 +152,13 @@ let signature_of_source t (signature : Signature.t) path =
 ;;
 
 let checkout_path embedded =
-  let { Prelude.Sources.prelude; core } = Prelude.Sources.embedded in
+  let { Prelude.Sources.prelude; core; interfaces } =
+    Prelude.Sources.embedded
+  in
   if String.equal embedded prelude.path
   then Some prelude_file
   else
-    List.find_map core ~f:(fun { path; contents = _ } ->
+    List.find_map (core @ interfaces) ~f:(fun { path; contents = _ } ->
       Option.some_if
         (String.equal path embedded)
         (core_dir ^/ Filename.basename path))
@@ -158,7 +167,7 @@ let checkout_path embedded =
 let relocate_embedded ?(contents = Fn.const None) t =
   let sources =
     List.filter_map
-      (Prelude.Sources.embedded.prelude :: Prelude.Sources.embedded.core)
+      (Prelude.Sources.files Prelude.Sources.embedded)
       ~f:(fun { path = embedded; contents = embedded_contents } ->
         let%bind.Option relative = checkout_path embedded in
         let path = t.root ^/ relative in

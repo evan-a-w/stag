@@ -798,6 +798,65 @@ least-fixpoint propagation). Each individual search gets its own step budget
 (`max_guard_vars = 16`); hitting either bound returns a conservative error
 (`Budget_exceeded`), never acceptance.
 
+### Sealing bounds
+
+A signature's row and presence variables carry bounds too (`where`, see
+syntax.md), and `Seal_bounds` (`lib/typecheck/src/seal_bounds.ml`) decides
+whether the signature's written bounds $C_{\text{sig}}$ entail those the
+implementation needs, $C_{\text{impl}}$, after relating the two types:
+
+$$\forall \bar u.\; C_{\text{sig}}(\bar u) \implies \exists \bar\iota.\; C_{\text{impl}}(\bar u, \bar\iota)$$
+
+- **Universal** $\bar u$: the signature's type, row and presence variables, and
+  every variable of a lesser rank (weak variables, as of a `let mut`'s
+  contents, and those of other declarations). No instance of the signature
+  chooses these, so the check never binds them. Relating the types must leave
+  the signature's variables distinct, unbound and of the signature's rank (a
+  weak variable unified into one fails here), and no bound of a lesser-rank
+  variable may reach one of them, before or after solving: that is a
+  constraint with the rest of the program that the signature can't state.
+- **Existential** $\bar\iota$: the unbound variables of the signature's rank
+  that are not the signature's, which only the implementation's bounds reach
+  (as `'b` in `..'a <= {..'b}, ..'b <= {..'c}` once only `..'a <= {..'c}` is
+  written). Any choice of them is an instance of the implementation.
+
+$C_{\text{sig}}$ is normalised once, before relating, into a closure:
+
+- row bounds, by variable, closed under transitivity: `..'a <= {r..'b}` and
+  `..'b <= {s}` compose to `..'a <= {r; s}`, with the union of their `except`
+  names (minus those `r` lists), when the locks of one of the two are empty
+  (both chains would apply to different entries otherwise);
+- presence bounds as a Horn graph: `'p <= 'q` an edge, `Absent` below and
+  `Present` above everything;
+- guarded equalities `'p => t = u` and assignment constraints
+  `'a => assign(...)`, by guard, applying under any presence at most the
+  guard.
+
+Then each bound of the signature's variables after relating, $b \in C_{\text{impl}}$,
+is decided in turn:
+
+- **entailed** if the closure has it: a row bound by a closed bound (`{}`), or
+  one the same up to modes with at most its `except` names (an `except`
+  name more only weakens it), or reflexively; a presence bound by
+  reachability in the graph; an equality, either way round, or an assignment,
+  under a guard at most `b`'s;
+- else **solved** by most-general unification of `b` against a closure
+  bound that can entail it (rows, the types of equalities, assignments'
+  types, modes and locks), or, for an existential presence or row tail,
+  binding it to the least it can be (`Absent`, its one lower bound, or
+  the variable itself). Solving binds only existentials: it is undone if the
+  universals are no longer distinct unbound variables of their ranks.
+  Binding moves bounds onto other variables, so each solution restarts the
+  pass (at most 1000), and a bound solved once is not solved again;
+- else **not entailed**, and the value is not as general as the signature.
+
+Solving may equate mode variables of the two bounds' entries and locks. These
+are among the signature's mode nodes $S$ (`Scheme.general_modes` reaches the
+modes in bounds), so `Generality.check` above rejects any equation the
+signature's modes don't already imply. The order of declarations, and of
+bounds, doesn't matter: the universals are fixed before checking, and an
+entailed bound stays entailed as existentials are bound.
+
 Type variables of the signature still allow any layout after (a
 `'a : pointer_free` bound of the value's reaching one is a difference), as
 they are still distinct variables. A type declaration's mode parameters are

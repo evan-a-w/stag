@@ -175,18 +175,21 @@ let map t ~f =
   else { arg; res; curry }
 ;;
 
-let same_side (a : Side.t) (b : Side.t) =
+let same_var a b = Mode.Var.id a = Mode.Var.id b
+
+let same_side ?(same_var = same_var) (a : Side.t) (b : Side.t) =
   match a, b with
   | Fixed a, Fixed b -> Mode.Const.equal a b
-  | Var a, Var b -> Mode.Var.id a = Mode.Var.id b
+  | Var a, Var b -> same_var a b
   | Var_at a, Var_at b ->
-    Mode.Var.id a.var = Mode.Var.id b.var
-    && Mode.Locality.equal a.locality b.locality
+    Mode.Locality.equal a.locality b.locality && same_var a.var b.var
   | (Fixed _ | Var _ | Var_at _), _ -> false
 ;;
 
-let same t t' =
-  same_side t.arg t'.arg && same_side t.res t'.res && same_side t.curry t'.curry
+let same ?same_var t t' =
+  same_side ?same_var t.arg t'.arg
+  && same_side ?same_var t.res t'.res
+  && same_side ?same_var t.curry t'.curry
 ;;
 
 let sub_reason =

@@ -328,7 +328,6 @@ let rec lines
   ~of_prelude
   ~modes
   ?(interface = false)
-  ?unprintable
   ?crosses
   ~crosses_access
   ~abbreviations
@@ -349,15 +348,15 @@ let rec lines
     in
     let line = f printer in
     let line = line ^ Type.Printer.where printer in
-    line, Type.Printer.weak printer, Type.Printer.unprintable_interface printer
+    line, Type.Printer.weak printer
   in
   let line ?declaration f =
-    let line, _, _ = printed ?declaration f in
+    let line, _ = printed ?declaration f in
     [ line ]
   in
   function
   | Value { name; mut_; scheme; stage; provenance; access } when interface ->
-    let line, weak, unprintable_item =
+    let line, weak =
       printed (fun printer ->
         let ty = Type.Printer.ty printer scheme in
         sprintf
@@ -370,16 +369,6 @@ let rec lines
              ~provenance
              ~access:(if crosses_access scheme then Writable else access)))
     in
-    if unprintable_item
-    then
-      Option.iter unprintable ~f:(fun errors ->
-        Queue.enqueue
-          errors
-          (sprintf
-             "cannot print interface for %s: its type has presence-guarded or \
-              row-bound constraints with no .stagi syntax yet (%s)"
-             name
-             line));
     (* A weak variable has no syntax: no interface gives its type. One fixed to
        a point prints as that constant, which reads back as it. *)
     [ (if weak
@@ -433,7 +422,6 @@ let rec lines
             ~of_prelude
             ~modes
             ~interface
-            ?unprintable
             ?crosses
             ~crosses_access
             ~abbreviations
@@ -495,42 +483,47 @@ let declared_name : Item.t -> Item_namespace.Name.t = function
 let interface_lines
   ?(only = Fn.const true)
   ?(abbreviation = Fn.const true)
+  ?(of_prelude = false)
   ?crosses
   ?(crosses_access = fun _ -> false)
   t
-  ~name
+  ~path
   =
-  List.find_map t ~f:(function
-    | Item.Module { name = name'; implementation = None; items }
-      when String.equal name name' ->
-      let enclosing = [ Scope.create [ name ] items; Scope.create [] t ] in
-      let unprintable = Queue.create () in
-      let printed =
-        List.filter items ~f:only
-        |> List.concat_map
-             ~f:
-               (lines
-                  ~of_prelude:false
-                  ~modes:true
-                  ~interface:true
-                  ~unprintable
-                  ?crosses
-                  ~crosses_access
-                  ~abbreviations:(fun type_name ->
-                    declares_type t type_name && abbreviation type_name)
-                  enclosing)
-      in
-      Some
-        (if Queue.is_empty unprintable
-         then Ok printed
-         else Error (Queue.to_list unprintable))
-    | _ -> None)
+  let rec find items ~enclosing ~prefix = function
+    | [] -> Some (items, enclosing)
+    | name :: rest ->
+      List.find_map items ~f:(function
+        | Item.Module { name = name'; implementation = None; items }
+          when String.equal name name' ->
+          let prefix = prefix @ [ name ] in
+          find
+            items
+            ~enclosing:(Scope.create prefix items :: enclosing)
+            ~prefix
+            rest
+        | _ -> None)
+  in
+  match path with
+  | [] -> None
+  | _ :: _ ->
+    find t ~enclosing:[ Scope.create [] t ] ~prefix:[] path
+    |> Option.map ~f:(fun (items, enclosing) ->
+      List.filter items ~f:only
+      |> List.concat_map
+           ~f:
+             (lines
+                ~of_prelude
+                ~modes:true
+                ~interface:true
+                ?crosses
+                ~crosses_access
+                ~abbreviations:(fun type_name ->
+                  declares_type t type_name && abbreviation type_name)
+                enclosing))
 ;;
 
-let interface_to_string_hum ?crosses ?crosses_access t ~name =
-  interface_lines ?crosses ?crosses_access t ~name
-  |> Option.map
-       ~f:
-         (Result.map ~f:(fun lines ->
-            List.map lines ~f:(fun line -> line ^ "\n") |> String.concat))
+let interface_to_string_hum ?of_prelude ?crosses ?crosses_access t ~path =
+  interface_lines ?of_prelude ?crosses ?crosses_access t ~path
+  |> Option.map ~f:(fun lines ->
+    List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

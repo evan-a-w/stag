@@ -297,7 +297,12 @@ module Stag = struct
         | Read_only
     end
 
-    type t = Var of string | Atoms of list[Atom.t] | Var_at of Atom.t * string | Meet_vars of string * string
+    (* ['m], or [_]. *)
+    module Var_name = struct
+      type t = Named of string | Anonymous
+    end
+
+    type t = Var of Var_name.t | Atoms of list[Atom.t] | Var_at of Atom.t * Var_name.t | Meet_vars of Var_name.t * Var_name.t
 
     (* A side of a constraint [lower <= upper]: a mode, on every axis, or a
        variable on one axis, [Axis], under functions: [meet] and [release] on
@@ -335,6 +340,14 @@ module Stag = struct
          and doesn't assign. Without either, it may or may not. *)
       | Mut of ptr[t]
       | Immut of ptr[t]
+      (* [mut?'a t], the type of a context entry the code assigns if the
+         presence ['a] is present. *)
+      | Maybe_mut of ptr[string * t]
+      (* [x?'p : t], as the type of a row's entry [x]: the entry is in the row
+         if the presence ['p] is present. *)
+      | Maybe_present of ptr[string * t]
+      (* [(t as 'a)], the type ['a] equal to [t], which may contain it. *)
+      | Recursive of ptr[t * string]
       | Splice of ptr[Expr.t]
       (* [t @ m], on an arrow's argument or result, a code type's value, or a
          context entry. *)
@@ -350,7 +363,12 @@ module Stag = struct
     (* Labels are those of polymorphic records and variants, except in the
        context of a code type, whose entries are variables. *)
     module Row = struct
-      type t = Empty | Extend of ptr[string * Type_expr.t * t] | Var of string
+      type t =
+        | Empty
+        | Extend of ptr[string * Type_expr.t * t]
+        (* [-x]: the row has no entry [x]. *)
+        | Absent of ptr[string * t]
+        | Var of string
     end
 
     module Arg = struct

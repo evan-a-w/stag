@@ -871,8 +871,8 @@ let applied = unknown_mut assigns
 |};
   [%expect
     {|
-    val f : <'a>{x?'b : int; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
-    val g : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+    val f : <'a>{x?'b : int; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [x]
+    val g : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [x]
     val reads : <'a>{x : 'a; ..'b}
     val assigns : <unit>{x : mut int; ..'a}
     val shared : <'a>{..'b} -> <'c>{x : mut?'d 'c; ..'e} where ..'b <= {x : mut?'d 'c; ..'e}

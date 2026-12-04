@@ -257,16 +257,20 @@ let%expect_test "negative ints" =
     t.stag:1:0-26: integer literal -4_611_686_018_427_387_905 exceeds the range of int
     ((kind (Invalid_int_literal -12abc)) (loc t.stag:1:0-6))
     t.stag:1:0-6: invalid integer literal -12abc
-    ((kind (Illegal_character -)) (loc t.stag:1:0-1))
-    t.stag:1:0-1: illegal character '-'
-    ((kind (Illegal_character -)) (loc t.stag:1:0-1))
-    t.stag:1:0-1: illegal character '-'
-    ((kind (Illegal_character -)) (loc t.stag:1:0-1))
-    t.stag:1:0-1: illegal character '-'
-    ((kind (Illegal_character -)) (loc t.stag:1:0-1))
-    t.stag:1:0-1: illegal character '-'
-    ((kind (Illegal_character -)) (loc t.stag:1:0-1))
-    t.stag:1:0-1: illegal character '-'
+    (Minus t.stag:1:0-1 -)
+    (Eof t.stag:1:1-1 "")
+    (Minus t.stag:1:0-1 -)
+    ((Int 1) t.stag:1:2-3 1)
+    (Eof t.stag:1:3-3 "")
+    (Minus t.stag:1:0-1 -)
+    ((Int -1) t.stag:1:1-3 -1)
+    (Eof t.stag:1:3-3 "")
+    (Minus t.stag:1:0-1 -)
+    ((Lident x) t.stag:1:1-2 x)
+    (Eof t.stag:1:2-2 "")
+    (Minus t.stag:1:0-1 -)
+    ((Lident _1) t.stag:1:1-3 _1)
+    (Eof t.stag:1:3-3 "")
     |}]
 ;;
 
@@ -637,8 +641,10 @@ let%expect_test "errors" =
   lex "x - 3";
   [%expect
     {|
-    ((kind (Illegal_character -)) (loc t.stag:1:2-3))
-    t.stag:1:2-3: illegal character '-'
+    ((Lident x) t.stag:1:0-1 x)
+    (Minus t.stag:1:2-3 -)
+    ((Int 3) t.stag:1:4-5 3)
+    (Eof t.stag:1:5-5 "")
     |}];
   lex "a > b";
   [%expect
@@ -832,5 +838,29 @@ let%expect_test "a dot after a skipped character starts a root path" =
     x ROOT y
     t.stag:1:1-2: illegal character '$'
     x ROOT y
+    |}]
+;;
+
+let%expect_test "minus and question" =
+  lex "{x?'p : mut?'a t; -y} - ? -1";
+  [%expect
+    {|
+    (Lbrace t.stag:1:0-1 {)
+    ((Lident x) t.stag:1:1-2 x)
+    (Question t.stag:1:2-3 ?)
+    ((Tyvar p) t.stag:1:3-5 'p)
+    (Colon t.stag:1:6-7 :)
+    (Mut t.stag:1:8-11 mut)
+    (Question t.stag:1:11-12 ?)
+    ((Tyvar a) t.stag:1:12-14 'a)
+    ((Lident t) t.stag:1:15-16 t)
+    (Semi t.stag:1:16-17 ";")
+    (Minus t.stag:1:18-19 -)
+    ((Lident y) t.stag:1:19-20 y)
+    (Rbrace t.stag:1:20-21 })
+    (Minus t.stag:1:22-23 -)
+    (Question t.stag:1:24-25 ?)
+    ((Int -1) t.stag:1:26-28 -1)
+    (Eof t.stag:1:28-28 "")
     |}]
 ;;

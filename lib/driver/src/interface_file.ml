@@ -110,30 +110,19 @@ let correction ~crosses ~crosses_access implementation (file : Source_file.t) =
            Set.mem declared (Module, name)
          | _ -> true
        in
-       let unprintable_errors = Queue.create () in
        let stale =
          List.filter_map
            blocks
            ~f:(fun ((block : Interface.Generated.t), result) ->
              let%bind.Option items = Result.ok result in
              let%bind.Option lines =
-               match
-                 Signature.interface_lines
-                   implementation
-                   ~name:module_name
-                   ~only:(List.mem items ~equal:phys_equal)
-                   ~abbreviation
-                   ~crosses
-                   ~crosses_access
-               with
-               | None -> None
-               | Some (Ok lines) -> Some lines
-               | Some (Error msgs) ->
-                 List.iter msgs ~f:(fun msg ->
-                   Queue.enqueue
-                     unprintable_errors
-                     (Diagnostic.create ~loc:block.loc msg));
-                 None
+               Signature.interface_lines
+                 implementation
+                 ~path:[ module_name ]
+                 ~only:(List.mem items ~equal:phys_equal)
+                 ~abbreviation
+                 ~crosses
+                 ~crosses_access
              in
              let text =
                Interface.print_generated
@@ -144,7 +133,6 @@ let correction ~crosses ~crosses_access implementation (file : Source_file.t) =
                (not (String.equal (block_text file.contents block.loc) text))
                (block, text))
        in
-       let errors = errors @ Queue.to_list unprintable_errors in
        let correction =
          if List.is_empty stale || not (List.is_empty errors)
          then None
@@ -239,10 +227,11 @@ let stale_diagnostic loc =
      .corrected file"
 ;;
 
-let print (checked : Typecheck.Checked.t) ~name =
+let print ?of_prelude (checked : Typecheck.Checked.t) ~path =
   Signature.interface_to_string_hum
+    ?of_prelude
     ~crosses:(in_interface checked checked.crosses)
     ~crosses_access:(in_interface checked checked.crosses_access)
     (checked.implementations @ checked.signature)
-    ~name
+    ~path
 ;;

@@ -181,7 +181,7 @@ let%expect_test "random programs with comments format" =
     ~density:3
     ~gen:(fun random i -> { Gen.random; size = i % 40; deep = false })
     ();
-  [%expect {| ((!comments 33342) (!failures 0)) |}]
+  [%expect {| ((!comments 34801) (!failures 0)) |}]
 ;;
 
 let%expect_test "deep random programs with a comment in every gap format" =
@@ -192,7 +192,7 @@ let%expect_test "deep random programs with a comment in every gap format" =
     ~density:1
     ~gen:(fun random i -> { Gen.random; size = 10 + i; deep = true })
     ();
-  [%expect {| ((!comments 27364) (!failures 0)) |}]
+  [%expect {| ((!comments 28781) (!failures 0)) |}]
 ;;
 
 let%expect_test "messy random programs with comments format" =
@@ -203,7 +203,7 @@ let%expect_test "messy random programs with comments format" =
     ~density:3
     ~gen:(fun random i -> { Gen.random; size = i % 40; deep = false })
     ();
-  [%expect {| ((!comments 33483) (!failures 0)) |}]
+  [%expect {| ((!comments 35635) (!failures 0)) |}]
 ;;
 
 let%expect_test "messy random programs with a comment in most gaps format" =
@@ -214,5 +214,5 @@ let%expect_test "messy random programs with a comment in most gaps format" =
     ~density:2
     ~gen:(fun random i -> { Gen.random; size = 5 + (i / 4); deep = true })
     ();
-  [%expect {| ((!comments 18496) (!failures 0)) |}]
+  [%expect {| ((!comments 16988) (!failures 0)) |}]
 ;;

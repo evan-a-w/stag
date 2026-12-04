@@ -1006,32 +1006,29 @@ checks below should be migrated to exhaustive matches on `Builtin_type.Kind.t`:
 
 ## Interface syntax for presence-guarded and row-bound constraints
 
-`Type.Printer` (under `check -modes`) now prints `If_assigned` /
-`If_assigned_kept` constraints and row-bound lock chains honestly (for example
-`mut?'a` entries with `'a => assign(x : 'm1 <= 'm2 under [closure 'm0])` and
-`..'b <= {..'c} under [closure 'm0]`), and `stag print-interface` /
-`[%%generated]` fail loudly rather than printing a weaker type when a value's
-inferred signature uses presence variables, `where` row/presence bounds, or
-`If_assigned` / `If_assigned_kept` constraints.
-
-This is a priority: until it is done, `print-interface` and `[%%generated]`
-fail for any staging library (e.g. `power` and `app` in
-`tests/code_run.stag`, anything with `where ..'a <= {..'b}`).
-
 Context entry modes are invariant under annotation. The read position could
 be covariant and the write position contravariant; relax this later.
 
-Follow-up work to let `print-interface` -> `check` round-trip functions like
-`let use c = .< let mut x = Ptr.make 0 in let g _ = .~c in g () >.` directly:
+Sealing bounds (modes.md) composes row bounds only when one of the two has no
+locks, so a bound implied only through two chains of locks is rejected.
+The same holds on the implementation side: an implementation chaining locks
+through one of its own variables (`..'b <= {..'d} under [closure 'm7]`,
+`..'d <= {..'c} under [closure 'm6]`) is rejected against the signature it
+entails, `..'b <= {..'c} under [closure 'm6; closure 'm7]`.
 
-- Add surface / `.stagi` syntax, parser, AST (`Stag.Type_expr`), and
-  `Type_env` elaboration for:
-  - presence-polymorphic context entries (`x?'p : ...`) and assignment
-    presence markers (`mut?'a ...`);
-  - `where` clauses on value signatures with row bounds
-    (`..'b <= { ... } [under [closure 'm; region; exclave]]`), presence
-    bounds (`'p <= 'q`), conditional equalities (`'p => t1 = t2`), and
-    presence-guarded assignment constraints
-    (`'a => assign(x : m1 <= m2 [under [...]])`).
-- Update `Scheme` sealing (`is_as_general_as`) to verify the elaborated
-  presence-guarded and lock-chain constraints against the implementation.
+What `print-interface` prints that doesn't yet read back as sealing its
+program (`lib/driver/test/cram/interface_round_trip.t`,
+`stdlib_interfaces.t`, `test_interface_round_trip.ml`):
+
+- A `.stagi` can't name its own module (`tests/core_derive_sexp.stag`'s
+  `X` path, `Sexp.t` in `sexp.stagi`), nor a sibling sealed later in Core
+  (`Map` in `lru.stagi`).
+- A module alias of a sealed module doesn't re-seal (`tests/sealing.stag`).
+- `map.stag`: the locality of the curried `compare` argument's result reads
+  back as `local` where the implementation's is `regional`.
+- So `map.stagi` and `lru.stagi` must not be added until Core seals its
+  modules in dependency order rather than name order (`lru` comes before
+  `map`) and `compare`'s locality reads back.
+- Modules made by struct quotes or declaration splices aren't found, and a
+  function a toplevel splice uses before a later definition doesn't re-seal.
+- Compile-time output of a program is printed into `print-interface`'s.

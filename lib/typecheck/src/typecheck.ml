@@ -4452,42 +4452,6 @@ let unbound_row_id row =
 
 let still_general tys = distinct_vars (List.map tys ~f:unbound_ty_id)
 
-(* Whether the type, row and presence variables of [ty], a signature's, are
-   still distinct variables: [ty] is taken now, the result asked after unifying. *)
-let vars_still_general (ty : Type.ty) =
-  let seen = Int.Hash_set.create () in
-  let ids = Queue.create () in
-  let add id f =
-    if not (Hash_set.mem seen id)
-    then (
-      Hash_set.add seen id;
-      Queue.enqueue ids f)
-  in
-  let (_ : (unit, Nothing.t) Result.t) =
-    Type.iter_ty
-      { ty =
-          (fun ~guarded:_ var ->
-            add var.id (fun () -> unbound_ty_id (TVar var));
-            Ok ())
-      ; row =
-          (fun ~guarded:_ var ->
-            add var.id (fun () -> unbound_row_id (RVar var));
-            Ok ())
-      ; presence =
-          (fun ~guarded:_ var ->
-            add var.id (fun () ->
-              match Type.canonical_presence (PVar var) with
-              | PVar { state = Unbound _; id; _ } -> Some id
-              | Absent | Present | PVar _ -> None);
-            Ok ())
-      ; mode = (fun _ -> Ok ())
-      }
-      ty
-  in
-  let ids = Queue.to_list ids in
-  fun () -> distinct_vars (List.map ids ~f:(fun id -> id ()))
-;;
-
 (* Whether the type variables of [ty], a signature's, still allow any layout:
    [ty] is taken now, the result asked after unifying. *)
 let layouts_still_general (ty : Type.ty) =
@@ -4555,7 +4519,8 @@ let matches_type_decl
        | Unequal_lengths -> [])
       |> List.find_map ~f:(fun (a, b) ->
         match a.txt, b.txt with
-        | Mode a, Mode b when String.equal b var -> Some a
+        | Mode a, Mode b when Syntax.Mode_expr.Var_name.equal (Named b) var ->
+          Some (Syntax.Mode_expr.Var_name.Named a)
         | _ -> None)
       |> Option.value ~default:var
     in
@@ -4570,7 +4535,7 @@ let matches_type_decl
     in
     match m, n with
     | Some { txt = Var a; _ }, Some { txt = Var b; _ } ->
-      String.equal a (renamed b)
+      Syntax.Mode_expr.Var_name.equal a (renamed b)
     | _ ->
       (match of_atoms m, of_atoms n with
        | Some m, Some n -> Member_modality.equal m n
@@ -4894,7 +4859,7 @@ let match_value
       ~viewpoint
   in
   match elaborate ~rank:scope.rank with
-  | Error _ -> ()
+  | Error error -> Program_env.report program error
   | Ok (expected, _) ->
     let expected_printed ~print =
       match elaborate ~rank:1 with
@@ -4917,18 +4882,7 @@ let match_value
             ~loc
             (Signature_value_returns_function { name; suggested; defined_at }))
      | true ->
-       let vars_general = vars_still_general expected in
-       (* Weak variables of the implementation left unbound by unifying stand
-          for variables of the signature, which outside uses would instantiate
-          at several types. *)
-       let weak_left () =
-         match toplevel.state with
-         | Done { entry; _ } ->
-           not
-             (Hash_set.is_empty
-                (Scheme.reachable_ids ~rank:(-1) [ entry.scheme ]))
-         | In_progress _ | Unchecked -> false
-       in
+       let bounds = Seal_bounds.take t ~rank:scope.rank expected in
        let modes_general =
          Mode.Var.Generality.take
            (Scheme.general_modes ~rank:scope.rank [ expected ])
@@ -4937,8 +4891,7 @@ let match_value
        let layouts_general = layouts_still_general expected in
        let types_general =
          Result.is_ok (sub_value t scope ~exact:sig_val.mut_ ~got ~expected)
-         && vars_general ()
-         && not (weak_left ())
+         && Seal_bounds.implied bounds ~implementation:got
        in
        let modes_result =
          if types_general
@@ -5158,7 +5111,13 @@ let equivalent_module_types
   (* Without variables, which a [val]'s type quantifies. *)
   let rec closed (ty : Syntax.Type_expr.t) =
     match ty.txt with
-    | Var _ | Splice _ | Constrained _ -> false
+    | Var _
+    | Splice _
+    | Constrained _
+    | Bounded _
+    | Maybe_mut _
+    | Maybe_present _
+    | Recursive _ -> false
     | Con (_, args) ->
       List.for_all args ~f:(function
         | Ty ty -> closed ty
@@ -5176,6 +5135,7 @@ let equivalent_module_types
     | Empty -> true
     | Var _ -> false
     | Extend (_, ty, rest) -> closed ty && closed_row rest
+    | Absent (_, rest) -> closed_row rest
   and closed_mode (mode : Syntax.Mode_expr.t) =
     match mode.txt with
     | Atoms _ -> true

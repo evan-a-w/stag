@@ -144,3 +144,47 @@ end
   [%expect
     {| t.stag:1:46-48: a modality (`@@`) is only written on a type argument, as in `ptr[t @@ external]` |}]
 ;;
+
+let%expect_test "code type constraints: presences, absent entries and bounds" =
+  print
+    {|
+module type S = sig
+  val k : <'a @ 'm1>{x?'b : immut bool; -y; ..'c} @ 'm0 -> <'a>{..'d} where ..'c <= {..'d} except [x; y] with 'm1 <= 'm0
+  val s : <'a>{x?'b : mut?'c int @ 'm2 <- 'm3; ..'d} -> <'a>{..'e} where 'c => assign(x : int @ 'm3 <= _ under [closure 'm6; region; exclave]), assign(y : 'a * 'a @ local 'm1 <= global), ..'d <= {x : int; ..'e} under [closure 'm6]
+  val p : [`A?'p | -`B | `C?'q of int; ..'r] -> int where 'p <= 'q, 'p => int = 'a, 'b = int, {x : int; ..'d} <= {..'e}
+  val r : ([`Leaf | `Node of ptr['a]] as 'a) -> int @@ portable where ..'d <= {} with 'm0 <= 'm1
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      val k :
+        <'a @ 'm1>{x?'b : immut bool; -y; ..'c} @ 'm0 -> <'a>{..'d}
+          where ..'c <= {..'d} except [x; y] with 'm1 <= 'm0
+      val s :
+        <'a>{x?'b : mut?'c int @ 'm2 <- 'm3; ..'d} -> <'a>{..'e}
+          where 'c => assign(x : int @ 'm3 <= _ under [closure 'm6; region; exclave]),
+          assign(y : 'a * 'a @ local 'm1 <= global),
+          ..'d <= {x : int; ..'e} under [closure 'm6]
+      val p :
+        [`A?'p | -`B | `C?'q of int; ..'r] -> int
+          where 'p <= 'q, 'p => int = 'a, 'b = int, {x : int; ..'d} <= {..'e}
+      val r :
+        (([`Leaf | `Node of ptr['a]] as 'a) -> int) @@ portable where ..'d <= {}
+          with 'm0 <= 'm1
+    end
+    |}];
+  print_error {|module type S = sig val f : int where ..'a end|};
+  print_error {|module type S = sig val f : int where 'a <= end|};
+  print_error
+    {|module type S = sig val f : int where 'a => assign(x : int <= 'm) end|};
+  print_error
+    {|module type S = sig val f : int where ..'a <= {} under [stack] end|};
+  [%expect
+    {|
+    t.stag:1:43-46: expected `<=`, found `end`
+    t.stag:1:44-47: expected a type variable like `'a`, found `end`
+    t.stag:1:59-60: expected `@`, found `<`
+    t.stag:1:56-61: expected `closure m`, `region` or `exclave`, found `stack`
+    |}]
+;;

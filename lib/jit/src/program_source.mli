@@ -19,6 +19,7 @@ module Prelude_sources : sig
   type t =
     { prelude : File.t
     ; core : File.t list
+    ; interfaces : File.t list [@sexp.list]
     }
   [@@deriving sexp]
 end
