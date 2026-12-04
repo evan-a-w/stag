@@ -553,3 +553,46 @@ type a['x] = { f : t['x] }
     (the same as the whole program)
     |}]
 ;;
+
+let%expect_test "a library's values keep their modalities, in its functors too" =
+  check
+    ~whole:false
+    [ "lib/stag", "(library (name lib))"
+    ; ( "lib/m.stag"
+      , {|let p = Ptr.make 1
+module F (O : sig type t end) = struct let q = Ptr.make 2 end
+let id x = x|}
+      )
+    ; ( "lib/m.stagi"
+      , {|val p : ptr[int] @@ read_only
+module F (O : sig type t end) : sig val q : ptr[int] @@ read_only end
+val id : 'a -> 'a with 'a : pointer_free|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; ( "bin/main.stag"
+      , {|module A = struct type t = int end
+module Inst = Lib.M.F (A)
+let read = Int.add Lib.M.p.* Inst.q.*
+let write_p _ = Lib.M.p.* <- 99
+let write_q _ = Inst.q.* <- 88
+let leak (x : ptr[int]) = Lib.M.id x|}
+      )
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (lib/m.stag)
+    File "bin/main.stag", line 4, characters 16-25:
+    4 | let write_p _ = Lib.M.p.* <- 99
+                        ^^^^^^^^^
+    Error: This is read_only, because the signature gives Lib.M.p mode read_only (at lib/m.stagi:1:20-29), then Lib.M.p is used (at bin/main.stag:4:16-23), then it is read from a pointer's cell, which may hold it (at bin/main.stag:4:16-25), then it is dereferenced (at bin/main.stag:4:16-25), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at bin/main.stag:4:16-25)
+    File "bin/main.stag", line 5, characters 16-24:
+    5 | let write_q _ = Inst.q.* <- 88
+                        ^^^^^^^^
+    Error: This is read_only, because the signature gives Lib.M.F(Main.A).q mode read_only (at lib/m.stagi:2:56-65), then Lib.M.F(Main.A).q is used (at bin/main.stag:5:16-22), then it is read from a pointer's cell, which may hold it (at bin/main.stag:5:16-24), then it is dereferenced (at bin/main.stag:5:16-24), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at bin/main.stag:5:16-24)
+    File "bin/main.stag", line 6, characters 35-36:
+    6 | let leak (x : ptr[int]) = Lib.M.id x
+                                           ^
+    Error: This type has pointers, because its type turned out to be ptr[int], which has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at lib/m.stagi:3:9-40)
+    |}]
+;;

@@ -177,6 +177,7 @@ val encloses : t -> string -> bool
 (** The end of the member module [name] of [t]'s module, which must exist, or
     one [viewer]'s program made in it. *)
 val enter : ?viewer:t -> t -> string -> t
+
 (** The structured path of [t]'s module. *)
 val module_path : t -> Module_path.t
 

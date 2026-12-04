@@ -475,13 +475,13 @@ together, shipping as two PRs (functors first):
      `F(A)` is `Pair(A)`. An instance's parameters are not shown in its
      signature, nor matched as seals (the application matches them).
    - The functor's generic body sees each parameter as a stub module made
-     from its signature (`Interface_stub.of_items ~typed:true`): values,
-     submodules' values and `val mut` cells are typed, with their
-     modalities. The results of functors inside a parameter's signature stay
-     untyped stubs: their elaborated types name the stub functor's own
-     parameters by resolved path, which an instance of the stub doesn't
-     rebase onto its own parameters (instances check them through the view
-     anyway).
+     from its signature (`Interface_stub.of_items`): values, submodules'
+     values and `val mut` cells are declared by the signature's types, with
+     their constraints and modalities (`Toplevel_binding.declared`,
+     `Mode_rules.Toplevel.declared`). A functor declared by a signature
+     (`Module_scope.functor_.declared`) instantiates to the stubs of its
+     result with the parameters and itself substituted, so its instances
+     are typed too.
    - Instances are cached per functor and canonical arguments, but every
      application checks its argument against the parameter's signature as
      seen from its own site (`instantiate` and `view_instance` enqueue the

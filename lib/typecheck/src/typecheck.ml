@@ -621,16 +621,16 @@ and check_toplevel_in
     let loc = toplevel.expr.loc in
     let name = toplevel.ident.name in
     let rules =
-      match toplevel.declared, toplevel.mode with
-      | true, Some mode ->
+      if toplevel.declared
+      then
         Mode_rules.Toplevel.declared
           modes
           ~mut:(Toplevel_binding.is_mut toplevel)
-          mode
+          (Option.value_exn toplevel.mode)
           ~var:(Scope.mode_var scope)
           ~name
           ~loc
-      | true, None | false, _ ->
+      else
         Mode_rules.Toplevel.create
           modes
           ~is_function:(Toplevel_binding.is_function toplevel)
