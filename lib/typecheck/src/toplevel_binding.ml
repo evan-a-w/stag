@@ -121,3 +121,10 @@ let args t =
   | Function args -> Nonempty_list.to_list args
   | Value | Mut | External _ -> []
 ;;
+
+let shown_name t =
+  Canonical_name.to_string
+    (Canonical_name.create
+       (Module_path.as_written (Module_scope.path t.module_))
+       (Prelude_path.short_name t.ident.name))
+;;

@@ -283,7 +283,7 @@ and seen_toplevel_type
     t
     scope
     ~at
-    ~name:toplevel.ident.name
+    ~name:(Toplevel_binding.shown_name toplevel)
     ~loc
     (toplevel_resolution ?static scope ~name:toplevel.ident.name entry)
 
@@ -309,7 +309,10 @@ and seen_toplevel_entry
     let mode =
       Mode_rules.Binding.closure
         (Mode_rules.annotated
-           ~why:(sprintf "the signature gives %s mode %s" toplevel.ident.name)
+           ~why:
+             (sprintf
+                "the signature gives %s mode %s"
+                (Toplevel_binding.shown_name toplevel))
            (Scope.modes scope)
            (Some sig_val.mode)
            ~var:(Scope.mode_var scope))
@@ -502,7 +505,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
             (entry
                (Mode_rules.Binding.being_checked
                   (Scope.modes scope)
-                  ~name:toplevel.ident.name
+                  ~name:(Toplevel_binding.shown_name toplevel)
                   ~loc)))
      | Some _ when not (Toplevel_binding.is_mut toplevel) ->
        (* Its mode isn't known yet, so the code refers to it by symbol: the
@@ -516,7 +519,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
                ~scheme:ty
                (Mode_rules.Binding.being_checked
                   (Scope.modes scope)
-                  ~name:toplevel.ident.name
+                  ~name:(Toplevel_binding.shown_name toplevel)
                   ~loc)))
      | None when scope.level < 0 ->
        (match Stack.top scope.program.splice_starts with
@@ -618,7 +621,7 @@ and check_toplevel_in
   | Unchecked ->
     Stack.push program.unfinished ty;
     let loc = toplevel.expr.loc in
-    let name = toplevel.ident.name in
+    let name = Toplevel_binding.shown_name toplevel in
     let rules =
       if toplevel.declared
       then
@@ -5047,7 +5050,7 @@ let match_value
                   t
                   scope
                   ~at
-                  ~name:toplevel.ident.name
+                  ~name:(Toplevel_binding.shown_name toplevel)
                   ~loc
                   (toplevel_resolution scope ~name:toplevel.ident.name entry)
               in

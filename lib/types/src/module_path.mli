@@ -100,3 +100,8 @@ val substitute : t -> (t * t) list -> t
 
 (** Whether a segment, or an argument of an application, is a [Sig_stub]. *)
 val mentions_sig_stub : t -> bool
+
+(** As the program writes it, for messages that otherwise show canonical paths:
+    [Sig_stub]s as the functor items they are made of, and what is within one
+    unapplied from within it. *)
+val as_written : t -> t

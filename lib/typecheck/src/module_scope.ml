@@ -1029,9 +1029,9 @@ let root t =
     | Some _ | None -> { t with position = End; hidden = None }
   in
   let root = go t in
-  (* An instance another program made of a functor outside it (the prelude's)
-     is seen by that program's root, not by the functor's, whose program did
-     not make it. *)
+  (* An instance another program made of a functor outside it (the prelude's) is
+     seen by that program's root, not by the functor's, whose program did not
+     make it. *)
   match t.module_.program.top with
   | Some top when not (phys_equal root.module_.program t.module_.program) ->
     { root with module_ = top; position = End; hidden = None }
@@ -1044,7 +1044,9 @@ let start t (path : Decl_path.t) =
   | Path segments -> t, segments
   | Root segments -> root t, segments
   | Resolved _ | Resolved_module _ ->
-    raise_s [%message "Module_scope: a resolved path is not looked up" (path : Decl_path.t)]
+    raise_s
+      [%message
+        "Module_scope: a resolved path is not looked up" (path : Decl_path.t)]
 ;;
 
 (* [path] with the segments [segments], from where it is. *)
@@ -2343,10 +2345,6 @@ let sealed_views ?(through = []) t (module_ : module_) name =
         | describing -> Some describing)
       |> Option.value ~default:[]
     in
-    if Option.is_some (Sys.getenv "STAG_DEBUG") then
-      eprint_s [%message "sealed_views" ~module_:(module_.path : Module_path.t) name ~sealed:(sealed.path : Module_path.t)
-        ~levels:(List.map levels ~f:(fun l -> l.path, l.described.path) : (Module_path.t * Module_path.t) list)
-        ~described:(List.map described ~f:(fun d -> d.path) : Module_path.t list) ~through:(List.map through ~f:(fun d -> d.path) : Module_path.t list)];
     if List.exists describing ~f:(fun level -> Option.is_none level.items)
     then None
     else
@@ -2809,8 +2807,16 @@ and open_segment
     open_module ~crossed ?functor_ok module_ name ~rest ~viewpoint ~path ~loc
   | Struct_arg (name, i) ->
     (match Hashtbl.find module_.modules (Struct_arg (name, i)) with
-     | Some module_ -> Ok module_
-     | None ->
+     | Some arg
+       when List.is_empty
+              (seal_views
+                 ~through:(Crossed.modules crossed)
+                 viewpoint
+                 module_
+                 name) ->
+       (* No signature declares it, so any seal around it hides it. *)
+       Ok arg
+     | Some _ | None ->
        Error
          (Typecheck_error.create
             ~loc
@@ -2820,14 +2826,7 @@ and open_segment
        functor. *)
     Crossed.clear crossed;
     let%bind.Result functor_ =
-      open_module
-        ~functor_ok:true
-        module_
-        name
-        ~rest
-        ~viewpoint
-        ~path
-        ~loc
+      open_module ~functor_ok:true module_ name ~rest ~viewpoint ~path ~loc
     in
     let functor_path =
       match module_prefix path ~rest with
@@ -3207,10 +3206,7 @@ let type_visibility
        raise_s
          [%message
            "Module_scope.type_visibility: unknown module"
-             (canonical_name : Canonical_name.t)
-             ~viewpoint:(t.module_.path : Module_path.t)
-             ~root:(Option.map (root_of t module_) ~f:(fun (m : module_) -> m.path) : Module_path.t option)
-             ~made:(Hashtbl.to_alist (made_by t.module_.program).foreign |> List.map ~f:(fun (k, v) -> k, Hashtbl.keys v) : (Module_path.t * Module_path.segment list) list)]
+             (canonical_name : Canonical_name.t)]
      | Some module_ ->
        let views = seal_views t module_ type_name in
        if List.exists views ~f:(fun seals ->
@@ -3345,63 +3341,65 @@ let find_path
     (match module_at t decl.name.module_ with
      | Some module_
        when Option.is_some
-              (Hashtbl.find
-                 module_.members
-                 (Member namespace, decl.name.name)) ->
-       sealed_check (Decl_name.canonical_string decl) ~blocked:None
+              (Hashtbl.find module_.members (Member namespace, decl.name.name))
+       -> sealed_check (Decl_name.canonical_string decl) ~blocked:None
      | Some _ | None -> Ok (Resolved.Unbound, None))
   | Path _ | Root _ ->
-  let t, segments = start t path in
-  match segments with
-  | [] -> assert false
-  | [ Name name ] ->
-    let%bind.Result { scope; blocked } =
-      find_scope t (Member namespace, name)
-    in
-    (match scope with
-     | Some scope -> sealed_check (canonical_name scope name) ~blocked
-     | None -> Ok (Resolved.Unbound, blocked))
-  | [ (Apply _ | Struct_arg _) ] ->
-    Error (Typecheck_error.create ~loc (unbound path))
-  | head :: member :: rest ->
-    (match%bind.Result find_segment_scope ~modules_ordered t head with
-     | { scope = None; blocked } -> Ok (Resolved.Unbound, blocked)
-     | { scope = Some found; blocked } ->
-       crossed.from <- Some found.module_;
-       (match
-          Generated.find_from generated found.module_ namespace segments
-        with
-        | Found name -> Ok (Resolved.Found name, blocked)
-        | Unbound -> Error (Typecheck_error.create ~loc (unbound path))
-        | Absent | Through_alias ->
-          let%bind.Result module_ =
-            open_segment
-              ~crossed
-              found.module_
-              head
-              ~rest:(member :: rest)
-              ~viewpoint
-              ~path
-              ~loc
-          in
-          let%bind.Result name =
-            find_member
-              ~viewpoint
-              ~crossed
-              ?generated
-              module_
-              namespace
-              member
-              rest
-              ~path
-              ~written:[ head ]
-              ~loc
-              ~unbound
-              ~blocked
-              ~hint:
-                (with_prelude_hint found ~head ~rest:(member :: rest) namespace)
-          in
-          sealed_check name ~blocked))
+    let t, segments = start t path in
+    (match segments with
+     | [] -> assert false
+     | [ Name name ] ->
+       let%bind.Result { scope; blocked } =
+         find_scope t (Member namespace, name)
+       in
+       (match scope with
+        | Some scope -> sealed_check (canonical_name scope name) ~blocked
+        | None -> Ok (Resolved.Unbound, blocked))
+     | [ (Apply _ | Struct_arg _) ] ->
+       Error (Typecheck_error.create ~loc (unbound path))
+     | head :: member :: rest ->
+       (match%bind.Result find_segment_scope ~modules_ordered t head with
+        | { scope = None; blocked } -> Ok (Resolved.Unbound, blocked)
+        | { scope = Some found; blocked } ->
+          crossed.from <- Some found.module_;
+          (match
+             Generated.find_from generated found.module_ namespace segments
+           with
+           | Found name -> Ok (Resolved.Found name, blocked)
+           | Unbound -> Error (Typecheck_error.create ~loc (unbound path))
+           | Absent | Through_alias ->
+             let%bind.Result module_ =
+               open_segment
+                 ~crossed
+                 found.module_
+                 head
+                 ~rest:(member :: rest)
+                 ~viewpoint
+                 ~path
+                 ~loc
+             in
+             let%bind.Result name =
+               find_member
+                 ~viewpoint
+                 ~crossed
+                 ?generated
+                 module_
+                 namespace
+                 member
+                 rest
+                 ~path
+                 ~written:[ head ]
+                 ~loc
+                 ~unbound
+                 ~blocked
+                 ~hint:
+                   (with_prelude_hint
+                      found
+                      ~head
+                      ~rest:(member :: rest)
+                      namespace)
+             in
+             sealed_check name ~blocked)))
 ;;
 
 (* The error for [path], whose first name is not found from [t] past [blocked]. *)
@@ -5201,7 +5199,9 @@ let resolve_in_expansion
   in
   match path with
   | Resolved _ | Resolved_module _ ->
-    raise_s [%message "Module_scope: a resolved path is not looked up" (path : Decl_path.t)]
+    raise_s
+      [%message
+        "Module_scope: a resolved path is not looked up" (path : Decl_path.t)]
   | Root _ -> from_splice path
   | Path segments ->
     let body modules =

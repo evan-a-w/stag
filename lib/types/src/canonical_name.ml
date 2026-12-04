@@ -47,3 +47,7 @@ let string_hum ?shadowed ?root_modules ?kind string =
 ;;
 
 let within t ~module_ = Module_path.is_prefix t.module_ ~prefix:module_
+
+let as_written string =
+  Module_path.to_string (Module_path.as_written (Module_path.of_string string))
+;;

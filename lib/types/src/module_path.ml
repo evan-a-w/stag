@@ -158,14 +158,10 @@ let of_string string =
   t
 ;;
 
-let rec to_string_hum
-  ?(shadowed = fun _ _ -> false)
-  ?(root_modules = String.Set.empty)
-  ?(kind = `Type)
-  { root; segments }
-  =
-  (* Within the functor a signature's functor item declares, its parameters are
-     named as the signature writes them: from within it. *)
+(* Within the functor a signature's functor item declares, its parameters are
+   named as the signature writes them: from within it. A stub itself is named as
+   the functor item. *)
+let rec as_written { root; segments } =
   let root, segments =
     match
       List.findi (List.rev segments) ~f:(fun i segment ->
@@ -178,6 +174,22 @@ let rec to_string_hum
     | Some (i, _) -> Root.Program, List.drop segments (List.length segments - i)
     | None -> root, segments
   in
+  { root; segments = List.map segments ~f:segment_as_written }
+
+and segment_as_written = function
+  | Sig_stub (name, _) -> Name name
+  | Apply (functor_, args) ->
+    Apply (segment_as_written functor_, List.map args ~f:as_written)
+  | (Name _ | Struct_arg _) as segment -> segment
+;;
+
+let rec to_string_hum
+  ?(shadowed = fun _ _ -> false)
+  ?(root_modules = String.Set.empty)
+  ?(kind = `Type)
+  t
+  =
+  let { root; segments } = as_written t in
   let segment_hum = segment_hum ~shadowed ~root_modules in
   let relative = String.concat ~sep:"." (List.map segments ~f:segment_hum) in
   match root with

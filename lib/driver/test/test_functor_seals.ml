@@ -441,7 +441,7 @@ module V3 : sig module F (O : sig type t end) : sig val x : int end end = V1
      @ t.stag:4:16-78)
     ((Functor_signature_result_mismatch (name F)
       (error
-       (Signature_value_mismatch (name x) (got "Impl.F#sig3(O).u") (expected int)
+       (Signature_value_mismatch (name x) (got "Impl.F(O).u") (expected int)
         (defined_at t.stag:3:59-68))))
      @ t.stag:5:16-67)
     |}]
@@ -464,9 +464,8 @@ end
       ("Mode mismatch" (var m112) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
-        (("the signature gives Impl.F#sig3(Impl.F#sig2.O).p mode read_only"
-          t.stag:2:40-49)
-         ("Impl.F#sig3(Impl.F#sig2.O).p is used" t.stag:5:52-68)))
+        (("the signature gives Impl.F(O).p mode read_only" t.stag:2:40-49)
+         ("Impl.F(O).p is used" t.stag:5:52-68)))
        (upper_because
         (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
           t.stag:5:60-68)))))
@@ -510,8 +509,8 @@ end
         ("Mode mismatch" (var m154) (axis access) (lower Read_only)
          (upper Writable)
          (lower_because
-          (("the signature gives Impl.F#sig1.X.p mode read_only" t.stag:2:56-65)
-           ("Impl.F#sig1.X.p is used" t.stag:3:20-36)))
+          (("the signature gives X.p mode read_only" t.stag:2:56-65)
+           ("X.p is used" t.stag:3:20-36)))
          (upper_because
           (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
             t.stag:3:28-36)))))))

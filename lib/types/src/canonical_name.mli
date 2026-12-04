@@ -44,3 +44,6 @@ val string_hum
 
 (** Whether [t] is declared in [module_] or a module within it. *)
 val within : t -> module_:Module_path.t -> bool
+
+(** A canonical form as [Module_path.as_written] gives it, for messages. *)
+val as_written : string -> string
