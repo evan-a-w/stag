@@ -50,9 +50,8 @@ val print_nat : ([`S of ptr['a @@ 'm1] | `Z] as 'a) @ 'm0 -> unit @@ const with 
     |}]
 ;;
 
-(* The closure lock's mode, and the constraints only it relates, are not all
-   printed, so the printed signature is more general than the implementation (to
-   fix with the sealing check of bounds). *)
+(* Leaving the closure lock's mode unnamed loses the constraints that relate it,
+   so the signature claims more than its implementation gives. *)
 let%expect_test "an assignment under a closure" =
   File_check.check_files
     [ "a.stag", {|let s2 c = .< let mut x = 1 in (fun _ -> .~c) 0 >.|}
@@ -109,5 +108,102 @@ let%expect_test "errors in bounds" =
     1 | val f : (('a -> int) as 'a) -> int
                 ^^^^^^^^^^^^^^^^^^^
     Error: The type variable 'a occurs inside its own definition
+    |}]
+;;
+
+(* A signature whose bounds don't all hold of its implementation is rejected:
+   each [.stagi] below is the printed one with one bound weakened or left out,
+   so the implementation's bound is not implied by the signature's. *)
+let%expect_test "weakened bounds are rejected" =
+  let results = ref [] in
+  let check ?(others = []) source interface =
+    File_check.check_files ([ "a.stag", source; "a.stagi", interface ] @ others);
+    let output = [%expect.output] in
+    let result =
+      match
+        String.split_lines output
+        |> List.find ~f:(String.is_prefix ~prefix:"Error:")
+      with
+      | Some error -> String.prefix error 120 ^ "..."
+      | None -> "accepted"
+    in
+    results := result :: !results
+  in
+  (* The row bound left out. *)
+  check
+    {|let power n x =
+  match Int.equal n 0 with
+  | true -> .< 1 >.
+  | false -> .< Int.mul .~x .~(power (Int.sub n 1) x) >.|}
+    "val power : int -> <int>{..'a} -> <int>{..'b}";
+  let tw = {|let tw c = .<let x = 1 in .~c>.; .<.~c>.|} in
+  let modes =
+    "with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and \
+     'm0 <= global and 'm1 <= 'm4 and nonportable <= 'm4 and meet(stage('m5), \
+     portable) <= stage('m2) and gc <= 'm3"
+  in
+  let tw_sig where =
+    sprintf
+      "val tw : <'a @ 'm1>{x?'b : immut int @ 'm2; ..'c} @ 'm0 -> <'a @ \
+       'm4>{x?'d : mut?'e 'f @ 'm5 <- 'm6; ..'g} @ 'm3 @@ const where %s %s"
+      where
+      modes
+  in
+  let row_bound = "..'c <= {x?'d : mut?'e 'f @ 'm5 <- 'm6; ..'g}" in
+  (* As printed. *)
+  check tw (tw_sig ("'b <= 'd, 'b => int = 'f, " ^ row_bound ^ " except [x]"));
+  (* The presence bound left out. *)
+  check tw (tw_sig ("'b => int = 'f, " ^ row_bound ^ " except [x]"));
+  (* The [If_present] equality left out. *)
+  check tw (tw_sig ("'b <= 'd, " ^ row_bound ^ " except [x]"));
+  (* An entry the bound leaves out that the implementation's doesn't. *)
+  check
+    tw
+    (tw_sig ("'b <= 'd, 'b => int = 'f, " ^ row_bound ^ " except [x; z]"));
+  (* The [If_assigned] constraint left out. *)
+  check
+    {|let use c = .< let mut x = Ptr.make 0 in let g _ = .~c in g () >.|}
+    "val use : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; x?'c : \
+     mut?'d ptr[int @@ 'm6] @ 'm4 <- 'm5; ..'e} @ 'm0 -> <'a @ 'm8>{..'f} @ \
+     'm7 @@ const where ..'e <= {..'f} except [g; x] under [closure 'm9] with \
+     stage('m0) <= stage('m7) and provenance('m0) <= provenance('m7) and 'm0 \
+     <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and \
+     'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= \
+     'm8 and nonportable <= 'm4 and gc <= 'm7 and 'm10 <= 'm9 and \
+     meet(locality('m9), regional) <= locality('m2)";
+  (* The closure lock left out: [b.stag] would otherwise let a stack-allocated
+     [x] escape in the global closure [g]. *)
+  let f_sig locks =
+    sprintf
+      "val f : <'a @ 'm1>{g?'b : immut ('c @ 'm3 -> 'a @ 'm4) @ 'm2; ..'d} @ \
+       'm0 -> <('c @ 'm3 -> 'a @ 'm4) @ 'm6>{..'e} @ 'm5 @@ const where ..'d \
+       <= {..'e} except [g]%s with stage('m0) <= stage('m5) and \
+       provenance('m0) <= provenance('m5) and 'm0 <= global and 'm1 <= 'm4 and \
+       nonportable <= 'm2 and nonportable <= 'm4 and 'm4 <= global and gc <= \
+       'm5 and nonportable gc <= 'm7 and meet(locality('m7), regional) <= \
+       locality('m2) and 'm7 <= 'm6 and release(locality('m7)) <= \
+       locality('m6)"
+      locks
+  in
+  let escape =
+    ( "b.stag"
+    , {|let escape _ =
+  let x = stack_ (Ptr.make 42) in
+  .~(A.f .< forget x in x.* >.)|}
+    )
+  in
+  let f = {|let f c = .< let g _ @ global = .~c in g >.|} in
+  check f (f_sig "") ~others:[ escape ];
+  check f (f_sig " under [closure 'm7]") ~others:[ escape ];
+  List.iter (List.rev !results) ~f:print_endline;
+  [%expect {|
+    Error: The value power has type int -> <int>{..'a} -> <int>{..'b} where ..'a <= {..'b}, which is not as general as the t...
+    accepted
+    Error: The value tw has type <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f...
+    Error: The value tw has type <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f...
+    Error: The value tw has type <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f...
+    Error: The value use has type <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 ...
+    Error: The value f has type <'a @ 'm1>{g?'b : immut ('c @ 'm3 -> 'a @ 'm4) @ 'm2; ..'d} @ 'm0 -> <('c @ 'm3 -> 'a @ 'm4)...
+    Error: This is local, because it is allocated by [stack_] (at b.stag:2:10-30), then it is part of the value (at b.stag:2...
     |}]
 ;;

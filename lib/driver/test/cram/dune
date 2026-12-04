@@ -12,6 +12,7 @@
   build_reflection
   build_views
   build_seal_review
+  build_staging_interface
   module_type_self_reference
   build_limits
   build_runtime_codegen
