@@ -4,7 +4,7 @@ is rejected, whatever the type.
 
   $ cat > unknown_fn.stag <<'X'
   > let mk _ = fun x -> x
-  > let id_int : int -> int = .~(let f = mk () in .< f >.)
+  > let id_int = .~(let f = mk () in .< f >.)
   > let main = print_int (id_int 42); print_endline ""
   > X
   $ stag run unknown_fn.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
@@ -12,7 +12,7 @@ is rejected, whatever the type.
 
   $ cat > unknown_offset.stag <<'X'
   > let mk _ = Offset.compose (.`a) (.`b)
-  > let o_poly : offset[{ `a : { `x : int; `b : int }; `y : int }, int] = .~(let o = mk () in .< o >.)
+  > let o_poly = .~(let o = mk () in .< o >.)
   > let main = let p = Ptr.make { `a = { `x = 1; `b = 20 }; `y = 2 } in print_int p.*.@o_poly; print_endline ""
   > X
   $ stag run unknown_offset.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
@@ -21,7 +21,7 @@ is rejected, whatever the type.
   $ cat > fn_record.stag <<'X'
   > type fn_rec['a] = { f : 'a -> 'a }
   > let mk _ = { f = fun x -> x }
-  > let r : fn_rec[int] = .~(let r = mk () in .< r >.)
+  > let r = .~(let r = mk () in .< r >.)
   > let main = print_int (r.f 42); print_endline ""
   > X
   $ stag run fn_record.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
@@ -30,7 +30,7 @@ is rejected, whatever the type.
   $ cat > offset_variant.stag <<'X'
   > type off_var['a, {..'r}] = O of offset[{ `a : { `b : 'a; ..'r } }, 'a]
   > let mk _ = O (Offset.compose (.`a) (.`b))
-  > let v : off_var[int, { `x : int }] = .~(let v = mk () in .< v >.)
+  > let v = .~(let v = mk () in .< v >.)
   > let main = match v with O o -> let p = Ptr.make { `a = { `x = 1; `b = 20 } } in print_int p.*.@o; print_endline ""
   > X
   $ stag run offset_variant.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
@@ -42,7 +42,7 @@ is rejected, whatever the type.
   >   let x = None in let p = mk_p x in let y = None in
   >   let _ = match (x, y) with (Some u, Some v) -> Some (match false with true -> u | false -> v) | _ -> None in
   >   p
-  > let pair : option[int] * (int -> int) = .~(let p = mk_q () in .< p >.)
+  > let pair = .~(let p = mk_q () in .< p >.)
   > let main = match pair with (_, f) -> print_int (f 42); print_endline ""
   > X
   $ stag run shared_var.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
@@ -55,9 +55,9 @@ of the mutually recursive [a], and in [w] after [a] was already seen.
   > type a['x] = A1 of box[b['x]] | A2 of ('x -> 'x)
   > type b['x] = B1 of box[a['x]]
   > let mk _ = B1 (Box.make (A2 (fun x -> x)))
-  > let v : b[int] = .~(let v = mk () in .< v >.)
+  > let v = .~(let v = mk () in .< v >.)
   > let mk2 _ = (A2 (fun x -> Core.Int.add x 1), B1 (Box.make (A2 (fun x -> x))))
-  > let w : a[int] * b[int] = .~(let w = mk2 () in .< w >.)
+  > let w = .~(let w = mk2 () in .< w >.)
   > let main = match w with (_, B1 bx) -> (match bx.* with A2 f -> print_int (f 42) | A1 _ -> ()); print_endline ""
   > X
   $ stag run mutual.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
@@ -69,7 +69,7 @@ Code: its own embedded values were made when it was, at its types then.
   $ cat > code.stag <<'X'
   > let id (x @ portable) = x
   > let mk _ = let f = id (fun x -> x) in .< f >.
-  > let c : <int -> int>{} = .~(let c = mk () in .< c >.)
+  > let c = .~(let c = mk () in .< c >.)
   > let main = print_int ((Stag.Code.run c) 42); print_endline ""
   > X
   $ stag run code.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
@@ -81,7 +81,7 @@ Presence variables: [f] would be made where [`x] is absent from the record.
   > let mk _ =
   >   let k (c : <int>{..'r}) (r : {..'r}) = let _ = .<.~c.{x = 1}>. in r in
   >   k
-  > let f : <int>{x : int} -> {`x : int} -> {`x : int} = .~(let f = mk () in .< f >.)
+  > let f = .~(let f = mk () in .< f >.)
   > let main = let x = 5 in print_int (f .<x>. {`x = 42}).`x; print_endline ""
   > X
   $ stag run presence.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
@@ -91,13 +91,13 @@ Data, and reflected types, too.
 
   $ cat > data.stag <<'X'
   > let mk _ = `A 1
-  > let v : [`A of int | `B of string] = .~(let v = mk () in .< v >.)
+  > let v = .~(let v = mk () in .< v >.)
   > let mkn _ = None
-  > let n : option[int -> int] = .~(let n = mkn () in .< n >.)
+  > let n = .~(let wrap (n @ portable) = .< n >. in wrap (mkn ()))
   > let mkb _ = Box.make []
-  > let b : box[list[string]] = .~(let b = mkb () in .< b >.)
+  > let b = .~(let b = mkb () in .< b >.)
   > let mkt _ = type list['a]
-  > let t : Stag.Type.t[list[int]] = .~(let t = mkt () in .< t >.)
+  > let t = .~(let t = mkt () in .< t >.)
   > X
   $ stag run data.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
   Error: The code embeds v, of type [`A of int; ..'_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate v's type
@@ -167,7 +167,7 @@ compiled (no re-instantiation of the parameter's generic variable).
   $ cat > poly_wrap_weak.stag <<'X'
   > let wrap (x @ portable) = .< x >.
   > let ok : option[unit] = .~(wrap (Some ()))
-  > let bad : option[int] = .~(let c = wrap None in c)
+  > let bad = .~(let c = wrap None in c)
   > X
   $ stag check poly_wrap_weak.stag 2>&1 | grep -E '^(Error|  val)'
   Error: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
@@ -210,27 +210,33 @@ function's signature and when it is only used internally).
   $ stag check poly_fn_hidden_weak_capture.stag 2>&1 | grep -E '^(Error|  val)'
   Error: The code embeds f, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate f's type
 
-A polymorphic wrapper [k] capturing a weak local [h] is rejected when [h]'s type
-is still unknown at splice time (.< k >.), and accepted when constrained before
-the splice runs (.< (k : ...) >. or .< k () >.).
+An expected type on a toplevel splice constrains the splice's result type
+before the splice runs, so .< k >., .< (k : ...) >., .< k () >., and
+.< fun _ -> h >. all behave consistently, while an unannotated splice leaving
+the captured weak variables unknown is still rejected.
 
-  $ cat > poly_fn_weak_vs_constrained.stag <<'X'
+  $ cat > poly_fn_weak_unannotated.stag <<'X'
   > let mk _ = (None, None)
-  > let bad : unit -> option[string] * option[int] = .~(let h = mk () in let k _ = h in .< k >.)
+  > let bad = .~(let wrap (h @ portable) = let k _ = h in .< k >. in wrap (mk ()))
   > X
-  $ stag check poly_fn_weak_vs_constrained.stag 2>&1 | grep -E '^(Error|  val)'
+  $ stag check poly_fn_weak_unannotated.stag 2>&1 | grep -E '^(Error|  val)'
   Error: The code embeds h, of type option['_a] * option['_b], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate h's type
 
   $ cat > poly_fn_constrained_ok.stag <<'X'
   > let mk _ = (None, None)
-  > let f : unit -> option[string * int * string] * option[int] =
+  > let f0 : unit -> option[string] * option[int] =
+  >   .~(let h = mk () in let k _ = h in .< k >.)
+  > let f1 : unit -> option[string * int * string] * option[int] =
   >   .~(let h = mk () in let k _ = h in .< (k : unit -> option[string * int * string] * option[int]) >.)
   > let g : option[string] * option[int] = .~(let h = mk () in let k _ = h in .< k () >.)
+  > let h : unit -> option[string] * option[int] = .~(let h = mk () in .< fun _ -> h >.)
   > let main =
-  >   (match f () with (None, None) -> print_string "ok1 " | _ -> print_string "bad1 ");
-  >   (match g with (None, None) -> print_endline "ok2" | _ -> print_endline "bad2")
+  >   (match f0 () with (None, None) -> print_string "ok0 " | _ -> print_string "bad0 ");
+  >   (match f1 () with (None, None) -> print_string "ok1 " | _ -> print_string "bad1 ");
+  >   (match g with (None, None) -> print_string "ok2 " | _ -> print_string "bad2 ");
+  >   (match h () with (None, None) -> print_endline "ok3" | _ -> print_endline "bad3")
   > X
   $ stag run poly_fn_constrained_ok.stag
-  ok1 ok2
+  ok0 ok1 ok2 ok3
   $ stag compile poly_fn_constrained_ok.stag -o poly_fn_constrained_ok && ./poly_fn_constrained_ok
-  ok1 ok2
+  ok0 ok1 ok2 ok3

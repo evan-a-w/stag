@@ -2435,6 +2435,12 @@ and splice_type
                    (Type.canonical_ty code.ty))))
           ~children:[ code ]
       | Ok () ->
+        (match expected with
+         | Some expected when Expectation.is_required hint && not (failed code)
+           ->
+           ignore
+             (Scope.subtypes t scope ~lower:inner ~upper:expected ~loc : bool)
+         | Some _ | None -> ());
         let listed = listed_entries context in
         (match substitutions () with
          | Error error -> fail error ~children:[ code ]
