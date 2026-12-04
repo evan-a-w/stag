@@ -5,8 +5,8 @@ open! Import
     elaborating a type agree through it. *)
 type t =
   | Submode
-  (** A value's: what it describes may be below what is written, so an
-      unwritten side of a type that crosses modes is as general as a variable. *)
+  (** A value's: what it describes may be below what is written, so an unwritten
+      side of a type that crosses modes is as general as a variable. *)
   | Equal
   (** A code context entry's, which unifying equates with the entry it
       describes, so no mode crosses, and an unwritten curried arrow's curry is
