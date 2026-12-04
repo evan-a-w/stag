@@ -156,6 +156,8 @@ module Pretty = struct
             }]
       | Persistent persistent_ident ->
         [%sexp Persistent (persistent_ident.name : string)]
+      | Persistent_value { persistent_ident; global = _; capture_ty = _ } ->
+        [%sexp Persistent_value (persistent_ident.name : string)]
     in
     [%sexp { name : string = ident.name; kind : Sexp.t = kind_sexp }]
   ;;
