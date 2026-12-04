@@ -1144,7 +1144,7 @@ let use = conflict_later %s
     ((Unification_error
       (Row_mismatch
        (RExtend x (PVar (Link Absent)) (TVar (Link (TCon bool ())))
-        (RVar (Link (RVar (Unbound 91 1)))))
+        (RVar (Link (RVar (Link (RVar (Unbound 91 1)))))))
        (RExtend x (PVar (Link Present)) (TVar (Link (TCon bool ())))
         (RVar (Unbound 112 1)))
        (Presence_mismatch x)))
@@ -1268,7 +1268,9 @@ let%expect_test "instances of a scheme bounded by an outer row" =
        (RExtend x (PVar (Link Absent)) (TVar (Link (TCon int ())))
         (RVar
          (Link
-          (RExtend y (PVar (Link Absent)) (TCon int ()) (RVar (Unbound 141 1))))))
+          (RVar
+           (Link
+            (RExtend y (PVar (Link Absent)) (TCon int ()) (RVar (Unbound 141 1))))))))
        (Presence_mismatch y)))
      @ t.stag:4:77-78)
     |}]

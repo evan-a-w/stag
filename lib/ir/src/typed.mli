@@ -90,6 +90,8 @@ module Constructor_ref : sig
     { type_name : string
     ; name : string
     ; index : int
+    ; views : Syntax.Decl_name.View.t list
+    (** The views it was named through, as [Expr.t]'s [views]. *)
     }
   [@@deriving sexp_of]
 
@@ -324,7 +326,7 @@ module Expr : sig
   module Desc : sig
     type 'e t =
       | Lit of Syntax.Lit.t
-      | Var of Var_ref.t
+      | Var of Var_ref.t * Syntax.Decl_name.View.t list
       | App of 'e * 'e
       | Let of
           { ident : Ident.t
@@ -348,7 +350,7 @@ module Expr : sig
           ; body : 'e (** [ident] is not bound in [body]. *)
           ; in_ : 'e
           }
-      | Assign of Var_ref.t * 'e
+      | Assign of Var_ref.t * Syntax.Decl_name.View.t list * 'e
       (** Of a [let mut] bound in the same quote, or a mutable toplevel. *)
       | Fun of
           { args : Ident.t Nonempty_list.t
@@ -368,7 +370,15 @@ module Expr : sig
           (** The code [code] evaluated to, instantiated and inferred here,
               within lets binding its explicit substitutions. *)
           } (** A splice outside any quote. *)
-      | Quote of 'e
+      | Quote of
+          { body : 'e
+          ; viewpoint : Module_path.t
+          }
+      | In_viewpoint of
+          { viewpoint : Module_path.t
+          ; sealed_ty : Type.ty option
+          ; expr : 'e
+          }
       | Tuple of 'e list
       | Array of 'e list
       | Index of 'e * 'e

@@ -7,4 +7,5 @@ module Builtin_type = Stag_types.Builtin_type
 module Arrow_modes = Stag_types.Arrow_modes
 module Syntax = Stag_syntax.Syntax
 module Prelude_path = Stag_types.Prelude_path
+module Module_path = Stag_types.Module_path
 module Mode = Stag_mode

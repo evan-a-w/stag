@@ -40,8 +40,8 @@ module Lowering_interpreter = struct
     Treewalk.add_scc t.inner scc ~allocations
   ;;
 
-  let splice t ~code ~level ~entry ~reflect =
-    Treewalk.splice t.inner ~code ~level ~entry ~reflect
+  let splice t ~code ~level ~viewpoint ~entry ~reflect =
+    Treewalk.splice t.inner ~code ~level ~viewpoint ~entry ~reflect
   ;;
 
   let run t expr ~level ~reflect = Treewalk.run t.inner expr ~level ~reflect
@@ -124,14 +124,14 @@ module Pretty = struct
     =
     let kind_sexp =
       match kind with
-      | Value { src; is_cell; ty } ->
+      | Value { src; is_cell; ty; capture_ty = _ } ->
         [%sexp
           Value
             { src : Sexp.t = capture_src src
             ; is_cell : bool
             ; ty : Mono_type.Mono_ty.t
             }]
-      | Fn { fn_id; ty } ->
+      | Fn { fn_id; ty; capture_ty = _ } ->
         [%sexp Fn { fn_id : Compiled.Fn_id.t; ty : Mono_type.Mono_ty.t }]
       | Generic_fn
           { params
@@ -156,6 +156,8 @@ module Pretty = struct
             }]
       | Persistent persistent_ident ->
         [%sexp Persistent (persistent_ident.name : string)]
+      | Persistent_value { persistent_ident; global = _; capture_ty = _ } ->
+        [%sexp Persistent_value (persistent_ident.name : string)]
     in
     [%sexp { name : string = ident.name; kind : Sexp.t = kind_sexp }]
   ;;
@@ -551,7 +553,7 @@ module Pretty = struct
                 ~f:(fun { Compiled.Match_case.pattern = p; body } ->
                   Sexp.List [ pattern p; Atom "=>"; expr body ])
           }]
-    | Quote { body = _; splices; captures; placement; level } ->
+    | Quote { body = _; viewpoint = _; splices; captures; placement; level } ->
       [%sexp
         Quote
           { placement : Compiled.Placement.t
@@ -2901,12 +2903,14 @@ let calls_good (x : int) : int = good x
   let call_expr =
     mk
       (App
-         ( mk (Var (Bound (Toplevel calls_good_ident))) calls_good_top.scheme
+         ( mk (Var (Bound (Toplevel calls_good_ident), [])) calls_good_top.scheme
          , mk (Lit (Int 1)) Type.int ))
       Type.int
   in
   let bad_expr =
-    mk (Seq (call_expr, mk (Var (Bound (Local bogus_ident))) Type.int)) Type.int
+    mk
+      (Seq (call_expr, mk (Var (Bound (Local bogus_ident), [])) Type.int))
+      Type.int
   in
   let result = Lower.compile_expr lower bad_expr in
   let fns_after = List.length (Lower.fns lower) in

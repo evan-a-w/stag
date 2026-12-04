@@ -114,10 +114,12 @@ module Quote_capture : sig
         { src : Capture_src.t
         ; is_cell : bool
         ; ty : Mono_type.Mono_ty.t
+        ; capture_ty : Mono_type.Mono_ty.t
         }
     | Fn of
         { fn_id : Fn_id.t
         ; ty : Mono_type.Mono_ty.t
+        ; capture_ty : Mono_type.Mono_ty.t
         }
     | Generic_fn of
         { params : Typed.Ident.t list
@@ -135,6 +137,12 @@ module Quote_capture : sig
         ; parent_subst : Mono_type.Subst.t
         }
     | Persistent of Typed.Ident.t
+    (** A function or polymorphic value made at compile time. *)
+    | Persistent_value of
+        { persistent_ident : Typed.Ident.t
+        ; global : Global_id.t
+        ; capture_ty : Mono_type.Mono_ty.t
+        } (** A value made at compile time, which [global] holds. *)
   [@@deriving sexp_of]
 
   module Kind : sig
@@ -145,10 +153,12 @@ module Quote_capture : sig
           { src : Capture_src.t
           ; is_cell : bool
           ; ty : Mono_type.Mono_ty.t
+          ; capture_ty : Mono_type.Mono_ty.t
           }
       | Fn of
           { fn_id : Fn_id.t
           ; ty : Mono_type.Mono_ty.t
+          ; capture_ty : Mono_type.Mono_ty.t
           }
       | Generic_fn of
           { params : Typed.Ident.t list
@@ -166,6 +176,11 @@ module Quote_capture : sig
           ; parent_subst : Mono_type.Subst.t
           }
       | Persistent of Typed.Ident.t
+      | Persistent_value of
+          { persistent_ident : Typed.Ident.t
+          ; global : Global_id.t
+          ; capture_ty : Mono_type.Mono_ty.t
+          }
     [@@deriving sexp_of]
   end
 end
@@ -510,6 +525,7 @@ module Expr : sig
         }
     | Quote of
         { body : Typed.Expr.t
+        ; viewpoint : Module_path.t
         ; splices : (t * Slot.t) array
         ; captures : Quote_capture.t array
         ; placement : Placement.t

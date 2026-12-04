@@ -80,8 +80,24 @@ module Jit : sig
       [Runtime_fn.Quote_build_captured]). *)
   val capture_ty : t -> int -> Type.ty option
 
-  (** The static blocks of refs, which erased code refers to. *)
+  (** The static blocks of refs, which compiled code refers to. *)
   val decl_refs : t -> (Static_id.t * Decl_ref.t) list
+
+  (** The static blocks of annotations, which compiled code refers to. *)
+  val annots : t -> (Static_id.t * Syntax.Annot.t) list
+
+  (** The static blocks of [Stag.Type.t] values, which compiled code refers to. *)
+  val type_vals : t -> (Static_id.t * Syntax.Type_expr.t) list
+
+  module Viewpoint_entry : sig
+    type t =
+      { viewpoint : Module_path.t
+      ; sealed_ty : Type.ty option
+      }
+  end
+
+  (** Viewpoint entry recorded for [id]. *)
+  val viewpoint : t -> int -> Viewpoint_entry.t option
 
   (** Lowers a module whose entry runs [unit_]. If it fails, [t] is not usable
       anymore. *)

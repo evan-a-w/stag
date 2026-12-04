@@ -867,14 +867,16 @@ let outer_reasons { rank; _ } (lost : Lost.t) =
     | Some r -> r < rank
     | None -> false
   in
-  let outer_node =
+  let outer_nodes =
     match lost with
-    | Lowered node -> Some node
+    | Lowered node -> [ node ]
     | Counterexample { target; assignment; _ } ->
-      List.find (target :: List.map assignment ~f:fst) ~f:below_rank
-    | Budget_exceeded _ -> None
+      List.filter (target :: List.map assignment ~f:fst) ~f:below_rank
+    | Budget_exceeded _ -> []
   in
-  Option.bind outer_node ~f:(fun node ->
-    let reasons = Graph.reason_from_rank node ~rank in
-    Option.some_if (not (List.is_empty reasons)) reasons)
+  List.filter_map outer_nodes ~f:(fun node ->
+    match Graph.reason_from_rank node ~rank with
+    | [] -> None
+    | reasons -> Some reasons)
+  |> Reason.most_specific
 ;;

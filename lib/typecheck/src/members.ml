@@ -1,9 +1,10 @@
 open! Import
 
-let constructor_ref (constructor : Type_env.Constructor.t) =
+let constructor_ref ~views (constructor : Type_env.Constructor.t) =
   { Typed.Constructor_ref.type_name = constructor.type_name
   ; name = constructor.name
   ; index = constructor.index
+  ; views
   }
 ;;
 
@@ -65,6 +66,8 @@ module Known = struct
   ;;
 end
 
+(* With the views its path crosses. Generated code's constructors are seen from
+   the quote's viewpoint ([scope.module_]). *)
 let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
   = function
   | Path path ->
@@ -88,8 +91,17 @@ let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
            scope.module_
            constructor
            ~loc:path.loc)
-     | _ -> Type_env.find_constructor scope.program.type_env scope.module_ path)
-  | Ref { name; _ } -> Type_env.constructor scope.program.type_env name ~loc
+       |> Result.map ~f:(fun constructor -> constructor, [])
+     | _ ->
+       Type_env.find_named_constructor scope.program.type_env scope.module_ path)
+  | Ref { name; views; _ } ->
+    Type_env.find_named_constructor
+      scope.program.type_env
+      scope.module_
+      (Located.create
+         ~loc
+         (Syntax.Decl_path.Resolved
+            { name = Canonical_name.of_string name; views }))
 ;;
 
 (* Generated code's fields are at [loc], its node's. *)
@@ -109,21 +121,27 @@ let find_field (scope : Scope.t) ~loc ~known (field : Source.Field.t) =
          ~member_name:Type_env.Field.name
          ~loc:path.loc
          ~missing:(fun ~type_name field -> No_such_field { type_name; field })
-       |> Result.map ~f:(fun field ->
+       |> Result.bind ~f:(fun field ->
          Type_env.record_member_reference
            scope.program.type_env
            (Type_env.Field.name field)
            ~loc:path.loc;
-         field)
+         Type_env.view_field
+           scope.program.type_env
+           scope.module_
+           field
+           ~loc:path.loc)
      | _ -> Type_env.find_field scope.program.type_env scope.module_ path)
-    |> Result.bind
-         ~f:
-           (Type_env.view_field
-              scope.program.type_env
-              scope.module_
-              ~loc:path.loc)
   | Ref field ->
-    Type_env.field scope.program.type_env (Typed.Field_ref.name field) ~loc
+    Type_env.find_field
+      scope.program.type_env
+      scope.module_
+      (Located.create
+         ~loc
+         (Syntax.Decl_path.Resolved
+            { name = Canonical_name.of_string (Typed.Field_ref.name field)
+            ; views = []
+            }))
 ;;
 
 let unify_known t ~expected ty ~loc =
@@ -144,7 +162,7 @@ let constructor_types
   ~loc
   =
   let%bind.Result known = Known.variant scope expected in
-  let%bind.Result (constructor : Type_env.Constructor.t) =
+  let%bind.Result (constructor : Type_env.Constructor.t), views =
     find_constructor scope constructor ~loc ~known
   in
   let args =
@@ -165,7 +183,7 @@ let constructor_types
     let inst = Scope.instantiate t scope in
     let result = inst constructor.result in
     let%map.Result () = unify_known t ~expected result ~loc in
-    ( constructor_ref constructor
+    ( constructor_ref ~views constructor
     , List.map2_exn args constructor.modalities ~f:(fun (arg, ty) modality ->
         arg, inst ty, Type_env.modality modality ~of_:result)
     , result )

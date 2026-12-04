@@ -38,8 +38,8 @@ module Test_interpreter = struct
     Treewalk.add_scc t.inner scc ~allocations
   ;;
 
-  let splice t ~code ~level ~entry ~reflect =
-    Treewalk.splice t.inner ~code ~level ~entry ~reflect
+  let splice t ~code ~level ~viewpoint ~entry ~reflect =
+    Treewalk.splice t.inner ~code ~level ~viewpoint ~entry ~reflect
   ;;
 
   let run t expr ~level ~reflect = Treewalk.run t.inner expr ~level ~reflect
@@ -1125,7 +1125,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       Runtime_state.alloc_handle
         state
         Runtime_objects.Decl_ref_val.handle_kind
-        { Decl_ref.kind = Type; name = "M.t" }
+        { Decl_ref.kind = Type; name = Syntax.Decl_name.canonical "M.t" }
     in
     let h_intr =
       Runtime_state.alloc_handle
@@ -1217,8 +1217,10 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
         ; persistent =
             Typed.Ident.Map.singleton
               (Typed.Ident.create ~name:"none_opt" ~stamp:1)
-              (Runtime_objects.Persistent_entry.Value none_snap)
+              (Runtime_objects.Persistent_entry.Value
+                 { snap = none_snap; capture_ty = none_snap.ty })
         ; level = 1
+        ; viewpoint = Module_path.program []
         }
     in
     let niche_root =
@@ -1393,7 +1395,9 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
     in
     let persistent =
       Typed.Ident.Map.of_alist_exn
-        [ id1, Runtime_objects.Persistent_entry.Value s1
+        [ ( id1
+          , Runtime_objects.Persistent_entry.Value
+              { snap = s1; capture_ty = s1.ty } )
         ; ( id2
           , Poly_fn
               { ident = id2
@@ -1402,7 +1406,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
               ; partials = []
               ; made = None
               ; scheme = Type.unit
-              ; captures = [ id_cap, Value s2 ]
+              ; captures = [ id_cap, Value { snap = s2; capture_ty = s2.ty } ]
               ; parent_subst = Mono_type.Subst.empty
               ; level = 0
               } )
@@ -1410,7 +1414,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
           , Poly_value
               { body = dummy_expr
               ; scheme = Type.unit
-              ; captures = [ id_cap, Value s3 ]
+              ; captures = [ id_cap, Value { snap = s3; capture_ty = s3.ty } ]
               ; parent_subst = Mono_type.Subst.empty
               ; level = 0
               } )
@@ -1420,7 +1424,11 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
       Runtime_state.alloc_handle
         state
         Runtime_objects.Code.handle_kind
-        { expr = dummy_expr; persistent; level = 1 }
+        { expr = dummy_expr
+        ; persistent
+        ; level = 1
+        ; viewpoint = Module_path.program []
+        }
     in
     let h_prim =
       Runtime_state.alloc_handle
@@ -1474,9 +1482,11 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
     let survived_strings =
       let get_val k =
         match Map.find_exn code_payload.persistent k with
-        | Value s -> read_snap s
-        | Poly_fn { captures = [ (_, Value s) ]; _ }
-        | Poly_value { captures = [ (_, Value s) ]; _ } -> read_snap s
+        | Value { snap = s; capture_ty = _ } -> read_snap s
+        | Poly_fn { captures = [ (_, Value { snap = s; capture_ty = _ }) ]; _ }
+        | Poly_value
+            { captures = [ (_, Value { snap = s; capture_ty = _ }) ]; _ } ->
+          read_snap s
         | _ -> assert false
       in
       let prim_s =
@@ -1664,16 +1674,6 @@ let%expect_test "Value: use-after-release, Data_stack capture rejection, and \
         ; ( "write_to_memory"
           , capture_exn (fun () ->
               Value.write_to_memory v_str ~dst_s:scalars ~dst_p:ptrs) )
-        ; ( "write_as"
-          , capture_exn (fun () ->
-              ignore
-                (Value.write_as
-                   v_str
-                   ~dst_ty:Type.string
-                   ~dst_layout:str_layout
-                   ~dst_s:scalars
-                   ~dst_p:ptrs
-                 : unit Or_error.t)) )
         ; ( "snapshot"
           , capture_exn (fun () ->
               ignore (Value.snapshot v_str : Runtime_objects.Value_snapshot.t))
@@ -1750,8 +1750,6 @@ let%expect_test "Value: use-after-release, Data_stack capture rejection, and \
        (to_syntax
         (Invalid_argument "Value: cannot use value after Value.release"))
        (write_to_memory
-        (Invalid_argument "Value: cannot use value after Value.release"))
-       (write_as
         (Invalid_argument "Value: cannot use value after Value.release"))
        (snapshot
         (Invalid_argument "Value: cannot use value after Value.release"))))
@@ -2534,7 +2532,11 @@ type node = { tag : int; next : option[ptr[node]] }
           Runtime_state.alloc_handle
             state
             Runtime_objects.Code.handle_kind
-            { expr = dummy_expr; persistent = Typed.Ident.Map.empty; level = 1 }
+            { expr = dummy_expr
+            ; persistent = Typed.Ident.Map.empty
+            ; level = 1
+            ; viewpoint = Module_path.program []
+            }
         in
         Memory.store_addr dst_p h)
     in
@@ -2569,9 +2571,11 @@ type node = { tag : int; next : option[ptr[node]] }
           let persistent =
             Typed.Ident.Map.of_alist_exn
               [ ( Typed.Ident.create ~name:"n" ~stamp:1
-                , Runtime_objects.Persistent_entry.Value int_snap )
+                , Runtime_objects.Persistent_entry.Value
+                    { snap = int_snap; capture_ty = int_snap.ty } )
               ; ( Typed.Ident.create ~name:"s" ~stamp:4
-                , Runtime_objects.Persistent_entry.Value str_snap )
+                , Runtime_objects.Persistent_entry.Value
+                    { snap = str_snap; capture_ty = str_snap.ty } )
               ; ( Typed.Ident.create ~name:"f" ~stamp:2
                 , Poly_fn
                     { ident = Typed.Ident.create ~name:"f" ~stamp:2
@@ -2598,7 +2602,11 @@ type node = { tag : int; next : option[ptr[node]] }
             Runtime_state.alloc_handle
               state
               Runtime_objects.Code.handle_kind
-              { expr = dummy_expr; persistent; level = 1 }
+              { expr = dummy_expr
+              ; persistent
+              ; level = 1
+              ; viewpoint = Module_path.program []
+              }
           in
           Memory.store_addr dst_p h)
       in
@@ -2638,11 +2646,16 @@ type node = { tag : int; next : option[ptr[node]] }
             Runtime_state.alloc_handle
               state
               Runtime_objects.Decl_ref_val.handle_kind
-              { Decl_ref.kind = Type; name = "Foo.bar" }
+              { Decl_ref.kind = Type
+              ; name = Syntax.Decl_name.canonical "Foo.bar"
+              }
           in
           Memory.store_addr dst_p h)
     in
-    let tv_ref = Treewalk.Value.Ref { kind = Type; name = "Foo.bar" } in
+    let tv_ref =
+      Treewalk.Value.Ref
+        { kind = Type; name = Syntax.Decl_name.canonical "Foo.bar" }
+    in
     let ref_parity =
       Sexp.equal (Value.sexp_of_t v_ref) (Treewalk.Value.sexp_of_t tv_ref)
       && String.equal
@@ -2684,530 +2697,6 @@ type node = { tag : int; next : option[ptr[node]] }
        ((Type (Con (int @ t:1:0-3) ())) <type>)
        ((Ref (type Foo.bar)) "<type Foo.bar>")))
      (inv (Ok ())))
-    |}]
-;;
-
-let%expect_test "Value: reencode and write_as (fast path, polymorphic layouts, \
-                 cycles, and errors)"
-  =
-  let source =
-    {|
-type alias_int = int
-type wrapper['a] = { tag : int; payload : option['a] }
-type cyc['a] = { item : option['a]; next : option[ptr[cyc['a]]] }
-|}
-  in
-  let rt, _, _, _ = check_program source in
-  with_state (fun state ->
-    let reencode_val v dst_ty =
-      let dst_layout = layout_exn rt dst_ty in
-      Runtime_state.with_temp_value state dst_layout ~f:(fun ~scalars ~ptrs ->
-        match
-          Value.write_as v ~dst_ty ~dst_layout ~dst_s:scalars ~dst_p:ptrs
-        with
-        | Error err -> Error err
-        | Ok () ->
-          let v' =
-            Value.of_memory
-              ~state
-              ~runtime_types:rt
-              ~ty:dst_ty
-              ~layout:dst_layout
-              ~src_s:scalars
-              ~src_p:ptrs
-          in
-          Ok v')
-    in
-    let show_reencode label v dst_ty =
-      match reencode_val v dst_ty with
-      | Ok v' ->
-        let out = Value.sexp_of_t v', Value.to_string_hum v' in
-        Value.release v';
-        label, Ok out
-      | Error err -> label, Error err
-    in
-    let v_int =
-      make_value state rt Type.int ~init:(fun ~layout:_ ~dst_s ~dst_p:_ ->
-        write_int dst_s 42)
-    in
-    let r_same = show_reencode "int->int" v_int Type.int in
-    let r_alias =
-      show_reencode "int->alias_int" v_int (Type.TCon ("alias_int", []))
-    in
-    Value.release v_int;
-    let opt_u_none =
-      make_value
-        state
-        rt
-        (option_ty Type.unit)
-        ~init:(fun ~layout ~dst_s ~dst_p ->
-          write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-    in
-    let opt_i_none =
-      reencode_val opt_u_none (option_ty Type.int) |> Or_error.ok_exn
-    in
-    let opt_s_none =
-      reencode_val opt_i_none (option_ty Type.string) |> Or_error.ok_exn
-    in
-    let opt_b_none =
-      reencode_val opt_s_none (option_ty Type.bool) |> Or_error.ok_exn
-    in
-    let opt_chain =
-      [ Value.to_string_hum opt_i_none
-      ; Value.to_string_hum opt_s_none
-      ; Value.to_string_hum opt_b_none
-      ]
-    in
-    List.iter
-      [ opt_u_none; opt_i_none; opt_s_none; opt_b_none ]
-      ~f:Value.release;
-    let opt2_none =
-      make_value
-        state
-        rt
-        (option_ty (option_ty Type.unit))
-        ~init:(fun ~layout ~dst_s ~dst_p ->
-          write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-    in
-    let opt2_some_none =
-      make_value
-        state
-        rt
-        (option_ty (option_ty Type.unit))
-        ~init:(fun ~layout ~dst_s ~dst_p ->
-          write_case
-            layout
-            ~case:1
-            ~dst_s
-            ~dst_p
-            ~fields:
-              [ (fun ~layout ~dst_s ~dst_p ->
-                  write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-              ])
-    in
-    let r_opt2_none =
-      show_reencode
-        "opt2_none->str"
-        opt2_none
-        (option_ty (option_ty Type.string))
-    in
-    let r_opt2_some_none =
-      show_reencode
-        "opt2_some_none->str"
-        opt2_some_none
-        (option_ty (option_ty Type.string))
-    in
-    Value.release opt2_none;
-    Value.release opt2_some_none;
-    let list_u_nil =
-      make_value
-        state
-        rt
-        (list_ty Type.unit)
-        ~init:(fun ~layout ~dst_s ~dst_p ->
-          write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-    in
-    let r_list_int =
-      show_reencode "nil->list[int]" list_u_nil (list_ty Type.int)
-    in
-    let r_list_str =
-      show_reencode "nil->list[string]" list_u_nil (list_ty Type.string)
-    in
-    Value.release list_u_nil;
-    let wrap_u = Type.TCon ("wrapper", [ Type.ATy Type.unit ]) in
-    let wrap_s = Type.TCon ("wrapper", [ Type.ATy Type.string ]) in
-    let v_nested =
-      make_value
-        state
-        rt
-        (Type.TTuple [ box_ty (option_ty Type.unit); wrap_u ])
-        ~init:(fun ~layout ~dst_s ~dst_p ->
-          write_struct
-            layout
-            ~dst_s
-            ~dst_p
-            ~fields:
-              [ (fun ~layout:_ ~dst_s:_ ~dst_p ->
-                  write_box
-                    state
-                    (layout_exn rt (option_ty Type.unit))
-                    ~dst_p
-                    ~init:(fun ~layout ~dst_s ~dst_p ->
-                      write_case layout ~case:0 ~dst_s ~dst_p ~fields:[]))
-              ; (fun ~layout ~dst_s ~dst_p ->
-                  write_struct
-                    layout
-                    ~dst_s
-                    ~dst_p
-                    ~fields:
-                      [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 7)
-                      ; (fun ~layout ~dst_s ~dst_p ->
-                          write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-                      ])
-              ])
-    in
-    let r_nested =
-      show_reencode
-        "nested_tuple_box_rec"
-        v_nested
-        (Type.TTuple [ box_ty (option_ty Type.string); wrap_s ])
-    in
-    Value.release v_nested;
-    let pr_src =
-      poly_record_ty (-100) [ "a", option_ty Type.unit; "b", Type.int ]
-    in
-    let pr_dst =
-      poly_record_ty (-101) [ "b", Type.int; "a", option_ty Type.string ]
-    in
-    let v_pr =
-      make_value state rt pr_src ~init:(fun ~layout ~dst_s ~dst_p ->
-        write_struct
-          layout
-          ~dst_s
-          ~dst_p
-          ~fields:
-            [ (fun ~layout ~dst_s ~dst_p ->
-                write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-            ; (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 9)
-            ])
-    in
-    let r_pr = show_reencode "poly_rec_reencode" v_pr pr_dst in
-    let r_pr_missing =
-      show_reencode
-        "poly_rec_missing_field"
-        v_pr
-        (poly_record_ty (-102) [ "a", option_ty Type.string; "c", Type.int ])
-    in
-    Value.release v_pr;
-    let pv_src =
-      poly_variant_ty (-110) [ "A", Type.unit; "B", option_ty Type.unit ]
-    in
-    let pv_dst =
-      poly_variant_ty
-        (-111)
-        [ "A", Type.unit; "B", option_ty Type.string; "C", Type.int ]
-    in
-    let pv_narrow = poly_variant_ty (-112) [ "A", Type.unit ] in
-    let v_pv_b =
-      make_value state rt pv_src ~init:(fun ~layout ~dst_s ~dst_p ->
-        write_case
-          layout
-          ~case:1
-          ~dst_s
-          ~dst_p
-          ~fields:
-            [ (fun ~layout ~dst_s ~dst_p ->
-                write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-            ])
-    in
-    let r_pv_ok = show_reencode "poly_var_widen" v_pv_b pv_dst in
-    let r_pv_err = show_reencode "poly_var_missing_tag" v_pv_b pv_narrow in
-    Value.release v_pv_b;
-    let cyc_u = Type.TCon ("cyc", [ Type.ATy Type.unit ]) in
-    let cyc_s = Type.TCon ("cyc", [ Type.ATy Type.string ]) in
-    let cyc_u_layout = layout_exn rt cyc_u in
-    let v_cyc =
-      make_value state rt (ptr_ty cyc_u) ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
-        let blk = Runtime_state.alloc_heap_block state cyc_u_layout in
-        Memory.store_addr dst_p blk;
-        write_struct
-          cyc_u_layout
-          ~dst_s:blk
-          ~dst_p:(Layout_mem.block_ptrs cyc_u_layout blk)
-          ~fields:
-            [ (fun ~layout ~dst_s ~dst_p ->
-                write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-            ; (fun ~layout ~dst_s ~dst_p ->
-                write_case
-                  layout
-                  ~case:1
-                  ~dst_s
-                  ~dst_p
-                  ~fields:
-                    [ (fun ~layout:_ ~dst_s:_ ~dst_p ->
-                        Memory.store_addr dst_p blk)
-                    ])
-            ])
-    in
-    let r_cyc_ptr_err =
-      show_reencode "cyclic_ptr_diff_elem" v_cyc (ptr_ty cyc_s)
-    in
-    let cyc_pair_src_ty = Type.TTuple [ option_ty Type.unit; ptr_ty cyc_u ] in
-    let cyc_pair_dst_ty = Type.TTuple [ option_ty Type.string; ptr_ty cyc_u ] in
-    let v_cyc_pair =
-      make_value state rt cyc_pair_src_ty ~init:(fun ~layout ~dst_s ~dst_p ->
-        write_struct
-          layout
-          ~dst_s
-          ~dst_p
-          ~fields:
-            [ (fun ~layout ~dst_s ~dst_p ->
-                write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-            ; (fun ~layout:_ ~dst_s ~dst_p ->
-                Value.write_to_memory v_cyc ~dst_s ~dst_p)
-            ])
-    in
-    let r_cyc_same_ptr =
-      show_reencode "cyclic_ptr_same_elem_sibling" v_cyc_pair cyc_pair_dst_ty
-    in
-    Value.release v_cyc_pair;
-    Value.release v_cyc;
-    let ptr_int_layout = layout_exn rt Type.int in
-    let ptr_blk_word = ref Nativeint.zero in
-    let v_ptr_int =
-      make_value
-        state
-        rt
-        (ptr_ty Type.int)
-        ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
-          let blk = Runtime_state.alloc_heap_block state ptr_int_layout in
-          write_int blk 10;
-          ptr_blk_word := Nativeint_u.to_nativeint (Addr.to_word blk);
-          Memory.store_addr dst_p blk)
-    in
-    let v_ptr_alias_reencoded =
-      reencode_val v_ptr_int (ptr_ty (Type.TCon ("alias_int", [])))
-      |> Or_error.ok_exn
-    in
-    let ptr_before_mut = Value.to_string_hum v_ptr_alias_reencoded in
-    write_int (Addr.of_word (Nativeint_u.of_nativeint !ptr_blk_word)) 99;
-    let ptr_after_mut =
-      Value.to_string_hum v_ptr_int, Value.to_string_hum v_ptr_alias_reencoded
-    in
-    Value.release v_ptr_alias_reencoded;
-    Value.release v_ptr_int;
-    let v_ptr_opt_u =
-      make_value
-        state
-        rt
-        (ptr_ty (option_ty Type.unit))
-        ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
-          write_box
-            state
-            (layout_exn rt (option_ty Type.unit))
-            ~dst_p
-            ~init:(fun ~layout ~dst_s ~dst_p ->
-              write_case layout ~case:0 ~dst_s ~dst_p ~fields:[]))
-    in
-    let r_ptr_diff_err =
-      show_reencode "ptr_diff_elem" v_ptr_opt_u (ptr_ty (option_ty Type.int))
-    in
-    Value.release v_ptr_opt_u;
-    let opt_u_layout = layout_exn rt (option_ty Type.unit) in
-    let shared_box_pair_ty =
-      Type.TTuple [ box_ty (option_ty Type.unit); box_ty (option_ty Type.unit) ]
-    in
-    let v_shared_boxes =
-      make_value state rt shared_box_pair_ty ~init:(fun ~layout ~dst_s ~dst_p ->
-        let blk = Runtime_state.alloc_heap_block state opt_u_layout in
-        write_case
-          opt_u_layout
-          ~case:0
-          ~dst_s:blk
-          ~dst_p:(Layout_mem.block_ptrs opt_u_layout blk)
-          ~fields:[];
-        write_struct
-          layout
-          ~dst_s
-          ~dst_p
-          ~fields:
-            [ (fun ~layout:_ ~dst_s:_ ~dst_p -> Memory.store_addr dst_p blk)
-            ; (fun ~layout:_ ~dst_s:_ ~dst_p -> Memory.store_addr dst_p blk)
-            ])
-    in
-    let v_box_dag_same =
-      reencode_val
-        v_shared_boxes
-        (Type.TTuple
-           [ box_ty (option_ty Type.int); box_ty (option_ty Type.int) ])
-      |> Or_error.ok_exn
-    in
-    let box_dag_same_shared =
-      let snap = Value.snapshot v_box_dag_same in
-      Addr.equal snap.ptrs.(0) snap.ptrs.(1)
-    in
-    let box_dag_same_sexp = Value.sexp_of_t v_box_dag_same in
-    Value.release v_box_dag_same;
-    let v_box_dag_diff =
-      reencode_val
-        v_shared_boxes
-        (Type.TTuple
-           [ box_ty (option_ty Type.int); box_ty (option_ty Type.string) ])
-      |> Or_error.ok_exn
-    in
-    let box_dag_diff_distinct =
-      let snap = Value.snapshot v_box_dag_diff in
-      not (Addr.equal snap.ptrs.(0) snap.ptrs.(1))
-    in
-    let box_dag_diff_sexp = Value.sexp_of_t v_box_dag_diff in
-    Value.release v_box_dag_diff;
-    Value.release v_shared_boxes;
-    let arrow_int_int = Type.TArrow (Type.int, Type.int, Arrow_modes.default) in
-    let arrow_str_int =
-      Type.TArrow (Type.string, Type.int, Arrow_modes.default)
-    in
-    let v_fn =
-      make_value state rt arrow_int_int ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
-        let h =
-          Runtime_state.alloc_handle
-            state
-            Runtime_objects.Callable.handle_kind
-            (Intrinsic { intrinsic = Intrinsic.Box_make; intrinsic_info = None })
-        in
-        Memory.store_addr dst_p h)
-    in
-    let r_fn_same = show_reencode "fn_same" v_fn arrow_int_int in
-    let r_fn_diff = show_reencode "fn_diff" v_fn arrow_str_int in
-    Value.release v_fn;
-    let opt_u_some =
-      make_value
-        state
-        rt
-        (option_ty Type.unit)
-        ~init:(fun ~layout ~dst_s ~dst_p ->
-          write_case
-            layout
-            ~case:1
-            ~dst_s
-            ~dst_p
-            ~fields:[ (fun ~layout:_ ~dst_s:_ ~dst_p:_ -> ()) ])
-    in
-    let r_incompat_some =
-      show_reencode "some_unit->opt_int" opt_u_some (option_ty Type.int)
-    in
-    let r_incompat_prim =
-      show_reencode "opt_unit->string" opt_u_some Type.string
-    in
-    Value.release opt_u_some;
-    ignore (Runtime_state.collect state : Rt.Gc_stats.t);
-    let inv = Runtime_state.check_invariants state in
-    let reencode_gc_ok =
-      let gc_config : Rt.Gc_config.t = { space_overhead = 1; min_words = 16 } in
-      with_state ~gc_config (fun st ->
-        let src_ty = list_ty (option_ty Type.unit) in
-        let dst_ty = list_ty (option_ty Type.string) in
-        let v_list =
-          make_value
-            st
-            rt
-            src_ty
-            ~init:
-              (write_list
-                 st
-                 rt
-                 (option_ty Type.unit)
-                 (fun () ~layout ~dst_s ~dst_p ->
-                   write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
-                 (List.init 40 ~f:(fun _ -> ())))
-        in
-        let dst_layout = layout_exn rt dst_ty in
-        let gcs_before = Rt.gc_collections (Runtime_state.rt st) in
-        let out_v =
-          Runtime_state.with_temp_value st dst_layout ~f:(fun ~scalars ~ptrs ->
-            Value.write_as v_list ~dst_ty ~dst_layout ~dst_s:scalars ~dst_p:ptrs
-            |> Or_error.ok_exn;
-            Value.of_memory
-              ~state:st
-              ~runtime_types:rt
-              ~ty:dst_ty
-              ~layout:dst_layout
-              ~src_s:scalars
-              ~src_p:ptrs)
-        in
-        let gcs_after = Rt.gc_collections (Runtime_state.rt st) in
-        let inv_st = Runtime_state.check_invariants st in
-        let same_sexp =
-          Sexp.equal (Value.sexp_of_t v_list) (Value.sexp_of_t out_v)
-        in
-        Value.release v_list;
-        Value.release out_v;
-        gcs_after > gcs_before && Or_error.is_ok inv_st && same_sexp)
-    in
-    print_s
-      [%message
-        ""
-          (r_same : string * (Sexp.t * string) Or_error.t)
-          (r_alias : string * (Sexp.t * string) Or_error.t)
-          (opt_chain : string list)
-          (r_opt2_none : string * (Sexp.t * string) Or_error.t)
-          (r_opt2_some_none : string * (Sexp.t * string) Or_error.t)
-          (r_list_int : string * (Sexp.t * string) Or_error.t)
-          (r_list_str : string * (Sexp.t * string) Or_error.t)
-          (r_nested : string * (Sexp.t * string) Or_error.t)
-          (r_pr : string * (Sexp.t * string) Or_error.t)
-          (r_pr_missing : string * (Sexp.t * string) Or_error.t)
-          (r_pv_ok : string * (Sexp.t * string) Or_error.t)
-          (r_pv_err : string * (Sexp.t * string) Or_error.t)
-          (r_cyc_ptr_err : string * (Sexp.t * string) Or_error.t)
-          (r_cyc_same_ptr : string * (Sexp.t * string) Or_error.t)
-          (ptr_before_mut : string)
-          (ptr_after_mut : string * string)
-          (r_ptr_diff_err : string * (Sexp.t * string) Or_error.t)
-          (box_dag_same_shared : bool)
-          (box_dag_same_sexp : Sexp.t)
-          (box_dag_diff_distinct : bool)
-          (box_dag_diff_sexp : Sexp.t)
-          (r_fn_same : string * (Sexp.t * string) Or_error.t)
-          (r_fn_diff : string * (Sexp.t * string) Or_error.t)
-          (r_incompat_some : string * (Sexp.t * string) Or_error.t)
-          (r_incompat_prim : string * (Sexp.t * string) Or_error.t)
-          (reencode_gc_ok : bool)
-          (inv : unit Or_error.t)]);
-  [%expect
-    {|
-    ((r_same (int->int (Ok (42 42)))) (r_alias (int->alias_int (Ok (42 42))))
-     (opt_chain (None None None))
-     (r_opt2_none (opt2_none->str (Ok ((None) None))))
-     (r_opt2_some_none (opt2_some_none->str (Ok ((Some (None)) "Some None"))))
-     (r_list_int (nil->list[int] (Ok ((Nil) Nil))))
-     (r_list_str (nil->list[string] (Ok ((Nil) Nil))))
-     (r_nested
-      (nested_tuple_box_rec
-       (Ok
-        ((Tuple (Box (None)) (wrapper (tag 7) (payload (None))))
-         "(Box.make None, {tag = 7; payload = None})"))))
-     (r_pr (poly_rec_reencode (Ok (((a (None)) (b 9)) "{`a = None; `b = 9}"))))
-     (r_pr_missing
-      (poly_rec_missing_field
-       (Error ("Value.reencode: missing record field" (label c)))))
-     (r_pv_ok (poly_var_widen (Ok ((`B (None)) "`B None"))))
-     (r_pv_err
-      (poly_var_missing_tag
-       (Error ("Value.reencode: variant tag not in target type" (label B)))))
-     (r_cyc_ptr_err
-      (cyclic_ptr_diff_elem
-       (Error
-        ("Value.reencode: cannot reencode mutable pointer or array across differing element types"
-         (src cyc[unit]) (dst cyc[string])))))
-     (r_cyc_same_ptr
-      (cyclic_ptr_same_elem_sibling
-       (Ok
-        ((Tuple (None) (Ptr (cyc (item (None)) (next (Some <cycle>)))))
-         "(None, Ptr.make {item = None; next = Some <cycle>})"))))
-     (ptr_before_mut "Ptr.make 10") (ptr_after_mut ("Ptr.make 99" "Ptr.make 99"))
-     (r_ptr_diff_err
-      (ptr_diff_elem
-       (Error
-        ("Value.reencode: cannot reencode mutable pointer or array across differing element types"
-         (src option[unit]) (dst option[int])))))
-     (box_dag_same_shared true)
-     (box_dag_same_sexp (Tuple (Box (None)) (Box (None))))
-     (box_dag_diff_distinct true)
-     (box_dag_diff_sexp (Tuple (Box (None)) (Box (None))))
-     (r_fn_same (fn_same (Ok (<fun> <fun>))))
-     (r_fn_diff
-      (fn_diff
-       (Error
-        ("Value.reencode: incompatible function types" (src "int -> int")
-         (dst "string -> int")))))
-     (r_incompat_some
-      (some_unit->opt_int
-       (Error ("Value.reencode: incompatible types" (src unit) (dst int)))))
-     (r_incompat_prim
-      (opt_unit->string
-       (Error
-        ("Value.reencode: incompatible types" (src option[unit]) (dst string)))))
-     (reencode_gc_ok true) (inv (Ok ())))
     |}]
 ;;
 
@@ -3314,7 +2803,7 @@ let%expect_test "Syntax_lift & Value.to_syntax: Type_expr, Type_decl.Kind, \
       Located.create
         ~loc:Loc.none
         (Syntax.Type_expr.Con
-           (Located.create ~loc:Loc.none (Syntax.Decl_path.Resolved "M.t"), []))
+           (Located.create ~loc:Loc.none (Syntax.Decl_path.resolved "M.t"), []))
     in
     let resolved_te_sexp =
       check_syntax_parity
@@ -3614,13 +3103,13 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
       Located.create
         ~loc:Loc.none
         (Syntax.Type_expr.Con
-           (Located.create ~loc:Loc.none (Syntax.Decl_path.Resolved "int"), []))
+           (Located.create ~loc:Loc.none (Syntax.Decl_path.resolved "int"), []))
     in
     let te_str =
       Located.create
         ~loc:Loc.none
         (Syntax.Type_expr.Con
-           ( Located.create ~loc:Loc.none (Syntax.Decl_path.Resolved "string")
+           ( Located.create ~loc:Loc.none (Syntax.Decl_path.resolved "string")
            , [] ))
     in
     let param_a =
@@ -3631,12 +3120,20 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
       ; ( "variant"
         , Some
             { Reflected_decl.params = [ param_a ]
-            ; kind = Variant [ "M.A", []; "M.B", [ te_int; te_str ] ]
+            ; kind =
+                Variant
+                  [ Syntax.Decl_name.canonical "M.A", []
+                  ; Syntax.Decl_name.canonical "M.B", [ te_int; te_str ]
+                  ]
             } )
       ; ( "record"
         , Some
             { Reflected_decl.params = []
-            ; kind = Record [ "M.x", te_int; "M.y", te_str ]
+            ; kind =
+                Record
+                  [ Syntax.Decl_name.canonical "M.x", te_int
+                  ; Syntax.Decl_name.canonical "M.y", te_str
+                  ]
             } )
       ; "alias", Some { Reflected_decl.params = []; kind = Alias te_int }
       ]

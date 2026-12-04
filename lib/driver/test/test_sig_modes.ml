@@ -141,9 +141,7 @@ end = struct
 end
 |};
   [%expect
-    {|
-    The value check has type ptr[r @@ _] @ _ -> string @ 'm0 with nonportable gc <= 'm0, which is not as general as the type ptr[r @@ 'm0] -> string of the signature
-    |}]
+    {| The value check has type ptr[r @@ _] @ _ -> string @ 'm0 with nonportable gc <= 'm0, which is not as general as the type ptr[r @@ 'm0] -> string of the signature (a mode variable is constrained by an outer binding: it is annotated meet(provenance('a), provenance('b)) <= provenance('c) (at t.stag:4:23-60)) |}]
 ;;
 
 let%expect_test "S2: type declaration mode parameter constraints added by impl \

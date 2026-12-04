@@ -208,7 +208,7 @@ let%expect_test "native differential parity: all tests/*.stag" =
      (results
       ((arrays.stag (Matched (9 501))) (basics.stag (Matched (12 223)))
        (code_run.stag (Matched (13 122))) (core_basics.stag (Matched (5 941)))
-       (core_derive_sexp.stag (Matched (26 3915)))
+       (core_derive_sexp.stag (Matched (27 3976)))
        (core_exn.stag (Matched (4 1088))) (core_list.stag (Matched (18 1112)))
        (core_lru.stag (Matched (8 273))) (core_map.stag (Matched (10 544)))
        (core_option.stag (Matched (8 423))) (core_sexp.stag (Matched (15 4441)))
@@ -216,7 +216,7 @@ let%expect_test "native differential parity: all tests/*.stag" =
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
        (interfaces.stag (Matched (1 4))) (list_literals.stag (Matched (4 86)))
-       (places.stag (Matched (22 216))) (sealing.stag (Matched (4 14))))))
+       (places.stag (Matched (23 225))) (sealing.stag (Matched (4 14))))))
     |}]
 ;;
 
@@ -943,7 +943,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
      rewriting a placeholder Var inside .< ext_placeholder >. into External. *)
   let rec rewrite_placeholder_to_external (e : Typed.Expr.t) : Typed.Expr.t =
     match e.desc with
-    | Var (Free "ext_placeholder") ->
+    | Var (Free "ext_placeholder", _) ->
       { e with
         desc =
           External
@@ -1103,7 +1103,7 @@ let persisted_test =
     let f_prim_part = String.append "pre-" in
     let tv = type list[string] in
     let code_v = .< Int.add x 5 >. in
-    let code_list = [.< Int.add x 1 >.; .< Int.mul x 2 >.] in
+    let code_list : list[<int>{x : int}] = [.< Int.add x 1 >.; .< Int.mul x 2 >.] in
     let mk_from_code y = .< Int.add .~code_v.{x = .~y} 100 >. in
     let exn_v = Pers_exn ("boom", 123) in
     .<
@@ -1390,18 +1390,18 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
           Runtime_eval.Lower.add_persistent
             lower
             ~ident:fresh
-            ~entry:(Value snap);
+            ~entry:(Value { snap; capture_ty = snap.ty });
           v)
       in
       let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =
         let e =
           match e.desc with
-          | Var
-              ( Bound (Toplevel ident)
-              | Persistent (Toplevel ident)
-              | By_symbol ident ) ->
+          | Var (Bound (Toplevel ident), views)
+          | Var (Persistent (Toplevel ident), views)
+          | Var (By_symbol ident, views) ->
             (match Map.find persist_map ident with
-             | Some fresh -> { e with desc = Var (Persistent (Local fresh)) }
+             | Some fresh ->
+               { e with desc = Var (Persistent (Local fresh), views) }
              | None -> e)
           | _ -> e
         in
@@ -1633,7 +1633,7 @@ let _ =
     let shared_code = .< Int.add x 5 >. in
     let wrap1 (y : <int>{}) = .< Int.add .~shared_code.{x = .~y} 1 >. in
     let wrap2 (y : <int>{}) = .< Int.mul .~shared_code.{x = .~y} 2 >. in
-    let box1 = Box.make shared_code in
+    let box1 : box[<int>{x : int}] = Box.make shared_code in
     let box2 = box1 in
     .<
       let run (_ : unit) =
@@ -1663,7 +1663,7 @@ let _ =
        \nApp(App(Var(Ref(mul)),Let(x[]=Int(4);App(App(Var(Ref(add)),Var(Name(x))),Int(5)))),Int(2))\
        \nApp(App(Var(Ref(add)),Var(Name(x))),Int(5))\
        \nApp(App(Var(Ref(add)),Var(Name(x))),Int(5))\
-       \nlive_asts=15\
+       \nlive_asts=18\
        \n")
       (stderr "")))
     |}]
@@ -1819,10 +1819,10 @@ let%expect_test "intrinsic_and_external_persistent" =
 ;;
 
 let%expect_test "native parity: persistent Poly_variant, Poly_record, \
-                 Decl_ref, and Value_reencode widening"
+                 Decl_ref, and widening a generalized variant"
   =
   (* 1. Surface-language splice testing persistent Poly_variant, Poly_record,
-        and Value_reencode widening across splice boundary. *)
+        and widening a generalized variant across the splice boundary. *)
   let surface_source =
     {|
 let show_bool b = match b with | true -> "true" | false -> "false"
@@ -1866,13 +1866,13 @@ let _ =
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
     [%message
-      "surface_poly_and_reencode"
+      "surface_poly_and_widening"
         (tw_err : bool)
         (exact_stdout_match : bool)
         (native : Run_result.t)];
   [%expect
     {|
-    (surface_poly_and_reencode (tw_err false) (exact_stdout_match true)
+    (surface_poly_and_widening (tw_err false) (exact_stdout_match true)
      (native
       ((exit_code 0) (stdout "hello 99 pr=42:world:true m=3:7\n") (stderr ""))))
     |}];
@@ -2045,7 +2045,7 @@ let%expect_test "gc_stress_init_persistent" =
     (native_gc
      ((exit_code 0)
       (stdout
-       "p=21 arr1=Y codes=App(App(Var(Ref(add)),Var(Name(a))),Int(1))|App(App(Var(Ref(mul)),Var(Name(a))),Int(2)) cyc=88 live_asts=10\n")
+       "p=21 arr1=Y codes=App(App(Var(Ref(add)),Var(Name(a))),Int(1))|App(App(Var(Ref(mul)),Var(Name(a))),Int(2)) cyc=88 live_asts=12\n")
       (stderr "")))
     |}]
 ;;

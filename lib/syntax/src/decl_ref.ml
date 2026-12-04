@@ -17,24 +17,23 @@ end
 
 type t =
   { kind : Kind.t
-  ; name : string
+  ; name : Decl_name.t
   }
 
 let sexp_of_t { kind; name } =
   Sexp.List
-    [ Atom (Kind.to_string kind); Atom (Prelude_path.to_string_hum name) ]
+    (Atom (Kind.to_string kind)
+     :: Atom (Canonical_name.to_string_hum name.name)
+     :: List.map name.views ~f:(fun (view : Decl_name.View.t) ->
+       Sexp.Atom (Module_path.to_string view.path)))
 ;;
 
-let short_name t = Prelude_path.short_name t.name
-
-let root_path t =
-  let names path = String.split path ~on:'.' in
-  match Prelude_path.relative t.name with
-  | Some _ -> `Prelude (names (Prelude_path.root_path t.name))
-  | None when not (String.mem t.name '.') -> `Prelude [ t.name ]
-  | None -> `Program (names t.name)
-;;
+let short_name t = t.name.name.name
+let root_path t = Canonical_name.root_path t.name.name
 
 let to_string_hum { kind; name } =
-  sprintf "<%s %s>" (Kind.to_string kind) (Prelude_path.to_string_hum name)
+  sprintf
+    "<%s %s>"
+    (Kind.to_string kind)
+    (Canonical_name.to_string_hum name.name)
 ;;

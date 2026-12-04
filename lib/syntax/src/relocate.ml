@@ -522,6 +522,7 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let* ns = list name ns ns' in
     let+ e = expr e e' in
     Expr.Forget (ns, e)
+  | Antiquote i, Antiquote i' when Int.equal i i' -> Some (Expr.Antiquote i)
   | ( ( Lit _
       | Var _
       | App _
@@ -563,6 +564,7 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Attributed _
       | Annotated _
       | Forget _
+      | Antiquote _
       | Error )
     , _ ) -> None
 

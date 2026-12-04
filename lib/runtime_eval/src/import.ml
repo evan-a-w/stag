@@ -16,6 +16,7 @@ module Type = Stag_types.Type
 module Arrow_modes = Stag_types.Arrow_modes
 module Signature = Stag_types.Signature
 module Prelude_path = Stag_types.Prelude_path
+module Module_path = Stag_types.Module_path
 module Syntax = Stag_syntax.Syntax
 module Decl_ref = Stag_syntax.Decl_ref
 module Lift = Stag_syntax.Lift

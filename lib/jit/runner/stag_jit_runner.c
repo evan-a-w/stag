@@ -16,20 +16,19 @@ void stag_jit_runner_init(void) {
 /* As [Stag_jit.Session.compile]: the address of the entry, or NULL with
    [*error] a malloc'd message. */
 void *stag_jit_runner_compile(const char *program, const char *lib,
-                              int64_t site, void *expr_s, void *expr_p,
-                              void *captures,
+                              int64_t site, const char *ast_data,
+                              int64_t ast_len, void *captures,
                               char **error) {
   CAMLparam0();
-  CAMLlocalN(args, 6);
+  CAMLlocalN(args, 5);
   CAMLlocal1(result);
   const value *compile = caml_named_value("stag_jit_runner_compile");
   args[0] = caml_copy_string(program);
   args[1] = caml_copy_string(lib);
   args[2] = Val_long(site);
-  args[3] = caml_copy_nativeint((intnat)(uintptr_t)expr_s);
-  args[4] = caml_copy_nativeint((intnat)(uintptr_t)expr_p);
-  args[5] = caml_copy_nativeint((intnat)(uintptr_t)captures);
-  result = caml_callbackN(*compile, 6, args);
+  args[3] = caml_alloc_initialized_string((mlsize_t)ast_len, ast_data);
+  args[4] = caml_copy_nativeint((intnat)(uintptr_t)captures);
+  result = caml_callbackN(*compile, 5, args);
   value payload = Field(result, 0);
   void *entry = NULL;
   if (Tag_val(result) == 0) {

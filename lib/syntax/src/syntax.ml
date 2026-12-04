@@ -20,7 +20,7 @@ end
 
 module Path : sig
   (** Non-empty. Rendered as its names joined with [.]. *)
-  type t = private string list [@@deriving sexp, compare, equal]
+  type t = private string list [@@deriving sexp, compare, equal, hash]
 
   val of_list_exn : string list -> t
   val name : string -> t
@@ -30,7 +30,7 @@ module Path : sig
 
   val to_string : t -> string
 end = struct
-  type t = string list [@@deriving compare, equal]
+  type t = string list [@@deriving compare, equal, hash]
 
   let of_list_exn = function
     | [] -> raise_s [%message "Path.of_list_exn: empty path"]
@@ -49,18 +49,23 @@ end
     local shadows), or a canonical name, which reflection and [Stag.Code.erase]
     give (see [Stag.Type_ref] in the prelude) and the parser never makes, naming
     the same declaration wherever it is. *)
+module Decl_name = Decl_name
+
 module Decl_path = struct
   type t =
     | Path of Path.t
     | Root of Path.t
-    | Resolved of string
-  [@@deriving compare, equal]
+    | Resolved of Decl_name.t
+  [@@deriving compare, equal, hash]
 
-  (** As parsed, and a [Resolved] as [<name>]. *)
+  let resolved name = Resolved (Decl_name.canonical name)
+
+  (** As parsed, and a [Resolved] as [<name>], or [<name via V>] seen through
+      the view [V]. *)
   let to_string = function
     | Path path -> Path.to_string path
     | Root path -> "." ^ Path.to_string path
-    | Resolved name -> sprintf "<%s>" (Prelude_path.to_string_hum name)
+    | Resolved name -> sprintf "<%s>" (Decl_name.to_string_hum name)
   ;;
 
   let sexp_of_t t = Sexp.Atom (to_string t)
@@ -456,6 +461,8 @@ module Defs = struct
         [Var]'s. *)
     | Forget of Name.t list * expr
     (** [forget x, y in e]: [e] without the bindings of [x] and [y]. *)
+    | Antiquote of int
+    (** Placeholder for the [i]th antiquote while expanding a struct quote. *)
     | Error (** In place of what did not parse. *)
 
   and bench_param =
@@ -638,6 +645,12 @@ module Type_decl = struct
     let compare = compare_type_decl_param
     let equal = equal_type_decl_param
     let name (Ty name | Row name | Mode name) = name
+
+    let same_kind a b =
+      match a, b with
+      | Ty _, Ty _ | Row _, Row _ | Mode _, Mode _ -> true
+      | (Ty _ | Row _ | Mode _), _ -> false
+    ;;
   end
 
   module Kind = struct
@@ -664,6 +677,14 @@ module Type_decl = struct
   let sexp_of_t = sexp_of_type_decl
   let compare = compare_type_decl
   let equal = equal_type_decl
+
+  let same_param_kinds a b =
+    List.equal
+      (fun (p : Param.t Located.t) (q : Param.t Located.t) ->
+        Param.same_kind p.txt q.txt)
+      a.params
+      b.params
+  ;;
 end
 
 module Annot = struct
@@ -781,6 +802,7 @@ module Expr = struct
     | Attributed of t * Attribute.t
     | Annotated of t * Annot.t
     | Forget of Name.t list * t
+    | Antiquote of int
     | Error
 
   (** [(e : annot)], with an annotation of a plain variable kept as the

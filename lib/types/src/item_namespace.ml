@@ -6,7 +6,7 @@ type t =
   | Exception
   | Module
   | Module_type
-[@@deriving sexp, compare, equal, enumerate]
+[@@deriving sexp, compare, equal, hash, enumerate]
 
 let to_string = function
   | Value -> "value"
@@ -18,7 +18,7 @@ let to_string = function
 
 module Name = struct
   module T = struct
-    type nonrec t = t * string [@@deriving sexp, compare, equal]
+    type nonrec t = t * string [@@deriving sexp, compare, equal, hash]
   end
 
   include T

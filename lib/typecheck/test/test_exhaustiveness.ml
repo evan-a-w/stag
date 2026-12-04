@@ -16,7 +16,7 @@ let variant_constructors type_name =
   |> Option.map
        ~f:
          (List.mapi ~f:(fun index (name, arity) ->
-            { Typed.Constructor_ref.type_name; name; index }, arity))
+            { Typed.Constructor_ref.type_name; name; index; views = [] }, arity))
 ;;
 
 let make ?(ty = Type.error) desc : Typed.Pattern.t =
@@ -41,7 +41,9 @@ let construct type_name name args =
     |> List.findi_exn ~f:(fun _ (name', _) -> String.equal name name')
     |> fst
   in
-  make ~ty:(TCon (type_name, [])) (Construct ({ type_name; name; index }, args))
+  make
+    ~ty:(TCon (type_name, []))
+    (Construct ({ type_name; name; index; views = [] }, args))
 ;;
 
 let none = construct "option" "None" []
@@ -428,12 +430,14 @@ let%expect_test "many constructors" =
     |> Option.map
          ~f:
            (List.mapi ~f:(fun index (name, arity) ->
-              { Typed.Constructor_ref.type_name; name; index }, arity))
+              ( { Typed.Constructor_ref.type_name; name; index; views = [] }
+              , arity )))
   in
   let k i p =
     make
       (Construct
-         ({ type_name = "big"; name = sprintf "K%d" i; index = i }, [ p ]))
+         ( { type_name = "big"; name = sprintf "K%d" i; index = i; views = [] }
+         , [ p ] ))
   in
   let patterns =
     List.init n ~f:(fun i -> tuple [ k i (bool true); k ((i + 1) % n) any ])

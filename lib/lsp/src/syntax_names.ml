@@ -279,7 +279,7 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
         recurse expr)
     in
     match expr.txt with
-    | Lit _ | Expect _ | Error -> ()
+    | Lit _ | Expect _ | Antiquote _ | Error -> ()
     | Var (path, annot) ->
       decl_path ~add ~kind:Kind.Value ~loc:expr.loc path;
       Option.iter annot.ty ~f:type_expr

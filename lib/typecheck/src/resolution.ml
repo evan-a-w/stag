@@ -27,7 +27,6 @@ let of_static
 
 let of_entry
   ?(spliced = false)
-  ?(statically_resolved = false)
   (scope : Scope.t)
   ~name
   (entry : Env.Entry.t option)
@@ -50,21 +49,16 @@ let of_entry
   let embeddable (entry : Env.Entry.t) =
     match entry.binder with
     | Local _ when not (is_mutable_local entry) ->
-      if statically_resolved
-      then (
-        assert ((not scope.check_modes) && not spliced);
-        true)
-      else (
-        match
-          Scope.embeddable
-            scope
-            entry.scheme
-            (entry.mode :> Mode.Var.t)
-            ~known_stage:(Scope.known_stage scope ~bounds:Live)
-            ~finality:Provisional
-        with
-        | `Yes | `Wait -> true
-        | `No -> false)
+      (match
+         Scope.embeddable
+           scope
+           entry.scheme
+           (entry.mode :> Mode.Var.t)
+           ~known_stage:(Scope.known_stage scope ~bounds:Live)
+           ~finality:Provisional
+       with
+       | `Yes | `Wait -> true
+       | `No -> false)
     | Local _ | Toplevel _ ->
       Mode.Stage.le
         (Scope.known_stage scope ~bounds:Live (entry.mode :> Mode.Var.t))

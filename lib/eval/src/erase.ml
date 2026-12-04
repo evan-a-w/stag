@@ -136,8 +136,15 @@ module Names = struct
   ;;
 end
 
+let resolved ?(views = []) name : Syntax.Decl_path.t =
+  Resolved (Seen_through.name name views)
+;;
+
 let ty_annot ty : Syntax.Annot.t = { ty; mode = None }
-let resolved name : Syntax.Decl_path.t = Resolved name
+
+let constructor_path (c : Typed.Constructor_ref.t) =
+  resolved c.name ~views:c.views
+;;
 
 let expr_or_error (expr : Typed.Expr.t) =
   let open Or_error.Let_syntax in
@@ -156,7 +163,8 @@ let expr_or_error (expr : Typed.Expr.t) =
        | Tuple ps -> Tuple (List.map ps ~f:go)
        | Array { items; open_ } -> Array { items = List.map items ~f:go; open_ }
        | Deref p -> Deref (go p)
-       | Construct (c, ps) -> Construct (decl_path c.name, List.map ps ~f:go)
+       | Construct (c, ps) ->
+         Construct (located p.loc (constructor_path c), List.map ps ~f:go)
        | Record fields ->
          Record
            (List.map fields ~f:(fun (f, p) ->
@@ -174,7 +182,9 @@ let expr_or_error (expr : Typed.Expr.t) =
                 | Bind ident -> Bind (located p.loc (Names.binder names ident)))
            })
   in
-  let var_path (names : Names.t) : Typed.Var_ref.t -> _ = function
+  let var_path (names : Names.t) ?(views = []) : Typed.Var_ref.t -> _ =
+    let resolved name = resolved ~views name in
+    function
     | Bound (Local ident) | Persistent (Local ident) ->
       let%map name = Names.local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
@@ -258,11 +268,11 @@ let expr_or_error (expr : Typed.Expr.t) =
     in
     match e.desc with
     | Lit lit -> node (Lit lit)
-    | Var var_ref ->
-      let%bind path = var_path names var_ref in
+    | Var (var_ref, views) ->
+      let%bind path = var_path names var_ref ~views in
       node (Var (path, Syntax.Annot.none))
-    | Assign (var_ref, value) ->
-      let%bind path = var_path names var_ref in
+    | Assign (var_ref, views, value) ->
+      let%bind path = var_path names var_ref ~views in
       let%bind value = go names value in
       node (Assign (located loc path, value))
     | Store (target, value) ->
@@ -341,7 +351,7 @@ let expr_or_error (expr : Typed.Expr.t) =
           let sub ~key = function
             | `Local name ->
               Some (Syntax.Decl_path.Path (Syntax.Path.name name))
-            | `Toplevel _ when String.mem key '.' -> None
+            | `Toplevel _ when Context_label.is_toplevel key -> None
             | `Toplevel (ident : Typed.Ident.t) -> Some (resolved ident.name)
           in
           if not renamed
@@ -363,9 +373,10 @@ let expr_or_error (expr : Typed.Expr.t) =
       in
       node (Splice { expr = code; subs })
     | Toplevel_splice { expansion; code = _ } -> go names expansion
-    | Quote body ->
+    | Quote { body; viewpoint = _ } ->
       let%bind body = go names body in
       node (Quote body)
+    | In_viewpoint { viewpoint = _; sealed_ty = _; expr } -> go names expr
     | Tuple es ->
       let%bind es = all es in
       node (Tuple es)
@@ -408,7 +419,7 @@ let expr_or_error (expr : Typed.Expr.t) =
                  (located loc (Syntax.Expr.Deref pointer), offset))))
     | Construct (c, es) ->
       let%bind es = all es in
-      node (Construct (located loc (resolved c.name), es))
+      node (Construct (located loc (constructor_path c), es))
     | Record { fields = fs; record = _ } ->
       let%bind fs = fields fs ~key:field_path in
       node (Record fs)

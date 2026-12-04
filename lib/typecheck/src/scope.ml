@@ -172,7 +172,7 @@ let report ?once t (error : Typecheck_error.t) =
 ;;
 
 let warning t name (warning : Typecheck_error.t) =
-  let once = Sexp.to_string [%sexp (warning : Typecheck_error.t)] in
+  let once = Once_key.Warning (Once_key.Error_key.of_error warning) in
   match Warning.Settings.level t.warnings name with
   | Off -> ()
   | Warn -> Program_env.warn t.program (reporter t) ~once warning
@@ -183,13 +183,11 @@ let mode_holds t ~loc = function
   | Ok () -> true
   | Error _ when not t.check_modes -> true
   | Error error ->
-    let once =
+    let once : Once_key.t =
       match error with
-      | Mode.Error.Mismatch { upper_because; _ } ->
-        Sexp.to_string [%sexp (upper_because : Mode.Reason.t list)]
-      | Has_pointers { bound; _ } ->
-        Sexp.to_string [%sexp (bound.reason : Mode.Reason.t)]
-      | Unequal _ | Exceeds _ -> Sexp.to_string [%sexp (error : Mode.Error.t)]
+      | Mode.Error.Mismatch { upper_because; _ } -> Mode_mismatch upper_because
+      | Has_pointers { bound; _ } -> Mode_has_pointers bound.reason
+      | Unequal _ | Exceeds _ -> Mode_error error
     in
     report t ~once (Typecheck_error.create ~loc (Mode_error error));
     false

@@ -122,7 +122,7 @@ module Syntax_at = struct
     let recurse = expr t in
     let snds list = List.iter list ~f:(fun (_, e) -> recurse e) in
     match e.txt with
-    | Lit _ | Var _ | Type _ | Expect _ | Error -> ()
+    | Lit _ | Var _ | Type _ | Expect _ | Antiquote _ | Error -> ()
     | App (a, b) | Seq (a, b) ->
       recurse a;
       recurse b
@@ -261,7 +261,7 @@ let local_binders t (program : Typed.Program.t) binders idents =
 let last_name (path : Syntax.Decl_path.t) =
   match path with
   | Path path | Root path -> List.last_exn (path :> string list)
-  | Resolved name -> name
+  | Resolved { name; views = _ } -> name.name
 ;;
 
 let unqualified name =
@@ -368,7 +368,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
     | Intrinsic intrinsic -> Intrinsic.public_name intrinsic, None
   in
   (match e.desc with
-   | Var var ->
+   | Var (var, _) ->
      let label, target = var_target var in
      if is_arrow e.ty then add_function t e.loc;
      typed ~label ?target ()
@@ -380,7 +380,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      Option.iter (at syntax.Syntax_at.lets) ~f:(fun (name, _) ->
        local_binders t program [ name ] [ ident ])
-   | Assign (var, value) ->
+   | Assign (var, _, value) ->
      typed ();
      Option.iter (at syntax.assigned) ~f:(fun path ->
        let label, target = var_target var in
@@ -422,7 +422,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      List.iter (cases @ exception_cases) ~f:(fun (p, _) ->
        pattern t ~syntax ~program p)
-   | Annotated _ | Marked _ -> ()
+   | Annotated _ | Marked _ | In_viewpoint _ -> ()
    | Lit _
    | Store _
    | Seq _

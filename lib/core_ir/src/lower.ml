@@ -731,34 +731,15 @@ let lower_intrinsic_saturated
        Or_error.error_s
          [%message "Core_ir.Lower: Stag.Code.run without its result type"]
      | Some { program; lib }, Some (Run { result_ty }) ->
-       (* The code, erased, is compiled to a function writing its result to
-          [dst_s]/[dst_p]. *)
-       let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
-         Static_lift.emit_erase_layout_desc static_lift
-       in
-       let expr_layout = Static_lift.expr_layout static_lift in
-       let expr_s =
-         let bytes = round_up_word (Layout.scalar_bytes expr_layout) in
-         if bytes > 0
-         then
-           Builder.emit_val
-             b
-             (Ptr Raw)
-             (Scalar_slot_addr (Builder.alloc_scalar_slot b ~bytes ~align:8))
-         else Builder.null_ptr b Raw
-       in
-       let expr_p =
-         let words = Layout.ptr_words expr_layout in
-         if words > 0
-         then
-           Builder.emit_val
-             b
-             (Ptr Raw)
-             (Shadow_slot_addr (Builder.alloc_shadow_slots b words))
-         else Builder.null_ptr b Raw
+       (* The code's typed AST is serialized and compiled to a function writing
+          its result to [dst_s]/[dst_p]. *)
+       let ast_slot =
+         Builder.emit_val
+           b
+           (Ptr Raw)
+           (Shadow_slot_addr (Builder.alloc_shadow_slots b 1))
        in
        let code_ptr = Builder.load b ~ptr:args.(0).p ~offset:0 (Ptr Gc) in
-       let static_ptr sid = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
        let raw_static sid = Builder.emit_val b (Ptr Raw) (Static_addr sid) in
        let loc_ptr = raw_static (Prog_ctx.intern_cstr ctx.prog loc) in
        let caps =
@@ -766,17 +747,7 @@ let lower_intrinsic_saturated
            b
            (Ptr Gc)
            (Runtime_call
-              { fn = Code_erase_run
-              ; args =
-                  [ code_ptr
-                  ; static_ptr layout_desc_sid
-                  ; Builder.const_int b layout_desc_len
-                  ; static_ptr layout_static_ptrs_sid
-                  ; loc_ptr
-                  ; expr_s
-                  ; expr_p
-                  ]
-              })
+              { fn = Code_erase_run; args = [ code_ptr; loc_ptr; ast_slot ] })
        in
        let caps_slot =
          Builder.emit_val
@@ -797,8 +768,7 @@ let lower_intrinsic_saturated
                   [ raw_static (Prog_ctx.intern_cstr ctx.prog program)
                   ; raw_static (Prog_ctx.intern_cstr ctx.prog lib)
                   ; Builder.const_int b site
-                  ; expr_s
-                  ; expr_p
+                  ; Builder.load b ~ptr:ast_slot ~offset:0 (Ptr Gc)
                   ; Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc)
                   ]
               })
@@ -815,7 +785,8 @@ let lower_intrinsic_saturated
                     (Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc))
                 ]
             ; ret_ty = None
-            }))
+            });
+       Ok ())
   | Erase ->
     let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
       Static_lift.emit_erase_layout_desc static_lift
@@ -2890,7 +2861,7 @@ let lower_expr
               ~join_bb_ref
           in
           Option.iter !join_bb_ref ~f:(Builder.switch_to b))
-      | Quote { body; splices; captures; placement = _; level } ->
+      | Quote { body; viewpoint; splices; captures; placement = _; level } ->
         let k = Array.length splices in
         let%bind () =
           Array.fold splices ~init:(Ok ()) ~f:(fun acc (sub, slot) ->
@@ -2918,13 +2889,18 @@ let lower_expr
                      cap.ident.name)
               in
               match cap.kind with
-              | Value { src = Local slot; is_cell = false; ty } ->
-                value (Compiled.Expr.Local slot) ty slot.layout
-              | Value { src = Outer_capture place; is_cell = false; ty } ->
-                value (Capture place) ty place.layout
-              | Value { src = Self_closure; is_cell = false; ty } ->
-                value Self_closure ty Eval_slot.ptr_layout
-              | Fn { fn_id; ty } ->
+              | Value { src = Local slot; is_cell = false; ty = _; capture_ty }
+                -> value (Compiled.Expr.Local slot) capture_ty slot.layout
+              | Value
+                  { src = Outer_capture place
+                  ; is_cell = false
+                  ; ty = _
+                  ; capture_ty
+                  } -> value (Capture place) capture_ty place.layout
+              | Value
+                  { src = Self_closure; is_cell = false; ty = _; capture_ty } ->
+                value Self_closure capture_ty Eval_slot.ptr_layout
+              | Fn { fn_id; ty = _; capture_ty } ->
                 value
                   (Make_closure
                      { fn = fn_id
@@ -2932,13 +2908,19 @@ let lower_expr
                      ; env_layout = Eval_slot.unit_layout
                      ; captures = [||]
                      })
-                  ty
+                  capture_ty
                   Eval_slot.ptr_layout
               | Value { is_cell = true; _ } ->
                 unsupported "the mutable variable"
               | Generic_fn _ | Generic_value _ ->
                 unsupported "the polymorphic local"
-              | Persistent _ -> unsupported "the persistent value")
+              | Persistent_value { global; capture_ty; persistent_ident = _ } ->
+                value
+                  (Global { id = global; loc = body.loc })
+                  capture_ty
+                  (Eval_lower.global ctx.prog.eval_lower global).layout
+              | Persistent _ ->
+                unsupported "the compile-time function or polymorphic value")
             |> Or_error.all
             |> Or_error.bind ~f:(fun caps ->
               List.map
@@ -2982,6 +2964,7 @@ let lower_expr
             Static_lift.emit_quote_template
               static_lift
               ~for_quote:true
+              ~viewpoint
               ~expected_splices:k
               body
           in
@@ -3696,6 +3679,7 @@ let lower_extra_unit
 
 let collect_reachable_new
   ~visited:(visited_fns, visited_globals)
+  ~runtime_codegen
   (eval_lower : Eval_lower.t)
   ~(persistent_lift : Persistent_lift.t)
   ~root_globals
@@ -3817,6 +3801,8 @@ let collect_reachable_new
           | Fn { fn_id; _ } -> mark_closure fn_id
           | Value { src = Self_closure; _ } ->
             Option.iter current_fn ~f:mark_closure
+          | Persistent_value { global; _ } ->
+            if runtime_codegen then mark_global global
           | Value _ | Persistent _ -> ()
           | Generic_fn { captures; _ } | Generic_value { captures; _ } ->
             scan_captures captures)
@@ -4479,6 +4465,7 @@ let lower_program
       let%bind compiled_fns, compiled_globals, closure_used =
         collect_reachable_new
           ~visited
+          ~runtime_codegen:(Option.is_some prog.runtime_codegen)
           eval_lower
           ~persistent_lift
           ~root_globals:toplevel_gids
@@ -4600,6 +4587,8 @@ let with_harness eval_lower ?state ?runtime_codegen ~toplevels harness =
 ;;
 
 module Jit = struct
+  module Viewpoint_entry = Lower_ctx.Viewpoint_entry
+
   module Module = struct
     type t =
       { program : Program.t
@@ -4649,6 +4638,13 @@ module Jit = struct
   ;;
 
   let decl_refs t = Static_lift.decl_refs t.lowered.static_lift
+  let annots t = Static_lift.annots t.lowered.static_lift
+  let type_vals t = Static_lift.type_vals t.lowered.static_lift
+
+  let viewpoint t id =
+    let vps = t.lowered.prog.viewpoints in
+    if id >= 0 && id < Queue.length vps then Some (Queue.get vps id) else None
+  ;;
 
   let capture_ty t id =
     let tys = t.lowered.prog.capture_tys in
@@ -4665,6 +4661,7 @@ module Jit = struct
     let%bind compiled_fns, compiled_globals, closure_used =
       collect_reachable_new
         ~visited
+        ~runtime_codegen:(Option.is_some prog.runtime_codegen)
         t.eval_lower
         ~persistent_lift
         ~root_globals:[]

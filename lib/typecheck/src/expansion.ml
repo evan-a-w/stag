@@ -24,8 +24,9 @@ let status ~written generated ~column ~path =
           match decl_path.txt with
           | Path _ -> decl_path.txt
           | Root _ -> Option.value (shortest ()) ~default:decl_path.txt
-          | Resolved name ->
+          | Resolved decl ->
             Option.value_or_thunk (shortest ()) ~default:(fun () ->
+              let name = Syntax.Decl_name.canonical_string decl in
               let name =
                 if Option.is_some (Prelude_path.relative name)
                 then Prelude_path.canonical (Prelude_path.root_path name)

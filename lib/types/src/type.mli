@@ -289,6 +289,9 @@ val box : ty -> ty
 val of_box : ty -> ty option
 val offset_name : string
 
+(** [Stag.Type.t]'s canonical name. *)
+val stag_type_name : string
+
 (** [offset[whole, part @@ modality]]: a path from a [whole] to a [part] inside
     it, through fields whose modalities compose to [modality] ([Const.top], the
     default, for none), a byte offset once monomorphised. *)
@@ -410,6 +413,10 @@ end
 
 val iter_ty : 'e Iter.t @ local -> ty -> (unit, 'e) Result.t
 val iter_row : 'e Iter.t @ local -> row -> (unit, 'e) Result.t
+
+(** Whether [ty] reaches an [Unbound] (weak) type, row or presence variable.
+    Whether a context's entry is assigned is not a type: it is not looked at. *)
+val has_weak_variable : ty -> bool
 
 (** Renders types for humans. Variables are named in order of appearance,
     consistently across the types one printer renders; weak (unbound) ones are

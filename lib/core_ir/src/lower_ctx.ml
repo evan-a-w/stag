@@ -34,6 +34,13 @@ module Fn_info = struct
     }
 end
 
+module Viewpoint_entry = struct
+  type t =
+    { viewpoint : Module_path.t
+    ; sealed_ty : Type.ty option
+    }
+end
+
 module Prog_ctx = struct
   type t =
     { eval_lower : Eval_lower.t
@@ -64,6 +71,7 @@ module Prog_ctx = struct
     ; capture_tys : Type.ty Queue.t
     (** The type of each value code captures, by the index it passes
         [Runtime_fn.Quote_build_captured]. *)
+    ; viewpoints : Viewpoint_entry.t Queue.t
     }
 
   let create
@@ -107,7 +115,14 @@ module Prog_ctx = struct
     ; runtime_codegen
     ; run_sites = Queue.create ()
     ; capture_tys = Queue.create ()
+    ; viewpoints = Queue.create ()
     }
+  ;;
+
+  let intern_viewpoint t entry =
+    let idx = Queue.length t.viewpoints in
+    Queue.enqueue t.viewpoints entry;
+    idx
   ;;
 
   let reserve_static_id t =
