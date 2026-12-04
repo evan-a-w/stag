@@ -883,6 +883,13 @@ checks below should be migrated to exhaustive matches on `Builtin_type.Kind.t`:
 inferred signature uses presence variables, `where` row/presence bounds, or
 `If_assigned` / `If_assigned_kept` constraints.
 
+This is a priority: until it is done, `print-interface` and `[%%generated]`
+fail for any staging library (e.g. `power` and `app` in
+`tests/code_run.stag`, anything with `where ..'a <= {..'b}`).
+
+Context entry modes are invariant under annotation. The read position could
+be covariant and the write position contravariant; relax this later.
+
 Follow-up work to let `print-interface` -> `check` round-trip functions like
 `let use c = .< let mut x = Ptr.make 0 in let g _ = .~c in g () >.` directly:
 

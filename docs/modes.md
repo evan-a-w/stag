@@ -619,6 +619,12 @@ value through a closure-wrapping splice (`let wrap c = .< let g _ = .~c in g () 
 just as in direct code. Written without `@ m` or `<- m`, an omitted mode is the
 default `global nonportable gc writable`, consistent with bare `<t>{ctx}`.
 
+Writing a value and reading it back is sound because of the binding's
+`held` mode, not any constraint inside the code: `w <= held <= r` (across
+locks). This relies on every provider of an assigned entry being a
+`let mut` binder or a mutable toplevel; an explicit substitution
+`.{x = e}` is refused for an assigned entry.
+
 Written without a mode (`<t>{ctx}`), in an annotation or a declaration, a code
 type's mode is the default of a declaration's arrow, `global nonportable gc
 writable`; written `<t @ m>`, as on an arrow's side (a mode variable is
