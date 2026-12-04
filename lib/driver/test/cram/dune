@@ -18,7 +18,8 @@
   build_runtime_codegen
   interfaces
   test_compiled
-  bench_compiled)
+  bench_compiled
+  sealed_refs)
  (deps
   %{bin:stag-build}
   %{bin:stag}

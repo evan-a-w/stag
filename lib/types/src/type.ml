@@ -2156,13 +2156,16 @@ module Printer = struct
           | `Atoms _ -> assert false))
 
   and locks_suffix t ~ty locks =
-    match t.modes, locks with
-    | None, _ | Some _, [] -> ""
-    | Some _, locks ->
+    match locks with
+    | [] -> ""
+    | locks ->
       let printed =
         List.map locks ~f:(function
           | Mode.Lock_chain.Lock.Closure var ->
-            "closure " ^ mode_atom_string t (Arrow_modes.Side.Var var) ~ty
+            (match t.modes with
+             | None -> "closure"
+             | Some _ ->
+               "closure " ^ mode_atom_string t (Arrow_modes.Side.Var var) ~ty)
           | Region -> "region"
           | Exclave -> "exclave")
       in

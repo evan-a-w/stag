@@ -182,9 +182,10 @@ and lock g w = located lock_desc g w
 
 and lock_desc (g : Type_expr.Bound.Lock.t) (w : Type_expr.Bound.Lock.t) =
   match g, w with
-  | Closure m, Closure m' ->
+  | Closure None, Closure None -> Some g
+  | Closure (Some m), Closure (Some m') ->
     let+ m = mode_expr m m' in
-    Type_expr.Bound.Lock.Closure m
+    Type_expr.Bound.Lock.Closure (Some m)
   | Region, Region | Exclave, Exclave -> Some g
   | (Closure _ | Region | Exclave), _ -> None
 

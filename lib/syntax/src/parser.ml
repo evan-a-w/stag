@@ -907,7 +907,11 @@ let bound_locks t =
       match peek t with
       | Lident "closure" ->
         advance t;
-        let mode = mode_expr t in
+        let mode =
+          match peek t with
+          | Semi | Rbracket -> None
+          | _ -> Some (mode_expr t)
+        in
         since t start (Type_expr.Bound.Lock.Closure mode)
       | Lident "region" ->
         advance t;

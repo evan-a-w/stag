@@ -322,7 +322,9 @@ module Defs = struct
         through [locks]. *)
 
   and bound_lock =
-    | Closure of Mode_expr.t (** [closure m] *)
+    | Closure of Mode_expr.t option
+    (** [closure m], or [closure] for the closure of an arrow written without a
+        mode *)
     | Region (** [region] *)
     | Exclave (** [exclave] *)
 
@@ -588,7 +590,7 @@ module Type_expr = struct
   module Bound = struct
     module Lock = struct
       type t = bound_lock =
-        | Closure of Mode_expr.t
+        | Closure of Mode_expr.t option
         | Region
         | Exclave
 

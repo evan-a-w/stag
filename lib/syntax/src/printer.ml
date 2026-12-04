@@ -477,7 +477,8 @@ and locks_doc locks =
            ~sep:"; "
            (List.map locks ~f:(fun (lock : Type_expr.Bound.Lock.t Located.t) ->
               match lock.txt with
-              | Closure mode -> "closure " ^ Mode_expr.to_string mode
+              | Closure None -> "closure"
+              | Closure (Some mode) -> "closure " ^ Mode_expr.to_string mode
               | Region -> "region"
               | Exclave -> "exclave"))
        ^ "]")

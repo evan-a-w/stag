@@ -204,7 +204,7 @@ let%expect_test "weakened bounds are rejected" =
     Error: The value tw has type <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f...
     Error: The value tw has type <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f...
     Error: The value use has type <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 ...
-    Error: The value f has type <'a @ 'm1>{g?'b : immut ('c @ 'm3 -> 'a @ 'm4) @ 'm2; ..'d} @ 'm0 -> <('c @ 'm3 -> 'a @ 'm4)...
+    Error: The value f has type <'a>{g?'b : immut 'c -> 'a; ..'d} -> <'c -> 'a>{..'e} where ..'d <= {..'e} except [g] under ...
     Error: This is local, because it is allocated by [stack_] (at b.stag:2:10-30), then it is part of the value (at b.stag:2...
     |}]
 ;;
@@ -379,6 +379,23 @@ let%expect_test "symmetric equalities" =
     {|
     module A : sig
       val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => 'f = int, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+    end
+    |}]
+;;
+
+(* Without modes, a closure lock is printed bare, and read back as the closure
+   of an arrow written without a mode. *)
+let%expect_test "closure locks without modes" =
+  File_check.check_files
+    [ "a.stag", {|let lam c = .< fun z -> .~c >.|}
+    ; ( "a.stagi"
+      , {|val lam : <'a>{z?'b : immut 'c; ..'d} -> <'c -> 'a>{..'e} where ..'d <= {..'e} except [z] under [closure]|}
+      )
+    ];
+  [%expect
+    {|
+    module A : sig
+      val lam : <'a>{z?'b : immut 'c; ..'d} -> <'c -> 'a>{..'e} where ..'d <= {..'e} except [z] under [closure]
     end
     |}]
 ;;

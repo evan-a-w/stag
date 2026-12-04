@@ -1537,8 +1537,11 @@ and elaborate_bound
         ->
         match lock.txt with
         | Closure mode ->
+          let default = Arrow_modes.default_const in
           let%map.Result side =
-            Vars.mode_side vars mode ~default:Arrow_modes.default_const
+            match mode with
+            | Some mode -> Vars.mode_side vars mode ~default
+            | None -> Ok (Vars.unwritten vars ~default ~loc:lock.loc)
           in
           Mode.Lock_chain.Lock.Closure
             (Arrow_modes.Side.to_var (Fresh.modes t.fresh) ~rank side)

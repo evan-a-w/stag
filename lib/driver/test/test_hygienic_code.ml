@@ -567,7 +567,7 @@ let c1 = .< fun c -> .< fun x -> (.~c, forget x in .< x >.) >. >.
     {|
     module Gen : sig
       val value : string -> <'a>{..'b} -> list[Stag.Toplevel.t]
-      val c1 : <<'a>{x?'b : immut 'c; ..'d} -> <'c -> 'a * <'e>{x : 'e; ..'f}>{..'g}>{..'h} where ..'d <= {..'g} except [x]
+      val c1 : <<'a>{x?'b : immut 'c; ..'d} -> <'c -> 'a * <'e>{x : 'e; ..'f}>{..'g}>{..'h} where ..'d <= {..'g} except [x] under [closure]
     end
     module A : sig
       val shown : <'a>{x?'b : immut 'c} -> <'c -> 'a * <'d>{x : 'd; ..'e}>{..'f}
