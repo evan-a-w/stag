@@ -574,6 +574,17 @@ module Toplevel : sig
     -> loc:Loc.t
     -> t
 
+  (** Of a value declared by a signature: its binding (of a mutable one, the
+      values it holds) is of the mode [annot], its value's whatever it is. *)
+  val declared
+    :  Ctx.t
+    -> mut:bool
+    -> Syntax.Mode_expr.t
+    -> var:(string -> loc:Loc.t -> Mode.Var.t)
+    -> name:string
+    -> loc:Loc.t
+    -> t
+
   (** A toplevel outlives every region. *)
   val outlives : Ctx.t -> t -> ty:Type.ty -> name:string -> loc:Loc.t -> unit
 end

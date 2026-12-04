@@ -1679,6 +1679,28 @@ module Toplevel = struct
     { expected; value; binding; held }
   ;;
 
+  let declared ctx ~mut annot ~var ~name ~loc =
+    let expected = Expected.fresh ctx in
+    let value = expected.mode in
+    let declared =
+      Binding.closure
+        (annotated
+           ~why:(sprintf "the signature gives %s mode %s" name)
+           ctx
+           (Some annot)
+           ~var)
+    in
+    if mut
+    then (
+      let cell, (_ : Binding.t) =
+        Binding.mutable_ ctx ~value None ~var ~name ~loc
+      in
+      List.iter [ cell; declared ] ~f:(fun binding ->
+        Mode.Var.lower_rank (binding :> Mode.Var.t) ~rank:0);
+      { expected; value; binding = cell; held = Some declared })
+    else { expected; value; binding = declared; held = None }
+  ;;
+
   let outlives ctx t ~ty ~name ~loc =
     List.iter
       (t.value

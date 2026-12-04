@@ -532,15 +532,17 @@ val check_applications
     if any. *)
 val outer_view : t -> t -> Seal.t option
 
-(** The module holding the hidden functor [functor_match] made of the
-    signature's functor item [mty] of the member [name] of [t]'s module (of its
-    target's module, if a view), its name, if it has, and the items of its
-    result. *)
-val find_sig_functor
+(** The module holding the hidden functor that the signature's functor item
+    [mty] (elaborated with [self] its module's path) declares as the member
+    [name] of [t]'s module (of its target's module, if a view), made once, its
+    name, and the items of its result; [None] if [mty] isn't a functor of
+    signatures. *)
+val declared_functor
   :  viewer:t
   -> t
   -> string
   -> Syntax.Module_type.t
+  -> self:string list
   -> (t * string * Syntax.Module_type.Item.t list) option
 
 (** How the functor a signature's functor item declares is matched against the

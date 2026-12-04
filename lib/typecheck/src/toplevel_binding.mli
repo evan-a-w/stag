@@ -68,6 +68,9 @@ type t = private
   ; module_ : Module_scope.t
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
+  ; declared : bool
+  (** Declared by a signature ([Interface_stub]): its binding is of the mode
+      [mode], whatever its code's, which is a placeholder. *)
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
   ; export : string Located.t option
@@ -87,6 +90,7 @@ val create
   -> kind:Kind.t
   -> annot:Syntax.Type_expr.t option
   -> mode:Syntax.Mode_expr.t option
+  -> declared:bool
   -> expr:Syntax.Expr.t
   -> export:string Located.t option
   -> generated:Generated.t option

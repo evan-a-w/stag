@@ -56,6 +56,7 @@ type t =
   ; module_ : Module_scope.t
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
+  ; declared : bool
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
   ; export : string Located.t option
@@ -66,12 +67,14 @@ type t =
   }
 [@@deriving sexp_of]
 
-let create ~ident ~module_ ~kind ~annot ~mode ~expr ~export ~generated =
+let create ~ident ~module_ ~kind ~annot ~mode ~declared ~expr ~export ~generated
+  =
   { ident
   ; module_
   ; kind
   ; annot
   ; mode
+  ; declared
   ; expr
   ; export
   ; generated

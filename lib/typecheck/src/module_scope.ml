@@ -115,6 +115,8 @@ and functor_ =
   { params : (Name.t * Module_type.t) list
   ; result : Module_type.t option
   ; body : Toplevel.t list
+  ; declared : bool
+  (* By its signature ([Interface_stub]): [body] is of the stubs of [result]. *)
   }
 
 (* [functor_] applied to [args]: its body, where its parameters are aliases of
@@ -816,7 +818,14 @@ let rec register module_ toplevels ~parent ~generated_by =
             module_.seal <- Option.map mty ~f:(fun mty -> mty, scope)
           | Functor { name; params; result; body } ->
             ignore
-              (functor_module scope name ~params ~result ~body ~generated_by
+              (functor_module
+                 scope
+                 name
+                 ~params
+                 ~result
+                 ~body
+                 ~declared:(Interface_stub.is_stub attributes)
+                 ~generated_by
                : module_)
           | Module_apply { name; mty; functor_ = target; args } ->
             let args =
@@ -891,9 +900,19 @@ let rec register module_ toplevels ~parent ~generated_by =
          warnings)
      : Warning.Settings.t)
 
-and functor_module ?program ?add scope name ~params ~result ~body ~generated_by =
+and functor_module
+  ?program
+  ?add
+  scope
+  name
+  ~params
+  ~result
+  ~body
+  ~declared
+  ~generated_by
+  =
   let functor_ = submodule ?program ?add scope name ~splice:None in
-  functor_.functor_ <- Some { params; result; body };
+  functor_.functor_ <- Some { params; result; body; declared };
   functor_.seal <- Option.map result ~f:(fun result -> result, scope);
   register
     functor_
@@ -1299,9 +1318,7 @@ let populate_param (module_ : module_) =
   | Some ({ populated = false } as param) ->
     param.populated <- true;
     Option.iter
-      (Option.bind
-         (sealed_items (at_end module_))
-         ~f:(Interface_stub.of_items ~typed:true))
+      (Option.bind (sealed_items (at_end module_)) ~f:Interface_stub.of_items)
       ~f:(fun toplevels ->
         register module_ toplevels ~parent:None ~generated_by:None)
   | Some { populated = true } | None -> ()
@@ -1813,7 +1830,7 @@ let maker ~within (program : program) =
    declares [functor_] to [maker]'s program, where the module may be. *)
 let find_made ~maker ~(functor_ : module_) (container : module_) name =
   match maker with
-  | None -> find_sub ~viewer:functor_.program container name
+  | None -> find_sub ~viewer:container.program container name
   | Some maker ->
     (match find_sub ~viewer:maker container name with
      | Some _ as found -> found
@@ -1839,7 +1856,9 @@ let add_made ~maker (container : module_) name module_ =
    followed): a module of the module enclosing it, made once. [application] is
    checked if [checks] (see [checks_application]). *)
 let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
-  let { params; result; body } = Option.value_exn functor_.functor_ in
+  let { params; result; body; declared = by_signature } =
+    Option.value_exn functor_.functor_
+  in
   let declared = Option.value_exn functor_.enclosing in
   let container = declared.module_ in
   let name =
@@ -1847,7 +1866,10 @@ let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
       (List.last_exn functor_.path)
       (List.map args ~f:(fun arg -> join arg.path))
   in
-  let maker = maker ~within functor_.program in
+  (* With [container]'s program, which may not have made [functor_] (a
+     signature's functor in a shared module). *)
+  let maker = maker ~within container.program in
+  let program = Option.value maker ~default:container.program in
   match find_made ~maker ~functor_ container name with
   | Some instance ->
     (* Made before, maybe where its argument was seen as matching a weaker
@@ -1855,12 +1877,9 @@ let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
     if checks
     then
       Option.iter application ~f:(fun application ->
-        Queue.enqueue
-          (Option.value maker ~default:functor_.program).applications
-          (application instance));
+        Queue.enqueue program.applications (application instance));
     instance
   | None ->
-    let program = Option.value maker ~default:functor_.program in
     let depth = 1 + Option.value_map within ~default:0 ~f:instance_depth in
     let too_deep = depth > max_instance_depth in
     if too_deep
@@ -1915,7 +1934,26 @@ let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
                  ~loc:param.loc
                  (Decl_path.resolved (join arg.path)) )))
     in
-    let body = if too_deep then [] else body in
+    let body =
+      match by_signature, result with
+      | _ when too_deep -> []
+      | true, Some { txt = Sig items; _ } ->
+        (* An elaborated signature's resolved paths name the parameters, so the
+           instance's stubs are of its signature describing it. One not
+           elaborated (a library's interface) names them as [body] does. *)
+        let substitution =
+          List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
+            functor_.path @ [ param.txt ], arg.path)
+          @ [ functor_.path, instance.path ]
+        in
+        Option.value
+          (Interface_stub.of_items
+             (map_item_paths items ~f:(substitute substitution)))
+          ~default:body
+      | true, Some { txt = Path _ | With _ | Functor _; _ }
+      | true, None
+      | false, _ -> body
+    in
     register instance (aliases @ body) ~parent:None ~generated_by:None;
     instance
 ;;
@@ -2301,6 +2339,14 @@ let sig_val (seal : Seal.t) =
     match item.txt with
     | Val { name; mut_; ty } when String.equal name.txt seal.name ->
       Some (Sig_val.create ~mut_ ty)
+    | _ -> None)
+;;
+
+let sig_functor_type (seal : Seal.t) =
+  List.find_map seal.items ~f:(fun item ->
+    match item.txt with
+    | Module (name, ({ txt = Functor _; _ } as mty))
+      when String.equal name.txt seal.name -> Some mty
     | _ -> None)
 ;;
 
@@ -4563,7 +4609,7 @@ let param_signatures ~(viewer : t) (functor_ : module_) (args : module_ list) =
     , elaborate_sig
         mty
         declared
-        ~owner:viewer.module_.program
+        ~owner:(made_by viewer.module_.program)
         ~self:(List.nth_exn args i).path
         ~outer:(outer (List.take params i))
         ~report:ignore ))
@@ -5495,7 +5541,6 @@ let sig_functor ~viewer t name mty ~self =
     (match
        ( functor_parts mty
        , Interface_stub.of_items
-           ~typed:true
            [ Located.create
                ~loc:mty.loc
                (Module_type.Item.Module (stub_name, mty))
@@ -5520,6 +5565,7 @@ let sig_functor ~viewer t name mty ~self =
            ~params:stub_params
            ~result:stub_result
            ~body
+           ~declared:true
            ~generated_by:None
        in
        (* Unsealed, its parameters are visible to everything matched against
@@ -5538,8 +5584,8 @@ let sig_functor ~viewer t name mty ~self =
      | _ -> None)
 ;;
 
-let find_sig_functor ~viewer t name mty =
-  (* A view's functor was matched against the signature as its target's. *)
+let declared_functor ~viewer t name mty ~self =
+  (* A view's functor is matched against the signature as its target's. *)
   let t, name =
     match Hashtbl.find t.module_.modules name with
     | Some module_ when Option.is_some (functor_view module_) ->
@@ -5547,11 +5593,8 @@ let find_sig_functor ~viewer t name mty =
       Option.value_exn target.enclosing, List.last_exn target.path
     | Some _ | None -> t, name
   in
-  let key = sig_functor_key t name mty in
   Option.map
-    (Option.first_some
-       (Hashtbl.find (made_by viewer.module_.program).sig_functors key)
-       (Hashtbl.find t.module_.program.sig_functors key))
+    (sig_functor ~viewer t name mty ~self)
     ~f:(fun ((functor_ : module_), result) ->
       Option.value_exn functor_.enclosing, List.last_exn functor_.path, result)
 ;;
@@ -5595,7 +5638,16 @@ let functor_match ~viewer t name mty ~self : Functor_match.t option =
       Option.map
         (sig_functor ~viewer t name view_mty ~self:t.module_.path)
         ~f:fst
-    | None -> Some functor_
+    | None ->
+      (match
+         List.find_map (member_seals viewer t name) ~f:(fun seal ->
+           Option.map (sig_functor_type seal) ~f:(fun mty -> seal, mty))
+       with
+       | Some (seal, mty) ->
+         Option.map
+           (sig_functor ~viewer seal.module_ name mty ~self:seal.self)
+           ~f:fst
+       | None -> Some functor_)
   in
   let%bind.Option { params = impl_params; _ } = functor_.functor_ in
   let%bind.Option stub, result = sig_functor ~viewer t name mty ~self in

@@ -621,14 +621,24 @@ and check_toplevel_in
     let loc = toplevel.expr.loc in
     let name = toplevel.ident.name in
     let rules =
-      Mode_rules.Toplevel.create
-        modes
-        ~is_function:(Toplevel_binding.is_function toplevel)
-        ~mut:(Toplevel_binding.is_mut toplevel)
-        toplevel.mode
-        ~var:(Scope.mode_var scope)
-        ~name
-        ~loc
+      match toplevel.declared, toplevel.mode with
+      | true, Some mode ->
+        Mode_rules.Toplevel.declared
+          modes
+          ~mut:(Toplevel_binding.is_mut toplevel)
+          mode
+          ~var:(Scope.mode_var scope)
+          ~name
+          ~loc
+      | true, None | false, _ ->
+        Mode_rules.Toplevel.create
+          modes
+          ~is_function:(Toplevel_binding.is_function toplevel)
+          ~mut:(Toplevel_binding.is_mut toplevel)
+          toplevel.mode
+          ~var:(Scope.mode_var scope)
+          ~name
+          ~loc
     in
     Toplevel_binding.set_state
       toplevel
@@ -4480,6 +4490,7 @@ let declare
            ~kind
            ~annot:annot.Syntax.Annot.ty
            ~mode:annot.mode
+           ~declared:(Interface_stub.is_stub attrs)
            ~expr
            ~export
            ~generated)
@@ -6087,7 +6098,12 @@ let rec sealed_signature
         when Option.is_some (Module_scope.functor_params sealed name.txt) ->
         Some
           (match
-             Module_scope.find_sig_functor ~viewer:outside sealed name.txt mty
+             Module_scope.declared_functor
+               ~viewer:outside
+               sealed
+               name.txt
+               mty
+               ~self:(Module_scope.path sealed)
            with
            | Some (holder, stub, result) ->
              functor_signature
@@ -6352,15 +6368,7 @@ let check_seen_through_seal
         (Module_scope.within module_ error))
   in
   ignore
-    (sealed_signature
-       ?exceptions_in
-       ~report
-       ~functors:false
-       t
-       program
-       module_
-       sealed
-       ~items
+    (sealed_signature ?exceptions_in ~report t program module_ sealed ~items
      : Signature.Item.t list)
 ;;
 
