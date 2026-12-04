@@ -112,6 +112,7 @@ let rec type_expr (v : _ Visitor_type.t) ctx (t : Type_expr.t) : Type_expr.t =
     | Mut t -> Mut (sub t)
     | Immut t -> Immut (sub t)
     | Moded (t, m) -> Moded (sub t, m)
+    | Write_mode (t, m) -> Write_mode (sub t, m)
     | Modality (t, m) -> Modality (sub t, m)
     | Constrained (t, cs) -> Constrained (sub t, cs)
     | Splice e ->

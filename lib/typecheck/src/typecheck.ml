@@ -1982,7 +1982,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
       (match scope.quote with
        | None -> error ~loc (Assign_to_immutable name)
        | Some quote ->
-         let%map.Result (_ : Type.ty), entry_side =
+         let%map.Result (_ : Type.ty), (entry_modes : Entry_modes.t) =
            Unify.present_entry
              ~assigned:true
              t
@@ -1995,7 +1995,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
            Arrow_modes.Side.to_var
              (Fresh.modes t)
              ~rank:quote.outside.rank
-             entry_side
+             entry_modes.write
          in
          var_ref, Some entry_mode)
     | Prim _ | Intrinsic _ -> error ~loc (Assign_to_immutable name)
@@ -2967,15 +2967,18 @@ and substitute_entry
     None
   | Local entry when may_capture name entry.binder ->
     (* Whether the code uses it may not be known yet: assume it does. *)
-    let entry_mode =
+    let read_mode, write_mode =
       match mode with
-      | Some side ->
-        Arrow_modes.Side.to_var (Fresh.modes t) ~rank:scope.rank side
-      | None -> Mode_rules.arrow_mode (Scope.modes scope)
+      | Some ({ read; write } : Entry_modes.t) ->
+        ( Arrow_modes.Side.to_var (Fresh.modes t) ~rank:scope.rank read
+        , Arrow_modes.Side.to_var (Fresh.modes t) ~rank:scope.rank write )
+      | None ->
+        ( Mode_rules.arrow_mode (Scope.modes scope)
+        , Mode_rules.arrow_mode (Scope.modes scope) )
     in
     Uses.use_entry
       scope
-      ~at:(Mode_rules.Splice.entry entry_mode)
+      ~at:(Mode_rules.Splice.entry read_mode)
       entry
       ~name
       ~loc;
@@ -3008,7 +3011,7 @@ and substitute_entry
          ~ty
          ~name
          ~loc
-         entry_mode
+         write_mode
      | Some held, PVar _ ->
        (match
           Unify.constrain_if_assigned
@@ -3017,7 +3020,7 @@ and substitute_entry
             { name
             ; ty
             ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
-            ; inner = Arrow_modes.Side.Var entry_mode
+            ; inner = Arrow_modes.Side.Var write_mode
             ; locks =
                 Mode_rules.lock_chain
                   (Env.Entry.crossed entry ~locks:scope.locks)
@@ -3088,10 +3091,11 @@ and substitute_tail
         match resolve_spliced_entry scope ~providers ~name entry with
         | Local entry when may_capture name entry.binder ->
           (* Whether the code uses it is not known: assume it does. *)
-          let entry_mode = Mode_rules.arrow_mode (Scope.modes scope) in
+          let read_mode = Mode_rules.arrow_mode (Scope.modes scope) in
+          let write_mode = Mode_rules.arrow_mode (Scope.modes scope) in
           Uses.use_entry
             scope
-            ~at:(Mode_rules.Splice.entry entry_mode)
+            ~at:(Mode_rules.Splice.entry read_mode)
             entry
             ~name
             ~loc;
@@ -3106,7 +3110,7 @@ and substitute_tail
                ~ty
                ~name
                ~loc
-               entry_mode
+               write_mode
            | Some held, PVar _ ->
              (match
                 Unify.constrain_if_assigned
@@ -3115,7 +3119,7 @@ and substitute_tail
                   { name
                   ; ty
                   ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
-                  ; inner = Arrow_modes.Side.Var entry_mode
+                  ; inner = Arrow_modes.Side.Var write_mode
                   ; locks =
                       Mode_rules.lock_chain
                         (Env.Entry.crossed entry ~locks:scope.locks)
@@ -3131,7 +3135,10 @@ and substitute_tail
             ( name
             , Scope.fresh_presence t scope
             , assigned
-            , Some (Arrow_modes.Side.Var entry_mode)
+            , Some
+                (Entry_modes.create
+                   ~read:(Arrow_modes.Side.Var read_mode)
+                   ~write:(Arrow_modes.Side.Var write_mode))
             , ty
             , Some entry.binder )
         | Local _ | Unusable _ ->
@@ -3265,25 +3272,29 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
   in
   let provided_with_assigned =
     List.map provided ~f:(fun (name, expr, value_mode) ->
-      let ctx_mode = Mode_rules.arrow_mode (Scope.modes scope) in
+      let read_mode = Mode_rules.arrow_mode (Scope.modes scope) in
+      let write_mode = Mode_rules.arrow_mode (Scope.modes scope) in
       Mode_rules.Splice.provide_entry
         (Scope.modes scope)
-        ~entry:ctx_mode
+        ~entry:read_mode
         ~value:value_mode
         ~ty:expr.ty
         ~loc:expr.loc;
-      name, expr, ctx_mode, assigned expr)
+      name, expr, read_mode, write_mode, assigned expr)
   in
   let row =
     List.fold
       provided_with_assigned
       ~init:Type.REmpty
-      ~f:(fun rest (name, expr, ctx_mode, assigned) ->
+      ~f:(fun rest (name, expr, read_mode, write_mode, assigned) ->
         Type.RExtend
           ( name
           , Scope.fresh_presence t scope
           , assigned
-          , Some (Arrow_modes.Side.Var ctx_mode)
+          , Some
+              (Entry_modes.create
+                 ~read:(Arrow_modes.Side.Var read_mode)
+                 ~write:(Arrow_modes.Side.Var write_mode))
           , expr.ty
           , rest ))
   in
@@ -3295,52 +3306,84 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
         Typecheck_error.create ~loc (Spliced_code_assigns_immutable name)
       | error -> Typecheck_error.unification_error ~loc error)
   in
-  List.iter provided_with_assigned ~f:(fun (name, expr, ctx_mode, assigned) ->
-    match expr.desc, Type.canonical_presence assigned with
-    | Var (Bound (Local ident) | Persistent (Local ident)), (Present | PVar _)
-      ->
-      Option.iter
-        (Env.find_binder scope.locals (Local ident) ~name:ident.name)
-        ~f:(fun entry ->
-          Option.iter entry.held ~f:(fun held ->
-            Mode_rules.Splice.uses_mutable
-              (Scope.modes scope)
-              at
-              ~name
-              ~loc:expr.loc;
-            Mode_rules.assign_mode
-              (Scope.modes scope)
-              ~held
-              ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
-              ~ty:expr.ty
-              ~name
-              ~loc:expr.loc
-              ctx_mode))
-    | ( Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
-      , (Present | PVar _) ) ->
-      let toplevel = Program_env.toplevel scope.program ident.name in
-      let held =
-        match toplevel.state with
-        | In_progress { held; _ } -> held
-        | Done { entry; _ } ->
-          (Program_env.imported_entry scope.program toplevel entry).held
-        | Unchecked -> None
-      in
-      Option.iter held ~f:(fun held ->
-        Mode_rules.Splice.uses_mutable
-          (Scope.modes scope)
-          at
-          ~name
-          ~loc:expr.loc;
-        Mode_rules.assign_mode
-          (Scope.modes scope)
-          ~held
-          ~crossed:[]
-          ~ty:expr.ty
-          ~name
-          ~loc:expr.loc
-          ctx_mode)
-    | _ -> ());
+  let constrain_assigned ~held ~crossed ~ty ~name ~loc ~assigned write_mode =
+    match Type.canonical_presence assigned with
+    | Present ->
+      Mode_rules.assign_mode
+        (Scope.modes scope)
+        ~held
+        ~crossed
+        ~ty
+        ~name
+        ~loc
+        write_mode
+    | PVar _ ->
+      (match
+         Unify.constrain_if_assigned
+           t
+           ~assigned
+           { name
+           ; ty
+           ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
+           ; inner = Arrow_modes.Side.Var write_mode
+           ; locks = Mode_rules.lock_chain crossed
+           }
+       with
+       | Ok () -> ()
+       | Error error ->
+         Scope.report
+           scope
+           (Typecheck_error.create ~loc (Unification_error error)))
+    | Absent -> ()
+  in
+  List.iter
+    provided_with_assigned
+    ~f:(fun (name, expr, _read_mode, write_mode, assigned) ->
+      match expr.desc, Type.canonical_presence assigned with
+      | Var (Bound (Local ident) | Persistent (Local ident)), (Present | PVar _)
+        ->
+        Option.iter
+          (Env.find_binder scope.locals (Local ident) ~name:ident.name)
+          ~f:(fun entry ->
+            Option.iter entry.held ~f:(fun held ->
+              Mode_rules.Splice.uses_mutable
+                (Scope.modes scope)
+                at
+                ~name
+                ~loc:expr.loc;
+              constrain_assigned
+                ~held
+                ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
+                ~ty:expr.ty
+                ~name
+                ~loc:expr.loc
+                ~assigned
+                write_mode))
+      | ( Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
+        , (Present | PVar _) ) ->
+        let toplevel = Program_env.toplevel scope.program ident.name in
+        let held =
+          match toplevel.state with
+          | In_progress { held; _ } -> held
+          | Done { entry; _ } ->
+            (Program_env.imported_entry scope.program toplevel entry).held
+          | Unchecked -> None
+        in
+        Option.iter held ~f:(fun held ->
+          Mode_rules.Splice.uses_mutable
+            (Scope.modes scope)
+            at
+            ~name
+            ~loc:expr.loc;
+          constrain_assigned
+            ~held
+            ~crossed:[]
+            ~ty:expr.ty
+            ~name
+            ~loc:expr.loc
+            ~assigned
+            write_mode)
+      | _ -> ());
   List.rev_map provided ~f:(fun (name, expr, _) -> name, expr), !bindings
 
 and binder_is_mutable (scope : Scope.t) (binder : Typed.Binder.t) =
@@ -4727,7 +4770,8 @@ let equivalent_module_types
     | Code { inner; context } -> closed inner && closed_row context
     | Record row | Variant row -> closed_row row
     | Mut ty | Immut ty -> closed ty
-    | Moded (ty, mode) | Modality (ty, mode) -> closed ty && closed_mode mode
+    | Moded (ty, mode) | Write_mode (ty, mode) | Modality (ty, mode) ->
+      closed ty && closed_mode mode
   and closed_row (row : Syntax.Type_expr.row) =
     match row.txt with
     | Empty -> true
@@ -5291,7 +5335,7 @@ let sig_viewed_decl
   let vars = Type_env.Annotation_vars.create env ~rank:1 in
   let rec bare (ty : Syntax.Type_expr.t) =
     match ty.txt with
-    | Mut ty | Immut ty | Modality (ty, _) -> bare ty
+    | Mut ty | Immut ty | Write_mode (ty, _) | Modality (ty, _) -> bare ty
     | _ -> ty
   in
   let elaborate ty =

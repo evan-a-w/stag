@@ -60,8 +60,7 @@ and ty =
 
 and row =
   | REmpty
-  | RExtend of
-      string * presence * presence * Arrow_modes.Side.t option * ty * row
+  | RExtend of string * presence * presence * Entry_modes.t option * ty * row
   | RVar of (row, bound) var
 
 and presence =
@@ -515,7 +514,7 @@ and same_row' ((_, rows) as pairs) row1 row2 =
     String.equal name1 name2
     && same_presence p1 p2
     && same_presence a1 a2
-    && Option.equal Arrow_modes.same_side m1 m2
+    && Option.equal Entry_modes.same m1 m2
     && same_ty' pairs ty1 ty2
     && same_row' pairs rest1 rest2
   | (REmpty | RVar _ | RExtend _), _ -> false
@@ -554,7 +553,7 @@ let same_bound ?(same_entry_ty = fun (_ : presence) -> same_ty) bound1 bound2 =
       String.equal name1 name2
       && same_presence p1 p2
       && same_presence a1 a2
-      && Option.equal Arrow_modes.same_side m1 m2
+      && Option.equal Entry_modes.same m1 m2
       && (same_ty ty1 ty2 || same_entry_ty p1 ty1 ty2)
       && same_rows rest1 rest2
     | row1, row2 -> same_row row1 row2
@@ -712,7 +711,7 @@ let iterate
                match mode with
                | None -> Ok ()
                | Some mode ->
-                 Arrow_modes.iter_side mode ~f:(fun var -> f.mode var)
+                 Entry_modes.iter_result mode ~f:(fun var -> f.mode var)
              with
              | Error _ as error -> error
              | Ok () ->
@@ -914,7 +913,7 @@ module Changes = struct
         match mode with
         | None -> false
         | Some mode ->
-          Arrow_modes.exists_side mode ~f:(fun var ->
+          Entry_modes.exists mode ~f:(fun var ->
             not (phys_equal (t.mode var) var))
       in
       both
@@ -1053,9 +1052,11 @@ let mapper (f : Mapper.t) =
       let mode' =
         match mode with
         | None -> mode
-        | Some side ->
-          let side' = Arrow_modes.map_side side ~f:f.mode in
-          if phys_equal side side' then mode else Some side'
+        | Some entry_modes ->
+          let entry_modes' = Entry_modes.map entry_modes ~f:f.mode in
+          if phys_equal entry_modes entry_modes'
+          then mode
+          else Some entry_modes'
       in
       let ty' = map_ty ty in
       let rest' = map_row rest in
@@ -1243,7 +1244,12 @@ module Sexper = struct
       let mode =
         match mode with
         | None -> []
-        | Some mode -> sexp_of_side "mode" mode
+        | Some { Entry_modes.read; write } ->
+          sexp_of_side "mode" read
+          @
+          if Arrow_modes.same_side read write
+          then []
+          else sexp_of_side "write" write
       in
       Sexp.List
         ([ Sexp.Atom "RExtend"; Atom name; presence p ]
@@ -1493,12 +1499,14 @@ module Printer = struct
       |> List.map ~f:(fun (name, presence, assigned, mode, ty) ->
         let name = label name in
         let entry name ty =
+          let assigned_presence = canonical_presence assigned in
           entry
             name
             ty
             ~mode
+            ~assigned_presence
             ~assigned:
-              (match context, canonical_presence assigned with
+              (match context, assigned_presence with
                | true, _ -> assigned_marker t assigned ~presence_var_name
                | false, Present -> "mut "
                | false, (Absent | PVar _) -> "")
@@ -2004,7 +2012,7 @@ module Printer = struct
         ~label:(fun tag -> "`" ^ tag)
         ~row_var_name
         ~presence_var_name
-        ~entry:(fun tag ty ~mode:_ ~assigned:_ ->
+        ~entry:(fun tag ty ~mode:_ ~assigned_presence:_ ~assigned:_ ->
           match canonical_ty ty with
           | TCon ("unit", []) -> tag
           | _ -> sprintf "%s of %s" tag (ty_to_string t ~prec:0 ty))
@@ -2104,16 +2112,47 @@ module Printer = struct
         ~label
         ~row_var_name
         ~presence_var_name
-        ~entry:(fun name ty ~mode ~assigned ->
-          let mode =
+        ~entry:(fun name ty ~mode ~assigned_presence ~assigned ->
+          let read_mode, write_mode =
             match context, mode with
-            | true, Some side -> mode_side t side ~ty ~position:`Code
-            | false, _ | true, None -> ""
+            | true, Some (entry_modes : Entry_modes.t) ->
+              let read = mode_side t entry_modes.read ~ty ~position:`Code in
+              let write =
+                match assigned_presence with
+                | Absent -> ""
+                | Present | PVar _ ->
+                  let unconstrained_summary =
+                    Option.is_none t.modes
+                    &&
+                    match assigned_presence, entry_modes.write with
+                    | PVar _, Var var ->
+                      Mode.Const.equal (Mode.Var.lower var) Mode.Const.min
+                      && Mode.Const.equal (Mode.Var.upper var) Mode.Const.max
+                    | _ -> false
+                  in
+                  if unconstrained_summary
+                  then ""
+                  else (
+                    let w = mode_side t entry_modes.write ~ty ~position:`Code in
+                    if String.equal w read && not (String.equal w " @ _")
+                    then ""
+                    else if String.is_empty w
+                    then " <- global"
+                    else " <- " ^ String.chop_prefix_exn w ~prefix:" @ ")
+              in
+              read, write
+            | false, _ | true, None -> "", ""
           in
           let ty =
-            ty_to_string t ~prec:(if String.is_empty mode then 0 else 1) ty
+            ty_to_string
+              t
+              ~prec:
+                (if String.is_empty read_mode && String.is_empty write_mode
+                 then 0
+                 else 1)
+              ty
           in
-          sprintf "%s : %s%s%s" name assigned ty mode)
+          sprintf "%s : %s%s%s%s" name assigned ty read_mode write_mode)
     in
     "{" ^ String.concat ~sep:"; " (entries @ Option.to_list tail) ^ "}"
   ;;

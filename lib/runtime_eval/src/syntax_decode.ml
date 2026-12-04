@@ -400,6 +400,7 @@ let decode
                     "a type without a mode: a mode is only on a function \
                      type's argument or result"
                   cursor)
+           | "Write_mode", 2 -> Write_mode (arg 0 type_expr, arg 1 mode_expr)
            | "Constrained", 2 ->
              (match at with
               | `Annotation ->

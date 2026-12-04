@@ -204,7 +204,7 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
   | Outside_quote { quote; usable = None; unusable } ->
     (* Only a local bound in another quote of this level: a toplevel is referred
        to by symbol. *)
-    let%map.Result ty, entry_side =
+    let%map.Result ty, (entry_modes : Entry_modes.t) =
       Unify.present_entry t ~row:quote.context ~name ~rank:quote.outside.rank
       |> Typecheck_error.lift ~loc
     in
@@ -212,7 +212,7 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
       Arrow_modes.Side.to_var
         (Fresh.modes t)
         ~rank:quote.outside.rank
-        entry_side
+        entry_modes.read
     in
     use_free_entry scope ~at ~entry_mode ~ty ~name ~loc;
     Option.iter unusable ~f:(fun entry ->

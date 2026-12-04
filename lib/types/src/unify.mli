@@ -91,7 +91,7 @@ val present_entry
   -> row:Type.row
   -> name:string
   -> rank:Type.Rank.t
-  -> (Type.ty * Arrow_modes.Side.t, Unification_error.t) Result.t
+  -> (Type.ty * Entry_modes.t, Unification_error.t) Result.t
 
 (** Like [Fresh.var], for a type that values are used at by variance (a scheme's
     instance, a match's result): [sub_ty] relates what is used at it by variance

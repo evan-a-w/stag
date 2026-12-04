@@ -599,19 +599,25 @@ above), the instance's mode is what the code type records: instantiating
 `gen` with a function giving `read_only` pointers gives code of
 `<ptr[int] @ read_only>`.
 
-**Context entry modes.** Each entry of a code type's context carries a mode:
-`{x : t @ m}` (or `{x : mut t @ m}`, `{x : immut t @ m}`). Inside a quote, each
-free variable gets a fresh mode variable inferred from how the quote uses it
-(polymorphic where possible: e.g. `.< forget x in x.* <- 42 >.` requires `x` to
-be `writable`, `.< forget x in leak <- Some x >.` requires `x` to be `global`,
-and `.< forget x in x >.` relates `x`'s mode to the code mode). Uses inside
-closures or regions inside the quote cross those inner locks as for a local
-bound at the quote root, and assigning `x <- e` checks `mode e <= m`. At a
-splice site (implicit capture or explicit substitution), the binding or
-expression in scope must satisfy `provider_mode <= m` (and `m <= held` if the
-code may assign a mutable binding). Written without a mode (`{x : t}`), a
-context entry's mode is the default `global nonportable gc writable`, consistent
-with bare `<t>{ctx}`.
+**Context entry modes.** Each entry of a code type's context carries two mode
+positions — a read mode and a write mode: `{x : t @ r <- w}` (or `{x : mut t @ r <- w}`,
+`{x : mut t <- w}`, `{x : t @ m}` where both read and write are `m`, `{x : immut t @ r}`
+which has no write mode). Inside a quote, each free variable gets fresh read and
+write mode variables inferred from how the quote uses it (polymorphic where
+possible: e.g. `.< forget x in x.* <- 42 >.` requires `x`'s read mode to be
+`writable`, `.< forget x in leak <- Some x >.` requires `x`'s read mode to be
+`global`, and `.< forget x in x >.` relates `x`'s read mode to the code mode).
+Reads inside closures or regions inside the quote cross those inner locks from
+the read mode as for a local bound at the quote root, and assigning `x <- e`
+checks `mode e <= w` (crossing inner locks for assignment). At a splice site
+(implicit capture or explicit substitution), the binding or expression in scope
+must satisfy `provider_mode <= r`, and if the code assigns a mutable binding,
+`w <= held` (crossing any locks between the binding and the splice site, deferred
+as `If_assigned` when assignment is polymorphic). Because reading and writing use
+distinct mode positions, a `local` mutable variable may be assigned a `global`
+value through a closure-wrapping splice (`let wrap c = .< let g _ = .~c in g () >.`),
+just as in direct code. Written without `@ m` or `<- m`, an omitted mode is the
+default `global nonportable gc writable`, consistent with bare `<t>{ctx}`.
 
 Written without a mode (`<t>{ctx}`), in an annotation or a declaration, a code
 type's mode is the default of a declaration's arrow, `global nonportable gc

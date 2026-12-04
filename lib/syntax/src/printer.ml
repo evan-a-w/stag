@@ -384,6 +384,10 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
   | Splice e -> spliced roots e
   | Moded (t, mode) ->
     paren_if (prec > 1) (type_expr roots ~prec:1 t ^^ mode_doc mode)
+  | Write_mode (t, mode) ->
+    paren_if
+      (prec > 1)
+      (type_expr roots ~prec:1 t ^^ text (" <- " ^ Mode_expr.to_string mode))
   | Constrained (t, constraints) ->
     paren_if
       (prec > 0)
@@ -426,6 +430,7 @@ and starts_with_record (t : Type_expr.t) =
   | Arrow (first, _)
   | Tuple (first :: _)
   | Moded (first, _)
+  | Write_mode (first, _)
   | Constrained (first, _)
   | Modality (first, _) -> starts_with_record first
   | Var _ | Con _ | Tuple [] | Code _ | Variant _ | Mut _ | Immut _ | Splice _
@@ -439,6 +444,7 @@ and starts_with_splice (t : Type_expr.t) =
   | Arrow (first, _)
   | Tuple (first :: _)
   | Moded (first, _)
+  | Write_mode (first, _)
   | Constrained (first, _)
   | Modality (first, _) -> starts_with_splice first
   | Var _ | Con _ | Tuple [] | Code _ | Record _ | Variant _ | Mut _ | Immut _

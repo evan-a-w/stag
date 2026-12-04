@@ -187,8 +187,8 @@ include .~(Core.Sexp.derive (type M.t))
     7 | include .~(Core.Sexp.derive (type M.t))
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Error: This declaration splice failed at compile time: Uncaught exception Failure "Sexp.derive: t is abstract"
-    File "<core>/sexp_derive.stag", line 505, characters 14-77:
-    505 |     | None -> raise (derive_failure (String.append type_name " is abstract"))
+    File "<core>/sexp_derive.stag", line 506, characters 14-77:
+    506 |     | None -> raise (derive_failure (String.append type_name " is abstract"))
                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Note: The error was raised here
     |}]

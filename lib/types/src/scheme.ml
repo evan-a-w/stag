@@ -733,14 +733,20 @@ let outside_witnessed ~kept =
       assign presences var presence' ~same:Type.same_presence
     | presence -> Type.same_presence presence presence'
   in
-  let match_mode mode mode' =
-    match mode, mode' with
-    | Some (Arrow_modes.Side.Var var), Some side' when Mode.Var.is_generic var
-      ->
+  let match_side side side' =
+    match side, side' with
+    | Arrow_modes.Side.Var var, side' when Mode.Var.is_generic var ->
       (match side_witness side' with
        | Some witness -> assign_mode var witness
-       | None -> Option.equal Arrow_modes.same_side mode mode')
-    | _ -> Option.equal Arrow_modes.same_side mode mode'
+       | None -> Arrow_modes.same_side side side')
+    | _ -> Arrow_modes.same_side side side'
+  in
+  let match_mode mode mode' =
+    match mode, mode' with
+    | Some (m : Entry_modes.t), Some (m' : Entry_modes.t) ->
+      match_side m.read m'.read && match_side m.write m'.write
+    | None, None -> true
+    | Some _, None | None, Some _ -> false
   in
   let rec match_row row row' =
     match Type.canonical_row row, Type.canonical_row row' with
@@ -943,14 +949,20 @@ let iter_used_vars
     | RVar var -> f var.id
     | REmpty -> ()
     | RExtend (_, presence, assigned, entry_mode, ty, rest) ->
+      let iter_entry_mode (m : Entry_modes.t) =
+        iter_side m.read;
+        match Type.canonical_presence assigned with
+        | Absent -> ()
+        | Present | PVar _ -> iter_side m.write
+      in
       (match Type.canonical_presence presence with
        | Absent -> ()
        | Present ->
-         Option.iter entry_mode ~f:iter_side;
+         Option.iter entry_mode ~f:iter_entry_mode;
          iter_ty ty
        | PVar var ->
          f var.id;
-         Option.iter entry_mode ~f:iter_side;
+         Option.iter entry_mode ~f:iter_entry_mode;
          iter_ty ty);
       (match Type.canonical_presence assigned with
        | Absent | Present -> ()
@@ -1241,15 +1253,23 @@ let drop_witnessed_row_bounds
       when count var.id = 1 && usable var -> true
     | RVar _ | REmpty | RExtend _ -> false
   in
-  let local_mode mode =
-    match mode with
-    | Some (Arrow_modes.Side.Var var)
+  let local_side side =
+    match side with
+    | Arrow_modes.Side.Var var
       when Mode.Var.is_generic var
            && is_generalized_mode (Mode.Var.id var)
            && mode_count (Mode.Var.id var)
               = 1 + List.length (Hashtbl.find_multi assigns (Mode.Var.id var))
       -> Some var
-    | Some (Var _ | Fixed _ | Var_at _) | None -> None
+    | Var _ | Fixed _ | Var_at _ -> None
+  in
+  let witness_side side side' modes =
+    match local_side side with
+    | Some var ->
+      (match side_witness side' with
+       | Some target -> Some ((var, target) :: modes)
+       | None -> Option.some_if (Arrow_modes.same_side side side') modes)
+    | None -> Option.some_if (Arrow_modes.same_side side side') modes
   in
   (* The variables of [L] with what they are in [row'], if [row] is [row'] but
      for them. The positions of [L] are reached through [Link]s used nowhere
@@ -1260,16 +1280,12 @@ let drop_witnessed_row_bounds
       , RExtend (label', presence', assigned', mode', ty', rest') )
       when String.equal label label' ->
       let%bind.Option modes =
-        match local_mode mode, mode' with
-        | Some var, Some side' ->
-          (match side_witness side' with
-           | Some target -> Some ((var, target) :: modes)
-           | None ->
-             Option.some_if
-               (Option.equal Arrow_modes.same_side mode mode')
-               modes)
-        | _ ->
-          Option.some_if (Option.equal Arrow_modes.same_side mode mode') modes
+        match mode, mode' with
+        | Some (m : Entry_modes.t), Some (m' : Entry_modes.t) ->
+          let%bind.Option modes = witness_side m.read m'.read modes in
+          witness_side m.write m'.write modes
+        | None, None -> Some modes
+        | Some _, None | None, Some _ -> None
       in
       let witness_presence presence presence' presences =
         match local_presence presence with
@@ -1865,7 +1881,11 @@ let general_modes ~rank tys =
   and row_sides (row : Type.row) =
     match Type.canonical_row row with
     | RExtend (_, _, _, mode, ty, rest) ->
-      Option.to_list (Option.bind mode ~f:Arrow_modes.Side.var)
+      (match mode with
+       | None -> []
+       | Some ({ read; write } : Entry_modes.t) ->
+         Option.to_list (Arrow_modes.Side.var read)
+         @ Option.to_list (Arrow_modes.Side.var write))
       @ sides ty
       @ row_sides rest
     | REmpty | RVar _ -> []

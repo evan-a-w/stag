@@ -43,15 +43,15 @@ let qualified = forget used in .< Int.add 1 2 >.
 |};
   [%expect
     {|
-    val argument : 'a @ _ -> <'b @ 'm0>{x : 'b @ 'm1; ..'c} @ _ with 'm1 <= 'm0
-    val inside : 'a @ _ -> <'b @ 'm0>{x : 'b @ 'm1; ..'c} @ _ with 'm1 <= 'm0
-    val two : 'a @ 'm0 -> ('b @ _ -> <int @ 'm2>{x : int @ _; y : int @ _; ..'c} @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and portable <= 'm2 and gc <= 'm1
-    val filled : 'a @ _ -> <int @ 'm0>{x : int @ _; ..'b} @ _ with portable <= 'm0
+    val argument : 'a @ _ -> <'b @ 'm0>{x : 'b @ 'm1 <- _; ..'c} @ _ with 'm1 <= 'm0
+    val inside : 'a @ _ -> <'b @ 'm0>{x : 'b @ 'm1 <- _; ..'c} @ _ with 'm1 <= 'm0
+    val two : 'a @ 'm0 -> ('b @ _ -> <int @ 'm2>{x : int @ _ <- _; y : int @ _ <- _; ..'c} @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and portable <= 'm2 and gc <= 'm1
+    val filled : 'a @ _ -> <int @ 'm0>{x : int @ _ <- _; ..'b} @ _ with portable <= 'm0
     val used : int
     val spliced : int @ _ -> int @ _
     val rebound : 'a @ _ -> <int @ _>{..'b} @ _
-    val nested : 'a @ _ -> <<'b @ 'm0>{x : 'b @ 'm1; ..'c} @ _>{..'d} @ _ with 'm1 <= 'm0
-    val toplevel_forgotten : <'a @ 'm0>{used : 'a @ 'm1; ..'b} with 'm1 <= 'm0
+    val nested : 'a @ _ -> <<'b @ 'm0>{x : 'b @ 'm1 <- _; ..'c} @ _>{..'d} @ _ with 'm1 <= 'm0
+    val toplevel_forgotten : <'a @ 'm0>{used : 'a @ 'm1 <- _; ..'b} with 'm1 <= 'm0
     val qualified : <int @ 'm0>{..'a} with portable <= 'm0
     |}]
 ;;
@@ -90,7 +90,7 @@ let rechecked = .~(code)
   [%expect
     {|
     val code : Stag.Expr.t
-    val rechecked : 'a @ _ -> <'b @ 'm0>{x : 'b @ 'm1; ..'c} @ _ with 'm1 <= 'm0
+    val rechecked : 'a @ _ -> <'b @ 'm0>{x : 'b @ 'm1 <- _; ..'c} @ _ with 'm1 <= 'm0
     |}]
 ;;
 
@@ -148,7 +148,7 @@ let%expect_test "toplevels by symbol in recursive generators" =
 let gen n = forget n in .< let _ = gen in n >.
 |};
   [%expect
-    {| val gen : 'a @ _ -> <'b @ 'm0>{n : 'b @ 'm1; ..'c} @ _ with nonportable <= 'm0 and 'm1 <= 'm0 |}];
+    {| val gen : 'a @ _ -> <'b @ 'm0>{n : 'b @ 'm1 <- _; ..'c} @ _ with nonportable <= 'm0 and 'm1 <= 'm0 |}];
   show {|
 let gen n = forget n in .< gen n >.
 |};
@@ -188,7 +188,7 @@ let g c = let mut m = 0 in m <- 1; .< .~c >.
 |};
   [%expect
     {|
-    val f : <int>{m : int} @ 'm0 -> <int @ 'm2>{m : mut?'a int @ _; ..'b} @ 'm1 where 'c <= 'a with 'm0 <= 'm1 and 'm0 <= global and nonportable <= 'm2 and gc <= 'm1
+    val f : <int>{m : int} @ 'm0 -> <int @ 'm2>{m : mut?'a int @ _ <- _; ..'b} @ 'm1 where 'c <= 'a with 'm0 <= 'm1 and 'm0 <= global and nonportable <= 'm2 and gc <= 'm1
     val h : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm3 and nonportable <= 'm3 and nonportable gc <= 'm2
     val g : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm3 and nonportable <= 'm3 and nonportable gc <= 'm2
     |}]
@@ -204,7 +204,7 @@ let f (x : int) = .< forget x in .~(Some x; .< 1 >.) >.
 let g (x : int) = .< forget x in .~(.< x >.) >.
 |};
   [%expect
-    {| val g : int @ _ -> <'a @ 'm0>{x : 'a @ 'm1; ..'b} @ _ with nonportable <= 'm0 and 'm1 <= 'm0 |}];
+    {| val g : int @ _ -> <'a @ 'm0>{x : 'a @ 'm1 <- _; ..'b} @ _ with nonportable <= 'm0 and 'm1 <= 'm0 |}];
   (* Written at level 0, it hides [x] in splices back to level 0. *)
   show {|
 let h (x : int) = forget x in .< .~(Some x; .< 1 >.) >.

@@ -290,8 +290,12 @@ let rec has_splice (expr : Type_expr.t) =
   | Tuple tys -> List.exists tys ~f:has_splice
   | Code { inner; context } -> has_splice inner || row_has_splice context
   | Record row | Variant row -> row_has_splice row
-  | Mut ty | Immut ty | Moded (ty, _) | Constrained (ty, _) | Modality (ty, _)
-    -> has_splice ty
+  | Mut ty
+  | Immut ty
+  | Moded (ty, _)
+  | Write_mode (ty, _)
+  | Constrained (ty, _)
+  | Modality (ty, _) -> has_splice ty
 
 and row_has_splice (row : Type_expr.row) =
   match row.txt with
@@ -1265,7 +1269,8 @@ let rec elaborate'
       in
       ty, syntax.txt
     | Splice _ -> Error (Typecheck_error.create ~loc Misplaced_type_splice)
-    | Mut _ | Immut _ -> Error (Typecheck_error.create ~loc Misplaced_mut)
+    | Mut _ | Immut _ | Write_mode _ ->
+      Error (Typecheck_error.create ~loc Misplaced_mut)
     | Moded (ty, mode) ->
       let%map.Result ty, syntax = elaborate ty in
       ty, Type_expr.Moded (syntax, mode)
@@ -1321,20 +1326,36 @@ and elaborate_row
             None, ty, syntax)
           else (
             let default = Arrow_modes.default_const in
+            let read_part (ty_expr : Type_expr.t) =
+              match ty_expr.txt with
+              | Moded (base, written) ->
+                let%bind.Result ty, syntax =
+                  elaborate' t module_ vars ~splices ~expansions base
+                in
+                let%map.Result read = Vars.mode_side vars written ~default in
+                ( read
+                , ty
+                , { ty_expr with txt = Type_expr.Moded (syntax, written) } )
+              | _ ->
+                let%map.Result ty, syntax =
+                  elaborate' t module_ vars ~splices ~expansions ty_expr
+                in
+                Vars.unwritten vars ~default ~loc:ty_expr.loc, ty, syntax
+            in
             match inner.txt with
-            | Moded (ty_expr, written) ->
-              let%bind.Result ty, syntax =
-                elaborate' t module_ vars ~splices ~expansions ty_expr
+            | Write_mode (base, written_write) ->
+              let%bind.Result read, ty, base_syntax = read_part base in
+              let%map.Result write =
+                Vars.mode_side vars written_write ~default
               in
-              let%map.Result mode = Vars.mode_side vars written ~default in
-              ( Some mode
+              ( Some (Entry_modes.create ~read ~write)
               , ty
-              , { inner with txt = Type_expr.Moded (syntax, written) } )
+              , { inner with
+                  txt = Type_expr.Write_mode (base_syntax, written_write)
+                } )
             | _ ->
-              let%map.Result ty, syntax =
-                elaborate' t module_ vars ~splices ~expansions inner
-              in
-              Some (Vars.unwritten vars ~default ~loc:inner.loc), ty, syntax)
+              let%map.Result read, ty, syntax = read_part inner in
+              Some (Entry_modes.same_mode read), ty, syntax)
         in
         let marked (assigned : Type.presence) inner ~mark =
           let%map.Result mode, ty, inner_syntax = elaborate_entry inner in
@@ -2326,8 +2347,12 @@ let decl_reaches_splice t root =
       || row_reaches_splice module_ ~by_value:false context
     | Tuple tys -> List.exists tys ~f:(expr_reaches_splice module_ ~by_value)
     | Record row | Variant row -> row_reaches_splice module_ ~by_value row
-    | Mut ty | Immut ty | Moded (ty, _) | Constrained (ty, _) | Modality (ty, _)
-      -> expr_reaches_splice module_ ~by_value ty
+    | Mut ty
+    | Immut ty
+    | Moded (ty, _)
+    | Write_mode (ty, _)
+    | Constrained (ty, _)
+    | Modality (ty, _) -> expr_reaches_splice module_ ~by_value ty
     | Con (path, args) ->
       (match Module_scope.peek module_ Type path.txt with
        | Needs_splice -> true

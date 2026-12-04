@@ -96,6 +96,10 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
     let* t = type_expr t t' in
     let+ m = mode_expr m m' in
     Type_expr.Modality (t, m)
+  | Write_mode (t, m), Write_mode (t', m') ->
+    let* t = type_expr t t' in
+    let+ m = mode_expr m m' in
+    Type_expr.Write_mode (t, m)
   | ( ( Var _
       | Con _
       | Arrow _
@@ -107,6 +111,7 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
       | Immut _
       | Splice _
       | Moded _
+      | Write_mode _
       | Constrained _
       | Modality _ )
     , _ ) -> None

@@ -2059,6 +2059,7 @@ let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
        | Mut ty -> Mut (go ty)
        | Immut ty -> Immut (go ty)
        | Moded (ty, m) -> Moded (go ty, m)
+       | Write_mode (ty, m) -> Write_mode (go ty, m)
        | Constrained (ty, c) -> Constrained (go ty, c)
        | Modality (ty, m) -> Modality (go ty, m))
   }

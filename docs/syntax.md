@@ -79,9 +79,12 @@ a type parameter (rather than a row parameter) it is the record type of that
 row (so `list[{}]` is a list of empty records). Rows are of polymorphic
 records, so their labels are written with backticks (`` with_x[{`y : int}] ``),
 everywhere except in the context of a code type, whose entries are variables,
-written without (`<int>{x : int}`). A context entry may carry a mode
-(`{x : ptr[int] @ read_only}`, `{x : mut ptr[int] @ global}`); written without
-`@ m`, it is the default mode `global nonportable gc writable`, consistent with
+written without (`<int>{x : int}`). A context entry carries a read mode and (when
+not `immut`) a write mode: `{x : ptr[int] @ read_only}`, `{x : mut ptr[int] @ global}`,
+`{x : mut ptr[int] @ local <- global}` (read at `local`, write at `global`), or
+`{x : mut ptr[int] <- local}` (default read mode, write at `local`). Written with a
+single `@ m`, both read and write modes are `m`; written without `@ m` or `<- m`,
+the omitted mode is the default `global nonportable gc writable`, consistent with
 bare `<t>{ctx}`. A context entry of type `mut t` is a
 variable the code assigns, one of type `immut t` a variable it doesn't, and
 one of type `t` either (`immut` is a keyword only there, before a type);

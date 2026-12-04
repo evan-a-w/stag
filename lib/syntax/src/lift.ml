@@ -11,6 +11,7 @@ let indirect_constructors =
     ; "Type_expr.Immut", 1
     ; "Type_expr.Splice", 1
     ; "Type_expr.Moded", 2
+    ; "Type_expr.Write_mode", 2
     ; "Type_expr.Constrained", 2
     ; "Type_expr.Modality", 2
     ; "Type_expr.Row.Extend", 3
@@ -219,6 +220,7 @@ module Make (B : Builder) = struct
       | Mut t -> con "Mut" [ type_expr t ]
       | Immut t -> con "Immut" [ type_expr t ]
       | Moded (t, m) -> con "Moded" [ type_expr t; mode_expr m ]
+      | Write_mode (t, m) -> con "Write_mode" [ type_expr t; mode_expr m ]
       | Modality (t, m) -> con "Modality" [ type_expr t; mode_expr m ]
       | Constrained (t, cs) ->
         con "Constrained" [ type_expr t; list mode_constraint cs ]

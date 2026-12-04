@@ -263,6 +263,7 @@ let conv (ctx : Context.t) dir ty =
   | Stag.Type_expr.Immut _
   | Stag.Type_expr.Splice _
   | Stag.Type_expr.Moded _
+  | Stag.Type_expr.Write_mode _
   | Stag.Type_expr.Constrained _
   | Stag.Type_expr.Modality _ ->
     raise (failure ctx.generator "unsupported type")

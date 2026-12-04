@@ -733,13 +733,18 @@ and unify_row_structure state ~row1 ~row2 =
     let%bind.Result () =
       match Type.canonical_presence p1, m1, m2 with
       | Absent, _, _ | _, None, _ | _, _, None -> Ok ()
-      | (Present | PVar _), Some s1, Some s2 ->
+      | (Present | PVar _), Some m1, Some m2 ->
         if Fresh.is_ignoring_modes state.fresh
         then Ok ()
-        else
-          Arrow_modes.equate_code s1 s2
+        else (
+          let write =
+            match Type.canonical_presence a1 with
+            | Absent -> false
+            | Present | PVar _ -> true
+          in
+          Entry_modes.equate ~write m1 m2
           |> Result.map_error ~f:(fun error ->
-            Unification_error.Row_mismatch (row1, row2, Modes (x, error)))
+            Unification_error.Row_mismatch (row1, row2, Modes (x, error))))
     in
     let%bind.Result () =
       match t2 with
@@ -772,7 +777,7 @@ and rewrite
   (row : Type.row)
   : ( Type.presence
       * Type.presence
-      * Arrow_modes.Side.t option
+      * Entry_modes.t option
       * Type.ty option
       * Type.row
       , Unification_error.t )
@@ -803,13 +808,19 @@ and rewrite
     let mx =
       if var.in_record || not with_mode
       then None
-      else
+      else (
+        let side_for s =
+          if fits_mode s ~var
+          then s
+          else
+            Arrow_modes.Side.Var
+              (Mode.Var.create (Fresh.modes state.fresh) ~rank)
+        in
         Some
           (match mode with
-           | Some mode when fits_mode mode ~var -> mode
-           | Some _ | None ->
-             Arrow_modes.Side.Var
-               (Mode.Var.create (Fresh.modes state.fresh) ~rank))
+           | Some ({ Entry_modes.read; write } : Entry_modes.t) ->
+             Entry_modes.create ~read:(side_for read) ~write:(side_for write)
+           | None -> Entry_modes.fresh (Fresh.modes state.fresh) ~rank))
     in
     let tx =
       match entry with
@@ -852,20 +863,23 @@ and constrain_row' state ~row ~bound ~shadowed ~locks =
         in
         let%bind.Result () =
           match mode, bound_mode with
-          | Some inner, Some outer ->
+          | Some (inner : Entry_modes.t), Some (outer : Entry_modes.t) ->
             if Fresh.is_ignoring_modes state.fresh
             then Ok ()
             else (
-              let assign_c : Type.assign_constraint =
-                { name; ty; outer; inner; locks }
+              let read_c : Type.assign_constraint =
+                { name; ty; outer = outer.read; inner = inner.read; locks }
+              in
+              let write_c : Type.assign_constraint =
+                { name; ty; outer = outer.write; inner = inner.write; locks }
               in
               let%bind.Result () =
-                apply_lock_chain state ~assign:false assign_c
+                apply_lock_chain state ~assign:false read_c
                 |> Result.map_error ~f:(fun error ->
                   Unification_error.Row_mismatch
                     (row, bound, Modes (name, error)))
               in
-              constrain_if_assigned' state ~assigned assign_c
+              constrain_if_assigned' state ~assigned write_c
               |> Result.map_error ~f:(fun error ->
                 Unification_error.Row_mismatch (row, bound, Modes (name, error))))
           | None, _ | _, None -> Ok ()
@@ -1471,7 +1485,7 @@ let present_entry ?(assigned = false) fresh ~row ~name ~rank =
   in
   let mode =
     Option.value_or_thunk found_mode ~default:(fun () ->
-      Arrow_modes.Side.Var (Mode.Var.create (Fresh.modes fresh) ~rank))
+      Entry_modes.fresh (Fresh.modes fresh) ~rank)
   in
   let%bind.Result () =
     unify_presence' state ~presence1:Present ~presence2:presence

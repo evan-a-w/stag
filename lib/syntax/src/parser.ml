@@ -724,7 +724,26 @@ and row_tail t : Type_expr.row =
 and row t ~allow_modes ~entry_label ~what : Type_expr.row =
   let open_loc = loc t in
   expect t Lbrace;
-  let entry_type () = if allow_modes then moded_type_expr t else type_expr t in
+  let entry_type ~allow_write =
+    if not allow_modes
+    then type_expr t
+    else (
+      let ty = moded_type_expr t in
+      match peek t with
+      | Larrow ->
+        if not allow_write
+        then
+          fail
+            (loc t)
+            "an `immut` context entry is never assigned, so has no write mode \
+             `<- ...`";
+        advance t;
+        let write = mode_expr t in
+        located
+          ~loc:(Loc.merge ty.loc write.loc)
+          (Type_expr.Write_mode (ty, write))
+      | _ -> ty)
+  in
   let rec loop () : Type_expr.row =
     match peek t with
     | Rbrace -> empty_row t
@@ -737,14 +756,14 @@ and row t ~allow_modes ~entry_label ~what : Type_expr.row =
         | Mut ->
           let start = loc t in
           advance t;
-          let ty = entry_type () in
+          let ty = entry_type ~allow_write:true in
           since t start (Type_expr.Mut ty)
         | Lident "immut" when starts_type (peek_at t 1) ->
           let start = loc t in
           advance t;
-          let ty = entry_type () in
+          let ty = entry_type ~allow_write:false in
           since t start (Type_expr.Immut ty)
-        | _ -> entry_type ()
+        | _ -> entry_type ~allow_write:true
       in
       let rest =
         match peek t with

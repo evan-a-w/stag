@@ -80,8 +80,9 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
     match row' with
     | REmpty -> ()
     | RExtend (_, _, _, mode, t, rest) ->
-      Option.iter mode ~f:(fun mode ->
-        Option.iter (Arrow_modes.Side.var mode) ~f:(mode_var variance));
+      Option.iter mode ~f:(fun ({ read; write } : Entry_modes.t) ->
+        Option.iter (Arrow_modes.Side.var read) ~f:(mode_var variance);
+        Option.iter (Arrow_modes.Side.var write) ~f:(mode_var variance));
       ty variance t;
       row variance rest
     | RVar { id; state = Link target; _ } ->

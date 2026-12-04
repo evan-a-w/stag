@@ -251,7 +251,10 @@ module Defs = struct
     (** [.~e]: the type [e : Stag.Type_expr.t] evaluates to at compile time, or
         an antiquote in a struct quote. *)
     | Moded of type_expr * Mode_expr.t
-    (** [t @ m]: only as a function type's argument or result. *)
+    (** [t @ m]: on an arrow's argument or result, a code type's value, or a
+        context entry. *)
+    | Write_mode of type_expr * Mode_expr.t
+    (** [t <- m] or [t @ r <- m]: a context entry's write mode. *)
     | Constrained of type_expr * Mode_expr.Constraint.t list
     (** [t with c and ...], non-empty: only as an annotation's type. *)
     | Modality of type_expr * Mode_expr.t
@@ -508,6 +511,7 @@ module Type_expr = struct
     | Immut of t
     | Splice of expr
     | Moded of t * Mode_expr.t
+    | Write_mode of t * Mode_expr.t
     | Constrained of t * Mode_expr.Constraint.t list
     | Modality of t * Mode_expr.t
 

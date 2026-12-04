@@ -310,3 +310,37 @@ Wildcard binders never produce context-row labels (even with open contexts):
     val h : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
     val k : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
   end
+
+Context entries have separate read (`@ r`) and write (`<- w`) modes:
+
+  $ cat > entry_modes.stag <<'X'
+  > let rw (c : <unit>{x : mut ptr[int] @ local <- global}) =
+  >   .< let mut x = stack_ (Ptr.make 0) in .~c; x.* >.
+  > let write_only (c : <unit>{x : mut ptr[int] <- regional}) = c
+  > let read_write_poly (c : <int>{x : mut ptr[int] @ 'r <- 'w}) = c
+  > X
+  $ stag print-interface entry_modes.stag > entry_modes.stagi
+  $ cat entry_modes.stagi
+  val rw : <unit>{x : mut ptr[int] @ local <- global} @ 'm0 -> <int @ 'm2>{..'a} @ 'm1 @@ const with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm0 <= global and nonportable gc <= 'm2 and gc <= 'm1
+  val write_only : <unit>{x : mut ptr[int] <- regional} @ 'm0 -> <unit>{x : mut ptr[int] <- regional} @ 'm1 @@ const with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+  val read_write_poly : <int>{x : mut ptr[int] @ 'm1 <- 'm2} @ 'm0 -> <int>{x : mut ptr[int] @ 'm1 <- 'm2} @ 'm3 @@ const with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and release(locality('m0)) <= locality('m3)
+  $ stag check entry_modes.stag > /dev/null
+  $ cat > bad_write_local.stag <<'X'
+  > let f (c : <unit>{x : mut ptr[int] <- local}) =
+  >   .< let mut x = Ptr.make 0 in .~c; x.* >.
+  > X
+  $ stag check bad_write_local.stag
+  File "bad_write_local.stag", line 2, characters 31-34:
+  2 |   .< let mut x = Ptr.make 0 in .~c; x.* >.
+                                     ^^^
+  Error: This is local, because it is annotated local (at bad_write_local.stag:1:38-43), then it is assigned to x (at bad_write_local.stag:2:31-34), but must be at most global, because its type is written without a mode (at bad_write_local.stag:1:26-34), then x is used (at bad_write_local.stag:2:31-34)
+  [1]
+  $ cat > bad_immut_write.stag <<'X'
+  > let f (c : <unit>{x : immut int <- local}) = c
+  > X
+  $ stag check bad_immut_write.stag
+  File "bad_immut_write.stag", line 1, characters 32-34:
+  1 | let f (c : <unit>{x : immut int <- local}) = c
+                                      ^^
+  Error: An `immut` context entry is never assigned, so has no write mode `<- ...`
+  [1]
