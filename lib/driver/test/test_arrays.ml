@@ -184,7 +184,7 @@ let local_iter (_ : unit) =
 |};
   [%expect
     {|
-    val index_cross : array[int] @ 'm0 -> <int>{..'a} @ 'm1 with local nonportable <= 'm0 and nonportable gc <= 'm1
+    val index_cross : array[int] @ 'm0 -> <int @ _>{..'a} @ 'm1 with local nonportable <= 'm0 and nonportable gc <= 'm1
     val external_array_ops : array[int] @ 'm0 -> int * int * option[int] @ _ with external <= 'm0 and 'm0 <= writable
     val local_iter : unit @ _ -> int @ _
     |}];

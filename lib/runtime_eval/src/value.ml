@@ -134,7 +134,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
            Runtime_state.get_handle state Runtime_objects.Code.handle_kind addr
          with
          | None -> Atom "<code>"
-         | Some { expr; persistent; level = _ } ->
+         | Some { expr; persistent; level = _; viewpoint = _ } ->
            List
              (Atom "Code"
               :: Typed.Expr.sexp_of_t expr
@@ -362,7 +362,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
     (entry : Runtime_objects.Persistent_entry.t)
     =
     match entry with
-    | Value snap ->
+    | Value { snap; capture_ty = _ } ->
       Runtime_state.with_snapshot state snap ~f:(fun ~scalars ~ptrs ->
         sexp depth pointers snap.ty snap.layout scalars ptrs)
     | Poly_fn _ -> Atom "<fun>"
@@ -946,23 +946,6 @@ let same a b ~same_name =
 ;;
 
 let type_id = Type_equal.Id.create ~name:"Runtime_eval.Value" sexp_of_t
-let reencode = Value_reencode.reencode
-
-let write_as t ~dst_ty ~dst_layout ~dst_s ~dst_p =
-  ensure_alive t;
-  Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~scalars ~ptrs ->
-    Value_reencode.reencode
-      ~state:t.state
-      ~runtime_types:t.runtime_types
-      ~src_ty:t.snapshot.ty
-      ~src_layout:t.snapshot.layout
-      ~src_s:scalars
-      ~src_p:ptrs
-      ~dst_ty
-      ~dst_layout
-      ~dst_s
-      ~dst_p)
-;;
 
 let to_syntax kind t ~loc =
   ensure_alive t;

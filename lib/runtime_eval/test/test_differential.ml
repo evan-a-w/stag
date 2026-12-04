@@ -292,7 +292,7 @@ let%expect_test "differential corpus: all tests/*.stag" =
      (summaries
       ((arrays.stag (Ok (9 7))) (basics.stag (Ok (12 8)))
        (code_run.stag (Ok (13 15))) (core_basics.stag (Ok (5 4)))
-       (core_derive_sexp.stag (Ok (26 103))) (core_exn.stag (Ok (4 5)))
+       (core_derive_sexp.stag (Ok (27 109))) (core_exn.stag (Ok (4 5)))
        (core_list.stag (Ok (18 9))) (core_lru.stag (Ok (8 13)))
        (core_map.stag (Ok (10 27))) (core_option.stag (Ok (8 8)))
        (core_sexp.stag (Ok (15 8))) (core_sexp_conv.stag (Ok (10 50)))
@@ -301,7 +301,7 @@ let%expect_test "differential corpus: all tests/*.stag" =
        (functor_interfaces.stag (Ok (1 6))) (functor_signatures.stag (Ok (1 6)))
        (functor_splices.stag (Ok (5 75))) (functors.stag (Ok (9 46)))
        (interfaces.stag (Ok (1 6))) (list_literals.stag (Ok (4 3)))
-       (places.stag (Ok (22 6))) (sealing.stag (Ok (4 15))))))
+       (places.stag (Ok (23 9))) (sealing.stag (Ok (4 15))))))
     |}]
 ;;
 
@@ -690,18 +690,18 @@ let b = Int.add a 1|}
      (loc err.stag:1:14-21))
     (exit_at_compile_time (kind Compile_time_error)
      (msg
-      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(result_annot((Con(<int> @ err.stag:1:19-22)())@ err.stag:1:19-22))(generalized false)(body(App(Var(Bound(Toplevel prelude.exit)):\"int -> int\")(Lit(Int 1): int): int))(in_(Quote(Lit(Int 0): int): <int>{})): <int>{}))(error(\"exit can't be called at compile time\"@ err.stag:1:25-31)))@ err.stag:1:8-43)")
+      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(result_annot((Con(<int> @ err.stag:1:19-22)())@ err.stag:1:19-22))(generalized false)(body(App(Var(Bound(Toplevel prelude.exit)):\"int -> int\")(Lit(Int 1): int): int))(in_(Quote(Lit(Int 0): int):\"<int @ const static>{}\")):\"<int @ const static>{}\"))(error(\"exit can't be called at compile time\"@ err.stag:1:25-31)))@ err.stag:1:8-43)")
      (loc ""))
     (argv_at_compile_time (kind Compile_time_error)
      (msg
-      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(generalized false)(body(App(Var(Prim argv):\"unit -> list[string]\")(Lit Unit : unit): list[string]))(in_(Quote(Lit(Int 0): int): <int>{})): <int>{}))(error(\"argv can't be called at compile time\"@ err.stag:1:19-26)))@ err.stag:1:8-38)")
+      "((Splice_evaluation_failed(code(Let(ident _/1)(args())(generalized false)(body(App(Var(Prim argv):\"unit -> list[string]\")(Lit Unit : unit): list[string]))(in_(Quote(Lit(Int 0): int):\"<int @ const static>{}\")):\"<int @ const static>{}\"))(error(\"argv can't be called at compile time\"@ err.stag:1:19-26)))@ err.stag:1:8-38)")
      (loc ""))
     (reflect_at_runtime (kind Message)
      (msg "Stag.Type.decl is only available at compile time")
      (loc err.stag:4:22-38))
     (c_call_at_compile_time_denied (kind Compile_time_error)
      (msg
-      "((Splice_evaluation_failed(code(Let(ident _/2)(args())(generalized false)(body(App(Var(Bound(Toplevel c_abs/0)):\"int -> int\")(Lit(Int -3): int): int))(in_(Quote(Lit(Int 0): int): <int>{})): <int>{}))(error(\"The external c_abs can't be called at compile time: C calls at compile time are only allowed in libraries that allow them\"@ err.stag:2:19-29)))@ err.stag:2:8-41)")
+      "((Splice_evaluation_failed(code(Let(ident _/2)(args())(generalized false)(body(App(Var(Bound(Toplevel c_abs/0)):\"int -> int\")(Lit(Int -3): int): int))(in_(Quote(Lit(Int 0): int):\"<int @ const static>{}\")):\"<int @ const static>{}\"))(error(\"The external c_abs can't be called at compile time: C calls at compile time are only allowed in libraries that allow them\"@ err.stag:2:19-29)))@ err.stag:2:8-41)")
      (loc ""))
     (fuel_limit (kind Message)
      (msg "Out of fuel: evaluation took more than 50 steps") (loc <any-loc>))

@@ -8,7 +8,7 @@ module Unusable_in_quote : sig
     ; var_level : Env.Level.t
     ; used_at : Env.Level.t
     }
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 (** Why a quote can't embed a local of an earlier level. *)
@@ -19,7 +19,7 @@ module Not_embeddable_why : sig
     (** Its stage isn't known to be [portable], though it could be: eg. an
         unannotated parameter. *)
     | Nonportable (** Its value is known not to be [portable]. *)
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 (** What generates declarations: an include (or a spliced module), or the splice
@@ -28,7 +28,7 @@ module Splice_kind : sig
   type t =
     | Include
     | Type_definition
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 module Kind : sig
@@ -58,6 +58,12 @@ module Kind : sig
         { name : string
         ; why : Not_embeddable_why.t
         }
+    | Embedded_at_unknown_type of
+        { name : string
+        ; ty : string
+        }
+    (** The code a splice gave embeds [name], of type [ty], whose layout depends
+        on type variables not known when the splice ran. *)
     | Forgotten of string
     | Duplicate_forget of string
     | Unbound_module of Syntax.Decl_path.t
@@ -98,6 +104,7 @@ module Kind : sig
         { name : string
         ; got : string
         ; expected : string
+        ; outer_reasons : Mode.Reason.t list option
         ; defined_at : Loc.t
         }
     | Signature_value_returns_function of
@@ -178,6 +185,12 @@ module Kind : sig
     | Module_type_cycle of string
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)
+    | Ambiguous_view of
+        { name : Canonical_name.t
+        ; views : Module_path.t list
+        }
+    (** A canonical ref a seal hides, that several views expose through
+        different seals. *)
     | Duplicate_type of string
     | Duplicate_type_parameter of
         { type_name : string
@@ -293,6 +306,8 @@ module Kind : sig
         [cell[t, local]]: mode arguments are on stage and provenance only. *)
     | Relative_locality_modality
     (** A [regional] or [local] modality on a field or constructor argument. *)
+    | Writable_modality
+    (** A [writable] modality on a field or constructor argument. *)
     | Mode_variable_in_declaration of string
     (** A mode variable in a declaration's type, whose arrows have fixed modes. *)
     | Anonymous_mode_in_constraint

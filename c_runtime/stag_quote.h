@@ -119,7 +119,7 @@ typedef enum stag_expr_tag {
                                    (if has_code == 0: u32 splice_idx
                                     else: expr code),
                                    subs */
-  STAG_EXPR_QUOTE         = 11, /* expr body */
+  STAG_EXPR_QUOTE         = 11, /* u32 vp_id, expr body */
   STAG_EXPR_TUPLE         = 12, /* u32 count, expr[count] */
   STAG_EXPR_ARRAY         = 13, /* u32 count, expr[count] */
   STAG_EXPR_INDEX         = 14, /* expr arr, expr idx */
@@ -146,7 +146,8 @@ typedef enum stag_expr_tag {
   STAG_EXPR_ADDR          = 33, /* expr place */
   STAG_EXPR_OFFSET        = 34, /* u32 count, { u8 kind, kind 0: u32 field_ref_ptr_idx,
                                    kind 1: string label }[count] */
-  STAG_EXPR_AT_OFFSET     = 35  /* expr place, expr offset */
+  STAG_EXPR_AT_OFFSET     = 35, /* expr place, expr offset */
+  STAG_EXPR_VIEWPOINT     = 36  /* u32 vp_id, expr body */
 } stag_expr_tag_t;
 
 /* =========================================================================

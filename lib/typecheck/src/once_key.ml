@@ -1,0 +1,567 @@
+open! Import
+
+module Error_key = struct
+  module Param_key = struct
+    type t =
+      | Ty of string
+      | Row of string
+      | Mode of string
+    [@@deriving compare, equal, hash, sexp_of]
+
+    let of_param : Syntax.Type_decl.Param.t -> t = function
+      | Ty s -> Ty s
+      | Row s -> Row s
+      | Mode s -> Mode s
+    ;;
+  end
+
+  module C_problem_key = struct
+    type t =
+      | Not_a_function
+      | Argument of Type_key.t
+      | Result of Type_key.t
+      | Unit_argument
+      | Pointer of Type_key.t
+      | Pointer_result of Type_key.t
+    [@@deriving compare, equal, hash, sexp_of]
+
+    let of_problem : C_signature.Problem.t -> t = function
+      | Not_a_function -> Not_a_function
+      | Argument ty -> Argument (Type_key.of_ty ty)
+      | Result ty -> Result (Type_key.of_ty ty)
+      | Unit_argument -> Unit_argument
+      | Pointer ty -> Pointer (Type_key.of_ty ty)
+      | Pointer_result ty -> Pointer_result (Type_key.of_ty ty)
+    ;;
+  end
+
+  module Kind = struct
+    type t =
+      | Unification_error of Type_key.Unification_error_key.t
+      | Not_in_scope of Syntax.Decl_path.t
+      | Duplicate_toplevel of string
+      | Duplicate_substitution of string
+      | Unused_substitution of string
+      | Variable_used_at_wrong_level of
+          { name : string
+          ; var_level : Env.Level.t
+          ; used_at : Env.Level.t
+          }
+      | Free_in_spliced_code of
+          { name : string
+          ; unusable : Typecheck_error.Unusable_in_quote.t
+          }
+      | Not_embeddable of
+          { name : string
+          ; why : Typecheck_error.Not_embeddable_why.t
+          }
+      | Embedded_at_unknown_type of
+          { name : string
+          ; ty : string
+          }
+      | Forgotten of string
+      | Duplicate_forget of string
+      | Unbound_module of Syntax.Decl_path.t
+      | Unbound_type of Syntax.Decl_path.t
+      | Unbound_type_variable of string
+      | Type_variable_kind_mismatch of string
+      | Unbound_constructor of Syntax.Decl_path.t
+      | Unbound_field of Syntax.Decl_path.t
+      | No_such_constructor of
+          { type_name : string
+          ; constructor : string
+          }
+      | No_such_field of
+          { type_name : string
+          ; field : string
+          }
+      | Type_arity_mismatch of
+          { type_name : Syntax.Decl_path.t
+          ; expected : int
+          ; got : int
+          }
+      | Type_arg_kind_mismatch of
+          { type_name : Syntax.Decl_path.t
+          ; param : Param_key.t
+          }
+      | Cyclic_type_alias of string
+      | Infinite_type_layout of string
+      | Non_regular_recursive_alias of string
+      | Duplicate_module of string
+      | Unbound_module_type of Syntax.Decl_path.t
+      | Invalid_constraint of string
+      | Duplicate_signature_item of Item_namespace.Name.t
+      | Signature_missing of
+          { kind : string
+          ; name : string
+          }
+      | Signature_value_mismatch of
+          { name : string
+          ; got : string
+          ; expected : string
+          ; defined_at : Loc.t
+          }
+      | Signature_value_returns_function of
+          { name : string
+          ; suggested : string
+          ; defined_at : Loc.t
+          }
+      | Signature_type_mismatch of
+          { name : string
+          ; defined_at : Loc.t
+          }
+      | Signature_exception_mismatch of
+          { name : string
+          ; defined_at : Loc.t
+          }
+      | Exception_views_differ of
+          { name : string
+          ; other : string
+          ; viewpoint : string
+          ; described : bool
+          }
+      | Signature_module_type_mismatch of
+          { name : string
+          ; defined_at : Loc.t
+          }
+      | Signature_not_mutable of
+          { name : string
+          ; defined_at : Loc.t
+          }
+      | Signature_module_alias_mismatch of
+          { name : string
+          ; expected : string
+          }
+      | Module_alias_cycle of string
+      | Module_type_cycle of string
+      | Splice_in_signature
+      | Functor_as_module of string
+      | Functor_instantiated_infinitely of string
+      | Functor_applications_too_deep of int
+      | Functor_argument_cut of string
+      | Struct_argument_named of
+          { argument : string
+          ; functor_ : string
+          }
+      | Splice_differs_in_instance of
+          { instance : string
+          ; functor_ : string
+          }
+      | Splice_incomparable_in_instance of
+          { instance : string
+          ; functor_ : string
+          }
+      | Functor_application_in_value_path of string
+      | Not_a_functor of string
+      | Functor_arity of
+          { functor_ : string
+          ; expected : int
+          ; got : int
+          }
+      | Functor_signature_mismatch of
+          { name : string
+          ; reason : string
+          }
+      | Functor_argument_mismatch of
+          { functor_ : string
+          ; param : string
+          ; error : t
+          }
+      | Functor_signature_param_mismatch of
+          { name : string
+          ; param : string
+          ; impl_param : string
+          ; error : t
+          }
+      | Functor_signature_result_mismatch of
+          { name : string
+          ; error : t
+          }
+      | Compile_time_use_of_param of
+          { toplevel : string
+          ; param : string
+          ; direct : bool
+          }
+      | Signature_immutable of string
+      | Ambiguous_view of
+          { name : Canonical_name.t
+          ; views : Module_path.t list
+          }
+      | Duplicate_type of string
+      | Duplicate_type_parameter of
+          { type_name : string
+          ; param : string
+          }
+      | Duplicate_constructor of string
+      | Duplicate_field of string
+      | Repeated_field of string
+      | Constructor_arity_mismatch of
+          { constructor : string
+          ; expected : int
+          ; got : int
+          }
+      | Missing_field of string
+      | Fields_of_different_types of
+          { field : string
+          ; expected_type : string
+          ; actual_type : string
+          }
+      | Empty_record
+      | Misplaced_exception_pattern
+      | Match_without_value_cases
+      | Non_exhaustive_match of string
+      | Unused_arm
+      | Unused_exception_arm
+      | Duplicate_pattern_variable of string
+      | Or_pattern_variable_missing of string
+      | Or_pattern_variable_type of
+          { name : string
+          ; error : Type_key.Unification_error_key.t
+          }
+      | Duplicate_parameter of string
+      | Duplicate_row_entry of string
+      | Assign_to_immutable of string
+      | Store_not_through_pointer
+      | Store_into_box
+      | Not_addressable of string
+      | Exclave_not_in_tail_position
+      | Stack_not_on_allocation
+      | Compile_time_use_of_mutable of
+          { toplevel : string
+          ; mutable_ : string
+          }
+      | Mode_error of Mode.Error.t
+      | Mutable_used_outside_its_code of
+          { name : string
+          ; var_level : Env.Level.t
+          ; used_at : Env.Level.t
+          }
+      | Toplevel_initialization_cycle of string list
+      | Used_before_defined of
+          { name : string
+          ; shadows : bool
+          }
+      | Compile_time_use_of_toplevel_being_checked of string
+      | Expect_outside_expect_test
+      | Splice_evaluation_failed of
+          { code_loc : Loc.t
+          ; error : string
+          }
+      | Malformed_syntax_splice of string
+      | Syntax_splice_with_substitutions
+      | Expect_in_syntax_splice
+      | Toplevel_splice_of_neither of Type_key.t
+      | In_syntax_splice of t
+      | Declaration_splice_failed of string
+      | Malformed_declarations of string
+      | Malformed_struct_quote of string
+      | Misplaced_type_splice
+      | Misplaced_mut
+      | Misplaced_modality
+      | Locality_in_mode_argument
+      | Relative_locality_modality
+      | Mode_variable_in_declaration of string
+      | Anonymous_mode_in_constraint
+      | Invalid_mode of string
+      | Invalid_external of
+          { symbol : string
+          ; problem : C_problem_key.t
+          }
+      | Invalid_external_symbol of string
+      | Invalid_export of
+          { symbol : string
+          ; reason : string
+          }
+      | Duplicate_export of
+          { symbol : string
+          ; first_loc : Loc.t
+          }
+      | Export_external_collision of
+          { symbol : string
+          ; other_loc : Loc.t
+          }
+      | Spliced_code_assigns_immutable of string
+      | Type_splice_failed of string
+      | Malformed_type_splice of string
+      | In_type_splice of t
+      | Via_quote of
+          { toplevel : string
+          ; quote : Loc.t
+          ; error : t
+          }
+      | Type_splice_cycle
+      | Nested_type_splice
+      | Type_definition_cycle of
+          { name : string
+          ; splice : Loc.t
+          }
+      | Declaration_splice_cycle of
+          { name : string
+          ; module_ : string option
+          ; splice : Loc.t
+          ; splice_kind : Typecheck_error.Splice_kind.t
+          }
+      | Generated_after_include of
+          { error : t
+          ; include_ : Loc.t
+          ; splice_kind : Typecheck_error.Splice_kind.t
+          }
+      | Maybe_generated_by_running_include of
+          { error : t
+          ; include_ : Loc.t
+          ; splice_kind : Typecheck_error.Splice_kind.t
+          ; after : bool
+          }
+      | Hidden_by_signature of
+          { error : t
+          ; module_ : string
+          ; erroneous : bool
+          }
+      | Shadowed_prelude_module of
+          { error : t
+          ; module_ : string
+          ; shadowed_by : Loc.t
+          }
+      | In_generated_declaration of
+          { declaration : string
+          ; error : t
+          }
+      | Writable_modality
+      | Already_reported
+      | Alias_unresolvable of string
+      | Internal_error of string
+    [@@deriving compare, equal, hash, sexp_of]
+
+    let rec of_kind : Typecheck_error.Kind.t -> t = function
+      | Unification_error (Bound_var e) -> Mode_error e
+      | Unification_error e ->
+        Unification_error (Type_key.Unification_error_key.of_error e)
+      | Not_in_scope p -> Not_in_scope p
+      | Duplicate_toplevel s -> Duplicate_toplevel s
+      | Duplicate_substitution s -> Duplicate_substitution s
+      | Unused_substitution s -> Unused_substitution s
+      | Variable_used_at_wrong_level { name; var_level; used_at } ->
+        Variable_used_at_wrong_level { name; var_level; used_at }
+      | Free_in_spliced_code { name; unusable } ->
+        Free_in_spliced_code { name; unusable }
+      | Not_embeddable { name; why } -> Not_embeddable { name; why }
+      | Embedded_at_unknown_type { name; ty } ->
+        Embedded_at_unknown_type { name; ty }
+      | Forgotten s -> Forgotten s
+      | Duplicate_forget s -> Duplicate_forget s
+      | Unbound_module p -> Unbound_module p
+      | Unbound_type p -> Unbound_type p
+      | Unbound_type_variable s -> Unbound_type_variable s
+      | Type_variable_kind_mismatch s -> Type_variable_kind_mismatch s
+      | Unbound_constructor p -> Unbound_constructor p
+      | Unbound_field p -> Unbound_field p
+      | No_such_constructor { type_name; constructor } ->
+        No_such_constructor { type_name; constructor }
+      | No_such_field { type_name; field } -> No_such_field { type_name; field }
+      | Type_arity_mismatch { type_name; expected; got } ->
+        Type_arity_mismatch { type_name; expected; got }
+      | Type_arg_kind_mismatch { type_name; param } ->
+        Type_arg_kind_mismatch { type_name; param = Param_key.of_param param }
+      | Cyclic_type_alias s -> Cyclic_type_alias s
+      | Infinite_type_layout s -> Infinite_type_layout s
+      | Non_regular_recursive_alias s -> Non_regular_recursive_alias s
+      | Duplicate_module s -> Duplicate_module s
+      | Unbound_module_type p -> Unbound_module_type p
+      | Invalid_constraint s -> Invalid_constraint s
+      | Duplicate_signature_item item -> Duplicate_signature_item item
+      | Signature_missing { kind; name } -> Signature_missing { kind; name }
+      | Signature_value_mismatch
+          { name; got; expected; outer_reasons = _; defined_at } ->
+        Signature_value_mismatch { name; got; expected; defined_at }
+      | Signature_value_returns_function { name; suggested; defined_at } ->
+        Signature_value_returns_function { name; suggested; defined_at }
+      | Signature_type_mismatch { name; defined_at } ->
+        Signature_type_mismatch { name; defined_at }
+      | Signature_exception_mismatch { name; defined_at } ->
+        Signature_exception_mismatch { name; defined_at }
+      | Exception_views_differ { name; other; viewpoint; described } ->
+        Exception_views_differ { name; other; viewpoint; described }
+      | Signature_module_type_mismatch { name; defined_at } ->
+        Signature_module_type_mismatch { name; defined_at }
+      | Signature_not_mutable { name; defined_at } ->
+        Signature_not_mutable { name; defined_at }
+      | Signature_module_alias_mismatch { name; expected } ->
+        Signature_module_alias_mismatch { name; expected }
+      | Module_alias_cycle s -> Module_alias_cycle s
+      | Module_type_cycle s -> Module_type_cycle s
+      | Splice_in_signature -> Splice_in_signature
+      | Functor_as_module s -> Functor_as_module s
+      | Functor_instantiated_infinitely s -> Functor_instantiated_infinitely s
+      | Functor_applications_too_deep n -> Functor_applications_too_deep n
+      | Functor_argument_cut s -> Functor_argument_cut s
+      | Struct_argument_named { argument; functor_ } ->
+        Struct_argument_named { argument; functor_ }
+      | Splice_differs_in_instance { instance; functor_ } ->
+        Splice_differs_in_instance { instance; functor_ }
+      | Splice_incomparable_in_instance { instance; functor_ } ->
+        Splice_incomparable_in_instance { instance; functor_ }
+      | Functor_application_in_value_path s ->
+        Functor_application_in_value_path s
+      | Not_a_functor s -> Not_a_functor s
+      | Functor_arity { functor_; expected; got } ->
+        Functor_arity { functor_; expected; got }
+      | Functor_signature_mismatch { name; reason } ->
+        Functor_signature_mismatch { name; reason }
+      | Functor_argument_mismatch { functor_; param; error } ->
+        Functor_argument_mismatch { functor_; param; error = of_kind error }
+      | Functor_signature_param_mismatch { name; param; impl_param; error } ->
+        Functor_signature_param_mismatch
+          { name; param; impl_param; error = of_kind error }
+      | Functor_signature_result_mismatch { name; error } ->
+        Functor_signature_result_mismatch { name; error = of_kind error }
+      | Compile_time_use_of_param { toplevel; param; direct } ->
+        Compile_time_use_of_param { toplevel; param; direct }
+      | Signature_immutable s -> Signature_immutable s
+      | Ambiguous_view { name; views } -> Ambiguous_view { name; views }
+      | Duplicate_type s -> Duplicate_type s
+      | Duplicate_type_parameter { type_name; param } ->
+        Duplicate_type_parameter { type_name; param }
+      | Duplicate_constructor s -> Duplicate_constructor s
+      | Duplicate_field s -> Duplicate_field s
+      | Repeated_field s -> Repeated_field s
+      | Constructor_arity_mismatch { constructor; expected; got } ->
+        Constructor_arity_mismatch { constructor; expected; got }
+      | Missing_field s -> Missing_field s
+      | Fields_of_different_types { field; expected_type; actual_type } ->
+        Fields_of_different_types { field; expected_type; actual_type }
+      | Empty_record -> Empty_record
+      | Misplaced_exception_pattern -> Misplaced_exception_pattern
+      | Match_without_value_cases -> Match_without_value_cases
+      | Non_exhaustive_match s -> Non_exhaustive_match s
+      | Unused_arm -> Unused_arm
+      | Unused_exception_arm -> Unused_exception_arm
+      | Duplicate_pattern_variable s -> Duplicate_pattern_variable s
+      | Or_pattern_variable_missing s -> Or_pattern_variable_missing s
+      | Or_pattern_variable_type { name; error } ->
+        Or_pattern_variable_type
+          { name; error = Type_key.Unification_error_key.of_error error }
+      | Duplicate_parameter s -> Duplicate_parameter s
+      | Duplicate_row_entry s -> Duplicate_row_entry s
+      | Assign_to_immutable s -> Assign_to_immutable s
+      | Store_not_through_pointer -> Store_not_through_pointer
+      | Store_into_box -> Store_into_box
+      | Not_addressable s -> Not_addressable s
+      | Exclave_not_in_tail_position -> Exclave_not_in_tail_position
+      | Stack_not_on_allocation -> Stack_not_on_allocation
+      | Compile_time_use_of_mutable { toplevel; mutable_ } ->
+        Compile_time_use_of_mutable { toplevel; mutable_ }
+      | Mode_error e -> Mode_error e
+      | Mutable_used_outside_its_code { name; var_level; used_at } ->
+        Mutable_used_outside_its_code { name; var_level; used_at }
+      | Toplevel_initialization_cycle ss -> Toplevel_initialization_cycle ss
+      | Used_before_defined { name; shadows } ->
+        Used_before_defined { name; shadows }
+      | Compile_time_use_of_toplevel_being_checked s ->
+        Compile_time_use_of_toplevel_being_checked s
+      | Expect_outside_expect_test -> Expect_outside_expect_test
+      | Splice_evaluation_failed { code; error } ->
+        Splice_evaluation_failed
+          { code_loc = code.loc; error = Error.to_string_mach error }
+      | Malformed_syntax_splice e ->
+        Malformed_syntax_splice (Error.to_string_mach e)
+      | Syntax_splice_with_substitutions -> Syntax_splice_with_substitutions
+      | Expect_in_syntax_splice -> Expect_in_syntax_splice
+      | Toplevel_splice_of_neither ty ->
+        Toplevel_splice_of_neither (Type_key.of_ty ty)
+      | In_syntax_splice { generated = _; error } ->
+        In_syntax_splice (of_kind error)
+      | Declaration_splice_failed e ->
+        Declaration_splice_failed (Error.to_string_mach e)
+      | Malformed_declarations e ->
+        Malformed_declarations (Error.to_string_mach e)
+      | Malformed_struct_quote s -> Malformed_struct_quote s
+      | Misplaced_type_splice -> Misplaced_type_splice
+      | Misplaced_mut -> Misplaced_mut
+      | Misplaced_modality -> Misplaced_modality
+      | Locality_in_mode_argument -> Locality_in_mode_argument
+      | Relative_locality_modality -> Relative_locality_modality
+      | Mode_variable_in_declaration s -> Mode_variable_in_declaration s
+      | Anonymous_mode_in_constraint -> Anonymous_mode_in_constraint
+      | Invalid_mode s -> Invalid_mode s
+      | Invalid_external { symbol; problem } ->
+        Invalid_external { symbol; problem = C_problem_key.of_problem problem }
+      | Invalid_external_symbol s -> Invalid_external_symbol s
+      | Invalid_export { symbol; reason } -> Invalid_export { symbol; reason }
+      | Duplicate_export { symbol; first_loc } ->
+        Duplicate_export { symbol; first_loc }
+      | Export_external_collision { symbol; other_loc } ->
+        Export_external_collision { symbol; other_loc }
+      | Spliced_code_assigns_immutable s -> Spliced_code_assigns_immutable s
+      | Type_splice_failed e -> Type_splice_failed (Error.to_string_mach e)
+      | Malformed_type_splice e ->
+        Malformed_type_splice (Error.to_string_mach e)
+      | In_type_splice { generated = _; error } ->
+        In_type_splice (of_kind error)
+      | Via_quote { toplevel; quote; error } ->
+        Via_quote { toplevel; quote; error = of_kind error }
+      | Type_splice_cycle -> Type_splice_cycle
+      | Nested_type_splice -> Nested_type_splice
+      | Type_definition_cycle { name; splice } ->
+        Type_definition_cycle { name; splice }
+      | Declaration_splice_cycle { name; module_; splice; splice_kind } ->
+        Declaration_splice_cycle { name; module_; splice; splice_kind }
+      | Generated_after_include { error; include_; splice_kind } ->
+        Generated_after_include { error = of_kind error; include_; splice_kind }
+      | Maybe_generated_by_running_include
+          { error; include_; splice_kind; after } ->
+        Maybe_generated_by_running_include
+          { error = of_kind error; include_; splice_kind; after }
+      | Hidden_by_signature { error; module_; erroneous } ->
+        Hidden_by_signature { error = of_kind error; module_; erroneous }
+      | Shadowed_prelude_module { error; module_; shadowed_by } ->
+        Shadowed_prelude_module { error = of_kind error; module_; shadowed_by }
+      | In_generated_declaration { declaration; generated = _; error } ->
+        In_generated_declaration { declaration; error = of_kind error }
+      | Writable_modality -> Writable_modality
+      | Already_reported -> Already_reported
+      | Alias_unresolvable s -> Alias_unresolvable s
+      | Internal_error e -> Internal_error (Error.to_string_mach e)
+    ;;
+  end
+
+  module T = struct
+    type t =
+      { loc : Loc.t
+      ; kind : Kind.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+
+  let of_error (error : Typecheck_error.t) =
+    { loc = error.loc; kind = Kind.of_kind error.kind }
+  ;;
+end
+
+module T = struct
+  type t =
+    | Warning of Error_key.t
+    | Mode_mismatch of Mode.Reason.t list
+    | Mode_has_pointers of Mode.Reason.t
+    | Mode_error of Mode.Error.t
+    | Quoted_use of
+        { loc : Loc.t
+        ; error : Error_key.t
+        }
+    | Seal_item of
+        { path : string list
+        ; kind : Error_key.Kind.t
+        }
+    | Generated_declaration of
+        { loc : Loc.t
+        ; declaration : string
+        }
+    | Initialization_cycle of Loc.t
+    | Functor_cut of Loc.t
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
+include T
+include Hashable.Make_plain (T)

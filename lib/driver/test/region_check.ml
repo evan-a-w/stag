@@ -349,7 +349,7 @@ let make ?also t ctx (allocation : Allocation.t) payload =
 let side_of (ty : Type.ty) (side : Allocation.Side.t) =
   let rec field (row : Type.row) name =
     match Type.canonical_row row with
-    | RExtend (name', _, _, ty, rest) ->
+    | RExtend (name', _, _, _, ty, rest) ->
       if String.equal name name' then ty else field rest name
     | REmpty | RVar _ -> unsupported "no field %s" name
   in
@@ -464,10 +464,10 @@ let instance_vars ~scheme ~ty =
     | _ -> unsupported "an instance of another shape"
   and rows (row : Type.row) (row' : Type.row) =
     match row with
-    | RExtend (name, _, _, ty, rest) ->
+    | RExtend (name, _, _, _, ty, rest) ->
       let rec find (row' : Type.row) =
         match Type.canonical_row row' with
-        | RExtend (name', _, _, ty', rest') ->
+        | RExtend (name', _, _, _, ty', rest') ->
           if String.equal name name' then Some ty' else find rest'
         | REmpty | RVar _ -> None
       in
@@ -700,8 +700,8 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
            | Cell _
            | Prim_partial _
            | Intrinsic_partial _ -> assert false)))
-  | (Bound (Toplevel ident) | Persistent (Toplevel ident)), _ ->
-    with_made (toplevel t ctx.instance ident ~ty:expr.ty)
+  | (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _
+    -> with_made (toplevel t ctx.instance ident ~ty:expr.ty)
   | Free name, _ -> unsupported "free %s" name
   | Intrinsic Assume_global, _ -> Assume_global
   | Intrinsic _, _ -> unsupported "an intrinsic not applied"
@@ -766,6 +766,7 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
         ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
           ; name = Prelude_path.canonical "None"
           ; index = 0
+          ; views = []
           }
         , [] )
     in
@@ -774,6 +775,7 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
         ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
           ; name = Prelude_path.canonical "Some"
           ; index = 1
+          ; views = []
           }
         , [ v ] )
     in
@@ -1017,7 +1019,7 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
   in
   match expr.desc with
   | Lit lit -> Prim_value (prim_of_lit lit)
-  | Var var -> reference t ctx env expr var
+  | Var (var, _) -> reference t ctx env expr var
   | App (_, arg) when is_block t expr -> block t ctx (made t expr) (eval' arg)
   | App _ ->
     (* A function given several arguments at once is called with them all, as
@@ -1029,7 +1031,7 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
     in
     let head, args = spine expr [] in
     (match head.desc with
-     | Var (Prim prim) ->
+     | Var (Prim prim, _) ->
        let args = List.map args ~f:(fun arg -> eval' arg) in
        apply_prim
          t
@@ -1040,15 +1042,16 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
          ~site:(Option.map expr.made.made ~f:(site t))
          ()
      | Var
-         (Intrinsic
-           (( Array_length
-            | Array_get
-            | Array_set
-            | Array_make
-            | Array_push
-            | Array_pop
-            | Array_clear
-            | Array_copy ) as intrinsic)) ->
+         ( Intrinsic
+             (( Array_length
+              | Array_get
+              | Array_set
+              | Array_make
+              | Array_push
+              | Array_pop
+              | Array_clear
+              | Array_copy ) as intrinsic)
+         , _ ) ->
        let args = List.map args ~f:(fun arg -> eval' arg) in
        apply_intrinsic
          t
@@ -1068,7 +1071,8 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
           in
           apply_intrinsic t ctx intrinsic [] args ~site ()
         | _ -> apply t ctx f args ~tail))
-  | Toplevel_splice { expansion; _ } -> eval' expansion ~tail
+  | Toplevel_splice { expansion; _ } | In_viewpoint { expr = expansion; _ } ->
+    eval' expansion ~tail
   | Seq (first, second) ->
     ignore (eval' first : Value.t);
     eval' second ~tail
@@ -1121,7 +1125,7 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
     let value = eval' body in
     let cell = make t ctx (made t expr) (Cell (ref value)) in
     eval' ~env:(Map.set env ~key:ident ~data:(ref (Value (Obj cell)))) ~tail in_
-  | Assign (Bound (Local ident), value) ->
+  | Assign (Bound (Local ident), _, value) ->
     let value = eval' value in
     (match Option.map (Map.find env ident) ~f:( ! ) with
      | Some (Value (Obj ({ payload = Cell cell; _ } as obj))) ->
@@ -1134,7 +1138,8 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
        unit
      | _ -> unsupported "assigning a non-cell")
   | Assign _ -> unsupported "assigning a toplevel"
-  | Addr { desc = Var (Bound (Local ident) | Persistent (Local ident)); _ } ->
+  | Addr { desc = Var ((Bound (Local ident) | Persistent (Local ident)), _); _ }
+    ->
     (match Option.map (Map.find env ident) ~f:( ! ) with
      | Some (Value (Obj ({ payload = Cell cell; _ } as obj))) ->
        live obj ~what:"taking its address";

@@ -441,3 +441,115 @@ let forged : list[int] = S.empty|}
     (the same as the whole program)
     |}]
 ;;
+
+let%expect_test "an abstract type stores its parameters by value, unless its \
+                 signature says otherwise"
+  =
+  let check ?(impl = "") ?(sig_ = "") main =
+    check
+      [ "cell/stag", "(library (name cell))"
+      ; ( "cell/ops.stag"
+        , {|type t['a] = int
+type m['a] = int
+type a['x] = { f : t['x] }
+|}
+          ^ impl )
+      ; ( "cell/cell.stagi"
+        , {|module Ops : sig
+  type t['a]
+  type m['a] = int
+  type a['x] = { f : t['x] }
+|}
+          ^ sig_
+          ^ "end" )
+      ; "bin/stag", "(executable (name main) (libraries cell))"
+      ; "bin/main.stag", main
+      ]
+      ~target:"main"
+  in
+  check {|type u = { c : Cell.Ops.t[u] }|};
+  check {|type u = { c : Cell.Ops.a[u] }|};
+  check {|type v = { c : Cell.Ops.m[v] }|};
+  check {|let f (x : 'a) = (x : Cell.Ops.t['a])|};
+  check {|let f (x : 'a) = (x : Cell.Ops.m['a])|};
+  [%expect
+    {|
+    (cell/ops.stag)
+    File "bin/main.stag", line 1, characters 5-6:
+    1 | type u = { c : Cell.Ops.t[u] }
+             ^
+    Error: The type Main.u contains itself by value; break the cycle with ptr
+    (the same as the whole program)
+    (cell/ops.stag)
+    File "bin/main.stag", line 1, characters 5-6:
+    1 | type u = { c : Cell.Ops.a[u] }
+             ^
+    Error: The type Main.u contains itself by value; break the cycle with ptr
+    (the same as the whole program)
+    (cell/ops.stag)
+    module Cell : sig
+      module Ops : sig
+        type t['a]
+        type m['a] = int
+        type a['a] = { f : t['a] }
+      end
+    end
+    module Main : sig
+      type v = { c : Cell.Ops.m[v] }
+    end
+    (the same as the whole program)
+    (cell/ops.stag)
+    File "bin/main.stag", line 1, characters 17-37:
+    1 | let f (x : 'a) = (x : Cell.Ops.t['a])
+                         ^^^^^^^^^^^^^^^^^^^^
+    Error: The type variable 'a occurs inside its own definition
+    (the same as the whole program)
+    (cell/ops.stag)
+    module Cell : sig
+      module Ops : sig
+        type t['a]
+        type m['a] = int
+        type a['a] = { f : t['a] }
+      end
+    end
+    module Main : sig
+      val f : Cell.Ops.m[int] -> Cell.Ops.m[int]
+    end
+    (the same as the whole program)
+    |}];
+  (* Inside the seal, [t] is [int]: as its signature describes it, [w] contains
+     itself. *)
+  check ~impl:"type w = { c : t[w] }" "";
+  check ~impl:"type w = { c : t[w] }" ~sig_:"  type w = { c : t[w] }\n" "";
+  check ~impl:"type w = { c : t[w] }" ~sig_:"  type w\n" "";
+  [%expect
+    {|
+    (cell/ops.stag)
+    module Cell : sig
+      module Ops : sig
+        type t['a]
+        type m['a] = int
+        type a['a] = { f : t['a] }
+      end
+    end
+    module Main : sig end
+    (the same as the whole program)
+    (cell/ops.stag)
+    File "cell/cell.stagi", line 5, characters 7-8:
+    5 |   type w = { c : t[w] }
+               ^
+    Error: The type Cell.Ops.w contains itself by value; break the cycle with ptr
+    (the same as the whole program)
+    (cell/ops.stag)
+    module Cell : sig
+      module Ops : sig
+        type t['a]
+        type m['a] = int
+        type a['a] = { f : t['a] }
+        type w
+      end
+    end
+    module Main : sig end
+    (the same as the whole program)
+    |}]
+;;

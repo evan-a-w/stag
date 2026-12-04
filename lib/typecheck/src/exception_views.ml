@@ -77,13 +77,16 @@ let equivalent
              field.index, [ field.ty ], [ field.modality ])))
     | Ok None | Error _ -> None
   in
+  let is_abstract name =
+    Module_scope.Type_visibility.equal
+      (Module_scope.type_visibility viewpoint (Canonical_name.of_string name))
+      Abstract
+  in
   let rec ty a b =
     Type.same_ty a b
     ||
     match Type.canonical_ty a, Type.canonical_ty b with
-    | TCon (name_a, _), _
-      when stands_for name_a && Module_scope.abstract_in_seal viewpoint name_a
-      -> true
+    | TCon (name_a, _), _ when stands_for name_a && is_abstract name_a -> true
     | TVar ({ state = Generic; _ } as a), TVar ({ state = Generic; _ } as b) ->
       (match Hashtbl.find positions a.id, Hashtbl.find positions b.id with
        | Some a, Some b -> a = b
@@ -107,9 +110,7 @@ let equivalent
     | (ATy _ | ARow _ | AMode _), _ -> false
   and declarations name_a name_b =
     Hash_set.mem assumed (name_a, name_b)
-    || ((not
-           (Module_scope.abstract_in_seal viewpoint name_a
-            || Module_scope.abstract_in_seal viewpoint name_b))
+    || ((not (is_abstract name_a || is_abstract name_b))
         &&
         (Hash_set.add assumed (name_a, name_b);
          add_positions name_a;

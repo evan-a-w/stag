@@ -22,7 +22,7 @@ let constructor_refs =
            Hashtbl.add_exn
              refs
              ~key:name
-             ~data:{ Typed.Constructor_ref.type_name; name; index })
+             ~data:{ Typed.Constructor_ref.type_name; name; index; views = [] })
        | Type _
        | Exception _
        | External _
@@ -412,6 +412,8 @@ module Of_value = struct
                     "a type without a mode: a mode is only on a function \
                      type's argument or result"
                   value)
+           | "Write_mode", 2 ->
+             Write_mode (arg 0 (type_expr ~loc), arg 1 (mode_expr ~loc))
            | "Constrained", 2 ->
              (match at with
               | Annotation ->
@@ -615,12 +617,29 @@ module Of_value = struct
         | "Splice", 1 -> Splice (Located.create ~loc (arg 0 (expr ~loc)))
         | _ -> raise Bad_arguments)
 
-  and binding ~loc = pair (name Binder ~loc) (annot ~loc)
+  and binder value ~loc : Binder.t =
+    let text = ident Binder value in
+    if String.equal text "_"
+    then Wildcard loc
+    else Name (Located.create ~loc text)
+
+  and binding ~loc = pair (binder ~loc) (annot ~loc)
 
   and annot value ~loc : Annot.t =
     { ty = field "ty" (option (type_expr ~at:Annotation ~loc)) value
     ; mode = field "mode" (option (mode_expr ~loc)) value
     }
+
+  and offset_step value ~loc : Offset_step.t =
+    variant
+      "Stag.Offset_step.t"
+      value
+      ~f:(fun constructor args : Offset_step.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "Field", 1 -> Field (arg 0 (decl_path Lower ~loc))
+        | "Poly_field", 1 -> Poly_field (arg 0 (name Label ~loc))
+        | _ -> raise Bad_arguments)
 
   and pattern value ~loc : Pattern.t =
     Located.create
@@ -687,21 +706,21 @@ module Of_value = struct
          | "Seq", 2 -> Seq (arg 0 (expr ~loc), arg 1 (expr ~loc))
          | "Let", 5 ->
            Let
-             ( arg 0 (name Binder ~loc)
+             ( arg 0 (binder ~loc)
              , arg 1 (list (binding ~loc))
              , arg 2 (annot ~loc)
              , arg 3 (expr ~loc)
              , arg 4 (expr ~loc) )
          | "Let_nonrec", 5 ->
            Let_nonrec
-             ( arg 0 (name Binder ~loc)
+             ( arg 0 (binder ~loc)
              , arg 1 (list (binding ~loc))
              , arg 2 (annot ~loc)
              , arg 3 (expr ~loc)
              , arg 4 (expr ~loc) )
          | "Let_mut", 4 ->
            Let_mut
-             ( arg 0 (name Binder ~loc)
+             ( arg 0 (binder ~loc)
              , arg 1 (annot ~loc)
              , arg 2 (expr ~loc)
              , arg 3 (expr ~loc) )
@@ -744,6 +763,8 @@ module Of_value = struct
          | "Poly_record", 1 -> Poly_record (arg 0 labelled)
          | "Poly_field", 2 ->
            Poly_field (arg 0 (expr ~loc), arg 1 (name Label ~loc))
+         | "Offset", 1 -> Offset (arg 0 (list (offset_step ~loc)))
+         | "At_offset", 2 -> At_offset (arg 0 (expr ~loc), arg 1 (expr ~loc))
          | "Poly_extend", 2 -> Poly_extend (arg 0 labelled, arg 1 (expr ~loc))
          | "Poly_restrict", 2 ->
            Poly_restrict (arg 0 (expr ~loc), arg 1 (name Label ~loc))

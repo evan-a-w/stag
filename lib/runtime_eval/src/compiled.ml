@@ -123,10 +123,12 @@ module Quote_capture = struct
         { src : Capture_src.t
         ; is_cell : bool
         ; ty : Mono_type.Mono_ty.t
+        ; capture_ty : Mono_type.Mono_ty.t
         }
     | Fn of
         { fn_id : Fn_id.t
         ; ty : Mono_type.Mono_ty.t
+        ; capture_ty : Mono_type.Mono_ty.t
         }
     | Generic_fn of
         { params : Typed.Ident.t list
@@ -144,6 +146,11 @@ module Quote_capture = struct
         ; parent_subst : Mono_type.Subst.t
         }
     | Persistent of Typed.Ident.t
+    | Persistent_value of
+        { persistent_ident : Typed.Ident.t
+        ; global : Global_id.t
+        ; capture_ty : Mono_type.Mono_ty.t
+        }
   [@@deriving sexp_of]
 
   module Kind = struct
@@ -154,10 +161,12 @@ module Quote_capture = struct
           { src : Capture_src.t
           ; is_cell : bool
           ; ty : Mono_type.Mono_ty.t
+          ; capture_ty : Mono_type.Mono_ty.t
           }
       | Fn of
           { fn_id : Fn_id.t
           ; ty : Mono_type.Mono_ty.t
+          ; capture_ty : Mono_type.Mono_ty.t
           }
       | Generic_fn of
           { params : Typed.Ident.t list
@@ -175,6 +184,11 @@ module Quote_capture = struct
           ; parent_subst : Mono_type.Subst.t
           }
       | Persistent of Typed.Ident.t
+      | Persistent_value of
+          { persistent_ident : Typed.Ident.t
+          ; global : Global_id.t
+          ; capture_ty : Mono_type.Mono_ty.t
+          }
     [@@deriving sexp_of]
   end
 end
@@ -504,6 +518,7 @@ module Expr = struct
         }
     | Quote of
         { body : Typed.Expr.t
+        ; viewpoint : Module_path.t
         ; splices : (t * Slot.t) array
         ; captures : Quote_capture.t array
         ; placement : Placement.t

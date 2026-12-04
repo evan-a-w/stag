@@ -67,7 +67,6 @@ module Tail = struct
     | Ends of Mode.Var.t
     (** The [region_]'s result mode: the region ends after a call there, so it
         is not a tail call, but [exclave_] may end it early. *)
-    | Quoted (** Where the code is spliced decides. *)
 end
 
 module Expected : sig
@@ -86,7 +85,7 @@ module Expected : sig
 
   val of_mode : Mode.Var.t -> t
   val fresh : Ctx.t -> t
-  val quoted : Ctx.t -> t
+  val quoted : Ctx.t -> t * Mode.Var.t
   val is_tail : t -> bool
 
   (** The same value. *)
@@ -128,12 +127,16 @@ end = struct
   ;;
 
   let fresh ctx = of_mode (Ctx.fresh ctx)
-  let quoted ctx = { (fresh ctx) with region = Quoted }
+
+  let quoted ctx =
+    let t = fresh ctx in
+    t, t.mode
+  ;;
 
   let is_tail t =
     match t.region with
     | Returns _ -> true
-    | Ends _ | Nontail | Quoted -> false
+    | Ends _ | Nontail -> false
   ;;
 
   let whole t = { t with stack = None; applied = false }
@@ -323,15 +326,19 @@ let annotate
       let reason =
         reason ~loc (why (Syntax.Mode_expr.to_string { txt; loc }))
       in
-      List.iter [ Mode.Axis.Any.T Stage; T Provenance ] ~f:(fun (T axis) ->
-        Ctx.add
-          ctx
-          ~loc
-          (Mode.Var.submode_on mode annotated axis reason
-           |> Result.bind ~f:(fun () ->
-             if exact
-             then Mode.Var.submode_on annotated mode axis reason
-             else Ok ())))
+      (* Every axis but the locality it is at, as [Arrow_modes.Side.on_axis]. *)
+      List.iter Mode.Axis.Any.all ~f:(fun (T axis) ->
+        match axis with
+        | Locality -> ()
+        | Stage | Provenance | Access ->
+          Ctx.add
+            ctx
+            ~loc
+            (Mode.Var.submode_on mode annotated axis reason
+             |> Result.bind ~f:(fun () ->
+               if exact
+               then Mode.Var.submode_on annotated mode axis reason
+               else Ok ())))
     | Atoms atoms ->
       (match Mode_atoms.invalid atoms with
        | Some why -> ctx.report (Typecheck_error.create ~loc (Invalid_mode why))
@@ -361,7 +368,7 @@ let annotated_use ?why ctx (expected : Expected.t) ~annot ~var ~loc f =
       match expected.region with
       | Returns _ -> Returns given_to
       | Ends _ -> Ends given_to
-      | (Nontail | Quoted) as region -> region
+      | Nontail -> Nontail
     in
     let used = Expected.annotated ctx expected ~region in
     let result = f used in
@@ -377,7 +384,7 @@ let annotated_use ?why ctx (expected : Expected.t) ~annot ~var ~loc f =
             given_to
             result
             (reason ~loc "it is given to the caller"))
-      | Nontail | Quoted -> ());
+      | Nontail -> ());
     result
 ;;
 
@@ -444,7 +451,13 @@ let read_step ctx block (step : Modality.Step.t) ~loc ~why =
     ~loc
     (Result.all_unit
        [ (match step with
-          | Meet const -> Mode.Var.submode_meet block const read reason
+          | Meet const ->
+            (* Access is deep: no modality makes a part writable. *)
+            Mode.Var.submode_meet
+              block
+              { const with access = Read_only }
+              read
+              reason
           | Param mode ->
             Result.all_unit
               [ from_param mode ~meet:true
@@ -964,24 +977,11 @@ let region ctx expected ~loc f =
 ;;
 
 let exclave ctx (expected : Expected.t) ~loc f =
-  match expected.region with
-  | Nontail -> None
-  | (Returns _ | Ends _ | Quoted) as region ->
+  let run res_mode ~why =
     let inner = Expected.fresh ctx in
     let (result : Typed.Expr.t) = f inner in
-    (match region with
-     | Returns res_mode | Ends res_mode ->
-       Ctx.add_crossing ~ty:result.ty ctx ~loc (fun crossing ->
-         Mode.Var.submode
-           ~crossing
-           inner.mode
-           res_mode
-           (reason
-              ~loc
-              (match region with
-               | Ends _ -> "the [region_] gives it"
-               | Returns _ | Nontail | Quoted -> "the function returns it")))
-     | Nontail | Quoted -> ());
+    Ctx.add_crossing ~ty:result.ty ctx ~loc (fun crossing ->
+      Mode.Var.submode ~crossing inner.mode res_mode (reason ~loc why));
     held
       ctx
       expected
@@ -989,6 +989,11 @@ let exclave ctx (expected : Expected.t) ~loc f =
       ~loc
       ~why:"it is returned in the caller's region";
     Some result
+  in
+  match expected.region with
+  | Nontail -> None
+  | Returns res_mode -> run res_mode ~why:"the function returns it"
+  | Ends res_mode -> run res_mode ~why:"the [region_] gives it"
 ;;
 
 let apply
@@ -1070,30 +1075,22 @@ let apply
          function_res
          (reason ~loc "the function returns it, by a tail call"));
      held ctx expected res_mode ~loc ~why:"the function returns it"
-   | Returns _ | Ends _ | Nontail | Quoted ->
+   | Returns _ | Ends _ | Nontail ->
      joins ctx expected res_mode ~ty:res_ty ~loc ~why:"the function returns it");
   f, x, allocation
 ;;
 
-(* How a value bound outside [locks] relates on locality to its use inside them:
-   a function body is a region of its own, and [exclave_] leaves it. Assigning
-   goes the other way, from the use to the binding. *)
-let locality_map ?(assign = false) (locks : Env.Lock.t list) =
-  List.fold
-    locks
-    ~init:Mode.Locality_map.id
-    ~f:(fun inner (lock : Env.Lock.t) ->
-      let map : Mode.Locality_map.t =
-        match lock.kind, assign with
-        | (Closure _ | Region), false | Exclave, true ->
-          Mode.Locality_map.borrow
-        | Exclave, false | (Closure _ | Region), true ->
-          Mode.Locality_map.release
-        | (Quote _ | Splice), _ -> Mode.Locality_map.id
-      in
-      if assign
-      then Mode.Locality_map.compose inner map
-      else Mode.Locality_map.compose map inner)
+let lock_chain (locks : Env.Lock.t list) : Mode.Lock_chain.Lock.t list =
+  List.filter_map locks ~f:(fun (lock : Env.Lock.t) ->
+    match lock.kind with
+    | Closure closure -> Some (Mode.Lock_chain.Lock.Closure closure)
+    | Region -> Some Region
+    | Exclave -> Some Exclave
+    | Quote _ | Splice -> None)
+;;
+
+let locality_map ?assign (locks : Env.Lock.t list) =
+  Mode.Lock_chain.locality_map ?assign (lock_chain locks)
 ;;
 
 (* Whether a value used inside [crossed] is used at a later stage than it is
@@ -1107,10 +1104,19 @@ let lifted (crossed : Env.Lock.t list) =
   > 0
 ;;
 
-let is_closure (lock : Env.Lock.t) =
-  match lock.kind with
-  | Closure _ -> true
-  | Quote _ | Splice | Exclave | Region -> false
+let assign_mode ctx ~held ~crossed ~ty ~name ~loc value_mode =
+  let held = (held : Binding.t :> Mode.Var.t) in
+  Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+    Mode.Lock_chain.apply
+      ~ids:ctx.modes
+      ~rank:ctx.rank
+      ~crossing
+      ~assign:true
+      ~name
+      ~loc
+      (lock_chain crossed)
+      ~outer:held
+      ~inner:value_mode)
 ;;
 
 let assign ctx expected ~held ~crossed ~ty ~name ~loc f =
@@ -1118,53 +1124,7 @@ let assign ctx expected ~held ~crossed ~ty ~name ~loc f =
   let result = f value in
   evaluated ctx expected value.mode ~loc ~why:"it is assigned";
   Option.iter held ~f:(fun held ->
-    let held = (held : Binding.t :> Mode.Var.t) in
-    (* A closure may be called from a region shorter than the variable's, so may
-       only store what outlives every region. *)
-    if List.exists crossed ~f:is_closure
-    then
-      locality_at_most
-        ~report_loc:loc
-        ctx
-        value.mode
-        ~ty
-        Global
-        ~loc
-        ~why:
-          (sprintf
-             "it is assigned to %s from a closure, which may be called from a \
-              shorter region"
-             name);
-    (* What is local to a [region_] is gone once it ends. *)
-    List.iteri crossed ~f:(fun index (lock : Env.Lock.t) ->
-      match lock.kind with
-      | Region ->
-        let ended = Ctx.fresh ctx in
-        Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
-          Mode.Var.submode
-            ~crossing
-            ~locality:(locality_map ~assign:true (List.take crossed index))
-            value.mode
-            ended
-            (reason ~loc (sprintf "it is assigned to %s" name))
-          |> Result.bind ~f:(fun () ->
-            Mode.Var.at_most
-              ended
-              Locality
-              Regional
-              (reason
-                 ~loc
-                 (sprintf
-                    "%s outlives the [region_], which it is assigned in"
-                    name))))
-      | Closure _ | Quote _ | Splice | Exclave -> ());
-    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
-      Mode.Var.submode
-        ~crossing
-        ~locality:(locality_map ~assign:true crossed)
-        value.mode
-        held
-        (reason ~loc (sprintf "it is assigned to %s" name))));
+    assign_mode ctx ~held ~crossed ~ty ~name ~loc value.mode);
   result
 ;;
 
@@ -1305,13 +1265,15 @@ let use
   let own_ty = if mutable_ then None else Some ty in
   let crossed = Env.Entry.crossed entry ~locks in
   List.iteri crossed ~f:(fun index lock ->
+    let outside = List.drop crossed (index + 1) in
+    let already_lifted = lifted outside in
     match lock.kind with
     | Splice -> ()
     | (Closure _ | Exclave | Region) when toplevel -> ()
+    | Exclave when already_lifted -> ()
     | Exclave ->
       (* As seen where [exclave_] ends the region: what is local to it then is
          gone. *)
-      let outside = List.drop crossed (index + 1) in
       let ended ?ty ?(locality = locality_map outside) value ~why =
         Ctx.add_crossing ?ty ctx ~loc (fun crossing ->
           let ended = Ctx.fresh ctx in
@@ -1340,6 +1302,17 @@ let use
                (locality_map outside))
           mode
           ~why:"%s is mutable, so using it in an [exclave_] uses its cell"
+    | Closure closure when already_lifted ->
+      (* Already lifted into a later stage as a [global const static] constant:
+         only its access (e.g. a lifted [raw_ptr @ read_only]) flows into inner
+         closures. *)
+      Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
+        Mode.Var.submode_on
+          ~crossing
+          mode
+          closure
+          Access
+          (reason "%s is captured by a closure"))
     | Closure closure ->
       Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
         Mode.Var.submode
@@ -1367,6 +1340,14 @@ let use
              (reason "%s is captured by a closure in its own definition"))
     | Region -> ()
     | Quote _ when by_symbol -> ()
+    | Quote code when already_lifted ->
+      Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
+        Mode.Var.submode_on
+          ~crossing
+          mode
+          code
+          Access
+          (reason "%s is embedded in a quote"))
     | Quote code ->
       embedding (fun () ->
         Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
@@ -1420,7 +1401,7 @@ let use
   | None when lifted crossed ->
     (* A constant of the code: what it holds is portable, so deeply immutable,
        and copied into the code's static data, which can't refer outside the GC
-       heap. *)
+       heap. Preserve access (e.g. a lifted [raw_ptr @ read_only]). *)
     Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
       Mode.Var.at_most
         ~crossing
@@ -1433,7 +1414,14 @@ let use
       expected
       (constant ctx ~loc ~why:(sprintf "%s is lifted into the code" name))
       ~loc
-      ~why
+      ~why;
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Mode.Var.submode_on
+        ~crossing
+        mode
+        expected.mode
+        Access
+        (reason "%s is lifted into the code"))
   | None ->
     joins ctx expected mode ~ty ~locality ~loc ~why;
     Option.iter entry.shape ~f:(fun shape ->
@@ -1579,12 +1567,18 @@ let part_cell ctx ~held modality ~loc =
   meet_cells ctx held (path_modality ctx modality ~loc) ~loc
 ;;
 
-let use_free ctx expected ~locks ~loc ~why =
+let inner_quote_locks locks =
   Env.Lock.cancel_splices locks
   |> List.take_while ~f:(fun (lock : Env.Lock.t) ->
     match lock.kind with
     | Closure _ | Exclave | Region -> true
     | Quote _ | Splice -> false)
+;;
+
+let row_locks locks = lock_chain (inner_quote_locks locks)
+
+let use_free ctx expected ~locks ~loc ~why =
+  inner_quote_locks locks
   |> List.iter ~f:(fun (lock : Env.Lock.t) ->
     match lock.kind with
     | Closure closure ->
@@ -1596,9 +1590,55 @@ let use_free ctx expected ~locks ~loc ~why =
   runs ctx expected Nonportable ~loc ~why
 ;;
 
+let use_free_entry ctx (expected : Expected.t) ~entry_mode ~ty ~locks ~name ~loc
+  =
+  let chain = row_locks locks in
+  List.iter chain ~f:(function
+    | Closure closure ->
+      Ctx.add
+        ctx
+        ~loc
+        (Mode.Var.at_least
+           closure
+           Stage
+           Nonportable
+           (reason ~loc (sprintf "%s is a free variable of the quote" name)))
+    | Region | Exclave -> ());
+  Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+    Mode.Lock_chain.apply
+      ~ids:ctx.modes
+      ~rank:ctx.rank
+      ~crossing
+      ~assign:false
+      ~name
+      ~loc
+      chain
+      ~outer:entry_mode
+      ~inner:expected.mode)
+;;
+
 module Splice = struct
   let code ~code f = f (Expected.of_mode code)
   let captured = Expected.captured
+  let entry = Expected.of_mode
+
+  let provide_entry ctx ~entry ~value ~ty ~loc =
+    joins
+      ~ty
+      ctx
+      (Expected.of_mode entry)
+      value
+      ~loc
+      ~why:"it is substituted into spliced code"
+  ;;
+
+  let uses_mutable ctx expected ~name ~loc =
+    runs ctx expected Nonportable ~loc ~why:(sprintf "%s is mutable" name)
+  ;;
+
+  let value ctx (expected : Expected.t) ~code ~ty ~loc =
+    joins ~ty ctx expected code ~loc ~why:"it is the value of the spliced code"
+  ;;
 
   let substitution ctx expected ~loc f =
     let (sub : Typed.Expr.t), mode =
@@ -1664,6 +1704,12 @@ let ptr_make ctx =
   let made = Mode.Reason.create "Ptr.make allocates it at run time" in
   Result.all_unit
     [ Mode.Var.at_most arg Locality Global reason
+    ; Mode.Var.at_most
+        arg
+        Access
+        Writable
+        (Mode.Reason.create
+           "Ptr.make stores it in a cell, which holds only writable values")
     ; Mode.Var.submode_on arg held Provenance reason
     ; Mode.Var.submode_on arg held Stage reason
     ; Mode.Var.at_least res Stage Nonportable made
@@ -1862,21 +1908,32 @@ let prim ctx ~args =
 let assume_global ctx =
   let arg = Ctx.fresh ctx in
   let res = Ctx.fresh ctx in
-  let reason = Mode.Reason.create "Unsafe.assume_global keeps it" in
-  Result.all_unit
-    [ Mode.Var.submode_on arg res Stage reason
-    ; Mode.Var.submode_on arg res Provenance reason
-    ; Mode.Var.at_least
-        arg
-        Locality
-        Local
-        (Mode.Reason.create "Unsafe.assume_global takes it")
-    ; Mode.Var.at_most
-        res
-        Locality
-        Global
-        (Mode.Reason.create "Unsafe.assume_global assumes it")
-    ]
+  let keeps axis =
+    Mode.Var.submode_on
+      arg
+      res
+      axis
+      (Mode.Reason.create "Unsafe.assume_global keeps it")
+  in
+  List.map Mode.Axis.Any.all ~f:(fun (T axis) ->
+    match axis with
+    | Stage -> keeps Stage
+    | Provenance -> keeps Provenance
+    | Access -> keeps Access
+    | Locality ->
+      Result.all_unit
+        [ Mode.Var.at_least
+            arg
+            Locality
+            Local
+            (Mode.Reason.create "Unsafe.assume_global takes it")
+        ; Mode.Var.at_most
+            res
+            Locality
+            Global
+            (Mode.Reason.create "Unsafe.assume_global assumes it")
+        ])
+  |> Result.all_unit
   |> Result.iter_error ~f:(fun error ->
     raise_s [%message "Unsafe.assume_global" (error : Mode.Error.t)]);
   arg, res

@@ -1,5 +1,13 @@
 open! Import
 
+module Param : sig
+  type t =
+    { ident : Typed.Ident.t
+    ; ty : Type.ty
+    ; binding_name : string option
+    }
+end
+
 module Level : sig
   type t =
     { args : (Typed.Ident.t * Type.ty) list
@@ -15,6 +23,7 @@ type t =
   ; inner : Level.t list
   (** The [fun]s directly nested in its body, outermost first: one function with
       theirs, as [fun a b -> e] is. *)
+  ; params : Param.t list
   ; body : Source.Expr.t (** The innermost [fun]'s. *)
   ; result_annot : Syntax.Type_expr.t option
   ; res_ty : Type.ty
@@ -27,7 +36,7 @@ type t =
   ; export_c_ints : (C_int.t option list * C_int.t option) option
   }
 
-val params : t -> (Typed.Ident.t * Type.ty) list
+val params : t -> Param.t list
 
 (** An annotation that fails to elaborate is reported, and ignored. Mode
     annotations on the arguments, and with [res_mode] on the result, bound their

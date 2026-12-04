@@ -182,9 +182,9 @@ let param_tys : t -> Ty.t list = function
   | Quote_build_captured ->
     [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64; Ptr Gc; Ptr Raw; I64 ]
   | Quote_deserialize -> [ Ptr Gc; I64; Ptr Gc ]
-  | Code_erase | Code_erase_run ->
-    [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw ]
-  | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Raw; Ptr Raw; Ptr Gc ]
+  | Code_erase -> [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw ]
+  | Code_erase_run -> [ Ptr Gc; Ptr Raw; Ptr Raw ]
+  | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Gc; Ptr Gc ]
   | Clear_dead_region_ptrs -> [ Ptr Raw; I64 ]
 ;;
 

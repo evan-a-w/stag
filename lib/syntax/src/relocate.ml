@@ -96,6 +96,10 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
     let* t = type_expr t t' in
     let+ m = mode_expr m m' in
     Type_expr.Modality (t, m)
+  | Write_mode (t, m), Write_mode (t', m') ->
+    let* t = type_expr t t' in
+    let+ m = mode_expr m m' in
+    Type_expr.Write_mode (t, m)
   | ( ( Var _
       | Con _
       | Arrow _
@@ -107,6 +111,7 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
       | Immut _
       | Splice _
       | Moded _
+      | Write_mode _
       | Constrained _
       | Modality _ )
     , _ ) -> None
@@ -194,7 +199,15 @@ and arg (g : Type_expr.arg) (w : Type_expr.arg) =
     Type_expr.Mode m
   | (Ty _ | Row _ | Mode _), _ -> None
 
-and binding b b' = pair name annot b b'
+and binder (g : Binder.t) (w : Binder.t) : Binder.t option =
+  match g, w with
+  | Name a, Name b ->
+    let+ n = name a b in
+    Binder.Name n
+  | Wildcard _, Wildcard loc -> Some (Wildcard loc)
+  | (Name _ | Wildcard _), _ -> None
+
+and binding b b' = pair binder annot b b'
 and pattern g w = located pattern_desc g w
 
 and pattern_desc (g : Pattern.desc) (w : Pattern.desc) : Pattern.desc option =
@@ -275,14 +288,14 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let+ x = expr x x' in
     Expr.App (f, x)
   | Let (n, bs, t, e, in_), Let (n', bs', t', e', in_') ->
-    let* n = name n n' in
+    let* n = binder n n' in
     let* bs = list binding bs bs' in
     let* t = annot t t' in
     let* e = expr e e' in
     let+ in_ = expr in_ in_' in
     Expr.Let (n, bs, t, e, in_)
   | Let_nonrec (n, bs, t, e, in_), Let_nonrec (n', bs', t', e', in_') ->
-    let* n = name n n' in
+    let* n = binder n n' in
     let* bs = list binding bs bs' in
     let* t = annot t t' in
     let* e = expr e e' in
@@ -293,7 +306,7 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let+ b = expr b b' in
     Expr.Seq (a, b)
   | Let_mut (n, t, e, in_), Let_mut (n', t', e', in_') ->
-    let* n = name n n' in
+    let* n = binder n n' in
     let* t = annot t t' in
     let* e = expr e e' in
     let+ in_ = expr in_ in_' in
@@ -433,6 +446,7 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let* ns = list name ns ns' in
     let+ e = expr e e' in
     Expr.Forget (ns, e)
+  | Antiquote i, Antiquote i' when Int.equal i i' -> Some (Expr.Antiquote i)
   | ( ( Lit _
       | Var _
       | App _
@@ -474,6 +488,7 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Attributed _
       | Annotated _
       | Forget _
+      | Antiquote _
       | Error )
     , _ ) -> None
 

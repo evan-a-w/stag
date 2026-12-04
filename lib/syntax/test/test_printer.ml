@@ -837,7 +837,7 @@ module N = .~((.< x >.))
 
 let%expect_test "resolved paths are printed as root paths" =
   let at txt = Located.create txt in
-  let resolved name = at (Syntax.Decl_path.Resolved name) in
+  let resolved name = at (Syntax.Decl_path.resolved name) in
   let ty name args = at (Syntax.Type_expr.Con (resolved name, args)) in
   let int = ty "prelude.int" [] in
   let option = ty "prelude.option" [ Ty int ] in
@@ -849,7 +849,7 @@ let%expect_test "resolved paths are printed as root paths" =
     [ at
         (Syntax.Toplevel.Let
            ( at "f"
-           , [ at "r", { ty = Some option; mode = None } ]
+           , [ Syntax.Binder.Name (at "r"), { ty = Some option; mode = None } ]
            , { ty = Some t; mode = None }
            , at
                (Syntax.Expr.Match
@@ -882,7 +882,7 @@ let%expect_test "resolved paths are printed as root paths" =
 let%expect_test "resolved paths with no root path" =
   let var name =
     Located.create
-      (Syntax.Expr.Var (Syntax.Decl_path.Resolved name, Syntax.Annot.none))
+      (Syntax.Expr.Var (Syntax.Decl_path.resolved name, Syntax.Annot.none))
   in
   List.iter
     [ "prelude.Core.Int.to_string"

@@ -8,6 +8,26 @@ hidden offset words, and coroutines' frames and `resume`, would otherwise
 be built on the two-base model and then redone. Section 4 (running
 generated code at run time) is independent of them. Names marked *(tentative)* are open.
 
+Before more features, bug fixes and refactors that make bugs less likely
+come first, in this order:
+
+1. Bug-proneness refactors: one generality/equivalence check built on
+   `Type.Iter` (replacing the scattered comparators and printed-form
+   comparisons); an `Error_sink` whose errors carry a "reported" witness,
+   so none are silently dropped; per-check state instead of globals; a
+   typed `Module_path.t` instead of string paths.
+2. Performance quick wins: skip `guarded_implied` when there are no
+   dormant constraints; deduplicate `Graph.add_edge'`; build compiled
+   tests at `-O0` against a cached runtime archive.
+3. After functors: `Compiled_sig.t`; one prelude pipeline; split
+   `typecheck.ml` and `module_scope.ml`; merge `Abstract_layout` with the
+   reaches-cell table.
+4. Later: incremental `Mode_model.reduce`; an on-disk stdlib cache.
+
+Closed code values (section 4, "Closed code values") come with step 1:
+most bugs found in generated code so far trace back to its parts being
+re-derived at each stage.
+
 ## 1. Places and offsets
 
 ### Background
@@ -797,9 +817,15 @@ remains:
   `(compile_time_c_calls)` (the embedded description carries it), and with a
   stdlib-checkout prelude.
 - **Captures:** code capturing a polymorphic local (`Generic_fn`,
-  `Generic_value`), a persistent value or a cell is rejected at compile time;
-  supporting them means re-instantiating them (and their own captures) in the
-  session.
+  `Generic_value`), a function or polymorphic value made at compile time (a
+  `Poly_fn` or `Poly_value` persistent entry, eg. `k` in
+  `.~(let k x = x in .< .< k 1 >. >.)`), or a cell is rejected at compile
+  time; supporting them means re-instantiating them (and their own captures)
+  in the session. A plain value made at compile time is carried by its
+  persistent global, except in code held in compile-time data (eg. a
+  `box[<int>{}]`), which `Persistent_lift` rejects: carrying it needs a
+  `stag_quote_deserialize_captured` taking the code handle's persistent
+  entries as captures, as `stag_quote_build_captured` does.
 - **Per-call overhead:** about 0.55 ms per `run` even when the module is
   reused (3000 runs: 1.75 s). The static-ref map is now built once per
   session; still to do: pass the program and lib only at init rather than
@@ -833,6 +859,80 @@ remains:
     `stag_rt_t`: the C runtime must dispatch by handle kind first.
   - The embedding, symbol export, toplevel identity (lazy `init_fn`s) and
     captures of engine B carry over.
+
+### Closed code values
+
+A code value is a typed tree plus three things it refers to outside
+itself:
+
+- **declarations** (toplevels, types, constructors, fields), possibly
+  behind seals and views;
+- **free variables** (context entries, `forget x in ...`), filled in where
+  the code is spliced;
+- **embedded values**, computed before the code is used: locals baked in
+  by a compile-time splice, or captured by a quote at run time.
+
+It is consumed three ways: spliced (`.~`) at compile time, run
+(`Stag.Code.run`) by treewalk, runtime_eval or the JIT, and erased
+(`Stag.Code.erase`) to syntax that is checked again where it lands.
+
+Today these parts live in different places and are rebuilt at each
+stage:
+
+- the viewpoint and seals at re-checking;
+- names at erase;
+- capture types in `Mono_type` snapshots;
+- captures at lifting (`Static_lift`, `Persistent_lift`) and C
+  serialisation (`stag_quote.c`, `lib/jit/src/ast_decode.ml`);
+- the same again in each of the three backends.
+
+Each rebuild has lost something at some point: seals (refs going around
+signatures), modes (`read_only` written, stack values escaping through
+`Code.run`), instantiated types (embedded values laid out at defaulted
+types, then crashing), and captures ("Unbound value" under the JIT). The
+backends also drifted, with several bugs in only one of them.
+
+**Design.** Evaluating a quote produces one closed value, and everything
+else is a function of it:
+
+- the typed tree, with refs as structured names (`Canonical_name.t` plus
+  the views written) and the static resolution of every variable;
+- the viewpoint where the quote was checked;
+- the free-variable context row, with read and write modes per entry;
+- an explicit capture table: each embedded value with its value, exact
+  instantiated type (no weak variables) and mode, and polymorphic
+  captures as schemes with their own captures, closed transitively.
+
+Then:
+
+- **Splice and `Code.run`** check the tree once from the viewpoint, against
+  the context row and the capture table's types, with nothing re-derived.
+- **Erase and serialisation** are plain functions of the closed value.
+  Serialisation writes the tree and the capture table (values by
+  reference, types by index), and the JIT and the interpreters read the
+  same format.
+- **All three backends** build and consume it through one library, so a
+  rule (seals, modes, capture layout) lives in one place.
+
+This also removes the remaining `-runtime-codegen` capture gaps:
+compile-time functions and polymorphic values become scheme entries in
+the table, and code stored in data (`Persistent_lift`) carries its table
+with it.
+
+Gaps the closed value removes, as of merging the modules and modes audits:
+
+- **Decoded toplevel references** (`Run_code.Decoded`, the JIT's tree) are
+  structured names, so `check_run_code` re-derives their resolution
+  (`Bound`, `Persistent` or `By_symbol`) where the typed tree reuses the
+  static one. Serialise the static resolution with the reference.
+- **`Static_lift` drops `Outside_quote` providers** of an implicit splice
+  (only `Local` and `Toplevel` binders are serialised), so decoded code falls
+  back to whether an entry's binder is in the enclosing quote. Serialise the
+  provider (a tag in `stag_quote.c`'s implicit entries).
+- **Context labels are strings**: whether a code type's context entry is a
+  toplevel (free by canonical name) or a local is decided by whether its label
+  has a `.` (`Context_label.of_label`). Make `Type.row` labels of contexts a
+  `Context_label.t`, which unification, printing and keys would carry.
 
 ## 5. Compiler performance
 
@@ -1066,6 +1166,37 @@ write-barrier step.
   Later: foreign arenas tied to a region, freed when it ends and checked by
   locality.
 
+### Static views in code types
+
+Code values do not carry per-value views at run time (see semantics.md,
+Modules): views are recorded statically on ref nodes from the written path,
+and typed code (` .~q`, `Stag.Code.run q`, including under `-runtime-codegen`)
+re-checks from its quote's static viewpoint via `In_viewpoint`. Erasing code
+quoted inside a hidden module and obtained through one of two views
+produces view-less refs that are rejected as `Ambiguous_view` when
+spliced. If the two-views erased-code case ever matters in practice, static
+views in code types (tracked at type-checking time rather than attached to
+values at run time) are a possible future extension.
+
+### Converting remaining canonical-name strings to `Canonical_name.t` / `Module_path.t`
+
+`Module_path.t` and `Canonical_name.t` are used for refs, views, quote
+viewpoints, `Decl_name`, `Decl_ref`, `Ambiguous_view`, and `Module_scope`
+path/view lookups. Remaining compiler-internal canonical names still stored
+as dot-joined `string`s (queued for a follow-up mechanical refactor):
+- `Type.TCon` names and `Signature.Type_decl.t` / `Constructor.t` / `Field.t`
+  names (`lib/types/src/type.ml`, `signature.ml`, `prelude_path.ml`).
+- `Typed.Ident.name`, `Typed.Constructor_ref.{type_name; name}`,
+  `Typed.Record_type.{name; fields}` (`lib/ir/src/typed.ml`).
+- `Type_env` tables keyed by canonical `string` (`types`, `constructors`,
+  `fields`, `exceptions`, `viewed_kinds`) and `Program_env.toplevels`
+  (`lib/typecheck/src/type_env.ml`, `program_env.ml`, `seal_check.ml`,
+  `imports.ml`, `exception_views.ml`).
+- `Module_scope.canonical_name` return type and `Module_scope.module_.path`
+  internal segment lists (`lib/typecheck/src/module_scope.ml`).
+- `Runtime_types.Resolver`, `Core_ir` symbol/global names, and `Lsp.Index`
+  keys (`lib/runtime_types/`, `lib/core_ir/`, `lib/lsp/`).
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).
@@ -1074,3 +1205,59 @@ write-barrier step.
 - Syntax: `=>>` and the `a => b` shorthand.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
+
+## Remaining builtin-type name checks
+
+`Stag_types.Builtin_type` now holds the metadata table (`Kind.t`, `declared`,
+`layout`, `cells`, `variances`, `mode_sugar`, `by_value_indirection`), used by
+`type_env.ml`, `value_layout.ml`, `c_signature.ml`, and
+`stag_runtime_types.ml`. The remaining scattered `String.equal name Type.*_name`
+checks below should be migrated to exhaustive matches on `Builtin_type.Kind.t`:
+
+- `lib/types/src/type.ml`: `Printer` sugar for `ptr` and `offset` (requires
+  moving or splitting printer sugar after `Builtin_type`, since `Type` is
+  compiled before `Builtin_type`).
+- `lib/core_ir/src/persistent_lift.ml`: `iter_ptr_leaves`,
+  `collect_reachable_fns`, `is_pure_static_graph`, `lower_persistent_global`
+  (`raw_ptr`, `box`, `array`, `ptr`).
+- `lib/core_ir/src/static_lift.ml`: `emit_node_into`, `emit_erase_layout_desc`
+  (`box`).
+- `lib/runtime_eval/src/lower.ml`: `replace_error_with_unit`,
+  `shape_of_concrete_ty`, `layout_of_concrete_ty` (`error`).
+- `lib/runtime_eval/src/value.ml`: `sexp_of_mem`, `to_string_hum_mem`
+  (`offset`, `raw_ptr`, `box`, `array`).
+- `lib/runtime_eval/src/value_reencode.ml`: `reencode` (`box`, `array`).
+- `lib/runtime_eval/src/syntax_decode.ml` (`decode`) and
+  `lib/runtime_eval/src/syntax_lift.ml` (`emit_node`) (`box`).
+
+## Interface syntax for presence-guarded and row-bound constraints
+
+`Type.Printer` (under `check -modes`) now prints `If_assigned` /
+`If_assigned_kept` constraints and row-bound lock chains honestly (for example
+`mut?'a` entries with `'a => assign(x : 'm1 <= 'm2 under [closure 'm0])` and
+`..'b <= {..'c} under [closure 'm0]`), and `stag print-interface` /
+`[%%generated]` fail loudly rather than printing a weaker type when a value's
+inferred signature uses presence variables, `where` row/presence bounds, or
+`If_assigned` / `If_assigned_kept` constraints.
+
+This is a priority: until it is done, `print-interface` and `[%%generated]`
+fail for any staging library (e.g. `power` and `app` in
+`tests/code_run.stag`, anything with `where ..'a <= {..'b}`).
+
+Context entry modes are invariant under annotation. The read position could
+be covariant and the write position contravariant; relax this later.
+
+Follow-up work to let `print-interface` -> `check` round-trip functions like
+`let use c = .< let mut x = Ptr.make 0 in let g _ = .~c in g () >.` directly:
+
+- Add surface / `.stagi` syntax, parser, AST (`Stag.Type_expr`), and
+  `Type_env` elaboration for:
+  - presence-polymorphic context entries (`x?'p : ...`) and assignment
+    presence markers (`mut?'a ...`);
+  - `where` clauses on value signatures with row bounds
+    (`..'b <= { ... } [under [closure 'm; region; exclave]]`), presence
+    bounds (`'p <= 'q`), conditional equalities (`'p => t1 = t2`), and
+    presence-guarded assignment constraints
+    (`'a => assign(x : m1 <= m2 [under [...]])`).
+- Update `Scheme` sealing (`is_as_general_as`) to verify the elaborated
+  presence-guarded and lock-chain constraints against the implementation.

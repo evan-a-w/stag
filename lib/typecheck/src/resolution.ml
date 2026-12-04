@@ -10,6 +10,21 @@ type t =
   | By_symbol of Env.Entry.t
   | Unusable of Typecheck_error.Kind.t
 
+let of_static
+  (scope : Scope.t)
+  (static : Typed.Static_resolution.t)
+  (entry : Env.Entry.t)
+  =
+  match static, scope.quote with
+  | Local, _ -> Local entry
+  | Embedded, Some quote ->
+    Outside_quote { quote; usable = Some entry; unusable = None }
+  | By_symbol, Some _ -> By_symbol entry
+  | Outside_quote, Some quote ->
+    Outside_quote { quote; usable = None; unusable = Some entry }
+  | (Embedded | By_symbol | Outside_quote), None -> Local entry
+;;
+
 let of_entry
   ?(spliced = false)
   (scope : Scope.t)

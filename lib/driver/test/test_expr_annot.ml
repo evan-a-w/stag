@@ -78,8 +78,8 @@ let erased = Stag.Code.erase .< (Int.add 1 2 : int @ portable) >.
 |};
   [%expect
     {|
-    val q : <int>{..'a}
-    val r : <string @ 'm0 -> int @ _>{..'a} with local <= 'm0
+    val q : <int @ 'm0>{..'a} with portable <= 'm0
+    val r : <(string @ 'm0 -> int @ _) @ _>{..'a} with local <= 'm0
     val s : int
     val erased : Stag.Expr.t
     |}]

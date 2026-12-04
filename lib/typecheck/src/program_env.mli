@@ -78,7 +78,7 @@ val allocation_id : t -> Typed.Allocation.Id.t
 
 val report
   :  ?component:Component.t
-  -> ?once:string
+  -> ?once:Once_key.t
   -> ?fallback:bool
   -> t
   -> Typecheck_error.t
@@ -111,7 +111,7 @@ val report_by
   :  ?fallback:bool
   -> t
   -> Reporter.t
-  -> ?once:string
+  -> ?once:Once_key.t
   -> Typecheck_error.t
   -> unit
 
@@ -130,7 +130,7 @@ val isolated : t -> f:(unit -> 'a) -> 'a * Typecheck_error.t list
 
 (** Reports a warning, shown by [warnings] as [report_by]'s errors are by
     [errors]. *)
-val warn : t -> Reporter.t -> ?once:string -> Typecheck_error.t -> unit
+val warn : t -> Reporter.t -> ?once:Once_key.t -> Typecheck_error.t -> unit
 
 val warnings : t -> Typecheck_error.t list
 val fresh_ident : t -> string -> Typed.Ident.t
@@ -196,7 +196,7 @@ val imported_uses : t -> drop:(Typecheck_error.t -> bool) -> Imports.Uses.t
 val with_muted : t -> bool -> f:(unit -> 'a) -> 'a
 
 (** [report], even from an instance, whose errors are muted. *)
-val report_unmuted : ?once:string -> t -> Typecheck_error.t -> unit
+val report_unmuted : ?once:Once_key.t -> t -> Typecheck_error.t -> unit
 
 (** [Splice_agreement.record], reporting its error even from an instance. *)
 val record_splice

@@ -112,6 +112,7 @@ let rec type_expr (v : _ Visitor_type.t) ctx (t : Type_expr.t) : Type_expr.t =
     | Mut t -> Mut (sub t)
     | Immut t -> Immut (sub t)
     | Moded (t, m) -> Moded (sub t, m)
+    | Write_mode (t, m) -> Write_mode (sub t, m)
     | Modality (t, m) -> Modality (sub t, m)
     | Constrained (t, cs) -> Constrained (sub t, cs)
     | Splice e ->
@@ -138,7 +139,14 @@ let annot (v : _ Visitor_type.t) ctx annot =
 ;;
 
 let bindings v ctx bs = map_snd bs ~f:(annot v ctx)
-let binding_names bs = List.map bs ~f:(fun ((n : Name.t), _) -> n.txt)
+
+let binder_name (b : Binder.t) =
+  match b with
+  | Name n -> [ n.txt ]
+  | Wildcard _ -> []
+;;
+
+let binding_names bs = List.concat_map bs ~f:(fun (b, _) -> binder_name b)
 
 let pattern (v : _ Visitor_type.t) ctx (p : Pattern.t) : Pattern.t =
   let sub = v.pattern v (v.enter ctx Child.same) in
@@ -178,7 +186,7 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
   let poly_fields = map_snd ~f:sub in
   let txt : Expr.desc =
     match e.txt with
-    | Lit _ | Expect _ | Error -> e.txt
+    | Lit _ | Expect _ | Antiquote _ | Error -> e.txt
     | Var (p, a) ->
       let p = decl_path Value { txt = p; loc = e.loc } in
       Var (p.txt, annot a)
@@ -188,17 +196,19 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
     | Let (n, bs, a, value, body) ->
       let bs' = bindings v ctx bs in
       let a = annot a in
-      let value = child (Child.binding (n.txt :: binding_names bs)) value in
-      Let (n, bs', a, value, child (Child.binding [ n.txt ]) body)
+      let value =
+        child (Child.binding (binder_name n @ binding_names bs)) value
+      in
+      Let (n, bs', a, value, child (Child.binding (binder_name n)) body)
     | Let_nonrec (n, bs, a, value, body) ->
       let bs' = bindings v ctx bs in
       let a = annot a in
       let value = child (Child.binding (binding_names bs)) value in
-      Let_nonrec (n, bs', a, value, child (Child.binding [ n.txt ]) body)
+      Let_nonrec (n, bs', a, value, child (Child.binding (binder_name n)) body)
     | Let_mut (n, a, value, body) ->
       let a = annot a in
       let value = sub value in
-      Let_mut (n, a, value, child (Child.binding [ n.txt ]) body)
+      Let_mut (n, a, value, child (Child.binding (binder_name n)) body)
     | Seq (first, second) ->
       let first = sub first in
       Seq (first, sub second)

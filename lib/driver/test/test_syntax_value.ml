@@ -170,7 +170,7 @@ let%expect_test "the prelude's signature" =
         end
       end
       module Type_expr : sig
-        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t]
+        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t]
         module Row : sig
           type t = Empty | Extend of ptr[string * Type_expr.t * t] | Var of string
         end
@@ -598,6 +598,7 @@ let%expect_test "the prelude's signature" =
         val derive_failure : string -> exn
         val declared : Stag.Type.t['a] -> string * Stag.Type.Decl.t * list[string]
         val params : Stag.Type.Decl.t -> list[string]
+        val unmoded : Stag.Type_expr.t -> Stag.Type_expr.t
         val decl_bodies : Context.t -> Stag.Type.Decl.t -> Stag.Expr.t * Stag.Expr.t
         val decl_of_sexp : Context.t -> Stag.Type.Decl.t -> string -> list[string] -> Stag.Expr.t
       end
@@ -800,6 +801,7 @@ let x @ const = stack_ (Some (f x [@nontail]), `A (g y [@nontail]))
 let mut counter : int @ static = 0
 let compose : ('b @ 'n -> 'c) -> ('a -> 'b @ 'm) -> 'a -> 'c with 'm <= 'n and portable <= 'm = compose
 let h (x : int @ 'm with 'm <= portable) = (x : int with const <= 'm)
+let offsets = ((.`y), (.x), (.x.`y))
 |}
   ]
 ;;
@@ -909,13 +911,13 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 144)
+    ((constructors 145)
      (reflected
       (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
        prelude.Stag.Expr.Forget prelude.Stag.Expr.Index
        prelude.Stag.Expr.Index_set prelude.Stag.Expr.Let_nonrec
-       prelude.Stag.Expr.Offset prelude.Stag.Expr.Region prelude.Stag.Expr.Store
+       prelude.Stag.Expr.Region prelude.Stag.Expr.Store
        prelude.Stag.Mode_expr.Atom.External
        prelude.Stag.Mode_expr.Atom.Nonportable
        prelude.Stag.Mode_expr.Atom.Read_only prelude.Stag.Mode_expr.Atom.Regional
@@ -928,7 +930,6 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Meet_terms
        prelude.Stag.Mode_expr.Term.Release
        prelude.Stag.Mode_expr.Term.Static_if_const prelude.Stag.Mode_expr.Var_at
-       prelude.Stag.Offset_step.Field prelude.Stag.Offset_step.Poly_field
        prelude.Stag.Pattern.Array prelude.Stag.Pattern.Deref
        prelude.Stag.Pattern.Or prelude.Stag.Toplevel.Attribute
        prelude.Stag.Toplevel.Attributed prelude.Stag.Toplevel.External
@@ -936,7 +937,8 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Toplevel.Type_nonrec prelude.Stag.Type.Kind.Alias
        prelude.Stag.Type.Kind.Record prelude.Stag.Type.Kind.Variant
        prelude.Stag.Type_decl.Param.Mode prelude.Stag.Type_expr.Arg.Mode
-       prelude.Stag.Type_ref.Path.Prelude prelude.Stag.Type_ref.Path.Program))
+       prelude.Stag.Type_expr.Write_mode prelude.Stag.Type_ref.Path.Prelude
+       prelude.Stag.Type_ref.Path.Program))
      (others_same_as_to_value true))
     |}]
 ;;
@@ -984,7 +986,7 @@ let%expect_test "an update of fields by ref round trips" =
     expr
       (Record_update
          ( expr (Var (Path (Syntax.Path.name "v"), Syntax.Annot.none))
-         , [ at (Syntax.Decl_path.Resolved "A.N.x"), expr (Lit (Int 1))
+         , [ at (Syntax.Decl_path.resolved "A.N.x"), expr (Lit (Int 1))
            ; at (Syntax.Decl_path.Path (Syntax.Path.name "y")), expr (Lit Unit)
            ] ))
   in
@@ -1340,13 +1342,16 @@ let%expect_test "names" =
           expr (Match (unit, [ at (Syntax.Pattern.Var name), unit ]))) )
     ; ( "let"
       , of_expr (fun name ->
-          expr (Let (at name, [], Syntax.Annot.none, unit, unit))) )
+          expr
+            (Let
+               (Syntax.Binder.Name (at name), [], Syntax.Annot.none, unit, unit)))
+      )
     ; ( "param"
       , of_expr (fun name ->
           expr
             (Let
-               ( at "f"
-               , [ at name, Syntax.Annot.none ]
+               ( Syntax.Binder.Name (at "f")
+               , [ Syntax.Binder.Name (at name), Syntax.Annot.none ]
                , Syntax.Annot.none
                , unit
                , unit ))) )

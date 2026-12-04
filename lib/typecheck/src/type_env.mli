@@ -101,6 +101,14 @@ val find_constructor
   -> Syntax.Decl_path.t Located.t
   -> (Constructor.t, Typecheck_error.t) Result.t
 
+(** As [find_constructor], with the views it is named through (see
+    [Module_scope.find_seen_named]). *)
+val find_named_constructor
+  :  t
+  -> Module_scope.t
+  -> Syntax.Decl_path.t Located.t
+  -> (Constructor.t * Syntax.Decl_name.View.t list, Typecheck_error.t) Result.t
+
 val find_field
   :  t
   -> Module_scope.t
@@ -121,17 +129,20 @@ val constructor
 
 val field : t -> string -> loc:Loc.t -> (Field.t, Typecheck_error.t) Result.t
 
-(** A member as seen from a module: unbound if a seal hides it, its types
-    keeping the abstract types of the seals crossed opaque. *)
+(** A member as seen from a module through [views] (none by default): unbound if
+    a seal hides it, its types keeping the abstract types of the seals crossed
+    opaque. *)
 val view_constructor
-  :  t
+  :  ?views:Syntax.Decl_name.View.t list
+  -> t
   -> Module_scope.t
   -> Constructor.t
   -> loc:Loc.t
   -> (Constructor.t, Typecheck_error.t) Result.t
 
 val view_field
-  :  t
+  :  ?views:Syntax.Decl_name.View.t list
+  -> t
   -> Module_scope.t
   -> Field.t
   -> loc:Loc.t
@@ -232,12 +243,12 @@ val set_definition
   -> loc:Loc.t
   -> unit
 
-(** The declaration of the type of canonical name [name] as [viewpoint] sees it,
-    checking it, its types [Resolved] where it is declared. [None] if it is
-    abstract there, as are the builtin types. *)
+(** The declaration of the type [decl] as [viewpoint] sees it through its views,
+    checking it, its types [Resolved] where it is declared. [None] if a seal it
+    is seen through declares it abstract or hides it, as for the builtin types. *)
 val reflect
   :  t
-  -> string
+  -> Syntax.Decl_name.t
   -> viewpoint:Module_scope.t
   -> (Reflected_decl.t option, Typecheck_error.t) Result.t
 
@@ -268,6 +279,10 @@ val layout_of : t -> Type.ty -> Var_layout.Layout_of.t
     unknown variables and abstract types. *)
 val reaches_no_cell : t -> Type.ty -> bool
 
+(** Mode crossing of [ty]: plain data crosses locality, provenance, access, and
+    stage up to [portable]; values reaching no cell cross access. *)
+val mode_crossing : t -> Type.ty -> Mode.Crossing.t
+
 (** Whether every value of [ty] crosses the access axis: it is pointer-free or
     [reaches_no_cell]. *)
 val crosses_access : t -> Type.ty -> bool
@@ -292,6 +307,15 @@ val ensure_types : t -> Type.ty -> unit
     patterns. *)
 val ensure_expr_types : t -> Typed.Expr.t -> unit
 
+(** Opens abstract type aliases and view types visible from [viewpoint] within
+    [ty], preserving all unification and mode variables. *)
+val open_type_for_viewpoint
+  :  Fresh.t
+  -> t
+  -> viewpoint:Module_scope.t
+  -> Type.ty
+  -> Type.ty
+
 (** As [elaborate] without splices, resolved at [module_] but seen from
     [viewpoint]: abstract types of sealed modules it is outside of are opaque. *)
 val elaborate_viewed
@@ -303,9 +327,11 @@ val elaborate_viewed
   -> (Type.ty * Syntax.Type_expr.t, Typecheck_error.t) Result.t
 
 (** As [elaborate_declared] without splices, seen from [viewpoint] as
-    [elaborate_viewed]: a signature's exception arguments. *)
+    [elaborate_viewed]: a signature's exception arguments, or a declaration's
+    member types, its parameters being [params]. *)
 val elaborate_viewed_declared
-  :  t
+  :  ?params:Type.arg String.Map.t
+  -> t
   -> Module_scope.t
   -> Syntax.Type_expr.t
   -> viewpoint:Module_scope.t

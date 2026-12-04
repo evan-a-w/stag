@@ -57,7 +57,7 @@ let rec items
           Located.create
             ~loc:item.loc
             (Syntax.Expr.Fun
-               ( [ Located.create ~loc:item.loc "_", Syntax.Annot.none ]
+               ( [ Syntax.Binder.Wildcard item.loc, Syntax.Annot.none ]
                , force raising ))
         | _ -> force raising
       in

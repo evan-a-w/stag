@@ -39,6 +39,8 @@ let instantiate
   ~budget
   ~find_ident_info
   ~add_ident_info
+  ~code_viewpoint
+  ~splice_viewpoint
   (code : Typed.Expr.t)
   ~entry
   =
@@ -93,44 +95,70 @@ let instantiate
     Budget.step budget ~loc:expr.loc ~f:(fun () -> go_step ~depth expr)
     [@nontail]
   and go_step ~depth (expr : Typed.Expr.t) =
-    let desc : Typed.Expr.t Typed.Expr.Desc.t =
-      match expr.desc with
-      | Var (Free name as var_ref) when depth = 0 ->
-        Var (Option.value (entry name) ~default:var_ref)
-      | Assign ((Free name as var_ref), value) when depth = 0 ->
-        Assign (Option.value (entry name) ~default:var_ref, value)
-      | Var (Bound binder) ->
-        Var (Bound (rename_binder ~persistent:false binder))
-      | Var (Persistent binder) ->
-        Var (Persistent (rename_binder ~persistent:true binder))
-      | Assign (Bound binder, value) ->
-        Assign (Bound (rename_binder ~persistent:false binder), value)
-      | Assign (Persistent binder, value) ->
-        Assign (Persistent (rename_binder ~persistent:true binder), value)
-      | Let_mut let_ -> Let_mut { let_ with ident = fresh let_.ident }
-      | Let let_ ->
-        let ident = fresh let_.ident in
-        let args = List.map let_.args ~f:fresh in
-        Let { let_ with ident; args; annots = rename_annots let_.annots }
-      | Fun fun_ ->
-        let args = Nonempty_list.map fun_.args ~f:fresh in
-        Fun { fun_ with args; annots = rename_annots fun_.annots }
-      | Match { scrutinee; cases; exception_cases } ->
-        let rename = List.map ~f:(fun (p, body) -> pattern p, body) in
-        Match
-          { scrutinee
-          ; cases = rename cases
-          ; exception_cases = rename exception_cases
-          }
-      | Splice { code; subs = Implicit providers } ->
-        Splice
-          { code
-          ; subs =
-              Implicit (Map.map providers ~f:(rename_binder ~persistent:false))
-          }
-      | desc -> desc
-    in
-    map_children ~depth { expr with desc } ~f:go
+    match expr.desc with
+    | Var (Free name, _) when depth = 0 ->
+      (match entry name with
+       | Some (var_ref, views) ->
+         let replaced = { expr with desc = Var (var_ref, views) } in
+         if Module_path.equal code_viewpoint splice_viewpoint
+         then Ok replaced
+         else
+           Ok
+             { expr with
+               desc =
+                 In_viewpoint
+                   { viewpoint = splice_viewpoint
+                   ; sealed_ty = None
+                   ; expr = replaced
+                   }
+             }
+       | None -> Ok expr)
+    | _ ->
+      let desc : Typed.Expr.t Typed.Expr.Desc.t =
+        match expr.desc with
+        | Assign (Free name, views, value) when depth = 0 ->
+          let var_ref, views =
+            Option.value (entry name) ~default:(Typed.Var_ref.Free name, views)
+          in
+          Assign (var_ref, views, value)
+        | Var (Bound binder, views) ->
+          Var (Bound (rename_binder ~persistent:false binder), views)
+        | Var (Persistent binder, views) ->
+          Var (Persistent (rename_binder ~persistent:true binder), views)
+        | Assign (Bound binder, views, value) ->
+          Assign (Bound (rename_binder ~persistent:false binder), views, value)
+        | Assign (Persistent binder, views, value) ->
+          Assign
+            (Persistent (rename_binder ~persistent:true binder), views, value)
+        | Let_mut let_ -> Let_mut { let_ with ident = fresh let_.ident }
+        | Let let_ ->
+          let ident = fresh let_.ident in
+          let args = List.map let_.args ~f:fresh in
+          Let { let_ with ident; args; annots = rename_annots let_.annots }
+        | Fun fun_ ->
+          let args = Nonempty_list.map fun_.args ~f:fresh in
+          Fun { fun_ with args; annots = rename_annots fun_.annots }
+        | Match { scrutinee; cases; exception_cases } ->
+          let rename = List.map ~f:(fun (p, body) -> pattern p, body) in
+          Match
+            { scrutinee
+            ; cases = rename cases
+            ; exception_cases = rename exception_cases
+            }
+        | Splice { code; subs = Implicit providers } ->
+          Splice
+            { code
+            ; subs =
+                Implicit
+                  (Map.map
+                     providers
+                     ~f:
+                       (Typed.Provider.map_binder
+                          ~f:(rename_binder ~persistent:false)))
+            }
+        | desc -> desc
+      in
+      map_children ~depth { expr with desc } ~f:go
   in
   go ~depth:0 code
 ;;
@@ -140,33 +168,59 @@ let splice_code
   ~budget
   ~find_ident_info
   ~add_ident_info
+  ~code_viewpoint
+  ~splice_viewpoint
+  ~sealed_ty
+  ~loc
   (code : Typed.Expr.t)
   ~(subs : Typed.Expr.t Typed.Expr.Subs.t)
   ~level
   =
+  let wrap instantiated =
+    if Module_path.equal code_viewpoint splice_viewpoint
+    then instantiated
+    else
+      { Typed.Expr.desc =
+          In_viewpoint
+            { viewpoint = code_viewpoint
+            ; sealed_ty = Some sealed_ty
+            ; expr = instantiated
+            }
+      ; ty = sealed_ty
+      ; loc
+      ; made = Typed.Expr.Made.none
+      }
+  in
   match subs with
   | Implicit providers ->
-    instantiate
-      ~stamps
-      ~budget
-      ~find_ident_info
-      ~add_ident_info
-      code
-      ~entry:(fun name ->
-        Map.find providers name
-        |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder))
+    let%map code =
+      instantiate
+        ~stamps
+        ~budget
+        ~find_ident_info
+        ~add_ident_info
+        ~code_viewpoint
+        ~splice_viewpoint
+        code
+        ~entry:(fun name ->
+          Map.find providers name
+          |> Option.bind ~f:Typed.Provider.binder
+          |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder, []))
+    in
+    wrap code
   | Explicit subs ->
     let subs =
       List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
         match sub.desc with
-        | Var ((Bound _ | Persistent _) as var_ref) -> name, First var_ref
+        | Var (((Bound _ | Persistent _ | By_symbol _) as var_ref), views) ->
+          name, First (var_ref, views)
         | _ ->
           ( name
           , Second
               ( fresh_like
                   ~stamps
                   ~add_ident_info
-                  { name; stamp = 0 }
+                  (Typed.Ident.create ~name ~stamp:0)
                   ~info:{ Typed.Ident_info.ty = sub.ty; level }
               , sub ) ))
     in
@@ -175,9 +229,9 @@ let splice_code
         (List.map subs ~f:(fun (name, sub) ->
            ( name
            , match sub with
-             | First var_ref -> var_ref
+             | First entry -> entry
              | Second ((ident : Typed.Ident.t), _) ->
-               Typed.Var_ref.Bound (Local ident) )))
+               Typed.Var_ref.Bound (Local ident), [] )))
         ~f:(fun first _ -> first)
     in
     let%map code =
@@ -186,9 +240,12 @@ let splice_code
         ~budget
         ~find_ident_info
         ~add_ident_info
+        ~code_viewpoint
+        ~splice_viewpoint
         code
         ~entry:(Map.find entries)
     in
+    let code = wrap code in
     let subs =
       List.filter_map subs ~f:(fun (name, sub) ->
         Either.Second.to_option sub
@@ -226,6 +283,7 @@ let eval_quote
   ~env_p
   ~self_closure
   ~body
+  ~viewpoint
   ~(captures : Compiled.Quote_capture.t array)
   ~level
   ~eval_splice
@@ -256,7 +314,7 @@ let eval_quote
     : Runtime_objects.Persistent_entry.t Or_error.t
     =
     match cap.kind with
-    | Value { src; is_cell; ty } ->
+    | Value { src; is_cell; ty; capture_ty } ->
       let snap =
         match src, is_cell with
         | Self_closure, false ->
@@ -301,8 +359,8 @@ let eval_quote
             ~src_p:(Layout_mem.block_ptrs content_layout cell_addr)
       in
       root_ptrs snap.ptrs;
-      Ok (Runtime_objects.Persistent_entry.Value snap)
-    | Fn { fn_id; ty } ->
+      Ok (Runtime_objects.Persistent_entry.Value { snap; capture_ty })
+    | Fn { fn_id; ty; capture_ty } ->
       let block =
         Runtime_state.alloc_closure_block
           state
@@ -313,10 +371,13 @@ let eval_quote
       root_addr block;
       Ok
         (Runtime_objects.Persistent_entry.Value
-           { ty
-           ; layout = Slot.ptr_layout
-           ; scalars = Bytes.create 0
-           ; ptrs = [| block |]
+           { snap =
+               { ty
+               ; layout = Slot.ptr_layout
+               ; scalars = Bytes.create 0
+               ; ptrs = [| block |]
+               }
+           ; capture_ty
            })
     | Generic_fn
         { params; body; partials; made; scheme; captures; parent_subst } ->
@@ -348,7 +409,7 @@ let eval_quote
       in
       Runtime_objects.Persistent_entry.Poly_value
         { body; scheme; captures; parent_subst; level }
-    | Persistent persistent_ident ->
+    | Persistent persistent_ident | Persistent_value { persistent_ident; _ } ->
       (match find_persistent persistent_ident with
        | Some entry -> Ok entry
        | None ->
@@ -374,30 +435,37 @@ let eval_quote
     persistent := Map.set !persistent ~key:ident ~data:entry
   in
   let splice_idx = ref 0 in
-  let rec build ~depth (expr : Typed.Expr.t) =
-    Budget.step budget ~loc:expr.loc ~f:(fun () -> build_step ~depth expr)
+  let rec build ~viewpoint ~depth (expr : Typed.Expr.t) =
+    Budget.step budget ~loc:expr.loc ~f:(fun () ->
+      build_step ~viewpoint ~depth expr)
     [@nontail]
-  and build_step ~depth (expr : Typed.Expr.t) =
+  and build_step ~viewpoint ~depth (expr : Typed.Expr.t) =
     match expr.desc with
-    | Var (Persistent (Local ident)) when (find_ident_info ident).level <= level
-      ->
+    | Var (Persistent (Local ident), views)
+      when (find_ident_info ident).level <= level ->
       let%map renamed =
         match Hashtbl.find renames ident with
         | Some renamed -> Ok renamed
         | None ->
           let%map entry = lookup_persistent_entry ident in
-          let renamed =
-            fresh_like
-              ~stamps
-              ~add_ident_info
-              ident
-              ~info:(find_ident_info ident)
+          let orig_info = find_ident_info ident in
+          let info =
+            match entry with
+            | Value { snap = _; capture_ty } ->
+              { orig_info with ty = capture_ty }
+            | Poly_fn { scheme; parent_subst; _ }
+            | Poly_value { scheme; parent_subst; _ } ->
+              let ty =
+                Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
+              in
+              { orig_info with ty }
           in
+          let renamed = fresh_like ~stamps ~add_ident_info ident ~info in
           Hashtbl.set renames ~key:ident ~data:renamed;
           add_persistent_entry ~ident:renamed ~entry;
           renamed
       in
-      { expr with desc = Var (Persistent (Local renamed)) }
+      { expr with desc = Var (Persistent (Local renamed), views) }
     | Splice { code = _; subs } when depth = 1 ->
       let idx = !splice_idx in
       incr splice_idx;
@@ -405,7 +473,11 @@ let eval_quote
       incr pushed_roots;
       let%bind () = eval_splice idx ~dst_p:slot in
       let code_addr = Memory.load_addr slot in
-      let%bind ({ expr = code_expr; persistent = code_persistent; level = _ }
+      let%bind ({ expr = code_expr
+                ; persistent = code_persistent
+                ; level = _
+                ; viewpoint = code_viewpoint
+                }
                  : Runtime_objects.Code.t)
         =
         match
@@ -422,7 +494,7 @@ let eval_quote
       let%bind (subs : Typed.Expr.t Typed.Expr.Subs.t) =
         match subs with
         | Explicit subs ->
-          let%map subs = map_fields subs ~f:(build ~depth) in
+          let%map subs = map_fields subs ~f:(build ~viewpoint ~depth) in
           Typed.Expr.Subs.Explicit subs
         | Implicit _ -> Ok subs
       in
@@ -433,10 +505,19 @@ let eval_quote
         ~budget
         ~find_ident_info
         ~add_ident_info
+        ~code_viewpoint
+        ~splice_viewpoint:viewpoint
+        ~sealed_ty:expr.ty
+        ~loc:expr.loc
         code_expr
         ~subs
         ~level:(level + 1)
-    | _ -> map_children ~depth expr ~f:(fun ~depth -> build ~depth)
+    | Quote { body = inner_body; viewpoint = inner_vp } ->
+      let%map inner_body =
+        build ~viewpoint:inner_vp ~depth:(depth + 1) inner_body
+      in
+      { expr with desc = Quote { body = inner_body; viewpoint = inner_vp } }
+    | _ -> map_children ~depth expr ~f:(fun ~depth -> build ~viewpoint ~depth)
   in
   Exn.protect
     ~finally:(fun () ->
@@ -444,12 +525,16 @@ let eval_quote
         Rt.shadow_pop_frame rt
       done)
     ~f:(fun () ->
-      let%map built = build ~depth:1 body in
+      let%map built = build ~viewpoint ~depth:1 body in
       let handle =
         Runtime_state.alloc_handle
           state
           Runtime_objects.Code.handle_kind
-          { expr = built; persistent = !persistent; level = level + 1 }
+          { expr = built
+          ; persistent = !persistent
+          ; level = level + 1
+          ; viewpoint
+          }
       in
       Memory.store_addr dst_p handle)
 ;;

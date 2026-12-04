@@ -2151,6 +2151,7 @@ static void test_quote_build_and_erase(void) {
     qbuf_u32(&inner, 4U);
     qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "a");
     qbuf_u8(&inner, STAG_EXPR_QUOTE);
+      qbuf_u32(&inner, 0U);
       qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "a");
     qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "g");
     qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "z");

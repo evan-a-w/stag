@@ -25,13 +25,18 @@ module Embedded = struct
   type t =
     { renames : Typed.Ident.t Typed.Ident.Table.t
     ; mutable values : Value.t Typed.Ident.Map.t
+    ; mutable types : (Typed.Ident.t * Type.ty) list
     }
 
   let create () =
-    { renames = Typed.Ident.Table.create (); values = Typed.Ident.Map.empty }
+    { renames = Typed.Ident.Table.create ()
+    ; values = Typed.Ident.Map.empty
+    ; types = []
+    }
   ;;
 
   let add t ~ident ~value = t.values <- Map.set t.values ~key:ident ~data:value
+  let add_type t ~ident ~ty = t.types <- (ident, ty) :: t.types
 end
 
 (* A place that a [Store] writes to: a pointer's cell, and the fields of the
@@ -52,6 +57,7 @@ module Next = struct
     | Eval of
         { env : Value.t Env.t @@ global
         ; level : int
+        ; type_subst : Type_subst.t @@ global
         ; expr : Typed.Expr.t @@ global
         }
     | Failed of Error.t @@ global
@@ -80,7 +86,7 @@ module Phase = struct
   type t =
     | Run_time
     | Compile_time of
-        { reflect : string -> Value.t Or_error.t
+        { reflect : Syntax.Decl_name.t -> Value.t Or_error.t
         ; type_path :
             Decl_ref.t -> [ `Prelude of string list | `Program of string list ]
         }
@@ -97,6 +103,7 @@ type t =
   (** Each has a slot in [env] once queued, filled once [Evaluated]. Once
       queued, only [force] and [bind_functions] change its state. *)
   ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
+  ; type_decls : Signature.Type_decl.t String.Table.t
   ; closure_captures : Typed.Ident.Hash_set.t Typed.Ident.Table.t
   ; mutable env : Value.t Env.t
   ; stamps : Stamp_counter.t
@@ -142,6 +149,7 @@ let type_id = Type_equal.Id.create ~name:"Treewalk" sexp_of_opaque
 let create ~stamps () =
   { toplevels = Typed.Ident.Table.create ()
   ; ident_info = Typed.Ident.Table.create ()
+  ; type_decls = String.Table.create ()
   ; closure_captures = Typed.Ident.Table.create ()
   ; env = Env.create ()
   ; stamps
@@ -169,7 +177,7 @@ let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info
 ;;
 
-let add_type_decl _t ~name:_ ~decl:_ = ()
+let add_type_decl t ~name ~decl = Hashtbl.set t.type_decls ~key:name ~data:decl
 
 let add_scc t (scc : Typed.Scc.t) ~allocations:_ =
   List.iter scc.members ~f:(fun { ident; _ } ->
@@ -230,7 +238,8 @@ let fresh_like t (ident : Typed.Ident.t) ~info =
 
 (* A copy of [code] with fresh binders, so copies spliced into one program are
    distinct, and the entries of its context resolved by [entry]. *)
-let instantiate t (code : Typed.Expr.t) ~entry =
+let instantiate t (code : Typed.Expr.t) ~code_viewpoint ~splice_viewpoint ~entry
+  =
   let renames = Typed.Ident.Table.create () in
   (* An or-pattern binds each of its idents on both sides. *)
   let fresh ident =
@@ -285,44 +294,70 @@ let instantiate t (code : Typed.Expr.t) ~entry =
     Budget.step t.budget ~loc:expr.loc ~f:(fun () -> go_step ~depth expr)
     [@nontail]
   and go_step ~depth (expr : Typed.Expr.t) =
-    let desc : Typed.Expr.t Typed.Expr.Desc.t =
-      match expr.desc with
-      | Var (Free name as var_ref) when depth = 0 ->
-        Var (Option.value (entry name) ~default:var_ref)
-      | Assign ((Free name as var_ref), value) when depth = 0 ->
-        Assign (Option.value (entry name) ~default:var_ref, value)
-      | Var (Bound binder) ->
-        Var (Bound (rename_binder ~persistent:false binder))
-      | Var (Persistent binder) ->
-        Var (Persistent (rename_binder ~persistent:true binder))
-      | Assign (Bound binder, value) ->
-        Assign (Bound (rename_binder ~persistent:false binder), value)
-      | Assign (Persistent binder, value) ->
-        Assign (Persistent (rename_binder ~persistent:true binder), value)
-      | Let_mut let_ -> Let_mut { let_ with ident = fresh let_.ident }
-      | Let let_ ->
-        let ident = fresh let_.ident in
-        let args = List.map let_.args ~f:fresh in
-        Let { let_ with ident; args; annots = rename_annots let_.annots }
-      | Fun fun_ ->
-        let args = Nonempty_list.map fun_.args ~f:fresh in
-        Fun { fun_ with args; annots = rename_annots fun_.annots }
-      | Match { scrutinee; cases; exception_cases } ->
-        let rename = List.map ~f:(fun (p, body) -> pattern p, body) in
-        Match
-          { scrutinee
-          ; cases = rename cases
-          ; exception_cases = rename exception_cases
-          }
-      | Splice { code; subs = Implicit providers } ->
-        Splice
-          { code
-          ; subs =
-              Implicit (Map.map providers ~f:(rename_binder ~persistent:false))
-          }
-      | desc -> desc
-    in
-    map_children ~depth { expr with desc } ~f:go
+    match expr.desc with
+    | Var (Free name, _) when depth = 0 ->
+      (match entry name with
+       | Some (var_ref, views) ->
+         let replaced = { expr with desc = Var (var_ref, views) } in
+         if Module_path.equal code_viewpoint splice_viewpoint
+         then Ok replaced
+         else
+           Ok
+             { expr with
+               desc =
+                 In_viewpoint
+                   { viewpoint = splice_viewpoint
+                   ; sealed_ty = None
+                   ; expr = replaced
+                   }
+             }
+       | None -> Ok expr)
+    | _ ->
+      let desc : Typed.Expr.t Typed.Expr.Desc.t =
+        match expr.desc with
+        | Assign (Free name, views, value) when depth = 0 ->
+          let var_ref, views =
+            Option.value (entry name) ~default:(Typed.Var_ref.Free name, views)
+          in
+          Assign (var_ref, views, value)
+        | Var (Bound binder, views) ->
+          Var (Bound (rename_binder ~persistent:false binder), views)
+        | Var (Persistent binder, views) ->
+          Var (Persistent (rename_binder ~persistent:true binder), views)
+        | Assign (Bound binder, views, value) ->
+          Assign (Bound (rename_binder ~persistent:false binder), views, value)
+        | Assign (Persistent binder, views, value) ->
+          Assign
+            (Persistent (rename_binder ~persistent:true binder), views, value)
+        | Let_mut let_ -> Let_mut { let_ with ident = fresh let_.ident }
+        | Let let_ ->
+          let ident = fresh let_.ident in
+          let args = List.map let_.args ~f:fresh in
+          Let { let_ with ident; args; annots = rename_annots let_.annots }
+        | Fun fun_ ->
+          let args = Nonempty_list.map fun_.args ~f:fresh in
+          Fun { fun_ with args; annots = rename_annots fun_.annots }
+        | Match { scrutinee; cases; exception_cases } ->
+          let rename = List.map ~f:(fun (p, body) -> pattern p, body) in
+          Match
+            { scrutinee
+            ; cases = rename cases
+            ; exception_cases = rename exception_cases
+            }
+        | Splice { code; subs = Implicit providers } ->
+          Splice
+            { code
+            ; subs =
+                Implicit
+                  (Map.map
+                     providers
+                     ~f:
+                       (Typed.Provider.map_binder
+                          ~f:(rename_binder ~persistent:false)))
+            }
+        | desc -> desc
+      in
+      map_children ~depth { expr with desc } ~f:go
   in
   go ~depth:0 code
 ;;
@@ -331,27 +366,51 @@ let instantiate t (code : Typed.Expr.t) ~entry =
 let splice_code
   t
   (code : Typed.Expr.t)
+  ~code_viewpoint
+  ~splice_viewpoint
+  ~sealed_ty
+  ~loc
   ~(subs : Typed.Expr.t Typed.Expr.Subs.t)
   ~level
   =
+  let wrap instantiated =
+    if Module_path.equal code_viewpoint splice_viewpoint
+    then instantiated
+    else
+      { Typed.Expr.desc =
+          In_viewpoint
+            { viewpoint = code_viewpoint
+            ; sealed_ty = Some sealed_ty
+            ; expr = instantiated
+            }
+      ; ty = sealed_ty
+      ; loc
+      ; made = Typed.Expr.Made.none
+      }
+  in
   match subs with
   | Implicit providers ->
-    instantiate t code ~entry:(fun name ->
-      Map.find providers name
-      |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder))
+    let%map code =
+      instantiate t code ~code_viewpoint ~splice_viewpoint ~entry:(fun name ->
+        Map.find providers name
+        |> Option.bind ~f:Typed.Provider.binder
+        |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder, []))
+    in
+    wrap code
   | Explicit subs ->
     (* A variable is substituted as itself, so that the code assigns it if it is
        mutable, and reads its value when it does. *)
     let subs =
       List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
         match sub.desc with
-        | Var ((Bound _ | Persistent _) as var_ref) -> name, First var_ref
+        | Var (((Bound _ | Persistent _ | By_symbol _) as var_ref), views) ->
+          name, First (var_ref, views)
         | _ ->
           ( name
           , Second
               ( fresh_like
                   t
-                  { name; stamp = 0 }
+                  (Typed.Ident.create ~name ~stamp:0)
                   ~info:{ Typed.Ident_info.ty = sub.ty; level }
               , sub ) ))
     in
@@ -360,12 +419,20 @@ let splice_code
         (List.map subs ~f:(fun (name, sub) ->
            ( name
            , match sub with
-             | First var_ref -> var_ref
+             | First entry -> entry
              | Second ((ident : Typed.Ident.t), _) ->
-               Typed.Var_ref.Bound (Local ident) )))
+               Typed.Var_ref.Bound (Local ident), [] )))
         ~f:(fun first _ -> first)
     in
-    let%map code = instantiate t code ~entry:(Map.find entries) in
+    let%map code =
+      instantiate
+        t
+        code
+        ~code_viewpoint
+        ~splice_viewpoint
+        ~entry:(Map.find entries)
+    in
+    let code = wrap code in
     let subs =
       List.filter_map subs ~f:(fun (name, sub) ->
         Either.Second.to_option sub
@@ -552,12 +619,61 @@ let poly_field fields label : Value.t Eval_result.t @ local = exclave_
 ;;
 
 let code_of_value (value : Value.t)
-  : (Typed.Expr.t * Value.t Typed.Ident.Map.t) Eval_result.t @ local
+  : (Typed.Expr.t
+    * Value.t Typed.Ident.Map.t
+    * (Typed.Ident.t * Type.ty) list
+    * Module_path.t)
+      Eval_result.t @ local
   = exclave_
   match value with
-  | Code { expr; persistent; level = _ } -> Eval_result.return (expr, persistent)
+  | Code { expr; persistent; embedded_types; level = _; viewpoint } ->
+    Eval_result.return (expr, persistent, embedded_types, viewpoint)
   | _ ->
     Eval_result.error_s [%message "Spliced a non-code value" (value : Value.t)]
+;;
+
+let collect_transitive_captures t (embedded : Embedded.t) (value : Value.t) =
+  let seen_idents = Typed.Ident.Hash_set.create () in
+  let rec walk_val (v : Value.t) =
+    match v with
+    | Function { env; type_subst; _ } ->
+      Env.iter env ~f:(fun ~ident ~value ->
+        if (not (Hashtbl.mem t.toplevels ident))
+           && not (Hash_set.mem seen_idents ident)
+        then (
+          Hash_set.add seen_idents ident;
+          (match Hashtbl.find t.ident_info ident with
+           | Some info ->
+             let ty = Type_subst.apply type_subst info.ty in
+             Embedded.add_type embedded ~ident ~ty
+           | None -> ());
+          walk_val value))
+    | Tuple vs | Construct (_, vs) -> List.iter vs ~f:walk_val
+    | Box v | Poly_variant (_, v) -> walk_val v
+    | Record (_, arr) -> Array.iter arr ~f:walk_val
+    | Poly_record m -> Map.iter m ~f:walk_val
+    | Array buf ->
+      for i = 0 to buf.length - 1 do
+        walk_val buf.data.(i)
+      done
+    | Code { embedded_types; _ } ->
+      List.iter embedded_types ~f:(fun (ident, ty) ->
+        Embedded.add_type embedded ~ident ~ty)
+    | Int _
+    | Bool _
+    | String _
+    | Char _
+    | Unit
+    | Ptr _
+    | Raw_ptr _
+    | Offset _
+    | Prim _
+    | External _
+    | Intrinsic _
+    | Type _
+    | Ref _ -> ()
+  in
+  walk_val value
 ;;
 
 (* Toplevels are evaluated on first use, so compile time evaluation only runs
@@ -573,7 +689,9 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
     Hashtbl.set t.toplevels ~key:ident ~data:Evaluating;
     (* An exception, eg. from [reflect], abandons the evaluation, to be done
        again when next forced. *)
-    (match eval t ~env:(Env.create ()) ~level:0 body with
+    (match
+       eval t ~env:(Env.create ()) ~level:0 ~type_subst:Type_subst.empty body
+     with
      | exception exn ->
        Hashtbl.set t.toplevels ~key:ident ~data:(Unevaluated body);
        raise exn
@@ -644,7 +762,14 @@ and bind_functions t ({ members } : Typed.Scc.t) : unit Eval_result.t @ local
     Eval_result.List.map
       functions
       ~f:(fun ({ ident; body; _ }, args) -> exclave_
-        closure t ~env:t.env ~level:0 ~ident ~args ~body)
+        closure
+          t
+          ~env:t.env
+          ~level:0
+          ~type_subst:Type_subst.empty
+          ~ident
+          ~args
+          ~body)
   with
   | Error { global = error } ->
     List.iter members ~f:(fun { ident; _ } ->
@@ -661,12 +786,14 @@ and bind_functions t ({ members } : Typed.Scc.t) : unit Eval_result.t @ local
       Hashtbl.set t.toplevels ~key:ident ~data:(Unevaluated body));
     Eval_result.return ()
 
-and store_place t ~env ~level (expr : Typed.Expr.t)
+and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
   : Store_place.t Eval_result.t @ local
   = exclave_
   match expr.desc with
   | Deref pointer ->
-    let%bindl.Local_result { global = pointer } = eval t ~env ~level pointer in
+    let%bindl.Local_result { global = pointer } =
+      eval t ~env ~level ~type_subst pointer
+    in
     (match pointer with
      | Ptr { cell; path } -> Eval_result.return { Store_place.cell; path }
      | _ ->
@@ -674,17 +801,21 @@ and store_place t ~env ~level (expr : Typed.Expr.t)
          [%message "Dereferenced a non-pointer" (pointer : Value.t)])
   | Field (inner, field) ->
     let%bindl.Local_result { global = place } =
-      store_place t ~env ~level inner
+      store_place t ~env ~level ~type_subst inner
     in
     Eval_result.return { place with path = place.path @ [ Field field.index ] }
   | Poly_field (inner, label) ->
     let%bindl.Local_result { global = place } =
-      store_place t ~env ~level inner
+      store_place t ~env ~level ~type_subst inner
     in
     Eval_result.return { place with path = place.path @ [ Poly_field label ] }
   | Index (arr, idx) ->
-    let%bindl.Local_result { global = arr } = eval t ~env ~level arr in
-    let%bindl.Local_result { global = idx } = eval t ~env ~level idx in
+    let%bindl.Local_result { global = arr } =
+      eval t ~env ~level ~type_subst arr
+    in
+    let%bindl.Local_result { global = idx } =
+      eval t ~env ~level ~type_subst idx
+    in
     (match arr, idx with
      | Array buf, Int index ->
        if index < 0 || index >= buf.length
@@ -698,7 +829,7 @@ and store_place t ~env ~level (expr : Typed.Expr.t)
      | _ ->
        Eval_result.error_s
          [%message "Indexed a non-array" (arr : Value.t) (idx : Value.t)])
-  | Var (Bound (Local ident) | Persistent (Local ident)) ->
+  | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
     (match Env.find_slot env ~fallback:t.env ident with
      | This cell ->
        Eval_result.return { Store_place.cell = Slot cell; path = [] }
@@ -710,65 +841,70 @@ and store_place t ~env ~level (expr : Typed.Expr.t)
       [%message "Not a place to store to" (expr : Typed.Expr.t)]
 
 (* [env] has the bindings of the current activation, at [level]. *)
-and eval t ~env ~level expr : Value.t Eval_result.t @ local = exclave_
+and eval t ~env ~level ~type_subst expr : Value.t Eval_result.t @ local
+  = exclave_
   match Budget.enter t.budget ~loc:expr.loc with
   | Error error -> Eval_result.error error
   | Ok () ->
-    let result = run t ~env ~level expr in
+    let result = run t ~env ~level ~type_subst expr in
     Budget.exit t.budget;
     result
 
 (* Steps until a value, each tail step counted but no deeper. The [Next.t] of a
    step is on [run]'s stack, freed by the tail call, its fields being global. *)
-and run t ~env ~level expr : Value.t Eval_result.t @ local =
-  match step t ~env ~level expr with
+and run t ~env ~level ~type_subst expr : Value.t Eval_result.t @ local =
+  match step t ~env ~level ~type_subst expr with
   | Value value -> exclave_ Eval_result.return value
   | Failed error -> exclave_ Eval_result.error error
-  | Eval { env; level; expr } ->
+  | Eval { env; level; type_subst; expr } ->
     (match Budget.tail_step t.budget ~loc:expr.loc with
      | Error error -> exclave_ Eval_result.error error
-     | Ok () -> exclave_ run t ~env ~level expr)
+     | Ok () -> exclave_ run t ~env ~level ~type_subst expr)
 
-and step t ~env ~level (expr : Typed.Expr.t) : Next.t =
+and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
   match expr.desc with
   | App (f, arg) ->
-    (match eval t ~env ~level f with
+    (match eval t ~env ~level ~type_subst f with
      | Error { global = error } -> exclave_ Failed error
      | Ok { global = f } ->
-       (match eval t ~env ~level arg with
+       (match eval t ~env ~level ~type_subst arg with
         | Error { global = error } -> exclave_ Failed error
         | Ok { global = arg } -> exclave_ apply t f arg ~loc:expr.loc))
-  | Annotated (expr, _) | Marked (_, expr) -> exclave_ Eval { env; level; expr }
+  | Annotated (expr, _) | Marked (_, expr) | In_viewpoint { expr; _ } ->
+    exclave_ Eval { env; level; type_subst; expr }
   | Let { ident; args; body; in_; _ } ->
-    (match bind_let t ~env ~level ~ident ~args ~body with
+    (match bind_let t ~env ~level ~type_subst ~ident ~args ~body with
      | Error { global = error } -> exclave_ Failed error
-     | Ok { global = () } -> exclave_ Eval { env; level; expr = in_ })
+     | Ok { global = () } ->
+       exclave_ Eval { env; level; type_subst; expr = in_ })
   | Seq (first, second) ->
-    (match eval t ~env ~level first with
+    (match eval t ~env ~level ~type_subst first with
      | Error { global = error } -> exclave_ Failed error
      | Ok { global = (_ : Value.t) } ->
-       exclave_ Eval { env; level; expr = second })
+       exclave_ Eval { env; level; type_subst; expr = second })
   | Let_mut { ident; body; in_; annot = _ } ->
-    (match eval t ~env ~level body with
+    (match eval t ~env ~level ~type_subst body with
      | Error { global = error } -> exclave_ Failed error
      | Ok { global = value } ->
        Env.declare env ~ident;
        Env.set env ~ident ~value;
-       exclave_ Eval { env; level; expr = in_ })
+       exclave_ Eval { env; level; type_subst; expr = in_ })
   | Toplevel_splice { code = _; expansion } ->
-    exclave_ Eval { env; level; expr = expansion }
+    exclave_ Eval { env; level; type_subst; expr = expansion }
   | Match { scrutinee; cases; exception_cases } ->
-    (match eval t ~env ~level scrutinee with
+    (match eval t ~env ~level ~type_subst scrutinee with
      | Ok { global = value } ->
-       exclave_ eval_match t ~env ~level value cases ~loc:expr.loc
+       exclave_ eval_match t ~env ~level ~type_subst value cases ~loc:expr.loc
      | Error { global = error } ->
        (match exception_cases, Runtime_error.raised error with
         | _ :: _, Some exn ->
-          exclave_ handle t ~env ~level exn exception_cases ~unhandled:error
+          exclave_
+          handle t ~env ~level ~type_subst exn exception_cases ~unhandled:error
         | _ -> exclave_ Failed error))
-  | _ -> exclave_ Next.of_local_result (step_value t ~env ~level expr)
+  | _ ->
+    exclave_ Next.of_local_result (step_value t ~env ~level ~type_subst expr)
 
-and step_value t ~env ~level (expr : Typed.Expr.t)
+and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   : Value.t Eval_result.t @ local
   = exclave_
   match expr.desc with
@@ -780,23 +916,49 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
        Eval_result.return Value.Unit
      | Run_time | Compile_time _ ->
        Eval_result.error_s [%message "[%expect] outside a running expect test"])
-  | Var (Bound (Local ident | Toplevel ident))
-  | Var (Persistent (Local ident | Toplevel ident)) ->
-    lookup t env ident ~loc:expr.loc
-  | Var (Free name) ->
+  | Var
+      ( ( Bound (Local ident | Toplevel ident)
+        | Persistent (Local ident | Toplevel ident)
+        | By_symbol ident )
+      , _ ) ->
+    (match lookup t env ident ~loc:expr.loc with
+     | Error _ as err -> err
+     | Ok { global = v } ->
+       let v =
+         match v with
+         | Value.Function fn ->
+           (match Hashtbl.find t.ident_info ident with
+            | Some info ->
+              let type_subst =
+                Type_subst.match_scheme
+                  ~aliases:t.type_decls
+                  ~parent:fn.type_subst
+                  ~caller:type_subst
+                  ~scheme:info.ty
+                  ~instance:expr.ty
+              in
+              Value.Function { fn with type_subst }
+            | None -> v)
+         | _ -> v
+       in
+       Eval_result.return v)
+  | Var (Free name, _) ->
     Eval_result.error_s [%message "Free variable of code evaluated" name]
-  | Var (Prim prim) -> Eval_result.return (Value.Prim { prim; applied = [] })
+  | Var (Prim prim, _) -> Eval_result.return (Value.Prim { prim; applied = [] })
   | External { symbol; signature; at_compile_time } ->
     Eval_result.return
       (Value.External { symbol; signature; at_compile_time; applied = [] })
-  | Var (Intrinsic intrinsic) ->
+  | Var (Intrinsic intrinsic, _) ->
     Eval_result.return (Value.Intrinsic { intrinsic; applied = [] })
   | Type ty -> Eval_result.return (Value.Type ty)
-  | Assign (var_ref, value) ->
-    let%bindl.Local_result { global = value } = eval t ~env ~level value in
+  | Assign (var_ref, _, value) ->
+    let%bindl.Local_result { global = value } =
+      eval t ~env ~level ~type_subst value
+    in
     (match var_ref with
      | Bound (Local ident | Toplevel ident)
-     | Persistent (Local ident | Toplevel ident) ->
+     | Persistent (Local ident | Toplevel ident)
+     | By_symbol ident ->
        let%bindl.Local_result { global = () } = force t ident in
        (match Env.find_slot env ~fallback:t.env ident with
         | This slot ->
@@ -814,34 +976,54 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
   | Let_mut _
   | Annotated _
   | Marked _
+  | In_viewpoint _
   | Toplevel_splice _
-  | Match _ -> run t ~env ~level expr
+  | Match _ -> run t ~env ~level ~type_subst expr
   | Fun { args = first :: _ as args; annots = _; body } ->
     (* Its first parameter identifies it, as a let's name does. *)
-    closure t ~env ~level ~ident:first ~args:(Nonempty_list.to_list args) ~body
+    closure
+      t
+      ~env
+      ~level
+      ~type_subst
+      ~ident:first
+      ~args:(Nonempty_list.to_list args)
+      ~body
   | Splice _ ->
     Eval_result.error_s [%message "Splice outside a quote evaluated"]
   | Error _ -> reached_error ~loc:expr.loc
-  | Quote body ->
+  | Quote { body; viewpoint } ->
     let embedded = Embedded.create () in
-    (match build t ~env ~level ~embedded ~depth:1 body with
+    (match
+       build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth:1 body
+     with
      | Ok expr ->
        Eval_result.return
-         (Value.Code { expr; persistent = embedded.values; level = level + 1 })
+         (Value.Code
+            { expr
+            ; persistent = embedded.values
+            ; embedded_types = List.rev embedded.types
+            ; level = level + 1
+            ; viewpoint
+            })
      | Error error -> Eval_result.error error)
   | Tuple exprs ->
     let%mapl_fun.Local_result { global = values } =
-      eval_all t ~env ~level exprs
+      eval_all t ~env ~level ~type_subst exprs
     in
     { global = Value.Tuple values }
   | Array exprs ->
     let%mapl_fun.Local_result { global = values } =
-      eval_all t ~env ~level exprs
+      eval_all t ~env ~level ~type_subst exprs
     in
     { global = Value.Array (Value.Array_buf.create values) }
   | Index (arr, idx) ->
-    let%bindl.Local_result { global = arr } = eval t ~env ~level arr in
-    let%bindl.Local_result { global = idx } = eval t ~env ~level idx in
+    let%bindl.Local_result { global = arr } =
+      eval t ~env ~level ~type_subst arr
+    in
+    let%bindl.Local_result { global = idx } =
+      eval t ~env ~level ~type_subst idx
+    in
     (match arr, idx with
      | Array buf, Int i ->
        (match Value.Array_buf.get buf i with
@@ -854,9 +1036,15 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
        Eval_result.error_s
          [%message "Indexed a non-array" (arr : Value.t) (idx : Value.t)])
   | Index_set (arr, idx, value) ->
-    let%bindl.Local_result { global = arr } = eval t ~env ~level arr in
-    let%bindl.Local_result { global = idx } = eval t ~env ~level idx in
-    let%bindl.Local_result { global = value } = eval t ~env ~level value in
+    let%bindl.Local_result { global = arr } =
+      eval t ~env ~level ~type_subst arr
+    in
+    let%bindl.Local_result { global = idx } =
+      eval t ~env ~level ~type_subst idx
+    in
+    let%bindl.Local_result { global = value } =
+      eval t ~env ~level ~type_subst value
+    in
     (match arr, idx with
      | Array buf, Int i ->
        if Value.Array_buf.set buf i value
@@ -871,12 +1059,12 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
            "Indexed assignment on a non-array" (arr : Value.t) (idx : Value.t)])
   | Construct (constructor, exprs) ->
     let%mapl_fun.Local_result { global = values } =
-      eval_all t ~env ~level exprs
+      eval_all t ~env ~level ~type_subst exprs
     in
     { global = Value.Construct (constructor, values) }
   | Record { record = record_type; fields } ->
     let%mapl_fun.Local_result { global = values } =
-      eval_fields t ~env ~level fields
+      eval_fields t ~env ~level ~type_subst fields
     in
     let record =
       Array.create ~len:(Array.length record_type.fields) Value.Unit
@@ -885,7 +1073,9 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
       record.(field.index) <- value);
     { global = Value.Record (record_type, record) }
   | Deref pointer ->
-    let%bindl.Local_result { global = pointer } = eval t ~env ~level pointer in
+    let%bindl.Local_result { global = pointer } =
+      eval t ~env ~level ~type_subst pointer
+    in
     (match pointer with
      | Ptr { cell; path } -> Eval_result.of_or_error (Value.load ~cell ~path)
      | Box value -> Eval_result.return value
@@ -893,7 +1083,9 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
        Eval_result.error_s
          [%message "Dereferenced a non-pointer" (pointer : Value.t)])
   | Field (expr, field) ->
-    let%bindl.Local_result { global = value } = eval t ~env ~level expr in
+    let%bindl.Local_result { global = value } =
+      eval t ~env ~level ~type_subst expr
+    in
     (match value with
      | Record (_, values) when field.index < Array.length values ->
        Eval_result.return values.(field.index)
@@ -904,11 +1096,13 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
   | Addr place ->
     (match Type.of_box expr.ty with
      | Some _ ->
-       let%bindl.Local_result { global = value } = eval t ~env ~level place in
+       let%bindl.Local_result { global = value } =
+         eval t ~env ~level ~type_subst place
+       in
        Eval_result.return (Value.Box value)
      | None ->
        let%bindl.Local_result { global = { cell; path } } =
-         store_place t ~env ~level place
+         store_place t ~env ~level ~type_subst place
        in
        Eval_result.return (Value.Ptr { cell; path }))
   | Offset path ->
@@ -922,8 +1116,12 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
     Eval_result.return (Value.Offset (steps path []))
   | Offset_base -> Eval_result.error_s [%message "Evaluated a bare offset base"]
   | At_offset (pointer, offset) ->
-    let%bindl.Local_result { global = pointer } = eval t ~env ~level pointer in
-    let%bindl.Local_result { global = offset } = eval t ~env ~level offset in
+    let%bindl.Local_result { global = pointer } =
+      eval t ~env ~level ~type_subst pointer
+    in
+    let%bindl.Local_result { global = offset } =
+      eval t ~env ~level ~type_subst offset
+    in
     (match pointer, offset with
      | Ptr { cell; path }, Offset steps ->
        Eval_result.return (Value.Ptr { cell; path = path @ steps })
@@ -940,18 +1138,22 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
              (offset : Value.t)])
   | Store (target, value) ->
     let%bindl.Local_result { global = place } =
-      store_place t ~env ~level target
+      store_place t ~env ~level ~type_subst target
     in
-    let%bindl.Local_result { global = value } = eval t ~env ~level value in
+    let%bindl.Local_result { global = value } =
+      eval t ~env ~level ~type_subst value
+    in
     let%bindl.Local_result (_ : unit Global.t) =
       Value.store ~cell:place.cell ~path:place.path ~value
       |> Eval_result.of_or_error
     in
     Eval_result.return Value.Unit
   | Record_update { expr; fields; record = _ } ->
-    let%bindl.Local_result { global = value } = eval t ~env ~level expr in
+    let%bindl.Local_result { global = value } =
+      eval t ~env ~level ~type_subst expr
+    in
     let%bindl.Local_result { global = values } =
-      eval_fields t ~env ~level fields
+      eval_fields t ~env ~level ~type_subst fields
     in
     (match value with
      | Record (record_type, record)
@@ -965,20 +1167,24 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
        Eval_result.error_s [%message "Update of a non-record" (value : Value.t)])
   | Poly_record fields ->
     let%bindl.Local_result { global = fields } =
-      eval_fields t ~env ~level fields
+      eval_fields t ~env ~level ~type_subst fields
     in
     (match String.Map.of_alist_or_error fields with
      | Ok fields -> Eval_result.return (Value.Poly_record fields)
      | Error error -> Eval_result.error error)
   | Poly_field (expr, label) ->
-    let%bindl.Local_result { global = value } = eval t ~env ~level expr in
+    let%bindl.Local_result { global = value } =
+      eval t ~env ~level ~type_subst expr
+    in
     let%bindl.Local_result { global = fields } = poly_record value in
     poly_field fields label
   | Poly_extend (fields, expr) ->
     let%bindl.Local_result { global = added } =
-      eval_fields t ~env ~level fields
+      eval_fields t ~env ~level ~type_subst fields
     in
-    let%bindl.Local_result { global = value } = eval t ~env ~level expr in
+    let%bindl.Local_result { global = value } =
+      eval t ~env ~level ~type_subst expr
+    in
     let%mapl_fun.Local_result { global = fields } = poly_record value in
     { global =
         Value.Poly_record
@@ -986,14 +1192,18 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
              Map.set fields ~key ~data))
     }
   | Poly_restrict (expr, label) ->
-    let%bindl.Local_result { global = value } = eval t ~env ~level expr in
+    let%bindl.Local_result { global = value } =
+      eval t ~env ~level ~type_subst expr
+    in
     let%mapl_fun.Local_result { global = fields } = poly_record value in
     { global = Value.Poly_record (Map.remove fields label) }
   | Poly_update (expr, updates) ->
-    let%bindl.Local_result { global = value } = eval t ~env ~level expr in
+    let%bindl.Local_result { global = value } =
+      eval t ~env ~level ~type_subst expr
+    in
     let%bindl.Local_result { global = fields } = poly_record value in
     let%mapl_fun.Local_result { global = updates } =
-      eval_fields t ~env ~level updates
+      eval_fields t ~env ~level ~type_subst updates
     in
     { global =
         Value.Poly_record
@@ -1003,60 +1213,72 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
   | Poly_variant (tag, None) ->
     Eval_result.return (Value.Poly_variant (tag, Unit))
   | Poly_variant (tag, Some expr) ->
-    let%mapl_fun.Local_result { global = value } = eval t ~env ~level expr in
+    let%mapl_fun.Local_result { global = value } =
+      eval t ~env ~level ~type_subst expr
+    in
     { global = Value.Poly_variant (tag, value) }
 
-and eval_all t ~env ~level exprs : Value.t list Eval_result.t @ local = exclave_
-  Eval_result.List.map exprs ~f:(fun expr -> exclave_ eval t ~env ~level expr)
+and eval_all t ~env ~level ~type_subst exprs
+  : Value.t list Eval_result.t @ local
+  = exclave_
+  Eval_result.List.map exprs ~f:(fun expr -> exclave_
+    eval t ~env ~level ~type_subst expr)
 
 and eval_fields
   : 'key.
   _
   -> env:_
   -> level:_
+  -> type_subst:_
   -> ('key * Typed.Expr.t) list
   -> ('key * Value.t) list Eval_result.t @ local
   =
-  fun t ~env ~level fields -> exclave_
+  fun t ~env ~level ~type_subst fields -> exclave_
   Eval_result.List.map fields ~f:(fun (key, expr) -> exclave_
-    let%mapl_fun.Local_result { global = value } = eval t ~env ~level expr in
+    let%mapl_fun.Local_result { global = value } =
+      eval t ~env ~level ~type_subst expr
+    in
     { global = key, value })
 
-and bind_let t ~env ~level ~ident ~args ~body : unit Eval_result.t @ local
+and bind_let t ~env ~level ~type_subst ~ident ~args ~body
+  : unit Eval_result.t @ local
   = exclave_
   Env.declare env ~ident;
   let%mapl_fun.Local_result { global = value } =
     match args with
-    | [] -> eval t ~env ~level body
-    | _ :: _ -> closure t ~env ~level ~ident ~args ~body
+    | [] -> eval t ~env ~level ~type_subst body
+    | _ :: _ -> closure t ~env ~level ~type_subst ~ident ~args ~body
   in
   { global = Env.set env ~ident ~value }
 
-and closure t ~env ~level ~ident ~args ~body : Value.t Eval_result.t @ local
+and closure t ~env ~level ~type_subst ~ident ~args ~body
+  : Value.t Eval_result.t @ local
   = exclave_
   let captures =
     Hashtbl.find_or_add t.closure_captures ident ~default:(fun () ->
       captures t ~ident ~args ~body)
   in
   match Env.of_captures env ~fallback:t.env ~captures with
-  | Ok env -> Eval_result.return (Value.Function { args; body; env; level })
+  | Ok env ->
+    Eval_result.return (Value.Function { args; body; env; level; type_subst })
   | Error error -> Eval_result.error error
 
 and apply t (f : Value.t) arg ~loc : Next.t =
   match f with
-  | Function { args = param :: args; body; env; level } ->
+  | Function { args = param :: args; body; env; level; type_subst } ->
     let env = Env.extend env in
     Env.set env ~ident:param ~value:arg;
     (match args with
-     | [] -> exclave_ Eval { env; level; expr = body }
-     | _ :: _ -> exclave_ Value (Function { args; body; env; level }))
+     | [] -> exclave_ Eval { env; level; type_subst; expr = body }
+     | _ :: _ ->
+       exclave_ Value (Function { args; body; env; level; type_subst }))
   | Intrinsic { intrinsic = Run; applied = [] } ->
     (match arg with
-     | Code { expr; persistent; level } ->
+     | Code { expr; persistent; embedded_types = _; level; viewpoint = _ } ->
        let env = Env.create () in
        Map.iteri persistent ~f:(fun ~key ~data ->
          Env.set env ~ident:key ~value:data);
-       exclave_ Eval { env; level; expr }
+       exclave_ Eval { env; level; type_subst = Type_subst.empty; expr }
      | _ ->
        raise_s
          [%message "Intrinsic applied to an ill-typed argument" (arg : Value.t)])
@@ -1121,6 +1343,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
             ; name = Prelude_path.canonical "None"
             ; index = 0
+            ; views = []
             }
           , [] )
       in
@@ -1129,6 +1352,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
             ; name = Prelude_path.canonical "Some"
             ; index = 1
+            ; views = []
             }
           , [ v ] )
       in
@@ -1302,7 +1526,15 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           (sprintf
              "%s is only supported in native compilation"
              (Intrinsic.public_name intrinsic))
-      | Erase, [ Code { expr; persistent = _; level = _ } ] ->
+      | ( Erase
+        , [ Code
+              { expr
+              ; persistent = _
+              ; embedded_types = _
+              ; level = _
+              ; viewpoint = _
+              }
+          ] ) ->
         (match Erase.expr expr with
          | Ok expr -> Eval_result.return (Syntax_value.Expr.to_value expr)
          | Error Reached_error -> reached_error ~loc
@@ -1330,7 +1562,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
               (args : Value.t list)])
   | _ -> Eval_result.error_s [%message "Applied a non-function" (f : Value.t)]
 
-and eval_match t ~env ~level value cases ~loc : Next.t =
+and eval_match t ~env ~level ~type_subst value cases ~loc : Next.t =
   match cases with
   | [] ->
     exclave_
@@ -1342,40 +1574,46 @@ and eval_match t ~env ~level value cases ~loc : Next.t =
   | (pattern, body) :: cases ->
     (match match_pattern env pattern value with
      | Error { global = error } -> exclave_ Failed error
-     | Ok { global = true } -> exclave_ Eval { env; level; expr = body }
+     | Ok { global = true } ->
+       exclave_ Eval { env; level; type_subst; expr = body }
      | Ok { global = false } ->
-       exclave_ eval_match t ~env ~level value cases ~loc)
+       exclave_ eval_match t ~env ~level ~type_subst value cases ~loc)
 
-and handle t ~env ~level exn cases ~unhandled : Next.t =
+and handle t ~env ~level ~type_subst exn cases ~unhandled : Next.t =
   match cases with
   | [] -> exclave_ Failed unhandled
   | (pattern, body) :: cases ->
     (match match_pattern env pattern exn with
      | Error { global = error } -> exclave_ Failed error
-     | Ok { global = true } -> exclave_ Eval { env; level; expr = body }
+     | Ok { global = true } ->
+       exclave_ Eval { env; level; type_subst; expr = body }
      | Ok { global = false } ->
-       exclave_ handle t ~env ~level exn cases ~unhandled)
+       exclave_ handle t ~env ~level ~type_subst exn cases ~unhandled)
 
 (* The code [expr] is in a quote built at [level], [depth] quotes in. Splices at
    [depth] 1 are evaluated now, and the values of persistent binders of [level]
    or below are embedded under fresh idents. Building allocates the code anyway,
    so it uses [Or_error.t]s, as [map_children] does. *)
-and build t ~env ~level ~embedded ~depth expr : Typed.Expr.t Or_error.t =
+and build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth expr
+  : Typed.Expr.t Or_error.t
+  =
   Budget.step t.budget ~loc:expr.loc ~f:(fun () ->
-    build_step t ~env ~level ~embedded ~depth expr)
+    build_step t ~env ~level ~type_subst ~viewpoint ~embedded ~depth expr)
   [@nontail]
 
 and build_step
   t
   ~env
   ~level
+  ~type_subst
+  ~viewpoint
   ~(embedded : Embedded.t)
   ~depth
   (expr : Typed.Expr.t)
   : Typed.Expr.t Or_error.t
   =
   match expr.desc with
-  | Var (Persistent (Local ident))
+  | Var (Persistent (Local ident), views)
     when (Hashtbl.find_exn t.ident_info ident).level <= level ->
     let%map renamed =
       match Hashtbl.find embedded.renames ident with
@@ -1384,35 +1622,68 @@ and build_step
         (match lookup t env ident ~loc:expr.loc with
          | Error { global = error } -> Error error
          | Ok { global = value } ->
+           let orig_info = Hashtbl.find_exn t.ident_info ident in
+           let capture_ty = Type_subst.apply type_subst orig_info.ty in
            let renamed =
-             fresh_like t ident ~info:(Hashtbl.find_exn t.ident_info ident)
+             fresh_like t ident ~info:{ orig_info with ty = capture_ty }
            in
            Hashtbl.set embedded.renames ~key:ident ~data:renamed;
            Embedded.add embedded ~ident:renamed ~value;
+           collect_transitive_captures t embedded value;
+           Embedded.add_type embedded ~ident:renamed ~ty:capture_ty;
            Ok renamed)
     in
-    { expr with desc = Var (Persistent (Local renamed)) }
+    { expr with desc = Var (Persistent (Local renamed), views) }
   | Splice { code; subs } when depth = 1 ->
-    let%bind code, values = eval_code t ~env ~level code in
+    let%bind code_expr, values, code_embedded_types, code_viewpoint =
+      eval_code t ~env ~level ~type_subst code
+    in
     let%bind (subs : Typed.Expr.t Typed.Expr.Subs.t) =
       match subs with
       | Explicit subs ->
         let%map subs =
-          map_fields subs ~f:(build t ~env ~level ~embedded ~depth)
+          map_fields
+            subs
+            ~f:(build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth)
         in
         Typed.Expr.Subs.Explicit subs
       | Implicit _ -> Ok subs
     in
     Map.iteri values ~f:(fun ~key ~data ->
       Embedded.add embedded ~ident:key ~value:data);
-    splice_code t code ~subs ~level:(level + 1)
+    List.iter code_embedded_types ~f:(fun (ident, ty) ->
+      Embedded.add_type embedded ~ident ~ty);
+    splice_code
+      t
+      code_expr
+      ~code_viewpoint
+      ~splice_viewpoint:viewpoint
+      ~sealed_ty:expr.ty
+      ~loc:expr.loc
+      ~subs
+      ~level:(level + 1)
+  | Quote { body; viewpoint = inner_vp } ->
+    let%map body =
+      build
+        t
+        ~env
+        ~level
+        ~type_subst
+        ~viewpoint:inner_vp
+        ~embedded
+        ~depth:(depth + 1)
+        body
+    in
+    { expr with desc = Quote { body; viewpoint = inner_vp } }
   | _ ->
     map_children ~depth expr ~f:(fun ~depth ->
-      build t ~env ~level ~embedded ~depth)
+      build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth)
 
-and eval_code t ~env ~level code =
+and eval_code t ~env ~level ~type_subst code =
   Eval_result.to_or_error
-    (let%bindl.Local_result { global = value } = eval t ~env ~level code in
+    (let%bindl.Local_result { global = value } =
+       eval t ~env ~level ~type_subst code
+     in
      code_of_value value) [@nontail]
 ;;
 
@@ -1439,16 +1710,37 @@ let at_compile_time t ~(reflect : Reflector.t) ~f =
     ~f
 ;;
 
-let splice t ~code ~level ~entry ~reflect =
+let splice t ~code ~level ~viewpoint ~entry ~reflect =
   at_compile_time t ~reflect ~f:(fun () ->
-    let%bind code, embedded = eval_code t ~env:(Env.create ()) ~level code in
+    let%bind code_expr, embedded, embedded_types, code_viewpoint =
+      eval_code t ~env:(Env.create ()) ~level ~type_subst:Type_subst.empty code
+    in
     Map.iteri embedded ~f:(fun ~key ~data ->
       Env.set t.env ~ident:key ~value:data);
-    instantiate t code ~entry)
+    let%map instantiated =
+      instantiate t code_expr ~code_viewpoint ~splice_viewpoint:viewpoint ~entry
+    in
+    let expr =
+      if Module_path.equal code_viewpoint viewpoint
+      then instantiated
+      else
+        { Typed.Expr.desc =
+            In_viewpoint
+              { viewpoint = code_viewpoint
+              ; sealed_ty = None
+              ; expr = instantiated
+              }
+        ; ty = instantiated.ty
+        ; loc = instantiated.loc
+        ; made = Typed.Expr.Made.none
+        }
+    in
+    expr, embedded_types)
 ;;
 
 let eval_global t ~env ~level expr =
-  Eval_result.to_or_error (eval t ~env ~level expr) [@nontail]
+  Eval_result.to_or_error
+    (eval t ~env ~level ~type_subst:Type_subst.empty expr) [@nontail]
 ;;
 
 let run t expr ~level ~reflect =

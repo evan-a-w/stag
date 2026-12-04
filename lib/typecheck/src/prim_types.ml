@@ -14,19 +14,20 @@ let intrinsic_of (scope : Scope.t) (var : Typed.Var_ref.t) =
   let rec go (var : Typed.Var_ref.t) ~seen =
     match var with
     | Intrinsic intrinsic -> Some intrinsic
-    | (Bound (Toplevel ident) | Persistent (Toplevel ident))
+    | (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
       when not (List.mem seen ident.name ~equal:String.equal) ->
       (match Program_env.find_toplevel scope.program ident.name with
        | Some
            { state =
                Done
-                 { typed = { kind = Value; body = { desc = Var var; _ }; _ }
+                 { typed =
+                     { kind = Value; body = { desc = Var (var, _); _ }; _ }
                  ; _
                  }
            ; _
            } -> go var ~seen:(ident.name :: seen)
        | Some _ | None -> None)
-    | Bound _ | Persistent _ | Free _ | Prim _ -> None
+    | Bound _ | Persistent _ | By_symbol _ | Free _ | Prim _ -> None
   in
   go var ~seen:[]
 ;;
@@ -48,7 +49,7 @@ let value_allocation scope (var : Typed.Var_ref.t)
 
 let rec prim_head (expr : Typed.Expr.t) =
   match expr.desc with
-  | Var (Prim prim) -> Some (prim, expr, 0)
+  | Var (Prim prim, _) -> Some (prim, expr, 0)
   | App (f, _) ->
     Option.map (prim_head f) ~f:(fun (prim, head, args) -> prim, head, args + 1)
   | _ -> None
@@ -56,7 +57,7 @@ let rec prim_head (expr : Typed.Expr.t) =
 
 let rec intrinsic_head scope (expr : Typed.Expr.t) =
   match expr.desc with
-  | Var var ->
+  | Var (var, _) ->
     Option.map (intrinsic_of scope var) ~f:(fun intrinsic -> intrinsic, expr, 0)
   | App (f, _) ->
     Option.map (intrinsic_head scope f) ~f:(fun (intrinsic, head, args) ->
@@ -91,7 +92,7 @@ let prim_partial ty ~args =
 
 let value_sites ?(alias = false) (scope : Scope.t) (expr : Typed.Expr.t) =
   match expr.desc with
-  | Var var ->
+  | Var (var, _) ->
     (match value_allocation scope var with
      | None -> expr
      | Some kind ->
@@ -234,4 +235,5 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
       intrinsic
       ~var:(fun () -> Scope.fresh_ty t scope)
       ~row:(fun () -> Scope.fresh_row t scope)
+      ~mode:(fun () -> Mode_rules.arrow_mode (Scope.modes scope))
 ;;

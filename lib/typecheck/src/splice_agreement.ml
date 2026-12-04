@@ -37,9 +37,9 @@ module Shape = struct
         decl_path =
           (fun () _ (path : Syntax.Decl_path.t Located.t) ->
             match path.txt with
-            | Resolved name ->
-              Queue.enqueue names (f name);
-              { path with txt = Resolved "" }
+            | Resolved decl ->
+              Queue.enqueue names (f (Syntax.Decl_name.canonical_string decl));
+              { path with txt = Syntax.Decl_path.resolved "" }
             | Path _ | Root _ -> path)
       }
     in

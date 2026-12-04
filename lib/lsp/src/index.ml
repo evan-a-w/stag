@@ -51,7 +51,7 @@ type t =
 (* The syntax at a typed node's location that names what it doesn't keep. *)
 module Syntax_at = struct
   type t =
-    { lets : (Syntax.Name.t * Syntax.Binding.t list) Span.Table.t
+    { lets : (Syntax.Binder.t * Syntax.Binding.t list) Span.Table.t
     ; funs : Syntax.Binding.t list Span.Table.t
     ; constructors : Syntax.Decl_path.t Located.t Span.Table.t
     ; fields : Syntax.Decl_path.t Located.t list Span.Table.t
@@ -122,7 +122,7 @@ module Syntax_at = struct
     let recurse = expr t in
     let snds list = List.iter list ~f:(fun (_, e) -> recurse e) in
     match e.txt with
-    | Lit _ | Var _ | Type _ | Expect _ | Error -> ()
+    | Lit _ | Var _ | Type _ | Expect _ | Antiquote _ | Error -> ()
     | App (a, b) | Seq (a, b) ->
       recurse a;
       recurse b
@@ -242,19 +242,26 @@ let add_binder t (name : Syntax.Name.t) ~label ~ty ~ident =
     }
 ;;
 
-let local_binders t (program : Typed.Program.t) names idents =
-  match List.zip names idents with
+let local_binders t (program : Typed.Program.t) binders idents =
+  match List.zip binders idents with
   | Unequal_lengths -> ()
   | Ok pairs ->
-    List.iter pairs ~f:(fun ((name : Syntax.Name.t), (ident : Typed.Ident.t)) ->
-      Option.iter (Map.find program.ident_info ident) ~f:(fun info ->
-        add_binder t name ~label:ident.name ~ty:info.ty ~ident:(Some ident)))
+    List.iter
+      pairs
+      ~f:(fun ((binder : Syntax.Binder.t), (ident : Typed.Ident.t)) ->
+        let name =
+          Located.create
+            ~loc:(Syntax.Binder.loc binder)
+            (Syntax.Binder.to_string binder)
+        in
+        Option.iter (Map.find program.ident_info ident) ~f:(fun info ->
+          add_binder t name ~label:ident.name ~ty:info.ty ~ident:(Some ident)))
 ;;
 
 let last_name (path : Syntax.Decl_path.t) =
   match path with
   | Path path | Root path -> List.last_exn (path :> string list)
-  | Resolved name -> name
+  | Resolved { name; views = _ } -> name.name
 ;;
 
 let unqualified name =
@@ -325,7 +332,8 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
   | Poly_record { fields; rest } ->
     typed ();
     (match rest, at syntax.rests with
-     | Bind ident, Some name -> local_binders t program [ name ] [ ident ]
+     | Bind ident, Some name ->
+       local_binders t program [ Syntax.Binder.Name name ] [ ident ]
      | (Bind _ | Closed | Open), _ -> ());
     List.iter fields ~f:(fun (_, p) -> recurse p)
 ;;
@@ -354,12 +362,13 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
       (match binder with
        | Local ident -> ident.name, Some (Target.Local ident)
        | Toplevel ident -> ident.name, Some (Value ident.name))
+    | By_symbol ident -> ident.name, Some (Value ident.name)
     | Free name -> name, None
     | Prim prim -> Sexp.to_string (Prim.sexp_of_t prim), None
     | Intrinsic intrinsic -> Intrinsic.public_name intrinsic, None
   in
   (match e.desc with
-   | Var var ->
+   | Var (var, _) ->
      let label, target = var_target var in
      if is_arrow e.ty then add_function t e.loc;
      typed ~label ?target ()
@@ -371,7 +380,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      Option.iter (at syntax.Syntax_at.lets) ~f:(fun (name, _) ->
        local_binders t program [ name ] [ ident ])
-   | Assign (var, value) ->
+   | Assign (var, _, value) ->
      typed ();
      Option.iter (at syntax.assigned) ~f:(fun path ->
        let label, target = var_target var in
@@ -413,7 +422,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      List.iter (cases @ exception_cases) ~f:(fun (p, _) ->
        pattern t ~syntax ~program p)
-   | Annotated _ | Marked _ -> ()
+   | Annotated _ | Marked _ | In_viewpoint _ -> ()
    | Lit _
    | Store _
    | Seq _

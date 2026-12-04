@@ -11,6 +11,7 @@ let indirect_constructors =
     ; "Type_expr.Immut", 1
     ; "Type_expr.Splice", 1
     ; "Type_expr.Moded", 2
+    ; "Type_expr.Write_mode", 2
     ; "Type_expr.Constrained", 2
     ; "Type_expr.Modality", 2
     ; "Type_expr.Row.Extend", 3
@@ -219,6 +220,7 @@ module Make (B : Builder) = struct
       | Mut t -> con "Mut" [ type_expr t ]
       | Immut t -> con "Immut" [ type_expr t ]
       | Moded (t, m) -> con "Moded" [ type_expr t; mode_expr m ]
+      | Write_mode (t, m) -> con "Write_mode" [ type_expr t; mode_expr m ]
       | Modality (t, m) -> con "Modality" [ type_expr t; mode_expr m ]
       | Constrained (t, cs) ->
         con "Constrained" [ type_expr t; list mode_constraint cs ]
@@ -268,7 +270,8 @@ module Make (B : Builder) = struct
       | Field p -> B.con "Stag.Offset_step.Field" [ decl_path Field p ]
       | Poly_field label -> B.con "Stag.Offset_step.Poly_field" [ name label ]
 
-    and binding b = pair name annot b
+    and binder (b : Binder.t) = B.string (Binder.to_string b)
+    and binding b = pair binder annot b
 
     and annot ({ ty; mode } : Annot.t) =
       B.record [ "ty", option type_expr ty; "mode", option mode_expr mode ]
@@ -283,14 +286,14 @@ module Make (B : Builder) = struct
       | Let (var, bindings, a, equal, body) ->
         con
           "Let"
-          [ name var; list binding bindings; annot a; expr equal; expr body ]
+          [ binder var; list binding bindings; annot a; expr equal; expr body ]
       | Let_nonrec (var, bindings, a, equal, body) ->
         con
           "Let_nonrec"
-          [ name var; list binding bindings; annot a; expr equal; expr body ]
+          [ binder var; list binding bindings; annot a; expr equal; expr body ]
       | Seq (first, second) -> con "Seq" [ expr first; expr second ]
       | Let_mut (var, a, equal, body) ->
-        con "Let_mut" [ name var; annot a; expr equal; expr body ]
+        con "Let_mut" [ binder var; annot a; expr equal; expr body ]
       | Assign (p, value) ->
         con "Assign" [ decl_path_txt Value p.txt; expr value ]
       | Store (target, value) -> con "Store" [ expr target; expr value ]
@@ -344,6 +347,8 @@ module Make (B : Builder) = struct
       | Attributed (e, a) -> con "Attributed" [ expr e; attribute a ]
       | Annotated (e, a) -> con "Annotated" [ expr e; annot a ]
       | Forget (names, e) -> con "Forget" [ list name names; expr e ]
+      | Antiquote i ->
+        raise_s [%message "Lift: unexpanded antiquote placeholder" (i : int)]
       | Error -> raise_s [%message "Lift: an expression that did not parse"]
 
     and toplevel ({ txt; loc = _ } : Toplevel.t) =
@@ -374,7 +379,7 @@ module Make (B : Builder) = struct
           match target.txt with
           | Path p -> Path.to_string p
           | Root p -> "." ^ Path.to_string p
-          | Resolved name -> name
+          | Resolved decl -> Decl_name.canonical_string decl
         in
         con "Module_alias" [ name alias_name; B.string target ]
       | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->

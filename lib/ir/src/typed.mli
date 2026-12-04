@@ -15,6 +15,7 @@ module Ident : sig
   type t =
     { name : string
     ; stamp : int
+    ; wildcard : bool
     }
 
   (** As [name/stamp], or [name] for those marked by [mark_prelude_toplevel]. *)
@@ -27,7 +28,9 @@ module Ident : sig
   include Comparable.S_plain with type t := t
   include Hashable.S_plain with type t := t
 
+  val create : name:string -> stamp:int -> t
   val fresh : Stamp_counter.t -> string -> t
+  val fresh_wildcard : Stamp_counter.t -> t
 end
 
 module Binder : sig
@@ -35,6 +38,28 @@ module Binder : sig
     | Local of Ident.t
     | Toplevel of Ident.t (** Named by its canonical name. *)
   [@@deriving sexp_of, equal]
+end
+
+(** Static resolution of a variable or splice provider recorded when code is
+    first checked, reused when re-elaborating with modes off. *)
+module Static_resolution : sig
+  type t =
+    | Local
+    | Embedded
+    | By_symbol
+    | Outside_quote
+  [@@deriving sexp_of, equal]
+end
+
+(** How an implicit splice resolves a name from its enclosing scope. *)
+module Provider : sig
+  type t =
+    | Local of Binder.t
+    | Outside_quote
+  [@@deriving sexp_of, equal]
+
+  val binder : t -> Binder.t option
+  val map_binder : t -> f:(Binder.t -> Binder.t) -> t
 end
 
 (** What a variable refers to. *)
@@ -46,11 +71,16 @@ module Var_ref : sig
     | Persistent of Binder.t
     (** A persistent binder from outside the enclosing quote: its value is
         embedded in the code. *)
+    | By_symbol of Ident.t
+    (** A toplevel from outside the enclosing quote whose value is not embedded:
+        the code refers to the toplevel itself, by symbol. *)
     | Free of string
     (** A free variable of the enclosing quote: its context entry of this name. *)
     | Prim of Prim.t (** Usable at any level, like a persistent toplevel. *)
     | Intrinsic of Intrinsic.t (** As [Prim]. *)
   [@@deriving sexp_of]
+
+  val static_resolution : t -> Static_resolution.t option
 end
 
 (** A constructor or field of a declared type, with its index in the
@@ -60,6 +90,8 @@ module Constructor_ref : sig
     { type_name : string
     ; name : string
     ; index : int
+    ; views : Syntax.Decl_name.View.t list
+    (** The views it was named through, as [Expr.t]'s [views]. *)
     }
   [@@deriving sexp_of]
 
@@ -284,17 +316,17 @@ module Expr : sig
       | Explicit of (string * 'e) list
       (** Each entry, by name, is the code it is bound to, at the splice's
           level. A substitution without an expression is a [Var]. *)
-      | Implicit of Binder.t String.Map.t
-      (** The binders at the splice that may provide the code's entries of their
-          name. The other entries of the code become entries of the enclosing
-          quote's context. *)
+      | Implicit of Provider.t String.Map.t
+      (** The static resolutions of names at the splice: [Local binder] for
+          binders that may provide the code's entries of their name, and
+          [Outside_quote] for entries that stayed free of the enclosing quote. *)
     [@@deriving sexp_of]
   end
 
   module Desc : sig
     type 'e t =
       | Lit of Syntax.Lit.t
-      | Var of Var_ref.t
+      | Var of Var_ref.t * Syntax.Decl_name.View.t list
       | App of 'e * 'e
       | Let of
           { ident : Ident.t
@@ -318,7 +350,7 @@ module Expr : sig
           ; body : 'e (** [ident] is not bound in [body]. *)
           ; in_ : 'e
           }
-      | Assign of Var_ref.t * 'e
+      | Assign of Var_ref.t * Syntax.Decl_name.View.t list * 'e
       (** Of a [let mut] bound in the same quote, or a mutable toplevel. *)
       | Fun of
           { args : Ident.t Nonempty_list.t
@@ -338,7 +370,15 @@ module Expr : sig
           (** The code [code] evaluated to, instantiated and inferred here,
               within lets binding its explicit substitutions. *)
           } (** A splice outside any quote. *)
-      | Quote of 'e
+      | Quote of
+          { body : 'e
+          ; viewpoint : Module_path.t
+          }
+      | In_viewpoint of
+          { viewpoint : Module_path.t
+          ; sealed_ty : Type.ty option
+          ; expr : 'e
+          }
       | Tuple of 'e list
       | Array of 'e list
       | Index of 'e * 'e

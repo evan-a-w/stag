@@ -214,7 +214,7 @@ let has_poly_var ty =
     match Type.canonical_row row with
     | REmpty -> false
     | RVar _ -> true
-    | RExtend (_, presence, _, entry, rest) ->
+    | RExtend (_, presence, _, _, entry, rest) ->
       (match Type.canonical_presence presence with
        | Absent -> false
        | Present -> walk_ty entry

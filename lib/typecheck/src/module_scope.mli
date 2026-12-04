@@ -177,6 +177,11 @@ val encloses : t -> string -> bool
 (** The end of the member module [name] of [t]'s module, which must exist, or
     one [viewer]'s program made in it. *)
 val enter : ?viewer:t -> t -> string -> t
+(** The structured path of [t]'s module. *)
+val module_path : t -> Module_path.t
+
+(** The end of the module at [path], found structurally from [t]'s roots. *)
+val at_path : t -> Module_path.t -> t option
 
 module Namespace : sig
   type t =
@@ -332,10 +337,54 @@ val find_seen
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
   -> (string * Seal.t list, Typecheck_error.t) Result.t
 
-val sig_val : Seal.t -> Sig_val.t option
+(** As [find_seen], with the views [path] crosses, outermost first: those of the
+    sealed aliases and aliases a signature describes it crosses as views from
+    [t] (not those [t] is inside the seal of, where they are their targets). *)
+val find_seen_named
+  :  t
+  -> Namespace.t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> ( string * Seal.t list * Syntax.Decl_name.View.t list
+       , Typecheck_error.t )
+       Result.t
 
-(** Whether the type of canonical [name] is abstract as seen from [t]. *)
-val abstract_in_seal : t -> string -> bool
+(** As [find_seen] of a path naming [decl] (a [Resolved] path's) through its
+    views from [t], found structurally: each view by its canonical path,
+    followed down to the declaration through the views within it, gated by the
+    seals between [t] and them. A declaration without views that a seal hides is
+    seen through the view exposing it, if one does, or the views if several do
+    through the same seals, else an [Ambiguous_view] error: code checked inside
+    a module a signature hides names its members canonically. *)
+val resolved_seen
+  :  t
+  -> Syntax.Decl_name.t
+  -> Namespace.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> (string * Seal.t list, Typecheck_error.t) Result.t
+
+val sig_val : Seal.t -> Sig_val.t option
+val sig_type : Seal.t -> Syntax.Type_decl.t option
+
+module Type_visibility : sig
+  type t =
+    | Transparent
+    | Abstract
+    | Hidden
+  [@@deriving sexp_of, compare, equal]
+end
+
+(** Visibility of the type [name] as seen from [t]: [Abstract] if a crossed seal
+    declares it only abstract, [Hidden] if a crossed seal omits it entirely, or
+    [Transparent] if no crossed seal abstracts or hides it. *)
+val type_visibility : t -> Canonical_name.t -> Type_visibility.t
+
+(** If [name] refers to a type through a view that is seen as its target from
+    [t] or whose target encloses [t], returns the corresponding canonical name
+    in the target module. *)
+val unview_for_viewpoint : t -> Canonical_name.t -> Canonical_name.t option
 
 (** The declaration a signature crossed to reach the type of canonical [name]
     from [t] gives it, if manifest (the outermost), and the scope it is written
@@ -363,6 +412,9 @@ val is_described_view : t -> string -> bool
     declares, if it is a view. *)
 val view_exceptions : t -> string -> Syntax.Name.t list
 
+(** The end of the root module of [t]: the program's or the prelude's. *)
+val root : t -> t
+
 (** [t], then the modules enclosing it, each at its end, to the root. *)
 val scopes_out : t -> t list
 
@@ -377,6 +429,7 @@ module Value : sig
         { name : string (** Canonical. *)
         ; seals : Seal.t list
         (** As [crossed_seals], with the seals of the aliases its path crosses. *)
+        ; views : Syntax.Decl_name.View.t list (** As [find_seen_named]'s. *)
         }
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t (** Found only from within the prelude. *)

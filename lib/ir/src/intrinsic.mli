@@ -13,10 +13,11 @@ type t =
   | Field_ref_name (** [Stag.Field_ref.t -> string] *)
   | Type_decl (** [Stag.Type_ref.t -> option[Stag.Type.Decl.t]] *)
   | Value_ref_name (** [Stag.Value_ref.t -> string] *)
-  | Erase (** [<'a>{..'r} -> Stag.Expr.t] *)
+  | Erase (** [<'a @ 'm>{..'r} -> Stag.Expr.t] *)
   | Run
-  (** [<'a>{} -> 'a]: evaluates closed code, at run time or, in a toplevel
-      splice, at compile time. *)
+  (** [<'a @ global 'm>{} -> 'a @ 'n with 'm <= 'n and nonportable <= 'n]:
+      evaluates closed code, at run time or, in a toplevel splice, at compile
+      time. *)
   | Raise (** [exn -> 'a] *)
   | Exit (** [int -> 'a], ending the program with that exit code *)
   | Ptr_make (** ['a -> ptr['a]] *)
@@ -65,16 +66,21 @@ type t =
   | Raw_ptr_memcpy (** [Unsafe.Raw_ptr.t -> Unsafe.Raw_ptr.t -> int -> unit] *)
   | Raw_ptr_memzero (** [Unsafe.Raw_ptr.t -> int -> unit] *)
   | Raw_ptr_static_buf (** [int -> Unsafe.Raw_ptr.t] *)
-[@@deriving sexp_of, equal]
+[@@deriving sexp, equal]
 
 val arity : t -> int
 
 (** Its name in the prelude, eg. [Stag.Type.expr]. *)
 val public_name : t -> string
 
-(** [var] and [row] make the type of each type and row variable, so [ty] is an
+(** [var], [row] and [mode] make each type, row and mode variable, so [ty] is an
     instance. *)
-val ty : t -> var:(unit -> Type.ty) -> row:(unit -> Type.row) -> Type.ty
+val ty
+  :  t
+  -> var:(unit -> Type.ty)
+  -> row:(unit -> Type.row)
+  -> mode:(unit -> Mode.Var.t)
+  -> Type.ty
 
 (** [Intrinsic.x] by its full path. *)
 val find : Syntax.Path.t -> t option

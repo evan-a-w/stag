@@ -35,6 +35,9 @@ type t =
   ; warnings : Warning.Settings.t
   (** At the code: those of its module, changed by enclosing [warning]
       attributes. *)
+  ; check_modes : bool
+  (** [false] only in [check_run_code], where static checking has already
+      verified modes and run-time elaboration only needs types for lowering. *)
   }
 
 and quote =
@@ -102,7 +105,7 @@ val instantiate : ?at:Loc.t -> Fresh.t -> t -> Type.ty -> Type.ty
 val splices : t -> bool
 
 val reporter : t -> Reporter.t
-val report : ?once:string -> t -> Typecheck_error.t -> unit
+val report : ?once:Once_key.t -> t -> Typecheck_error.t -> unit
 
 (** Reports [warning], of the warning [name], as [t.warnings] say: not at all,
     as a warning, or as an error. *)

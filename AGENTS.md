@@ -34,6 +34,18 @@ cleaner, or remove/reword comments, and you should respect that.
 
 Don't write useless comments.
 
+Avoid hacks: they are almost always error-prone designs. Never decide typing,
+equality or soundness by comparing printed forms (strings), by string
+manipulation of paths/names, or by keeping two sources of truth in sync by hand.
+Use structural representations (typed paths, real equality functions,
+variables compared by identity) and single-source-of-truth constructions. If
+only a hacky fix is feasible right now, say so explicitly in your report and
+record it in docs/plans.md as a gap to redesign.
+
+Reviewers (of a diff or of the whole repo) should flag hacks like these, and
+workarounds that patch symptoms case by case, and propose the better overall
+design that removes the class of bug, not just the instance.
+
 Test comprehensively, such that we can be fully confident in correctness, and
 don't consider work done until tests are present and working. Prefer
 having human readable test output (in expect test style) rather than checking
@@ -56,6 +68,9 @@ Use subagents to
 Don't commit unless it's mentioned by the user or it's obvious that you are already in a branch specifically for the change that therefore can be kept up to date. If you are asked to commit or the context implies it, keep commit messages just as "😊". 
 
 When running tests or any code really, you should always use a time limit (even if it's very large relative to the time the tests take), to guard against infinite loops.
+Also cap memory, so a runaway test fails instead of taking down the machine,
+and build with `-j 2`: eg. `nix develop -c bash -c 'ulimit -v 8000000;
+timeout 1800 dune build -j 2 @lib/typecheck/test/runtest'`.
 
 The full test suite takes a long time. While working on a feature, run only
 the minimal set of tests that covers your change, by targeting their

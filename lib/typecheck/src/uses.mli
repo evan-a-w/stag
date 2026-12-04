@@ -59,6 +59,15 @@ val use_free
   -> loc:Loc.t
   -> unit
 
+val use_free_entry
+  :  Scope.t
+  -> at:Mode_rules.Expected.t
+  -> entry_mode:Mode.Var.t
+  -> ty:Type.ty
+  -> name:string
+  -> loc:Loc.t
+  -> unit
+
 (** A closure computes nothing, so is generalized whatever it captures; other
     values only when [const], which is then required of them. *)
 val generalizes : Scope.t -> Mode.Var.t -> is_function:bool -> loc:Loc.t -> bool

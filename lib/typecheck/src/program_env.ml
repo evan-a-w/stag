@@ -5,7 +5,7 @@ module Report = struct
     { error : Typecheck_error.t
     ; component : Component.t option
     (** Of the code it is in, if its checking may be abandoned. *)
-    ; once : string option
+    ; once : Once_key.t option
     (** Only the first error reported with this key is shown. *)
     ; fallback : bool (** Shown only if no other error of [component] is. *)
     ; seq : int (** [reported] once it was. *)
@@ -150,11 +150,12 @@ let report_use t (use : Quoted_use.t) error =
     t
     use.reporter
     ~once:
-      (Sexp.to_string
-         [%sexp
-           (use.loc : Loc.t)
-           , (Typecheck_error.message (Reporter.wrap_error use.reporter error)
-              : string)])
+      (Quoted_use
+         { loc = use.loc
+         ; error =
+             Once_key.Error_key.of_error
+               (Reporter.wrap_error use.reporter error)
+         })
     error;
   Component.fail use.reporter.component
 ;;
@@ -183,7 +184,7 @@ let shown reports =
       then None
       else component)
   in
-  let shown = String.Hash_set.create () in
+  let shown = Once_key.Hash_set.create () in
   reports
   |> List.filter ~f:(fun { Report.error; component; once; fallback; _ } ->
     (not (Typecheck_error.is_already_reported error))
@@ -199,9 +200,7 @@ let shown reports =
       when not
              (Hash_set.strict_add
                 shown
-                (Sexp.to_string
-                   [%sexp
-                     "generated", (error.loc : Loc.t), (declaration : string)])
+                (Generated_declaration { loc = error.loc; declaration })
               |> Hash_set.Ok_or_duplicate.is_ok) ->
       (* An earlier error shows the declaration. *)
       { report with
@@ -302,6 +301,7 @@ let bind t (binder : Source.Binder.t) ty ~level =
   let ident =
     match binder with
     | Name name -> fresh_ident t name.txt
+    | Wildcard _ -> Typed.Ident.fresh_wildcard t.stamps
     | Ident ident -> ident
   in
   add_info t ident ~ty ~level;
@@ -327,6 +327,10 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
       let%bind.Result decl =
         Type_env.reflect program.type_env name ~viewpoint
       in
+      let decl =
+        Option.map decl ~f:(fun decl ->
+          Reflected_decl.seen_through decl name.views)
+      in
       let decl_type_name = Prelude_path.canonical "Stag.Type.Decl.t" in
       let%map.Result decl_type =
         Type_env.record_type program.type_env decl_type_name
@@ -343,7 +347,13 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
     ; type_path =
         (fun ref_ ->
           Decl_ref.root_path
-            { ref_ with name = Module_scope.body_relative viewpoint ref_.name })
+            { ref_ with
+              name =
+                Syntax.Decl_name.canonical
+                  (Module_scope.body_relative
+                     viewpoint
+                     (Syntax.Decl_name.canonical_string ref_.name))
+            })
     }
   in
   match Timings.record Compile_time (fun () -> f ~reflect) with

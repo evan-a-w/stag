@@ -372,3 +372,39 @@ let lower_assuming (type a) t (axis : a Axis.t) ~(raised : int -> a option) : a 
 ;;
 
 let waits_on t axis = snd (Graph.lower_sources (node t axis))
+
+module Generality = struct
+  module Lost = Generality.Lost
+
+  type t = Generality.t
+
+  let take vars ~rank =
+    Generality.take
+      (List.concat_map vars ~f:(fun var ->
+         List.map Axis.Any.all ~f:(fun axis -> node_any var axis)))
+      ~rank
+  ;;
+
+  let check = Generality.check
+  let outer_reasons = Generality.outer_reasons
+end
+
+let witnessed pairs =
+  let node_pairs =
+    List.concat_map pairs ~f:(fun (var, target) ->
+      match target with
+      | `Var w ->
+        [ var.stage, `Node w.stage
+        ; var.provenance, `Node w.provenance
+        ; var.locality, `Node w.locality
+        ; var.access, `Node w.access
+        ]
+      | `Const (c : Const.t) ->
+        [ var.stage, `Point (index Stage c.stage)
+        ; var.provenance, `Point (index Provenance c.provenance)
+        ; var.locality, `Point (index Locality c.locality)
+        ; var.access, `Point (index Access c.access)
+        ])
+  in
+  Graph.witnessed node_pairs
+;;

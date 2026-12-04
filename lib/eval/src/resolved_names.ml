@@ -8,9 +8,9 @@ let blanked ty =
       decl_path =
         (fun () _ (path : Syntax.Decl_path.t Located.t) ->
           match path.txt with
-          | Resolved name ->
-            Queue.enqueue names name;
-            { path with txt = Resolved "" }
+          | Resolved decl ->
+            Queue.enqueue names (Syntax.Decl_name.canonical_string decl);
+            { path with txt = Syntax.Decl_path.resolved "" }
           | Path _ | Root _ -> path)
     }
   in
@@ -29,5 +29,8 @@ let same_type_expr a b ~same_name =
 ;;
 
 let same_decl_ref (a : Decl_ref.t) (b : Decl_ref.t) ~same_name =
-  Decl_ref.Kind.equal a.kind b.kind && same_name a.name b.name
+  Decl_ref.Kind.equal a.kind b.kind
+  && same_name
+       (Syntax.Decl_name.canonical_string a.name)
+       (Syntax.Decl_name.canonical_string b.name)
 ;;

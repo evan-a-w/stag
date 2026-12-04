@@ -6,7 +6,7 @@ module Unusable_in_quote = struct
     ; var_level : Env.Level.t
     ; used_at : Env.Level.t
     }
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 module Not_embeddable_why = struct
@@ -14,14 +14,14 @@ module Not_embeddable_why = struct
     | Defining
     | Unknown
     | Nonportable
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 module Splice_kind = struct
   type t =
     | Include
     | Type_definition
-  [@@deriving sexp_of]
+  [@@deriving compare, equal, hash, sexp_of]
 end
 
 module Kind = struct
@@ -43,6 +43,10 @@ module Kind = struct
     | Not_embeddable of
         { name : string
         ; why : Not_embeddable_why.t
+        }
+    | Embedded_at_unknown_type of
+        { name : string
+        ; ty : string
         }
     | Forgotten of string
     | Duplicate_forget of string
@@ -84,6 +88,7 @@ module Kind = struct
         { name : string
         ; got : string
         ; expected : string
+        ; outer_reasons : Mode.Reason.t list option [@sexp.option]
         ; defined_at : Loc.t
         }
     | Signature_value_returns_function of
@@ -162,6 +167,10 @@ module Kind = struct
         }
     | Module_type_cycle of string
     | Signature_immutable of string
+    | Ambiguous_view of
+        { name : Canonical_name.t
+        ; views : Module_path.t list
+        }
     | Duplicate_type of string
     | Duplicate_type_parameter of
         { type_name : string
@@ -246,6 +255,7 @@ module Kind = struct
     | Misplaced_modality
     | Locality_in_mode_argument
     | Relative_locality_modality
+    | Writable_modality
     | Mode_variable_in_declaration of string
     | Anonymous_mode_in_constraint
     | Invalid_mode of string
@@ -323,9 +333,10 @@ module Kind = struct
 
   let rec map_printed t ~f =
     match t with
-    | Signature_value_mismatch { name; got; expected; defined_at } ->
+    | Signature_value_mismatch
+        { name; got; expected; outer_reasons; defined_at } ->
       Signature_value_mismatch
-        { name; got = f got; expected = f expected; defined_at }
+        { name; got = f got; expected = f expected; outer_reasons; defined_at }
     | Signature_value_returns_function { name; suggested; defined_at } ->
       Signature_value_returns_function
         { name; suggested = f suggested; defined_at }
@@ -566,7 +577,7 @@ let unification_message (error : Unification_error.t) ~show_type =
     | Row_mismatch (expected, actual, reason) ->
       let row =
         match reason with
-        | Assigned _ -> Type.Printer.context printer
+        | Assigned _ | Modes _ -> Type.Printer.context printer
         | Missing_label _ | Presence_mismatch _ | Cyclic_row -> row
       in
       let expected = row expected in
@@ -582,6 +593,8 @@ let unification_message (error : Unification_error.t) ~show_type =
           sprintf
             "\nThe code of one assigns %s, which the other requires it not to."
             label
+        | Modes (label, error) ->
+          sprintf "\nThe modes of %s don't match: %s" label (mode_message error)
         | Cyclic_row -> "\nThe row would be cyclic."
       in
       sprintf
@@ -612,7 +625,7 @@ let unification_message (error : Unification_error.t) ~show_type =
 let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   let decl_path : Syntax.Decl_path.t -> string = function
     | (Path _ | Root _) as path -> Syntax.Decl_path.to_string path
-    | Resolved name -> show_type name
+    | Resolved name -> show_type (Syntax.Decl_name.canonical_string name)
   in
   match kind with
   | Unification_error error -> unification_message error ~show_type
@@ -665,6 +678,14 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
        ...] to make %s a free variable of the quote"
       name
       name
+      name
+  | Embedded_at_unknown_type { name; ty } ->
+    sprintf
+      "The code embeds %s, of type %s, whose type variables were not known \
+       when the splice ran, so it was made at another type than it may be used \
+       at. Annotate %s's type"
+      name
+      ty
       name
   | Duplicate_forget name -> sprintf "%s is forgotten twice" name
   | Forgotten name ->
@@ -729,13 +750,27 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       name
   | Signature_missing { kind; name } ->
     sprintf "The %s %s of the signature is not defined by the module" kind name
-  | Signature_value_mismatch { name; got; expected; defined_at = _ } ->
+  | Signature_value_mismatch
+      { name; got; expected; outer_reasons; defined_at = _ } ->
+    let outer =
+      match outer_reasons with
+      | None -> ""
+      | Some reasons ->
+        let why = mode_reasons reasons in
+        if String.is_empty why
+        then " (a mode variable is constrained by an outer binding)"
+        else
+          sprintf
+            " (a mode variable is constrained by an outer binding: %s)"
+            why
+    in
     sprintf
       "The value %s has type %s, which is not as general as the type %s of the \
-       signature"
+       signature%s"
       name
       got
       expected
+      outer
   | Signature_value_returns_function { name; suggested; defined_at = _ } ->
     sprintf
       "The value %s returns a function value that may be local, but the \
@@ -863,6 +898,15 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       reason
   | Module_type_cycle name ->
     sprintf "The module type %s is defined in terms of itself" name
+  | Ambiguous_view { name; views } ->
+    sprintf
+      "The reference to %s, which a signature hides here, is ambiguous: the \
+       views %s each expose it differently, and nothing says which it is seen \
+       through"
+      (show_type (Canonical_name.to_string name))
+      (String.concat
+         ~sep:", "
+         (List.map views ~f:(fun v -> show_module (Module_path.to_string v))))
   | Signature_immutable name ->
     sprintf
       "The variable %s is not mutable outside its module: its signature has \
@@ -1128,6 +1172,9 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
      relative to a region, and a part read from a block returned to the \
      caller's region (with [exclave_]) would outlive the region it was \
      allocated in"
+  | Writable_modality ->
+    "A modality can't be [writable]: access is deep, so what is read from a \
+     [read_only] block is [read_only] whatever its field's modality"
   | Misplaced_mut ->
     "Only an entry of a code type's context can be [mut] or [immut], for a \
      variable the code assigns or doesn't"

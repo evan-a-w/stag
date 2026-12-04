@@ -372,7 +372,7 @@ let eval
        raise_s
          [%message
            "Intrinsic_eval: expected code handle" (intrinsic : Intrinsic.t)]
-     | Some { expr; persistent = _; level = _ } ->
+     | Some { expr; persistent = _; level = _; viewpoint = _ } ->
        (match Erase.expr expr with
         | Ok syntax_expr ->
           Syntax_lift.write_expr ~state ~runtime_types ~dst_s ~dst_p syntax_expr;

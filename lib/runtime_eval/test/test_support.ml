@@ -856,8 +856,8 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
   let f_body =
     mk_expr
       (Tuple
-         [ mk_expr (Var (Bound (Local x_id))) Type.int
-         ; mk_expr (Var (Bound (Local y_id))) alpha
+         [ mk_expr (Var (Bound (Local x_id), [])) Type.int
+         ; mk_expr (Var (Bound (Local y_id), [])) alpha
          ])
       (Type.TTuple [ Type.int; alpha ])
   in
@@ -874,7 +874,8 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; partials = []
          ; made = None
          ; scheme = scheme_f
-         ; captures = [ x_id, Value (make_int_snap 10) ]
+         ; captures =
+             [ x_id, Value { snap = make_int_snap 10; capture_ty = Type.int } ]
          ; parent_subst = Mono_type.Subst.empty
          ; level = 1
          });
@@ -889,7 +890,8 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; partials = []
          ; made = None
          ; scheme = scheme_f
-         ; captures = [ x_id, Value (make_int_snap 20) ]
+         ; captures =
+             [ x_id, Value { snap = make_int_snap 20; capture_ty = Type.int } ]
          ; parent_subst = Mono_type.Subst.empty
          ; level = 1
          });
@@ -917,19 +919,22 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
   let call_f ident =
     mk_expr
       (App
-         ( mk_expr (Var (Persistent (Local ident))) f_int_ty
+         ( mk_expr (Var (Persistent (Local ident), [])) f_int_ty
          , mk_expr (Lit (Int 1)) Type.int ))
       (Type.TTuple [ Type.int; Type.int ])
   in
   let use_pv =
     mk_expr
-      (Var (Persistent (Local pv_id)))
+      (Var (Persistent (Local pv_id), []))
       (Type.TTuple [ Type.unit; Type.unit ])
   in
   let quote_at_2 =
     mk_expr
-      (Quote (mk_expr (Lit (Int 7)) Type.int))
-      (Type.TCode { inner = Type.int; context = REmpty })
+      (Quote
+         { body = mk_expr (Lit (Int 7)) Type.int
+         ; viewpoint = Module_path.program []
+         })
+      (Type.code ~inner:Type.int ~context:REmpty)
   in
   let err_expr = mk_expr (Error []) Type.error in
   let root_expr =
@@ -940,7 +945,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; Type.TTuple [ Type.int; Type.int ]
          ; Type.TTuple [ Type.unit; Type.unit ]
          ; Type.TTuple [ Type.unit; Type.unit ]
-         ; Type.TCode { inner = Type.int; context = REmpty }
+         ; Type.code ~inner:Type.int ~context:REmpty
          ; Type.error
          ])
   in
@@ -952,7 +957,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
       | Persistent pid ->
         let v =
           match Lower.persistent_entry lower pid with
-          | Some (Value snap) ->
+          | Some (Value { snap; capture_ty = _ }) ->
             Int64.to_int_trunc (Stdlib.Bytes.get_int64_le snap.scalars 0)
           | _ -> -1
         in
@@ -1025,8 +1030,8 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
            ; result_annot = None
            ; mode = None
            ; generalized = false
-           ; body = mk_expr (Var (Free "a")) Type.int
-           ; in_ = mk_expr (Var (Bound (Local inner_param))) Type.int
+           ; body = mk_expr (Var (Free "a", [])) Type.int
+           ; in_ = mk_expr (Var (Bound (Local inner_param), [])) Type.int
            })
         Type.int
     in
@@ -1034,9 +1039,9 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
     let outer_body =
       mk_expr
         (Tuple
-           [ mk_expr (Var (Persistent (Local x_cell_id))) Type.string
+           [ mk_expr (Var (Persistent (Local x_cell_id), [])) Type.string
            ; mk_expr
-               (Var (Persistent (Local fn_id_ident)))
+               (Var (Persistent (Local fn_id_ident), []))
                (Type.TArrow (Type.int, Type.int, Arrow_modes.default))
            ; mk_expr
                (Splice
@@ -1064,13 +1069,19 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
           [| { ident = x_cell_id
              ; kind =
                  Value
-                   { src = Local cell_slot; is_cell = true; ty = Type.string }
+                   { src = Local cell_slot
+                   ; is_cell = true
+                   ; ty = Type.string
+                   ; capture_ty = Type.string
+                   }
              }
            ; { ident = fn_id_ident
              ; kind =
                  Fn
                    { fn_id = Compiled.Fn_id.of_int 7
                    ; ty = Type.TArrow (Type.int, Type.int, Arrow_modes.default)
+                   ; capture_ty =
+                       Type.TArrow (Type.int, Type.int, Arrow_modes.default)
                    }
              }
           |]
@@ -1090,6 +1101,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
              ~env_p:(Addr.null ())
              ~self_closure:(Addr.null ())
              ~body:outer_body
+             ~viewpoint:(Module_path.program [])
              ~captures
              ~level:0
              ~eval_splice:(fun idx ~dst_p ->
@@ -1101,6 +1113,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    { expr = inner_code_expr
                    ; persistent = Typed.Ident.Map.empty
                    ; level = 1
+                   ; viewpoint = Module_path.program []
                    }
                in
                Memory.store_addr dst_p h;
@@ -1124,7 +1137,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
           Map.to_alist code.persistent
           |> List.map ~f:(fun (id, entry) ->
             match entry with
-            | Runtime_objects.Persistent_entry.Value snap ->
+            | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
               if String.equal id.name "x_cell"
               then id.name, Runtime_state.read_string snap.ptrs.(0)
               else
@@ -1284,7 +1297,7 @@ let caller (u : unit) =
       (Poly_fn
          { ident = poly_id
          ; params = [ p_param ]
-         ; body = mk (Var (Bound (Local p_param))) alpha
+         ; body = mk (Var (Bound (Local p_param), [])) alpha
          ; partials = []
          ; made = None
          ; scheme = scheme_poly
@@ -1305,9 +1318,9 @@ let caller (u : unit) =
              mk
                (App
                   ( mk
-                      (Var (Persistent (Local poly_id)))
+                      (Var (Persistent (Local poly_id), []))
                       (Type.TArrow (beta, beta, Arrow_modes.default))
-                  , mk (Var (Bound (Local wrap_param))) beta ))
+                  , mk (Var (Bound (Local wrap_param), [])) beta ))
                beta
          ; in_ =
              mk
@@ -1315,7 +1328,7 @@ let caller (u : unit) =
                   [ mk
                       (App
                          ( mk
-                             (Var (Bound (Local wrapper_id)))
+                             (Var (Bound (Local wrapper_id), []))
                              (Type.TArrow
                                 (Type.int, Type.int, Arrow_modes.default))
                          , mk (Lit (Int 1)) Type.int ))
@@ -1323,7 +1336,7 @@ let caller (u : unit) =
                   ; mk
                       (App
                          ( mk
-                             (Var (Bound (Local wrapper_id)))
+                             (Var (Bound (Local wrapper_id), []))
                              (Type.TArrow
                                 (Type.string, Type.string, Arrow_modes.default))
                          , mk (Lit (String "hi")) Type.string ))

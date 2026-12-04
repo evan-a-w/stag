@@ -54,7 +54,7 @@ type t =
   | Raw_ptr_memcpy
   | Raw_ptr_memzero
   | Raw_ptr_static_buf
-[@@deriving sexp_of, equal, enumerate]
+[@@deriving sexp, equal, enumerate]
 
 let arity = function
   | Type_expr
@@ -226,7 +226,7 @@ let public_name = function
 
 let prelude ?(args = []) name = Type.TCon (Prelude_path.canonical name, args)
 
-let ty t ~var ~row =
+let ty t ~var ~row ~mode =
   let name ref_ = Type.arrow (prelude ref_) Type.string in
   match t with
   | Type_expr ->
@@ -245,11 +245,30 @@ let ty t ~var ~row =
   | Value_ref_name -> name "Stag.Value_ref.t"
   | Erase ->
     Type.arrow
-      (TCode { inner = var (); context = row () })
+      (TCode { inner = var (); context = row (); mode = Var (mode ()) })
       (prelude "Stag.Expr.t")
   | Run ->
     let inner = var () in
-    Type.arrow (TCode { inner; context = REmpty }) inner
+    let code = mode () in
+    let result = mode () in
+    let why = Mode.Reason.create "Stag.Code.run gives it" in
+    Mode.Error.ok_exn (Mode.Var.submode code result why);
+    Mode.Error.ok_exn (Mode.Var.at_least result Stage Nonportable why);
+    TArrow
+      ( TCode
+          { inner
+          ; context = REmpty
+          ; mode =
+              Var_at
+                { var = code
+                ; locality = Global
+                ; why =
+                    Mode.Reason.create
+                      "Stag.Code.run runs the code in a region of its own"
+                }
+          }
+      , inner
+      , { Arrow_modes.default with res = Var result } )
   | Raise -> Type.arrow Type.exn (var ())
   | Exit -> Type.arrow Type.int (var ())
   | Ptr_make ->

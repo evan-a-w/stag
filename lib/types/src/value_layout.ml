@@ -16,7 +16,7 @@ let iter ~con ~var ~cycle roots =
   let rec ty : Type.ty -> _ = function
     | TVar { id; state = Link target; _ } -> visit id ~f:(fun () -> ty target)
     | TVar v -> var v.id
-    | TCon (name, _) when Type.is_pointer_name name -> Ok ()
+    | TCon (name, _) when Builtin_type.by_value_indirection name -> Ok ()
     | TArrow _ -> Ok ()
     | TCon (name, args) ->
       let%bind.Result stored = con name in
@@ -31,7 +31,7 @@ let iter ~con ~var ~cycle roots =
     | REmpty -> Ok ()
     | RVar { id; state = Link target; _ } -> visit id ~f:(fun () -> row target)
     | RVar v -> var v.id
-    | RExtend (_, presence, _, entry, rest) ->
+    | RExtend (_, presence, _, _, entry, rest) ->
       let%bind.Result () =
         match Type.canonical_presence presence with
         | Absent -> Ok ()
@@ -60,10 +60,16 @@ module Guard = struct
     { pointer : bool
     ; structure : bool
     }
+  [@@deriving compare, hash, sexp_of]
+end
 
-  let to_int { pointer; structure } =
-    Bool.to_int pointer + (2 * Bool.to_int structure)
-  ;;
+module Visit = struct
+  module T = struct
+    type t = int * Guard.t [@@deriving compare, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
 end
 
 let reaches_unguarded
@@ -73,13 +79,13 @@ let reaches_unguarded
   ~var
   roots
   =
-  let visited = Hash_set.Poly.create () in
+  let visited = Visit.Hash_set.create () in
   let guarded (guard : Guard.t) =
     guard.pointer && (guard.structure || not needs_structure)
   in
   let reached (guard : Guard.t) = guard.structure || not through_structure in
   let visit id (guard : Guard.t) ~f =
-    let key = id, Guard.to_int guard in
+    let key = id, guard in
     if Hash_set.mem visited key
     then false
     else (
@@ -94,7 +100,7 @@ let reaches_unguarded
     | TVar { id; state = Link target; _ } ->
       visit id guard ~f:(fun () -> ty guard target)
     | TVar _ -> false
-    | TCon (name, args) when Type.is_pointer_name name ->
+    | TCon (name, args) when Builtin_type.by_value_indirection name ->
       args_ { guard with pointer = true } args
     | TCon (name, args) ->
       let stored = con name in
@@ -123,7 +129,7 @@ let reaches_unguarded
     | RVar { id; state = Link target; _ } ->
       visit id guard ~f:(fun () -> row guard target)
     | RVar _ -> false
-    | RExtend (_, presence, _, entry, rest) ->
+    | RExtend (_, presence, _, _, entry, rest) ->
       (match Type.canonical_presence presence with
        | Absent -> false
        | Present | PVar _ -> ty guard entry)

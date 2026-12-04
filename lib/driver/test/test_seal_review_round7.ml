@@ -182,8 +182,8 @@ let write (u : unit) = R.ro.* <- 2
 ;;
 
 let%expect_test "modalities are compared by what they mean" =
-  (* A field's [@@ read_only] is its default; [@@ writable] isn't, as reading
-     the field of a [read_only] record gives a [writable] value. *)
+  (* A field's [@@ read_only] is its default; [@@ portable] isn't, as reading
+     the field of a [nonportable] record gives a [portable] value. *)
   show
     {|
 module A : sig
@@ -217,7 +217,7 @@ module B : sig module type S = T end = struct module type S = S0 end
     |}];
   show
     {|
-module A : sig type s = { c : ptr[int] @@ writable } end = struct
+module A : sig type s = { c : ptr[int] @@ portable } end = struct
   type s = { c : ptr[int] }
 end
 |};
@@ -238,8 +238,8 @@ let leak (u : unit) = saved <- M.f (stack_ (Ptr.make 5))
 |};
   [%expect
     {|
-    The value f has type 'a @ _ -> 'a @ _ with 'a : pointer_free, which is not as general as the type 'a @ local -> 'a of the signature
-    The value f has type 'a @ _ -> 'a @ _ with 'a : pointer_free, which is not as general as the type 'a -> 'a of the signature
+    The value f has type 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1), which is not as general as the type 'a @ local -> 'a of the signature
+    The value f has type 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1), which is not as general as the type 'a -> 'a of the signature
     |}]
 ;;
 

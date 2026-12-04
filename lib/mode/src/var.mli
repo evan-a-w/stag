@@ -245,3 +245,21 @@ module Instance : sig
       Under [atomically], copies made are forgotten if it is undone. *)
   val instantiate : t -> var -> var
 end
+
+(** [Generality] of the variables' nodes on every axis. *)
+module Generality : sig
+  type var := t
+  type t
+
+  val take : var list -> rank:int -> t
+
+  module Lost = Generality.Lost
+
+  val check : t -> (unit, Lost.t) Result.t
+  val outer_reasons : t -> Lost.t -> Reason.t list option
+end
+
+(** Whether every constraint of each generic variable in [pairs] (bounds and
+    edges, with no guarded constraints or meets) already holds when each is
+    replaced by its witness. *)
+val witnessed : (t * [ `Var of t | `Const of Const.t ]) list -> bool

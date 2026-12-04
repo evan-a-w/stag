@@ -68,6 +68,7 @@ int    list['a]    M.t    with_x[{..'a}]        (* args postfix in brackets *)
 {`x : int; `y : bool; ..'r}   {..'r}   {}       (* polymorphic record *)
 [`A of int | `B; ..'r]   [..'r]   []             (* polymorphic variant *)
 <'a>{x : int; ..'r}                              (* code type and context *)
+<'a @ 'm>{}   <(int -> int) @ local>{}          (* the mode of the code's value *)
 <unit>{x : mut int; ..'r}                        (* code assigning x *)
 <int>{x : immut int; ..'r}                       (* code not assigning x *)
 ```
@@ -78,10 +79,18 @@ a type parameter (rather than a row parameter) it is the record type of that
 row (so `list[{}]` is a list of empty records). Rows are of polymorphic
 records, so their labels are written with backticks (`` with_x[{`y : int}] ``),
 everywhere except in the context of a code type, whose entries are variables,
-written without (`<int>{x : int}`). A context entry of type `mut t` is a
+written without (`<int>{x : int}`). A context entry carries a read mode and (when
+not `immut`) a write mode: `{x : ptr[int] @ read_only}`, `{x : mut ptr[int] @ global}`,
+`{x : mut ptr[int] @ local <- global}` (read at `local`, write at `global`), or
+`{x : mut ptr[int] <- local}` (default read mode, write at `local`). Written with a
+single `@ m`, both read and write modes are `m`; written without `@ m` or `<- m`,
+the omitted mode is the default `global nonportable gc writable`, consistent with
+bare `<t>{ctx}`. A context entry of type `mut t` is a
 variable the code assigns, one of type `immut t` a variable it doesn't, and
 one of type `t` either (`immut` is a keyword only there, before a type);
-`mut` and `immut` are only allowed there. Type arguments are written once, after the
+`mut` and `immut` are only allowed there. A code type's `@ m` is the mode of
+the code's value (see modes.md, Code modes); written without, it is a
+declaration's default, as on an arrow. Type arguments are written once, after the
 name (`list[int]`, not `int list` or `list[a][b]`). A constructor's argument of
 function type is parenthesized: `C of (int -> int)`. `C of int * int` has two
 arguments, `C of (int * int)` one, a tuple. Weak variables
@@ -191,6 +200,38 @@ let argument x = .< x >.             (* error: x may not be portable *)
 let argument x = forget x in .< x >. (* a free x: 'a -> <'b>{x : 'b; ..'c} *)
 let embedded (x @ portable) = .< x >. (* x's value: 'a -> <'a>{..'b} *)
 ```
+
+A toplevel splice's code runs before the code it generates is checked where
+it is spliced, so a value it embeds is made at the types it has when the
+splice has run: a weak variable (type, row or presence) not known then is
+taken as `unit`, an empty row or absent while it runs, and the generated code
+could use the value at another type, which it doesn't have. So a value the
+generated code embeds may not have a weak variable in its type when the splice
+has run (it is an error, asking to annotate it), whatever the type: functions,
+data (a weak `option['_a]` from `mk ()`), code (whose own embedded values were
+made when it was) and `Stag.Type.t['_a]` alike. A generalized value
+(`let f x = x in .< f >.`, `let n = None in .< n >.`) is made anew at each
+type the code uses it at, so may have generalized variables. Modes, and
+whether code assigns an entry of its context (`x : int` in
+`<int>{x : int}`, which may be either), don't change a value's
+representation, so they may be unknown:
+
+```ocaml
+let mk _ = fun x -> x
+let f : int -> int = .~(let f = mk () in .< f >.)  (* error: f : '_a -> '_a *)
+let f : int -> int = .~(let f : int -> int = mk () in .< f >.)  (* ok *)
+let g : int -> int = .~(let f x = x in .< f >.)  (* ok: generalized *)
+```
+
+The check runs as soon as the splice finishes, on every value the generated
+code embeds — at its instantiated capture-site type (before defaulting weak
+variables), transitively including values captured inside embedded
+generalized functions and values. Everything that constrains the splice's
+types before it runs has already been checked, and checking before the
+generated code is re-checked ensures no later use can mask a weak variable
+the value was already made with. Monomorphic embedded values keep their
+instantiated capture-site type when re-checked, so they are never
+re-instantiated at an unrelated type.
 
 ### List literals
 
@@ -729,7 +770,8 @@ module C : ORD = M                    (* a sealed view of M *)
   `M.t`); `with module M = P` makes the abstract types of `M` (recursively)
   aliases of `P`'s.
 - A `let mut` exported by a plain `val` is read-only outside; `val mut` keeps
-  it writable.
+  it writable. It is still mutable, so reading it is `nonportable`
+  and a plain `val` of it can't be `@@ portable` or `@@ const`.
 - A weakly polymorphic value (`'_a`, as a `let mut`'s contents always are)
   doesn't match a `val` with type variables in their place: uses from
   outside would take it at several types. So a `val mut`'s type, and a `val`
@@ -758,7 +800,10 @@ module C : ORD = M                    (* a sealed view of M *)
   (`val f : int -> int` matches `let f (x : int @ local) = x`, and `val get :
   ptr[int] -> int` one taking a `read_only` pointer) and giving results at
   modes no more general than its (axes a side's type crosses don't count). Its mode
-  variables are related only as the `val`'s constraints do; the error shows
+  variables are related only as the `val`'s constraints do, and not to any
+  mode the module's other values share (as a `let mut`'s contents, captured by
+  the function, or a weak type's mode argument), even one not in the value's
+  type (see [modes.md](modes.md#signature-mode-generality)); the error shows
   the value's modes with its `with` constraints, to copy. A `val mut`'s type,
   written to as well as read, must be the module's exactly.
 - A curried arrow's result written without a mode (`val f : int @ local -> int
@@ -1463,7 +1508,7 @@ is a runtime error at run time.
 Generated syntax refers to library values hygienically by erasing typed code:
 
 ```ocaml
-Stag.Code.erase : <'a>{..'r} -> Stag.Expr.t
+Stag.Code.erase : <'a @ 'm>{..'r} -> Stag.Expr.t
 Stag.Value_ref.name : Stag.Value_ref.t -> string
 ```
 
@@ -1499,7 +1544,56 @@ quote was checked, so it exists by the time a splice can use it; checking it
 on demand is subject to the usual rules (eg. a toplevel that needs what the
 running splice generates is an error). Toplevels referred to from inside a
 quote but not yet checked are refs too (by symbol), so a splice never provides
-them. A local the code embeds (a local function
+them.
+
+A ref is a structured declaration name (`Module_path.t` + member name)
+together with the *views* it is seen through: the sealed views (`module N :
+S = M`, or an alias `module N = M` that a signature describes) its path
+crossed, outermost first, each pairing the view's own `Module_path.t` with
+its immediate target's `Module_path.t` (transparent aliases followed,
+stopping at views). Transparent aliases (`module L = Core.List`) are not
+views and are never recorded, so a ref written through a private alias
+still names the declaration itself. Rewriting a ref through its views folds
+them innermost to outermost, checking prefix containment at each step, so
+nested views (a view inside a view, or a view of a module that already
+contains a view of a sibling) compose accurately. Spliced syntax is checked
+as a path written there would be, through the seals between there and the
+declaration (abstract types stay abstract, the signature's modalities apply,
+a hidden declaration is unbound, a `let mut` the signature declares `val`
+can't be assigned), and through its views: a ref seen through `Outer.B` is
+`Outer.B`'s member, with `Outer.B`'s types, constructors and modalities, as
+`Outer.B.x` written at the splice would be, whatever other views of the same
+module exist. Views apply to every kind of ref: values, constructors,
+fields, types, exceptions and offsets, the prelude's included.
+
+Code checked inside a module names that module's members without views.
+Views are recorded only statically on ref nodes (from the path the user
+wrote), never attached to values at run time. `Stag.Code.erase` emits each
+ref with its own static views (without leaking views across unrelated
+sub-expressions, such as from an assignment's target into its right-hand
+side). When spliced syntax contains a view-less ref to a declaration that a
+seal hides at the splice site, it is resolved statically through the view
+exposing it if exactly one does; if several views expose it, it is an
+ambiguity error (`Ambiguous_view`), never a guess. As a consequence, code
+quoted inside a hidden module, obtained through one of two views, and then
+erased is rejected as ambiguous when spliced; typed code (`.~q`,
+`Stag.Code.run q`) is unaffected because it re-checks from its quote's
+viewpoint.
+
+Typed code is encapsulated like a closure: spliced as code (`.~S.q`) or run
+(`Stag.Code.run S.q`, including under `-runtime-codegen`), each quote is
+re-checked from the viewpoint (module path) where that quote was originally
+type-checked, with each ref's own views intact. Code quoted inside a sealed
+module sees past that module's seal (so `S.code_mut` may assign `S`'s
+private `let mut`, and `S`'s abstract alias types open to their definitions
+at `S`'s viewpoint while staying abstract to the caller); code quoted
+outside a sealed module still respects its seal (its `@@ read_only` and
+`@@ nonportable` modalities, abstract types, nominal view types, and
+immutability). Only syntax is checked through the caller's seals: what
+`erase` gives, reflection, and generated syntax the caller builds, and the
+substitutions a splice supplies.
+
+A local the code embeds (a local function
 of the code that made it, used in the quote) has no name where the code is
 spliced: `erase` is a runtime error naming it. A splice inside a nested quote
 of the code takes its entries from what is in scope where spliced, by name,
@@ -1515,7 +1609,7 @@ itself too, as names: `Stag.Expr.var ".raise"`, `Stag.Path.Name ".A.M.x"`.
 ### Running code
 
 ```ocaml
-Stag.Code.run : <'a>{} -> 'a
+Stag.Code.run : <'a @ global 'm>{} -> 'a @ 'n with 'm <= 'n and nonportable <= 'n
 ```
 
 `run c` evaluates closed code (an empty context: its free variables are all
@@ -1526,7 +1620,9 @@ inferred anew at the type `run` is used at, as a toplevel splice's code is, so
 polymorphic code runs at each type it is used at, and each piece of code
 spliced into it at its own instance. Exceptions the code raises escape `run`. In a
 toplevel splice, `run` runs at compile time, as the splice does. The result
-is `nonportable`.
+has the mode the code's type records (see modes.md, Code modes), but is
+`nonportable`, and the code's value must be `global`: it runs in a region of
+its own.
 
 ```ocaml
 let power n x =

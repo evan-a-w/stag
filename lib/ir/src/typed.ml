@@ -66,6 +66,7 @@ module Ident = struct
   type t =
     { name : string
     ; stamp : int
+    ; wildcard : bool [@compare.ignore]
     }
   [@@deriving compare]
 
@@ -98,7 +99,12 @@ module Ident = struct
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
-  let fresh stamps name = { name; stamp = Stamp_counter.next stamps }
+  let create ~name ~stamp = { name; stamp; wildcard = false }
+  let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
+
+  let fresh_wildcard stamps =
+    { name = "_"; stamp = Stamp_counter.next stamps; wildcard = true }
+  ;;
 end
 
 module Binder = struct
@@ -108,14 +114,50 @@ module Binder = struct
   [@@deriving sexp_of, equal]
 end
 
+module Static_resolution = struct
+  type t =
+    | Local
+    | Embedded
+    | By_symbol
+    | Outside_quote
+  [@@deriving sexp_of, equal]
+end
+
+module Provider = struct
+  type t =
+    | Local of Binder.t
+    | Outside_quote
+  [@@deriving sexp_of, equal]
+
+  let binder = function
+    | Local binder -> Some binder
+    | Outside_quote -> None
+  ;;
+
+  let map_binder t ~f =
+    match t with
+    | Local binder -> Local (f binder)
+    | Outside_quote -> Outside_quote
+  ;;
+end
+
 module Var_ref = struct
   type t =
     | Bound of Binder.t
     | Persistent of Binder.t
+    | By_symbol of Ident.t
     | Free of string
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t
   [@@deriving sexp_of]
+
+  let static_resolution = function
+    | Bound _ -> Some Static_resolution.Local
+    | Persistent _ -> Some Embedded
+    | By_symbol _ -> Some By_symbol
+    | Free _ -> Some Outside_quote
+    | Prim _ | Intrinsic _ -> None
+  ;;
 end
 
 module Constructor_ref = struct
@@ -123,13 +165,14 @@ module Constructor_ref = struct
     { type_name : string
     ; name : string
     ; index : int
+    ; views : Syntax.Decl_name.View.t list [@sexp.list]
     }
   [@@deriving sexp_of]
 
   let exception_index = -1
 
   let exception_ name =
-    { type_name = Type.exn_name; name; index = exception_index }
+    { type_name = Type.exn_name; name; index = exception_index; views = [] }
   ;;
 
   let is_exception t = t.index = exception_index
@@ -379,14 +422,14 @@ module Expr = struct
   module Subs = struct
     type 'e t =
       | Explicit of (string * 'e) list
-      | Implicit of Binder.t String.Map.t
+      | Implicit of Provider.t String.Map.t
     [@@deriving sexp_of]
   end
 
   module Desc = struct
     type 'e t =
       | Lit of Syntax.Lit.t
-      | Var of Var_ref.t
+      | Var of Var_ref.t * Syntax.Decl_name.View.t list
       | App of 'e * 'e
       | Let of
           { ident : Ident.t
@@ -406,7 +449,7 @@ module Expr = struct
           ; body : 'e
           ; in_ : 'e
           }
-      | Assign of Var_ref.t * 'e
+      | Assign of Var_ref.t * Syntax.Decl_name.View.t list * 'e
       | Fun of
           { args : Ident.t Nonempty_list.t
           ; annots : (Ident.t * Syntax.Annot.t) list [@sexp.list]
@@ -422,7 +465,15 @@ module Expr = struct
           { code : 'e
           ; expansion : 'e
           }
-      | Quote of 'e
+      | Quote of
+          { body : 'e
+          ; viewpoint : Module_path.t
+          }
+      | In_viewpoint of
+          { viewpoint : Module_path.t
+          ; sealed_ty : Hum.Ty.t option [@sexp.option]
+          ; expr : 'e
+          }
       | Tuple of 'e list
       | Array of 'e list
       | Index of 'e * 'e
@@ -467,6 +518,15 @@ module Expr = struct
       (** In place of what did not parse or check, with the parts of it that
           did. *)
     [@@deriving sexp_of]
+
+    let sexp_of_t sexp_of_e = function
+      | Var (ref_, []) -> Sexp.List [ Atom "Var"; Var_ref.sexp_of_t ref_ ]
+      | Assign (target, [], value) ->
+        Sexp.List [ Atom "Assign"; Var_ref.sexp_of_t target; sexp_of_e value ]
+      | Quote { body; viewpoint = _ } ->
+        Sexp.List [ Atom "Quote"; sexp_of_e body ]
+      | desc -> sexp_of_t sexp_of_e desc
+    ;;
   end
 
   module Made = struct
@@ -555,9 +615,9 @@ module Expr = struct
           let%bindl_fun first = same first in
           let%bindl_fun second = same second in
           M.return (Desc.Seq (first, second))
-        | Assign (var_ref, value) ->
+        | Assign (var_ref, views, value) ->
           let%bindl_fun value = same value in
-          M.return (Desc.Assign (var_ref, value))
+          M.return (Desc.Assign (var_ref, views, value))
         | Store (target, value) ->
           let%bindl_fun target = same target in
           let%bindl_fun value = same value in
@@ -586,9 +646,12 @@ module Expr = struct
         | Toplevel_splice { code; expansion } ->
           let%bindl_fun expansion = same expansion in
           M.return (Desc.Toplevel_splice { code; expansion })
-        | Quote body ->
+        | Quote { body; viewpoint } ->
           let%bindl_fun body = f { Child.same with depth = 1 } body in
-          M.return (Desc.Quote body)
+          M.return (Desc.Quote { body; viewpoint })
+        | In_viewpoint { viewpoint; sealed_ty; expr } ->
+          let%bindl_fun expr = same expr in
+          M.return (Desc.In_viewpoint { viewpoint; sealed_ty; expr })
         | Tuple es ->
           let%bindl_fun es = all es ~f:same in
           M.return (Desc.Tuple es)
@@ -708,13 +771,18 @@ module Expr = struct
   let iter_own_refs t ~(f @ local) =
     let var : Var_ref.t -> unit = function
       | Bound binder | Persistent binder -> f (Ref.Binder binder)
+      | By_symbol ident -> f (Ref.Binder (Toplevel ident))
       | Free name -> f (Free name)
       | Prim _ | Intrinsic _ -> ()
     in
     match t.desc with
-    | Var var_ref | Assign (var_ref, _) -> var var_ref [@nontail]
+    | Var (var_ref, _) | Assign (var_ref, _, _) -> var var_ref [@nontail]
     | Splice { subs = Implicit providers; _ } ->
-      Map.iter providers ~f:(fun binder -> f (Binder binder)) [@nontail]
+      Map.iter providers ~f:(fun provider ->
+        match provider with
+        | Local binder -> f (Binder binder)
+        | Outside_quote -> ())
+      [@nontail]
     | _ -> ()
   ;;
 

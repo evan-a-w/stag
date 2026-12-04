@@ -61,7 +61,7 @@ let iter ~con start ~f =
   and row (row' : Type.row) =
     match row' with
     | REmpty -> ()
-    | RExtend (_, _, _, t, rest) ->
+    | RExtend (_, _, _, _, t, rest) ->
       ty Covariant t;
       row rest
     | RVar { id; state = Link target; _ } ->

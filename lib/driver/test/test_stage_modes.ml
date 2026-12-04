@@ -279,7 +279,7 @@ let%expect_test "splices leave the locks of their quote" =
   let y : Env.Entry.t =
     { (Env.Entry.toplevel
          ~defining:false
-         ~ident:{ Typed.Ident.name = "y"; stamp = 0 }
+         ~ident:(Typed.Ident.create ~name:"y" ~stamp:0)
          ~scheme:Type.error
          ~mode:(Binding.of_mode (mode ()))
          ~held:None)
@@ -348,7 +348,7 @@ let bound = .~(let t @ portable = (1, "a") in let u @ const = t in .<t>.)
     {|
     val embeds : 'a -> 'a
     val quoted : <'a -> 'a>{..'b}
-    This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at t.stag:4:19-34), but must be at most const, because applied is a toplevel (at t.stag:4:14-37)
+    This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at t.stag:4:19-34), then the code types are unified, then it is the value of the spliced code (at t.stag:4:14-37), but must be at most const, because applied is a toplevel (at t.stag:4:14-37)
     val c : <int -> int>{..'a}
     val d : int -> int
     val e : int -> int

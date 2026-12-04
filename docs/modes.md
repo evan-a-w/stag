@@ -124,6 +124,13 @@ matching), `&` of a part, `.@` and `Ptr.at`, and `Array.copy` (the copy shares
 the elements). A `read_only` closure's result is as its type says: it is not
 part of the closure. Arrow sides default to `writable`, so an unannotated function is unchanged; one may take
 `ptr[t] @ read_only` to promise not to store through it. `&x` is `writable`.
+A cell (a pointer's, an array's, a `let mut` whose address is taken) holds
+only `writable` values, so `Ptr.make`, `Array.make`, array literals and stores
+into cells need what they store `writable`; a box keeps its contents' access, as
+does `Unsafe.assume_global`. No modality makes a part writable: a `writable`
+modality on a field or constructor argument is an error. A code type records
+its value's access as it does the other axes (see [Code modes](#code-modes)),
+so `Stag.Code.run` of code giving a `read_only` value gives a `read_only` one.
 A type reaching no `ptr` or `array` (other than through a closure or code)
 crosses the axis, so its access is never constrained or printed; a printed
 `'m0 <= 'm1` holds on access too, where it is observable.
@@ -138,11 +145,11 @@ crosses the axis, so its access is never constrained or printed; a printed
 | application `f x`          | the arrow's result mode, at least portable |
 | `e.*`, assignment          | nonportable                                 |
 | match                      | join of the scrutinee and the arms; its pattern variables have the scrutinee's mode (exception cases: nonportable) |
-| splice in a quote          | nonportable (the code's mode is not known)  |
-| toplevel splice            | the mode of its expansion: `.~(.<1>.)` is const |
+| splice in a quote          | at least the code type's mode               |
+| toplevel splice            | the join of its expansion's mode and the code type's: `.~(.<1>.)` is const |
 | value computed at compile time, used in generated code (lifted) | global const static: a constant of the code |
 | `let x = e1 in e2`         | join of `e1` and `e2`                       |
-| quote `<e>`                | join of the values it captures from outer levels (its free variables are resolved at the splice, so don't count) |
+| quote `<e>`                | join of the values it captures from outer levels (its free variables are resolved at the splice, so don't count); its type records `e`'s mode, see [Code modes](#code-modes) |
 | by-value tuple, record, constructor | the join of its components, each of which keeps its own mode (see below) |
 
 A by-value block (a tuple, record or constructor argument, not boxed) has a
@@ -159,9 +166,10 @@ A value used at a later stage than it is bound in (a local of a splice used in
 the quote it returns, or what a toplevel splice's code embedded) must be
 `portable`, so is deeply immutable: no cell is portable, and a block is as
 portable as what it holds. The code holds a copy of it, so at the use it is a
-`global const static` constant, even if it is an application's result (the
-application ran at compile time). A toplevel spliced from it is then `const`,
-so generalized. The binding itself keeps its mode, and so does the code
+`global const static` constant (keeping its access, e.g. a lifted
+`raw_ptr @ read_only` stays `read_only`), even if it is an application's result
+(the application ran at compile time). A toplevel spliced from it is then
+`const`, so generalized. The binding itself keeps its mode, and so does the code
 holding it.
 
 See [Arrow modes](#arrow-modes).
@@ -462,9 +470,8 @@ nonportable, as is a closure around a splice providing such a variable.
 This is a known loss of precision: every code value has an open context
 (`.<1>.` included), so a closure in a quote containing a splice is never
 `const`. In `.< fun a -> let p = fun u -> .~(.<1>.) in (p 1, p true) >.`, `p`
-is not generalized. It goes once code types carry their mode (`<t @ m>`, see
-Toplevel splices). Annotating the spliced code with a closed context
-(`.~(c : <int>{})`) avoids it.
+is not generalized. Annotating the spliced code with a closed context
+(`.~(c : <int @ const>{})`) avoids it.
 
 ## Toplevels
 
@@ -564,13 +571,112 @@ during its splice, and refers to `later` by symbol.
 ## Toplevel splices
 
 A splice outside any quote runs at compile time, so may only use `const`
-values (the toplevel splice lock).
+values (the toplevel splice lock). Its value is at least the mode its code type
+records (see [Code modes](#code-modes)) on every axis (uniformly with splices
+inside quotes), as well as its expansion's, checked after it is generated:
+`.~(.<1>.)` is `const`, `.~(.<add 1 2>.)` is not, and splicing code whose code
+mode is `external` yields an `external` value even if the expansion is lifted.
 
-For `let cube = ~(power 3 <2>)` to be `const` in compiler mode, the *generated*
-code must be `const` too. That needs code types to record the mode of the
-expression they contain, `<t @ m>{ctx}`: `<1>` is `<int @ const>`,
-`<add 1 2>` is not, and splicing yields the code's mode. Deferred: until then a
-toplevel splice has the mode of its expansion, checked after it is generated.
+## Code modes
+
+A code type records the mode of the value of the code it types, as an arrow
+records its result's: `<t @ m>{ctx}`, covariant in `m` (code giving a
+`global` value may be used where code giving a `local` one is expected). A
+quote's is the mode its expression is checked at, polymorphic where that is:
+
+```
+let gen (f : (unit -> ptr[int] @ 'm) @ portable) = .< f () >.
+val gen : (unit -> ptr[int] @ 'm1) @ 'm0 -> <ptr[int] @ 'm3>{..'a} @ 'm2
+  with portable <= 'm0 and 'm0 <= global portable gc and 'm1 <= 'm3 and gc <= 'm2
+```
+
+A mode is relative to where the code is spliced, as for the value of the
+expression written there instead: `local` is local to the region the splice
+is in, `const` that the value is known without running anything. So a splice
+(`.~c`, in a quote or at toplevel) has at least the mode `c`'s type records,
+and where a value the code embeds was made polymorphic in its mode (as `f`
+above), the instance's mode is what the code type records: instantiating
+`gen` with a function giving `read_only` pointers gives code of
+`<ptr[int] @ read_only>`.
+
+**Context entry modes.** Each entry of a code type's context carries two mode
+positions — a read mode and a write mode: `{x : t @ r <- w}` (or `{x : mut t @ r <- w}`,
+`{x : mut t <- w}`, `{x : t @ m}` where both read and write are `m`, `{x : immut t @ r}`
+which has no write mode). Inside a quote, each free variable gets fresh read and
+write mode variables inferred from how the quote uses it (polymorphic where
+possible: e.g. `.< forget x in x.* <- 42 >.` requires `x`'s read mode to be
+`writable`, `.< forget x in leak <- Some x >.` requires `x`'s read mode to be
+`global`, and `.< forget x in x >.` relates `x`'s read mode to the code mode).
+Reads inside closures or regions inside the quote cross those inner locks from
+the read mode as for a local bound at the quote root, and assigning `x <- e`
+checks `mode e <= w` (crossing inner locks for assignment). At a splice site
+(implicit capture or explicit substitution), the binding or expression in scope
+must satisfy `provider_mode <= r`, and if the code assigns a mutable binding,
+`w <= held` (crossing any locks between the binding and the splice site, deferred
+as `If_assigned` when assignment is polymorphic). Because reading and writing use
+distinct mode positions, a `local` mutable variable may be assigned a `global`
+value through a closure-wrapping splice (`let wrap c = .< let g _ = .~c in g () >.`),
+just as in direct code. Written without `@ m` or `<- m`, an omitted mode is the
+default `global nonportable gc writable`, consistent with bare `<t>{ctx}`.
+
+Writing a value and reading it back is sound because of the binding's
+`held` mode, not any constraint inside the code: `w <= held <= r` (across
+locks). This relies on every provider of an assigned entry being a
+`let mut` binder or a mutable toplevel; an explicit substitution
+`.{x = e}` is refused for an assigned entry.
+
+Written without a mode (`<t>{ctx}`), in an annotation or a declaration, a code
+type's mode is the default of a declaration's arrow, `global nonportable gc
+writable`; written `<t @ m>`, as on an arrow's side (a mode variable is
+`global` in a declaration unless written with a locality). The code's value
+crosses as its type does.
+
+**`exclave_` in quotes.** A quote's root expression is not in tail position of
+any function or `region_` (a code value may be spliced in any expression
+position or passed to `Stag.Code.run`, where ending a region would be invalid).
+Therefore `exclave_` is only permitted inside a quote in tail position of an
+enclosing `fun` or `region_` within that quote (`Exclave_not_in_tail_position`
+otherwise). A quote returning a local value carries `local` in its code mode
+(`<t @ local>{ctx}`), and the splice site places `exclave_ .~c` in its own tail
+position when returning that value to its caller's region.
+
+`Stag.Code.run` runs closed code in a region of its own, which ends when it
+returns, and at run time:
+
+```
+Stag.Code.run : <'a @ global 'm>{} -> 'a @ 'n with 'm <= 'n and nonportable <= 'n
+```
+
+- **Locality**: the code's value must be `global`: what is local to the
+  code's region is gone once `run` returns. So `run .< stack_ (Box.make 1) >.`
+  is an error, as is running code built from a function giving local values.
+- **Stage**: `nonportable`, as the value was made at run time by the code
+  (compiled at run time, with `-runtime-codegen`).
+- **Provenance and access**: as the code's: running code giving a
+  `read_only` pointer gives a `read_only` pointer.
+
+This is checked where `run` is applied, statically, like any application; the
+static check is the single source of truth for modes. At run time,
+`check_run_code` (shared by `runtime_eval` and the JIT) elaborates the generated
+code's types for lowering without re-checking modes (`Mode_rules` and mode
+constraints in `Unify` are disabled). Name resolution is not changed by
+disabling modes: on `Typed.Expr.t` (`runtime_eval`), `var_ref_type` and
+`substitute_from_scope` reuse the static `Bound`/`Persistent`/`Free` and
+`Providers` resolutions recorded in the typed tree. The JIT's decoded tree
+(`Run_code.Decoded`) keeps them too: its locals are `Local` or
+`Persistent_local` idents, so are resolved as the typed tree's `Bound` and
+`Persistent` are. What it does not keep yet: a toplevel is a structured name,
+whose resolution (`Bound`, `Persistent` or `By_symbol`) is recomputed by
+`embeddable`, and an implicit splice's `Outside_quote` providers are not
+serialised, so an entry without a provider falls back to whether its binder is
+in the enclosing quote. Run-time lowering places allocations in generated code
+on the heap (`allocations = None`), so modes are not needed there, and erased/shared
+`Mono_type` snapshots of embedded closures cannot cause false run-time
+rejections. Treewalk, `runtime_eval`, and the JIT therefore behave identically;
+any failure reported by `check_run_code` is an internal compiler error. Before
+code types and quote context entries recorded their modes, modes were
+re-checked when code ran, which was both unsound and rejected valid
+mode-polymorphic programs.
 
 ## Behaviour changes
 
@@ -636,6 +742,67 @@ typed as reading it from its base, so its locality, access and provenance are
 the base's; the pointer's cell is the base cell's held mode met with the
 fields' modalities along the path (an array element's cell is `gc`). Later: with mutation, effect purity (eg.
 a `const fn` may not assign a global) starts to matter.
+
+## Signature mode generality
+
+A `val` is matched by relating an instance of the value's type to the `val`'s
+(see syntax.md, Modules), whose mode variables are fresh, of the signature's
+rank. Whether the value is as general is decided semantically on the mode graph
+(`Mode.Var.Generality`, implemented in `lib/mode/src/generality.ml`), never on
+printed types and without approximating meets as edges.
+
+Before relating the signature and implementation, `Generality.take` snapshots
+the non-fixed signature nodes $S$ (at the signature's `rank`) together with the
+signature's constraint system $\Phi_{\text{sig}}$ reachable from $S$ (bounds,
+monotone edges $lo \le m(hi)$, unresolved meets $\text{meet}(a, b) \le c$, and
+unfired guarded constraints, including any internal signature nodes $I_{\text{sig}}$
+such as intermediate nodes of multi-argument meets).
+
+After relating the signature and implementation, `Generality.check` collects the
+reachable implementation constraint system $\Phi_{\text{impl}}$ over:
+
+- $S$: the taken signature nodes (none may have had its rank lowered below `rank`);
+- $O$: non-fixed nodes of rank below `rank` (weak outer variables shared with
+  surrounding code, e.g. a mutable binding's contents), with their own
+  outer-only constraints $\Phi_{\text{outer}}$. Outer nodes always use their
+  current bounds (never take-time bounds), as the generality check's soundness
+  depends on constraints on outer nodes being permanent global facts, including
+  those from guards that fire later;
+- $I$: non-fixed internal nodes of rank at least `rank` not in $S$ (e.g. the
+  cell mode created by `Ptr.at` or `Offset.compose`);
+- fixed points (`lower = upper`), which are treated as constants rather than
+  variables (they cannot change later, so a fixed lower-rank constant such as a
+  fully annotated `let mut` imposes only its constant bound).
+
+For every assignment $\beta$ to the unknown root layouts guarding constraints
+(any layout appearing only in $\Phi_{\text{impl}}$ is set to `true` by
+monotonicity, so branching is only needed for layouts in
+$\Phi_{\text{sig}} \cup \Phi_{\text{outer}}$), generality holds iff:
+
+$$\forall \alpha_S, \alpha_O.\;
+  \bigl(\exists \alpha_{I_{\text{sig}}}.\; \Phi_{\text{sig}}(\beta) \land \Phi_{\text{outer}}(\beta)\bigr)
+  \implies
+  \bigl(\exists \alpha_I.\; \Phi_{\text{impl}}(\beta)\bigr)$$
+
+Because every constraint is a monotone Horn inequality over finite chains
+($m^*(x) \le y$ or $\min(a, b) \le c$), $\exists \alpha_I.\, \Phi_{\text{impl}}$
+holds iff the least fixpoint of upward propagation does not exceed any node's
+cap. Entailment is decided per target: targets whose backward cone (stopping at
+universal nodes $S \cup O$) contains no meets use linear BFS, while targets
+whose backward cone contains a meet use backward AND-OR proof-tree search for a
+derivation in $\Phi_{\text{impl}}$ that forces the target above its cap from
+assumptions on $S \cup O$ consistent with
+$\Phi_{\text{sig}} \land \Phi_{\text{outer}}$ (checked in linear time by
+least-fixpoint propagation). Each individual search gets its own step budget
+(`max_steps = 100_000`), and guard branching is bounded
+(`max_guard_vars = 16`); hitting either bound returns a conservative error
+(`Budget_exceeded`), never acceptance.
+
+Type variables of the signature still allow any layout after (a
+`'a : pointer_free` bound of the value's reaching one is a difference), as
+they are still distinct variables. A type declaration's mode parameters are
+checked the same way, with signature and implementation parameters elaborated
+separately and related only after `Generality.take`.
 
 ## Implementation plan
 

@@ -14,9 +14,14 @@ open! Import
 module Binder : sig
   type t =
     | Name of Syntax.Name.t
+    | Wildcard of Loc.t
     | Ident of Typed.Ident.t
 
+  val of_syntax : Syntax.Binder.t -> t
   val name : t -> string
+
+  (** [None] for a wildcard binder, which does not enter scope. *)
+  val binding_name : t -> string option
 
   (** [enclosing], the location of the node it is in, for generated code's. *)
   val loc : t -> enclosing:Loc.t -> Loc.t
@@ -46,6 +51,7 @@ module Pattern : sig
   type t =
     | Syntax of Syntax.Pattern.t
     | Generated of Typed.Pattern.t
+    | Decoded of Run_code.Decoded.Pattern.t
 
   module Rest : sig
     type t =
@@ -89,22 +95,39 @@ module Expr : sig
   type t =
     | Syntax of Syntax.Expr.t
     | Generated of Typed.Expr.t
+    | Decoded of Run_code.Decoded.Expr.t
 
   module Var : sig
     type t =
       | Path of Syntax.Decl_path.t * Syntax.Annot.t
-      | Ref of Typed.Var_ref.t
+      | Ref of Typed.Var_ref.t * Syntax.Decl_name.View.t list
   end
 
   module Subs : sig
+    (** As [Typed.Provider], naming a toplevel by its canonical name, as decoded
+        code does. *)
+    module Provider : sig
+      type t = Run_code.Decoded.Provider.t =
+        | Local of Typed.Ident.t
+        | Toplevel of Canonical_name.t
+        | Outside_quote
+
+      val of_typed : Typed.Provider.t -> t
+
+      (** The binder it is, if any, as [binder] is. *)
+      val matches_binder : t -> Typed.Binder.t -> bool
+    end
+
     type nonrec t =
       | Explicit of (Syntax.Name.t * t option) list
       (** As [Syntax.Expr.Splice]'s, where a name without an expression is a
           variable. *)
       | Implicit (** Each entry is provided by the binder in scope, if any. *)
-      | Providers of Typed.Binder.t String.Map.t
-      (** Generated code's: the binders that provided entries when the code was
-          first inferred, which provide exactly those entries again. *)
+      | Providers of Provider.t String.Map.t
+      (** Generated code's: the static resolutions of entries when the code was
+          first inferred: the binders that provided entries, which provide
+          exactly those entries again, and the entries that stayed free of the
+          enclosing quote. *)
   end
 
   module View : sig
@@ -175,6 +198,11 @@ module Expr : sig
       | Expect of string Located.t
       | Type of Syntax.Type_expr.t
       | Struct_quote of Syntax.Toplevel.t list
+      | In_viewpoint of
+          { viewpoint : Module_path.t
+          ; sealed_ty : Type.ty option
+          ; expr : t
+          }
       | Error
   end
 

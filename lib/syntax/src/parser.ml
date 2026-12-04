@@ -652,6 +652,7 @@ and type_arg t : Type_expr.arg =
 and record_row t =
   row
     t
+    ~allow_modes:false
     ~entry_label:(fun t ->
       match peek t with
       | Lident name ->
@@ -688,13 +689,14 @@ and type_atom t : Type_expr.t =
   | Lbracket | Lbracket_bar -> variant t
   | Less ->
     advance t;
-    let inner = type_expr t in
+    let inner = moded_type_expr t in
     close t Greater ~opener:Less ~open_loc:start;
     if not (is t Lbrace)
     then expected t "the code type's context, like `{..'r}`";
     let context =
       row
         t
+        ~allow_modes:true
         ~entry_label:(fun t ->
           match peek t with
           | Label name ->
@@ -739,9 +741,29 @@ and row_tail t : Type_expr.row =
 (** [{l : t; ...; ..'r}], located with its braces. An entry's type may be
     [mut t] or [immut t], for a context: [immut] is a keyword only there, before
     a type. *)
-and row t ~entry_label ~what : Type_expr.row =
+and row t ~allow_modes ~entry_label ~what : Type_expr.row =
   let open_loc = loc t in
   expect t Lbrace;
+  let entry_type ~allow_write =
+    if not allow_modes
+    then type_expr t
+    else (
+      let ty = moded_type_expr t in
+      match peek t with
+      | Larrow ->
+        if not allow_write
+        then
+          fail
+            (loc t)
+            "an `immut` context entry is never assigned, so has no write mode \
+             `<- ...`";
+        advance t;
+        let write = mode_expr t in
+        located
+          ~loc:(Loc.merge ty.loc write.loc)
+          (Type_expr.Write_mode (ty, write))
+      | _ -> ty)
+  in
   let rec loop () : Type_expr.row =
     match peek t with
     | Rbrace -> empty_row t
@@ -754,14 +776,14 @@ and row t ~entry_label ~what : Type_expr.row =
         | Mut ->
           let start = loc t in
           advance t;
-          let ty = type_expr t in
+          let ty = entry_type ~allow_write:true in
           since t start (Type_expr.Mut ty)
         | Lident "immut" when starts_type (peek_at t 1) ->
           let start = loc t in
           advance t;
-          let ty = type_expr t in
+          let ty = entry_type ~allow_write:false in
           since t start (Type_expr.Immut ty)
-        | _ -> type_expr t
+        | _ -> entry_type ~allow_write:true
       in
       let rest =
         match peek t with
@@ -1166,13 +1188,13 @@ let annot t : Annot.t =
 
 (** [x], [_], [(x : t)], [(x @ m)] or [(x : t @ m)]. *)
 let param t : Binding.t =
-  let binder t =
+  let binder t : Binder.t =
     match peek t with
     | Underscore ->
       let loc = loc t in
       advance t;
-      located ~loc "_"
-    | _ -> lident t ~what:"a parameter"
+      Wildcard loc
+    | _ -> Name (lident t ~what:"a parameter")
   in
   match peek t with
   | Lparen ->
@@ -1232,7 +1254,7 @@ let rec expr ?(seq = true) t : Expr.t =
       expr_at ~loc:(Loc.merge first.loc second.loc) (Seq (first, second)))
     else first
 
-and binding_name t =
+and binding_name t : Binder.t =
   if is t Rec
   then fail (loc t) "lets are recursive unless `nonrec`; remove `rec`";
   if is t Nonrec
@@ -1241,8 +1263,8 @@ and binding_name t =
   | Underscore ->
     let loc = loc t in
     advance t;
-    located ~loc "_"
-  | _ -> lident t ~what:"a name to bind"
+    Wildcard loc
+  | _ -> Name (lident t ~what:"a name to bind")
 
 (** [name params : t @ m = e], after [let]. *)
 and binding t =
@@ -1258,7 +1280,7 @@ and mut_binding t =
   if is t Nonrec then fail (loc t) mut_nonrec;
   let name = binding_name t in
   if not (List.is_empty (params t))
-  then fail name.loc "a mutable variable has no parameters";
+  then fail (Binder.loc name) "a mutable variable has no parameters";
   let annot = annot t in
   expect t Equal;
   name, annot, expr t
@@ -2101,7 +2123,12 @@ and item t : Toplevel.t =
   match peek t with
   | Let when Token.equal (peek_at t 1) Mut ->
     advance t;
-    let name, annot, equal = mut_binding t in
+    let binder, annot, equal = mut_binding t in
+    let name =
+      match binder with
+      | Name name -> name
+      | Wildcard loc -> located ~loc "_"
+    in
     if is t In
     then
       fail
@@ -2116,7 +2143,11 @@ and item t : Toplevel.t =
       then Let_nonrec (name, params, annot, body)
       else Let (name, params, annot, body)
     in
-    let name = binding_name t in
+    let name =
+      match binding_name t with
+      | Name name -> name
+      | Wildcard loc -> located ~loc "_"
+    in
     salvage t (fun error -> let_ name [] Annot.none error);
     let params = params t in
     salvage t (fun error -> let_ name params Annot.none error);

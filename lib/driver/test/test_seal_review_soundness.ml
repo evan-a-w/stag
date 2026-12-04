@@ -37,12 +37,13 @@ end
   [%expect
     {|
     The value r has type list['_a], which is not as general as the type list['a] of the signature
+    This is nonportable, because M.r is mutable (at t.stag:3:2-30), but must be at most portable, because the signature gives r mode portable (the value's mode needs no modality) (at t.stag:3:22-30)
     The value set_any has type '_a -> unit, which is not as general as the type 'a -> unit of the signature
     |}];
   show
     {|
 module M : sig
-  val r : list[int] @@ portable
+  val r : list[int]
   val set : int -> unit
 end = struct
   let mut r = Nil
@@ -391,7 +392,7 @@ let set _ = M.cb <- (fun x -> keep <- x)
 let leak (x @ local) = M.cb x
 |};
   [%expect
-    {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
+    {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: the function types are unified) |}];
   show
     {|
 module M : sig
@@ -401,7 +402,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature |}];
+    {| The value cb has type string @ '_m0 -> unit @ '_m1, which is not as general as the type string @ 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: a function is used at a type with other modes) |}];
   show
     {|
 module M : sig
@@ -438,7 +439,6 @@ end = struct
   let mk (x : int) : t = x
   let d = mk 5
 end
-module F : sig val n : int @@ portable end = struct let mut n = 1 end
 |};
   [%expect
     {|
@@ -459,10 +459,13 @@ module F : sig val n : int @@ portable end = struct let mut n = 1 end
       val mk : int -> t
       val d : t
     end
-    module F : sig
-      val n : int
-    end
     |}];
+  show
+    {|
+module F : sig val n : int @@ portable end = struct let mut n = 1 end
+|};
+  [%expect
+    {| This is nonportable, because F.n is mutable (at t.stag:2:15-38), but must be at most portable, because the signature gives n mode portable (the value's mode needs no modality) (at t.stag:2:30-38) |}];
   show
     {|
 module F : sig val n : int @@ const end = struct let n = Int.add 1 2 end
@@ -472,7 +475,7 @@ end
 |};
   [%expect
     {|
-    This is portable, because it applies a function (at t.stag:2:57-68), then F.n is used (at t.stag:2:15-35), but must be at most const, because the signature gives n mode const (the value's mode needs `@@ portable static`) (at t.stag:2:30-35)
+    This is portable, because it applies a function (at t.stag:2:57-68), then F.n is used (at t.stag:2:15-35), but must be at most const, because the signature gives n mode const (the value's mode needs `@@ portable`) (at t.stag:2:30-35)
     This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at t.stag:4:10-31), then G.s is used (at t.stag:3:15-41), but must be at most portable, because the signature gives s mode portable (the value's mode needs no modality) (at t.stag:3:33-41)
     |}]
 ;;
@@ -559,5 +562,298 @@ end
     ((Exception_views_differ (name Outer.M.J.E) (other Outer.M.I.E)
       (viewpoint Outer) (described true))
      @ t.stag:5:42-43)
+    |}]
+;;
+
+let%expect_test "a type's parameters stay distinct past the third" =
+  show
+    {|
+module M : sig
+  type t['a, 'b, 'c, 'd] = 'a * 'b * 'c * 'd
+  val make : 'a -> 'b -> 'c -> t['a, 'b, 'c, 'd]
+end = struct
+  type t['a, 'b, 'c, 'd] = 'a * 'b * 'c * 'a
+  let make a b c = (a, b, c, a)
+end
+let coerce (x : 'a) : 'd = match M.make x 0 0 with (_, _, _, d) -> d
+|};
+  [%expect {| The type t does not match its declaration in the signature |}];
+  show
+    {|
+module M : sig
+  type t['a, 'b, 'c, 'd, 'e] = 'a * 'b * 'c * 'd * 'e
+end = struct
+  type t['a, 'b, 'c, 'd, 'e] = 'a * 'b * 'c * 'd * 'b
+end
+|};
+  [%expect {| The type t does not match its declaration in the signature |}]
+;;
+
+let%expect_test "type variables in records, variants and rows stay general" =
+  show
+    {|
+module M : sig
+  val make : 'a -> {`x : 'b}
+end = struct
+  let make a = {`x = a}
+end
+|};
+  [%expect
+    {| The value make has type 'a -> {`x : 'a}, which is not as general as the type 'a -> {`x : 'b} of the signature |}];
+  show
+    {|
+module M : sig
+  val make : 'a -> [`A of 'b]
+end = struct
+  let make a = `A a
+end
+|};
+  [%expect
+    {| The value make has type 'a -> [`A of 'a; ..'b], which is not as general as the type 'a -> [`A of 'b] of the signature |}];
+  show
+    {|
+module M : sig
+  val f : {..'r} -> {..'s}
+end = struct
+  let f r = r
+end
+|};
+  [%expect
+    {| The value f has type 'a -> 'a, which is not as general as the type {..'a} -> {..'b} of the signature |}];
+  show
+    {|
+module M : sig
+  val f : {`x : 'a; `y : 'b} -> 'a
+end = struct
+  let f r = r.`x
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      val f : {`x : 'a; `y : 'b} -> 'a
+    end
+    |}]
+;;
+
+let%expect_test "a weak mode within a record or code doesn't match a \
+                 signature's"
+  =
+  show
+    {|
+module M : sig
+  val cb : {`f : string @ 'm -> unit} @@ nonportable
+end = struct
+  let mut cb = {`f = fun (x : string) -> ()}
+end
+|};
+  [%expect
+    {| The value cb has type {`f : string @ '_m0 -> unit @ '_m1}, which is not as general as the type {`f : string @ 'm0 -> unit} of the signature (a mode variable is constrained by an outer binding: x is passed to the function (at t.stag:5:21-43)) |}];
+  show
+    {|
+module M : sig
+  val cb : [`F of string @ 'm -> unit] @@ nonportable
+end = struct
+  let mut cb = `F (fun (x : string) -> ())
+end
+|};
+  [%expect
+    {| The value cb has type [`F of string @ '_m0 -> unit @ '_m1; ..'_a], which is not as general as the type [`F of string @ 'm0 -> unit] of the signature (a mode variable is constrained by an outer binding: x is passed to the function (at t.stag:5:18-42)) |}];
+  show
+    {|
+module M : sig
+  val cb : <string @ 'm -> unit>{} @@ nonportable
+end = struct
+  let mut cb = .< fun (x : string) -> () >.
+end
+|};
+  [%expect
+    {| The value cb has type <(string @ '_m1 -> unit @ '_m2) @ '_m0>{..'_a}, which is not as general as the type <string @ 'm0 -> unit>{} of the signature (a mode variable is constrained by an outer binding: a function is used at a type with other modes) |}]
+;;
+
+let%expect_test "a val's modality bounds a let mut's reads" =
+  show
+    {|
+module M : sig
+  val x : string @@ portable
+  val flip : unit -> unit
+end = struct
+  let mut x = "before"
+  let flip _ = x <- "after"
+end
+|};
+  [%expect
+    {| This is nonportable, because M.x is mutable (at t.stag:3:2-28), but must be at most portable, because the signature gives x mode portable (the value's mode needs `@@ static`) (at t.stag:3:20-28) |}];
+  show
+    {|
+module M : sig
+  val mut x : string @@ portable
+end = struct
+  let mut x = "before"
+end
+|};
+  [%expect {|
+    module M : sig
+      val mut x : string
+    end
+    |}]
+;;
+
+let%expect_test "a signature's mode variable unified with a weak variable \
+                 isn't general"
+  =
+  show
+    {|
+module M : sig
+  val c : ptr[option[ptr[int] @ 'm -> unit]]
+end = struct
+  let c = Ptr.make None
+end
+|};
+  [%expect
+    {| The value c has type ptr[option['_a]], which is not as general as the type ptr[option[ptr[int] @ 'm0 -> unit]] of the signature |}];
+  show
+    {|
+module M : sig
+  val a : array[ptr[int] @ 'm -> unit]
+end = struct
+  let a = [| |]
+end
+|};
+  [%expect
+    {| The value a has type array['_a], which is not as general as the type array[ptr[int] @ 'm0 -> unit] of the signature |}];
+  show
+    {|
+module M : sig
+  val mut cb : [`F of int | `G of ptr[int] @ 'm -> unit]
+end = struct
+  let mut cb = `F 1
+end
+|};
+  [%expect
+    {| The value cb has type [`F of int; ..'_a], which is not as general as the type [`F of int | `G of ptr[int] @ 'm0 -> unit] of the signature |}];
+  show
+    {|
+module M : sig
+  val c : ptr[option[box[int] @ 'm -> unit]]
+end = struct
+  let c = Ptr.make None
+end
+|};
+  [%expect
+    {| The value c has type ptr[option['_a]], which is not as general as the type ptr[option[box[int] @ 'm0 -> unit]] of the signature |}];
+  (* Modes written as points are no variables. *)
+  show
+    {|
+module M : sig
+  val c : ptr[option[ptr[int] -> unit]]
+  val mut cb : [`F of int | `G of ptr[int] @ read_only -> unit]
+  val a : array[box[int] @ local -> unit]
+end = struct
+  let c = Ptr.make None
+  let mut cb = `F 1
+  let a = [| |]
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      val c : ptr[option[ptr[int] -> unit]]
+      val mut cb : [`F of int | `G of ptr[int] @ read_only -> unit]
+      val a : array[box[int] @ local -> unit]
+    end
+    |}]
+;;
+
+let%expect_test "a signature's mode variable constrained through a weak \
+                 variable outside its type isn't general"
+  =
+  (* The weak variable is of [cell], not of [step]'s type. *)
+  show
+    {|
+module M : sig
+  val step : (ptr[int] @ 'm -> unit) -> ptr[int] @ 'm -> unit with portable <= 'm
+end = struct
+  let mut cell = fun (p : ptr[int]) -> ()
+  let step f p = let old = cell in cell <- (fun q -> f q); old p
+end
+let p = Ptr.make 0
+let ro : ptr[int] @ read_only = p
+let main = M.step (fun (q : ptr[int]) -> q.* <- 42) p; M.step (fun _ -> ()) ro; print_int p.*
+|};
+  [%expect
+    {| The value step has type (ptr[int] @ 'm1 -> unit @ _) @ 'm0 -> (ptr[int] @ 'm3 -> unit @ _) @ 'm2 with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and 'm0 <= global and portable <= 'm1 and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) and gc <= 'm2, which is not as general as the type (ptr[int] @ 'm0 -> unit) -> ptr[int] @ 'm0 -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:17-64), then p is used (at t.stag:6:63-64), then its type turned out to be ptr[int], which has pointers, then it is passed to a function (at t.stag:6:59-64)) |}];
+  show
+    {|
+module M : sig
+  val set : (box[int] @ 'm -> unit) -> unit with portable <= 'm
+  val call : box[int] @ 'm -> unit
+end = struct
+  let mut cell = fun (b : box[int]) -> ()
+  let set f = cell <- (fun b -> f b)
+  let call b = cell b
+end
+let saved : ptr[option[box[int]]] = Ptr.make None
+let make_escape _ = let b @ local = stack_ (Box.make 999) in let _ = M.call b in ()
+let clobber _ = let x @ local = stack_ (Box.make 111) in let y @ local = stack_ (Box.make 222) in Int.add x.* y.*
+let main = M.set (fun (b : box[int]) -> saved.* <- Some b); make_escape (); let _ = clobber () in match saved.* with None -> print_endline "none" | Some b -> print_int b.*
+|};
+  [%expect
+    {|
+    The value set has type (box[int] @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (box[int] @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: b is passed to the function (at t.stag:7:22-36), then b is used (at t.stag:7:34-35), then it is passed to a function (at t.stag:7:32-35))
+    The value call has type box[int] @ _ -> unit @ _, which is not as general as the type box[int] @ 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: b is passed to the function (at t.stag:8:15-21), then b is used (at t.stag:8:20-21), then its type turned out to be box[int], which has pointers, then it is passed to a function (at t.stag:8:15-21))
+    |}];
+  (* Strings, through an external value. *)
+  show
+    {|
+module M : sig
+  val set : (string @ 'm -> unit) -> unit with portable <= 'm
+  val call : string @ 'm -> unit
+end = struct
+  let mut cell = fun (s : string) -> ()
+  let set f = cell <- (fun s -> f s)
+  let call s = cell s
+end
+let ext : string @ nonportable external = "hello"
+let main = M.set (fun (s : string) -> print_endline s); M.call ext
+|};
+  [%expect
+    {|
+    The value set has type (string @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (string @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: s is passed to the function (at t.stag:7:22-36), then s is used (at t.stag:7:34-35), then it is passed to a function (at t.stag:7:32-35))
+    The value call has type string @ _ -> unit @ _, which is not as general as the type string @ 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: s is passed to the function (at t.stag:8:15-21), then s is used (at t.stag:8:20-21), then its type turned out to be string, which has pointers, then it is passed to a function (at t.stag:8:15-21))
+    |}];
+  (* [set] polymorphic, [call] fixed: [call]'s read_only argument reaches
+     [set]'s callbacks. *)
+  show
+    {|
+module M : sig
+  val set : (ptr[int] @ 'm -> unit) -> unit with portable <= 'm
+  val call : ptr[int] @ read_only -> unit
+end = struct
+  let mut cell = fun (p : ptr[int] @ read_only) -> ()
+  let set f = cell <- (fun p -> f p)
+  let call p = cell p
+end
+|};
+  [%expect
+    {| The value set has type (ptr[int] @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (ptr[int] @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:7:22-36), then p is used (at t.stag:7:34-35), then it is passed to a function (at t.stag:7:32-35)) |}];
+  (* Without the weak variable, the same shapes match. *)
+  show
+    {|
+module M : sig
+  val step : (ptr[int] @ 'm -> unit) -> ptr[int] @ 'm -> unit with portable <= 'm
+  val call : ptr[int] @ read_only -> unit
+end = struct
+  let step f p = f p
+  let mut cell = fun (p : ptr[int] @ read_only) -> ()
+  let call p = cell p
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      val step : (ptr[int] @ 'm0 -> unit) -> ptr[int] @ 'm0 -> unit with portable <= 'm0
+      val call : ptr[int] @ read_only -> unit
+    end
     |}]
 ;;

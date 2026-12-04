@@ -129,7 +129,9 @@ type t =
   ; decl_ref_memo : Static_id.t String.Table.t
   ; decl_refs : Decl_ref.t Static_id.Table.t
   ; type_val_memo : Static_id.t String.Table.t
+  ; type_vals : Syntax.Type_expr.t Static_id.Table.t
   ; annot_memo : Static_id.t String.Table.t
+  ; annots : Syntax.Annot.t Static_id.Table.t
   ; mutable emitted_dummy_static : bool
   ; mutable erase_layout_desc : (Static_id.t * int * Static_id.t) option
   }
@@ -139,7 +141,9 @@ let create prog =
   ; decl_ref_memo = String.Table.create ()
   ; decl_refs = Static_id.Table.create ()
   ; type_val_memo = String.Table.create ()
+  ; type_vals = Static_id.Table.create ()
   ; annot_memo = String.Table.create ()
+  ; annots = Static_id.Table.create ()
   ; emitted_dummy_static = false
   ; erase_layout_desc = None
   }
@@ -186,7 +190,10 @@ let decl_ref_key (ref_ : Decl_ref.t) =
     | Field -> 2
     | Value -> 3
   in
-  sprintf "%d:%s" tag ref_.name
+  sprintf
+    "%d:%s"
+    tag
+    (Sexp.to_string_mach (Syntax.Decl_name.sexp_of_t ref_.name))
 ;;
 
 let expect_prim_ty runtime_types ty expected =
@@ -463,30 +470,43 @@ and emit_node_into
 ;;
 
 let emit_type_val t (ty_expr : Syntax.Type_expr.t) : Static_id.t =
-  if has_decl (runtime_types t) type_expr_name
-  then (
-    let node = Node_lift.type_expr ty_expr in
-    let key = Sexp.to_string_mach (Node.sexp_of_t node) in
-    Hashtbl.find_or_add t.type_val_memo key ~default:(fun () ->
-      emit_boxed_node t ~ty:type_expr_ty node))
-  else (
-    t.emitted_dummy_static <- true;
-    Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words:[||])
+  let sid =
+    if has_decl (runtime_types t) type_expr_name
+    then (
+      let node = Node_lift.type_expr ty_expr in
+      let key = Sexp.to_string_mach (Node.sexp_of_t node) in
+      Hashtbl.find_or_add t.type_val_memo key ~default:(fun () ->
+        emit_boxed_node t ~ty:type_expr_ty node))
+    else (
+      t.emitted_dummy_static <- true;
+      Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words:[||])
+  in
+  Hashtbl.set t.type_vals ~key:sid ~data:ty_expr;
+  sid
 ;;
 
 let emit_static_annot t (annot : Syntax.Annot.t) : Static_id.t =
-  match resolve_annot_ty_opt (runtime_types t) with
-  | Some annot_ty ->
-    let node = Node_lift.annot annot in
-    let key = Sexp.to_string_mach (Node.sexp_of_t node) in
-    Hashtbl.find_or_add t.annot_memo key ~default:(fun () ->
-      emit_boxed_node t ~ty:annot_ty node)
-  | None ->
-    t.emitted_dummy_static <- true;
-    Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words:[||]
+  let sid =
+    match resolve_annot_ty_opt (runtime_types t) with
+    | Some annot_ty ->
+      let node = Node_lift.annot annot in
+      let key = Sexp.to_string_mach (Node.sexp_of_t node) in
+      Hashtbl.find_or_add t.annot_memo key ~default:(fun () ->
+        emit_boxed_node t ~ty:annot_ty node)
+    | None ->
+      t.emitted_dummy_static <- true;
+      Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words:[||]
+  in
+  Hashtbl.set t.annots ~key:sid ~data:annot;
+  sid
 ;;
 
-let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
+let emit_quote_template
+  t
+  ~for_quote
+  ?viewpoint
+  ?expected_splices
+  (expr : Typed.Expr.t)
   : (Static_id.t * int * Static_id.t option) Or_error.t
   =
   let w = Bin_writer.create () in
@@ -529,20 +549,26 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
       Bin_writer.write_u8 w (Char.to_int c)
     | Unit -> Bin_writer.write_u8 w 4
   in
-  let emit_ref kind name =
-    let sid = emit_decl_ref t { Decl_ref.kind; name } in
+  let emit_ref ?(views = []) kind name =
+    let sid =
+      emit_decl_ref
+        t
+        { Decl_ref.kind
+        ; name = { name = Canonical_name.of_string name; views }
+        }
+    in
     Bin_writer.write_u32 w (intern_static_ptr sid)
   in
-  let emit_var_ref : Typed.Var_ref.t -> unit Or_error.t = function
+  let emit_var_ref ~views : Typed.Var_ref.t -> unit Or_error.t = function
     | Bound (Local ident) ->
       Bin_writer.write_u8 w 0;
       emit_ident ident
     | Persistent (Local ident) ->
       Bin_writer.write_u8 w 1;
       emit_ident ident
-    | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
+    | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Bin_writer.write_u8 w 2;
-      emit_ref Value ident.name;
+      emit_ref ~views Value ident.name;
       Ok ()
     | Free name ->
       Bin_writer.write_u8 w 3;
@@ -643,7 +669,7 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
       emit_pat inner
     | Construct (ctor, ps) ->
       Bin_writer.write_u8 w 6;
-      emit_ref Constructor ctor.name;
+      emit_ref ~views:ctor.views Constructor ctor.name;
       Bin_writer.write_u32 w (List.length ps);
       List.fold_result ps ~init:() ~f:(fun () p -> emit_pat p)
     | Record fields ->
@@ -700,7 +726,12 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
         emit_expr ~depth sub)
     | Implicit providers ->
       Bin_writer.write_u8 w 1;
-      let entries = Map.to_alist providers in
+      let entries =
+        Map.to_alist providers
+        |> List.filter_map ~f:(fun (key, provider) ->
+          Option.map (Typed.Provider.binder provider) ~f:(fun binder ->
+            key, binder))
+      in
       Bin_writer.write_u32 w (List.length entries);
       List.fold_result entries ~init:() ~f:(fun () (key, binder) ->
         Bin_writer.write_string w key;
@@ -710,7 +741,7 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
           emit_ident ident
         | Toplevel ident ->
           Bin_writer.write_u8 w 0;
-          Bin_writer.write_u8 w (if String.mem key '.' then 1 else 0);
+          Bin_writer.write_u8 w (if Context_label.is_toplevel key then 1 else 0);
           emit_ref Value ident.name;
           Ok ())
   and emit_expr ~depth (e : Typed.Expr.t) : unit Or_error.t =
@@ -720,9 +751,9 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
       Bin_writer.write_u8 w 0;
       emit_lit lit;
       Ok ()
-    | Var vr ->
+    | Var (vr, views) ->
       Bin_writer.write_u8 w 1;
-      emit_var_ref vr
+      emit_var_ref ~views vr
     | App (fn, arg) ->
       Bin_writer.write_u8 w 2;
       let%bind () = emit_expr ~depth fn in
@@ -755,9 +786,9 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
       emit_annot { Syntax.Annot.ty = annot; mode };
       let%bind () = emit_expr ~depth body in
       emit_expr ~depth in_
-    | Assign (vr, value) ->
+    | Assign (vr, views, value) ->
       Bin_writer.write_u8 w 6;
-      let%bind () = emit_var_ref vr in
+      let%bind () = emit_var_ref ~views vr in
       emit_expr ~depth value
     | Fun { args; annots; body } ->
       Bin_writer.write_u8 w 7;
@@ -803,9 +834,18 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
           emit_expr ~depth:(if for_quote then depth - 1 else 0) code
         in
         emit_subs ~depth subs)
-    | Quote body ->
+    | Quote { body; viewpoint } ->
       Bin_writer.write_u8 w 11;
+      let vp_id =
+        Prog_ctx.intern_viewpoint t.prog { viewpoint; sealed_ty = None }
+      in
+      Bin_writer.write_u32 w vp_id;
       emit_expr ~depth:(if for_quote then depth + 1 else 0) body
+    | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
+      Bin_writer.write_u8 w 36;
+      let vp_id = Prog_ctx.intern_viewpoint t.prog { viewpoint; sealed_ty } in
+      Bin_writer.write_u32 w vp_id;
+      emit_expr ~depth inner
     | Tuple es ->
       Bin_writer.write_u8 w 12;
       Bin_writer.write_u32 w (List.length es);
@@ -859,7 +899,7 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
       emit_expr ~depth offset
     | Construct (ctor, es) ->
       Bin_writer.write_u8 w 17;
-      emit_ref Constructor ctor.name;
+      emit_ref ~views:ctor.views Constructor ctor.name;
       Bin_writer.write_u32 w (List.length es);
       List.fold_result es ~init:() ~f:(fun () e -> emit_expr ~depth e)
     | Record { fields; record = _ } ->
@@ -954,7 +994,17 @@ let emit_quote_template t ~for_quote ?expected_splices (expr : Typed.Expr.t)
       Bin_writer.write_u32 w (List.length es);
       List.fold_result es ~init:() ~f:(fun () e -> emit_expr ~depth e)
   in
-  let%bind () = emit_expr ~depth:(if for_quote then 1 else 0) expr in
+  let%bind () =
+    match viewpoint with
+    | Some vp ->
+      Bin_writer.write_u8 w 36;
+      let vp_id =
+        Prog_ctx.intern_viewpoint t.prog { viewpoint = vp; sealed_ty = None }
+      in
+      Bin_writer.write_u32 w vp_id;
+      emit_expr ~depth:(if for_quote then 1 else 0) expr
+    | None -> emit_expr ~depth:(if for_quote then 1 else 0) expr
+  in
   let%map () =
     match expected_splices with
     | Some k when !next_splice_idx <> k ->
@@ -1432,3 +1482,5 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
 
 let expr_layout t = Type_layout_util.layout_of_ty_exn (runtime_types t) expr_ty
 let decl_refs t = Hashtbl.to_alist t.decl_refs
+let annots t = Hashtbl.to_alist t.annots
+let type_vals t = Hashtbl.to_alist t.type_vals

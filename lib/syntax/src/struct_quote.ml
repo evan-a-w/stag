@@ -17,7 +17,7 @@ module Bound = struct
         (Type_expr.Con
            ( Located.create
                ~loc
-               (Decl_path.Resolved (Prelude_path.canonical name))
+               (Decl_path.resolved (Prelude_path.canonical name))
            , args ))
     in
     match kind with
@@ -52,7 +52,7 @@ module Bound = struct
     Located.create
       ~loc:in_.loc
       (Expr.Let
-         ( Located.create ~loc t.name
+         ( Binder.Name (Located.create ~loc t.name)
          , []
          , { ty = Some (type_ t.antiquote.kind ~loc); mode = None }
          , t.antiquote.expr
@@ -81,7 +81,7 @@ let expand_exn toplevels ~loc =
       { Bound.antiquote; name = sprintf "%s%d" prefix i })
   in
   let node txt = Located.create ~loc txt in
-  let resolved name = Decl_path.Resolved (Prelude_path.canonical name) in
+  let resolved name = Decl_path.resolved (Prelude_path.canonical name) in
   let module Lift =
     Lift.Make (struct
       type t = Expr.t
@@ -116,7 +116,7 @@ let expand_exn toplevels ~loc =
              ( loc
              , sprintf
                  "A struct quote can't hold the resolved reference %s"
-                 (Prelude_path.to_string_hum name) ))
+                 (Decl_name.to_string_hum name) ))
       ;;
 
       let append a b =

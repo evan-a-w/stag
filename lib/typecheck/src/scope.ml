@@ -26,6 +26,7 @@ type t =
   ; uses : Local_uses.t
   ; expansion : bool
   ; warnings : Warning.Settings.t
+  ; check_modes : bool
   }
 
 and quote =
@@ -85,6 +86,16 @@ let known_stage t ~(bounds : Bounds.t) =
       | Error _ -> .);
   List.iter t.params ~f:(fun { ty = _; mode } ->
     Hashtbl.set raised ~key:(Mode.Var.id mode) ~data:mode);
+  let rec walk_quotes quote =
+    match quote with
+    | None -> ()
+    | Some { context; outside; _ } ->
+      (match Type.iter_row iter context with
+       | Ok () -> ()
+       | Error _ -> .);
+      walk_quotes outside.quote
+  in
+  walk_quotes t.quote;
   let upper var = (Mode.Var.upper var).stage in
   let find id =
     match Hashtbl.find raised id with
@@ -109,25 +120,7 @@ let enter_closure ids t mode =
   }
 ;;
 
-(* Plain data may be used at any locality and provenance, and at a stage up to
-   [portable]: a copy of it is as good. Of a type not yet known, until it is
-   found to have pointers. What reaches no cell may be used at any access. *)
-let mode_crossing t ty =
-  match Type_env.layout_of t.program.type_env ty with
-  | Pointer_free -> Mode.Crossing.immediate
-  (* Annotated pointer-free, they never get pointers. *)
-  | Depends layouts
-    when List.for_all layouts ~f:(fun layout ->
-           Option.is_some (Mode.Layout.bound layout)) -> Mode.Crossing.immediate
-  | Has_pointers ->
-    if Type_env.reaches_no_cell t.program.type_env ty
-    then { Mode.Crossing.none with access = Always }
-    else Mode.Crossing.none
-  | Depends [ layout ] -> Mode.Crossing.while_pointer_free layout
-  | Depends layouts ->
-    Mode.Crossing.while_pointer_free
-      (Var_layout.above (Type_env.layouts t.program.type_env) layouts)
-;;
+let mode_crossing t ty = Type_env.mode_crossing t.program.type_env ty
 
 let embeddable t ty mode ~known_stage ~(finality : Var_layout.Finality.t) =
   let layout : [ `Pointer_free | `Has_pointers | `Unknown ] =
@@ -179,7 +172,7 @@ let report ?once t (error : Typecheck_error.t) =
 ;;
 
 let warning t name (warning : Typecheck_error.t) =
-  let once = Sexp.to_string [%sexp (warning : Typecheck_error.t)] in
+  let once = Once_key.Warning (Once_key.Error_key.of_error warning) in
   match Warning.Settings.level t.warnings name with
   | Off -> ()
   | (Warn | Error) when t.program.muted ->
@@ -192,14 +185,13 @@ let warning t name (warning : Typecheck_error.t) =
 
 let mode_holds t ~loc = function
   | Ok () -> true
+  | Error _ when not t.check_modes -> true
   | Error error ->
-    let once =
+    let once : Once_key.t =
       match error with
-      | Mode.Error.Mismatch { upper_because; _ } ->
-        Sexp.to_string [%sexp (upper_because : Mode.Reason.t list)]
-      | Has_pointers { bound; _ } ->
-        Sexp.to_string [%sexp (bound.reason : Mode.Reason.t)]
-      | Unequal _ | Exceeds _ -> Sexp.to_string [%sexp (error : Mode.Error.t)]
+      | Mode.Error.Mismatch { upper_because; _ } -> Mode_mismatch upper_because
+      | Has_pointers { bound; _ } -> Mode_has_pointers bound.reason
+      | Unequal _ | Exceeds _ -> Mode_error error
     in
     report t ~once (Typecheck_error.create ~loc (Mode_error error));
     false
@@ -211,7 +203,7 @@ let modes t =
     ~rank:t.rank
     ~holds:(mode_holds t)
     ~crossing:(mode_crossing t)
-    ~report:(report t)
+    ~report:(if t.check_modes then report t else ignore)
     ~allocated:
       (match t.allocations, t.quote with
        | Some sites, None when t.level = 0 ->

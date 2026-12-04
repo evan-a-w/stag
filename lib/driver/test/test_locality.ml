@@ -433,7 +433,10 @@ let%expect_test "explicit substitutions are bound at their own modes" =
 let f (q : ptr[ptr[int]]) = .~(.<q.* <- x>.).{q; x = stack_ (Ptr.make 1)}
 |};
   [%expect
-    {| This is local, because it is allocated by [stack_] (at t.stag:2:53-72), then it is part of the value (at t.stag:2:53-72), then x is used (at t.stag:2:40-41), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:2:40-41) |}];
+    {|
+    The row {x : immut ptr[int @@ 'm0] @ local} is incompatible with the row {x : immut ptr[int]; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at t.stag:2:53-72), then it is part of the value (at t.stag:2:53-72), then it is substituted into spliced code (at t.stag:2:53-72), then the code types are unified, but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:2:40-41), then its type turned out to be ptr[int], which has pointers, then x is used (at t.stag:2:40-41)
+    |}];
   locality
     {|
 let f (q : ptr[ptr[int]]) = .~(.<q.* <- x>.).{q; x = Ptr.make 1}
@@ -456,20 +459,42 @@ let f u = let p = stack_ (Ptr.make (1, 2)) in .~(.<use p>.)
     {| This is local, because it is allocated by [stack_] (at t.stag:3:18-42), then it is part of the value (at t.stag:3:18-42), then p is used (at t.stag:3:55-56), but must be at most regional, because it is passed in a tail call, after the current region has ended (mark the call [@nontail]) (at t.stag:3:55-56) |}];
   locality
     {|
-let f u = .~(.<exclave_ stack_ (Ptr.make (1, 2))>.)
+let f u = exclave_ .~(.<stack_ (Ptr.make (1, 2))>.)
 let g u = let p = stack_ (Ptr.make (1, 2)) in .~(.<p>.)
 |};
   [%expect
-    {| This is local, because it is allocated by [stack_] (at t.stag:3:18-42), then it is part of the value (at t.stag:3:18-42), then p is used (at t.stag:3:46-55), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:3:10-55) |}];
+    {| This is local, because it is allocated by [stack_] (at t.stag:3:18-42), then it is part of the value (at t.stag:3:18-42), then p is used (at t.stag:3:46-55), then p is used (at t.stag:3:51-52), then its type turned out to be ptr[int * int], which has pointers, then the code types are unified, then it is the value of the spliced code (at t.stag:3:46-55), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:3:10-55) |}];
+  (* Bare [exclave_] at the root of a quote is rejected statically (C2): a quote
+     has no enclosing function or [region_] to end. *)
   locality {|
 let c = .<exclave_ stack_ (Ptr.make 1)>.
 |};
-  [%expect {| val c : <ptr[int]>{..'a} |}];
+  [%expect
+    {| [exclave_] ends the function's region, so must be the function's result, in tail position |}];
   locality {|
 let f u = let p = .~(.<exclave_ stack_ (Ptr.make 1)>.) in 1
 |};
   [%expect
-    {| [exclave_] ends the function's region, so must be the function's result, in tail position |}]
+    {| [exclave_] ends the function's region, so must be the function's result, in tail position |}];
+  (* C2 repro: bare [exclave_] in a quote is rejected statically; wrapping in a
+     function inside the quote keeps the result locality. *)
+  locality
+    {|
+let mk (f : (unit -> ptr[int] @ 'm) @ portable) = .< exclave_ f () >.
+|};
+  [%expect
+    {| [exclave_] ends the function's region, so must be the function's result, in tail position |}];
+  locality
+    {|
+let mk (f : (unit -> ptr[int] @ 'm) @ portable) = .< fun _ -> exclave_ f () >.
+let f_local _ = exclave_ stack_ (Ptr.make 42)
+let bad = .< let h : unit -> ptr[int] @ global = .~(mk f_local) in h () >.
+|};
+  [%expect
+    {|
+    This expression has type unit -> ptr[int] @ local but an expression was expected of type unit -> ptr[int]
+    Their modes differ: This is local, because it is allocated by [stack_] (at t.stag:3:25-45), then it is part of the value (at t.stag:3:25-45), then the function returns it (at t.stag:3:16-45), but must be at most global, because it is annotated global (at t.stag:4:40-46), then the function returns it (at t.stag:2:62-75), then the function returns it (at t.stag:2:71-75)
+    |}]
 ;;
 
 let%expect_test "a pointer's pointee is global in patterns" =

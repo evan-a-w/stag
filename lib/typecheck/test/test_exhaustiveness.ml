@@ -16,7 +16,7 @@ let variant_constructors type_name =
   |> Option.map
        ~f:
          (List.mapi ~f:(fun index (name, arity) ->
-            { Typed.Constructor_ref.type_name; name; index }, arity))
+            { Typed.Constructor_ref.type_name; name; index; views = [] }, arity))
 ;;
 
 let make ?(ty = Type.error) desc : Typed.Pattern.t =
@@ -24,7 +24,7 @@ let make ?(ty = Type.error) desc : Typed.Pattern.t =
 ;;
 
 let any = make Any
-let var name = make (Var { name; stamp = 0 })
+let var name = make (Var (Typed.Ident.create ~name ~stamp:0))
 let int n = make ~ty:Type.int (Lit (Int n))
 let bool b = make ~ty:Type.bool (Lit (Bool b))
 let char c = make ~ty:Type.char (Lit (Char c))
@@ -41,7 +41,9 @@ let construct type_name name args =
     |> List.findi_exn ~f:(fun _ (name', _) -> String.equal name name')
     |> fst
   in
-  make ~ty:(TCon (type_name, [])) (Construct ({ type_name; name; index }, args))
+  make
+    ~ty:(TCon (type_name, []))
+    (Construct ({ type_name; name; index; views = [] }, args))
 ;;
 
 let none = construct "option" "None" []
@@ -96,7 +98,7 @@ let variant ?(open_ = false) ?(presence = []) ?(args = []) tags =
           List.Assoc.find args tag ~equal:String.equal
           |> Option.value ~default:Type.unit
         in
-        Type.RExtend (tag, presence, Absent, ty, rest))
+        Type.RExtend (tag, presence, Absent, None, ty, rest))
   in
   Type.TVariant { id = fresh_id (); row }
 ;;
@@ -360,8 +362,9 @@ let%expect_test "polymorphic variants" =
             ( "A"
             , Absent
             , Absent
+            , None
             , Type.unit
-            , RExtend ("A", Present, Absent, Type.unit, REmpty) )
+            , RExtend ("A", Present, Absent, None, Type.unit, REmpty) )
       }
   in
   check [ tag shadowed_absent_present "A" None ];
@@ -373,8 +376,9 @@ let%expect_test "polymorphic variants" =
             ( "A"
             , Present
             , Absent
+            , None
             , Type.int
-            , RExtend ("A", Present, Absent, Type.bool, REmpty) )
+            , RExtend ("A", Present, Absent, None, Type.bool, REmpty) )
       }
   in
   check [ tag shadowed_present_present "A" (Some any) ];
@@ -387,8 +391,9 @@ let%expect_test "polymorphic variants" =
             ( "A"
             , Present
             , Absent
+            , None
             , Type.int
-            , RExtend ("A", Absent, Absent, Type.bool, REmpty) )
+            , RExtend ("A", Absent, Absent, None, Type.bool, REmpty) )
       }
   in
   check [ tag shadowed_present_absent "A" (Some any) ];
@@ -425,12 +430,14 @@ let%expect_test "many constructors" =
     |> Option.map
          ~f:
            (List.mapi ~f:(fun index (name, arity) ->
-              { Typed.Constructor_ref.type_name; name; index }, arity))
+              ( { Typed.Constructor_ref.type_name; name; index; views = [] }
+              , arity )))
   in
   let k i p =
     make
       (Construct
-         ({ type_name = "big"; name = sprintf "K%d" i; index = i }, [ p ]))
+         ( { type_name = "big"; name = sprintf "K%d" i; index = i; views = [] }
+         , [ p ] ))
   in
   let patterns =
     List.init n ~f:(fun i -> tuple [ k i (bool true); k ((i + 1) % n) any ])

@@ -55,6 +55,7 @@ and ty =
   | TCode of
       { inner : ty
       ; context : row
+      ; mode : Arrow_modes.Side.t
       }
   | TRecord of
       { id : Id.t
@@ -68,11 +69,13 @@ and ty =
 
 and row =
   | REmpty
-  | RExtend of string * presence * presence * ty * row
-  (** [RExtend (name, presence, assigned, ty, rest)]. Labels are scoped: the
-      first entry for a name shadows later ones. [assigned] is [Present] for an
-      entry of a context the code assigns, which only a mutable variable can
-      provide, and [Absent] in records and variants. *)
+  | RExtend of string * presence * presence * Entry_modes.t option * ty * row
+  (** [RExtend (name, presence, assigned, mode, ty, rest)]. Labels are scoped:
+      the first entry for a name shadows later ones. [assigned] is [Present] for
+      an entry of a context the code assigns, which only a mutable variable can
+      provide, and [Absent] in records and variants. [mode] is [Some] for quote
+      contexts (carrying separate read and write modes) and [None] for records
+      and variants. *)
   | RVar of (row, bound) var
 
 (** Whether an entry is in the row (for a context, whether code uses it). An
@@ -82,6 +85,15 @@ and presence =
   | Present
   | Absent
   | PVar of (presence, presence_bound) var
+
+and assign_constraint =
+  { name : string
+  ; ty : ty
+  ; outer : Arrow_modes.Side.t
+  ; inner : Arrow_modes.Side.t
+  ; locks : Mode.Lock_chain.Lock.t list
+  ; loc : Loc.t
+  }
 
 (** [p <= q], as [At_most q] in the bounds of [p] and [At_least p] in those of
     [q]: if [p] is [Present] so is [q], and if [q] is [Absent] so is [p]. Bounds
@@ -94,6 +106,9 @@ and presence_bound =
   | If_present of ty * ty
   (** The types of entries with this presence that must be equal if it is
       [Present]: the type of an entry it is absent from doesn't matter. *)
+  | If_assigned of assign_constraint
+  (** The assignment mode constraint for a quote context entry, deferred until
+      its [assigned] presence becomes [Present]. *)
 
 and arg =
   | ATy of ty
@@ -102,10 +117,13 @@ and arg =
 
 (** An upper bound of a row variable: every entry the variable gets must also be
     an entry of [row], unless shadowed where the bound arose. The variables of
-    [row] may have any ranks. *)
+    [row] may have any ranks. [locks] are the locks (inner to outer) between the
+    outer quote root and the splice site where the bound arose. *)
 and bound =
   { row : row
   ; shadowed : String.Set.t
+  ; locks : Mode.Lock_chain.Lock.t list
+  ; loc : Loc.t
   }
 
 and bounded =
@@ -126,6 +144,11 @@ and kept =
       ; presence : (presence, presence_bound) var
       ; ty1 : ty
       ; ty2 : ty
+      }
+  | If_assigned_kept of
+      { id : Id.t
+      ; presence : (presence, presence_bound) var
+      ; assign : assign_constraint
       }
 
 (** Why unifying failed: see [Unification_error], which re-exports it. A
@@ -149,6 +172,7 @@ and row_mismatch_reason =
   | Missing_label of string
   | Presence_mismatch of string
   | Assigned of string
+  | Modes of string * Mode.Error.t
   | Cyclic_row
 
 val kept_id : kept -> Id.t
@@ -238,6 +262,9 @@ val error : ty
 (** With the modes of an arrow in a declaration. *)
 val arrow : ty -> ty -> ty
 
+(** With the mode of a code type in a declaration. *)
+val code : inner:ty -> context:row -> ty
+
 val error_name : string
 val is_error : ty -> bool
 val contains_error : ty -> bool
@@ -255,15 +282,15 @@ val array_name : string
 val raw_ptr_name : string
 val raw_ptr : ty
 
-(** [ptr], [box] or [array]: a pointer, through which types may be recursive. *)
-val is_pointer_name : string -> bool
-
 (** [box[contents]]: an immutable block holding [contents], read as a part of
     the box (at most the box's mode). *)
 val box : ty -> ty
 
 val of_box : ty -> ty option
 val offset_name : string
+
+(** [Stag.Type.t]'s canonical name. *)
+val stag_type_name : string
 
 (** [offset[whole, part @@ modality]]: a path from a [whole] to a [part] inside
     it, through fields whose modalities compose to [modality] ([Const.top], the
@@ -320,6 +347,8 @@ val same_presence : presence -> presence -> bool
     names. Entries of types that are not the same are still the same if
     [same_entry_ty presence ty1 ty2] says those of [presence] of types [ty1] and
     [ty2] are interchangeable in a bound. *)
+val same_assign_constraint : assign_constraint -> assign_constraint -> bool
+
 val same_bound
   :  ?same_entry_ty:(presence -> ty -> ty -> bool)
   -> bound
@@ -383,6 +412,10 @@ end
 
 val iter_ty : 'e Iter.t @ local -> ty -> (unit, 'e) Result.t
 val iter_row : 'e Iter.t @ local -> row -> (unit, 'e) Result.t
+
+(** Whether [ty] reaches an [Unbound] (weak) type, row or presence variable.
+    Whether a context's entry is assigned is not a type: it is not looked at. *)
+val has_weak_variable : ty -> bool
 
 (** Renders types for humans. Variables are named in order of appearance,
     consistently across the types one printer renders; weak (unbound) ones are
@@ -448,6 +481,10 @@ module Printer : sig
   (** Whether what it printed (with [where]) names a weak variable, which has no
       syntax. *)
   val weak : t -> bool
+
+  (** Whether what it printed (with [where]) uses presence-variable, row-bound,
+      or [If_assigned] constraints that have no [.stagi] syntax. *)
+  val unprintable_interface : t -> bool
 end
 
 (** One type rendered by a [Printer], followed by its [Printer.where]. *)

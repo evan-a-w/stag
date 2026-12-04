@@ -83,6 +83,16 @@ module Subst : sig
       [Stag_runtime_types.layout]. *)
   val concretize : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty
 
+  (** Substitutes [t]'s un-defaulted capture-site mappings for [Generic]
+      variables in [ty], preserving any [Unbound] weak variables and unmapped
+      [Generic] variables without defaulting them. *)
+  val instantiate : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty
+
+  (** Structural key preserving weak ([Unbound]) type, row, and presence
+      variables and their positions in [instantiate t ~fresh_id ty], or [None]
+      when there are no weak variables. *)
+  val weak_key : t -> fresh_id:(unit -> int) -> Type.ty -> Key.t option
+
   (** Whether [ty] is a type variable that [concretize] defaults to [unit]. *)
   val unconstrained : t -> Type.ty -> bool
 

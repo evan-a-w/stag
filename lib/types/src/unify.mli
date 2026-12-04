@@ -67,22 +67,32 @@ val in_record : Fresh.t -> Type.row -> (unit, Unification_error.t) Result.t
     constraint is about, so are not constrained. A variable [row] gets the bound
     whatever the ranks of the variables in it. *)
 val constrain_row
-  :  Fresh.t
+  :  ?locks:Mode.Lock_chain.Lock.t list
+  -> ?loc:Loc.t
+  -> Fresh.t
   -> row:Type.row
   -> bound:Type.row
   -> shadowed:String.Set.t
   -> (unit, Unification_error.t) Result.t
 
-(** The type of the first entry for [name] in [row], which must be present.
-    [rank] is that of the variable standing for the type in the error if [row]
-    lacks [name]. If [assigned], the entry must be assigned too. *)
+(** Applies an assignment lock-chain constraint once [assigned] is or becomes
+    [Present]; dropped if [assigned] becomes [Absent]. *)
+val constrain_if_assigned
+  :  Fresh.t
+  -> assigned:Type.presence
+  -> Type.assign_constraint
+  -> (unit, Unification_error.t) Result.t
+
+(** The type and mode of the first entry for [name] in [row], which must be
+    present. [rank] is that of the variable standing for the type in the error
+    if [row] lacks [name]. If [assigned], the entry must be assigned too. *)
 val present_entry
   :  ?assigned:bool
   -> Fresh.t
   -> row:Type.row
   -> name:string
   -> rank:Type.Rank.t
-  -> (Type.ty, Unification_error.t) Result.t
+  -> (Type.ty * Entry_modes.t, Unification_error.t) Result.t
 
 (** Like [Fresh.var], for a type that values are used at by variance (a scheme's
     instance, a match's result): [sub_ty] relates what is used at it by variance

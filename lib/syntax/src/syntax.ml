@@ -20,7 +20,7 @@ end
 
 module Path : sig
   (** Non-empty. Rendered as its names joined with [.]. *)
-  type t = private string list [@@deriving sexp, compare, equal]
+  type t = private string list [@@deriving sexp, compare, equal, hash]
 
   val of_list_exn : string list -> t
   val name : string -> t
@@ -30,7 +30,7 @@ module Path : sig
 
   val to_string : t -> string
 end = struct
-  type t = string list [@@deriving compare, equal]
+  type t = string list [@@deriving compare, equal, hash]
 
   let of_list_exn = function
     | [] -> raise_s [%message "Path.of_list_exn: empty path"]
@@ -49,18 +49,23 @@ end
     local shadows), or a canonical name, which reflection and [Stag.Code.erase]
     give (see [Stag.Type_ref] in the prelude) and the parser never makes, naming
     the same declaration wherever it is. *)
+module Decl_name = Decl_name
+
 module Decl_path = struct
   type t =
     | Path of Path.t
     | Root of Path.t
-    | Resolved of string
-  [@@deriving compare, equal]
+    | Resolved of Decl_name.t
+  [@@deriving compare, equal, hash]
 
-  (** As parsed, and a [Resolved] as [<name>]. *)
+  let resolved name = Resolved (Decl_name.canonical name)
+
+  (** As parsed, and a [Resolved] as [<name>], or [<name via V>] seen through
+      the view [V]. *)
   let to_string = function
     | Path path -> Path.to_string path
     | Root path -> "." ^ Path.to_string path
-    | Resolved name -> sprintf "<%s>" (Prelude_path.to_string_hum name)
+    | Resolved name -> sprintf "<%s>" (Decl_name.to_string_hum name)
   ;;
 
   let sexp_of_t t = Sexp.Atom (to_string t)
@@ -89,6 +94,34 @@ module Mode_expr = Mode_expr
 (** A name as written, eg. a binder or a label. *)
 module Name = struct
   type t = string Located.t [@@deriving sexp_of, compare, equal]
+end
+
+(** A binder in a [let], [let mut], or parameter list: a name or wildcard [_]. *)
+module Binder = struct
+  type t =
+    | Name of Name.t
+    | Wildcard of (Loc.t[@compare.ignore] [@equal.ignore])
+  [@@deriving compare, equal]
+
+  let sexp_of_t = function
+    | Name name -> Name.sexp_of_t name
+    | Wildcard _ -> Sexp.Atom "_"
+  ;;
+
+  let loc = function
+    | Name name -> name.loc
+    | Wildcard loc -> loc
+  ;;
+
+  let name = function
+    | Name name -> Some name
+    | Wildcard _ -> None
+  ;;
+
+  let to_string = function
+    | Name name -> name.txt
+    | Wildcard _ -> "_"
+  ;;
 end
 
 module Warning = Warning
@@ -223,7 +256,10 @@ module Defs = struct
     (** [.~e]: the type [e : Stag.Type_expr.t] evaluates to at compile time, or
         an antiquote in a struct quote. *)
     | Moded of type_expr * Mode_expr.t
-    (** [t @ m]: only as a function type's argument or result. *)
+    (** [t @ m]: on an arrow's argument or result, a code type's value, or a
+        context entry. *)
+    | Write_mode of type_expr * Mode_expr.t
+    (** [t <- m] or [t @ r <- m]: a context entry's write mode. *)
     | Constrained of type_expr * Mode_expr.Constraint.t list
     (** [t with c and ...], non-empty: only as an annotation's type. *)
     | Modality of type_expr * Mode_expr.t
@@ -277,7 +313,7 @@ module Defs = struct
     ; mode : Mode_expr.t option [@sexp.option]
     }
 
-  and binding = Name.t * annot
+  and binding = Binder.t * annot
 
   and pattern_rest =
     | Closed (** There are none. *)
@@ -316,11 +352,11 @@ module Defs = struct
     | Lit of Lit.t
     | Var of Decl_path.t * annot
     | App of expr * expr
-    | Let of Name.t * binding list * annot * expr * expr
-    | Let_nonrec of Name.t * binding list * annot * expr * expr
+    | Let of Binder.t * binding list * annot * expr * expr
+    | Let_nonrec of Binder.t * binding list * annot * expr * expr
     (** [let nonrec x = e in body]: [x] is not bound in [e]. *)
     | Seq of expr * expr (** [e1; e2] *)
-    | Let_mut of Name.t * annot * expr * expr
+    | Let_mut of Binder.t * annot * expr * expr
     (** [let mut x = e in body]: not recursive. *)
     | Assign of Decl_path.t Located.t * expr (** [x <- e] *)
     | Store of expr * expr
@@ -372,6 +408,8 @@ module Defs = struct
         [Var]'s. *)
     | Forget of Name.t list * expr
     (** [forget x, y in e]: [e] without the bindings of [x] and [y]. *)
+    | Antiquote of int
+    (** Placeholder for the [i]th antiquote while expanding a struct quote. *)
     | Error (** In place of what did not parse. *)
 
   and bench_param =
@@ -504,6 +542,7 @@ module Type_expr = struct
     | Immut of t
     | Splice of expr
     | Moded of t * Mode_expr.t
+    | Write_mode of t * Mode_expr.t
     | Constrained of t * Mode_expr.Constraint.t list
     | Modality of t * Mode_expr.t
 
@@ -528,6 +567,12 @@ module Type_decl = struct
     let compare = compare_type_decl_param
     let equal = equal_type_decl_param
     let name (Ty name | Row name | Mode name) = name
+
+    let same_kind a b =
+      match a, b with
+      | Ty _, Ty _ | Row _, Row _ | Mode _, Mode _ -> true
+      | (Ty _ | Row _ | Mode _), _ -> false
+    ;;
   end
 
   module Kind = struct
@@ -554,6 +599,14 @@ module Type_decl = struct
   let sexp_of_t = sexp_of_type_decl
   let compare = compare_type_decl
   let equal = equal_type_decl
+
+  let same_param_kinds a b =
+    List.equal
+      (fun (p : Param.t Located.t) (q : Param.t Located.t) ->
+        Param.same_kind p.txt q.txt)
+      a.params
+      b.params
+  ;;
 end
 
 module Annot = struct
@@ -630,10 +683,10 @@ module Expr = struct
     | Lit of Lit.t
     | Var of Decl_path.t * Annot.t
     | App of t * t
-    | Let of Name.t * Binding.t list * Annot.t * t * t
-    | Let_nonrec of Name.t * Binding.t list * Annot.t * t * t
+    | Let of Binder.t * Binding.t list * Annot.t * t * t
+    | Let_nonrec of Binder.t * Binding.t list * Annot.t * t * t
     | Seq of t * t
-    | Let_mut of Name.t * Annot.t * t * t
+    | Let_mut of Binder.t * Annot.t * t * t
     | Assign of Decl_path.t Located.t * t
     | Store of t * t
     | Fun of Binding.t list * t
@@ -671,6 +724,7 @@ module Expr = struct
     | Attributed of t * Attribute.t
     | Annotated of t * Annot.t
     | Forget of Name.t list * t
+    | Antiquote of int
     | Error
 
   (** [(e : annot)], with an annotation of a plain variable kept as the

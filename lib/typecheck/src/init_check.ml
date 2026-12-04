@@ -25,10 +25,14 @@ let rec eager_uses (expr : Typed.Expr.t) ~depth ~built ~f : Typed.Ident.Set.t =
       if built then Typed.Ident.Set.empty else Typed.Ident.Set.singleton ident
   in
   match expr.desc with
-  | Var (Bound binder | Persistent binder) -> use ~built binder
-  | Assign ((Bound binder | Persistent binder), value) ->
+  | Var ((Bound binder | Persistent binder), _) -> use ~built binder
+  | Var (By_symbol ident, _) -> use ~built (Toplevel ident)
+  | Assign ((Bound binder | Persistent binder), _, value) ->
     Set.union (use ~built:true binder) (go value ~depth ~built:false)
-  | Quote body -> go body ~depth:(depth + 1) ~built:false
+  | Assign (By_symbol ident, _, value) ->
+    Set.union (use ~built:true (Toplevel ident)) (go value ~depth ~built:false)
+  | Quote { body; viewpoint = _ } -> go body ~depth:(depth + 1) ~built:false
+  | In_viewpoint { expr; _ } -> go expr ~depth ~built
   | Splice { code; subs } ->
     Set.union
       (go code ~depth:(depth - 1) ~built:false)
@@ -84,9 +88,13 @@ let self_uses ~body ident =
 
 let rec run_toplevels (expr : Typed.Expr.t) ~depth ~f =
   (match expr.desc with
-   | Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
-   | Assign ((Bound (Toplevel ident) | Persistent (Toplevel ident)), _) ->
-     if depth = 0 then f ident
+   | Var
+       ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
+       , _ )
+   | Assign
+       ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
+       , _
+       , _ ) -> if depth = 0 then f ident
    | _ -> ());
   Typed.Expr.iter_children expr ~f:(fun child expr ->
     run_toplevels expr ~depth:(depth + child.depth) ~f)
@@ -204,7 +212,7 @@ let check_initialization_cycles
         let error =
           Typecheck_error.create ~loc (Toplevel_initialization_cycle names)
         in
-        let once = "initialization cycle " ^ Loc.to_string loc in
+        let once = Once_key.Initialization_cycle loc in
         if in_instance
         then Program_env.report_unmuted ~once program error
         else Program_env.report ~once program error;

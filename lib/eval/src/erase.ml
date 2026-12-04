@@ -136,8 +136,15 @@ module Names = struct
   ;;
 end
 
+let resolved ?(views = []) name : Syntax.Decl_path.t =
+  Resolved (Seen_through.name name views)
+;;
+
 let ty_annot ty : Syntax.Annot.t = { ty; mode = None }
-let resolved name : Syntax.Decl_path.t = Resolved name
+
+let constructor_path (c : Typed.Constructor_ref.t) =
+  resolved c.name ~views:c.views
+;;
 
 let expr_or_error ?embedded (expr : Typed.Expr.t) =
   let open Or_error.Let_syntax in
@@ -161,7 +168,8 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
        | Tuple ps -> Tuple (List.map ps ~f:go)
        | Array { items; open_ } -> Array { items = List.map items ~f:go; open_ }
        | Deref p -> Deref (go p)
-       | Construct (c, ps) -> Construct (decl_path c.name, List.map ps ~f:go)
+       | Construct (c, ps) ->
+         Construct (located p.loc (constructor_path c), List.map ps ~f:go)
        | Record fields ->
          Record
            (List.map fields ~f:(fun (f, p) ->
@@ -179,11 +187,13 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
                 | Bind ident -> Bind (located p.loc (Names.binder names ident)))
            })
   in
-  let var_path (names : Names.t) : Typed.Var_ref.t -> _ = function
+  let var_path (names : Names.t) ?(views = []) : Typed.Var_ref.t -> _ =
+    let resolved name = resolved ~views name in
+    function
     | Bound (Local ident) | Persistent (Local ident) ->
       let%map name = local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
-    | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
+    | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Ok (resolved ident.name)
     | Free name -> Ok (Path (Syntax.Path.of_string name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
@@ -251,18 +261,23 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
       |> Or_error.all
     in
     let field_path f = located loc (resolved (Typed.Field_ref.name f)) in
+    let binder names (ident : Typed.Ident.t) : Syntax.Binder.t =
+      if ident.wildcard
+      then Wildcard loc
+      else Name (label (Names.binder names ident))
+    in
     let binding names annots ident : Syntax.Binding.t =
-      ( label (Names.binder names ident)
+      ( binder names ident
       , List.Assoc.find annots ident ~equal:Typed.Ident.equal
         |> Option.value ~default:Syntax.Annot.none )
     in
     match e.desc with
     | Lit lit -> node (Lit lit)
-    | Var var_ref ->
-      let%bind path = var_path names var_ref in
+    | Var (var_ref, views) ->
+      let%bind path = var_path names var_ref ~views in
       node (Var (path, Syntax.Annot.none))
-    | Assign (var_ref, value) ->
-      let%bind path = var_path names var_ref in
+    | Assign (var_ref, views, value) ->
+      let%bind path = var_path names var_ref ~views in
       let%bind value = go names value in
       node (Assign (located loc path, value))
     | Store (target, value) ->
@@ -278,11 +293,7 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
       let names = Names.bind names [ ident ] in
       let%bind in_ = go names in_ in
       node
-        (Let_mut
-           ( label (Names.binder names ident)
-           , { (ty_annot annot) with mode }
-           , body
-           , in_ ))
+        (Let_mut (binder names ident, { (ty_annot annot) with mode }, body, in_))
     | Marked (marker, e) ->
       let%bind e = go names e in
       node
@@ -310,7 +321,7 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
       let%bind in_ = go outer in_ in
       node
         (Let
-           ( label (Names.binder outer ident)
+           ( binder outer ident
            , List.map args ~f:(binding inner annots)
            , { (ty_annot result_annot) with mode }
            , body
@@ -326,7 +337,8 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
         match subs with
         | Implicit providers ->
           let%bind providers =
-            Map.map providers ~f:(fun (binder : Typed.Binder.t) ->
+            Map.filter_map providers ~f:Typed.Provider.binder
+            |> Map.map ~f:(fun (binder : Typed.Binder.t) ->
               match binder with
               | Local ident ->
                 let%map name = local names ident in
@@ -344,7 +356,7 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
           let sub ~key = function
             | `Local name ->
               Some (Syntax.Decl_path.Path (Syntax.Path.name name))
-            | `Toplevel _ when String.mem key '.' -> None
+            | `Toplevel _ when Context_label.is_toplevel key -> None
             | `Toplevel (ident : Typed.Ident.t) -> Some (resolved ident.name)
           in
           if not renamed
@@ -366,9 +378,10 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
       in
       node (Splice { expr = code; subs })
     | Toplevel_splice { expansion; code = _ } -> go names expansion
-    | Quote body ->
+    | Quote { body; viewpoint = _ } ->
       let%bind body = go names body in
       node (Quote body)
+    | In_viewpoint { viewpoint = _; sealed_ty = _; expr } -> go names expr
     | Tuple es ->
       let%bind es = all es in
       node (Tuple es)
@@ -411,7 +424,7 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
                  (located loc (Syntax.Expr.Deref pointer), offset))))
     | Construct (c, es) ->
       let%bind es = all es in
-      node (Construct (located loc (resolved c.name), es))
+      node (Construct (located loc (constructor_path c), es))
     | Record { fields = fs; record = _ } ->
       let%bind fs = fields fs ~key:field_path in
       node (Record fs)
