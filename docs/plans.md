@@ -1009,7 +1009,21 @@ checks below should be migrated to exhaustive matches on `Builtin_type.Kind.t`:
 Context entry modes are invariant under annotation. The read position could
 be covariant and the write position contravariant; relax this later.
 
-A signature's bound must be written as the implementation's (up to its
-variables): one that is stronger (eg. a `..'c <= {..'d}` with no `except` for
-an implementation's `except [y]`) is rejected, though it would be sound to
-accept, as is one the written bounds imply only through transitivity.
+Sealing bounds (modes.md) composes row bounds only when one of the two has no
+locks, so a bound implied only through two chains of locks is rejected.
+
+What `print-interface` prints that doesn't yet read back as sealing its
+program (`lib/driver/test/cram/interface_round_trip.t`,
+`stdlib_interfaces.t`, `test_interface_round_trip.ml`):
+
+- A `.stagi` can't name its own module (`tests/core_derive_sexp.stag`'s
+  `X` path, `Sexp.t` in `sexp.stagi`), nor a sibling sealed later in Core
+  (`Map` in `lru.stagi`).
+- A module alias of a sealed module doesn't re-seal (`tests/sealing.stag`).
+- `map.stag`: the locality of the curried `compare` argument's result reads
+  back as `local` where the implementation's is `regional`.
+- Modules made by struct quotes or declaration splices aren't found, and a
+  function a toplevel splice uses before a later definition doesn't re-seal.
+- Compile-time output of a program is printed into `print-interface`'s.
+- `Type.Printer` still matches printed strings for a curried result's
+  `global` (`String.is_prefix side ~prefix:" @ '"`).

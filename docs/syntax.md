@@ -100,8 +100,8 @@ Everything else a printed type says can be written, so a printed signature
 reads back as exactly itself: presence variables (`` `x?'p : t `` in a row,
 `x?'p : t` in a context: the entry may be there or not), assignment variables
 (`x : mut?'a t`: the code may assign `x` or not), absent labels (`-x`), `as`
-cycles, and, after a `val`'s or annotation's type, a `where` clause of the
-constraints between its row and presence variables:
+cycles, and, after a signature `val`'s type (not an annotation's), a `where`
+clause of the constraints between its row and presence variables:
 
 ```ocaml
 val power : int -> <int>{..'a} -> <int>{..'b} where ..'a <= {..'b}
@@ -120,7 +120,8 @@ The constraints, separated by commas:
   of `'r`'s row (but those `except` lists, which code splicing it binds) is in
   `row`, at a type and modes the entry's are usable as, seen through `locks`
   (innermost first: `closure 'm`, the closure of mode `'m` the code is spliced
-  in, `region` or `exclave`).
+  in, `region` or `exclave`; a bare `closure`, as printed without modes, is
+  the closure of an arrow written without a mode).
 - `'p <= 'q`: if presence `'p` is present, so is `'q`.
 - `'p => t1 = t2`: if `'p` is present, `t1` and `t2` are the same type.
 - `'a => assign(x : t @ 'm <= 'n [under [locks]])`: if the assignment
@@ -130,9 +131,11 @@ The constraints, separated by commas:
 
 The modes they name are constrained in the `with` clause after it (see
 [Modes](#modes)). A `where` clause on a `.stagi`'s `val` is checked: the
-implementation's bounds must each be one the signature writes (see modes.md,
-Signature mode generality), so a signature leaving one out, which would let
-callers use the value more freely than it allows, is an error.
+signature's bounds must entail the implementation's (see modes.md, Sealing
+bounds), so a signature leaving one out, which would let callers use the value
+more freely than it allows, is an error, while one that is stronger or implies
+it through others is accepted. `(t as 'a)` where `t` has no `'a` is an
+error.
 
 ## Expressions
 

@@ -3,7 +3,7 @@ clauses and `with` constraints say all the program's types need. Each test
 program is checked against the interface printed for it (in place of its own
 `.stagi`, if it has one):
 
-  $ TESTS=$PWD/../../../../tests && cd "$TMPDIR"
+  $ TESTS=$PWD/../../../../tests && cd "$(mktemp -d)"
   $ for f in $(ls "$TESTS"/*.stag | sort); do
   >   name=$(basename "$f" .stag)
   >   mkdir "$name" && cp "$f" "$name/" && cd "$name"
