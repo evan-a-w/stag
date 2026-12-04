@@ -23,7 +23,7 @@ let round_trip source =
   | Ok driver ->
     let interface =
       Option.value_exn
-        (Stag_driver.Interface_file.print (Driver.checked driver) ~name:"A")
+        (Stag_driver.Interface_file.print (Driver.checked driver) ~path:[ "A" ])
     in
     print_string interface;
     (match check [ "a.stag", source; "a.stagi", interface ] with

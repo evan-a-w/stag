@@ -15,6 +15,7 @@ module Prelude_sources = struct
   type t =
     { prelude : File.t
     ; core : File.t list
+    ; interfaces : File.t list [@sexp.list]
     }
   [@@deriving sexp]
 end
@@ -84,10 +85,13 @@ type t =
 
 let of_modules ?prelude ?compile_time_c_calls ?(expect_tests = false) modules =
   { prelude =
-      Option.map prelude ~f:(fun ({ prelude; core } : Prelude.Sources.t) ->
-        { Prelude_sources.prelude = File.of_source_file prelude
-        ; core = List.map core ~f:File.of_source_file
-        })
+      Option.map
+        prelude
+        ~f:(fun ({ prelude; core; interfaces } : Prelude.Sources.t) ->
+          { Prelude_sources.prelude = File.of_source_file prelude
+          ; core = List.map core ~f:File.of_source_file
+          ; interfaces = List.map interfaces ~f:File.of_source_file
+          })
   ; modules
   ; compile_time_c_calls
   ; expect_tests
@@ -118,10 +122,11 @@ let check t =
   let%bind.Or_error prelude =
     match t.prelude with
     | None -> Ok None
-    | Some { prelude; core } ->
+    | Some { prelude; core; interfaces } ->
       Prelude.parse
         { prelude = File.to_source_file prelude
         ; core = List.map core ~f:File.to_source_file
+        ; interfaces = List.map interfaces ~f:File.to_source_file
         }
       |> Result.map ~f:Option.some
       |> Result.map_error ~f:(fun error ->

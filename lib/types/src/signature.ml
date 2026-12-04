@@ -483,33 +483,47 @@ let declared_name : Item.t -> Item_namespace.Name.t = function
 let interface_lines
   ?(only = Fn.const true)
   ?(abbreviation = Fn.const true)
+  ?(of_prelude = false)
   ?crosses
   ?(crosses_access = fun _ -> false)
   t
-  ~name
+  ~path
   =
-  List.find_map t ~f:(function
-    | Item.Module { name = name'; implementation = None; items }
-      when String.equal name name' ->
-      let enclosing = [ Scope.create [ name ] items; Scope.create [] t ] in
-      Some
-        (List.filter items ~f:only
-         |> List.concat_map
-              ~f:
-                (lines
-                   ~of_prelude:false
-                   ~modes:true
-                   ~interface:true
-                   ?crosses
-                   ~crosses_access
-                   ~abbreviations:(fun type_name ->
-                     declares_type t type_name && abbreviation type_name)
-                   enclosing))
-    | _ -> None)
+  let rec find items ~enclosing ~prefix = function
+    | [] -> Some (items, enclosing)
+    | name :: rest ->
+      List.find_map items ~f:(function
+        | Item.Module { name = name'; implementation = None; items }
+          when String.equal name name' ->
+          let prefix = prefix @ [ name ] in
+          find
+            items
+            ~enclosing:(Scope.create prefix items :: enclosing)
+            ~prefix
+            rest
+        | _ -> None)
+  in
+  match path with
+  | [] -> None
+  | _ :: _ ->
+    find t ~enclosing:[ Scope.create [] t ] ~prefix:[] path
+    |> Option.map ~f:(fun (items, enclosing) ->
+      List.filter items ~f:only
+      |> List.concat_map
+           ~f:
+             (lines
+                ~of_prelude
+                ~modes:true
+                ~interface:true
+                ?crosses
+                ~crosses_access
+                ~abbreviations:(fun type_name ->
+                  declares_type t type_name && abbreviation type_name)
+                enclosing))
 ;;
 
-let interface_to_string_hum ?crosses ?crosses_access t ~name =
-  interface_lines ?crosses ?crosses_access t ~name
+let interface_to_string_hum ?of_prelude ?crosses ?crosses_access t ~path =
+  interface_lines ?of_prelude ?crosses ?crosses_access t ~path
   |> Option.map ~f:(fun lines ->
     List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

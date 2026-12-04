@@ -118,7 +118,7 @@ let correction ~crosses ~crosses_access implementation (file : Source_file.t) =
              let%bind.Option lines =
                Signature.interface_lines
                  implementation
-                 ~name:module_name
+                 ~path:[ module_name ]
                  ~only:(List.mem items ~equal:phys_equal)
                  ~abbreviation
                  ~crosses
@@ -227,10 +227,11 @@ let stale_diagnostic loc =
      .corrected file"
 ;;
 
-let print (checked : Typecheck.Checked.t) ~name =
+let print ?of_prelude (checked : Typecheck.Checked.t) ~path =
   Signature.interface_to_string_hum
+    ?of_prelude
     ~crosses:(in_interface checked checked.crosses)
     ~crosses_access:(in_interface checked checked.crosses_access)
     (checked.implementations @ checked.signature)
-    ~name
+    ~path
 ;;

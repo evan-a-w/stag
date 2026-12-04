@@ -318,6 +318,52 @@ let check_command =
        exit_flushing 0)
 ;;
 
+(* The interface of a source of [checkout]'s [Core], ignoring its [.stagi]. *)
+let print_prelude_interface ~limits ~warnings checkout path ~module_name =
+  let sources =
+    match Stdlib_checkout.sources checkout with
+    | Ok sources -> sources
+    | Error diagnostic ->
+      report [] diagnostic;
+      exit_flushing 1
+  in
+  let sources =
+    { sources with
+      interfaces =
+        List.filter sources.interfaces ~f:(fun (file : Source_file.t) ->
+          not
+            ([%equal: (string, string) Result.t]
+               (Source_file.module_name file.path)
+               (Ok module_name)))
+    }
+  in
+  let prelude =
+    match Prelude.parse sources with
+    | Ok prelude -> prelude
+    | Error error ->
+      report [] (Diagnostic.of_source_file_error error);
+      exit_flushing 1
+  in
+  let checked = Pipeline.check_prelude ~warnings ~limits prelude in
+  report_all [] checked.warnings;
+  match Pipeline.Checked.to_result checked with
+  | Error diagnostics ->
+    report_all [] diagnostics;
+    exit_flushing 1
+  | Ok driver ->
+    (match
+       Interface_file.print
+         ~of_prelude:true
+         (Driver.checked driver)
+         ~path:[ "Core"; module_name ]
+     with
+     | Some interface -> print_string interface
+     | None ->
+       write_stderr
+         (sprintf "Error: %s is not a module of the prelude's Core\n" path);
+       exit_flushing 1)
+;;
+
 let print_interface_command =
   Command.basic
     ~summary:"Print the inferred interface of a file, as a .stagi"
@@ -352,52 +398,58 @@ let print_interface_command =
            corrected || not (String.equal file.path interface))
        in
        let config = Pipeline_config.create ~warnings ~limits (path :: others) in
-       if corrected
-       then (
-         match Pipeline.check config (Pipeline.parse_files files) with
-         | Error diagnostic ->
-           report [] diagnostic;
-           exit_flushing 1
-         | Ok (_, checked) ->
-           let checked, corrections =
-             Pipeline.Checked.with_interfaces
-               checked
-               ~files:
-                 (List.filter files ~f:(fun (file : Source_file.t) ->
-                    String.equal file.path interface))
-           in
-           (match
-              ( corrections
-              , List.find files ~f:(fun file ->
-                  String.equal file.path interface) )
-            with
-            | { corrected; _ } :: _, _ -> print_string corrected
-            | [], Some file -> print_string file.contents
-            | [], None ->
-              write_stderr (sprintf "Error: %s does not exist\n" interface);
-              exit_flushing 2);
-           (* Stale blocks are what the output corrects. *)
-           let stale =
-             List.concat_map corrections ~f:(fun correction -> correction.stale)
-           in
-           (match
-              List.filter checked.diagnostics ~f:(fun diagnostic ->
-                not (List.mem stale diagnostic.loc ~equal:Loc.equal))
-            with
-            | [] -> ()
-            | errors ->
-              report_all files errors;
-              exit_flushing 1))
-       else (
-         let driver = check config files in
-         let checked = Driver.checked driver in
-         match Interface_file.print checked ~name:module_name with
-         | Some interface -> print_string interface
-         | None ->
-           write_stderr
-             (sprintf "Error: %s is not a module of the program\n" path);
-           exit_flushing 1);
-       exit_flushing 0)
+       match Stdlib_checkout.of_source (Fs.canonical path) with
+       | Some checkout when not corrected ->
+         print_prelude_interface ~limits ~warnings checkout path ~module_name;
+         exit_flushing 0
+       | Some _ | None ->
+         if corrected
+         then (
+           match Pipeline.check config (Pipeline.parse_files files) with
+           | Error diagnostic ->
+             report [] diagnostic;
+             exit_flushing 1
+           | Ok (_, checked) ->
+             let checked, corrections =
+               Pipeline.Checked.with_interfaces
+                 checked
+                 ~files:
+                   (List.filter files ~f:(fun (file : Source_file.t) ->
+                      String.equal file.path interface))
+             in
+             (match
+                ( corrections
+                , List.find files ~f:(fun file ->
+                    String.equal file.path interface) )
+              with
+              | { corrected; _ } :: _, _ -> print_string corrected
+              | [], Some file -> print_string file.contents
+              | [], None ->
+                write_stderr (sprintf "Error: %s does not exist\n" interface);
+                exit_flushing 2);
+             (* Stale blocks are what the output corrects. *)
+             let stale =
+               List.concat_map corrections ~f:(fun correction ->
+                 correction.stale)
+             in
+             (match
+                List.filter checked.diagnostics ~f:(fun diagnostic ->
+                  not (List.mem stale diagnostic.loc ~equal:Loc.equal))
+              with
+              | [] -> ()
+              | errors ->
+                report_all files errors;
+                exit_flushing 1))
+         else (
+           let driver = check config files in
+           let checked = Driver.checked driver in
+           match Interface_file.print checked ~path:[ module_name ] with
+           | Some interface -> print_string interface
+           | None ->
+             write_stderr
+               (sprintf "Error: %s is not a module of the program\n" path);
+             exit_flushing 1);
+         exit_flushing 0)
 ;;
 
 let run_command =

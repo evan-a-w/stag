@@ -28,7 +28,7 @@
   ../../../jit/runner/stag_jit_runner.so))
 
 (cram
- (applies_to stdlib)
+ (applies_to stdlib stdlib_interfaces)
  (deps
   ../../../../stag-stdlib
   (source_tree ../../../../stdlib/core)
