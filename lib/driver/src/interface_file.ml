@@ -103,16 +103,11 @@ let correction ~crosses ~crosses_access implementation (file : Source_file.t) =
               (List.map generated ~f:Signature.declared_name))
        in
        let abbreviation canonical =
-         let { Canonical_name.module_; name } =
-           Canonical_name.of_string canonical
-         in
-         match module_ with
-         | { root = Program; segments = [ Name root ] }
-           when String.equal root module_name -> Set.mem declared (Type, name)
-         | { root = Program; segments = Name root :: Name name :: _ }
-           when String.equal root module_name -> Set.mem declared (Module, name)
-         | { root = Program; segments = Name root :: _ :: _ }
-           when String.equal root module_name -> false
+         match Dotted.split canonical with
+         | [ root; name ] when String.equal root module_name ->
+           Set.mem declared (Type, name)
+         | root :: name :: _ when String.equal root module_name ->
+           Set.mem declared (Module, name)
          | _ -> true
        in
        let unprintable_errors = Queue.create () in

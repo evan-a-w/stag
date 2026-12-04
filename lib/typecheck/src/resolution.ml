@@ -124,5 +124,5 @@ let of_entry
     Unusable
       (Variable_used_at_wrong_level
          { name; var_level = entry.level; used_at = scope.level })
-  | None, None -> Unusable (Not_in_scope (Syntax.Decl_path.of_canonical name))
+  | None, None -> Unusable (Not_in_scope (Path (Syntax.Path.of_string name)))
 ;;

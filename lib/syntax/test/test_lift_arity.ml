@@ -13,8 +13,7 @@ let indirect_constructors program =
         List.filter_map constructors ~f:(fun (name, args) ->
           match args with
           | [ { txt = Con ({ txt = Path path; _ }, [ pointee ]); _ } ]
-            when [%equal: string list option] (Path.names path) (Some [ "ptr" ])
-            ->
+            when [%equal: string list] (path :> string list) [ "ptr" ] ->
             let arity =
               (* [ptr[{`x : t}]] parses as a row argument. *)
               match pointee with

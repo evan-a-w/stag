@@ -26,5 +26,4 @@ module Measure = Stag_measure
 module Expansion = Stag_typecheck.Expansion
 module Item_namespace = Stag_types.Item_namespace
 module Timings = Stag_common.Timings
-module Canonical_name = Stag_types.Canonical_name
-module Module_path = Stag_types.Module_path
+module Dotted = Stag_types.Dotted

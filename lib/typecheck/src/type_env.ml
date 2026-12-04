@@ -32,7 +32,7 @@ module Viewed_key = struct
   module T = struct
     type t =
       { decl : string
-      ; viewpoint : Module_path.t
+      ; viewpoint : string list
       }
     [@@deriving compare, hash, sexp_of]
   end
@@ -101,7 +101,7 @@ module Type_splice = struct
 
   type t =
     { expr : Expr.t
-    ; module_ : Module_path.t
+    ; module_ : string list
         (* A functor's instances evaluate its body's splices anew. *)
     ; mutable state : State.t
     }
@@ -298,7 +298,7 @@ let resolve_type module_ (path : Decl_path.t) ~loc =
     (match Module_scope.through_param module_ name with
      | Some { canonical; _ } -> canonical, name
      | None -> name, name)
-  | Path _ | Root _ | Resolved_module _ ->
+  | Path _ | Root _ ->
     Module_scope.find_type module_ path ~loc ~unbound:(fun path ->
       Unbound_type path)
 ;;
@@ -348,7 +348,7 @@ let evaluate_splice t module_ (expr : Expr.t) ~loc =
   let path = Module_scope.path module_ in
   match
     List.find splices ~f:(fun splice ->
-      phys_equal splice.expr expr && Module_path.equal splice.module_ path)
+      phys_equal splice.expr expr && [%equal: string list] splice.module_ path)
   with
   | Some { state = Evaluated result; _ } -> result
   | Some { state = Evaluating; _ } ->
@@ -437,11 +437,11 @@ let find_type t module_ path ~loc =
   | Some decl ->
     (match path with
      | Path _ | Root _ -> record_type_reference t name ~loc
-     | Resolved _ | Resolved_module _ -> ());
+     | Resolved _ -> ());
     Ok (decl, reflected)
   | None ->
     Error
-      (Typecheck_error.create ~loc (Unbound_type (Decl_path.of_canonical name)))
+      (Typecheck_error.create ~loc (Unbound_type (Path (Path.of_string name))))
 ;;
 
 type env = t
@@ -545,8 +545,8 @@ end
 
 (* A mode atom written as a type argument, as in [cell[t, external]]. *)
 let atom_of_path (path : Path.t) =
-  match path with
-  | [ Name name ] -> Syntax.Mode_expr.Atom.of_string name
+  match (path :> string list) with
+  | [ name ] -> Syntax.Mode_expr.Atom.of_string name
   | _ -> None
 ;;
 
@@ -2695,7 +2695,10 @@ let is_empty_variant t name =
 let find_member t ~types ~members name ~loc ~unbound =
   match find t types name with
   | None ->
-    Error (Typecheck_error.create ~loc (unbound (Decl_path.of_canonical name)))
+    Error
+      (Typecheck_error.create
+         ~loc
+         (unbound (Decl_path.Path (Path.of_string name))))
   | Some type_name ->
     let%map.Result (_ : Signature.Type_decl.t) = check t type_name in
     find_exn t members name
@@ -2791,7 +2794,7 @@ let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
     in
     let%bind.Result field = field t name ~loc in
     view_seen_field ~seals t module_ field ~loc
-  | Path _ | Root _ | Resolved_module _ ->
+  | Path _ | Root _ ->
     let%bind.Result name, seals =
       Module_scope.find_seen module_ Field path ~loc ~unbound:(fun path ->
         Unbound_field path)
@@ -2903,7 +2906,7 @@ let find_named_constructor
         ~added:decl.views
     in
     constructor, views
-  | Path _ | Root _ | Resolved_module _ ->
+  | Path _ | Root _ ->
     let%bind.Result name, seals, views =
       Module_scope.find_seen_named
         module_
@@ -2952,7 +2955,7 @@ let rename_reflected
     Module_scope.map_type_paths ~f:(fun path ->
       match path.txt with
       | Resolved decl -> { path with txt = Resolved (renamed Type decl) }
-      | Path _ | Root _ | Resolved_module _ -> path)
+      | Path _ | Root _ -> path)
   in
   Option.map reflected ~f:(fun { Reflected_decl.params; kind } ->
     { Reflected_decl.params

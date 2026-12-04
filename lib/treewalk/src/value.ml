@@ -337,10 +337,11 @@ let sexp_of_t value =
          | payload -> List [ Atom "Cons"; List [ Atom "Box"; payload ] ])
       | Construct ({ name; _ }, values) ->
         List
-          (Atom (Canonical_name.string_hum name) :: List.map values ~f:sexp_of_t)
+          (Atom (Prelude_path.to_string_hum name)
+           :: List.map values ~f:sexp_of_t)
       | Record (record_type, values) ->
         List
-          (Atom (Canonical_name.string_hum record_type.name)
+          (Atom (Prelude_path.to_string_hum record_type.name)
            :: Array.to_list
                 (Array.mapi values ~f:(fun index value ->
                    Sexp.List
@@ -431,18 +432,18 @@ let to_string_hum ?max_length value =
     | Box value ->
       add "Box.make ";
       argument value
-    | Construct ({ name; _ }, []) -> add (Canonical_name.string_hum name)
+    | Construct ({ name; _ }, []) -> add (Prelude_path.to_string_hum name)
     | Construct ({ name; _ }, [ (Tuple _ as value) ]) ->
-      add (Canonical_name.string_hum name);
+      add (Prelude_path.to_string_hum name);
       add " (";
       value_ value;
       add ")"
     | Construct ({ name; _ }, [ value ]) ->
-      add (Canonical_name.string_hum name);
+      add (Prelude_path.to_string_hum name);
       add " ";
       argument value
     | Construct ({ name; _ }, values) ->
-      add (Canonical_name.string_hum name);
+      add (Prelude_path.to_string_hum name);
       add " ";
       tuple values
     | Record (record_type, values) ->
@@ -452,7 +453,7 @@ let to_string_hum ?max_length value =
         (* The first qualified, as a constructor is: the rest are found from it. *)
         let name =
           if index = 0
-          then Canonical_name.string_hum record_type.fields.(index)
+          then Prelude_path.to_string_hum record_type.fields.(index)
           else field_name record_type index
         in
         add (sprintf "%s = " name);

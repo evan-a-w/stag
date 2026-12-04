@@ -65,14 +65,14 @@ module Item : sig
     | Exception of Constructor.t
     | Module of
         { name : string
-        ; implementation : Module_path.t option
+        ; implementation : string option
         (** The canonical path of the module whose items these are, if not the
             module of this name's: of an alias's target. *)
         ; items : t list
         }
     | Module_alias of
         { name : string
-        ; target : Module_path.t
+        ; target : string (** Canonical. *)
         }
     | Module_type of
         { name : string
@@ -80,7 +80,7 @@ module Item : sig
         }
     | Functor of
         { name : string
-        ; implementation : Module_path.t option [@sexp.option]
+        ; implementation : string option [@sexp.option]
         (** The canonical path its items are named under, if not its own: of the
             functor a signature declares. *)
         ; params : (string * t list) list

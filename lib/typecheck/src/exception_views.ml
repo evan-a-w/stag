@@ -8,18 +8,16 @@ module Route = struct
     ; exceptions : Syntax.Name.t list (** As its signature declares them. *)
     }
 
-  let show t exn =
-    Canonical_name.to_string
-      (Canonical_name.create (Module_scope.path t.module_) exn)
-  ;;
+  let show t exn = String.concat ~sep:"." (Module_scope.path t.module_ @ [ exn ])
 
   let owns t ~viewpoint =
     match t.owner with
     | None -> true
     | Some owner ->
-      Module_path.is_prefix
+      List.is_prefix
         (Module_scope.path viewpoint)
         ~prefix:(Module_scope.path owner)
+        ~equal:String.equal
   ;;
 end
 
@@ -153,20 +151,20 @@ let check_exception
       name.loc)
   in
   let find viewpoint module_ =
-    let%bind.Option path =
-      Syntax.Decl_path.program_member (Module_scope.path module_) exn.txt
+    let path =
+      Syntax.Path.of_list_exn (Module_scope.path module_ @ [ exn.txt ])
     in
     Type_env.find_constructor
       program.type_env
       viewpoint
-      { txt = path; loc = exn.loc }
+      { txt = Root path; loc = exn.loc }
     |> Result.ok
   in
   let viewpoints =
     List.concat_map routes ~f:(fun (route : Route.t) ->
       Option.value_map route.owner ~default:[] ~f:Module_scope.scopes_out)
     |> List.stable_dedup ~compare:(fun a b ->
-      Module_path.compare (Module_scope.path a) (Module_scope.path b))
+      [%compare: string list] (Module_scope.path a) (Module_scope.path b))
   in
   let report ~viewpoint (route : Route.t) (other : Route.t) =
     Program_env.report
@@ -178,8 +176,8 @@ let check_exception
             ; other = Route.show other exn.txt
             ; viewpoint =
                 (match Module_scope.path viewpoint with
-                 | { segments = []; _ } -> "the root"
-                 | path -> Module_path.to_string path)
+                 | [] -> "the root"
+                 | path -> String.concat ~sep:"." path)
             ; described = route.described
             }))
   in
@@ -202,9 +200,10 @@ let check_exception
         List.iter seen ~f:(fun ((route : Route.t), constructor) ->
           let view_path = Module_scope.path route.module_ in
           let stands_for name =
-            Canonical_name.within
-              (Canonical_name.of_string name)
-              ~module_:view_path
+            List.is_prefix
+              (Dotted.split name)
+              ~prefix:view_path
+              ~equal:String.equal
           in
           if not
                (Route.owns route ~viewpoint
@@ -249,11 +248,11 @@ let check program aliases =
       else None)
   in
   List.stable_dedup views ~compare:(fun (a, _, _) (b, _, _) ->
-    Module_path.compare a b)
+    [%compare: string list] a b)
   |> List.iter ~f:(fun (path, target, _) ->
     let views =
       List.filter_map views ~f:(fun (path', _, view) ->
-        Option.some_if (Module_path.equal path path') view)
+        Option.some_if ([%equal: string list] path path') view)
     in
     let target =
       { Route.module_ = target

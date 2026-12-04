@@ -31,7 +31,7 @@ type t =
       ; error : Error_key.t
       }
   | Seal_item of
-      { path : Module_path.t
+      { path : string list
       ; kind : Error_key.Kind.t
       }
   | Generated_declaration of

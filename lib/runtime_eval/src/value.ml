@@ -209,7 +209,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                  (Addr.add p_s place.scalar_offset)
                  (Addr.add p_p (place.ptr_index * 8))))
         in
-        List (Atom (Canonical_name.string_hum desc.name) :: args)
+        List (Atom (Prelude_path.to_string_hum desc.name) :: args)
       | TCon (name, args) when String.equal name Runtime_types.ptr_name ->
         let addr = Memory.load_addr src_p in
         let word = addr_to_nativeint addr in
@@ -340,14 +340,14 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                     List [ Atom "Cons"; sub ~ty:box_ty ~place ])
                | _ ->
                  List
-                   (Atom (Canonical_name.string_hum canon_name)
+                   (Atom (Prelude_path.to_string_hum canon_name)
                     :: List.mapi arg_tys ~f:(fun j arg_ty ->
                       sub
                         ~ty:arg_ty
                         ~place:(Layout.place layout [ Case case; Field j ]))))
             | Record fields ->
               List
-                (Atom (Canonical_name.string_hum name)
+                (Atom (Prelude_path.to_string_hum name)
                  :: List.mapi fields ~f:(fun i (field : Signature.Field.t) ->
                    let field_ty = subst field.ty in
                    let place = Layout.place layout [ Field i ] in
@@ -551,7 +551,7 @@ let to_string_hum_mem
       let p_s = Runtime_objects.exn_payload_scalars addr in
       let p_p = Runtime_objects.exn_payload_ptrs desc.payload_layout addr in
       print_ctor
-        ~hum_name:(Canonical_name.string_hum desc.name)
+        ~hum_name:(Prelude_path.to_string_hum desc.name)
         ~arg_tys:(Array.to_list desc.arg_tys)
         ~arg_place:(fun j -> Layout.place desc.payload_layout [ Field j ])
         ~base_s:p_s
@@ -630,7 +630,7 @@ let to_string_hum_mem
             let ctor = List.nth_exn constructors case in
             let canon_name = qualify_member ~type_name:name ctor.name in
             print_ctor
-              ~hum_name:(Canonical_name.string_hum canon_name)
+              ~hum_name:(Prelude_path.to_string_hum canon_name)
               ~arg_tys:(List.map ctor.args ~f:subst)
               ~arg_place:(fun j -> Layout.place layout [ Case case; Field j ])
               ~base_s:src_s
@@ -642,7 +642,7 @@ let to_string_hum_mem
               let field_label =
                 if index = 0
                 then
-                  Canonical_name.string_hum
+                  Prelude_path.to_string_hum
                     (qualify_member ~type_name:name field.name)
                 else field.name
               in

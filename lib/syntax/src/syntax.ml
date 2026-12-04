@@ -18,6 +18,32 @@ module Lit = struct
   ;;
 end
 
+module Path : sig
+  (** Non-empty. Rendered as its names joined with [.]. *)
+  type t = private string list [@@deriving sexp, compare, equal, hash]
+
+  val of_list_exn : string list -> t
+  val name : string -> t
+
+  (** Splits on the [.]s outside parentheses ([Dotted.split]). *)
+  val of_string : string -> t
+
+  val to_string : t -> string
+end = struct
+  type t = string list [@@deriving compare, equal, hash]
+
+  let of_list_exn = function
+    | [] -> raise_s [%message "Path.of_list_exn: empty path"]
+    | names -> names
+  ;;
+
+  let name name = [ name ]
+  let of_string string = Dotted.split string |> of_list_exn
+  let to_string t = String.concat t ~sep:"."
+  let sexp_of_t t = Sexp.Atom (to_string t)
+  let t_of_sexp sexp = of_string (string_of_sexp sexp)
+end
+
 (** What names a declared type, constructor, field or toplevel value: a path as
     written, resolved where it is, or from the root scope ([.M.x], which nothing
     local shadows), or a canonical name, which reflection and [Stag.Code.erase]
@@ -25,152 +51,22 @@ end
     the same declaration wherever it is. *)
 module Decl_name = Decl_name
 
-module Path_types = struct
-  type path = segment list
-
-  and segment =
-    | Name of string
-    | Apply of string * decl_path list
-    (** The functor of this name applied to the modules the paths name:
-        [F(A)(.B)]. *)
-    | Struct_arg of string * int
-    (** The module of the [i]th (from 0) [struct] argument of
-        [module name = F (struct ... end)], [name#(i + 1)]: only generated code
-        ([Stag.Path.Name]) names it, as an application's argument. *)
-
-  and decl_path =
-    | Path of path
-    | Root of path
-    | Resolved of Decl_name.t
-    | Resolved_module of Module_path.t
-    (** A module by its canonical path, which the checker makes. *)
-  [@@deriving compare, equal, hash]
-
-  let rec path_to_string path =
-    String.concat ~sep:"." (List.map path ~f:segment_to_string)
-
-  and segment_to_string = function
-    | Name name -> name
-    | Struct_arg (name, i) -> sprintf "%s#%d" name (i + 1)
-    | Apply (functor_, args) ->
-      functor_
-      ^ String.concat
-          (List.map args ~f:(fun arg -> "(" ^ decl_path_to_string arg ^ ")"))
-
-  and decl_path_to_string = function
-    | Path path -> path_to_string path
-    | Root path -> "." ^ path_to_string path
-    | Resolved name -> sprintf "<%s>" (Decl_name.to_string_hum name)
-    | Resolved_module path ->
-      sprintf "<%s>" (Module_path.to_string_hum ~kind:`Module path)
-  ;;
-end
-
-module Path = struct
-  module Segment = struct
-    type t = Path_types.segment =
-      | Name of string
-      | Apply of string * Path_types.decl_path list
-      | Struct_arg of string * int
-    [@@deriving compare, equal, hash]
-
-    let to_string = Path_types.segment_to_string
-    let sexp_of_t t = Sexp.Atom (to_string t)
-
-    (* The name of what it names, or of the functor it applies. *)
-    let name = function
-      | Name name | Apply (name, _) | Struct_arg (name, _) -> name
-    ;;
-  end
-
-  (** Non-empty. Rendered as its segments joined with [.]. *)
-  type t = Segment.t list [@@deriving compare, equal, hash]
-
-  let of_segments_exn = function
-    | [] -> raise_s [%message "Path.of_segments_exn: empty path"]
-    | segments -> segments
-  ;;
-
-  let of_list_exn names =
-    of_segments_exn (List.map names ~f:(fun name -> Segment.Name name))
-  ;;
-
-  let name name = [ Segment.Name name ]
-  let to_string = Path_types.path_to_string
-  let sexp_of_t t = Sexp.Atom (to_string t)
-
-  (** Its names, if it applies no functor. *)
-  let names t =
-    List.map t ~f:(function
-      | Segment.Name name -> Some name
-      | Apply _ | Struct_arg _ -> None)
-    |> Option.all
-  ;;
-
-  let last t = Segment.name (List.last_exn t)
-
-  (** The segments naming the modules of [path] as written (a signature's
-      functor's stub as the functor), its applications' arguments by [arg]. *)
-  let rec written_segments (path : Module_path.t) ~arg =
-    List.map path.segments ~f:(written_segment ~arg) |> Option.all
-
-  and written_segment ~arg : Module_path.segment -> Segment.t option = function
-    | Name name -> Some (Name name)
-    | Struct_arg (name, i) -> Some (Struct_arg (name, i))
-    | Sig_stub (name, _) -> Some (Name name)
-    | Apply ((Name functor_ | Sig_stub (functor_, _)), args) ->
-      Some (Apply (functor_, List.map args ~f:arg))
-    | Apply ((Apply _ | Struct_arg _), _) -> None
-  ;;
-end
-
 module Decl_path = struct
-  type t = Path_types.decl_path =
+  type t =
     | Path of Path.t
     | Root of Path.t
     | Resolved of Decl_name.t
-    | Resolved_module of Module_path.t
   [@@deriving compare, equal, hash]
 
   let resolved name = Resolved (Decl_name.canonical name)
 
-  (** A path naming the module of canonical path [path] from anywhere: its root
-      path, if the program's and written, else [Resolved_module]. *)
-  let rec of_module_path (path : Module_path.t) =
-    match path.root, Path.written_segments path ~arg:of_module_path with
-    | Program, Some (_ :: _ as segments) -> Root segments
-    | Program, (Some [] | None) | Prelude, _ -> Resolved_module path
-  ;;
-
-  (** A path naming the member of canonical name [string], for messages about
-      names that are not found: as written from the root (the prelude's from its
-      root module), unless not written. *)
-  let of_canonical_name (name : Canonical_name.t) =
-    match Path.written_segments name.module_ ~arg:of_module_path with
-    | Some segments ->
-      Path
-        ((match name.module_.root with
-          | Prelude -> [ Path.Segment.Name Prelude_path.root ]
-          | Program -> [])
-         @ segments
-         @ [ Name name.name ])
-    | None -> Resolved (Decl_name.of_canonical name)
-  ;;
-
-  let of_canonical string = of_canonical_name (Canonical_name.of_string string)
-
-  (** The path from the root of member [name] of the program's module [path], if
-      written. *)
-  let program_member (path : Module_path.t) name =
-    match path.root, Path.written_segments path ~arg:of_module_path with
-    | Program, Some segments ->
-      Some (Root (segments @ [ Path.Segment.Name name ]))
-    | Program, None | Prelude, _ -> None
-  ;;
-
   (** As parsed, and a [Resolved] as [<name>], or [<name via V>] seen through
       the view [V]. *)
-  let to_string = Path_types.decl_path_to_string
+  let to_string = function
+    | Path path -> Path.to_string path
+    | Root path -> "." ^ Path.to_string path
+    | Resolved name -> sprintf "<%s>" (Decl_name.to_string_hum name)
+  ;;
 
   let sexp_of_t t = Sexp.Atom (to_string t)
 

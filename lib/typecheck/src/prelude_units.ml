@@ -92,18 +92,16 @@ let no_splices splice : (_, Module_scope.Force_error.t) Result.t =
              (Error.of_string "the prelude cannot have declaration splices"))))
 ;;
 
-let unit_of_path (path : Module_path.t) =
-  match path.segments with
-  | Name "Core" :: Name module_ :: _ -> "Core." ^ module_
+let unit_of_path = function
+  | _root :: "Core" :: module_ :: _ -> "Core." ^ module_
   | _ -> "prelude"
 ;;
 
-(* The unit of the prelude's member or module of canonical name [name]. *)
 let unit_of_name name =
-  let path = Module_path.of_string name in
-  match path.root with
-  | Prelude -> Some (unit_of_path path)
-  | Program -> None
+  Option.map (Prelude_path.relative name) ~f:(fun relative ->
+    match Dotted.split relative with
+    | "Core" :: module_ :: _ :: _ -> "Core." ^ module_
+    | _ -> "prelude")
 ;;
 
 let create toplevels ~const_toplevels ~interpreter =
@@ -135,7 +133,7 @@ let create toplevels ~const_toplevels ~interpreter =
   let scope =
     Module_scope.create_root
       ~enclosing:builtins
-      ~path:(Module_path.prelude [])
+      ~path:[ Prelude_path.root ]
       ~warnings:Warning.Settings.off
       ~types:[]
       ~declare
@@ -234,14 +232,11 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
     ~what:(sprintf "The prelude unit %s" name);
   (* The functors of signatures' functor items it made are its check's own. The
      instances it made are kept with their declarations. *)
-  let own_path (path : Module_path.t) =
-    (not (Module_path.mentions_sig_stub path))
-    &&
-    match path.root with
-    | Prelude -> String.equal (group t (unit_of_path path)) name
-    | Program -> false
+  let own_name key =
+    (not (Module_scope.is_sig_stub key))
+    && Option.exists (unit_of_name key) ~f:(fun unit ->
+      String.equal (group t unit) name)
   in
-  let own_name key = own_path (Canonical_name.of_string key).module_ in
   let own_ident (ident : Typed.Ident.t) =
     ident.stamp >= first_id && ident.stamp < first_id + t.id_block
   in
@@ -274,7 +269,9 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
   ; deps
   ; toplevels
   ; types
-  ; made = Module_scope.Made.owned made ~own:own_path
+  ; made =
+      Module_scope.Made.owned made ~own:(fun path ->
+        own_name (String.concat path ~sep:"."))
   ; type_decls
   ; ident_info = Map.filter_keys env.ident_info ~f:own_ident
   ; sccs =

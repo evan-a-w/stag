@@ -40,7 +40,7 @@ module Shape = struct
             | Resolved decl ->
               Queue.enqueue names (f (Syntax.Decl_name.canonical_string decl));
               { path with txt = Syntax.Decl_path.resolved "" }
-            | Path _ | Root _ | Resolved_module _ -> path)
+            | Path _ | Root _ -> path)
       }
     in
     let syntax, values =
@@ -60,8 +60,8 @@ end
 
 module Instance_expansion = struct
   type t =
-    { instance : Module_path.t
-    ; functor_ : Module_path.t
+    { instance : string
+    ; functor_ : string
     ; loc : Loc.t
     ; expansion : String.Set.t Shape.t
         (* Each name as the body may have written it: in an instance, an
@@ -90,8 +90,6 @@ module Instance_expansion = struct
 
   let check ({ instance; functor_; loc; expansion; _ } as t) ~(body : _ Shape.t)
     =
-    let instance = Module_path.to_string instance
-    and functor_ = Module_path.to_string functor_ in
     if not (Shape.comparable body && Shape.comparable expansion)
     then
       Some
@@ -131,7 +129,10 @@ let record t ~viewpoint ~loc ~code expansion =
     let key =
       Sexp.to_string
         [%sexp
-          (Module_scope.body_relative_module viewpoint : Module_path.t)
+          (Module_scope.body_relative
+             viewpoint
+             (String.concat ~sep:"." (Module_scope.path viewpoint))
+           : string)
           , (loc : Loc.t)
           , (Md5.digest_string
                (Sexp.to_string
@@ -180,5 +181,5 @@ let unmatched t =
     | Splice.Body _ -> []
     | Instances instances ->
       List.map instances ~f:(fun { Instance_expansion.loc; instance; _ } ->
-        loc, Module_path.to_string instance))
+        loc, instance))
 ;;

@@ -31,32 +31,18 @@ let sexp_of_t { kind; name } =
 
 let short_name t = t.name.name.name
 
-(* Its names from the root scope: the prelude's within it, prims by their public
-   path. *)
-let unrooted (path : Module_path.t) =
-  match path.root, path.segments with
-  | Prelude, Name "Prim" :: segments | _, segments -> segments
-;;
-
-(* As written, its applications' arguments from the root. *)
-let rec segment_text : Module_path.segment -> string = function
-  | Name name | Sig_stub (name, _) -> name
-  | Struct_arg (name, i) -> sprintf "%s#%d" name (i + 1)
-  | Apply (functor_, args) ->
-    segment_text functor_
-    ^ String.concat
-        (List.map args ~f:(fun arg ->
-           "(."
-           ^ String.concat ~sep:"." (List.map (unrooted arg) ~f:segment_text)
-           ^ ")"))
+(* The path of canonical name [name] from the root scope, without its leading
+   [.], every functor application's arguments in it rooted. *)
+let rec unrooted name =
+  Dotted.map_args (Prelude_path.root_path name) ~f:(fun arg ->
+    "." ^ unrooted arg)
 ;;
 
 let root_path t =
-  let path = Canonical_name.path t.name.name in
-  let names = List.map (unrooted path) ~f:segment_text in
-  match path.root, t.name.name.module_.segments with
-  | Prelude, _ | Program, [] -> `Prelude names
-  | Program, _ :: _ -> `Program names
+  let names = Dotted.split (unrooted (Canonical_name.to_string t.name.name)) in
+  match Canonical_name.root_path t.name.name with
+  | `Prelude _ -> `Prelude names
+  | `Program _ -> `Program names
 ;;
 
 let to_string_hum { kind; name } =

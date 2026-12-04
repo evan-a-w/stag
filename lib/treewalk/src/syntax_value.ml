@@ -189,7 +189,7 @@ module Of_value = struct
         | None -> ""
       in
       let args =
-        match Lift.indirect_arity (Canonical_name.string_hum name), args with
+        match Lift.indirect_arity (Prelude_path.to_string_hum name), args with
         | None, _ -> args
         | Some arity, [ (Ptr { cell; path } as pointer) ] ->
           let contents =
@@ -208,7 +208,7 @@ module Of_value = struct
           unexpected ~expected:"an indirect constructor's pointer" value
       in
       ( String.chop_prefix_exn name ~prefix
-      , { Args.constructor = Canonical_name.string_hum name
+      , { Args.constructor = Prelude_path.to_string_hum name
         ; values = Array.of_list args
         } )
     | _ -> unexpected ~expected:ty value

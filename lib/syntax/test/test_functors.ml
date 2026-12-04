@@ -123,3 +123,20 @@ let%expect_test "errors" =
     t.stag:1:10-11: expected a declaration (`let`, `type`, `exception`, `module` or `include`), found `(`
     |}]
 ;;
+
+let%expect_test "paths" =
+  List.iter [ "A.B"; "F(A.B).t"; "F(G(X).Y)(Z).t"; "M.F(.A).u" ] ~f:(fun path ->
+    let names = Dotted.split path in
+    print_s
+      [%sexp
+        (names : string list)
+        , (List.map names ~f:Dotted.application
+           : (string * string list) option list)]);
+  [%expect
+    {|
+    ((A B) (() ()))
+    (("F(A.B)" t) (((F (A.B))) ()))
+    (("F(G(X).Y)(Z)" t) (((F ("G(X).Y" Z))) ()))
+    ((M "F(.A)" u) (() ((F (.A))) ()))
+    |}]
+;;

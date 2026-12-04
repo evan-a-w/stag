@@ -41,7 +41,7 @@ val clear_shared : unit -> unit
 val scope : t -> Module_scope.t
 
 (** Whether the module at [path] is checked by the unit (group) [name]. *)
-val owns : t -> name:string -> Module_path.t -> bool
+val owns : t -> name:string -> string list -> bool
 
 val const_toplevels : t -> bool
 
