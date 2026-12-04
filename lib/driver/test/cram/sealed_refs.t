@@ -873,3 +873,28 @@ nominal view types across splices and [Stag.Code.run].
   > X
   $ stag compile typed_code_view_nominal_splice.stag -o typed_code_view_nominal_splice && ./typed_code_view_nominal_splice
   42 42
+
+A type completely hidden by a seal (omitted from its signature) is distinct
+from a transparent type: values of it may flow out through polymorphism while
+the hidden type stays opaque outside the seal.
+
+  $ cat > hidden_type_poly.stag <<'X'
+  > module Secret : sig
+  >   val use_hidden : <int>{}
+  >   val q_apply : <('a -> 'b) -> 'a -> 'b>{}
+  > end = struct
+  >   type hidden = int
+  >   let x : hidden = 42
+  >   let to_int (v : hidden) = v
+  >   let q_apply = .< fun f y -> f y >.
+  >   let use_hidden = .< (.~q_apply) to_int x >.
+  > end
+  > let n = .~Secret.use_hidden
+  > let main =
+  >   print_int n; print_string " ";
+  >   print_int (Stag.Code.run Secret.use_hidden); print_endline ""
+  > X
+  $ stag run hidden_type_poly.stag
+  42 42
+  $ stag compile -runtime-codegen hidden_type_poly.stag -o hidden_type_poly && ./hidden_type_poly
+  42 42

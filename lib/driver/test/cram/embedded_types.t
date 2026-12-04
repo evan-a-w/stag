@@ -209,3 +209,28 @@ function's signature and when it is only used internally).
   > X
   $ stag check poly_fn_hidden_weak_capture.stag 2>&1 | grep -E '^(Error|  val)'
   Error: The code embeds f, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate f's type
+
+A polymorphic wrapper [k] capturing a weak local [h] is rejected when [h]'s type
+is still unknown at splice time (.< k >.), and accepted when constrained before
+the splice runs (.< (k : ...) >. or .< k () >.).
+
+  $ cat > poly_fn_weak_vs_constrained.stag <<'X'
+  > let mk _ = (None, None)
+  > let bad : unit -> option[string] * option[int] = .~(let h = mk () in let k _ = h in .< k >.)
+  > X
+  $ stag check poly_fn_weak_vs_constrained.stag 2>&1 | grep -E '^(Error|  val)'
+  Error: The code embeds h, of type option['_a] * option['_b], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate h's type
+
+  $ cat > poly_fn_constrained_ok.stag <<'X'
+  > let mk _ = (None, None)
+  > let f : unit -> option[string * int * string] * option[int] =
+  >   .~(let h = mk () in let k _ = h in .< (k : unit -> option[string * int * string] * option[int]) >.)
+  > let g : option[string] * option[int] = .~(let h = mk () in let k _ = h in .< k () >.)
+  > let main =
+  >   (match f () with (None, None) -> print_string "ok1 " | _ -> print_string "bad1 ");
+  >   (match g with (None, None) -> print_endline "ok2" | _ -> print_endline "bad2")
+  > X
+  $ stag run poly_fn_constrained_ok.stag
+  ok1 ok2
+  $ stag compile poly_fn_constrained_ok.stag -o poly_fn_constrained_ok && ./poly_fn_constrained_ok
+  ok1 ok2

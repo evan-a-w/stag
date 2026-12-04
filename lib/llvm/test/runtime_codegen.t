@@ -264,3 +264,28 @@ Embedded values with unresolved weak type variables are rejected at run time:
   $ stag compile -runtime-codegen weak_capture.stag -o weak_capture
   $ (./weak_capture) 2>&1 | grep -o "Stag.Code.run: _none_: The code embeds stag_capture__0, of type option\['_a\]"
   Stag.Code.run: _none_: The code embeds stag_capture__0, of type option['_a]
+
+Records, variants, offsets, and nested quotes with implicit providers
+decode and run cleanly under -runtime-codegen:
+
+  $ cat > decoded_forms.stag <<'EOF'
+  > type v = A of int | B of string
+  > type r = { x : int; y : int }
+  > let top = 10
+  > let q_x : <int>{ x : int } = .< Int.add x 1 >.
+  > let main =
+  >   let r1 = Stag.Code.run .< let rr = { x = 1; y = 40 } in Int.add rr.x { rr with y = 41 }.y >. in
+  >   let r2 = Stag.Code.run .< match A 7 with A n -> n | B _ -> 0 >. in
+  >   let r3 = Stag.Code.run .< let p = Ptr.make { x = 3; y = 9 } in p.*.@(.y) >. in
+  >   let q_nested = Stag.Code.run .< .< let x = top in .~q_x >. >. in
+  >   let r4 = Stag.Code.run q_nested in
+  >   print_int r1; print_string " ";
+  >   print_int r2; print_string " ";
+  >   print_int r3; print_string " ";
+  >   print_int r4; print_endline ""
+  > EOF
+  $ stag run decoded_forms.stag
+  42 7 9 11
+  $ stag compile -runtime-codegen decoded_forms.stag -o decoded_forms
+  $ ./decoded_forms
+  42 7 9 11

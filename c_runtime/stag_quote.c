@@ -5299,7 +5299,14 @@ void stag_code_erase(void *code_handle,
 typedef struct {
   uint64_t orig_stamp;
   stag_str_t name;
-} ser_ident_entry_t;
+  uint64_t canon_idx;
+  bool occupied;
+} ser_ident_slot_t;
+
+typedef struct {
+  stag_capture_t *cap;
+  uint32_t idx;
+} ser_cap_slot_t;
 
 typedef struct {
   uint8_t *buf;
@@ -5308,9 +5315,11 @@ typedef struct {
   stag_capture_t **run_caps;
   size_t run_caps_len;
   size_t run_caps_cap;
-  ser_ident_entry_t *idents;
+  ser_cap_slot_t *cap_slots;
+  size_t cap_slots_cap;
+  ser_ident_slot_t *ident_slots;
+  size_t ident_slots_cap;
   size_t idents_len;
-  size_t idents_cap;
   bool reached_error;
 } ser_ctx_t;
 
@@ -5354,7 +5363,15 @@ static void ser_i64(ser_ctx_t *ctx, int64_t v) {
   ser_u64(ctx, (uint64_t)v);
 }
 
+/* Serializes the address of an immortal static object (Decl_ref, Annot, or
+   Type_expr emitted by Static_lift into the host binary's static data). The
+   JIT session decodes these addresses through its static-symbol maps, so
+   non-immortal (GC heap or stack) objects must never be serialized here. */
 static void ser_ptr(ser_ctx_t *ctx, const void *p) {
+  if (p == NULL || ((uintptr_t)p & 1U) != 0U ||
+      stag_header_color(stag_header_load(p)) != STAG_COLOR_IMMORTAL) {
+    stag_rt_fatal("ser_ptr: expected immortal static object");
+  }
   ser_u64(ctx, (uint64_t)(uintptr_t)p);
 }
 
@@ -5367,22 +5384,57 @@ static void ser_str(ser_ctx_t *ctx, stag_str_t s) {
   }
 }
 
-static uint64_t ser_canon_stamp(ser_ctx_t *ctx, const stag_ident_t *id) {
-  for (size_t i = 0; i < ctx->idents_len; i++) {
-    if (ctx->idents[i].orig_stamp == id->stamp &&
-        str_equal(ctx->idents[i].name, id->name)) {
-      return (uint64_t)i;
+static uint64_t ser_u64_hash(uint64_t v) {
+  uint64_t z = v + UINT64_C(0x9E3779B97F4A7C15);
+  z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+  z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+  return z ^ (z >> 31);
+}
+
+static uint64_t ser_ident_hash(uint64_t stamp, stag_str_t name) {
+  return ser_u64_hash(stamp) ^ str_hash(name);
+}
+
+static void ser_ident_rehash(ser_ctx_t *ctx, size_t new_cap) {
+  ser_ident_slot_t *old = ctx->ident_slots;
+  size_t old_cap = ctx->ident_slots_cap;
+  ser_ident_slot_t *slots =
+      (ser_ident_slot_t *)xcalloc(new_cap, sizeof(ser_ident_slot_t));
+  size_t mask = new_cap - 1U;
+  for (size_t i = 0; i < old_cap; i++) {
+    if (!old[i].occupied) continue;
+    size_t idx = (size_t)(ser_ident_hash(old[i].orig_stamp, old[i].name) & mask);
+    while (slots[idx].occupied) {
+      idx = (idx + 1U) & mask;
     }
+    slots[idx] = old[i];
   }
-  if (ctx->idents_len == ctx->idents_cap) {
-    ctx->idents_cap = (ctx->idents_cap == 0U) ? 8U : ctx->idents_cap * 2U;
-    ctx->idents = (ser_ident_entry_t *)xrealloc(
-        ctx->idents, ctx->idents_cap * sizeof(ser_ident_entry_t));
+  free(old);
+  ctx->ident_slots = slots;
+  ctx->ident_slots_cap = new_cap;
+}
+
+static uint64_t ser_canon_stamp(ser_ctx_t *ctx, const stag_ident_t *id) {
+  if (ctx->ident_slots_cap == 0U) {
+    ser_ident_rehash(ctx, 16U);
+  } else if ((ctx->idents_len + 1U) * 2U > ctx->ident_slots_cap) {
+    ser_ident_rehash(ctx, ctx->ident_slots_cap * 2U);
   }
-  size_t idx = ctx->idents_len++;
-  ctx->idents[idx].orig_stamp = id->stamp;
-  ctx->idents[idx].name = id->name;
-  return (uint64_t)idx;
+  size_t mask = ctx->ident_slots_cap - 1U;
+  size_t idx = (size_t)(ser_ident_hash(id->stamp, id->name) & mask);
+  while (ctx->ident_slots[idx].occupied) {
+    if (ctx->ident_slots[idx].orig_stamp == id->stamp &&
+        str_equal(ctx->ident_slots[idx].name, id->name)) {
+      return ctx->ident_slots[idx].canon_idx;
+    }
+    idx = (idx + 1U) & mask;
+  }
+  uint64_t canon = (uint64_t)ctx->idents_len++;
+  ctx->ident_slots[idx].orig_stamp = id->stamp;
+  ctx->ident_slots[idx].name = id->name;
+  ctx->ident_slots[idx].canon_idx = canon;
+  ctx->ident_slots[idx].occupied = true;
+  return canon;
 }
 
 static void ser_ident(ser_ctx_t *ctx, const stag_ident_t *id) {
@@ -5418,21 +5470,53 @@ static void ser_lit(ser_ctx_t *ctx, const stag_lit_t *l) {
   }
 }
 
-static uint32_t ser_intern_cap(ser_ctx_t *ctx, stag_capture_t *cap) {
-  size_t index = 0;
-  while (index < ctx->run_caps_len && ctx->run_caps[index] != cap) {
-    index++;
-  }
-  if (index == ctx->run_caps_len) {
-    if (ctx->run_caps_len == ctx->run_caps_cap) {
-      ctx->run_caps_cap =
-          (ctx->run_caps_cap == 0U) ? 4U : ctx->run_caps_cap * 2U;
-      ctx->run_caps = (stag_capture_t **)xrealloc(
-          ctx->run_caps, ctx->run_caps_cap * sizeof(stag_capture_t *));
+static void ser_cap_rehash(ser_ctx_t *ctx, size_t new_cap) {
+  ser_cap_slot_t *old = ctx->cap_slots;
+  size_t old_cap = ctx->cap_slots_cap;
+  ser_cap_slot_t *slots =
+      (ser_cap_slot_t *)xcalloc(new_cap, sizeof(ser_cap_slot_t));
+  size_t mask = new_cap - 1U;
+  for (size_t i = 0; i < old_cap; i++) {
+    if (old[i].cap == NULL) continue;
+    size_t idx = (size_t)(ser_u64_hash((uint64_t)(uintptr_t)old[i].cap) & mask);
+    while (slots[idx].cap != NULL) {
+      idx = (idx + 1U) & mask;
     }
-    ctx->run_caps[ctx->run_caps_len++] = cap;
+    slots[idx] = old[i];
   }
-  return (uint32_t)index;
+  free(old);
+  ctx->cap_slots = slots;
+  ctx->cap_slots_cap = new_cap;
+}
+
+static uint32_t ser_intern_cap(ser_ctx_t *ctx, stag_capture_t *cap) {
+  if (cap == NULL) {
+    stag_rt_fatal("ser_intern_cap: NULL capture");
+  }
+  if (ctx->cap_slots_cap == 0U) {
+    ser_cap_rehash(ctx, 8U);
+  } else if ((ctx->run_caps_len + 1U) * 2U > ctx->cap_slots_cap) {
+    ser_cap_rehash(ctx, ctx->cap_slots_cap * 2U);
+  }
+  size_t mask = ctx->cap_slots_cap - 1U;
+  size_t slot = (size_t)(ser_u64_hash((uint64_t)(uintptr_t)cap) & mask);
+  while (ctx->cap_slots[slot].cap != NULL) {
+    if (ctx->cap_slots[slot].cap == cap) {
+      return ctx->cap_slots[slot].idx;
+    }
+    slot = (slot + 1U) & mask;
+  }
+  if (ctx->run_caps_len == ctx->run_caps_cap) {
+    ctx->run_caps_cap =
+        (ctx->run_caps_cap == 0U) ? 4U : ctx->run_caps_cap * 2U;
+    ctx->run_caps = (stag_capture_t **)xrealloc(
+        ctx->run_caps, ctx->run_caps_cap * sizeof(stag_capture_t *));
+  }
+  uint32_t index = (uint32_t)ctx->run_caps_len;
+  ctx->run_caps[ctx->run_caps_len++] = cap;
+  ctx->cap_slots[slot].cap = cap;
+  ctx->cap_slots[slot].idx = index;
+  return index;
 }
 
 static void ser_var_ref(ser_ctx_t *ctx, const stag_var_ref_t *vr) {
@@ -5751,7 +5835,8 @@ void *stag_code_erase_run(void *code_handle,
     bool reached = ctx.reached_error;
     free(ctx.buf);
     free(ctx.run_caps);
-    free(ctx.idents);
+    free(ctx.cap_slots);
+    free(ctx.ident_slots);
     if (reached) {
       stag_rt_reached_error(rt, loc);
     }
@@ -5760,7 +5845,8 @@ void *stag_code_erase_run(void *code_handle,
   void *ast_str = stag_rt_string_alloc(rt, (const char *)ctx.buf, ctx.len);
   *dst_ast_bytes_p = ast_str;
   free(ctx.buf);
-  free(ctx.idents);
+  free(ctx.cap_slots);
+  free(ctx.ident_slots);
 
   size_t num_caps = ctx.run_caps_len;
   void *caps_block = stag_rt_gc_alloc(
