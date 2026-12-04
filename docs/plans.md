@@ -24,6 +24,10 @@ come first, in this order:
    reaches-cell table.
 4. Later: incremental `Mode_model.reduce`; an on-disk stdlib cache.
 
+Closed code values (section 4, "Closed code values") come with step 1:
+most bugs found in generated code so far trace back to its parts being
+re-derived at each stage.
+
 ## 1. Places and offsets
 
 ### Background
@@ -623,6 +627,65 @@ remains:
     `stag_rt_t`: the C runtime must dispatch by handle kind first.
   - The embedding, symbol export, toplevel identity (lazy `init_fn`s) and
     captures of engine B carry over.
+
+### Closed code values
+
+A code value is a typed tree plus three things it refers to outside
+itself:
+
+- **declarations** (toplevels, types, constructors, fields), possibly
+  behind seals and views;
+- **free variables** (context entries, `forget x in ...`), filled in where
+  the code is spliced;
+- **embedded values**, computed before the code is used: locals baked in
+  by a compile-time splice, or captured by a quote at run time.
+
+It is consumed three ways: spliced (`.~`) at compile time, run
+(`Stag.Code.run`) by treewalk, runtime_eval or the JIT, and erased
+(`Stag.Code.erase`) to syntax that is checked again where it lands.
+
+Today these parts live in different places and are rebuilt at each
+stage:
+
+- the viewpoint and seals at re-checking;
+- names at erase;
+- capture types in `Mono_type` snapshots;
+- captures at lifting (`Static_lift`, `Persistent_lift`) and C
+  serialisation (`stag_quote.c`, `lib/jit/src/ast_decode.ml`);
+- the same again in each of the three backends.
+
+Each rebuild has lost something at some point: seals (refs going around
+signatures), modes (`read_only` written, stack values escaping through
+`Code.run`), instantiated types (embedded values laid out at defaulted
+types, then crashing), and captures ("Unbound value" under the JIT). The
+backends also drifted, with several bugs in only one of them.
+
+**Design.** Evaluating a quote produces one closed value, and everything
+else is a function of it:
+
+- the typed tree, with refs as structured names (`Canonical_name.t` plus
+  the views written) and the static resolution of every variable;
+- the viewpoint where the quote was checked;
+- the free-variable context row, with read and write modes per entry;
+- an explicit capture table: each embedded value with its value, exact
+  instantiated type (no weak variables) and mode, and polymorphic
+  captures as schemes with their own captures, closed transitively.
+
+Then:
+
+- **Splice and `Code.run`** check the tree once from the viewpoint, against
+  the context row and the capture table's types, with nothing re-derived.
+- **Erase and serialisation** are plain functions of the closed value.
+  Serialisation writes the tree and the capture table (values by
+  reference, types by index), and the JIT and the interpreters read the
+  same format.
+- **All three backends** build and consume it through one library, so a
+  rule (seals, modes, capture layout) lives in one place.
+
+This also removes the remaining `-runtime-codegen` capture gaps:
+compile-time functions and polymorphic values become scheme entries in
+the table, and code stored in data (`Persistent_lift`) carries its table
+with it.
 
 ## 5. Compiler performance
 
