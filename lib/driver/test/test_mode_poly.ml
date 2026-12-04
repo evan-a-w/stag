@@ -322,7 +322,7 @@ let prov = .< let mut cell = "a" in let f (u : string) = cell in .~both >.
     val f : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val user : <<'a @ 'm1>{r : 'a @ 'm2 <- _; ..'b} @ 'm0>{..'c} with nonportable <= 'm0 and 'm2 <= 'm1
     val pair : <'a @ 'm1>{..'b} @ 'm0 -> (<'c @ 'm4>{..'d} @ 'm3 -> <'a * 'c @ 'm6>{..'e} @ 'm5) @ 'm2 where ..'b <= {..'e}, ..'d <= {..'e} with 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm6 and 'm3 <= 'm5 and 'm3 <= global and 'm4 <= 'm6 and nonportable <= 'm6 and gc <= 'm5 and gc <= 'm2
-    val both : <<'_a @ '_m1>{r : '_a @ '_m2 <- '_m3; ..'_b} * string @ '_m0>{cell?'_c : mut?'_d string @ '_m4 <- '_m5; f?'_e : immut (string @ '_m7 -> string @ '_m8) @ '_m6; ..'_f} where '_d => assign(cell : '_m5 <= '_m9), ..'_f <= {..'_g} with nonportable gc <= '_m0 and '_m2 <= '_m1 and nonportable <= '_m4 and nonportable gc <= '_m6 and nonportable <= '_m8 and '_m9 <= '_m4 and '_m9 <= '_m6 and release(locality('_m9)) <= locality('_m6) and '_m9 <= '_m8 and release(locality('_m9)) <= locality('_m8)
+    val both : <<'_a @ '_m1>{r : '_a @ '_m2 <- '_m3; ..'_b} * string @ '_m0>{cell?'_c : mut?'_d string @ '_m4 <- '_m5; f?'_e : immut (string @ '_m7 -> string @ '_m8) @ '_m6; ..'_f} where '_d => assign(cell : string @ '_m5 <= '_m9), ..'_f <= {..'_g} except [cell; f] with nonportable gc <= '_m0 and '_m2 <= '_m1 and nonportable <= '_m4 and nonportable gc <= '_m6 and nonportable <= '_m8 and '_m9 <= '_m4 and '_m9 <= '_m6 and release(locality('_m9)) <= locality('_m6) and '_m9 <= '_m8 and release(locality('_m9)) <= locality('_m8)
     val prov : <<'_a @ '_m1>{r : '_a @ '_m2 <- '_m3; ..'_b} * string @ '_m0>{..'_c} with nonportable gc <= '_m0 and '_m2 <= '_m1
     |}]
 ;;

@@ -2085,29 +2085,44 @@ module Printer = struct
       in
       sprintf " under [%s]" (String.concat ~sep:"; " printed)
 
-  and assign_to_string t presence (assign : assign_constraint) =
+  (* [guard] is [None] for an assignment made whatever the presences. *)
+  and assign_to_string t guard (assign : assign_constraint) =
     mark_unprintable_interface t;
+    let ty = ty_to_string t ~prec:1 assign.ty in
     let inner = mode_atom_string t assign.inner ~ty:assign.ty in
     let outer = mode_atom_string t assign.outer ~ty:assign.ty in
     let locks = locks_suffix t ~ty:assign.ty assign.locks in
     sprintf
-      "%s => assign(%s : %s <= %s%s)"
-      presence
+      "%sassign(%s : %s @ %s <= %s%s)"
+      (match guard with
+       | None -> ""
+       | Some guard -> guard ^ " => ")
       assign.name
+      ty
       inner
       outer
       locks
 
+  and row_bound_to_string t lower (bound : bound) =
+    let except =
+      if Set.is_empty bound.shadowed
+      then ""
+      else
+        sprintf
+          " except [%s]"
+          (String.concat ~sep:"; " (Set.to_list bound.shadowed))
+    in
+    sprintf
+      "%s <= %s%s%s"
+      lower
+      (row_to_string t bound.row ~label:Fn.id ~context:true)
+      except
+      (locks_suffix t ~ty:(TCon ("", [])) bound.locks)
+
   and row_var_name t var =
     bounded_var_name t var ~prefix:".." ~bounds:(fun name ->
       if not (List.is_empty var.bounds) then mark_unprintable_interface t;
-      List.map var.bounds ~f:(fun bound ->
-        let locks = locks_suffix t ~ty:(TCon ("", [])) bound.locks in
-        sprintf
-          "%s <= %s%s"
-          name
-          (row_to_string t bound.row ~label:Fn.id ~context:true)
-          locks))
+      List.map var.bounds ~f:(row_bound_to_string t name))
 
   (* A bound is printed with its lower variable, unless only the upper one keeps
      it, as a generic variable does for a variable it is not generalized with. A
@@ -2163,7 +2178,7 @@ module Printer = struct
           | If_present (ty1, ty2) when not (same_ty ty1 ty2) ->
             Some (equality t name ty1 ty2)
           | If_assigned assign when Option.is_some t.modes ->
-            Some (assign_to_string t name assign)
+            Some (assign_to_string t (Some name) assign)
           | If_present _ | If_assigned _ | At_most _ | At_least _ -> None)
       in
       uppers @ lowers @ equalities)
@@ -2257,15 +2272,7 @@ module Printer = struct
         | RVar var -> row_var_name t var
         | row -> row_to_string t row ~label:Fn.id ~context:true
       in
-      let locks = locks_suffix t ~ty:(TCon ("", [])) bound.locks in
-      let this =
-        sprintf
-          "%s <= %s%s"
-          lower
-          (row_to_string t bound.row ~label:Fn.id ~context:true)
-          locks
-      in
-      this :: bounds t
+      row_bound_to_string t lower bound :: bounds t
     | Some (Kept (If_present_kept { ty1; ty2; _ })) when same_ty ty1 ty2 ->
       bounds t
     | Some (Kept (If_present_kept { presence; ty1; ty2; _ })) ->
@@ -2288,10 +2295,12 @@ module Printer = struct
       then (
         match canonical_presence (PVar presence) with
         | PVar var ->
-          let this = assign_to_string t (presence_var_name t var) assign in
+          let this =
+            assign_to_string t (Some (presence_var_name t var)) assign
+          in
           this :: bounds t
         | Present ->
-          let this = assign_to_string t "mut" assign in
+          let this = assign_to_string t None assign in
           this :: bounds t
         | Absent -> bounds t)
       else bounds t

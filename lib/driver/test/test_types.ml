@@ -639,7 +639,7 @@ let level = .<match 1 with x -> .~x>.
 |};
   [%expect
     {|
-    val captures : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+    val captures : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [x]
     val applied : <int>{..'_a}
     val local : <int>{..'a}
     val bound_outside : <int>{..'a}

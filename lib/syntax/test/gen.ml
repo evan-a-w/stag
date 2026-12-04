@@ -110,9 +110,16 @@ let lit t : Lit.t =
 
 let rec row ?(label = label) t ~entry : Type_expr.row =
   loc
-    (match int t 3 with
+    (match int t 5 with
      | 0 -> Type_expr.Empty
      | 1 -> Var (loc "r")
+     | 2 -> Absent (label t, row ~label t ~entry)
+     | 3 ->
+       let entry' = entry t in
+       Extend
+         ( label t
+         , loc (Type_expr.Maybe_present (loc (pick t [ "p"; "q" ]), entry'))
+         , row ~label t ~entry )
      | _ -> Extend (label t, entry t, row ~label t ~entry))
 
 and mode_expr t : Mode_expr.t =
@@ -235,15 +242,20 @@ and type_expr t : Type_expr.t =
                { inner = type_expr t
                ; context =
                    row ~label:name t ~entry:(fun t ->
-                     match int t 6 with
+                     match int t 7 with
                      | 0 -> loc (Type_expr.Mut (type_expr t))
                      | 1 -> loc (Type_expr.Immut (type_expr t))
+                     | 2 ->
+                       loc
+                         (Type_expr.Maybe_mut
+                            (loc (pick t [ "p"; "q" ]), type_expr t))
                      | _ -> type_expr t)
                })
          ; (fun t -> Record (row t ~entry:type_expr))
          ; (fun t ->
              Variant
                (row t ~entry:(fun t -> if bool t then unit else type_expr t)))
+         ; (fun t -> Recursive (type_expr t, loc (pick t [ "a"; "b" ])))
          ; (fun t -> Splice (expr t))
          ])
 

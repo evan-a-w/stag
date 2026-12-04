@@ -67,6 +67,8 @@ type t =
   | Dotdot
   | Underscore
   | Backslash
+  | Minus
+  | Question
   | Quote_open (** [.<] *)
   | Quote_close (** [>.] *)
   | Less

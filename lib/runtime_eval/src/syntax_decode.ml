@@ -390,6 +390,10 @@ let decode
            | "Variant", 1 -> Variant (arg 0 (row ~labels:Label))
            | "Mut", 1 -> Mut (arg 0 type_expr)
            | "Immut", 1 -> Immut (arg 0 type_expr)
+           | "Maybe_mut", 2 -> Maybe_mut (arg 0 (name Tyvar), arg 1 type_expr)
+           | "Maybe_present", 2 ->
+             Maybe_present (arg 0 (name Tyvar), arg 1 type_expr)
+           | "Recursive", 2 -> Recursive (arg 0 type_expr, arg 1 (name Tyvar))
            | "Splice", 1 -> Splice (arg 0 expr)
            | "Moded", 2 ->
              (match at with
@@ -532,6 +536,7 @@ let decode
            | "Empty", 0 -> Empty
            | "Extend", 3 ->
              Extend (arg 0 (name labels), arg 1 type_expr, arg 2 (row ~labels))
+           | "Absent", 2 -> Absent (arg 0 (name labels), arg 1 (row ~labels))
            | "Var", 1 -> Var (arg 0 (name Tyvar))
            | _ -> raise Bad_arguments))
   and type_arg cursor =

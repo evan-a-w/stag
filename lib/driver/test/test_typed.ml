@@ -379,7 +379,7 @@ let later_level c = .<.<let y = 1 in .~(.~c)>.>.
              (subs (Implicit ((x (Local (Local x/16)))))) : int))
            : int)
           : <int>{..'a}))
-        (where "..'_b <= {..'a}")))))
+        (where "..'_b <= {..'a} except [x]")))))
     ((members
       (((ident propagates/5) (kind Value) (scheme "<int>{x : int; ..'a}")
         (body
@@ -394,7 +394,7 @@ let later_level c = .<.<let y = 1 in .~(.~c)>.>.
              : "<int>{x : immut int; ..'_b}"))
            (subs (Implicit ((x Outside_quote)))) : int)
           : "<int>{x : int; ..'a}"))
-        (where "..'_b <= {x : int; ..'a}")))))
+        (where "..'_b <= {x : int; ..'a} except [x]")))))
     ((members
       (((ident tail/6) (kind (Function (c/17)))
         (scheme
@@ -423,7 +423,7 @@ let later_level c = .<.<let y = 1 in .~(.~c)>.>.
              : 'a)
             : <'a>{..'f}))
           : <'a>{..'f}))
-        (where "..'e <= {..'f}")))))
+        (where "..'e <= {..'f} except [f; y]")))))
     ((members
       (((ident later_level/7) (kind (Function (c/22)))
         (scheme "<<'a>{y?'b : immut int; ..'c}>{-y; ..'d} -> <<'a>{..'e}>{..'f}")
@@ -446,21 +446,21 @@ let later_level c = .<.<let y = 1 in .~(.~c)>.>.
             : 'a)
            : <'a>{..'e})
           : <<'a>{..'e}>{..'f}))
-        (where "..'c <= {..'e}, ..'d <= {..'f}")))))
+        (where "..'c <= {..'e} except [y], ..'d <= {..'f} except [y]")))))
     ((a/20 ('a 1)) (bound/4 (<int>{..'a} 0))
      (c/17
-      ("<'a>{f?'b : immut 'c -> 'c; y?'d : immut int; ..'e} where ..'e <= {..'f}"
+      ("<'a>{f?'b : immut 'c -> 'c; y?'d : immut int; ..'e} where ..'e <= {..'f} except [f; y]"
        0))
      (c/22
-      ("<<'a>{y?'b : immut int; ..'c}>{-y; ..'d} where ..'c <= {..'e}, ..'d <= {..'f}"
+      ("<<'a>{y?'b : immut int; ..'c}>{-y; ..'d} where ..'c <= {..'e} except [y], ..'d <= {..'f} except [y]"
        0))
      (f/21 ("'a -> 'a" 1))
      (later_level/7
-      ("<<'a>{y?'b : immut int; ..'c}>{-y; ..'d} -> <<'a>{..'e}>{..'f} where ..'c <= {..'e}, ..'d <= {..'f}"
+      ("<<'a>{y?'b : immut int; ..'c}>{-y; ..'d} -> <<'a>{..'e}>{..'f} where ..'c <= {..'e} except [y], ..'d <= {..'f} except [y]"
        0))
      (outer/18 (int 0)) (propagates/5 ("<int>{x : int; ..'a}" 0))
      (tail/6
-      ("<'a>{f?'b : immut 'c -> 'c; y?'d : immut int; ..'e} -> <'a>{..'f} where ..'e <= {..'f}"
+      ("<'a>{f?'b : immut 'c -> 'c; y?'d : immut int; ..'e} -> <'a>{..'f} where ..'e <= {..'f} except [f; y]"
        0))
      (x/16 (int 1)) (y/19 (int 1)) (y/23 (int 2)))
     |}]
@@ -691,7 +691,7 @@ let n_shadowed = let n = 1 in .~(.<n>.)
              (subs (Implicit ((f (Local (Local f/18)))))) : int))
            : int)
           : <int>{..'_a}))
-        (where "..'_c <= {..'_a}")))))
+        (where "..'_c <= {..'_a} except [f]")))))
     ((members
       (((ident outside_binder/6) (kind Value) (scheme <int>{..'a})
         (body
@@ -723,7 +723,7 @@ let n_shadowed = let n = 1 in .~(.<n>.)
              : 'a))
            : 'a)
           : <'a>{..'d}))
-        (where "..'c <= {..'d}")))))
+        (where "..'c <= {..'d} except [x]")))))
     ((members
       (((ident n_shadowed/8) (kind Value) (scheme int)
         (body
@@ -736,11 +736,12 @@ let n_shadowed = let n = 1 in .~(.<n>.)
               "<int @ const static>{n : immut int @ const static}"))
             (expansion (Var (Bound (Local n/23)) : int)) : int))
           : int))))))
-    ((c/20 ("<'a>{x?'b : immut int; ..'c} where ..'c <= {..'d}" 0))
+    ((c/20 ("<'a>{x?'b : immut int; ..'c} where ..'c <= {..'d} except [x]" 0))
      (f/18 ("'a -> 'a" 1)) (n/4 (int 0)) (n/23 (int 0)) (n_shadowed/8 (int 0))
      (outside_binder/6 (<int>{..'a} 0)) (persistent_local/5 (<int>{..'_a} 0))
      (shadowed/7
-      ("<'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where ..'c <= {..'d}" 0))
+      ("<'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [x]"
+       0))
      (x/17 ('a 1)) (x/19 (int 0)) (x/21 (int 1)) (x/22 (int 1)))
     |}]
 ;;

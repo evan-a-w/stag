@@ -100,7 +100,7 @@ let hygienic = hygiene 1
 |};
   [%expect
     {|
-    val make : <int>{x?'a : immut int; ..'b} -> <int -> int>{..'c} where ..'b <= {..'c}
+    val make : <int>{x?'a : immut int; ..'b} -> <int -> int>{..'c} where ..'b <= {..'c} except [x]
     val made : int -> int
     val inc : int -> int
     val applied : int * int
@@ -123,7 +123,7 @@ let hygienic = hygiene 1
            (Var (Bound (Local x/21)) : int) : "int -> int")
           (Lit (Int 1) : int) : int))
         : "int -> int"))
-      : "int -> int" (where "..'_b <= {}")))
+      : "int -> int" (where "..'_b <= {} except [x]")))
     -- evaluated at compile time
     (make <fun>)
     -- evaluated

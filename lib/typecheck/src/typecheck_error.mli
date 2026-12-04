@@ -236,6 +236,9 @@ module Kind : sig
         evaluates it. *)
     | Misplaced_mut
     (** [mut t] other than as the type of an entry of a code type's context. *)
+    | Misplaced_presence (** [x?'p : t] other than as an entry of a row. *)
+    | Contradictory_bound
+    (** A [where] bound that makes a presence both present and absent. *)
     | Misplaced_modality
     (** [t @@ m] other than as a field's or constructor argument's type or
         [ptr]'s argument. *)

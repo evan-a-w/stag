@@ -410,6 +410,12 @@ module Of_value = struct
            | "Variant", 1 -> Variant (arg 0 (row ~labels:Label ~loc))
            | "Mut", 1 -> Mut (arg 0 (type_expr ~loc))
            | "Immut", 1 -> Immut (arg 0 (type_expr ~loc))
+           | "Maybe_mut", 2 ->
+             Maybe_mut (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~loc))
+           | "Maybe_present", 2 ->
+             Maybe_present (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~loc))
+           | "Recursive", 2 ->
+             Recursive (arg 0 (type_expr ~loc), arg 1 (name Tyvar ~loc))
            | "Splice", 1 -> Splice (arg 0 (expr ~loc))
            | "Moded", 2 ->
              (match at with
@@ -567,6 +573,8 @@ module Of_value = struct
                ( arg 0 (name labels ~loc)
                , arg 1 (type_expr ~loc)
                , arg 2 (row ~labels ~loc) )
+           | "Absent", 2 ->
+             Absent (arg 0 (name labels ~loc), arg 1 (row ~labels ~loc))
            | "Var", 1 -> Var (arg 0 (name Tyvar ~loc))
            | _ -> raise Bad_arguments))
 

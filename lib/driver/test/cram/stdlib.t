@@ -119,8 +119,8 @@ Errors are located in their files.
   16 |     | Cons * (_, rest) -> loop (Int.succc acc) rest
                                        ^^^^^^^^^
   Error: Unbound value Int.succc
-  File "stdlib/prelude/prelude.stag", line 613, characters 11-25:
-  613 | let oops = Prim.Nope.nope
+  File "stdlib/prelude/prelude.stag", line 626, characters 11-25:
+  626 | let oops = Prim.Nope.nope
                    ^^^^^^^^^^^^^^
   Error: Unbound value Prim.Nope.nope
   [1]
@@ -138,8 +138,8 @@ Prims are only the prelude's.
   16 |     | Cons * (_, rest) -> loop (Int.succc acc) rest
                                        ^^^^^^^^^
   Error: Unbound value Int.succc
-  File "stag/stdlib/prelude/prelude.stag", line 613, characters 11-25:
-  613 | let oops = Prim.Nope.nope
+  File "stag/stdlib/prelude/prelude.stag", line 626, characters 11-25:
+  626 | let oops = Prim.Nope.nope
                    ^^^^^^^^^^^^^^
   Error: Unbound value Prim.Nope.nope
   [1]

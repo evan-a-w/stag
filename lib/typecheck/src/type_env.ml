@@ -292,15 +292,28 @@ let rec has_splice (expr : Type_expr.t) =
   | Record row | Variant row -> row_has_splice row
   | Mut ty
   | Immut ty
+  | Maybe_mut (_, ty)
+  | Maybe_present (_, ty)
   | Moded (ty, _)
   | Write_mode (ty, _)
   | Constrained (ty, _)
+  | Recursive (ty, _)
   | Modality (ty, _) -> has_splice ty
+  | Bounded (ty, bounds) ->
+    has_splice ty
+    || List.exists bounds ~f:(fun (bound : Type_expr.Bound.t) ->
+      match bound.txt with
+      | Row_bound { lower; upper; _ } ->
+        row_has_splice lower || row_has_splice upper
+      | Presence_bound _ -> false
+      | Equal { left; right; _ } -> has_splice left || has_splice right
+      | Assign { ty; _ } -> has_splice ty)
 
 and row_has_splice (row : Type_expr.row) =
   match row.txt with
   | Empty | Var _ -> false
   | Extend (_, ty, rest) -> has_splice ty || row_has_splice rest
+  | Absent (_, rest) -> row_has_splice rest
 ;;
 
 let rec kind_has_splice : Type_decl.Kind.t -> bool = function
@@ -424,6 +437,7 @@ module Annotation_vars = struct
     ; tys : Type.ty String.Table.t
     ; rows : Type.row String.Table.t
     ; modes : Mode.Var.t String.Table.t
+    ; presences : Type.presence String.Table.t
     ; signature : bool
     }
 
@@ -434,11 +448,12 @@ module Annotation_vars = struct
     ; tys = String.Table.create ()
     ; rows = String.Table.create ()
     ; modes = String.Table.create ()
+    ; presences = String.Table.create ()
     ; signature
     }
   ;;
 
-  (* A mode variable's name is not also a type or row variable's (a type and a
+  (* A mode or presence variable's name is not also another kind's (a type and a
      row variable may share one, as in [<'r>{..'r}]). *)
   let only_kind name ~loc ~(in_ : _ Hashtbl.t) ~others ~default =
     match Hashtbl.find in_ name with
@@ -456,7 +471,7 @@ module Annotation_vars = struct
       name
       ~loc
       ~in_:t.tys
-      ~others:[ Hashtbl.mem t.modes ]
+      ~others:[ Hashtbl.mem t.modes; Hashtbl.mem t.presences ]
       ~default:(fun () -> Type.TVar (Fresh.var t.fresh ~rank:t.rank))
   ;;
 
@@ -465,7 +480,7 @@ module Annotation_vars = struct
       name
       ~loc
       ~in_:t.rows
-      ~others:[ Hashtbl.mem t.modes ]
+      ~others:[ Hashtbl.mem t.modes; Hashtbl.mem t.presences ]
       ~default:(fun () -> Type.RVar (Fresh.var t.fresh ~rank:t.rank))
   ;;
 
@@ -479,8 +494,18 @@ module Annotation_vars = struct
         name
         ~loc
         ~in_:t.modes
-        ~others:[ Hashtbl.mem t.tys; Hashtbl.mem t.rows ]
+        ~others:
+          [ Hashtbl.mem t.tys; Hashtbl.mem t.rows; Hashtbl.mem t.presences ]
         ~default:(fun () -> fresh_mode t)
+  ;;
+
+  let presence t name ~loc =
+    only_kind
+      name
+      ~loc
+      ~in_:t.presences
+      ~others:[ Hashtbl.mem t.tys; Hashtbl.mem t.rows; Hashtbl.mem t.modes ]
+      ~default:(fun () -> Type.PVar (Fresh.var t.fresh ~rank:t.rank))
   ;;
 
   module Param_var = struct
@@ -620,6 +645,16 @@ module Vars = struct
   let assigned : t -> Type.presence = function
     | Annotation vars -> PVar (Fresh.var vars.fresh ~rank:vars.rank)
     | Params _ -> Absent
+  ;;
+
+  let presence t name ~loc : (Type.presence, Typecheck_error.t) Result.t =
+    match t with
+    | Annotation vars -> Annotation_vars.presence vars name ~loc
+    | Params params ->
+      (match Map.find params name with
+       | Some (ATy _ | ARow _ | AMode _) ->
+         error ~loc (Type_variable_kind_mismatch name)
+       | None -> error ~loc (Unbound_type_variable name))
   ;;
 
   let row t name ~loc : (Type.row, Typecheck_error.t) Result.t =
@@ -1269,8 +1304,25 @@ let rec elaborate'
       in
       ty, syntax.txt
     | Splice _ -> Error (Typecheck_error.create ~loc Misplaced_type_splice)
-    | Mut _ | Immut _ | Write_mode _ ->
+    | Mut _ | Immut _ | Maybe_mut _ | Write_mode _ ->
       Error (Typecheck_error.create ~loc Misplaced_mut)
+    | Maybe_present _ -> Error (Typecheck_error.create ~loc Misplaced_presence)
+    | Recursive (body, ({ txt = name; loc = var_loc } as var)) ->
+      let%bind.Result recursive = Vars.ty vars name ~loc:var_loc in
+      let%bind.Result ty, syntax = elaborate body in
+      let%map.Result () =
+        Unify.unify_ty t.fresh ~ty1:recursive ~ty2:ty
+        |> Result.map_error ~f:(Typecheck_error.unification_error ~loc)
+      in
+      ty, Type_expr.Recursive (syntax, var)
+    | Bounded (ty, bounds) ->
+      let%bind.Result ty, syntax = elaborate ty in
+      let%map.Result bounds =
+        map_result
+          bounds
+          ~f:(elaborate_bound t module_ vars ~splices ~expansions)
+      in
+      ty, Type_expr.Bounded (syntax, bounds)
     | Moded (ty, mode) ->
       let%map.Result ty, syntax = elaborate ty in
       ty, Type_expr.Moded (syntax, mode)
@@ -1310,12 +1362,25 @@ and elaborate_row
   (row : Type_expr.row)
   : (Type.row * Type_expr.row, Typecheck_error.t) Result.t
   =
+  (* A signature's rows may give a label more than once, as inferred ones do:
+     the first entry shadows the others. *)
+  let allow_duplicates =
+    match vars with
+    | Annotation vars -> vars.signature
+    | Params _ -> false
+  in
   let rec go (row : Type_expr.row) ~seen =
     let%map.Result elaborated, txt =
       match row.txt with
       | Empty -> Ok (Type.REmpty, row.txt)
-      | Extend ({ txt = name; loc }, _, _) when Set.mem seen name ->
+      | (Extend ({ txt = name; loc }, _, _) | Absent ({ txt = name; loc }, _))
+        when (not allow_duplicates) && Set.mem seen name ->
         Error (Typecheck_error.create ~loc (Duplicate_row_entry name))
+      | Absent (({ txt = name; loc = _ } as label), rest) ->
+        let%map.Result rest, rest_syntax = go rest ~seen:(Set.add seen name) in
+        (* The type of an absent entry never matters. *)
+        ( Type.RExtend (name, Absent, Absent, None, TTuple [], rest)
+        , Type_expr.Absent (label, rest_syntax) )
       | Extend (({ txt = name; loc = _ } as label), entry, rest) ->
         let elaborate_entry (inner : Type_expr.t) =
           if not allow_mut
@@ -1357,6 +1422,16 @@ and elaborate_row
               let%map.Result read, ty, syntax = read_part inner in
               Some (Entry_modes.same_mode read), ty, syntax)
         in
+        let%bind.Result (presence : Type.presence), entry, present =
+          match entry.txt with
+          | Maybe_present (({ txt = var; loc } as written), inner) ->
+            let%map.Result presence = Vars.presence vars var ~loc in
+            ( presence
+            , inner
+            , fun (syntax : Type_expr.t) ->
+                { entry with txt = Type_expr.Maybe_present (written, syntax) } )
+          | _ -> Ok (Type.Present, entry, Fn.id)
+        in
         let marked (assigned : Type.presence) inner ~mark =
           let%map.Result mode, ty, inner_syntax = elaborate_entry inner in
           assigned, mode, ty, { entry with txt = mark inner_syntax }
@@ -1367,6 +1442,10 @@ and elaborate_row
             marked Present inner ~mark:(fun ty -> Type_expr.Mut ty)
           | Immut inner when allow_mut ->
             marked Absent inner ~mark:(fun ty -> Type_expr.Immut ty)
+          | Maybe_mut (({ txt = var; loc } as written), inner) when allow_mut ->
+            let%bind.Result assigned = Vars.presence vars var ~loc in
+            marked assigned inner ~mark:(fun ty ->
+              Type_expr.Maybe_mut (written, ty))
           | _ ->
             let%map.Result mode, ty, ty_syntax = elaborate_entry entry in
             ( (if allow_mut then Vars.assigned vars else Type.Absent)
@@ -1375,8 +1454,8 @@ and elaborate_row
             , ty_syntax )
         in
         let%map.Result rest, rest_syntax = go rest ~seen:(Set.add seen name) in
-        ( Type.RExtend (name, Present, assigned, mode, ty, rest)
-        , Type_expr.Extend (label, ty_syntax, rest_syntax) )
+        ( Type.RExtend (name, presence, assigned, mode, ty, rest)
+        , Type_expr.Extend (label, present ty_syntax, rest_syntax) )
       | Var { txt = name; loc } ->
         let%map.Result var = Vars.row vars name ~loc in
         var, row.txt
@@ -1384,6 +1463,124 @@ and elaborate_row
     elaborated, { row with txt }
   in
   go row ~seen:String.Set.empty
+
+(* Through the unifier, so as inference makes the bound. *)
+and elaborate_bound
+  t
+  module_
+  vars
+  ~splices
+  ~expansions
+  (bound : Type_expr.Bound.t)
+  : (Type_expr.Bound.t, Typecheck_error.t) Result.t
+  =
+  let loc = bound.loc in
+  let elaborate = elaborate' t module_ vars ~splices ~expansions in
+  let unification result =
+    Result.map_error result ~f:(Typecheck_error.unification_error ~loc)
+  in
+  let guard_presence : Syntax.Name.t option -> _ = function
+    | None -> Ok Type.Present
+    | Some { txt; loc } -> Vars.presence vars txt ~loc
+  in
+  let%bind.Result rank =
+    match vars with
+    | Annotation vars -> Ok vars.rank
+    | Params _ ->
+      raise_s [%message "Type_env: bounds are only parsed on a [val]'s type"]
+  in
+  let elaborate_locks locks =
+    map_result
+      locks
+      ~f:
+        (fun
+          (lock : Type_expr.Bound.Lock.t Located.t)
+          : (Mode.Lock_chain.Lock.t, _) Result.t
+        ->
+        match lock.txt with
+        | Closure mode ->
+          let%map.Result side =
+            Vars.mode_side vars mode ~default:Arrow_modes.default_const
+          in
+          Mode.Lock_chain.Lock.Closure
+            (Arrow_modes.Side.to_var (Fresh.modes t.fresh) ~rank side)
+        | Region -> Ok Region
+        | Exclave -> Ok Exclave)
+  in
+  let%map.Result txt =
+    match bound.txt with
+    | Row_bound { lower; upper; except; locks } ->
+      let%bind.Result lower_row, lower =
+        elaborate_row t module_ vars ~splices ~expansions lower
+      in
+      let%bind.Result upper_row, upper =
+        elaborate_row t module_ vars ~splices ~expansions upper
+      in
+      let%bind.Result elaborated_locks = elaborate_locks locks in
+      let%map.Result () =
+        Unify.constrain_row
+          ~locks:elaborated_locks
+          ~loc
+          t.fresh
+          ~row:lower_row
+          ~bound:upper_row
+          ~shadowed:
+            (String.Set.of_list
+               (List.map except ~f:(fun (name : Syntax.Name.t) -> name.txt)))
+        |> unification
+      in
+      Type_expr.Bound.Row_bound { lower; upper; except; locks }
+    | Presence_bound { lower; upper } ->
+      let%bind.Result lower_presence =
+        Vars.presence vars lower.txt ~loc:lower.loc
+      in
+      let%bind.Result upper_presence =
+        Vars.presence vars upper.txt ~loc:upper.loc
+      in
+      let%map.Result () =
+        match
+          Unify.presence_at_most
+            t.fresh
+            ~presence:lower_presence
+            ~bound:upper_presence
+        with
+        | Ok () -> Ok ()
+        | Error Conflict ->
+          Error (Typecheck_error.create ~loc Contradictory_bound)
+        | Error (Unification error) -> unification (Error error)
+      in
+      bound.txt
+    | Equal { guard; left; right } ->
+      let%bind.Result presence = guard_presence guard in
+      let%bind.Result ty1, left = elaborate left in
+      let%bind.Result ty2, right = elaborate right in
+      let%map.Result () =
+        Unify.unify_if_present t.fresh ~presence ~ty1 ~ty2 |> unification
+      in
+      Type_expr.Bound.Equal { guard; left; right }
+    | Assign { guard; name; ty; inner; outer; locks } ->
+      let%bind.Result assigned = guard_presence guard in
+      let%bind.Result elaborated_ty, ty = elaborate ty in
+      let default = Arrow_modes.default_const in
+      let%bind.Result inner_side = Vars.mode_side vars inner ~default in
+      let%bind.Result outer_side = Vars.mode_side vars outer ~default in
+      let%bind.Result elaborated_locks = elaborate_locks locks in
+      let%map.Result () =
+        Unify.constrain_if_assigned
+          t.fresh
+          ~assigned
+          { name = name.txt
+          ; ty = elaborated_ty
+          ; outer = outer_side
+          ; inner = inner_side
+          ; locks = elaborated_locks
+          ; loc
+          }
+        |> unification
+      in
+      Type_expr.Bound.Assign { guard; name; ty; inner; outer; locks }
+  in
+  { bound with txt }
 
 and elaborate_con
   t
@@ -2349,9 +2546,13 @@ let decl_reaches_splice t root =
     | Record row | Variant row -> row_reaches_splice module_ ~by_value row
     | Mut ty
     | Immut ty
+    | Maybe_mut (_, ty)
+    | Maybe_present (_, ty)
     | Moded (ty, _)
     | Write_mode (ty, _)
     | Constrained (ty, _)
+    | Bounded (ty, _)
+    | Recursive (ty, _)
     | Modality (ty, _) -> expr_reaches_splice module_ ~by_value ty
     | Con (path, args) ->
       (match Module_scope.peek module_ Type path.txt with
@@ -2391,6 +2592,7 @@ let decl_reaches_splice t root =
     | Extend (_, ty, rest) ->
       expr_reaches_splice module_ ~by_value ty
       || row_reaches_splice module_ ~by_value rest
+    | Absent (_, rest) -> row_reaches_splice module_ ~by_value rest
   in
   visit_decl root
 ;;

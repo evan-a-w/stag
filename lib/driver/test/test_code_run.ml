@@ -667,7 +667,7 @@ let bad_closure _ =
     {|
     == treewalk
     module A : sig
-      val f : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val f : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [g]
       val ok : 'a -> int
       val main : unit
     end
@@ -675,7 +675,7 @@ let bad_closure _ =
     42
     == runtime_eval
     module A : sig
-      val f : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val f : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [g]
       val ok : 'a -> int
       val main : unit
     end
@@ -807,7 +807,7 @@ let bad _ =
     {|
     == treewalk
     module A : sig
-      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [g]
       val run : 'a -> int
       val main : unit
     end
@@ -815,7 +815,7 @@ let bad _ =
     1
     == runtime_eval
     module A : sig
-      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [g]
       val run : 'a -> int
       val main : unit
     end
@@ -823,8 +823,8 @@ let bad _ =
     1
     == treewalk
     module A : sig
-      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
-      val use : <'a>{g?'b : immut unit -> 'a; ..'c} -> <int>{..'d} where ..'c <= {x?'e : ptr[int] @ local; ..'f}, ..'f <= {..'d}
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [g]
+      val use : <'a>{g?'b : immut unit -> 'a; ..'c} -> <int>{..'d} where ..'c <= {x?'e : ptr[int] @ local; ..'f} except [g], ..'f <= {..'d} except [x]
       val run : 'a -> int
       val main : unit
     end
@@ -832,8 +832,8 @@ let bad _ =
     1
     == runtime_eval
     module A : sig
-      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
-      val use : <'a>{g?'b : immut unit -> 'a; ..'c} -> <int>{..'d} where ..'c <= {x?'e : ptr[int] @ local; ..'f}, ..'f <= {..'d}
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [g]
+      val use : <'a>{g?'b : immut unit -> 'a; ..'c} -> <int>{..'d} where ..'c <= {x?'e : ptr[int] @ local; ..'f} except [g], ..'f <= {..'d} except [x]
       val run : 'a -> int
       val main : unit
     end
@@ -841,7 +841,7 @@ let bad _ =
     1
     == treewalk
     module A : sig
-      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [g]
       val run : 'a -> int
       val main : unit
     end
@@ -849,7 +849,7 @@ let bad _ =
     30
     == runtime_eval
     module A : sig
-      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [g]
       val run : 'a -> int
       val main : unit
     end
@@ -859,12 +859,12 @@ let bad _ =
     4 | let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Error: The row {x : mut ptr[int @@ 'm1] @ local <- global; ..'_b} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- local; ..'_a}
-    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:4:40-59), then it is part of the value (at a.stag:4:40-59), then it is assigned to x (at a.stag:4:35-59), but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region (at a.stag:2:26-29) where ..'_b <= {}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:4:40-59), then it is part of the value (at a.stag:4:40-59), then it is assigned to x (at a.stag:4:35-59), but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region (at a.stag:2:26-29) where ..'_b <= {} except [x]
     File "a.stag", line 4, characters 32-62:
     4 | let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Error: The row {x : mut ptr[int @@ 'm1] @ local <- global; ..'_b} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- local; ..'_a}
-    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:4:40-59), then it is part of the value (at a.stag:4:40-59), then it is assigned to x (at a.stag:4:35-59), then it is assigned to x (at a.stag:2:23-28), but must be at most regional, because x outlives the [region_], which it is assigned in (at a.stag:2:23-28) where ..'_b <= {}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:4:40-59), then it is part of the value (at a.stag:4:40-59), then it is assigned to x (at a.stag:4:35-59), then it is assigned to x (at a.stag:2:23-28), but must be at most regional, because x outlives the [region_], which it is assigned in (at a.stag:2:23-28) where ..'_b <= {} except [x]
     File "a.stag", lines 4-5, characters 2-32:
     4 |   let mut x = stack_ (Ptr.make 0) in
     5 |   .~(wrap (forget x in .< x >.))
@@ -907,12 +907,12 @@ let f (c : <unit>{x : ptr[int] @ local <- local}) =
     3 | let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Error: The row {x : mut ptr[int @@ 'm1] @ regional <- local; ..'_b} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- global; ..'_a}
-    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:40-59), then it is part of the value (at a.stag:3:40-59), then it is assigned to x (at a.stag:3:35-59), then the code types are unified, but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region (at a.stag:2:60-63) where ..'_a <= {}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:40-59), then it is part of the value (at a.stag:3:40-59), then it is assigned to x (at a.stag:3:35-59), then the code types are unified, but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region (at a.stag:2:60-63) where ..'_a <= {} except [g; x]
     File "a.stag", line 3, characters 32-62:
     3 | let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Error: The row {x : mut ptr[int @@ 'm1] @ regional <- local; ..'_b} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- global; ..'_a}
-    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:40-59), then it is part of the value (at a.stag:3:40-59), then it is assigned to x (at a.stag:3:35-59), then the code types are unified, but must be at most regional, because x outlives the [region_], which it is assigned in (at a.stag:2:58-63), then it is assigned to x (at a.stag:2:58-63) where ..'_a <= {}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:40-59), then it is part of the value (at a.stag:3:40-59), then it is assigned to x (at a.stag:3:35-59), then the code types are unified, but must be at most regional, because x outlives the [region_], which it is assigned in (at a.stag:2:58-63), then it is assigned to x (at a.stag:2:58-63) where ..'_a <= {} except [x]
     File "a.stag", line 5, characters 62-83:
     5 |   let _ = match true with | true -> c | false -> (forget x in .< x <- Ptr.make 1 >.) in
                                                                       ^^^^^^^^^^^^^^^^^^^^^

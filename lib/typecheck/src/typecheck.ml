@@ -4522,7 +4522,7 @@ let match_value
       ~viewpoint
   in
   match elaborate ~rank:scope.rank with
-  | Error _ -> ()
+  | Error error -> Program_env.report program error
   | Ok (expected, _) ->
     let expected_printed ~print =
       match elaborate ~rank:1 with
@@ -4785,7 +4785,13 @@ let equivalent_module_types
   (* Without variables, which a [val]'s type quantifies. *)
   let rec closed (ty : Syntax.Type_expr.t) =
     match ty.txt with
-    | Var _ | Splice _ | Constrained _ -> false
+    | Var _
+    | Splice _
+    | Constrained _
+    | Bounded _
+    | Maybe_mut _
+    | Maybe_present _
+    | Recursive _ -> false
     | Con (_, args) ->
       List.for_all args ~f:(function
         | Ty ty -> closed ty
@@ -4803,6 +4809,7 @@ let equivalent_module_types
     | Empty -> true
     | Var _ -> false
     | Extend (_, ty, rest) -> closed ty && closed_row rest
+    | Absent (_, rest) -> closed_row rest
   and closed_mode (mode : Syntax.Mode_expr.t) =
     match mode.txt with
     | Atoms _ -> true

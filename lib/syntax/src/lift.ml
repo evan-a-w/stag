@@ -9,12 +9,16 @@ let indirect_constructors =
     ; "Type_expr.Code", 1
     ; "Type_expr.Mut", 1
     ; "Type_expr.Immut", 1
+    ; "Type_expr.Maybe_mut", 2
+    ; "Type_expr.Maybe_present", 2
+    ; "Type_expr.Recursive", 2
     ; "Type_expr.Splice", 1
     ; "Type_expr.Moded", 2
     ; "Type_expr.Write_mode", 2
     ; "Type_expr.Constrained", 2
     ; "Type_expr.Modality", 2
     ; "Type_expr.Row.Extend", 3
+    ; "Type_expr.Row.Absent", 2
     ; "Mode_expr.Term.Meet", 2
     ; "Mode_expr.Term.Meet_terms", 2
     ; "Mode_expr.Term.Release", 1
@@ -219,11 +223,16 @@ module Make (B : Builder) = struct
       | Variant r -> con "Variant" [ row r ]
       | Mut t -> con "Mut" [ type_expr t ]
       | Immut t -> con "Immut" [ type_expr t ]
+      | Maybe_mut (p, t) -> con "Maybe_mut" [ name p; type_expr t ]
+      | Maybe_present (p, t) -> con "Maybe_present" [ name p; type_expr t ]
       | Moded (t, m) -> con "Moded" [ type_expr t; mode_expr m ]
       | Write_mode (t, m) -> con "Write_mode" [ type_expr t; mode_expr m ]
       | Modality (t, m) -> con "Modality" [ type_expr t; mode_expr m ]
       | Constrained (t, cs) ->
         con "Constrained" [ type_expr t; list mode_constraint cs ]
+      | Recursive (t, var) -> con "Recursive" [ type_expr t; name var ]
+      | Bounded _ ->
+        raise_s [%message "Lift: signatures are not supported in struct quotes"]
       | Splice e ->
         (match A.antiquote Type_expr e with
          | Some lifted -> lifted
@@ -235,6 +244,7 @@ module Make (B : Builder) = struct
       | Empty -> con "Empty" []
       | Extend (label, ty, rest) ->
         con "Extend" [ name label; type_expr ty; row rest ]
+      | Absent (label, rest) -> con "Absent" [ name label; row rest ]
       | Var var -> con "Var" [ name var ]
 
     and type_arg : Type_expr.arg -> B.t = function

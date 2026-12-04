@@ -220,11 +220,11 @@ let closed (c : <int>{}) = .< let h b = .~c in .< h 1 >. >.
 |};
   [%expect
     {|
-    val argument : <'a>{a?'b : immut 'c; b?'d : immut 'e; h?'f : immut 'e -> 'a; ..'g} -> <'c -> <'h>{h : int -> 'h; ..'i}>{..'j} where ..'g <= {..'j}
+    val argument : <'a>{a?'b : immut 'c; b?'d : immut 'e; h?'f : immut 'e -> 'a; ..'g} -> <'c -> <'h>{h : int -> 'h; ..'i}>{..'j} where ..'g <= {..'j} except [a; b; h]
     val uses_argument : <'_a -> <'_b>{h : int -> '_b; ..'_c}>{..'_d}
-    val mutable_ : <'a>{b?'b : immut 'c; h?'d : immut 'c -> 'a; m?'e : int; ..'f} -> <<'g>{h : int -> 'g; ..'h}>{..'i} where ..'f <= {..'i}
+    val mutable_ : <'a>{b?'b : immut 'c; h?'d : immut 'c -> 'a; m?'e : int; ..'f} -> <<'g>{h : int -> 'g; ..'h}>{..'i} where ..'f <= {..'i} except [b; h; m]
     val uses_mutable : <<'_a>{h : int -> '_a; ..'_b}>{..'_c}
-    val free_of_the_quote : <'a>{b?'b : immut 'c; h?'d : immut 'c -> 'a; ..'e} -> <<'f>{h : int -> 'f; ..'g}>{..'h} where ..'e <= {..'h}
+    val free_of_the_quote : <'a>{b?'b : immut 'c; h?'d : immut 'c -> 'a; ..'e} -> <<'f>{h : int -> 'f; ..'g}>{..'h} where ..'e <= {..'h} except [b; h]
     val closed : <int>{} -> <<int>{..'a}>{..'b}
     |}]
 ;;
@@ -456,7 +456,7 @@ let q_param c = .< let h a = .~c in forget h in .<h>. >.
     {|
     val q : <<'a>{h : 'a; ..'b}>{x : 'c; ..'d}
     val q_direct : <<'a>{h : 'a; ..'b}>{x : 'c; ..'d}
-    val q_param : <'a>{a?'b : immut 'c; h?'d : immut 'c -> 'a; ..'e} -> <<'f>{h : 'f; ..'g}>{..'h} where ..'e <= {..'h}
+    val q_param : <'a>{a?'b : immut 'c; h?'d : immut 'c -> 'a; ..'e} -> <<'f>{h : 'f; ..'g}>{..'h} where ..'e <= {..'h} except [a; h]
     |}];
   run
     {|

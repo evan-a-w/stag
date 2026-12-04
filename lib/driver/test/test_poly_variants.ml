@@ -262,7 +262,7 @@ let residual_spliced k = .< match v with `A -> 0 | other -> .~(k .< other >.) >.
     {|
     val inject : <[`A of 'a; ..'b]>{x : 'a; ..'c}
     val match_inside : <int>{..'a}
-    val residual_spliced : (<'a>{other : 'a; ..'b} -> <int>{other?'c : immut [..'d]; ..'e}) -> <int>{v : mut?'f [`A; ..'d]; ..'g} where ..'e <= {v : mut?'f [`A; ..'d]; ..'g}
+    val residual_spliced : (<'a>{other : 'a; ..'b} -> <int>{other?'c : immut [..'d]; ..'e}) -> <int>{v : mut?'f [`A; ..'d]; ..'g} where ..'e <= {v : mut?'f [`A; ..'d]; ..'g} except [other]
     |}]
 ;;
 
