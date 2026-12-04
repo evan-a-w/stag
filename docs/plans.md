@@ -875,32 +875,10 @@ checks below should be migrated to exhaustive matches on `Builtin_type.Kind.t`:
 
 ## Interface syntax for presence-guarded and row-bound constraints
 
-`Type.Printer` (under `check -modes`) now prints `If_assigned` /
-`If_assigned_kept` constraints and row-bound lock chains honestly (for example
-`mut?'a` entries with `'a => assign(x : 'm1 <= 'm2 under [closure 'm0])` and
-`..'b <= {..'c} under [closure 'm0]`), and `stag print-interface` /
-`[%%generated]` fail loudly rather than printing a weaker type when a value's
-inferred signature uses presence variables, `where` row/presence bounds, or
-`If_assigned` / `If_assigned_kept` constraints.
-
-This is a priority: until it is done, `print-interface` and `[%%generated]`
-fail for any staging library (e.g. `power` and `app` in
-`tests/code_run.stag`, anything with `where ..'a <= {..'b}`).
-
 Context entry modes are invariant under annotation. The read position could
 be covariant and the write position contravariant; relax this later.
 
-Follow-up work to let `print-interface` -> `check` round-trip functions like
-`let use c = .< let mut x = Ptr.make 0 in let g _ = .~c in g () >.` directly:
-
-- Add surface / `.stagi` syntax, parser, AST (`Stag.Type_expr`), and
-  `Type_env` elaboration for:
-  - presence-polymorphic context entries (`x?'p : ...`) and assignment
-    presence markers (`mut?'a ...`);
-  - `where` clauses on value signatures with row bounds
-    (`..'b <= { ... } [under [closure 'm; region; exclave]]`), presence
-    bounds (`'p <= 'q`), conditional equalities (`'p => t1 = t2`), and
-    presence-guarded assignment constraints
-    (`'a => assign(x : m1 <= m2 [under [...]])`).
-- Update `Scheme` sealing (`is_as_general_as`) to verify the elaborated
-  presence-guarded and lock-chain constraints against the implementation.
+A signature's bound must be written as the implementation's (up to its
+variables): one that is stronger (eg. a `..'c <= {..'d}` with no `except` for
+an implementation's `except [y]`) is rejected, though it would be sound to
+accept, as is one the written bounds imply only through transitivity.

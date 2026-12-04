@@ -795,6 +795,17 @@ least-fixpoint propagation). Each individual search gets its own step budget
 (`max_guard_vars = 16`); hitting either bound returns a conservative error
 (`Budget_exceeded`), never acceptance.
 
+A signature's row and presence variables are checked the same way: after
+relating the two, each of their bounds (`where`, see syntax.md) must be one the
+signature wrote before relating them, or one its written bounds imply (the
+same bound up to the signature's own variables, including the entries'
+modes, shadowed names and locks); relating can't otherwise add a bound to a
+signature variable, so a bound added is one the implementation needs that
+the signature doesn't say. A bound that unifies with a written one only by
+equating mode variables of the signature is implied only if equating them
+holds in every instance (the variables are already equivalent in the mode
+graph). The bounds' mode variables are among the signature's nodes $S$.
+
 Type variables of the signature still allow any layout after (a
 `'a : pointer_free` bound of the value's reaching one is a difference), as
 they are still distinct variables. A type declaration's mode parameters are

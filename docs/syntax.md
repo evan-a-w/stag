@@ -93,9 +93,46 @@ the code's value (see modes.md, Code modes); written without, it is a
 declaration's default, as on an arrow. Type arguments are written once, after the
 name (`list[int]`, not `int list` or `list[a][b]`). A constructor's argument of
 function type is parenthesized: `C of (int -> int)`. `C of int * int` has two
-arguments, `C of (int * int)` one, a tuple. Weak variables
-(`'_a`), presence variables (`` `x?'a ``), assignment variables (`mut?'a`), absent labels (`-x`), `as` cycles and
-`where` constraints are printed but never written.
+arguments, `C of (int * int)` one, a tuple. Weak variables (`'_a`) are
+printed but never written.
+
+Everything else a printed type says can be written, so a printed signature
+reads back as exactly itself: presence variables (`` `x?'p : t `` in a row,
+`x?'p : t` in a context: the entry may be there or not), assignment variables
+(`x : mut?'a t`: the code may assign `x` or not), absent labels (`-x`), `as`
+cycles, and, after a `val`'s or annotation's type, a `where` clause of the
+constraints between its row and presence variables:
+
+```ocaml
+val power : int -> <int>{..'a} -> <int>{..'b} where ..'a <= {..'b}
+val with_y : <'a>{y?'p : immut int; ..'c} -> <'a>{..'d}
+    where ..'c <= {..'d} except [y]
+val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g}
+    where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
+val use : <'a>{x?'c : mut?'d ptr[int] @ 'm4 <- 'm5; ..'e} -> <'a>{..'f}
+    where 'd => assign(x : ptr[int] @ 'm5 <= 'm10 under [closure 'm9]),
+      ..'e <= {..'f} except [x] under [closure 'm9]
+```
+
+The constraints, separated by commas:
+
+- `..'r <= {row} [except [x; y]] [under [locks]]`: a row bound. Every entry
+  of `'r`'s row (but those `except` lists, which code splicing it binds) is in
+  `row`, at a type and modes the entry's are usable as, seen through `locks`
+  (innermost first: `closure 'm`, the closure of mode `'m` the code is spliced
+  in, `region` or `exclave`).
+- `'p <= 'q`: if presence `'p` is present, so is `'q`.
+- `'p => t1 = t2`: if `'p` is present, `t1` and `t2` are the same type.
+- `'a => assign(x : t @ 'm <= 'n [under [locks]])`: if the assignment
+  variable `'a` is `mut` (the code assigns `x`), a value of `x`'s write mode
+  `'m` can be assigned to the variable of mode `'n` it is provided by, seen
+  through `locks`.
+
+The modes they name are constrained in the `with` clause after it (see
+[Modes](#modes)). A `where` clause on a `.stagi`'s `val` is checked: the
+implementation's bounds must each be one the signature writes (see modes.md,
+Signature mode generality), so a signature leaving one out, which would let
+callers use the value more freely than it allows, is an error.
 
 ## Expressions
 
