@@ -1350,6 +1350,7 @@ module Printer = struct
         (* Whether a type crosses every mode axis: a side of it written without
            a mode reads back as general as a fresh variable. *)
     ; mutable weak : bool (* Whether a weak variable is named. *)
+    ; mutable unprintable_interface : bool
     ; abbreviating : Int.Hash_set.t
         (* The abbreviations being printed, by id: reached again, they are
            printed as their expansion. *)
@@ -1374,6 +1375,7 @@ module Printer = struct
     ; crosses
     ; abbreviating = Int.Hash_set.create ()
     ; weak = false
+    ; unprintable_interface = false
     ; names = Int.Table.create ()
     ; next_index = 0
     ; cycle_names = Int.Table.create ()
@@ -2025,20 +2027,101 @@ module Printer = struct
     | "", Some tail -> "[" ^ tail ^ "]"
     | entries, Some tail -> "[" ^ entries ^ "; " ^ tail ^ "]"
 
+  and mark_unprintable_interface t =
+    if Option.is_none t.counting then t.unprintable_interface <- true
+
+  and mode_atom_string t side ~ty =
+    match effective t side with
+    | Fixed const ->
+      (match
+         side_atoms
+           ~access:(not (crosses_access t ty))
+           ~curried:Arrow_modes.default_const
+           const
+       with
+       | [] -> "global"
+       | atoms -> String.concat ~sep:" " atoms)
+    | Var var ->
+      (match t.modes, t.counting with
+       | None, _ -> mode_var_name t var
+       | Some modes, Some _ ->
+         Mode_printing.count
+           modes
+           var
+           ~side:`Arg
+           ~reads_access:(not (t.crosses_access ty));
+         "_"
+       | Some modes, None ->
+         (match Mode_printing.side modes var with
+          | `Name name -> name
+          | `Atoms _ -> assert false))
+    | Var_at { var; locality } ->
+      let at name = locality_atom locality ^ " " ^ name in
+      (match t.modes, t.counting with
+       | None, _ -> at (mode_var_name t var)
+       | Some modes, Some _ ->
+         Mode_printing.count
+           modes
+           var
+           ~side:`Mode_arg
+           ~reads_access:(not (t.crosses_access ty));
+         at "_"
+       | Some modes, None ->
+         (match Mode_printing.side modes var with
+          | `Name name -> at name
+          | `Atoms _ -> assert false))
+
+  and locks_suffix t ~ty locks =
+    match t.modes, locks with
+    | None, _ | Some _, [] -> ""
+    | Some _, locks ->
+      mark_unprintable_interface t;
+      let printed =
+        List.map locks ~f:(function
+          | Mode.Lock_chain.Lock.Closure var ->
+            "closure " ^ mode_atom_string t (Arrow_modes.Side.Var var) ~ty
+          | Region -> "region"
+          | Exclave -> "exclave")
+      in
+      sprintf " under [%s]" (String.concat ~sep:"; " printed)
+
+  and assign_to_string t presence (assign : assign_constraint) =
+    mark_unprintable_interface t;
+    let inner = mode_atom_string t assign.inner ~ty:assign.ty in
+    let outer = mode_atom_string t assign.outer ~ty:assign.ty in
+    let locks = locks_suffix t ~ty:assign.ty assign.locks in
+    sprintf
+      "%s => assign(%s : %s <= %s%s)"
+      presence
+      assign.name
+      inner
+      outer
+      locks
+
   and row_var_name t var =
     bounded_var_name t var ~prefix:".." ~bounds:(fun name ->
+      if not (List.is_empty var.bounds) then mark_unprintable_interface t;
       List.map var.bounds ~f:(fun bound ->
+        let locks = locks_suffix t ~ty:(TCon ("", [])) bound.locks in
         sprintf
-          "%s <= %s"
+          "%s <= %s%s"
           name
-          (row_to_string t bound.row ~label:Fn.id ~context:true)))
+          (row_to_string t bound.row ~label:Fn.id ~context:true)
+          locks))
 
   (* A bound is printed with its lower variable, unless only the upper one keeps
      it, as a generic variable does for a variable it is not generalized with. A
      lower variable not printed otherwise is named here, so prints its bounds
      later. *)
   and presence_var_name t (var : (presence, presence_bound) Var.t) =
-    Option.iter t.counting ~f:(fun counts -> Hashtbl.incr counts var.id);
+    mark_unprintable_interface t;
+    Option.iter t.counting ~f:(fun counts ->
+      Hashtbl.incr counts var.id;
+      if Option.is_some t.modes
+         && List.exists var.bounds ~f:(function
+           | If_assigned _ -> true
+           | At_most _ | At_least _ | If_present _ -> false)
+      then Hashtbl.incr counts var.id);
     let others side =
       List.filter_map var.bounds ~f:(fun bound ->
         match side, bound with
@@ -2079,6 +2162,8 @@ module Printer = struct
         List.filter_map var.bounds ~f:(function
           | If_present (ty1, ty2) when not (same_ty ty1 ty2) ->
             Some (equality t name ty1 ty2)
+          | If_assigned assign when Option.is_some t.modes ->
+            Some (assign_to_string t name assign)
           | If_present _ | If_assigned _ | At_most _ | At_least _ -> None)
       in
       uppers @ lowers @ equalities)
@@ -2166,21 +2251,25 @@ module Printer = struct
       let these = bounds_of_var () in
       these @ bounds t
     | Some (Kept (Row_bound { lower; bound; _ })) ->
+      mark_unprintable_interface t;
       let lower =
         match canonical_row (RVar lower) with
         | RVar var -> row_var_name t var
         | row -> row_to_string t row ~label:Fn.id ~context:true
       in
+      let locks = locks_suffix t ~ty:(TCon ("", [])) bound.locks in
       let this =
         sprintf
-          "%s <= %s"
+          "%s <= %s%s"
           lower
           (row_to_string t bound.row ~label:Fn.id ~context:true)
+          locks
       in
       this :: bounds t
     | Some (Kept (If_present_kept { ty1; ty2; _ })) when same_ty ty1 ty2 ->
       bounds t
     | Some (Kept (If_present_kept { presence; ty1; ty2; _ })) ->
+      mark_unprintable_interface t;
       (match canonical_presence (PVar presence) with
        | PVar var ->
          let this = equality t (presence_var_name t var) ty1 ty2 in
@@ -2194,7 +2283,18 @@ module Printer = struct
          in
          this :: bounds t
        | Absent -> bounds t)
-    | Some (Kept (If_assigned_kept _)) -> bounds t
+    | Some (Kept (If_assigned_kept { presence; assign; _ })) ->
+      if Option.is_some t.modes
+      then (
+        match canonical_presence (PVar presence) with
+        | PVar var ->
+          let this = assign_to_string t (presence_var_name t var) assign in
+          this :: bounds t
+        | Present ->
+          let this = assign_to_string t "mut" assign in
+          this :: bounds t
+        | Absent -> bounds t)
+      else bounds t
   ;;
 
   (* Renders with [render] once, on a copy, to find the assignment variables
@@ -2269,6 +2369,7 @@ module Printer = struct
   ;;
 
   let weak t = t.weak || Option.exists t.modes ~f:Mode_printing.weak
+  let unprintable_interface t = t.unprintable_interface
 
   let where t =
     let pointer_free =

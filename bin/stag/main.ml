@@ -392,7 +392,11 @@ let print_interface_command =
          let driver = check config files in
          let checked = Driver.checked driver in
          match Interface_file.print checked ~name:module_name with
-         | Some interface -> print_string interface
+         | Some (Ok interface) -> print_string interface
+         | Some (Error errors) ->
+           List.iter errors ~f:(fun message ->
+             write_stderr (sprintf "Error: %s\n" message));
+           exit_flushing 1
          | None ->
            write_stderr
              (sprintf "Error: %s is not a module of the program\n" path);

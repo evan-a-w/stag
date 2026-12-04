@@ -464,6 +464,10 @@ module Printer : sig
   (** Whether what it printed (with [where]) names a weak variable, which has no
       syntax. *)
   val weak : t -> bool
+
+  (** Whether what it printed (with [where]) uses presence-variable, row-bound,
+      or [If_assigned] constraints that have no [.stagi] syntax. *)
+  val unprintable_interface : t -> bool
 end
 
 (** One type rendered by a [Printer], followed by its [Printer.where]. *)
