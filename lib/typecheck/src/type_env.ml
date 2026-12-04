@@ -674,10 +674,10 @@ module Vars = struct
   (* Unwritten, in an annotation any (it is never printed, so reads back as what
      it annotates has), in a declaration the default. In a signature's [val],
      what its implementation is checked against, not a variable each use
-     instantiates: a curried arrow whose result is written without a mode and
-     may be local (holding a local argument) is unbounded, as a curried
-     function's partial applications are; else the default, as a function
-     value's, which the result's mode says how local it is. *)
+     instantiates: a curried arrow whose result may be local (holding a local
+     argument) is unbounded, as a curried function's partial applications are;
+     else the default, as a function value's, which the result's mode says how
+     local it is. *)
   let curry t ~(res : Arrow_modes.Side.t) ~curried_result : Arrow_modes.Side.t =
     match t with
     (* A context entry's curried arrow is equated with the implementation's,
@@ -1266,7 +1266,11 @@ let rec elaborate'
                   ~res:side2
                   ~curried_result:
                     (match syntax2.txt with
-                     | Arrow _ -> true
+                     (* [@ _] relates the result to nothing, so, as printed for
+                        an inferred curried function, to its curry. *)
+                     | Arrow _
+                     | Moded ({ txt = Arrow _; _ }, { txt = Var "_"; _ }) ->
+                       true
                      | _ -> false)
             } )
       , Type_expr.Arrow (syntax1, syntax2) )

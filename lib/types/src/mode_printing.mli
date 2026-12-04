@@ -30,9 +30,6 @@ val count
 (** After counting a rendering: groups the variables counted so far. *)
 val settle : t -> unit
 
-(** Whether the variable prints as [_]: related to nothing else printed. *)
-val anonymous : t -> Mode.Var.t -> bool
-
 (** How to print the variable of an arrow side or mode argument: its name, or,
     if related to nothing and fixed on every axis it has, its points, which a
     written constant reads back as. *)

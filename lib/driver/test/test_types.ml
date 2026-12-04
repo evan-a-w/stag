@@ -521,7 +521,7 @@ let bad : pair[int] = (1, true)
     type t = A of int_pair
     val f : int_pair -> int_pair
     val a : t
-    val g : code[{`x : int; ..'a}] -> code[{`x : int; ..'a}]
+    val g : code[{`x : mut?'a int; ..'b}] -> code[{`x : mut?'a int; ..'b}]
     val h : unused[int]
     ((Unification_error
       (Type_mismatch (TCon int ()) (TCon bool ())
@@ -616,7 +616,7 @@ let body s = match s with Stmt (c, _) -> c
     val single : <unit>{..'a} -> stmt[{..'a}]
     val uses_x : stmt[{`x : 'a; ..'b}]
     val nested : stmt[{`x : int; ..'_a}]
-    val annotated : stmt[{`y : bool; ..'a}] -> stmt[{`y : bool; ..'a}]
+    val annotated : stmt[{`y : mut?'a bool; ..'b}] -> stmt[{`y : mut?'a bool; ..'b}]
     val body : stmt[{..'a}] -> <unit>{..'a}
     |}]
 ;;

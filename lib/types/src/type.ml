@@ -1501,6 +1501,11 @@ module Printer = struct
        | Present | Absent | PVar _ -> entry :: rest')
   ;;
 
+  let is_absent : presence -> bool = function
+    | Absent -> true
+    | Present | PVar _ -> false
+  ;;
+
   let assigned_marker t assigned ~presence_var_name =
     match canonical_presence assigned with
     | Present -> "mut "
@@ -1512,6 +1517,7 @@ module Printer = struct
   ;;
 
   let sorted_row_entries
+    ?(argument = false)
     t
     row
     ~context
@@ -1537,7 +1543,16 @@ module Printer = struct
             ~mode
             ~assigned_presence
             ~assigned:
-              (match context, assigned_presence with
+              (* A type's row argument may be a code context's or a variant's,
+                 whose entries have no modes and are never assigned. *)
+              (match
+                 ( context
+                   && not
+                        (argument
+                         && Option.is_none mode
+                         && is_absent assigned_presence)
+                 , assigned_presence )
+               with
                | true, _ -> assigned_marker t assigned ~presence_var_name
                | false, Present -> "mut "
                | false, (Absent | PVar _) -> "")
@@ -1974,7 +1989,12 @@ module Printer = struct
            (* A row argument may be a code context's, so its entries are written
               with their modes and whether they are assigned. *)
            | ARow row ->
-             row_to_string t row ~label:(fun name -> "`" ^ name) ~context:true
+             row_to_string
+               ~argument:true
+               t
+               row
+               ~label:(fun name -> "`" ^ name)
+               ~context:true
            | AMode mode -> mode_arg_to_string t mode)
          |> String.concat ~sep:", ")
     | TArrow (arg, res, modes) ->
@@ -2011,17 +2031,9 @@ module Printer = struct
           ~prec:(if unwritten then 0 else 1)
           res
       in
-      (* A curried result's elided variable is related only to the arrow's
-         curry, which is never printed: it reads back as unwritten does. *)
-      let elided_curried_result =
-        match canonical_ty res, effective t modes.res, t.modes, t.counting with
-        | TArrow _, Var var, Some modes, None ->
-          Mode_printing.anonymous modes var
-        | _ -> false
-      in
       let res =
         match mode_side ~curried t modes.res ~ty:res ~position:`Res, global with
-        | _ when bare || elided_curried_result -> ""
+        | _ when bare -> ""
         | side, false -> side
         | "", true -> " @ global"
         | side, true when String.is_prefix side ~prefix:" @ '" -> side
@@ -2226,7 +2238,7 @@ module Printer = struct
   and record_to_string t row =
     row_to_string t row ~label:(fun name -> "`" ^ name) ~context:false
 
-  and row_to_string t row ~label ~context =
+  and row_to_string ?argument t row ~label ~context =
     match row with
     | RVar { id; state = Link _; _ } ->
       render_cycle
@@ -2235,12 +2247,13 @@ module Printer = struct
         ~name:(fun () ->
           Hashtbl.find_or_add t.cycle_names id ~default:(fun () ->
             ".." ^ name t (next_index t) ~weak:false))
-        ~render:(fun () -> row_structure t row ~label ~context)
-    | _ -> row_structure t row ~label ~context
+        ~render:(fun () -> row_structure ?argument t row ~label ~context)
+    | _ -> row_structure ?argument t row ~label ~context
 
-  and row_structure t row ~label ~context =
+  and row_structure ?argument t row ~label ~context =
     let entries, tail =
       sorted_row_entries
+        ?argument
         t
         row
         ~context

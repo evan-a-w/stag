@@ -220,7 +220,7 @@ type dup = [`A of int | `A of bool]
     type with_c[{..'a}] = [`C of bool; ..'a]
     type wrapper = W of ab
     val a : ab
-    val c : with_c[{`D : unit}]
+    val c : with_c[{`D : immut unit}]
     val w : wrapper
     val open_param : with_c[{..'a}] -> with_c[{..'a}]
     ((Unification_error
@@ -410,7 +410,7 @@ let repeated_tag (v : t[{`A : bool}]) = match v with `A n -> 1 | `A b -> 2
   [%expect
     {|
     type t[{..'a}] = [`A of int; ..'a]
-    val residual : t[{`A : bool}] -> int
+    val residual : t[{`A : immut bool}] -> int
     ((Unification_error
       (Row_mismatch REmpty (RExtend A Present (TCon bool ()) REmpty)
        (Missing_label A)))

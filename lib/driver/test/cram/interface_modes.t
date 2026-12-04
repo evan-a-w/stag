@@ -346,8 +346,8 @@ Context entries have separate read (`@ r`) and write (`<- w`) modes:
   [1]
 
 Presence-guarded `If_assigned` constraints and row-bound lock chains are shown
-by `check -modes`, and `print-interface` fails loudly rather than printing a
-weaker type:
+by `check -modes`, and printed by `print-interface` in `where` clauses, so the
+interface printed seals its implementation:
 
   $ cat > if_assigned.stag <<'X'
   > let use c = .< let mut x = Ptr.make 0 in let g _ = .~c in g () >.
@@ -361,22 +361,24 @@ weaker type:
     val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 where ..'c <= {..'d} except [g] under [closure 'm6] with 'm0 <= 'm4 and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
   end
   $ stag print-interface if_assigned.stag
-  Error: cannot print interface for use: its type has presence-guarded or row-bound constraints with no .stagi syntax yet (val use : <'a @ 'm1>{g?'b : immut (unit -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 <- 'm5; ..'e} @ 'm0 -> <'a @ 'm8>{..'f} @ 'm7 @@ const where 'd => assign(x : ptr[int @@ 'm6] @ 'm5 <= 'm10 under [closure 'm9]), ..'e <= {..'f} except [g; x] under [closure 'm9] with stage('m0) <= stage('m7) and provenance('m0) <= provenance('m7) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm8 and nonportable <= 'm4 and gc <= 'm7 and nonportable gc <= 'm10 and provenance('m10) <= provenance('m4) and meet(locality('m10), regional) <= locality('m4) and access('m10) <= access('m4) and 'm10 <= 'm9 and meet(locality('m9), regional) <= locality('m2))
-  Error: cannot print interface for use_reg: its type has presence-guarded or row-bound constraints with no .stagi syntax yet (val use_reg : <'a @ 'm1>{x?'b : mut?'c ptr[int @@ 'm4] @ 'm2 <- 'm3; ..'d} @ 'm0 -> <int @ 'm6>{..'e} @ 'm5 @@ const where 'c => assign(x : ptr[int @@ 'm4] @ 'm3 <= 'm7 under [region]), ..'d <= {..'e} except [x] under [region] with stage('m0) <= stage('m5) and provenance('m0) <= provenance('m5) and 'm0 <= global and 'm1 <= regional and regional nonportable <= 'm2 and 'm4 <= 'm6 and nonportable <= 'm6 and gc <= 'm5 and local nonportable gc <= 'm7 and provenance('m7) <= provenance('m2) and access('m7) <= access('m2))
-  Error: cannot print interface for wrap: its type has presence-guarded or row-bound constraints with no .stagi syntax yet (val wrap : <'a @ 'm1>{g?'b : immut (unit -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {..'d} except [g] under [closure 'm6] with stage('m0) <= stage('m4) and provenance('m0) <= provenance('m4) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2))
-  [1]
+  val use : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 <- 'm5; ..'e} @ 'm0 -> <'a @ 'm8>{..'f} @ 'm7 @@ const where 'd => assign(x : ptr[int @@ 'm6] @ 'm5 <= 'm10 under [closure 'm9]), ..'e <= {..'f} except [g; x] under [closure 'm9] with stage('m0) <= stage('m7) and provenance('m0) <= provenance('m7) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm8 and nonportable <= 'm4 and gc <= 'm7 and nonportable gc <= 'm10 and provenance('m10) <= provenance('m4) and meet(locality('m10), regional) <= locality('m4) and access('m10) <= access('m4) and 'm10 <= 'm9 and meet(locality('m9), regional) <= locality('m2)
+  val use_reg : <'a @ 'm1>{x?'b : mut?'c ptr[int @@ 'm4] @ 'm2 <- 'm3; ..'d} @ 'm0 -> <int @ 'm6>{..'e} @ 'm5 @@ const where 'c => assign(x : ptr[int @@ 'm4] @ 'm3 <= 'm7 under [region]), ..'d <= {..'e} except [x] under [region] with stage('m0) <= stage('m5) and provenance('m0) <= provenance('m5) and 'm0 <= global and 'm1 <= regional and regional nonportable <= 'm2 and 'm4 <= 'm6 and nonportable <= 'm6 and gc <= 'm5 and local nonportable gc <= 'm7 and provenance('m7) <= provenance('m2) and access('m7) <= access('m2)
+  val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {..'d} except [g] under [closure 'm6] with stage('m0) <= stage('m4) and provenance('m0) <= provenance('m4) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
   $ printf '[%%%%generated]\n' > if_assigned.stagi
   $ stag check if_assigned.stag
+  --- if_assigned.stagi
+  +++ if_assigned.stagi.corrected
+  @@ -1,1 +1,5 @@
+  -[%%generated]
+  +[%%generated
+  +  val use : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 <- 'm5; ..'e} @ 'm0 -> <'a @ 'm8>{..'f} @ 'm7 @@ const where 'd => assign(x : ptr[int @@ 'm6] @ 'm5 <= 'm10 under [closure 'm9]), ..'e <= {..'f} except [g; x] under [closure 'm9] with stage('m0) <= stage('m7) and provenance('m0) <= provenance('m7) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm8 and nonportable <= 'm4 and gc <= 'm7 and nonportable gc <= 'm10 and provenance('m10) <= provenance('m4) and meet(locality('m10), regional) <= locality('m4) and access('m10) <= access('m4) and 'm10 <= 'm9 and meet(locality('m9), regional) <= locality('m2)
+  +  val use_reg : <'a @ 'm1>{x?'b : mut?'c ptr[int @@ 'm4] @ 'm2 <- 'm3; ..'d} @ 'm0 -> <int @ 'm6>{..'e} @ 'm5 @@ const where 'c => assign(x : ptr[int @@ 'm4] @ 'm3 <= 'm7 under [region]), ..'d <= {..'e} except [x] under [region] with stage('m0) <= stage('m5) and provenance('m0) <= provenance('m5) and 'm0 <= global and 'm1 <= regional and regional nonportable <= 'm2 and 'm4 <= 'm6 and nonportable <= 'm6 and gc <= 'm5 and local nonportable gc <= 'm7 and provenance('m7) <= provenance('m2) and access('m7) <= access('m2)
+  +  val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {..'d} except [g] under [closure 'm6] with stage('m0) <= stage('m4) and provenance('m0) <= provenance('m4) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
+  +]
   File "if_assigned.stagi", line 1, characters 0-13:
   1 | [%%generated]
       ^^^^^^^^^^^^^
-  Error: cannot print interface for use: its type has presence-guarded or row-bound constraints with no .stagi syntax yet (val use : <'a @ 'm1>{g?'b : immut (unit -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 <- 'm5; ..'e} @ 'm0 -> <'a @ 'm8>{..'f} @ 'm7 @@ const where 'd => assign(x : ptr[int @@ 'm6] @ 'm5 <= 'm10 under [closure 'm9]), ..'e <= {..'f} except [g; x] under [closure 'm9] with stage('m0) <= stage('m7) and provenance('m0) <= provenance('m7) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm8 and nonportable <= 'm4 and gc <= 'm7 and nonportable gc <= 'm10 and provenance('m10) <= provenance('m4) and meet(locality('m10), regional) <= locality('m4) and access('m10) <= access('m4) and 'm10 <= 'm9 and meet(locality('m9), regional) <= locality('m2))
-  File "if_assigned.stagi", line 1, characters 0-13:
-  1 | [%%generated]
-      ^^^^^^^^^^^^^
-  Error: cannot print interface for use_reg: its type has presence-guarded or row-bound constraints with no .stagi syntax yet (val use_reg : <'a @ 'm1>{x?'b : mut?'c ptr[int @@ 'm4] @ 'm2 <- 'm3; ..'d} @ 'm0 -> <int @ 'm6>{..'e} @ 'm5 @@ const where 'c => assign(x : ptr[int @@ 'm4] @ 'm3 <= 'm7 under [region]), ..'d <= {..'e} except [x] under [region] with stage('m0) <= stage('m5) and provenance('m0) <= provenance('m5) and 'm0 <= global and 'm1 <= regional and regional nonportable <= 'm2 and 'm4 <= 'm6 and nonportable <= 'm6 and gc <= 'm5 and local nonportable gc <= 'm7 and provenance('m7) <= provenance('m2) and access('m7) <= access('m2))
-  File "if_assigned.stagi", line 1, characters 0-13:
-  1 | [%%generated]
-      ^^^^^^^^^^^^^
-  Error: cannot print interface for wrap: its type has presence-guarded or row-bound constraints with no .stagi syntax yet (val wrap : <'a @ 'm1>{g?'b : immut (unit -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {..'d} except [g] under [closure 'm6] with stage('m0) <= stage('m4) and provenance('m0) <= provenance('m4) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2))
+  Error: This [%%generated] block is out of date: its correction is written to the .corrected file
   [1]
+  $ stag print-interface if_assigned.stag > if_assigned.stagi && stag check if_assigned.stag > /dev/null && echo sealed
+  sealed

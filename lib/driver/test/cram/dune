@@ -31,3 +31,8 @@
   ../../../../stag-stdlib
   (source_tree ../../../../stdlib/core)
   (source_tree ../../../../stdlib/prelude)))
+
+(cram
+ (applies_to interface_round_trip)
+ (deps
+  (source_tree ../../../../tests)))

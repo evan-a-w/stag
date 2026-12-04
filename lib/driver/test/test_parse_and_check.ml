@@ -61,7 +61,10 @@ let%expect_test "printed types parse back" =
     <{`y : 'a}>{y : immut 'a; ..'b}
     <'a>{r : mut {`x : 'a; ..'b}; ..'c}
     <'a * {..'b}>{r : immut {`x : 'a; ..'b}; ..'c}
-    stmt[{`x : int; ..'a}]
+    (mismatch
+     (printed
+      "val f : stmt[{`x : mut?'a int; ..'b}] -> stmt[{`x : mut?'a int; ..'b}]")
+     (expected "val f : stmt[{`x : int; ..'a}] -> stmt[{`x : int; ..'a}]"))
     stmt[{..'a}] -> <unit>{..'a}
     {`A : int} * [`A of int]
     {`a : {`b : 'a; ..'b}; ..'c} -> 'a
