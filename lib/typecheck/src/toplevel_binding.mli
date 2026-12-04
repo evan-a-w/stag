@@ -28,7 +28,7 @@ end
 module Runtime_only : sig
   type t =
     | Mutable of string
-    | Param of string
+    | Param of Module_path.t
   [@@deriving sexp_of]
 end
 

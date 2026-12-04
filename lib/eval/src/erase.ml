@@ -195,7 +195,7 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Ok (resolved ident.name)
-    | Free name -> Ok (Path (Syntax.Path.of_string name))
+    | Free name -> Ok (Syntax.Decl_path.of_canonical name)
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
     | Intrinsic Ptr_make -> Ok (resolved (Prelude_path.canonical "Ptr.make"))
     | Intrinsic Box_make -> Ok (resolved (Prelude_path.canonical "Box.make"))

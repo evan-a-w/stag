@@ -353,8 +353,8 @@ let ty t ~var ~row ~mode =
 ;;
 
 let find path =
-  match (path : Syntax.Path.t :> string list) with
-  | [ "Intrinsic"; member ] ->
+  match Syntax.Path.names path with
+  | Some [ "Intrinsic"; member ] ->
     List.find all ~f:(fun t -> String.equal (name t) member)
   | _ -> None
 ;;

@@ -26,7 +26,6 @@ module Generated_syntax = Stag_eval.Generated_syntax
 module Erase = Stag_eval.Erase
 module Runtime_error = Stag_eval.Runtime_error
 module Prelude_path = Stag_types.Prelude_path
-module Dotted = Stag_types.Dotted
 module Module_path = Stag_types.Module_path
 module Canonical_name = Stag_types.Canonical_name
 module Context_label = Stag_types.Context_label

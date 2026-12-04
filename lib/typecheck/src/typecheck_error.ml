@@ -218,7 +218,7 @@ module Kind = struct
         }
     | Compile_time_use_of_param of
         { toplevel : string
-        ; param : string
+        ; param : Module_path.t
         ; direct : bool
         }
     | Mode_error of Mode.Error.t
@@ -313,7 +313,7 @@ module Kind = struct
         }
     | Hidden_by_signature of
         { error : t
-        ; module_ : string
+        ; module_ : Module_path.t
         ; erroneous : bool [@sexp.bool]
         }
     | Shadowed_prelude_module of
@@ -327,31 +327,9 @@ module Kind = struct
         ; error : t
         }
     | Already_reported
-    | Alias_unresolvable of string
+    | Alias_unresolvable of Module_path.t
     | Internal_error of Error.t
   [@@deriving sexp_of]
-
-  let rec map_printed t ~f =
-    match t with
-    | Signature_value_mismatch
-        { name; got; expected; outer_reasons; defined_at } ->
-      Signature_value_mismatch
-        { name; got = f got; expected = f expected; outer_reasons; defined_at }
-    | Signature_value_returns_function { name; suggested; defined_at } ->
-      Signature_value_returns_function
-        { name; suggested = f suggested; defined_at }
-    | Signature_module_alias_mismatch { name; expected } ->
-      Signature_module_alias_mismatch { name; expected = f expected }
-    | Functor_argument_mismatch { functor_; param; error } ->
-      Functor_argument_mismatch
-        { functor_; param; error = map_printed error ~f }
-    | Functor_signature_param_mismatch { name; param; impl_param; error } ->
-      Functor_signature_param_mismatch
-        { name; param; impl_param; error = map_printed error ~f }
-    | Functor_signature_result_mismatch { name; error } ->
-      Functor_signature_result_mismatch { name; error = map_printed error ~f }
-    | t -> t
-  ;;
 end
 
 module In_scope = struct
@@ -361,13 +339,12 @@ module In_scope = struct
     ; root_modules : String.Set.t
     }
 
-  let shadows t kind relative =
-    Prelude_path.shadowed kind relative ~has:(fun kind name ->
-      Set.mem
-        (match kind with
-         | `Type -> t.types
-         | `Module -> t.modules)
-        name)
+  let shadows t kind name =
+    Set.mem
+      (match kind with
+       | `Type -> t.types
+       | `Module -> t.modules)
+      name
   ;;
 end
 
@@ -626,6 +603,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   let decl_path : Syntax.Decl_path.t -> string = function
     | (Path _ | Root _) as path -> Syntax.Decl_path.to_string path
     | Resolved name -> show_type (Syntax.Decl_name.canonical_string name)
+    | Resolved_module path -> show_module (Module_path.to_string path)
   in
   match kind with
   | Unification_error error -> unification_message error ~show_type
@@ -785,12 +763,15 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       "The exception %s does not match its declaration in the signature"
       name
   | Exception_views_differ { name; other; viewpoint; described } ->
-    let module_ path = List.drop_last_exn (Dotted.split path) in
+    let module_ name = (Canonical_name.of_string name).module_.segments in
     let rec relative a b =
       match a, b with
-      | x :: (_ :: _ as a), y :: (_ :: _ as b) when String.equal x y ->
-        relative a b
+      | x :: (_ :: _ as a), y :: (_ :: _ as b)
+        when Module_path.Segment.equal x y -> relative a b
       | _ -> a, b
+    in
+    let show segments =
+      Module_path.to_string_hum (Module_path.program segments)
     in
     let alias, target = relative (module_ name) (module_ other) in
     sprintf
@@ -801,8 +782,8 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       other
       viewpoint
       (if described then "declare" else "define")
-      (String.concat ~sep:"." alias)
-      (String.concat ~sep:"." target)
+      (show alias)
+      (show target)
       (if described then " in the signature" else "")
   | Signature_module_type_mismatch { name; defined_at = _ } ->
     sprintf
@@ -826,16 +807,16 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
     sprintf
       "This splice expands differently in the instance %s than in %s's body: a \
        functor's splices must give the same code for every argument"
-      (Prelude_path.to_string_hum instance)
-      (Prelude_path.to_string_hum functor_)
+      (Canonical_name.string_hum instance)
+      (Canonical_name.string_hum functor_)
   | Splice_incomparable_in_instance { instance; functor_ } ->
     sprintf
       "This splice's code can't be compared between %s's body and its instance \
        %s: it embeds a local value of compile-time code that the interpreter \
        can't compare, such as a function or a polymorphic value; a functor's \
        splices must give the same code for every argument"
-      (Prelude_path.to_string_hum functor_)
-      (Prelude_path.to_string_hum instance)
+      (Canonical_name.string_hum functor_)
+      (Canonical_name.string_hum instance)
   | Struct_argument_named { argument; functor_ } ->
     sprintf
       "%s is a [struct] argument written in an application: it can only be \
@@ -992,10 +973,13 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
         "The toplevel %s is used at compile time, but it may use a value of %s \
          when run: %s"
         toplevel
-        (match Dotted.split_last param with
+        (match Module_path.split_last param with
          | Some (functor_, name) ->
-           sprintf "the parameter %s of the functor %s" name functor_
-         | None -> "the parameter " ^ param)
+           sprintf
+             "the parameter %s of the functor %s"
+             (Module_path.Segment.name name)
+             (Module_path.to_string_hum functor_)
+         | None -> "the parameter " ^ Module_path.to_string_hum param)
         reason
   | Compile_time_use_of_mutable { toplevel; mutable_ } ->
     if String.equal toplevel mutable_
@@ -1249,7 +1233,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
     sprintf
       "%s (the signature of %s %s)"
       (kind_message error ~show_type ~show_module)
-      (show_type module_)
+      (show_type (Module_path.to_string module_))
       (if erroneous then "declares it erroneously" else "hides it")
   | Shadowed_prelude_module { error; module_; shadowed_by = _ } ->
     sprintf
@@ -1277,7 +1261,7 @@ let message { kind; loc = _; in_scope } =
           "Typecheck_error.message: not within a module" (kind : Kind.t)]
   in
   let show ~kind name =
-    Prelude_path.to_string_hum
+    Canonical_name.string_hum
       name
       ~shadowed:(In_scope.shadows in_scope)
       ~root_modules:in_scope.root_modules

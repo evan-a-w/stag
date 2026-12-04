@@ -8,15 +8,39 @@ type t =
   }
 [@@deriving compare, equal, hash, sexp_of]
 
+include Hashable.S_plain with type t := t
+
 val create : Module_path.t -> string -> t
-val of_string : string -> t
+
+(** As a module path whose last segment is its name. *)
+val path : t -> Module_path.t
+
+(** Of a path whose last segment is a [Name]. *)
+val of_path : Module_path.t -> t option
+
+(** The canonical form, [Module_path.to_string]'s followed by [.name]: what
+    [Type.TCon] and values' names carry. *)
 val to_string : t -> string
-val to_segments : t -> string list
-val to_string_hum : t -> string
+
+(** The inverse of [to_string] (see [Module_path.of_string]). *)
+val of_string : string -> t
+
+(** As [Module_path.to_string_hum] of [path]. *)
+val to_string_hum
+  :  ?shadowed:([ `Type | `Module ] -> string -> bool)
+  -> ?root_modules:String.Set.t
+  -> ?kind:[ `Type | `Module ]
+  -> t
+  -> string
+
+(** [to_string_hum] of a canonical form: of [Type.TCon]'s, a value's, a
+    constructor's name, which are strings. *)
+val string_hum
+  :  ?shadowed:([ `Type | `Module ] -> string -> bool)
+  -> ?root_modules:String.Set.t
+  -> ?kind:[ `Type | `Module ]
+  -> string
+  -> string
 
 (** Whether [t] is declared in [module_] or a module within it. *)
 val within : t -> module_:Module_path.t -> bool
-
-(** The path naming [t] from its root scope: prelude items (and builtin types
-    with no enclosing module) under [`Prelude], program items under [`Program]. *)
-val root_path : t -> [ `Prelude of string list | `Program of string list ]

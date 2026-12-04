@@ -241,7 +241,7 @@ module Kind : sig
         mutable toplevels have only a runtime instance. *)
     | Compile_time_use_of_param of
         { toplevel : string
-        ; param : string
+        ; param : Module_path.t
         ; direct : bool
         }
     (** Of [toplevel], which is ([direct]) or may use when run a value of the
@@ -390,7 +390,7 @@ module Kind : sig
         after the splice. *)
     | Hidden_by_signature of
         { error : t
-        ; module_ : string
+        ; module_ : Module_path.t
         ; erroneous : bool
         }
     (** [error], for a member that the signature of [module_] hides: if
@@ -412,16 +412,12 @@ module Kind : sig
     | Already_reported
     (** In place of an error reported already, eg. what the declaration splice
         that failed would have generated, to report nothing more. *)
-    | Alias_unresolvable of string
+    | Alias_unresolvable of Module_path.t
     (** [Already_reported], for a path through the alias module of this
         canonical name, which failed to resolve. *)
     | Internal_error of Error.t
     (** A bug in the checker, rather than in the program. *)
   [@@deriving sexp_of]
-
-  (** [t] with [f] applied to the types and paths a signature mismatch prints,
-      within functor mismatches too. *)
-  val map_printed : t -> f:(string -> string) -> t
 end
 
 (** The names of the program's types and modules that shadow the prelude's where
@@ -463,7 +459,7 @@ val already_reported : t
 val is_already_reported : t -> bool
 
 (** The module and [erroneous] of the [Hidden_by_signature] [t] is, or wraps. *)
-val hidden_by_signature : t -> (string * bool) option
+val hidden_by_signature : t -> (Module_path.t * bool) option
 
 (** [t] with [in_scope], unless it has one. *)
 val within : t -> in_scope:In_scope.t Lazy.t -> t

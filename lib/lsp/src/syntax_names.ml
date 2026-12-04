@@ -29,8 +29,9 @@ end
 type add = ?declaration:bool -> kind:Kind.t -> loc:Loc.t -> string list -> unit
 
 let decl_path ~(add : add) ~kind ~loc : Syntax.Decl_path.t -> unit = function
-  | Path path | Root path -> add ~kind ~loc (path :> string list)
-  | Resolved _ -> ()
+  | Path path | Root path ->
+    add ~kind ~loc (List.map path ~f:Syntax.Path.Segment.name)
+  | Resolved _ | Resolved_module _ -> ()
 ;;
 
 let of_toplevels ?(walk_expansion = Fn.const true) toplevels =

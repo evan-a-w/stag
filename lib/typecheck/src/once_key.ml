@@ -179,7 +179,7 @@ module Error_key = struct
           }
       | Compile_time_use_of_param of
           { toplevel : string
-          ; param : string
+          ; param : Module_path.t
           ; direct : bool
           }
       | Signature_immutable of string
@@ -314,7 +314,7 @@ module Error_key = struct
           }
       | Hidden_by_signature of
           { error : t
-          ; module_ : string
+          ; module_ : Module_path.t
           ; erroneous : bool
           }
       | Shadowed_prelude_module of
@@ -328,7 +328,7 @@ module Error_key = struct
           }
       | Writable_modality
       | Already_reported
-      | Alias_unresolvable of string
+      | Alias_unresolvable of Module_path.t
       | Internal_error of string
     [@@deriving compare, equal, hash, sexp_of]
 
@@ -551,7 +551,7 @@ module T = struct
         ; error : Error_key.t
         }
     | Seal_item of
-        { path : string list
+        { path : Module_path.t
         ; kind : Error_key.Kind.t
         }
     | Generated_declaration of

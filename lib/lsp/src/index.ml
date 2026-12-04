@@ -91,7 +91,7 @@ module Syntax_at = struct
   (* A [Resolved] one, of a list literal, is not written. *)
   let set_constructor t loc (path : Syntax.Decl_path.t Located.t) =
     match path.txt with
-    | Resolved _ -> ()
+    | Resolved _ | Resolved_module _ -> ()
     | Path _ | Root _ -> set t.constructors loc path
   ;;
 
@@ -260,8 +260,13 @@ let local_binders t (program : Typed.Program.t) binders idents =
 
 let last_name (path : Syntax.Decl_path.t) =
   match path with
-  | Path path | Root path -> List.last_exn (path :> string list)
+  | Path path | Root path -> Syntax.Path.last path
   | Resolved { name; views = _ } -> name.name
+  | Resolved_module path ->
+    Option.value_map
+      (Stag_types.Module_path.split_last path)
+      ~default:""
+      ~f:(fun (_, last) -> Stag_types.Module_path.Segment.name last)
 ;;
 
 let unqualified name =

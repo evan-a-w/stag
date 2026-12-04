@@ -253,33 +253,33 @@ let rec path ?(applications = false) t ~what =
       let arg, capitalized = path ~applications t ~what:"a module" in
       if not capitalized then expected t "a module";
       close t Rparen ~opener:Lparen ~open_loc;
-      args (Decl_path.to_string (arg : Decl_path.t Located.t).txt :: acc)
+      args ((arg : Decl_path.t Located.t).txt :: acc)
     | _ -> List.rev acc
   in
   let rec go acc =
     match peek t, peek_at t 1, peek_at t 2 with
     | Uident name, Lparen, (Uident _ | Root) when applications ->
       advance t;
-      let name = Dotted.apply name (args []) in
+      let segment = Path.Segment.Apply (name, args []) in
       (match peek t, peek_at t 1 with
        | Dot, (Uident _ | Lident _) ->
          advance t;
-         go (name :: acc)
-       | _ -> List.rev (name :: acc), true)
+         go (segment :: acc)
+       | _ -> List.rev (segment :: acc), true)
     | Uident name, Dot, (Uident _ | Lident _) ->
       advance t;
       advance t;
-      go (name :: acc)
+      go (Path.Segment.Name name :: acc)
     | Uident name, _, _ ->
       advance t;
-      List.rev (name :: acc), true
+      List.rev (Path.Segment.Name name :: acc), true
     | Lident name, _, _ ->
       advance t;
-      List.rev (name :: acc), false
+      List.rev (Path.Segment.Name name :: acc), false
     | _ -> expected t what
   in
-  let names, capitalized = go [] in
-  let path = Path.of_list_exn names in
+  let segments, capitalized = go [] in
+  let path = Path.of_segments_exn segments in
   ( since t start (if root then Decl_path.Root path else Decl_path.Path path)
   , capitalized )
 ;;

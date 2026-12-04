@@ -1442,7 +1442,7 @@ module Printer = struct
     }
 
   let create
-    ?(type_name = fun name -> Prelude_path.to_string_hum name)
+    ?(type_name = fun name -> Canonical_name.string_hum name)
     ?(modes = false)
     ?(name_mode_args = false)
     ?(declaration = false)

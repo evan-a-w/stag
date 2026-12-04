@@ -104,8 +104,8 @@ and of_module_type ~module_types (mty : Syntax.Module_type.t) =
   match mty.txt with
   | Sig sig_items -> items ~module_types sig_items
   | Path (Path path) ->
-    (match (path :> string list) with
-     | [ name ] ->
+    (match path with
+     | [ Name name ] ->
        (* A module type is defined in terms of the ones before it. *)
        (match
           List.drop_while module_types ~f:(fun (name', _) ->
@@ -114,7 +114,9 @@ and of_module_type ~module_types (mty : Syntax.Module_type.t) =
         | (_, mty) :: before -> of_module_type ~module_types:before mty
         | [] -> None)
      | _ -> None)
-  | Path (Root _ | Resolved _) | With (_, With_module _) | Functor _ -> None
+  | Path (Root _ | Resolved _ | Resolved_module _)
+  | With (_, With_module _)
+  | Functor _ -> None
   | With (inner, With_type (modules, (decl : Syntax.Type_decl.t))) ->
     Option.bind (of_module_type ~module_types inner) ~f:(with_type modules decl)
 
