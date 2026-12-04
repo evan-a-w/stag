@@ -2438,8 +2438,12 @@ and splice_type
         (match expected with
          | Some expected when Expectation.is_required hint && not (failed code)
            ->
-           ignore
-             (Scope.subtypes t scope ~lower:inner ~upper:expected ~loc : bool)
+           (match Type.canonical_ty expected with
+            | TVar _ -> ()
+            | _ ->
+              ignore
+                (Scope.subtypes t scope ~lower:inner ~upper:expected ~loc
+                 : bool))
          | Some _ | None -> ());
         let listed = listed_entries context in
         (match substitutions () with
