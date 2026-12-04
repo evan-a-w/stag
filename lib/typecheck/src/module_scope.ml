@@ -1824,25 +1824,33 @@ end
    out through polymorphism); otherwise [Transparent]. *)
 let type_visibility
   t
-  ({ Canonical_name.module_; name = type_name } : Canonical_name.t)
+  ({ Canonical_name.module_; name = type_name } as canonical_name :
+    Canonical_name.t)
   : Type_visibility.t
   =
-  match module_at t (Module_path.to_segments module_) with
-  | None -> Transparent
-  | Some module_ ->
-    let views = seal_views t module_ type_name in
-    if List.exists views ~f:(fun seals ->
-         let declared = List.filter_map seals ~f:sig_type in
-         (not (List.is_empty declared))
-         && List.for_all declared ~f:(fun (decl : Type_decl.t) ->
-           match decl.kind with
-           | Abstract -> true
-           | _ -> false))
-    then Abstract
-    else if List.exists views ~f:(fun seals ->
-              List.is_empty (List.filter_map seals ~f:sig_type))
-    then Hidden
-    else Transparent
+  match Module_path.to_segments module_ with
+  | [] -> Transparent
+  | segments ->
+    (match module_at t segments with
+     | None ->
+       raise_s
+         [%message
+           "Module_scope.type_visibility: unknown module"
+             (canonical_name : Canonical_name.t)]
+     | Some module_ ->
+       let views = seal_views t module_ type_name in
+       if List.exists views ~f:(fun seals ->
+            let declared = List.filter_map seals ~f:sig_type in
+            (not (List.is_empty declared))
+            && List.for_all declared ~f:(fun (decl : Type_decl.t) ->
+              match decl.kind with
+              | Abstract -> true
+              | _ -> false))
+       then Abstract
+       else if List.exists views ~f:(fun seals ->
+                 List.is_empty (List.filter_map seals ~f:sig_type))
+       then Hidden
+       else Transparent)
 ;;
 
 let unview_for_viewpoint (viewpoint : t) (name : Canonical_name.t)
