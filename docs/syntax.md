@@ -1498,13 +1498,13 @@ wrote), never attached to values at run time. `Stag.Code.erase` emits each
 ref with its own static views (without leaking views across unrelated
 sub-expressions, such as from an assignment's target into its right-hand
 side). When spliced syntax contains a view-less ref to a declaration that a
-seal hides at the splice site, it is resolved statically through the views
-that expose it: if all exposing views agree on the seals it resolves,
-otherwise it is an ambiguity error (`Ambiguous_view`), never a guess. As a
-consequence, code quoted inside a hidden module, obtained through one of
-two disagreeing views, and then erased is rejected as ambiguous when
-spliced; typed code (`.~q`, `Stag.Code.run q`) is unaffected because it
-re-checks from its quote's viewpoint.
+seal hides at the splice site, it is resolved statically through the view
+exposing it if exactly one does; if several views expose it, it is an
+ambiguity error (`Ambiguous_view`), never a guess. As a consequence, code
+quoted inside a hidden module, obtained through one of two views, and then
+erased is rejected as ambiguous when spliced; typed code (`.~q`,
+`Stag.Code.run q`) is unaffected because it re-checks from its quote's
+viewpoint.
 
 Typed code is encapsulated like a closure: spliced as code (`.~S.q`) or run
 (`Stag.Code.run S.q`, including under `-runtime-codegen`), each quote is

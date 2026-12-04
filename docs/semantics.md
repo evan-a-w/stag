@@ -821,11 +821,10 @@ every later stage uses.
   the declaration. Ref-level views live only on ref nodes (`Var`, `Assign`
   target, `Constructor_ref`), recorded statically from the path the user
   wrote; values do not carry runtime views. A view-less ref to a hidden
-  declaration is resolved statically through the views that expose it: if
-  they all agree on the seals it resolves, otherwise it is an
-  `Ambiguous_view` error (so code quoted inside a hidden module, obtained
-  through one of two disagreeing views, and then erased is rejected as
-  ambiguous).
+  declaration is resolved statically through the unique view that exposes it;
+  if more than one view exposes it, it is an `Ambiguous_view` error (so code
+  quoted inside a hidden module, obtained through one of two views, and then
+  erased is rejected as ambiguous).
 - **Typed code is a closure (viewpoint-scoped re-checking).** Every quote
   records the `Module_path.t` viewpoint where it was type-checked, and
   built/spliced code wraps each quote body in an `In_viewpoint` boundary

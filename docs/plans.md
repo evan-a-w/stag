@@ -846,8 +846,8 @@ Code values do not carry per-value views at run time (see semantics.md,
 Modules): views are recorded statically on ref nodes from the written path,
 and typed code (` .~q`, `Stag.Code.run q`, including under `-runtime-codegen`)
 re-checks from its quote's static viewpoint via `In_viewpoint`. Erasing code
-quoted inside a hidden module and obtained through one of two disagreeing
-views produces view-less refs that are rejected as `Ambiguous_view` when
+quoted inside a hidden module and obtained through one of two views
+produces view-less refs that are rejected as `Ambiguous_view` when
 spliced. If the two-views erased-code case ever matters in practice, static
 views in code types (tracked at type-checking time rather than attached to
 values at run time) are a possible future extension.

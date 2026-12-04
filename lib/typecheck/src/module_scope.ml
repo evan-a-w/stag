@@ -3104,8 +3104,9 @@ let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
      | None -> Ok (canonical, crossed_seals t canonical)
      | Some (sealed, erroneous) ->
        (* Named canonically, as code checked inside a module a signature hides
-          names its members: seen through the view exposing it, if one does, or
-          the views if all that do expose it alike. *)
+          names its members: seen through the unique view exposing it (distinct
+          views have distinct seals, so multiple exposing views are rejected as
+          [Ambiguous_view]). *)
        let seen =
          List.filter_map (all_views t) ~f:(fun (view : module_) ->
            let target = Module_path.of_segments (final view).path in
