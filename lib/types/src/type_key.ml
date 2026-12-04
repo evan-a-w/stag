@@ -123,7 +123,7 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
   | TCon (name, args) -> Con (name, List.map args ~f:(arg ctx))
   | TArrow (a, b, _) -> Arrow (ty ctx a, ty ctx b)
   | TTuple ts -> Tuple (List.map ts ~f:(ty ctx))
-  | TCode { inner; context } -> Code (ty ctx inner, row ctx context)
+  | TCode { inner; context; mode = _ } -> Code (ty ctx inner, row ctx context)
   | TRecord { id; row = r } ->
     if Hash_set.mem ctx.active_structs id
     then Struct_cycle (Ctx.intern ctx.struct_ids id)
@@ -158,7 +158,7 @@ and row (ctx : Ctx.t) (r : Type.row) : row =
            let tail = walk target in
            Hash_set.remove ctx.active_rows v.id;
            tail))
-    | RExtend (label, pres, assigned, field_ty, rest) ->
+    | RExtend (label, pres, assigned, _mode, field_ty, rest) ->
       if Hash_set.strict_add seen label |> Hash_set.Ok_or_duplicate.is_ok
       then (
         let pres_k = presence ctx pres in
@@ -207,6 +207,7 @@ module Unification_error_key = struct
       | Missing_label of string
       | Presence_mismatch of string
       | Assigned of string
+      | Modes of string * Mode.Error.t
       | Cyclic_row
     [@@deriving compare, equal, hash, sexp_of]
 
@@ -215,6 +216,7 @@ module Unification_error_key = struct
       | Missing_label s -> Missing_label s
       | Presence_mismatch s -> Presence_mismatch s
       | Assigned s -> Assigned s
+      | Modes (s, e) -> Modes (s, e)
       | Cyclic_row -> Cyclic_row
     ;;
   end

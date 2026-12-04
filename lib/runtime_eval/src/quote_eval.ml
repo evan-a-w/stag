@@ -150,7 +150,11 @@ let instantiate
             { code
             ; subs =
                 Implicit
-                  (Map.map providers ~f:(rename_binder ~persistent:false))
+                  (Map.map
+                     providers
+                     ~f:
+                       (Typed.Provider.map_binder
+                          ~f:(rename_binder ~persistent:false)))
             }
         | desc -> desc
       in
@@ -200,6 +204,7 @@ let splice_code
         code
         ~entry:(fun name ->
           Map.find providers name
+          |> Option.bind ~f:Typed.Provider.binder
           |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder, []))
     in
     wrap code
@@ -207,7 +212,7 @@ let splice_code
     let subs =
       List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
         match sub.desc with
-        | Var (((Bound _ | Persistent _) as var_ref), views) ->
+        | Var (((Bound _ | Persistent _ | By_symbol _) as var_ref), views) ->
           name, First (var_ref, views)
         | _ ->
           ( name
@@ -215,7 +220,7 @@ let splice_code
               ( fresh_like
                   ~stamps
                   ~add_ident_info
-                  { name; stamp = 0 }
+                  (Typed.Ident.create ~name ~stamp:0)
                   ~info:{ Typed.Ident_info.ty = sub.ty; level }
               , sub ) ))
     in

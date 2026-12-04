@@ -4,10 +4,14 @@ module Cons = struct
   type t =
     { value_parameters : Value_layout.parameters
     ; variances : Variance.of_con
+    ; crossing : Type.ty -> Mode.Crossing.t
     }
 
   let conservative =
-    { value_parameters = (fun _ -> None); variances = (fun _ -> None) }
+    { value_parameters = (fun _ -> None)
+    ; variances = (fun _ -> None)
+    ; crossing = (fun _ -> Mode.Crossing.none)
+    }
   ;;
 end
 
@@ -15,10 +19,15 @@ type t =
   { mutable next_id : int
   ; mutable cons : Cons.t option
   ; modes : Mode.Id_source.t
+  ; mutable ignoring_modes : bool
   }
 
 let make ?(first_id = 0) cons =
-  { next_id = first_id; cons; modes = Mode.Id_source.create ~first:first_id () }
+  { next_id = first_id
+  ; cons
+  ; modes = Mode.Id_source.create ~first:first_id ()
+  ; ignoring_modes = false
+  }
 ;;
 
 let create ?first_id () = make ?first_id None
@@ -114,3 +123,10 @@ let abbreviation t abbreviation ~target =
 ;;
 
 let peek_id t = t.next_id
+let is_ignoring_modes t = t.ignoring_modes
+
+let ignoring_modes t f =
+  let prev = t.ignoring_modes in
+  t.ignoring_modes <- true;
+  Exn.protect ~f ~finally:(fun () -> t.ignoring_modes <- prev)
+;;

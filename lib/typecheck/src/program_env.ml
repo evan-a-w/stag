@@ -269,6 +269,7 @@ let bind t (binder : Source.Binder.t) ty ~level =
   let ident =
     match binder with
     | Name name -> fresh_ident t name.txt
+    | Wildcard _ -> Typed.Ident.fresh_wildcard t.stamps
     | Ident ident -> ident
   in
   add_info t ident ~ty ~level;

@@ -26,3 +26,7 @@ val of_entry
   -> name:string
   -> Env.Entry.t option
   -> t
+
+(** Reconstructs a resolution from the static resolution recorded when the code
+    was first checked, without re-checking modes. *)
+val of_static : Scope.t -> Typed.Static_resolution.t -> Env.Entry.t -> t

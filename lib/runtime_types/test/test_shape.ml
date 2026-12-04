@@ -25,11 +25,11 @@ let field name ty =
 ;;
 
 let present label ty rest =
-  Type.RExtend (label, Type.Present, Type.Absent, ty, rest)
+  Type.RExtend (label, Type.Present, Type.Absent, None, ty, rest)
 ;;
 
 let absent label rest =
-  Type.RExtend (label, Type.Absent, Type.Absent, Type.unit, rest)
+  Type.RExtend (label, Type.Absent, Type.Absent, None, Type.unit, rest)
 ;;
 
 let resolver declarations =
@@ -83,7 +83,7 @@ let%expect_test "compound" =
   let t = Runtime_types.create Resolver.empty in
   shape t (Type.TTuple [ int; bool ]);
   shape t (Type.arrow int bool);
-  shape t (Type.TCode { inner = int; context = Type.REmpty });
+  shape t (Type.code ~inner:int ~context:Type.REmpty);
   layout t (Type.TTuple [ int; bool ]);
   [%expect
     {|
@@ -221,7 +221,8 @@ let%expect_test "structural" =
     (Type.TRecord
        { id = 5
        ; row =
-           Type.RExtend ("x", Type.PVar (var ()), Type.Absent, int, Type.REmpty)
+           Type.RExtend
+             ("x", Type.PVar (var ()), Type.Absent, None, int, Type.REmpty)
        });
   [%expect
     {|

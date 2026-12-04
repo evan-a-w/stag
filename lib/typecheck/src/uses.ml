@@ -123,6 +123,17 @@ let use_free (scope : Scope.t) ~at ~why ~loc =
   Mode_rules.use_free (Scope.modes scope) at ~locks:scope.locks ~loc ~why
 ;;
 
+let use_free_entry (scope : Scope.t) ~at ~entry_mode ~ty ~name ~loc =
+  Mode_rules.use_free_entry
+    (Scope.modes scope)
+    at
+    ~entry_mode
+    ~ty
+    ~locks:scope.locks
+    ~name
+    ~loc
+;;
+
 let generalizes (scope : Scope.t) mode ~is_function ~loc =
   is_function
   || (* Raising parameters only raises the stage, so a mode already above
@@ -138,40 +149,43 @@ let generalizes (scope : Scope.t) mode ~is_function ~loc =
    [portable], as embedding it requires: were it not embeddable, that would only
    add errors. *)
 let embedding (scope : Scope.t) (entry : Env.Entry.t) ~name ~loc =
-  match entry.binder with
-  | Local ident
-    when entry.level < scope.level
-         && not (Program_env.is_mutable scope.program ident) ->
-    let known_stage = Scope.known_stage scope ~bounds:Snapshot in
-    let embeddable finality =
-      Scope.embeddable
-        scope
-        entry.scheme
-        (entry.mode :> Mode.Var.t)
-        ~known_stage
-        ~finality
-    in
-    (match embeddable Provisional with
-     | `Yes | `No -> None
-     | `Wait ->
-       Some
-         (fun require ->
-           Var_layout.wait
-             (Type_env.layouts scope.program.type_env)
-             (fun finality ->
-                match embeddable finality with
-                | `Yes ->
-                  require ();
-                  true
-                | `Wait -> false
-                | `No ->
-                  Scope.report
-                    scope
-                    (Typecheck_error.create
-                       ~loc
-                       (Not_embeddable { name; why = Unknown }));
-                  true)))
-  | Local _ | Toplevel _ -> None
+  if not scope.check_modes
+  then None
+  else (
+    match entry.binder with
+    | Local ident
+      when entry.level < scope.level
+           && not (Program_env.is_mutable scope.program ident) ->
+      let known_stage = Scope.known_stage scope ~bounds:Snapshot in
+      let embeddable finality =
+        Scope.embeddable
+          scope
+          entry.scheme
+          (entry.mode :> Mode.Var.t)
+          ~known_stage
+          ~finality
+      in
+      (match embeddable Provisional with
+       | `Yes | `No -> None
+       | `Wait ->
+         Some
+           (fun require ->
+             Var_layout.wait
+               (Type_env.layouts scope.program.type_env)
+               (fun finality ->
+                  match embeddable finality with
+                  | `Yes ->
+                    require ();
+                    true
+                  | `Wait -> false
+                  | `No ->
+                    Scope.report
+                      scope
+                      (Typecheck_error.create
+                         ~loc
+                         (Not_embeddable { name; why = Unknown }));
+                    true)))
+    | Local _ | Toplevel _ -> None)
 ;;
 
 let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
@@ -186,19 +200,26 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
     Ok (instantiate_entry t scope entry ~loc, Persistent entry.binder)
   | By_symbol entry ->
     use_entry scope ~at entry ~name ~loc ~by_symbol:true;
-    Ok (instantiate_entry t scope entry ~loc, Persistent entry.binder)
+    let ident =
+      match entry.binder with
+      | Toplevel ident -> ident
+      | Local _ -> raise_s [%message "By_symbol on a local binder" name]
+    in
+    Ok (instantiate_entry t scope entry ~loc, Typed.Var_ref.By_symbol ident)
   | Outside_quote { quote; usable = None; unusable } ->
     (* Only a local bound in another quote of this level: a toplevel is referred
        to by symbol. *)
-    use_free
-      scope
-      ~at
-      ~why:(sprintf "%s is a free variable of the quote" name)
-      ~loc;
-    let%map.Result ty =
+    let%map.Result ty, (entry_modes : Entry_modes.t) =
       Unify.present_entry t ~row:quote.context ~name ~rank:quote.outside.rank
       |> Typecheck_error.lift ~loc
     in
+    let entry_mode =
+      Arrow_modes.Side.to_var
+        (Fresh.modes t)
+        ~rank:quote.outside.rank
+        entry_modes.read
+    in
+    use_free_entry scope ~at ~entry_mode ~ty ~name ~loc;
     Option.iter unusable ~f:(fun entry ->
       Unusable_in_quotes.record
         ~entry:ty

@@ -570,6 +570,10 @@ machine (function) stack, and managed by the runtime as a bump allocator:
   An explicit substitution (`.~c.{x = e}`) is only evaluated there: `e`'s
   mode is checked again where the code it is substituted into is finally
   spliced.
+- `Stag.Code.run` runs code in a region of its own, so the code's value, whose
+  mode its type records, must be `global` (see modes.md, Code modes). This is
+  checked where `run` is applied: the code checked anew where it runs, to type
+  it for evaluation or compilation, is checked for nothing of its value's mode.
 - The interpreter has no regions: `stack_` allocates on its heap and
   `exclave_ e` and `region_ e` are `e`. The rules are checked all the same.
 

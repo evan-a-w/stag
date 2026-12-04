@@ -7,6 +7,7 @@ module Const = Const
 module Layout = Layout
 module Crossing = Crossing
 module Locality_map = Locality_map
+module Lock_chain = Lock_chain
 module Error = Mode_error
 module Id_source = Id_source
 module Reason = Reason

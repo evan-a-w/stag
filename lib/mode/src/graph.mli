@@ -122,6 +122,10 @@ module Layout : sig
   (** Whether it is not known yet: not annotated, and not yet found to have
       pointers or not. *)
   val is_unknown : t -> bool
+
+  val state : t -> [ `Pointer_free | `Has_pointers | `Unknown ]
+  val below : t -> t list
+  val conjunct_of : t -> (t * t) option
 end
 
 (** Makes generic the nodes in the list of rank greater than [rank]. Each keeps
@@ -240,3 +244,15 @@ module Guarded : sig
       once a guard has pointers [holds], as its instances have them. *)
   val among : node list -> t list
 end
+
+val id : t -> int
+val name : t -> string
+val succ : t -> (Morphism.t * t) list
+val pred : t -> (t * Morphism.t) list
+val dormant : t -> (Guarded.kind * Layout.t list) list
+val reason_from_rank : t -> rank:int -> Reason.t list
+
+(** Whether every bound and edge of each generic node in [pairs] (with no
+    guarded constraints or meets) already holds when each is replaced by its
+    witness. *)
+val witnessed : (t * [ `Node of t | `Point of int ]) list -> bool

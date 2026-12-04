@@ -3,16 +3,30 @@ open! Import
 module Binder = struct
   type t =
     | Name of Syntax.Name.t
+    | Wildcard of Loc.t
     | Ident of Typed.Ident.t
+
+  let of_syntax : Syntax.Binder.t -> t = function
+    | Name name -> Name name
+    | Wildcard loc -> Wildcard loc
+  ;;
 
   let name = function
     | Name name -> name.txt
+    | Wildcard _ -> "_"
     | Ident ident -> ident.name
+  ;;
+
+  let binding_name = function
+    | Name name -> Some name.txt
+    | Wildcard _ -> None
+    | Ident ident -> Option.some_if (not ident.wildcard) ident.name
   ;;
 
   let loc t ~enclosing =
     match t with
     | Name name -> name.loc
+    | Wildcard loc -> loc
     | Ident _ -> enclosing
   ;;
 end
@@ -203,13 +217,16 @@ module Expr = struct
 
   module Subs = struct
     module Provider = struct
-      type t =
+      type t = Run_code.Decoded.Provider.t =
         | Local of Typed.Ident.t
         | Toplevel of Canonical_name.t
+        | Outside_quote
 
-      let of_binder : Typed.Binder.t -> t = function
-        | Local ident -> Local ident
-        | Toplevel ident -> Toplevel (Canonical_name.of_string ident.name)
+      let of_typed : Typed.Provider.t -> t = function
+        | Local (Local ident) -> Local ident
+        | Local (Toplevel ident) ->
+          Toplevel (Canonical_name.of_string ident.name)
+        | Outside_quote -> Outside_quote
       ;;
 
       let matches_binder t (binder : Typed.Binder.t) =
@@ -217,7 +234,7 @@ module Expr = struct
         | Local a, Local b -> Typed.Ident.equal a b
         | Toplevel a, Toplevel b ->
           Canonical_name.equal a (Canonical_name.of_string b.name)
-        | (Local _ | Toplevel _), _ -> false
+        | (Local _ | Toplevel _ | Outside_quote), _ -> false
       ;;
     end
 
@@ -299,7 +316,9 @@ module Expr = struct
       | Error
   end
 
-  let binding (name, (annot : Syntax.Annot.t)) = Binder.Name name, annot
+  let binding (binder, (annot : Syntax.Annot.t)) =
+    Binder.of_syntax binder, annot
+  ;;
 
   (* What a case matches of an exception the scrutinee raises, if it is
      [exception p] or alternatives each of which is. *)
@@ -321,9 +340,9 @@ module Expr = struct
     | Lit lit -> Lit lit
     | Var (path, annot) -> Var (Path (path, annot))
     | App (f, x) -> App (sub f, sub x)
-    | Let (name, args, annot, equal, in_) ->
+    | Let (binder, args, annot, equal, in_) ->
       Let
-        { binder = Name name
+        { binder = Binder.of_syntax binder
         ; nonrec_ = false
         ; args = List.map args ~f:binding
         ; annot = annot.ty
@@ -331,9 +350,9 @@ module Expr = struct
         ; body = sub equal
         ; in_ = sub in_
         }
-    | Let_nonrec (name, args, annot, equal, in_) ->
+    | Let_nonrec (binder, args, annot, equal, in_) ->
       Let
-        { binder = Name name
+        { binder = Binder.of_syntax binder
         ; nonrec_ = true
         ; args = List.map args ~f:binding
         ; annot = annot.ty
@@ -342,16 +361,17 @@ module Expr = struct
         ; in_ = sub in_
         }
     | Seq (first, second) -> Seq (sub first, sub second)
-    | Let_mut (name, annot, equal, in_) ->
+    | Let_mut (binder, annot, equal, in_) ->
       Let_mut
-        { binder = Name name
+        { binder = Binder.of_syntax binder
         ; annot = annot.ty
         ; mode = annot.mode
         ; body = sub equal
         ; in_ = sub in_
         }
     | Assign (path, value) ->
-      Assign (Path (path.txt, Syntax.Annot.none), sub value)
+      Assign
+        (Path (path.txt, Syntax.Annot.none), sub value)
     | Store (target, value) -> Store (sub target, sub value)
     | Fun (args, body) ->
       Fun { args = List.map args ~f:binding; body = sub body }
@@ -469,7 +489,7 @@ module Expr = struct
     | Splice { code; subs = Implicit providers } ->
       Splice
         { code = sub code
-        ; subs = Providers (Map.map providers ~f:Subs.Provider.of_binder)
+        ; subs = Providers (Map.map providers ~f:Subs.Provider.of_typed)
         }
     | Toplevel_splice _ ->
       raise_s [%message "Generated code has a toplevel splice"]
@@ -537,12 +557,6 @@ module Expr = struct
     | Intrinsic intrinsic -> Ref (Intrinsic intrinsic, [])
   ;;
 
-  let decoded_provider : Run_code.Decoded.Provider.t -> Subs.Provider.t
-    = function
-    | Local ident -> Local ident
-    | Toplevel name -> Toplevel name
-  ;;
-
   let decoded_view (expr : Run_code.Decoded.Expr.t) : View.t =
     let loc = Loc.none in
     let sub expr = Decoded expr in
@@ -589,7 +603,7 @@ module Expr = struct
     | Splice { code; subs = Implicit providers } ->
       Splice
         { code = sub code
-        ; subs = Providers (Map.map providers ~f:decoded_provider)
+        ; subs = Providers providers
         }
     | Quote { body; viewpoint = _ } -> Quote (sub body)
     | In_viewpoint { viewpoint; sealed_ty; expr } ->

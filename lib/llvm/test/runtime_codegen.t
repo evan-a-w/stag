@@ -338,3 +338,43 @@ Nor can code held in data made at compile time:
   $ stag compile -runtime-codegen compile_time_boxed.stag -o compile_time_boxed
   Error: compile_time_boxed.stag:1:61-62: code made at compile time and held in data, embedding n from compile time, can't be compiled with run-time code generation
   [1]
+
+The code's value must fit the mode of Stag.Code.run's result, which its type
+records, so this is checked when the program is:
+
+  $ cat > ro.stag <<'EOF'
+  > let p = Ptr.make 0
+  > let ro : ptr[int] @ read_only = p
+  > let main = (Stag.Code.run .< ro >.).* <- 42; print_int p.*
+  > EOF
+  $ stag compile -runtime-codegen ro.stag -o ro
+  File "ro.stag", line 3, characters 11-37:
+  3 | let main = (Stag.Code.run .< ro >.).* <- 42; print_int p.*
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: This is read_only, because it is annotated read_only (at ro.stag:2:20-29), then Ro.ro is used (at ro.stag:3:29-31), then Stag.Code.run gives it, then the function returns it (at ro.stag:3:11-35), then it is read from a pointer's cell, which may hold it (at ro.stag:3:11-37), then it is dereferenced (at ro.stag:3:11-37), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at ro.stag:3:11-37)
+  [1]
+  $ cat > stack.stag <<'EOF'
+  > let main =
+  >   let b : box[int] @ global = Stag.Code.run .< stack_ (Box.make 42) >. in
+  >   print_int b.*
+  > EOF
+  $ stag compile -runtime-codegen stack.stag -o stack
+  File "stack.stag", line 2, characters 44-70:
+  2 |   let b : box[int] @ global = Stag.Code.run .< stack_ (Box.make 42) >. in
+                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: This expression has type <box[int] @ local>{..'_a} but an expression was expected of type <box[int]>{}
+  Their modes differ: This is local, because it is allocated by [stack_] (at stack.stag:2:47-67), then it is part of the value (at stack.stag:2:47-67), but must be at most global, because Stag.Code.run runs the code in a region of its own
+  [1]
+  $ cat > poly_mode.stag <<'EOF'
+  > let p = Ptr.make 0
+  > let ro : ptr[int] @ read_only = p
+  > let get_ro _ = ro
+  > let gen (f : (unit -> ptr[int] @ 'm) @ portable) = .< f () >.
+  > let main = let w : ptr[int] = Stag.Code.run (gen get_ro) in w.* <- 42; print_int p.*
+  > EOF
+  $ stag compile -runtime-codegen poly_mode.stag -o poly_mode
+  File "poly_mode.stag", line 5, characters 60-63:
+  5 | let main = let w : ptr[int] = Stag.Code.run (gen get_ro) in w.* <- 42; print_int p.*
+                                                                  ^^^
+  Error: This is read_only, because it is annotated read_only (at poly_mode.stag:2:20-29), then Poly_mode.ro is used (at poly_mode.stag:3:15-17), then the function returns it (at poly_mode.stag:3:15-17), then the function returns it (at poly_mode.stag:4:54-58), then Stag.Code.run gives it, then the function returns it (at poly_mode.stag:5:30-56), then w is used (at poly_mode.stag:5:60-61), then it is read from a pointer's cell, which may hold it (at poly_mode.stag:5:60-63), then it is dereferenced (at poly_mode.stag:5:60-63), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at poly_mode.stag:5:60-63)
+  [1]

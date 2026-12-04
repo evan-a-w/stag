@@ -21,6 +21,7 @@ module Decoded : sig
     type t =
       | Local of Typed.Ident.t
       | Toplevel of Canonical_name.t
+      | Outside_quote
     [@@deriving sexp_of]
   end
 
@@ -136,7 +137,7 @@ module Decoded : sig
   end
 end
 
-module Body : sig
+module Expr : sig
   type t =
     | Typed of Typed.Expr.t
     | Decoded of Decoded.Expr.t
@@ -144,9 +145,14 @@ module Body : sig
   val loc : t -> Loc.t
 end
 
-(** Code [Stag.Code.run] checks anew (in both the interpreters and JIT), along
-    with the capture-site types of the values it embeds. *)
+(** Code [Stag.Code.run] checks anew: as the interpreters hold it, or as
+    compiled code holds it, decoded. *)
 type t =
-  { expr : Body.t
+  { expr : Expr.t
   ; embedded : (Typed.Ident.t * Type.ty) list
+  (** Binds the plain values it embeds, each by its ident, at its type where it
+      was captured. *)
+  ; captured : (Typed.Ident.t * Type.ty) list
+  (** Everything it embeds, also within the functions it embeds, at its type
+      where it was captured, which must have no unknown type variables. *)
   }

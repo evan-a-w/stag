@@ -198,8 +198,8 @@ end
     (x/4
      (Toplevel_splice
       (code
-       (App (Var (Bound (Toplevel gen/5)) : "int -> <M.t>{}") (Lit (Int 0) : int)
-        : <M.t>{}))
+       (App (Var (Bound (Toplevel gen/5)) : "int -> <M.t @ const static>{}")
+        (Lit (Int 0) : int) : "<M.t @ const static>{}"))
       (expansion
        (Field
         (Record (record M.r)

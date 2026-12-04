@@ -34,8 +34,6 @@ val check_run_code
 
 val stamps : t -> Stamp_counter.t
 
-(** A fresh ident of a value of type [ty] code embeds, to bind while checking
-    code for [Stag.Code.run]. *)
+(** A fresh ident of a value of type [ty] code embeds, to bind in
+    [Run_code.embedded]. *)
 val add_embedded : t -> name:string -> ty:Type.ty -> Typed.Ident.t
-
-val remove_embedded : t -> Typed.Ident.t -> unit

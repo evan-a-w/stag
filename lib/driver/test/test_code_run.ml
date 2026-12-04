@@ -2,6 +2,17 @@ open! Import
 
 let check = File_check.check
 
+let both source =
+  List.iter
+    [ "treewalk", Treewalk.interpreter
+    ; "runtime_eval", Stag_runtime_eval.interpreter
+    ]
+    ~f:(fun (name, interpreter) ->
+      print_endline ("== " ^ name);
+      File_check.check ~interpreter ~run:true source;
+      print_endline "")
+;;
+
 let%expect_test "running code" =
   check
     ~run:true
@@ -53,7 +64,7 @@ let h = f (Stag.Code.run .< fun x -> x >.)
     File "a.stag", line 3, characters 8-42:
     3 | let h = f (Stag.Code.run .< fun x -> x >.)
                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at a.stag:3:10-42), then it is passed to a function (at a.stag:3:8-42), but must be at most portable, because it is annotated portable (at a.stag:2:11-19)
+    Error: This is nonportable, because Stag.Code.run gives it, then the function returns it (at a.stag:3:10-42), then it is passed to a function (at a.stag:3:8-42), but must be at most portable, because it is annotated portable (at a.stag:2:11-19)
     |}]
 ;;
 
@@ -106,5 +117,871 @@ let shown = match r with | n, s -> print_int n; print_endline s
     end
     --- output ---
     1one
+    |}]
+;;
+
+let%expect_test "Stag.Code.run gives a value at its result's mode" =
+  check
+    {|
+let p = Ptr.make 0
+let ro : ptr[int] @ read_only = p
+let main = (Stag.Code.run .< ro >.).* <- 42; print_int p.*
+|};
+  check
+    {|
+let ext : string @ nonportable external = "hello"
+let main = let g : string @ gc = Stag.Code.run .< ext >. in print_endline g
+|};
+  check
+    {|
+let main =
+  let b : box[int] @ global = Stag.Code.run .< stack_ (Box.make 42) >. in
+  print_int b.*
+|};
+  check
+    {|
+let main =
+  let a : ptr[int] @ global = Stag.Code.run .< let mut x = 42 in &x >. in
+  print_int a.*
+|};
+  both
+    {|
+let p = Ptr.make 1
+let main =
+  (Stag.Code.run .< p >.).* <- 42;
+  let b = Stag.Code.run .< Box.make 2 >. in
+  print_int (Int.add p.* b.*)
+|};
+  [%expect
+    {|
+    File "a.stag", line 4, characters 11-37:
+    4 | let main = (Stag.Code.run .< ro >.).* <- 42; print_int p.*
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:3:20-29), then A.ro is used (at a.stag:4:29-31), then Stag.Code.run gives it, then the function returns it (at a.stag:4:11-35), then it is read from a pointer's cell, which may hold it (at a.stag:4:11-37), then it is dereferenced (at a.stag:4:11-37), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:4:11-37)
+    File "a.stag", line 3, characters 28-30:
+    3 | let main = let g : string @ gc = Stag.Code.run .< ext >. in print_endline g
+                                    ^^
+    Error: This is external, because it is annotated external (at a.stag:2:19-39), then A.ext is used (at a.stag:3:50-53), then Stag.Code.run gives it, then the function returns it (at a.stag:3:33-56), then it is bound by an annotated let (at a.stag:3:28-30), but must be at most gc, because it is annotated gc (at a.stag:3:28-30)
+    File "a.stag", line 3, characters 44-70:
+    3 |   let b : box[int] @ global = Stag.Code.run .< stack_ (Box.make 42) >. in
+                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This expression has type <box[int] @ local>{..'_a} but an expression was expected of type <box[int]>{}
+    Their modes differ: This is local, because it is allocated by [stack_] (at a.stag:3:47-67), then it is part of the value (at a.stag:3:47-67), but must be at most global, because Stag.Code.run runs the code in a region of its own
+    File "a.stag", line 3, characters 44-70:
+    3 |   let a : ptr[int] @ global = Stag.Code.run .< let mut x = 42 in &x >. in
+                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This expression has type <ptr[int] @ local>{..'_a} but an expression was expected of type <ptr[int]>{}
+    Their modes differ: This is local, because it is the address of x, which may be in its region (at a.stag:3:65-67), then it is the address of x (at a.stag:3:65-67), but must be at most global, because Stag.Code.run runs the code in a region of its own
+    == treewalk
+    module A : sig
+      val p : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    44
+    == runtime_eval
+    module A : sig
+      val p : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    44
+    |}]
+;;
+
+let%expect_test "a code type records its value's mode" =
+  check
+    {|
+let ro : ptr[int] @ read_only = Ptr.make 0
+let q = .< ro >.
+let annotated : <ptr[int] @ read_only>{} = .< ro >.
+let default : <ptr[int]>{} = .< ro >.
+|};
+  check
+    {|
+let ro : ptr[int] @ read_only = Ptr.make 0
+let f (c : <ptr[int] @ 'm>{}) : ptr[int] @ 'm = Stag.Code.run c
+let w = f .< ro >.
+let main = w.* <- 1
+|};
+  [%expect
+    {|
+    File "a.stag", line 5, characters 29-37:
+    5 | let default : <ptr[int]>{} = .< ro >.
+                                     ^^^^^^^^
+    Error: This expression has type <ptr[int] @ read_only>{..'_a} but an expression was expected of type <ptr[int]>{}
+    Their modes differ: This is read_only, because it is annotated read_only (at a.stag:2:20-29), then A.ro is used (at a.stag:5:32-34), but must be at most writable, because its type is written without a mode (at a.stag:5:15-23)
+    File "a.stag", line 5, characters 11-14:
+    5 | let main = w.* <- 1
+                   ^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:2:20-29), then A.ro is used (at a.stag:4:13-15), then Stag.Code.run gives it, then the function returns it (at a.stag:3:48-63), then the function returns it (at a.stag:4:8-18), then A.w is used (at a.stag:5:11-12), then it is read from a pointer's cell, which may hold it (at a.stag:5:11-14), then it is dereferenced (at a.stag:5:11-14), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:5:11-14)
+    |}]
+;;
+
+let%expect_test "run is polymorphic in the code's mode" =
+  both
+    {|
+let run c = Stag.Code.run c
+let ro : ptr[int] @ read_only = Ptr.make 0
+let a : ptr[int] @ read_only = run .< ro >.
+let b : ptr[int] = run .< Ptr.make 1 >.
+let main = b.* <- 2; print_int (Int.add a.* b.*)
+|};
+  check
+    {|
+let run c = Stag.Code.run c
+let ro : ptr[int] @ read_only = Ptr.make 0
+let main = let w : ptr[int] = run .< ro >. in w.* <- 1
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val run : <'a>{} -> 'a
+      val ro : ptr[int]
+      val a : ptr[int]
+      val b : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    2
+    == runtime_eval
+    module A : sig
+      val run : <'a>{} -> 'a
+      val ro : ptr[int]
+      val a : ptr[int]
+      val b : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    2
+    File "a.stag", line 4, characters 46-49:
+    4 | let main = let w : ptr[int] = run .< ro >. in w.* <- 1
+                                                      ^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:3:20-29), then A.ro is used (at a.stag:4:37-39), then Stag.Code.run gives it, then the function returns it, by a tail call (at a.stag:2:12-27), then the function returns it (at a.stag:4:30-42), then w is used (at a.stag:4:46-47), then it is read from a pointer's cell, which may hold it (at a.stag:4:46-49), then it is dereferenced (at a.stag:4:46-49), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:4:46-49)
+    |}]
+;;
+
+let%expect_test "mode polymorphism doesn't hide the mode of embedded closures" =
+  check
+    {|
+let p = Ptr.make 0
+let ro : ptr[int] @ read_only = p
+let get_ro _ = ro
+let gen (f : (unit -> ptr[int] @ 'm) @ portable) = .< f () >.
+let main = let w : ptr[int] = Stag.Code.run (gen get_ro) in w.* <- 42; print_int p.*
+|};
+  check
+    {|
+let mk_local _ = exclave_ (stack_ (Box.make 999))
+let gen (f : (unit -> box[int] @ 'm) @ portable) = .< f () >.
+let clobber _ = let a @ local = stack_ (Box.make 111) in let b @ local = stack_ (Box.make 222) in Int.add a.* b.*
+let main = let b : box[int] @ global = Stag.Code.run (gen mk_local) in let _ = clobber () in print_int b.*
+|};
+  [%expect
+    {|
+    File "a.stag", line 6, characters 60-63:
+    6 | let main = let w : ptr[int] = Stag.Code.run (gen get_ro) in w.* <- 42; print_int p.*
+                                                                    ^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:3:20-29), then A.ro is used (at a.stag:4:15-17), then the function returns it (at a.stag:4:15-17), then the function returns it (at a.stag:5:54-58), then Stag.Code.run gives it, then the function returns it (at a.stag:6:30-56), then w is used (at a.stag:6:60-61), then it is read from a pointer's cell, which may hold it (at a.stag:6:60-63), then it is dereferenced (at a.stag:6:60-63), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:6:60-63)
+    File "a.stag", line 5, characters 58-66:
+    5 | let main = let b : box[int] @ global = Stag.Code.run (gen mk_local) in let _ = clobber () in print_int b.*
+                                                                  ^^^^^^^^
+    Error: This expression has type unit -> box[int] @ local but an expression was expected of type unit -> box[int]
+    Their modes differ: This is local, because it is allocated by [stack_] (at a.stag:2:26-49), then it is part of the value (at a.stag:2:26-49), then the function returns it (at a.stag:2:17-49), but must be at most global, because Stag.Code.run runs the code in a region of its own, then the function returns it (at a.stag:3:54-58)
+    |}]
+;;
+
+let%expect_test "a splice's value has its code's mode" =
+  check
+    {|
+let mk_local _ = exclave_ (stack_ (Box.make 999))
+let gen (f : (unit -> box[int] @ 'm) @ portable) = .< f () >.
+let b : box[int] @ global = .~(gen mk_local)
+let main = print_int b.*
+|};
+  check
+    {|
+let ro : ptr[int] @ read_only = Ptr.make 0
+let f (c : <ptr[int] @ read_only>{}) = .< (.~c).* <- 1 >.
+|};
+  both
+    {|
+let ro : ptr[int] @ read_only = Ptr.make 5
+let f (c : <ptr[int] @ read_only>{}) = .< (.~c).* >.
+let main = print_int (Stag.Code.run (f .< ro >.))
+|};
+  [%expect
+    {|
+    File "a.stag", line 4, characters 28-44:
+    4 | let b : box[int] @ global = .~(gen mk_local)
+                                    ^^^^^^^^^^^^^^^^
+    Error: This is local, because it is allocated by [stack_] (at a.stag:2:26-49), then it is part of the value (at a.stag:2:26-49), then the function returns it (at a.stag:2:17-49), then the function returns it (at a.stag:3:54-58), then the code types are unified, then it is the value of the spliced code (at a.stag:4:28-44), but must be at most global, because it is annotated global (at a.stag:4:19-25), then it is bound by an annotated let (at a.stag:4:19-25)
+    File "a.stag", line 3, characters 42-49:
+    3 | let f (c : <ptr[int] @ read_only>{}) = .< (.~c).* <- 1 >.
+                                                  ^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:3:23-32), then it is the value of the spliced code (at a.stag:3:42-47), then it is read from a pointer's cell, which may hold it (at a.stag:3:42-49), then it is dereferenced (at a.stag:3:42-49), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:3:42-49)
+    == treewalk
+    module A : sig
+      val ro : ptr[int]
+      val f : <ptr[int] @ read_only>{} -> <int @ read_only>{..'a}
+      val main : unit
+    end
+    --- output ---
+    5
+    == runtime_eval
+    module A : sig
+      val ro : ptr[int]
+      val f : <ptr[int] @ read_only>{} -> <int @ read_only>{..'a}
+      val main : unit
+    end
+    --- output ---
+    5
+    |}]
+;;
+
+let%expect_test "a polymorphic read_only constant is lifted into code" =
+  both
+    {|
+let run c = Stag.Code.run c
+let ro_none : option['a] @ read_only = None
+let main = let _ = run .< ro_none >. in print_endline "ok"
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val run : <'a>{} -> 'a
+      val ro_none : option['a]
+      val main : unit
+    end
+    --- output ---
+    ok
+
+    == runtime_eval
+    module A : sig
+      val run : <'a>{} -> 'a
+      val ro_none : option['a]
+      val main : unit
+    end
+    --- output ---
+    ok
+    |}]
+;;
+
+let%expect_test "nested quotes run one level at a time" =
+  both
+    {|
+let main =
+  let c1 = Stag.Code.run .< .< let x = 42 in .< x >. >. >. in
+  let c2 = Stag.Code.run c1 in
+  print_int (Stag.Code.run c2)
+|};
+  both
+    {|
+let main =
+  let y = 2 in
+  let c1 = Stag.Code.run .< let x = 40 in .< let z = 1 in .< Int.add x (Int.add y z) >. >. >. in
+  let c2 = Stag.Code.run c1 in
+  print_int (Stag.Code.run c2)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      val main : unit
+    end
+    --- output ---
+    42
+    == treewalk
+    module A : sig
+      val main : unit
+    end
+    --- output ---
+    43
+    == runtime_eval
+    module A : sig
+      val main : unit
+    end
+    --- output ---
+    43
+    |}]
+;;
+
+let%expect_test "code run while code is run" =
+  both
+    {|
+let p = Ptr.make 1
+let main =
+  let inner = Stag.Code.run .< fun n -> Int.add n (Stag.Code.run .< Int.add p.* 1 >.) >. in
+  print_int (inner (Stag.Code.run .< 39 >.))
+|};
+  both
+    {|
+let add k = Stag.Code.run .< Int.add k 1 >.
+let main = let k = 3 in print_int (Stag.Code.run .< Int.add k (add 38) >.)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val p : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    41
+    == runtime_eval
+    module A : sig
+      val p : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    41
+    == treewalk
+    module A : sig
+      val add : int -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      val add : int -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    |}]
+;;
+
+let%expect_test "S3: code mode subtyping applies inner type's mode crossing" =
+  both
+    {|
+let run_local_int (c : <int @ local>{}) = Stag.Code.run c
+let main = print_int (run_local_int .< 42 >.)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val run_local_int : <int @ local>{} -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      val run_local_int : <int @ local>{} -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    |}]
+;;
+
+let%expect_test "C3: quote context entries carry modes and reject mode \
+                 violations statically"
+  =
+  (* Repro 1: write_x spliced with read_only via toplevel splice *)
+  check
+    {|
+let write_x = .< forget x in x.* <- 42 >.
+let mk (get : (unit -> ptr[int] @ 'm) @ portable) = .< let x = get () in .~write_x >.
+let p_ro = Ptr.make 1
+let get_ro _ : ptr[int] @ read_only = p_ro
+let main = .~(mk get_ro); print_endline (Int.to_string p_ro.*)
+|};
+  (* Repro 2: write_x via Stag.Code.run *)
+  check
+    {|
+let write_x = .< forget x in x.* <- 42 >.
+let mk (get : (unit -> ptr[int] @ 'm) @ portable) = .< let x = get () in .~write_x >.
+let p_rw = Ptr.make 1
+let p_ro = Ptr.make 1
+let get_rw _ = p_rw
+let get_ro _ : ptr[int] @ read_only = p_ro
+let main =
+  Stag.Code.run (mk get_rw);
+  Stag.Code.run (mk get_ro)
+|};
+  (* Repro 3: stack escape via store_x *)
+  check
+    {|
+let mut leak : option[ptr[int]] = None
+let store_x = .< forget x in leak <- Some x >.
+let main =
+  let x = stack_ (Ptr.make 42) in
+  .~store_x
+|};
+  (* Repro 4: prog = .< fun (x : ptr[int] @ read_only) -> .~write_x >. *)
+  check
+    {|
+let write_x = .< forget x in x.* <- 42 >.
+let prog = .< fun (x : ptr[int] @ read_only) -> .~write_x >.
+let main =
+  let f = Stag.Code.run prog in
+  let p = Ptr.make 1 in
+  let ro @ read_only = p in
+  f ro; print_endline (Int.to_string p.*)
+|};
+  (* Assigning a local into a global mutable via a quote *)
+  check
+    {|
+let assign_local = .< forget x in x <- stack_ (Ptr.make 1) >.
+let main =
+  let mut x @ global = Ptr.make 0 in
+  .~assign_local
+|};
+  (* Assigning a local inside region_ via an open-tail quote *)
+  check
+    {|
+let f (c : <unit>{..'r}) = .< region_ (.~c) >.
+let c_bad = .< forget x in x <- stack_ (Ptr.make 1) >.
+let main =
+  let mut x @ local = stack_ (Ptr.make 0) in
+  .~(f c_bad)
+|};
+  (* Global closure inside a quote capturing a local via an open-tail quote *)
+  check
+    {|
+let f c = .< let g _ @ global = .~c in g >.
+let escape _ =
+  let x = stack_ (Ptr.make 42) in
+  .~(f .< forget x in x.* >.)
+|};
+  [%expect
+    {|
+    File "a.stag", line 6, characters 17-23:
+    6 | let main = .~(mk get_ro); print_endline (Int.to_string p_ro.*)
+                         ^^^^^^
+    Error: This expression has type unit -> ptr[int] @ read_only but an expression was expected of type unit -> ptr[int]
+    Their modes differ: This is read_only, because it is annotated read_only (at a.stag:5:26-35), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:2:29-32), then it is dereferenced (at a.stag:2:29-32), then it is read from a pointer's cell, which may hold it (at a.stag:2:29-32), then its type turned out to be ptr['_a], which has pointers, then x is used (at a.stag:2:29-30), then x is used (at a.stag:3:73-82), then the function returns it (at a.stag:3:63-69)
+    File "a.stag", line 10, characters 20-26:
+    10 |   Stag.Code.run (mk get_ro)
+                             ^^^^^^
+    Error: This expression has type unit -> ptr[int] @ read_only but an expression was expected of type unit -> ptr[int]
+    Their modes differ: This is read_only, because it is annotated read_only (at a.stag:7:26-35), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:2:29-32), then it is dereferenced (at a.stag:2:29-32), then it is read from a pointer's cell, which may hold it (at a.stag:2:29-32), then its type turned out to be ptr['_a], which has pointers, then x is used (at a.stag:2:29-30), then x is used (at a.stag:3:73-82), then the function returns it (at a.stag:3:63-69)
+    File "a.stag", line 6, characters 2-11:
+    6 |   .~store_x
+          ^^^^^^^^^
+    Error: This is local, because it is allocated by [stack_] (at a.stag:5:10-30), then it is part of the value (at a.stag:5:10-30), then x is used (at a.stag:6:2-11), but must be at most global, because A.leak is a toplevel (at a.stag:2:34-38), then A.leak holds it (at a.stag:2:34-38), then it is assigned to A.leak (at a.stag:3:29-43), then it is held (at a.stag:3:42-43), then its type turned out to be ptr[int], which has pointers, then x is used (at a.stag:3:42-43)
+    File "a.stag", line 3, characters 48-57:
+    3 | let prog = .< fun (x : ptr[int] @ read_only) -> .~write_x >.
+                                                        ^^^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:3:34-43), then x is passed to the function (at a.stag:3:14-57), then x is used (at a.stag:3:48-57), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:2:29-32), then it is dereferenced (at a.stag:2:29-32), then it is read from a pointer's cell, which may hold it (at a.stag:2:29-32), then its type turned out to be ptr['_a], which has pointers, then x is used (at a.stag:2:29-30)
+    File "a.stag", line 5, characters 2-16:
+    5 |   .~assign_local
+          ^^^^^^^^^^^^^^
+    Error: This is local, because it is allocated by [stack_] (at a.stag:2:39-58), then it is part of the value (at a.stag:2:39-58), then it is assigned to x (at a.stag:2:34-58), then it is assigned to x (at a.stag:5:2-16), but must be at most global, because it is annotated global (at a.stag:4:14-20)
+    File "a.stag", line 6, characters 7-12:
+    6 |   .~(f c_bad)
+               ^^^^^
+    Error: The row {x : mut '_b @ local <- global; ..'_c} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- local; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:32-51), then it is part of the value (at a.stag:3:32-51), then it is assigned to x (at a.stag:3:27-51), then it is assigned to x (at a.stag:2:38-43), but must be at most regional, because x outlives the [region_], which it is assigned in (at a.stag:2:38-43)
+    File "a.stag", lines 4-5, characters 2-29:
+    4 |   let x = stack_ (Ptr.make 42) in
+    5 |   .~(f .< forget x in x.* >.)
+    Error: This is local, because it is allocated by [stack_] (at a.stag:4:10-30), then it is part of the value (at a.stag:4:10-30), then x is used (at a.stag:5:2-29), then x is captured by a closure (at a.stag:2:32-35), then the closure is made (at a.stag:2:13-40), then g is used (at a.stag:2:39-40), then the code types are unified, then it is the value of the spliced code (at a.stag:5:2-29), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at a.stag:4:2-5:29)
+    |}]
+;;
+
+let%expect_test "C6: run-time code elaboration does not re-check modes against \
+                 erased snapshots"
+  =
+  both
+    {|
+let wrap (x : 'a @ portable) = .< x >.
+let main =
+  let f_global (p : ptr[int] @ global) = p.* in
+  let f_local (p : ptr[int] @ local) = p.* in
+  let c1 = .< let g = .~(wrap f_global) in let p = Ptr.make 1 in g p >. in
+  let c2 = .< let g = .~(wrap f_local) in let p = stack_ (Ptr.make 42) in g p >. in
+  print_endline (Int.to_string (Stag.Code.run c1));
+  print_endline (Int.to_string (Stag.Code.run c2))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+    |}]
+;;
+
+let%expect_test "R4.1: open-tail closure/exclave locks do not add assignment \
+                 constraints for unread-only entries"
+  =
+  both
+    {|
+let f c = .< let g _ = .~c in let r = g () in r >.
+let ok _ =
+  let x = stack_ (Ptr.make 42) in
+  .~(f .< forget x in x.* >.)
+let main = print_int (ok ())
+|};
+  both
+    {|
+let wrap c = .< fun _ -> exclave_ (.~c) >.
+let ok _ =
+  let x = stack_ (Ptr.make 42) in
+  let f = .~(wrap (forget x in .< x >.)) in
+  let r = f () in
+  r.*
+let main = print_int (ok ())
+|};
+  check
+    {|
+let f c = .< let g _ = .~c in g () >.
+let bad_assign _ =
+  let mut x = stack_ (Ptr.make 0) in
+  .~(f .< forget x in x <- stack_ (Ptr.make 1) >.)
+|};
+  check
+    {|
+let wrap c = .< fun _ -> .~c >.
+let bad_closure _ =
+  let x = stack_ (Ptr.make 42) in
+  let g @ global = .~(wrap (forget x in .< x.* >.)) in
+  g
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val f : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val ok : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      val f : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val ok : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == treewalk
+    module A : sig
+      val wrap : <'a>{..'b} -> <'c -> 'a>{..'d} where ..'b <= {..'d}
+      val ok : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      val wrap : <'a>{..'b} -> <'c -> 'a>{..'d} where ..'b <= {..'d}
+      val ok : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    File "a.stag", line 5, characters 7-49:
+    5 |   .~(f .< forget x in x <- stack_ (Ptr.make 1) >.)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The row {x : mut '_b @ local <- global; ..'_c} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- local; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:5:27-46), then it is part of the value (at a.stag:5:27-46), then it is assigned to x (at a.stag:5:22-46), but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region (at a.stag:2:23-26)
+    File "a.stag", line 5, characters 10-16:
+    5 |   let g @ global = .~(wrap (forget x in .< x.* >.)) in
+                  ^^^^^^
+    Error: This is local, because it is allocated by [stack_] (at a.stag:4:10-30), then it is part of the value (at a.stag:4:10-30), then x is used (at a.stag:5:19-51), then x is captured by a closure (at a.stag:2:25-28), then the closure is made (at a.stag:2:16-28), then the code types are unified, then it is the value of the spliced code (at a.stag:5:19-51), then it is bound by an annotated let (at a.stag:5:10-16), but must be at most global, because it is annotated global (at a.stag:5:10-16)
+    |}]
+;;
+
+let%expect_test "R4.5: run-time code elaboration preserves static name \
+                 resolution in nested quotes"
+  =
+  both
+    {|
+let read_x = .< forget x in x.* >.
+let prog = .<
+  let x = Ptr.make 1 in
+  let c = .< .~read_x >. in
+  Stag.Code.run .< let x = Ptr.make 99 in .~c >.
+>.
+let main = print_int (Stag.Code.run prog)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val read_x : <'a>{x : ptr['a]; ..'b}
+      val prog : <int>{..'a}
+      val main : unit
+    end
+    --- output ---
+    99
+    == runtime_eval
+    module A : sig
+      val read_x : <'a>{x : ptr['a]; ..'b}
+      val prog : <int>{..'a}
+      val main : unit
+    end
+    --- output ---
+    99
+    |}]
+;;
+
+let%expect_test "R4.6: summary prints constrained Var_at code modes" =
+  check
+    {|
+let run_static c : string @ static = Stag.Code.run c
+let keep_portable (c : <string @ global 'm>{}) : <string @ global 'm>{} with 'm <= portable = c
+|};
+  [%expect
+    {|
+    module A : sig
+      val run_static : <string @ static>{} -> string @ static
+      val keep_portable : <string @ portable>{} -> <string @ portable>{}
+    end
+    |}]
+;;
+
+let%expect_test "R5.1: context entries separate read and write modes" =
+  both
+    {|
+let wrap c = .< let g _ = .~c in g () >.
+let run _ =
+  let mut x = stack_ (Ptr.make 0) in
+  .~(wrap (forget x in .< x <- Ptr.make 1 >.));
+  let r = x.* in r
+let main = print_int (run ())
+|};
+  both
+    {|
+let wrap c = .< let g _ = .~c in g () >.
+let use c = .< let mut x = stack_ (Ptr.make 0) in .~(wrap c); let r = x.* in r >.
+let run _ = .~(use (forget x in .< x <- Ptr.make 1 >.))
+let main = print_int (run ())
+|};
+  both
+    {|
+let wrap c = .< let g _ = .~c in g () >.
+let run _ =
+  let mut x = stack_ (Ptr.make 10) in
+  let v = .~(wrap (forget x in .< let a = x.* in x <- Ptr.make 20; a >.)) in
+  Int.add v x.*
+let main = print_int (run ())
+|};
+  check
+    {|
+let wrap c = .< let g _ = .~c in g () >.
+let use c = .< let mut x = stack_ (Ptr.make 0) in .~(wrap c); let r = x.* in r >.
+let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
+|};
+  check
+    {|
+let reg c = .< region_ (.~c) >.
+let use c = .< let mut x = stack_ (Ptr.make 0) in .~(reg c); let r = x.* in r >.
+let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
+|};
+  check
+    {|
+let wrap c = .< let g _ = .~c in g >.
+let bad _ =
+  let mut x = stack_ (Ptr.make 0) in
+  .~(wrap (forget x in .< x >.))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val run : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    1
+    == runtime_eval
+    module A : sig
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val run : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    1
+    == treewalk
+    module A : sig
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val use : <'a>{g?'b : immut unit -> 'a; ..'c} -> <int>{..'d} where ..'c <= {x?'e : ptr[int] @ local; ..'f}, ..'f <= {..'d}
+      val run : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    1
+    == runtime_eval
+    module A : sig
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val use : <'a>{g?'b : immut unit -> 'a; ..'c} -> <int>{..'d} where ..'c <= {x?'e : ptr[int] @ local; ..'f}, ..'f <= {..'d}
+      val run : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    1
+    == treewalk
+    module A : sig
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val run : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    30
+    == runtime_eval
+    module A : sig
+      val wrap : <'a>{g?'b : immut unit -> 'a; ..'c} -> <'a>{..'d} where ..'c <= {..'d}
+      val run : 'a -> int
+      val main : unit
+    end
+    --- output ---
+    30
+    File "a.stag", line 4, characters 32-62:
+    4 | let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
+                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The row {x : mut ptr[int @@ 'm1] @ local <- global; ..'_b} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- local; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:4:40-59), then it is part of the value (at a.stag:4:40-59), then it is assigned to x (at a.stag:4:35-59), but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region (at a.stag:2:26-29) where ..'_b <= {}
+    File "a.stag", line 4, characters 32-62:
+    4 | let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
+                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The row {x : mut ptr[int @@ 'm1] @ local <- global; ..'_b} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- local; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:4:40-59), then it is part of the value (at a.stag:4:40-59), then it is assigned to x (at a.stag:4:35-59), then it is assigned to x (at a.stag:2:23-28), but must be at most regional, because x outlives the [region_], which it is assigned in (at a.stag:2:23-28) where ..'_b <= {}
+    File "a.stag", lines 4-5, characters 2-32:
+    4 |   let mut x = stack_ (Ptr.make 0) in
+    5 |   .~(wrap (forget x in .< x >.))
+    Error: This is local, because it is allocated by [stack_] (at a.stag:4:14-33), then it is part of the value (at a.stag:4:14-33), then it initializes x (at a.stag:4:2-5:32), then x is used (at a.stag:5:2-32), then x is captured by a closure (at a.stag:2:26-29), then its type turned out to be ptr[int], which has pointers, then the closure is made (at a.stag:2:16-34), then g is used (at a.stag:2:33-34), then the code types are unified, then it is the value of the spliced code (at a.stag:5:2-32), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at a.stag:4:2-5:32)
+    |}]
+;;
+
+let%expect_test "R5.2: deferred If_assigned errors preserve mode reason chain \
+                 and locations"
+  =
+  check
+    {|
+let use c = .< let mut x = stack_ (Ptr.make 0) in let g _ = .~c in g (); x.* >.
+let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
+|};
+  check
+    {|
+let use c = .< let mut x = stack_ (Ptr.make 0) in region_ (.~c); x.* >.
+let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
+|};
+  check
+    {|
+let use c = .< let mut x = stack_ (Ptr.make 0) in let g _ = .~c in g (); x.* >.
+let f (c : <unit>{x : ptr[int] @ local <- local}) =
+  let _ = use c in
+  let _ = match true with | true -> c | false -> (forget x in .< x <- Ptr.make 1 >.) in
+  ()
+|};
+  check
+    {|
+let use c = .< let mut x = stack_ (Ptr.make 0) in region_ (.~c); x.* >.
+let f (c : <unit>{x : ptr[int] @ local <- local}) =
+  let _ = use c in
+  let _ = match true with | true -> c | false -> (forget x in .< x <- Ptr.make 1 >.) in
+  ()
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 32-62:
+    3 | let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
+                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The row {x : mut ptr[int @@ 'm1] @ regional <- local; ..'_b} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- global; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:40-59), then it is part of the value (at a.stag:3:40-59), then it is assigned to x (at a.stag:3:35-59), then the code types are unified, but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region (at a.stag:2:60-63) where ..'_a <= {}
+    File "a.stag", line 3, characters 32-62:
+    3 | let bad _ = .~(use (forget x in .< x <- stack_ (Ptr.make 1) >.))
+                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The row {x : mut ptr[int @@ 'm1] @ regional <- local; ..'_b} is incompatible with the row {x : mut ptr[int @@ 'm0] @ regional <- global; ..'_a}
+    The modes of x don't match: This is local, because it is allocated by [stack_] (at a.stag:3:40-59), then it is part of the value (at a.stag:3:40-59), then it is assigned to x (at a.stag:3:35-59), then the code types are unified, but must be at most regional, because x outlives the [region_], which it is assigned in (at a.stag:2:58-63), then it is assigned to x (at a.stag:2:58-63) where ..'_a <= {}
+    File "a.stag", line 5, characters 62-83:
+    5 |   let _ = match true with | true -> c | false -> (forget x in .< x <- Ptr.make 1 >.) in
+                                                                      ^^^^^^^^^^^^^^^^^^^^^
+    Error: This is local, because it is annotated local (at a.stag:3:42-47), then the code types are unified, but must be at most global, because it is assigned to x from a closure, which may be called from a shorter region (at a.stag:2:60-63)
+    File "a.stag", line 5, characters 62-83:
+    5 |   let _ = match true with | true -> c | false -> (forget x in .< x <- Ptr.make 1 >.) in
+                                                                      ^^^^^^^^^^^^^^^^^^^^^
+    Error: This is local, because it is annotated local (at a.stag:3:42-47), then the code types are unified, then it is assigned to x (at a.stag:2:58-63), but must be at most regional, because x outlives the [region_], which it is assigned in (at a.stag:2:58-63)
+    |}]
+;;
+
+let%expect_test "R5.5: static resolution for By_symbol toplevels and Providers \
+                 under Stag.Code.run"
+  =
+  both
+    {|
+let cell = Ptr.make 10
+let prog = .<
+  let c = .< cell.* >. in
+  Stag.Code.run c
+>.
+let main = print_int (Stag.Code.run prog)
+|};
+  both
+    {|
+let mk _ =
+  let x = 42 in
+  .< x >.
+let prog =
+  let c = mk () in
+  .< let y = .~c in
+     let wrap d = .< .~d >. in
+     let z = Stag.Code.run .< let x = 7 in .~(wrap (forget x in .< x >.)) >. in
+     Int.add y z >.
+let main = print_int (Stag.Code.run prog)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val cell : ptr[int]
+      val prog : <int>{..'a}
+      val main : unit
+    end
+    --- output ---
+    10
+    == runtime_eval
+    module A : sig
+      val cell : ptr[int]
+      val prog : <int>{..'a}
+      val main : unit
+    end
+    --- output ---
+    10
+    == treewalk
+    module A : sig
+      val mk : 'a -> <int>{..'b}
+      val prog : <int>{}
+      val main : unit
+    end
+    --- output ---
+    49
+    == runtime_eval
+    module A : sig
+      val mk : 'a -> <int>{..'b}
+      val prog : <int>{}
+      val main : unit
+    end
+    --- output ---
+    49
     |}]
 ;;

@@ -16,6 +16,7 @@ module Decoded = struct
     type t =
       | Local of Typed.Ident.t
       | Toplevel of Canonical_name.t
+      | Outside_quote
     [@@deriving sexp_of]
   end
 
@@ -131,7 +132,7 @@ module Decoded = struct
   end
 end
 
-module Body = struct
+module Expr = struct
   type t =
     | Typed of Typed.Expr.t
     | Decoded of Decoded.Expr.t
@@ -143,6 +144,7 @@ module Body = struct
 end
 
 type t =
-  { expr : Body.t
+  { expr : Expr.t
   ; embedded : (Typed.Ident.t * Type.ty) list
+  ; captured : (Typed.Ident.t * Type.ty) list
   }

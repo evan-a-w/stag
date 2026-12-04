@@ -214,7 +214,7 @@ let set_global t id g =
 let register_synthetic_persistent t ~name entry =
   let stamp = t.next_synthetic_stamp in
   t.next_synthetic_stamp <- stamp - 1;
-  let ident : Typed.Ident.t = { name; stamp } in
+  let ident = Typed.Ident.create ~name ~stamp in
   Hashtbl.set t.persistent ~key:ident ~data:entry;
   Option.iter t.active_tx ~f:(fun tx ->
     tx.added_persistent <- ident :: tx.added_persistent);
@@ -326,8 +326,8 @@ let replace_error_with_unit ~fresh_id ty =
             | Type.ATy t -> Type.ATy (go_ty t)
             | ARow r -> ARow (go_row r)
             | AMode _ as a -> a) )
-    | TCode { inner; context } ->
-      TCode { inner = go_ty inner; context = go_row context }
+    | TCode { inner; context; mode } ->
+      TCode { inner = go_ty inner; context = go_row context; mode }
     | TRecord { id; row } ->
       (match Hashtbl.find seen id with
        | Some existing -> existing
@@ -355,8 +355,8 @@ let replace_error_with_unit ~fresh_id ty =
   and go_row (row : Type.row) : Type.row =
     match Type.canonical_row row with
     | (REmpty | RVar _) as r -> r
-    | RExtend (label, pres, assigned, ty, rest) ->
-      RExtend (label, pres, assigned, go_ty ty, go_row rest)
+    | RExtend (label, pres, assigned, mode, ty, rest) ->
+      RExtend (label, pres, assigned, mode, go_ty ty, go_row rest)
   in
   go_ty ty
 ;;
@@ -510,7 +510,7 @@ let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
   let rec go seen (expr : Typed.Expr.t) =
     match expr.desc with
     | Var (Intrinsic intrinsic, _) -> Some intrinsic
-    | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident)), _)
+    | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _)
       when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; _ } -> go (ident :: seen) body
@@ -525,7 +525,7 @@ let resolve_external t (expr : Typed.Expr.t) =
     match expr.desc with
     | External { symbol; signature; at_compile_time } ->
       Some (symbol, signature, at_compile_time)
-    | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident)), _)
+    | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _)
       when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; _ } -> go (ident :: seen) body
@@ -1963,7 +1963,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
             in
             lower_chain_indirect t ctx env ~init:call ~rest_args:rest ~tail ~loc)
         | _, [] -> lower_expr t ctx env head ~tail)
-     | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident)), _) ->
+     | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _) ->
        (match Hashtbl.find t.toplevels ident with
         | Some ({ kind = Function _; _ } as top) ->
           let instance_ty =
@@ -2300,7 +2300,7 @@ and lower_var
      | None ->
        Or_error.error_s
          [%message "Lower: unbound local ident" (ident : Typed.Ident.t)])
-  | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
+  | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
     (match block_kind t expr with
      | Some `Pointer ->
        let placement = placement_of_made t ctx.subst expr.made.made in
@@ -2969,11 +2969,11 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
         Hash_set.add seen_captures ident;
         Queue.enqueue captures cap))
   in
-  let record_implicit_providers (providers : Typed.Binder.t String.Map.t) =
+  let record_implicit_providers (providers : Typed.Provider.t String.Map.t) =
     Map.data providers
     |> List.fold_result ~init:() ~f:(fun () -> function
-      | Typed.Binder.Local ident -> record_capture ident
-      | Toplevel _ -> Ok ())
+      | Typed.Provider.Local (Local ident) -> record_capture ident
+      | Local (Toplevel _) | Outside_quote -> Ok ())
   in
   let rec walk ~depth (e : Typed.Expr.t) =
     match e.desc with
@@ -3326,7 +3326,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
           Or_error.error_s
             [%message
               "Lower: assigning non-mutable local" (ident : Typed.Ident.t)])
-     | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
+     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
        (match Hashtbl.find t.toplevels ident with
         | Some top ->
           let%map global =

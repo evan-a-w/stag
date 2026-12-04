@@ -129,28 +129,23 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
     in
     let capture_idents = Array.of_list_map embedded ~f:fst in
     let%bind typed =
-      Exn.protect
-        ~finally:(fun () ->
-          List.iter embedded ~f:(fun (ident, _) ->
-            Runtime_eval.remove_embedded t.rt ident))
-        ~f:(fun () ->
-          let%bind expr =
-            Ast_decode.decode
-              ~stamps:(Runtime_eval.stamps t.rt)
-              ~add_ident_info:(fun ~ident ~info ->
-                Runtime_eval.add_ident_info t.rt ~ident ~info)
-              ~refs:t.refs
-              ~annots:t.annots
-              ~type_vals:t.type_vals
-              ~viewpoint:(Jit.viewpoint t.jit)
-              ~captures:capture_idents
-              ast_bytes
-          in
-          Runtime_eval.check_run_code
-            t.rt
-            { Run_code.expr = Decoded expr; embedded }
-            ~ty
-            ~level:0)
+      let%bind expr =
+        Ast_decode.decode
+          ~stamps:(Runtime_eval.stamps t.rt)
+          ~add_ident_info:(fun ~ident ~info ->
+            Runtime_eval.add_ident_info t.rt ~ident ~info)
+          ~refs:t.refs
+          ~annots:t.annots
+          ~type_vals:t.type_vals
+          ~viewpoint:(Jit.viewpoint t.jit)
+          ~captures:capture_idents
+          ast_bytes
+      in
+      Runtime_eval.check_run_code
+        t.rt
+        { Run_code.expr = Decoded expr; embedded; captured = embedded }
+        ~ty
+        ~level:0
     in
     let%bind unit_ =
       Runtime_eval.Lower.compile_expr

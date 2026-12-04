@@ -35,6 +35,9 @@ type t =
   ; warnings : Warning.Settings.t
   (** At the code: those of its module, changed by enclosing [warning]
       attributes. *)
+  ; check_modes : bool
+  (** [false] only in [check_run_code], where static checking has already
+      verified modes and run-time elaboration only needs types for lowering. *)
   }
 
 and quote =

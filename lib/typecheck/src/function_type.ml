@@ -1,5 +1,13 @@
 open! Import
 
+module Param = struct
+  type t =
+    { ident : Typed.Ident.t
+    ; ty : Type.ty
+    ; binding_name : string option
+    }
+end
+
 module Level = struct
   type t =
     { args : (Typed.Ident.t * Type.ty) list
@@ -13,6 +21,7 @@ type t =
   { args : (Typed.Ident.t * Type.ty) list
   ; annots : (Typed.Ident.t * Syntax.Annot.t) list
   ; inner : Level.t list
+  ; params : Param.t list
   ; body : Source.Expr.t
   ; result_annot : Syntax.Type_expr.t option
   ; res_ty : Type.ty
@@ -23,7 +32,7 @@ type t =
   ; export_c_ints : (C_int.t option list * C_int.t option) option
   }
 
-let params t = t.args @ List.concat_map t.inner ~f:(fun level -> level.args)
+let params t = t.params
 
 (* [fun]s directly nested in [body], each with its arguments and location, and
    the innermost body. *)
@@ -57,8 +66,8 @@ let create
       scope
       (List.filter_map args ~f:(fun ((binder : Source.Binder.t), _) ->
          match binder with
-         | Name name when not (String.equal name.txt "_") -> Some name
-         | Name _ | Ident _ -> None))
+         | Name name -> Some name
+         | Wildcard _ | Ident _ -> None))
       ~error:(fun name -> Duplicate_parameter name));
   let arity = List.length args in
   let level_arities = List.map levels ~f:(fun (args, _) -> List.length args) in
@@ -130,12 +139,14 @@ let create
   let bound =
     List.map args ~f:(fun (binder, ty, resolved, _) ->
       let ident = Program_env.bind scope.program binder ty ~level:scope.level in
-      ( (ident, ty)
+      ( { Param.ident; ty; binding_name = Source.Binder.binding_name binder }
       , Option.some_if (not (Syntax.Annot.is_none resolved)) (ident, resolved) ))
   in
+  let params = List.map bound ~f:fst in
   let level bound =
     let args, annots = List.unzip bound in
-    args, List.filter_opt annots
+    ( List.map args ~f:(fun (param : Param.t) -> param.ident, param.ty)
+    , List.filter_opt annots )
   in
   let args, annots = level (List.take bound arity) in
   let inner =
@@ -149,6 +160,7 @@ let create
   { args
   ; annots
   ; inner
+  ; params
   ; body
   ; result_annot
   ; res_ty

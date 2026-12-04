@@ -278,6 +278,7 @@ module Error_key = struct
           { declaration : string
           ; error : t
           }
+      | Writable_modality
       | Already_reported
       | Alias_unresolvable of string
       | Internal_error of string
@@ -321,7 +322,8 @@ module Error_key = struct
       | Invalid_constraint s -> Invalid_constraint s
       | Duplicate_signature_item item -> Duplicate_signature_item item
       | Signature_missing { kind; name } -> Signature_missing { kind; name }
-      | Signature_value_mismatch { name; got; expected; defined_at } ->
+      | Signature_value_mismatch
+          { name; got; expected; outer_reasons = _; defined_at } ->
         Signature_value_mismatch { name; got; expected; defined_at }
       | Signature_value_returns_function { name; suggested; defined_at } ->
         Signature_value_returns_function { name; suggested; defined_at }
@@ -440,6 +442,7 @@ module Error_key = struct
         Shadowed_prelude_module { error = of_kind error; module_; shadowed_by }
       | In_generated_declaration { declaration; generated = _; error } ->
         In_generated_declaration { declaration; error = of_kind error }
+      | Writable_modality -> Writable_modality
       | Already_reported -> Already_reported
       | Alias_unresolvable s -> Alias_unresolvable s
       | Internal_error e -> Internal_error (Error.to_string_mach e)

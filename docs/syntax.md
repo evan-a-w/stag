@@ -68,6 +68,7 @@ int    list['a]    M.t    with_x[{..'a}]        (* args postfix in brackets *)
 {`x : int; `y : bool; ..'r}   {..'r}   {}       (* polymorphic record *)
 [`A of int | `B; ..'r]   [..'r]   []             (* polymorphic variant *)
 <'a>{x : int; ..'r}                              (* code type and context *)
+<'a @ 'm>{}   <(int -> int) @ local>{}          (* the mode of the code's value *)
 <unit>{x : mut int; ..'r}                        (* code assigning x *)
 <int>{x : immut int; ..'r}                       (* code not assigning x *)
 ```
@@ -78,10 +79,18 @@ a type parameter (rather than a row parameter) it is the record type of that
 row (so `list[{}]` is a list of empty records). Rows are of polymorphic
 records, so their labels are written with backticks (`` with_x[{`y : int}] ``),
 everywhere except in the context of a code type, whose entries are variables,
-written without (`<int>{x : int}`). A context entry of type `mut t` is a
+written without (`<int>{x : int}`). A context entry carries a read mode and (when
+not `immut`) a write mode: `{x : ptr[int] @ read_only}`, `{x : mut ptr[int] @ global}`,
+`{x : mut ptr[int] @ local <- global}` (read at `local`, write at `global`), or
+`{x : mut ptr[int] <- local}` (default read mode, write at `local`). Written with a
+single `@ m`, both read and write modes are `m`; written without `@ m` or `<- m`,
+the omitted mode is the default `global nonportable gc writable`, consistent with
+bare `<t>{ctx}`. A context entry of type `mut t` is a
 variable the code assigns, one of type `immut t` a variable it doesn't, and
 one of type `t` either (`immut` is a keyword only there, before a type);
-`mut` and `immut` are only allowed there. Type arguments are written once, after the
+`mut` and `immut` are only allowed there. A code type's `@ m` is the mode of
+the code's value (see modes.md, Code modes); written without, it is a
+declaration's default, as on an arrow. Type arguments are written once, after the
 name (`list[int]`, not `int list` or `list[a][b]`). A constructor's argument of
 function type is parenthesized: `C of (int -> int)`. `C of int * int` has two
 arguments, `C of (int * int)` one, a tuple. Weak variables
@@ -761,7 +770,8 @@ module C : ORD = M                    (* a sealed view of M *)
   `M.t`); `with module M = P` makes the abstract types of `M` (recursively)
   aliases of `P`'s.
 - A `let mut` exported by a plain `val` is read-only outside; `val mut` keeps
-  it writable.
+  it writable. It is still mutable, so reading it is `nonportable`
+  and a plain `val` of it can't be `@@ portable` or `@@ const`.
 - A weakly polymorphic value (`'_a`, as a `let mut`'s contents always are)
   doesn't match a `val` with type variables in their place: uses from
   outside would take it at several types. So a `val mut`'s type, and a `val`
@@ -790,7 +800,10 @@ module C : ORD = M                    (* a sealed view of M *)
   (`val f : int -> int` matches `let f (x : int @ local) = x`, and `val get :
   ptr[int] -> int` one taking a `read_only` pointer) and giving results at
   modes no more general than its (axes a side's type crosses don't count). Its mode
-  variables are related only as the `val`'s constraints do; the error shows
+  variables are related only as the `val`'s constraints do, and not to any
+  mode the module's other values share (as a `let mut`'s contents, captured by
+  the function, or a weak type's mode argument), even one not in the value's
+  type (see [modes.md](modes.md#signature-mode-generality)); the error shows
   the value's modes with its `with` constraints, to copy. A `val mut`'s type,
   written to as well as read, must be the module's exactly.
 - A curried arrow's result written without a mode (`val f : int @ local -> int
@@ -1434,7 +1447,7 @@ is a runtime error at run time.
 Generated syntax refers to library values hygienically by erasing typed code:
 
 ```ocaml
-Stag.Code.erase : <'a>{..'r} -> Stag.Expr.t
+Stag.Code.erase : <'a @ 'm>{..'r} -> Stag.Expr.t
 Stag.Value_ref.name : Stag.Value_ref.t -> string
 ```
 
@@ -1535,7 +1548,7 @@ itself too, as names: `Stag.Expr.var ".raise"`, `Stag.Path.Name ".A.M.x"`.
 ### Running code
 
 ```ocaml
-Stag.Code.run : <'a>{} -> 'a
+Stag.Code.run : <'a @ global 'm>{} -> 'a @ 'n with 'm <= 'n and nonportable <= 'n
 ```
 
 `run c` evaluates closed code (an empty context: its free variables are all
@@ -1546,7 +1559,9 @@ inferred anew at the type `run` is used at, as a toplevel splice's code is, so
 polymorphic code runs at each type it is used at, and each piece of code
 spliced into it at its own instance. Exceptions the code raises escape `run`. In a
 toplevel splice, `run` runs at compile time, as the splice does. The result
-is `nonportable`.
+has the mode the code's type records (see modes.md, Code modes), but is
+`nonportable`, and the code's value must be `global`: it runs in a region of
+its own.
 
 ```ocaml
 let power n x =

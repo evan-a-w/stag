@@ -69,6 +69,7 @@ module Unification_error_key : sig
       | Missing_label of string
       | Presence_mismatch of string
       | Assigned of string
+      | Modes of string * Mode.Error.t
       | Cyclic_row
     [@@deriving compare, equal, hash, sexp_of]
   end

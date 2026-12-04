@@ -69,8 +69,9 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
       side variance modes.res;
       side (Variance.compose ~outer:variance Invariant) modes.curry
     | TTuple tys -> List.iter tys ~f:(ty variance)
-    | TCode { inner; context } ->
+    | TCode { inner; context; mode } ->
       ty variance inner;
+      Option.iter (Arrow_modes.Side.var mode) ~f:(mode_var variance);
       row (Variance.compose ~outer:variance Invariant) context
     | TRecord { id; row = r } | TVariant { id; row = r } ->
       let variance = Variance.compose ~outer:variance Invariant in
@@ -78,7 +79,10 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
   and row variance (row' : Type.row) =
     match row' with
     | REmpty -> ()
-    | RExtend (_, _, _, t, rest) ->
+    | RExtend (_, _, _, mode, t, rest) ->
+      Option.iter mode ~f:(fun ({ read; write } : Entry_modes.t) ->
+        Option.iter (Arrow_modes.Side.var read) ~f:(mode_var variance);
+        Option.iter (Arrow_modes.Side.var write) ~f:(mode_var variance));
       ty variance t;
       row variance rest
     | RVar { id; state = Link target; _ } ->

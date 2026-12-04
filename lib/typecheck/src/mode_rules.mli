@@ -59,9 +59,9 @@ module Expected : sig
       but not what [stack_] applies to. *)
   val whole : t -> t
 
-  (** Of code in a quote: whether it is in tail position is decided where it is
-      spliced. *)
-  val quoted : Ctx.t -> t
+  (** Of code in a quote, and its mode, the mode of the code type: whether it is
+      in tail position is decided where it is spliced. *)
+  val quoted : Ctx.t -> t * Mode.Var.t
 
   (** [e [@nontail]]. *)
   val nontail : t -> t
@@ -346,8 +346,7 @@ val region
   -> (Expected.t -> Typed.Expr.t)
   -> Typed.Expr.t
 
-(** [exclave_ e]: [None] if not in tail position. In a quote, it is checked
-    where the code is spliced. *)
+(** [exclave_ e]: [None] if not in tail position of a function or [region_]. *)
 val exclave
   :  Ctx.t
   -> Expected.t
@@ -374,8 +373,8 @@ val apply
   -> arg:(Expected.t -> Typed.Expr.t)
   -> Typed.Expr.t * Typed.Expr.t * 'allocation option
 
-(** Assigns a [let mut] holding [held] (unless a free variable of the quote),
-    across the locks [crossed]. *)
+(** Assigns a [let mut] holding [held] (or a free variable of the quote, whose
+    context entry mode is [held]), across the locks [crossed]. *)
 val assign
   :  Ctx.t
   -> Expected.t
@@ -386,6 +385,17 @@ val assign
   -> loc:Loc.t
   -> (Expected.t -> 'a)
   -> 'a
+
+(** Constrains [value_mode] to be assignable to [held] across [crossed]. *)
+val assign_mode
+  :  Ctx.t
+  -> held:Binding.t
+  -> crossed:Env.Lock.t list
+  -> ty:Type.ty
+  -> name:string
+  -> loc:Loc.t
+  -> Mode.Var.t
+  -> unit
 
 (** [target := value], [value] being checked at the target's type. [target]
     gives the modality of what it stores into: the cell of the pointer
@@ -473,14 +483,33 @@ val part_cell
   -> loc:Loc.t
   -> Mode_arg.t
 
+(** The locks between the enclosing quote root and the current point, inner to
+    outer (after cancelling splices). *)
+val inner_quote_locks : Env.Lock.t list -> Env.Lock.t list
+
+val lock_chain : Env.Lock.t list -> Mode.Lock_chain.Lock.t list
+val row_locks : Env.Lock.t list -> Mode.Lock_chain.Lock.t list
+
 (** A free variable of the enclosing quote, provided where the code is spliced:
-    its mode is unknown. *)
+    its mode is unknown (used for open tails). *)
 val use_free
   :  Ctx.t
   -> Expected.t
   -> locks:Env.Lock.t list
   -> loc:Loc.t
   -> why:string
+  -> unit
+
+(** A known free variable of the enclosing quote, whose context entry has mode
+    [entry_mode] and type [ty]. *)
+val use_free_entry
+  :  Ctx.t
+  -> Expected.t
+  -> entry_mode:Mode.Var.t
+  -> ty:Type.ty
+  -> locks:Env.Lock.t list
+  -> name:string
+  -> loc:Loc.t
   -> unit
 
 module Splice : sig
@@ -491,6 +520,31 @@ module Splice : sig
   (** What spliced code may use from the splice's scope: it may be part of the
       value. *)
   val captured : Expected.t -> Expected.t
+
+  (** The expected mode of a binding provided to a context entry of mode [mode]. *)
+  val entry : Mode.Var.t -> Expected.t
+
+  (** Provides [value] (of type [ty]) to a context entry of mode [entry]. *)
+  val provide_entry
+    :  Ctx.t
+    -> entry:Mode.Var.t
+    -> value:Mode.Var.t
+    -> ty:Type.ty
+    -> loc:Loc.t
+    -> unit
+
+  (** Spliced code capturing a mutable variable runs at [nonportable]. *)
+  val uses_mutable : Ctx.t -> Expected.t -> name:string -> loc:Loc.t -> unit
+
+  (** The splice's value is at least [code], the mode of the spliced code's
+      value, of type [ty], across all axes. *)
+  val value
+    :  Ctx.t
+    -> Expected.t
+    -> code:Mode.Var.t
+    -> ty:Type.ty
+    -> loc:Loc.t
+    -> unit
 
   (** An explicit substitution, bound around the spliced code: its mode. *)
   val substitution

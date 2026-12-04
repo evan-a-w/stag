@@ -14,9 +14,14 @@ open! Import
 module Binder : sig
   type t =
     | Name of Syntax.Name.t
+    | Wildcard of Loc.t
     | Ident of Typed.Ident.t
 
+  val of_syntax : Syntax.Binder.t -> t
   val name : t -> string
+
+  (** [None] for a wildcard binder, which does not enter scope. *)
+  val binding_name : t -> string option
 
   (** [enclosing], the location of the node it is in, for generated code's. *)
   val loc : t -> enclosing:Loc.t -> Loc.t
@@ -99,12 +104,17 @@ module Expr : sig
   end
 
   module Subs : sig
+    (** As [Typed.Provider], naming a toplevel by its canonical name, as decoded
+        code does. *)
     module Provider : sig
-      type t =
+      type t = Run_code.Decoded.Provider.t =
         | Local of Typed.Ident.t
         | Toplevel of Canonical_name.t
+        | Outside_quote
 
-      val of_binder : Typed.Binder.t -> t
+      val of_typed : Typed.Provider.t -> t
+
+      (** The binder it is, if any, as [binder] is. *)
       val matches_binder : t -> Typed.Binder.t -> bool
     end
 
@@ -114,8 +124,10 @@ module Expr : sig
           variable. *)
       | Implicit (** Each entry is provided by the binder in scope, if any. *)
       | Providers of Provider.t String.Map.t
-      (** Generated code's: the binders that provided entries when the code was
-          first inferred, which provide exactly those entries again. *)
+      (** Generated code's: the static resolutions of entries when the code was
+          first inferred: the binders that provided entries, which provide
+          exactly those entries again, and the entries that stayed free of the
+          enclosing quote. *)
   end
 
   module View : sig

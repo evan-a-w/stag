@@ -399,7 +399,7 @@ let use (u : unit) = Int.add (c ()) (f (Box.make 2))
     val keep : ptr[box[int]]
     val sum : box[int] @ _ -> int @ _
     val same : <'a>{..'b} @ 'm0 -> ('a @ 'm2 -> 'a @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
-    val f : box[int] @ 'm0 -> int @ _ with 'm0 <= global gc writable
+    val f : box[int] @ 'm0 -> int @ _ with 'm0 <= global gc
     val c : unit @ _ -> int @ _
     val use : unit @ _ -> int @ _
     t.stag:2:27-48 Pointer in keep: heap
@@ -430,7 +430,7 @@ let use (u : unit) = match f () with (n, c) -> keep.* <- c; Int.add n (sum keep.
     {|
     val keep : ptr[box[int]]
     val sum : box[int] @ _ -> int @ _
-    val code : <box[int]>{..'a}
+    val code : <box[int] @ 'm0>{..'a} with gc <= 'm0
     val f : unit @ _ -> int * box[int] @ 'm0 with gc <= 'm0
     val use : unit @ _ -> int @ _
     t.stag:2:27-48 Pointer in keep: heap

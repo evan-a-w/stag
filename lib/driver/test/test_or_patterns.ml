@@ -171,7 +171,7 @@ let fine (k : string) (l @ local) =
     val left_only : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     t.stag:5:25-36: This is regional, because it is annotated local (at t.stag:3:28-33), then l is passed to the function (at t.stag:4:2-6:11), then l is used (at t.stag:4:12-13), then its type turned out to be string, which has pointers, then it is bound by an alternative of an or-pattern (at t.stag:5:5-6), then a is used (at t.stag:5:35-36), but must be at most global, because it is stored through a pointer, which may outlive any region (at t.stag:5:35-36)
     val keep : ptr[string]
-    val fine : string @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc writable and local <= 'm2 and gc <= 'm1
+    val fine : string @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc and local <= 'm2 and gc <= 'm1
     |}]
 ;;
 

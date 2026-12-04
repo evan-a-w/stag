@@ -15,6 +15,30 @@ module Side = struct
     | Var var | Var_at { var; _ } -> Some var
   ;;
 
+  let fixed_var_reason =
+    Mode.Reason.create "the mode is fixed by a type annotation"
+  ;;
+
+  let to_var ids ~rank = function
+    | Var var -> var
+    | Fixed const ->
+      let var = Mode.Var.create ids ~rank in
+      Mode.Error.ok_exn (Mode.Var.at_least_const var const fixed_var_reason);
+      Mode.Error.ok_exn (Mode.Var.at_most_const var const fixed_var_reason);
+      var
+    | Var_at { var; locality; why } ->
+      let v = Mode.Var.create ids ~rank in
+      List.iter Mode.Axis.Any.all ~f:(fun (T axis) ->
+        match axis with
+        | Locality ->
+          Mode.Error.ok_exn (Mode.Var.at_least v Locality locality why);
+          Mode.Error.ok_exn (Mode.Var.at_most v Locality locality why)
+        | Stage | Provenance | Access ->
+          Mode.Error.ok_exn (Mode.Var.submode_on v var axis why);
+          Mode.Error.ok_exn (Mode.Var.submode_on var v axis why));
+      v
+  ;;
+
   module On_axis = struct
     type 'a t =
       | Point of 'a * Mode.Reason.t option
@@ -118,13 +142,17 @@ let iter_result t ~(local_ f) =
      | Ok () -> iter_side t.curry ~f [@nontail])
 ;;
 
+let code_reason = Mode.Reason.create "the code types are unified"
+let equate_code side1 side2 = equate_side side1 side2 ~reason:code_reason
+
+let exists_side (side : Side.t) ~(local_ f) =
+  match Side.var side with
+  | Some var -> f var [@nontail]
+  | None -> false
+;;
+
 let exists t ~(local_ f) =
-  let side (side : Side.t) =
-    match Side.var side with
-    | Some var -> f var
-    | None -> false
-  in
-  side t.arg || side t.res || (side t.curry [@nontail])
+  exists_side t.arg ~f || exists_side t.res ~f || exists_side t.curry ~f
 ;;
 
 let map_side (side : Side.t) ~f : Side.t =
@@ -197,8 +225,14 @@ let sub_side ?(crossing = Mode.Crossing.none) (lower : Side.t) (upper : Side.t) 
     | Always -> true
     | Never | While_pointer_free _ -> false
   in
+  let crosses_stage =
+    match crossing.stage with
+    | Always -> true
+    | Never | While_pointer_free _ -> false
+  in
   let crosses_any =
-    List.exists Mode.Axis.Any.all ~f:(fun (T axis) -> crossed axis)
+    crosses_stage
+    || List.exists Mode.Axis.Any.all ~f:(fun (T axis) -> crossed axis)
   in
   match lower, upper with
   | Var var, Fixed const ->
@@ -207,15 +241,25 @@ let sub_side ?(crossing = Mode.Crossing.none) (lower : Side.t) (upper : Side.t) 
     Mode.Var.at_least_const var const sub_fixed_reason
   | Var lower, Var upper -> Mode.Var.submode ~crossing lower upper sub_reason
   | (Fixed _ | Var_at _), _ | Var _, Var_at _ ->
+    let lower_point (type a) (axis : a Mode.Axis.t) (p : a) : a =
+      match axis with
+      | Stage when crosses_stage -> Mode.Stage.meet p Portable
+      | Stage | Provenance | Locality | Access -> p
+    in
     let on (type a) (axis : a Mode.Axis.t) =
       if crossed axis
       then Ok ()
       else (
         match Side.on_axis lower axis, Side.on_axis upper axis with
         | Point (lower, _), Point (upper, _) ->
-          Mode.Error.le_on axis ~lower ~upper sub_reason
+          Mode.Error.le_on
+            axis
+            ~lower:(lower_point axis lower)
+            ~upper
+            sub_reason
         | Var var, Point (p, why) ->
           Mode.Var.at_most
+            ~crossing
             var
             axis
             p
@@ -224,7 +268,7 @@ let sub_side ?(crossing = Mode.Crossing.none) (lower : Side.t) (upper : Side.t) 
           Mode.Var.at_least
             var
             axis
-            p
+            (lower_point axis p)
             (Option.value why ~default:sub_fixed_reason)
         | Var lower, Var upper ->
           Mode.Var.submode_on ~crossing lower upper axis sub_reason)

@@ -44,7 +44,16 @@ end
 let con_name ty =
   match Type.canonical_ty ty with
   | TCon (name, []) -> Some name
-  | TCon (name, _) when Type.is_pointer_name name -> Some "ptr"
+  | _ -> None
+;;
+
+let builtin_kind ty =
+  match Type.canonical_ty ty with
+  | TCon (name, args) ->
+    (match Builtin_type.find name with
+     | Some ({ by_value_indirection = true; _ } as b) -> Some b.kind
+     | Some b when List.is_empty args -> Some b.kind
+     | Some _ | None -> None)
   | _ -> None
 ;;
 
@@ -62,34 +71,36 @@ let of_type ty : (t, Problem.t) Core.Result.t =
   | [], _ -> Error Not_a_function
   | args, result ->
     let%bind result =
-      match c_int result, con_name result with
+      match c_int result, builtin_kind result with
       | Some c_int, _ -> Ok (Result.C_int c_int)
-      | None, Some "int" -> Ok Result.Int
-      | None, Some "bool" -> Ok Result.Bool
-      | None, Some "char" -> Ok Result.Char
-      | None, Some "unit" -> Ok Result.Unit
-      | None, Some name when String.equal name Type.raw_ptr_name ->
-        Ok Result.Raw_ptr
-      | None, Some ("string" | "ptr") -> Error (Problem.Pointer_result result)
-      | None, _ -> Error (Problem.Result result)
+      | None, Some Int -> Ok Result.Int
+      | None, Some Bool -> Ok Result.Bool
+      | None, Some Char -> Ok Result.Char
+      | None, Some Unit -> Ok Result.Unit
+      | None, Some Raw_ptr -> Ok Result.Raw_ptr
+      | None, Some (String | Ptr | Array | Box) ->
+        Error (Problem.Pointer_result result)
+      | None, Some (Exn | Error | Offset) | None, None ->
+        Error (Problem.Result result)
     in
     (match args with
-     | [ arg ] when Option.equal String.equal (con_name arg) (Some "unit") ->
-       Ok { args = []; result }
+     | [ arg ]
+       when Option.equal Builtin_type.Kind.equal (builtin_kind arg) (Some Unit)
+       -> Ok { args = []; result }
      | args ->
        let%map args =
          List.map args ~f:(fun arg : (Arg.t, Problem.t) Core.Result.t ->
-           match c_int arg, con_name arg with
+           match c_int arg, builtin_kind arg with
            | Some c_int, _ -> Ok (C_int c_int)
-           | None, Some "int" -> Ok Int
-           | None, Some "bool" -> Ok Bool
-           | None, Some "char" -> Ok Char
-           | None, Some "string" -> Ok String
-           | None, Some name when String.equal name Type.raw_ptr_name ->
-             Ok Raw_ptr
-           | None, Some "ptr" -> Error (Pointer arg)
-           | None, Some "unit" -> Error Unit_argument
-           | None, _ -> Error (Argument arg))
+           | None, Some Int -> Ok Int
+           | None, Some Bool -> Ok Bool
+           | None, Some Char -> Ok Char
+           | None, Some String -> Ok String
+           | None, Some Raw_ptr -> Ok Raw_ptr
+           | None, Some (Ptr | Array | Box) -> Error (Pointer arg)
+           | None, Some Unit -> Error Unit_argument
+           | None, Some (Exn | Error | Offset) | None, None ->
+             Error (Argument arg))
          |> Core.Result.all
        in
        { args; result })

@@ -248,7 +248,8 @@ let main9 = print_int (Int.add x 1)
          (App (Var (Prim Int.div) : "int -> int -> int") (Lit (Int 1) : int) :
           "int -> int")
          (Lit (Int 0) : int) : int)
-        (Quote (Lit (Int 0) : int) : <int>{}) : <int>{}))
+        (Quote (Lit (Int 0) : int) : "<int @ const static>{}") :
+        "<int @ const static>{}"))
       (error ("Uncaught exception Division_by_zero" @ t.stag:1:12-23)))
      @ t.stag:1:9-31)
     |}]

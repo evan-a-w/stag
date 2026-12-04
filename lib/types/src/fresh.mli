@@ -11,6 +11,7 @@ module Cons : sig
   type t =
     { value_parameters : Value_layout.parameters
     ; variances : Variance.of_con
+    ; crossing : Type.ty -> Mode.Crossing.t
     }
 
   (** Of none: those of every parameter are taken to be stored by value and
@@ -60,3 +61,9 @@ val abbreviation : t -> Type.abbreviation -> target:Type.ty -> Type.ty
 
 (** The next id [id] gives, without taking it. *)
 val peek_id : t -> int
+
+(** Runs [f] with mode constraints disabled in [Unify] (used by run-time code
+    elaboration, where static checking has already verified modes). *)
+val ignoring_modes : t -> (unit -> 'a) -> 'a
+
+val is_ignoring_modes : t -> bool

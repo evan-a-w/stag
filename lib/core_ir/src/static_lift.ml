@@ -566,7 +566,7 @@ let emit_quote_template
     | Persistent (Local ident) ->
       Bin_writer.write_u8 w 1;
       emit_ident ident
-    | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
+    | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Bin_writer.write_u8 w 2;
       emit_ref ~views Value ident.name;
       Ok ()
@@ -726,7 +726,12 @@ let emit_quote_template
         emit_expr ~depth sub)
     | Implicit providers ->
       Bin_writer.write_u8 w 1;
-      let entries = Map.to_alist providers in
+      let entries =
+        Map.to_alist providers
+        |> List.filter_map ~f:(fun (key, provider) ->
+          Option.map (Typed.Provider.binder provider) ~f:(fun binder ->
+            key, binder))
+      in
       Bin_writer.write_u32 w (List.length entries);
       List.fold_result entries ~init:() ~f:(fun () (key, binder) ->
         Bin_writer.write_string w key;
