@@ -4395,8 +4395,7 @@ let declare
   (* An instance the program made of a prelude functor is of the prelude too. *)
   let in_prelude =
     in_prelude
-    || Option.is_some
-         (Prelude_path.relative (Module_scope.canonical_name module_ "_"))
+    || Module_path.Root.equal (Module_scope.path module_).root Prelude
   in
   let generated =
     Option.map generated_by ~f:(fun splice -> Generated.create splice toplevel)

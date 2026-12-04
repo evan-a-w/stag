@@ -2380,10 +2380,18 @@ let member_seals t (module_ : t) name =
   List.concat (seal_views t module_.module_ name)
 ;;
 
-let crossed_seals t name =
-  let { Canonical_name.module_; name } = Canonical_name.of_string name in
+let crossed_seals t canonical =
+  let { Canonical_name.module_; name } = Canonical_name.of_string canonical in
   match module_at t module_ with
-  | None -> []
+  | None when List.is_empty module_.segments ->
+    (* A builtin, outside every module. *)
+    []
+  | None ->
+    raise_s
+      [%message
+        "Module_scope.crossed_seals: unknown module"
+          canonical
+          ~viewpoint:(t.module_.path : Module_path.t)]
   | Some module_ -> member_seals t (at_end module_) name
 ;;
 
@@ -4976,9 +4984,7 @@ let at_path t (path : Module_path.t) = Option.map (module_at t path) ~f:at_end
    names them as [Prim.<prim>] (eg. [Prim.String.length], as [Core.String] hides
    [String.length]), which nothing shadows. *)
 let find_value t path ~loc : (Value.t, _) Result.t =
-  let in_prelude =
-    lazy (Option.is_some (Prelude_path.relative (canonical_name t "_")))
-  in
+  let in_prelude = lazy (Module_path.Root.equal t.module_.path.root Prelude) in
   let names =
     match (path : Decl_path.t) with
     | Path names | Root names -> names
