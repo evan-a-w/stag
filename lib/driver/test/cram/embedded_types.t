@@ -240,3 +240,26 @@ the captured weak variables unknown is still rejected.
   ok0 ok1 ok2 ok3
   $ stag compile poly_fn_constrained_ok.stag -o poly_fn_constrained_ok && ./poly_fn_constrained_ok
   ok0 ok1 ok2 ok3
+
+An annotation on the splice constrains it as a binding's type does.
+
+  $ cat > poly_fn_annotated_ok.stag <<'X'
+  > let mk _ = (None, None)
+  > let r = (.~(let h = mk () in let k _ = h in .< k >.) : unit -> option[string * int * string] * option[int])
+  > let main =
+  >   match r () with (None, None) -> print_endline "ok" | _ -> print_endline "bad"
+  > X
+  $ stag run poly_fn_annotated_ok.stag
+  ok
+  $ stag compile poly_fn_annotated_ok.stag -o poly_fn_annotated_ok && ./poly_fn_annotated_ok
+  ok
+
+A type only known after the splice ran does not constrain it.
+
+  $ cat > poly_fn_constrained_later.stag <<'X'
+  > let mk _ = (None, None)
+  > let r = .~(let h = mk () in let k _ = h in .< k >.)
+  > let _ : unit -> option[string * int * string] * option[int] = r
+  > X
+  $ stag check poly_fn_constrained_later.stag 2>&1 | grep -E '^(Error|  val)'
+  Error: The code embeds h, of type option['_a] * option['_b], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate h's type

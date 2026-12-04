@@ -404,7 +404,7 @@ let eval_quote
       in
       Runtime_objects.Persistent_entry.Poly_value
         { body; scheme; captures; parent_subst; level }
-    | Persistent persistent_ident ->
+    | Persistent persistent_ident | Persistent_value { persistent_ident; _ } ->
       (match find_persistent persistent_ident with
        | Some entry -> Ok entry
        | None ->

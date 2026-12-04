@@ -1760,6 +1760,19 @@ let lower_persistent_global
               with
               | None ->
                 Or_error.error_string "Persistent_lift: expected Code handle"
+              | Some { expr; persistent; level = _; viewpoint = _ }
+                when Option.is_some prog.runtime_codegen
+                     && not (Map.is_empty persistent) ->
+                Or_error.error_string
+                  (sprintf
+                     "%s: code made at compile time and held in data, \
+                      embedding %s from compile time, can't be compiled with \
+                      run-time code generation"
+                     (Loc.to_string expr.loc)
+                     (String.concat
+                        ~sep:", "
+                        (List.map (Map.keys persistent) ~f:(fun ident ->
+                           ident.Typed.Ident.name))))
               | Some { expr; persistent = _; level = _; viewpoint } ->
                 let wrapped : Typed.Expr.t =
                   { desc = In_viewpoint { viewpoint; sealed_ty = None; expr }

@@ -2914,7 +2914,13 @@ let lower_expr
                 unsupported "the mutable variable"
               | Generic_fn _ | Generic_value _ ->
                 unsupported "the polymorphic local"
-              | Persistent _ -> unsupported "the persistent value")
+              | Persistent_value { global; capture_ty; persistent_ident = _ } ->
+                value
+                  (Global { id = global; loc = body.loc })
+                  capture_ty
+                  (Eval_lower.global ctx.prog.eval_lower global).layout
+              | Persistent _ ->
+                unsupported "the compile-time function or polymorphic value")
             |> Or_error.all
             |> Or_error.bind ~f:(fun caps ->
               List.map
@@ -3673,6 +3679,7 @@ let lower_extra_unit
 
 let collect_reachable_new
   ~visited:(visited_fns, visited_globals)
+  ~runtime_codegen
   (eval_lower : Eval_lower.t)
   ~(persistent_lift : Persistent_lift.t)
   ~root_globals
@@ -3794,6 +3801,8 @@ let collect_reachable_new
           | Fn { fn_id; _ } -> mark_closure fn_id
           | Value { src = Self_closure; _ } ->
             Option.iter current_fn ~f:mark_closure
+          | Persistent_value { global; _ } ->
+            if runtime_codegen then mark_global global
           | Value _ | Persistent _ -> ()
           | Generic_fn { captures; _ } | Generic_value { captures; _ } ->
             scan_captures captures)
@@ -4456,6 +4465,7 @@ let lower_program
       let%bind compiled_fns, compiled_globals, closure_used =
         collect_reachable_new
           ~visited
+          ~runtime_codegen:(Option.is_some prog.runtime_codegen)
           eval_lower
           ~persistent_lift
           ~root_globals:toplevel_gids
@@ -4651,6 +4661,7 @@ module Jit = struct
     let%bind compiled_fns, compiled_globals, closure_used =
       collect_reachable_new
         ~visited
+        ~runtime_codegen:(Option.is_some prog.runtime_codegen)
         t.eval_lower
         ~persistent_lift
         ~root_globals:[]

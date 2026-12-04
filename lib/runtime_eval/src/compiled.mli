@@ -137,6 +137,12 @@ module Quote_capture : sig
         ; parent_subst : Mono_type.Subst.t
         }
     | Persistent of Typed.Ident.t
+    (** A function or polymorphic value made at compile time. *)
+    | Persistent_value of
+        { persistent_ident : Typed.Ident.t
+        ; global : Global_id.t
+        ; capture_ty : Mono_type.Mono_ty.t
+        } (** A value made at compile time, which [global] holds. *)
   [@@deriving sexp_of]
 
   module Kind : sig
@@ -170,6 +176,11 @@ module Quote_capture : sig
           ; parent_subst : Mono_type.Subst.t
           }
       | Persistent of Typed.Ident.t
+      | Persistent_value of
+          { persistent_ident : Typed.Ident.t
+          ; global : Global_id.t
+          ; capture_ty : Mono_type.Mono_ty.t
+          }
     [@@deriving sexp_of]
   end
 end

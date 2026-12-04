@@ -803,7 +803,13 @@ and expr_type
          then var
          else Prim_types.value_sites ~alias:(alias && not annotated) scope var
        in
-       annotate t scope var annot ~loc)
+       annotate
+         t
+         scope
+         var
+         annot
+         ~elaborated:(Option.map annot.ty ~f:(Scope.elaborate_resolved scope))
+         ~loc)
   | Marked (Nontail, inner) ->
     let inner =
       expr_type
@@ -858,6 +864,12 @@ and expr_type
          ~children:[ discarded inner ]
          (Typecheck_error.create ~loc Exclave_not_in_tail_position))
   | Annotated (var, annot) ->
+    let elaborated = Option.map annot.ty ~f:(Scope.elaborate_resolved scope) in
+    let expected =
+      match elaborated with
+      | Some (Ok (annot_ty, _)) -> Some annot_ty
+      | Some (Error _) | None -> None
+    in
     let var =
       Mode_rules.annotated_use
         modes
@@ -865,10 +877,10 @@ and expr_type
         ~annot:annot.mode
         ~var:(Scope.mode_var scope)
         ~loc
-        (fun at -> Ok (expr_type t scope ~at ~expr:var))
+        (fun at -> Ok (expr_type ?expected t scope ~at ~expr:var))
       |> Result.ok_exn
     in
-    annotate t scope var annot ~loc
+    annotate t scope var annot ~elaborated ~loc
   | Forget (names, body) ->
     Duplicates.report scope names ~error:(fun name -> Duplicate_forget name);
     Env.forgetting
@@ -2824,21 +2836,23 @@ and match_type
   let match_ = node (Match { scrutinee; cases; exception_cases }) result in
   if !patterns_failed then node (Error [ match_ ]) result else match_
 
-(* [var] was checked at its mode, by [Mode_rules.annotated_use]. *)
+(* [var] was checked at its mode, by [Mode_rules.annotated_use], and
+   [elaborated] is [annot]'s type elaborated. *)
 and annotate
   t
   (scope : Scope.t)
   (var : Typed.Expr.t)
   (annot : Syntax.Annot.t)
+  ~elaborated
   ~loc
   : Typed.Expr.t
   =
-  match annot.ty with
+  match elaborated with
   | None when Option.is_none annot.mode -> var
   | None ->
     { var with desc = Annotated (var, annot); loc; made = Typed.Expr.Made.none }
-  | Some ty ->
-    (match Scope.elaborate_resolved scope ty with
+  | Some elaborated ->
+    (match elaborated with
      | Ok (annot_ty, resolved) ->
        let annotated =
          { Typed.Expr.desc = Annotated (var, { annot with ty = Some resolved })

@@ -1468,7 +1468,13 @@ and specialize_persistent_value
   ~expr_ty
   ~loc
   =
-  let%bind concrete_ty, layout = layout_of_ty t ctx.subst expr_ty in
+  let%map id =
+    persistent_value_global t ~subst:ctx.subst ~persistent_ident ~ty:expr_ty
+  in
+  Compiled.Expr.Global { id; loc }
+
+and persistent_value_global t ~subst ~persistent_ident ~ty =
+  let%bind concrete_ty, layout = layout_of_ty t subst ty in
   let key = Mono_type.Subst.key_of_concrete_ty concrete_ty in
   let mono_key =
     { Mono_key.scope_id = 0
@@ -1497,7 +1503,24 @@ and specialize_persistent_value
       set_global t gid global;
       gid
   in
-  Ok (Compiled.Expr.Global { id = gid; loc })
+  Ok gid
+
+(* Run-time code generation builds a value into the code by its global; a
+   polymorphic one is only named. *)
+and persistent_capture t ~subst ~persistent_ident =
+  match Hashtbl.find t.persistent persistent_ident with
+  | Some (Value { snap; capture_ty }) ->
+    let%map global =
+      persistent_value_global t ~subst ~persistent_ident ~ty:snap.ty
+    in
+    Some
+      (Compiled.Quote_capture.Kind.Persistent_value
+         { persistent_ident; global; capture_ty })
+  | Some (Poly_fn _ | Poly_value _) -> Ok (Some (Persistent persistent_ident))
+  | None ->
+    Or_error.error_s
+      [%message
+        "Lower: unbound persistent local" (persistent_ident : Typed.Ident.t)]
 
 and specialize_persistent_poly_fn
   t
@@ -2838,10 +2861,10 @@ and capture_quote_ident
   ~(subst : Mono_type.Subst.t)
   ~visiting
   (ident : Typed.Ident.t)
-  : Compiled.Quote_capture.t option
+  : Compiled.Quote_capture.t option Or_error.t
   =
   if Set.mem visiting ident
-  then None
+  then Ok None
   else (
     let capture_ty_of fallback_ty =
       match Hashtbl.find t.ident_info ident with
@@ -2849,175 +2872,172 @@ and capture_quote_ident
         Mono_type.Subst.instantiate subst ~fresh_id:(fresh_id t) info.ty
       | None -> fallback_ty
     in
-    match Map.find env ident with
-    | Some (Local { slot; is_cell; ty }) ->
-      Some
-        { Compiled.Quote_capture.ident
-        ; kind =
-            Value
-              { src = Local slot; is_cell; ty; capture_ty = capture_ty_of ty }
-        }
-    | Some (Capture { place; is_cell; ty }) ->
-      Some
-        { Compiled.Quote_capture.ident
-        ; kind =
-            Value
-              { src = Outer_capture place
-              ; is_cell
-              ; ty
-              ; capture_ty = capture_ty_of ty
-              }
-        }
-    | Some (Self_fn { has_captures = true; ty; _ }) ->
-      Some
-        { Compiled.Quote_capture.ident
-        ; kind =
-            Value
-              { src = Self_closure
-              ; is_cell = false
-              ; ty
-              ; capture_ty = capture_ty_of ty
-              }
-        }
-    | Some (Known_fn { fn_id; ty; _ })
-    | Some (Self_fn { fn_id; has_captures = false; ty; _ }) ->
-      Some
-        { Compiled.Quote_capture.ident
-        ; kind = Fn { fn_id; ty; capture_ty = capture_ty_of ty }
-        }
-    | Some (Persistent_value { persistent_ident; _ }) ->
-      Some { Compiled.Quote_capture.ident; kind = Persistent persistent_ident }
-    | Some
-        (Persistent_poly_fn
-          { memo_ident
-          ; self
-          ; params
-          ; body
-          ; partials
-          ; made
-          ; scheme
-          ; captures
-          ; parent_subst
-          ; level
-          ; scope_id = _
-          }) ->
-      let persistent_ident =
-        if Hashtbl.mem t.persistent memo_ident
-        then memo_ident
-        else
-          register_synthetic_persistent
-            t
-            ~name:memo_ident.name
-            (Poly_fn
-               { ident = self
-               ; params
-               ; body
-               ; partials
-               ; made
-               ; scheme
-               ; captures
-               ; parent_subst =
-                   Mono_type.Subst.clear_unpinned_to_lower parent_subst
-               ; level
-               })
-      in
-      Some { Compiled.Quote_capture.ident; kind = Persistent persistent_ident }
-    | Some
-        (Persistent_poly_value
-          { memo_ident
-          ; body
-          ; scheme
-          ; captures
-          ; parent_subst
-          ; level
-          ; scope_id = _
-          }) ->
-      let persistent_ident =
-        if Hashtbl.mem t.persistent memo_ident
-        then memo_ident
-        else
-          register_synthetic_persistent
-            t
-            ~name:memo_ident.name
-            (Poly_value
-               { body
-               ; scheme
-               ; captures
-               ; parent_subst =
-                   Mono_type.Subst.clear_unpinned_to_lower parent_subst
-               ; level
-               })
-      in
-      Some { Compiled.Quote_capture.ident; kind = Persistent persistent_ident }
-    | Some (Generic_fn gf) ->
-      let bound = Typed.Ident.Set.of_list (gf.ident :: gf.params) in
-      let ref_idents = collect_quote_ref_idents ~env ~bound gf.body in
-      let visiting = Set.add visiting ident in
-      let captures =
-        List.filter_map
-          ref_idents
-          ~f:(capture_quote_ident t ~env ~subst ~visiting)
-        |> Array.of_list
-      in
-      Some
-        { Compiled.Quote_capture.ident
-        ; kind =
-            Generic_fn
-              { params = gf.params
-              ; body = gf.body
-              ; partials = gf.partials
-              ; made = gf.made
-              ; scheme = gf.scheme
+    let%map kind =
+      ((match Map.find env ident with
+        | Some (Local { slot; is_cell; ty }) ->
+          Ok
+            (Some
+               (Value
+                  { src = Local slot
+                  ; is_cell
+                  ; ty
+                  ; capture_ty = capture_ty_of ty
+                  }))
+        | Some (Capture { place; is_cell; ty }) ->
+          Ok
+            (Some
+               (Value
+                  { src = Outer_capture place
+                  ; is_cell
+                  ; ty
+                  ; capture_ty = capture_ty_of ty
+                  }))
+        | Some (Self_fn { has_captures = true; ty; _ }) ->
+          Ok
+            (Some
+               (Value
+                  { src = Self_closure
+                  ; is_cell = false
+                  ; ty
+                  ; capture_ty = capture_ty_of ty
+                  }))
+        | Some (Known_fn { fn_id; ty; _ })
+        | Some (Self_fn { fn_id; has_captures = false; ty; _ }) ->
+          Ok (Some (Fn { fn_id; ty; capture_ty = capture_ty_of ty }))
+        | Some (Persistent_value { persistent_ident; _ }) ->
+          persistent_capture t ~subst ~persistent_ident
+        | Some
+            (Persistent_poly_fn
+              { memo_ident
+              ; self
+              ; params
+              ; body
+              ; partials
+              ; made
+              ; scheme
               ; captures
-              ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
-              }
-        }
-    | Some (Generic_value gv) ->
-      let bound = Typed.Ident.Set.singleton ident in
-      let ref_idents = collect_quote_ref_idents ~env ~bound gv.body in
-      let visiting = Set.add visiting ident in
-      let captures =
-        List.filter_map
-          ref_idents
-          ~f:(capture_quote_ident t ~env ~subst ~visiting)
-        |> Array.of_list
-      in
-      Some
-        { Compiled.Quote_capture.ident
-        ; kind =
-            Generic_value
-              { body = gv.body
-              ; scheme = gv.scheme
+              ; parent_subst
+              ; level
+              ; scope_id = _
+              }) ->
+          let persistent_ident =
+            if Hashtbl.mem t.persistent memo_ident
+            then memo_ident
+            else
+              register_synthetic_persistent
+                t
+                ~name:memo_ident.name
+                (Poly_fn
+                   { ident = self
+                   ; params
+                   ; body
+                   ; partials
+                   ; made
+                   ; scheme
+                   ; captures
+                   ; parent_subst =
+                       Mono_type.Subst.clear_unpinned_to_lower parent_subst
+                   ; level
+                   })
+          in
+          Ok (Some (Persistent persistent_ident))
+        | Some
+            (Persistent_poly_value
+              { memo_ident
+              ; body
+              ; scheme
               ; captures
-              ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
-              }
-        }
-    | None -> None)
+              ; parent_subst
+              ; level
+              ; scope_id = _
+              }) ->
+          let persistent_ident =
+            if Hashtbl.mem t.persistent memo_ident
+            then memo_ident
+            else
+              register_synthetic_persistent
+                t
+                ~name:memo_ident.name
+                (Poly_value
+                   { body
+                   ; scheme
+                   ; captures
+                   ; parent_subst =
+                       Mono_type.Subst.clear_unpinned_to_lower parent_subst
+                   ; level
+                   })
+          in
+          Ok (Some (Persistent persistent_ident))
+        | Some (Generic_fn gf) ->
+          let bound = Typed.Ident.Set.of_list (gf.ident :: gf.params) in
+          let ref_idents = collect_quote_ref_idents ~env ~bound gf.body in
+          let visiting = Set.add visiting ident in
+          let%bind captures =
+            List.map ref_idents ~f:(capture_quote_ident t ~env ~subst ~visiting)
+            |> Or_error.all
+          in
+          let captures = Array.of_list (List.filter_opt captures) in
+          Ok
+            (Some
+               (Compiled.Quote_capture.Kind.Generic_fn
+                  { params = gf.params
+                  ; body = gf.body
+                  ; partials = gf.partials
+                  ; made = gf.made
+                  ; scheme = gf.scheme
+                  ; captures
+                  ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
+                  }))
+        | Some (Generic_value gv) ->
+          let bound = Typed.Ident.Set.singleton ident in
+          let ref_idents = collect_quote_ref_idents ~env ~bound gv.body in
+          let visiting = Set.add visiting ident in
+          let%bind captures =
+            List.map ref_idents ~f:(capture_quote_ident t ~env ~subst ~visiting)
+            |> Or_error.all
+          in
+          let captures = Array.of_list (List.filter_opt captures) in
+          Ok
+            (Some
+               (Compiled.Quote_capture.Kind.Generic_value
+                  { body = gv.body
+                  ; scheme = gv.scheme
+                  ; captures
+                  ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
+                  }))
+        | None ->
+          if Hashtbl.mem t.persistent ident
+          then persistent_capture t ~subst ~persistent_ident:ident
+          else Ok None)
+       : Compiled.Quote_capture.Kind.t option Or_error.t)
+    in
+    Option.map kind ~f:(fun kind -> { Compiled.Quote_capture.ident; kind }))
 
 and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body =
   let splices = Queue.create () in
   let captures = Queue.create () in
   let seen_captures = Typed.Ident.Hash_set.create () in
   let record_capture ident =
-    if not (Hash_set.mem seen_captures ident)
-    then (
-      match
+    if Hash_set.mem seen_captures ident
+    then Ok ()
+    else (
+      let%map cap =
         capture_quote_ident
           t
           ~env
           ~subst:ctx.subst
           ~visiting:Typed.Ident.Set.empty
           ident
-      with
-      | None -> ()
-      | Some cap ->
+      in
+      Option.iter cap ~f:(fun cap ->
         Hash_set.add seen_captures ident;
-        Queue.enqueue captures cap)
+        Queue.enqueue captures cap))
   in
   let record_implicit_providers (providers : Typed.Binder.t String.Map.t) =
-    Map.iter providers ~f:(function
-      | Local ident -> record_capture ident
-      | Toplevel _ -> ())
+    Map.data providers
+    |> List.fold_result ~init:() ~f:(fun () -> function
+      | Typed.Binder.Local ident -> record_capture ident
+      | Toplevel _ -> Ok ())
   in
   let rec walk ~depth (e : Typed.Expr.t) =
     match e.desc with
@@ -3028,17 +3048,13 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
       (match subs with
        | Explicit subs ->
          List.fold_result subs ~init:() ~f:(fun () (_, sub) -> walk ~depth sub)
-       | Implicit providers ->
-         record_implicit_providers providers;
-         Ok ())
+       | Implicit providers -> record_implicit_providers providers)
     | Splice { code; subs = Implicit providers } ->
-      record_implicit_providers providers;
+      let%bind () = record_implicit_providers providers in
       walk ~depth:(depth - 1) code
-    | Var (Persistent (Local ident), _) ->
-      record_capture ident;
-      Ok ()
+    | Var (Persistent (Local ident), _) -> record_capture ident
     | Assign (Persistent (Local ident), _, rhs) ->
-      record_capture ident;
+      let%bind () = record_capture ident in
       walk ~depth rhs
     | _ ->
       let children =

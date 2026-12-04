@@ -857,7 +857,7 @@ let rec captures_use_self_closure (captures : Compiled.Quote_capture.t array) =
   Array.exists captures ~f:(fun cap ->
     match cap.kind with
     | Value { src = Self_closure; _ } -> true
-    | Value _ | Fn _ | Persistent _ -> false
+    | Value _ | Fn _ | Persistent _ | Persistent_value _ -> false
     | Generic_fn { captures; _ } | Generic_value { captures; _ } ->
       captures_use_self_closure captures)
 ;;

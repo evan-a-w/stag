@@ -571,9 +571,15 @@ remains:
   `(compile_time_c_calls)` (the embedded description carries it), and with a
   stdlib-checkout prelude.
 - **Captures:** code capturing a polymorphic local (`Generic_fn`,
-  `Generic_value`), a persistent value or a cell is rejected at compile time;
-  supporting them means re-instantiating them (and their own captures) in the
-  session.
+  `Generic_value`), a function or polymorphic value made at compile time (a
+  `Poly_fn` or `Poly_value` persistent entry, eg. `k` in
+  `.~(let k x = x in .< .< k 1 >. >.)`), or a cell is rejected at compile
+  time; supporting them means re-instantiating them (and their own captures)
+  in the session. A plain value made at compile time is carried by its
+  persistent global, except in code held in compile-time data (eg. a
+  `box[<int>{}]`), which `Persistent_lift` rejects: carrying it needs a
+  `stag_quote_deserialize_captured` taking the code handle's persistent
+  entries as captures, as `stag_quote_build_captured` does.
 - **Per-call overhead:** about 0.55 ms per `run` even when the module is
   reused (3000 runs: 1.75 s). The static-ref map is now built once per
   session; still to do: pass the program and lib only at init rather than

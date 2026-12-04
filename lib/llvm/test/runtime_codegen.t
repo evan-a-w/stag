@@ -289,3 +289,52 @@ decode and run cleanly under -runtime-codegen:
   $ stag compile -runtime-codegen decoded_forms.stag -o decoded_forms
   $ ./decoded_forms
   42 7 9 11
+
+Code made at compile time carries the compile-time values it embeds, in
+nested quotes too:
+
+  $ cat > compile_time_embedded.stag <<'EOF'
+  > let g : <int>{} = .~(let n = 5 in .< .< n >. >.)
+  > let sum : <int>{} = .~(let n = 5 in .< .< Int.add n n >. >.)
+  > let str : <string>{} = .~(let x = "hi" in let p = (3, x) in .< .< match p with (n, s) -> String.append s (Int.to_string n) >. >.)
+  > let f (_ : unit) : <int>{} = .~(let n = 7 in .< .< n >. >.)
+  > let gg : <<int>{}>{} = .~(let n = 9 in .< .< .< n >. >. >.)
+  > let c = .~(let n = 4 in let c = .< n >. in .< c >.)
+  > let main =
+  >   print_int (Stag.Code.run g); print_string " ";
+  >   print_int (Stag.Code.run sum); print_string " ";
+  >   print_string (Stag.Code.run str); print_string " ";
+  >   print_int (Stag.Code.run (f ())); print_string " ";
+  >   print_int (Stag.Code.run .< Int.add .~g 1 >.); print_string " ";
+  >   print_int (Stag.Code.run (Stag.Code.run gg)); print_string " ";
+  >   print_int (Stag.Code.run c); print_endline ""
+  > EOF
+  $ stag run compile_time_embedded.stag
+  5 10 hi3 7 6 9 4
+  $ stag compile -runtime-codegen compile_time_embedded.stag -o compile_time_embedded
+  $ ./compile_time_embedded
+  5 10 hi3 7 6 9 4
+
+A function made at compile time can't yet be carried:
+
+  $ cat > compile_time_fn.stag <<'EOF'
+  > let g : <int>{} = .~(let k x = Int.add x 1 in .< .< k 1 >. >.)
+  > let main = print_int (Stag.Code.run g); print_endline ""
+  > EOF
+  $ stag run compile_time_fn.stag
+  2
+  $ stag compile -runtime-codegen compile_time_fn.stag -o compile_time_fn
+  Error: compile_time_fn.stag:1:52-55: code capturing the compile-time function or polymorphic value k can't be compiled with run-time code generation
+  [1]
+
+Nor can code held in data made at compile time:
+
+  $ cat > compile_time_boxed.stag <<'EOF'
+  > let cs = .~(let n = 5 in let p : box[<int>{}] = Box.make (.< n >.) in .< p >.)
+  > let main = print_int (Stag.Code.run cs.*); print_endline ""
+  > EOF
+  $ stag run compile_time_boxed.stag
+  5
+  $ stag compile -runtime-codegen compile_time_boxed.stag -o compile_time_boxed
+  Error: compile_time_boxed.stag:1:61-62: code made at compile time and held in data, embedding n from compile time, can't be compiled with run-time code generation
+  [1]

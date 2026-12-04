@@ -146,6 +146,11 @@ module Quote_capture = struct
         ; parent_subst : Mono_type.Subst.t
         }
     | Persistent of Typed.Ident.t
+    | Persistent_value of
+        { persistent_ident : Typed.Ident.t
+        ; global : Global_id.t
+        ; capture_ty : Mono_type.Mono_ty.t
+        }
   [@@deriving sexp_of]
 
   module Kind = struct
@@ -179,6 +184,11 @@ module Quote_capture = struct
           ; parent_subst : Mono_type.Subst.t
           }
       | Persistent of Typed.Ident.t
+      | Persistent_value of
+          { persistent_ident : Typed.Ident.t
+          ; global : Global_id.t
+          ; capture_ty : Mono_type.Mono_ty.t
+          }
     [@@deriving sexp_of]
   end
 end
