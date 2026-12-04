@@ -4519,7 +4519,8 @@ let matches_type_decl
        | Unequal_lengths -> [])
       |> List.find_map ~f:(fun (a, b) ->
         match a.txt, b.txt with
-        | Mode a, Mode b when String.equal b var -> Some a
+        | Mode a, Mode b when Syntax.Mode_expr.Var_name.equal (Named b) var ->
+          Some (Syntax.Mode_expr.Var_name.Named a)
         | _ -> None)
       |> Option.value ~default:var
     in
@@ -4534,7 +4535,7 @@ let matches_type_decl
     in
     match m, n with
     | Some { txt = Var a; _ }, Some { txt = Var b; _ } ->
-      String.equal a (renamed b)
+      Syntax.Mode_expr.Var_name.equal a (renamed b)
     | _ ->
       (match of_atoms m, of_atoms n with
        | Some m, Some n -> Member_modality.equal m n

@@ -109,7 +109,7 @@ val annotated
   :  ?why:(string -> string)
   -> Ctx.t
   -> Syntax.Mode_expr.t option
-  -> var:(string -> loc:Loc.t -> Mode.Var.t)
+  -> var:(Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t)
   -> Mode.Var.t
 
 (** [e @ annot]: with a mode, [e] is checked at a mode of its own that the
@@ -119,7 +119,7 @@ val annotated_use
   -> Ctx.t
   -> Expected.t
   -> annot:Syntax.Mode_expr.t option
-  -> var:(string -> loc:Loc.t -> Mode.Var.t)
+  -> var:(Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t)
   -> loc:Loc.t
   -> (Expected.t -> (Typed.Expr.t, 'e) Result.t)
   -> (Typed.Expr.t, 'e) Result.t
@@ -205,7 +205,7 @@ module Binding : sig
     :  Ctx.t
     -> Mode.Var.t
     -> Syntax.Mode_expr.t option
-    -> var:(string -> loc:Loc.t -> Mode.Var.t)
+    -> var:(Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t)
     -> t
 
   (** A function, of its closure's mode. *)
@@ -222,7 +222,7 @@ module Binding : sig
     -> Ctx.t
     -> value:Mode.Var.t
     -> Syntax.Mode_expr.t option
-    -> var:(string -> loc:Loc.t -> Mode.Var.t)
+    -> var:(Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t)
     -> name:string
     -> loc:Loc.t
     -> t * t
@@ -569,7 +569,7 @@ module Toplevel : sig
     -> is_function:bool
     -> mut:bool
     -> Syntax.Mode_expr.t option
-    -> var:(string -> loc:Loc.t -> Mode.Var.t)
+    -> var:(Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t)
     -> name:string
     -> loc:Loc.t
     -> t

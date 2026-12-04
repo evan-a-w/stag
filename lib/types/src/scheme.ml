@@ -1874,8 +1874,14 @@ let general_modes ~rank tys =
   (* The modes of functions' sides and types' mode arguments: [curry] relates
      only how local a tail call's partial application may be. *)
   let visited = Int.Hash_set.create () in
+  let visited_links = Int.Hash_set.create () in
   let rec sides (ty : Type.ty) =
-    match Type.canonical_ty ty with
+    match ty with
+    | TVar { state = Link target; id; _ } ->
+      (* An [as] cycle is through a link. *)
+      if Hash_set.strict_add visited_links id |> Hash_set.Ok_or_duplicate.is_ok
+      then sides target
+      else []
     | TArrow (arg, res, modes) ->
       let side : Arrow_modes.Side.t -> _ = function
         | Fixed _ -> []

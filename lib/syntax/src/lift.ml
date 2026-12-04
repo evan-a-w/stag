@@ -123,14 +123,19 @@ module Make (B : Builder) = struct
       []
   ;;
 
+  let mode_var : Mode_expr.Var_name.t -> _ = function
+    | Named name -> con "Stag.Mode_expr.Var_name.Named" [ B.string name ]
+    | Anonymous -> con "Stag.Mode_expr.Var_name.Anonymous" []
+  ;;
+
   let mode_expr ({ txt; loc = _ } : Mode_expr.t) =
     match txt with
-    | Var var -> con "Stag.Mode_expr.Var" [ B.string var ]
+    | Var var -> con "Stag.Mode_expr.Var" [ mode_var var ]
     | Atoms atoms -> con "Stag.Mode_expr.Atoms" [ list mode_atom atoms ]
     | Var_at (locality, var) ->
-      con "Stag.Mode_expr.Var_at" [ mode_atom locality; B.string var ]
+      con "Stag.Mode_expr.Var_at" [ mode_atom locality; mode_var var ]
     | Meet_vars (a, b) ->
-      con "Stag.Mode_expr.Meet_vars" [ B.string a; B.string b ]
+      con "Stag.Mode_expr.Meet_vars" [ mode_var a; mode_var b ]
   ;;
 
   let mode_axis (axis : Mode_expr.Axis.t) =

@@ -125,7 +125,7 @@ let rec row ?(label = label) t ~entry : Type_expr.row =
 and mode_expr t : Mode_expr.t =
   loc
     (if int t 4 = 0
-     then Mode_expr.Var (pick t [ "m"; "n" ])
+     then Mode_expr.Var (Named (pick t [ "m"; "n" ]))
      else
        Atoms
          (List.filter_map
@@ -156,7 +156,7 @@ and annot_type t : Type_expr.t =
   let ty = type_expr t in
   if int t 3 = 0
   then (
-    let var () = loc (Mode_expr.Var (pick t [ "m"; "n" ])) in
+    let var () = loc (Mode_expr.Var (Named (pick t [ "m"; "n" ]))) in
     let submode () : Mode_expr.Term.t * Mode_expr.Term.t =
       let on axis : Mode_expr.Term.t = Axis (axis, var ()) in
       match int t 6 with

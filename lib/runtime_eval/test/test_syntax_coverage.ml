@@ -19,6 +19,7 @@ type moded['m : mode] = {f : (int @ local -> int @ 'm) @@ global; g : int @@ ext
 type args = moded[local const] * with_x[{`y : int}] * list[{}]
 type spliced = .~kind
 type presences = <unit>{x?'p : mut?'a int; -y; ..'r} -> (list['b] as 'b)
+type anonymous = int @ _ -> int
 exception E of int * string
 external c_abs : int -> int = "abs"
 module M = struct

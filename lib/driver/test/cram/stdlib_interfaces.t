@@ -2,7 +2,7 @@ print-interface prints the interface of a source of Core in a checkout, as
 within the prelude, ignoring its .stagi. Each reads back as a .stagi sealing its
 module, unless listed below as a gap (see docs/plans.md).
 
-  $ ROOT=$PWD && cd "$TMPDIR" && mkdir -p stag/stdlib && cp -RL "$ROOT"/../../../../stag-stdlib stag/ && cp -RL "$ROOT"/../../../../stdlib/core "$ROOT"/../../../../stdlib/prelude stag/stdlib/ && chmod -R u+w stag && cd stag && rm -f stdlib/core/*.stagi
+  $ ROOT=$PWD && cd "$(mktemp -d)" && mkdir -p stag/stdlib && cp -RL "$ROOT"/../../../../stag-stdlib stag/ && cp -RL "$ROOT"/../../../../stdlib/core "$ROOT"/../../../../stdlib/prelude stag/stdlib/ && chmod -R u+w stag && cd stag && rm -f stdlib/core/*.stagi
 
   $ stag print-interface stdlib/core/option.stag | head -3
   val some : 'a @ 'm0 -> option['a] @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)

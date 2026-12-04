@@ -312,12 +312,12 @@ let mode_expr t : Mode_expr.t =
     | Underscore | Tyvar _ | Weak_tyvar _ -> true
     | _ -> false
   in
-  let var t =
+  let var t : Mode_expr.Var_name.t =
     match peek t with
     | Underscore ->
       advance t;
-      "_"
-    | _ -> (tyvar t).txt
+      Anonymous
+    | _ -> Named (tyvar t).txt
   in
   (* A mode after the variable would be an axis it already gives. *)
   let no_atom_after ?locality t ~var =
@@ -332,11 +332,11 @@ let mode_expr t : Mode_expr.t =
              sprintf
                "a locality comes before the mode variable, as in `%s %s`"
                name
-               (Mode_expr.var_to_string var)
+               (Mode_expr.Var_name.to_string var)
            | (Stage | Provenance | Access), _ ->
              sprintf
                "the mode variable `%s` already gives the %s"
-               (Mode_expr.var_to_string var)
+               (Mode_expr.Var_name.to_string var)
                (Mode_expr.Axis.to_string (Mode_expr.Atom.axis atom)))
       | None -> ()
     in

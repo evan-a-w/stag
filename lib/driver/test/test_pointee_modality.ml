@@ -375,7 +375,7 @@ let use_poly = .~poly (Ptr.make "a") "b"
               ((Ty
                 ((Modality
                   ((Con (<string> @ t.stag:6:27-33) ()) @ t.stag:6:27-33)
-                  ((Var m) @ t.stag:6:37-39))
+                  ((Var (Named m)) @ t.stag:6:37-39))
                  @ t.stag:6:27-39))))
              @ t.stag:6:23-40))))
          (v/22 ((ty ((Con (<string> @ t.stag:6:47-53) ()) @ t.stag:6:47-53))))))
@@ -422,7 +422,7 @@ let use_poly = .~poly (Ptr.make "a") "b"
               ((Ty
                 ((Modality
                   ((Con (<string> @ t.stag:6:27-33) ()) @ t.stag:6:27-33)
-                  ((Var m) @ t.stag:6:37-39))
+                  ((Var (Named m)) @ t.stag:6:37-39))
                  @ t.stag:6:27-39))))
              @ t.stag:6:23-40))))
          (v/22 ((ty ((Con (<string> @ t.stag:6:47-53) ()) @ t.stag:6:47-53))))))

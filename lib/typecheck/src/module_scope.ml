@@ -1503,7 +1503,7 @@ and populate_view module_ alias =
               match param.txt with
               | Ty name -> Ty { txt = Var name; loc }
               | Row name -> Row { txt = Var { txt = name; loc }; loc }
-              | Mode name -> Mode { txt = Var name; loc }
+              | Mode name -> Mode { txt = Var (Named name); loc }
             in
             let con : Type_expr.t =
               { txt =
@@ -2930,7 +2930,8 @@ and constrain
                     | Row name ->
                       Type_expr.Row
                         { param with txt = Var { param with txt = name } }
-                    | Mode name -> Type_expr.Mode { param with txt = Var name })
+                    | Mode name ->
+                      Type_expr.Mode { param with txt = Var (Named name) })
                 in
                 Some
                   (Located.create
@@ -3686,7 +3687,7 @@ let strengthened (decl : Type_decl.t) ~name : Type_decl.t =
       | Ty var -> Type_expr.Ty { param with txt = Var var }
       | Row var ->
         Type_expr.Row { param with txt = Var { param with txt = var } }
-      | Mode var -> Type_expr.Mode { param with txt = Var var })
+      | Mode var -> Type_expr.Mode { param with txt = Var (Named var) })
   in
   { decl with
     kind =

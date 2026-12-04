@@ -685,8 +685,11 @@ let side t var =
   let rep = rep t var in
   match Hashtbl.find t.atoms rep with
   | Some atoms -> `Atoms atoms
+  | None when Hash_set.mem t.anonymous rep -> `Anonymous
   | None -> `Name (name t rep)
 ;;
+
+let same_class t var1 var2 = rep t var1 = rep t var2
 
 let constraints t ~layout_name =
   let on ({ var; axis } : Mode_node.t) =

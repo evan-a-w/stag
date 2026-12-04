@@ -399,3 +399,44 @@ let%expect_test "closure locks without modes" =
     end
     |}]
 ;;
+
+let%expect_test "an [as] that makes no cycle is an error" =
+  File_check.check_files
+    [ "a.stag", {|let f x = x|}; "a.stagi", {|val f : (int as 'a) -> int|} ];
+  [%expect
+    {|
+    File "a.stagi", line 1, characters 16-18:
+    1 | val f : (int as 'a) -> int
+                        ^^
+    Error: This type has no 'a, so `as 'a` makes no cycle: write the type alone
+    |}]
+;;
+
+(* Naming a cycle twice equates them; sealing a cyclic type ends. *)
+let%expect_test "cycles named twice" =
+  File_check.check_files
+    [ "a.stag", {|let f x = match x with | Nil -> x | Cons _ -> x|}
+    ; "a.stagi", {|val f : (list['a] as 'a) -> (list['a] as 'a)|}
+    ];
+  [%expect
+    {|
+    module A : sig
+      val f : list[(list['a] as 'a)] -> list['a]
+    end
+    |}];
+  File_check.check_files
+    [ "a.stag", {|let f x = match x with | Nil -> x | Cons _ -> x|}
+    ; "a.stagi", {|val f : (list['a] as 'a) -> list['b]|}
+    ];
+  [%expect
+    {|
+    File "a.stagi", line 1, characters 0-36:
+    1 | val f : (list['a] as 'a) -> list['b]
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type list['a] -> list['a], which is not as general as the type list[(list['a] as 'a)] -> list['b] of the signature
+    File "a.stag", line 1, characters 0-47:
+    1 | let f x = match x with | Nil -> x | Cons _ -> x
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    |}]
+;;

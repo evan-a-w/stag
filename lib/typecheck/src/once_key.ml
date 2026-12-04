@@ -210,11 +210,12 @@ module Error_key = struct
       | Misplaced_type_splice
       | Misplaced_mut
       | Misplaced_presence
+      | Not_recursive of string
       | Contradictory_bound
       | Misplaced_modality
       | Locality_in_mode_argument
       | Relative_locality_modality
-      | Mode_variable_in_declaration of string
+      | Mode_variable_in_declaration of Syntax.Mode_expr.Var_name.t
       | Anonymous_mode_in_constraint
       | Invalid_mode of string
       | Invalid_external of
@@ -405,6 +406,7 @@ module Error_key = struct
       | Misplaced_type_splice -> Misplaced_type_splice
       | Misplaced_mut -> Misplaced_mut
       | Misplaced_presence -> Misplaced_presence
+      | Not_recursive name -> Not_recursive name
       | Contradictory_bound -> Contradictory_bound
       | Misplaced_modality -> Misplaced_modality
       | Locality_in_mode_argument -> Locality_in_mode_argument

@@ -461,9 +461,7 @@ module Annotation_vars = struct
     ; modes : Mode.Var.t String.Table.t
     ; presences : Type.presence String.Table.t
     ; signature : bool
-    ; equated : bool
-    (* Within a context's entry, which unifying equates with another's rather
-       than relating it by submoding. *)
+    ; relation : Mode_relation.t
     }
 
   let create ?(signature = false) (env : env) ~rank =
@@ -475,7 +473,7 @@ module Annotation_vars = struct
     ; modes = String.Table.create ()
     ; presences = String.Table.create ()
     ; signature
-    ; equated = false
+    ; relation = Submode
     }
   ;;
 
@@ -512,10 +510,10 @@ module Annotation_vars = struct
 
   let fresh_mode t = Mode.Var.create (Fresh.modes t.fresh) ~rank:t.rank
 
-  let mode t name ~loc =
-    if String.equal name "_"
-    then Ok (fresh_mode t)
-    else
+  let mode t (name : Syntax.Mode_expr.Var_name.t) ~loc =
+    match name with
+    | Anonymous -> Ok (fresh_mode t)
+    | Named name ->
       only_kind
         name
         ~loc
@@ -547,7 +545,8 @@ module Annotation_vars = struct
     | Row name ->
       row t name ~loc |> Result.map ~f:(fun row -> Param_var.Row row)
     | Mode name ->
-      mode t name ~loc |> Result.map ~f:(fun mode -> Param_var.Mode mode)
+      mode t (Named name) ~loc
+      |> Result.map ~f:(fun mode -> Param_var.Mode mode)
   ;;
 
   let bind t name : Param_var.t -> unit = function
@@ -557,10 +556,11 @@ module Annotation_vars = struct
   ;;
 
   (* In a constraint, [_] would relate nothing else. *)
-  let related t name ~loc =
-    if String.equal name "_"
-    then Error (Typecheck_error.create ~loc Anonymous_mode_in_constraint)
-    else mode t name ~loc
+  let related t (name : Syntax.Mode_expr.Var_name.t) ~loc =
+    match name with
+    | Anonymous ->
+      Error (Typecheck_error.create ~loc Anonymous_mode_in_constraint)
+    | Named _ -> mode t name ~loc
   ;;
 end
 
@@ -578,7 +578,7 @@ let resolve_arg (param : Type_decl.Param.t) (arg : Type_expr.arg)
   =
   match param, arg with
   | Mode _, Ty { txt = Var name; loc } ->
-    Some (Mode (Located.create ~loc (Mode_expr.Var name)))
+    Some (Mode (Located.create ~loc (Mode_expr.Var (Named name))))
   | Mode _, Ty { txt = Con ({ txt = Path path; _ }, []); loc } ->
     Option.map (atom_of_path path) ~f:(fun atom ->
       Type_expr.Mode (Located.create ~loc (Mode_expr.Atoms [ atom ])))
@@ -655,6 +655,14 @@ module Vars = struct
 
   let error ~loc kind = Error (Typecheck_error.create ~loc kind)
 
+  (* A declaration's parameter, which [_] never is. *)
+  let declared_param params (name : Syntax.Mode_expr.Var_name.t) ~loc =
+    match name with
+    | Named param when Map.mem params param ->
+      Ok (param, Map.find_exn params param)
+    | Named _ | Anonymous -> error ~loc (Mode_variable_in_declaration name)
+  ;;
+
   let ty t name ~loc : (Type.ty, Typecheck_error.t) Result.t =
     match t with
     | Annotation vars -> Annotation_vars.ty vars name ~loc
@@ -702,9 +710,9 @@ module Vars = struct
      local it is. *)
   let curry t ~(res : Arrow_modes.Side.t) ~curried_result : Arrow_modes.Side.t =
     match t with
-    (* A context entry's curried arrow is equated with the implementation's,
-       whose curry is never printed: any. *)
-    | Annotation vars when (not vars.signature) || vars.equated ->
+    | Annotation vars
+      when (not vars.signature)
+           || Mode_relation.unwritten_curry_is_any vars.relation ->
       Var (Annotation_vars.fresh_mode vars)
     | Annotation _ when curried_result ->
       let may_be_local =
@@ -770,15 +778,14 @@ module Vars = struct
           | Some _ -> Arrow_modes.Side.Var_at { var; locality; why = why () }
           | None -> Var var)
       | Params params ->
-        (match Map.find params name with
-         | Some (AMode (Fixed { stage; provenance })) ->
+        (match%bind.Result declared_param params name ~loc with
+         | _, AMode (Fixed { stage; provenance }) ->
            Ok
              (Arrow_modes.Side.Fixed
                 { stage; provenance; locality; access = Writable })
-         | Some (AMode (Var var)) -> Ok (Var_at { var; locality; why = why () })
-         | Some (ATy _ | ARow _) ->
-           error ~loc (Type_variable_kind_mismatch name)
-         | None -> error ~loc (Mode_variable_in_declaration name))
+         | _, AMode (Var var) -> Ok (Var_at { var; locality; why = why () })
+         | name, (ATy _ | ARow _) ->
+           error ~loc (Type_variable_kind_mismatch name))
     in
     match txt with
     | Var name -> var_side name None
@@ -808,10 +815,9 @@ module Vars = struct
       Result.map (Annotation_vars.mode vars name ~loc) ~f:(fun var ->
         Mode_arg.Var var)
     | Params params, Var name ->
-      (match Map.find params name with
-       | Some (AMode mode) -> Ok mode
-       | Some (ATy _ | ARow _) -> error ~loc (Type_variable_kind_mismatch name)
-       | None -> error ~loc (Mode_variable_in_declaration name))
+      (match%bind.Result declared_param params name ~loc with
+       | _, AMode mode -> Ok mode
+       | name, (ATy _ | ARow _) -> error ~loc (Type_variable_kind_mismatch name))
     | Annotation vars, Meet_vars (a, b) ->
       let%bind.Result a = Annotation_vars.mode vars a ~loc in
       let%bind.Result b = Annotation_vars.mode vars b ~loc in
@@ -866,7 +872,9 @@ module Vars = struct
     | Const_if_static t -> term_loc t
   ;;
 
-  let rec term_var : Syntax.Mode_expr.Term.t -> string option = function
+  let rec term_var
+    : Syntax.Mode_expr.Term.t -> Syntax.Mode_expr.Var_name.t option
+    = function
     | Mode { txt = Var name | Var_at (_, name); _ }
     | Axis (_, { txt = Var name | Var_at (_, name); _ }) -> Some name
     | Mode { txt = Atoms _ | Meet_vars _; _ }
@@ -954,7 +962,7 @@ module Vars = struct
     in
     match t, constraint_ with
     | Params _, Pointer_free name ->
-      error ~loc (Mode_variable_in_declaration name)
+      error ~loc (Mode_variable_in_declaration (Named name))
     | Annotation vars, Pointer_free name ->
       (match%bind.Result layout vars name ~loc with
        | Pointer_free -> Ok ()
@@ -1291,8 +1299,8 @@ let rec elaborate'
                      (* [@ _] relates the result to nothing, so, as printed for
                         an inferred curried function, to its curry. *)
                      | Arrow _
-                     | Moded ({ txt = Arrow _; _ }, { txt = Var "_"; _ }) ->
-                       true
+                     | Moded ({ txt = Arrow _; _ }, { txt = Var Anonymous; _ })
+                       -> true
                      | _ -> false)
             } )
       , Type_expr.Arrow (syntax1, syntax2) )
@@ -1342,6 +1350,25 @@ let rec elaborate'
     | Recursive (body, ({ txt = name; loc = var_loc } as var)) ->
       let%bind.Result recursive = Vars.ty vars name ~loc:var_loc in
       let%bind.Result ty, syntax = elaborate body in
+      let%bind.Result () =
+        let occurs : unit Type.Iter.t =
+          { ty =
+              (fun ~guarded:_ var ->
+                match Type.canonical_ty recursive with
+                | TVar recursive when phys_equal var recursive -> Error ()
+                | _ -> Ok ())
+          ; row = (fun ~guarded:_ _ -> Ok ())
+          ; presence = (fun ~guarded:_ _ -> Ok ())
+          ; mode = (fun _ -> Ok ())
+          }
+        in
+        match Type.canonical_ty recursive, Type.iter_ty occurs ty with
+        | _, Error () -> Ok ()
+        | TVar _, Ok () ->
+          Error (Typecheck_error.create ~loc:var_loc (Not_recursive name))
+        (* Named by an earlier [as]: this one only equates the types. *)
+        | _, Ok () -> Ok ()
+      in
       let%map.Result () =
         Unify.unify_ty t.fresh ~ty1:recursive ~ty2:ty
         |> Result.map_error ~f:(Typecheck_error.unification_error ~loc)
@@ -1425,7 +1452,13 @@ and elaborate_row
             let vars : Vars.t =
               match vars with
               | Annotation annotation_vars ->
-                Annotation { annotation_vars with equated = true }
+                Annotation
+                  { annotation_vars with
+                    relation =
+                      Mode_relation.of_row
+                        annotation_vars.relation
+                        ~context:true
+                  }
               | Params _ -> vars
             in
             let default = Arrow_modes.default_const in

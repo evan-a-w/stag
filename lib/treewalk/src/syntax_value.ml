@@ -518,10 +518,16 @@ module Of_value = struct
         | "Const_if_static", 1 -> Const_if_static (arg 0 (mode_term ~loc))
         | _ -> raise Bad_arguments)
 
-  and mode_var value =
-    match string value with
-    | "_" -> "_"
-    | _ -> ident Tyvar value
+  and mode_var value : Mode_expr.Var_name.t =
+    variant
+      "Stag.Mode_expr.Var_name.t"
+      value
+      ~f:(fun constructor args : Mode_expr.Var_name.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "Named", 1 -> Named (arg 0 (ident Tyvar))
+        | "Anonymous", 0 -> Anonymous
+        | _ -> raise Bad_arguments)
 
   and mode_expr value ~loc : Mode_expr.t =
     Located.create

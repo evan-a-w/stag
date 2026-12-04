@@ -297,7 +297,12 @@ module Stag = struct
         | Read_only
     end
 
-    type t = Var of string | Atoms of list[Atom.t] | Var_at of Atom.t * string | Meet_vars of string * string
+    (* ['m], or [_]. *)
+    module Var_name = struct
+      type t = Named of string | Anonymous
+    end
+
+    type t = Var of Var_name.t | Atoms of list[Atom.t] | Var_at of Atom.t * Var_name.t | Meet_vars of Var_name.t * Var_name.t
 
     (* A side of a constraint [lower <= upper]: a mode, on every axis, or a
        variable on one axis, [Axis], under functions: [meet] and [release] on
