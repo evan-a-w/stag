@@ -351,7 +351,7 @@ let expr_or_error (expr : Typed.Expr.t) =
           let sub ~key = function
             | `Local name ->
               Some (Syntax.Decl_path.Path (Syntax.Path.name name))
-            | `Toplevel _ when String.mem key '.' -> None
+            | `Toplevel _ when Context_label.is_toplevel key -> None
             | `Toplevel (ident : Typed.Ident.t) -> Some (resolved ident.name)
           in
           if not renamed

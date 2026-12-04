@@ -3197,6 +3197,49 @@ and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~providers =
 
 (* [providers]: the static resolutions of the entries of code checked again,
    whose binders alone may capture them. *)
+(* A variable of mode [held] that code may assign ([assigned]) is assigned
+   values of [write_mode] through [crossed]. *)
+and constrain_assigned
+  t
+  (scope : Scope.t)
+  ~held
+  ~crossed
+  ~ty
+  ~name
+  ~assigned
+  ~loc
+  write_mode
+  =
+  match Type.canonical_presence assigned with
+  | Present ->
+    Mode_rules.assign_mode
+      (Scope.modes scope)
+      ~held
+      ~crossed
+      ~ty
+      ~name
+      ~loc
+      write_mode
+  | PVar _ ->
+    (match
+       Unify.constrain_if_assigned
+         t
+         ~assigned
+         { name
+         ; ty
+         ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
+         ; inner = Arrow_modes.Side.Var write_mode
+         ; locks = Mode_rules.lock_chain crossed
+         ; loc
+         }
+     with
+     | Ok () -> ()
+     | Error error ->
+       Scope.report
+         scope
+         (Typecheck_error.create ~loc (Unification_error error)))
+  | Absent -> ()
+
 and may_capture
   ~(providers : Source.Expr.Subs.Provider.t String.Map.t option)
   name
@@ -3322,37 +3365,17 @@ and substitute_entry
      | Some _ ->
        Mode_rules.Splice.uses_mutable (Scope.modes scope) at ~name ~loc
      | None -> ());
-    (match entry.held, Type.canonical_presence assigned with
-     | Some held, Present ->
-       Mode_rules.assign_mode
-         (Scope.modes scope)
-         ~held
-         ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
-         ~ty
-         ~name
-         ~loc
-         write_mode
-     | Some held, PVar _ ->
-       (match
-          Unify.constrain_if_assigned
-            t
-            ~assigned
-            { name
-            ; ty
-            ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
-            ; inner = Arrow_modes.Side.Var write_mode
-            ; locks =
-                Mode_rules.lock_chain
-                  (Env.Entry.crossed entry ~locks:scope.locks)
-            ; loc
-            }
-        with
-        | Ok () -> ()
-        | Error error ->
-          Scope.report
-            scope
-            (Typecheck_error.create ~loc (Unification_error error)))
-     | None, _ | Some _, Absent -> ());
+    Option.iter entry.held ~f:(fun held ->
+      constrain_assigned
+        t
+        scope
+        ~held
+        ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
+        ~ty
+        ~name
+        ~assigned
+        ~loc
+        write_mode);
     Some (Typed.Provider.Local entry.binder)
   | Local _ ->
     let%map.Result () =
@@ -3418,37 +3441,17 @@ and substitute_tail
             ~loc;
           let ty = Uses.instantiate_entry t scope entry ~loc in
           let assigned = may_be_assigned ~views:[] t scope entry.binder in
-          (match entry.held, Type.canonical_presence assigned with
-           | Some held, Present ->
-             Mode_rules.assign_mode
-               (Scope.modes scope)
-               ~held
-               ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
-               ~ty
-               ~name
-               ~loc
-               write_mode
-           | Some held, PVar _ ->
-             (match
-                Unify.constrain_if_assigned
-                  t
-                  ~assigned
-                  { name
-                  ; ty
-                  ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
-                  ; inner = Arrow_modes.Side.Var write_mode
-                  ; locks =
-                      Mode_rules.lock_chain
-                        (Env.Entry.crossed entry ~locks:scope.locks)
-                  ; loc
-                  }
-              with
-              | Ok () -> ()
-              | Error error ->
-                Scope.report
-                  scope
-                  (Typecheck_error.create ~loc (Unification_error error)))
-           | None, _ | Some _, Absent -> ());
+          Option.iter entry.held ~f:(fun held ->
+            constrain_assigned
+              t
+              scope
+              ~held
+              ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
+              ~ty
+              ~name
+              ~assigned
+              ~loc
+              write_mode);
           Some
             (First
                ( name
@@ -3567,7 +3570,8 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
     match Type.canonical_row row with
     | RExtend (name, presence, _, _, _, rest) ->
       (match Type.canonical_presence presence with
-       | (Present | PVar _) when String.mem name '.' -> name :: toplevels rest
+       | (Present | PVar _) when Context_label.is_toplevel name ->
+         name :: toplevels rest
        | Present | PVar _ | Absent -> toplevels rest)
     | REmpty | RVar _ -> []
   in
@@ -3636,37 +3640,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
         Typecheck_error.create ~loc (Spliced_code_assigns_immutable name)
       | error -> Typecheck_error.unification_error ~loc error)
   in
-  let constrain_assigned ~held ~crossed ~ty ~name ~loc ~assigned write_mode =
-    match Type.canonical_presence assigned with
-    | Present ->
-      Mode_rules.assign_mode
-        (Scope.modes scope)
-        ~held
-        ~crossed
-        ~ty
-        ~name
-        ~loc
-        write_mode
-    | PVar _ ->
-      (match
-         Unify.constrain_if_assigned
-           t
-           ~assigned
-           { name
-           ; ty
-           ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
-           ; inner = Arrow_modes.Side.Var write_mode
-           ; locks = Mode_rules.lock_chain crossed
-           ; loc
-           }
-       with
-       | Ok () -> ()
-       | Error error ->
-         Scope.report
-           scope
-           (Typecheck_error.create ~loc (Unification_error error)))
-    | Absent -> ()
-  in
+  let constrain_assigned = constrain_assigned t scope in
   List.iter
     provided_with_assigned
     ~f:(fun (name, expr, _read_mode, write_mode, assigned) ->
@@ -4825,10 +4799,12 @@ let match_value
     in
     match modes with
     | Some (stage, provenance, access) ->
-      (match Signature.value_modality ~stage ~provenance ~access with
-       | "" -> " (the value's mode needs no modality)"
-       | modality ->
-         sprintf " (the value's mode needs `%s`)" (String.strip modality))
+      (match Signature.value_modality_atoms ~stage ~provenance ~access with
+       | [] -> " (the value's mode needs no modality)"
+       | atoms ->
+         sprintf
+           " (the value's mode needs `@@ %s`)"
+           (String.concat ~sep:" " atoms))
     | None -> ""
   in
   let why mode =

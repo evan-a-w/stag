@@ -30,3 +30,7 @@ val layout : ?loc:Loc.t -> string -> t
 
 (** [what], with [loc] when it is not [Loc.none]. *)
 val sexp_of_t : t -> Sexp.t
+
+(** Of [chains], the first that says where it arose rather than only relating
+    variables, else the first. *)
+val most_specific : t list list -> t list option

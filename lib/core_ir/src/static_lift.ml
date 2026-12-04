@@ -741,7 +741,7 @@ let emit_quote_template
           emit_ident ident
         | Toplevel ident ->
           Bin_writer.write_u8 w 0;
-          Bin_writer.write_u8 w (if String.mem key '.' then 1 else 0);
+          Bin_writer.write_u8 w (if Context_label.is_toplevel key then 1 else 0);
           emit_ref Value ident.name;
           Ok ())
   and emit_expr ~depth (e : Typed.Expr.t) : unit Or_error.t =

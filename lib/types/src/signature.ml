@@ -285,7 +285,7 @@ module Scope = struct
   ;;
 end
 
-let value_modality
+let value_modality_atoms
   ~(stage : Stag_mode.Stage.t)
   ~(provenance : Stag_mode.Provenance.t)
   ~(access : Stag_mode.Access.t)
@@ -315,7 +315,11 @@ let value_modality
     | Writable -> []
     | Read_only -> [ "read_only" ]
   in
-  match stage_atom @ provenance_atom @ access_atom with
+  stage_atom @ provenance_atom @ access_atom
+;;
+
+let value_modality ~stage ~provenance ~access =
+  match value_modality_atoms ~stage ~provenance ~access with
   | [] -> ""
   | atoms -> " @@ " ^ String.concat ~sep:" " atoms
 ;;

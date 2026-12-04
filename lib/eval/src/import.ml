@@ -12,6 +12,7 @@ module Source_file = Stag_syntax.Source_file
 module Prelude_path = Stag_types.Prelude_path
 module Module_path = Stag_types.Module_path
 module Canonical_name = Stag_types.Canonical_name
+module Context_label = Stag_types.Context_label
 module Signature = Stag_types.Signature
 module Type = Stag_types.Type
 module Parser = Stag_syntax.Parser

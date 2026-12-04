@@ -28,3 +28,13 @@ include Hashable.Make_plain (T)
 
 let create ?(loc = Loc.none) ?(shown = Shown.Always) what = { loc; what; shown }
 let layout ?loc what = create ?loc ~shown:Once what
+
+let most_specific chains =
+  let specific reasons =
+    List.exists reasons ~f:(fun reason ->
+      (not (Loc.is_none reason.loc)) && not (Shown.equal reason.shown If_alone))
+  in
+  match List.find chains ~f:specific with
+  | Some _ as chain -> chain
+  | None -> List.hd chains
+;;

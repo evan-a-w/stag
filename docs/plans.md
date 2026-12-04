@@ -693,6 +693,21 @@ compile-time functions and polymorphic values become scheme entries in
 the table, and code stored in data (`Persistent_lift`) carries its table
 with it.
 
+Gaps the closed value removes, as of merging the modules and modes audits:
+
+- **Decoded toplevel references** (`Run_code.Decoded`, the JIT's tree) are
+  structured names, so `check_run_code` re-derives their resolution
+  (`Bound`, `Persistent` or `By_symbol`) where the typed tree reuses the
+  static one. Serialise the static resolution with the reference.
+- **`Static_lift` drops `Outside_quote` providers** of an implicit splice
+  (only `Local` and `Toplevel` binders are serialised), so decoded code falls
+  back to whether an entry's binder is in the enclosing quote. Serialise the
+  provider (a tag in `stag_quote.c`'s implicit entries).
+- **Context labels are strings**: whether a code type's context entry is a
+  toplevel (free by canonical name) or a local is decided by whether its label
+  has a `.` (`Context_label.of_label`). Make `Type.row` labels of contexts a
+  `Context_label.t`, which unification, printing and keys would carry.
+
 ## 5. Compiler performance
 
 The compiler feels very slow (`stag check`, `stag test`, native builds, and
