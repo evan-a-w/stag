@@ -280,3 +280,128 @@ let f (x : M.F(A).u) = x
      @ t.stag:10:11-19)
     |}]
 ;;
+
+let%expect_test "re-sealing a view of a functor checks the view's result" =
+  check
+    {|
+module Impl = struct module F (O : sig type t end) = struct let x = 42 end end
+module V1 : sig module F (O : sig type t end) : sig val x : int end end = Impl
+module V2 : sig module F (O : sig type t end) : sig val x : string end end = V1
+module A = struct type t = int end
+module M = V2.F (A)
+let main = M.x
+|};
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name F)
+      (error
+       (Signature_value_mismatch (name x) (got int) (expected string)
+        (defined_at t.stag:3:52-63))))
+     @ t.stag:4:16-70)
+    |}]
+;;
+
+let%expect_test "a seal's functor's parameter must accept the constrained one" =
+  check
+    {|
+module type S_weak = sig val f : 'a @ 'm -> 'a @ global with 'a : pointer_free end
+module type S_strong = sig val f : 'a @ 'm -> 'a @ global end
+module Impl : sig
+  module F (X : S_weak) : sig val g : ptr[int] @ local -> ptr[int] @ global end
+end = struct
+  module F (X : S_strong) = struct let g (p @ local) = X.f p end
+end
+|};
+  [%expect
+    {|
+    ((Functor_signature_param_mismatch (name F) (param X) (impl_param X)
+      (error
+       (Signature_value_mismatch (name f)
+        (got "'a @ _ -> 'a with 'a : pointer_free") (expected "'a @ 'm0 -> 'a")
+        (defined_at t.stag:2:25-78))))
+     @ t.stag:5:2-79)
+    |}]
+;;
+
+let%expect_test "a functor's result signature doesn't see through a seal" =
+  check
+    {|
+module Secret : sig type t  val x : t  val id : int -> int end = struct
+  type t = int  let x = 42  let id a = a
+end
+module F (O : sig type t end) : sig
+  module S : sig val x : int  val id : string -> string end
+end = struct
+  module S = Secret
+end
+module A = struct type t = int end
+module M = F (A)
+let leak_int : int = M.S.x
+let leak_str : string = M.S.id "hi"
+|};
+  [%expect
+    {|
+    ((Signature_value_mismatch (name x) (got Secret.t) (expected int)
+      (defined_at t.stag:2:28-37))
+     @ t.stag:6:17-28)
+    ((Signature_value_mismatch (name id) (got "int -> int")
+      (expected "string -> string") (defined_at t.stag:2:39-58))
+     @ t.stag:6:30-55)
+    |}];
+  check
+    {|
+module F (O : sig type t end) : sig
+  module S : sig val x : int  val id : string -> string end
+end = struct
+  module S : sig type t  val x : t  val id : int -> int end = struct
+    type t = int  let x = 42  let id a = a
+  end
+end
+module A = struct type t = int end
+module M = F (A)
+let leak_int : int = M.S.x
+let leak_str : string = M.S.id "hi"
+|};
+  [%expect
+    {|
+    ((Signature_value_mismatch (name x) (got F.S.t) (expected int)
+      (defined_at t.stag:5:25-34))
+     @ t.stag:3:17-28)
+    ((Signature_value_mismatch (name id) (got "int -> int")
+      (expected "string -> string") (defined_at t.stag:5:36-55))
+     @ t.stag:3:30-55)
+    |}]
+;;
+
+let%expect_test "a mode-polymorphic functor matches its own signature" =
+  check
+    {|
+module type S = sig val f : 'a @ 'm -> 'a @ 'm end
+module Impl : sig module F (X : S) : sig val g : int -> int end end = struct
+  module F (X : S) = struct let g x = X.f x end
+end
+module Use (Y : S) = struct
+  module G = Impl.F (Y)
+  let r = G.g 41
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      val f : 'a @ 'm -> 'a @ 'm
+    end
+    module Impl : sig
+      module F (X : sig
+        val f : 'a -> 'a
+      end) : sig
+        val g : int -> int
+      end
+    end
+    module Use (Y : sig
+      val f : 'a -> 'a
+    end) : sig
+      module G = Impl.F(Y)
+      val r : int
+    end
+    |}]
+;;

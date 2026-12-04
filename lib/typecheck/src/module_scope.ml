@@ -2285,11 +2285,15 @@ let split_name name =
   List.drop_last_exn names, List.last_exn names
 ;;
 
+let member_seals t (module_ : t) name =
+  List.concat (seal_views t module_.module_ name)
+;;
+
 let crossed_seals t name =
   let { Canonical_name.module_; name } = Canonical_name.of_string name in
   match module_at t (Module_path.to_segments module_) with
   | None -> []
-  | Some module_ -> List.concat (seal_views t module_ name)
+  | Some module_ -> member_seals t (at_end module_) name
 ;;
 
 let sig_val (seal : Seal.t) =
@@ -4455,7 +4459,23 @@ let () =
              (List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
              args
          in
-         elaborate
+         (* A result already resolved (a signature's functor's) names the
+            functor's parameters: the instance's are its arguments. *)
+         let mty =
+           map_module_type_paths
+             mty
+             ~f:
+               (substitute
+                  (List.map args ~f:(fun (param, (arg : module_)) ->
+                     functor_.path @ [ param ], arg.path)
+                   @ [ functor_.path, module_.path ]))
+         in
+         elaborate_sig
+           mty
+           scope
+           ~owner:module_.program
+           ~self:module_.path
+           ~report:ignore
            ~outer:
              (params_outer params ~path:(fun name ->
                 (List.Assoc.find_exn args name ~equal:String.equal).path))

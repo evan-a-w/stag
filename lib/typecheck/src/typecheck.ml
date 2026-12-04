@@ -125,6 +125,36 @@ let splice_expansion (program : Program_env.t) code =
      | Error (Reached_error | Inexpressible _) -> None)
 ;;
 
+(* The outermost of [seals] that gives the value a type, and that type. *)
+let outermost_sig_val seals =
+  List.find_map seals ~f:(fun seal ->
+    Option.map (Module_scope.sig_val seal) ~f:(fun sig_val -> seal, sig_val))
+;;
+
+(* [sig_val]'s type, elaborated where [seal]'s signature is, seen from
+   [viewpoint]. *)
+let sig_val_type
+  (program : Program_env.t)
+  ((seal : Module_scope.Seal.t), (sig_val : Sig_val.t))
+  ~viewpoint
+  ~rank
+  =
+  Type_env.elaborate_viewed
+    program.type_env
+    seal.module_
+    (Type_env.Annotation_vars.create ~signature:true program.type_env ~rank)
+    sig_val.ty
+    ~viewpoint
+  |> Result.map ~f:fst
+;;
+
+let use_seals (program : Program_env.t) seals =
+  List.iter seals ~f:(fun (seal : Module_scope.Seal.t) ->
+    Program_env.use_seals
+      program
+      (Module (String.concat ~sep:"." (Module_scope.path seal.module_))))
+;;
+
 let rec var_type t scope ~at ~path ~loc =
   let%map.Result ty, var_ref, (_ : Syntax.Decl_name.View.t list) =
     named_var_type t scope ~at ~path ~loc
@@ -247,29 +277,35 @@ and seen_toplevel_type
   ~(seals : Module_scope.Seal.t list)
   ~loc
   =
-  List.iter seals ~f:(fun seal ->
-    Program_env.use_seals
-      scope.program
-      (Module (String.concat ~sep:"." (Module_scope.path seal.module_))));
-  match
-    List.find_map seals ~f:(fun seal ->
-      Option.map (Module_scope.sig_val seal) ~f:(fun sig_val -> seal, sig_val))
-  with
-  | None -> toplevel_type ?static t scope ~at toplevel ~loc
-  | Some (seal, sig_val) ->
-    let%bind.Result (entry : Env.Entry.t) =
-      toplevel_entry t scope toplevel ~loc
-    in
-    let%bind.Result sig_ty, (_ : Syntax.Type_expr.t) =
-      Type_env.elaborate_viewed
-        scope.program.type_env
-        seal.module_
-        (Type_env.Annotation_vars.create
-           ~signature:true
-           scope.program.type_env
-           ~rank:scope.rank)
-        sig_val.ty
-        ~viewpoint:scope.module_
+  let%bind.Result (entry : Env.Entry.t) =
+    seen_toplevel_entry t scope toplevel ~seals ~loc
+  in
+  Uses.resolution_type
+    t
+    scope
+    ~at
+    ~name:toplevel.ident.name
+    ~loc
+    (toplevel_resolution ?static scope ~name:toplevel.ident.name entry)
+
+(* [toplevel]'s entry seen through [seals], outermost first: of the outermost
+   signature's type and mode, elaborated as seen from [scope]. *)
+and seen_toplevel_entry
+  t
+  (scope : Scope.t)
+  (toplevel : Toplevel_binding.t)
+  ~(seals : Module_scope.Seal.t list)
+  ~loc
+  =
+  use_seals scope.program seals;
+  let%bind.Result (entry : Env.Entry.t) =
+    toplevel_entry t scope toplevel ~loc
+  in
+  match outermost_sig_val seals with
+  | None -> Ok entry
+  | Some ((_, sig_val) as seen) ->
+    let%map.Result sig_ty =
+      sig_val_type scope.program seen ~viewpoint:scope.module_ ~rank:scope.rank
     in
     let mode =
       Mode_rules.Binding.closure
@@ -279,33 +315,10 @@ and seen_toplevel_type
            (Some sig_val.mode)
            ~var:(Scope.mode_var scope))
     in
-    let entry : Env.Entry.t =
-      let entry = { entry with scheme = sig_ty } in
-      match entry.held with
-      | None -> { entry with mode }
-      | Some _ -> { entry with held = Some mode }
-    in
-    let%map.Result (_ : Type.ty), var_ref =
-      Uses.resolution_type
-        t
-        scope
-        ~at
-        ~name:toplevel.ident.name
-        ~loc
-        (toplevel_resolution ?static scope ~name:toplevel.ident.name entry)
-    in
-    sig_ty, var_ref
-
-and toplevel_type ?static t scope ~at (toplevel : Toplevel_binding.t) ~loc =
-  let%bind.Result entry = toplevel_entry t scope toplevel ~loc in
-  let name = toplevel.ident.name in
-  Uses.resolution_type
-    t
-    scope
-    ~at
-    ~name
-    ~loc
-    (toplevel_resolution ?static scope ~name entry)
+    let entry = { entry with scheme = sig_ty } in
+    (match entry.held with
+     | None -> { entry with mode }
+     | Some _ -> { entry with held = Some mode })
 
 (* [static]: how the code being checked again resolved it when first checked,
    which holds as its modes are not checked again. *)
@@ -4922,7 +4935,6 @@ let match_value
   ~viewpoint
   ~sig_module
   ~name
-  ~(path : Syntax.Decl_path.t)
   ~(sig_val : Sig_val.t)
   ~(toplevel : Toplevel_binding.t)
   ~seals
@@ -4935,9 +4947,6 @@ let match_value
   in
   let modes = Scope.modes scope in
   let at = Mode_rules.Expected.fresh modes in
-  let expr : Syntax.Expr.t =
-    Located.create ~loc (Syntax.Expr.Var (path, Syntax.Annot.none))
-  in
   let suggestion =
     let modes =
       (* Through a nested seal, the value's mode is as that seal gives it. *)
@@ -4993,29 +5002,42 @@ let match_value
   let annotated mode =
     Mode_rules.annotated ~why modes (Some mode) ~var:(Scope.mode_var scope)
   in
+  let seen = outermost_sig_val seals in
   let got =
     checking_code t scope (fun () ->
+      let entry = seen_toplevel_entry t scope toplevel ~seals ~loc in
       let held =
-        match toplevel_entry t scope toplevel ~loc with
-        | Ok { held = Some held; _ } ->
-          (match List.find_map seals ~f:Module_scope.sig_val with
-           | Some (seen : Sig_val.t) -> Some (annotated seen.mode)
-           | None -> Some (held :> Mode.Var.t))
+        match entry with
+        | Ok { held = Some held; _ } -> Some (held :> Mode.Var.t)
         | Ok { held = None; _ } | Error _ -> None
       in
       let checked =
-        Mode_rules.annotated_use
-          ~why
-          modes
-          at
-          ~annot:
-            (Option.some_if
-               (not (sig_val.mut_ && Option.is_some held))
-               sig_val.mode)
-          ~var:(Scope.mode_var scope)
-          ~loc
-          (fun at -> Ok (expr_type t scope ~at ~expr:(Source.Expr.Syntax expr)))
-        |> Result.ok_exn
+        match
+          Mode_rules.annotated_use
+            ~why
+            modes
+            at
+            ~annot:
+              (Option.some_if
+                 (not (sig_val.mut_ && Option.is_some held))
+                 sig_val.mode)
+            ~var:(Scope.mode_var scope)
+            ~loc
+            (fun at ->
+              let%bind.Result entry in
+              let%map.Result ty, var_ref =
+                Uses.resolution_type
+                  t
+                  scope
+                  ~at
+                  ~name:toplevel.ident.name
+                  ~loc
+                  (toplevel_resolution scope ~name:toplevel.ident.name entry)
+              in
+              expr_node ~loc (Var (var_ref, [])) ty)
+        with
+        | Ok checked -> checked
+        | Error error -> expr_fail scope ~loc error
       in
       let got = checked.ty in
       let assignable ~value ~held ~why =
@@ -5033,47 +5055,25 @@ let match_value
             ~held
             ~why:
               (sprintf "the signature lets %s be assigned values of its mode"));
-      (* A resolved path sees no seal: the modality of the one it crosses (a
-         functor's parameter's) bounds the value. *)
-      (match path, held, List.find_map seals ~f:Module_scope.sig_val with
-       | Resolved _, None, Some seen ->
-         assignable
-           ~value:(annotated seen.mode)
-           ~held:(annotated sig_val.mode)
-           ~why:(sprintf "%s is used at the signature's mode")
-       | _ -> ());
       got)
   in
-  (* Through a seal, the value's type is the seal's, which may hide what its
-     types are. *)
+  (* As the value is seen: through a seal, the seal's type, which may hide what
+     its types are. *)
   let got_scheme =
-    match
-      List.find_map seals ~f:(fun seal ->
-        Option.map (Module_scope.sig_val seal) ~f:(fun sig_val -> seal, sig_val))
-    with
-    | Some (seal, seen) ->
-      (match
-         Type_env.elaborate_viewed
-           program.type_env
-           seal.module_
-           (Type_env.Annotation_vars.create
-              ~signature:true
-              program.type_env
-              ~rank:1)
-           seen.ty
-           ~viewpoint
-       with
-       | Ok (scheme, _) ->
+    match seen with
+    | Some seen ->
+      (match sig_val_type program seen ~viewpoint ~rank:1 with
+       | Ok scheme ->
          Scheme.generalize t ~rank:0 [ scheme ];
-         scheme
-       | Error _ -> got)
+         Some scheme
+       | Error _ -> None)
     | None ->
       (match toplevel.state with
-       | Done { entry; _ } -> entry.scheme
-       | In_progress _ | Unchecked -> got)
+       | Done { entry; _ } -> Some entry.scheme
+       | In_progress _ | Unchecked -> None)
   in
-  let got_string = Type.to_string_hum got_scheme in
-  let got_moded = with_modes got_scheme in
+  let got_string = Type.to_string_hum (Option.value got_scheme ~default:got) in
+  let got_moded = with_modes (Option.value got_scheme ~default:got) in
   let elaborate ~rank =
     Type_env.elaborate_viewed
       program.type_env
@@ -5111,12 +5111,8 @@ let match_value
           for variables of the signature, which outside uses would instantiate
           at several types. *)
        let weak_left () =
-         match toplevel.state with
-         | Done { entry; _ } ->
-           not
-             (Hash_set.is_empty
-                (Scheme.reachable_ids ~rank:(-1) [ entry.scheme ]))
-         | In_progress _ | Unchecked -> false
+         Option.exists got_scheme ~f:(fun scheme ->
+           not (Hash_set.is_empty (Scheme.reachable_ids ~rank:(-1) [ scheme ])))
        in
        let modes_general =
          Mode.Var.Generality.take
@@ -5511,26 +5507,32 @@ let rec match_items
   List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
     match item.txt with
     | Val { name = item_name; mut_; ty } ->
-      let unsealed = Module_scope.canonical_name target item_name.txt, [] in
-      (* Through a sealed alias, its canonical name is its target's. *)
-      let path, (canonical, seals) =
+      (* The value and the seals it is seen through, found as [path] finds it:
+         through a sealed alias, its canonical name is its target's. *)
+      let found =
         match target_path with
         | None ->
-          let canonical = fst unsealed in
-          ( Syntax.Decl_path.resolved canonical
-          , (canonical, Module_scope.crossed_seals viewpoint canonical) )
+          let canonical = Module_scope.canonical_name target item_name.txt in
+          Some
+            (canonical, Module_scope.member_seals viewpoint target item_name.txt)
         | Some path ->
-          let path = Module_scope.member_path path item_name.txt in
-          ( path
-          , (match Module_scope.find_value viewpoint path ~loc:item.loc with
-             | Ok (Toplevel { name; seals }) -> name, seals
-             | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> unsealed) )
+          (match
+             Module_scope.find_value
+               viewpoint
+               (Module_scope.member_path path item_name.txt)
+               ~loc:item.loc
+           with
+           | Ok (Toplevel { name; seals; views = _ }) -> Some (name, seals)
+           | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
       in
       (match
          ( Seen.value view item_name.txt
-         , Program_env.find_toplevel program canonical )
+         , Option.bind found ~f:(fun (canonical, seals) ->
+             Option.map
+               (Program_env.find_toplevel program canonical)
+               ~f:(fun toplevel -> toplevel, seals)) )
        with
-       | Some (_, (), defined_at), Some toplevel ->
+       | Some (_, (), defined_at), Some (toplevel, seals) ->
          let mutable_ =
            Program_env.is_mutable program toplevel.ident
            && List.for_all seals ~f:(fun seal ->
@@ -5551,7 +5553,6 @@ let rec match_items
              ~viewpoint
              ~sig_module:target
              ~name:item_name.txt
-             ~path
              ~sig_val:(Sig_val.create ~mut_ ty)
              ~toplevel
              ~seals

@@ -322,6 +322,9 @@ end
     [t]), outermost first. *)
 val crossed_seals : t -> string -> Seal.t list
 
+(** As [crossed_seals], for the member [name] of [module_]. *)
+val member_seals : t -> t -> string -> Seal.t list
+
 (** The sealed module whose signature hides the member of canonical [name] from
     [t], if one does, and whether it declares the member but its declaration
     failed to elaborate. *)
