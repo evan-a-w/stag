@@ -240,8 +240,9 @@ let tyvar t =
 
 (** A path [M.N.x] or [M.N.C], or a root path [.M.N.x], and whether its last
     name is capitalized. With [applications], its modules may apply functors to
-    module paths: [F(A).M.x]. *)
-let rec path ?(applications = false) t ~what =
+    module paths: [F(A).M.x]; with [`Not_last], but not its last, whose
+    arguments are left to parse. *)
+let rec path ?(applications = `No) t ~what =
   let start = loc t in
   let root = is t Root in
   if root then advance t;
@@ -250,7 +251,15 @@ let rec path ?(applications = false) t ~what =
     | Lparen, (Uident _ | Root) ->
       let open_loc = loc t in
       advance t;
-      let arg, capitalized = path ~applications t ~what:"a module" in
+      let arg, capitalized =
+        path
+          ~applications:
+            (match applications with
+             | `No -> `No
+             | `Yes | `Not_last -> `Yes)
+          t
+          ~what:"a module"
+      in
       if not capitalized then expected t "a module";
       close t Rparen ~opener:Lparen ~open_loc;
       args ((arg : Decl_path.t Located.t).txt :: acc)
@@ -258,14 +267,19 @@ let rec path ?(applications = false) t ~what =
   in
   let rec go acc =
     match peek t, peek_at t 1, peek_at t 2 with
-    | Uident name, Lparen, (Uident _ | Root) when applications ->
+    | Uident name, Lparen, (Uident _ | Root)
+      when not ([%equal: [ `No | `Not_last | `Yes ]] applications `No) ->
+      let before = t.pos in
       advance t;
       let segment = Path.Segment.Apply (name, args []) in
-      (match peek t, peek_at t 1 with
-       | Dot, (Uident _ | Lident _) ->
+      (match peek t, peek_at t 1, applications with
+       | Dot, (Uident _ | Lident _), _ ->
          advance t;
          go (segment :: acc)
-       | _ -> List.rev (segment :: acc), true)
+       | _, _, `Not_last ->
+         t.pos <- before + 1;
+         List.rev (Path.Segment.Name name :: acc), true
+       | _, _, (`Yes | `No) -> List.rev (segment :: acc), true)
     | Uident name, Dot, (Uident _ | Lident _) ->
       advance t;
       advance t;
@@ -671,7 +685,7 @@ and type_atom t : Type_expr.t =
     let var = tyvar t in
     located ~loc:var.loc (Var var.txt : Type_expr.desc)
   | Lident _ | Uident _ | Root ->
-    let path = lowercase_path ~applications:true t ~what:"a type name" in
+    let path = lowercase_path ~applications:`Yes t ~what:"a type name" in
     located ~loc:path.loc (Type_expr.Con (path, []))
   | Lparen ->
     advance t;
@@ -2222,7 +2236,7 @@ and item t : Toplevel.t =
     expect t Equal;
     (match peek t with
      | Uident _ ->
-       let target = uppercase_path t ~what:"a module" in
+       let target = uppercase_path ~applications:`Not_last t ~what:"a module" in
        (match module_args t with
         | [] -> since t start (Toplevel.Module_alias (name, Some mty, target))
         | args ->
@@ -2248,7 +2262,7 @@ and item t : Toplevel.t =
        let expansion = expansion t ~keyword ~open_loc:start in
        since t start (Toplevel.Module_splice (name, expr, expansion))
      | Uident _, Module ->
-       let target = uppercase_path t ~what:"a module" in
+       let target = uppercase_path ~applications:`Not_last t ~what:"a module" in
        (match module_args t with
         | [] -> since t start (Toplevel.Module_alias (name, None, target))
         | args ->
@@ -2551,7 +2565,7 @@ and sig_item t : Module_type.Item.t =
     (match peek t with
      | Equal ->
        advance t;
-       let target = uppercase_path ~applications:true t ~what:"a module" in
+       let target = uppercase_path ~applications:`Yes t ~what:"a module" in
        since t start (Module_type.Item.Module_alias (name, target))
      | Lparen ->
        let params = functor_params t in
