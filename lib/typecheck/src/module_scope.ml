@@ -4950,8 +4950,7 @@ let find_value t path ~loc : (Value.t, _) Result.t =
   let names =
     match (path : Decl_path.t) with
     | Path names | Root names -> names
-    | Resolved _ | Resolved_module _ ->
-      raise_s [%message "Module_scope.find_value: resolved"]
+    | Resolved _ | Resolved_module _ -> []
   in
   match names with
   | Name "Prim" :: (_ :: _ as prim) when Lazy.force in_prelude ->

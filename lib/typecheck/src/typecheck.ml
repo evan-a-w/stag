@@ -6080,6 +6080,8 @@ let rec sealed_signature
                    target
                    ~items
              })
+      | Module_alias (name, { txt = Resolved_module target; _ }) ->
+        Some (Module_alias { name = name.txt; target })
       | Module_alias (name, { txt = Resolved target; _ }) ->
         Some
           (Module_alias
@@ -6417,7 +6419,8 @@ let match_seal t program module_ ~name =
         (match path with
          | Resolved decl ->
            Module_scope.root_path from (Canonical_name.path decl.name)
-         | Path _ | Root _ | Resolved_module _ -> Some path)
+         | Resolved_module target -> Module_scope.root_path from target
+         | Path _ | Root _ -> Some path)
         ~f:(fun path ->
           match_items
             ~self:(Module_scope.path sealed)
