@@ -2343,6 +2343,10 @@ let sealed_views ?(through = []) t (module_ : module_) name =
         | describing -> Some describing)
       |> Option.value ~default:[]
     in
+    if Option.is_some (Sys.getenv "STAG_DEBUG") then
+      eprint_s [%message "sealed_views" ~module_:(module_.path : Module_path.t) name ~sealed:(sealed.path : Module_path.t)
+        ~levels:(List.map levels ~f:(fun l -> l.path, l.described.path) : (Module_path.t * Module_path.t) list)
+        ~described:(List.map described ~f:(fun d -> d.path) : Module_path.t list) ~through:(List.map through ~f:(fun d -> d.path) : Module_path.t list)];
     if List.exists describing ~f:(fun level -> Option.is_none level.items)
     then None
     else
@@ -2493,6 +2497,11 @@ module Crossed = struct
 
   let create () = { through = []; views = []; from = None }
   let modules t = List.map t.through ~f:fst
+
+  let clear t =
+    t.through <- [];
+    t.views <- []
+  ;;
 
   (* [module_], then the aliases its alias's target path [through] crosses. *)
   let add ?(views = []) t module_ ~rest ~through =
@@ -2807,9 +2816,11 @@ and open_segment
             ~loc
             (Unbound_module (module_prefix path ~rest))))
   | Apply (name, args) ->
+    (* The instance is seen through its own seals, not those of the path to its
+       functor. *)
+    Crossed.clear crossed;
     let%bind.Result functor_ =
       open_module
-        ~crossed
         ~functor_ok:true
         module_
         name
