@@ -196,7 +196,8 @@ let%expect_test "weakened bounds are rejected" =
   check f (f_sig "") ~others:[ escape ];
   check f (f_sig " under [closure 'm7]") ~others:[ escape ];
   List.iter (List.rev !results) ~f:print_endline;
-  [%expect {|
+  [%expect
+    {|
     Error: The value power has type int -> <int>{..'a} -> <int>{..'b} where ..'a <= {..'b}, which is not as general as the t...
     accepted
     Error: The value tw has type <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f...
