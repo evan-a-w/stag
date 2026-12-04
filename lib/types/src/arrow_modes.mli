@@ -57,6 +57,9 @@ val equate : t -> t -> (unit, Mode.Error.t) Result.t
 (** Unifies the modes of two code types. *)
 val equate_code : Side.t -> Side.t -> (unit, Mode.Error.t) Result.t
 
+(** Whether two mode variables are the same variable. *)
+val same_var : Mode.Var.t -> Mode.Var.t -> bool
+
 (** As [iter_result], [exists], [map] and [same], of one side. *)
 
 val iter_side
@@ -66,7 +69,12 @@ val iter_side
 
 val exists_side : Side.t -> f:(Mode.Var.t -> bool) @ local -> bool
 val map_side : Side.t -> f:(Mode.Var.t -> Mode.Var.t) -> Side.t
-val same_side : Side.t -> Side.t -> bool
+
+val same_side
+  :  ?same_var:(Mode.Var.t -> Mode.Var.t -> bool)
+  -> Side.t
+  -> Side.t
+  -> bool
 
 (** Applies [f] to each variable, stopping at the first error. *)
 val iter_result
@@ -79,8 +87,9 @@ val exists : t -> f:(Mode.Var.t -> bool) @ local -> bool
 (** Keeps [t] (physically) if [f] keeps each variable. *)
 val map : t -> f:(Mode.Var.t -> Mode.Var.t) -> t
 
-(** Whether the modes are the same: equal fixed modes, or the same variables. *)
-val same : t -> t -> bool
+(** Whether the modes are the same: equal fixed modes, or the same variables, or
+    ones [same_var] matches. *)
+val same : ?same_var:(Mode.Var.t -> Mode.Var.t -> bool) -> t -> t -> bool
 
 (** Constrains the arrow of modes [lower] to be usable as one of modes [upper]:
     its argument takes at least what [upper]'s does, its result is at most

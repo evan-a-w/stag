@@ -478,7 +478,7 @@ module Link_pairs = struct
   ;;
 end
 
-let rec same_ty' ((tys, _) as pairs) ty1 ty2 =
+let rec same_ty' ((tys, _, same_var) as pairs) ty1 ty2 =
   phys_equal ty1 ty2
   ||
   let left = canonical_ty ty1 in
@@ -493,10 +493,12 @@ let rec same_ty' ((tys, _) as pairs) ty1 ty2 =
   | TCon (name1, args1), TCon (name2, args2) ->
     String.equal name1 name2 && List.equal (same_arg pairs) args1 args2
   | TArrow (a1, b1, m1), TArrow (a2, b2, m2) ->
-    Arrow_modes.same m1 m2 && same_ty' pairs a1 a2 && same_ty' pairs b1 b2
+    Arrow_modes.same ~same_var m1 m2
+    && same_ty' pairs a1 a2
+    && same_ty' pairs b1 b2
   | TTuple tys1, TTuple tys2 -> List.equal (same_ty' pairs) tys1 tys2
   | TCode c1, TCode c2 ->
-    Arrow_modes.same_side c1.mode c2.mode
+    Arrow_modes.same_side ~same_var c1.mode c2.mode
     && same_ty' pairs c1.inner c2.inner
     && same_row' pairs c1.context c2.context
   | TRecord { id = id1; _ }, TRecord { id = id2; _ }
@@ -504,7 +506,7 @@ let rec same_ty' ((tys, _) as pairs) ty1 ty2 =
   | ( (TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _)
     , _ ) -> false
 
-and same_row' ((_, rows) as pairs) row1 row2 =
+and same_row' ((_, rows, same_var) as pairs) row1 row2 =
   phys_equal row1 row2
   || Link_pairs.row rows row1 row2
   ||
@@ -516,7 +518,7 @@ and same_row' ((_, rows) as pairs) row1 row2 =
     String.equal name1 name2
     && same_presence p1 p2
     && same_presence a1 a2
-    && Option.equal Entry_modes.same m1 m2
+    && Option.equal (Entry_modes.same ~same_var) m1 m2
     && same_ty' pairs ty1 ty2
     && same_row' pairs rest1 rest2
   | (REmpty | RVar _ | RExtend _), _ -> false
@@ -527,27 +529,50 @@ and same_presence p1 p2 =
   | PVar var1, PVar var2 -> var1.id = var2.id
   | (Present | Absent | PVar _), _ -> false
 
-and same_arg pairs arg1 arg2 =
+and same_arg ((_, _, same_var) as pairs) arg1 arg2 =
   match arg1, arg2 with
   | ATy ty1, ATy ty2 -> same_ty' pairs ty1 ty2
   | ARow row1, ARow row2 -> same_row' pairs row1 row2
-  | AMode mode1, AMode mode2 -> Mode_arg.same mode1 mode2
+  | AMode mode1, AMode mode2 -> Mode_arg.same ~same_var mode1 mode2
   | (ATy _ | ARow _ | AMode _), _ -> false
 ;;
 
-let comparison () = Link_pairs.create (), Link_pairs.create ()
-let same_ty ty1 ty2 = same_ty' (comparison ()) ty1 ty2
-let same_row row1 row2 = same_row' (comparison ()) row1 row2
-
-let same_assign_constraint (a : assign_constraint) (b : assign_constraint) =
-  String.equal a.name b.name
-  && same_ty a.ty b.ty
-  && Arrow_modes.same_side a.outer b.outer
-  && Arrow_modes.same_side a.inner b.inner
-  && List.equal Mode.Lock_chain.Lock.equal a.locks b.locks
+let comparison ?(same_var = Arrow_modes.same_var) () =
+  Link_pairs.create (), Link_pairs.create (), same_var
 ;;
 
-let same_bound ?(same_entry_ty = fun (_ : presence) -> same_ty) bound1 bound2 =
+let same_ty ?same_var ty1 ty2 = same_ty' (comparison ?same_var ()) ty1 ty2
+let same_row ?same_var row1 row2 = same_row' (comparison ?same_var ()) row1 row2
+
+let same_lock
+  ~same_var
+  (a : Mode.Lock_chain.Lock.t)
+  (b : Mode.Lock_chain.Lock.t)
+  =
+  match a, b with
+  | Closure x, Closure y -> same_var x y
+  | Region, Region | Exclave, Exclave -> true
+  | (Closure _ | Region | Exclave), _ -> false
+;;
+
+let same_assign_constraint
+  ?(same_var = Arrow_modes.same_var)
+  (a : assign_constraint)
+  (b : assign_constraint)
+  =
+  String.equal a.name b.name
+  && same_ty ~same_var a.ty b.ty
+  && Arrow_modes.same_side ~same_var a.outer b.outer
+  && Arrow_modes.same_side ~same_var a.inner b.inner
+  && List.equal (same_lock ~same_var) a.locks b.locks
+;;
+
+let same_bound
+  ?(same_var = Arrow_modes.same_var)
+  ?(same_entry_ty = fun (_ : presence) -> same_ty ~same_var)
+  bound1
+  bound2
+  =
   let rec same_rows row1 row2 =
     match canonical_row row1, canonical_row row2 with
     | ( RExtend (name1, p1, a1, m1, ty1, rest1)
@@ -555,14 +580,14 @@ let same_bound ?(same_entry_ty = fun (_ : presence) -> same_ty) bound1 bound2 =
       String.equal name1 name2
       && same_presence p1 p2
       && same_presence a1 a2
-      && Option.equal Entry_modes.same m1 m2
-      && (same_ty ty1 ty2 || same_entry_ty p1 ty1 ty2)
+      && Option.equal (Entry_modes.same ~same_var) m1 m2
+      && (same_ty ~same_var ty1 ty2 || same_entry_ty p1 ty1 ty2)
       && same_rows rest1 rest2
-    | row1, row2 -> same_row row1 row2
+    | row1, row2 -> same_row ~same_var row1 row2
   in
   same_rows bound1.row bound2.row
   && Set.equal bound1.shadowed bound2.shadowed
-  && List.equal Mode.Lock_chain.Lock.equal bound1.locks bound2.locks
+  && List.equal (same_lock ~same_var) bound1.locks bound2.locks
 ;;
 
 module Iter = struct
@@ -1350,12 +1375,14 @@ module Printer = struct
         (* Whether a type crosses every mode axis: a side of it written without
            a mode reads back as general as a fresh variable. *)
     ; mutable weak : bool (* Whether a weak variable is named. *)
-    ; mutable unprintable_interface : bool
     ; abbreviating : Int.Hash_set.t
         (* The abbreviations being printed, by id: reached again, they are
            printed as their expansion. *)
     ; crosses_access : ty -> bool
     ; curried_moded : bool
+    ; mutable equated : bool
+    (* Whether what is printed is a code context's entry, which unifying equates
+       rather than relating it by submoding, so no mode crosses. *)
     }
 
   let create
@@ -1375,7 +1402,6 @@ module Printer = struct
     ; crosses
     ; abbreviating = Int.Hash_set.create ()
     ; weak = false
-    ; unprintable_interface = false
     ; names = Int.Table.create ()
     ; next_index = 0
     ; cycle_names = Int.Table.create ()
@@ -1395,6 +1421,7 @@ module Printer = struct
     ; declaration
     ; crosses_access
     ; curried_moded
+    ; equated = false
     }
   ;;
 
@@ -1660,9 +1687,11 @@ module Printer = struct
     | (Some _ | None), _, _ -> side
   ;;
 
+  let crosses_access_checked t ty = (not t.equated) && t.crosses_access ty
+
   (* Functions cross access, whatever [crosses_access] knows. *)
   let crosses_access t ty =
-    t.crosses_access ty
+    crosses_access_checked t ty
     ||
     match canonical_ty ty with
     | TArrow _ -> true
@@ -1699,11 +1728,11 @@ module Printer = struct
              (match position with
               | `Arg | `Code -> `Arg
               | `Res -> `Res)
-           ~reads_access:(not (t.crosses_access ty));
+           ~reads_access:(not (crosses_access_checked t ty));
          " @ _"
        | Some modes, None ->
          (match Mode_printing.side modes var with
-          | `Name "_" when t.crosses ty -> ""
+          | `Name "_" when t.crosses ty && not t.equated -> ""
           | `Name name -> " @ " ^ name
           | `Atoms _ -> assert false))
     | Var_at { var; locality } ->
@@ -1725,7 +1754,7 @@ module Printer = struct
              (match position with
               | `Arg | `Code -> `Mode_arg
               | `Res -> `Res_at)
-           ~reads_access:(not (t.crosses_access ty));
+           ~reads_access:(not (crosses_access_checked t ty));
          at "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
@@ -1942,7 +1971,10 @@ module Printer = struct
         (t.type_name name)
         (List.map args ~f:(function
            | ATy ty -> ty_to_string t ~prec:0 ty
-           | ARow row -> record_to_string t row
+           (* A row argument may be a code context's, so its entries are written
+              with their modes and whether they are assigned. *)
+           | ARow row ->
+             row_to_string t row ~label:(fun name -> "`" ^ name) ~context:true
            | AMode mode -> mode_arg_to_string t mode)
          |> String.concat ~sep:", ")
     | TArrow (arg, res, modes) ->
@@ -1979,9 +2011,17 @@ module Printer = struct
           ~prec:(if unwritten then 0 else 1)
           res
       in
+      (* A curried result's elided variable is related only to the arrow's
+         curry, which is never printed: it reads back as unwritten does. *)
+      let elided_curried_result =
+        match canonical_ty res, effective t modes.res, t.modes, t.counting with
+        | TArrow _, Var var, Some modes, None ->
+          Mode_printing.anonymous modes var
+        | _ -> false
+      in
       let res =
         match mode_side ~curried t modes.res ~ty:res ~position:`Res, global with
-        | _ when bare -> ""
+        | _ when bare || elided_curried_result -> ""
         | side, false -> side
         | "", true -> " @ global"
         | side, true when String.is_prefix side ~prefix:" @ '" -> side
@@ -2027,9 +2067,6 @@ module Printer = struct
     | "", Some tail -> "[" ^ tail ^ "]"
     | entries, Some tail -> "[" ^ entries ^ "; " ^ tail ^ "]"
 
-  and mark_unprintable_interface t =
-    if Option.is_none t.counting then t.unprintable_interface <- true
-
   and mode_atom_string t side ~ty =
     match effective t side with
     | Fixed const ->
@@ -2049,7 +2086,7 @@ module Printer = struct
            modes
            var
            ~side:`Arg
-           ~reads_access:(not (t.crosses_access ty));
+           ~reads_access:(not (crosses_access_checked t ty));
          "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
@@ -2064,7 +2101,7 @@ module Printer = struct
            modes
            var
            ~side:`Mode_arg
-           ~reads_access:(not (t.crosses_access ty));
+           ~reads_access:(not (crosses_access_checked t ty));
          at "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
@@ -2075,7 +2112,6 @@ module Printer = struct
     match t.modes, locks with
     | None, _ | Some _, [] -> ""
     | Some _, locks ->
-      mark_unprintable_interface t;
       let printed =
         List.map locks ~f:(function
           | Mode.Lock_chain.Lock.Closure var ->
@@ -2087,7 +2123,6 @@ module Printer = struct
 
   (* [guard] is [None] for an assignment made whatever the presences. *)
   and assign_to_string t guard (assign : assign_constraint) =
-    mark_unprintable_interface t;
     let ty = ty_to_string t ~prec:1 assign.ty in
     let inner = mode_atom_string t assign.inner ~ty:assign.ty in
     let outer = mode_atom_string t assign.outer ~ty:assign.ty in
@@ -2121,7 +2156,6 @@ module Printer = struct
 
   and row_var_name t var =
     bounded_var_name t var ~prefix:".." ~bounds:(fun name ->
-      if not (List.is_empty var.bounds) then mark_unprintable_interface t;
       List.map var.bounds ~f:(row_bound_to_string t name))
 
   (* A bound is printed with its lower variable, unless only the upper one keeps
@@ -2129,7 +2163,6 @@ module Printer = struct
      lower variable not printed otherwise is named here, so prints its bounds
      later. *)
   and presence_var_name t (var : (presence, presence_bound) Var.t) =
-    mark_unprintable_interface t;
     Option.iter t.counting ~f:(fun counts ->
       Hashtbl.incr counts var.id;
       if Option.is_some t.modes
@@ -2215,6 +2248,8 @@ module Printer = struct
         ~row_var_name
         ~presence_var_name
         ~entry:(fun name ty ~mode ~assigned_presence ~assigned ->
+          let equated = t.equated in
+          if context then t.equated <- true;
           let read_mode, write_mode =
             match context, mode with
             | true, Some (entry_modes : Entry_modes.t) ->
@@ -2254,6 +2289,7 @@ module Printer = struct
                  else 1)
               ty
           in
+          t.equated <- equated;
           sprintf "%s : %s%s%s%s" name assigned ty read_mode write_mode)
     in
     "{" ^ String.concat ~sep:"; " (entries @ Option.to_list tail) ^ "}"
@@ -2266,7 +2302,6 @@ module Printer = struct
       let these = bounds_of_var () in
       these @ bounds t
     | Some (Kept (Row_bound { lower; bound; _ })) ->
-      mark_unprintable_interface t;
       let lower =
         match canonical_row (RVar lower) with
         | RVar var -> row_var_name t var
@@ -2276,7 +2311,6 @@ module Printer = struct
     | Some (Kept (If_present_kept { ty1; ty2; _ })) when same_ty ty1 ty2 ->
       bounds t
     | Some (Kept (If_present_kept { presence; ty1; ty2; _ })) ->
-      mark_unprintable_interface t;
       (match canonical_presence (PVar presence) with
        | PVar var ->
          let this = equality t (presence_var_name t var) ty1 ty2 in
@@ -2378,7 +2412,6 @@ module Printer = struct
   ;;
 
   let weak t = t.weak || Option.exists t.modes ~f:Mode_printing.weak
-  let unprintable_interface t = t.unprintable_interface
 
   let where t =
     let pointer_free =

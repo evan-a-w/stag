@@ -439,6 +439,9 @@ module Annotation_vars = struct
     ; modes : Mode.Var.t String.Table.t
     ; presences : Type.presence String.Table.t
     ; signature : bool
+    ; equated : bool
+    (* Within a context's entry, which unifying equates with another's rather
+       than relating it by submoding. *)
     }
 
   let create ?(signature = false) (env : env) ~rank =
@@ -450,6 +453,7 @@ module Annotation_vars = struct
     ; modes = String.Table.create ()
     ; presences = String.Table.create ()
     ; signature
+    ; equated = false
     }
   ;;
 
@@ -676,7 +680,9 @@ module Vars = struct
      value's, which the result's mode says how local it is. *)
   let curry t ~(res : Arrow_modes.Side.t) ~curried_result : Arrow_modes.Side.t =
     match t with
-    | Annotation vars when not vars.signature ->
+    (* A context entry's curried arrow is equated with the implementation's,
+       whose curry is never printed: any. *)
+    | Annotation vars when (not vars.signature) || vars.equated ->
       Var (Annotation_vars.fresh_mode vars)
     | Annotation _ when curried_result ->
       let may_be_local =
@@ -1390,6 +1396,12 @@ and elaborate_row
             in
             None, ty, syntax)
           else (
+            let vars : Vars.t =
+              match vars with
+              | Annotation annotation_vars ->
+                Annotation { annotation_vars with equated = true }
+              | Params _ -> vars
+            in
             let default = Arrow_modes.default_const in
             let read_part (ty_expr : Type_expr.t) =
               match ty_expr.txt with

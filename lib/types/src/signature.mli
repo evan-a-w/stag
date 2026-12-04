@@ -117,13 +117,12 @@ val interface_to_string_hum
   -> ?crosses_access:(Type.ty -> bool)
   -> t
   -> name:string
-  -> (string, string list) Result.t option
+  -> string option
 
 (** The lines of [interface_to_string_hum], of the items satisfying [only].
     Types are named by the aliases they were written as, if [t] declares them
     and they satisfy [abbreviation] (given their canonical names), else
-    expanded. Returns [Error reasons] if any printed item has constraints with
-    no [.stagi] syntax (e.g. presence-guarded [If_assigned] or row bounds). *)
+    expanded. *)
 val interface_lines
   :  ?only:(Item.t -> bool)
   -> ?abbreviation:(string -> bool)
@@ -131,7 +130,7 @@ val interface_lines
   -> ?crosses_access:(Type.ty -> bool)
   -> t
   -> name:string
-  -> (string list, string list) Result.t option
+  -> string list option
 
 (** Its namespace and name, as [Stag_syntax.Interface.declared_name]. *)
 val declared_name : Item.t -> Item_namespace.Name.t

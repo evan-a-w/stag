@@ -4546,6 +4546,7 @@ let match_value
             (Signature_value_returns_function { name; suggested; defined_at }))
      | true ->
        let vars_general = vars_still_general expected in
+       let bounds = Seal_bounds.take t ~rank:scope.rank expected in
        (* Weak variables of the implementation left unbound by unifying stand
           for variables of the signature, which outside uses would instantiate
           at several types. *)
@@ -4566,6 +4567,7 @@ let match_value
        let types_general =
          Result.is_ok (sub_value t scope ~exact:sig_val.mut_ ~got ~expected)
          && vars_general ()
+         && Seal_bounds.implied bounds
          && not (weak_left ())
        in
        let modes_result =

@@ -70,10 +70,10 @@ let map t ~f =
     if phys_equal var var' then t else Var var'
 ;;
 
-let same t1 t2 =
+let same ?(same_var = fun v1 v2 -> Mode.Var.id v1 = Mode.Var.id v2) t1 t2 =
   match t1, t2 with
   | Fixed c1, Fixed c2 -> Const.equal c1 c2
-  | Var v1, Var v2 -> Mode.Var.id v1 = Mode.Var.id v2
+  | Var v1, Var v2 -> same_var v1 v2
   | Fixed _, Var _ | Var _, Fixed _ -> false
 ;;
 

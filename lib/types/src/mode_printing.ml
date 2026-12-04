@@ -680,6 +680,7 @@ let name t rep =
 ;;
 
 let rep t var = rep_id t (Mode.Var.id var)
+let anonymous t var = Hash_set.mem t.anonymous (rep t var)
 
 let side t var =
   let rep = rep t var in

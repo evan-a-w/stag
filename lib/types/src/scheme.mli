@@ -59,6 +59,17 @@ val generalizes : rank:Type.Rank.t -> Type.ty -> bool
 (** The ids of the type variables [generalize] would generalize. *)
 val reachable_ids : rank:Type.Rank.t -> Type.ty list -> Int.Hash_set.t
 
-(** The mode variables of [tys] of rank at least [rank] that functions' sides
-    and types' mode arguments name. *)
+module Reached : sig
+  type t =
+    | Ty of (Type.ty, Nothing.t) Type.Var.t
+    | Row of (Type.row, Type.bound) Type.Var.t
+    | Presence of (Type.presence, Type.presence_bound) Type.Var.t
+end
+
+(** The unbound variables of [tys] of rank at least [rank], with those reached
+    through their bounds, as [generalize] reaches them. *)
+val reached_vars : rank:Type.Rank.t -> Type.ty list -> Reached.t list
+
+(** The mode variables of [tys] of rank at least [rank] that functions' sides,
+    types' mode arguments and the bounds of their variables name. *)
 val general_modes : rank:Type.Rank.t -> Type.ty list -> Mode.Var.t list

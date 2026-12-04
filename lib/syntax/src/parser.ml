@@ -627,7 +627,8 @@ and type_arg t : Type_expr.arg =
     | _ -> false
   in
   match peek t with
-  | Lbrace -> Row (record_row t)
+  (* A row argument may be a code context's, so its entries may have modes. *)
+  | Lbrace -> Row (record_row ~allow_modes:true t)
   | first when is_atom first && is_atom (peek_at t 1) -> Mode (mode_expr t)
   (* A keyword, so never a type. *)
   | External -> Mode (mode_expr t)
@@ -645,10 +646,10 @@ and type_arg t : Type_expr.arg =
            (Type_expr.Modality (ty, mode))))
     else Ty ty
 
-and record_row t =
+and record_row ?(allow_modes = false) t =
   row
     t
-    ~allow_modes:false
+    ~allow_modes
     ~entry_label:(fun t ->
       match peek t with
       | Lident name ->
