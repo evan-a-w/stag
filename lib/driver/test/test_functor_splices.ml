@@ -469,10 +469,11 @@ module type S = sig type t end
 module A = struct type t = K | L end
 module F (O : S) = struct
   type u = U of O.t
+  module P = O
   let inside = .~(describe (type O.t))
 end
 module M = F (A)
-let outside = .~(describe (type M.O.t))
+let outside = .~(describe (type M.P.t))
 let u = .~(describe (type M.u))
 |}
     );
@@ -519,7 +520,7 @@ let name_of =
   {|
 module type S = sig type t end
 module A = struct type t = int end
-module G (X : S) = struct type g = X.t end
+module G (X : S) = struct type g = X.t module Y = X end
 let name_of ty =
   match Stag.Type.expr ty with
   | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
@@ -687,7 +688,7 @@ module I = F (A)
     |}]
 ;;
 
-(* [HO.X] and [A] are the same module in [F (A)], which can't tell it was
+(* [HO.Y] and [A] are the same module in [F (A)], which can't tell it was
    reached through [O]. *)
 let%expect_test "a parameter reached through an instance the body makes from \
                  it reflects as the argument in an instance"
@@ -695,10 +696,10 @@ let%expect_test "a parameter reached through an instance the body makes from \
   located_errors
     (name_of
      ^ {|
-module H (X : S) = struct type g = X.t end
+module H (X : S) = struct type g = X.t module Y = X end
 module F (O : S) = struct
   module HO = H (O)
-  let x = .~(Stag.Expr.string (name_of (type HO.X.t)))
+  let x = .~(Stag.Expr.string (name_of (type HO.Y.t)))
 end
 module I = F (A)
 |}
@@ -745,7 +746,7 @@ module F (O : S) = struct
      | "F.O.t" -> .< 1 >.
      | _ -> .< 2 >.)
   module GO = G (O)
-  let w = .~(match name_of (type GO.X.t) with
+  let w = .~(match name_of (type GO.Y.t) with
      | "A.t" -> .< "a" >.
      | _ -> .< "other" >.)
 end
@@ -800,8 +801,8 @@ module F (O : S) = struct
   end
   module GO = G (O)
   module GA = G (A)
-  let o = .~(Stag.Expr.string (name_of (type GO.X.t)))
-  let a = .~(Stag.Expr.string (name_of (type GA.X.t)))
+  let o = .~(Stag.Expr.string (name_of (type GO.Y.t)))
+  let a = .~(Stag.Expr.string (name_of (type GA.Y.t)))
 end
 module I0 = F (B)
 module I2 = I0.H (B)
@@ -1003,14 +1004,14 @@ module I = F (A) (CA)
   case {|let t = (type (P.c * u)) in .< t >.|};
   [%expect {| ok |}];
   (* Values that differ per instance. *)
-  case {|let k = Core.String.length (name_of (type GO.X.t)) in .< k >.|};
+  case {|let k = Core.String.length (name_of (type GO.Y.t)) in .< k >.|};
   [%expect
     {| t.stag:21:10-75: This splice expands differently in the instance F(A)(CA) than in F's body: a functor's splices must give the same code for every argument |}];
-  case {|let x = U (Core.String.length (name_of (type GO.X.t))) in .< x >.|};
+  case {|let x = U (Core.String.length (name_of (type GO.Y.t))) in .< x >.|};
   [%expect
     {| t.stag:21:10-79: This splice expands differently in the instance F(A)(CA) than in F's body: a functor's splices must give the same code for every argument |}];
   case
-    {|let x = match Core.String.length (name_of (type GO.X.t)) with 3 -> P.A | _ -> P.B in .< x >.|};
+    {|let x = match Core.String.length (name_of (type GO.Y.t)) with 3 -> P.A | _ -> P.B in .< x >.|};
   [%expect
     {| t.stag:21:10-106: This splice expands differently in the instance F(A)(CA) than in F's body: a functor's splices must give the same code for every argument |}];
   (* Mutable cells can't be embedded. *)

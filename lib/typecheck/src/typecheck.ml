@@ -4561,9 +4561,7 @@ let declare
       match Module_scope.resolve_alias module_ name.txt with
       | Error error -> Program_env.report program error
       | Ok _ -> ());
-    (* An instance's parameter is matched at its application. *)
-    if not (Module_scope.has_instance_param module_ name.txt)
-    then Option.iter mty ~f:(fun mty -> sealed name mty)
+    Option.iter mty ~f:(fun mty -> sealed name mty)
   | Sealed_module (name, mty, _), _ ->
     if not (Module_scope.is_param module_ name.txt) then sealed name mty
   | Module_apply { name; mty = Some mty; _ }, _ -> sealed name mty
@@ -6175,14 +6173,6 @@ and signature t (program_env : Program_env.t) module_ ~complete =
                sealed_signature t program_env module_ instance ~items
              | None, None -> signature t program_env instance ~complete
            in
-           let params = Module_scope.instance_params instance in
-           let items =
-             List.filter items ~f:(function
-               | Signature.Item.Module_alias { name; _ }
-               | Signature.Item.Module { name; _ } ->
-                 not (List.mem params name ~equal:String.equal)
-               | _ -> true)
-           in
            Some
              (Module
                 { name
@@ -6515,9 +6505,7 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
        | Ok None -> ()
        | Ok (Some target) ->
          Program_env.use_seals program (Module (Module_scope.path target)));
-      if Option.is_some mty
-         && not (Module_scope.has_instance_param module_ name.txt)
-      then Queue.enqueue seals (module_, name.txt);
+      if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
       Queue.enqueue views (module_, name.txt)
     | Functor { name; result = Some _; _ } ->
       if not (Interface_stub.is_stub attributes)

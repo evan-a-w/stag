@@ -124,6 +124,9 @@ and functor_ =
 and instance =
   { functor_ : module_
   ; args : module_ list
+  ; params : module_ String.Table.t
+      (* Its parameters, by name: views of its arguments, named only from within
+         it. *)
   ; mutable iterated : bool (* By [iter_declarations]. *)
   ; mutable param_items : (string * Module_type.Item.t list) list option
       (* Its parameters' signatures, describing its arguments, once needed. *)
@@ -347,12 +350,26 @@ let made_by (viewer : program) =
   | Some _ | None -> viewer
 ;;
 
-(* The module [name] of [module_], or the instance of that name [viewer]'s
-   program made in it. *)
-let find_sub ~(viewer : program) (module_ : module_) segment =
-  match Hashtbl.find module_.modules segment with
+let instance_param (module_ : module_) name =
+  Option.bind module_.instance ~f:(fun instance ->
+    Hashtbl.find instance.params name)
+;;
+
+(* The module [name] of [module_], or its instance's parameter [name]. *)
+let own_module (module_ : module_) name =
+  match Hashtbl.find module_.modules (Name name) with
   | Some _ as found -> found
-  | None ->
+  | None -> instance_param module_ name
+;;
+
+(* The module [segment] of [module_], its instance's parameter, or the instance
+   of that name [viewer]'s program made in it. *)
+let find_sub ~(viewer : program) (module_ : module_) segment =
+  match Hashtbl.find module_.modules segment, segment with
+  | (Some _ as found), _ -> found
+  | None, Module_path.Segment.Name name when Option.is_some module_.instance ->
+    instance_param module_ name
+  | None, (Name _ | Apply _ | Struct_arg _ | Sig_stub _) ->
     Option.bind
       (Hashtbl.find (made_by viewer).foreign module_.path)
       ~f:(fun made -> Hashtbl.find made segment)
@@ -1263,6 +1280,14 @@ module Found = struct
     }
 end
 
+(* Whether [member] is a parameter of the instance [t] is in: named only from
+   within it. *)
+let is_instance_param_member (t : t) ((kind, name) : Member.t) =
+  match kind with
+  | Module -> Option.is_some (instance_param t.module_ name)
+  | Member _ -> false
+;;
+
 (* The scope [member] is found in from [t] outwards. *)
 let find_scope ?modules_ordered t member =
   let rec search (t : t) ~blocked =
@@ -1271,6 +1296,8 @@ let find_scope ?modules_ordered t member =
     else (
       match%bind.Result lookup ?modules_ordered t member with
       | Visible -> Ok { Found.scope = Some t; blocked }
+      | (Hidden _ | Absent _) when is_instance_param_member t member ->
+        Ok { Found.scope = Some t; blocked }
       | Hidden _ -> outward t ~blocked
       | Absent { blocked = here } ->
         outward t ~blocked:(Option.first_some blocked here))
@@ -1497,14 +1524,13 @@ let is_param t name =
 (* A parameter of a functor's instance: a view of its argument, sealed by the
    parameter's signature strengthened by the argument. *)
 let is_instance_param (module_ : module_) =
-  Option.is_some module_.alias
-  &&
-  match module_.enclosing with
-  | Some { module_ = { instance = Some { functor_; _ }; _ }; _ } ->
-    (match Module_path.split_last module_.path with
-     | Some (_, Name name) -> is_param (at_end functor_) name
-     | Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | None -> false)
-  | Some _ | None -> false
+  match module_.enclosing, Module_path.split_last module_.path with
+  | Some enclosing, Some (_, Name name) ->
+    Option.exists
+      (instance_param enclosing.module_ name)
+      ~f:(phys_equal module_)
+  | Some _, Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | _, None | None, _
+    -> false
 ;;
 
 (* Whether the view [module_] is its target's as OCaml's strengthening makes it:
@@ -1963,6 +1989,7 @@ let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
     <- Some
          { functor_
          ; args
+         ; params = String.Table.create ()
          ; iterated = cut
          ; param_items = None
          ; emitted = false
@@ -1982,18 +2009,42 @@ let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
             program.applications
             { (application instance) with cut_only = not checks });
     (* Each parameter is its argument as [module O : S = A] sees it, [S]
-       strengthened by [A]. *)
-    let aliases =
-      List.map2_exn params args ~f:(fun ((param : Name.t), mty) arg ->
-        Located.create
-          ~loc:param.loc
-          (Toplevel.Module_alias
-             ( param
-             , Some mty
-             , Located.create
-                 ~loc:param.loc
-                 (Decl_path.Resolved_module arg.path) )))
+       strengthened by [A]. They are before the body. *)
+    let params_scope =
+      { module_ = instance
+      ; position = At []
+      ; warnings = instance.warnings
+      ; hidden = None
+      }
     in
+    List.iter2_exn params args ~f:(fun ((param : Name.t), mty) arg ->
+      let module_ =
+        create
+          ~alias:
+            { target =
+                Located.create
+                  ~loc:param.loc
+                  (Decl_path.Resolved_module arg.path)
+            ; from = params_scope
+            ; state = Unresolved
+            ; viewed = false
+            ; implied = Unknown
+            ; through = []
+            ; through_views = []
+            }
+          ~path:(child instance (Name param.txt))
+          ~loc:param.loc
+          ~enclosing:(Some params_scope)
+          ~splice:None
+          ~program
+          ~warnings:instance.warnings
+          ()
+      in
+      module_.seal <- Some (mty, params_scope);
+      Hashtbl.add_exn
+        (Option.value_exn instance.instance).params
+        ~key:param.txt
+        ~data:module_);
     let body =
       match by_signature, result with
       | _ when too_deep -> []
@@ -2014,7 +2065,7 @@ let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
       | true, None
       | false, _ -> body
     in
-    register instance (aliases @ body) ~parent:None ~generated_by:None;
+    register instance body ~parent:None ~generated_by:None;
     instance
 ;;
 
@@ -2269,14 +2320,19 @@ let rec levels ~viewer ~(sealed : module_) ~path (module_ : module_) items
     | _ -> [])
 ;;
 
-(* The seals [t] sees the member [path] through. An instance's code sees its
-   arguments as its application did, so not through the seals of modules
-   enclosing them (where the application is, a [struct] argument's hidden module
-   among them). *)
+(* The seals [t] sees the member of the module [path] through. An instance's
+   code sees the members of its arguments as its application did, so not through
+   the seals of modules enclosing an argument (where the application is, as for
+   a [struct] argument's hidden module). Only members inside the argument: the
+   others enclosing modules have are seen through their seals. *)
 let seals_on t path =
-  let args = lazy (instance_args t.module_) in
+  let enclosing_args =
+    lazy
+      (List.filter (instance_args t.module_) ~f:(fun (arg : module_) ->
+         Module_path.is_prefix path ~prefix:arg.path))
+  in
   let encloses_arg (module_ : module_) =
-    List.exists (Lazy.force args) ~f:(fun (arg : module_) ->
+    List.exists (Lazy.force enclosing_args) ~f:(fun (arg : module_) ->
       (not (Module_path.equal arg.path module_.path))
       && Module_path.is_prefix arg.path ~prefix:module_.path)
   in
@@ -2472,7 +2528,7 @@ let hiding_seal t name namespace = sealed_hiding t name namespace
 
 (* The member module [name] of [module_], with its declarations generated. *)
 let open_module_here module_ name ~path ~loc =
-  let module_ = Hashtbl.find_exn module_.modules (Name name) in
+  let module_ = Option.value_exn (own_module module_ name) in
   populate_param module_;
   let cycle splice =
     cycle splice ~module_:(Module_path.to_string module_.path) ~name:path ~loc
@@ -3175,8 +3231,7 @@ let with_prelude_hint found ~head ~rest namespace (error : Typecheck_error.t) =
         Shadowed_prelude_module
           { error = error.kind
           ; module_ = head
-          ; shadowed_by =
-              (Hashtbl.find_exn found.module_.modules (Name head)).loc
+          ; shadowed_by = (Option.value_exn (own_module found.module_ head)).loc
           }
     }
   | (Some _ | None), _ -> error
@@ -3468,6 +3523,7 @@ let find_scope_unforced t member =
       match lookup_unforced t member with
       | `Visible -> `Found t
       | `Needs_splice -> `Needs_splice
+      | (`Hidden | `Absent) when is_instance_param_member t member -> `Found t
       | `Hidden | `Absent -> outward t)
   and outward (t : t) =
     match t.module_.enclosing with
@@ -3478,7 +3534,7 @@ let find_scope_unforced t member =
 ;;
 
 let open_module_unforced (module_ : module_) name =
-  let module_ = Hashtbl.find_exn module_.modules (Name name) in
+  let module_ = Option.value_exn (own_module module_ name) in
   match module_.splice with
   | None -> `Ok module_
   | Some splice ->
@@ -5038,6 +5094,10 @@ let iter t ~f ~instances_only =
     match module_.instance with
     | Some ({ iterated = false; _ } as instance) ->
       instance.iterated <- true;
+      List.iter
+        (Option.value_exn instance.functor_.functor_).params
+        ~f:(fun ((param : Name.t), _) ->
+          iter_view (Hashtbl.find_exn instance.params param.txt));
       iter_module module_
     | Some { iterated = true; _ } | None -> ()
   and iter_module module_ =
@@ -5080,15 +5140,8 @@ let iter t ~f ~instances_only =
                then (
                  populate_view module_ alias;
                  iter_module module_))
-         | Module_alias (name, _, _)
-           when is_view (Hashtbl.find_exn scope.module_.modules (Name name.txt))
-           ->
-           let module_ =
-             Hashtbl.find_exn scope.module_.modules (Name name.txt)
-           in
-           Option.iter module_.alias ~f:(fun alias ->
-             populate_view module_ alias;
-             iter_module module_)
+         | Module_alias (name, _, _) ->
+           iter_view (Hashtbl.find_exn scope.module_.modules (Name name.txt))
          | Let _
          | Let_nonrec _
          | Let_mut _
@@ -5098,11 +5151,16 @@ let iter t ~f ~instances_only =
          | Malformed_exception _
          | Expect_test _
          | Bench _
-         | Module_alias _
          | Module_type _
          | Include _
          | Attributed _
          | Attribute _ -> ()))
+  and iter_view module_ =
+    if is_view module_
+    then
+      Option.iter module_.alias ~f:(fun alias ->
+        populate_view module_ alias;
+        iter_module module_)
   in
   if not instances_only then iter_module t.module_;
   let iterated = ref false in
@@ -5882,17 +5940,6 @@ let in_instance t =
     | None -> false
   in
   in_instance t.module_
-;;
-
-let instance_params t =
-  match t.module_.instance with
-  | Some { functor_ = { functor_ = Some { params; _ }; _ }; _ } ->
-    List.map params ~f:(fun ((param : Name.t), _) -> param.txt)
-  | Some _ | None -> []
-;;
-
-let has_instance_param t name =
-  List.mem (instance_params t) name ~equal:String.equal
 ;;
 
 (* The canonical name [name] with its module's path mapped by [f]. *)

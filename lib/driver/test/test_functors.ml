@@ -1267,3 +1267,111 @@ let d : Impl.F(IntM).G(StrM).u = 1, "a"
      @ t.stag:21:23-35)
     |}]
 ;;
+
+let%expect_test "an argument's enclosing seal still hides the module's other \
+                 members from the instance"
+  =
+  check
+    {|
+module Secret : sig
+  type t  val x : t  val f : int -> int  val p : ptr[int] @@ read_only
+  module Pub : sig end
+end = struct
+  type t = int  let x = 42  let f a = a  let p = Ptr.make 1
+  module Pub = struct end
+end
+module F (X : sig end) = struct
+  let y = Secret.x  let g = Secret.f  let p2 = Secret.p
+end
+module M = F (Secret.Pub)
+let leaked_int : int = M.y
+let leaked_poly : string = M.g "hi"
+let main _ = M.p2.* <- 99
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon Secret.t ())
+       (Base_types_not_equal int Secret.t)))
+     @ t.stag:13:23-26)
+    ((Unification_error
+      (Type_mismatch (TCon string ()) (TCon int ())
+       (Base_types_not_equal string int)))
+     @ t.stag:14:27-35)
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon string ())
+       (Base_types_not_equal int string)))
+     @ t.stag:14:31-35)
+    ((Mode_error
+      ("Mode mismatch" (var m122) (axis access) (lower Read_only)
+       (upper Writable)
+       (lower_because
+        (("the signature gives Secret.p mode read_only" t.stag:3:61-70)
+         ("Secret.p is used" t.stag:10:47-55)
+         ("F(Secret.Pub).p2 is used" t.stag:15:13-17)
+         ("it is read from a pointer's cell, which may hold it" t.stag:15:13-19)
+         ("it is dereferenced" t.stag:15:13-19)))
+       (upper_because
+        (("it is stored to, so the pointer it is reached through is writable"
+          t.stag:15:13-19)))))
+     @ t.stag:15:13-19)
+    |}]
+;;
+
+let%expect_test "an instance's parameters are not its members" =
+  let functor_ =
+    {|
+module type S = sig type t  val x : t end
+module A = struct type t = int  let x = 3 end
+module F (O : S) = struct
+  let y = O.x
+  module P = O
+end
+module M = F (A)
+module N = struct module I = F (A) end
+|}
+  in
+  check
+    (functor_
+     ^ {|
+let a : int = M.y
+let b : int = M.P.x
+let z = M.O.x
+let w : M.O.t = 3
+module Q = M.O
+let n = N.I.O.x
+let f : F(A).O.t = 3
+|}
+    );
+  [%expect
+    {|
+    ((Unbound_module M.O) @ t.stag:13:8-11)
+    ((Unbound_module M.O) @ t.stag:14:8-11)
+    ((Unbound_module M.O) @ t.stag:15:11-14)
+    ((Unbound_module N.I.O) @ t.stag:16:8-13)
+    ((Unbound_module "F(A).O") @ t.stag:17:8-14)
+    |}];
+  check functor_;
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : t
+    end
+    module A : sig
+      type t = int
+      val x : int
+    end
+    module F (O : sig
+      type t
+      val x : t
+    end) : sig
+      val y : O.t
+      module P = O
+    end
+    module M = F(A)
+    module N : sig
+      module I = F(A)
+    end
+    |}]
+;;

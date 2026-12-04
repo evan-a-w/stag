@@ -472,7 +472,11 @@ together, shipping as two PRs (functors first):
      the argument's without seal equations, while its values keep the
      signature's types and modes. Applying a functor to a strengthened view
      names the instance by its target (`instance_arg`): `Pair(O)` in
-     `F(A)` is `Pair(A)`. An instance's parameters are not shown in its
+     `F(A)` is `Pair(A)`. An instance's parameters are in their own table
+     (`Module_scope.instance.params`), not among its members: a name
+     written within the instance finds them (`find_scope`), and resolved
+     paths reach them (`find_sub`), but a path from outside does not
+     (`M.O` is unbound outside `M = F(A)`), and they are not in its
      signature, nor matched as seals (the application matches them).
    - The functor's generic body sees each parameter as a stub module made
      from its signature (`Interface_stub.of_items`): values, submodules'
@@ -518,13 +522,15 @@ together, shipping as two PRs (functors first):
        (`Module_scope.through_param`) and reflection reflects as the body's
        parameter's (`Type_env.reflect`), its names the instance's. Manifest
        types written in the signature stay visible, as in the body. Outside
-       the instance, its parameter's types are the arguments' (`M.O.t` and
-       `M.u`'s `U of O.t` reflect `A.t`).
+       the instance, its parameter's types are the arguments' (`M.P.t` with
+       `module P = O` in the body, and `M.u`'s `U of O.t`, reflect `A.t`).
      - Seals in the body are viewed from the instance's own modules as from
        the body's: a sealed submodule `N` sees its own `t`. An instance's
        code sees its arguments as its application did, not through seals
        of modules enclosing them (`Module_scope.seals_on`): `H (struct ...
-       end)` inside `N : sig end`.
+       end)` inside `N : sig end`. Only for members inside an argument: the
+       other members of a module enclosing `Secret.Pub` stay sealed in
+       `F(Secret.Pub)`.
      - A parameter's values can't be used at compile time, directly or
        through a body's toplevel that may use one when run (`let k = O.n`,
        `let h () = O.n`, a submodule's or an instance's toplevel applied to
