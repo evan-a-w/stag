@@ -168,7 +168,7 @@ let match_scheme ~aliases ~parent ~caller ~scheme ~instance =
       match Type.canonical_row row with
       | REmpty -> acc, Type.REmpty
       | RVar _ as tail -> acc, tail
-      | RExtend (label, pres, _assigned, ty, rest) ->
+      | RExtend (label, pres, _assigned, _mode, ty, rest) ->
         if Set.mem seen label
         then collect_inst seen acc rest
         else (
@@ -190,11 +190,11 @@ let match_scheme ~aliases ~parent ~caller ~scheme ~instance =
             ~f:(fun ~key:label ~data:(pres, ty) acc ->
               if Set.mem consumed label
               then acc
-              else Type.RExtend (label, pres, Type.Absent, ty, acc))
+              else Type.RExtend (label, pres, Type.Absent, None, ty, acc))
         in
         row_map := Map.set !row_map ~key:id ~data:residual
       | RVar _ -> ()
-      | RExtend (label, s_pres, _assigned, s_ty, s_rest) ->
+      | RExtend (label, s_pres, _assigned, _mode, s_ty, s_rest) ->
         if Set.mem consumed label
         then walk_scheme consumed s_rest
         else (
