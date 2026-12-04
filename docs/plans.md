@@ -1011,6 +1011,10 @@ be covariant and the write position contravariant; relax this later.
 
 Sealing bounds (modes.md) composes row bounds only when one of the two has no
 locks, so a bound implied only through two chains of locks is rejected.
+The same holds on the implementation side: an implementation chaining locks
+through one of its own variables (`..'b <= {..'d} under [closure 'm7]`,
+`..'d <= {..'c} under [closure 'm6]`) is rejected against the signature it
+entails, `..'b <= {..'c} under [closure 'm6; closure 'm7]`.
 
 What `print-interface` prints that doesn't yet read back as sealing its
 program (`lib/driver/test/cram/interface_round_trip.t`,
@@ -1022,8 +1026,9 @@ program (`lib/driver/test/cram/interface_round_trip.t`,
 - A module alias of a sealed module doesn't re-seal (`tests/sealing.stag`).
 - `map.stag`: the locality of the curried `compare` argument's result reads
   back as `local` where the implementation's is `regional`.
+- So `map.stagi` and `lru.stagi` must not be added until Core seals its
+  modules in dependency order rather than name order (`lru` comes before
+  `map`) and `compare`'s locality reads back.
 - Modules made by struct quotes or declaration splices aren't found, and a
   function a toplevel splice uses before a later definition doesn't re-seal.
 - Compile-time output of a program is printed into `print-interface`'s.
-- `Type.Printer` still matches printed strings for a curried result's
-  `global` (`String.is_prefix side ~prefix:" @ '"`).

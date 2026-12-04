@@ -1760,17 +1760,30 @@ module Printer = struct
       sprintf "'m%d" (Hashtbl.length t.mode_names))
   ;;
 
-  (* How a side is written after its [@], [None] if it is written without a
-     mode. *)
-  let mode_text ?(curried = Arrow_modes.default_const) t side ~ty ~position =
+  module Mode_text = struct
+    type t =
+      | Unwritten
+      | Var_name of string (** A mode variable alone, like ['m]. *)
+      | Written of string
+
+    let to_string = function
+      | Unwritten -> None
+      | Var_name text | Written text -> Some text
+    ;;
+  end
+
+  (* How a side is written after its [@]. *)
+  let mode_text ?(curried = Arrow_modes.default_const) t side ~ty ~position
+    : Mode_text.t
+    =
     match effective t side with
     | Fixed const ->
       (match side_atoms ~access:(not (crosses_access t ty)) const ~curried with
-       | [] -> None
-       | atoms -> Some (String.concat ~sep:" " atoms))
+       | [] -> Unwritten
+       | atoms -> Written (String.concat ~sep:" " atoms))
     | Var var ->
       (match t.modes, t.counting with
-       | None, _ -> Some (mode_var_name t var)
+       | None, _ -> Var_name (mode_var_name t var)
        | Some modes, Some _ ->
          Mode_printing.count
            modes
@@ -1780,24 +1793,27 @@ module Printer = struct
               | `Arg | `Code -> `Arg
               | `Res -> `Res)
            ~reads_access:(not (crosses_access_checked t ty));
-         Some "_"
+         Written "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
-          | `Anonymous when crossing_applies t && t.crosses ty -> None
-          | `Anonymous -> Some "_"
-          | `Name name -> Some name
+          | `Anonymous when crossing_applies t && t.crosses ty -> Unwritten
+          | `Anonymous -> Written "_"
+          | `Name name -> Var_name name
           | `Atoms _ -> assert false))
     | Var_at { var; locality } ->
       (* In a declaration, a mode parameter alone is [global]. *)
-      let at name =
-        Some
-          ((if t.declaration && Mode.Locality.equal locality Global
-            then ""
-            else locality_atom locality ^ " ")
-           ^ name)
+      let at (name : Mode_text.t) : Mode_text.t =
+        match name with
+        | Var_name _ when t.declaration && Mode.Locality.equal locality Global
+          -> name
+        | Unwritten -> Unwritten
+        | Var_name name | Written name ->
+          if t.declaration && Mode.Locality.equal locality Global
+          then Written name
+          else Written (locality_atom locality ^ " " ^ name)
       in
       (match t.modes, t.counting with
-       | None, _ -> at (mode_var_name t var)
+       | None, _ -> at (Var_name (mode_var_name t var))
        | Some modes, Some _ ->
          Mode_printing.count
            modes
@@ -1807,16 +1823,16 @@ module Printer = struct
               | `Arg | `Code -> `Mode_arg
               | `Res -> `Res_at)
            ~reads_access:(not (crosses_access_checked t ty));
-         at "_"
+         at (Written "_")
        | Some modes, None ->
          (match Mode_printing.side modes var with
-          | `Anonymous -> at "_"
-          | `Name name -> at name
+          | `Anonymous -> at (Written "_")
+          | `Name name -> at (Var_name name)
           | `Atoms _ -> assert false))
   ;;
 
   let mode_side ?curried t side ~ty ~position =
-    match mode_text ?curried t side ~ty ~position with
+    match Mode_text.to_string (mode_text ?curried t side ~ty ~position) with
     | None -> ""
     | Some text -> " @ " ^ text
   ;;
@@ -2098,12 +2114,16 @@ module Printer = struct
           res
       in
       let res =
-        match mode_side ~curried t modes.res ~ty:res ~position:`Res, global with
+        match mode_text ~curried t modes.res ~ty:res ~position:`Res, global with
         | _ when bare -> ""
-        | side, false -> side
-        | "", true -> " @ global"
-        | side, true when String.is_prefix side ~prefix:" @ '" -> side
-        | side, true -> side ^ " global"
+        | text, false ->
+          Option.value_map
+            (Mode_text.to_string text)
+            ~default:""
+            ~f:(( ^ ) " @ ")
+        | Unwritten, true -> " @ global"
+        | Var_name name, true -> " @ " ^ name
+        | Written text, true -> " @ " ^ text ^ " global"
       in
       parens_if (prec > 0) (sprintf "%s -> %s%s" ty1 ty2 res)
     | TTuple [] -> "()"
@@ -2359,7 +2379,11 @@ module Printer = struct
                     in
                     if reads_back_as_one t entry_modes.read entry_modes.write
                     then ""
-                    else " <- " ^ Option.value write ~default:"global")
+                    else
+                      " <- "
+                      ^ Option.value
+                          (Mode_text.to_string write)
+                          ~default:"global")
               in
               read, write
             | false, _ | true, None -> "", ""
