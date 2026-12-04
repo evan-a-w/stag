@@ -447,14 +447,10 @@ let used = f (S (Ptr.make (S (Ptr.make Z))))
       : int))
     -- evaluated at compile time
     (code
-     (Code
-      (App (Var (Persistent (Toplevel f/4)) : "nat -> int") (Var (Free m) : nat)
-       : int)))
+     (Code (App (Var (By_symbol f/4) : "nat -> int") (Var (Free m) : nat) : int)))
     -- evaluated
     (code
-     (Code
-      (App (Var (Persistent (Toplevel f/4)) : "nat -> int") (Var (Free m) : nat)
-       : int)))
+     (Code (App (Var (By_symbol f/4) : "nat -> int") (Var (Free m) : nat) : int)))
     (f <fun>)
     (used 0)
     ((Compile_time_use_of_toplevel_being_checked code) @ t.stag:4:43-47)

@@ -93,11 +93,18 @@ end
 module Expr : sig
   type t =
     | Syntax of Syntax.Expr.t
+    | Statically_resolved_syntax of Syntax.Expr.t
+    (** Decoded syntax run by [Stag.Code.run], whose variable references already
+        passed static checking. *)
     | Generated of Typed.Expr.t
 
   module Var : sig
     type t =
-      | Path of Syntax.Decl_path.t * Syntax.Annot.t
+      | Path of
+          { path : Syntax.Decl_path.t
+          ; annot : Syntax.Annot.t
+          ; statically_resolved : bool
+          }
       | Ref of Typed.Var_ref.t
   end
 
@@ -107,9 +114,9 @@ module Expr : sig
       (** As [Syntax.Expr.Splice]'s, where a name without an expression is a
           variable. *)
       | Implicit (** Each entry is provided by the binder in scope, if any. *)
-      | Providers of Typed.Binder.t String.Map.t
-      (** Generated code's: the binders that provided entries when the code was
-          first inferred, which provide exactly those entries again. *)
+      | Providers of Typed.Provider.t String.Map.t
+      (** Generated code's: the static resolutions of entries when the code was
+          first inferred, reused when re-elaborating with modes off. *)
   end
 
   module View : sig

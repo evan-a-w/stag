@@ -923,3 +923,65 @@ let f (c : <unit>{x : ptr[int] @ local <- local}) =
     Error: This is local, because it is annotated local (at a.stag:3:42-47), then the code types are unified, then it is assigned to x (at a.stag:2:58-63), but must be at most regional, because x outlives the [region_], which it is assigned in (at a.stag:2:58-63)
     |}]
 ;;
+
+let%expect_test "R5.5: static resolution for By_symbol toplevels and Providers \
+                 under Stag.Code.run"
+  =
+  both
+    {|
+let cell = Ptr.make 10
+let prog = .<
+  let c = .< cell.* >. in
+  Stag.Code.run c
+>.
+let main = print_int (Stag.Code.run prog)
+|};
+  both
+    {|
+let mk _ =
+  let x = 42 in
+  .< x >.
+let prog =
+  let c = mk () in
+  .< let y = .~c in
+     let wrap d = .< .~d >. in
+     let z = Stag.Code.run .< let x = 7 in .~(wrap (forget x in .< x >.)) >. in
+     Int.add y z >.
+let main = print_int (Stag.Code.run prog)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val cell : ptr[int]
+      val prog : <int>{..'a}
+      val main : unit
+    end
+    --- output ---
+    10
+    == runtime_eval
+    module A : sig
+      val cell : ptr[int]
+      val prog : <int>{..'a}
+      val main : unit
+    end
+    --- output ---
+    10
+    == treewalk
+    module A : sig
+      val mk : 'a -> <int>{..'b}
+      val prog : <int>{}
+      val main : unit
+    end
+    --- output ---
+    49
+    == runtime_eval
+    module A : sig
+      val mk : 'a -> <int>{..'b}
+      val prog : <int>{}
+      val main : unit
+    end
+    --- output ---
+    49
+    |}]
+;;

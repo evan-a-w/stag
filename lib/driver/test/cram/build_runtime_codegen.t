@@ -58,6 +58,27 @@ Stag.Code.run code, compiling it at run time against the program.
   >   >. in
   >   print_endline (Int.to_string (Stag.Code.run prog));
   >   [%expect {| 99 |}]
+  > 
+  > let top_cell = Ptr.make 10
+  > let run_with (f : (ptr[int @@ nonportable gc] @ global -> int) @ portable) =
+  >   .<
+  >     (fun (g : (ptr[int @@ nonportable gc] @ global -> int) @ portable) ->
+  >       let c = .< Int.add (f (Ptr.make 40)) (g (Ptr.make 2)) >. in
+  >       Stag.Code.run c)
+  >       (fun p -> p.*)
+  >   >.
+  > 
+  > let%expect_test "R5.5: JIT Syntax path statically resolved refs and By_symbol" =
+  >   let prog1 = run_with (fun p -> p.*) in
+  >   let prog2 = .<
+  >     let c = .< top_cell.* >. in
+  >     Stag.Code.run c
+  >   >. in
+  >   print_endline (Int.to_string (Stag.Code.run prog1));
+  >   print_endline (Int.to_string (Stag.Code.run prog2));
+  >   [%expect {|
+  >     42
+  >     10 |}]
   > EOF
 
 Interpreted, run needs nothing:
@@ -69,7 +90,8 @@ Compiled, it needs the field:
   $ stag-build test app_test -compiled
   Error: ("test/app_test.stag:4:18-75: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)"
    "test/app_test.stag:18:31-49: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)"
-   "test/app_test.stag:32:31-51: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
+   "test/app_test.stag:32:31-51: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)"
+   "test/app_test.stag:50:31-52: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
   [1]
   $ stag-build bench -compiled -samples 3 -no-alloc | grep -v '^ '
   Error: bin/main.stag:2:18-61: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)

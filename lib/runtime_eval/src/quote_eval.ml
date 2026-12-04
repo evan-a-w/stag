@@ -126,7 +126,12 @@ let instantiate
         Splice
           { code
           ; subs =
-              Implicit (Map.map providers ~f:(rename_binder ~persistent:false))
+              Implicit
+                (Map.map
+                   providers
+                   ~f:
+                     (Typed.Provider.map_binder
+                        ~f:(rename_binder ~persistent:false)))
           }
       | desc -> desc
     in
@@ -154,12 +159,14 @@ let splice_code
       code
       ~entry:(fun name ->
         Map.find providers name
+        |> Option.bind ~f:Typed.Provider.binder
         |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder))
   | Explicit subs ->
     let subs =
       List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
         match sub.desc with
-        | Var ((Bound _ | Persistent _) as var_ref) -> name, First var_ref
+        | Var ((Bound _ | Persistent _ | By_symbol _) as var_ref) ->
+          name, First var_ref
         | _ ->
           ( name
           , Second

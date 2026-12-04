@@ -120,7 +120,7 @@ let forgotten = forget s in .~c
   [%expect
     {|
     (s (String 3))
-    (c (Code (Var (Persistent (Toplevel s/4)) : string)))
+    (c (Code (Var (By_symbol s/4) : string)))
     (f <fun>)
     (captured (String 3))
     (k
@@ -128,7 +128,7 @@ let forgotten = forget s in .~c
       (Fun (args (s/20))
        (annots
         ((s/20 ((ty ((Con (<string> @ t.stag:6:20-26) ()) @ t.stag:6:20-26))))))
-       (body (Var (Persistent (Toplevel s/4)) : string)) : "string -> string")))
+       (body (Var (By_symbol s/4) : string)) : "string -> string")))
     (in_quote (String 3))
     (forgotten (String 3))
     |}];
@@ -165,9 +165,7 @@ let used = f (S (Ptr.make (S (Ptr.make Z))))
   [%expect
     {|
     (code
-     (Code
-      (App (Var (Persistent (Toplevel f/4)) : "nat -> int") (Var (Free m) : nat)
-       : int)))
+     (Code (App (Var (By_symbol f/4) : "nat -> int") (Var (Free m) : nat) : int)))
     (f <fun>)
     (used 0)
     |}];

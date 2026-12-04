@@ -170,11 +170,16 @@ end
 module Expr = struct
   type t =
     | Syntax of Syntax.Expr.t
+    | Statically_resolved_syntax of Syntax.Expr.t
     | Generated of Typed.Expr.t
 
   module Var = struct
     type t =
-      | Path of Syntax.Decl_path.t * Syntax.Annot.t
+      | Path of
+          { path : Syntax.Decl_path.t
+          ; annot : Syntax.Annot.t
+          ; statically_resolved : bool
+          }
       | Ref of Typed.Var_ref.t
   end
 
@@ -182,7 +187,7 @@ module Expr = struct
     type nonrec t =
       | Explicit of (Syntax.Name.t * t option) list
       | Implicit
-      | Providers of Typed.Binder.t String.Map.t
+      | Providers of Typed.Provider.t String.Map.t
   end
 
   module View = struct
@@ -268,13 +273,17 @@ module Expr = struct
     | _ -> None
   ;;
 
-  let rec syntax_view (expr : Syntax.Expr.t) : View.t =
-    let sub expr = Syntax expr in
+  let rec syntax_view ~statically_resolved (expr : Syntax.Expr.t) : View.t =
+    let sub expr =
+      if statically_resolved
+      then Statically_resolved_syntax expr
+      else Syntax expr
+    in
     let subs = List.map ~f:sub in
     let fields = List.map ~f:(fun (key, expr) -> key, sub expr) in
     match expr.txt with
     | Lit lit -> Lit lit
-    | Var (path, annot) -> Var (Path (path, annot))
+    | Var (path, annot) -> Var (Path { path; annot; statically_resolved })
     | App (f, x) -> App (sub f, sub x)
     | Let (binder, args, annot, equal, in_) ->
       Let
@@ -306,7 +315,10 @@ module Expr = struct
         ; in_ = sub in_
         }
     | Assign (path, value) ->
-      Assign (Path (path.txt, Syntax.Annot.none), sub value)
+      Assign
+        ( Path
+            { path = path.txt; annot = Syntax.Annot.none; statically_resolved }
+        , sub value )
     | Store (target, value) -> Store (sub target, sub value)
     | Fun (args, body) ->
       Fun { args = List.map args ~f:binding; body = sub body }
@@ -479,23 +491,31 @@ module Expr = struct
   ;;
 
   let view = function
-    | Syntax expr -> syntax_view expr
+    | Syntax expr -> syntax_view ~statically_resolved:false expr
+    | Statically_resolved_syntax expr ->
+      syntax_view ~statically_resolved:true expr
     | Generated expr -> generated_view expr
   ;;
 
   let loc = function
-    | Syntax expr -> expr.loc
+    | Syntax expr | Statically_resolved_syntax expr -> expr.loc
     | Generated expr -> expr.loc
   ;;
 
   let tuple ts =
     let loc = Loc.merge (loc (List.hd_exn ts)) (loc (List.last_exn ts)) in
+    let statically_resolved =
+      List.exists ts ~f:(function
+        | Statically_resolved_syntax _ -> true
+        | Syntax _ | Generated _ -> false)
+    in
     let syntax =
       List.map ts ~f:(function
-        | Syntax expr -> expr
+        | Syntax expr | Statically_resolved_syntax expr -> expr
         | Generated _ ->
           raise_s [%message "Generated arguments are never wrapped in a tuple"])
     in
-    Syntax { txt = Tuple syntax; loc }
+    let expr = { Located.txt = Syntax.Expr.Tuple syntax; loc } in
+    if statically_resolved then Statically_resolved_syntax expr else Syntax expr
   ;;
 end

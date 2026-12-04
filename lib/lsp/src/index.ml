@@ -362,6 +362,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
       (match binder with
        | Local ident -> ident.name, Some (Target.Local ident)
        | Toplevel ident -> ident.name, Some (Value ident.name))
+    | By_symbol ident -> ident.name, Some (Value ident.name)
     | Free name -> name, None
     | Prim prim -> Sexp.to_string (Prim.sexp_of_t prim), None
     | Intrinsic intrinsic -> Intrinsic.public_name intrinsic, None

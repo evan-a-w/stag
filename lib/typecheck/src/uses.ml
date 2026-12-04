@@ -200,7 +200,12 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
     Ok (instantiate_entry t scope entry ~loc, Persistent entry.binder)
   | By_symbol entry ->
     use_entry scope ~at entry ~name ~loc ~by_symbol:true;
-    Ok (instantiate_entry t scope entry ~loc, Persistent entry.binder)
+    let ident =
+      match entry.binder with
+      | Toplevel ident -> ident
+      | Local _ -> raise_s [%message "By_symbol on a local binder" name]
+    in
+    Ok (instantiate_entry t scope entry ~loc, Typed.Var_ref.By_symbol ident)
   | Outside_quote { quote; usable = None; unusable } ->
     (* Only a local bound in another quote of this level: a toplevel is referred
        to by symbol. *)

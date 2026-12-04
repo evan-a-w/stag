@@ -107,7 +107,14 @@ let check_self_uses (scope : Scope.t) ~since ~body ~(ident : Typed.Ident.t) =
          (Used_before_defined { name = ident.name; shadows }))
 ;;
 
-let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
+let rec var_type
+  ?(statically_resolved = false)
+  t
+  (scope : Scope.t)
+  ~at
+  ~(path : Syntax.Decl_path.t)
+  ~loc
+  =
   let resolve ~name entry =
     Uses.resolution_type
       t
@@ -115,7 +122,7 @@ let rec var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
       ~at
       ~name
       ~loc
-      (Resolution.of_entry scope ~name entry)
+      (Resolution.of_entry ~statically_resolved scope ~name entry)
   in
   let local : (string * Env.Lookup.t) option =
     match path with
@@ -217,10 +224,14 @@ and resolved_value_type t (scope : Scope.t) ~at name ~loc =
 (* Generated code's variables are already resolved, so are found by binder
    rather than by name, which may be shadowed. *)
 and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
-  let resolve ~name ~static entry =
+  let resolve ~name entry =
     let resolution =
       if not scope.check_modes
-      then static entry
+      then
+        Resolution.of_static
+          scope
+          (Option.value_exn (Typed.Var_ref.static_resolution var_ref))
+          entry
       else Resolution.of_entry scope ~name (Some entry)
     in
     Uses.resolution_type t scope ~at ~name ~loc resolution
@@ -243,7 +254,7 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
          ~loc
          (Outside_quote { quote; usable = None; unusable = None })
      | None -> not_in_scope name)
-  | (Bound (Toplevel ident) | Persistent (Toplevel ident)) as var_ref ->
+  | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
     let%bind.Result entry =
       toplevel_entry
         t
@@ -251,28 +262,10 @@ and var_ref_type t (scope : Scope.t) ~at (var_ref : Typed.Var_ref.t) ~loc =
         (Program_env.toplevel scope.program ident.name)
         ~loc
     in
-    let static entry =
-      match var_ref, scope.quote with
-      | Persistent _, Some quote ->
-        Resolution.Outside_quote { quote; usable = Some entry; unusable = None }
-      | Bound _, Some _ -> Resolution.By_symbol entry
-      | (Bound _ | Persistent _), None -> Resolution.Local entry
-      | (Free _ | Prim _ | Intrinsic _), _ -> assert false
-    in
-    resolve ~name:ident.name ~static entry
-  | (Bound (Local ident as binder) | Persistent (Local ident as binder)) as
-    var_ref ->
+    resolve ~name:ident.name entry
+  | Bound (Local ident as binder) | Persistent (Local ident as binder) ->
     (match Env.find_binder scope.locals binder ~name:ident.name with
-     | Some entry ->
-       let static entry =
-         match var_ref, scope.quote with
-         | Persistent _, Some quote ->
-           Resolution.Outside_quote
-             { quote; usable = Some entry; unusable = None }
-         | Bound _, _ | Persistent _, None -> Resolution.Local entry
-         | (Free _ | Prim _ | Intrinsic _), _ -> assert false
-       in
-       resolve ~name:ident.name ~static entry
+     | Some entry -> resolve ~name:ident.name entry
      | None ->
        (match Program_env.embedded scope.program ident with
         | Some info ->
@@ -730,7 +723,7 @@ and expr_type
        node
          (Type resolved)
          (TCon (Prelude_path.canonical "Stag.Type.t", [ ATy elaborated ])))
-  | Var (Path (path, annot)) ->
+  | Var (Path { path; annot; statically_resolved }) ->
     (match
        Mode_rules.annotated_use
          modes
@@ -741,7 +734,8 @@ and expr_type
          (fun at ->
             let%map.Result ty, var_ref =
               match path with
-              | Path _ | Root _ -> var_type t scope ~at ~path ~loc
+              | Path _ | Root _ ->
+                var_type ~statically_resolved t scope ~at ~path ~loc
               | Resolved name -> resolved_value_type t scope ~at name ~loc
             in
             node (Var var_ref) ty)
@@ -1887,7 +1881,7 @@ and address_type t (scope : Scope.t) ~at ~loc place =
 and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
   let entry : (string * Env.Entry.t) option =
     match Source.Expr.view root with
-    | Var (Path (Path path, _)) ->
+    | Var (Path { path = Path path; _ }) ->
       (match (path :> string list) with
        | [ name ] ->
          (match Env.lookup scope.locals name ~level:scope.level with
@@ -1943,27 +1937,35 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   let target, (_ : Mode.Var.t) =
     Mode_rules.evaluate modes at ~loc ~why:"it is assigned to" (fun at ->
       match var with
-      | Path (path, _) ->
+      | Path { path; statically_resolved; _ } ->
         (match path with
-         | Path _ | Root _ -> var_type t scope ~at ~path ~loc
+         | Path _ | Root _ ->
+           var_type ~statically_resolved t scope ~at ~path ~loc
          | Resolved name -> resolved_value_type t scope ~at name ~loc)
       | Ref var_ref -> var_ref_type t scope ~at var_ref ~loc)
   in
   let name =
     match var with
-    | Path (path, _) -> Syntax.Decl_path.to_string path
+    | Path { path; _ } -> Syntax.Decl_path.to_string path
     | Ref (Bound (Local ident | Toplevel ident))
-    | Ref (Persistent (Local ident | Toplevel ident)) -> ident.name
+    | Ref (Persistent (Local ident | Toplevel ident))
+    | Ref (By_symbol ident) -> ident.name
     | Ref (Free name) -> name
     | Ref (Prim prim) -> Prim.canonical_name prim
     | Ref (Intrinsic intrinsic) -> Intrinsic.public_name intrinsic
   in
   let assignable : Typed.Var_ref.t -> _ = function
-    | (Bound binder | Persistent binder) as var_ref ->
+    | (Bound _ | Persistent _ | By_symbol _) as var_ref ->
+      let binder : Typed.Binder.t =
+        match var_ref with
+        | Bound binder | Persistent binder -> binder
+        | By_symbol ident -> Toplevel ident
+        | Free _ | Prim _ | Intrinsic _ -> assert false
+      in
       let (Local ident | Toplevel ident) = binder in
       let seals =
         match var, binder with
-        | Path (((Path _ | Root _) as path), _), Toplevel _ ->
+        | Path { path = (Path _ | Root _) as path; _ }, Toplevel _ ->
           (match Module_scope.find_value scope.module_ path ~loc with
            | Ok (Toplevel { seals; _ }) -> seals
            | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> [])
@@ -2016,7 +2018,8 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
          | None ->
            raise_s
              [%message "Assigned local not in scope" (ident : Typed.Ident.t)])
-      | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
+      | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident
+        ->
         ( ident.name
         , ( (let toplevel = Program_env.toplevel scope.program ident.name in
              match toplevel.state with
@@ -2109,7 +2112,7 @@ and splice_type
   (match scope.quote, expr with
    | None, Generated _ ->
      raise_s [%message "Generated code has a splice outside any quote"]
-   | None, Syntax _ | Some _, _ -> ());
+   | None, (Syntax _ | Statically_resolved_syntax _) | Some _, _ -> ());
   let (outside : Scope.t), check_code =
     match scope.quote with
     | Some quote ->
@@ -2603,7 +2606,7 @@ and match_type
        ~scrutinee:scrutinee.ty
        ~cases:(List.map cases ~f:fst)
        ~exception_cases:(List.map exception_cases ~f:fst)
-   | Syntax _ | Generated _ -> ());
+   | Syntax _ | Statically_resolved_syntax _ | Generated _ -> ());
   let match_ = node (Match { scrutinee; cases; exception_cases }) result in
   if !patterns_failed then node (Error [ match_ ]) result else match_
 
@@ -2706,6 +2709,7 @@ and expand
       ( []
       , fun name ->
           Map.find providers name
+          |> Option.bind ~f:Typed.Provider.binder
           |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder) )
     | Explicit subs ->
       (* As [Interpreter_intf.S.splice] does: a variable is substituted as
@@ -2713,7 +2717,8 @@ and expand
       let subs =
         List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
           match sub.desc with
-          | Var ((Bound _ | Persistent _) as var_ref) -> name, First var_ref
+          | Var ((Bound _ | Persistent _ | By_symbol _) as var_ref) ->
+            name, First var_ref
           | _ ->
             ( name
             , Second
@@ -2897,15 +2902,19 @@ and resolve_spliced_entry
   =
   match providers with
   | Some providers when not scope.check_modes ->
-    if [%equal: Typed.Binder.t option]
-         (Map.find providers name)
-         (Some entry.binder)
-    then Resolution.Local entry
-    else (
-      match scope.quote with
-      | Some quote when entry.level < scope.level ->
-        Resolution.Outside_quote { quote; usable = None; unusable = Some entry }
-      | Some _ | None -> Resolution.Local entry)
+    let static : Typed.Static_resolution.t =
+      match Map.find providers name with
+      | Some (Typed.Provider.Local binder)
+        when Typed.Binder.equal binder entry.binder -> Local
+      | Some Outside_quote -> Outside_quote
+      | Some (Local _) | None ->
+        (match scope.quote with
+         | Some quote
+           when not ([%equal: int option] entry.quote_id (Some quote.id)) ->
+           Outside_quote
+         | Some _ | None -> Local)
+    in
+    Resolution.of_static scope static entry
   | Some _ | None -> Resolution.of_entry ~spliced:true scope ~name (Some entry)
 
 and substitute_entry
@@ -2924,7 +2933,9 @@ and substitute_entry
     match providers with
     | None -> true
     | Some providers ->
-      [%equal: Typed.Binder.t option] (Map.find providers name) (Some binder)
+      [%equal: Typed.Provider.t option]
+        (Map.find providers name)
+        (Some (Local binder))
   in
   let%bind.Result resolution =
     match Env.lookup scope.locals name ~level:scope.level, scope.quote with
@@ -3033,7 +3044,7 @@ and substitute_entry
             scope
             (Typecheck_error.create ~loc (Unification_error error)))
      | None, _ | Some _, Absent -> ());
-    Some entry.binder
+    Some (Typed.Provider.Local entry.binder)
   | Local _ ->
     let%map.Result () =
       Unify.unify_row
@@ -3062,12 +3073,12 @@ and substitute_entry
         ~shadowed:String.Set.empty
       |> lift ~loc
     in
-    None
+    Some Typed.Provider.Outside_quote
 
 (* The code's remaining free variables are not known yet, so give the ones that
    would be captured here explicit entries, absent unless [may_capture]. The
-   rest must be free variables of the quote. Returns the binders of the ones
-   that may be captured. *)
+   rest must be free variables of the quote. Returns the static resolutions of
+   captured and outer-quote entries. *)
 and substitute_tail
   t
   scope
@@ -3082,9 +3093,11 @@ and substitute_tail
     match providers with
     | None -> true
     | Some providers ->
-      [%equal: Typed.Binder.t option] (Map.find providers name) (Some binder)
+      [%equal: Typed.Provider.t option]
+        (Map.find providers name)
+        (Some (Local binder))
   in
-  let captured =
+  let captured, outside_quote =
     Env.visible scope.locals ~level:scope.level
     |> List.filter_map ~f:(fun (name, entry) ->
       if Set.mem seen name
@@ -3135,20 +3148,23 @@ and substitute_tail
                   (Typecheck_error.create ~loc (Unification_error error)))
            | None, _ | Some _, Absent -> ());
           Some
-            ( name
-            , Scope.fresh_presence t scope
-            , assigned
-            , Some
-                (Entry_modes.create
-                   ~read:(Arrow_modes.Side.Var read_mode)
-                   ~write:(Arrow_modes.Side.Var write_mode))
-            , ty
-            , Some entry.binder )
+            (First
+               ( name
+               , Scope.fresh_presence t scope
+               , assigned
+               , Some
+                   (Entry_modes.create
+                      ~read:(Arrow_modes.Side.Var read_mode)
+                      ~write:(Arrow_modes.Side.Var write_mode))
+               , ty
+               , Some (Typed.Provider.Local entry.binder) ))
         | Local _ | Unusable _ ->
-          Some (name, Absent, Absent, None, Scope.fresh_ty t scope, None)
-        | Outside_quote _ -> None
+          Some
+            (First (name, Absent, Absent, None, Scope.fresh_ty t scope, None))
+        | Outside_quote _ -> Some (Second (name, Typed.Provider.Outside_quote))
         | By_symbol _ ->
           raise_s [%message "Spliced code's free variable by symbol" name]))
+    |> List.partition_map ~f:Fn.id
   in
   let rest = Scope.fresh_row t scope in
   Uses.use_free
@@ -3180,8 +3196,9 @@ and substitute_tail
            Set.add seen name))
     |> lift ~loc
   in
-  List.filter_map captured ~f:(fun (name, _, _, _, _, binder) ->
-    Option.map binder ~f:(fun binder -> name, binder))
+  outside_quote
+  @ List.filter_map captured ~f:(fun (name, _, _, _, _, provider) ->
+    Option.map provider ~f:(fun provider -> name, provider))
 
 and substitute_explicitly t scope ~at ~context ~subs ~loc =
   let%bind.Result () =
@@ -3272,6 +3289,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
   let assigned (expr : Typed.Expr.t) : Type.presence =
     match expr.desc with
     | Var (Bound binder | Persistent binder) -> may_be_assigned t scope binder
+    | Var (By_symbol ident) -> may_be_assigned t scope (Toplevel ident)
     | _ -> Absent
   in
   let provided_with_assigned =
@@ -3364,7 +3382,10 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
                 ~loc:expr.loc
                 ~assigned
                 write_mode))
-      | ( Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
+      | ( Var
+            ( Bound (Toplevel ident)
+            | Persistent (Toplevel ident)
+            | By_symbol ident )
         , (Present | PVar _) ) ->
         let toplevel = Program_env.toplevel scope.program ident.name in
         let held =
@@ -3571,7 +3592,7 @@ let check_run_code
         let expr : Source.Expr.t =
           match expr with
           | Typed expr -> Generated expr
-          | Syntax expr -> Syntax expr
+          | Syntax expr -> Statically_resolved_syntax expr
         in
         checking_code t scope (fun () ->
           with_monomorphic_bindings

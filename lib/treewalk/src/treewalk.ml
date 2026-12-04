@@ -312,7 +312,12 @@ let instantiate t (code : Typed.Expr.t) ~entry =
         Splice
           { code
           ; subs =
-              Implicit (Map.map providers ~f:(rename_binder ~persistent:false))
+              Implicit
+                (Map.map
+                   providers
+                   ~f:
+                     (Typed.Provider.map_binder
+                        ~f:(rename_binder ~persistent:false)))
           }
       | desc -> desc
     in
@@ -332,6 +337,7 @@ let splice_code
   | Implicit providers ->
     instantiate t code ~entry:(fun name ->
       Map.find providers name
+      |> Option.bind ~f:Typed.Provider.binder
       |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder))
   | Explicit subs ->
     (* A variable is substituted as itself, so that the code assigns it if it is
@@ -339,7 +345,8 @@ let splice_code
     let subs =
       List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
         match sub.desc with
-        | Var ((Bound _ | Persistent _) as var_ref) -> name, First var_ref
+        | Var ((Bound _ | Persistent _ | By_symbol _) as var_ref) ->
+          name, First var_ref
         | _ ->
           ( name
           , Second
@@ -775,8 +782,8 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
      | Run_time | Compile_time _ ->
        Eval_result.error_s [%message "[%expect] outside a running expect test"])
   | Var (Bound (Local ident | Toplevel ident))
-  | Var (Persistent (Local ident | Toplevel ident)) ->
-    lookup t env ident ~loc:expr.loc
+  | Var (Persistent (Local ident | Toplevel ident))
+  | Var (By_symbol ident) -> lookup t env ident ~loc:expr.loc
   | Var (Free name) ->
     Eval_result.error_s [%message "Free variable of code evaluated" name]
   | Var (Prim prim) -> Eval_result.return (Value.Prim { prim; applied = [] })
@@ -790,7 +797,8 @@ and step_value t ~env ~level (expr : Typed.Expr.t)
     let%bindl.Local_result { global = value } = eval t ~env ~level value in
     (match var_ref with
      | Bound (Local ident | Toplevel ident)
-     | Persistent (Local ident | Toplevel ident) ->
+     | Persistent (Local ident | Toplevel ident)
+     | By_symbol ident ->
        let%bindl.Local_result { global = () } = force t ident in
        (match Env.find_slot env ~fallback:t.env ident with
         | This slot ->

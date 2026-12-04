@@ -700,8 +700,8 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
            | Cell _
            | Prim_partial _
            | Intrinsic_partial _ -> assert false)))
-  | (Bound (Toplevel ident) | Persistent (Toplevel ident)), _ ->
-    with_made (toplevel t ctx.instance ident ~ty:expr.ty)
+  | (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _
+    -> with_made (toplevel t ctx.instance ident ~ty:expr.ty)
   | Free name, _ -> unsupported "free %s" name
   | Intrinsic Assume_global, _ -> Assume_global
   | Intrinsic _, _ -> unsupported "an intrinsic not applied"

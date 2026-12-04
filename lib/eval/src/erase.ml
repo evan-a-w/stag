@@ -178,7 +178,7 @@ let expr_or_error (expr : Typed.Expr.t) =
     | Bound (Local ident) | Persistent (Local ident) ->
       let%map name = Names.local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
-    | Bound (Toplevel ident) | Persistent (Toplevel ident) ->
+    | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Ok (resolved ident.name)
     | Free name -> Ok (Path (Syntax.Path.of_string name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
@@ -322,7 +322,8 @@ let expr_or_error (expr : Typed.Expr.t) =
         match subs with
         | Implicit providers ->
           let%bind providers =
-            Map.map providers ~f:(fun (binder : Typed.Binder.t) ->
+            Map.filter_map providers ~f:Typed.Provider.binder
+            |> Map.map ~f:(fun (binder : Typed.Binder.t) ->
               match binder with
               | Local ident ->
                 let%map name = Names.local names ident in
