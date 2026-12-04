@@ -8,14 +8,14 @@ type t =
   | Exception
   | Module
   | Module_type
-[@@deriving sexp, compare, equal, enumerate]
+[@@deriving sexp, compare, equal, hash, enumerate]
 
 (** As in error messages: ["value"], ["module type"], ... *)
 val to_string : t -> string
 
 (** A name in a namespace. *)
 module Name : sig
-  type nonrec t = t * string [@@deriving sexp, compare, equal]
+  type nonrec t = t * string [@@deriving sexp, compare, equal, hash]
 
   include Comparable.S with type t := t
 end

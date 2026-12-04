@@ -591,9 +591,15 @@ remains:
   `(compile_time_c_calls)` (the embedded description carries it), and with a
   stdlib-checkout prelude.
 - **Captures:** code capturing a polymorphic local (`Generic_fn`,
-  `Generic_value`), a persistent value or a cell is rejected at compile time;
-  supporting them means re-instantiating them (and their own captures) in the
-  session.
+  `Generic_value`), a function or polymorphic value made at compile time (a
+  `Poly_fn` or `Poly_value` persistent entry, eg. `k` in
+  `.~(let k x = x in .< .< k 1 >. >.)`), or a cell is rejected at compile
+  time; supporting them means re-instantiating them (and their own captures)
+  in the session. A plain value made at compile time is carried by its
+  persistent global, except in code held in compile-time data (eg. a
+  `box[<int>{}]`), which `Persistent_lift` rejects: carrying it needs a
+  `stag_quote_deserialize_captured` taking the code handle's persistent
+  entries as captures, as `stag_quote_build_captured` does.
 - **Per-call overhead:** about 0.55 ms per `run` even when the module is
   reused (3000 runs: 1.75 s). The static-ref map is now built once per
   session; still to do: pass the program and lib only at init rather than
@@ -686,6 +692,21 @@ This also removes the remaining `-runtime-codegen` capture gaps:
 compile-time functions and polymorphic values become scheme entries in
 the table, and code stored in data (`Persistent_lift`) carries its table
 with it.
+
+Gaps the closed value removes, as of merging the modules and modes audits:
+
+- **Decoded toplevel references** (`Run_code.Decoded`, the JIT's tree) are
+  structured names, so `check_run_code` re-derives their resolution
+  (`Bound`, `Persistent` or `By_symbol`) where the typed tree reuses the
+  static one. Serialise the static resolution with the reference.
+- **`Static_lift` drops `Outside_quote` providers** of an implicit splice
+  (only `Local` and `Toplevel` binders are serialised), so decoded code falls
+  back to whether an entry's binder is in the enclosing quote. Serialise the
+  provider (a tag in `stag_quote.c`'s implicit entries).
+- **Context labels are strings**: whether a code type's context entry is a
+  toplevel (free by canonical name) or a local is decided by whether its label
+  has a `.` (`Context_label.of_label`). Make `Type.row` labels of contexts a
+  `Context_label.t`, which unification, printing and keys would carry.
 
 ## 5. Compiler performance
 
@@ -918,6 +939,37 @@ write-barrier step.
 - **Freeing:** `Unsafe.free`; using freed memory is undefined, as in C.
   Later: foreign arenas tied to a region, freed when it ends and checked by
   locality.
+
+### Static views in code types
+
+Code values do not carry per-value views at run time (see semantics.md,
+Modules): views are recorded statically on ref nodes from the written path,
+and typed code (` .~q`, `Stag.Code.run q`, including under `-runtime-codegen`)
+re-checks from its quote's static viewpoint via `In_viewpoint`. Erasing code
+quoted inside a hidden module and obtained through one of two views
+produces view-less refs that are rejected as `Ambiguous_view` when
+spliced. If the two-views erased-code case ever matters in practice, static
+views in code types (tracked at type-checking time rather than attached to
+values at run time) are a possible future extension.
+
+### Converting remaining canonical-name strings to `Canonical_name.t` / `Module_path.t`
+
+`Module_path.t` and `Canonical_name.t` are used for refs, views, quote
+viewpoints, `Decl_name`, `Decl_ref`, `Ambiguous_view`, and `Module_scope`
+path/view lookups. Remaining compiler-internal canonical names still stored
+as dot-joined `string`s (queued for a follow-up mechanical refactor):
+- `Type.TCon` names and `Signature.Type_decl.t` / `Constructor.t` / `Field.t`
+  names (`lib/types/src/type.ml`, `signature.ml`, `prelude_path.ml`).
+- `Typed.Ident.name`, `Typed.Constructor_ref.{type_name; name}`,
+  `Typed.Record_type.{name; fields}` (`lib/ir/src/typed.ml`).
+- `Type_env` tables keyed by canonical `string` (`types`, `constructors`,
+  `fields`, `exceptions`, `viewed_kinds`) and `Program_env.toplevels`
+  (`lib/typecheck/src/type_env.ml`, `program_env.ml`, `seal_check.ml`,
+  `imports.ml`, `exception_views.ml`).
+- `Module_scope.canonical_name` return type and `Module_scope.module_.path`
+  internal segment lists (`lib/typecheck/src/module_scope.ml`).
+- `Runtime_types.Resolver`, `Core_ir` symbol/global names, and `Lsp.Index`
+  keys (`lib/runtime_types/`, `lib/core_ir/`, `lib/lsp/`).
 
 ## Open questions
 

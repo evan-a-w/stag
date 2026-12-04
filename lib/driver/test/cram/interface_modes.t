@@ -46,7 +46,7 @@ at exactly its inferred modes.
   module A : sig
     type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
     type r2 = { s : string @@ gc; t : string }
-    type f = { run : (int @ '_m0 -> int @ '_m1) @@ portable }
+    type f = { run : (int -> int) @@ portable }
     val id : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)
     val stage_only : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val get : cell['a, 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2

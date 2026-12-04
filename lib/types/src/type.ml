@@ -331,6 +331,7 @@ let of_box ty =
 ;;
 
 let offset_name = Prelude_path.canonical "offset"
+let stag_type_name = Prelude_path.canonical "Stag.Type.t"
 
 let offset ?(modality = Mode_arg.Fixed Mode_arg.Const.top) whole part =
   TCon (offset_name, [ ATy whole; ATy part; AMode modality ])
@@ -741,6 +742,40 @@ let iter_ty f ty =
 
 let iter_row f row =
   iterate f ~held:(fun var -> f.mode var) (stack_ Iter_start.Row row) [@nontail]
+;;
+
+let has_weak_variable ty =
+  let visited = stack_ { Visited.unremembered = 64; table = Null } in
+  let rec has_ty ty =
+    match ty with
+    | TVar ({ state = Link target; _ } as var) ->
+      Visited.enter_link visited ~id:var.id ~guarded:true && has_ty target
+    | TVar { state = Unbound _; _ } -> true
+    | TVar { state = Generic; _ } -> false
+    | TCon (_, args) -> List.exists args ~f:has_arg
+    | TArrow (ty1, ty2, _) -> has_ty ty1 || has_ty ty2
+    | TTuple tys -> List.exists tys ~f:has_ty
+    | TCode { inner; context; mode = _ } -> has_ty inner || has_row context
+    | TRecord { id; row } | TVariant { id; row } ->
+      Visited.enter_node visited id && has_row row
+  and has_arg = function
+    | ATy ty -> has_ty ty
+    | ARow row -> has_row row
+    | AMode _ -> false
+  and has_row row =
+    match row with
+    | REmpty -> false
+    | RExtend (_, presence, _assigned, _mode, ty, rest) ->
+      (match canonical_presence presence with
+       | PVar { state = Unbound _; _ } -> true
+       | Absent -> has_row rest
+       | PVar _ | Present -> has_ty ty || has_row rest)
+    | RVar ({ state = Link target; _ } as var) ->
+      Visited.enter_link visited ~id:var.id ~guarded:true && has_row target
+    | RVar { state = Unbound _; _ } -> true
+    | RVar { state = Generic; _ } -> false
+  in
+  has_ty ty [@nontail]
 ;;
 
 let contains_error ty =

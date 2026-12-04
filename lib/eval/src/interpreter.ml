@@ -36,8 +36,8 @@ let add_type_decl (T ((module I), t)) ~name ~decl =
 
 let add_scc (T ((module I), t)) scc ~allocations = I.add_scc t scc ~allocations
 
-let splice (T ((module I), t)) ~code ~level ~entry ~reflect =
-  I.splice t ~code ~level ~entry ~reflect
+let splice (T ((module I), t)) ~code ~level ~viewpoint ~entry ~reflect =
+  I.splice t ~code ~level ~viewpoint ~entry ~reflect
 ;;
 
 let run (T ((module I), t)) expr ~level ~reflect =

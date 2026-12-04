@@ -819,6 +819,28 @@ let fate node ~rank ~kept : Fate.t =
    one, guarded by the union of the paths' layouts: a node is visited with the
    union of those of the paths to it, again only when that grows, so at most
    once per layout. *)
+module Int3 = struct
+  module T = struct
+    type t = int * int * int [@@deriving compare, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Kind_key = struct
+  module T = struct
+    type t =
+      | Edge of Int3.t
+      | Upper of int
+      | Lower of int
+    [@@deriving compare, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 let guarded_implied x ~is_kept ~is_outer ~internal ~above ~below ~above_of =
   let by_id a b = Int.compare a.layout_id b.layout_id in
   let union a b =
@@ -829,12 +851,13 @@ let guarded_implied x ~is_kept ~is_outer ~internal ~above ~below ~above_of =
     List.for_all a ~f:(fun layout -> List.mem b layout ~equal:phys_equal)
   in
   let kind_key = function
-    | Edge (lo, morphism, hi) -> `Edge (lo.id, Morphism.code morphism, hi.id)
-    | Upper (_, point) -> `Upper point
-    | Lower (_, point) -> `Lower point
+    | Edge (lo, morphism, hi) ->
+      Kind_key.Edge (lo.id, Morphism.code morphism, hi.id)
+    | Upper (_, point) -> Upper point
+    | Lower (_, point) -> Lower point
   in
   (* By kind: the guards so far, and the reasons of the first path found. *)
-  let found = Hashtbl.Poly.create () in
+  let found = Kind_key.Table.create () in
   let add kind guards path =
     if not (List.is_empty guards)
     then
@@ -1025,7 +1048,7 @@ let guarded_implied x ~is_kept ~is_outer ~internal ~above ~below ~above_of =
     in
     not (redundant || implied_through dormant))
   |> List.sort ~compare:(fun a b ->
-    Poly.compare (kind_key a.kind) (kind_key b.kind))
+    Kind_key.compare (kind_key a.kind) (kind_key b.kind))
 ;;
 
 let generalize nodes ~rank =
@@ -1166,7 +1189,7 @@ let generalize nodes ~rank =
   (* Of [src <= m(dst)]: [(v, i, id)], the [i]th constraint from the [v]th node,
      numbered [id]. *)
   let constraint_at =
-    let by_key = Hashtbl.Poly.create () in
+    let by_key = Int3.Table.create () in
     Array.iteri outs ~f:(fun v constraints ->
       Array.iteri constraints ~f:(fun i (c, w) ->
         Hashtbl.add_exn
@@ -1262,7 +1285,7 @@ let generalize nodes ~rank =
           ~below:(find below x)
           ~above_of:(find above) ))
   in
-  let taken = Hash_set.Poly.create () in
+  let taken = Int3.Hash_set.create () in
   let scheme_meets node =
     List.filter (unresolved node) ~f:(fun meet ->
       Hash_set.strict_add taken (meet.a.id, meet.b.id, meet.c.id)
@@ -1869,22 +1892,16 @@ let reason_from_rank t ~rank:target_rank =
     | Some r -> r >= target_rank
     | None -> true
   in
-  let non_empty reasons =
-    Option.some_if (not (List.is_empty reasons)) reasons
+  let chains =
+    List.filter_map t.pred ~f:(fun edge ->
+      Option.some_if (at_or_above edge.lo) edge.reasons)
+    @ List.filter_map t.succ ~f:(fun edge ->
+      Option.some_if (at_or_above edge.hi) edge.reasons)
+    @ List.filter_map t.meets ~f:(fun meet ->
+      Option.some_if (not meet.resolved) meet.meet_reasons)
+    |> List.filter ~f:(Fn.non List.is_empty)
   in
-  let first_some fs = List.find_map fs ~f:(fun f -> f ()) in
-  first_some
-    [ (fun () ->
-        List.find_map t.pred ~f:(fun edge ->
-          if at_or_above edge.lo then non_empty edge.reasons else None))
-    ; (fun () ->
-        List.find_map t.succ ~f:(fun edge ->
-          if at_or_above edge.hi then non_empty edge.reasons else None))
-    ; (fun () ->
-        List.find_map t.meets ~f:(fun meet ->
-          if not meet.resolved then non_empty meet.meet_reasons else None))
-    ]
-  |> Option.value ~default:[]
+  Reason.most_specific chains |> Option.value ~default:[]
 ;;
 
 let witnessed pairs =

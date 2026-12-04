@@ -1,7 +1,7 @@
 open! Import
 
 module Level = struct
-  type t = int [@@deriving sexp, compare, equal]
+  type t = int [@@deriving sexp, compare, equal, hash]
 end
 
 module Lock = struct

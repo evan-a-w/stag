@@ -28,7 +28,8 @@ module Phase = struct
   type t =
     | Run_time
     | Compile_time of
-        { reflect : string -> Reflected_decl.Reflection.t Or_error.t }
+        { reflect : Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t
+        }
     | Expect_test of { on_expect : string Located.t -> unit }
 
   let is_compile_time = function
@@ -851,7 +852,7 @@ let rec captures_use_self_closure (captures : Compiled.Quote_capture.t array) =
   Array.exists captures ~f:(fun cap ->
     match cap.kind with
     | Value { src = Self_closure; _ } -> true
-    | Value _ | Fn _ | Persistent _ -> false
+    | Value _ | Fn _ | Persistent _ | Persistent_value _ -> false
     | Generic_fn { captures; _ } | Generic_value { captures; _ } ->
       captures_use_self_closure captures)
 ;;
@@ -859,7 +860,7 @@ let rec captures_use_self_closure (captures : Compiled.Quote_capture.t array) =
 let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t) =
   let rt = Runtime_state.rt t.state in
   let rec count_ptrs = function
-    | Runtime_objects.Persistent_entry.Value snap ->
+    | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
       let mutable n = 0 in
       for i = 0 to Array.length snap.ptrs - 1 do
         let a = snap.ptrs.(i) in
@@ -882,7 +883,7 @@ let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t) =
     let live = Array.create ~len:total (Addr.null ()) in
     let pos = ref 0 in
     let rec fill = function
-      | Runtime_objects.Persistent_entry.Value snap ->
+      | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
         for i = 0 to Array.length snap.ptrs - 1 do
           let a = snap.ptrs.(i) in
           if not (Addr.is_non_pointer a)
@@ -1763,7 +1764,7 @@ let rec eval_expr
         (match matched_body with
          | Some body -> eval_expr t frame body ~tail ~dst_s ~dst_p
          | None -> raise (Stag_raised raised_loc)))
-  | Quote { body; splices; captures; placement = _; level } ->
+  | Quote { body; viewpoint; splices; captures; placement = _; level } ->
     let run_quote ~self_closure : Step_result.t =
       let eval_splice idx ~dst_p:splice_dst_p =
         let splice_expr, _splice_slot = splices.(idx) in
@@ -1796,6 +1797,7 @@ let rec eval_expr
           ~env_p:frame.env_p
           ~self_closure
           ~body
+          ~viewpoint
           ~captures
           ~level
           ~eval_splice
@@ -1902,6 +1904,19 @@ and call_indirect
   : Step_result.t
   =
   let callee_addr = Memory.load_addr (slot_p frame.frame_p fn_slot) in
+  dispatch_indirect t frame ~callee_addr ~arg_slot ~tail ~loc ~dst_s ~dst_p
+
+and dispatch_indirect
+  t
+  (frame : Frame.t)
+  ~callee_addr
+  ~(arg_slot : Slot.t)
+  ~tail
+  ~loc
+  ~dst_s
+  ~dst_p
+  : Step_result.t
+  =
   match Header.kind (Header.load callee_addr) with
   | Scanned ->
     let tag = Runtime_objects.closure_tag callee_addr in
@@ -2214,7 +2229,6 @@ and call_indirect
             Runtime_state.alloc_intrinsic_partial_block t.state ~placement desc
           in
           Memory.store_addr dst_p blk;
-          let callee_addr = Memory.load_addr (slot_p frame.frame_p fn_slot) in
           let prev_s =
             Runtime_objects.Intrinsic_partial_desc.payload_scalars callee_addr
           in
@@ -2588,7 +2602,7 @@ and eval_in_fresh_frame
    entries, as a splice's do. *)
 and run_code
   t
-  ({ expr; persistent; level } : Runtime_objects.Code.t)
+  ({ expr; persistent; level; viewpoint } : Runtime_objects.Code.t)
   ~result_ty
   ~dst_s
   ~dst_p
@@ -2600,8 +2614,14 @@ and run_code
   in
   let embedded =
     Map.filter_map persistent ~f:(function
-      | Runtime_objects.Persistent_entry.Value snap -> Some snap
+      | Runtime_objects.Persistent_entry.Value { snap; capture_ty } ->
+        Some (snap, capture_ty)
       | Poly_fn _ | Poly_value _ -> None)
+  in
+  let embedded_captures =
+    Runtime_objects.Persistent_entry.collect_embedded_types
+      ~fresh_id:Type_layout_util.fresh_id
+      persistent
   in
   Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
     match entry with
@@ -2613,8 +2633,9 @@ and run_code
         Lower.add_persistent t.lower ~ident ~entry));
   let bindings =
     Map.to_alist embedded
-    |> List.map ~f:(fun (ident, (snap : Runtime_objects.Value_snapshot.t)) ->
-      ident, snap.ty)
+    |> List.map
+         ~f:(fun (ident, ((snap : Runtime_objects.Value_snapshot.t), _)) ->
+           ident, snap.ty)
   in
   let binders = Queue.create () in
   let%map unit =
@@ -2629,12 +2650,27 @@ and run_code
               Queue.enqueue binders ident;
               (* The code runs a level below the one it was built for. *)
               add_ident_info t ~ident ~info:{ info with level = info.level - 1 })
+            ~code_viewpoint:viewpoint
+            ~splice_viewpoint:viewpoint
             expr
             ~entry:(fun _ -> None)
         in
+        let expr : Typed.Expr.t =
+          { desc = In_viewpoint { viewpoint; sealed_ty = None; expr }
+          ; ty = expr.ty
+          ; loc = expr.loc
+          ; made = Typed.Expr.Made.none
+          }
+        in
         let%bind expr =
           check_code
-            { expr = Typed expr; embedded = bindings }
+            { Run_code.expr = Typed expr
+            ; embedded =
+                Map.to_alist embedded
+                |> List.map ~f:(fun (ident, (_, capture_ty)) ->
+                  ident, capture_ty)
+            ; captured = embedded_captures
+            }
             ~ty:result_ty
             ~level:(level - 1)
         in
@@ -2646,7 +2682,7 @@ and run_code
           Hashtbl.remove t.ident_info ident;
           Lower.remove_ident_info t.lower ident))
   in
-  let snaps = Map.data embedded in
+  let snaps = Map.data embedded |> List.map ~f:fst in
   eval_in_fresh_frame
     t
     ~frame_layout:unit.frame
@@ -2678,7 +2714,7 @@ and force_global t gid : unit Or_error.t =
        Ok ()
      | Persistent ident ->
        (match Lower.persistent_entry t.lower ident with
-        | Some (Value snap) ->
+        | Some (Value { snap; capture_ty = _ }) ->
           let result =
             if Mono_type.Key.equal
                  (Mono_type.Subst.key_of_concrete_ty snap.ty)
@@ -2687,18 +2723,13 @@ and force_global t gid : unit Or_error.t =
               Runtime_objects.Value_snapshot.write_to_memory snap ~dst_s ~dst_p;
               Ok ())
             else
-              Runtime_state.with_snapshot t.state snap ~f:(fun ~scalars ~ptrs ->
-                Value_reencode.reencode
-                  ~state:t.state
-                  ~runtime_types:(Lower.runtime_types t.lower)
-                  ~src_ty:snap.ty
-                  ~src_layout:snap.layout
-                  ~src_s:scalars
-                  ~src_p:ptrs
-                  ~dst_ty:g.ty
-                  ~dst_layout:g.layout
-                  ~dst_s
-                  ~dst_p)
+              Or_error.error_s
+                [%message
+                  "Runtime_eval: embedded value used at another type than it \
+                   was made at"
+                    (ident : Typed.Ident.t)
+                    ~made_at:(Type.to_string_hum snap.ty : string)
+                    ~used_at:(Type.to_string_hum g.ty : string)]
           in
           (match result with
            | Ok () ->
@@ -2803,13 +2834,13 @@ let eval_unit_to_value t ?(bindings = []) ~loc (unit : Compiled.Expr_unit.t)
         ~src_p:dst_p)
 ;;
 
-let splice t ~code ~level ~entry ~reflect =
+let splice t ~code ~level ~viewpoint ~entry ~reflect =
   in_phase
     t
     (Compile_time { reflect })
     ~f:(fun () ->
       let%bind unit = Lower.compile_expr t.lower ~level code in
-      let%bind code_expr =
+      let%bind code_expr, code_viewpoint, embedded_captures =
         Runtime_state.with_temp_value
           t.state
           Slot.ptr_layout
@@ -2838,19 +2869,49 @@ let splice t ~code ~level ~entry ~reflect =
                 code_addr
             with
             | None -> Or_error.error_s [%message "Spliced a non-code value"]
-            | Some { expr = code_expr; persistent; level = _ } ->
+            | Some
+                { expr = code_expr
+                ; persistent
+                ; level = _
+                ; viewpoint = code_viewpoint
+                } ->
+              let embedded_captures =
+                Runtime_objects.Persistent_entry.collect_embedded_types
+                  ~fresh_id:Type_layout_util.fresh_id
+                  persistent
+              in
               Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->
                 root_persistent_entry t p_entry;
                 Lower.add_persistent t.lower ~ident ~entry:p_entry);
-              Ok code_expr)
+              Ok (code_expr, code_viewpoint, embedded_captures))
       in
-      Quote_eval.instantiate
-        ~stamps:t.stamps
-        ~budget:t.budget
-        ~find_ident_info:(fun ident -> Hashtbl.find_exn t.ident_info ident)
-        ~add_ident_info:(fun ~ident ~info -> add_ident_info t ~ident ~info)
-        code_expr
-        ~entry)
+      let%map instantiated =
+        Quote_eval.instantiate
+          ~stamps:t.stamps
+          ~budget:t.budget
+          ~find_ident_info:(fun ident -> Hashtbl.find_exn t.ident_info ident)
+          ~add_ident_info:(fun ~ident ~info -> add_ident_info t ~ident ~info)
+          ~code_viewpoint
+          ~splice_viewpoint:viewpoint
+          code_expr
+          ~entry
+      in
+      let expr =
+        if Module_path.equal code_viewpoint viewpoint
+        then instantiated
+        else
+          { Typed.Expr.desc =
+              In_viewpoint
+                { viewpoint = code_viewpoint
+                ; sealed_ty = None
+                ; expr = instantiated
+                }
+          ; ty = instantiated.ty
+          ; loc = instantiated.loc
+          ; made = Typed.Expr.Made.none
+          }
+      in
+      expr, embedded_captures)
 ;;
 
 let run t expr ~level ~reflect =
@@ -2950,7 +3011,7 @@ let find t ~ident =
       Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
   else (
     match Lower.persistent_entry t.lower ident with
-    | Some (Value snap) ->
+    | Some (Value { snap; capture_ty = _ }) ->
       Ok
         (Value.of_snapshot
            ~state:t.state
@@ -2965,6 +3026,8 @@ let check_run_code t code ~ty ~level =
   | Some check_code -> check_code code ~ty ~level
   | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
 ;;
+
+let stamps t = t.stamps
 
 let add_embedded t ~name ~ty =
   let ident = Typed.Ident.fresh t.stamps name in

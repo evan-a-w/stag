@@ -24,7 +24,13 @@ end
 let decl_path_txt ~root_modules : Decl_path.t -> string = function
   | Path p -> Path.to_string p
   | Root p -> "." ^ Path.to_string p
-  | Resolved name -> Decl_path.resolved_source ~root_modules name
+  | Resolved name ->
+    Decl_path.resolved_source
+      ~root_modules
+      (Option.value_map
+         (Decl_name.through_view name)
+         ~default:(Decl_name.canonical_string name)
+         ~f:Canonical_name.to_string)
 ;;
 
 let decl_path (roots : Env.t) (p : Decl_path.t Located.t) =
@@ -237,6 +243,7 @@ let level (e : Expr.t) : Level.t =
   | Record_update _
   | Expect _
   | Annotated _
+  | Antiquote _
   | Error -> Atom
 ;;
 
@@ -475,7 +482,18 @@ and variant roots r =
       match t.txt with
       | Con ({ txt = Root p; _ }, []) when Path.equal p (Path.name "unit") ->
         text ("`" ^ tag.txt)
-      | Con ({ txt = Resolved "unit"; _ }, []) -> text ("`" ^ tag.txt)
+      | Con
+          ( { txt =
+                Resolved
+                  { name =
+                      { module_ = { root = Program; segments = [] }
+                      ; name = "unit"
+                      }
+                  ; views = []
+                  }
+            ; _
+            }
+          , [] ) -> text ("`" ^ tag.txt)
       | _ ->
         definition ~sep:" of" (text ("`" ^ tag.txt)) (type_expr roots ~prec:0 t))
   in
@@ -808,6 +826,7 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     ^^ nest 2 (hardline ^^ toplevels roots ~indent:2 ts)
     ^^ hardline
     ^^ text "end >."
+  | Antiquote i -> text (sprintf "%%antiquote.%d" i)
   | Deref pointer -> postfix roots pointer ^^ text ".*"
   | Addr place -> text "&" ^^ postfix roots place
   | Offset steps ->

@@ -60,10 +60,16 @@ module Guard = struct
     { pointer : bool
     ; structure : bool
     }
+  [@@deriving compare, hash, sexp_of]
+end
 
-  let to_int { pointer; structure } =
-    Bool.to_int pointer + (2 * Bool.to_int structure)
-  ;;
+module Visit = struct
+  module T = struct
+    type t = int * Guard.t [@@deriving compare, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
 end
 
 let reaches_unguarded
@@ -73,13 +79,13 @@ let reaches_unguarded
   ~var
   roots
   =
-  let visited = Hash_set.Poly.create () in
+  let visited = Visit.Hash_set.create () in
   let guarded (guard : Guard.t) =
     guard.pointer && (guard.structure || not needs_structure)
   in
   let reached (guard : Guard.t) = guard.structure || not through_structure in
   let visit id (guard : Guard.t) ~f =
-    let key = id, Guard.to_int guard in
+    let key = id, guard in
     if Hash_set.mem visited key
     then false
     else (

@@ -22,7 +22,7 @@ let constructor_refs =
            Hashtbl.add_exn
              refs
              ~key:name
-             ~data:{ Typed.Constructor_ref.type_name; name; index })
+             ~data:{ Typed.Constructor_ref.type_name; name; index; views = [] })
        | Type _
        | Exception _
        | External _
@@ -639,6 +639,17 @@ module Of_value = struct
     ; mode = field "mode" (option (mode_expr ~loc)) value
     }
 
+  and offset_step value ~loc : Offset_step.t =
+    variant
+      "Stag.Offset_step.t"
+      value
+      ~f:(fun constructor args : Offset_step.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "Field", 1 -> Field (arg 0 (decl_path Lower ~loc))
+        | "Poly_field", 1 -> Poly_field (arg 0 (name Label ~loc))
+        | _ -> raise Bad_arguments)
+
   and pattern value ~loc : Pattern.t =
     Located.create
       ~loc
@@ -761,6 +772,8 @@ module Of_value = struct
          | "Poly_record", 1 -> Poly_record (arg 0 labelled)
          | "Poly_field", 2 ->
            Poly_field (arg 0 (expr ~loc), arg 1 (name Label ~loc))
+         | "Offset", 1 -> Offset (arg 0 (list (offset_step ~loc)))
+         | "At_offset", 2 -> At_offset (arg 0 (expr ~loc), arg 1 (expr ~loc))
          | "Poly_extend", 2 -> Poly_extend (arg 0 labelled, arg 1 (expr ~loc))
          | "Poly_restrict", 2 ->
            Poly_restrict (arg 0 (expr ~loc), arg 1 (name Label ~loc))

@@ -625,7 +625,7 @@ let global_int (x @ local) = let c = x in let r @ global = c in Int.add r 1
 let global_ptr (x @ local) = let c = x in let r @ global = c in Int.add r.* 1
 |};
   [%expect
-    {| This is regional, because it is annotated local (at t.stag:2:20-25), then x is passed to the function (at t.stag:2:29-77), then x is used (at t.stag:2:37-38), then its type turned out to be ptr[int], which has pointers, then c is used (at t.stag:2:59-60), but must be at most global, because it is annotated global (at t.stag:2:50-56), then it is bound by an annotated let (at t.stag:2:50-56) |}];
+    {| This is regional, because it is annotated local (at t.stag:2:20-25), then x is passed to the function (at t.stag:2:29-77), then x is used (at t.stag:2:37-38), then its type turned out to be ptr['_a], which has pointers, then c is used (at t.stag:2:59-60), but must be at most global, because it is annotated global (at t.stag:2:50-56), then it is bound by an annotated let (at t.stag:2:50-56) |}];
   (* Generalizing a let decides only the layouts of its own type variables, so
      the unrelated [id] doesn't decide whether [r] crosses: both are accepted. *)
   modes

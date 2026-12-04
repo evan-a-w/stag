@@ -94,14 +94,14 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
       ((arrays.stag "Ok (254 fns)") (basics.stag "Ok (61 fns)")
        (code_run.stag
         "ERROR: code_run.stag:63:15-45: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
-       (core_basics.stag "Ok (354 fns)") (core_derive_sexp.stag "Ok (2309 fns)")
+       (core_basics.stag "Ok (354 fns)") (core_derive_sexp.stag "Ok (2369 fns)")
        (core_exn.stag "Ok (758 fns)") (core_list.stag "Ok (1184 fns)")
        (core_lru.stag "Ok (584 fns)") (core_map.stag "Ok (964 fns)")
        (core_option.stag "Ok (442 fns)") (core_sexp.stag "Ok (890 fns)")
-       (core_sexp_conv.stag "Ok (1810 fns)") (core_shadowing.stag "Ok (411 fns)")
+       (core_sexp_conv.stag "Ok (1812 fns)") (core_shadowing.stag "Ok (411 fns)")
        (core_string.stag "Ok (539 fns)") (evaluation.stag "Ok (121 fns)")
-       (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (188 fns)")
-       (places.stag "Ok (68 fns)") (sealing.stag "Ok (55 fns)"))))
+       (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (190 fns)")
+       (places.stag "Ok (75 fns)") (sealing.stag "Ok (55 fns)"))))
     |}]
 ;;
 
@@ -120,7 +120,7 @@ let%expect_test "whole-corpus lowering and verification: bench/programs/*.stag" 
     (bench/programs/*.stag
      (results
       ((fib.stag "Ok (7 fns)") (loops.stag "Ok (10 fns)")
-       (matching.stag "Ok (38 fns)") (power.stag "Ok (13 fns)")
+       (matching.stag "Ok (38 fns)") (power.stag "Ok (16 fns)")
        (sort.stag "Ok (43 fns)") (strings.stag "Ok (22 fns)"))))
     |}]
 ;;

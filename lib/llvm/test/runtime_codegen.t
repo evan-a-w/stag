@@ -148,6 +148,196 @@ Code capturing a polymorphic local can't be compiled:
   Error: poly.stag:3:19-23: code capturing the polymorphic local id can't be compiled with run-time code generation
   [1]
 
+Seals and viewpoints are preserved when running code at run time (abstract
+types, nominal view types, containers, functions, and encapsulated private
+mutable bindings):
+
+  $ cat > seals.stag <<'EOF'
+  > module Secret : sig
+  >   type t
+  >   val q : <t>{}
+  >   val to_int : t -> int
+  > end = struct
+  >   type t = int
+  >   let x : t = 42
+  >   let q = .< x >.
+  >   let to_int n = n
+  > end
+  > 
+  > module M = struct
+  >   type r = { f : int }
+  >   let x = { f = 42 }
+  >   let q = .< x >.
+  >   let mk _ = .< x >.
+  >   let pair = (.< x >., 1)
+  > end
+  > 
+  > module V : sig
+  >   type r = { f : int }
+  >   val x : r
+  >   val q : <r>{}
+  >   val mk : unit -> <r>{}
+  >   val pair : <r>{} * int
+  > end = M
+  > 
+  > module S : sig
+  >   val code_mut : <unit>{}
+  >   val get : unit -> int
+  > end = struct
+  >   let mut c = 0
+  >   let code_mut = .< c <- 5 >.
+  >   let get _ = c
+  > end
+  > 
+  > let c : <V.r>{} = .< V.x >.
+  > 
+  > let main =
+  >   print_int (Secret.to_int (Stag.Code.run Secret.q));
+  >   print_endline "";
+  >   print_int (Stag.Code.run .< Secret.to_int (.~Secret.q) >.);
+  >   print_endline "";
+  >   print_int (Stag.Code.run c).f;
+  >   print_endline "";
+  >   print_int (Stag.Code.run V.q).f;
+  >   print_endline "";
+  >   print_int (Stag.Code.run (V.mk ())).f;
+  >   print_endline "";
+  >   print_int (match V.pair with q, _ -> (Stag.Code.run q).f);
+  >   print_endline "";
+  >   Stag.Code.run S.code_mut;
+  >   print_int (S.get ());
+  >   print_endline ""
+  > EOF
+  $ stag run seals.stag
+  42
+  42
+  42
+  42
+  42
+  42
+  5
+  $ stag compile -runtime-codegen seals.stag -o seals
+  $ ./seals
+  42
+  42
+  42
+  42
+  42
+  42
+  5
+  $ stag compile -runtime-codegen -runtime stag seals.stag -o seals_stag_rt
+  $ ./seals_stag_rt
+  42
+  42
+  42
+  42
+  42
+  42
+  5
+
+Seal modalities (read_only) hold of code quoted outside the sealed module, as
+its code type carries the mode of its value, so running it is rejected statically:
+
+  $ cat > seals_ro.stag <<'EOF'
+  > module Secret : sig
+  >   val ro : ptr[int] @@ read_only
+  > end = struct
+  >   let ro = Ptr.make 0
+  > end
+  > let main =
+  >   (Stag.Code.run .< Secret.ro >.).* <- 999;
+  >   print_int Secret.ro.*;
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen seals_ro.stag -o seals_ro 2>&1 | grep -o "Error: This is read_only"
+  Error: This is read_only
+
+Embedded values with unresolved weak type variables are rejected at run time:
+
+  $ cat > weak_capture.stag <<'EOF'
+  > let wrap (x @ portable) = .< let _ = Box.make x in 1 >.
+  > let main =
+  >   print_int (Stag.Code.run (wrap None));
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen weak_capture.stag -o weak_capture
+  $ (./weak_capture) 2>&1 | grep -o "Stag.Code.run: _none_: The code embeds stag_capture__0, of type option\['_a\]"
+  Stag.Code.run: _none_: The code embeds stag_capture__0, of type option['_a]
+
+Records, variants, offsets, and nested quotes with implicit providers
+decode and run cleanly under -runtime-codegen:
+
+  $ cat > decoded_forms.stag <<'EOF'
+  > type v = A of int | B of string
+  > type r = { x : int; y : int }
+  > let top = 10
+  > let q_x : <int>{ x : int } = .< Int.add x 1 >.
+  > let main =
+  >   let r1 = Stag.Code.run .< let rr = { x = 1; y = 40 } in Int.add rr.x { rr with y = 41 }.y >. in
+  >   let r2 = Stag.Code.run .< match A 7 with A n -> n | B _ -> 0 >. in
+  >   let r3 = Stag.Code.run .< let p = Ptr.make { x = 3; y = 9 } in p.*.@(.y) >. in
+  >   let q_nested = Stag.Code.run .< .< let x = top in .~q_x >. >. in
+  >   let r4 = Stag.Code.run q_nested in
+  >   print_int r1; print_string " ";
+  >   print_int r2; print_string " ";
+  >   print_int r3; print_string " ";
+  >   print_int r4; print_endline ""
+  > EOF
+  $ stag run decoded_forms.stag
+  42 7 9 11
+  $ stag compile -runtime-codegen decoded_forms.stag -o decoded_forms
+  $ ./decoded_forms
+  42 7 9 11
+
+Code made at compile time carries the compile-time values it embeds, in
+nested quotes too:
+
+  $ cat > compile_time_embedded.stag <<'EOF'
+  > let g : <int>{} = .~(let n = 5 in .< .< n >. >.)
+  > let sum : <int>{} = .~(let n = 5 in .< .< Int.add n n >. >.)
+  > let str : <string>{} = .~(let x = "hi" in let p = (3, x) in .< .< match p with (n, s) -> String.append s (Int.to_string n) >. >.)
+  > let f (_ : unit) : <int>{} = .~(let n = 7 in .< .< n >. >.)
+  > let gg : <<int>{}>{} = .~(let n = 9 in .< .< .< n >. >. >.)
+  > let c = .~(let n = 4 in let c = .< n >. in .< c >.)
+  > let main =
+  >   print_int (Stag.Code.run g); print_string " ";
+  >   print_int (Stag.Code.run sum); print_string " ";
+  >   print_string (Stag.Code.run str); print_string " ";
+  >   print_int (Stag.Code.run (f ())); print_string " ";
+  >   print_int (Stag.Code.run .< Int.add .~g 1 >.); print_string " ";
+  >   print_int (Stag.Code.run (Stag.Code.run gg)); print_string " ";
+  >   print_int (Stag.Code.run c); print_endline ""
+  > EOF
+  $ stag run compile_time_embedded.stag
+  5 10 hi3 7 6 9 4
+  $ stag compile -runtime-codegen compile_time_embedded.stag -o compile_time_embedded
+  $ ./compile_time_embedded
+  5 10 hi3 7 6 9 4
+
+A function made at compile time can't yet be carried:
+
+  $ cat > compile_time_fn.stag <<'EOF'
+  > let g : <int>{} = .~(let k x = Int.add x 1 in .< .< k 1 >. >.)
+  > let main = print_int (Stag.Code.run g); print_endline ""
+  > EOF
+  $ stag run compile_time_fn.stag
+  2
+  $ stag compile -runtime-codegen compile_time_fn.stag -o compile_time_fn
+  Error: compile_time_fn.stag:1:52-55: code capturing the compile-time function or polymorphic value k can't be compiled with run-time code generation
+  [1]
+
+Nor can code held in data made at compile time:
+
+  $ cat > compile_time_boxed.stag <<'EOF'
+  > let cs = .~(let n = 5 in let p : box[<int>{}] = Box.make (.< n >.) in .< p >.)
+  > let main = print_int (Stag.Code.run cs.*); print_endline ""
+  > EOF
+  $ stag run compile_time_boxed.stag
+  5
+  $ stag compile -runtime-codegen compile_time_boxed.stag -o compile_time_boxed
+  Error: compile_time_boxed.stag:1:61-62: code made at compile time and held in data, embedding n from compile time, can't be compiled with run-time code generation
+  [1]
+
 The code's value must fit the mode of Stag.Code.run's result, which its type
 records, so this is checked when the program is:
 

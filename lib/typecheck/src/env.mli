@@ -1,7 +1,7 @@
 open! Import
 
 module Level : sig
-  type t = int [@@deriving sexp, compare, equal]
+  type t = int [@@deriving sexp, compare, equal, hash]
 end
 
 (** What a use of a variable bound outside it crosses (Fitch-style, as in

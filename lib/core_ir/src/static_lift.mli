@@ -13,6 +13,7 @@ val emit_static_annot : t -> Syntax.Annot.t -> Static_id.t
 val emit_quote_template
   :  t
   -> for_quote:bool
+  -> ?viewpoint:Module_path.t
   -> ?expected_splices:int
   -> Typed.Expr.t
   -> (Static_id.t * int * Static_id.t option) Or_error.t
@@ -24,3 +25,9 @@ val expr_layout : t -> Layout.t
 
 (** Each static block emitted for a ref. *)
 val decl_refs : t -> (Static_id.t * Decl_ref.t) list
+
+(** Each static block emitted for an annotation. *)
+val annots : t -> (Static_id.t * Syntax.Annot.t) list
+
+(** Each static block emitted for a [Stag.Type.t] value. *)
+val type_vals : t -> (Static_id.t * Syntax.Type_expr.t) list

@@ -76,7 +76,11 @@ if it reaches itself through by-value occurrences, i.e. constructor arguments
 and fields, and type arguments of types that contain that parameter by value
 (each declaration records which parameters it contains by value, so
 `type t = T of wrap[t]` with `type wrap['a] = W of 'a` is an error, but
-`type t = T of wrap[ptr[t]]` is not). Cyclic structural types
+`type t = T of wrap[ptr[t]]` is not). Past a seal, a type is as its signature
+describes it: an abstract type of the signature contains all its parameters by
+value, whatever its definition, so checking against a `.stagi` and checking
+the whole program agree; a declaration in a sealed module is also checked as
+its signature writes it. Cyclic structural types
 (`` [`Nil | `Cons of int * 'a] as 'a ``) are likewise errors unless every
 cycle goes through a `ptr`; this is checked where unification closes the
 cycle (the occurs check). A function type is not a `ptr`, so it does not
@@ -753,6 +757,27 @@ generalised `let`s, containers and cells of closures, `region_`, `exclave_`
 and tail calls, at `global` and at `local`, never do; with placements that
 ignore their instance, many do.
 
+Compile-time code is monomorphised like any other: a weak variable it
+still has when it runs is defaulted (`unit`, an empty row, absent). A value
+it makes and a toplevel splice's code embeds (see syntax.md, Quotes) keeps
+the representation it was made at, so the checker only lets generated code
+use it at that type: every materialized persistent entry records its
+instantiated capture-site type (substituting generic variables before
+defaulting weak variables), transitively including captures inside
+`Poly_fn` and `Poly_value` entries. When the splice finishes, the checker
+verifies that none of these capture-site types contains a weak variable
+(modes, absent row payloads, and whether code assigns a context entry
+aside, which no representation depends on), and gives monomorphic `Value`
+snapshots their instantiated capture-site type so re-checking never
+re-instantiates them; generalized entries (`Poly_fn` / `Poly_value`) keep
+their own generalized variables and are made anew per instance. Then an
+embedded value's checked type, its type as made and its run-time type are
+the same, and its value is never converted between representations: no
+per-type argument (which parameters a representation depends on, through
+recursive declarations, abstract types, arrows, offsets, rows and
+presences) is needed for soundness. A mismatch at run time is an internal
+error.
+
 ## Modules
 
 Modules, signatures and aliases exist for the typechecker only. Each
@@ -784,6 +809,46 @@ every later stage uses.
   arguments are its signature's. A sealed alias `module N : S = M` has its own names for `S`'s
   items, which stand for `M`'s definitions: abstract types of `S` are new
   types outside, and values keep `M`'s bindings.
+- **Refs and views.** A ref (what `Stag.Code.erase` and reflection give for a
+  declaration, and what ref nodes in typed code hold) is a structured
+  `Canonical_name.t` (`Module_path.t` with root `Prelude | Program` +
+  segments, and member name) plus the views it is seen through: `{ path :
+  Module_path.t; target : Module_path.t }` for each sealed view (sealed
+  alias, or alias a signature describes) its path crossed, outermost first,
+  where `target` is the immediate viewed module (transparent aliases
+  followed, stopping at views). Transparent aliases are never recorded.
+  Applying views folds innermost to outermost, checking prefix containment
+  at each step; adding outer views checks against the effective module
+  after existing views, so nested views compose cleanly. Checking a ref in
+  syntax walks the resulting path structurally (by the module tree, not by
+  looking names up in a scope), gated by the seals between the splice and
+  the declaration. Ref-level views live only on ref nodes (`Var`, `Assign`
+  target, `Constructor_ref`), recorded statically from the path the user
+  wrote; values do not carry runtime views. A view-less ref to a hidden
+  declaration is resolved statically through the unique view that exposes it;
+  if more than one view exposes it, it is an `Ambiguous_view` error (so code
+  quoted inside a hidden module, obtained through one of two views, and then
+  erased is rejected as ambiguous).
+- **Typed code is a closure (viewpoint-scoped re-checking).** Every quote
+  records the `Module_path.t` viewpoint where it was type-checked, and
+  built/spliced code wraps each quote body in an `In_viewpoint` boundary
+  (carrying its viewpoint and, for spliced sub-quotes, its sealed type).
+  Splicing typed code
+  (`.~q`) or running it (`Stag.Code.run q`, in both the interpreter and
+  `-runtime-codegen` JIT) re-checks each quote body from its recorded
+  viewpoint rather than bypassing seals: refs respect the seals visible
+  from that viewpoint (preserving `@@ read_only`, `@@ nonportable`,
+  immutability, abstract types, and nominal view types when quoted outside
+  a seal, while still allowing code quoted inside a seal to access the
+  sealed module's private definitions and mutables). At an `In_viewpoint`
+  boundary, abstract alias types visible from the quote's viewpoint and
+  view types whose view target encloses (or is transparent to) the quote's
+  viewpoint open while checking
+  the body, remaining abstract/nominal to the caller. The mode of what
+  `Stag.Code.run` gives is the code's, checked statically where `run` is
+  applied ([modes.md](modes.md)): re-checking the code does not check modes.
+  Only syntax (erased, reflected or built by the caller) and a splice's
+  substitutions are checked through the caller's seals.
 - **Interface files** (`foo.stagi`, see [syntax.md](syntax.md#interface-files))
   are signatures sealing their file's module, or a library's module, with
   the same semantics as `module Foo : sig ... end`. They are parsed, not

@@ -264,7 +264,7 @@ let prepare_snapshot t (g : Compiled.Global.t) ~ident
   | None ->
     let%bind snap =
       match Eval_lower.persistent_entry t.eval_lower ident with
-      | Some (Value snap) -> Ok snap
+      | Some (Value { snap; capture_ty = _ }) -> Ok snap
       | Some (Poly_fn _ | Poly_value _) ->
         Or_error.error_s
           [%message
@@ -286,41 +286,14 @@ let prepare_snapshot t (g : Compiled.Global.t) ~ident
     let%map final_snap =
       if Mono_type.Key.equal src_key dst_key
       then Ok snap
-      else (
-        let%bind state = require_state t ~what:(sprintf "reencode %s" g.name) in
-        Runtime_state.with_snapshot
-          state
-          snap
-          ~f:(fun ~scalars:src_s ~ptrs:src_p ->
-            Runtime_state.with_temp_value
-              state
-              g.layout
-              ~f:(fun ~scalars:dst_s ~ptrs:dst_p ->
-                let%map () =
-                  Value_reencode.reencode
-                    ~state
-                    ~runtime_types:rt_types
-                    ~src_ty
-                    ~src_layout:snap.layout
-                    ~src_s
-                    ~src_p
-                    ~dst_ty
-                    ~dst_layout:g.layout
-                    ~dst_s
-                    ~dst_p
-                in
-                let new_snap =
-                  Runtime_objects.Value_snapshot.of_memory
-                    ~ty:g.ty
-                    ~layout:g.layout
-                    ~src_s:dst_s
-                    ~src_p:dst_p
-                in
-                if Array.length new_snap.ptrs > 0
-                then (
-                  let rid = Runtime_state.register_root state new_snap.ptrs in
-                  Queue.enqueue t.temp_roots rid);
-                new_snap)))
+      else
+        Or_error.error_s
+          [%message
+            "Persistent_lift: embedded value used at another type than it was \
+             made at"
+              (g.name : string)
+              ~made_at:(Type.to_string_hum src_ty : string)
+              ~used_at:(Type.to_string_hum dst_ty : string)]
     in
     Hashtbl.set t.prepared ~key:g.id ~data:final_snap;
     final_snap
@@ -1787,12 +1760,32 @@ let lower_persistent_global
               with
               | None ->
                 Or_error.error_string "Persistent_lift: expected Code handle"
-              | Some { expr; persistent = _ } ->
+              | Some { expr; persistent; level = _; viewpoint = _ }
+                when Option.is_some prog.runtime_codegen
+                     && not (Map.is_empty persistent) ->
+                Or_error.error_string
+                  (sprintf
+                     "%s: code made at compile time and held in data, \
+                      embedding %s from compile time, can't be compiled with \
+                      run-time code generation"
+                     (Loc.to_string expr.loc)
+                     (String.concat
+                        ~sep:", "
+                        (List.map (Map.keys persistent) ~f:(fun ident ->
+                           ident.Typed.Ident.name))))
+              | Some { expr; persistent = _; level = _; viewpoint } ->
+                let wrapped : Typed.Expr.t =
+                  { desc = In_viewpoint { viewpoint; sealed_ty = None; expr }
+                  ; ty = expr.ty
+                  ; loc = expr.loc
+                  ; made = Typed.Expr.Made.none
+                  }
+                in
                 let%bind tmpl_sid, tmpl_len, static_ptrs_opt =
                   Static_lift.emit_quote_template
                     static_lift
                     ~for_quote:false
-                    expr
+                    wrapped
                 in
                 with_dyn_node ~node_key (fun nb ~node_slot ->
                   let tmpl_ptr =

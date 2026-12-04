@@ -22,7 +22,7 @@ module Report = struct
   type t =
     { error : Typecheck_error.t
     ; component : Component.t option
-    ; once : string option
+    ; once : Once_key.t option
     ; fallback : bool
     }
 end

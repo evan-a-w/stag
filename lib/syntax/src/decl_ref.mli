@@ -15,7 +15,7 @@ end
 
 type t =
   { kind : Kind.t
-  ; name : string (** Canonical. *)
+  ; name : Decl_name.t
   }
 [@@deriving sexp_of]
 
@@ -27,5 +27,6 @@ val short_name : t -> string
     prelude's. *)
 val root_path : t -> [ `Prelude of string list | `Program of string list ]
 
-(** Eg. [<constructor M.C>], with [name] as by [Prelude_path.to_string_hum]. *)
+(** Eg. [<constructor M.C>], with [name] as by [Prelude_path.to_string_hum] (its
+    views left out: compiled code doesn't keep them). *)
 val to_string_hum : t -> string

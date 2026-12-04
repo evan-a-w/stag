@@ -591,6 +591,16 @@ let decode
     { ty = field "ty" (option (type_expr ~at:`Annotation)) cursor
     ; mode = field "mode" (option mode_expr) cursor
     }
+  and offset_step cursor : Offset_step.t =
+    variant
+      "Stag.Offset_step.t"
+      cursor
+      ~f:(fun ctor constructor values : Offset_step.t ->
+        let arg i read = read_arg ~constructor values i read in
+        match ctor, args_count values with
+        | "Field", 1 -> Field (arg 0 (decl_path Lower))
+        | "Poly_field", 1 -> Poly_field (arg 0 (name Label))
+        | _ -> raise Bad_arguments)
   and pattern cursor : Pattern.t =
     Located.create
       ~loc
@@ -701,6 +711,8 @@ let decode
            | "Match", 2 -> Match (arg 0 expr, arg 1 (list (pair pattern expr)))
            | "Poly_record", 1 -> Poly_record (arg 0 labelled)
            | "Poly_field", 2 -> Poly_field (arg 0 expr, arg 1 (name Label))
+           | "Offset", 1 -> Offset (arg 0 (list offset_step))
+           | "At_offset", 2 -> At_offset (arg 0 expr, arg 1 expr)
            | "Poly_extend", 2 -> Poly_extend (arg 0 labelled, arg 1 expr)
            | "Poly_restrict", 2 -> Poly_restrict (arg 0 expr, arg 1 (name Label))
            | "Poly_update", 2 -> Poly_update (arg 0 expr, arg 1 labelled)

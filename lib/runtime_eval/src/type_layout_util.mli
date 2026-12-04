@@ -1,8 +1,8 @@
 open! Import
 
 (** Shared type-expansion, parameter-substitution, layout lookup, and synthetic
-    type-id helpers used across [Lower], [Value], [Value_reencode],
-    [Syntax_decode], and [Syntax_lift]. *)
+    type-id helpers used across [Lower], [Value], [Syntax_decode], and
+    [Syntax_lift]. *)
 
 (** Thread-safe negative synthetic type-id generator. *)
 val fresh_id : unit -> int

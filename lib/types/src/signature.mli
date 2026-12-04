@@ -136,6 +136,13 @@ val interface_lines
 (** Its namespace and name, as [Stag_syntax.Interface.declared_name]. *)
 val declared_name : Item.t -> Item_namespace.Name.t
 
+(** The atoms of [value_modality], none if the mode is the default. *)
+val value_modality_atoms
+  :  stage:Stag_mode.Stage.t
+  -> provenance:Stag_mode.Provenance.t
+  -> access:Stag_mode.Access.t
+  -> string list
+
 (** A value's mode as a signature's [val] reads it: [" @@ "] and the atoms other
     than the default, [nonportable gc writable] ([static] with [const]), or
     [""]. *)
