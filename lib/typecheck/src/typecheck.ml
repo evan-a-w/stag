@@ -3024,6 +3024,7 @@ and substitute_entry
             ; locks =
                 Mode_rules.lock_chain
                   (Env.Entry.crossed entry ~locks:scope.locks)
+            ; loc
             }
         with
         | Ok () -> ()
@@ -3054,6 +3055,7 @@ and substitute_entry
     let%map.Result () =
       Unify.constrain_row
         ~locks:(Mode_rules.row_locks scope.locks)
+        ~loc
         t
         ~row:(RExtend (name, presence, assigned, mode, ty, REmpty))
         ~bound:quote.context
@@ -3123,6 +3125,7 @@ and substitute_tail
                   ; locks =
                       Mode_rules.lock_chain
                         (Env.Entry.crossed entry ~locks:scope.locks)
+                  ; loc
                   }
               with
               | Ok () -> ()
@@ -3168,6 +3171,7 @@ and substitute_tail
   let%map.Result () =
     Unify.constrain_row
       ~locks:(Mode_rules.row_locks scope.locks)
+      ~loc
       t
       ~row:rest
       ~bound:quote.context
@@ -3327,6 +3331,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
            ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
            ; inner = Arrow_modes.Side.Var write_mode
            ; locks = Mode_rules.lock_chain crossed
+           ; loc
            }
        with
        | Ok () -> ()

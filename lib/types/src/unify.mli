@@ -68,6 +68,7 @@ val in_record : Fresh.t -> Type.row -> (unit, Unification_error.t) Result.t
     whatever the ranks of the variables in it. *)
 val constrain_row
   :  ?locks:Mode.Lock_chain.Lock.t list
+  -> ?loc:Loc.t
   -> Fresh.t
   -> row:Type.row
   -> bound:Type.row

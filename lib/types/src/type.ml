@@ -74,6 +74,7 @@ and assign_constraint =
   ; outer : Arrow_modes.Side.t
   ; inner : Arrow_modes.Side.t
   ; locks : Mode.Lock_chain.Lock.t list
+  ; loc : Loc.t
   }
 
 and presence_bound =
@@ -91,6 +92,7 @@ and bound =
   { row : row
   ; shadowed : String.Set.t
   ; locks : Mode.Lock_chain.Lock.t list
+  ; loc : Loc.t
   }
 
 and bounded =
@@ -1289,14 +1291,14 @@ let sexp_of_presence_bound = function
   | At_most presence -> [%sexp At_most (sexp_of_presence presence : Sexp.t)]
   | At_least presence -> [%sexp At_least (sexp_of_presence presence : Sexp.t)]
   | If_present (ty1, ty2) -> [%sexp If_present (ty1 : ty), (ty2 : ty)]
-  | If_assigned { name; ty; outer = _; inner = _; locks } ->
+  | If_assigned { name; ty; outer = _; inner = _; locks; loc = _ } ->
     [%sexp
       If_assigned (name : string)
       , (ty : ty)
       , (locks : Mode.Lock_chain.Lock.t list)]
 ;;
 
-let sexp_of_bound { row; shadowed; locks = _ } =
+let sexp_of_bound { row; shadowed; locks = _; loc = _ } =
   [%sexp { row : row; shadowed : String.Set.t }]
 ;;
 

@@ -36,6 +36,7 @@ let unify_if_present_exn fresh ~presence ~ty1 ~ty2 =
 let constrain_row_exn fresh ~row ~(bound : Type.bound) =
   Unify.constrain_row
     ~locks:bound.locks
+    ~loc:bound.loc
     fresh
     ~row
     ~bound:bound.row
@@ -1660,6 +1661,7 @@ let reopen fresh ~rank tys =
         | Row_bound { lower; bound; _ } ->
           Unify.constrain_row
             ~locks:bound.locks
+            ~loc:bound.loc
             fresh
             ~row:(RVar lower)
             ~bound:bound.row

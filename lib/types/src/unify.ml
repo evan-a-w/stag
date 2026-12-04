@@ -242,6 +242,7 @@ let apply_lock_chain state ~assign (c : Type.assign_constraint) =
       ~crossing
       ~assign
       ~name:c.name
+      ?loc:(Option.some_if (not (Loc.is_none c.loc)) c.loc)
       c.locks
       ~outer
       ~inner)
@@ -675,7 +676,8 @@ and bind_rvar state (var : _ Type.Var.t) row =
       ~row
       ~bound:bound.row
       ~shadowed:bound.shadowed
-      ~locks:bound.locks)
+      ~locks:bound.locks
+      ~loc:bound.loc)
 
 and in_record' state row ~whole =
   match Type.canonical_row row with
@@ -833,7 +835,7 @@ and rewrite
     in
     px, ax, mx, Some tx, rest
 
-and constrain_row' state ~row ~bound ~shadowed ~locks =
+and constrain_row' state ~row ~bound ~shadowed ~locks ~loc =
   match Type.canonical_row row with
   | REmpty -> Ok ()
   | RExtend (name, presence, assigned, mode, ty, rest) ->
@@ -868,10 +870,16 @@ and constrain_row' state ~row ~bound ~shadowed ~locks =
             then Ok ()
             else (
               let read_c : Type.assign_constraint =
-                { name; ty; outer = outer.read; inner = inner.read; locks }
+                { name; ty; outer = outer.read; inner = inner.read; locks; loc }
               in
               let write_c : Type.assign_constraint =
-                { name; ty; outer = outer.write; inner = inner.write; locks }
+                { name
+                ; ty
+                ; outer = outer.write
+                ; inner = inner.write
+                ; locks
+                ; loc
+                }
               in
               let%bind.Result () =
                 apply_lock_chain state ~assign:false read_c
@@ -895,6 +903,7 @@ and constrain_row' state ~row ~bound ~shadowed ~locks =
       ~bound
       ~shadowed:(Set.add shadowed name)
       ~locks
+      ~loc
   | RVar var ->
     (match Type.canonical_row bound with
      | RVar var' when phys_equal var var' && List.is_empty locks -> Ok ()
@@ -903,11 +912,11 @@ and constrain_row' state ~row ~bound ~shadowed ~locks =
             && List.exists var.bounds ~f:(fun bound' ->
               Type.same_bound
                 ~same_entry_ty:equal_if_present
-                { row = bound; shadowed; locks }
+                { row = bound; shadowed; locks; loc }
                 bound') -> Ok ()
      | _ ->
        record_in_bounds_of (fun iter -> Type.iter_row iter bound) (Row_var var);
-       Type.Var.add_bound var { row = bound; shadowed; locks };
+       Type.Var.add_bound var { row = bound; shadowed; locks; loc };
        Ok ())
 
 (* Binding a variable passes its bounds on to what it is bound to. *)
@@ -1465,8 +1474,8 @@ let unify_if_present fresh ~presence ~ty1 ~ty2 =
 
 let in_record fresh row = in_record' (State.create fresh) row ~whole:row
 
-let constrain_row ?(locks = []) fresh ~row ~bound ~shadowed =
-  constrain_row' (State.create fresh) ~row ~bound ~shadowed ~locks
+let constrain_row ?(locks = []) ?(loc = Loc.none) fresh ~row ~bound ~shadowed =
+  constrain_row' (State.create fresh) ~row ~bound ~shadowed ~locks ~loc
 ;;
 
 let constrain_if_assigned fresh ~assigned assign =

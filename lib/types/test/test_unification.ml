@@ -1766,7 +1766,7 @@ let%expect_test "same_bound compares structure up to links, conservatively" =
   in
   let record = Fresh.record fresh (row [ "x", int ]) in
   let bound ?(shadowed = []) row =
-    { row; shadowed = String.Set.of_list shadowed; locks = [] }
+    { row; shadowed = String.Set.of_list shadowed; locks = []; loc = Loc.none }
   in
   let x_y ?(px = PVar p) ?(tx = int) ?(rest = tail) () =
     ext "x" tx ~presence:px (ext "y" bool rest)

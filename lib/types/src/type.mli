@@ -92,6 +92,7 @@ and assign_constraint =
   ; outer : Arrow_modes.Side.t
   ; inner : Arrow_modes.Side.t
   ; locks : Mode.Lock_chain.Lock.t list
+  ; loc : Loc.t
   }
 
 (** [p <= q], as [At_most q] in the bounds of [p] and [At_least p] in those of
@@ -122,6 +123,7 @@ and bound =
   { row : row
   ; shadowed : String.Set.t
   ; locks : Mode.Lock_chain.Lock.t list
+  ; loc : Loc.t
   }
 
 and bounded =
