@@ -91,7 +91,7 @@ let ints (q : ptr[int]) = q.* <- 1
   [%expect
     {|
     val p : ptr[string]
-    val store : string @ 'm0 -> unit @ _ with 'm0 <= global gc writable
+    val store : string @ 'm0 -> unit @ _ with 'm0 <= global gc
     val literal : 'a @ _ -> unit @ _
     val ints : ptr[int] @ 'm0 -> unit @ _ with 'm0 <= writable
     |}];
@@ -529,4 +529,15 @@ let bad : string @ gc = exact
 |};
   [%expect
     {| This is external, because it is annotated external (at t.stag:2:12-20), then exact is used (at t.stag:3:24-29), but must be at most gc, because it is annotated gc (at t.stag:3:19-21), then it is bound by an annotated let (at t.stag:3:19-21) |}]
+;;
+
+let%expect_test "C4: toplevel splice keeps provenance from code mode" =
+  provenance
+    {|
+let gen (f : (unit -> string @ 'm) @ portable) = .< f () >.
+let f_ext _ : string @ external = "ext"
+let b @ gc = .~(gen f_ext)
+|};
+  [%expect
+    {| This is external, because it is annotated external (at t.stag:3:23-31), then the function returns it (at t.stag:2:52-56), then the code types are unified, then it is the value of the spliced code (at t.stag:4:13-26), but must be at most gc, because it is annotated gc (at t.stag:4:8-10), then it is bound by an annotated let (at t.stag:4:8-10) |}]
 ;;

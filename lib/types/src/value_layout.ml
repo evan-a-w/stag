@@ -16,7 +16,7 @@ let iter ~con ~var ~cycle roots =
   let rec ty : Type.ty -> _ = function
     | TVar { id; state = Link target; _ } -> visit id ~f:(fun () -> ty target)
     | TVar v -> var v.id
-    | TCon (name, _) when Type.is_pointer_name name -> Ok ()
+    | TCon (name, _) when Builtin_type.by_value_indirection name -> Ok ()
     | TArrow _ -> Ok ()
     | TCon (name, args) ->
       let%bind.Result stored = con name in
@@ -31,7 +31,7 @@ let iter ~con ~var ~cycle roots =
     | REmpty -> Ok ()
     | RVar { id; state = Link target; _ } -> visit id ~f:(fun () -> row target)
     | RVar v -> var v.id
-    | RExtend (_, presence, _, entry, rest) ->
+    | RExtend (_, presence, _, _, entry, rest) ->
       let%bind.Result () =
         match Type.canonical_presence presence with
         | Absent -> Ok ()
@@ -94,7 +94,7 @@ let reaches_unguarded
     | TVar { id; state = Link target; _ } ->
       visit id guard ~f:(fun () -> ty guard target)
     | TVar _ -> false
-    | TCon (name, args) when Type.is_pointer_name name ->
+    | TCon (name, args) when Builtin_type.by_value_indirection name ->
       args_ { guard with pointer = true } args
     | TCon (name, args) ->
       let stored = con name in
@@ -123,7 +123,7 @@ let reaches_unguarded
     | RVar { id; state = Link target; _ } ->
       visit id guard ~f:(fun () -> row guard target)
     | RVar _ -> false
-    | RExtend (_, presence, _, entry, rest) ->
+    | RExtend (_, presence, _, _, entry, rest) ->
       (match Type.canonical_presence presence with
        | Absent -> false
        | Present | PVar _ -> ty guard entry)

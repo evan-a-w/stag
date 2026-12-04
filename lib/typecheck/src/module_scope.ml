@@ -309,18 +309,16 @@ let rec unique_among ~path taken toplevels ~report =
     let toplevel, _ = Toplevel.unattributed written in
     let params_unique =
       match toplevel.txt with
-      | Type { name; params; kind = _; nonrec_ = _ } ->
-        let type_name = join (path @ [ name.txt ]) in
-        List.fold_until
-          params
-          ~init:String.Set.empty
-          ~f:(fun seen { txt = param; loc } ->
-            let param = Type_decl.Param.name param in
-            if Set.mem seen param
-            then
-              Stop (error ~loc (Duplicate_type_parameter { type_name; param }))
-            else Continue (Set.add seen param))
-          ~finish:(fun _ -> Some ())
+      | Type decl ->
+        (match
+           Type_decl_check.duplicate_param
+             ~type_name:(join (path @ [ decl.name.txt ]))
+             decl
+         with
+         | Some duplicate ->
+           report duplicate;
+           None
+         | None -> Some ())
       | Let _
       | Let_nonrec _
       | Let_mut _
@@ -2061,6 +2059,7 @@ let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
        | Mut ty -> Mut (go ty)
        | Immut ty -> Immut (go ty)
        | Moded (ty, m) -> Moded (go ty, m)
+       | Write_mode (ty, m) -> Write_mode (go ty, m)
        | Constrained (ty, c) -> Constrained (go ty, c)
        | Modality (ty, m) -> Modality (go ty, m))
   }
@@ -2280,6 +2279,22 @@ and elaborate_items items scope ~self ~outer ~report =
   let declared = ref Item_namespace.Name.Set.empty in
   (* A later item declaring a name again is an error, at it (or its [include]),
      and dropped; but for a [val], which, as in OCaml, replaces the earlier. *)
+  (* A type whose parameters or members' modalities are invalid is reported
+     here, as a module type is elaborated only where used, and kept, malformed,
+     so that the items after it don't see another of its name. *)
+  let checked (item : Module_type.Item.t) : Module_type.Item.t =
+    match item.txt with
+    | Type { kind = Malformed _; _ } -> item
+    | Type decl ->
+      (match
+         Type_decl_check.error ~type_name:(join (self @ [ decl.name.txt ])) decl
+       with
+       | Some error ->
+         report error;
+         { item with txt = Type { decl with kind = Malformed decl.kind } }
+       | None -> item)
+    | _ -> item
+  in
   let first ~(loc : Loc.t) (item : Module_type.Item.t) =
     match Stag_syntax.Interface.declared_name item with
     | None | Some (Value, _) -> true
@@ -2329,10 +2344,11 @@ and elaborate_items items scope ~self ~outer ~report =
         List.filter_map
           (elaborate_sig mty scope ~self ~outer:!before ~report)
           ~f:(fun included ->
-            let included = included_at included ~loc:item.loc in
+            let included = checked (included_at included ~loc:item.loc) in
             saw included;
             Option.some_if (first ~loc:item.loc included) (`Elaborated included))
       | _ ->
+        let item = checked item in
         saw item;
         Option.to_list
           (Option.some_if (first ~loc:item.loc item) (`Written item)))
@@ -2686,42 +2702,47 @@ and constrain
     items
   | With_type ([], with_decl) ->
     let name = with_decl.name.txt in
-    (match map_decl_paths with_decl ~f:resolve with
-     | exception Unresolved_sig_path -> items
-     | with_decl ->
-       let items =
-         replace_type name ~f:(fun (decl : Type_decl.t) ->
-           match decl.kind with
-           | Abstract
-             when List.length decl.params = List.length with_decl.params ->
-             { with_decl with name = decl.name }
-           | Abstract ->
-             report
-               (invalid_constraint
-                  ~loc
-                  (sprintf
-                     "The type %s has %d parameters in the signature, not %d"
-                     name
-                     (List.length decl.params)
-                     (List.length with_decl.params)));
-             decl
-           | _ ->
-             report
-               (invalid_constraint
-                  ~loc
-                  (sprintf
-                     "The type %s can't be constrained: the signature already \
-                      defines it"
-                     name));
-             decl)
-       in
-       if not !replaced
-       then
-         report
-           (invalid_constraint
-              ~loc
-              (sprintf "The signature has no type %s" name));
-       items)
+    (match Type_decl_check.duplicate_param ~type_name:name with_decl with
+     | Some duplicate ->
+       report duplicate;
+       items
+     | None ->
+       (match map_decl_paths with_decl ~f:resolve with
+        | exception Unresolved_sig_path -> items
+        | with_decl ->
+          let items =
+            replace_type name ~f:(fun (decl : Type_decl.t) ->
+              match decl.kind with
+              | Abstract
+                when List.length decl.params = List.length with_decl.params ->
+                { with_decl with name = decl.name }
+              | Abstract ->
+                report
+                  (invalid_constraint
+                     ~loc
+                     (sprintf
+                        "The type %s has %d parameters in the signature, not %d"
+                        name
+                        (List.length decl.params)
+                        (List.length with_decl.params)));
+                decl
+              | _ ->
+                report
+                  (invalid_constraint
+                     ~loc
+                     (sprintf
+                        "The type %s can't be constrained: the signature \
+                         already defines it"
+                        name));
+                decl)
+          in
+          if not !replaced
+          then
+            report
+              (invalid_constraint
+                 ~loc
+                 (sprintf "The signature has no type %s" name));
+          items))
   | With_module (name, target) ->
     (match sig_module items name.txt with
      | None ->

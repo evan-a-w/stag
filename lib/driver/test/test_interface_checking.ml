@@ -72,3 +72,49 @@ val v : t|}
     end
     |}]
 ;;
+
+let%expect_test "an interface's type parameters are distinct" =
+  File_check.check_files
+    [ "a.stag", {|type t['a, 'b] = 'a
+let x = 1|}
+    ; "a.stagi", {|type t['a, 'a] = 'a
+val x : int|}
+    ];
+  [%expect
+    {|
+    File "a.stagi", line 1, characters 11-13:
+    1 | type t['a, 'a] = 'a
+                   ^^
+    Error: The parameter a occurs more than once in type A.t
+    |}]
+;;
+
+let%expect_test "an interface's val is no more general than a let mut" =
+  File_check.check_files
+    [ "a.stag", {|let mut x = "before"
+let flip u = x <- "after"|}
+    ; "a.stagi", {|val x : string @@ const
+val flip : unit -> unit|}
+    ];
+  [%expect
+    {|
+    File "a.stagi", line 1, characters 18-23:
+    1 | val x : string @@ const
+                          ^^^^^
+    Error: This is nonportable, because A.x is mutable (at a.stagi:1:0-23), but must be at most const, because the signature gives x mode const (the value's mode needs `@@ static`) (at a.stagi:1:18-23)
+    |}]
+;;
+
+let%expect_test "an interface's modalities are checked" =
+  File_check.check_files
+    [ "a.stag", {|type w = { c : ptr[int] }|}
+    ; "a.stagi", {|type w = { c : ptr[int] @@ writable }|}
+    ];
+  [%expect
+    {|
+    File "a.stagi", line 1, characters 27-35:
+    1 | type w = { c : ptr[int] @@ writable }
+                                   ^^^^^^^^
+    Error: A modality can't be [writable]: access is deep, so what is read from a [read_only] block is [read_only] whatever its field's modality
+    |}]
+;;

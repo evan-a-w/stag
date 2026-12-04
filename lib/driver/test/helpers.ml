@@ -21,13 +21,18 @@ let string s = expr (Lit (String s))
 let unit = expr (Lit Unit)
 let var name = expr (Var (Path (Path.of_string name), Annot.none))
 let app f args = List.fold args ~init:f ~f:(fun f x -> expr (App (f, x)))
-let bindings = List.map ~f:(fun (arg, annot) -> name arg, annot)
+
+let binder s : Binder.t =
+  if String.equal s "_" then Wildcard Loc.none else Name (name s)
+;;
+
+let bindings = List.map ~f:(fun (arg, annot) -> binder arg, annot)
 let args = List.map ~f:(fun name -> name, Annot.none)
 let typed name ty = name, { Annot.ty = Some ty; mode = None }
 
 let expr_let (name', binds, annot, equal, in_) =
   expr
-    (Let (name name', bindings binds, { ty = annot; mode = None }, equal, in_))
+    (Let (binder name', bindings binds, { ty = annot; mode = None }, equal, in_))
 ;;
 
 let let_ name params equal in_ = expr_let (name, args params, None, equal, in_)

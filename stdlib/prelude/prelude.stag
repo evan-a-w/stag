@@ -336,8 +336,11 @@ module Stag = struct
       | Mut of ptr[t]
       | Immut of ptr[t]
       | Splice of ptr[Expr.t]
-      (* [t @ m], only as a function type's argument or result. *)
+      (* [t @ m], on an arrow's argument or result, a code type's value, or a
+         context entry. *)
       | Moded of ptr[t * Mode_expr.t]
+      (* [t <- m] or [t @ r <- m], a context entry's write mode. *)
+      | Write_mode of ptr[t * Mode_expr.t]
       (* [t with c and ...], only as an annotation's type. *)
       | Constrained of ptr[t * list[Mode_expr.Constraint.t]]
       (* [t @@ m], only as a record field's type, a constructor's argument or

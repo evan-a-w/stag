@@ -11,7 +11,7 @@ module T = struct
 
   let row ?(tail = REmpty) entries =
     List.fold_right entries ~init:tail ~f:(fun (name, ty) rest ->
-      RExtend (name, Present, Absent, ty, rest))
+      RExtend (name, Present, Absent, None, ty, rest))
   ;;
 
   let variant fresh ?tail entries = Fresh.variant fresh (row ?tail entries)
@@ -201,8 +201,8 @@ let%expect_test "occurs check fails for unguarded cycles" =
   check (fun a -> Type.arrow a int);
   check (fun a -> TTuple [ a; int ]);
   check (fun a -> TCon ("list", [ ATy a ]));
-  check (fun a -> TCode { inner = int; context = row [ "x", a ] });
-  check (fun a -> TCode { inner = a; context = REmpty });
+  check (fun a -> Type.code ~inner:int ~context:(row [ "x", a ]));
+  check (fun a -> Type.code ~inner:a ~context:REmpty);
   check (fun a -> Type.arrow (record fresh [ "x", a ]) a);
   (* Records, variants and functions don't guard without a pointer. *)
   check (fun a -> variant fresh [ "A", Type.arrow a int ]);
@@ -215,7 +215,7 @@ let%expect_test "occurs check fails for unguarded cycles" =
          : (unit, Unification_error.t) Result.t)]
   in
   check_row (fun r -> row [ "x", int ] ~tail:r);
-  check_row (fun r -> row [ "x", TCode { inner = int; context = r } ]);
+  check_row (fun r -> row [ "x", Type.code ~inner:int ~context:r ]);
   check_row (fun r -> row [ "x", TCon ("t", [ ARow r ]) ]);
   (* Through a variable already bound to an unguarded cycle's part. *)
   let a = tvar fresh in
@@ -252,7 +252,7 @@ let%expect_test "guarded cycles" =
   check (fun a -> record fresh [ "x", TCon ("list", [ ATy (ptr a) ]) ]);
   check (fun a -> variant fresh [ "A", Type.arrow (ptr a) int ]);
   check (fun a ->
-    TCode { inner = int; context = row [ "x", record fresh [ "y", ptr a ] ] });
+    Type.code ~inner:int ~context:(row [ "x", record fresh [ "y", ptr a ] ]));
   check (fun a -> Type.arrow (variant fresh [ "A", ptr a ]) int);
   check (fun a -> Type.arrow (ptr a) int);
   (* Through another variable. *)
@@ -984,7 +984,7 @@ let print_parts ty =
   and go_row (row : Type.row) =
     match row with
     | REmpty -> ()
-    | RExtend (_, _, _, ty, rest) ->
+    | RExtend (_, _, _, _, ty, rest) ->
       go_ty ty;
       go_row rest
     | RVar ({ state = Link target; _ } as var) ->
@@ -1121,7 +1121,7 @@ let%expect_test "occurs check through a link visited guarded, then unguarded" =
       [%sexp
         (Unify.unify_row fresh ~row1:r ~row2:(row [ "y", v ])
          : (unit, Unification_error.t) Result.t)];
-    unify fresh v (f (Type.TCode { inner = int; context = r }))
+    unify fresh v (f (Type.code ~inner:int ~context:r))
   in
   check_row (fun code -> TTuple [ ptr code; code ]);
   check_row (fun code -> TTuple [ code; ptr code ]);
@@ -1179,7 +1179,7 @@ let field ty name =
   | TRecord { row; _ } | TVariant { row; _ } ->
     let rec find row =
       match Type.canonical_row row with
-      | Type.RExtend (name', _, _, ty, rest) ->
+      | Type.RExtend (name', _, _, _, ty, rest) ->
         if String.equal name name' then ty else find rest
       | REmpty | RVar _ -> raise_s [%message "no field" name]
     in
@@ -1260,8 +1260,9 @@ let%expect_test "instantiation copies generic presences and bounds" =
           ( "x"
           , PVar (generic ())
           , Absent
+          , None
           , int
-          , RExtend ("self", Present, Absent, ptr knot, REmpty) )));
+          , RExtend ("self", Present, Absent, None, ptr knot, REmpty) )));
   (* [{..'r} where ..'r <= {x : 'g}] *)
   let r = generic () in
   print_s

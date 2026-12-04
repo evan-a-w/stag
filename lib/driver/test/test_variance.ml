@@ -331,7 +331,7 @@ let compose f g x = f (g x)
     val twice : ((string @ local -> int) -> int) @ _ -> int @ _
     val read : box[string] @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     type co['m0 : mode] = { v : string @@ 'm0 }
-    val unwrap : co['m1] @ 'm0 -> string @ 'm2 with release(locality('m0)) <= locality('m2) and access('m0) <= access('m2) and 'm1 <= 'm2
+    val unwrap : co['m1] @ 'm0 -> string @ 'm2 with release(locality('m0)) <= locality('m2) and 'm1 <= 'm2
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5) and gc <= 'm7 and gc <= 'm3
     |}]
@@ -624,7 +624,7 @@ let%expect_test "a use's arms in either order" =
     val take_local : (string @ local -> int) @ _ -> int @ _
     val f : int @ 'm0 -> ((string @ 'm3 -> int @ 'm4) @ 'm2 -> (string @ 'm6 -> int @ 'm7) @ 'm5) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and local nonportable gc <= 'm3 and 'm4 <= 'm7 and 'm4 <= global gc and 'm6 <= 'm3 and gc <= 'm1
     val take_local : (string @ local -> int) @ _ -> int @ _
-    val f : int @ 'm0 -> ((string @ local -> int) @ 'm2 -> (string @ 'm4 -> int @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm4 <= gc writable and nonportable gc <= 'm5 and gc <= 'm1
+    val f : int @ 'm0 -> ((string @ local -> int) @ 'm2 -> (string @ 'm4 -> int @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm4 <= gc and nonportable gc <= 'm5 and gc <= 'm1
     |}]
 ;;
 
@@ -642,9 +642,9 @@ let j3 (n : int) x (a : sl) (b : sg) = match n with | 0 -> x | 1 -> a | _ -> b
     {|
     type sl = (string @ local -> int) * box[sl]
     type sg = (string -> int) * box[sg]
-    val j1 : int @ 'm0 -> (sl @ 'm2 -> (sg @ 'm4 -> (string @ 'm6 -> int @ 'm7) * box[((string @ 'm6 -> int @ 'm7) * box['a] as 'a)] @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and 'm6 <= global gc writable and nonportable gc <= 'm7 and gc <= 'm3 and gc <= 'm1
-    val j2 : int @ 'm0 -> (sl @ 'm2 -> (sg @ 'm4 -> (string @ 'm6 -> int @ 'm7) * box[((string @ 'm6 -> int @ 'm7) * box['a] as 'a)] @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and 'm6 <= global gc writable and nonportable gc <= 'm7 and gc <= 'm3 and gc <= 'm1
-    val j3 : int @ 'm0 -> ((string @ 'm3 -> int @ 'm4) * box[((string @ 'm3 -> int @ 'm4) * box['a] as 'a)] @ 'm2 -> (sl @ 'm6 -> (sg @ 'm8 -> (string @ 'm10 -> int @ 'm11) * box[((string @ 'm10 -> int @ 'm11) * box['b] as 'b)] @ 'm9) @ 'm7) @ 'm5) @ 'm1 with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm5 and release(locality('m0)) <= locality('m5) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm9 and release(locality('m2)) <= locality('m9) and 'm2 <= 'm7 and release(locality('m2)) <= locality('m7) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm4 <= 'm11 and 'm6 <= 'm9 and release(locality('m6)) <= locality('m9) and 'm6 <= 'm7 and release(locality('m6)) <= locality('m7) and 'm8 <= 'm9 and release(locality('m8)) <= locality('m9) and 'm10 <= 'm3 and 'm10 <= global gc writable and nonportable gc <= 'm11 and gc <= 'm7 and gc <= 'm5 and gc <= 'm1
+    val j1 : int @ 'm0 -> (sl @ 'm2 -> (sg @ 'm4 -> (string @ 'm6 -> int @ 'm7) * box[((string @ 'm6 -> int @ 'm7) * box['a] as 'a)] @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and 'm6 <= global gc and nonportable gc <= 'm7 and gc <= 'm3 and gc <= 'm1
+    val j2 : int @ 'm0 -> (sl @ 'm2 -> (sg @ 'm4 -> (string @ 'm6 -> int @ 'm7) * box[((string @ 'm6 -> int @ 'm7) * box['a] as 'a)] @ 'm5) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and 'm6 <= global gc and nonportable gc <= 'm7 and gc <= 'm3 and gc <= 'm1
+    val j3 : int @ 'm0 -> ((string @ 'm3 -> int @ 'm4) * box[((string @ 'm3 -> int @ 'm4) * box['a] as 'a)] @ 'm2 -> (sl @ 'm6 -> (sg @ 'm8 -> (string @ 'm10 -> int @ 'm11) * box[((string @ 'm10 -> int @ 'm11) * box['b] as 'b)] @ 'm9) @ 'm7) @ 'm5) @ 'm1 with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm5 and release(locality('m0)) <= locality('m5) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm9 and release(locality('m2)) <= locality('m9) and 'm2 <= 'm7 and release(locality('m2)) <= locality('m7) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm4 <= 'm11 and 'm6 <= 'm9 and release(locality('m6)) <= locality('m9) and 'm6 <= 'm7 and release(locality('m6)) <= locality('m7) and 'm8 <= 'm9 and release(locality('m8)) <= locality('m9) and 'm10 <= 'm3 and 'm10 <= global gc and nonportable gc <= 'm11 and gc <= 'm7 and gc <= 'm5 and gc <= 'm1
     |}]
 ;;
 
@@ -664,7 +664,7 @@ let%expect_test "a join reached through a code context's presence" =
 let f c = let id y = y in .<Int.add (.~c) (id 1)>.
 |};
   [%expect
-    {| val f : <int>{..'a} @ 'm0 -> <int>{..'b} @ 'm1 where ..'a <= {..'b} with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1 |}]
+    {| val f : <int @ _>{..'a} @ 'm0 -> <int @ 'm2>{..'b} @ 'm1 where ..'a <= {..'b} with 'm0 <= 'm1 and 'm0 <= global and portable <= 'm2 and gc <= 'm1 |}]
 ;;
 
 let%expect_test "many joins take time comparable to unification" =
@@ -762,14 +762,14 @@ let%expect_test "a quote's use of a toplevel being checked is by variance" =
     {|
     val apply : (string -> int) @ _ -> int @ _
     val ident : string @ 'm0 -> int @ _ with local <= 'm0
-    val c : unit @ _ -> <int>{..'a} @ _
+    val c : unit @ _ -> <int @ 'm0>{..'a} @ _ with portable <= 'm0
     val apply : (string -> int) @ _ -> int @ _
     val ident : string @ 'm0 -> int @ _ with local <= 'm0
-    val c : unit @ _ -> <int>{..'a} @ _
+    val c : unit @ _ -> <int @ 'm0>{..'a} @ _ with portable <= 'm0
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ _ -> <(string @ 'm2 -> int @ 'm3) @ 'm1 -> (string @ 'm5 -> int @ 'm6) @ 'm4>{..'a} @ 'm0 with 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm3 <= 'm6 and 'm5 <= 'm2 and gc <= 'm0
+    val c : int @ _ -> <((string @ 'm2 -> int @ 'm3) @ 'm1 -> (string @ 'm5 -> int @ 'm6) @ 'm4) @ _>{..'a} @ 'm0 with 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm3 <= 'm6 and 'm5 <= 'm2 and gc <= 'm0
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ _ -> <(string @ 'm2 -> int @ 'm3) @ 'm1 -> (string @ 'm5 -> int @ 'm6) @ 'm4>{..'a} @ 'm0 with 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm3 <= 'm6 and 'm5 <= 'm2 and gc <= 'm0
+    val c : int @ _ -> <((string @ 'm2 -> int @ 'm3) @ 'm1 -> (string @ 'm5 -> int @ 'm6) @ 'm4) @ _>{..'a} @ 'm0 with 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm3 <= 'm6 and 'm5 <= 'm2 and gc <= 'm0
     |}]
 ;;
 
@@ -901,7 +901,7 @@ let k (x : string @ 'm) (g : string @ local 'm -> int @ global 'm) = g x
   [%expect
     {|
     val f : (string @ local 'm1 -> int) @ 'm0 -> (string @ 'm1 -> int * string @ 'm3) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1 and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and gc <= 'm2
-    val h : 'a @ 'm0 -> string @ 'm1 with local <= 'm0 and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and 'm1 <= global
+    val h : 'a @ 'm0 -> string @ 'm1 with local <= 'm0 and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm1 <= 'm0 and 'm1 <= global
     val k : string @ 'm0 -> ((string @ local 'm0 -> int @ global 'm0) @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     |}];
   List.iter

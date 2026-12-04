@@ -27,5 +27,9 @@ val corrections
 val stale_diagnostic : Loc.t -> Diagnostic.t
 
 (** The interface of module [name] of [checked], as print-interface prints it:
-    [None] if it isn't a module of the program. *)
-val print : Typecheck.Checked.t -> name:string -> string option
+    [None] if it isn't a module of the program, or [Some (Error reasons)] if an
+    item's type has constraints with no [.stagi] syntax. *)
+val print
+  :  Typecheck.Checked.t
+  -> name:string
+  -> (string, string list) Result.t option

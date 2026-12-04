@@ -26,8 +26,11 @@ let rec eager_uses (expr : Typed.Expr.t) ~depth ~built ~f : Typed.Ident.Set.t =
   in
   match expr.desc with
   | Var (Bound binder | Persistent binder) -> use ~built binder
+  | Var (By_symbol ident) -> use ~built (Toplevel ident)
   | Assign ((Bound binder | Persistent binder), value) ->
     Set.union (use ~built:true binder) (go value ~depth ~built:false)
+  | Assign (By_symbol ident, value) ->
+    Set.union (use ~built:true (Toplevel ident)) (go value ~depth ~built:false)
   | Quote body -> go body ~depth:(depth + 1) ~built:false
   | Splice { code; subs } ->
     Set.union
@@ -84,9 +87,10 @@ let self_uses ~body ident =
 
 let rec run_toplevels (expr : Typed.Expr.t) ~depth ~f =
   (match expr.desc with
-   | Var (Bound (Toplevel ident) | Persistent (Toplevel ident))
-   | Assign ((Bound (Toplevel ident) | Persistent (Toplevel ident)), _) ->
-     if depth = 0 then f ident
+   | Var (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
+   | Assign
+       ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
+       , _ ) -> if depth = 0 then f ident
    | _ -> ());
   Typed.Expr.iter_children expr ~f:(fun child expr ->
     run_toplevels expr ~depth:(depth + child.depth) ~f)

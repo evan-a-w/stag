@@ -929,7 +929,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
   let quote_at_2 =
     mk_expr
       (Quote (mk_expr (Lit (Int 7)) Type.int))
-      (Type.TCode { inner = Type.int; context = REmpty })
+      (Type.code ~inner:Type.int ~context:REmpty)
   in
   let err_expr = mk_expr (Error []) Type.error in
   let root_expr =
@@ -940,7 +940,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; Type.TTuple [ Type.int; Type.int ]
          ; Type.TTuple [ Type.unit; Type.unit ]
          ; Type.TTuple [ Type.unit; Type.unit ]
-         ; Type.TCode { inner = Type.int; context = REmpty }
+         ; Type.code ~inner:Type.int ~context:REmpty
          ; Type.error
          ])
   in

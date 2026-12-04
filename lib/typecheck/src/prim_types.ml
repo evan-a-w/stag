@@ -14,7 +14,7 @@ let intrinsic_of (scope : Scope.t) (var : Typed.Var_ref.t) =
   let rec go (var : Typed.Var_ref.t) ~seen =
     match var with
     | Intrinsic intrinsic -> Some intrinsic
-    | (Bound (Toplevel ident) | Persistent (Toplevel ident))
+    | (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
       when not (List.mem seen ident.name ~equal:String.equal) ->
       (match Program_env.find_toplevel scope.program ident.name with
        | Some
@@ -26,7 +26,7 @@ let intrinsic_of (scope : Scope.t) (var : Typed.Var_ref.t) =
            ; _
            } -> go var ~seen:(ident.name :: seen)
        | Some _ | None -> None)
-    | Bound _ | Persistent _ | Free _ | Prim _ -> None
+    | Bound _ | Persistent _ | By_symbol _ | Free _ | Prim _ -> None
   in
   go var ~seen:[]
 ;;
@@ -234,4 +234,5 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
       intrinsic
       ~var:(fun () -> Scope.fresh_ty t scope)
       ~row:(fun () -> Scope.fresh_row t scope)
+      ~mode:(fun () -> Mode_rules.arrow_mode (Scope.modes scope))
 ;;

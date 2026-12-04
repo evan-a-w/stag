@@ -2,4 +2,4 @@
  (name stag_ir)
  (preprocess
   (pps ppx_jane))
- (libraries core stag_common stag_types stag_syntax))
+ (libraries core stag_common stag_mode stag_types stag_syntax))

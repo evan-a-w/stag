@@ -142,7 +142,7 @@ let in_ptr (k : string) = let p = Ptr.make (k, ext "a") in match p.* with (a, _)
     val passed : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and external <= 'm1
     val boxed : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and external <= 'm1
     val annotated : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val mutable_ : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable external <= 'm1
+    val mutable_ : string @ 'm0 -> string @ 'm1 with release(locality('m0)) <= locality('m1) and nonportable external <= 'm1
     val in_ptr : string @ 'm0 -> string @ 'm1 with 'm0 <= global and nonportable external <= 'm1
     |}]
 ;;
@@ -279,7 +279,7 @@ let f (n : int) =
   match p with (_, s) -> .< s >.
 |};
   [%expect
-    {| val f : int @ _ -> <string>{..'a} @ 'm0 with nonportable <= 'm0 |}];
+    {| val f : int @ _ -> <string @ _>{..'a} @ 'm0 with nonportable <= 'm0 |}];
   check
     {|
 let f (n : int) =
@@ -301,7 +301,7 @@ let f (n : int) = let r = { cell = Ptr.make n; name = "s" } in let s = r.name in
   [%expect
     {|
     type r = { cell : ptr[int]; name : string }
-    val f : int @ _ -> <string>{..'a} @ 'm0 with nonportable <= 'm0
+    val f : int @ _ -> <string @ _>{..'a} @ 'm0 with nonportable <= 'm0
     |}]
 ;;
 

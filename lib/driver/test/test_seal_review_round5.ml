@@ -240,7 +240,10 @@ let use (x : string @ nonportable) = M.c.f x
     );
   [%expect
     {| The value c has type cell[external], which is not as general as the type cell['m0] of the signature |}];
-  (* Nested in a type's argument, and through a [val]. *)
+  (* Nested in a type's argument, and through an immutable [val]: [cell] is
+     contravariant in its mode argument, so [list[cell[nonportable external]]]
+     (top) genuinely matches [list[cell['m]]], while a non-top fixed mode
+     ([portable]) or an invariant mode argument ([ptr]) does not. *)
   show
     (cell
      ^ {|
@@ -251,7 +254,33 @@ end
 |}
     );
   [%expect
-    {| The value c has type list[cell[external]], which is not as general as the type list[cell['m0]] of the signature |}];
+    {|
+    type cell['m0 : mode] = { f : string @ 'm0 -> unit }
+    val need : string @ 'm0 -> unit @ _ with portable <= 'm0 and 'm0 <= portable
+    module M : sig
+      val c : list[cell[_]]
+    end
+    |}];
+  show
+    (cell
+     ^ {|
+module M : sig val c : list[cell['m]] end = struct
+  let mut r = { f = fun x -> need x }
+  let c = [r]
+end
+|}
+    );
+  [%expect
+    {| The value c has type list[cell[portable external]], which is not as general as the type list[cell['m0]] of the signature |}];
+  show
+    {|
+module M : sig val c : list[ptr[string @@ 'm]] end = struct
+  let mut r = Ptr.make "a"
+  let c = [r]
+end
+|};
+  [%expect
+    {| The value c has type list[ptr[string]], which is not as general as the type list[ptr[string @@ 'm0]] of the signature |}];
   (* Without the seal, the definition fixes it. *)
   show
     (cell

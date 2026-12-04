@@ -844,7 +844,7 @@ let%expect_test "resolved paths are printed as root paths" =
     [ at
         (Syntax.Toplevel.Let
            ( at "f"
-           , [ at "r", { ty = Some option; mode = None } ]
+           , [ Syntax.Binder.Name (at "r"), { ty = Some option; mode = None } ]
            , { ty = Some t; mode = None }
            , at
                (Syntax.Expr.Match

@@ -52,7 +52,7 @@ module Bound = struct
     Located.create
       ~loc:in_.loc
       (Expr.Let
-         ( Located.create ~loc t.name
+         ( Binder.Name (Located.create ~loc t.name)
          , []
          , { ty = Some (type_ t.antiquote.kind ~loc); mode = None }
          , t.antiquote.expr

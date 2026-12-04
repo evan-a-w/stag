@@ -2,7 +2,7 @@ open! Import
 
 let present entries ~tail =
   List.fold_right entries ~init:tail ~f:(fun (label, ty) rest ->
-    Type.RExtend (label, Present, Absent, ty, rest))
+    Type.RExtend (label, Present, Absent, None, ty, rest))
 ;;
 
 let open_ t scope entries =

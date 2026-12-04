@@ -66,6 +66,7 @@ module Ident = struct
   type t =
     { name : string
     ; stamp : int
+    ; wildcard : bool [@compare.ignore]
     }
   [@@deriving compare]
 
@@ -98,7 +99,12 @@ module Ident = struct
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
-  let fresh stamps name = { name; stamp = Stamp_counter.next stamps }
+  let create ~name ~stamp = { name; stamp; wildcard = false }
+  let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
+
+  let fresh_wildcard stamps =
+    { name = "_"; stamp = Stamp_counter.next stamps; wildcard = true }
+  ;;
 end
 
 module Binder = struct
@@ -108,14 +114,50 @@ module Binder = struct
   [@@deriving sexp_of, equal]
 end
 
+module Static_resolution = struct
+  type t =
+    | Local
+    | Embedded
+    | By_symbol
+    | Outside_quote
+  [@@deriving sexp_of, equal]
+end
+
+module Provider = struct
+  type t =
+    | Local of Binder.t
+    | Outside_quote
+  [@@deriving sexp_of, equal]
+
+  let binder = function
+    | Local binder -> Some binder
+    | Outside_quote -> None
+  ;;
+
+  let map_binder t ~f =
+    match t with
+    | Local binder -> Local (f binder)
+    | Outside_quote -> Outside_quote
+  ;;
+end
+
 module Var_ref = struct
   type t =
     | Bound of Binder.t
     | Persistent of Binder.t
+    | By_symbol of Ident.t
     | Free of string
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t
   [@@deriving sexp_of]
+
+  let static_resolution = function
+    | Bound _ -> Some Static_resolution.Local
+    | Persistent _ -> Some Embedded
+    | By_symbol _ -> Some By_symbol
+    | Free _ -> Some Outside_quote
+    | Prim _ | Intrinsic _ -> None
+  ;;
 end
 
 module Constructor_ref = struct
@@ -379,7 +421,7 @@ module Expr = struct
   module Subs = struct
     type 'e t =
       | Explicit of (string * 'e) list
-      | Implicit of Binder.t String.Map.t
+      | Implicit of Provider.t String.Map.t
     [@@deriving sexp_of]
   end
 
@@ -708,13 +750,18 @@ module Expr = struct
   let iter_own_refs t ~(f @ local) =
     let var : Var_ref.t -> unit = function
       | Bound binder | Persistent binder -> f (Ref.Binder binder)
+      | By_symbol ident -> f (Ref.Binder (Toplevel ident))
       | Free name -> f (Free name)
       | Prim _ | Intrinsic _ -> ()
     in
     match t.desc with
     | Var var_ref | Assign (var_ref, _) -> var var_ref [@nontail]
     | Splice { subs = Implicit providers; _ } ->
-      Map.iter providers ~f:(fun binder -> f (Binder binder)) [@nontail]
+      Map.iter providers ~f:(fun provider ->
+        match provider with
+        | Local binder -> f (Binder binder)
+        | Outside_quote -> ())
+      [@nontail]
     | _ -> ()
   ;;
 

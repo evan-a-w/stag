@@ -5,13 +5,13 @@ let int = TCon ("int", [])
 let bool = TCon ("bool", [])
 let string = TCon ("string", [])
 let con ?(args = []) name = TCon (name, args)
-let code ?(inner = int) context = TCode { inner; context }
+let code ?(inner = int) context = Type.code ~inner ~context
 let tvar fresh ~rank = TVar (Fresh.var fresh ~rank)
 let rvar fresh ~rank = RVar (Fresh.var fresh ~rank)
 let pvar fresh ~rank = PVar (Fresh.var fresh ~rank)
 
 let ext ?(presence = Present) ?(assigned = Absent) name ty rest =
-  RExtend (name, presence, assigned, ty, rest)
+  RExtend (name, presence, assigned, None, ty, rest)
 ;;
 
 (** Present entries, in order, before [tail]. *)
@@ -1036,8 +1036,8 @@ let%expect_test "equalities are generalized and instantiated with their \
   let instance () =
     match Scheme.instantiate fresh ~rank:1 ty with
     | TTuple
-        [ TCode { context = RExtend (_, p, _, a, _); _ }
-        ; TCode { context = RExtend (_, _, _, g, _); _ }
+        [ TCode { context = RExtend (_, p, _, _, a, _); _ }
+        ; TCode { context = RExtend (_, _, _, _, g, _); _ }
         ; _
         ; _
         ] -> p, a, g
@@ -1328,8 +1328,8 @@ let%expect_test "presence bounds are generalized and instantiated together" =
   let instance () =
     match Scheme.instantiate fresh ~rank:1 (pair p q) with
     | TTuple
-        [ TCode { context = RExtend (_, p, _, _, _); _ }
-        ; TCode { context = RExtend (_, q, _, _, _); _ }
+        [ TCode { context = RExtend (_, p, _, _, _, _); _ }
+        ; TCode { context = RExtend (_, q, _, _, _, _); _ }
         ] -> p, q
     | ty -> raise_s [%message "unexpected instance" (ty : ty)]
   in
@@ -1374,7 +1374,7 @@ let bounded_through_generalized fresh =
   print_presences [ l1; l2; u ];
   let instance () =
     match Scheme.instantiate fresh ~rank:1 ty with
-    | TCode { context = RExtend (_, presence, _, _, _); _ } -> presence
+    | TCode { context = RExtend (_, presence, _, _, _, _); _ } -> presence
     | ty -> raise_s [%message "unexpected instance" (ty : ty)]
   in
   l1, l2, u, instance
@@ -1766,7 +1766,7 @@ let%expect_test "same_bound compares structure up to links, conservatively" =
   in
   let record = Fresh.record fresh (row [ "x", int ]) in
   let bound ?(shadowed = []) row =
-    { row; shadowed = String.Set.of_list shadowed }
+    { row; shadowed = String.Set.of_list shadowed; locks = []; loc = Loc.none }
   in
   let x_y ?(px = PVar p) ?(tx = int) ?(rest = tail) () =
     ext "x" tx ~presence:px (ext "y" bool rest)
@@ -2204,6 +2204,7 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
           | "box1" -> Some [ Covariant ]
           | "box2" -> Some [ Covariant; Covariant ]
           | _ -> None)
+    ; crossing = (fun _ -> Mode.Crossing.none)
     };
   let returning locality =
     TArrow

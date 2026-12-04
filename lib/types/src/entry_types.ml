@@ -32,8 +32,13 @@ let dedup_presence_bounds (var : Presence_var.t) =
            || List.exists acc ~f:(function
              | Type.If_present (ty1', ty2') ->
                same_equality (ty1, ty2) (ty1', ty2')
-             | At_most _ | At_least _ -> false) -> acc
-    | If_present _ | At_most _ | At_least _ -> bound :: acc)
+             | If_assigned _ | At_most _ | At_least _ -> false) -> acc
+    | If_assigned assign
+      when List.exists acc ~f:(function
+             | Type.If_assigned assign' ->
+               Type.same_assign_constraint assign assign'
+             | If_present _ | At_most _ | At_least _ -> false) -> acc
+    | If_present _ | If_assigned _ | At_most _ | At_least _ -> bound :: acc)
   |> List.rev
   |> Type.Var.set_bounds var
 ;;
@@ -53,7 +58,10 @@ let same_kept (kept1 : Type.kept) (kept2 : Type.kept) =
   | If_present_kept e1, If_present_kept e2 ->
     Type.same_presence (PVar e1.presence) (PVar e2.presence)
     && same_equality (e1.ty1, e1.ty2) (e2.ty1, e2.ty2)
-  | (Row_bound _ | If_present_kept _), _ -> false
+  | If_assigned_kept a1, If_assigned_kept a2 ->
+    Type.same_presence (PVar a1.presence) (PVar a2.presence)
+    && Type.same_assign_constraint a1.assign a2.assign
+  | (Row_bound _ | If_present_kept _ | If_assigned_kept _), _ -> false
 ;;
 
 let dedup_kept kept =
@@ -76,7 +84,7 @@ let at_most (lower : Presence_var.t) (upper : Presence_var.t) =
             (match Type.canonical_presence bound with
              | PVar var -> go var
              | Present | Absent -> false)
-          | At_least _ | If_present _ -> false))
+          | At_least _ | If_present _ | If_assigned _ -> false))
   in
   go lower
 ;;
@@ -117,7 +125,7 @@ let simplify ~is_generalized ~tys ~presences ~rows ~kept =
       if Hash_set.strict_add links var.id |> Hash_set.Ok_or_duplicate.is_ok
       then walk_row target
     | RVar _ -> ()
-    | RExtend (_, presence, _, ty, rest) ->
+    | RExtend (_, presence, _, _, ty, rest) ->
       entry presence ty;
       walk_row rest
   and entry presence ty =
@@ -144,10 +152,12 @@ let simplify ~is_generalized ~tys ~presences ~rows ~kept =
   List.iter presences ~f:(fun (var : Presence_var.t) ->
     List.iter var.bounds ~f:(function
       | Type.If_present (ty1, ty2) -> equality var ty1 ty2
+      | If_assigned assign -> walk_ty assign.ty
       | At_most _ | At_least _ -> ()));
   List.iter kept ~f:(function
     | Type.Row_bound { bound; _ } -> walk_row bound.row
-    | If_present_kept { presence; ty1; ty2; _ } -> equality presence ty1 ty2);
+    | If_present_kept { presence; ty1; ty2; _ } -> equality presence ty1 ty2
+    | If_assigned_kept { assign; _ } -> walk_ty assign.ty);
   let frozen = Int.Hash_set.create () in
   Queue.iter candidates ~f:(fun { Candidate.var; presence; other } ->
     let qualifies () =

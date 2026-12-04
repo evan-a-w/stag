@@ -84,6 +84,7 @@ module Kind = struct
         { name : string
         ; got : string
         ; expected : string
+        ; outer_reasons : Mode.Reason.t list option [@sexp.option]
         ; defined_at : Loc.t
         }
     | Signature_value_returns_function of
@@ -198,6 +199,7 @@ module Kind = struct
     | Misplaced_modality
     | Locality_in_mode_argument
     | Relative_locality_modality
+    | Writable_modality
     | Mode_variable_in_declaration of string
     | Anonymous_mode_in_constraint
     | Invalid_mode of string
@@ -497,7 +499,7 @@ let unification_message (error : Unification_error.t) ~show_type =
     | Row_mismatch (expected, actual, reason) ->
       let row =
         match reason with
-        | Assigned _ -> Type.Printer.context printer
+        | Assigned _ | Modes _ -> Type.Printer.context printer
         | Missing_label _ | Presence_mismatch _ | Cyclic_row -> row
       in
       let expected = row expected in
@@ -513,6 +515,8 @@ let unification_message (error : Unification_error.t) ~show_type =
           sprintf
             "\nThe code of one assigns %s, which the other requires it not to."
             label
+        | Modes (label, error) ->
+          sprintf "\nThe modes of %s don't match: %s" label (mode_message error)
         | Cyclic_row -> "\nThe row would be cyclic."
       in
       sprintf
@@ -660,13 +664,27 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       name
   | Signature_missing { kind; name } ->
     sprintf "The %s %s of the signature is not defined by the module" kind name
-  | Signature_value_mismatch { name; got; expected; defined_at = _ } ->
+  | Signature_value_mismatch
+      { name; got; expected; outer_reasons; defined_at = _ } ->
+    let outer =
+      match outer_reasons with
+      | None -> ""
+      | Some reasons ->
+        let why = mode_reasons reasons in
+        if String.is_empty why
+        then " (a mode variable is constrained by an outer binding)"
+        else
+          sprintf
+            " (a mode variable is constrained by an outer binding: %s)"
+            why
+    in
     sprintf
       "The value %s has type %s, which is not as general as the type %s of the \
-       signature"
+       signature%s"
       name
       got
       expected
+      outer
   | Signature_value_returns_function { name; suggested; defined_at = _ } ->
     sprintf
       "The value %s returns a function value that may be local, but the \
@@ -963,6 +981,9 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
      relative to a region, and a part read from a block returned to the \
      caller's region (with [exclave_]) would outlive the region it was \
      allocated in"
+  | Writable_modality ->
+    "A modality can't be [writable]: access is deep, so what is read from a \
+     [read_only] block is [read_only] whatever its field's modality"
   | Misplaced_mut ->
     "Only an entry of a code type's context can be [mut] or [immut], for a \
      variable the code assigns or doesn't"

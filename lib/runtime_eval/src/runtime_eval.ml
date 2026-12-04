@@ -245,7 +245,6 @@ type t =
   ; default_global_ids : Compiled.Global_id.t Typed.Ident.Table.t
   ; global_slots : Global_entry.t Compiled.Global_id.Table.t
   ; mutable persistent_roots : Root_table.Id.t list
-  ; running_embedded : Typed.Ident_info.t Typed.Ident.Table.t
   ; mutable check_code :
       (Run_code.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t) option
   ; pending_exn : Rt.Global.t
@@ -271,7 +270,6 @@ let create_with_config ?gc_config ~stamps () =
   ; default_global_ids = Typed.Ident.Table.create ()
   ; global_slots = Compiled.Global_id.Table.create ()
   ; persistent_roots = []
-  ; running_embedded = Typed.Ident.Table.create ()
   ; check_code = None
   ; pending_exn
   ; expr_unit_cache = Expr_cache_key.Table.create ()
@@ -338,13 +336,10 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
 ;;
 
 let global_info t ~ident =
-  match Hashtbl.find t.running_embedded ident with
-  | Some _ as info -> info
-  | None ->
-    if Hash_set.mem t.known_toplevels ident
-       || Option.is_some (Lower.persistent_entry t.lower ident)
-    then Hashtbl.find t.ident_info ident
-    else None
+  if Hash_set.mem t.known_toplevels ident
+     || Option.is_some (Lower.persistent_entry t.lower ident)
+  then Hashtbl.find t.ident_info ident
+  else None
 ;;
 
 let rec has_quote (expr : Typed.Expr.t) =
@@ -2616,48 +2611,37 @@ and run_code
       then (
         root_persistent_entry t entry;
         Lower.add_persistent t.lower ~ident ~entry));
+  let bindings =
+    Map.to_alist embedded
+    |> List.map ~f:(fun (ident, (snap : Runtime_objects.Value_snapshot.t)) ->
+      ident, snap.ty)
+  in
   let binders = Queue.create () in
   let%map unit =
     Exn.protect
       ~f:(fun () ->
-        Map.iteri embedded ~f:(fun ~key:ident ~data:snap ->
-          let level =
-            Hashtbl.find t.ident_info ident
-            |> Option.value_map
-                 ~default:0
-                 ~f:(fun (info : Typed.Ident_info.t) -> info.level)
-          in
-          Hashtbl.set
-            t.running_embedded
-            ~key:ident
-            ~data:{ Typed.Ident_info.ty = snap.ty; level });
         let%bind expr =
           Quote_eval.instantiate
             ~stamps:t.stamps
             ~budget:t.budget
             ~find_ident_info:(fun ident -> Hashtbl.find_exn t.ident_info ident)
-            ~add_ident_info:(fun ~ident ~info ->
+            ~add_ident_info:(fun ~ident ~(info : Typed.Ident_info.t) ->
               Queue.enqueue binders ident;
-              add_ident_info t ~ident ~info)
+              (* The code runs a level below the one it was built for. *)
+              add_ident_info t ~ident ~info:{ info with level = info.level - 1 })
             expr
             ~entry:(fun _ -> None)
         in
         let%bind expr =
-          check_code (Typed expr) ~ty:result_ty ~level:(level - 1)
+          check_code
+            { expr = Typed expr; embedded = bindings }
+            ~ty:result_ty
+            ~level:(level - 1)
         in
         (* Code built while it runs instantiates the binders of its quotes. *)
         if has_quote expr then Queue.clear binders;
-        Lower.compile_expr
-          t.lower
-          ~level
-          ~bindings:
-            (Map.to_alist embedded
-             |> List.map
-                  ~f:(fun (ident, (snap : Runtime_objects.Value_snapshot.t)) ->
-                    ident, snap.ty))
-          expr)
+        Lower.compile_expr t.lower ~level:(level - 1) ~bindings expr)
       ~finally:(fun () ->
-        Map.iter_keys embedded ~f:(Hashtbl.remove t.running_embedded);
         Queue.iter binders ~f:(fun ident ->
           Hashtbl.remove t.ident_info ident;
           Lower.remove_ident_info t.lower ident))
@@ -2986,6 +2970,5 @@ let add_embedded t ~name ~ty =
   let ident = Typed.Ident.fresh t.stamps name in
   let info = { Typed.Ident_info.ty; level = 0 } in
   add_ident_info t ~ident ~info;
-  Hashtbl.set t.running_embedded ~key:ident ~data:info;
   ident
 ;;

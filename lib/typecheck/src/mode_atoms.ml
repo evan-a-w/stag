@@ -65,3 +65,22 @@ let locality : Syntax.Mode_expr.Atom.t -> Mode.Locality.t = function
         "not a locality, as written with a mode variable"
           (atom : Syntax.Mode_expr.Atom.t)]
 ;;
+
+let modality_error atoms : Typecheck_error.Kind.t option =
+  if List.exists atoms ~f:(fun (atom : Syntax.Mode_expr.Atom.t) ->
+       match atom with
+       | Regional | Local -> true
+       | Global
+       | Const
+       | Portable
+       | Nonportable
+       | Static
+       | Gc
+       | External
+       | Writable
+       | Read_only -> false)
+  then Some Relative_locality_modality
+  else if List.mem atoms Writable ~equal:Syntax.Mode_expr.Atom.equal
+  then Some Writable_modality
+  else None
+;;

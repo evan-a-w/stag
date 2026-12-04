@@ -181,9 +181,9 @@ let keep : 'a @ 'm -> 'a @ global = fun x -> x
 |};
   [%expect
     {|
-    val keep : 'a @ _ -> 'a with 'a : pointer_free
+    val keep : 'a @ 'm0 -> 'a with 'a : pointer_free and 'm0 <= writable
     val local_int : int @ 'm0 -> int @ _ with local <= 'm0
-    let keep_copy : 'a @ _ -> 'a with 'a : pointer_free = keep
+    let keep_copy : 'a @ 'm0 -> 'a with 'a : pointer_free and 'm0 <= writable = keep
     This type has pointers, because its type turned out to be string, which has pointers (at t.stag:3:13-16), but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:2:11-56)
     val keep : 'a @ 'm0 -> 'a with 'm0 <= global gc writable
     |}]
@@ -200,9 +200,9 @@ let t2_in_let f = let r = f 1 in let g u = .<r>. in let k = Int.add r 0 in g ()
 |};
   [%expect
     {|
-    val t1 : (int @ _ -> int @ _) @ _ -> <int>{..'a} @ 'm0 with gc <= 'm0
-    val t2 : (int @ _ -> int @ _) @ _ -> <int>{..'a} @ 'm0 with gc <= 'm0
-    val t2_in_let : (int @ _ -> int @ _) @ _ -> <int>{..'a} @ 'm0 with gc <= 'm0
+    val t1 : (int @ _ -> int @ _) @ _ -> <int @ _>{..'a} @ 'm0 with gc <= 'm0
+    val t2 : (int @ _ -> int @ _) @ _ -> <int @ _>{..'a} @ 'm0 with gc <= 'm0
+    val t2_in_let : (int @ _ -> int @ _) @ _ -> <int @ _>{..'a} @ 'm0 with gc <= 'm0
     |}];
   (* Of a type with pointers, it must be portable however the function is used:
      a parameter's results may not be. *)
@@ -296,7 +296,7 @@ let absent c = let r = loop () in let q = .<let y = "s" in .~(c : <int>{..'r})>.
     This is local, because it is annotated local (at t.stag:3:111-116), then l is used (at t.stag:3:135-136), then a field of the row turned out to be present, but must be at most global, because it is annotated global (at t.stag:3:93-99), then it is bound by an annotated let (at t.stag:3:93-99)
     This is local, because it is annotated local (at t.stag:4:146-151), then l is used (at t.stag:4:170-171), then it is bound by an annotated let (at t.stag:4:128-134), but must be at most global, because it is annotated global (at t.stag:4:128-134)
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
-    val pointer_free : <int>{y : immut int} @ _ -> int @ _
+    val pointer_free : <int>{y : immut int @ _} @ _ -> int @ _
     val absent : <int>{} @ _ -> int @ _
     |}]
 ;;
@@ -391,7 +391,7 @@ let s = p.* <- "s"
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val p : ptr[string]
-    val g : string @ 'm0 -> unit @ _ with 'm0 <= global gc writable
+    val g : string @ 'm0 -> unit @ _ with 'm0 <= global gc
     val s : unit
     |}];
   (* A scheme keeps its guarded constraints, its instances adding them once the
@@ -408,9 +408,9 @@ let f3 = f 1
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val r : string
-    val f : 'a @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= global writable and gc <= 'm1
+    val f : 'a @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= global and gc <= 'm1
     val s : string
-    val f3 : string @ '_m0 -> unit @ '_m1 with '_m0 <= global writable
+    val f3 : string @ '_m0 -> unit @ '_m1 with '_m0 <= global
     |}]
 ;;
 

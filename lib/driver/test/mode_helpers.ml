@@ -171,8 +171,9 @@ module Positions = struct
         ty_ ty2 ~seen;
         add modes.res ~ty:ty2 ~result:true ~mode_arg:false
       | TTuple tys -> List.iter tys ~f:(ty_ ~seen)
-      | TCode { inner; context } ->
+      | TCode { inner; context; mode } ->
         ty_ inner ~seen;
+        add mode ~ty:inner ~result:true ~mode_arg:false;
         row_ context ~seen
       | TRecord { id; row } | TVariant { id; row } ->
         if Set.mem seen id
@@ -182,7 +183,7 @@ module Positions = struct
     and row_ (row : Type.row) ~seen =
       match Type.canonical_row row with
       | REmpty | RVar _ -> ()
-      | RExtend (_, _, _, ty, rest) ->
+      | RExtend (_, _, _, _, ty, rest) ->
         ty_ ty ~seen;
         row_ rest ~seen
     in

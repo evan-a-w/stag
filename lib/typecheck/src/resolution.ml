@@ -10,8 +10,24 @@ type t =
   | By_symbol of Env.Entry.t
   | Unusable of Typecheck_error.Kind.t
 
+let of_static
+  (scope : Scope.t)
+  (static : Typed.Static_resolution.t)
+  (entry : Env.Entry.t)
+  =
+  match static, scope.quote with
+  | Local, _ -> Local entry
+  | Embedded, Some quote ->
+    Outside_quote { quote; usable = Some entry; unusable = None }
+  | By_symbol, Some _ -> By_symbol entry
+  | Outside_quote, Some quote ->
+    Outside_quote { quote; usable = None; unusable = Some entry }
+  | (Embedded | By_symbol | Outside_quote), None -> Local entry
+;;
+
 let of_entry
   ?(spliced = false)
+  ?(statically_resolved = false)
   (scope : Scope.t)
   ~name
   (entry : Env.Entry.t option)
@@ -34,16 +50,21 @@ let of_entry
   let embeddable (entry : Env.Entry.t) =
     match entry.binder with
     | Local _ when not (is_mutable_local entry) ->
-      (match
-         Scope.embeddable
-           scope
-           entry.scheme
-           (entry.mode :> Mode.Var.t)
-           ~known_stage:(Scope.known_stage scope ~bounds:Live)
-           ~finality:Provisional
-       with
-       | `Yes | `Wait -> true
-       | `No -> false)
+      if statically_resolved
+      then (
+        assert ((not scope.check_modes) && not spliced);
+        true)
+      else (
+        match
+          Scope.embeddable
+            scope
+            entry.scheme
+            (entry.mode :> Mode.Var.t)
+            ~known_stage:(Scope.known_stage scope ~bounds:Live)
+            ~finality:Provisional
+        with
+        | `Yes | `Wait -> true
+        | `No -> false)
     | Local _ | Toplevel _ ->
       Mode.Stage.le
         (Scope.known_stage scope ~bounds:Live (entry.mode :> Mode.Var.t))

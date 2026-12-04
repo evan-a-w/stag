@@ -1,8 +1,12 @@
 open! Import
 
+module Expr = struct
+  type t =
+    | Typed of Typed.Expr.t
+    | Syntax of Syntax.Expr.t
+end
+
 type t =
-  | Typed of Typed.Expr.t
-  | Syntax of
-      { expr : Syntax.Expr.t
-      ; embedded : (Typed.Ident.t * Type.ty) list
-      }
+  { expr : Expr.t
+  ; embedded : (Typed.Ident.t * Type.ty) list
+  }

@@ -93,7 +93,8 @@ let sides start =
         | ATy ty' -> step ty' (Type_arg i)
         | ARow r -> row r ~steps:(Typed.Allocation.Side.Step.Type_arg i :: steps)
         | AMode mode -> ignore (Mode_arg.exists mode ~f:var : bool))
-    | TCode { inner; context } ->
+    | TCode { inner; context; mode } ->
+      ignore (Arrow_modes.exists_side mode ~f:var : bool);
       step inner Code;
       row context ~steps
     | TRecord { id; row = r } | TVariant { id; row = r } ->
@@ -101,7 +102,7 @@ let sides start =
   and row (row' : Type.row) ~(steps : Typed.Allocation.Side.Step.t list) =
     match row' with
     | REmpty -> ()
-    | RExtend (name, _, _, ty', rest) ->
+    | RExtend (name, _, _, _, ty', rest) ->
       ty ty' ~steps:(Field name :: steps);
       row rest ~steps
     | RVar { id; state = Link target; _ } -> if first id then row target ~steps

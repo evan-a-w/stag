@@ -98,6 +98,7 @@ and layout =
   ; mutable waiting : dormant list
   ; mutable conjuncts : (layout * layout) list
   (** [(other, both)]: [both] has pointers once it and [other] do. *)
+  ; conjunct_of : (layout * layout) option
   }
 
 and layout_state =
@@ -436,7 +437,7 @@ let fire dormant ~because =
 module Layout_ = struct
   type t = layout
 
-  let create ids =
+  let create_with ?conjunct_of ids =
     { layout_id = Id_source.next ids
     ; layout_state = Unknown
     ; bound = None
@@ -444,10 +445,22 @@ module Layout_ = struct
     ; layout_below = []
     ; waiting = []
     ; conjuncts = []
+    ; conjunct_of
     }
   ;;
 
+  let create ids = create_with ids
   let id t = t.layout_id
+
+  let state t =
+    match t.layout_state, t.bound with
+    | Has_pointers _, _ -> `Has_pointers
+    | Pointer_free, _ | Unknown, Some _ -> `Pointer_free
+    | Unknown, None -> `Unknown
+  ;;
+
+  let below t = t.layout_below
+  let conjunct_of t = t.conjunct_of
 
   let has_pointers t =
     match t.layout_state with
@@ -502,7 +515,7 @@ module Layout_ = struct
   ;;
 
   let both ids a b =
-    let both = create ids in
+    let both = create_with ~conjunct_of:(a, b) ids in
     (match a.layout_state, b.layout_state with
      | Pointer_free, _ | _, Pointer_free -> pointer_free both
      | Has_pointers because, Has_pointers because' ->
@@ -1840,3 +1853,99 @@ module Guarded = struct
         else None))
   ;;
 end
+
+let id t = t.id
+let succ t = List.map t.succ ~f:(fun edge -> edge.morphism, edge.hi)
+let pred t = List.map t.pred ~f:(fun edge -> edge.lo, edge.morphism)
+
+let dormant t =
+  List.filter_map t.dormant ~f:(fun dormant ->
+    Option.some_if (not dormant.fired) (dormant.kind, dormant.guards))
+;;
+
+let reason_from_rank t ~rank:target_rank =
+  let at_or_above node =
+    match rank node with
+    | Some r -> r >= target_rank
+    | None -> true
+  in
+  let non_empty reasons =
+    Option.some_if (not (List.is_empty reasons)) reasons
+  in
+  let first_some fs = List.find_map fs ~f:(fun f -> f ()) in
+  first_some
+    [ (fun () ->
+        List.find_map t.pred ~f:(fun edge ->
+          if at_or_above edge.lo then non_empty edge.reasons else None))
+    ; (fun () ->
+        List.find_map t.succ ~f:(fun edge ->
+          if at_or_above edge.hi then non_empty edge.reasons else None))
+    ; (fun () ->
+        List.find_map t.meets ~f:(fun meet ->
+          if not meet.resolved then non_empty meet.meet_reasons else None))
+    ]
+  |> Option.value ~default:[]
+;;
+
+let witnessed pairs =
+  let subst = Int.Table.create ~size:(List.length pairs) () in
+  List.iter pairs ~f:(fun (node, img) ->
+    Hashtbl.set subst ~key:node.id ~data:img);
+  let image node =
+    Hashtbl.find subst node.id |> Option.value ~default:(`Node node)
+  in
+  let reaches u target_m v =
+    let seen = Int.Table.create () in
+    let rec go cur m =
+      if phys_equal cur v && Morphism.le m target_m
+      then true
+      else (
+        let code = Morphism.code m in
+        let prev = Hashtbl.find_multi seen cur.id in
+        if List.mem prev code ~equal:Int.equal
+        then false
+        else (
+          Hashtbl.add_multi seen ~key:cur.id ~data:code;
+          let nexts =
+            match cur.state with
+            | Generic { above; _ } ->
+              List.map above ~f:(fun c -> c.implied_morphism, c.other)
+            | Rank _ -> List.map cur.succ ~f:(fun e -> e.morphism, e.hi)
+          in
+          List.exists nexts ~f:(fun (edge_m, next) ->
+            go next (Morphism.compose m edge_m))))
+    in
+    go u (Morphism.identity u.axis)
+    ||
+    match v.state with
+    | Generic { below; _ } ->
+      List.exists below ~f:(fun c ->
+        phys_equal c.other u && Morphism.le c.implied_morphism target_m)
+    | Rank _ ->
+      List.exists v.pred ~f:(fun e ->
+        phys_equal e.lo u && Morphism.le e.morphism target_m)
+  in
+  let holds lo m hi =
+    match lo, hi with
+    | `Point p, `Point q -> Morphism.left m p <= q
+    | `Point p, `Node v -> Morphism.left m p <= v.lower
+    | `Node u, `Point q -> u.upper <= Morphism.right m q
+    | `Node u, `Node v ->
+      (phys_equal u v && Morphism.is_inflationary m)
+      || Morphism.left m u.upper <= v.lower
+      || reaches u m v
+  in
+  List.for_all pairs ~f:(fun (node, img) ->
+    match node.state with
+    | Rank _ -> false
+    | Generic { above; below; guarded; scheme_meets } ->
+      List.is_empty guarded
+      && List.is_empty scheme_meets
+      && (match img with
+          | `Node w -> node.lower <= w.lower && w.upper <= node.upper
+          | `Point p -> node.lower <= p && p <= node.upper)
+      && List.for_all above ~f:(fun c ->
+        holds img c.implied_morphism (image c.other))
+      && List.for_all below ~f:(fun c ->
+        holds (image c.other) c.implied_morphism img))
+;;

@@ -19,10 +19,18 @@ type t =
 
 (** [spliced]: [name] is a free variable of code spliced here, not written here.
     Such code is of the quote's level, so a local of an earlier level doesn't
-    bind it, and it stays a free variable of the quote. *)
+    bind it, and it stays a free variable of the quote.
+
+    [statically_resolved]: the reference comes from decoded [Syntax] code in
+    [Stag.Code.run] that already passed static embeddability checking. *)
 val of_entry
   :  ?spliced:bool
+  -> ?statically_resolved:bool
   -> Scope.t
   -> name:string
   -> Env.Entry.t option
   -> t
+
+(** Reconstructs a resolution from the static resolution recorded when the code
+    was first checked, without re-checking modes. *)
+val of_static : Scope.t -> Typed.Static_resolution.t -> Env.Entry.t -> t

@@ -47,7 +47,8 @@ let x = 1
     val z : int
     (y/5
      (Toplevel_splice
-      (code (Quote (Var (Persistent (Toplevel x/4)) : int) : <int>{}))
+      (code
+       (Quote (Var (Persistent (Toplevel x/4)) : int) : "<int @ const static>{}"))
       (expansion (Var (Bound (Toplevel x/4)) : int)) : int))
     -- evaluated at compile time
     -- evaluated

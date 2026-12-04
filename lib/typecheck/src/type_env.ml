@@ -136,6 +136,35 @@ module Link_layout = struct
   ;;
 end
 
+module Link_no_cell = struct
+  type t =
+    { target : Type.ty
+    ; frontier : (Type.ty, Nothing.t) Type.Var.t list
+    ; generic : bool list
+    ; no_cell : bool
+    }
+
+  let set table (var : (Type.ty, Nothing.t) Type.Var.t) t =
+    let old = Hashtbl.find table var.id in
+    Mode.Private.Undo.change
+      ~undo:(fun () ->
+        match old with
+        | Some old -> Hashtbl.set table ~key:var.id ~data:old
+        | None -> Hashtbl.remove table var.id)
+      (fun () -> Hashtbl.set table ~key:var.id ~data:t)
+  ;;
+
+  let find table (var : (Type.ty, Nothing.t) Type.Var.t) ~target ~frontier =
+    match Hashtbl.find table var.id with
+    | Some t
+      when phys_equal t.target target
+           && List.equal phys_equal t.frontier frontier
+           && List.equal Bool.equal t.generic (Link_layout.generic frontier) ->
+      Some t.no_cell
+    | Some _ | None -> None
+  ;;
+end
+
 type t =
   { fresh : Fresh.t
   ; evaluate_splice :
@@ -164,6 +193,8 @@ type t =
   (** Set by [create]: what a layout is depends on the types declared. *)
   ; link_layouts : Link_layout.t Int.Table.t
   (** Of [Link]s of type variables, by id. *)
+  ; link_no_cell_strict : Link_no_cell.t Int.Table.t
+  ; link_no_cell_optimistic : Link_no_cell.t Int.Table.t
   ; mutable viewpoint : Module_scope.t option
   (** Where types are seen from, if not where they are resolved: a sealed
       module's abstract types are opaque outside it. *)
@@ -201,6 +232,8 @@ let create_tables
   ; references = Option.some_if record_references (Loc.Table.create ())
   ; layouts = Set_once.create ()
   ; link_layouts = Int.Table.create ()
+  ; link_no_cell_strict = Int.Table.create ()
+  ; link_no_cell_optimistic = Int.Table.create ()
   ; viewpoint = None
   ; viewed_kinds = String.Table.create ()
   ; import = (fun _ -> false)
@@ -210,28 +243,18 @@ let create_tables
 ;;
 
 let builtins =
-  List.map
-    [ "int"; "bool"; "string"; "char"; "unit"; Type.exn_name; Type.error_name ]
-    ~f:(fun name ->
-      { Type_decl.name = Located.create name
-      ; params = []
-      ; kind = Abstract
-      ; nonrec_ = false
-      })
-  @ [ { Type_decl.name = Located.create "ptr"
-      ; params =
-          [ Located.create (Type_decl.Param.Ty "a")
-          ; Located.create (Type_decl.Param.Mode "p")
-          ]
-      ; kind = Abstract
-      ; nonrec_ = false
-      }
-    ; { Type_decl.name = Located.create Type.array_name
-      ; params = [ Located.create (Type_decl.Param.Ty "a") ]
-      ; kind = Abstract
-      ; nonrec_ = false
-      }
-    ]
+  List.filter_map Builtin_type.declared ~f:(fun builtin ->
+    let%map.Option params = builtin.declared in
+    { Type_decl.name = Located.create builtin.name
+    ; params =
+        List.map params ~f:(fun (param : Builtin_type.Param.t) ->
+          Located.create
+            (match param with
+             | Ty name -> Type_decl.Param.Ty name
+             | Mode name -> Type_decl.Param.Mode name))
+    ; kind = Abstract
+    ; nonrec_ = false
+    })
 ;;
 
 let builtin_names =
@@ -267,8 +290,12 @@ let rec has_splice (expr : Type_expr.t) =
   | Tuple tys -> List.exists tys ~f:has_splice
   | Code { inner; context } -> has_splice inner || row_has_splice context
   | Record row | Variant row -> row_has_splice row
-  | Mut ty | Immut ty | Moded (ty, _) | Constrained (ty, _) | Modality (ty, _)
-    -> has_splice ty
+  | Mut ty
+  | Immut ty
+  | Moded (ty, _)
+  | Write_mode (ty, _)
+  | Constrained (ty, _)
+  | Modality (ty, _) -> has_splice ty
 
 and row_has_splice (row : Type_expr.row) =
   match row.txt with
@@ -521,7 +548,26 @@ module Ptr_sugar = struct
     | Default
     | Args
 
+  let mode_arg_atoms ({ stage; provenance } : Mode_arg.Const.t)
+    : Mode_expr.Atom.t list
+    =
+    let stage : Mode_expr.Atom.t =
+      match stage with
+      | Const -> Const
+      | Portable -> Portable
+      | Nonportable -> Nonportable
+    in
+    let provenance : Mode_expr.Atom.t =
+      match provenance with
+      | Static -> Static
+      | Gc -> Gc
+      | External -> External
+    in
+    [ stage; provenance ]
+  ;;
+
   let desugar (args : Type_expr.arg list) ~arity ~default ~loc =
+    let default = mode_arg_atoms default in
     if List.length args <> arity - 1
     then args, Args
     else (
@@ -1188,9 +1234,21 @@ let rec elaborate'
       let tys, syntax = List.unzip tys in
       Type.TTuple tys, Type_expr.Tuple syntax
     | Code { inner; context } ->
-      let%bind.Result inner, inner_syntax = elaborate inner in
+      let default = Arrow_modes.default_const in
+      let%bind.Result inner, mode, inner_syntax =
+        match inner.txt with
+        | Moded (ty, written) ->
+          let%bind.Result elaborated, syntax = elaborate ty in
+          let%map.Result mode = Vars.mode_side vars written ~default in
+          ( elaborated
+          , mode
+          , { inner with txt = Type_expr.Moded (syntax, written) } )
+        | _ ->
+          let%map.Result elaborated, syntax = elaborate inner in
+          elaborated, Vars.unwritten vars ~default ~loc:inner.loc, syntax
+      in
       let%map.Result context, context_syntax = elaborate_row context in
-      ( Type.TCode { inner; context }
+      ( Type.TCode { inner; context; mode }
       , Type_expr.Code { inner = inner_syntax; context = context_syntax } )
     | Record row ->
       let%bind.Result row, syntax = elaborate_row row ~allow_mut:false in
@@ -1211,7 +1269,8 @@ let rec elaborate'
       in
       ty, syntax.txt
     | Splice _ -> Error (Typecheck_error.create ~loc Misplaced_type_splice)
-    | Mut _ | Immut _ -> Error (Typecheck_error.create ~loc Misplaced_mut)
+    | Mut _ | Immut _ | Write_mode _ ->
+      Error (Typecheck_error.create ~loc Misplaced_mut)
     | Moded (ty, mode) ->
       let%map.Result ty, syntax = elaborate ty in
       ty, Type_expr.Moded (syntax, mode)
@@ -1258,28 +1317,65 @@ and elaborate_row
       | Extend ({ txt = name; loc }, _, _) when Set.mem seen name ->
         Error (Typecheck_error.create ~loc (Duplicate_row_entry name))
       | Extend (({ txt = name; loc = _ } as label), entry, rest) ->
-        let marked (assigned : Type.presence) inner ~mark =
-          let%map.Result ty, inner_syntax =
-            elaborate' t module_ vars ~splices ~expansions inner
-          in
-          assigned, ty, { entry with txt = mark inner_syntax }
+        let elaborate_entry (inner : Type_expr.t) =
+          if not allow_mut
+          then (
+            let%map.Result ty, syntax =
+              elaborate' t module_ vars ~splices ~expansions inner
+            in
+            None, ty, syntax)
+          else (
+            let default = Arrow_modes.default_const in
+            let read_part (ty_expr : Type_expr.t) =
+              match ty_expr.txt with
+              | Moded (base, written) ->
+                let%bind.Result ty, syntax =
+                  elaborate' t module_ vars ~splices ~expansions base
+                in
+                let%map.Result read = Vars.mode_side vars written ~default in
+                ( read
+                , ty
+                , { ty_expr with txt = Type_expr.Moded (syntax, written) } )
+              | _ ->
+                let%map.Result ty, syntax =
+                  elaborate' t module_ vars ~splices ~expansions ty_expr
+                in
+                Vars.unwritten vars ~default ~loc:ty_expr.loc, ty, syntax
+            in
+            match inner.txt with
+            | Write_mode (base, written_write) ->
+              let%bind.Result read, ty, base_syntax = read_part base in
+              let%map.Result write =
+                Vars.mode_side vars written_write ~default
+              in
+              ( Some (Entry_modes.create ~read ~write)
+              , ty
+              , { inner with
+                  txt = Type_expr.Write_mode (base_syntax, written_write)
+                } )
+            | _ ->
+              let%map.Result read, ty, syntax = read_part inner in
+              Some (Entry_modes.same_mode read), ty, syntax)
         in
-        let%bind.Result (assigned : Type.presence), ty, ty_syntax =
+        let marked (assigned : Type.presence) inner ~mark =
+          let%map.Result mode, ty, inner_syntax = elaborate_entry inner in
+          assigned, mode, ty, { entry with txt = mark inner_syntax }
+        in
+        let%bind.Result (assigned : Type.presence), mode, ty, ty_syntax =
           match entry.txt with
           | Mut inner when allow_mut ->
             marked Present inner ~mark:(fun ty -> Type_expr.Mut ty)
           | Immut inner when allow_mut ->
             marked Absent inner ~mark:(fun ty -> Type_expr.Immut ty)
           | _ ->
-            let%map.Result ty, ty_syntax =
-              elaborate' t module_ vars ~splices ~expansions entry
-            in
+            let%map.Result mode, ty, ty_syntax = elaborate_entry entry in
             ( (if allow_mut then Vars.assigned vars else Type.Absent)
+            , mode
             , ty
             , ty_syntax )
         in
         let%map.Result rest, rest_syntax = go rest ~seen:(Set.add seen name) in
-        ( Type.RExtend (name, Present, assigned, ty, rest)
+        ( Type.RExtend (name, Present, assigned, mode, ty, rest)
         , Type_expr.Extend (label, ty_syntax, rest_syntax) )
       | Var { txt = name; loc } ->
         let%map.Result var = Vars.row vars name ~loc in
@@ -1305,12 +1401,11 @@ and elaborate_con
     if decl.failed then Error Typecheck_error.already_reported else Ok ()
   in
   let args, sugar =
-    match decl.name with
-    | name when String.equal name Type.ptr_name ->
-      Ptr_sugar.desugar args ~arity:2 ~default:[ Nonportable; Gc ] ~loc
-    | name when String.equal name Type.offset_name ->
-      Ptr_sugar.desugar args ~arity:3 ~default:[ Nonportable; External ] ~loc
-    | _ -> args, Ptr_sugar.Args
+    match
+      Option.bind (Builtin_type.find decl.name) ~f:(fun b -> b.mode_sugar)
+    with
+    | Some { arity; default } -> Ptr_sugar.desugar args ~arity ~default ~loc
+    | None -> args, Ptr_sugar.Args
   in
   let expected = List.length decl.decl.params in
   let got = List.length args in
@@ -1330,7 +1425,7 @@ and elaborate_con
       (* [{...}] parses as a row, but is a record type for a type parameter. *)
       | Ty _, Some (Row row) ->
         let%map.Result row, syntax =
-          elaborate_row t module_ vars ~splices ~expansions row
+          elaborate_row ~allow_mut:false t module_ vars ~splices ~expansions row
         in
         Type.ATy (Fresh.record t.fresh row), Type_expr.Row syntax
       | (Row _ | Mode _), Some (Row row) ->
@@ -1635,54 +1730,7 @@ let prepare_kind t (decl : Decl.t) =
     match ty.txt with
     | Modality (inner, mode) ->
       let%bind.Result modality =
-        match mode.txt with
-        | Atoms atoms
-          when List.exists atoms ~f:(fun (atom : Mode_expr.Atom.t) ->
-                 match atom with
-                 | Regional | Local -> true
-                 | Global
-                 | Const
-                 | Portable
-                 | Nonportable
-                 | Static
-                 | Gc
-                 | External
-                 | Writable
-                 | Read_only -> false) ->
-          Error
-            (Typecheck_error.create ~loc:mode.loc Relative_locality_modality)
-        | Atoms atoms ->
-          Mode_atoms.declared ~default:Mode.Const.max atoms ~loc:mode.loc
-          |> Result.map ~f:Member_modality.of_atoms
-        | Var_at _ ->
-          Error
-            (Typecheck_error.create
-               ~loc:mode.loc
-               (Invalid_mode
-                  "a modality is a mode parameter or modes, not a locality \
-                   with a mode parameter"))
-        | Meet_vars _ ->
-          Error
-            (Typecheck_error.create
-               ~loc:mode.loc
-               (Invalid_mode "a modality of a declaration is not a `meet(...)`"))
-        | Var name ->
-          (match
-             List.findi decl.decl.params ~f:(fun _ param ->
-               String.equal (Type_decl.Param.name param.txt) name)
-           with
-           | Some (index, { txt = Mode _; _ }) ->
-             Ok (Member_modality.Param index)
-           | Some (_, { txt = Ty _ | Row _; _ }) ->
-             Error
-               (Typecheck_error.create
-                  ~loc:mode.loc
-                  (Type_variable_kind_mismatch name))
-           | None ->
-             Error
-               (Typecheck_error.create
-                  ~loc:mode.loc
-                  (Mode_variable_in_declaration name)))
+        Type_decl_check.member_modality ~params:decl.decl.params mode
       in
       let%map.Result elaborated, syntax = elaborate inner in
       elaborated, { ty with txt = Type_expr.Modality (syntax, mode) }, modality
@@ -1821,12 +1869,9 @@ let variances t =
   let assumed = String.Table.create () in
   let complete = ref true in
   let rec lookup name =
-    match name with
-    | name when String.equal name Type.ptr_name ->
-      Some [ Variance.Invariant; Invariant ]
-    | name when String.equal name Type.box_name -> Some [ Variance.Covariant ]
-    | name when String.equal name Type.array_name -> Some [ Variance.Invariant ]
-    | _ -> Option.bind (find t t.types name) ~f:of_decl
+    match Builtin_type.find name with
+    | Some builtin -> Some builtin.variances
+    | None -> Option.bind (find t t.types name) ~f:of_decl
   and of_decl (decl : Decl.t) =
     match decl.variances with
     | Some variances -> Some variances
@@ -1935,6 +1980,12 @@ let work = Work.create "typecheck.types"
 (* Whether [root] is pointer-free, taking the layouts not known yet, which it
    collects, to be: [`Nominal] is a declared type of arguments known to be
    pointer-free or not. *)
+let builtin_pointer_free (builtin : Builtin_type.t) =
+  match builtin.layout with
+  | Pointer_free -> true
+  | Has_pointers -> false
+;;
+
 let pointer_free' t ~check root =
   let collected = ref [] in
   let unknown layout =
@@ -2007,15 +2058,15 @@ let pointer_free' t ~check root =
       (match Type.canonical_ty ty with
        | TVar ({ state = Unbound _; _ } as var) -> unknown_var var
        | TVar _ | TArrow _ | TCode _ -> false
-       | TCon (("int" | "bool" | "char" | "unit"), []) -> true
-       | TCon (name, []) when String.equal name Type.raw_ptr_name -> true
-       | TCon (name, _) when String.equal name Type.offset_name -> true
-       | TCon (name, _) when Type.is_pointer_name name -> false
        | TCon (name, args) ->
-         (match find t t.types name with
-          | Some ({ decl = { kind = Splice _; _ }; checked = None; _ } as decl)
-            -> pending params decl args
-          | _ -> nominal name (List.map args ~f:(arg params)))
+         (match Builtin_type.find name with
+          | Some builtin -> builtin_pointer_free builtin
+          | None ->
+            (match find t t.types name with
+             | Some
+                 ({ decl = { kind = Splice _; _ }; checked = None; _ } as decl)
+               -> pending params decl args
+             | _ -> nominal name (List.map args ~f:(arg params))))
        | TTuple tys -> List.for_all tys ~f:(ty_ params)
        | TRecord { id; row } | TVariant { id; row } ->
          node params id ~f:(fun () -> row_ params row))
@@ -2031,7 +2082,7 @@ let pointer_free' t ~check root =
        | RVar ({ state = Unbound _; _ } as var) ->
          unknown (Var_layout.of_row (layouts t) var)
        | RVar _ -> false
-       | RExtend (_, presence, _, entry, rest) ->
+       | RExtend (_, presence, _, _, entry, rest) ->
          (match Type.canonical_presence presence with
           | Absent -> true
           | Present -> ty_ params entry
@@ -2154,7 +2205,8 @@ let pointer_free' t ~check root =
       in
       let result =
         match decl.kind with
-        | Abstract -> false
+        | Abstract ->
+          Option.exists (Builtin_type.find name) ~f:builtin_pointer_free
         | Alias body -> ty_ params body
         | Record fields ->
           List.for_all fields ~f:(fun (field : Signature.Field.t) ->
@@ -2295,8 +2347,12 @@ let decl_reaches_splice t root =
       || row_reaches_splice module_ ~by_value:false context
     | Tuple tys -> List.exists tys ~f:(expr_reaches_splice module_ ~by_value)
     | Record row | Variant row -> row_reaches_splice module_ ~by_value row
-    | Mut ty | Immut ty | Moded (ty, _) | Constrained (ty, _) | Modality (ty, _)
-      -> expr_reaches_splice module_ ~by_value ty
+    | Mut ty
+    | Immut ty
+    | Moded (ty, _)
+    | Write_mode (ty, _)
+    | Constrained (ty, _)
+    | Modality (ty, _) -> expr_reaches_splice module_ ~by_value ty
     | Con (path, args) ->
       (match Module_scope.peek module_ Type path.txt with
        | Needs_splice -> true
@@ -2309,7 +2365,7 @@ let decl_reaches_splice t root =
          let target = find t t.types name in
          let is_opaque_ptr =
            match target with
-           | Some d -> Type.is_pointer_name d.name
+           | Some d -> Builtin_type.by_value_indirection d.name
            | None -> false
          in
          let arg_by_value = by_value && not is_opaque_ptr in
@@ -2369,7 +2425,7 @@ let ensure_with t ~visited =
     | REmpty -> ()
     | RVar { id; state = Link next; _ } -> if visit id then walk_row next
     | RVar { state = Unbound _ | Generic; _ } -> ()
-    | RExtend (_, _, _, ty, rest) ->
+    | RExtend (_, _, _, _, ty, rest) ->
       walk_ty ty;
       walk_row rest
   and ensure_con name =
@@ -2723,47 +2779,77 @@ let layout_of t ty : Var_layout.Layout_of.t =
   layout_of' t ~check:(check t) (`Ty ty)
 ;;
 
-let reaches_no_cell t ty =
+let reaches_no_cell' ~unbound_var t ty =
   (* A conjunction over what is reachable, keyed by what is known of the
      arguments: a state seen before adds nothing. *)
+  let cache =
+    if unbound_var then t.link_no_cell_optimistic else t.link_no_cell_strict
+  in
+  let can_cache =
+    Option.is_none t.viewpoint && Mode.Private.Undo.cacheable ()
+  in
   let seen = Hash_set.Poly.create () in
-  let seen_ids = Int.Hash_set.create () in
+  let uncacheable = ref false in
+  let once key params f =
+    let key = key, Map.to_alist params in
+    if Hash_set.mem seen key
+    then (
+      uncacheable := true;
+      true)
+    else (
+      Hash_set.add seen key;
+      f ())
+  in
   let rec ty_ params (ty : Type.ty) =
     match ty with
-    | TVar { id; state = Link target; _ } ->
-      let key = `Link id, Map.to_alist params in
-      Hash_set.mem seen key
-      ||
-      (Hash_set.add seen key;
-       ty_ params target)
+    | TVar ({ id; state = Link target; _ } as var) ->
+      (match Type.frontier var with
+       | Some frontier when can_cache && Map.is_empty params ->
+         (match Link_no_cell.find cache var ~target ~frontier with
+          | Some no_cell -> no_cell
+          | None ->
+            let outer_uncacheable = !uncacheable in
+            uncacheable := false;
+            let no_cell =
+              once (`Link id) params (fun () -> ty_ params target)
+            in
+            let sub_uncacheable = !uncacheable in
+            uncacheable := sub_uncacheable || outer_uncacheable;
+            if not sub_uncacheable
+            then
+              Link_no_cell.set
+                cache
+                var
+                { target
+                ; frontier
+                ; generic = Link_layout.generic frontier
+                ; no_cell
+                };
+            no_cell)
+       | Some _ | None -> once (`Link id) params (fun () -> ty_ params target))
     | _ -> ty_canonical params (Type.canonical_ty ty)
   and ty_canonical params (ty : Type.ty) =
     match ty with
     | TVar { id; state = Generic; _ } when Map.mem params id ->
       Map.find_exn params id
-    | TVar _ -> false
+    | TVar _ -> unbound_var
     | TArrow _ | TCode _ -> true
-    | TCon (name, _) when String.equal name Type.offset_name -> true
-    | TCon (name, [ ATy contents ]) when String.equal name Type.box_name ->
-      ty_ params contents
-    | TCon (name, _) when Type.is_pointer_name name -> false
-    | TCon (name, args) -> nominal name (List.map args ~f:(arg params))
+    | TCon (name, args) ->
+      (match Builtin_type.find name with
+       | Some { cells = None_reached; _ } -> true
+       | Some { cells = Reached; _ } -> false
+       | Some { cells = Of_contents; _ } -> List.for_all args ~f:(arg params)
+       | None -> nominal name (List.map args ~f:(arg params)))
     | TTuple tys -> List.for_all tys ~f:(ty_ params)
     | TRecord { id; row } | TVariant { id; row } ->
-      if Map.is_empty params
-      then
-        Hash_set.mem seen_ids id
-        ||
-        (Hash_set.add seen_ids id;
-         row_ params row)
-      else row_ params row
+      once (`Structural id) params (fun () -> row_ params row)
   and row_ params (row : Type.row) =
     match Type.canonical_row row with
     | REmpty -> true
     | RVar { id; state = Generic; _ } when Map.mem params id ->
       Map.find_exn params id
-    | RVar _ -> false
-    | RExtend (_, presence, _, entry, rest) ->
+    | RVar _ -> unbound_var
+    | RExtend (_, presence, _, _, entry, rest) ->
       (match Type.canonical_presence presence with
        | Absent -> true
        | Present | PVar _ -> ty_ params entry)
@@ -2773,17 +2859,18 @@ let reaches_no_cell t ty =
     | ARow entry -> row_ params entry
     | AMode _ -> true
   and nominal name args =
-    Hash_set.mem seen (`Nominal (name, args), [])
-    ||
+    once (`Nominal (name, args)) Int.Map.empty
+    @@ fun () ->
     match
       match find t t.types name with
       | None -> None
       | Some { checked = Some checked; _ } -> Some checked
-      | Some { decl = { kind = Splice _; _ }; _ } -> None
+      | Some { decl = { kind = Splice _; _ }; _ } ->
+        uncacheable := true;
+        None
       | Some _ -> Result.ok (check t name)
     with
     | Some decl ->
-      Hash_set.add seen (`Nominal (name, args), []);
       let params =
         List.zip_exn decl.params args
         |> List.filter_map ~f:(fun (param, holds) ->
@@ -2807,11 +2894,37 @@ let reaches_no_cell t ty =
   ty_ Int.Map.empty ty
 ;;
 
+let reaches_no_cell t ty = reaches_no_cell' ~unbound_var:false t ty
+
 let crosses_access t ty =
   match layout_of t ty with
-  | Pointer_free -> true
-  | Has_pointers -> reaches_no_cell t ty
+  | Pointer_free | Has_pointers -> reaches_no_cell t ty
   | Depends _ -> false
+;;
+
+let mode_crossing t ty =
+  let immediate () =
+    if reaches_no_cell t ty
+    then Mode.Crossing.immediate
+    else { Mode.Crossing.immediate with access = Never }
+  in
+  let guarded layout =
+    let crossing = Mode.Crossing.while_pointer_free layout in
+    if reaches_no_cell' ~unbound_var:true t ty
+    then crossing
+    else { crossing with access = Never }
+  in
+  match layout_of t ty with
+  | Pointer_free -> immediate ()
+  | Depends layouts
+    when List.for_all layouts ~f:(fun layout ->
+           Option.is_some (Mode.Layout.bound layout)) -> immediate ()
+  | Has_pointers ->
+    if reaches_no_cell t ty
+    then { Mode.Crossing.none with access = Always }
+    else Mode.Crossing.none
+  | Depends [ layout ] -> guarded layout
+  | Depends deps -> guarded (Var_layout.above (layouts t) deps)
 ;;
 
 let create
@@ -2839,6 +2952,7 @@ let create
             | Ok params -> params
             | Error _ -> None))
     ; variances = variances t
+    ; crossing = mode_crossing t
     };
   Set_once.set_exn
     t.layouts

@@ -36,7 +36,9 @@ let label t = loc (pick t [ "a"; "b"; "long_label"; "A"; "Some_tag"; "_x'" ])
 let name t = loc (lident t)
 
 (* [_] too, so that [let _ = a in b] is checked to stay apart from [a; b]. *)
-let binder t = if int t 4 = 0 then loc "_" else name t
+let binder t : Binder.t =
+  if int t 4 = 0 then Wildcard Loc.none else Name (name t)
+;;
 
 let path t ~last =
   Path.of_list_exn
@@ -324,7 +326,7 @@ and expr t : Expr.t =
              Let_nonrec
                (binder t, list t ~min:0 ~max:2 binding, annot t, expr t, expr t))
          ; (fun t -> Seq (expr t, expr t))
-         ; (fun t -> Let_mut (name t, annot t, expr t, expr t))
+         ; (fun t -> Let_mut (Name (name t), annot t, expr t, expr t))
          ; (fun t -> Assign (loc (decl_path t ~last:lident), expr t))
          ; (fun t -> Store (loc (Expr.Deref (expr t)), expr t))
          ; (fun t ->

@@ -927,3 +927,59 @@ write-barrier step.
 - Syntax: `=>>` and the `a => b` shorthand.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
+
+## Remaining builtin-type name checks
+
+`Stag_types.Builtin_type` now holds the metadata table (`Kind.t`, `declared`,
+`layout`, `cells`, `variances`, `mode_sugar`, `by_value_indirection`), used by
+`type_env.ml`, `value_layout.ml`, `c_signature.ml`, and
+`stag_runtime_types.ml`. The remaining scattered `String.equal name Type.*_name`
+checks below should be migrated to exhaustive matches on `Builtin_type.Kind.t`:
+
+- `lib/types/src/type.ml`: `Printer` sugar for `ptr` and `offset` (requires
+  moving or splitting printer sugar after `Builtin_type`, since `Type` is
+  compiled before `Builtin_type`).
+- `lib/core_ir/src/persistent_lift.ml`: `iter_ptr_leaves`,
+  `collect_reachable_fns`, `is_pure_static_graph`, `lower_persistent_global`
+  (`raw_ptr`, `box`, `array`, `ptr`).
+- `lib/core_ir/src/static_lift.ml`: `emit_node_into`, `emit_erase_layout_desc`
+  (`box`).
+- `lib/runtime_eval/src/lower.ml`: `replace_error_with_unit`,
+  `shape_of_concrete_ty`, `layout_of_concrete_ty` (`error`).
+- `lib/runtime_eval/src/value.ml`: `sexp_of_mem`, `to_string_hum_mem`
+  (`offset`, `raw_ptr`, `box`, `array`).
+- `lib/runtime_eval/src/value_reencode.ml`: `reencode` (`box`, `array`).
+- `lib/runtime_eval/src/syntax_decode.ml` (`decode`) and
+  `lib/runtime_eval/src/syntax_lift.ml` (`emit_node`) (`box`).
+
+## Interface syntax for presence-guarded and row-bound constraints
+
+`Type.Printer` (under `check -modes`) now prints `If_assigned` /
+`If_assigned_kept` constraints and row-bound lock chains honestly (for example
+`mut?'a` entries with `'a => assign(x : 'm1 <= 'm2 under [closure 'm0])` and
+`..'b <= {..'c} under [closure 'm0]`), and `stag print-interface` /
+`[%%generated]` fail loudly rather than printing a weaker type when a value's
+inferred signature uses presence variables, `where` row/presence bounds, or
+`If_assigned` / `If_assigned_kept` constraints.
+
+This is a priority: until it is done, `print-interface` and `[%%generated]`
+fail for any staging library (e.g. `power` and `app` in
+`tests/code_run.stag`, anything with `where ..'a <= {..'b}`).
+
+Context entry modes are invariant under annotation. The read position could
+be covariant and the write position contravariant; relax this later.
+
+Follow-up work to let `print-interface` -> `check` round-trip functions like
+`let use c = .< let mut x = Ptr.make 0 in let g _ = .~c in g () >.` directly:
+
+- Add surface / `.stagi` syntax, parser, AST (`Stag.Type_expr`), and
+  `Type_env` elaboration for:
+  - presence-polymorphic context entries (`x?'p : ...`) and assignment
+    presence markers (`mut?'a ...`);
+  - `where` clauses on value signatures with row bounds
+    (`..'b <= { ... } [under [closure 'm; region; exclave]]`), presence
+    bounds (`'p <= 'q`), conditional equalities (`'p => t1 = t2`), and
+    presence-guarded assignment constraints
+    (`'a => assign(x : m1 <= m2 [under [...]])`).
+- Update `Scheme` sealing (`is_as_general_as`) to verify the elaborated
+  presence-guarded and lock-chain constraints against the implementation.

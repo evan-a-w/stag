@@ -46,6 +46,7 @@ and ty =
   | TCode of
       { inner : ty
       ; context : row
+      ; mode : Arrow_modes.Side.t
       }
   | TRecord of
       { id : Id.t
@@ -59,7 +60,7 @@ and ty =
 
 and row =
   | REmpty
-  | RExtend of string * presence * presence * ty * row
+  | RExtend of string * presence * presence * Entry_modes.t option * ty * row
   | RVar of (row, bound) var
 
 and presence =
@@ -67,10 +68,20 @@ and presence =
   | Absent
   | PVar of (presence, presence_bound) var
 
+and assign_constraint =
+  { name : string
+  ; ty : ty
+  ; outer : Arrow_modes.Side.t
+  ; inner : Arrow_modes.Side.t
+  ; locks : Mode.Lock_chain.Lock.t list
+  ; loc : Loc.t
+  }
+
 and presence_bound =
   | At_most of presence
   | At_least of presence
   | If_present of ty * ty
+  | If_assigned of assign_constraint
 
 and arg =
   | ATy of ty
@@ -80,6 +91,8 @@ and arg =
 and bound =
   { row : row
   ; shadowed : String.Set.t
+  ; locks : Mode.Lock_chain.Lock.t list
+  ; loc : Loc.t
   }
 
 and bounded =
@@ -97,6 +110,11 @@ and kept =
       ; presence : (presence, presence_bound) var
       ; ty1 : ty
       ; ty2 : ty
+      }
+  | If_assigned_kept of
+      { id : Id.t
+      ; presence : (presence, presence_bound) var
+      ; assign : assign_constraint
       }
 
 and unification_error =
@@ -118,10 +136,12 @@ and row_mismatch_reason =
   | Missing_label of string
   | Presence_mismatch of string
   | Assigned of string
+  | Modes of string * Mode.Error.t
   | Cyclic_row
 
 let kept_id = function
-  | Row_bound { id; _ } | If_present_kept { id; _ } -> id
+  | Row_bound { id; _ } | If_present_kept { id; _ } | If_assigned_kept { id; _ }
+    -> id
 ;;
 
 module Var = struct
@@ -237,6 +257,10 @@ let error_name = "<error>"
 let error = TCon (error_name, [])
 let arrow arg res = TArrow (arg, res, Arrow_modes.default)
 
+let code ~inner ~context =
+  TCode { inner; context; mode = Fixed Arrow_modes.default_const }
+;;
+
 (* Path compression, for a [Link] not already to the canonical value. Its new
    [Link] is the only allocation of the [canonical_*] functions, and rare once
    paths are compressed, so it is not checked. *)
@@ -297,13 +321,6 @@ let box_name = Prelude_path.canonical "box"
 let array_name = "array"
 let raw_ptr_name = Prelude_path.canonical "Unsafe.Raw_ptr.t"
 let raw_ptr = TCon (raw_ptr_name, [])
-
-let is_pointer_name name =
-  String.equal name ptr_name
-  || String.equal name box_name
-  || String.equal name array_name
-;;
-
 let box contents = TCon (box_name, [ ATy contents ])
 
 let of_box ty =
@@ -337,7 +354,8 @@ let of_array ty =
 let rec tail_var row =
   match row with
   | REmpty -> None
-  | RExtend (_, _, _, _, row') | RVar { state = Link row'; _ } -> tail_var row'
+  | RExtend (_, _, _, _, _, row') | RVar { state = Link row'; _ } ->
+    tail_var row'
   | RVar var -> Some var
 ;;
 
@@ -346,7 +364,7 @@ let presence_bound_var = function
     (match canonical_presence presence with
      | PVar var -> Some var
      | Present | Absent -> None)
-  | If_present _ -> None
+  | If_present _ | If_assigned _ -> None
 ;;
 
 (* Each part of a type a traversal looks at. *)
@@ -478,7 +496,9 @@ let rec same_ty' ((tys, _) as pairs) ty1 ty2 =
     Arrow_modes.same m1 m2 && same_ty' pairs a1 a2 && same_ty' pairs b1 b2
   | TTuple tys1, TTuple tys2 -> List.equal (same_ty' pairs) tys1 tys2
   | TCode c1, TCode c2 ->
-    same_ty' pairs c1.inner c2.inner && same_row' pairs c1.context c2.context
+    Arrow_modes.same_side c1.mode c2.mode
+    && same_ty' pairs c1.inner c2.inner
+    && same_row' pairs c1.context c2.context
   | TRecord { id = id1; _ }, TRecord { id = id2; _ }
   | TVariant { id = id1; _ }, TVariant { id = id2; _ } -> id1 = id2
   | ( (TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _)
@@ -491,10 +511,12 @@ and same_row' ((_, rows) as pairs) row1 row2 =
   match canonical_row row1, canonical_row row2 with
   | REmpty, REmpty -> true
   | RVar var1, RVar var2 -> var1.id = var2.id
-  | RExtend (name1, p1, a1, ty1, rest1), RExtend (name2, p2, a2, ty2, rest2) ->
+  | ( RExtend (name1, p1, a1, m1, ty1, rest1)
+    , RExtend (name2, p2, a2, m2, ty2, rest2) ) ->
     String.equal name1 name2
     && same_presence p1 p2
     && same_presence a1 a2
+    && Option.equal Entry_modes.same m1 m2
     && same_ty' pairs ty1 ty2
     && same_row' pairs rest1 rest2
   | (REmpty | RVar _ | RExtend _), _ -> false
@@ -517,19 +539,30 @@ let comparison () = Link_pairs.create (), Link_pairs.create ()
 let same_ty ty1 ty2 = same_ty' (comparison ()) ty1 ty2
 let same_row row1 row2 = same_row' (comparison ()) row1 row2
 
+let same_assign_constraint (a : assign_constraint) (b : assign_constraint) =
+  String.equal a.name b.name
+  && same_ty a.ty b.ty
+  && Arrow_modes.same_side a.outer b.outer
+  && Arrow_modes.same_side a.inner b.inner
+  && List.equal Mode.Lock_chain.Lock.equal a.locks b.locks
+;;
+
 let same_bound ?(same_entry_ty = fun (_ : presence) -> same_ty) bound1 bound2 =
   let rec same_rows row1 row2 =
     match canonical_row row1, canonical_row row2 with
-    | RExtend (name1, p1, a1, ty1, rest1), RExtend (name2, p2, a2, ty2, rest2)
-      ->
+    | ( RExtend (name1, p1, a1, m1, ty1, rest1)
+      , RExtend (name2, p2, a2, m2, ty2, rest2) ) ->
       String.equal name1 name2
       && same_presence p1 p2
       && same_presence a1 a2
+      && Option.equal Entry_modes.same m1 m2
       && (same_ty ty1 ty2 || same_entry_ty p1 ty1 ty2)
       && same_rows rest1 rest2
     | row1, row2 -> same_row row1 row2
   in
-  same_rows bound1.row bound2.row && Set.equal bound1.shadowed bound2.shadowed
+  same_rows bound1.row bound2.row
+  && Set.equal bound1.shadowed bound2.shadowed
+  && List.equal Mode.Lock_chain.Lock.equal bound1.locks bound2.locks
 ;;
 
 module Iter = struct
@@ -626,10 +659,13 @@ let iterate
           | Ok () -> iter_ty ~guarded ty2
           | Error _ as error -> error))
     | TTuple tys -> iter_tys ~guarded tys
-    | TCode { inner; context } ->
-      (match iter_ty ~guarded inner with
-       | Ok () -> iter_row ~guarded context
-       | Error _ as error -> error)
+    | TCode { inner; context; mode } ->
+      (match Arrow_modes.iter_side mode ~f:(fun var -> f.mode var) with
+       | Error _ as error -> error
+       | Ok () ->
+         (match iter_ty ~guarded inner with
+          | Ok () -> iter_row ~guarded context
+          | Error _ as error -> error))
     | TRecord { id; row } | TVariant { id; row } ->
       if Visited.enter_node visited id
       then iter_row ~guarded:true row
@@ -666,16 +702,24 @@ let iterate
   and iter_row ~guarded row =
     match row with
     | REmpty -> Ok ()
-    | RExtend (_, presence, assigned, ty, rest) ->
+    | RExtend (_, presence, assigned, mode, ty, rest) ->
       (match iter_presence ~guarded presence with
        | Error _ as error -> error
        | Ok () ->
          (match iter_presence ~guarded assigned with
           | Error _ as error -> error
           | Ok () ->
-            (match iter_ty ~guarded ty with
-             | Ok () -> iter_row ~guarded rest
-             | Error _ as error -> error)))
+            (match
+               match mode with
+               | None -> Ok ()
+               | Some mode ->
+                 Entry_modes.iter_result mode ~f:(fun var -> f.mode var)
+             with
+             | Error _ as error -> error
+             | Ok () ->
+               (match iter_ty ~guarded ty with
+                | Ok () -> iter_row ~guarded rest
+                | Error _ as error -> error))))
     | RVar ({ state = Link target; _ } as var) ->
       if Visited.enter_link visited ~id:var.id ~guarded
       then iter_row ~guarded target
@@ -710,7 +754,7 @@ let contains_error ty =
       String.equal name error_name || List.exists args ~f:has_arg
     | TArrow (ty1, ty2, _) -> has_ty ty1 || has_ty ty2
     | TTuple tys -> List.exists tys ~f:has_ty
-    | TCode { inner; context } -> has_ty inner || has_row context
+    | TCode { inner; context; mode = _ } -> has_ty inner || has_row context
     | TRecord { id; row } | TVariant { id; row } ->
       Visited.enter_node visited id && has_row row
   and has_arg = function
@@ -720,7 +764,7 @@ let contains_error ty =
   and has_row row =
     match row with
     | REmpty -> false
-    | RExtend (_, presence, _, ty, rest) ->
+    | RExtend (_, presence, _, _, ty, rest) ->
       (match canonical_presence presence with
        | Absent -> has_row rest
        | Present | PVar _ -> has_ty ty || has_row rest)
@@ -849,22 +893,36 @@ module Changes = struct
       both (changes, Int.max_value) (both (ty t ty1) (ty t ty2))
     | TTuple tys ->
       List.fold tys ~init:none ~f:(fun acc ty' -> both acc (ty t ty'))
-    | TCode { inner; context } -> both (ty t inner) (row t context)
+    | TCode { inner; context; mode } ->
+      let changes =
+        Arrow_modes.exists_side mode ~f:(fun var ->
+          not (phys_equal (t.mode var) var))
+      in
+      both (changes, Int.max_value) (both (ty t inner) (row t context))
     | TRecord { id; row = row' } | TVariant { id; row = row' } ->
       vertex t t.nodes id ~target:(fun () -> row t row')
 
   and row t row' =
     match row' with
     | REmpty -> none
-    | RExtend (_, presence, assigned, ty', rest) ->
+    | RExtend (_, presence, assigned, mode, ty', rest) ->
       let presence_var presence =
         match canonical_presence presence with
         | Present | Absent -> none
         | PVar var' -> var t var'
       in
+      let mode_changes =
+        match mode with
+        | None -> false
+        | Some mode ->
+          Entry_modes.exists mode ~f:(fun var ->
+            not (phys_equal (t.mode var) var))
+      in
       both
-        (both (presence_var presence) (presence_var assigned))
-        (both (ty t ty') (row t rest))
+        (mode_changes, Int.max_value)
+        (both
+           (both (presence_var presence) (presence_var assigned))
+           (both (ty t ty') (row t rest)))
     | RVar ({ state = Link target; _ } as var') ->
       vertex t t.rows var'.id ~target:(fun () -> row t target)
     | RVar var' -> var t var'
@@ -958,12 +1016,15 @@ let mapper (f : Mapper.t) =
     | TTuple tys ->
       let tys' = List.map tys ~f:map_ty in
       if List.for_all2_exn tys tys' ~f:phys_equal then ty else TTuple tys'
-    | TCode { inner; context } ->
+    | TCode { inner; context; mode } ->
       let inner' = map_ty inner in
       let context' = map_row context in
-      if phys_equal inner inner' && phys_equal context context'
+      let mode' = Arrow_modes.map_side mode ~f:f.mode in
+      if phys_equal inner inner'
+         && phys_equal context context'
+         && phys_equal mode mode'
       then ty
-      else TCode { inner = inner'; context = context' }
+      else TCode { inner = inner'; context = context'; mode = mode' }
     | TRecord { id; row } | TVariant { id; row } ->
       Copy.memo nodes id ~new_id:f.id ~f:(fun () ->
         if not (fst (Changes.ty changes ty))
@@ -987,17 +1048,27 @@ let mapper (f : Mapper.t) =
   and map_row row =
     match row with
     | REmpty -> row
-    | RExtend (name, presence, assigned, ty, rest) ->
+    | RExtend (name, presence, assigned, mode, ty, rest) ->
       let presence' = map_presence presence in
       let assigned' = map_presence assigned in
+      let mode' =
+        match mode with
+        | None -> mode
+        | Some entry_modes ->
+          let entry_modes' = Entry_modes.map entry_modes ~f:f.mode in
+          if phys_equal entry_modes entry_modes'
+          then mode
+          else Some entry_modes'
+      in
       let ty' = map_ty ty in
       let rest' = map_row rest in
       if phys_equal presence presence'
          && phys_equal assigned assigned'
+         && phys_equal mode mode'
          && phys_equal ty ty'
          && phys_equal rest rest'
       then row
-      else RExtend (name, presence', assigned', ty', rest')
+      else RExtend (name, presence', assigned', mode', ty', rest')
     | RVar ({ state = Link target; _ } as var) ->
       link
         rows
@@ -1035,16 +1106,17 @@ let has_unbound_var ty =
 ;;
 
 (* Only the modes of an arrow that aren't the default of a declaration's. *)
+let sexp_of_side name : Arrow_modes.Side.t -> _ = function
+  | Fixed const when Mode.Const.equal const Arrow_modes.default_const -> []
+  | Fixed const -> [ [%sexp (name : string), (const : Mode.Const.t)] ]
+  | Var _ -> []
+  | Var_at { locality = Global; _ } -> []
+  | Var_at { locality; _ } ->
+    [ [%sexp (name : string), (locality : Mode.Locality.t)] ]
+;;
+
 let sexp_of_modes ({ arg; res; curry = _ } : Arrow_modes.t) =
-  let side name : Arrow_modes.Side.t -> _ = function
-    | Fixed const when Mode.Const.equal const Arrow_modes.default_const -> []
-    | Fixed const -> [ [%sexp (name : string), (const : Mode.Const.t)] ]
-    | Var _ -> []
-    | Var_at { locality = Global; _ } -> []
-    | Var_at { locality; _ } ->
-      [ [%sexp (name : string), (locality : Mode.Locality.t)] ]
-  in
-  side "arg" arg @ side "res" res
+  sexp_of_side "arg" arg @ sexp_of_side "res" res
 ;;
 
 module Sexper = struct
@@ -1139,12 +1211,14 @@ module Sexper = struct
       Sexp.List
         ([ Sexp.Atom "TArrow"; ty t ty1; ty t ty2 ] @ sexp_of_modes modes)
     | TTuple tys -> List [ Atom "TTuple"; List (List.map tys ~f:(ty t)) ]
-    | TCode { inner; context } ->
+    | TCode { inner; context; mode } ->
       List
-        [ Atom "TCode"
-        ; List [ Atom "inner"; ty t inner ]
-        ; List [ Atom "context"; row t context ]
-        ]
+        (Sexp.
+           [ Atom "TCode"
+           ; List [ Atom "inner"; ty t inner ]
+           ; List [ Atom "context"; row t context ]
+           ]
+         @ sexp_of_side "mode" mode)
     | TRecord { id; row = r } -> node t id ~name:"TRecord" r
     | TVariant { id; row = r } -> node t id ~name:"TVariant" r
     | TVar { state = Link target; abbreviation = Some _; _ } -> ty t target
@@ -1162,16 +1236,27 @@ module Sexper = struct
   and row t row' : Sexp.t =
     match row' with
     | REmpty -> Atom "REmpty"
-    | RExtend (name, p, assigned, ty', rest) ->
+    | RExtend (name, p, assigned, mode, ty', rest) ->
       (* Only [Present] is shown, as unknown is the usual case in contexts. *)
       let assigned : Sexp.t list =
         match canonical_presence assigned with
         | Present -> [ Sexp.Atom "Assigned" ]
         | Absent | PVar _ -> []
       in
+      let mode =
+        match mode with
+        | None -> []
+        | Some { Entry_modes.read; write } ->
+          sexp_of_side "mode" read
+          @
+          if Arrow_modes.same_side read write
+          then []
+          else sexp_of_side "write" write
+      in
       Sexp.List
         ([ Sexp.Atom "RExtend"; Atom name; presence p ]
          @ assigned
+         @ mode
          @ [ ty t ty'; row t rest ])
     | RVar v ->
       List
@@ -1206,9 +1291,14 @@ let sexp_of_presence_bound = function
   | At_most presence -> [%sexp At_most (sexp_of_presence presence : Sexp.t)]
   | At_least presence -> [%sexp At_least (sexp_of_presence presence : Sexp.t)]
   | If_present (ty1, ty2) -> [%sexp If_present (ty1 : ty), (ty2 : ty)]
+  | If_assigned { name; ty; outer = _; inner = _; locks; loc = _ } ->
+    [%sexp
+      If_assigned (name : string)
+      , (ty : ty)
+      , (locks : Mode.Lock_chain.Lock.t list)]
 ;;
 
-let sexp_of_bound { row; shadowed } =
+let sexp_of_bound { row; shadowed; locks = _; loc = _ } =
   [%sexp { row : row; shadowed : String.Set.t }]
 ;;
 
@@ -1260,6 +1350,7 @@ module Printer = struct
         (* Whether a type crosses every mode axis: a side of it written without
            a mode reads back as general as a fresh variable. *)
     ; mutable weak : bool (* Whether a weak variable is named. *)
+    ; mutable unprintable_interface : bool
     ; abbreviating : Int.Hash_set.t
         (* The abbreviations being printed, by id: reached again, they are
            printed as their expansion. *)
@@ -1284,6 +1375,7 @@ module Printer = struct
     ; crosses
     ; abbreviating = Int.Hash_set.create ()
     ; weak = false
+    ; unprintable_interface = false
     ; names = Int.Table.create ()
     ; next_index = 0
     ; cycle_names = Int.Table.create ()
@@ -1362,9 +1454,9 @@ module Printer = struct
   let rec row_entries row =
     match canonical_row row with
     | REmpty -> [], None
-    | RExtend (name, presence, assigned, ty, rest) ->
+    | RExtend (name, presence, assigned, mode, ty, rest) ->
       let entries, tail = row_entries rest in
-      (name, presence, assigned, ty) :: entries, tail
+      (name, presence, assigned, mode, ty) :: entries, tail
     | RVar var -> [], Some var
   ;;
 
@@ -1372,12 +1464,12 @@ module Printer = struct
   let rec drop_implied_absent entries =
     match entries with
     | [] -> []
-    | ((name, presence, _, _) as entry) :: rest ->
+    | ((name, presence, _, _, _) as entry) :: rest ->
       let rest' = drop_implied_absent rest in
       (match canonical_presence presence with
        | Absent
          when not
-                (List.exists rest ~f:(fun (name', _, _, _) ->
+                (List.exists rest ~f:(fun (name', _, _, _, _) ->
                    String.equal name name')) -> rest'
        | Present | Absent | PVar _ -> entry :: rest')
   ;;
@@ -1406,16 +1498,19 @@ module Printer = struct
       (match tail with
        | None -> drop_implied_absent entries
        | Some _ -> entries)
-      |> List.stable_sort ~compare:(fun (a, _, _, _) (b, _, _, _) ->
+      |> List.stable_sort ~compare:(fun (a, _, _, _, _) (b, _, _, _, _) ->
         String.compare a b)
-      |> List.map ~f:(fun (name, presence, assigned, ty) ->
+      |> List.map ~f:(fun (name, presence, assigned, mode, ty) ->
         let name = label name in
         let entry name ty =
+          let assigned_presence = canonical_presence assigned in
           entry
             name
             ty
+            ~mode
+            ~assigned_presence
             ~assigned:
-              (match context, canonical_presence assigned with
+              (match context, assigned_presence with
                | true, _ -> assigned_marker t assigned ~presence_var_name
                | false, Present -> "mut "
                | false, (Absent | PVar _) -> "")
@@ -1515,24 +1610,8 @@ module Printer = struct
     Sexp.to_string (Mode.Locality.sexp_of_t locality) |> String.lowercase
   ;;
 
-  (* Where modes aren't printed in full, what restricts a side's uses: its
-     locality unless [global], and [external] if its variable is known to be. As
-     [@ local external] would read back. *)
-  let var_at_atoms var locality =
-    (if Mode.Locality.equal locality Global
-     then []
-     else [ locality_atom locality ])
-    @ (if Mode.Provenance.equal (Mode.Var.lower var).provenance External
-       then [ "external" ]
-       else [])
-    @
-    if Mode.Access.equal (Mode.Var.lower var).access Read_only
-    then [ "read_only" ]
-    else []
-  ;;
-
-  (* Without a modes printer, what a variable reads back as: on each axis, as
-     [var_at_atoms] shows it, within its bounds. *)
+  (* Without a modes printer, what a variable reads back as on each axis, within
+     its bounds. *)
   let shown var : Mode.Const.t =
     let lower = Mode.Var.lower var in
     let upper = Mode.Var.upper var in
@@ -1576,7 +1655,8 @@ module Printer = struct
     | Some var, None, _ when not t.declaration ->
       (match side with
        | Var _ -> Fixed (shown var)
-       | Fixed _ | Var_at _ -> side)
+       | Var_at { var; locality } -> Fixed { (shown var) with locality }
+       | Fixed _ -> side)
     | (Some _ | None), _, _ -> side
   ;;
 
@@ -1594,12 +1674,7 @@ module Printer = struct
     | Fixed const ->
       List.is_empty
         (side_atoms ~access:(not (crosses_access t ty)) const ~curried)
-    | Var _ -> false
-    | Var_at { var; locality } ->
-      (match t.modes with
-       | None ->
-         (not t.declaration) && List.is_empty (var_at_atoms var locality)
-       | Some _ -> false)
+    | Var _ | Var_at _ -> false
   ;;
 
   let mode_var_name t var =
@@ -1622,7 +1697,7 @@ module Printer = struct
            var
            ~side:
              (match position with
-              | `Arg -> `Arg
+              | `Arg | `Code -> `Arg
               | `Res -> `Res)
            ~reads_access:(not (t.crosses_access ty));
          " @ _"
@@ -1641,18 +1716,14 @@ module Printer = struct
         ^ name
       in
       (match t.modes, t.counting with
-       | None, _ when t.declaration -> at (mode_var_name t var)
-       | None, _ ->
-         (match var_at_atoms var locality with
-          | [] -> ""
-          | atoms -> " @ " ^ String.concat ~sep:" " atoms)
+       | None, _ -> at (mode_var_name t var)
        | Some modes, Some _ ->
          Mode_printing.count
            modes
            var
            ~side:
              (match position with
-              | `Arg -> `Mode_arg
+              | `Arg | `Code -> `Mode_arg
               | `Res -> `Res_at)
            ~reads_access:(not (t.crosses_access ty));
          at "_"
@@ -1922,11 +1993,15 @@ module Printer = struct
       parens_if
         (prec > 1)
         (List.map tys ~f:(ty_to_string t ~prec:2) |> String.concat ~sep:" * ")
-    | TCode { inner; context } ->
-      let inner = ty_to_string t ~prec:0 inner in
+    | TCode { inner; context; mode } ->
+      let mode = mode_side t mode ~ty:inner ~position:`Code in
+      let inner =
+        ty_to_string t ~prec:(if String.is_empty mode then 0 else 1) inner
+      in
       sprintf
-        "<%s>%s"
+        "<%s%s>%s"
         inner
+        mode
         (row_to_string t context ~label:Fn.id ~context:true)
     | TRecord { row; _ } -> record_to_string t row
     | TVariant { row; _ } -> variant_to_string t row
@@ -1941,7 +2016,7 @@ module Printer = struct
         ~label:(fun tag -> "`" ^ tag)
         ~row_var_name
         ~presence_var_name
-        ~entry:(fun tag ty ~assigned:_ ->
+        ~entry:(fun tag ty ~mode:_ ~assigned_presence:_ ~assigned:_ ->
           match canonical_ty ty with
           | TCon ("unit", []) -> tag
           | _ -> sprintf "%s of %s" tag (ty_to_string t ~prec:0 ty))
@@ -1952,20 +2027,101 @@ module Printer = struct
     | "", Some tail -> "[" ^ tail ^ "]"
     | entries, Some tail -> "[" ^ entries ^ "; " ^ tail ^ "]"
 
+  and mark_unprintable_interface t =
+    if Option.is_none t.counting then t.unprintable_interface <- true
+
+  and mode_atom_string t side ~ty =
+    match effective t side with
+    | Fixed const ->
+      (match
+         side_atoms
+           ~access:(not (crosses_access t ty))
+           ~curried:Arrow_modes.default_const
+           const
+       with
+       | [] -> "global"
+       | atoms -> String.concat ~sep:" " atoms)
+    | Var var ->
+      (match t.modes, t.counting with
+       | None, _ -> mode_var_name t var
+       | Some modes, Some _ ->
+         Mode_printing.count
+           modes
+           var
+           ~side:`Arg
+           ~reads_access:(not (t.crosses_access ty));
+         "_"
+       | Some modes, None ->
+         (match Mode_printing.side modes var with
+          | `Name name -> name
+          | `Atoms _ -> assert false))
+    | Var_at { var; locality } ->
+      let at name = locality_atom locality ^ " " ^ name in
+      (match t.modes, t.counting with
+       | None, _ -> at (mode_var_name t var)
+       | Some modes, Some _ ->
+         Mode_printing.count
+           modes
+           var
+           ~side:`Mode_arg
+           ~reads_access:(not (t.crosses_access ty));
+         at "_"
+       | Some modes, None ->
+         (match Mode_printing.side modes var with
+          | `Name name -> at name
+          | `Atoms _ -> assert false))
+
+  and locks_suffix t ~ty locks =
+    match t.modes, locks with
+    | None, _ | Some _, [] -> ""
+    | Some _, locks ->
+      mark_unprintable_interface t;
+      let printed =
+        List.map locks ~f:(function
+          | Mode.Lock_chain.Lock.Closure var ->
+            "closure " ^ mode_atom_string t (Arrow_modes.Side.Var var) ~ty
+          | Region -> "region"
+          | Exclave -> "exclave")
+      in
+      sprintf " under [%s]" (String.concat ~sep:"; " printed)
+
+  and assign_to_string t presence (assign : assign_constraint) =
+    mark_unprintable_interface t;
+    let inner = mode_atom_string t assign.inner ~ty:assign.ty in
+    let outer = mode_atom_string t assign.outer ~ty:assign.ty in
+    let locks = locks_suffix t ~ty:assign.ty assign.locks in
+    sprintf
+      "%s => assign(%s : %s <= %s%s)"
+      presence
+      assign.name
+      inner
+      outer
+      locks
+
   and row_var_name t var =
     bounded_var_name t var ~prefix:".." ~bounds:(fun name ->
+      if not (List.is_empty var.bounds) then mark_unprintable_interface t;
       List.map var.bounds ~f:(fun bound ->
+        let locks = locks_suffix t ~ty:(TCon ("", [])) bound.locks in
         sprintf
-          "%s <= %s"
+          "%s <= %s%s"
           name
-          (row_to_string t bound.row ~label:Fn.id ~context:true)))
+          (row_to_string t bound.row ~label:Fn.id ~context:true)
+          locks))
 
   (* A bound is printed with its lower variable, unless only the upper one keeps
      it, as a generic variable does for a variable it is not generalized with. A
      lower variable not printed otherwise is named here, so prints its bounds
      later. *)
   and presence_var_name t (var : (presence, presence_bound) Var.t) =
-    Option.iter t.counting ~f:(fun counts -> Hashtbl.incr counts var.id);
+    mark_unprintable_interface t;
+    Option.iter t.counting ~f:(fun counts ->
+      Hashtbl.incr counts var.id;
+      if Option.is_some t.modes
+         && List.exists var.bounds ~f:(function
+           | If_assigned _ -> true
+           | At_most _ | At_least _ | If_present _ -> false)
+      then Hashtbl.incr counts var.id);
     let others side =
       List.filter_map var.bounds ~f:(fun bound ->
         match side, bound with
@@ -1973,8 +2129,8 @@ module Printer = struct
           (match canonical_presence other with
            | PVar other when not (phys_equal other var) -> Some other
            | PVar _ | Present | Absent -> None)
-        | `Upper, (At_least _ | If_present _)
-        | `Lower, (At_most _ | If_present _) -> None)
+        | `Upper, (At_least _ | If_present _ | If_assigned _)
+        | `Lower, (At_most _ | If_present _ | If_assigned _) -> None)
       |> List.dedup_and_sort ~compare:(fun (a : _ Var.t) b ->
         Int.compare a.id b.id)
     in
@@ -1984,7 +2140,7 @@ module Printer = struct
           (match canonical_presence bound with
            | PVar bound -> phys_equal bound var
            | Present | Absent -> false)
-        | At_least _ | If_present _ -> false)
+        | At_least _ | If_present _ | If_assigned _ -> false)
     in
     bounded_var_name t var ~prefix:"" ~bounds:(fun name ->
       let uppers =
@@ -2006,7 +2162,9 @@ module Printer = struct
         List.filter_map var.bounds ~f:(function
           | If_present (ty1, ty2) when not (same_ty ty1 ty2) ->
             Some (equality t name ty1 ty2)
-          | If_present _ | At_most _ | At_least _ -> None)
+          | If_assigned assign when Option.is_some t.modes ->
+            Some (assign_to_string t name assign)
+          | If_present _ | If_assigned _ | At_most _ | At_least _ -> None)
       in
       uppers @ lowers @ equalities)
 
@@ -2041,8 +2199,47 @@ module Printer = struct
         ~label
         ~row_var_name
         ~presence_var_name
-        ~entry:(fun name ty ~assigned ->
-          sprintf "%s : %s%s" name assigned (ty_to_string t ~prec:0 ty))
+        ~entry:(fun name ty ~mode ~assigned_presence ~assigned ->
+          let read_mode, write_mode =
+            match context, mode with
+            | true, Some (entry_modes : Entry_modes.t) ->
+              let read = mode_side t entry_modes.read ~ty ~position:`Code in
+              let write =
+                match assigned_presence with
+                | Absent -> ""
+                | Present | PVar _ ->
+                  let unconstrained_summary =
+                    Option.is_none t.modes
+                    &&
+                    match assigned_presence, entry_modes.write with
+                    | PVar _, Var var ->
+                      Mode.Const.equal (Mode.Var.lower var) Mode.Const.min
+                      && Mode.Const.equal (Mode.Var.upper var) Mode.Const.max
+                    | _ -> false
+                  in
+                  if unconstrained_summary
+                  then ""
+                  else (
+                    let w = mode_side t entry_modes.write ~ty ~position:`Code in
+                    if String.equal w read && not (String.equal w " @ _")
+                    then ""
+                    else if String.is_empty w
+                    then " <- global"
+                    else " <- " ^ String.chop_prefix_exn w ~prefix:" @ ")
+              in
+              read, write
+            | false, _ | true, None -> "", ""
+          in
+          let ty =
+            ty_to_string
+              t
+              ~prec:
+                (if String.is_empty read_mode && String.is_empty write_mode
+                 then 0
+                 else 1)
+              ty
+          in
+          sprintf "%s : %s%s%s%s" name assigned ty read_mode write_mode)
     in
     "{" ^ String.concat ~sep:"; " (entries @ Option.to_list tail) ^ "}"
   ;;
@@ -2054,21 +2251,25 @@ module Printer = struct
       let these = bounds_of_var () in
       these @ bounds t
     | Some (Kept (Row_bound { lower; bound; _ })) ->
+      mark_unprintable_interface t;
       let lower =
         match canonical_row (RVar lower) with
         | RVar var -> row_var_name t var
         | row -> row_to_string t row ~label:Fn.id ~context:true
       in
+      let locks = locks_suffix t ~ty:(TCon ("", [])) bound.locks in
       let this =
         sprintf
-          "%s <= %s"
+          "%s <= %s%s"
           lower
           (row_to_string t bound.row ~label:Fn.id ~context:true)
+          locks
       in
       this :: bounds t
     | Some (Kept (If_present_kept { ty1; ty2; _ })) when same_ty ty1 ty2 ->
       bounds t
     | Some (Kept (If_present_kept { presence; ty1; ty2; _ })) ->
+      mark_unprintable_interface t;
       (match canonical_presence (PVar presence) with
        | PVar var ->
          let this = equality t (presence_var_name t var) ty1 ty2 in
@@ -2082,6 +2283,18 @@ module Printer = struct
          in
          this :: bounds t
        | Absent -> bounds t)
+    | Some (Kept (If_assigned_kept { presence; assign; _ })) ->
+      if Option.is_some t.modes
+      then (
+        match canonical_presence (PVar presence) with
+        | PVar var ->
+          let this = assign_to_string t (presence_var_name t var) assign in
+          this :: bounds t
+        | Present ->
+          let this = assign_to_string t "mut" assign in
+          this :: bounds t
+        | Absent -> bounds t)
+      else bounds t
   ;;
 
   (* Renders with [render] once, on a copy, to find the assignment variables
@@ -2156,6 +2369,7 @@ module Printer = struct
   ;;
 
   let weak t = t.weak || Option.exists t.modes ~f:Mode_printing.weak
+  let unprintable_interface t = t.unprintable_interface
 
   let where t =
     let pointer_free =
@@ -2223,16 +2437,17 @@ module Snapshot = struct
     | TCon (name, args) -> TCon (name, List.map args ~f:(arg t))
     | TArrow (a, b, modes) -> TArrow (ty t a, ty t b, modes)
     | TTuple tys -> TTuple (List.map tys ~f:(ty t))
-    | TCode { inner; context } ->
-      TCode { inner = ty t inner; context = row t context }
+    | TCode { inner; context; mode } ->
+      TCode { inner = ty t inner; context = row t context; mode }
     | TRecord { id; row = r } -> TRecord { id; row = row t r }
     | TVariant { id; row = r } -> TVariant { id; row = row t r }
     | TVar v -> TVar (var t.tys v ~copy:(ty t))
 
   and row t = function
     | REmpty -> REmpty
-    | RExtend (label, p, assigned, entry, rest) ->
-      RExtend (label, presence t p, presence t assigned, ty t entry, row t rest)
+    | RExtend (label, p, assigned, mode, entry, rest) ->
+      RExtend
+        (label, presence t p, presence t assigned, mode, ty t entry, row t rest)
     | RVar v -> RVar (var t.rows v ~copy:(row t))
 
   and presence t = function

@@ -1379,7 +1379,7 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
           ~f:(fun acc ident ->
             let stamp = !next_stamp in
             incr next_stamp;
-            let fresh = { Typed.Ident.name = ident.name; stamp } in
+            let fresh = { ident with stamp } in
             Map.set acc ~key:ident ~data:fresh)
       in
       let rooted_vals =
@@ -1396,7 +1396,10 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =
         let e =
           match e.desc with
-          | Var (Bound (Toplevel ident)) | Var (Persistent (Toplevel ident)) ->
+          | Var
+              ( Bound (Toplevel ident)
+              | Persistent (Toplevel ident)
+              | By_symbol ident ) ->
             (match Map.find persist_map ident with
              | Some fresh -> { e with desc = Var (Persistent (Local fresh)) }
              | None -> e)

@@ -137,7 +137,11 @@ let compile_unprotected t ~site ~expr_s ~expr_p ~captures =
       |> Or_error.all
     in
     let%bind typed =
-      Runtime_eval.check_run_code t.rt (Syntax { expr; embedded }) ~ty ~level:0
+      Runtime_eval.check_run_code
+        t.rt
+        { expr = Syntax expr; embedded }
+        ~ty
+        ~level:0
     in
     let%bind unit_ =
       Runtime_eval.Lower.compile_expr
