@@ -405,3 +405,119 @@ end
     end
     |}]
 ;;
+
+let%expect_test "a functor's result signature sees a sealed module's abstract \
+                 types"
+  =
+  check
+    {|
+module Secret : sig type t val x : t end = struct type t = int let x = 1 end
+module F (O : sig type t end) : sig module S : sig type t = int val x : t end end = struct module S = Secret end
+module G (O : sig type t end) : sig module S : sig type t = int val x : t end end = struct
+  module S : sig type t val x : t end = struct type t = int let x = 1 end
+end
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch (name t) (defined_at t.stag:2:20-26)) @
+     t.stag:3:51-63)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:5:17-23)) @
+     t.stag:4:51-63)
+    |}]
+;;
+
+let%expect_test "re-sealing a view of a functor sees its abstract types" =
+  check
+    {|
+module Impl = struct module F (O : sig type t end) = struct type u = int let x = 42 end end
+module V1 : sig module F (O : sig type t end) : sig type u val x : u end end = Impl
+module V2 : sig module F (O : sig type t end) : sig type u = int val x : u end end = V1
+module V3 : sig module F (O : sig type t end) : sig val x : int end end = V1
+|};
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name F)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:3:52-58))))
+     @ t.stag:4:16-78)
+    ((Functor_signature_result_mismatch (name F)
+      (error
+       (Signature_value_mismatch (name x) (got "Impl.F#sig2(O).u") (expected int)
+        (defined_at t.stag:3:59-68))))
+     @ t.stag:5:16-67)
+    |}]
+;;
+
+let%expect_test "matching through a seal keeps its modality" =
+  check
+    {|
+module type S = sig val p : ptr[int] @@ read_only end
+module Impl = struct module F (O : sig type t end) = struct let p = Ptr.make 1 end end
+module V1 : sig module F (O : sig type t end) : S end = Impl
+module V2 : sig module F (O : sig type t end) : sig val p : ptr[int] end end = V1
+module F (O : sig type t end) : sig module S : sig val p : ptr[int] end end = struct
+  module S : S = struct let p = Ptr.make 1 end
+end
+|};
+  [%expect
+    {|
+    ((Mode_error
+      ("Mode mismatch" (var m111) (axis access) (lower Read_only)
+       (upper Writable)
+       (lower_because
+        (("the signature gives Impl.F#sig2(Impl.F#sig3.O).p mode read_only"
+          t.stag:2:40-49)
+         ("Impl.F#sig2(Impl.F#sig3.O).p is used" t.stag:5:52-68)))
+       (upper_because
+        (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
+          t.stag:5:60-68)))))
+     @ t.stag:5:60-68)
+    ((Mode_error
+      ("Mode mismatch" (var m115) (axis access) (lower Read_only)
+       (upper Writable)
+       (lower_because
+        (("the signature gives F.S.p mode read_only" t.stag:2:40-49)
+         ("F.S.p is used" t.stag:6:51-67)))
+       (upper_because
+        (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
+          t.stag:6:59-67)))))
+     @ t.stag:6:59-67)
+    |}]
+;;
+
+let%expect_test "a functor's parameter is matched with its signature's \
+                 modalities"
+  =
+  check
+    {|
+module Impl : sig module F (X : sig val p : ptr[int] @@ read_only end) : sig end end = struct
+  module F (X : sig val p : ptr[int] end) = struct let w _ = X.p.* <- 1 end
+end
+module Ok_ : sig module F (X : sig val p : ptr[int] end) : sig end end = struct
+  module F (X : sig val p : ptr[int] @@ read_only end) = struct let r _ = X.p.* end
+end
+module Mut : sig module F (X : sig val mut c : int end) : sig end end = struct
+  module F (X : sig val c : int end) = struct let r _ = X.c end
+end
+module Mut2 : sig module F (X : sig val c : int end) : sig end end = struct
+  module F (X : sig val mut c : int end) = struct let r _ = X.c <- 1 end
+end
+|};
+  [%expect
+    {|
+    ((Functor_signature_param_mismatch (name F) (param X) (impl_param X)
+      (error
+       (Mode_error
+        ("Mode mismatch" (var m149) (axis access) (lower Read_only)
+         (upper Writable)
+         (lower_because
+          (("the signature gives Impl.F#sig1.X.p mode read_only" t.stag:2:56-65)
+           ("Impl.F#sig1.X.p is used" t.stag:3:20-36)))
+         (upper_because
+          (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
+            t.stag:3:28-36)))))))
+     @ t.stag:2:18-80)
+    ((Functor_signature_param_mismatch (name F) (param X) (impl_param X)
+      (error (Signature_not_mutable (name c) (defined_at t.stag:11:36-47))))
+     @ t.stag:11:18-62)
+    |}]
+;;
