@@ -1,4 +1,5 @@
 open! Import
+module Decoded = Run_code.Decoded
 
 module Raw_ident = struct
   module T = struct
@@ -83,25 +84,6 @@ module Reader = struct
   ;;
 end
 
-let mk_expr desc : Typed.Expr.t =
-  { desc; ty = Type.unit; loc = Loc.none; made = Typed.Expr.Made.none }
-;;
-
-let mk_pat desc : Typed.Pattern.t = { desc; ty = Type.unit; loc = Loc.none }
-
-let field_ref_of_decl_ref (decl_ref : Decl_ref.t) : Typed.Field_ref.t =
-  let name = Canonical_name.to_string decl_ref.name.name in
-  { record = { name = ""; fields = [| name |] }; index = 0 }
-;;
-
-let ctor_ref_of_decl_ref (decl_ref : Decl_ref.t) : Typed.Constructor_ref.t =
-  { type_name = ""
-  ; name = Canonical_name.to_string decl_ref.name.name
-  ; index = 0
-  ; views = decl_ref.name.views
-  }
-;;
-
 let decode
   ~stamps
   ~add_ident_info
@@ -130,6 +112,9 @@ let decode
       | None ->
         raise_s
           [%message "Ast_decode: unknown static Decl_ref" (addr : Nativeint.t)]
+    in
+    let read_decl_name () : Syntax.Decl_name.t =
+      (find_ref (Reader.read_ptr r)).name
     in
     let read_annot () =
       let is_none = Reader.read_u8 r <> 0 in
@@ -166,9 +151,9 @@ let decode
       | 4 -> Unit
       | tag -> raise_s [%message "Ast_decode: invalid lit tag" (tag : int)]
     in
-    let read_var_ref () : Typed.Var_ref.t * Syntax.Decl_name.View.t list =
+    let read_var_ref () : Decoded.Var_ref.t =
       match Reader.read_u8 r with
-      | 0 -> Bound (Local (read_ident ())), []
+      | 0 -> Local (read_ident ())
       | 1 ->
         let has_cap = Reader.read_u8 r <> 0 in
         if has_cap
@@ -181,25 +166,20 @@ let decode
                 "Ast_decode: capture index out of bounds"
                   (idx : int)
                   ~count:(Array.length captures : int)];
-          Persistent (Local captures.(idx)), [])
-        else Persistent (Local (read_ident ())), []
-      | 2 ->
-        let decl_ref = find_ref (Reader.read_ptr r) in
-        let name = Canonical_name.to_string decl_ref.name.name in
-        Bound (Toplevel { name; stamp = 0 }), decl_ref.name.views
-      | 3 -> Free (Reader.read_string r), []
+          Persistent_local captures.(idx))
+        else Persistent_local (read_ident ())
+      | 2 -> Toplevel (read_decl_name ())
+      | 3 -> Free (Reader.read_string r)
       | 4 ->
-        let decl_ref = find_ref (Reader.read_ptr r) in
-        let name = Canonical_name.to_string decl_ref.name.name in
-        let vr : Typed.Var_ref.t =
-          match Prim.of_canonical_name name with
-          | Some prim -> Prim prim
-          | None -> Bound (Toplevel { name; stamp = 0 })
-        in
-        vr, decl_ref.name.views
+        let decl_name = read_decl_name () in
+        (match
+           Prim.of_canonical_name (Canonical_name.to_string decl_name.name)
+         with
+         | Some prim -> Prim prim
+         | None -> Toplevel decl_name)
       | 5 ->
         let s = Reader.read_string r in
-        Intrinsic (Intrinsic.t_of_sexp (Sexp.of_string s)), []
+        Intrinsic (Intrinsic.t_of_sexp (Sexp.of_string s))
       | tag -> raise_s [%message "Ast_decode: invalid var_ref tag" (tag : int)]
     in
     let read_list count f =
@@ -208,35 +188,35 @@ let decode
       in
       loop 0 []
     in
-    let rec read_pat () : Typed.Pattern.t =
+    let rec read_pat () : Decoded.Pattern.t =
       match Reader.read_u8 r with
-      | 0 -> mk_pat Any
-      | 1 -> mk_pat (Var (read_ident ()))
-      | 2 -> mk_pat (Lit (read_lit ()))
+      | 0 -> Any
+      | 1 -> Var (read_ident ())
+      | 2 -> Lit (read_lit ())
       | 3 ->
         let count = Reader.read_u32 r in
-        mk_pat (Tuple (read_list count read_pat))
+        Tuple (read_list count read_pat)
       | 4 ->
         let open_ = Reader.read_u8 r <> 0 in
         let count = Reader.read_u32 r in
-        mk_pat (Array { items = read_list count read_pat; open_ })
-      | 5 -> mk_pat (Deref (read_pat ()))
+        Array { items = read_list count read_pat; open_ }
+      | 5 -> Deref (read_pat ())
       | 6 ->
-        let ctor = ctor_ref_of_decl_ref (find_ref (Reader.read_ptr r)) in
+        let ctor = read_decl_name () in
         let count = Reader.read_u32 r in
-        mk_pat (Construct (ctor, read_list count read_pat))
+        Construct (ctor, read_list count read_pat)
       | 7 ->
         let count = Reader.read_u32 r in
         let fields =
           read_list count (fun () ->
-            let field = field_ref_of_decl_ref (find_ref (Reader.read_ptr r)) in
+            let field = read_decl_name () in
             field, read_pat ())
         in
-        mk_pat (Record fields)
+        Record fields
       | 8 ->
         let tag = Reader.read_string r in
         let arg = if Reader.read_u8 r <> 0 then Some (read_pat ()) else None in
-        mk_pat (Poly_variant (tag, arg))
+        Poly_variant (tag, arg)
       | 9 ->
         let count = Reader.read_u32 r in
         let fields =
@@ -252,14 +232,14 @@ let decode
           | tag ->
             raise_s [%message "Ast_decode: invalid pat_rest tag" (tag : int)]
         in
-        mk_pat (Poly_record { fields; rest })
+        Poly_record { fields; rest }
       | 10 ->
         let left = read_pat () in
         let right = read_pat () in
-        mk_pat (Or (left, right))
+        Or (left, right)
       | tag -> raise_s [%message "Ast_decode: invalid pat tag" (tag : int)]
     in
-    let rec read_subs () : Typed.Expr.t Typed.Expr.Subs.t =
+    let rec read_subs () : Decoded.Expr.t Decoded.Subs.t =
       match Reader.read_u8 r with
       | 0 ->
         let count = Reader.read_u32 r in
@@ -273,30 +253,23 @@ let decode
           read_list count (fun () ->
             let key = Reader.read_string r in
             let is_local = Reader.read_u8 r <> 0 in
-            let binder : Typed.Binder.t =
+            let provider : Decoded.Provider.t =
               if is_local
               then Local (read_ident ())
-              else (
-                let decl_ref = find_ref (Reader.read_ptr r) in
-                Toplevel
-                  { name = Canonical_name.to_string decl_ref.name.name
-                  ; stamp = 0
-                  })
+              else Toplevel (read_decl_name ()).name
             in
-            key, binder)
+            key, provider)
         in
         Implicit (String.Map.of_alist_reduce entries ~f:(fun first _ -> first))
       | tag -> raise_s [%message "Ast_decode: invalid subs tag" (tag : int)]
-    and read_expr () : Typed.Expr.t =
+    and read_expr () : Decoded.Expr.t =
       match Reader.read_u8 r with
-      | 0 -> mk_expr (Lit (read_lit ()))
-      | 1 ->
-        let vr, views = read_var_ref () in
-        mk_expr (Var (vr, views))
+      | 0 -> Lit (read_lit ())
+      | 1 -> Var (read_var_ref ())
       | 2 ->
         let fn = read_expr () in
         let arg = read_expr () in
-        mk_expr (App (fn, arg))
+        App (fn, arg)
       | 3 ->
         let ident = read_ident () in
         let nargs = Reader.read_u32 r in
@@ -310,31 +283,29 @@ let decode
         let result = read_annot () in
         let body = read_expr () in
         let in_ = read_expr () in
-        mk_expr
-          (Let
-             { ident
-             ; args
-             ; annots
-             ; result_annot = result.ty
-             ; mode = result.mode
-             ; generalized = false
-             ; body
-             ; in_
-             })
+        Let
+          { ident
+          ; args
+          ; annots
+          ; result_annot = result.ty
+          ; mode = result.mode
+          ; body
+          ; in_
+          }
       | 4 ->
         let a = read_expr () in
         let b = read_expr () in
-        mk_expr (Seq (a, b))
+        Seq (a, b)
       | 5 ->
         let ident = read_ident () in
         let a = read_annot () in
         let body = read_expr () in
         let in_ = read_expr () in
-        mk_expr (Let_mut { ident; annot = a.ty; mode = a.mode; body; in_ })
+        Let_mut { ident; annot = a.ty; mode = a.mode; body; in_ }
       | 6 ->
-        let vr, views = read_var_ref () in
+        let vr = read_var_ref () in
         let value = read_expr () in
-        mk_expr (Assign (vr, views, value))
+        Assign (vr, value)
       | 7 ->
         let nargs = Reader.read_u32 r in
         let args = read_list nargs read_ident in
@@ -350,11 +321,11 @@ let decode
           | Some args -> args
           | None -> raise_s [%message "Ast_decode: Fun with no args"]
         in
-        mk_expr (Fun { args; annots; body })
+        Fun { args; annots; body }
       | 8 ->
         let inner = read_expr () in
         let annot = read_annot () in
-        mk_expr (Annotated (inner, annot))
+        Annotated (inner, annot)
       | 9 ->
         let marker : Typed.Marker.t =
           match Reader.read_u8 r with
@@ -366,63 +337,61 @@ let decode
             raise_s [%message "Ast_decode: invalid marker tag" (tag : int)]
         in
         let inner = read_expr () in
-        mk_expr (Marked (marker, inner))
+        Marked (marker, inner)
       | 10 ->
         let code = read_expr () in
         let subs = read_subs () in
-        mk_expr (Splice { code; subs })
+        Splice { code; subs }
       | 11 ->
         let vp_id = Reader.read_u32 r in
         let vp = find_viewpoint vp_id in
         let body = read_expr () in
-        mk_expr (Quote { body; viewpoint = vp.viewpoint })
+        Quote { body; viewpoint = vp.viewpoint }
       | 12 ->
         let count = Reader.read_u32 r in
-        mk_expr (Tuple (read_list count read_expr))
+        Tuple (read_list count read_expr)
       | 13 ->
         let count = Reader.read_u32 r in
-        mk_expr (Array (read_list count read_expr))
+        Array (read_list count read_expr)
       | 14 ->
         let a = read_expr () in
         let b = read_expr () in
-        mk_expr (Index (a, b))
+        Index (a, b)
       | 15 ->
         let a = read_expr () in
         let b = read_expr () in
         let c = read_expr () in
-        mk_expr (Index_set (a, b, c))
-      | 16 -> mk_expr (Deref (read_expr ()))
+        Index_set (a, b, c)
+      | 16 -> Deref (read_expr ())
       | 17 ->
-        let ctor = ctor_ref_of_decl_ref (find_ref (Reader.read_ptr r)) in
+        let ctor = read_decl_name () in
         let count = Reader.read_u32 r in
-        mk_expr (Construct (ctor, read_list count read_expr))
+        Construct (ctor, read_list count read_expr)
       | 18 ->
         let count = Reader.read_u32 r in
         let fields =
           read_list count (fun () ->
-            let field = field_ref_of_decl_ref (find_ref (Reader.read_ptr r)) in
+            let field = read_decl_name () in
             field, read_expr ())
         in
-        mk_expr (Record { record = { name = ""; fields = [||] }; fields })
+        Record fields
       | 19 ->
         let inner = read_expr () in
-        let field = field_ref_of_decl_ref (find_ref (Reader.read_ptr r)) in
-        mk_expr (Field (inner, field))
+        let field = read_decl_name () in
+        Field (inner, field)
       | 20 ->
         let inner = read_expr () in
         let count = Reader.read_u32 r in
         let fields =
           read_list count (fun () ->
-            let field = field_ref_of_decl_ref (find_ref (Reader.read_ptr r)) in
+            let field = read_decl_name () in
             field, read_expr ())
         in
-        mk_expr
-          (Record_update
-             { expr = inner; record = { name = ""; fields = [||] }; fields })
+        Record_update { expr = inner; fields }
       | 21 ->
         let target = read_expr () in
         let value = read_expr () in
-        mk_expr (Store (target, value))
+        Store (target, value)
       | 22 ->
         let scrutinee = read_expr () in
         let ncases = Reader.read_u32 r in
@@ -437,7 +406,7 @@ let decode
             let pat = read_pat () in
             pat, read_expr ())
         in
-        mk_expr (Match { scrutinee; cases; exception_cases })
+        Match { scrutinee; cases; exception_cases }
       | 23 ->
         let count = Reader.read_u32 r in
         let fields =
@@ -445,11 +414,11 @@ let decode
             let label = Reader.read_string r in
             label, read_expr ())
         in
-        mk_expr (Poly_record fields)
+        Poly_record fields
       | 24 ->
         let inner = read_expr () in
         let label = Reader.read_string r in
-        mk_expr (Poly_field (inner, label))
+        Poly_field (inner, label)
       | 25 ->
         let count = Reader.read_u32 r in
         let fields =
@@ -458,11 +427,11 @@ let decode
             label, read_expr ())
         in
         let base = read_expr () in
-        mk_expr (Poly_extend (fields, base))
+        Poly_extend (fields, base)
       | 26 ->
         let inner = read_expr () in
         let label = Reader.read_string r in
-        mk_expr (Poly_restrict (inner, label))
+        Poly_restrict (inner, label)
       | 27 ->
         let inner = read_expr () in
         let count = Reader.read_u32 r in
@@ -471,19 +440,19 @@ let decode
             let label = Reader.read_string r in
             label, read_expr ())
         in
-        mk_expr (Poly_update (inner, fields))
+        Poly_update (inner, fields)
       | 28 ->
         let tag = Reader.read_string r in
         let arg = if Reader.read_u8 r <> 0 then Some (read_expr ()) else None in
-        mk_expr (Poly_variant (tag, arg))
+        Poly_variant (tag, arg)
       | 29 ->
         let expected = Reader.read_string r in
-        mk_expr (Expect (Located.create ~loc:Loc.none expected))
+        Expect (Located.create ~loc:Loc.none expected)
       | 30 ->
         let symbol = Reader.read_string r in
         raise_s
           [%message "Ast_decode: unexpected external in code" (symbol : string)]
-      | 31 -> mk_expr (Type (read_type_val ()))
+      | 31 -> Type (read_type_val ())
       | 33 ->
         (* [Static_lift] emits [At_offset (p, o)] as
            [Addr (At_offset (Deref p, o))]. *)
@@ -493,38 +462,29 @@ let decode
            ignore (Reader.read_u8 r : int);
            let pointer = read_expr () in
            let offset = read_expr () in
-           mk_expr (At_offset (pointer, offset))
-         | _ -> mk_expr (Addr (read_expr ())))
+           At_offset (pointer, offset)
+         | _ -> Addr (read_expr ()))
       | 34 ->
         let count = Reader.read_u32 r in
-        let path =
-          List.fold
-            (read_list count (fun () ->
-               match Reader.read_u8 r with
-               | 0 ->
-                 `Field (field_ref_of_decl_ref (find_ref (Reader.read_ptr r)))
-               | 1 -> `Poly_field (Reader.read_string r)
-               | kind ->
-                 raise_s
-                   [%message "Ast_decode: invalid offset step" (kind : int)]))
-            ~init:(mk_expr Offset_base)
-            ~f:(fun acc step ->
-              match step with
-              | `Field field -> mk_expr (Field (acc, field))
-              | `Poly_field label -> mk_expr (Poly_field (acc, label)))
+        let steps =
+          read_list count (fun () ->
+            match Reader.read_u8 r with
+            | 0 -> Decoded.Offset_step.Field (read_decl_name ())
+            | 1 -> Poly_field (Reader.read_string r)
+            | kind ->
+              raise_s [%message "Ast_decode: invalid offset step" (kind : int)])
         in
-        mk_expr (Offset path)
+        Offset steps
       | 35 ->
         let place = read_expr () in
         let offset = read_expr () in
-        mk_expr (Deref (mk_expr (At_offset (mk_expr (Addr place), offset))))
+        Deref (At_offset (Addr place, offset))
       | 36 ->
         let vp_id = Reader.read_u32 r in
         let vp = find_viewpoint vp_id in
         let body = read_expr () in
-        mk_expr
-          (In_viewpoint
-             { viewpoint = vp.viewpoint; sealed_ty = vp.sealed_ty; expr = body })
+        In_viewpoint
+          { viewpoint = vp.viewpoint; sealed_ty = vp.sealed_ty; expr = body }
       | tag -> raise_s [%message "Ast_decode: invalid expr tag" (tag : int)]
     in
     let expr = read_expr () in

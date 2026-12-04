@@ -1,8 +1,152 @@
 open! Import
 
+(** Pre-recheck AST decoded from a serialized runtime quote (under
+    [-runtime-codegen]), carrying only what re-checking consumes: no inferred
+    types, allocation sites, record layouts, or constructor/field indices, and
+    structured [Syntax.Decl_name.t] / [Canonical_name.t] for references to
+    declarations. *)
+module Decoded : sig
+  module Var_ref : sig
+    type t =
+      | Local of Typed.Ident.t
+      | Persistent_local of Typed.Ident.t
+      | Toplevel of Syntax.Decl_name.t
+      | Free of string
+      | Prim of Prim.t
+      | Intrinsic of Intrinsic.t
+    [@@deriving sexp_of]
+  end
+
+  module Provider : sig
+    type t =
+      | Local of Typed.Ident.t
+      | Toplevel of Canonical_name.t
+    [@@deriving sexp_of]
+  end
+
+  module Pattern : sig
+    type t =
+      | Any
+      | Var of Typed.Ident.t
+      | Lit of Syntax.Lit.t
+      | Tuple of t list
+      | Array of
+          { items : t list
+          ; open_ : bool
+          }
+      | Deref of t
+      | Construct of Syntax.Decl_name.t * t list
+      | Record of (Syntax.Decl_name.t * t) list
+      | Poly_variant of string * t option
+      | Poly_record of
+          { fields : (string * t) list
+          ; rest : Typed.Pattern.Rest.t
+          }
+      | Or of t * t
+    [@@deriving sexp_of]
+  end
+
+  module Offset_step : sig
+    type t =
+      | Field of Syntax.Decl_name.t
+      | Poly_field of string
+    [@@deriving sexp_of]
+  end
+
+  module Subs : sig
+    type 'e t =
+      | Explicit of (string * 'e) list
+      | Implicit of Provider.t String.Map.t
+    [@@deriving sexp_of]
+  end
+
+  module Expr : sig
+    type t =
+      | Lit of Syntax.Lit.t
+      | Var of Var_ref.t
+      | App of t * t
+      | Annotated of t * Syntax.Annot.t
+      | Marked of Typed.Marker.t * t
+      | Let of
+          { ident : Typed.Ident.t
+          ; args : Typed.Ident.t list
+          ; annots : (Typed.Ident.t * Syntax.Annot.t) list
+          ; result_annot : Syntax.Type_expr.t option
+          ; mode : Syntax.Mode_expr.t option
+          ; body : t
+          ; in_ : t
+          }
+      | Let_mut of
+          { ident : Typed.Ident.t
+          ; annot : Syntax.Type_expr.t option
+          ; mode : Syntax.Mode_expr.t option
+          ; body : t
+          ; in_ : t
+          }
+      | Seq of t * t
+      | Assign of Var_ref.t * t
+      | Store of t * t
+      | Fun of
+          { args : Typed.Ident.t Nonempty_list.t
+          ; annots : (Typed.Ident.t * Syntax.Annot.t) list
+          ; body : t
+          }
+      | Splice of
+          { code : t
+          ; subs : t Subs.t
+          }
+      | Quote of
+          { body : t
+          ; viewpoint : Module_path.t
+          }
+      | In_viewpoint of
+          { viewpoint : Module_path.t
+          ; sealed_ty : Type.ty option
+          ; expr : t
+          }
+      | Tuple of t list
+      | Array of t list
+      | Index of t * t
+      | Index_set of t * t * t
+      | Deref of t
+      | Addr of t
+      | Offset of Offset_step.t list
+      | At_offset of t * t
+      | Construct of Syntax.Decl_name.t * t list
+      | Record of (Syntax.Decl_name.t * t) list
+      | Field of t * Syntax.Decl_name.t
+      | Record_update of
+          { expr : t
+          ; fields : (Syntax.Decl_name.t * t) list
+          }
+      | Match of
+          { scrutinee : t
+          ; cases : (Pattern.t * t) list
+          ; exception_cases : (Pattern.t * t) list
+          }
+      | Poly_record of (string * t) list
+      | Poly_field of t * string
+      | Poly_extend of (string * t) list * t
+      | Poly_restrict of t * string
+      | Poly_update of t * (string * t) list
+      | Poly_variant of string * t option
+      | Expect of string Located.t
+      | Type of Syntax.Type_expr.t
+    [@@deriving sexp_of]
+  end
+end
+
+module Body : sig
+  type t =
+    | Typed of Typed.Expr.t
+    | Decoded of Decoded.Expr.t
+
+  val loc : t -> Loc.t
+end
+
 (** Code [Stag.Code.run] checks anew (in both the interpreters and JIT), along
     with the capture-site types of the values it embeds. *)
 type t =
-  { expr : Typed.Expr.t
+  { expr : Body.t
   ; embedded : (Typed.Ident.t * Type.ty) list
   }

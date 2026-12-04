@@ -2315,7 +2315,7 @@ and splice_type
   let fail = expr_fail scope ~loc in
   let source_subs = subs in
   (match scope.quote, expr with
-   | None, Generated _ ->
+   | None, (Generated _ | Decoded _) ->
      raise_s [%message "Generated code has a splice outside any quote"]
    | None, Syntax _ | Some _, _ -> ());
   let (outside : Scope.t), check_code =
@@ -2365,9 +2365,9 @@ and splice_type
           ~context
           ~loc
           ~may_capture:(fun name binder ->
-            [%equal: Typed.Binder.t option]
-              (Map.find providers name)
-              (Some binder))
+            Map.find providers name
+            |> Option.exists ~f:(fun provider ->
+              Source.Expr.Subs.Provider.matches_binder provider binder))
       in
       Typed.Expr.Subs.Implicit captures, String.Map.empty
     | Explicit subs ->
@@ -2778,7 +2778,7 @@ and match_type
   Mode_rules.Arms.finish arms ~loc;
   (match expr, cases with
    | _ when !patterns_failed -> ()
-   | Generated _, [] ->
+   | (Generated _ | Decoded _), [] ->
      (* Its scrutinee was closed, unless of an empty nominal type, which may
         have been known only from an annotation. *)
      ()
@@ -2810,7 +2810,7 @@ and match_type
        ~scrutinee:scrutinee.ty
        ~cases:(List.map cases ~f:fst)
        ~exception_cases:(List.map exception_cases ~f:fst)
-   | Syntax _ | Generated _ -> ());
+   | Syntax _ | Generated _ | Decoded _ -> ());
   let match_ = node (Match { scrutinee; cases; exception_cases }) result in
   if !patterns_failed then node (Error [ match_ ]) result else match_
 
@@ -3578,6 +3578,7 @@ let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
       let at = Mode_rules.Expected.run_result (Scope.modes scope) ~ty in
       checking_code t scope (fun () ->
         let ({ expr = code; embedded } : Run_code.t) = code in
+        let loc = Run_code.Body.loc code in
         match
           List.find embedded ~f:(fun (_, ty) -> Type.has_weak_variable ty)
         with
@@ -3585,15 +3586,17 @@ let check_run_code t (program : Program_env.t) module_ code ~ty ~level =
           Scope.report
             scope
             (Typecheck_error.create
-               ~loc:code.loc
+               ~loc
                (Embedded_at_unknown_type
                   { name = ident.name; ty = Type.to_string_hum capture_ty }));
-          { Typed.Expr.desc = Error []
-          ; ty
-          ; loc = code.loc
-          ; made = Typed.Expr.Made.none
-          }
-        | None -> check_expr t scope ~at ~expr:(Generated code) ~ty))
+          { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
+        | None ->
+          let expr : Source.Expr.t =
+            match code with
+            | Typed e -> Generated e
+            | Decoded e -> Decoded e
+          in
+          check_expr t scope ~at ~expr ~ty))
   in
   while Stack.length program.unfinished > unfinished do
     Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)

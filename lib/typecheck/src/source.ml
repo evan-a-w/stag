@@ -39,6 +39,7 @@ module Pattern = struct
   type t =
     | Syntax of Syntax.Pattern.t
     | Generated of Typed.Pattern.t
+    | Decoded of Run_code.Decoded.Pattern.t
 
   module Rest = struct
     type t =
@@ -131,14 +132,49 @@ module Pattern = struct
     | Or (left, right) -> Or (sub left, sub right)
   ;;
 
+  let decoded_view (pattern : Run_code.Decoded.Pattern.t) : View.t =
+    let sub pattern = Decoded pattern in
+    let resolved name =
+      Located.create ~loc:Loc.none (Syntax.Decl_path.Resolved name)
+    in
+    match pattern with
+    | Any -> Any
+    | Var ident -> Var (Ident ident)
+    | Lit lit -> Lit lit
+    | Tuple patterns -> Tuple (List.map patterns ~f:sub)
+    | Array { items; open_ } -> Array { items = List.map items ~f:sub; open_ }
+    | Deref pattern -> Deref (sub pattern)
+    | Construct (ctor, patterns) ->
+      Construct (Path (resolved ctor), List.map patterns ~f:sub)
+    | Record fields ->
+      Record
+        (List.map fields ~f:(fun (field, pattern) ->
+           Field.Path (resolved field), sub pattern))
+    | Poly_variant (tag, arg) -> Poly_variant (tag, Option.map arg ~f:sub)
+    | Poly_record { fields; rest } ->
+      Poly_record
+        { fields =
+            List.map fields ~f:(fun (label, p) ->
+              Located.create ~loc:Loc.none label, sub p)
+        ; rest =
+            (match rest with
+             | Closed -> Closed
+             | Open -> Open
+             | Bind ident -> Bind (Ident ident))
+        }
+    | Or (left, right) -> Or (sub left, sub right)
+  ;;
+
   let view = function
     | Syntax pattern -> syntax_view pattern
     | Generated pattern -> generated_view pattern
+    | Decoded pattern -> decoded_view pattern
   ;;
 
   let loc = function
     | Syntax pattern -> pattern.loc
     | Generated pattern -> pattern.loc
+    | Decoded _ -> Loc.none
   ;;
 
   let tuple ts =
@@ -146,7 +182,7 @@ module Pattern = struct
     let syntax =
       List.map ts ~f:(function
         | Syntax pattern -> pattern
-        | Generated _ ->
+        | Generated _ | Decoded _ ->
           raise_s [%message "Generated arguments are never wrapped in a tuple"])
     in
     Syntax { txt = Tuple syntax; loc }
@@ -157,6 +193,7 @@ module Expr = struct
   type t =
     | Syntax of Syntax.Expr.t
     | Generated of Typed.Expr.t
+    | Decoded of Run_code.Decoded.Expr.t
 
   module Var = struct
     type t =
@@ -165,10 +202,29 @@ module Expr = struct
   end
 
   module Subs = struct
+    module Provider = struct
+      type t =
+        | Local of Typed.Ident.t
+        | Toplevel of Canonical_name.t
+
+      let of_binder : Typed.Binder.t -> t = function
+        | Local ident -> Local ident
+        | Toplevel ident -> Toplevel (Canonical_name.of_string ident.name)
+      ;;
+
+      let matches_binder t (binder : Typed.Binder.t) =
+        match t, binder with
+        | Local a, Local b -> Typed.Ident.equal a b
+        | Toplevel a, Toplevel b ->
+          Canonical_name.equal a (Canonical_name.of_string b.name)
+        | (Local _ | Toplevel _), _ -> false
+      ;;
+    end
+
     type nonrec t =
       | Explicit of (Syntax.Name.t * t option) list
       | Implicit
-      | Providers of Typed.Binder.t String.Map.t
+      | Providers of Provider.t String.Map.t
   end
 
   module View = struct
@@ -411,7 +467,10 @@ module Expr = struct
                  Located.create ~loc name, Some (sub expr)))
         }
     | Splice { code; subs = Implicit providers } ->
-      Splice { code = sub code; subs = Providers providers }
+      Splice
+        { code = sub code
+        ; subs = Providers (Map.map providers ~f:Subs.Provider.of_binder)
+        }
     | Toplevel_splice _ ->
       raise_s [%message "Generated code has a toplevel splice"]
     | Error _ -> raise_s [%message "Generated code has an error"]
@@ -469,14 +528,125 @@ module Expr = struct
           "Source.generated_view: an external is not code" (symbol : string)]
   ;;
 
+  let decoded_var : Run_code.Decoded.Var_ref.t -> Var.t = function
+    | Local ident -> Ref (Bound (Local ident), [])
+    | Persistent_local ident -> Ref (Persistent (Local ident), [])
+    | Toplevel decl_name -> Path (Resolved decl_name, Syntax.Annot.none)
+    | Free name -> Ref (Free name, [])
+    | Prim prim -> Ref (Prim prim, [])
+    | Intrinsic intrinsic -> Ref (Intrinsic intrinsic, [])
+  ;;
+
+  let decoded_provider : Run_code.Decoded.Provider.t -> Subs.Provider.t
+    = function
+    | Local ident -> Local ident
+    | Toplevel name -> Toplevel name
+  ;;
+
+  let decoded_view (expr : Run_code.Decoded.Expr.t) : View.t =
+    let loc = Loc.none in
+    let sub expr = Decoded expr in
+    let subs = List.map ~f:sub in
+    let resolved name = Located.create ~loc (Syntax.Decl_path.Resolved name) in
+    let fields =
+      List.map ~f:(fun (key, expr) -> Located.create ~loc key, sub expr)
+    in
+    match expr with
+    | Lit lit -> Lit lit
+    | Var vr -> Var (decoded_var vr)
+    | App (f, x) -> App (sub f, sub x)
+    | Annotated (expr, annot) -> Annotated (sub expr, annot)
+    | Marked (marker, expr) -> Marked (marker, sub expr)
+    | Let { ident; args; annots; result_annot; mode; body; in_ } ->
+      Let
+        { binder = Ident ident
+        ; nonrec_ = false
+        ; args = annotated_args args annots
+        ; annot = result_annot
+        ; mode
+        ; body = sub body
+        ; in_ = sub in_
+        }
+    | Let_mut { ident; annot; mode; body; in_ } ->
+      Let_mut
+        { binder = Ident ident; annot; mode; body = sub body; in_ = sub in_ }
+    | Seq (first, second) -> Seq (sub first, sub second)
+    | Assign (vr, value) -> Assign (decoded_var vr, sub value)
+    | Store (target, value) -> Store (sub target, sub value)
+    | Fun { args; annots; body } ->
+      Fun
+        { args = annotated_args (Nonempty_list.to_list args) annots
+        ; body = sub body
+        }
+    | Splice { code; subs = Explicit subs } ->
+      Splice
+        { code = sub code
+        ; subs =
+            Explicit
+              (List.map subs ~f:(fun (name, expr) ->
+                 Located.create ~loc name, Some (sub expr)))
+        }
+    | Splice { code; subs = Implicit providers } ->
+      Splice
+        { code = sub code
+        ; subs = Providers (Map.map providers ~f:decoded_provider)
+        }
+    | Quote { body; viewpoint = _ } -> Quote (sub body)
+    | In_viewpoint { viewpoint; sealed_ty; expr } ->
+      In_viewpoint { viewpoint; sealed_ty; expr = sub expr }
+    | Tuple exprs -> Tuple (subs exprs)
+    | Array exprs -> Array (subs exprs)
+    | Index (arr, idx) -> Index (sub arr, sub idx)
+    | Index_set (arr, idx, value) -> Index_set (sub arr, sub idx, sub value)
+    | Deref expr -> Deref (sub expr)
+    | Addr expr -> Addr (sub expr)
+    | Offset steps ->
+      Offset
+        (List.map steps ~f:(function
+          | Run_code.Decoded.Offset_step.Field name ->
+            Offset_step.Field (Field.Path (resolved name)), loc
+          | Poly_field label -> Offset_step.Label label, loc))
+    | At_offset (pointer, offset) -> Ptr_at (sub pointer, sub offset)
+    | Construct (ctor, exprs) -> Construct (Path (resolved ctor), subs exprs)
+    | Record fields' ->
+      Record
+        (List.map fields' ~f:(fun (field, expr) ->
+           Field.Path (resolved field), sub expr))
+    | Field (expr, field) -> Field (sub expr, Path (resolved field))
+    | Record_update { expr; fields = fields' } ->
+      Record_update
+        ( sub expr
+        , List.map fields' ~f:(fun (field, expr) ->
+            Field.Path (resolved field), sub expr) )
+    | Match { scrutinee; cases; exception_cases } ->
+      let decoded =
+        List.map ~f:(fun (pattern, body) -> Pattern.Decoded pattern, sub body)
+      in
+      Match
+        { scrutinee = sub scrutinee
+        ; cases = decoded cases
+        ; exception_cases = decoded exception_cases
+        }
+    | Poly_record fields' -> Poly_record (fields fields')
+    | Poly_field (expr, label) -> Poly_field (sub expr, label)
+    | Poly_extend (fields', expr) -> Poly_extend (fields fields', sub expr)
+    | Poly_restrict (expr, label) -> Poly_restrict (sub expr, label)
+    | Poly_update (expr, fields') -> Poly_update (sub expr, fields fields')
+    | Poly_variant (tag, arg) -> Poly_variant (tag, Option.map arg ~f:sub)
+    | Expect expected -> Expect expected
+    | Type ty -> Type ty
+  ;;
+
   let view = function
     | Syntax expr -> syntax_view expr
     | Generated expr -> generated_view expr
+    | Decoded expr -> decoded_view expr
   ;;
 
   let loc = function
     | Syntax expr -> expr.loc
     | Generated expr -> expr.loc
+    | Decoded _ -> Loc.none
   ;;
 
   let tuple ts =
@@ -484,7 +654,7 @@ module Expr = struct
     let syntax =
       List.map ts ~f:(function
         | Syntax expr -> expr
-        | Generated _ ->
+        | Generated _ | Decoded _ ->
           raise_s [%message "Generated arguments are never wrapped in a tuple"])
     in
     Syntax { txt = Tuple syntax; loc }

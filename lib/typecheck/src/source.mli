@@ -46,6 +46,7 @@ module Pattern : sig
   type t =
     | Syntax of Syntax.Pattern.t
     | Generated of Typed.Pattern.t
+    | Decoded of Run_code.Decoded.Pattern.t
 
   module Rest : sig
     type t =
@@ -89,6 +90,7 @@ module Expr : sig
   type t =
     | Syntax of Syntax.Expr.t
     | Generated of Typed.Expr.t
+    | Decoded of Run_code.Decoded.Expr.t
 
   module Var : sig
     type t =
@@ -97,12 +99,21 @@ module Expr : sig
   end
 
   module Subs : sig
+    module Provider : sig
+      type t =
+        | Local of Typed.Ident.t
+        | Toplevel of Canonical_name.t
+
+      val of_binder : Typed.Binder.t -> t
+      val matches_binder : t -> Typed.Binder.t -> bool
+    end
+
     type nonrec t =
       | Explicit of (Syntax.Name.t * t option) list
       (** As [Syntax.Expr.Splice]'s, where a name without an expression is a
           variable. *)
       | Implicit (** Each entry is provided by the binder in scope, if any. *)
-      | Providers of Typed.Binder.t String.Map.t
+      | Providers of Provider.t String.Map.t
       (** Generated code's: the binders that provided entries when the code was
           first inferred, which provide exactly those entries again. *)
   end

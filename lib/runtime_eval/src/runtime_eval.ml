@@ -2673,7 +2673,7 @@ and run_code
         in
         let%bind expr =
           check_code
-            { Run_code.expr; embedded = embedded_captures }
+            { Run_code.expr = Typed expr; embedded = embedded_captures }
             ~ty:result_ty
             ~level:(level - 1)
         in
