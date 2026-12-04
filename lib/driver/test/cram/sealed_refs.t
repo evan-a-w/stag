@@ -694,7 +694,7 @@ while code quoted inside the seal retains its inner viewpoint.
   > let main = hack (); print_int Secret.ro.*; print_endline ""
   > X
   $ stag check seal_modality_splice.stag 2>&1 | grep Error
-  Error: This is read_only, because the signature gives Seal_modality_splice.Secret.ro mode read_only (at seal_modality_splice.stag:2:23-32), then Seal_modality_splice.Secret.ro is used (at seal_modality_splice.stag:6:20-29), then it is read from a pointer's cell, which may hold it (at seal_modality_splice.stag:6:13-36), then it is dereferenced (at seal_modality_splice.stag:6:13-36), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at seal_modality_splice.stag:6:13-36)
+  Error: This is read_only, because the signature gives Seal_modality_splice.Secret.ro mode read_only (at seal_modality_splice.stag:2:23-32), then Seal_modality_splice.Secret.ro is used (at seal_modality_splice.stag:6:20-29), then the code types are unified, then it is the value of the spliced code (at seal_modality_splice.stag:6:13-34), then it is read from a pointer's cell, which may hold it (at seal_modality_splice.stag:6:13-36), then it is dereferenced (at seal_modality_splice.stag:6:13-36), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at seal_modality_splice.stag:6:13-36)
 
   $ cat > seal_modality_run.stag <<'X'
   > module Secret : sig
@@ -705,7 +705,7 @@ while code quoted inside the seal retains its inner viewpoint.
   > let main = (Stag.Code.run .< Secret.ro >.).* <- 999; print_int Secret.ro.*; print_endline ""
   > X
   $ stag run seal_modality_run.stag 2>&1 | grep -i -E 'error|read_only'
-  Error: seal_modality_run.stag:6:29-38: This is read_only, because the signature gives Seal_modality_run.Secret.ro mode read_only (at seal_modality_run.stag:2:23-32), then Seal_modality_run.Secret.ro is used (at seal_modality_run.stag:6:29-38), but must be at most writable, because Stag.Code.run returns a global writable value
+  Error: This is read_only, because the signature gives Seal_modality_run.Secret.ro mode read_only (at seal_modality_run.stag:2:23-32), then Seal_modality_run.Secret.ro is used (at seal_modality_run.stag:6:29-38), then Stag.Code.run gives it, then the function returns it (at seal_modality_run.stag:6:11-42), then it is read from a pointer's cell, which may hold it (at seal_modality_run.stag:6:11-44), then it is dereferenced (at seal_modality_run.stag:6:11-44), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at seal_modality_run.stag:6:11-44)
 
   $ cat > seal_modality_nonportable.stag <<'X'
   > module Secret : sig
@@ -717,7 +717,7 @@ while code quoted inside the seal retains its inner viewpoint.
   > let q = embed (.~(.< Secret.f >.))
   > X
   $ stag check seal_modality_nonportable.stag 2>&1 | grep Error
-  Error: This is nonportable, because the signature gives Seal_modality_nonportable.Secret.f mode nonportable (at seal_modality_nonportable.stag:2:26-37), then Seal_modality_nonportable.Secret.f is used (at seal_modality_nonportable.stag:7:21-29), then it is passed to a function (at seal_modality_nonportable.stag:7:8-34), but must be at most portable, because it is annotated portable (at seal_modality_nonportable.stag:6:15-23)
+  Error: This is nonportable, because Seal_modality_nonportable.Secret.f is read where the code runs (at seal_modality_nonportable.stag:7:21-29), then the code types are unified, then it is the value of the spliced code (at seal_modality_nonportable.stag:7:14-34), then it is passed to a function (at seal_modality_nonportable.stag:7:8-34), but must be at most portable, because it is annotated portable (at seal_modality_nonportable.stag:6:15-23)
 
   $ cat > seal_modality_sub.stag <<'X'
   > module Secret : sig
@@ -730,7 +730,7 @@ while code quoted inside the seal retains its inner viewpoint.
   > let hack _ = .~(Secret.write_x).{x = Secret.ro}
   > X
   $ stag check seal_modality_sub.stag 2>&1 | grep Error
-  Error: This is read_only, because the signature gives Seal_modality_sub.Secret.ro mode read_only (at seal_modality_sub.stag:2:23-32), then Seal_modality_sub.Secret.ro is used (at seal_modality_sub.stag:6:19-20), then it is read from a pointer's cell, which may hold it (at seal_modality_sub.stag:6:19-22), then it is dereferenced (at seal_modality_sub.stag:6:19-22), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at seal_modality_sub.stag:6:19-22)
+  Error: The row {x : immut ptr[int] @ read_only} is incompatible with the row {x : immut ptr[int]}
 
 [Erase] applies an assignment target's views only to the LHS, not the RHS.
 

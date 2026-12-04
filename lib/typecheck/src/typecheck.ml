@@ -3583,7 +3583,11 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
           ~loc
       in
       ( name
-      , { Typed.Expr.desc = Var (var_ref, []); ty; loc; made = Typed.Expr.Made.none }
+      , { Typed.Expr.desc = Var (var_ref, [])
+        ; ty
+        ; loc
+        ; made = Typed.Expr.Made.none
+        }
       , entry_mode )
       :: acc)
   in
@@ -3667,8 +3671,8 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
     provided_with_assigned
     ~f:(fun (name, expr, _read_mode, write_mode, assigned) ->
       match expr.desc, Type.canonical_presence assigned with
-      | Var ((Bound (Local ident) | Persistent (Local ident)), _), (Present | PVar _)
-        ->
+      | ( Var ((Bound (Local ident) | Persistent (Local ident)), _)
+        , (Present | PVar _) ) ->
         Option.iter
           (Env.find_binder scope.locals (Local ident) ~name:ident.name)
           ~f:(fun entry ->
@@ -3934,7 +3938,7 @@ let check_run_code
             ~level
             ~in_expect_test:false
         in
-        let at = Mode_rules.Expected.run_result (Scope.modes scope) ~ty in
+        let at = Mode_rules.Expected.fresh (Scope.modes scope) in
         let loc = Run_code.Expr.loc expr in
         checking_code t scope (fun () ->
           match
@@ -5532,28 +5536,28 @@ let sig_viewed_decl
   (decl : Signature.Type_decl.t)
   =
   let env = program_env.type_env in
-  let vars = Type_env.Annotation_vars.create env ~rank:1 in
   let rec bare (ty : Syntax.Type_expr.t) =
     match ty.txt with
     | Mut ty | Immut ty | Write_mode (ty, _) | Modality (ty, _) -> bare ty
     | _ -> ty
   in
-  let elaborate ty =
-    Type_env.elaborate_viewed env sealed vars (bare ty) ~viewpoint:outside
-    |> Result.map ~f:fst
-  in
   let kind : (Signature.Type_decl.Kind.t, _) Result.t =
     match List.zip sig_decl.params decl.params with
     | Unequal_lengths -> Error Typecheck_error.already_reported
     | Ok params ->
-      List.iter params ~f:(fun (param, arg) ->
-        let name = Syntax.Type_decl.Param.name param.txt in
-        match arg with
-        | ATy ty -> Type_env.Annotation_vars.bind vars name (Ty ty)
-        | ARow row -> Type_env.Annotation_vars.bind vars name (Row row)
-        | AMode (Var mode) ->
-          Type_env.Annotation_vars.bind vars name (Mode mode)
-        | AMode (Fixed _) -> ());
+      let params =
+        List.map params ~f:(fun (param, arg) ->
+          Syntax.Type_decl.Param.name param.txt, arg)
+        |> String.Map.of_alist_reduce ~f:(fun first _ -> first)
+      in
+      let elaborate ty =
+        Type_env.elaborate_viewed_declared
+          ~params
+          env
+          sealed
+          (bare ty)
+          ~viewpoint:outside
+      in
       (match sig_decl.kind, decl.kind with
        | Alias body, Alias _ ->
          Result.map (elaborate body) ~f:(fun body ->

@@ -844,10 +844,11 @@ every later stage uses.
   boundary, abstract alias types visible from the quote's viewpoint and
   view types whose view target encloses (or is transparent to) the quote's
   viewpoint open while checking
-  the body, remaining abstract/nominal to the caller. `Stag.Code.run`
-  constrains the re-checked result mode to its return mode (`global`,
-  `writable`). Only syntax (erased, reflected or built by the caller) and a
-  splice's substitutions are checked through the caller's seals.
+  the body, remaining abstract/nominal to the caller. The mode of what
+  `Stag.Code.run` gives is the code's, checked statically where `run` is
+  applied ([modes.md](modes.md)): re-checking the code does not check modes.
+  Only syntax (erased, reflected or built by the caller) and a splice's
+  substitutions are checked through the caller's seals.
 - **Interface files** (`foo.stagi`, see [syntax.md](syntax.md#interface-files))
   are signatures sealing their file's module, or a library's module, with
   the same semantics as `module Foo : sig ... end`. They are parsed, not

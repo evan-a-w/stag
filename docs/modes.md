@@ -662,12 +662,15 @@ code's types for lowering without re-checking modes (`Mode_rules` and mode
 constraints in `Unify` are disabled). Name resolution is not changed by
 disabling modes: on `Typed.Expr.t` (`runtime_eval`), `var_ref_type` and
 `substitute_from_scope` reuse the static `Bound`/`Persistent`/`Free` and
-`Providers` resolutions recorded in the typed tree; on decoded `Syntax.Expr.t`
-(JIT), toplevels and spliced captures still use the real mode-based
-`embeddable` check, and only direct variable references to immutable outer
-locals (whose only statically valid resolution is `Persistent`) bypass
-`embeddable`. Run-time lowering places allocations in generated code on the
-heap (`allocations = None`), so modes are not needed there, and erased/shared
+`Providers` resolutions recorded in the typed tree. The JIT's decoded tree
+(`Run_code.Decoded`) keeps them too: its locals are `Local` or
+`Persistent_local` idents, so are resolved as the typed tree's `Bound` and
+`Persistent` are. What it does not keep yet: a toplevel is a structured name,
+whose resolution (`Bound`, `Persistent` or `By_symbol`) is recomputed by
+`embeddable`, and an implicit splice's `Outside_quote` providers are not
+serialised, so an entry without a provider falls back to whether its binder is
+in the enclosing quote. Run-time lowering places allocations in generated code
+on the heap (`allocations = None`), so modes are not needed there, and erased/shared
 `Mono_type` snapshots of embedded closures cannot cause false run-time
 rejections. Treewalk, `runtime_eval`, and the JIT therefore behave identically;
 any failure reported by `check_run_code` is an internal compiler error. Before

@@ -88,12 +88,13 @@ let self_uses ~body ident =
 
 let rec run_toplevels (expr : Typed.Expr.t) ~depth ~f =
   (match expr.desc with
-   | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _)
+   | Var
+       ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
+       , _ )
    | Assign
        ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
        , _
-       , _ ) ->
-     if depth = 0 then f ident
+       , _ ) -> if depth = 0 then f ident
    | _ -> ());
   Typed.Expr.iter_children expr ~f:(fun child expr ->
     run_toplevels expr ~depth:(depth + child.depth) ~f)

@@ -235,8 +235,8 @@ mutable bindings):
   42
   5
 
-Seal modalities (read_only) are enforced when running code quoted outside the
-sealed module:
+Seal modalities (read_only) hold of code quoted outside the sealed module, as
+its code type carries the mode of its value, so running it is rejected statically:
 
   $ cat > seals_ro.stag <<'EOF'
   > module Secret : sig
@@ -249,9 +249,8 @@ sealed module:
   >   print_int Secret.ro.*;
   >   print_endline ""
   > EOF
-  $ stag compile -runtime-codegen seals_ro.stag -o seals_ro
-  $ (./seals_ro) 2>&1 | grep -o "Stag.Code.run: _none_: This is read_only"
-  Stag.Code.run: _none_: This is read_only
+  $ stag compile -runtime-codegen seals_ro.stag -o seals_ro 2>&1 | grep -o "Error: This is read_only"
+  Error: This is read_only
 
 Embedded values with unresolved weak type variables are rejected at run time:
 

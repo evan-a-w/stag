@@ -2570,13 +2570,13 @@ type node = { tag : int; next : option[ptr[node]] }
         make_value state rt code_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
           let persistent =
             Typed.Ident.Map.of_alist_exn
-              [ ( (Typed.Ident.create ~name:"n" ~stamp:1)
+              [ ( Typed.Ident.create ~name:"n" ~stamp:1
                 , Runtime_objects.Persistent_entry.Value
                     { snap = int_snap; capture_ty = int_snap.ty } )
-              ; ( (Typed.Ident.create ~name:"s" ~stamp:4)
+              ; ( Typed.Ident.create ~name:"s" ~stamp:4
                 , Runtime_objects.Persistent_entry.Value
                     { snap = str_snap; capture_ty = str_snap.ty } )
-              ; ( (Typed.Ident.create ~name:"f" ~stamp:2)
+              ; ( Typed.Ident.create ~name:"f" ~stamp:2
                 , Poly_fn
                     { ident = Typed.Ident.create ~name:"f" ~stamp:2
                     ; params = []
@@ -2588,7 +2588,7 @@ type node = { tag : int; next : option[ptr[node]] }
                     ; parent_subst = Mono_type.Subst.empty
                     ; level = 0
                     } )
-              ; ( (Typed.Ident.create ~name:"p" ~stamp:3)
+              ; ( Typed.Ident.create ~name:"p" ~stamp:3
                 , Poly_value
                     { body = dummy_expr
                     ; scheme = Type.int

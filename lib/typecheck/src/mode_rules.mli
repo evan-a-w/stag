@@ -65,9 +65,6 @@ module Expected : sig
 
   (** [e [@nontail]]. *)
   val nontail : t -> t
-
-  (** The return mode of [Stag.Code.run]: global and writable. *)
-  val run_result : Ctx.t -> ty:Type.ty -> t
 end
 
 (** A mode on an arrow: of an argument, a result or a partial application. *)

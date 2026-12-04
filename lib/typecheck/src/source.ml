@@ -370,8 +370,7 @@ module Expr = struct
         ; in_ = sub in_
         }
     | Assign (path, value) ->
-      Assign
-        (Path (path.txt, Syntax.Annot.none), sub value)
+      Assign (Path (path.txt, Syntax.Annot.none), sub value)
     | Store (target, value) -> Store (sub target, sub value)
     | Fun (args, body) ->
       Fun { args = List.map args ~f:binding; body = sub body }
@@ -601,10 +600,7 @@ module Expr = struct
                  Located.create ~loc name, Some (sub expr)))
         }
     | Splice { code; subs = Implicit providers } ->
-      Splice
-        { code = sub code
-        ; subs = Providers providers
-        }
+      Splice { code = sub code; subs = Providers providers }
     | Quote { body; viewpoint = _ } -> Quote (sub body)
     | In_viewpoint { viewpoint; sealed_ty; expr } ->
       In_viewpoint { viewpoint; sealed_ty; expr = sub expr }

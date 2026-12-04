@@ -2667,7 +2667,8 @@ and run_code
             { Run_code.expr = Typed expr
             ; embedded =
                 Map.to_alist embedded
-                |> List.map ~f:(fun (ident, (_, capture_ty)) -> ident, capture_ty)
+                |> List.map ~f:(fun (ident, (_, capture_ty)) ->
+                  ident, capture_ty)
             ; captured = embedded_captures
             }
             ~ty:result_ty
@@ -3034,4 +3035,3 @@ let add_embedded t ~name ~ty =
   add_ident_info t ~ident ~info;
   ident
 ;;
-

@@ -90,7 +90,7 @@ abstract types from the [.stagi] interface.
   > let main = hack ()
   > X
   $ stag-build build 2>&1 | grep Error
-  Error: This is read_only, because the signature gives Lib.Secret.ro mode read_only (at lib/secret.stagi:1:21-30), then Lib.Secret.ro is used (at bin/main.stag:1:20-33), then it is read from a pointer's cell, which may hold it (at bin/main.stag:1:13-40), then it is dereferenced (at bin/main.stag:1:13-40), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at bin/main.stag:1:13-40)
+  Error: This is read_only, because the signature gives Lib.Secret.ro mode read_only (at lib/secret.stagi:1:21-30), then Lib.Secret.ro is used (at bin/main.stag:1:20-33), then the code types are unified, then it is the value of the spliced code (at bin/main.stag:1:13-38), then it is read from a pointer's cell, which may hold it (at bin/main.stag:1:13-40), then it is dereferenced (at bin/main.stag:1:13-40), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at bin/main.stag:1:13-40)
   $ cat > bin/main.stag <<'X'
   > let main = print_int (Lib.Secret.to_int .~Lib.Secret.q); print_endline ""
   > X

@@ -2772,12 +2772,18 @@ let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
     view_seen_field ~seals t module_ field ~loc
 ;;
 
-let elaborate_viewed_declared t module_ expr ~viewpoint =
+let elaborate_viewed_declared
+  ?(params = String.Map.empty)
+  t
+  module_
+  expr
+  ~viewpoint
+  =
   viewed t ~viewpoint (fun () ->
     elaborate'
       t
       module_
-      (Params String.Map.empty)
+      (Params params)
       ~splices:false
       ~expansions:(String.Table.create ())
       expr)
@@ -2994,7 +3000,9 @@ let reaches_no_cell' ~unbound_var t ty =
             let outer_uncacheable = !uncacheable in
             uncacheable := false;
             let no_cell =
-              once (Link (id, Map.to_alist params)) (fun () -> ty_ params target)
+              once
+                (Link (id, Map.to_alist params))
+                (fun () -> ty_ params target)
             in
             let sub_uncacheable = !uncacheable in
             uncacheable := sub_uncacheable || outer_uncacheable;
@@ -3009,7 +3017,8 @@ let reaches_no_cell' ~unbound_var t ty =
                 ; no_cell
                 };
             no_cell)
-       | Some _ | None -> once (Link (id, Map.to_alist params)) (fun () -> ty_ params target))
+       | Some _ | None ->
+         once (Link (id, Map.to_alist params)) (fun () -> ty_ params target))
     | _ -> ty_canonical params (Type.canonical_ty ty)
   and ty_canonical params (ty : Type.ty) =
     match ty with

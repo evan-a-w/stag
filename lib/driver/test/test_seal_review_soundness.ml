@@ -800,7 +800,7 @@ let main = M.set (fun (b : box[int]) -> saved.* <- Some b); make_escape (); let 
 |};
   [%expect
     {|
-    The value set has type (box[int] @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (box[int] @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: b is passed to the function (at t.stag:8:15-21), then b is used (at t.stag:8:20-21), then its type turned out to be box[int], which has pointers, then it is passed to a function (at t.stag:8:15-21))
+    The value set has type (box[int] @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (box[int] @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: a function is used at a type with other modes)
     The value call has type box[int] @ _ -> unit @ _, which is not as general as the type box[int] @ 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: b is passed to the function (at t.stag:8:15-21), then b is used (at t.stag:8:20-21), then its type turned out to be box[int], which has pointers, then it is passed to a function (at t.stag:8:15-21))
     |}];
   (* Strings, through an external value. *)
@@ -819,7 +819,7 @@ let main = M.set (fun (s : string) -> print_endline s); M.call ext
 |};
   [%expect
     {|
-    The value set has type (string @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (string @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: s is passed to the function (at t.stag:8:15-21), then s is used (at t.stag:8:20-21), then its type turned out to be string, which has pointers, then it is passed to a function (at t.stag:8:15-21))
+    The value set has type (string @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (string @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: a function is used at a type with other modes)
     The value call has type string @ _ -> unit @ _, which is not as general as the type string @ 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: s is passed to the function (at t.stag:8:15-21), then s is used (at t.stag:8:20-21), then its type turned out to be string, which has pointers, then it is passed to a function (at t.stag:8:15-21))
     |}];
   (* [set] polymorphic, [call] fixed: [call]'s read_only argument reaches

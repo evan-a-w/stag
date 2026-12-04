@@ -510,7 +510,11 @@ let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
   let rec go seen (expr : Typed.Expr.t) =
     match expr.desc with
     | Var (Intrinsic intrinsic, _) -> Some intrinsic
-    | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _)
+    | Var
+        ( ( Bound (Toplevel ident)
+          | Persistent (Toplevel ident)
+          | By_symbol ident )
+        , _ )
       when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; _ } -> go (ident :: seen) body
@@ -525,7 +529,11 @@ let resolve_external t (expr : Typed.Expr.t) =
     match expr.desc with
     | External { symbol; signature; at_compile_time } ->
       Some (symbol, signature, at_compile_time)
-    | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _)
+    | Var
+        ( ( Bound (Toplevel ident)
+          | Persistent (Toplevel ident)
+          | By_symbol ident )
+        , _ )
       when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; _ } -> go (ident :: seen) body
@@ -1963,7 +1971,11 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
             in
             lower_chain_indirect t ctx env ~init:call ~rest_args:rest ~tail ~loc)
         | _, [] -> lower_expr t ctx env head ~tail)
-     | Var ((Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _) ->
+     | Var
+         ( ( Bound (Toplevel ident)
+           | Persistent (Toplevel ident)
+           | By_symbol ident )
+         , _ ) ->
        (match Hashtbl.find t.toplevels ident with
         | Some ({ kind = Function _; _ } as top) ->
           let instance_ty =
