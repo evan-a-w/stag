@@ -1,19 +1,18 @@
 open! Import
 
-(** The variables of a signature's type, with those its bounds reach, and their
-    bounds, taken before the type is unified with the implementation's: those of
-    the implementation's variables pass to the signature's they are unified
-    with, so after unifying, a bound the signature does not write is one the
-    implementation needs and the signature does not promise. *)
+(** Whether a signature's [val] type, with its [where] bounds, promises no more
+    than its implementation's type gives: see docs/modes.md, "Sealing bounds". *)
 type t
 
-(** Of the variables of [ty] of rank at least [rank]. *)
+(** The variables of the signature's type [ty], of rank at least [rank], with
+    those its bounds reach, and their written bounds: taken before [ty] is
+    unified with the implementation's. *)
 val take : Fresh.t -> rank:Type.Rank.t -> Type.ty -> t
 
-(** After unifying: whether the variables are still distinct variables, and each
-    of their bounds is one taken, of the same variable. A bound that is not is
-    unified with one taken that it can be while keeping the variables distinct,
-    as are the variables only the implementation's bounds reach with those only
-    the signature's do. The mode variables this equates are left for the
-    signature's mode generality to check. *)
-val implied : t -> bool
+(** After unifying [ty] with [implementation], an instance of the
+    implementation's type: whether the signature's variables are still distinct
+    variables of its rank, none of the rest of the program constrains them, and
+    their written bounds entail the bounds they got from the implementation, for
+    some choice of the variables only the implementation's bounds have. Mode
+    variables this equates are left to the mode generality check. *)
+val implied : t -> implementation:Type.ty -> bool

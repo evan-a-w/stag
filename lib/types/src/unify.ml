@@ -1515,3 +1515,7 @@ let present_entry ?(assigned = false) fresh ~row ~name ~rank =
     |> Result.map ~f:(fun () -> ty, mode)
   else Ok (ty, mode)
 ;;
+
+let unify_presence fresh ~presence1 ~presence2 =
+  unify_presence' (State.create fresh) ~presence1 ~presence2
+;;

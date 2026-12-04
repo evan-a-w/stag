@@ -40,6 +40,14 @@ val presence_at_most
   -> bound:Type.presence
   -> (unit, Presence_error.t) Result.t
 
+(** Makes [presence1] and [presence2] equal, binding the variable of [presence1]
+    if both are variables. *)
+val unify_presence
+  :  Fresh.t
+  -> presence1:Type.presence
+  -> presence2:Type.presence
+  -> (unit, Presence_error.t) Result.t
+
 (** Whether two types can't be unified whatever their variables become.
     Conservative: cyclic types may be found not to clash. *)
 val clash : Type.ty -> Type.ty -> bool
