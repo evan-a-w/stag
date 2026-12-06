@@ -471,3 +471,109 @@ let spliced
     sealed
     |}]
 ;;
+
+let%expect_test "functor with staging where bounds round-trips" =
+  round_trip
+    {|
+module type Ring = sig
+  type t
+  val one : t
+  val mul : t -> t -> t
+end
+module Power (R : Ring) = struct
+  type elt = R.t
+  let power n x =
+    match Int.equal n 0 with
+    | true -> .< R.one >.
+    | false -> .< R.mul .~x .~(power (Int.sub n 1) x) >.
+  let wrap c = .< let y = R.one in .~c >.
+end
+module Int_ring = struct
+  type t = int
+  let one = 1
+  let mul a b = Int.mul a b
+end
+module P = Power (Int_ring)
+let cube x = .~(P.power 3 .< x >.)
+|};
+  [%expect
+    {|
+    module type Ring = sig
+      type t
+      val one : t
+      val mul : t -> t -> t
+    end
+    module Power (R : sig
+      type t
+      val one : t
+      val mul : t -> t -> t
+    end) : sig
+      type elt = R.t
+      val power : int @ 'm0 -> (<R.t @ 'm3>{..'a} @ 'm2 -> <R.t>{..'b} @ 'm4) @ 'm1 @@ const where ..'a <= {..'b} with portable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and portable <= 'm2 and stage('m2) <= stage('m4) and provenance('m2) <= provenance('m4) and 'm2 <= global and 'm3 <= global gc writable and gc <= 'm4 and 'm4 <= global and gc <= 'm1
+      val wrap : <'a @ 'm1>{y?'b : immut R.t @ 'm2; ..'c} @ 'm0 -> <'a @ 'm4>{..'d} @ 'm3 @@ const where ..'c <= {..'d} except [y] with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and 'm0 <= global and 'm1 <= 'm4 and nonportable gc <= 'm2 and nonportable <= 'm4 and gc <= 'm3
+    end
+    module Int_ring : sig
+      type t = int
+      val one : int @@ const
+      val mul : int @ 'm0 -> (int -> int) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    end
+    module P = Power(Int_ring)
+    val cube : Int_ring.t -> int @@ const
+    sealed
+    |}]
+;;
+
+let%expect_test "sealed functor and nested functor round-trip" =
+  round_trip
+    {|
+module type S = sig
+  type t
+  val id : 'a @ 'm -> 'a @ 'm
+  val ro : ptr[int] @@ read_only
+end
+module Outer (O : S) : sig
+  type u
+  val make : O.t -> u
+  val get : u -> O.t
+  val ro : ptr[int] @@ read_only
+  module Inner (P : sig type t end) : sig
+    type pair = u * P.t
+    val mk : u -> P.t -> pair
+  end
+end = struct
+  type u = O.t
+  let make x = x
+  let get x = x
+  let ro = O.ro
+  module Inner (P : sig type t end) = struct
+    type pair = u * P.t
+    let mk a b = (a, b)
+  end
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val id : 'a @ 'm -> 'a @ 'm
+      val ro : ptr[int] @@ read_only
+    end
+    module Outer (O : sig
+      type t
+      val id : 'a @ 'm0 -> 'a @ 'm0
+      val ro : ptr[int] @@ read_only
+    end) : sig
+      type u
+      val make : O.t -> u
+      val get : u -> O.t
+      val ro : ptr[int] @@ read_only
+      module Inner (P : sig
+        type t
+      end) : sig
+        type pair = u * P.t
+        val mk : u -> P.t -> u * P.t
+      end
+    end
+    sealed
+    |}]
+;;

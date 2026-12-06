@@ -196,3 +196,53 @@ plain modules and functors:
         ^^^^^^^^
   Error: This is read_only, because the signature gives Mylib.M.F(Main.A).q mode read_only (at mylib/mylib.stagi:4:24-33), then Mylib.M.F(Main.A).q is used (at bin/main.stag:5:2-8), then it is read from a pointer's cell, which may hold it (at bin/main.stag:5:2-10), then it is dereferenced (at bin/main.stag:5:2-10), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at bin/main.stag:5:2-10)
   [1]
+
+A library interface exporting a functor with staging code-type [where] bounds
+seals the library and executes its spliced code:
+
+  $ rm -r mylib
+  $ mkdir staged
+  $ echo '(library (name staged))' > staged/stag
+  $ cat > staged/power.stag <<'X'
+  > module type Ring = sig
+  >   type t
+  >   val one : t
+  >   val mul : t -> t -> t
+  > end
+  > module Make (R : Ring) = struct
+  >   let power n x =
+  >     match Int.equal n 0 with
+  >     | true -> .< R.one >.
+  >     | false -> .< R.mul .~x .~(power (Int.sub n 1) x) >.
+  > end
+  > X
+  $ cat > staged/staged.stagi <<'X'
+  > module Power : sig
+  >   module type Ring = sig
+  >     type t
+  >     val one : t
+  >     val mul : t -> t -> t
+  >   end
+  >   module Make (R : Ring) : sig
+  >     val power
+  >       : int -> <R.t>{..'a} -> <R.t>{..'b}
+  >       where ..'a <= {..'b}
+  >   end
+  > end
+  > X
+  $ echo '(executable (name main) (libraries staged))' > bin/stag
+  $ cat > bin/main.stag <<'X'
+  > module Int_ring = struct
+  >   type t = int
+  >   let one = 1
+  >   let mul a b = Int.mul a b
+  > end
+  > module P = Staged.Power.Make (Int_ring)
+  > let cube x = .~(P.power 3 .< x >.)
+  > let main = print_int (cube 3)
+  > X
+  $ stag-build build -explain
+  staged: checked
+  main: checked as the whole program
+  $ stag-build exec main
+  27

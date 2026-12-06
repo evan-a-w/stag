@@ -1168,3 +1168,270 @@ let z2 = .~(Stag.Expr.int (Stag.Code.run M.q))
     (z2 7)
     |}]
 ;;
+
+let%expect_test "code types with modes and where bounds in functor signatures \
+                 and bodies"
+  =
+  (* Valid: functor parameter and result with code-type where bounds and modes. *)
+  values
+    {|
+module type Combinator = sig
+  val wrap
+    : <int @ 'm1>{..'r} @ 'm0 -> <int @ 'm3>{..'s} @ 'm2
+    where ..'r <= {..'s}
+    with stage('m0) <= stage('m2)
+      and provenance('m0) <= provenance('m2)
+      and 'm0 <= global
+      and 'm1 <= 'm3
+      and nonportable <= 'm3
+      and gc <= 'm2
+end
+module Make (C : Combinator) : sig
+  val twice
+    : <int @ 'm1>{..'r} @ 'm0 -> <int @ 'm3>{..'s} @ 'm2
+    where ..'r <= {..'s}
+    with stage('m0) <= stage('m2)
+      and provenance('m0) <= provenance('m2)
+      and 'm0 <= global
+      and 'm1 <= 'm3
+      and nonportable <= 'm3
+      and gc <= 'm2
+end = struct
+  let twice c = C.wrap (C.wrap c)
+end
+module Inc = struct
+  let wrap c = .< Int.add .~c 1 >.
+end
+module M = Make (Inc)
+let f x = .~(M.twice .< x >.)
+let v = f 40
+|};
+  [%expect
+    {|
+    (Inc.wrap <fun>)
+    ("Make(Inc).twice" <fun>)
+    (f <fun>)
+    (v 42)
+    |}];
+  (* Invalid: argument's code combinator captures a free variable not allowed by
+     the where bound. *)
+  located_errors
+    {|
+module type Combinator = sig
+  val wrap
+    : <int @ 'm1>{..'r} @ 'm0 -> <int @ 'm3>{..'s} @ 'm2
+    where ..'r <= {..'s}
+    with stage('m0) <= stage('m2)
+      and provenance('m0) <= provenance('m2)
+      and 'm0 <= global
+      and 'm1 <= 'm3
+      and nonportable <= 'm3
+      and gc <= 'm2
+end
+module Make (C : Combinator) = struct
+  let twice c = C.wrap (C.wrap c)
+end
+module Bad = struct
+  let wrap c = .< Int.add .~c secret >.
+end
+module M = Make (Bad)
+|};
+  [%expect
+    {| t.stag:19:11-15: The argument for the parameter C of Make does not match its signature: The value wrap has type <int>{..'a} -> <int>{secret : mut?'b int; ..'c} where ..'a <= {secret : mut?'b int; ..'c}, which is not as general as the type <int>{..'a} -> <int>{..'b} where ..'a <= {..'b} of the signature |}]
+;;
+
+let%expect_test "code quoted inside a functor instance runs outside with \
+                 In_viewpoint"
+  =
+  let run_both source =
+    List.iter
+      [ "treewalk", Stag_treewalk.interpreter
+      ; "runtime_eval", Stag_runtime_eval.interpreter
+      ]
+      ~f:(fun (name, interpreter) ->
+        print_endline ("== " ^ name);
+        File_check.check ~interpreter ~run:true source;
+        print_endline "")
+  in
+  (* Code quoted inside a sealed functor instance accesses private helper and
+     abstract type; running it outside via Stag.Code.run works in both treewalk
+     and runtime_eval. *)
+  run_both
+    {|
+module type S = sig type t  val base : t  val to_int : t -> int end
+module A = struct type t = int  let base = 40  let to_int x = x end
+module F (O : S) : sig
+  type u
+  val q : <u @ global>{}
+  val show : u -> int
+end = struct
+  type u = O.t
+  let secret_add x = Int.add (O.to_int x) 2
+  let q = .< O.base >.
+  let show x = secret_add x
+end
+module M = F (A)
+let main =
+  let v : M.u = Stag.Code.run M.q in
+  print_int (M.show v)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      module type S = sig
+        type t
+        val base : t
+        val to_int : t -> int
+      end
+      module A : sig
+        type t = int
+        val base : int
+        val to_int : 'a -> 'a
+      end
+      module F (O : sig
+        type t
+        val base : t
+        val to_int : t -> int
+      end) : sig
+        type u
+        val q : <u>{}
+        val show : u -> int
+      end
+      module M = F(A)
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      module type S = sig
+        type t
+        val base : t
+        val to_int : t -> int
+      end
+      module A : sig
+        type t = int
+        val base : int
+        val to_int : 'a -> 'a
+      end
+      module F (O : sig
+        type t
+        val base : t
+        val to_int : t -> int
+      end) : sig
+        type u
+        val q : <u>{}
+        val show : u -> int
+      end
+      module M = F(A)
+      val main : unit
+    end
+    --- output ---
+    42
+    |}];
+  (* Code quoted inside a sealed functor instance calling a private helper
+     directly. *)
+  run_both
+    {|
+module type S = sig val base : int end
+module A = struct let base = 40 end
+module F (O : S) : sig
+  type u
+  val q : <u @ global>{}
+  val to_int : u -> int
+end = struct
+  type u = int
+  let secret n = Int.add O.base n
+  let q = .< secret 2 >.
+  let to_int x = x
+end
+module M = F (A)
+let main = print_int (M.to_int (Stag.Code.run M.q))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      module type S = sig
+        val base : int
+      end
+      module A : sig
+        val base : int
+      end
+      module F (O : sig
+        val base : int
+      end) : sig
+        type u
+        val q : <u>{}
+        val to_int : u -> int
+      end
+      module M = F(A)
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      module type S = sig
+        val base : int
+      end
+      module A : sig
+        val base : int
+      end
+      module F (O : sig
+        val base : int
+      end) : sig
+        type u
+        val q : <u>{}
+        val to_int : u -> int
+      end
+      module M = F(A)
+      val main : unit
+    end
+    --- output ---
+    42
+    |}];
+  (* Abstraction and read_only modality are still enforced when running code
+     quoted inside M. *)
+  run_both
+    {|
+module type S = sig val base : int end
+module A = struct let base = 40 end
+module F (O : S) : sig
+  type u
+  val q : <u @ global>{}
+  val q_ro : <ptr[int] @ read_only>{}
+end = struct
+  type u = int
+  let p = Ptr.make O.base
+  let q = .< O.base >.
+  let q_ro = .< p >.
+end
+module M = F (A)
+let bad_abs : int = Stag.Code.run M.q
+let bad_ro _ = (Stag.Code.run M.q_ro).* <- 99
+|};
+  [%expect
+    {|
+    == treewalk
+    File "a.stag", line 15, characters 34-37:
+    15 | let bad_abs : int = Stag.Code.run M.q
+                                           ^^^
+    Error: This expression has type A.F(A.A).u but an expression was expected of type int
+    File "a.stag", line 16, characters 15-39:
+    16 | let bad_ro _ = (Stag.Code.run M.q_ro).* <- 99
+                        ^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:7:25-34), then Stag.Code.run gives it, then the function returns it (at a.stag:16:15-37), then it is read from a pointer's cell, which may hold it (at a.stag:16:15-39), then it is dereferenced (at a.stag:16:15-39), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:16:15-39)
+
+    == runtime_eval
+    File "a.stag", line 15, characters 34-37:
+    15 | let bad_abs : int = Stag.Code.run M.q
+                                           ^^^
+    Error: This expression has type A.F(A.A).u but an expression was expected of type int
+    File "a.stag", line 16, characters 15-39:
+    16 | let bad_ro _ = (Stag.Code.run M.q_ro).* <- 99
+                        ^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:7:25-34), then Stag.Code.run gives it, then the function returns it (at a.stag:16:15-37), then it is read from a pointer's cell, which may hold it (at a.stag:16:15-39), then it is dereferenced (at a.stag:16:15-39), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:16:15-39)
+    |}]
+;;
