@@ -2297,16 +2297,33 @@ let rec module_at ?viewer t (path : Module_path.t) =
              , List.map args ~f:(fun arg ->
                  Option.map (module_at ~viewer t arg) ~f:(fun arg ->
                    let arg = instance_arg ~viewer arg in
-                   match arg.alias, arg.seal with
-                   | Some _, Some _ -> arg
-                   | _ -> followed ~viewer arg))
+                   if is_view arg then arg else followed ~viewer arg))
                |> Option.all )
            with
            | Some functor_, Some args
              when [%equal: int option]
                     (arity functor_)
                     (Some (List.length args)) ->
-             Continue (apply ~within:t functor_ args ~application:None)
+             Continue
+               (apply
+                  ~within:t
+                  ~loc:t.module_.loc
+                  functor_
+                  args
+                  ~application:
+                    (Some
+                       (fun applied ~params ->
+                         { applied
+                         ; viewpoint = t
+                         ; args =
+                             List.map args ~f:(fun arg ->
+                               Decl_path.of_module_path arg.path)
+                         ; loc = t.module_.loc
+                         ; functor_name = Module_path.to_string functor_.path
+                         ; arg_modules = args
+                         ; params
+                         ; cut_only = false
+                         })))
            | _ -> Stop None))
       ~finish:Option.some
 ;;
@@ -2395,21 +2412,53 @@ let rec levels ~viewer ~(sealed : module_) ~path (module_ : module_) items
     | _ -> [])
 ;;
 
+let is_struct_arg_module (arg : module_) =
+  match Module_path.split_last arg.path with
+  | Some (_, Struct_arg _) -> true
+  | Some (_, (Name _ | Apply _ | Sig_stub _)) | None -> false
+;;
+
+(* Whether [instance]'s [arg] originated inside [sealed] (either [instance] was
+   applied from inside [sealed], or from an outer instance that passed [arg]
+   from inside [sealed]). *)
+let arg_from_within (instance : instance) ~(arg : module_) ~(sealed : module_) =
+  let rec go ~seen (creator : module_) =
+    if Set.mem seen creator.path
+    then false
+    else if Module_path.is_prefix creator.path ~prefix:sealed.path
+    then true
+    else (
+      let seen = Set.add seen creator.path in
+      List.exists (enclosing_instances creator) ~f:(fun (_, outer) ->
+        List.mem outer.args arg ~equal:phys_equal
+        && Option.exists outer.creator ~f:(go ~seen)))
+  in
+  Option.exists instance.creator ~f:(go ~seen:Module_path.Set.empty)
+;;
+
 (* The seals [t] sees the member of the module [path] through. An instance's
-   code sees the members of its arguments as its application did, so not through
-   the seals of modules enclosing an argument (where the application is, as for
-   a [struct] argument's hidden module). Only members inside the argument: the
-   others enclosing modules have are seen through their seals. *)
-let seals_on t path =
+   code sees the members of its arguments through its parameters (or for a
+   [struct] argument's hidden module, or a resolved type strengthened from a
+   parameter) as its application did, so not through the seals of modules
+   strictly enclosing an argument when the application was within that seal.
+   Direct written references outside the parameter ([~direct:true]), or
+   applications made outside the seal, still cross the seal. *)
+let seals_on ?(direct = false) t path =
+  let viewer = viewer_of t in
   let enclosing_args =
     lazy
-      (List.filter (instance_args t.module_) ~f:(fun (arg : module_) ->
-         Module_path.is_prefix path ~prefix:arg.path))
+      (List.concat_map (enclosing_instances t.module_) ~f:(fun (_, inst) ->
+         List.filter_map inst.args ~f:(fun (arg : module_) ->
+           if Module_path.is_prefix path ~prefix:arg.path
+              && ((not direct) || is_struct_arg_module arg)
+           then Some (inst, arg)
+           else None)))
   in
   let encloses_arg (module_ : module_) =
-    List.exists (Lazy.force enclosing_args) ~f:(fun (arg : module_) ->
+    List.exists (Lazy.force enclosing_args) ~f:(fun (inst, arg) ->
       (not (Module_path.equal arg.path module_.path))
-      && Module_path.is_prefix arg.path ~prefix:module_.path)
+      && Module_path.is_prefix arg.path ~prefix:module_.path
+      && arg_from_within inst ~arg ~sealed:module_)
   in
   let rec go (module_ : module_) segments =
     let here =
@@ -2423,7 +2472,7 @@ let seals_on t path =
     match segments with
     | [] -> here
     | segment :: segments ->
-      (match find_sub ~viewer:(viewer_of t) module_ segment with
+      (match find_sub ~viewer module_ segment with
        | None -> here
        | Some sub when Module_path.Segment.is_sig_stub segment ->
          (* Made by the checker to match a signature, as if outside them. *)
@@ -2447,7 +2496,7 @@ let rec final module_ =
   if phys_equal followed module_ then module_ else final followed
 ;;
 
-let sealed_views ?(through = []) t (module_ : module_) name =
+let sealed_views ?(direct = false) ?(through = []) t (module_ : module_) name =
   (* The modules the member may be described as: the views of its module the
      written path crosses, outermost first, then the module. *)
   let described =
@@ -2458,7 +2507,7 @@ let sealed_views ?(through = []) t (module_ : module_) name =
     @ [ target ]
   in
   List.concat_map (through @ [ module_ ]) ~f:(fun (m : module_) ->
-    seals_on t m.path)
+    seals_on ~direct t m.path)
   |> List.stable_dedup ~compare:(fun (a : module_) b ->
     Module_path.compare a.path b.path)
   |> List.filter_map ~f:(fun sealed ->
@@ -2498,9 +2547,10 @@ let sealed_views ?(through = []) t (module_ : module_) name =
                 Module_path.equal self level.path)) ))
 ;;
 
-let seal_views ?through t module_ name =
-  List.map (sealed_views ?through t module_ name) ~f:(fun (_, seals, _) ->
-    seals)
+let seal_views ?direct ?through t module_ name =
+  List.map
+    (sealed_views ?direct ?through t module_ name)
+    ~f:(fun (_, seals, _) -> seals)
 ;;
 
 (* The items of the outermost seal [t] sees [module_] through describing it. *)
@@ -2532,14 +2582,6 @@ let sig_val (seal : Seal.t) =
     match item.txt with
     | Val { name; mut_; ty } when String.equal name.txt seal.name ->
       Some (Sig_val.create ~mut_ ty)
-    | _ -> None)
-;;
-
-let sig_functor_type (seal : Seal.t) =
-  List.find_map seal.items ~f:(fun item ->
-    match item.txt with
-    | Module (name, ({ txt = Functor _; _ } as mty))
-      when String.equal name.txt seal.name -> Some mty
     | _ -> None)
 ;;
 
@@ -4263,10 +4305,13 @@ and elaborate_items items scope ~owner ~self ~outer ~report =
      | `Written _ | `Elaborated _ -> ());
     elaborated)
 
-(* [path], if one of its segments applies a functor, its functors and arguments
-   named by [sibling] (declared alongside in a signature, unless rooted) or else
-   found at [scope]: its canonical path, if all are found. *)
+(* [path], if one of its segments applies a functor and at least one of its
+   functors or arguments is named by [sibling] (declared alongside in a
+   signature, unless rooted): its canonical path, if all are found. Applications
+   naming only modules already in [scope] return [None] so callers resolve them
+   through [find_module] and check their arguments. *)
 and resolve_application scope (path : Decl_path.t) ~sibling ~loc =
+  let used_sibling = ref false in
   let module_path ?functor_ok (path : Decl_path.t) =
     let found path =
       match find_module ?functor_ok scope path ~loc with
@@ -4277,6 +4322,7 @@ and resolve_application scope (path : Decl_path.t) ~sibling ~loc =
     | Path (Name first :: rest) ->
       (match sibling first, Path.names rest with
        | Some canonical, Some rest ->
+         used_sibling := true;
          Some (Module_path.append canonical (names_segments rest))
        | Some _, None -> None
        | None, _ -> found path)
@@ -4323,7 +4369,9 @@ and resolve_application scope (path : Decl_path.t) ~sibling ~loc =
     | Some resolved -> resolved
     | None -> module_path path
   in
-  Option.join (applied path)
+  Option.bind
+    (Option.join (applied path))
+    ~f:(fun resolved -> Option.some_if !used_sibling resolved)
 
 (* [path] to the type [rest] of the module [alias] names. *)
 and through_alias
@@ -4907,14 +4955,20 @@ let param_signatures ~(viewer : t) (functor_ : module_) (args : module_ list) =
 
 (* The seals crossed to reach [name] along the path [crossed] records, outermost
    first. *)
-let path_seals t name ~(crossed : Crossed.t) =
+let path_seals ?path t name ~(crossed : Crossed.t) =
   let { Canonical_name.module_; name = member } =
     Canonical_name.of_string name
   in
+  let through = Crossed.modules crossed in
+  let direct =
+    match path with
+    | Some (Decl_path.Path _ | Root _) ->
+      not (List.exists through ~f:is_instance_param)
+    | Some (Resolved _ | Resolved_module _) | None -> false
+  in
   match module_at t module_ with
   | None -> []
-  | Some module_ ->
-    List.concat (seal_views ~through:(Crossed.modules crossed) t module_ member)
+  | Some module_ -> List.concat (seal_views ~direct ~through t module_ member)
 ;;
 
 (* The views [crossed] records seen as views, outermost first. *)
@@ -4926,7 +4980,7 @@ let find_seen_named t namespace path ~loc ~unbound =
   let crossed = Crossed.create () in
   match%bind.Result find_path ~crossed t namespace path ~loc ~unbound with
   | Found name, None ->
-    Ok (name, path_seals t name ~crossed, crossed_views ~crossed)
+    Ok (name, path_seals t name ~path ~crossed, crossed_views ~crossed)
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
   | Unbound, blocked ->
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
@@ -4935,7 +4989,7 @@ let find_seen_named t namespace path ~loc ~unbound =
 let find_seen t namespace path ~loc ~unbound =
   let crossed = Crossed.create () in
   match%bind.Result find_path ~crossed t namespace path ~loc ~unbound with
-  | Found name, None -> Ok (name, path_seals t name ~crossed)
+  | Found name, None -> Ok (name, path_seals t name ~path ~crossed)
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
   | Unbound, blocked ->
     Error (unbound_head t namespace path ~loc ~unbound ~blocked)
@@ -5765,8 +5819,10 @@ let sealed_param_signatures viewpoint (functor_ : module_) args =
 
 let check_applications t ~f =
   let viewer = viewer_of t in
+  let checked = ref false in
   let check applications =
     while not (Queue.is_empty applications) do
+      checked := true;
       let { applied
           ; viewpoint
           ; args = arg_paths
@@ -5813,7 +5869,8 @@ let check_applications t ~f =
       then check scope.module_.program.applications;
       outside scope.module_.program)
   in
-  outside t.module_.program
+  outside t.module_.program;
+  !checked
 ;;
 
 let sig_functor_key t name mty =
@@ -5959,57 +6016,69 @@ let rec force_includes (module_ : module_) =
 ;;
 
 let functor_match ~viewer t name mty ~self : Functor_match.t option =
+  let viewer_prog = viewer_of viewer in
   let%bind.Option functor_ = Hashtbl.find t.module_.modules (Name name) in
-  (* A view of a functor is matched as its signature declares it: as a hidden
-     functor made of its functor type. *)
-  let%bind.Option functor_ =
-    match functor_view functor_ with
-    | Some (_, view_mty) ->
-      Option.map
-        (sig_functor ~viewer t name view_mty ~self:t.module_.path)
-        ~f:fst
-    | None ->
-      (match
-         List.find_map (member_seals viewer t name) ~f:(fun seal ->
-           Option.map (sig_functor_type seal) ~f:(fun mty -> seal, mty))
-       with
-       | Some (seal, mty) ->
-         Option.map
-           (sig_functor ~viewer seal.module_ name mty ~self:seal.self)
-           ~f:fst
-       | None -> Some functor_)
-  in
-  let%bind.Option { params = impl_params; _ } = functor_.functor_ in
   let%bind.Option stub, result = sig_functor ~viewer t name mty ~self in
   let { params; _ } = Option.value_exn stub.functor_ in
   let args =
     List.map params ~f:(fun ((param : Name.t), _) ->
       Hashtbl.find_exn stub.modules (Name param.txt))
   in
-  let%map.Option impl_params =
-    if List.length args = List.length impl_params
-    then zipped impl_params (param_signatures ~viewer functor_ args)
-    else None
+  let arg_paths = List.map args ~f:(fun arg -> arg.path) in
+  let%map.Option impl_params, instance =
+    match functor_view functor_ with
+    | Some (_, view_mty) ->
+      let%bind.Option impl_params =
+        param_items view_mty ~functor_path:functor_.path ~arg_paths
+      in
+      let%map.Option () =
+        Option.some_if (List.length args = List.length impl_params) ()
+      in
+      let instance =
+        view_instance
+          ~within:viewer
+          functor_
+          args
+          ~application:None
+          ~checks:false
+      in
+      impl_params, instance
+    | None ->
+      let functor_ = followed ~viewer:viewer_prog functor_ in
+      let%bind.Option { params = def_params; _ } = functor_.functor_ in
+      let impl_params =
+        Option.value_or_thunk
+          (sealed_param_signatures viewer functor_ args)
+          ~default:(fun () ->
+            if List.length args = List.length def_params
+            then param_signatures ~viewer functor_ args
+            else [])
+      in
+      if List.length args <> List.length impl_params
+      then None
+      else (
+        let instance =
+          instantiate
+            ~within:viewer
+            functor_
+            args
+            ~application:None
+            ~checks:false
+        in
+        force_includes instance;
+        Some (impl_params, instance))
   in
-  let instance =
-    instantiate ~within:viewer functor_ args ~application:None ~checks:false
-  in
-  force_includes instance;
   let substitution =
     List.map args ~f:(fun arg -> arg.path, arg.path)
     @ [ stub.path, instance.path ]
   in
-  let viewer_prog = viewer_of viewer in
   { Functor_match.stub = stub.path
   ; params =
       List.map2_exn
         params
         (List.zip_exn args impl_params)
-        ~f:
-          (fun
-            ((param : Name.t), _)
-            (arg, (((impl_param : Name.t), _), (_, items)))
-          -> param.txt, impl_param.txt, at_end ~viewer:viewer_prog arg, items)
+        ~f:(fun ((param : Name.t), _) (arg, (impl_param, items)) ->
+          param.txt, impl_param, at_end ~viewer:viewer_prog arg, items)
   ; result =
       ( at_end ~viewer:viewer_prog instance
       , map_item_paths result ~f:(substitute substitution) )

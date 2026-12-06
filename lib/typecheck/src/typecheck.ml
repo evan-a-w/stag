@@ -5783,7 +5783,15 @@ let rec match_items
       let found =
         match target_path with
         | None ->
-          let canonical = Module_scope.canonical_name target item_name.txt in
+          let resolved_target =
+            Option.value
+              (Module_scope.followed_path viewpoint (Module_scope.path target))
+              ~default:(Module_scope.path target)
+          in
+          let canonical =
+            Canonical_name.to_string
+              (Canonical_name.create resolved_target item_name.txt)
+          in
           Some
             (canonical, Module_scope.member_seals viewpoint target item_name.txt)
         | Some path ->
@@ -6771,14 +6779,11 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
     | Attribute _ -> ()
 ;;
 
-(* Matches the seals and checks the exception views [pending] holds, returning
-   the expect tests and benches to check after. *)
-let check_pending
+let check_pending_applications
   ?(within_seal = fun _ ~f -> f ())
   t
   (program : Program_env.t)
   module_
-  (pending : Pending.t)
   =
   Module_scope.check_applications
     module_
@@ -6796,12 +6801,27 @@ let check_pending
           ~param
           ~functor_
           arg
-          ~items));
+          ~items))
+;;
+
+(* Matches the seals and checks the exception views [pending] holds, returning
+   the expect tests and benches to check after. *)
+let check_pending
+  ?(within_seal = fun _ ~f -> f ())
+  t
+  (program : Program_env.t)
+  module_
+  (pending : Pending.t)
+  =
+  ignore (check_pending_applications ~within_seal t program module_ : bool);
   Queue.iter pending.seals ~f:(fun (module_, name) ->
     within_seal
       (Seal_check.submodule (Module_scope.path module_) name)
       ~f:(fun () -> match_seal t program module_ ~name));
   Exception_views.check program (Queue.to_list pending.views);
+  while check_pending_applications ~within_seal t program module_ do
+    ()
+  done;
   Queue.to_list pending.deferred
 ;;
 
@@ -6816,9 +6836,13 @@ let check_declarations t (program : Program_env.t) module_ =
   let deferred = check_pending t program module_ pending in
   let rec instances deferred =
     let pending = Pending.create () in
-    if Module_scope.iter_new_instances
-         module_
-         ~f:(check_declaration t program ~pending)
+    let had_new =
+      Module_scope.iter_new_instances
+        module_
+        ~f:(check_declaration t program ~pending)
+    in
+    let had_apps = check_pending_applications t program module_ in
+    if had_new || had_apps
     then instances (deferred @ check_pending t program module_ pending)
     else deferred
   in

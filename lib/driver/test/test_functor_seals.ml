@@ -441,7 +441,7 @@ module V3 : sig module F (O : sig type t end) : sig val x : int end end = V1
      @ t.stag:4:16-78)
     ((Functor_signature_result_mismatch (name F)
       (error
-       (Signature_value_mismatch (name x) (got "Impl.F(O).u") (expected int)
+       (Signature_value_mismatch (name x) (got "V1.F(O).u") (expected int)
         (defined_at t.stag:3:59-68))))
      @ t.stag:5:16-67)
     |}]

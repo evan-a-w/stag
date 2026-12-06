@@ -525,7 +525,7 @@ val check_applications
         -> t
         -> items:Syntax.Module_type.Item.t list
         -> unit)
-  -> unit
+  -> bool
 
 (** The module of the outermost seal [t] sees [module_] through, describing it,
     if any. *)

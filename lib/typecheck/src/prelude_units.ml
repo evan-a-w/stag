@@ -94,7 +94,7 @@ let no_splices splice : (_, Module_scope.Force_error.t) Result.t =
 
 let unit_of_path (path : Module_path.t) =
   match path.segments with
-  | Name "Core" :: Name module_ :: _ -> "Core." ^ module_
+  | Name "Core" :: segment :: _ -> "Core." ^ Module_path.Segment.name segment
   | _ -> "prelude"
 ;;
 
