@@ -92,23 +92,79 @@ module Extern_sig = struct
   [@@deriving equal, sexp_of]
 end
 
-let non_runtime_fn_reserved_symbols =
+module Rt_helper = struct
+  type t =
+    | Rt_init
+    | Rt_shutdown
+    | Register_exn_names
+    | Register_static_blocks
+    | Register_global_roots
+    | Shadow_push
+    | Shadow_pop
+    | Gc_alloc
+    | Region_alloc
+    | Region_enter
+    | Region_exit
+    | Exn_push
+    | Exn_pop
+    | Raise
+    | Setjmp
+  [@@deriving enumerate]
+
+  let c_name = function
+    | Rt_init -> "stag_rt_init"
+    | Rt_shutdown -> "stag_rt_shutdown"
+    | Register_exn_names -> "stag_register_exn_names"
+    | Register_static_blocks -> "stag_register_static_blocks"
+    | Register_global_roots -> "stag_register_global_roots"
+    | Shadow_push -> "stag_shadow_push"
+    | Shadow_pop -> "stag_shadow_pop"
+    | Gc_alloc -> "stag_gc_alloc"
+    | Region_alloc -> "stag_region_alloc"
+    | Region_enter -> "stag_region_enter"
+    | Region_exit -> "stag_region_exit"
+    | Exn_push -> "stag_exn_push"
+    | Exn_pop -> "stag_exn_pop"
+    | Raise -> "stag_raise"
+    | Setjmp -> "_setjmp"
+  ;;
+
+  let sig_ : t -> Extern_sig.t = function
+    | Rt_init -> { params = [ I32, None; Ptr, None ]; ret = Void, None }
+    | Rt_shutdown -> { params = []; ret = Void, None }
+    | Register_exn_names ->
+      { params = [ I64, None; Ptr, None; I64, None ]; ret = Void, None }
+    | Register_static_blocks | Register_global_roots ->
+      { params = [ Ptr, None; I64, None ]; ret = Void, None }
+    | Shadow_push | Gc_alloc | Region_alloc ->
+      { params = [ I64, None ]; ret = Ptr, None }
+    | Shadow_pop | Region_exit -> { params = [ I64, None ]; ret = Void, None }
+    | Region_enter -> { params = []; ret = I64, None }
+    | Exn_push | Exn_pop | Raise -> { params = [ Ptr, None ]; ret = Void, None }
+    | Setjmp -> { params = [ Ptr, None ]; ret = I32, None }
+  ;;
+
+  let attrs : t -> Fn_attr.t list = function
+    | Raise -> [ Noreturn ]
+    | Setjmp -> [ Returns_twice ]
+    | Rt_init
+    | Rt_shutdown
+    | Register_exn_names
+    | Register_static_blocks
+    | Register_global_roots
+    | Shadow_push
+    | Shadow_pop
+    | Gc_alloc
+    | Region_alloc
+    | Region_enter
+    | Region_exit
+    | Exn_push
+    | Exn_pop -> []
+  ;;
+end
+
+let emitted_reserved_symbols =
   [ "main"
-  ; "_setjmp"
-  ; "stag_rt_init"
-  ; "stag_rt_shutdown"
-  ; "stag_register_exn_names"
-  ; "stag_register_static_blocks"
-  ; "stag_register_global_roots"
-  ; "stag_shadow_push"
-  ; "stag_shadow_pop"
-  ; "stag_gc_alloc"
-  ; "stag_region_alloc"
-  ; "stag_region_enter"
-  ; "stag_region_exit"
-  ; "stag_exn_push"
-  ; "stag_exn_pop"
-  ; "stag_raise"
   ; "stag_exn_names"
   ; "stag_static_bytes"
   ; "stag_empty_block"
@@ -117,10 +173,10 @@ let non_runtime_fn_reserved_symbols =
 ;;
 
 let reserved_extern_symbols =
-  let all_runtime_fns =
-    List.map Core_ir.Runtime_fn.all ~f:Core_ir.Runtime_fn.c_name
-  in
-  String.Set.of_list (non_runtime_fn_reserved_symbols @ all_runtime_fns)
+  String.Set.of_list
+    (emitted_reserved_symbols
+     @ List.map Rt_helper.all ~f:Rt_helper.c_name
+     @ List.map Core_ir.Runtime_fn.all ~f:Core_ir.Runtime_fn.c_name)
 ;;
 
 let reserved_extern_prefixes =
@@ -360,128 +416,13 @@ module Make (B : Ir_builder_intf.S) = struct
         Hashtbl.set extern_syms ~key:name ~data:(fn, sig_);
         Ok fn
     in
-    let declare_rt_extern ~name ~params ~ret ~attrs =
-      declare_extern_once ~name ~sig_:{ params; ret } ~attrs |> Or_error.ok_exn
-    in
     (* Runtime helper declarations on demand *)
-    let rt_init () =
-      declare_rt_extern
-        ~name:"stag_rt_init"
-        ~params:[ I32, None; Ptr, None ]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_shutdown () =
-      declare_rt_extern
-        ~name:"stag_rt_shutdown"
-        ~params:[]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_flush_stdout () =
-      declare_rt_extern
-        ~name:"stag_flush_stdout"
-        ~params:[]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_register_exn_names () =
-      declare_rt_extern
-        ~name:"stag_register_exn_names"
-        ~params:[ I64, None; Ptr, None; I64, None ]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_register_static_blocks () =
-      declare_rt_extern
-        ~name:"stag_register_static_blocks"
-        ~params:[ Ptr, None; I64, None ]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_register_global_roots () =
-      declare_rt_extern
-        ~name:"stag_register_global_roots"
-        ~params:[ Ptr, None; I64, None ]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_shadow_push () =
-      declare_rt_extern
-        ~name:"stag_shadow_push"
-        ~params:[ I64, None ]
-        ~ret:(Ptr, None)
-        ~attrs:[]
-    in
-    let rt_shadow_pop () =
-      declare_rt_extern
-        ~name:"stag_shadow_pop"
-        ~params:[ I64, None ]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_clear_dead_region_ptrs () =
-      declare_rt_extern
-        ~name:"stag_clear_dead_region_ptrs"
-        ~params:[ Ptr, None; I64, None ]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_gc_alloc () =
-      declare_rt_extern
-        ~name:"stag_gc_alloc"
-        ~params:[ I64, None ]
-        ~ret:(Ptr, None)
-        ~attrs:[]
-    in
-    let rt_region_alloc () =
-      declare_rt_extern
-        ~name:"stag_region_alloc"
-        ~params:[ I64, None ]
-        ~ret:(Ptr, None)
-        ~attrs:[]
-    in
-    let rt_region_enter () =
-      declare_rt_extern
-        ~name:"stag_region_enter"
-        ~params:[]
-        ~ret:(I64, None)
-        ~attrs:[]
-    in
-    let rt_region_exit () =
-      declare_rt_extern
-        ~name:"stag_region_exit"
-        ~params:[ I64, None ]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_exn_push () =
-      declare_rt_extern
-        ~name:"stag_exn_push"
-        ~params:[ Ptr, None ]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_exn_pop () =
-      declare_rt_extern
-        ~name:"stag_exn_pop"
-        ~params:[ Ptr, None ]
-        ~ret:(Void, None)
-        ~attrs:[]
-    in
-    let rt_raise () =
-      declare_rt_extern
-        ~name:"stag_raise"
-        ~params:[ Ptr, None ]
-        ~ret:(Void, None)
-        ~attrs:[ Noreturn ]
-    in
-    let rt_setjmp () =
-      declare_rt_extern
-        ~name:"_setjmp"
-        ~params:[ Ptr, None ]
-        ~ret:(I32, None)
-        ~attrs:[ Returns_twice ]
+    let rt_helper h =
+      declare_extern_once
+        ~name:(Rt_helper.c_name h)
+        ~sig_:(Rt_helper.sig_ h)
+        ~attrs:(Rt_helper.attrs h)
+      |> Or_error.ok_exn
     in
     let rt_fn_handle (rfn : Core_ir.Runtime_fn.t) =
       let name = Core_ir.Runtime_fn.c_name rfn in
@@ -493,7 +434,7 @@ module Make (B : Ir_builder_intf.S) = struct
       let attrs =
         if Core_ir.Runtime_fn.is_noreturn rfn then [ Fn_attr.Noreturn ] else []
       in
-      declare_rt_extern ~name ~params ~ret ~attrs
+      declare_extern_once ~name ~sig_:{ params; ret } ~attrs |> Or_error.ok_exn
     in
     (* Pass 1: declare all user functions *)
     let user_fns =
@@ -842,7 +783,7 @@ module Make (B : Ir_builder_intf.S) = struct
           B.build_call
             b
             ~tail:false
-            ~callee:(rt_shadow_push ())
+            ~callee:(rt_helper Shadow_push)
             ~args:
               [ ( ty_i64
                 , None
@@ -912,7 +853,7 @@ module Make (B : Ir_builder_intf.S) = struct
             (B.build_call
                b
                ~tail:false
-               ~callee:(rt_shadow_pop ())
+               ~callee:(rt_helper Shadow_pop)
                ~args:
                  [ ( ty_i64
                    , None
@@ -1220,7 +1161,7 @@ module Make (B : Ir_builder_intf.S) = struct
                (B.build_call
                   b
                   ~tail:false
-                  ~callee:(rt_clear_dead_region_ptrs ())
+                  ~callee:(rt_fn_handle Clear_dead_region_ptrs)
                   ~args:
                     [ ty_raw, None, base
                     ; ( ty_i64
@@ -1238,7 +1179,7 @@ module Make (B : Ir_builder_intf.S) = struct
             B.build_call
               b
               ~tail:false
-              ~callee:(rt_gc_alloc ())
+              ~callee:(rt_helper Gc_alloc)
               ~args:[ ty_i64, None, get_val header ]
               ~ret:(ty_raw, None)
               ~attrs:[]
@@ -1259,7 +1200,7 @@ module Make (B : Ir_builder_intf.S) = struct
             B.build_call
               b
               ~tail:false
-              ~callee:(rt_region_alloc ())
+              ~callee:(rt_helper Region_alloc)
               ~args:[ ty_i64, None, get_val header ]
               ~ret:(ty_raw, None)
               ~attrs:[]
@@ -1280,7 +1221,7 @@ module Make (B : Ir_builder_intf.S) = struct
             B.build_call
               b
               ~tail:false
-              ~callee:(rt_region_enter ())
+              ~callee:(rt_helper Region_enter)
               ~args:[]
               ~ret:(ty_i64, None)
               ~attrs:[]
@@ -1292,7 +1233,7 @@ module Make (B : Ir_builder_intf.S) = struct
             (B.build_call
                b
                ~tail:false
-               ~callee:(rt_region_exit ())
+               ~callee:(rt_helper Region_exit)
                ~args:[ ty_i64, None, get_val mark ]
                ~ret:(ty_void, None)
                ~attrs:[]
@@ -1406,7 +1347,7 @@ module Make (B : Ir_builder_intf.S) = struct
             (B.build_call
                b
                ~tail:false
-               ~callee:(rt_exn_push ())
+               ~callee:(rt_helper Exn_push)
                ~args:
                  [ ty_raw, None, exn_allocas.(Core_ir.Exn_slot.to_int slot) ]
                ~ret:(ty_void, None)
@@ -1418,7 +1359,7 @@ module Make (B : Ir_builder_intf.S) = struct
             (B.build_call
                b
                ~tail:false
-               ~callee:(rt_exn_pop ())
+               ~callee:(rt_helper Exn_pop)
                ~args:
                  [ ty_raw, None, exn_allocas.(Core_ir.Exn_slot.to_int slot) ]
                ~ret:(ty_void, None)
@@ -1431,7 +1372,7 @@ module Make (B : Ir_builder_intf.S) = struct
             B.build_call
               b
               ~tail:false
-              ~callee:(rt_setjmp ())
+              ~callee:(rt_helper Setjmp)
               ~args:[ ty_raw, None, exn_allocas.(Core_ir.Exn_slot.to_int slot) ]
               ~ret:(ty_i32, None)
               ~attrs:[ Returns_twice ]
@@ -1573,7 +1514,7 @@ module Make (B : Ir_builder_intf.S) = struct
             (B.build_call
                b
                ~tail:false
-               ~callee:(rt_raise ())
+               ~callee:(rt_helper Raise)
                ~args:[ ty_raw, None, raw ]
                ~ret:(ty_void, None)
                ~attrs:[ Noreturn ]
@@ -1770,7 +1711,7 @@ module Make (B : Ir_builder_intf.S) = struct
          (B.build_call
             b
             ~tail:false
-            ~callee:(rt_init ())
+            ~callee:(rt_helper Rt_init)
             ~args:[ ty_i32, None, argc; ty_raw, None, argv ]
             ~ret:(ty_void, None)
             ~attrs:[]
@@ -1781,7 +1722,7 @@ module Make (B : Ir_builder_intf.S) = struct
            (B.build_call
               b
               ~tail:false
-              ~callee:(rt_register_exn_names ())
+              ~callee:(rt_helper Register_exn_names)
               ~args:
                 [ ( ty_i64
                   , None
@@ -1801,7 +1742,7 @@ module Make (B : Ir_builder_intf.S) = struct
            (B.build_call
               b
               ~tail:false
-              ~callee:(rt_register_static_blocks ())
+              ~callee:(rt_helper Register_static_blocks)
               ~args:
                 [ ty_raw, None, B.global_value b table
                 ; ( ty_i64
@@ -1820,7 +1761,7 @@ module Make (B : Ir_builder_intf.S) = struct
              (B.build_call
                 b
                 ~tail:false
-                ~callee:(rt_register_global_roots ())
+                ~callee:(rt_helper Register_global_roots)
                 ~args:
                   [ ty_raw, None, B.global_value b gv
                   ; ( ty_i64
@@ -1847,7 +1788,7 @@ module Make (B : Ir_builder_intf.S) = struct
          (B.build_call
             b
             ~tail:false
-            ~callee:(rt_flush_stdout ())
+            ~callee:(rt_fn_handle Flush_stdout)
             ~args:[]
             ~ret:(ty_void, None)
             ~attrs:[]
@@ -1857,7 +1798,7 @@ module Make (B : Ir_builder_intf.S) = struct
          (B.build_call
             b
             ~tail:false
-            ~callee:(rt_shutdown ())
+            ~callee:(rt_helper Rt_shutdown)
             ~args:[]
             ~ret:(ty_void, None)
             ~attrs:[]
@@ -1932,7 +1873,7 @@ module Make (B : Ir_builder_intf.S) = struct
           (B.build_call
              b
              ~tail:false
-             ~callee:(rt_register_exn_names ())
+             ~callee:(rt_helper Register_exn_names)
              ~args:
                [ ( ty_i64
                  , None
@@ -1949,7 +1890,7 @@ module Make (B : Ir_builder_intf.S) = struct
            : B.value option));
       Option.iter
         static_bytes_table
-        ~f:(register (rt_register_static_blocks ()));
+        ~f:(register (rt_helper Register_static_blocks));
       Array.iteri program.globals ~f:(fun idx (g : Core_ir.Global.t) ->
         if g.ptr_words > 0 && not (global_is_extern g.id)
         then (
@@ -1958,7 +1899,7 @@ module Make (B : Ir_builder_intf.S) = struct
             (B.build_call
                b
                ~tail:false
-               ~callee:(rt_register_global_roots ())
+               ~callee:(rt_helper Register_global_roots)
                ~args:
                  [ ty_raw, None, B.global_value b gv
                  ; ( ty_i64

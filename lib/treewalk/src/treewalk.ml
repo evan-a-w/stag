@@ -668,9 +668,10 @@ let collect_transitive_captures t (embedded : Embedded.t) (value : Value.t) =
         match Value.load ~cell ~path with
         | Ok target -> walk_val target
         | Error _ -> ())
-    | Code { embedded_types; _ } ->
+    | Code { persistent; embedded_types; _ } ->
       List.iter embedded_types ~f:(fun (ident, ty) ->
-        Embedded.add_type embedded ~ident ~ty)
+        Embedded.add_type embedded ~ident ~ty);
+      Map.iter persistent ~f:walk_val
     | Int _
     | Bool _
     | String _

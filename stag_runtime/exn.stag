@@ -8,7 +8,7 @@ let exn_failure = 2
 let exn_sys_error = 3
 
 (* Frame metadata offsets inside LLVM's 512-byte [512 x i8] exn alloca
-   (matches _Static_assert(sizeof(jmp_buf) <= 472) in stag_os_shim.c). *)
+   (matches _Static_assert(sizeof(jmp_buf) < 472) in stag_rt.h / stag_os_shim.c). *)
 let frame_off_shadow_depth = 472
 let frame_off_region_mark = 480
 let frame_off_region_depth = 488

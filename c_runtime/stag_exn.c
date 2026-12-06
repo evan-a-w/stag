@@ -9,25 +9,6 @@
 #include <string.h>
 #include <unistd.h>
 
-_Static_assert(sizeof(stag_exn_frame_t) == STAG_EXN_FRAME_BYTES,
-               "stag_exn_frame_t must be 512 bytes");
-_Static_assert(offsetof(stag_exn_frame_t, env) == 0U,
-               "stag_exn_frame_t.env at offset 0");
-_Static_assert(offsetof(stag_exn_frame_t, shadow_depth) ==
-                   STAG_EXN_FRAME_OFF_SHADOW_DEPTH,
-               "stag_exn_frame_t.shadow_depth at offset 472");
-_Static_assert(offsetof(stag_exn_frame_t, region_mark) ==
-                   STAG_EXN_FRAME_OFF_REGION_MARK,
-               "stag_exn_frame_t.region_mark at offset 480");
-_Static_assert(offsetof(stag_exn_frame_t, region_depth) ==
-                   STAG_EXN_FRAME_OFF_REGION_DEPTH,
-               "stag_exn_frame_t.region_depth at offset 488");
-_Static_assert(offsetof(stag_exn_frame_t, region_pos) ==
-                   STAG_EXN_FRAME_OFF_REGION_POS,
-               "stag_exn_frame_t.region_pos at offset 496");
-_Static_assert(offsetof(stag_exn_frame_t, prev) == STAG_EXN_FRAME_OFF_PREV,
-               "stag_exn_frame_t.prev at offset 504");
-
 static const char *const k_default_exn_names[4] = {
     "Division_by_zero",
     "Invalid_argument",

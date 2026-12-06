@@ -3284,14 +3284,16 @@ int main(void) {
   stag_register_static_blocks(b1, 1U);
   stag_register_static_blocks(b2, 1U);
 
-  void *e4 = stag_gc_alloc(hdr_scanned(2U, 1U));
-  ((int64_t *)e4)[0] = 4;
-  ((void **)e4)[1] = &s1[1];
-  void *e5 = stag_gc_alloc(hdr_scanned(2U, 1U));
-  ((int64_t *)e5)[0] = 5;
-  ((void **)e5)[1] = &s2[1];
-  stag_fprint_uncaught_exn(stdout, e4);
-  stag_fprint_uncaught_exn(stdout, e5);
+  void **exn_roots = stag_shadow_push(2U);
+  exn_roots[0] = stag_gc_alloc(hdr_scanned(2U, 1U));
+  ((int64_t *)exn_roots[0])[0] = 4;
+  ((void **)exn_roots[0])[1] = &s1[1];
+  exn_roots[1] = stag_gc_alloc(hdr_scanned(2U, 1U));
+  ((int64_t *)exn_roots[1])[0] = 5;
+  ((void **)exn_roots[1])[1] = &s2[1];
+  stag_fprint_uncaught_exn(stdout, exn_roots[0]);
+  stag_fprint_uncaught_exn(stdout, exn_roots[1]);
+  stag_shadow_pop(2U);
   stag_rt_shutdown();
   return 0;
 }
