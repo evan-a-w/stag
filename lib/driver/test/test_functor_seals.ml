@@ -520,3 +520,523 @@ end
      @ t.stag:11:18-62)
     |}]
 ;;
+
+let%expect_test "passing a submodule of a sealed module doesn't leak enclosing \
+                 seals"
+  =
+  check
+    {|
+module Secret : sig
+  type t
+  val x : t
+  val f : int -> int
+  val p : ptr[int] @@ read_only
+  module Pub : sig end
+end = struct
+  type t = int
+  let x = 42
+  let f a = a
+  let p = Ptr.make 1
+  module Pub = struct end
+end
+module F (X : sig end) = struct
+  let y = Secret.x
+  let g = Secret.f
+  let p2 = Secret.p
+end
+module M = F (Secret.Pub)
+let leaked_int : int = M.y
+let leaked_poly : string = M.g "hi"
+let main _ = M.p2.* <- 99
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon Secret.t ())
+       (Base_types_not_equal int Secret.t)))
+     @ t.stag:21:23-26)
+    ((Unification_error
+      (Type_mismatch (TCon string ()) (TCon int ())
+       (Base_types_not_equal string int)))
+     @ t.stag:22:27-35)
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon string ())
+       (Base_types_not_equal int string)))
+     @ t.stag:22:31-35)
+    ((Mode_error
+      ("Mode mismatch" (var m122) (axis access) (lower Read_only)
+       (upper Writable)
+       (lower_because
+        (("the signature gives Secret.p mode read_only" t.stag:6:22-31)
+         ("Secret.p is used" t.stag:18:11-19)
+         ("F(Secret.Pub).p2 is used" t.stag:23:13-17)
+         ("it is read from a pointer's cell, which may hold it" t.stag:23:13-19)
+         ("it is dereferenced" t.stag:23:13-19)))
+       (upper_because
+        (("it is stored to, so the pointer it is reached through is writable"
+          t.stag:23:13-19)))))
+     @ t.stag:23:13-19)
+    |}];
+  (* Stronger attack 1: accessing Secret.Pub's own sealed members from outside
+     Secret. *)
+  check
+    {|
+module Secret : sig
+  module Pub : sig
+    type t
+    val x : t
+    val id : int -> int
+    val p : ptr[int] @@ read_only
+  end
+end = struct
+  module Pub = struct
+    type t = int
+    let x = 42
+    let id a = a
+    let p = Ptr.make 1
+  end
+end
+module F (X : sig end) = struct
+  let y = Secret.Pub.x
+  let g = Secret.Pub.id
+  let p2 = Secret.Pub.p
+end
+module M = F (Secret.Pub)
+let leaked_int : int = M.y
+let leaked_poly : string = M.g "hi"
+let main _ = M.p2.* <- 99
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon Secret.Pub.t ())
+       (Base_types_not_equal int Secret.Pub.t)))
+     @ t.stag:23:23-26)
+    ((Unification_error
+      (Type_mismatch (TCon string ()) (TCon int ())
+       (Base_types_not_equal string int)))
+     @ t.stag:24:27-35)
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon string ())
+       (Base_types_not_equal int string)))
+     @ t.stag:24:31-35)
+    ((Mode_error
+      ("Mode mismatch" (var m122) (axis access) (lower Read_only)
+       (upper Writable)
+       (lower_because
+        (("the signature gives Secret.Pub.p mode read_only" t.stag:7:24-33)
+         ("Secret.Pub.p is used" t.stag:20:11-23)
+         ("F(Secret.Pub).p2 is used" t.stag:25:13-17)
+         ("it is read from a pointer's cell, which may hold it" t.stag:25:13-19)
+         ("it is dereferenced" t.stag:25:13-19)))
+       (upper_because
+        (("it is stored to, so the pointer it is reached through is writable"
+          t.stag:25:13-19)))))
+     @ t.stag:25:13-19)
+    |}];
+  (* Stronger attack 2: applying F(K) inside N3 must not unseal a direct N3.K
+     access. *)
+  check
+    {|
+module N3 : sig
+  module K : sig val id : int -> int end
+end = struct
+  module K = struct let id a = a end
+  module Inside = F (K)
+end
+module F (X : sig val id : int -> int end) = struct
+  let g = N3.K.id
+end
+module Out = F (N3.K)
+let leaked : string = Out.g "hi"
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon string ()) (TCon int ())
+       (Base_types_not_equal string int)))
+     @ t.stag:12:22-32)
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon string ())
+       (Base_types_not_equal int string)))
+     @ t.stag:12:28-32)
+    |}]
+;;
+
+let%expect_test "functor applications in signatures check their arguments" =
+  check
+    {|
+module type S = sig type t  val x : t end
+module F (O : S) = struct type u = O.t  let v = O.x end
+module Bad = struct type t = int end
+module type T = sig val z : F(Bad).u end
+module M : T = struct let z = 1 end
+|};
+  [%expect
+    {|
+    ((Functor_argument_mismatch (functor_ F) (param O)
+      (error (Signature_missing (kind value) (name x))))
+     @ t.stag:5:28-36)
+    |}];
+  check
+    {|
+module type S = sig type t  val x : t end
+module F (O : S) = struct type u = O.t end
+module Bad = struct type t = int end
+module type T = sig val z : F(Bad).u end
+module M : T = struct let z = 1 end
+|};
+  [%expect
+    {|
+    ((Functor_argument_mismatch (functor_ F) (param O)
+      (error (Signature_missing (kind value) (name x))))
+     @ t.stag:5:28-36)
+    |}];
+  (* Also when the argument is a sibling module of the signature. *)
+  check
+    {|
+module type S = sig type t  val x : t end
+module F (O : S) = struct type u = O.t end
+module type T = sig
+  module X : sig type t end
+  val z : F(X).u
+end
+module M : T = struct
+  module X = struct type t = int end
+  let z = 1
+end
+|};
+  [%expect
+    {|
+    ((Functor_argument_mismatch (functor_ F) (param O)
+      (error (Signature_missing (kind value) (name x))))
+     @ t.stag:8:7-8)
+    |}]
+;;
+
+let%expect_test "functor application in a signature preserves described-view \
+                 seals"
+  =
+  run
+    {|
+module Real = struct type t = int  let x = 1 end
+module Holder : sig module Sub : sig type t  val x : t end end = struct
+  module Sub = Real
+end
+module F (O : sig type t  val x : t end) = struct type u = O.t  let y = O.x end
+module type T = sig val f : F(Holder.Sub).u -> int end
+module Good : T = struct let f (x : Holder.Sub.t) : int = 0 end
+let res = Good.f Holder.Sub.x
+|};
+  [%expect
+    {|
+    module Real : sig
+      type t = int
+      val x : int
+    end
+    module Holder : sig
+      module Sub : sig
+        type t
+        val x : t
+      end
+    end
+    module F (O : sig
+      type t
+      val x : t
+    end) : sig
+      type u = O.t
+      val y : O.t
+    end
+    module type T = sig
+      val f : F(Holder.Sub).u -> int
+    end
+    module Good : sig
+      val f : Holder.Sub.t -> int
+    end
+    val res : int
+    -- evaluated at compile time
+    -- evaluated
+    (Real.x 1)
+    (Good.f <fun>)
+    (res 0)
+    |}]
+;;
+
+let%expect_test "sharing a re-sealed functor" =
+  run
+    {|
+module Impl = struct
+  module F (O : sig type t end) = struct type u = int  let x = 1 end
+end
+module V1 : sig
+  module F (O : sig type t end) : sig type u  val x : u end
+end = Impl
+module V2 : sig
+  module F (O : sig type t end) : sig type u = V1.F(O).u  val x : u end
+end = V1
+module A = struct type t = int end
+module M1 = V1.F (A)
+module M2 = V2.F (A)
+let same (x : M1.u) : M2.u = x
+let v = same M1.x
+|};
+  [%expect
+    {|
+    module Impl : sig
+      module F (O : sig
+        type t
+      end) : sig
+        type u = int
+        val x : int
+      end
+    end
+    module V1 : sig
+      module F (O : sig
+        type t
+      end) : sig
+        type u
+        val x : u
+      end
+    end
+    module V2 : sig
+      module F (O : sig
+        type t
+      end) : sig
+        type u = V1.F(O).u
+        val x : V1.F(O).u
+      end
+    end
+    module A : sig
+      type t = int
+    end
+    module M1 = V1.F(A)
+    module M2 = V2.F(A)
+    val same : M1.u -> M1.u
+    val v : M1.u
+    -- evaluated at compile time
+    -- evaluated
+    ("Impl.F(A).x" 1)
+    (same <fun>)
+    (v 1)
+    |}];
+  run
+    {|
+module V1 : sig
+  module F (O : sig type t end) : sig type u  val x : u end
+end = struct
+  module F (O : sig type t end) = struct type u = int  let x = 1 end
+end
+module V2 : sig
+  module F (O : sig type t end) : sig type u = V1.F(O).u  val x : u end
+end = V1
+module A = struct type t = int end
+module M1 = V1.F (A)
+module M2 = V2.F (A)
+let same (x : M2.u) : M1.u = x
+let v = same M2.x
+|};
+  [%expect
+    {|
+    module V1 : sig
+      module F (O : sig
+        type t
+      end) : sig
+        type u
+        val x : u
+      end
+    end
+    module V2 : sig
+      module F (O : sig
+        type t
+      end) : sig
+        type u = V1.F(O).u
+        val x : V1.F(O).u
+      end
+    end
+    module A : sig
+      type t = int
+    end
+    module M1 = V1.F(A)
+    module M2 = V2.F(A)
+    val same : M1.u -> M1.u
+    val v : M1.u
+    -- evaluated at compile time
+    -- evaluated
+    ("V1.F(A).x" 1)
+    (same <fun>)
+    (v 1)
+    |}]
+;;
+
+let%expect_test "structural module type equivalence for functors and modalities"
+  =
+  check
+    {|
+module type F_sig = functor (O : sig type t end) -> sig type u = O.t end
+module M : sig module type T = F_sig end = struct
+  module type T = functor (X : sig type t end) -> sig type u = X.t end
+end
+module V : sig module type T = F_sig end = M
+|};
+  [%expect
+    {|
+    module type F_sig = functor (O : sig
+      type t
+    end) -> sig
+      type u = O.t
+    end
+    module M : sig
+      module type T = functor (O : sig
+        type t
+      end) -> sig
+        type u = O.t
+      end
+    end
+    module V : sig
+      module type T = functor (O : sig
+        type t
+      end) -> sig
+        type u = O.t
+      end
+    end
+    |}];
+  (* Multi-parameter alpha-renaming, modality order normalization, and poly val
+     alpha-renaming. *)
+  check
+    {|
+module type S1 = sig
+  val id : 'a -> 'a
+  val p : ptr[int] @@ global nonportable
+end
+module type S2 = sig
+  val id : 'b -> 'b
+  val p : ptr[int] @@ nonportable global
+end
+module M : sig module type T = S1 end = struct
+  module type T = S2
+end
+module type Pair_sig =
+  functor (A : sig type t end) -> functor (B : sig type t end) ->
+    sig type u = A.t * B.t end
+module P : sig module type T = Pair_sig end = struct
+  module type T =
+    functor (X : sig type t end) -> functor (Y : sig type t end) ->
+      sig type u = X.t * Y.t end
+end
+|};
+  [%expect
+    {|
+    module type S1 = sig
+      val id : 'a -> 'a
+      val p : ptr[int] @@ global nonportable
+    end
+    module type S2 = sig
+      val id : 'b -> 'b
+      val p : ptr[int] @@ nonportable global
+    end
+    module M : sig
+      module type T = sig
+        val id : 'a -> 'a
+        val p : ptr[int] @@ global nonportable
+      end
+    end
+    module type Pair_sig = functor (A : sig
+      type t
+    end) (B : sig
+      type t
+    end) -> sig
+      type u = A.t * B.t
+    end
+    module P : sig
+      module type T = functor (A : sig
+        type t
+      end) (B : sig
+        type t
+      end) -> sig
+        type u = A.t * B.t
+      end
+    end
+    |}];
+  (* Negative cases: wrong param, wrong result, swapped two-param references. *)
+  check
+    {|
+module type F_sig = functor (O : sig type t end) -> sig type u = O.t end
+module Bad_res : sig module type T = F_sig end = struct
+  module type T = functor (X : sig type t end) -> sig type u = int end
+end
+module Bad_param : sig module type T = F_sig end = struct
+  module type T = functor (X : sig type t  val x : t end) -> sig type u = X.t end
+end
+module type Pair_sig =
+  functor (A : sig type t end) -> functor (B : sig type t end) ->
+    sig type u = A.t * B.t end
+module Bad_swap : sig module type T = Pair_sig end = struct
+  module type T =
+    functor (X : sig type t end) -> functor (Y : sig type t end) ->
+      sig type u = Y.t * X.t end
+end
+|};
+  [%expect
+    {|
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:4:2-70)) @
+     t.stag:3:21-42)
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:7:2-81)) @
+     t.stag:6:23-44)
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:13:2-15:32)) @
+     t.stag:12:22-46)
+    |}]
+;;
+
+let%expect_test "with module checks manifest types of the constrained module" =
+  check
+    {|
+module type S = sig module M : sig type t = int end end
+module IntMod = struct type t = int end
+module StrMod = struct type t = string end
+module Abs : sig type t end = struct type t = int end
+module Empty = struct end
+
+module Good : S with module M = IntMod = struct module M = IntMod end
+module Bad_alias : S with module M = StrMod = struct module M = IntMod end
+module type Bad_sig = S with module M = StrMod
+module type Bad_abs = S with module M = Abs
+module type Bad_empty = S with module M = Empty
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch (name t) (defined_at t.stag:4:23-38)) @
+     t.stag:9:19-43)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:4:23-38)) @
+     t.stag:10:22-46)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:5:17-23)) @
+     t.stag:11:22-43)
+    ((Unbound_type Empty.t) @ t.stag:12:42-47)
+    |}]
+;;
+
+let%expect_test "pending seals and views drain applications to cached instances"
+  =
+  check
+    {|
+module type Weak = sig type t end
+module type Strong = sig type t  val x : t end
+module A = struct type t = int end
+module Impl = struct
+  module F (O : Weak) = struct type u = O.t end
+end
+(* Populate cache for Impl.F(A) first. *)
+module Cached = Impl.F (A)
+(* A view re-seals F with a stronger parameter signature, then a seal uses V.F(A). *)
+module V : sig
+  module F (O : Strong) : sig type u = O.t end
+end = Impl
+module type T = sig val z : V.F(A).u end
+module Use : T = struct let z = 1 end
+|};
+  [%expect
+    {|
+    ((Functor_argument_mismatch (functor_ V.F) (param O)
+      (error (Signature_missing (kind value) (name x))))
+     @ t.stag:14:28-36)
+    |}]
+;;

@@ -5669,8 +5669,8 @@ let equivalent_module_types
     match d.kind, e.kind with
     | Abstract, Abstract -> Syntax.Type_decl.same_param_kinds d e
     | _ ->
-      Module_scope.all_paths_resolved d
-      && Module_scope.all_paths_resolved e
+      Module_scope.all_paths_resolved viewpoint d
+      && Module_scope.all_paths_resolved viewpoint e
       && matches ~sig_module ~impl_module d e
       && matches ~sig_module:impl_module ~impl_module:sig_module e d
   in
@@ -6608,13 +6608,14 @@ and functor_signature ?viewer ?declared t program_env module_ segment ~complete
         | Some items -> sealed_signature t program_env functor_ sealed ~items
         | None -> [] ))
   in
+  let outside = Option.value viewer ~default:module_ in
   let items =
     match
       Option.first_some
         (Option.map declared ~f:snd)
         (Module_scope.sealed_items functor_)
     with
-    | Some items -> sealed_signature t program_env module_ functor_ ~items
+    | Some items -> sealed_signature t program_env outside functor_ ~items
     | None ->
       List.filter (signature t program_env functor_ ~complete) ~f:(function
         | Signature.Item.Module { name; _ } ->

@@ -2700,13 +2700,20 @@ let hides views kind =
   List.exists views ~f:(fun seals -> hides_seals seals kind)
 ;;
 
-let sealed_hiding ?through t name namespace =
+let is_direct_path ?path through =
+  match path with
+  | Some (Decl_path.Path _ | Root _) ->
+    not (List.exists through ~f:is_instance_param)
+  | Some (Resolved _ | Resolved_module _) | None -> false
+;;
+
+let sealed_hiding ?direct ?through t name namespace =
   let { Canonical_name.module_; name } = Canonical_name.of_string name in
   match module_at t module_ with
   | None -> None
   | Some module_ ->
     List.find_map
-      (sealed_views ?through t module_ name)
+      (sealed_views ?direct ?through t module_ name)
       ~f:(fun (sig_, seals, dropped) ->
         Option.some_if
           (hides_seals seals (Member namespace))
@@ -3652,7 +3659,9 @@ let find_path
   let viewpoint = t in
   (* Members a seal hides are unbound, however they are reached. *)
   let sealed_check name ~blocked =
-    match sealed_hiding ~through:(Crossed.modules crossed) t name namespace with
+    let through = Crossed.modules crossed in
+    let direct = is_direct_path ~path through in
+    match sealed_hiding ~direct ~through t name namespace with
     | None ->
       Ok (Resolved.Found (through_strengthened t namespace name), blocked)
     | Some (module_, erroneous) ->
@@ -3867,12 +3876,16 @@ let find t namespace path ~loc ~unbound =
   find_ordered t namespace path ~loc ~unbound
 ;;
 
-let all_paths_resolved decl =
+let all_paths_resolved t decl =
   let resolved = ref true in
   ignore
     (map_decl_paths decl ~f:(fun path ->
        (match path.txt with
-        | Resolved _ | Resolved_module _ -> ()
+        | Resolved decl ->
+          if Option.is_none (module_at t decl.name.module_)
+          then resolved := false
+        | Resolved_module path ->
+          if Option.is_none (module_at t path) then resolved := false
         | Path _ | Root _ -> resolved := false);
        path)
      : Type_decl.t);
@@ -5120,12 +5133,7 @@ let path_seals ?path t name ~(crossed : Crossed.t) =
     Canonical_name.of_string name
   in
   let through = Crossed.modules crossed in
-  let direct =
-    match path with
-    | Some (Decl_path.Path _ | Root _) ->
-      not (List.exists through ~f:is_instance_param)
-    | Some (Resolved _ | Resolved_module _) | None -> false
-  in
+  let direct = is_direct_path ?path through in
   match module_at t module_ with
   | None -> []
   | Some module_ -> List.concat (seal_views ~direct ~through t module_ member)
@@ -5363,7 +5371,7 @@ let find_value t path ~loc : (Value.t, _) Result.t =
        Ok
          (Value.Toplevel
             { name
-            ; seals = path_seals t name ~crossed
+            ; seals = path_seals ~path t name ~crossed
             ; views = crossed_views ~crossed
             })
      | Found _, Some splice -> Error (cycle splice ~name:path ~loc)

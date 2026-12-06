@@ -291,9 +291,10 @@ val elaborate_signature
   -> report:(Typecheck_error.t -> unit)
   -> Elaborated_signature.t
 
-(** Whether every type path of [decl] is [Resolved]: in an elaborated signature,
-    whether it names none of the described module's own types. *)
-val all_paths_resolved : Syntax.Type_decl.t -> bool
+(** Whether every type path of [decl] is [Resolved] to a module that exists as
+    seen from [t]: in an elaborated signature, whether it names none of the
+    described module's own types or bound functor parameters. *)
+val all_paths_resolved : t -> Syntax.Type_decl.t -> bool
 
 (** Whether elaborating the signature of a sealed module [t] is in, or [t]'s
     own, left out items of what describes the module (or module type) [self] or
