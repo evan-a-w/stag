@@ -985,3 +985,115 @@ let main = print_int (Stag.Code.run prog)
     49
     |}]
 ;;
+
+let%expect_test "toplevel initialization cycles through Stag.Code.run" =
+  (* Direct cycle through [Stag.Code.run]. *)
+  check {|let x : ptr[int] = Stag.Code.run .< x >.|};
+  [%expect
+    {|
+    File "a.stag", line 1, characters 36-37:
+    1 | let x : ptr[int] = Stag.Code.run .< x >.
+                                            ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Through a helper wrapping [Stag.Code.run]. *)
+  check
+    {|
+let run_code c = Stag.Code.run c
+let x : ptr[int] = run_code .< x >.
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 31-32:
+    3 | let x : ptr[int] = run_code .< x >.
+                                       ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Through a helper function in the same component. *)
+  check
+    {|
+let f (_ : unit) : ptr[int] = Stag.Code.run .< x >.
+let x : ptr[int] = f ()
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 19-20:
+    3 | let x : ptr[int] = f ()
+                           ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.f -> A.x
+    |}];
+  (* Through a quoted toplevel value in the same component. *)
+  check {|
+let q : <ptr[int]>{} = .< x >.
+let x : ptr[int] = Stag.Code.run q
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 33-34:
+    3 | let x : ptr[int] = Stag.Code.run q
+                                         ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.q -> A.x
+    |}];
+  (* Through a higher-order helper. *)
+  check {|
+let apply f a = f a
+let x : ptr[int] = apply Stag.Code.run .< x >.
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 42-43:
+    3 | let x : ptr[int] = apply Stag.Code.run .< x >.
+                                                  ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Mutual cycle. *)
+  check {|
+let x : ptr[int] = Stag.Code.run .< y >.
+let y : ptr[int] = x
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 19-20:
+    3 | let y : ptr[int] = x
+                           ^
+    Error: The value of A.y may be needed to compute itself: A.y -> A.x -> A.y
+    |}];
+  (* Non-cyclic uses: building a quote without running it, or running it only
+     inside a function, remain allowed. *)
+  check
+    ~run:true
+    {|
+let q : <ptr[int]>{} = .< x >.
+let f (_ : unit) = Stag.Code.run q
+let x : ptr[int] = Ptr.make 7
+let main = print_int (f ()).*
+|};
+  [%expect
+    {|
+    module A : sig
+      val q : <ptr[int]>{}
+      val f : unit -> ptr[int]
+      val x : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    7
+    |}];
+  check
+    ~run:true
+    {|
+let x : int =
+  let _ = .< x >. in
+  Stag.Code.run .< 1 >.
+let main = print_int x
+|};
+  [%expect
+    {|
+    module A : sig
+      val x : int
+      val main : unit
+    end
+    --- output ---
+    1
+    |}]
+;;

@@ -1326,3 +1326,68 @@ let%expect_test "an identical meet is added once" =
   print_s [%sexp (List.length (Var.Node.meets (Var.node a Stage)) : int)];
   [%expect {| 1 |}]
 ;;
+
+let%expect_test "Layout.both, bound_by, and roots with pointer_free bounds and \
+                 conjuncts"
+  =
+  let show_state name layout =
+    print_s
+      [%message
+        name
+          ~state:
+            (Layout.state layout : [ `Has_pointers | `Pointer_free | `Unknown ])
+          ~roots:(List.map (Layout.roots [ layout ]) ~f:Layout.id : int list)]
+  in
+  (* [both] with a variable already bound pointer-free is immediately
+     pointer-free. *)
+  let a = Layout.create layouts
+  and b = Layout.create layouts in
+  ok (Layout.bound_by b (reason "b : pointer_free"));
+  let ab = Layout.both layouts a b in
+  ok (Layout.raise a ~because:[ reason "a" ]);
+  show_state "bound before both" ab;
+  (* [bound_by] propagates pointer-free to existing conjuncts. *)
+  let c = Layout.create layouts
+  and d = Layout.create layouts in
+  let cd = Layout.both layouts c d in
+  ok (Layout.bound_by d (reason "d : pointer_free"));
+  ok (Layout.raise c ~because:[ reason "c" ]);
+  show_state "bound after both" cd;
+  (* [roots] simplifies a conjunct with one side [Has_pointers] to the other's
+     leaf layout, while keeping a conjunct whose two sides are both unknown. *)
+  let e = Layout.create layouts
+  and f = Layout.create layouts in
+  let ef = Layout.both layouts e f in
+  print_s
+    [%message
+      "both unknown keeps conjunct"
+        ~is_conjunct:(List.equal phys_equal (Layout.roots [ ef ]) [ ef ] : bool)];
+  ok (Layout.raise e ~because:[ reason "e" ]);
+  print_s
+    [%message
+      "one side has pointers simplifies to leaf"
+        ~is_f:(List.equal phys_equal (Layout.roots [ ef ]) [ f ] : bool)];
+  (* A conjunct over a composite whose lowers all became bound pointer-free has
+     no live roots. *)
+  let g = Layout.create layouts
+  and h1 = Layout.create layouts
+  and h2 = Layout.create layouts in
+  let composite = Layout.create layouts in
+  ok (Layout.add_below ~lower:h1 composite);
+  ok (Layout.add_below ~lower:h2 composite);
+  let gc = Layout.both layouts g composite in
+  ok (Layout.bound_by h1 (reason "h1 : pointer_free"));
+  ok (Layout.bound_by h2 (reason "h2 : pointer_free"));
+  print_s
+    [%message
+      "composite lowers all bound pointer-free"
+        ~roots_empty:(List.is_empty (Layout.roots [ gc ]) : bool)];
+  [%expect
+    {|
+    ("bound before both" (state Pointer_free) (roots ()))
+    ("bound after both" (state Pointer_free) (roots ()))
+    ("both unknown keeps conjunct" (is_conjunct true))
+    ("one side has pointers simplifies to leaf" (is_f true))
+    ("composite lowers all bound pointer-free" (roots_empty true))
+    |}]
+;;

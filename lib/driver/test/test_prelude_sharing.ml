@@ -265,3 +265,20 @@ let%expect_test "each unit is checked once across checks" =
       (first : int) ~next_five:(next : int) ~five_unshared:(unshared : int)];
   [%expect {| ((first 18) (next_five 0) (five_unshared 90)) |}]
 ;;
+
+let%expect_test "empty prelude does not crash shared ephemeron table" =
+  Prelude_units.set_sharing true;
+  Prelude_units.clear_shared ();
+  let stamps = Stamp_counter.create () in
+  let interpreter = Interpreter.create Stag_runtime_eval.interpreter ~stamps in
+  let typecheck = Typecheck.create ~stamps ~interpreter ~prelude:[] () in
+  let program =
+    match Stag_syntax.Parser.program ~file:"t.stag" "let x = 1" with
+    | Ok p -> p
+    | Error _ -> assert false
+  in
+  (match Typecheck.typecheck typecheck ~program with
+   | Ok checked -> print_string (Signature.to_string_hum checked.signature)
+   | Error failed -> print_s [%sexp (failed.errors : Typecheck_error.t list)]);
+  [%expect {| val x : int |}]
+;;

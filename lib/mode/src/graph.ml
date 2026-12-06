@@ -516,10 +516,15 @@ module Layout_ = struct
 
   let both ids a b =
     let both = create_with ~conjunct_of:(a, b) ids in
-    (match a.layout_state, b.layout_state with
-     | Pointer_free, _ | _, Pointer_free -> pointer_free both
-     | Has_pointers because, Has_pointers because' ->
-       set_state both (Has_pointers (because @ because'))
+    (match state a, state b with
+     | `Pointer_free, _ | _, `Pointer_free -> pointer_free both
+     | `Has_pointers, `Has_pointers ->
+       let because =
+         match a.layout_state, b.layout_state with
+         | Has_pointers because, Has_pointers because' -> because @ because'
+         | _ -> []
+       in
+       set_state both (Has_pointers because)
      | _ ->
        List.iter
          [ a, b; b, a ]
@@ -538,6 +543,7 @@ module Layout_ = struct
     | Unknown, None ->
       log (fun () -> t.bound <- None);
       t.bound <- Some bound;
+      List.iter t.conjuncts ~f:(fun (_, both) -> pointer_free both);
       List.fold_result t.layout_below ~init:() ~f:(fun () below ->
         bound_by below bound)
   ;;
@@ -560,24 +566,44 @@ module Layout_ = struct
   ;;
 
   (* The layouts without [layout_below] that decide whether [t] has pointers:
-     those of unbound variables. *)
-  let roots ts =
+     those of unbound variables, or conjuncts whose two sides are both still
+     unknown (a conjunct with one side known simplifies to the other, or to
+     pointer-free). *)
+  let rec roots ts =
     let seen = Int.Hash_set.create () in
     let found = Queue.create () in
     let rec visit t =
       if Hash_set.strict_add seen t.layout_id |> Hash_set.Ok_or_duplicate.is_ok
       then (
-        match t.layout_state with
-        | Pointer_free -> ()
-        | Has_pointers _ -> Queue.enqueue found t
-        | Unknown ->
-          if List.is_empty t.layout_below
-          then Queue.enqueue found t
-          else List.iter t.layout_below ~f:visit)
+        match state t with
+        | `Pointer_free -> ()
+        | `Has_pointers -> Queue.enqueue found t
+        | `Unknown ->
+          (match t.conjunct_of with
+           | Some (a, b) ->
+             let ra = roots [ a ] in
+             let rb = roots [ b ] in
+             (match
+                ( ra
+                , List.exists ra ~f:has_pointers
+                , rb
+                , List.exists rb ~f:has_pointers )
+              with
+              | [], _, _, _ | _, _, [], _ -> ()
+              | _, true, _, true -> Queue.enqueue found t
+              | _, true, _, false -> List.iter rb ~f:(Queue.enqueue found)
+              | _, false, _, true -> List.iter ra ~f:(Queue.enqueue found)
+              | _ :: _, false, _ :: _, false -> Queue.enqueue found t);
+             List.iter t.layout_below ~f:visit
+           | None ->
+             if List.is_empty t.layout_below
+             then Queue.enqueue found t
+             else List.iter t.layout_below ~f:visit))
     in
     List.iter ts ~f:visit;
     Queue.to_list found
-    |> List.sort ~compare:(fun a b -> Int.compare a.layout_id b.layout_id)
+    |> List.dedup_and_sort ~compare:(fun a b ->
+      Int.compare a.layout_id b.layout_id)
   ;;
 end
 

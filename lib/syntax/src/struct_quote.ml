@@ -2,6 +2,7 @@ open! Import
 open Syntax
 
 exception Error of Loc.t * string
+exception Parse_error
 
 (* Its value, of the type of a splice of its kind. *)
 module Bound = struct
@@ -27,16 +28,48 @@ module Bound = struct
     | Expr -> con "Stag.Expr.t"
   ;;
 
-  (* Valid, so that erased code holding the expansion is syntax, and in no
-     antiquote, so that none captures the bindings before it. *)
-  let prefix antiquotes =
-    let sources =
-      List.map antiquotes ~f:(fun (antiquote : Antiquote.t) ->
-        Printer.expr antiquote.expr)
+  let referenced_value_names antiquotes =
+    let names = String.Hash_set.create () in
+    let default =
+      Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true
     in
+    let visitor =
+      { default with
+        decl_path =
+          (fun () namespace p ->
+            (match namespace, p.txt with
+             | Value, Path path ->
+               (match (path :> string list) with
+                | [ name ] -> Hash_set.add names name
+                | _ -> ())
+             | _ -> ());
+            p)
+      ; expr =
+          (fun v () _ (e : Expr.t) ->
+            (match e.txt with
+             | Splice { subs = Some subs; _ } ->
+               List.iter subs ~f:(fun (name, expr) ->
+                 if Option.is_none expr then Hash_set.add names name.txt)
+             | Forget (hidden, _) ->
+               List.iter hidden ~f:(fun name -> Hash_set.add names name.txt)
+             | _ -> ());
+            Traverse.expr v () e)
+      }
+    in
+    List.iter antiquotes ~f:(fun (antiquote : Antiquote.t) ->
+      ignore
+        (visitor.expr visitor () Traverse.Child.same antiquote.expr : Expr.t));
+    names
+  ;;
+
+  (* Valid, so that erased code holding the expansion is syntax, and unused as a
+     value name in any antiquote, so that none captures the bindings before it. *)
+  let prefix antiquotes =
+    let used = referenced_value_names antiquotes in
+    let count = List.length antiquotes in
     let rec go prefix =
-      if List.exists sources ~f:(fun source ->
-           String.is_substring source ~substring:prefix)
+      if List.exists (List.init count ~f:Fn.id) ~f:(fun i ->
+           Hash_set.mem used (sprintf "%s%d" prefix i))
       then go (prefix ^ "_")
       else prefix
     in
@@ -60,6 +93,61 @@ module Bound = struct
   ;;
 end
 
+(* Validates the exact tree [Lift.program] traverses, after antiquotes have been
+   replaced by placeholders. Raises [Parse_error] if an [Expr.Error] is present
+   so lifting bails cleanly, and [Error] on unsupported constructs. *)
+let validate toplevels =
+  let has_error = ref false in
+  let default =
+    Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:false
+  in
+  let visitor =
+    { default with
+      expr =
+        (fun v () _ (e : Expr.t) ->
+          match e.txt with
+          | Error ->
+            has_error := true;
+            e
+          | _ -> Traverse.expr v () e)
+    ; type_expr =
+        (fun v () (ty : Type_expr.t) ->
+          match ty.txt with
+          | Bounded _ ->
+            raise
+              (Error
+                 (ty.loc, "A struct quote can't hold a `where` constraint yet"))
+          | _ -> Traverse.type_expr v () ty)
+    ; toplevel =
+        (fun v () (toplevel : Toplevel.t) ->
+          match toplevel.txt with
+          | Include (_, Some _) | Module_splice (_, _, Some _) ->
+            raise
+              (Error
+                 ( toplevel.loc
+                 , "A struct quote can't hold an inline expansion: generated \
+                    declarations have none" ))
+          | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->
+            raise
+              (Error
+                 ( toplevel.loc
+                 , "A struct quote can't hold a signature or sealed module yet"
+                 ))
+          | Attributed ({ txt = Include (e, _); _ }, _)
+            when Option.is_some (Antiquote.index e) ->
+            raise
+              (Error
+                 ( toplevel.loc
+                 , "An attribute can't follow `include .~e` in a struct quote, \
+                    as it stands for a list of declarations" ))
+          | _ -> Traverse.toplevel v () toplevel)
+    }
+  in
+  List.iter toplevels ~f:(fun toplevel ->
+    ignore (visitor.toplevel visitor () toplevel : Toplevel.t));
+  if !has_error then raise Parse_error
+;;
+
 let expand_exn toplevels ~loc =
   let bound = Queue.create () in
   let toplevels =
@@ -75,6 +163,7 @@ let expand_exn toplevels ~loc =
       Queue.enqueue bound antiquote;
       Antiquote.placeholder index)
   in
+  validate toplevels;
   let prefix = Bound.prefix (Queue.to_list bound) in
   let bound =
     Queue.mapi bound ~f:(fun i antiquote ->
@@ -136,48 +225,9 @@ let expand_exn toplevels ~loc =
     Bound.bind bound ~in_)
 ;;
 
-(* Its declarations, not those of any struct quote within them, which are not
-   expanded but quoted. *)
-let check_no_expansions toplevels =
-  let default =
-    Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:false
-  in
-  let visitor =
-    { default with
-      expr = (fun _ () _ e -> e)
-    ; toplevel =
-        (fun v () (toplevel : Toplevel.t) ->
-          match toplevel.txt with
-          | Include (_, Some _) | Module_splice (_, _, Some _) ->
-            raise
-              (Error
-                 ( toplevel.loc
-                 , "A struct quote can't hold an inline expansion: generated \
-                    declarations have none" ))
-          | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->
-            raise
-              (Error
-                 ( toplevel.loc
-                 , "A struct quote can't hold a signature or sealed module yet"
-                 ))
-          | Attributed ({ txt = Include _; _ }, _) ->
-            raise
-              (Error
-                 ( toplevel.loc
-                 , "An attribute can't follow `include .~e` in a struct quote, \
-                    as it stands for a list of declarations" ))
-          | _ -> Traverse.toplevel v () toplevel)
-    }
-  in
-  List.iter toplevels ~f:(fun toplevel ->
-    ignore (visitor.toplevel visitor () toplevel : Toplevel.t))
-;;
-
 let expand toplevels ~loc =
-  match
-    check_no_expansions toplevels;
-    expand_exn toplevels ~loc
-  with
+  match expand_exn toplevels ~loc with
   | expr -> Ok expr
+  | exception Parse_error -> Ok (Located.create ~loc Expr.Error)
   | exception Error (loc, message) -> Error (loc, message)
 ;;
