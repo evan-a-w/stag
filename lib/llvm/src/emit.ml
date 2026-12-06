@@ -58,40 +58,69 @@ let runtime_param_attr : Core_ir.Ty.t -> Param_attr.t option = function
   | I16 | I32 | I64 | F64 | Ptr _ -> None
 ;;
 
+module Abi_ty = struct
+  type t =
+    | Void
+    | I8
+    | I16
+    | I32
+    | I64
+    | F64
+    | Ptr
+  [@@deriving equal, sexp_of]
+
+  let of_core_ty : Core_ir.Ty.t -> t = function
+    | I8 -> I8
+    | I16 -> I16
+    | I32 -> I32
+    | I64 -> I64
+    | F64 -> F64
+    | Ptr _ -> Ptr
+  ;;
+
+  let of_core_ret_ty : Core_ir.Ty.t option -> t = function
+    | None -> Void
+    | Some ty -> of_core_ty ty
+  ;;
+end
+
+module Extern_sig = struct
+  type t =
+    { params : (Abi_ty.t * Param_attr.t option) list
+    ; ret : Abi_ty.t * Param_attr.t option
+    }
+  [@@deriving equal, sexp_of]
+end
+
+let non_runtime_fn_reserved_symbols =
+  [ "main"
+  ; "_setjmp"
+  ; "stag_rt_init"
+  ; "stag_rt_shutdown"
+  ; "stag_register_exn_names"
+  ; "stag_register_static_blocks"
+  ; "stag_register_global_roots"
+  ; "stag_shadow_push"
+  ; "stag_shadow_pop"
+  ; "stag_gc_alloc"
+  ; "stag_region_alloc"
+  ; "stag_region_enter"
+  ; "stag_region_exit"
+  ; "stag_exn_push"
+  ; "stag_exn_pop"
+  ; "stag_raise"
+  ; "stag_exn_names"
+  ; "stag_static_bytes"
+  ; "stag_empty_block"
+  ; "stag_empty_bytes"
+  ]
+;;
+
 let reserved_extern_symbols =
-  let noreturn_runtime_fns =
-    List.filter_map Core_ir.Runtime_fn.all ~f:(fun rfn ->
-      if Core_ir.Runtime_fn.is_noreturn rfn
-      then Some (Core_ir.Runtime_fn.c_name rfn)
-      else None)
+  let all_runtime_fns =
+    List.map Core_ir.Runtime_fn.all ~f:Core_ir.Runtime_fn.c_name
   in
-  String.Set.of_list
-    ([ "main"
-     ; "_setjmp"
-     ; "stag_rt_init"
-     ; "stag_rt_shutdown"
-     ; "stag_flush_stdout"
-     ; "stag_register_exn_names"
-     ; "stag_register_static_blocks"
-     ; "stag_register_global_roots"
-     ; "stag_shadow_push"
-     ; "stag_shadow_pop"
-     ; "stag_clear_dead_region_ptrs"
-     ; "stag_gc_alloc"
-     ; "stag_region_alloc"
-     ; "stag_region_enter"
-     ; "stag_region_exit"
-     ; "stag_exn_push"
-     ; "stag_exn_pop"
-     ; "stag_raise"
-     ; "stag_exn_names"
-     ; "stag_static_bytes"
-     ; "stag_quote_build"
-     ; "stag_quote_deserialize"
-     ; "stag_code_erase"
-     ; "stag_jit_run"
-     ]
-     @ noreturn_runtime_fns)
+  String.Set.of_list (non_runtime_fn_reserved_symbols @ all_runtime_fns)
 ;;
 
 let reserved_extern_prefixes =
@@ -289,154 +318,182 @@ module Make (B : Ir_builder_intf.S) = struct
     let ty_i16 = B.i16 b in
     let ty_i32 = B.i32 b in
     let ty_i64 = B.i64 b in
+    let ty_f64 = B.f64 b in
     let ty_raw = B.ptr b ~addr_space:0 in
     let ty_gc = B.ptr b ~addr_space:1 in
-    let extern_syms = String.Table.create () in
-    let declare_extern_once ~name ~params ~ret ~attrs =
+    let llvm_abi_ty : Abi_ty.t -> B.ty = function
+      | Void -> ty_void
+      | I8 -> ty_i8
+      | I16 -> ty_i16
+      | I32 -> ty_i32
+      | I64 -> ty_i64
+      | F64 -> ty_f64
+      | Ptr -> ty_raw
+    in
+    let extern_syms : (B.fn * Extern_sig.t) String.Table.t =
+      String.Table.create ()
+    in
+    let declare_extern_once ~name ~(sig_ : Extern_sig.t) ~attrs =
       match Hashtbl.find extern_syms name with
-      | Some fn ->
-        List.iter attrs ~f:(B.add_fn_attr b fn);
-        fn
+      | Some (fn, prev_sig) ->
+        if Extern_sig.equal prev_sig sig_
+        then (
+          List.iter attrs ~f:(B.add_fn_attr b fn);
+          Ok fn)
+        else
+          Or_error.error_s
+            [%message
+              "Stag_llvm.Emit: conflicting external declarations for the same \
+               symbol"
+                ~symbol:name
+                (prev_sig : Extern_sig.t)
+                ~new_sig:(sig_ : Extern_sig.t)]
       | None ->
+        let params =
+          List.map sig_.params ~f:(fun (ty, attr) -> llvm_abi_ty ty, attr)
+        in
+        let ret =
+          let ty, attr = sig_.ret in
+          llvm_abi_ty ty, attr
+        in
         let fn = B.declare_fn b ~name ~linkage:External ~params ~ret ~attrs in
-        Hashtbl.set extern_syms ~key:name ~data:fn;
-        fn
+        Hashtbl.set extern_syms ~key:name ~data:(fn, sig_);
+        Ok fn
+    in
+    let declare_rt_extern ~name ~params ~ret ~attrs =
+      declare_extern_once ~name ~sig_:{ params; ret } ~attrs |> Or_error.ok_exn
     in
     (* Runtime helper declarations on demand *)
     let rt_init () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_rt_init"
-        ~params:[ ty_i32, None; ty_raw, None ]
-        ~ret:(ty_void, None)
+        ~params:[ I32, None; Ptr, None ]
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_shutdown () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_rt_shutdown"
         ~params:[]
-        ~ret:(ty_void, None)
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_flush_stdout () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_flush_stdout"
         ~params:[]
-        ~ret:(ty_void, None)
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_register_exn_names () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_register_exn_names"
-        ~params:[ ty_i64, None; ty_raw, None; ty_i64, None ]
-        ~ret:(ty_void, None)
+        ~params:[ I64, None; Ptr, None; I64, None ]
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_register_static_blocks () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_register_static_blocks"
-        ~params:[ ty_raw, None; ty_i64, None ]
-        ~ret:(ty_void, None)
+        ~params:[ Ptr, None; I64, None ]
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_register_global_roots () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_register_global_roots"
-        ~params:[ ty_raw, None; ty_i64, None ]
-        ~ret:(ty_void, None)
+        ~params:[ Ptr, None; I64, None ]
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_shadow_push () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_shadow_push"
-        ~params:[ ty_i64, None ]
-        ~ret:(ty_raw, None)
+        ~params:[ I64, None ]
+        ~ret:(Ptr, None)
         ~attrs:[]
     in
     let rt_shadow_pop () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_shadow_pop"
-        ~params:[ ty_i64, None ]
-        ~ret:(ty_void, None)
+        ~params:[ I64, None ]
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_clear_dead_region_ptrs () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_clear_dead_region_ptrs"
-        ~params:[ ty_raw, None; ty_i64, None ]
-        ~ret:(ty_void, None)
+        ~params:[ Ptr, None; I64, None ]
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_gc_alloc () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_gc_alloc"
-        ~params:[ ty_i64, None ]
-        ~ret:(ty_raw, None)
+        ~params:[ I64, None ]
+        ~ret:(Ptr, None)
         ~attrs:[]
     in
     let rt_region_alloc () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_region_alloc"
-        ~params:[ ty_i64, None ]
-        ~ret:(ty_raw, None)
+        ~params:[ I64, None ]
+        ~ret:(Ptr, None)
         ~attrs:[]
     in
     let rt_region_enter () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_region_enter"
         ~params:[]
-        ~ret:(ty_i64, None)
+        ~ret:(I64, None)
         ~attrs:[]
     in
     let rt_region_exit () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_region_exit"
-        ~params:[ ty_i64, None ]
-        ~ret:(ty_void, None)
+        ~params:[ I64, None ]
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_exn_push () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_exn_push"
-        ~params:[ ty_raw, None ]
-        ~ret:(ty_void, None)
+        ~params:[ Ptr, None ]
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_exn_pop () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_exn_pop"
-        ~params:[ ty_raw, None ]
-        ~ret:(ty_void, None)
+        ~params:[ Ptr, None ]
+        ~ret:(Void, None)
         ~attrs:[]
     in
     let rt_raise () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"stag_raise"
-        ~params:[ ty_raw, None ]
-        ~ret:(ty_void, None)
+        ~params:[ Ptr, None ]
+        ~ret:(Void, None)
         ~attrs:[ Noreturn ]
     in
     let rt_setjmp () =
-      declare_extern_once
+      declare_rt_extern
         ~name:"_setjmp"
-        ~params:[ ty_raw, None ]
-        ~ret:(ty_i32, None)
+        ~params:[ Ptr, None ]
+        ~ret:(I32, None)
         ~attrs:[ Returns_twice ]
     in
     let rt_fn_handle (rfn : Core_ir.Runtime_fn.t) =
       let name = Core_ir.Runtime_fn.c_name rfn in
       let params =
         Core_ir.Runtime_fn.param_tys rfn
-        |> List.map ~f:(fun ty -> llvm_c_ty b ty, runtime_param_attr ty)
+        |> List.map ~f:(fun ty -> Abi_ty.of_core_ty ty, runtime_param_attr ty)
       in
-      let ret =
-        match Core_ir.Runtime_fn.ret_ty rfn with
-        | None -> ty_void, None
-        | Some ty -> llvm_c_ty b ty, None
-      in
+      let ret = Abi_ty.of_core_ret_ty (Core_ir.Runtime_fn.ret_ty rfn), None in
       let attrs =
         if Core_ir.Runtime_fn.is_noreturn rfn then [ Fn_attr.Noreturn ] else []
       in
-      declare_extern_once ~name ~params ~ret ~attrs
+      declare_rt_extern ~name ~params ~ret ~attrs
     in
     (* Pass 1: declare all user functions *)
     let user_fns =
@@ -454,14 +511,17 @@ module Make (B : Ir_builder_intf.S) = struct
           ~attrs:[])
     in
     (* Declare all C externals *)
-    let extern_fns =
-      Array.map program.externs ~f:(fun (ext : Core_ir.Extern_decl.t) ->
+    let%bind.Or_error extern_fns =
+      Array.to_list program.externs
+      |> List.map ~f:(fun (ext : Core_ir.Extern_decl.t) ->
         let params =
           List.map2_exn ext.param_tys ext.signature.args ~f:(fun ty arg ->
-            llvm_c_ty b ty, extern_arg_attr arg)
+            Abi_ty.of_core_ty ty, extern_arg_attr arg)
         in
-        let ret = llvm_c_ret_ty b ext.ret_ty, None in
-        declare_extern_once ~name:ext.symbol ~params ~ret ~attrs:[])
+        let ret = Abi_ty.of_core_ret_ty ext.ret_ty, None in
+        declare_extern_once ~name:ext.symbol ~sig_:{ params; ret } ~attrs:[])
+      |> Or_error.all
+      |> Or_error.map ~f:Array.of_list
     in
     (* Pass 2: declare all static globals *)
     let static_globals =
