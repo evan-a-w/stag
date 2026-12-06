@@ -16,9 +16,9 @@ come first, in this order:
    comparisons); an `Error_sink` whose errors carry a "reported" witness,
    so none are silently dropped; per-check state instead of globals; a
    typed `Module_path.t` instead of string paths.
-2. Performance quick wins: skip `guarded_implied` when there are no
-   dormant constraints; deduplicate `Graph.add_edge'`; build compiled
-   tests at `-O0` against a cached runtime archive.
+2. *(done)* Performance quick wins: skip `guarded_implied` when no active
+   dormant constraint is reachable; deduplicate `Graph.add_edge'`; build
+   compiled tests at `-O0` against a cached runtime archive.
 3. After functors: `Compiled_sig.t`; one prelude pipeline; split
    `typecheck.ml` and `module_scope.ml`; merge `Abstract_layout` with the
    reaches-cell table.
@@ -782,6 +782,18 @@ Fixed so far (instructions, `stag check`):
   flows into it, and the projection oracle of the mode tests
   (`Mode_helpers.projection`) shares one `Floors` across its queries:
   `test_mode_fuzz` 171G to 85G, `test_mode_poly` 161G to 33G instructions.
+- `Graph.add_edge'` skips inflationary self-edges and duplicate
+  `(lo, morphism, hi)` edges (checked in place on `lo.succ`/`hi.pred`, so
+  undo-safe), and `Graph.generalize` tracks whether `implied` reached any
+  active dormant constraint in each direction and skips `guarded_implied`
+  otherwise (`generalize` time/allocation on `core_list` -27%/-34%,
+  `core_derive_sexp` -33%/-34%; guarded by `mode.graph` cost tests in
+  `lib/mode/test/test_generalize.ml`).
+- Compiled tests (`stag test -compiled`/`-differential`, `stag-build test`,
+  and `lib/llvm/test` helpers except explicit `-O2`/tail-call tests) build
+  at `-O0` by default (`stag test -compiled core_list.stag` clang 1.83s to
+  0.63s), and `Stag_llvm.Compile` caches extracted runtime `.a` archives
+  per process (`lib/llvm/test` disk outputs halved).
 
 Left, by expected payoff:
 
@@ -799,15 +811,13 @@ Left, by expected payoff:
   the check that triggered it). A single check now checks whole units rather
   than only the toplevels it uses (`test_core_sexp` +7%).
 - The remaining typecheck cost is spread out: mode constraint propagation
-  (`add_edge'`, `Var.all_axes`, 12% of edges added are duplicates),
-  `Graph.generalize` (~25%, mostly `implied`/`guarded_implied` searches
-  from each kept node), GC 20%.
+  (`Var.all_axes`), `Graph.generalize` (`implied` / `reduce`), GC 20%.
 - Test workloads rather than the compiler: `test_limits` (53G, runs to its
   fuel and time limits), `test_core_sexp` (51G, 80% in the treewalk
   interpreter running fuzz inputs), `test_mode_fuzz`'s round-trip oracle.
-- Native: the expect-test harness's clang -O2 run (~1.8s, cached after);
-  lowering, Core IR verification and LLVM emission are ~0.28s for
-  `core_list`, more than its typecheck.
+- Native: lowering, Core IR verification and LLVM emission are ~0.28s for
+  `core_list`; compiled tests now default to `-O0` (~0.63s clang, cached
+  after).
 - Test suite after these: 5m19s wall, 26m user (load 6 to 10), from 8m40s
   and 44m.
 - `Mode_model.reduce` (below) does not show in these programs: printing
@@ -979,30 +989,6 @@ as dot-joined `string`s (queued for a follow-up mechanical refactor):
 - Syntax: `=>>` and the `a => b` shorthand.
 - Coroutine identity: an error on mismatched `'k` at first, or lambda sets
   from the start.
-
-## Remaining builtin-type name checks
-
-`Stag_types.Builtin_type` now holds the metadata table (`Kind.t`, `declared`,
-`layout`, `cells`, `variances`, `mode_sugar`, `by_value_indirection`), used by
-`type_env.ml`, `value_layout.ml`, `c_signature.ml`, and
-`stag_runtime_types.ml`. The remaining scattered `String.equal name Type.*_name`
-checks below should be migrated to exhaustive matches on `Builtin_type.Kind.t`:
-
-- `lib/types/src/type.ml`: `Printer` sugar for `ptr` and `offset` (requires
-  moving or splitting printer sugar after `Builtin_type`, since `Type` is
-  compiled before `Builtin_type`).
-- `lib/core_ir/src/persistent_lift.ml`: `iter_ptr_leaves`,
-  `collect_reachable_fns`, `is_pure_static_graph`, `lower_persistent_global`
-  (`raw_ptr`, `box`, `array`, `ptr`).
-- `lib/core_ir/src/static_lift.ml`: `emit_node_into`, `emit_erase_layout_desc`
-  (`box`).
-- `lib/runtime_eval/src/lower.ml`: `replace_error_with_unit`,
-  `shape_of_concrete_ty`, `layout_of_concrete_ty` (`error`).
-- `lib/runtime_eval/src/value.ml`: `sexp_of_mem`, `to_string_hum_mem`
-  (`offset`, `raw_ptr`, `box`, `array`).
-- `lib/runtime_eval/src/value_reencode.ml`: `reencode` (`box`, `array`).
-- `lib/runtime_eval/src/syntax_decode.ml` (`decode`) and
-  `lib/runtime_eval/src/syntax_lift.ml` (`emit_node`) (`box`).
 
 ## Interface syntax for presence-guarded and row-bound constraints
 

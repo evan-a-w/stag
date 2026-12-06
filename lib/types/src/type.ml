@@ -246,14 +246,14 @@ module Var = struct
   ;;
 end
 
-let int = TCon ("int", [])
-let bool = TCon ("bool", [])
-let string = TCon ("string", [])
-let char = TCon ("char", [])
-let unit = TCon ("unit", [])
-let exn_name = "exn"
+let int = TCon (Builtin_type.name Int, [])
+let bool = TCon (Builtin_type.name Bool, [])
+let string = TCon (Builtin_type.name String, [])
+let char = TCon (Builtin_type.name Char, [])
+let unit = TCon (Builtin_type.name Unit, [])
+let exn_name = Builtin_type.name Exn
 let exn = TCon (exn_name, [])
-let error_name = "<error>"
+let error_name = Builtin_type.name Error
 let error = TCon (error_name, [])
 let arrow arg res = TArrow (arg, res, Arrow_modes.default)
 
@@ -304,7 +304,7 @@ let is_error ty =
   | _ -> false
 ;;
 
-let ptr_name = "ptr"
+let ptr_name = Builtin_type.name Ptr
 
 let ptr ?(held = Mode_arg.gc) pointee =
   TCon (ptr_name, [ ATy pointee; AMode held ])
@@ -317,9 +317,9 @@ let of_ptr ty =
   | _ -> None
 ;;
 
-let box_name = Prelude_path.canonical "box"
-let array_name = "array"
-let raw_ptr_name = Prelude_path.canonical "Unsafe.Raw_ptr.t"
+let box_name = Builtin_type.name Box
+let array_name = Builtin_type.name Array
+let raw_ptr_name = Builtin_type.name Raw_ptr
 let raw_ptr = TCon (raw_ptr_name, [])
 let box contents = TCon (box_name, [ ATy contents ])
 
@@ -330,7 +330,7 @@ let of_box ty =
   | _ -> None
 ;;
 
-let offset_name = Prelude_path.canonical "offset"
+let offset_name = Builtin_type.name Offset
 let stag_type_name = Prelude_path.canonical "Stag.Type.t"
 
 let offset ?(modality = Mode_arg.Fixed Mode_arg.Const.top) whole part =
@@ -2034,51 +2034,42 @@ module Printer = struct
     let parens_if cond s = if cond then "(" ^ s ^ ")" else s in
     match canonical_ty ty with
     | TCon (name, []) -> t.type_name name
-    | TCon (name, [ ATy pointee; AMode held ]) when String.equal name ptr_name
-      ->
-      (match held_mode t held with
-       | None ->
-         sprintf "%s[%s]" (t.type_name name) (ty_to_string t ~prec:0 pointee)
-       | Some mode ->
-         sprintf
-           "%s[%s @@ %s]"
-           (t.type_name name)
-           (ty_to_string t ~prec:1 pointee)
-           mode)
-    | TCon (name, [ ATy whole; ATy part; AMode modality ])
-      when String.equal name offset_name ->
-      let whole = ty_to_string t ~prec:0 whole in
-      (match held_mode ~default:Mode_arg.Const.top t modality with
-       | None ->
-         sprintf
-           "%s[%s, %s]"
-           (t.type_name name)
-           whole
-           (ty_to_string t ~prec:0 part)
-       | Some mode ->
-         sprintf
-           "%s[%s, %s @@ %s]"
-           (t.type_name name)
-           whole
-           (ty_to_string t ~prec:1 part)
-           mode)
     | TCon (name, args) ->
+      let print_arg = function
+        | ATy ty -> ty_to_string t ~prec:0 ty
+        (* A row argument may be a code context's, so its entries are written
+           with their modes and whether they are assigned. *)
+        | ARow row ->
+          row_to_string
+            ~argument:true
+            t
+            row
+            ~label:(fun name -> "`" ^ name)
+            ~context:true
+        | AMode mode -> mode_arg_to_string t mode
+      in
+      let formatted_args =
+        match
+          Option.bind (Builtin_type.find name) ~f:(fun b -> b.mode_sugar)
+        with
+        | Some { arity; default } when List.length args = arity ->
+          (match List.rev args with
+           | AMode mode :: ATy last :: rev_prefix ->
+             let prefix = List.map (List.rev rev_prefix) ~f:print_arg in
+             let last =
+               match held_mode ~default t mode with
+               | None -> ty_to_string t ~prec:0 last
+               | Some mode ->
+                 sprintf "%s @@ %s" (ty_to_string t ~prec:1 last) mode
+             in
+             prefix @ [ last ]
+           | _ -> List.map args ~f:print_arg)
+        | _ -> List.map args ~f:print_arg
+      in
       sprintf
         "%s[%s]"
         (t.type_name name)
-        (List.map args ~f:(function
-           | ATy ty -> ty_to_string t ~prec:0 ty
-           (* A row argument may be a code context's, so its entries are written
-              with their modes and whether they are assigned. *)
-           | ARow row ->
-             row_to_string
-               ~argument:true
-               t
-               row
-               ~label:(fun name -> "`" ^ name)
-               ~context:true
-           | AMode mode -> mode_arg_to_string t mode)
-         |> String.concat ~sep:", ")
+        (String.concat ~sep:", " formatted_args)
     | TArrow (arg, res, modes) ->
       let ty1 =
         ty_to_string t ~prec:1 arg

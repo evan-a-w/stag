@@ -78,5 +78,7 @@ val all : t list
 (** The ones the checker declares. *)
 val declared : t list
 
+val name : Kind.t -> string
 val find : string -> t option
+val find_kind : string -> Kind.t option
 val by_value_indirection : string -> bool
