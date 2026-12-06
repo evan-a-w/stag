@@ -5,8 +5,7 @@ let dir = "_stag" ^/ "checked"
 let checker =
   lazy
     (Option.try_with (fun () ->
-       Md5.to_hex (Md5.digest_file_blocking Sys_unix.executable_name))
-     |> Option.value ~default:"")
+       Md5.to_hex (Md5.digest_file_blocking Sys_unix.executable_name)))
 ;;
 
 module Key = struct
@@ -21,10 +20,10 @@ module Key = struct
         ~f:(fun (target : Project.Target.t) ->
           target.stanza.compile_time_c_calls)
     in
-    match Program.prelude_choice project target with
-    | Checkout _ -> None
-    | Embedded when calls_c -> None
-    | Embedded ->
+    match Program.prelude_choice project target, force checker with
+    | Checkout _, _ | _, None -> None
+    | Embedded, _ when calls_c -> None
+    | Embedded, Some checker ->
       let root = Project.root project in
       let targets =
         List.map
@@ -46,7 +45,7 @@ module Key = struct
            (Md5.digest_string
               (Sexp.to_string
                  [%sexp
-                   { checker : string = force checker
+                   { checker : string
                    ; fuel : int option = limits.fuel
                    ; max_depth : int option = limits.max_depth
                    ; time_limit : Time_ns.Span.t option = limits.time_limit

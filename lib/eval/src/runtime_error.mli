@@ -34,6 +34,12 @@ module Kind : sig
     (** Code that did not check ([Typed.Expr.Desc.Error]), whose error was
         reported when checking it. *)
     | Exited of int (** [exit], with its code. *)
+    | Abstract_type of
+        { name : string
+        ; detail : Sexp.t
+        }
+    (** Lowering or evaluating a type without a concrete definition, eg. from a
+        stubbed interface. *)
   [@@deriving sexp_of]
 end
 

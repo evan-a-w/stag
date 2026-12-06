@@ -112,15 +112,26 @@ let is_unit_ty runtime_types ty =
   | _ -> false
 ;;
 
+let layout_error ~where ~ty (error : Runtime_types.Error.t) =
+  let detail =
+    [%message
+      where ~ty:(Type.to_string_hum ty : string) (error : Runtime_types.Error.t)]
+  in
+  match error with
+  | Abstract_type name ->
+    Error
+      (Stag_eval.Runtime_error.to_error
+         { Stag_eval.Runtime_error.loc = Loc.none
+         ; kind = Abstract_type { name; detail }
+         })
+  | _ -> Or_error.error_s detail
+;;
+
 let layout_of_ty runtime_types ty =
   match Runtime_types.layout runtime_types ty with
   | Ok layout -> Ok layout
   | Error error ->
-    Or_error.error_s
-      [%message
-        "Type_layout_util: cannot compute layout"
-          ~ty:(Type.to_string_hum ty : string)
-          (error : Runtime_types.Error.t)]
+    layout_error ~where:"Type_layout_util: cannot compute layout" ~ty error
 ;;
 
 let layout_of_ty_exn runtime_types ty =

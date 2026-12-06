@@ -10,7 +10,8 @@ module Correction : sig
     }
 end
 
-(** The [[%%generated]] blocks of each [.stagi] in [files] regenerated from the
+(** The [[%%generated]] blocks of each [.stagi] in [files] (paired with its
+    structured module path, eg. [["Mylib"; "Foo"]]) regenerated from the
     inferred signature of its implementation in [checked]: the corrections of
     the files with a stale block, and the errors of blocks that can't be
     generated (a second unnamed block, or a named block without items to hold),
@@ -19,7 +20,7 @@ end
     of its name not declared elsewhere. Types are printed by the aliases they
     are written as if the interface declares them. *)
 val corrections
-  :  files:Source_file.t list
+  :  files:(Source_file.t * string list) list
   -> Typecheck.Checked.t
   -> Correction.t list * Diagnostic.t list
 

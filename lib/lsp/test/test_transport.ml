@@ -120,6 +120,7 @@ let%expect_test "framing and invalid messages" =
        ; frame {|{"jsonrpc":"2.0","id":5,"method":"m","params":null}|}
        ; frame {|{"jsonrpc":"2.0","method":"n","params":null}|}
        ; "Content-Type: x\r\n\r\n"
+       ; "Content-Length: -5\r\n\r\n"
        ; request 6 "é"
        ; "Content-Length: 10\r\n\r\n{\"trunc"
        ])
@@ -135,6 +136,7 @@ let%expect_test "framing and invalid messages" =
     true {"id":5,"method":"m","jsonrpc":"2.0"}
     true {"method":"n","jsonrpc":"2.0"}
     true error: a message without a Content-Length header
+    true error: a message with a negative Content-Length header
     true {"id":6,"method":"é","jsonrpc":"2.0"}
     true end
     written:

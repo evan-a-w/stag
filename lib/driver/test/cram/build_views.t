@@ -56,7 +56,6 @@ program (exec), `J.Box` takes an int, and `J.b` is not `I.b`.
   > X
   $ stag-build build -explain
   lib: checked
-  main: checked as the whole program
   File "bin/main.stag", line 1, characters 37-38:
   1 | let eq (x : Lib.M.J.b) : Lib.M.I.b = x
                                            ^

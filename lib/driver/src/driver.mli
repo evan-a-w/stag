@@ -61,6 +61,10 @@ module Module_group : sig
       sealed by one, where they can be stubbed, and the names of the modules
       stubbed ([t]'s, or its members'). A program with stubs can't be run. *)
   val against_interfaces : t -> t * string list
+
+  (** The module path of each interface file sealing a module in [t], keyed by
+      the interface file's path. *)
+  val interface_paths : t list -> string list String.Map.t
 end
 
 (** As [check_files], for modules already parsed. With [record_references], as

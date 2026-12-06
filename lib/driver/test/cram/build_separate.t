@@ -87,7 +87,6 @@ Dependents see only the interface: the abstract type can't be forged.
   > X
   $ stag-build build -explain
   math: checked
-  main: checked as the whole program
   File "bin/main.stag", line 1, characters 25-26:
   1 | let forge : Math.Ops.t = 1
                                ^
@@ -107,6 +106,32 @@ checked as the whole program:
   math: checked
   main: checked as the whole program
 
+Compile-time code hitting a concrete-typed stubbed value also falls back to the
+whole program:
+
+  $ cat > math/ops.stag <<'X'
+  > type t = int
+  > let make (n : int) : t = n
+  > let to_int (x : t) = x
+  > let zero : t = 0
+  > let double (n : int) = Int.mul n 2
+  > X
+  $ cat > math/math.stagi <<'X'
+  > module Ops : sig
+  >   type t
+  >   val make : int -> t
+  >   val to_int : t -> int
+  >   val zero : t
+  >   val double : int -> int
+  > end
+  > X
+  $ cat > bin/main.stag <<'X'
+  > let n = .~(let _ = Math.Ops.double 3 in .<1>.)
+  > X
+  $ stag-build build -explain
+  math: checked
+  main: checked as the whole program
+
 What it records is in _stag/checked, which promote leaves alone:
 
   $ ls _stag/checked
@@ -121,7 +146,7 @@ return depends on the C libraries and whatever they read.
   > X
   $ stag-build build -explain
   math: checked
-  main: up to date
+  main: checked without math/ops.stag
   $ stag-build build -explain
   math: checked
   main: up to date

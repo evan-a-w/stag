@@ -14,3 +14,7 @@ val sealed : Syntax.Name.t -> Syntax.Module_type.t -> Syntax.Toplevel.t option
 
 (** Whether a sealed module with these attributes is a stub. *)
 val is_stub : Syntax.Attribute.t list -> bool
+
+(** Whether [error] was raised by compile-time evaluation hitting a stubbed
+    module value. *)
+val is_error : Typecheck_error.t -> bool

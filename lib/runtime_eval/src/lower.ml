@@ -421,17 +421,35 @@ let layout_of_concrete_ty t ty =
               Hashtbl.set t.layout_cache ~key ~data:layout;
               Ok layout
             | Error error ->
-              Or_error.error_s
+              let detail =
                 [%message
                   "Lower: cannot compute layout"
                     ~ty:(Type.to_string_hum ty : string)
-                    (error : Runtime_types.Error.t)])
+                    (error : Runtime_types.Error.t)]
+              in
+              (match error with
+               | Abstract_type name ->
+                 Error
+                   (Stag_eval.Runtime_error.to_error
+                      { Stag_eval.Runtime_error.loc = Loc.none
+                      ; kind = Abstract_type { name; detail }
+                      })
+               | _ -> Or_error.error_s detail))
          | Error error ->
-           Or_error.error_s
+           let detail =
              [%message
                "Lower: cannot compute layout"
                  ~ty:(Type.to_string_hum ty : string)
                  (error : Runtime_types.Error.t)]
+           in
+           (match error with
+            | Abstract_type name ->
+              Error
+                (Stag_eval.Runtime_error.to_error
+                   { Stag_eval.Runtime_error.loc = Loc.none
+                   ; kind = Abstract_type { name; detail }
+                   })
+            | _ -> Or_error.error_s detail)
        in
        compute ty)
 ;;

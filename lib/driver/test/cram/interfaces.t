@@ -252,14 +252,14 @@ seals the library, hiding its internal files.
   > let b = Math.Ops.of_int 3
   > X
   $ stag-build build
-  File "app/main.stag", line 1, characters 8-27:
+  File "app/main.stag", line 1, characters 8-20:
   1 | let a = Math.Helpers.double 3
-              ^^^^^^^^^^^^^^^^^^^
+              ^^^^^^^^^^^^
   Error: Unbound module Math.Helpers
   File "app/main.stag", line 2, characters 8-23:
   2 | let b = Math.Ops.of_int 3
               ^^^^^^^^^^^^^^^
-  Error: Unbound value Math.Ops.of_int (the signature of Math.Ops hides it)
+  Error: Unbound value Math.Ops.of_int
   [1]
 
 A stale [%%generated] block fails the build, its correction written to

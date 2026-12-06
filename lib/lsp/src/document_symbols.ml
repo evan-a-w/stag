@@ -1,24 +1,59 @@
 open! Import
 
-let of_toplevels text toplevels =
+let rec is_function_type (ty : Syntax.Type_expr.t) =
+  match ty.txt with
+  | Arrow _ -> true
+  | Moded (inner, _)
+  | Modality (inner, _)
+  | Constrained (inner, _)
+  | Bounded (inner, _) -> is_function_type inner
+  | _ -> false
+;;
+
+let symbol
+  text
+  ?(children = [])
+  ?detail
+  ~kind
+  ~(loc : Loc.t)
+  ~(name_loc : Loc.t)
+  name
+  =
   let range = Text.range_of_loc text in
-  let symbol
-    ?(children = [])
+  Lsp_types.DocumentSymbol.create
+    ~name
     ?detail
     ~kind
-    ~(loc : Loc.t)
-    ~(name_loc : Loc.t)
-    name
-    =
-    Lsp_types.DocumentSymbol.create
-      ~name
-      ?detail
-      ~kind
-      ~range:(range (Loc.merge loc name_loc))
-      ~selectionRange:(range name_loc)
-      ~children
-      ()
+    ~range:(range (Loc.merge loc name_loc))
+    ~selectionRange:(range name_loc)
+    ~children
+    ()
+;;
+
+let type_decl_symbol
+  text
+  ~loc
+  ({ name; params = _; kind; nonrec_ = _ } : Syntax.Type_decl.t)
+  =
+  let member ~kind (name : Syntax.Name.t) =
+    symbol text ~kind ~loc:name.loc ~name_loc:name.loc name.txt
   in
+  let rec symbols : Syntax.Type_decl.Kind.t -> _ = function
+    | Malformed kind -> symbols kind
+    | Variant constructors ->
+      ( Lsp_types.SymbolKind.Enum
+      , List.map constructors ~f:(fun (name, _) -> member ~kind:EnumMember name)
+      )
+    | Record fields ->
+      Struct, List.map fields ~f:(fun (name, _) -> member ~kind:Field name)
+    | Alias _ | Abstract | Splice _ -> Class, []
+  in
+  let symbol_kind, children = symbols kind in
+  symbol text ~children ~kind:symbol_kind ~loc ~name_loc:name.loc name.txt
+;;
+
+let of_toplevels text toplevels =
+  let symbol = symbol text in
   let rec of_toplevel (toplevel : Syntax.Toplevel.t) =
     let loc = toplevel.loc in
     match toplevel.txt with
@@ -46,22 +81,7 @@ let of_toplevels text toplevels =
           ~name_loc:name.loc
           name.txt
       ]
-    | Type { name; params = _; kind } ->
-      let member ~kind (name : Syntax.Name.t) =
-        symbol ~kind ~loc:name.loc ~name_loc:name.loc name.txt
-      in
-      let rec symbols : Syntax.Type_decl.Kind.t -> _ = function
-        | Malformed kind -> symbols kind
-        | Variant constructors ->
-          ( Lsp_types.SymbolKind.Enum
-          , List.map constructors ~f:(fun (name, _) ->
-              member ~kind:EnumMember name) )
-        | Record fields ->
-          Struct, List.map fields ~f:(fun (name, _) -> member ~kind:Field name)
-        | Alias _ | Abstract | Splice _ -> Class, []
-      in
-      let symbol_kind, children = symbols kind in
-      [ symbol ~children ~kind:symbol_kind ~loc ~name_loc:name.loc name.txt ]
+    | Type decl -> [ type_decl_symbol text ~loc decl ]
     | Exception (name, _) | Malformed_exception (name, _) ->
       [ symbol
           ~detail:"exception"
@@ -105,4 +125,53 @@ let of_toplevels text toplevels =
       List.concat_map expansion.txt ~f:of_toplevel)
   in
   List.concat_map toplevels ~f:of_toplevel
+;;
+
+let of_interface text interface =
+  let symbol = symbol text in
+  let rec of_module_type (mty : Syntax.Module_type.t) =
+    match mty.txt with
+    | Sig items -> List.concat_map items ~f:of_item
+    | With (mty, _) -> of_module_type mty
+    | Path _ -> []
+  and of_item (item : Syntax.Module_type.Item.t) =
+    let loc = item.loc in
+    match item.txt with
+    | Val { name; mut_ = _; ty } ->
+      [ symbol
+          ~kind:(if is_function_type ty then Function else Variable)
+          ~loc
+          ~name_loc:name.loc
+          name.txt
+      ]
+    | Type decl -> [ type_decl_symbol text ~loc decl ]
+    | Exception (name, _) ->
+      [ symbol
+          ~detail:"exception"
+          ~kind:Constructor
+          ~loc
+          ~name_loc:name.loc
+          name.txt
+      ]
+    | Module (name, mty) ->
+      [ symbol
+          ~children:(of_module_type mty)
+          ~kind:Module
+          ~loc
+          ~name_loc:name.loc
+          name.txt
+      ]
+    | Module_alias (name, _) ->
+      [ symbol ~kind:Module ~loc ~name_loc:name.loc name.txt ]
+    | Module_type (name, mty) ->
+      [ symbol
+          ~children:(of_module_type mty)
+          ~kind:Interface
+          ~loc
+          ~name_loc:name.loc
+          name.txt
+      ]
+    | Include mty -> of_module_type mty
+  in
+  List.concat_map (Interface.items interface) ~f:of_item
 ;;

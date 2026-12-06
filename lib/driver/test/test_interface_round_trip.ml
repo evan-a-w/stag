@@ -471,3 +471,123 @@ let spliced
     sealed
     |}]
 ;;
+
+let%expect_test "Module_group.interface_paths and nested \
+                 Interface_file.corrections"
+  =
+  let mylib_files =
+    [ { Source_file.path = "mylib/foo.stag"
+      ; contents =
+          "type t = int\ntype u = string\nlet x : t = 1\nlet y : u = \"hi\"\n"
+      }
+    ; { Source_file.path = "mylib/foo.stagi"
+      ; contents = "type t = int\n[%%generated]\n"
+      }
+    ; { Source_file.path = "mylib/mylib.stagi"
+      ; contents = "module Foo : sig\n  type t = int\n  val x : t\nend\n"
+      }
+    ]
+  in
+  let groups, errors =
+    Stag_build.Pipeline.parse_library
+      ~name:(Located.create ~loc:Loc.none "Mylib")
+      mylib_files
+  in
+  print_s
+    [%message
+      (errors : Diagnostic.t list)
+        ~interface_paths:
+          (Option.map groups ~f:Driver.Module_group.interface_paths
+           : string list String.Map.t option)];
+  (* Check [Interface_file.corrections] directly against a nested
+     [checked.implementations] at path [["Mylib"; "Foo"]]. *)
+  let driver =
+    match
+      Driver.check_modules
+        ~interpreter:Treewalk.interpreter
+        [ Driver.Module_group.Group
+            ( Located.create ~loc:Loc.none "Mylib"
+            , None
+            , [ Driver.Module_group.File
+                  (Source_file.parse
+                     { Source_file.path = "mylib/foo.stag"
+                     ; contents =
+                         "type t = int\n\
+                          type u = string\n\
+                          let x : t = 1\n\
+                          let y : u = \"hi\"\n"
+                     }
+                   |> Result.ok
+                   |> Option.value_exn)
+              ] )
+        ]
+    with
+    | Ok driver -> driver
+    | Error _ -> assert false
+  in
+  let checked = Driver.checked driver in
+  let checked = { checked with implementations = checked.signature } in
+  let foo_stagi =
+    { Source_file.path = "mylib/foo.stagi"
+    ; contents = "type t = int\n[%%generated]\n"
+    }
+  in
+  let corrections, errors =
+    Stag_driver.Interface_file.corrections
+      ~files:[ foo_stagi, [ "Mylib"; "Foo" ] ]
+      checked
+  in
+  print_s [%message (errors : Diagnostic.t list)];
+  List.iter corrections ~f:(fun c -> print_string c.corrected);
+  let named_stagi =
+    { Source_file.path = "mylib/foo.stagi"
+    ; contents = "type t = int\n[%%generated x]\n[%%generated y]\n"
+    }
+  in
+  let corrections, errors =
+    Stag_driver.Interface_file.corrections
+      ~files:[ named_stagi, [ "Mylib"; "Foo" ] ]
+      checked
+  in
+  print_s [%message (errors : Diagnostic.t list)];
+  List.iter corrections ~f:(fun c -> print_string c.corrected);
+  let invalid_stagi =
+    { Source_file.path = "mylib/foo.stagi"
+    ; contents = "[%%generated missing]\n"
+    }
+  in
+  let corrections, errors =
+    Stag_driver.Interface_file.corrections
+      ~files:[ invalid_stagi, [ "Mylib"; "Foo" ] ]
+      checked
+  in
+  print_s
+    [%message
+      ""
+        ~invalid_corrections:(List.length corrections : int)
+        ~invalid_errors:(List.map errors ~f:(fun d -> d.message) : string list)];
+  [%expect
+    {|
+    ((errors ())
+     (interface_paths
+      (((mylib/foo.stagi (Mylib Foo)) (mylib/mylib.stagi (Mylib))))))
+    (errors ())
+    type t = int
+    [%%generated
+      type u = string
+      val x : t @@ const
+      val y : u @@ const
+    ]
+    (errors ())
+    type t = int
+    [%%generated x
+      val x : t @@ const
+    ]
+    [%%generated y
+      val y : string @@ const
+    ]
+    ((invalid_corrections 0)
+     (invalid_errors
+      ("The implementation has no item named missing to generate")))
+    |}]
+;;

@@ -818,10 +818,10 @@ let%expect_test "documents depending on a changed one are checked again" =
       0:0+3 Keyword "let"
       0:4+4 Variable (declaration) "main"
       0:9+1 Operator "="
-      0:11+9 Variable "print_int"
+      0:11+9 Function "print_int"
       0:22+4 Namespace "Math"
       0:27+5 Namespace "Power"
-      0:33+6 Variable "fourth"
+      0:33+6 Function "fourth"
       0:40+1 Number "2"
       |}];
     Client.check_pending client;

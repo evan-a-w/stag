@@ -95,14 +95,15 @@ let write_string t data =
   let rec loop pos =
     if pos < String.length data
     then (
-      let n =
+      match
         Core_unix.single_write_substring
           t.output
           ~buf:data
           ~pos
           ~len:(String.length data - pos)
-      in
-      loop (pos + n))
+      with
+      | n -> loop (pos + n)
+      | exception Core_unix.Unix_error (EINTR, _, _) -> loop pos)
   in
   loop 0
 ;;
@@ -171,6 +172,9 @@ let rec read t =
      | None ->
        t.start <- body_start;
        Some (Error "a message without a Content-Length header")
+     | Some length when length < 0 ->
+       t.start <- body_start;
+       Some (Error "a message with a negative Content-Length header")
      | Some length when t.stop - body_start >= length ->
        t.start <- body_start + length;
        Some (parse t (Bytes.To_string.sub t.buffer ~pos:body_start ~len:length))
