@@ -144,7 +144,7 @@ let decode
     in
     let read_lit () : Syntax.Lit.t =
       match Reader.read_u8 r with
-      | 0 -> Int (Int64.to_int_trunc (Reader.read_u64 r))
+      | 0 -> Int (Reader.read_u64 r)
       | 1 -> Bool (Reader.read_u8 r <> 0)
       | 2 -> String (Reader.read_string r)
       | 3 -> Char (Char.of_int_exn (Reader.read_u8 r))

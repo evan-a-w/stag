@@ -142,7 +142,7 @@ module Value = struct
   let unit = Prim_value Unit
 
   let to_string = function
-    | Prim_value (Int n) -> Int.to_string n
+    | Prim_value (Int n) -> Int64.to_string n
     | Prim_value Unit -> "()"
     | Prim_value (Bool b) -> Bool.to_string b
     | _ -> "<value>"
@@ -783,13 +783,13 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
       match intrinsic, values with
       | Array_length, [ Obj ({ payload = Array elems; _ } as obj) ] ->
         live obj ~what:"Array.length";
-        Prim_value (Int (Array.length !elems))
+        Prim_value (Int (Int64.of_int (Array.length !elems)))
       | ( Array_get
         , [ Obj ({ payload = Array elems; _ } as obj); Prim_value (Int i) ] ) ->
         live obj ~what:"Array.get";
-        if i < 0 || i >= Array.length !elems
+        if Int64.(i < 0L || i >= of_int (Array.length !elems))
         then unsupported "index out of bounds"
-        else !elems.(i)
+        else !elems.(Int64.to_int_trunc i)
       | ( Array_set
         , [ Obj ({ payload = Array elems; _ } as obj)
           ; Prim_value (Int i)
@@ -798,19 +798,19 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
         live obj ~what:"Array.set";
         escapes value ~what:"a reference, from what is stored in an array,";
         check_heap_pointers t [ value ] ~from:obj.site;
-        if i < 0 || i >= Array.length !elems
+        if Int64.(i < 0L || i >= of_int (Array.length !elems))
         then unsupported "index out of bounds"
         else (
-          !elems.(i) <- value;
+          !elems.(Int64.to_int_trunc i) <- value;
           check_globals t;
           unit)
       | Array_make, [ Prim_value (Int n); value ] ->
-        if n < 0
+        if Int64.(n < 0L || n > of_int Sys.max_array_length)
         then unsupported "Array.make negative length"
         else (
           escapes value ~what:"a reference, from what is stored in an array,";
           check_heap_pointers t [ value ] ~from:"Array.make";
-          alloc_array (Array.create ~len:n value))
+          alloc_array (Array.create ~len:(Int64.to_int_trunc n) value))
       | Array_push, [ Obj ({ payload = Array elems; _ } as obj); value ] ->
         live obj ~what:"Array.push";
         escapes value ~what:"a reference, from what is stored in an array,";
@@ -1184,9 +1184,9 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
     (match eval' arr, eval' idx with
      | Obj ({ payload = Array elems; _ } as obj), Prim_value (Int i) ->
        live obj ~what:"an index";
-       if i < 0 || i >= Array.length !elems
+       if Int64.(i < 0L || i >= of_int (Array.length !elems))
        then unsupported "index out of bounds"
-       else !elems.(i)
+       else !elems.(Int64.to_int_trunc i)
      | _ -> unsupported "indexing a non-array")
   | Index_set (arr, idx, value) ->
     (match eval' arr, eval' idx, eval' value with
@@ -1194,10 +1194,10 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
        live obj ~what:"an index store";
        escapes value ~what:"a reference, from what is stored in an array,";
        check_heap_pointers t [ value ] ~from:obj.site;
-       if i < 0 || i >= Array.length !elems
+       if Int64.(i < 0L || i >= of_int (Array.length !elems))
        then unsupported "index out of bounds"
        else (
-         !elems.(i) <- value;
+         !elems.(Int64.to_int_trunc i) <- value;
          check_globals t;
          unit)
      | _ -> unsupported "indexed assignment on a non-array")

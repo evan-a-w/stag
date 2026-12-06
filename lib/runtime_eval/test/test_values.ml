@@ -1203,7 +1203,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
            })
     in
     let dummy_expr : Typed.Expr.t =
-      { desc = Lit (Int 0)
+      { desc = Lit (Int 0L)
       ; ty = Type.int
       ; loc = Loc.none
       ; made = Typed.Expr.Made.none
@@ -2520,7 +2520,7 @@ type node = { tag : int; next : option[ptr[node]] }
     in
     let code_ty = Type.code ~inner:Type.int ~context:Type.REmpty in
     let dummy_expr : Typed.Expr.t =
-      { desc = Lit (Int 123)
+      { desc = Lit (Int 123L)
       ; ty = Type.int
       ; loc = Loc.none
       ; made = Typed.Expr.Made.none
@@ -3146,7 +3146,7 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
           (Treewalk.Syntax_value.reflected_decl ~decl_type decl))
     in
     let prim_cases : (string * Prim.Value.t) list =
-      [ "int", Int (-123)
+      [ "int", Int (-123L)
       ; "bool_t", Bool true
       ; "bool_f", Bool false
       ; "string", String "hello"

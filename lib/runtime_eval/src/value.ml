@@ -172,7 +172,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
           let place = Layout.place layout [ Case case; Field 0 ] in
           List [ Atom ("`" ^ label); sub ~ty:payload_ty ~place ])
       | TCon ("int", []) ->
-        Atom (Int.to_string (Int64_u.to_int (Memory.load_64 src_s)))
+        Atom (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
       | TCon (name, _) when String.equal name Type.offset_name ->
         Atom "<offset>"
       | TCon (name, []) when String.equal name Type.raw_ptr_name ->
@@ -408,7 +408,7 @@ let to_string_hum_mem
   in
   let needs_parens ty layout src_s src_p =
     match expand_ty runtime_types ty with
-    | TCon ("int", []) -> Int64_u.to_int (Memory.load_64 src_s) < 0
+    | TCon ("int", []) -> Int64_u.compare (Memory.load_64 src_s) #0L < 0
     | TCon (name, _) when String.equal name Runtime_types.ptr_name ->
       let word = addr_to_nativeint (Memory.load_addr src_p) in
       not (List.exists !pointers ~f:(Nativeint.equal word))
@@ -528,7 +528,7 @@ let to_string_hum_mem
           (Addr.add src_s place.scalar_offset)
           (Addr.add src_p (place.ptr_index * 8)))
     | TCon ("int", []) ->
-      add (Int.to_string (Int64_u.to_int (Memory.load_64 src_s)))
+      add (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
     | TCon (name, _) when String.equal name Type.offset_name -> add "<offset>"
     | TCon (name, []) when String.equal name Type.raw_ptr_name ->
       add (sprintf "<raw_ptr 0x%Lx>" (Int64_u.to_int64 (Memory.load_64 src_s)))

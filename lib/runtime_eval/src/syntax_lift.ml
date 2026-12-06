@@ -16,7 +16,7 @@ let expect_prim_ty runtime_types ty expected =
 module Node = struct
   type t =
     | Con of string * t list
-    | Int of int
+    | Int of int64
     | Bool of bool
     | String of string
     | Char of char
@@ -66,7 +66,7 @@ let rec emit_node
   match node with
   | Int n ->
     expect_prim_ty runtime_types ty "int";
-    Memory.store_64 dst_s (Int64_u.of_int n)
+    Memory.store_64 dst_s (Int64_u.of_int64 n)
   | Bool b ->
     expect_prim_ty runtime_types ty "bool";
     Memory.store_8 dst_s (Int8_u.of_int (if b then 1 else 0))

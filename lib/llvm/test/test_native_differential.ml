@@ -145,41 +145,7 @@ let diff_file ~expect_only ~dir filename =
     raise_s
       [%message
         "Native execution failed" (filename : string) (res : Run_result.t)];
-  let equal_stdout =
-    if String.equal filename "core_basics.stag"
-    then (
-      (* Native code uses full 64-bit signed int64_t while Treewalk runs on
-         OCaml's 63-bit tagged int, so the 3 explicit 63-bit boundary tests in
-         core_basics.stag legitimately differ. Verify all other lines match
-         identically. *)
-      let normalize_63bit_to_64bit s =
-        s
-        |> String.substr_replace_all
-             ~pattern:"-46116860184273879040 -> (0)"
-             ~with_:"46116860184273879040 -> (0)"
-        |> String.substr_replace_all
-             ~pattern:"4611686018427387904 -> ()"
-             ~with_:"4611686018427387904 -> (4611686018427387904)"
-        |> String.substr_replace_all
-             ~pattern:"-4611686018427387905 -> ()"
-             ~with_:"-4611686018427387905 -> (-4611686018427387905)"
-      in
-      String.equal (normalize_63bit_to_64bit tw_stdout) res.stdout)
-    else if String.equal filename "core_sexp.stag"
-    then (
-      (* Same 64-bit vs 63-bit int_of_sexp boundary in core_sexp.stag. *)
-      let normalized =
-        String.substr_replace_all
-          tw_stdout
-          ~pattern:
-            "4611686018427387904 -> Error int_of_sexp: integer needed: \
-             4611686018427387904"
-          ~with_:"4611686018427387904 -> Ok 4611686018427387904"
-      in
-      String.equal normalized res.stdout)
-    else String.equal tw_stdout res.stdout
-  in
-  if not equal_stdout
+  if not (String.equal tw_stdout res.stdout)
   then
     raise_s
       [%message

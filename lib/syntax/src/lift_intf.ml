@@ -7,7 +7,7 @@ module type Builder = sig
   (** A constructor of the prelude, by its path in it, eg. ["Stag.Lit.Int"]. *)
   val con : string -> t list -> t
 
-  val int : int -> t
+  val int : int64 -> t
   val bool : bool -> t
   val string : string -> t
   val char : char -> t

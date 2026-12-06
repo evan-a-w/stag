@@ -498,7 +498,7 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
   | Var ident, _ ->
     Env.set env ~ident ~value;
     Eval_result.return true
-  | Lit (Int a), Int b -> Eval_result.return (Int.equal a b)
+  | Lit (Int a), Int b -> Eval_result.return (Int64.equal a b)
   | Lit (Bool a), Bool b -> Eval_result.return (Bool.equal a b)
   | Lit (String a), String b -> Eval_result.return (String.equal a b)
   | Lit (Char a), Char b -> Eval_result.return (Char.equal a b)
@@ -812,14 +812,14 @@ and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
     in
     (match arr, idx with
      | Array buf, Int index ->
-       if index < 0 || index >= buf.length
-       then
-         raise_exn
-           ~loc:expr.loc
-           (prim_exception (Invalid_argument "index out of bounds"))
-       else
-         Eval_result.return
-           { Store_place.cell = Element { data = buf.data; index }; path = [] }
+       (match Value.Array_buf.check_index buf index with
+        | None ->
+          raise_exn
+            ~loc:expr.loc
+            (prim_exception (Invalid_argument "index out of bounds"))
+        | Some index ->
+          Eval_result.return
+            { Store_place.cell = Element { data = buf.data; index }; path = [] })
      | _ ->
        Eval_result.error_s
          [%message "Indexed a non-array" (arr : Value.t) (idx : Value.t)])
@@ -1366,14 +1366,15 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
       | Exit, [ Int code ] ->
         if Phase.is_compile_time t.phase
         then runtime_error ~loc "exit can't be called at compile time"
-        else if code < 0 || code > 255
+        else if Int64.(code < 0L || code > 255L)
         then
           runtime_error
             ~loc
-            (sprintf "exit %d: the exit code must be in 0..255" code)
+            (sprintf "exit %Ld: the exit code must be in 0..255" code)
         else
           Eval_result.error
-            (Runtime_error.to_error { Runtime_error.loc; kind = Exited code })
+            (Runtime_error.to_error
+               { Runtime_error.loc; kind = Exited (Int64.to_int_trunc code) })
       | Ptr_make, [ value ] -> Eval_result.return (Value.ptr value)
       | Box_make, [ value ] -> Eval_result.return (Value.Box value)
       | (Assume_global | Opaque_identity), [ value ] -> Eval_result.return value
@@ -1382,7 +1383,8 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
           ~loc
           "Unsafe.transmute is not supported by Treewalk, whose values have no \
            layout"
-      | Array_length, [ Array buf ] -> Eval_result.return (Value.Int buf.length)
+      | Array_length, [ Array buf ] ->
+        Eval_result.return (Value.Int (Int64.of_int buf.length))
       | Array_get, [ Array buf; Int i ] ->
         (match Value.Array_buf.get buf i with
          | Some value -> Eval_result.return value
@@ -1398,9 +1400,11 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
             ~loc
             (prim_exception (Invalid_argument "index out of bounds"))
       | Array_make, [ Int n; value ] ->
-        if n < 0 || n > Sys.max_array_length
+        if Int64.(n < 0L || n > of_int Sys.max_array_length)
         then raise_exn ~loc (prim_exception (Invalid_argument "Array.make"))
-        else Eval_result.return (Value.Array (Value.Array_buf.make n value))
+        else
+          Eval_result.return
+            (Value.Array (Value.Array_buf.make (Int64.to_int_trunc n) value))
       | Array_push, [ Array buf; value ] ->
         Value.Array_buf.push buf value ~dummy:Value.Unit;
         Eval_result.return Value.Unit
@@ -1414,66 +1418,48 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
       | Array_copy, [ Array buf ] ->
         Eval_result.return (Value.Array (Value.Array_buf.copy buf))
       | Int_lsl, [ Int a; Int b ] ->
-        if b < 0 || b >= 64
+        if Int64.(b < 0L || b >= 64L)
         then
           runtime_error ~loc "Unsafe.Int.lsl: shift amount out of range 0..63"
         else
           Eval_result.return
-            (Value.Int
-               (Int64.to_int_trunc (Int64.shift_left (Int64.of_int a) b)))
+            (Value.Int (Int64.shift_left a (Int64.to_int_trunc b)))
       | Int_lsr, [ Int a; Int b ] ->
-        if b < 0 || b >= 64
+        if Int64.(b < 0L || b >= 64L)
         then
           runtime_error ~loc "Unsafe.Int.lsr: shift amount out of range 0..63"
         else
           Eval_result.return
-            (Value.Int
-               (Int64.to_int_trunc
-                  (Int64.shift_right_logical (Int64.of_int a) b)))
+            (Value.Int (Int64.shift_right_logical a (Int64.to_int_trunc b)))
       | Int_asr, [ Int a; Int b ] ->
-        if b < 0 || b >= 64
+        if Int64.(b < 0L || b >= 64L)
         then
           runtime_error ~loc "Unsafe.Int.asr: shift amount out of range 0..63"
         else
           Eval_result.return
-            (Value.Int
-               (Int64.to_int_trunc (Int64.shift_right (Int64.of_int a) b)))
+            (Value.Int (Int64.shift_right a (Int64.to_int_trunc b)))
       | Int_udiv, [ Int a; Int b ] ->
-        if b = 0
+        if Int64.equal b 0L
         then runtime_error ~loc "Unsafe.Int.udiv: division by zero"
-        else
-          Eval_result.return
-            (Value.Int
-               (Int64.to_int_trunc
-                  (Stdlib.Int64.unsigned_div (Int64.of_int a) (Int64.of_int b))))
+        else Eval_result.return (Value.Int (Stdlib.Int64.unsigned_div a b))
       | Int_urem, [ Int a; Int b ] ->
-        if b = 0
+        if Int64.equal b 0L
         then runtime_error ~loc "Unsafe.Int.urem: division by zero"
-        else
-          Eval_result.return
-            (Value.Int
-               (Int64.to_int_trunc
-                  (Stdlib.Int64.unsigned_rem (Int64.of_int a) (Int64.of_int b))))
+        else Eval_result.return (Value.Int (Stdlib.Int64.unsigned_rem a b))
       | Int_sdiv, [ Int a; Int b ] ->
-        if b = 0
+        if Int64.equal b 0L
         then runtime_error ~loc "Unsafe.Int.sdiv: division by zero"
-        else
-          Eval_result.return
-            (Value.Int
-               (Int64.to_int_trunc
-                  (Int64.( / ) (Int64.of_int a) (Int64.of_int b))))
+        else if Int64.(a = min_value && b = -1L)
+        then runtime_error ~loc "Unsafe.Int.sdiv: signed division overflow"
+        else Eval_result.return (Value.Int (Int64.( / ) a b))
       | Int_srem, [ Int a; Int b ] ->
-        if b = 0
+        if Int64.equal b 0L
         then runtime_error ~loc "Unsafe.Int.srem: division by zero"
-        else
-          Eval_result.return
-            (Value.Int
-               (Int64.to_int_trunc
-                  (Int64.rem (Int64.of_int a) (Int64.of_int b))))
-      | Raw_ptr_of_int, [ Int n ] ->
-        Eval_result.return (Value.Raw_ptr (Int64.of_int n))
-      | Raw_ptr_to_int, [ Raw_ptr p ] ->
-        Eval_result.return (Value.Int (Int64.to_int_trunc p))
+        else if Int64.(a = min_value && b = -1L)
+        then runtime_error ~loc "Unsafe.Int.srem: signed remainder overflow"
+        else Eval_result.return (Value.Int (Int64.rem a b))
+      | Raw_ptr_of_int, [ Int n ] -> Eval_result.return (Value.Raw_ptr n)
+      | Raw_ptr_to_int, [ Raw_ptr p ] -> Eval_result.return (Value.Int p)
       | Raw_ptr_is_null, [ Raw_ptr p ] ->
         Eval_result.return (Value.Bool (Int64.equal p 0L))
       | Raw_ptr_equal, [ Raw_ptr a; Raw_ptr b ] ->
@@ -1493,11 +1479,11 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
                 (Int64.bit_xor b Int64.min_value)
               <= 0))
       | Raw_ptr_add, [ Raw_ptr p; Int off ] ->
-        Eval_result.return (Value.Raw_ptr (Int64.( + ) p (Int64.of_int off)))
+        Eval_result.return (Value.Raw_ptr (Int64.( + ) p off))
       | Offset_compose, [ Offset outer; Offset inner ] ->
         Eval_result.return (Value.Offset (outer @ inner))
       | Raw_ptr_sub, [ Raw_ptr a; Raw_ptr b ] ->
-        Eval_result.return (Value.Int (Int64.to_int_trunc (Int64.( - ) a b)))
+        Eval_result.return (Value.Int (Int64.( - ) a b))
       | ( ( Raw_ptr_load_u8
           | Raw_ptr_store_u8
           | Raw_ptr_load_u16

@@ -126,16 +126,18 @@ let eval
     Ok ()
   | Exit ->
     let arg_s = args.(0).Arg.s in
-    let code = Int64_u.to_int (Memory.load_64 arg_s) in
+    let code = Int64_u.to_int64 (Memory.load_64 arg_s) in
     if is_compile_time
     then runtime_error ~loc "exit can't be called at compile time"
-    else if code < 0 || code > 255
+    else if Int64.(code < 0L || code > 255L)
     then
       runtime_error
         ~loc
-        (sprintf "exit %d: the exit code must be in 0..255" code)
+        (sprintf "exit %Ld: the exit code must be in 0..255" code)
     else
-      Error (Runtime_error.to_error { Runtime_error.loc; kind = Exited code })
+      Error
+        (Runtime_error.to_error
+           { Runtime_error.loc; kind = Exited (Int64.to_int_trunc code) })
   | Ptr_make | Box_make ->
     let { Arg.layout = arg_layout; s = arg_s; p = arg_p } = args.(0) in
     alloc_box_or_ptr

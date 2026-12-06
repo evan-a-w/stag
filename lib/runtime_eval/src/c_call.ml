@@ -4,7 +4,6 @@ module Addr = Memory.Addr
 module Arg_source = struct
   type t =
     { count : int
-    ; get_int : int -> int
     ; get_i64 : int -> int64
     ; get_bool : int -> bool
     ; get_char : int -> char
@@ -28,7 +27,7 @@ exception Out_of_range of string
 exception
   Argument_out_of_range of
     { index : int
-    ; value : int
+    ; value : int64
     ; c_int : C_int.t
     }
 
@@ -42,8 +41,8 @@ type c_int =
   | C_int :
       { typ : 'a Ctypes.typ
       ; signed : bool
-      ; of_int : int -> 'a
-      ; to_int : 'a -> int option
+      ; of_int64 : int64 -> 'a
+      ; to_int64 : 'a -> int64 option
       ; to_string : 'a -> string
       }
       -> c_int
@@ -52,11 +51,11 @@ let unsigned (type a) typ (module U : Unsigned.S with type t = a) =
   C_int
     { typ
     ; signed = false
-    ; of_int = (fun n -> U.of_int64 (Int64.of_int n))
-    ; to_int =
+    ; of_int64 = U.of_int64
+    ; to_int64 =
         (fun n ->
           let n = U.to_int64 n in
-          if Int64.(n < zero) then None else Int64.to_int n)
+          if Int64.(n < zero) then None else Some n)
     ; to_string = U.to_string
     }
 ;;
@@ -65,8 +64,8 @@ let small_signed typ =
   C_int
     { typ
     ; signed = true
-    ; of_int = Fn.id
-    ; to_int = Option.some
+    ; of_int64 = Int64.to_int_trunc
+    ; to_int64 = (fun n -> Some (Int64.of_int n))
     ; to_string = Int.to_string
     }
 ;;
@@ -79,24 +78,24 @@ let c_int : C_int.t -> c_int = function
     C_int
       { typ = Ctypes.int32_t
       ; signed = true
-      ; of_int = Int32.of_int_trunc
-      ; to_int = (fun n -> Some (Int32.to_int_exn n))
+      ; of_int64 = Int64.to_int32_trunc
+      ; to_int64 = (fun n -> Some (Int64.of_int32 n))
       ; to_string = Int32.to_string
       }
   | Int64 ->
     C_int
       { typ = Ctypes.int64_t
       ; signed = true
-      ; of_int = Int64.of_int
-      ; to_int = Int64.to_int
+      ; of_int64 = Fn.id
+      ; to_int64 = Option.some
       ; to_string = Int64.to_string
       }
   | Long ->
     C_int
       { typ = Ctypes.long
       ; signed = true
-      ; of_int = Signed.Long.of_int
-      ; to_int = (fun n -> Int64.to_int (Signed.Long.to_int64 n))
+      ; of_int64 = Signed.Long.of_int64
+      ; to_int64 = (fun n -> Some (Signed.Long.to_int64 n))
       ; to_string = Signed.Long.to_string
       }
   | Uint8 -> unsigned Ctypes.uint8_t (module Unsigned.UInt8)
@@ -108,21 +107,21 @@ let c_int : C_int.t -> c_int = function
   | Size_t -> unsigned Ctypes.size_t (module Unsigned.Size_t)
 ;;
 
-let in_range n ~bits ~signed =
+let in_range (n : int64) ~bits ~signed =
   match signed with
   | true ->
-    bits >= Int.num_bits || (n >= -(1 lsl (bits - 1)) && n < 1 lsl (bits - 1))
-  | false -> n >= 0 && (bits >= Int.num_bits || n < 1 lsl bits)
+    bits >= 64
+    ||
+    let bound = Int64.shift_left 1L (bits - 1) in
+    Int64.(n >= neg bound && n < bound)
+  | false ->
+    Int64.(n >= zero) && (bits >= 64 || Int64.(n < Int64.shift_left 1L bits))
 ;;
 
 let result_ : C_signature.Result.t -> result_ = function
   | Int ->
     Result_
-      ( Ctypes.int64_t
-      , fun n ~dst_s ->
-          match Int64.to_int n with
-          | Some n -> Memory.store_64 dst_s (Int64_u.of_int n)
-          | None -> raise (Out_of_range (Int64.to_string n)) )
+      (Ctypes.int64_t, fun n ~dst_s -> Memory.store_64 dst_s (Int64_u.of_int64 n))
   | Bool ->
     Result_
       ( Ctypes.bool
@@ -134,12 +133,12 @@ let result_ : C_signature.Result.t -> result_ = function
       , fun c ~dst_s -> Memory.store_8 dst_s (Int8_u.of_int (Char.to_int c)) )
   | Unit -> Result_ (Ctypes.void, fun () ~dst_s:_ -> ())
   | C_int kind ->
-    let (C_int { typ; to_int; to_string; _ }) = c_int kind in
+    let (C_int { typ; to_int64; to_string; _ }) = c_int kind in
     Result_
       ( typ
       , fun n ~dst_s ->
-          match to_int n with
-          | Some n -> Memory.store_64 dst_s (Int64_u.of_int n)
+          match to_int64 n with
+          | Some n -> Memory.store_64 dst_s (Int64_u.of_int64 n)
           | None -> raise (Out_of_range (to_string n)) )
   | Raw_ptr ->
     Result_
@@ -152,7 +151,7 @@ let result_ : C_signature.Result.t -> result_ = function
 let arg ~index : C_signature.Arg.t -> arg =
   let pos = index - 1 in
   function
-  | Int -> Arg (Ctypes.int64_t, fun src -> Int64.of_int (src.get_int pos))
+  | Int -> Arg (Ctypes.int64_t, fun src -> src.get_i64 pos)
   | Bool -> Arg (Ctypes.bool, fun src -> src.get_bool pos)
   | Char -> Arg (Ctypes.char, fun src -> src.get_char pos)
   | String ->
@@ -164,14 +163,14 @@ let arg ~index : C_signature.Arg.t -> arg =
           then raise (Nul_in_string { index; string = s })
           else s )
   | C_int kind ->
-    let (C_int { typ; signed; of_int; _ }) = c_int kind in
+    let (C_int { typ; signed; of_int64; _ }) = c_int kind in
     let bits = 8 * Ctypes.sizeof typ in
     Arg
       ( typ
       , fun src ->
-          let n = src.get_int pos in
+          let n = src.get_i64 pos in
           if in_range n ~bits ~signed
-          then of_int n
+          then of_int64 n
           else raise (Argument_out_of_range { index; value = n; c_int = kind })
       )
   | Raw_ptr ->
@@ -286,13 +285,13 @@ let invoke
              failed
                ~symbol
                (sprintf
-                  "it returned %s, which is out of the range of int (63 bits)"
+                  "it returned %s, which is out of the range of int (64 bits)"
                   n)
            | exception Argument_out_of_range { index; value; c_int } ->
              failed
                ~symbol
                (sprintf
-                  "argument %d (%d) is out of the range of C.%s"
+                  "argument %d (%Ld) is out of the range of C.%s"
                   index
                   value
                   (C_int.name c_int))
@@ -320,10 +319,6 @@ let call_slots
   =
   let src : Arg_source.t =
     { count = Array.length arg_slots
-    ; get_int =
-        (fun i ->
-          Int64_u.to_int
-            (Memory.load_64 (Addr.add frame_s arg_slots.(i).scalar_offset)))
     ; get_i64 =
         (fun i ->
           Int64_u.to_int64
@@ -365,12 +360,6 @@ let call_snapshots
   let n_applied = Array.length applied in
   let src : Arg_source.t =
     { count = n_applied + 1
-    ; get_int =
-        (fun i ->
-          if i < n_applied
-          then
-            Int64.to_int_trunc (Stdlib.Bytes.get_int64_le applied.(i).scalars 0)
-          else Int64_u.to_int (Memory.load_64 last_s))
     ; get_i64 =
         (fun i ->
           if i < n_applied

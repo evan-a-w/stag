@@ -13,9 +13,9 @@ let show value =
 ;;
 
 let%expect_test "pointers expose values, not object identities" =
-  let cell = ref (Value.Int 3) in
+  let cell = ref (Value.Int 3L) in
   show (Tuple [ ptr cell; ptr cell ]);
-  cell := Tuple [ Int 4; ptr (ref (Bool true)) ];
+  cell := Tuple [ Int 4L; ptr (ref (Bool true)) ];
   show (ptr cell);
   [%expect
     {|
@@ -63,7 +63,7 @@ let%expect_test "cyclic pointers terminate, including through records" =
   show (ptr cell);
   let other = ref Value.Unit in
   cell := Poly_record (String.Map.singleton "next" (ptr other));
-  other := Tuple [ ptr cell; Int 1 ];
+  other := Tuple [ ptr cell; Int 1L ];
   show (ptr cell);
   [%expect
     {|
@@ -80,7 +80,7 @@ let%expect_test "pointer output obeys length and depth bounds" =
     print_s
       [%sexp
         (max_length : int), (Value.to_string_hum ~max_length value : string)]);
-  let deep = ref (Value.Int 0) in
+  let deep = ref (Value.Int 0L) in
   for _ = 1 to 2000 do
     deep := ptr (ref !deep)
   done;

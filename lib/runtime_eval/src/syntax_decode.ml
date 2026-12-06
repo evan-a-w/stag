@@ -215,7 +215,7 @@ let decode
   in
   let int (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
-    | TCon ("int", []) -> Int64_u.to_int (Memory.load_64 cursor.src_s)
+    | TCon ("int", []) -> Int64_u.to_int64 (Memory.load_64 cursor.src_s)
     | _ -> unexpected ~expected:"an int" cursor
   in
   let bool (cursor : Cursor.t) =

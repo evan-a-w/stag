@@ -256,7 +256,7 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
               (Runtime_state.scalar_stack state)
               frame.scalar_bytes
           in
-          Memory.store_64 (Addr.add fs s0.scalar_offset) (Int64_u.of_int n);
+          Memory.store_64 (Addr.add fs s0.scalar_offset) (Int64_u.of_int64 n);
           match
             C_call.call_slots
               c
@@ -271,7 +271,9 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
               ~dst_p:(Addr.null ())
           with
           | Ok () ->
-            Ok (Int64_u.to_int (Memory.load_64 (Addr.add fs dst.scalar_offset)))
+            Ok
+              (Int64_u.to_int64
+                 (Memory.load_64 (Addr.add fs dst.scalar_offset)))
           | Error err -> Error err)
     in
     let call_str_to_int ~symbol ~res_kind s =
@@ -313,7 +315,9 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
               ~dst_p:(Addr.null ())
           with
           | Ok () ->
-            Ok (Int64_u.to_int (Memory.load_64 (Addr.add fs dst.scalar_offset)))
+            Ok
+              (Int64_u.to_int64
+                 (Memory.load_64 (Addr.add fs dst.scalar_offset)))
           | Error err -> Error err)
     in
     let abs_ok =
@@ -321,21 +325,21 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
         ~symbol:"abs"
         ~arg_kind:(C_int Int)
         ~res_kind:(C_int Int)
-        (-42)
+        (-42L)
     in
     let abs_hi =
       call_int_to_int
         ~symbol:"abs"
         ~arg_kind:(C_int Int)
         ~res_kind:(C_int Int)
-        2147483648
+        2147483648L
     in
     let abs_u8_neg =
       call_int_to_int
         ~symbol:"abs"
         ~arg_kind:(C_int Uint8)
         ~res_kind:(C_int Int)
-        (-1)
+        (-1L)
     in
     let denied =
       call_int_to_int
@@ -345,14 +349,14 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
         ~is_compile_time:true
         ~at_compile_time:
           (Denied { external_ = "Foo.abs"; library = Some "foo" })
-        (-1)
+        (-1L)
     in
     let missing =
       call_int_to_int
         ~symbol:"stag_no_such_symbol_xyz"
         ~arg_kind:(C_int Int)
         ~res_kind:(C_int Int)
-        0
+        0L
     in
     let strlen_ok =
       call_str_to_int ~symbol:"strlen" ~res_kind:(C_int Size_t) "hello"
@@ -366,8 +370,71 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
         ~res_kind:(C_int Size_t)
         "a string longer than is shown in full\000tail"
     in
-    let atoll_overflow =
+    let atoll_big =
       call_str_to_int ~symbol:"atoll" ~res_kind:Int "4611686018427387904"
+    in
+    let atoll_max =
+      call_str_to_int ~symbol:"atoll" ~res_kind:Int "9223372036854775807"
+    in
+    let atoll_min =
+      call_str_to_int ~symbol:"atoll" ~res_kind:Int "-9223372036854775808"
+    in
+    let labs_64 =
+      call_int_to_int
+        ~symbol:"labs"
+        ~arg_kind:Int
+        ~res_kind:Int
+        (-9223372036854775807L)
+    in
+    let uint64_overflow =
+      let sig_ : C_signature.t =
+        { args = [ String; Raw_ptr; C_int Int ]; result = C_int Uint64 }
+      in
+      let int_layout =
+        Layout.of_shape (Scalar { scalar = I64; valid = None })
+        |> Or_error.ok_exn
+      in
+      let b = Frame_layout.Builder.create () in
+      let s0 = Frame_layout.Builder.alloc b Slot.ptr_layout in
+      let s1 = Frame_layout.Builder.alloc b int_layout in
+      let s2 = Frame_layout.Builder.alloc b int_layout in
+      let dst = Frame_layout.Builder.alloc b int_layout in
+      let frame = Frame_layout.Builder.finalize b in
+      let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
+      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
+      Exn.protect
+        ~finally:(fun () ->
+          Rt.shadow_pop_frame (Runtime_state.rt state);
+          Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
+        ~f:(fun () ->
+          let fs =
+            Scalar_stack.alloc
+              (Runtime_state.scalar_stack state)
+              frame.scalar_bytes
+          in
+          Memory.store_addr
+            (Addr.add fp (s0.ptr_index * 8))
+            (Runtime_state.alloc_string state "9223372036854775808");
+          Memory.store_64 (Addr.add fs s1.scalar_offset) #0L;
+          Memory.store_64 (Addr.add fs s2.scalar_offset) #10L;
+          match
+            C_call.call_slots
+              c
+              ~symbol:"strtoull"
+              ~signature:sig_
+              ~at_compile_time:Allowed
+              ~is_compile_time:false
+              ~frame_s:fs
+              ~frame_p:fp
+              ~arg_slots:[| s0; s1; s2 |]
+              ~dst_s:(Addr.add fs dst.scalar_offset)
+              ~dst_p:(Addr.null ())
+          with
+          | Ok () ->
+            Ok
+              (Int64_u.to_int64
+                 (Memory.load_64 (Addr.add fs dst.scalar_offset)))
+          | Error err -> Error err)
     in
     (* Curried call_snapshots with strcmp("abc", "abd") *)
     let strcmp_snap =
@@ -417,15 +484,19 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
     in
     print_s
       [%message
-        (abs_ok : (int, C_call.Call_error.t) Result.t)
-          (abs_hi : (int, C_call.Call_error.t) Result.t)
-          (abs_u8_neg : (int, C_call.Call_error.t) Result.t)
-          (denied : (int, C_call.Call_error.t) Result.t)
-          (missing : (int, C_call.Call_error.t) Result.t)
-          (strlen_ok : (int, C_call.Call_error.t) Result.t)
-          (strlen_nul : (int, C_call.Call_error.t) Result.t)
-          (strlen_long_nul : (int, C_call.Call_error.t) Result.t)
-          (atoll_overflow : (int, C_call.Call_error.t) Result.t)
+        (abs_ok : (int64, C_call.Call_error.t) Result.t)
+          (abs_hi : (int64, C_call.Call_error.t) Result.t)
+          (abs_u8_neg : (int64, C_call.Call_error.t) Result.t)
+          (denied : (int64, C_call.Call_error.t) Result.t)
+          (missing : (int64, C_call.Call_error.t) Result.t)
+          (strlen_ok : (int64, C_call.Call_error.t) Result.t)
+          (strlen_nul : (int64, C_call.Call_error.t) Result.t)
+          (strlen_long_nul : (int64, C_call.Call_error.t) Result.t)
+          (atoll_big : (int64, C_call.Call_error.t) Result.t)
+          (atoll_max : (int64, C_call.Call_error.t) Result.t)
+          (atoll_min : (int64, C_call.Call_error.t) Result.t)
+          (labs_64 : (int64, C_call.Call_error.t) Result.t)
+          (uint64_overflow : (int64, C_call.Call_error.t) Result.t)
           (strcmp_snap : (Sign.t, C_call.Call_error.t) Result.t)]);
   [%expect
     {|
@@ -455,10 +526,12 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
       (Error
        (Runtime_error
         "The external strlen could not be called: argument 1, the string \"a string longer than is shown in\"..., has a NUL character, so can't be passed to C")))
-     (atoll_overflow
+     (atoll_big (Ok 4611686018427387904)) (atoll_max (Ok 9223372036854775807))
+     (atoll_min (Ok -9223372036854775808)) (labs_64 (Ok 9223372036854775807))
+     (uint64_overflow
       (Error
        (Runtime_error
-        "The external atoll could not be called: it returned 4611686018427387904, which is out of the range of int (63 bits)")))
+        "The external strtoull could not be called: it returned 9223372036854775808, which is out of the range of int (64 bits)")))
      (strcmp_snap (Ok Neg)))
     |}]
 ;;
@@ -920,7 +993,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
     mk_expr
       (App
          ( mk_expr (Var (Persistent (Local ident), [])) f_int_ty
-         , mk_expr (Lit (Int 1)) Type.int ))
+         , mk_expr (Lit (Int 1L)) Type.int ))
       (Type.TTuple [ Type.int; Type.int ])
   in
   let use_pv =
@@ -931,7 +1004,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
   let quote_at_2 =
     mk_expr
       (Quote
-         { body = mk_expr (Lit (Int 7)) Type.int
+         { body = mk_expr (Lit (Int 7L)) Type.int
          ; viewpoint = Module_path.program []
          })
       (Type.code ~inner:Type.int ~context:REmpty)
@@ -1046,7 +1119,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
            ; mk_expr
                (Splice
                   { code = mk_expr (Lit Unit) Type.unit
-                  ; subs = Explicit [ "a", mk_expr (Lit (Int 42)) Type.int ]
+                  ; subs = Explicit [ "a", mk_expr (Lit (Int 42L)) Type.int ]
                   })
                Type.int
            ])
@@ -1331,7 +1404,7 @@ let caller (u : unit) =
                              (Var (Bound (Local wrapper_id), []))
                              (Type.TArrow
                                 (Type.int, Type.int, Arrow_modes.default))
-                         , mk (Lit (Int 1)) Type.int ))
+                         , mk (Lit (Int 1L)) Type.int ))
                       Type.int
                   ; mk
                       (App
