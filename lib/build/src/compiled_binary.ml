@@ -29,6 +29,7 @@ module Options = struct
   [@@deriving sexp_of]
 
   let default = { runtime = C; opt_level = O2 }
+  let test_default = { runtime = C; opt_level = O0 }
 
   let baseline_mode { runtime; opt_level } : Measure.Baseline.Mode.t =
     Compiled
@@ -40,7 +41,7 @@ module Options = struct
       }
   ;;
 
-  let param =
+  let param ~default =
     let%map_open.Command runtime =
       flag
         "runtime"
@@ -54,7 +55,10 @@ module Options = struct
         (optional
            (Arg_type.create (fun string ->
               Llvm.Opt_level.of_int (Int.of_string string) |> Or_error.ok_exn)))
-        ~doc:"LEVEL optimization level 0..3 with -compiled (default: 2)"
+        ~doc:
+          (sprintf
+             "LEVEL optimization level 0..3 with -compiled (default: %d)"
+             (Llvm.Opt_level.to_int default.opt_level))
     in
     if Option.is_none runtime && Option.is_none opt_level
     then None

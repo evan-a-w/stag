@@ -31,24 +31,65 @@ let embedded_rt_archive () =
     raise_s [%message "Stag_llvm.Compile: embedded libstag_rt.a missing"]
 ;;
 
+let rm_rf path =
+  let rec go path =
+    match Sys_unix.is_directory ~follow_symlinks:false path with
+    | `Yes ->
+      Array.iter (Sys_unix.readdir path) ~f:(fun entry ->
+        go (Filename.concat path entry));
+      Core_unix.rmdir path
+    | `No | `Unknown ->
+      (try Core_unix.unlink path with
+       | _ -> ())
+  in
+  try go path with
+  | _ -> ()
+;;
+
 let with_temp_dir ~f =
   let dir = Filename_unix.temp_dir "stag_llvm_" "" in
-  Exn.protect
-    ~f:(fun () -> f dir)
-    ~finally:(fun () ->
-      let rec rm_rf path =
-        match Sys_unix.is_directory ~follow_symlinks:false path with
-        | `Yes ->
-          Array.iter (Sys_unix.readdir path) ~f:(fun entry ->
-            rm_rf (Filename.concat path entry));
-          Core_unix.rmdir path
-        | `No | `Unknown ->
-          (try Core_unix.unlink path with
-           | _ -> ())
-      in
-      try rm_rf dir with
-      | _ -> ())
+  Exn.protect ~f:(fun () -> f dir) ~finally:(fun () -> rm_rf dir)
 ;;
+
+(* Process-scoped on-disk cache of extracted runtime [.a] archives so repeated
+   links don't rewrite a ~1 MB archive on every [ir_to_exe] call. *)
+module Cached_archive = struct
+  let cache_dir =
+    lazy
+      (let dir = Filename_unix.temp_dir "stag_rt_cache_" "" in
+       let owner = Core_unix.getpid () in
+       Stdlib.at_exit (fun () ->
+         if Pid.equal (Core_unix.getpid ()) owner then rm_rf dir);
+       dir)
+  ;;
+
+  let by_phys : (string * string) list ref = ref []
+  let by_digest : string String.Table.t = String.Table.create ()
+
+  let path ~archive =
+    match
+      List.find !by_phys ~f:(fun (bytes, _) -> phys_equal bytes archive)
+    with
+    | Some (_, path) when Stdlib.Sys.file_exists path -> path
+    | _ ->
+      let digest = Md5.to_hex (Md5.digest_string archive) in
+      let path =
+        match Hashtbl.find by_digest digest with
+        | Some path when Stdlib.Sys.file_exists path -> path
+        | _ ->
+          let dir = force cache_dir in
+          let path = Filename.concat dir (sprintf "libstag_rt_%s.a" digest) in
+          Out_channel.write_all path ~data:archive;
+          Hashtbl.set by_digest ~key:digest ~data:path;
+          path
+      in
+      by_phys
+      := (archive, path)
+         :: List.filter !by_phys ~f:(fun (bytes, _) ->
+           not (phys_equal bytes archive));
+      path
+  ;;
+end
 
 let run_clang ~dir ~args =
   Timings.record Clang
@@ -185,9 +226,7 @@ let ir_to_exe
           | Some data -> data
           | None -> embedded_rt_archive ()
         in
-        let path = Filename.concat dir "libstag_rt.a" in
-        Out_channel.write_all path ~data:archive;
-        path
+        Cached_archive.path ~archive
     in
     let args =
       common_clang_flags opt_level
