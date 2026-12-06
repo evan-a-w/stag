@@ -1296,11 +1296,7 @@ let rec elaborate'
                   ~res:side2
                   ~curried_result:
                     (match syntax2.txt with
-                     (* [@ _] relates the result to nothing, so, as printed for
-                        an inferred curried function, to its curry. *)
-                     | Arrow _
-                     | Moded ({ txt = Arrow _; _ }, { txt = Var Anonymous; _ })
-                       -> true
+                     | Arrow _ -> true
                      | _ -> false)
             } )
       , Type_expr.Arrow (syntax1, syntax2) )

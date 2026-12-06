@@ -340,6 +340,7 @@ let rec lines
       Type.Printer.create
         ~type_name:(Scope.relative_name ~of_prelude enclosing)
         ~modes
+        ~signature:interface
         ~declaration
         ~abbreviations
         ?crosses

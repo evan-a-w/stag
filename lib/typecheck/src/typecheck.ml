@@ -4152,6 +4152,7 @@ let generate t (program : Program_env.t) splice
 
 (* Reports the errors of the signature [mty] of [name], declared in [module_]. *)
 let check_signature
+  ?(is_module = false)
   (program : Program_env.t)
   module_
   ~(name : Syntax.Name.t)
@@ -4178,6 +4179,7 @@ let check_signature
   in
   let { Module_scope.Elaborated_signature.items; module_types; complete = _ } =
     Module_scope.elaborate_signature
+      ~is_module
       module_
       mty
       ~self:(Module_scope.path module_ @ [ name.txt ])
@@ -4217,7 +4219,8 @@ let declare
         (Option.some_if
            (not (Interface_stub.is_stub attrs))
            (module_, name.txt))
-      ~check:(fun () -> check_signature program module_ ~name mty)
+      ~check:(fun () ->
+        check_signature ~is_module:true program module_ ~name mty)
   in
   let export_attrs =
     List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
@@ -4480,7 +4483,7 @@ let value_mode ~(mode : Binding.t) ~(held : Binding.t option) =
 ;;
 
 let with_modes ty =
-  let printer = Type.Printer.create ~modes:true () in
+  let printer = Type.Printer.create ~modes:true ~signature:true () in
   let printed = Type.Printer.ty printer ty in
   printed ^ Type.Printer.where printer
 ;;
@@ -4914,7 +4917,11 @@ let match_value
              ( got_moded
              , expected_printed ~print:(fun ty ->
                  let printer =
-                   Type.Printer.create ~modes:true ~name_modes:true ()
+                   Type.Printer.create
+                     ~modes:true
+                     ~signature:true
+                     ~name_modes:true
+                     ()
                  in
                  let printed = Type.Printer.ty printer ty in
                  printed ^ Type.Printer.where printer) )

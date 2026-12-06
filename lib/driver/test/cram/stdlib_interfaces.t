@@ -22,11 +22,11 @@ module, unless listed below as a gap (see docs/plans.md).
   stdlib/core/char.stag: seals
   stdlib/core/int.stag: seals
   stdlib/core/list.stag: seals
-  stdlib/core/lru.stag: Error: Unbound module Map
-  stdlib/core/map.stag: Error: This expression has type '_c @ local -> ('_c @ local -> int) @ local external but an expression was expected of type '_a -> ('_b -> int) @ local external
+  stdlib/core/lru.stag: seals
+  stdlib/core/map.stag: seals
   stdlib/core/option.stag: seals
   stdlib/core/result.stag: seals
-  stdlib/core/sexp.stag: Error: Unbound module Sexp
+  stdlib/core/sexp.stag: seals
   stdlib/core/sexp_derive.stag: seals
   stdlib/core/sexp_parser.stag: seals
   stdlib/core/sexp_printer.stag: seals

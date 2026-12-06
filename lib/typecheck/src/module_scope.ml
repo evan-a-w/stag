@@ -2268,10 +2268,18 @@ end
 (* The names of the types and modules of enclosing signatures, by the canonical
    names of the types and modules they describe. *)
 module Outer = struct
+  type self_module =
+    { path : string list
+    ; types : String.Set.t
+    ; modules : String.Set.t
+    ; aliases : Sig_alias.t String.Map.t
+    }
+
   type t =
     { types : string String.Map.t
     ; modules : string String.Map.t
     ; aliases : Sig_alias.t String.Map.t
+    ; selves : self_module String.Map.t
     ; module_types : module_type String.Map.t
     (* Those declared before, by enclosing signatures, by their names. *)
     }
@@ -2286,6 +2294,7 @@ module Outer = struct
     { types = String.Map.empty
     ; modules = String.Map.empty
     ; aliases = String.Map.empty
+    ; selves = String.Map.empty
     ; module_types = String.Map.empty
     }
   ;;
@@ -2295,6 +2304,7 @@ module Outer = struct
     { t with
       modules = Map.set t.modules ~key:name ~data:canonical
     ; aliases = Map.remove t.aliases name
+    ; selves = Map.remove t.selves name
     }
   ;;
 
@@ -2302,7 +2312,12 @@ module Outer = struct
     { t with
       aliases = Map.set t.aliases ~key:name ~data:alias
     ; modules = Map.remove t.modules name
+    ; selves = Map.remove t.selves name
     }
+  ;;
+
+  let add_self t name self_module =
+    { t with selves = Map.set t.selves ~key:name ~data:self_module }
   ;;
 end
 
@@ -2351,6 +2366,7 @@ let drop_all ~self =
 ;;
 
 let rec elaborate_sig
+  ?(is_module = false)
   (mty : Module_type.t)
   scope
   ~self
@@ -2358,7 +2374,7 @@ let rec elaborate_sig
   ~report
   =
   match mty.txt with
-  | Sig items -> elaborate_items items scope ~self ~outer ~report
+  | Sig items -> elaborate_items ~is_module items scope ~self ~outer ~report
   | Path (Path names)
     when match (names :> string list) with
          | [ name ] -> Map.mem outer.module_types name
@@ -2366,7 +2382,7 @@ let rec elaborate_sig
     let { Outer.mty; outer } =
       Map.find_exn outer.module_types (List.hd_exn (names :> string list))
     in
-    elaborate_sig mty scope ~self ~outer ~report:ignore
+    elaborate_sig ~is_module mty scope ~self ~outer ~report:ignore
   | Path path ->
     let expansions = scope.module_.program.expansions in
     let named = named_sig scope path ~loc:mty.loc in
@@ -2387,7 +2403,13 @@ let rec elaborate_sig
           Exn.protect
             ~f:(fun () ->
               collecting_dropped (fun () ->
-                elaborate_sig mty' at ~self ~outer:Outer.empty ~report:ignore))
+                elaborate_sig
+                  ~is_module:false
+                  mty'
+                  at
+                  ~self
+                  ~outer:Outer.empty
+                  ~report:ignore))
             ~finally:(fun () -> Hash_set.remove expanding name)
         with
         | items, dropped ->
@@ -2404,10 +2426,10 @@ let rec elaborate_sig
        report error;
        drop_all ~self)
   | With (inner, constraint_) ->
-    let items = elaborate_sig inner scope ~self ~outer ~report in
+    let items = elaborate_sig ~is_module inner scope ~self ~outer ~report in
     constrain items constraint_ scope ~outer ~report ~loc:mty.loc
 
-and elaborate_items items scope ~self ~outer ~report =
+and elaborate_items ~is_module items scope ~self ~outer ~report =
   Work.incr work;
   let declared = ref Item_namespace.Name.Set.empty in
   (* A later item declaring a name again is an error, at it (or its [include]),
@@ -2522,7 +2544,7 @@ and elaborate_items items scope ~self ~outer ~report =
       | Module_alias (name, target) -> Some (name.txt, target)
       | _ -> None)
   in
-  let is_module name = List.mem modules name ~equal:String.equal in
+  let is_module_item name = List.mem modules name ~equal:String.equal in
   let is_alias name = List.Assoc.mem aliases name ~equal:String.equal in
   (* What the signature's aliases name: their errors are reported by the first
      alias they are met through, a cycle's by the alias it is met again at. *)
@@ -2551,7 +2573,8 @@ and elaborate_items items scope ~self ~outer ~report =
   and local_target (target : Decl_path.t Located.t) =
     let local names : (Sig_alias.t, _) Result.t option =
       match names with
-      | first :: _ when is_module first -> Some (Ok (Declared (self @ names)))
+      | first :: _ when is_module_item first ->
+        Some (Ok (Declared (self @ names)))
       | first :: more when is_alias first ->
         Some
           (match local_alias first with
@@ -2578,17 +2601,30 @@ and elaborate_items items scope ~self ~outer ~report =
     List.length names > List.length self
     && List.is_prefix names ~prefix:self ~equal:String.equal
   in
+  let self_name = if is_module then List.last self else None in
   let resolve (path : Decl_path.t Located.t) =
     match path.txt with
     | Path names ->
       (match (names :> string list) with
        | [ name ] when List.mem types name ~equal:String.equal -> path
-       | name :: _ :: _ when is_module name -> path
+       | name :: _ :: _ when is_module_item name -> path
        | name :: (_ :: _ as rest) when is_alias name ->
          (match local_alias name with
           | Error _ -> raise Unresolved_sig_path
           | Ok (Declared names) when local_path names -> path
           | Ok alias -> through_alias scope alias rest path ~report)
+       | name :: (_ :: _ as rest)
+         when Option.equal String.equal self_name (Some name) ->
+         (match rest with
+          | [ ty ] when List.mem types ty ~equal:String.equal ->
+            { path with txt = Decl_path.resolved (join (self @ [ ty ])) }
+          | sub :: (_ :: _ as more) when is_module_item sub ->
+            { path with txt = Decl_path.resolved (join (self @ (sub :: more))) }
+          | sub :: (_ :: _ as more) when is_alias sub ->
+            (match local_alias sub with
+             | Error _ -> raise Unresolved_sig_path
+             | Ok alias -> through_alias scope alias more path ~report)
+          | _ -> resolve_outer scope path ~outer ~report)
        | _ -> resolve_outer scope path ~outer ~report)
     | Root _ | Resolved _ -> resolve_outer scope path ~outer ~report
   in
@@ -2599,24 +2635,39 @@ and elaborate_items items scope ~self ~outer ~report =
       { outer with
         modules = Map.remove outer.modules name
       ; aliases = Map.remove outer.aliases name
+      ; selves = Map.remove outer.selves name
       }
   in
   let module_types = ref outer.module_types in
   (* What a nested signature sees: the whole signature's types, and, as in
      OCaml, only the modules and aliases before it. *)
-  let ordered =
+  let self_record =
     ref
+      { Outer.path = self
+      ; types = String.Set.of_list types
+      ; modules = String.Set.empty
+      ; aliases = String.Map.empty
+      }
+  in
+  let ordered =
+    let base =
       { outer with
         types =
           List.fold types ~init:outer.types ~f:(fun map name ->
             Map.set map ~key:name ~data:(join (self @ [ name ])))
       }
+    in
+    ref
+      (match self_name with
+       | Some name -> Outer.add_self base name !self_record
+       | None -> base)
   in
-  let nested name mty ~(sees : Outer.t) =
+  let nested ~is_module name mty ~(sees : Outer.t) =
     { mty with
       Located.txt =
         Module_type.Sig
           (elaborate_sig
+             ~is_module
              mty
              scope
              ~self:(self @ [ name ])
@@ -2635,7 +2686,7 @@ and elaborate_items items scope ~self ~outer ~report =
          | Exception (name, tys) ->
            Exception (name, List.map tys ~f:(map_type_paths ~f:resolve))
          | Module (name, mty) ->
-           Module (name, nested name.txt mty ~sees:!ordered)
+           Module (name, nested ~is_module:true name.txt mty ~sees:!ordered)
          | Module_alias (name, target) ->
            (match local_alias name.txt, target.txt with
             | Error error, _ ->
@@ -2643,7 +2694,7 @@ and elaborate_items items scope ~self ~outer ~report =
               raise Unresolved_sig_path
             | Ok _, Path names
               when let first = List.hd_exn (names :> string list) in
-                   is_module first || is_alias first ->
+                   is_module_item first || is_alias first ->
               Module_alias
                 ( name
                 , { target with
@@ -2659,13 +2710,20 @@ and elaborate_items items scope ~self ~outer ~report =
                 , { target with txt = Decl_path.resolved (join module_.path) }
                 ))
          | Module_type (name, mty) ->
-           Module_type (name, nested name.txt mty ~sees:!ordered)
+           Module_type
+             (name, nested ~is_module:false name.txt mty ~sees:!ordered)
          | Include _ -> assert false
        with
        | txt -> Some { item with txt }
        | exception Unresolved_sig_path ->
          note_dropped [ { Dropped.self; item = Some item } ];
          None)
+  in
+  let update_self ~f =
+    Option.iter self_name ~f:(fun name ->
+      self_record := f !self_record;
+      if Map.mem !ordered.selves name
+      then ordered := Outer.add_self !ordered name !self_record)
   in
   List.filter_map items ~f:(fun item ->
     let elaborated = elaborate_item item in
@@ -2678,10 +2736,27 @@ and elaborate_items items scope ~self ~outer ~report =
      | `Written { txt = Module (name, _); _ }
      | `Elaborated { txt = Module (name, _); _ } ->
        ordered
-       := Outer.add_module !ordered name.txt (join (self @ [ name.txt ]))
+       := Outer.add_module !ordered name.txt (join (self @ [ name.txt ]));
+       update_self ~f:(fun s ->
+         { s with
+           modules = Set.add s.modules name.txt
+         ; aliases = Map.remove s.aliases name.txt
+         })
      | `Written { txt = Module_alias (name, _); _ }
      | `Elaborated { txt = Module_alias (name, _); _ } ->
-       ordered := add_alias !ordered name.txt
+       ordered := add_alias !ordered name.txt;
+       update_self ~f:(fun s ->
+         match local_alias name.txt with
+         | Ok alias ->
+           { s with
+             aliases = Map.set s.aliases ~key:name.txt ~data:alias
+           ; modules = Set.remove s.modules name.txt
+           }
+         | Error _ ->
+           { s with
+             modules = Set.remove s.modules name.txt
+           ; aliases = Map.remove s.aliases name.txt
+           })
      | `Written _ | `Elaborated _ -> ());
     elaborated)
 
@@ -2770,6 +2845,20 @@ and resolve_outer
        resolved (join (Map.find_exn outer.modules name :: rest))
      | name :: (_ :: _ as rest) when Map.mem outer.aliases name ->
        through_alias scope (Map.find_exn outer.aliases name) rest path ~report
+     | name :: (_ :: _ as rest) when Map.mem outer.selves name ->
+       (match Map.find_exn outer.selves name, rest with
+        | self_mod, [ ty ] when Set.mem self_mod.types ty ->
+          resolved (join (self_mod.path @ [ ty ]))
+        | self_mod, sub :: (_ :: _ as more) when Set.mem self_mod.modules sub ->
+          resolved (join (self_mod.path @ (sub :: more)))
+        | self_mod, sub :: (_ :: _ as more) when Map.mem self_mod.aliases sub ->
+          through_alias
+            scope
+            (Map.find_exn self_mod.aliases sub)
+            more
+            path
+            ~report
+        | _ -> resolve_at scope path ~report)
      | _ -> resolve_at scope path ~report)
   | Root _ -> resolve_at scope path ~report
 
@@ -2972,6 +3061,7 @@ let () =
   elaborate_seal
   := fun module_ mty scope ->
        elaborate_sig
+         ~is_module:true
          mty
          scope
          ~self:module_.path
@@ -2987,7 +3077,9 @@ module Elaborated_signature = struct
     }
 end
 
-let elaborate_signature t mty ~self ~report : Elaborated_signature.t =
+let elaborate_signature ?(is_module = false) t mty ~self ~report
+  : Elaborated_signature.t
+  =
   let outer = !named_used in
   let used = String.Hash_set.create () in
   named_used := Some used;
@@ -2995,7 +3087,7 @@ let elaborate_signature t mty ~self ~report : Elaborated_signature.t =
     Exn.protect
       ~f:(fun () ->
         collecting_dropped (fun () ->
-          elaborate_sig mty t ~self ~outer:Outer.empty ~report))
+          elaborate_sig ~is_module mty t ~self ~outer:Outer.empty ~report))
       ~finally:(fun () -> named_used := outer)
   in
   { items

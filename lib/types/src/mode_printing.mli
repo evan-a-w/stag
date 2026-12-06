@@ -27,6 +27,11 @@ val count
   -> reads_access:bool
   -> unit
 
+(** Records an unprinted arrow [curry] that reads back as [regional] in a
+    contravariant or invariant position, so variables constrained below it print
+    their implied [regional] upper bound. *)
+val bound_curry : t -> Mode.Var.t -> unit
+
 (** After counting a rendering: groups the variables counted so far. *)
 val settle : t -> unit
 

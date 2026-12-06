@@ -3,6 +3,7 @@ open! Import
 type t =
   { solver : Mode.Var.Node.t Mode_node.Table.t
   ; floors : (Mode.Var.Node.t * int) list
+  ; ceilings : int Mode_node.Table.t
   ; shared : Mode.Var.Node.Floors.t
   ; base : int Mode_node.Table.t
   ; lowers : int Mode_node.Table.t
@@ -16,20 +17,31 @@ let of_solver node =
 
 let solver_node t node = Hashtbl.find_exn t.solver node
 
+let within_ceilings t raised =
+  Hashtbl.is_empty t.ceilings
+  || List.for_all raised ~f:(fun (n, point) ->
+    match Hashtbl.find t.ceilings (of_solver n) with
+    | None -> true
+    | Some max_point -> point <= max_point)
+;;
+
 (* The levels of the nodes of [t]'s variables, with [seeds] raised: [None] if
    they can't all be. *)
 let levels t seeds =
   Mode.Var.Node.raised ~floors:t.shared seeds
-  |> Option.map ~f:(fun raised ->
-    let table = Mode_node.Table.create () in
-    List.iter raised ~f:(fun (n, point) ->
-      let node = of_solver n in
-      if Hashtbl.mem t.solver node
-      then
-        Hashtbl.update table node ~f:(function
-          | None -> point
-          | Some point' -> Int.max point point'));
-    table)
+  |> Option.bind ~f:(fun raised ->
+    if not (within_ceilings t raised)
+    then None
+    else (
+      let table = Mode_node.Table.create () in
+      List.iter raised ~f:(fun (n, point) ->
+        let node = of_solver n in
+        if Hashtbl.mem t.solver node
+        then
+          Hashtbl.update table node ~f:(function
+            | None -> point
+            | Some point' -> Int.max point point'));
+      Some table))
 ;;
 
 let lower t node =
@@ -63,13 +75,19 @@ let upper t node =
     down (Int.max lower (Mode.Var.Node.upper (solver_node t node))))
 ;;
 
-let create nodes ~floors =
+let create nodes ~floors ?(ceilings = []) () =
   let solver = Mode_node.Table.create () in
   List.iter nodes ~f:(fun node ->
     Hashtbl.set solver ~key:(of_solver node) ~data:node);
+  let ceiling_table = Mode_node.Table.create () in
+  List.iter ceilings ~f:(fun (node, max_point) ->
+    Hashtbl.update ceiling_table (of_solver node) ~f:(function
+      | None -> max_point
+      | Some existing -> Int.min existing max_point));
   let t =
     { solver
     ; floors = []
+    ; ceilings = ceiling_table
     ; shared = Mode.Var.Node.Floors.create ()
     ; base = Mode_node.Table.create ()
     ; lowers = Mode_node.Table.create ()
@@ -136,12 +154,16 @@ let raise_many t seeds =
   Mode.Var.Node.raised
     ~floors:t.shared
     (List.map seeds ~f:(fun (n, p) -> solver_node t n, p) @ t.floors)
-  |> Option.map ~f:(fun raised ->
-    let table = Mode_node.Table.create () in
-    List.iter raised ~f:(fun (n, point) ->
-      Hashtbl.update table (of_solver n) ~f:(function
-        | None -> point
-        | Some point' -> Int.max point point'));
-    fun y ->
-      Int.max (lower t y) (Hashtbl.find table y |> Option.value ~default:0))
+  |> Option.bind ~f:(fun raised ->
+    if not (within_ceilings t raised)
+    then None
+    else (
+      let table = Mode_node.Table.create () in
+      List.iter raised ~f:(fun (n, point) ->
+        Hashtbl.update table (of_solver n) ~f:(function
+          | None -> point
+          | Some point' -> Int.max point point'));
+      Some
+        (fun y ->
+          Int.max (lower t y) (Hashtbl.find table y |> Option.value ~default:0))))
 ;;

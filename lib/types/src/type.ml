@@ -1415,12 +1415,14 @@ module Printer = struct
            printed as their expansion. *)
     ; crosses_access : ty -> bool
     ; curried_moded : bool
+    ; signature : bool
     ; mutable relation : Mode_relation.t
     }
 
   let create
     ?(type_name = fun name -> Prelude_path.to_string_hum name)
     ?(modes = false)
+    ?(signature = false)
     ?(name_mode_args = false)
     ?(declaration = false)
     ?(abbreviations = fun _ -> false)
@@ -1454,6 +1456,7 @@ module Printer = struct
     ; declaration
     ; crosses_access
     ; curried_moded
+    ; signature
     ; relation = Submode
     }
   ;;
@@ -2003,17 +2006,18 @@ module Printer = struct
     | _ -> None
   ;;
 
-  let rec ty_to_string ?curried t ~prec ty =
+  let rec ty_to_string ?curried ?(polarity = Variance.Covariant) t ~prec ty =
     let canonical = canonical_ty ty in
     match canonical, t.recursive, abbreviation t ty with
     | ty, Some (body, name), _ when phys_equal ty body -> name
-    | _, _, Some (var, abbreviation) -> abbreviated t ~prec var abbreviation
+    | _, _, Some (var, abbreviation) ->
+      abbreviated ~polarity t ~prec var abbreviation
     | (TRecord { id; _ } | TVariant { id; _ }), _, None ->
       render_cycle
         t
         id
         ~name:(fun () -> cycle_name t id canonical)
-        ~render:(fun () -> structure t ~prec canonical)
+        ~render:(fun () -> structure ~polarity t ~prec canonical)
     | _ ->
       (match ty with
        | TVar { id; state = Link _; _ } ->
@@ -2021,16 +2025,28 @@ module Printer = struct
            t
            id
            ~name:(fun () -> cycle_name t id canonical)
-           ~render:(fun () -> structure ?curried t ~prec canonical)
-       | _ -> structure ?curried t ~prec canonical)
+           ~render:(fun () -> structure ?curried ~polarity t ~prec canonical)
+       | _ -> structure ?curried ~polarity t ~prec canonical)
 
-  and abbreviated t ~prec (var : _ Var.t) { name; args } =
+  and abbreviated
+    ?(polarity = Variance.Covariant)
+    t
+    ~prec
+    (var : _ Var.t)
+    { name; args }
+    =
     Hash_set.add t.abbreviating var.id;
-    let printed = structure t ~prec (TCon (name, args)) in
+    let printed = structure ~polarity t ~prec (TCon (name, args)) in
     Hash_set.remove t.abbreviating var.id;
     printed
 
-  and structure ?(curried = Arrow_modes.default_const) t ~prec ty =
+  and structure
+    ?(curried = Arrow_modes.default_const)
+    ?(polarity = Variance.Covariant)
+    t
+    ~prec
+    ty
+    =
     let parens_if cond s = if cond then "(" ^ s ^ ")" else s in
     match canonical_ty ty with
     | TCon (name, []) -> t.type_name name
@@ -2038,36 +2054,39 @@ module Printer = struct
       ->
       (match held_mode t held with
        | None ->
-         sprintf "%s[%s]" (t.type_name name) (ty_to_string t ~prec:0 pointee)
+         sprintf
+           "%s[%s]"
+           (t.type_name name)
+           (ty_to_string ~polarity:Invariant t ~prec:0 pointee)
        | Some mode ->
          sprintf
            "%s[%s @@ %s]"
            (t.type_name name)
-           (ty_to_string t ~prec:1 pointee)
+           (ty_to_string ~polarity:Invariant t ~prec:1 pointee)
            mode)
     | TCon (name, [ ATy whole; ATy part; AMode modality ])
       when String.equal name offset_name ->
-      let whole = ty_to_string t ~prec:0 whole in
+      let whole = ty_to_string ~polarity:Invariant t ~prec:0 whole in
       (match held_mode ~default:Mode_arg.Const.top t modality with
        | None ->
          sprintf
            "%s[%s, %s]"
            (t.type_name name)
            whole
-           (ty_to_string t ~prec:0 part)
+           (ty_to_string ~polarity:Invariant t ~prec:0 part)
        | Some mode ->
          sprintf
            "%s[%s, %s @@ %s]"
            (t.type_name name)
            whole
-           (ty_to_string t ~prec:1 part)
+           (ty_to_string ~polarity:Invariant t ~prec:1 part)
            mode)
     | TCon (name, args) ->
       sprintf
         "%s[%s]"
         (t.type_name name)
         (List.map args ~f:(function
-           | ATy ty -> ty_to_string t ~prec:0 ty
+           | ATy ty -> ty_to_string ~polarity:Invariant t ~prec:0 ty
            (* A row argument may be a code context's, so its entries are written
               with their modes and whether they are assigned. *)
            | ARow row ->
@@ -2080,8 +2099,9 @@ module Printer = struct
            | AMode mode -> mode_arg_to_string t mode)
          |> String.concat ~sep:", ")
     | TArrow (arg, res, modes) ->
+      let arg_polarity = Variance.compose ~outer:polarity Contravariant in
       let ty1 =
-        ty_to_string t ~prec:1 arg
+        ty_to_string ~polarity:arg_polarity t ~prec:1 arg
         ^ mode_side t modes.arg ~ty:arg ~position:`Arg
       in
       let curried =
@@ -2106,10 +2126,17 @@ module Printer = struct
       let unwritten =
         (is_default_side ~curried t modes.res ~ty:res && not global) || bare
       in
+      (match t.counting, t.modes, polarity, modes.curry with
+       | Some _, Some mode_printer, (Contravariant | Invariant), Var var
+         when t.signature
+              && not (Mode_relation.unwritten_curry_is_any t.relation) ->
+         Mode_printing.bound_curry mode_printer var
+       | _ -> ());
       let ty2 =
         ty_to_string
           t (* A result written with a mode is a function value of its own. *)
           ~curried:(if unwritten then curried else Arrow_modes.default_const)
+          ~polarity
           ~prec:(if unwritten then 0 else 1)
           res
       in
@@ -2130,11 +2157,16 @@ module Printer = struct
     | TTuple tys ->
       parens_if
         (prec > 1)
-        (List.map tys ~f:(ty_to_string t ~prec:2) |> String.concat ~sep:" * ")
+        (List.map tys ~f:(ty_to_string ~polarity t ~prec:2)
+         |> String.concat ~sep:" * ")
     | TCode { inner; context; mode } ->
       let mode = mode_side t mode ~ty:inner ~position:`Code in
       let inner =
-        ty_to_string t ~prec:(if String.is_empty mode then 0 else 1) inner
+        ty_to_string
+          ~polarity
+          t
+          ~prec:(if String.is_empty mode then 0 else 1)
+          inner
       in
       sprintf
         "<%s%s>%s"

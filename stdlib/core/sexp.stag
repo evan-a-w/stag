@@ -12,6 +12,33 @@ let equal a b =
 let to_string t = Sexp_printer.to_string t
 let to_string_hum t = Sexp_printer.to_string_hum t
 
+(* Why [*_of_sexp] failed, and the sexp it failed on, which may be within the
+   one it was given. *)
+module Of_sexp_error = struct
+  type t = {message : string; sexp : Sexp.t}
+
+  let create message sexp = {message = message; sexp = sexp}
+
+  let to_string e =
+    String.append e.message (String.append ": " (Sexp.to_string e.sexp))
+
+  let sexp_of_t e =
+    List [
+      Deriving.field "message" (Atom e.message);
+      Deriving.field "sexp" e.sexp;
+    ]
+
+  let t_of_sexp_exn sexp =
+    let name = "Core.Sexp.Of_sexp_error.t_of_sexp" in
+    match Deriving.record_fields name ["message"; "sexp"] sexp with
+    | [message; sexp] -> {message = string_of_sexp_exn message; sexp = sexp}
+    | _ -> raise (Failure "Sexp.Deriving.record_fields")
+
+  let t_of_sexp sexp = Deriving.catch t_of_sexp_exn sexp
+end
+
+exception Of_sexp_error of Of_sexp_error.t
+
 (* A syntax error, at [offset] in the string parsed, of [line] (from 1) and
    [col] (from 0). *)
 module Parse_error = struct
@@ -75,33 +102,6 @@ let of_string_many_exn s =
   match of_string_many s with
   | Ok ts -> ts
   | Error e -> raise (Parse_error e)
-
-(* Why [*_of_sexp] failed, and the sexp it failed on, which may be within the
-   one it was given. *)
-module Of_sexp_error = struct
-  type t = {message : string; sexp : Sexp.t}
-
-  let create message sexp = {message = message; sexp = sexp}
-
-  let to_string e =
-    String.append e.message (String.append ": " (Sexp.to_string e.sexp))
-
-  let sexp_of_t e =
-    List [
-      Deriving.field "message" (Atom e.message);
-      Deriving.field "sexp" e.sexp;
-    ]
-
-  let t_of_sexp_exn sexp =
-    let name = "Core.Sexp.Of_sexp_error.t_of_sexp" in
-    match Deriving.record_fields name ["message"; "sexp"] sexp with
-    | [message; sexp] -> {message = string_of_sexp_exn message; sexp = sexp}
-    | _ -> raise (Failure "Sexp.Deriving.record_fields")
-
-  let t_of_sexp sexp = Deriving.catch t_of_sexp_exn sexp
-end
-
-exception Of_sexp_error of Of_sexp_error.t
 
 (* [of_sexp t], raising [Of_sexp_error] if it fails, as in
    [of_sexp_exn int_of_sexp t]. *)

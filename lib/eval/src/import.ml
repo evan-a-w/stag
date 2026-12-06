@@ -3,6 +3,7 @@ module Limits = Stag_common.Limits
 module Int_prim = Stag_common.Int_prim
 module Loc = Stag_common.Loc
 module Located = Stag_common.Located
+module Scc = Stag_common.Scc
 module Stamp_counter = Stag_common.Stamp_counter
 module Syntax = Stag_syntax.Syntax
 module Prim = Stag_ir.Prim
