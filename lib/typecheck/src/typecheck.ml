@@ -5139,53 +5139,6 @@ let match_value
                  { name; got; expected; outer_reasons; defined_at }))))
 ;;
 
-(* [mty] with each [val]'s modality of atoms written out in full, defaults
-   included, in order, so that equivalent spellings print the same. *)
-let rec modalities_spelled_out (mty : Syntax.Module_type.t) =
-  match mty.txt with
-  | Path _ | With _ -> mty
-  | Functor ((name, param), result) ->
-    { mty with
-      txt =
-        Functor
-          ((name, modalities_spelled_out param), modalities_spelled_out result)
-    }
-  | Sig items ->
-    let item (item : Syntax.Module_type.Item.t) =
-      match item.txt with
-      | Val { name; mut_; ty } ->
-        (match ty.txt with
-         | Modality (_, { txt = Var _ | Var_at _ | Meet_vars _; _ }) -> item
-         | _ ->
-           let sig_val = Sig_val.create ~mut_ ty in
-           let mode =
-             match sig_val.mode.txt with
-             | Atoms atoms ->
-               { sig_val.mode with
-                 txt =
-                   Syntax.Mode_expr.Atoms
-                     (List.sort atoms ~compare:Syntax.Mode_expr.Atom.compare)
-               }
-             | Var _ | Var_at _ | Meet_vars _ -> sig_val.mode
-           in
-           { item with
-             txt =
-               Val
-                 { name
-                 ; mut_
-                 ; ty = { ty with txt = Modality (sig_val.ty, mode) }
-                 }
-           })
-      | Module (name, mty) ->
-        { item with txt = Module (name, modalities_spelled_out mty) }
-      | Module_type (name, mty) ->
-        { item with txt = Module_type (name, modalities_spelled_out mty) }
-      | Include mty -> { item with txt = Include (modalities_spelled_out mty) }
-      | Type _ | Exception _ | Module_alias _ -> item
-    in
-    { mty with txt = Sig (List.map items ~f:item) }
-;;
-
 (* What a module defines, as seen from where a signature is matched against it:
    its declarations, or the items of the seal it is seen through. Each is found
    with the module its types are elaborated in, and its location. *)
@@ -5266,20 +5219,38 @@ module Seen = struct
         | _ -> None)
   ;;
 
-  (* Elaborated, as signatures' items are. *)
+  (* Elaborated, as signatures' items are, with the path its own items are named
+     under. *)
   let module_type view name =
-    find
-      view
-      ~toplevel:(function
-        | Syntax.Toplevel.Module_type (name', mty)
-          when String.equal name'.txt name -> Some (`Written mty)
-        | _ -> None)
-      ~item:(function
-        | Syntax.Module_type.Item.Module_type (name', mty)
-          when String.equal name'.txt name -> Some (`Elaborated mty)
-        | _ -> None)
-    |> Option.map ~f:(fun (module_, mty, loc) ->
-      let self = Module_path.child (Module_scope.path module_) (Name name) in
+    let found =
+      match view with
+      | Module_scope.View.Hidden -> None
+      | Members module_ ->
+        List.find_map
+          (Module_scope.declarations module_)
+          ~f:(fun (declaration : Syntax.Toplevel.t) ->
+            let declaration, _ = Syntax.Toplevel.unattributed declaration in
+            match declaration.txt with
+            | Syntax.Toplevel.Module_type (name', mty)
+              when String.equal name'.txt name ->
+              Some
+                ( module_
+                , Module_scope.path module_
+                , `Written mty
+                , declaration.loc )
+            | _ -> None)
+      | Signature (seal : Module_scope.Seal.t) ->
+        List.find_map
+          seal.items
+          ~f:(fun (sig_item : Syntax.Module_type.Item.t) ->
+            match sig_item.txt with
+            | Syntax.Module_type.Item.Module_type (name', mty)
+              when String.equal name'.txt name ->
+              Some (seal.module_, seal.self, `Elaborated mty, sig_item.loc)
+            | _ -> None)
+    in
+    Option.map found ~f:(fun (module_, base_self, mty, loc) ->
+      let self = Module_path.child base_self (Name name) in
       let mty, complete =
         match mty with
         | `Elaborated mty -> mty, not (Module_scope.dropped_within module_ self)
@@ -5293,33 +5264,311 @@ module Seen = struct
           in
           elaborated.mty, elaborated.complete
       in
-      module_, (mty, complete), loc)
+      module_, self, (mty, complete), loc)
   ;;
 end
 
-(* Whether the elaborated module types [a] and [b] are the same: item by item,
-   types up to abbreviations. A type naming the module type's own is compared as
-   written. *)
+(* Structural equivalence of elaborated module types: item by item, alpha-
+   renaming functor parameters and type/row/presence/mode variables, normalizing
+   value modalities and mode atom order, and falling back to [matches_type_decl]
+   for resolved type abbreviations. *)
 let equivalent_module_types
   t
   program
   ~sig_module
   ~impl_module
+  ~self_a
+  ~self_b
   ~viewpoint
   ~rank
   (a : Syntax.Module_type.t)
   (b : Syntax.Module_type.t)
   =
-  let print (item : Syntax.Module_type.Item.t) =
-    Stag_syntax.Printer.toplevel
-      { item with
-        txt =
-          Module_type
-            ( Located.create ~loc:item.loc "_"
-            , modalities_spelled_out
-                (Located.create ~loc:item.loc (Syntax.Module_type.Sig [ item ]))
-            )
+  let module Bijection = struct
+    type t =
+      { forward : string String.Map.t
+      ; backward : string String.Map.t
       }
+
+    let empty = { forward = String.Map.empty; backward = String.Map.empty }
+
+    let relate t a b =
+      match Map.find t.forward a, Map.find t.backward b with
+      | Some b', Some a' ->
+        Option.some_if (String.equal b' b && String.equal a' a) t
+      | None, None ->
+        Some
+          { forward = Map.set t.forward ~key:a ~data:b
+          ; backward = Map.set t.backward ~key:b ~data:a
+          }
+      | Some _, None | None, Some _ -> None
+    ;;
+  end
+  in
+  let module Alpha = struct
+    type t =
+      { ty : Bijection.t
+      ; row : Bijection.t
+      ; pres : Bijection.t
+      ; mode : Bijection.t
+      }
+
+    let empty =
+      { ty = Bijection.empty
+      ; row = Bijection.empty
+      ; pres = Bijection.empty
+      ; mode = Bijection.empty
+      }
+    ;;
+  end
+  in
+  let relate_ty alpha a b =
+    Option.map (Bijection.relate alpha.Alpha.ty a b) ~f:(fun ty ->
+      { alpha with Alpha.ty })
+  in
+  let relate_row alpha a b =
+    Option.map (Bijection.relate alpha.Alpha.row a b) ~f:(fun row ->
+      { alpha with Alpha.row })
+  in
+  let relate_pres alpha a b =
+    Option.map (Bijection.relate alpha.Alpha.pres a b) ~f:(fun pres ->
+      { alpha with Alpha.pres })
+  in
+  let relate_mode_var
+    alpha
+    (a : Syntax.Mode_expr.Var_name.t)
+    (b : Syntax.Mode_expr.Var_name.t)
+    =
+    match a, b with
+    | Anonymous, Anonymous -> Some alpha
+    | Named a, Named b ->
+      Option.map (Bijection.relate alpha.Alpha.mode a b) ~f:(fun mode ->
+        { alpha with Alpha.mode })
+    | Anonymous, Named _ | Named _, Anonymous -> None
+  in
+  let fold_pairs alpha xs ys ~f =
+    match List.zip xs ys with
+    | Unequal_lengths -> None
+    | Ok pairs ->
+      List.fold pairs ~init:(Some alpha) ~f:(fun acc (x, y) ->
+        Option.bind acc ~f:(fun alpha -> f alpha x y))
+  in
+  let rename_decl_path renaming (path : Syntax.Decl_path.t) : Syntax.Decl_path.t
+    =
+    match path with
+    | Resolved decl ->
+      let sub p = Module_path.substitute p renaming in
+      Resolved
+        { name = { decl.name with module_ = sub decl.name.module_ }
+        ; views =
+            List.map decl.views ~f:(fun (v : Syntax.Decl_name.View.t) ->
+              { Syntax.Decl_name.View.path = sub v.path; target = sub v.target })
+        }
+    | Resolved_module path ->
+      Resolved_module (Module_path.substitute path renaming)
+    | Path _ | Root _ -> path
+  in
+  let same_decl_path renaming (a : Syntax.Decl_path.t) (b : Syntax.Decl_path.t) =
+    Syntax.Decl_path.equal a (rename_decl_path renaming b)
+  in
+  let same_mode_atoms a b =
+    [%equal: Syntax.Mode_expr.Atom.t list]
+      (List.sort a ~compare:Syntax.Mode_expr.Atom.compare)
+      (List.sort b ~compare:Syntax.Mode_expr.Atom.compare)
+  in
+  let same_mode alpha (a : Syntax.Mode_expr.t) (b : Syntax.Mode_expr.t) =
+    match a.txt, b.txt with
+    | Atoms xs, Atoms ys -> Option.some_if (same_mode_atoms xs ys) alpha
+    | Var a, Var b -> relate_mode_var alpha a b
+    | Var_at (atom_a, var_a), Var_at (atom_b, var_b)
+      when Syntax.Mode_expr.Atom.equal atom_a atom_b ->
+      relate_mode_var alpha var_a var_b
+    | Meet_vars (a1, a2), Meet_vars (b1, b2) ->
+      Option.bind (relate_mode_var alpha a1 b1) ~f:(fun alpha ->
+        relate_mode_var alpha a2 b2)
+    | _ -> None
+  in
+  let rec same_mode_term
+    alpha
+    (a : Syntax.Mode_expr.Term.t)
+    (b : Syntax.Mode_expr.Term.t)
+    =
+    match a, b with
+    | Mode m1, Mode m2 -> same_mode alpha m1 m2
+    | Axis (ax1, m1), Axis (ax2, m2) when Syntax.Mode_expr.Axis.equal ax1 ax2 ->
+      same_mode alpha m1 m2
+    | Meet (t1, atom1), Meet (t2, atom2)
+      when Syntax.Mode_expr.Atom.equal atom1 atom2 -> same_mode_term alpha t1 t2
+    | Meet_terms (l1, r1), Meet_terms (l2, r2) ->
+      Option.bind (same_mode_term alpha l1 l2) ~f:(fun alpha ->
+        same_mode_term alpha r1 r2)
+    | Release t1, Release t2
+    | Static_if_const t1, Static_if_const t2
+    | Const_if_static t1, Const_if_static t2 -> same_mode_term alpha t1 t2
+    | _ -> None
+  in
+  let same_constraint
+    alpha
+    (a : Syntax.Mode_expr.Constraint.t)
+    (b : Syntax.Mode_expr.Constraint.t)
+    =
+    match a, b with
+    | Submode { lower = l1; upper = u1 }, Submode { lower = l2; upper = u2 } ->
+      Option.bind (same_mode_term alpha l1 l2) ~f:(fun alpha ->
+        same_mode_term alpha u1 u2)
+    | Pointer_free v1, Pointer_free v2 -> relate_ty alpha v1 v2
+    | _ -> None
+  in
+  let same_lock
+    alpha
+    (a : Syntax.Type_expr.Bound.Lock.t Located.t)
+    (b : Syntax.Type_expr.Bound.Lock.t Located.t)
+    =
+    match a.txt, b.txt with
+    | Region, Region | Exclave, Exclave -> Some alpha
+    | Closure None, Closure None -> Some alpha
+    | Closure (Some m1), Closure (Some m2) -> same_mode alpha m1 m2
+    | _ -> None
+  in
+  let same_opt_pres alpha (a : Syntax.Name.t option) (b : Syntax.Name.t option) =
+    match a, b with
+    | None, None -> Some alpha
+    | Some a, Some b -> relate_pres alpha a.txt b.txt
+    | Some _, None | None, Some _ -> None
+  in
+  let rec same_type_expr
+    renaming
+    alpha
+    (a : Syntax.Type_expr.t)
+    (b : Syntax.Type_expr.t)
+    =
+    match a.txt, b.txt with
+    | Var a, Var b -> relate_ty alpha a b
+    | Con (pa, args_a), Con (pb, args_b)
+      when same_decl_path renaming pa.txt pb.txt ->
+      fold_pairs alpha args_a args_b ~f:(same_arg renaming)
+    | Arrow (a1, a2), Arrow (b1, b2) ->
+      Option.bind (same_type_expr renaming alpha a1 b1) ~f:(fun alpha ->
+        same_type_expr renaming alpha a2 b2)
+    | Tuple ts_a, Tuple ts_b ->
+      fold_pairs alpha ts_a ts_b ~f:(same_type_expr renaming)
+    | Code { inner = i1; context = c1 }, Code { inner = i2; context = c2 } ->
+      Option.bind (same_type_expr renaming alpha i1 i2) ~f:(fun alpha ->
+        same_row renaming alpha c1 c2)
+    | Record r1, Record r2 | Variant r1, Variant r2 ->
+      same_row renaming alpha r1 r2
+    | Mut t1, Mut t2 | Immut t1, Immut t2 -> same_type_expr renaming alpha t1 t2
+    | Maybe_mut (p1, t1), Maybe_mut (p2, t2)
+    | Maybe_present (p1, t1), Maybe_present (p2, t2) ->
+      Option.bind (relate_pres alpha p1.txt p2.txt) ~f:(fun alpha ->
+        same_type_expr renaming alpha t1 t2)
+    | Moded (t1, m1), Moded (t2, m2)
+    | Write_mode (t1, m1), Write_mode (t2, m2)
+    | Modality (t1, m1), Modality (t2, m2) ->
+      Option.bind (same_type_expr renaming alpha t1 t2) ~f:(fun alpha ->
+        same_mode alpha m1 m2)
+    | Constrained (t1, cs1), Constrained (t2, cs2) ->
+      Option.bind (same_type_expr renaming alpha t1 t2) ~f:(fun alpha ->
+        fold_pairs alpha cs1 cs2 ~f:same_constraint)
+    | Bounded (t1, bs1), Bounded (t2, bs2) ->
+      Option.bind (same_type_expr renaming alpha t1 t2) ~f:(fun alpha ->
+        fold_pairs alpha bs1 bs2 ~f:(same_bound renaming))
+    | Recursive (t1, v1), Recursive (t2, v2) ->
+      Option.bind (relate_ty alpha v1.txt v2.txt) ~f:(fun alpha ->
+        same_type_expr renaming alpha t1 t2)
+    | Splice _, _ | _, Splice _ -> None
+    | _ -> None
+  and same_arg renaming alpha (a : Syntax.Type_expr.arg) b =
+    match a, b with
+    | Ty t1, Ty t2 -> same_type_expr renaming alpha t1 t2
+    | Row r1, Row r2 -> same_row renaming alpha r1 r2
+    | Mode m1, Mode m2 -> same_mode alpha m1 m2
+    | _ -> None
+  and same_row
+    renaming
+    alpha
+    (a : Syntax.Type_expr.row)
+    (b : Syntax.Type_expr.row)
+    =
+    match a.txt, b.txt with
+    | Empty, Empty -> Some alpha
+    | Var a, Var b -> relate_row alpha a.txt b.txt
+    | Extend (n1, t1, r1), Extend (n2, t2, r2) when String.equal n1.txt n2.txt
+      ->
+      Option.bind (same_type_expr renaming alpha t1 t2) ~f:(fun alpha ->
+        same_row renaming alpha r1 r2)
+    | Absent (n1, r1), Absent (n2, r2) when String.equal n1.txt n2.txt ->
+      same_row renaming alpha r1 r2
+    | _ -> None
+  and same_bound
+    renaming
+    alpha
+    (a : Syntax.Type_expr.Bound.t)
+    (b : Syntax.Type_expr.Bound.t)
+    =
+    match a.txt, b.txt with
+    | ( Row_bound { lower = l1; upper = u1; except = e1; locks = k1 }
+      , Row_bound { lower = l2; upper = u2; except = e2; locks = k2 } )
+      when List.equal
+             (fun (x : Syntax.Name.t) y -> String.equal x.txt y.txt)
+             e1
+             e2 ->
+      Option.bind (same_row renaming alpha l1 l2) ~f:(fun alpha ->
+        Option.bind (same_row renaming alpha u1 u2) ~f:(fun alpha ->
+          fold_pairs alpha k1 k2 ~f:same_lock))
+    | ( Presence_bound { lower = l1; upper = u1 }
+      , Presence_bound { lower = l2; upper = u2 } ) ->
+      Option.bind (relate_pres alpha l1.txt l2.txt) ~f:(fun alpha ->
+        relate_pres alpha u1.txt u2.txt)
+    | ( Equal { guard = g1; left = l1; right = r1 }
+      , Equal { guard = g2; left = l2; right = r2 } ) ->
+      Option.bind (same_opt_pres alpha g1 g2) ~f:(fun alpha ->
+        Option.bind (same_type_expr renaming alpha l1 l2) ~f:(fun alpha ->
+          same_type_expr renaming alpha r1 r2))
+    | ( Assign
+          { guard = g1; name = n1; ty = t1; inner = i1; outer = o1; locks = k1 }
+      , Assign
+          { guard = g2; name = n2; ty = t2; inner = i2; outer = o2; locks = k2 }
+      )
+      when String.equal n1.txt n2.txt ->
+      Option.bind (same_opt_pres alpha g1 g2) ~f:(fun alpha ->
+        Option.bind (same_type_expr renaming alpha t1 t2) ~f:(fun alpha ->
+          Option.bind (same_mode alpha i1 i2) ~f:(fun alpha ->
+            Option.bind (same_mode alpha o1 o2) ~f:(fun alpha ->
+              fold_pairs alpha k1 k2 ~f:same_lock))))
+    | _ -> None
+  in
+  let same_type_decl_structural
+    renaming
+    (d : Syntax.Type_decl.t)
+    (e : Syntax.Type_decl.t)
+    =
+    let alpha =
+      fold_pairs Alpha.empty d.params e.params ~f:(fun alpha p1 p2 ->
+        match p1.txt, p2.txt with
+        | Ty a, Ty b -> relate_ty alpha a b
+        | Row a, Row b -> relate_row alpha a b
+        | Mode a, Mode b -> relate_mode_var alpha (Named a) (Named b)
+        | _ -> None)
+    in
+    Option.exists alpha ~f:(fun alpha ->
+      match d.kind, e.kind with
+      | Abstract, Abstract -> true
+      | Alias t1, Alias t2 ->
+        Option.is_some (same_type_expr renaming alpha t1 t2)
+      | Variant cs1, Variant cs2 ->
+        Option.is_some
+          (fold_pairs alpha cs1 cs2 ~f:(fun alpha (n1, ts1) (n2, ts2) ->
+             if String.equal n1.txt n2.txt
+             then fold_pairs alpha ts1 ts2 ~f:(same_type_expr renaming)
+             else None))
+      | Record fs1, Record fs2 ->
+        Option.is_some
+          (fold_pairs alpha fs1 fs2 ~f:(fun alpha (n1, t1) (n2, t2) ->
+             if String.equal n1.txt n2.txt
+             then same_type_expr renaming alpha t1 t2
+             else None))
+      | _ -> false)
   in
   (* Without variables, which a [val]'s type quantifies. *)
   let rec closed (ty : Syntax.Type_expr.t) =
@@ -5375,46 +5624,78 @@ let equivalent_module_types
       && matches ~sig_module ~impl_module d e
       && matches ~sig_module:impl_module ~impl_module:sig_module e d
   in
-  let rec items a b =
+  let split_val_modality ~mut_ (ty : Syntax.Type_expr.t) =
+    match ty.txt with
+    | Modality (inner, ({ txt = Var _ | Var_at _ | Meet_vars _; _ } as mode)) ->
+      inner, `Raw mode
+    | _ ->
+      let sig_val = Sig_val.create ~mut_ ty in
+      let atoms =
+        match sig_val.mode.txt with
+        | Atoms atoms -> atoms
+        | Var _ | Var_at _ | Meet_vars _ -> []
+      in
+      sig_val.ty, `Atoms atoms
+  in
+  let rec same_mty
+    renaming
+    ~self_a
+    ~self_b
+    (a : Syntax.Module_type.t)
+    (b : Syntax.Module_type.t)
+    =
+    match a.txt, b.txt with
+    | Sig xs, Sig ys -> same_items renaming ~self_a ~self_b xs ys
+    | Functor ((na, pa), ra), Functor ((nb, pb), rb) ->
+      let param_a = Module_path.child self_a (Name na.txt) in
+      let param_b = Module_path.child self_b (Name nb.txt) in
+      let renaming = (param_b, param_a) :: renaming in
+      same_mty renaming ~self_a:param_a ~self_b:param_b pa pb
+      && same_mty renaming ~self_a ~self_b ra rb
+    | _ -> false
+  and same_items renaming ~self_a ~self_b a b =
     List.length a = List.length b
     && List.for_all2_exn a b ~f:(fun (x : Syntax.Module_type.Item.t) y ->
-      String.equal (print x) (print y)
-      ||
       match x.txt, y.txt with
-      | Type d, Type e -> String.equal d.name.txt e.name.txt && same_decls d e
+      | Type d, Type e ->
+        String.equal d.name.txt e.name.txt
+        && (same_type_decl_structural renaming d e || same_decls d e)
       | Val v, Val w ->
-        let v' = Sig_val.create ~mut_:v.mut_ v.ty in
-        let w' = Sig_val.create ~mut_:w.mut_ w.ty in
-        let as_decl (name : Syntax.Name.t) ty =
-          { Syntax.Type_decl.name
-          ; params = []
-          ; kind = Alias ty
-          ; nonrec_ = true
-          }
-        in
-        (* Their modalities, compared as printed. *)
-        let modality (sig_val : Sig_val.t) =
-          let loc = x.loc in
-          print
-            { x with
-              txt =
-                Val
-                  { v with
-                    ty =
-                      Located.create
-                        ~loc
-                        (Syntax.Type_expr.Modality
-                           ( Located.create ~loc (Syntax.Type_expr.Tuple [])
-                           , sig_val.mode ))
-                  }
-            }
-        in
         String.equal v.name.txt w.name.txt
         && Bool.equal v.mut_ w.mut_
-        && String.equal (modality v') (modality w')
-        && closed v'.ty
-        && closed w'.ty
-        && same_decls (as_decl v.name v'.ty) (as_decl w.name w'.ty)
+        &&
+        let ty_a, mod_a = split_val_modality ~mut_:v.mut_ v.ty in
+        let ty_b, mod_b = split_val_modality ~mut_:w.mut_ w.ty in
+        let structural () =
+          let alpha =
+            match mod_a, mod_b with
+            | `Atoms xs, `Atoms ys ->
+              Option.some_if (same_mode_atoms xs ys) Alpha.empty
+            | `Raw m1, `Raw m2 -> same_mode Alpha.empty m1 m2
+            | `Atoms _, `Raw _ | `Raw _, `Atoms _ -> None
+          in
+          Option.exists alpha ~f:(fun alpha ->
+            Option.is_some (same_type_expr renaming alpha ty_a ty_b))
+        in
+        let by_abbrev () =
+          let same_mod =
+            match mod_a, mod_b with
+            | `Atoms xs, `Atoms ys -> same_mode_atoms xs ys
+            | `Raw _, _ | _, `Raw _ -> false
+          in
+          let as_decl (name : Syntax.Name.t) ty =
+            { Syntax.Type_decl.name
+            ; params = []
+            ; kind = Alias ty
+            ; nonrec_ = true
+            }
+          in
+          same_mod
+          && closed ty_a
+          && closed ty_b
+          && same_decls (as_decl v.name ty_a) (as_decl w.name ty_b)
+        in
+        structural () || by_abbrev ()
       | Exception (n, xs), Exception (m, ys) ->
         let as_decl (name : Syntax.Name.t) tys =
           { Syntax.Type_decl.name
@@ -5423,16 +5704,25 @@ let equivalent_module_types
           ; nonrec_ = true
           }
         in
-        String.equal n.txt m.txt && same_decls (as_decl n xs) (as_decl m ys)
-      | Module (n, { txt = Sig xs; _ }), Module (m, { txt = Sig ys; _ })
-      | ( Module_type (n, { txt = Sig xs; _ })
-        , Module_type (m, { txt = Sig ys; _ }) ) ->
-        String.equal n.txt m.txt && items xs ys
+        String.equal n.txt m.txt
+        && (Option.is_some
+              (fold_pairs Alpha.empty xs ys ~f:(same_type_expr renaming))
+            || same_decls (as_decl n xs) (as_decl m ys))
+      | Module (n, mty_a), Module (m, mty_b)
+      | Module_type (n, mty_a), Module_type (m, mty_b) ->
+        String.equal n.txt m.txt
+        &&
+        let sub_a = Module_path.child self_a (Name n.txt) in
+        let sub_b = Module_path.child self_b (Name m.txt) in
+        same_mty renaming ~self_a:sub_a ~self_b:sub_b mty_a mty_b
+      | Module_alias (n, p_a), Module_alias (m, p_b) ->
+        String.equal n.txt m.txt && same_decl_path renaming p_a.txt p_b.txt
       | _ -> false)
   in
-  match a.txt, b.txt with
-  | Sig xs, Sig ys -> items xs ys
-  | _ -> false
+  let renaming =
+    if Module_path.equal self_a self_b then [] else [ self_b, self_a ]
+  in
+  same_mty renaming ~self_a ~self_b a b
 ;;
 
 (* Checks the signature [items] of [target], seen from [viewpoint] (which sees
@@ -5706,21 +5996,19 @@ let rec match_items
     | Module_type (mty_name, mty) ->
       (match Seen.module_type view mty_name.txt with
        | None -> missing ~namespace:Module_type ~kind:"module type" mty_name
-       | Some (impl_module, (defined, complete), defined_at) ->
+       | Some (impl_module, self_b, (defined, complete), defined_at) ->
+         let self_a = Module_path.child self (Name mty_name.txt) in
          (* One left incomplete by errors is reported by them. *)
          if complete
-            && (not
-                  (Module_scope.dropped_within
-                     target
-                     (Module_path.child
-                        (Module_scope.path target)
-                        (Name mty_name.txt))))
+            && (not (Module_scope.dropped_within target self_a))
             && not
                  (equivalent_module_types
                     t
                     program
                     ~sig_module:target
                     ~impl_module
+                    ~self_a
+                    ~self_b
                     ~viewpoint
                     ~rank:(rank ())
                     mty
