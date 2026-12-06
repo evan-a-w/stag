@@ -1936,8 +1936,8 @@ module Make (B : Ir_builder_intf.S) = struct
              ~args:
                [ ( ty_i64
                  , None
-                 , B.const_value
-                     (B.const_int b ty_i64 (Int64.of_int first_exn)) )
+                 , B.const_value (B.const_int b ty_i64 (Int64.of_int first_exn))
+                 )
                ; ty_raw, None, B.global_value b table
                ; ( ty_i64
                  , None

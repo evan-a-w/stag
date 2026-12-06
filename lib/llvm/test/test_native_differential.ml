@@ -3312,11 +3312,12 @@ int main(void) {
       in
       if cc_res.exit_code <> 0
       then
-        raise_s
-          [%message "Failed to compile C driver" (cc_res : Run_result.t)];
+        raise_s [%message "Failed to compile C driver" (cc_res : Run_result.t)];
       run_process ~dir ~prog:exe ~args:[])
   in
-  let c_res = run_with_archive ~rt_archive:(Llvm.Compile.embedded_rt_archive ()) in
+  let c_res =
+    run_with_archive ~rt_archive:(Llvm.Compile.embedded_rt_archive ())
+  in
   let stag_res = run_with_archive ~rt_archive:Stag_runtime_archive.content in
   let exact_match = Run_result.equal c_res stag_res in
   print_s [%message (exact_match : bool) (c_res : Run_result.t)];

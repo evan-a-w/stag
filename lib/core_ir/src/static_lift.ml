@@ -3,19 +3,24 @@ open Or_error.Let_syntax
 open Lower_ctx
 
 module Node = struct
-  type t =
-    | Con of string * t list
-    | Int of int
-    | Bool of bool
-    | String of string
-    | Char of char
-    | Unit
-    | Tuple of t list
-    | Ptr of t
-    | Box of t
-    | Poly_record of (string * t) list
-    | Ref of Decl_ref.t
-  [@@deriving sexp_of]
+  module T = struct
+    type t =
+      | Con of string * t list
+      | Int of int
+      | Bool of bool
+      | String of string
+      | Char of char
+      | Unit
+      | Tuple of t list
+      | Ptr of t
+      | Box of t
+      | Poly_record of (string * t) list
+      | Ref of Decl_ref.t
+    [@@deriving sexp_of, compare, equal, hash]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
 end
 
 module Node_lift = Syntax_lift_maker.Make (struct
@@ -126,11 +131,11 @@ let scalar_words_of_bytes buf =
 
 type t =
   { prog : Prog_ctx.t
-  ; decl_ref_memo : Static_id.t String.Table.t
+  ; decl_ref_memo : Static_id.t Decl_ref.Table.t
   ; decl_refs : Decl_ref.t Static_id.Table.t
-  ; type_val_memo : Static_id.t String.Table.t
+  ; type_val_memo : Static_id.t Node.Table.t
   ; type_vals : Syntax.Type_expr.t Static_id.Table.t
-  ; annot_memo : Static_id.t String.Table.t
+  ; annot_memo : Static_id.t Node.Table.t
   ; annots : Syntax.Annot.t Static_id.Table.t
   ; mutable emitted_dummy_static : bool
   ; mutable erase_layout_desc : (Static_id.t * int * Static_id.t) option
@@ -138,11 +143,11 @@ type t =
 
 let create prog =
   { prog
-  ; decl_ref_memo = String.Table.create ()
+  ; decl_ref_memo = Decl_ref.Table.create ()
   ; decl_refs = Static_id.Table.create ()
-  ; type_val_memo = String.Table.create ()
+  ; type_val_memo = Node.Table.create ()
   ; type_vals = Static_id.Table.create ()
-  ; annot_memo = String.Table.create ()
+  ; annot_memo = Node.Table.create ()
   ; annots = Static_id.Table.create ()
   ; emitted_dummy_static = false
   ; erase_layout_desc = None
@@ -182,20 +187,6 @@ let type_ref_path_layout t =
   Type_layout_util.layout_of_ty_exn (runtime_types t) type_ref_path_ty
 ;;
 
-let decl_ref_key (ref_ : Decl_ref.t) =
-  let tag =
-    match ref_.kind with
-    | Type -> 0
-    | Constructor -> 1
-    | Field -> 2
-    | Value -> 3
-  in
-  sprintf
-    "%d:%s"
-    tag
-    (Sexp.to_string_mach (Syntax.Decl_name.sexp_of_t ref_.name))
-;;
-
 let expect_prim_ty runtime_types ty expected =
   match Type_layout_util.expand_ty runtime_types ty with
   | TCon (name, []) when String.equal name expected -> ()
@@ -221,8 +212,7 @@ let write_scalar_discriminant ~scalars ~off (scalar : Shape.Scalar.t) value =
 ;;
 
 let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
-  let key = decl_ref_key ref_ in
-  match Hashtbl.find t.decl_ref_memo key with
+  match Hashtbl.find t.decl_ref_memo ref_ with
   | Some sid -> sid
   | None ->
     let short_name_sid =
@@ -258,7 +248,7 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
     let sid =
       Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words
     in
-    Hashtbl.set t.decl_ref_memo ~key ~data:sid;
+    Hashtbl.set t.decl_ref_memo ~key:ref_ ~data:sid;
     Hashtbl.set t.decl_refs ~key:sid ~data:ref_;
     sid
 
@@ -474,8 +464,7 @@ let emit_type_val t (ty_expr : Syntax.Type_expr.t) : Static_id.t =
     if has_decl (runtime_types t) type_expr_name
     then (
       let node = Node_lift.type_expr ty_expr in
-      let key = Sexp.to_string_mach (Node.sexp_of_t node) in
-      Hashtbl.find_or_add t.type_val_memo key ~default:(fun () ->
+      Hashtbl.find_or_add t.type_val_memo node ~default:(fun () ->
         emit_boxed_node t ~ty:type_expr_ty node))
     else (
       t.emitted_dummy_static <- true;
@@ -490,8 +479,7 @@ let emit_static_annot t (annot : Syntax.Annot.t) : Static_id.t =
     match resolve_annot_ty_opt (runtime_types t) with
     | Some annot_ty ->
       let node = Node_lift.annot annot in
-      let key = Sexp.to_string_mach (Node.sexp_of_t node) in
-      Hashtbl.find_or_add t.annot_memo key ~default:(fun () ->
+      Hashtbl.find_or_add t.annot_memo node ~default:(fun () ->
         emit_boxed_node t ~ty:annot_ty node)
     | None ->
       t.emitted_dummy_static <- true;

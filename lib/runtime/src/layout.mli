@@ -12,7 +12,7 @@ open! Import
     smaller. A case that is uninhabited and of no size is never stored, so takes
     no room. *)
 
-type t [@@deriving sexp_of]
+type t [@@deriving sexp_of, compare, equal, hash]
 
 (** Errs on [repr C] with pointers, a [repr C] union with no cases, a valid
     range that is empty, exceeds its scalar or is of [Code], or a negative array
@@ -38,10 +38,10 @@ module Path : sig
       | Field of int (** In declaration order, whatever the repr. *)
       | Case of int
       | Index of int
-    [@@deriving sexp_of]
+    [@@deriving sexp_of, compare, equal, hash]
   end
 
-  type t = Step.t list [@@deriving sexp_of]
+  type t = Step.t list [@@deriving sexp_of, compare, equal, hash]
 end
 
 (** Where a part of a value is, from the value's scalar and pointer bases. A
@@ -55,7 +55,7 @@ module Place : sig
     ; ptr_index : int
     ; layout : t
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 (** Raises on a path that does not fit [t]. *)
@@ -82,7 +82,7 @@ module Element : sig
     ; ptr_stride : int
     ; layout : t
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 val element : t -> Element.t option
@@ -94,7 +94,7 @@ module Leaf : sig
         ; scalar : Shape.Scalar.t
         }
     | Ptr of { ptr_index : int } (** As an unsigned 64 bit value. *)
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 (** Values no value of [t] has at [leaf]: [available] of them from [start],
@@ -105,7 +105,7 @@ module Niche : sig
     ; start : int
     ; available : int (** Saturated at [Int.max_value]. *)
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 (** The niche with the most values, if any. A union's is what its discriminant
@@ -127,7 +127,7 @@ module Discriminant : sig
         (** Case [c] in [first, last], other than [untagged], is stored as
             [start + c - first], wrapping. Any other value is [untagged]. *)
         }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 (** Of a [Union]. *)
@@ -145,7 +145,7 @@ module Write_plan : sig
     ; discriminant : (Leaf.t * int) option
     (** The value to write at the leaf, modulo its width. *)
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 (** Raises unless [path] is of a union, and [case] one of it that is stored. *)

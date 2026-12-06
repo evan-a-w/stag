@@ -26,10 +26,6 @@ let concat_live_ptrs (arrays : Addr.t array list) : Addr.t array =
     out)
 ;;
 
-let layouts_equal a b =
-  phys_equal a b || Sexp.equal (Layout.sexp_of_t a) (Layout.sexp_of_t b)
-;;
-
 module Value_snapshot = struct
   type t =
     { ty : Mono_type.Mono_ty.t
@@ -116,6 +112,20 @@ module Intrinsic_partial_desc = struct
 end
 
 module Partial_table = struct
+  module Intrinsic_partial_key = struct
+    module T = struct
+      type t =
+        { intrinsic : Intrinsic.t
+        ; intrinsic_info : Compiled.Intrinsic_info.t option
+        ; arg_layouts : Layout.t list
+        }
+      [@@deriving compare, equal, hash, sexp_of]
+    end
+
+    include T
+    include Hashable.Make_plain (T)
+  end
+
   module Entry = struct
     type t =
       | Fn of Partial_desc.t
@@ -125,14 +135,14 @@ module Partial_table = struct
 
   type t =
     { by_key : Partial_desc.t Partial_key.Table.t
-    ; by_intrinsic : Intrinsic_partial_desc.t String.Table.t
+    ; by_intrinsic : Intrinsic_partial_desc.t Intrinsic_partial_key.Table.t
     ; by_id : Entry.t Int.Table.t
     ; mutable next_id : int
     }
 
   let create () =
     { by_key = Partial_key.Table.create ()
-    ; by_intrinsic = String.Table.create ()
+    ; by_intrinsic = Intrinsic_partial_key.Table.create ()
     ; by_id = Int.Table.create ()
     ; next_id = 0
     }
@@ -143,8 +153,8 @@ module Partial_table = struct
     match Hashtbl.find t.by_key key with
     | Some desc ->
       if not
-           (layouts_equal desc.env_layout env_layout
-            && Array.equal layouts_equal desc.arg_layouts arg_layouts)
+           (Layout.equal desc.env_layout env_layout
+            && Array.equal Layout.equal desc.arg_layouts arg_layouts)
       then
         raise_s
           [%message
@@ -183,11 +193,10 @@ module Partial_table = struct
 
   let intern_intrinsic t ~intrinsic ~intrinsic_info ~arg_layouts =
     let key =
-      Sexp.to_string_mach
-        [%sexp
-          (intrinsic : Intrinsic.t)
-          , (intrinsic_info : Compiled.Intrinsic_info.t option)
-          , (arg_layouts : Layout.t array)]
+      { Intrinsic_partial_key.intrinsic
+      ; intrinsic_info
+      ; arg_layouts = Array.to_list arg_layouts
+      }
     in
     match Hashtbl.find t.by_intrinsic key with
     | Some desc -> desc

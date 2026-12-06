@@ -568,8 +568,7 @@ let run_places =
         |> ok_exn
       in
       print_s [%message name (v : Interpreter.Value.t)]);
-  [%expect
-    {|
+  [%expect {|
     (treewalk (v 50))
     (runtime_eval (v 50))
     |}]

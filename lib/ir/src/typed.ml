@@ -751,8 +751,9 @@ module Expr = struct
 
   let rec unwrap t =
     match t.desc with
-    | Annotated (inner, _) | Marked (_, inner) | In_viewpoint { expr = inner; _ }
-      -> unwrap inner
+    | Annotated (inner, _)
+    | Marked (_, inner)
+    | In_viewpoint { expr = inner; _ } -> unwrap inner
     | _ -> t
   ;;
 

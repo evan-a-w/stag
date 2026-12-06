@@ -1518,14 +1518,13 @@ let get_intrinsic_apply_chain
     | _ -> ""
   in
   let key =
-    Sexp.to_string_mach
-      [%message
-        (intrinsic : Intrinsic.t)
-          (loc : string)
-          (intrinsic_info : Compiled.Intrinsic_info.t option)
-          (param_layouts : Layout.t array)
-          (result_layout : Layout.t)
-          (placement : Compiled.Placement.t)]
+    { Intrinsic_apply_key.intrinsic
+    ; loc
+    ; intrinsic_info
+    ; param_layouts = Array.to_list param_layouts
+    ; result_layout
+    ; placement
+    }
   in
   match Hashtbl.find prog.intrinsic_apply_memo key with
   | Some v -> Ok v
@@ -1553,9 +1552,7 @@ let get_intrinsic_apply_chain
 ;;
 
 let get_extern_apply_chain (prog : Prog_ctx.t) ~symbol ~signature =
-  let key =
-    Sexp.to_string_mach [%message (symbol : string) (signature : C_signature.t)]
-  in
+  let key = { Extern_key.symbol; signature } in
   match Hashtbl.find prog.extern_apply_memo key with
   | Some v -> Ok v
   | None ->

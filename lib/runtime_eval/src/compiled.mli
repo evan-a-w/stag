@@ -45,7 +45,7 @@ module Placement : sig
     | Heap
     | Region
     | Caller_region
-  [@@deriving sexp_of, compare, equal]
+  [@@deriving sexp_of, compare, equal, hash]
 
   val of_allocation : Typed.Allocation.Placement.t -> t
 end
@@ -190,7 +190,7 @@ module Array_pop_plan : sig
     { none_plan : Layout.Write_plan.t
     ; some_plan : (Layout.Write_plan.t * Layout.Place.t) option
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 module Array_info : sig
@@ -198,7 +198,7 @@ module Array_info : sig
     { elem_layout : Layout.t
     ; pop_plan : Array_pop_plan.t option
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 (** What an intrinsic needs of the types it is applied at. *)
@@ -207,7 +207,7 @@ module Intrinsic_info : sig
     | Array of Array_info.t
     | Run of { result_ty : Mono_type.Mono_ty.t }
     (** The concrete type the code is run at. *)
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 module Pattern : sig
