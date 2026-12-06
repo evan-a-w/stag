@@ -311,9 +311,8 @@ module Signature = struct
     | Int _ ->
       Some
         (first
-           (Sequence.map
-              (Sequence.range 0 Int.max_value)
-              ~f:(fun n -> Syntax.Lit.Int (Int64.of_int n))))
+           (Sequence.map (Sequence.range 0 Int.max_value) ~f:(fun n ->
+              Syntax.Lit.Int (Int64.of_int n))))
     | Char _ ->
       Sequence.append
         (Sequence.range (Char.to_int 'a') (Char.to_int 'z' + 1))

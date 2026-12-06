@@ -121,7 +121,8 @@ let in_range (n : int64) ~bits ~signed =
 let result_ : C_signature.Result.t -> result_ = function
   | Int ->
     Result_
-      (Ctypes.int64_t, fun n ~dst_s -> Memory.store_64 dst_s (Int64_u.of_int64 n))
+      ( Ctypes.int64_t
+      , fun n ~dst_s -> Memory.store_64 dst_s (Int64_u.of_int64 n) )
   | Bool ->
     Result_
       ( Ctypes.bool

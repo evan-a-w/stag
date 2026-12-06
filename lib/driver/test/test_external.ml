@@ -255,7 +255,8 @@ let code = .<labs 1>.
     |}]
 ;;
 
-(* Unsigned 64-bit C results >= 2^63 are out of the range of signed 64-bit [int]. *)
+(* Unsigned 64-bit C results >= 2^63 are out of the range of signed 64-bit
+   [int]. *)
 let%expect_test "a C result out of the range of int errs" =
   run
     {|

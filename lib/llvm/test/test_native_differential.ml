@@ -173,11 +173,11 @@ let%expect_test "native differential parity: all tests/*.stag" =
     ("tests/*.stag native parity"
      (results
       ((arrays.stag (Matched (9 501))) (basics.stag (Matched (12 223)))
-       (code_run.stag (Matched (13 122))) (core_basics.stag (Matched (5 941)))
+       (code_run.stag (Matched (14 251))) (core_basics.stag (Matched (6 2314)))
        (core_derive_sexp.stag (Matched (27 3976)))
        (core_exn.stag (Matched (4 1088))) (core_list.stag (Matched (18 1112)))
        (core_lru.stag (Matched (8 273))) (core_map.stag (Matched (10 544)))
-       (core_option.stag (Matched (8 423))) (core_sexp.stag (Matched (15 4441)))
+       (core_option.stag (Matched (8 423))) (core_sexp.stag (Matched (15 4519)))
        (core_sexp_conv.stag (Matched (10 1003)))
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
@@ -3108,5 +3108,97 @@ let%expect_test "elements" =
     {|
     ((tw_err false) (exact_stdout_match true)
      (native ((exit_code 0) (stdout "db30a204\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: 64-bit C FFI values and exit min64" =
+  let c_ffi_source =
+    {|
+external atoll : string -> C.int64 = "atoll"
+external labs : int -> int = "labs"
+external strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+
+let _ =
+  let null = Unsafe.Raw_ptr.of_int 0 in
+  let v1 = atoll "4611686018427387904" in
+  let v2 = atoll "9223372036854775807" in
+  let v3 = atoll "-9223372036854775808" in
+  let v4 = atoll "-4611686018427387905" in
+  let v5 = labs (-9223372036854775807) in
+  let v6 = labs (-4611686018427387904) in
+  let v7 = strtoull "9223372036854775807" null 10 in
+  print_int v1; print_endline "";
+  print_int v2; print_endline "";
+  print_int v3; print_endline "";
+  print_int v4; print_endline "";
+  print_int v5; print_endline "";
+  print_int v6; print_endline "";
+  print_int v7; print_endline ""
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source c_ffi_source in
+  let rt_out = Buffer.create 64 in
+  let rt_ok =
+    let program =
+      match Parser.program ~file:"c_ffi64.stag" c_ffi_source with
+      | Ok p -> p
+      | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+    in
+    let driver =
+      match
+        Driver.check
+          ~interpreter:Runtime_eval.interpreter
+          ~output:(Buffer.add_string rt_out)
+          program
+      with
+      | Ok d -> d
+      | Error failed ->
+        raise_s
+          [%message
+            "Typecheck error"
+              (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+    in
+    let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+    Exn.protect
+      ~finally:(fun () -> Runtime_eval.destroy rt)
+      ~f:(fun () ->
+        Or_error.ok_exn (Driver.eval driver);
+        true)
+  in
+  let native = compile_and_run_both_sources ~opt_level:O2 c_ffi_source in
+  let tw_matches_native = String.equal tw_out native.stdout in
+  let rt_matches_native = String.equal (Buffer.contents rt_out) native.stdout in
+  let exit_min64_native =
+    compile_and_run_both_sources
+      ~opt_level:O2
+      {|let main = exit (Unsafe.Int.lsl 1 63)|}
+  in
+  print_s
+    [%message
+      (tw_err : Error.t option)
+        (rt_ok : bool)
+        (tw_matches_native : bool)
+        (rt_matches_native : bool)
+        (native : Run_result.t)
+        (exit_min64_native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err ()) (rt_ok true) (tw_matches_native true) (rt_matches_native true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "4611686018427387904\
+        \n9223372036854775807\
+        \n-9223372036854775808\
+        \n-4611686018427387905\
+        \n9223372036854775807\
+        \n4611686018427387904\
+        \n9223372036854775807\
+        \n")
+       (stderr "")))
+     (exit_min64_native
+      ((exit_code 1) (stdout "")
+       (stderr
+        "Error: exit -9223372036854775808: the exit code must be in 0..255\n"))))
     |}]
 ;;

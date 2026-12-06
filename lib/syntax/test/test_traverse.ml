@@ -33,7 +33,9 @@ let rec bump_sexp_lits (sexp : Sexp.t) : Sexp.t =
     List
       [ Atom "Lit"
       ; List
-          [ Atom "Int"; Atom (Int64.to_string (Int64.succ (Int64.of_string n))) ]
+          [ Atom "Int"
+          ; Atom (Int64.to_string (Int64.succ (Int64.of_string n)))
+          ]
       ]
   | Atom _ -> sexp
   | List sexps -> List (List.map sexps ~f:bump_sexp_lits)

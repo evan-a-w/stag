@@ -201,3 +201,133 @@ let%expect_test "Char" =
     ("\128")
     ("\255")
     |}]
+
+let%expect_test "Int: full 64-bit semantics, patterns, shifts, and bounds" =
+  let min64 = Unsafe.Int.lsl 1 63 in
+  let max64 = Core.Int.max_value in
+  let bit62 = Int.mul 2147483648 2147483648 in
+  let neg_bit62 = Int.neg bit62 in
+  print_ints [min64; max64; bit62; neg_bit62];
+  print_bool (Int.equal min64 (-9223372036854775808));
+  print_bool (Int.equal max64 9223372036854775807);
+  print_bool (Int.equal bit62 4611686018427387904);
+  print_bool (Int.equal bit62 neg_bit62);
+  print_bool (Int.equal min64 (Int.neg min64));
+  print_ints
+    [
+      Int.add max64 1;
+      Int.sub min64 1;
+      Int.div min64 (-1);
+      Int.rem min64 (-1);
+      (let f = Int.div in f min64 (-1));
+      (let f = Int.rem in f min64 (-1));
+    ];
+  print_ints
+    [
+      Int.compare min64 0;
+      Int.compare max64 0;
+      Int.compare min64 max64;
+      Int.compare bit62 neg_bit62;
+    ];
+  let ult_fc = Int.ult in
+  let ule_fc = Int.ule in
+  let ugt_fc = Int.ugt in
+  let uge_fc = Int.uge in
+  let ult_max = Int.ult max64 in
+  print_bool (Int.ult max64 min64);
+  print_bool (ult_fc max64 min64);
+  print_bool (ult_max min64);
+  print_bool (Int.ule min64 max64);
+  print_bool (ule_fc min64 max64);
+  print_bool (Int.ugt min64 max64);
+  print_bool (ugt_fc min64 max64);
+  print_bool (Int.uge (-1) min64);
+  print_bool (uge_fc (-1) min64);
+  print_ints
+    [
+      Unsafe.Int.lsr (-1) 1;
+      Unsafe.Int.asr min64 63;
+      Unsafe.Int.udiv (-1) 2;
+      Unsafe.Int.urem (-1) 2;
+    ];
+  let classify n =
+    match n with
+    | 0 -> "zero"
+    | -9223372036854775808 -> "min64"
+    | 9223372036854775807 -> "max64"
+    | 4611686018427387904 -> "bit62"
+    | -4611686018427387904 -> "neg_bit62"
+    | _ -> "other"
+  in
+  print_endline (classify min64);
+  print_endline (classify 0);
+  print_endline (classify max64);
+  print_endline (classify bit62);
+  print_endline (classify neg_bit62);
+  let catch_invalid f =
+    match f () with
+    | _ -> "ok"
+    | exception Invalid_argument msg -> msg
+  in
+  let sget_fc = String.get in
+  let cof_fc = Char.of_code in
+  print_endline (catch_invalid (fun (_ : unit) -> String.get "abc" min64));
+  print_endline (catch_invalid (fun (_ : unit) -> sget_fc "abc" min64));
+  print_endline (catch_invalid (fun (_ : unit) -> String.get "abc" bit62));
+  print_endline (catch_invalid (fun (_ : unit) -> String.sub "abc" min64 1));
+  print_endline (catch_invalid (fun (_ : unit) -> String.sub "abc" 0 min64));
+  print_endline (catch_invalid (fun (_ : unit) -> String.sub "abc" max64 1));
+  print_endline (catch_invalid (fun (_ : unit) -> String.sub "abc" 1 max64));
+  print_endline (catch_invalid (fun (_ : unit) -> Char.of_code (Int.add min64 65)));
+  print_endline (catch_invalid (fun (_ : unit) -> cof_fc (Int.add min64 65)));
+  print_endline (catch_invalid (fun (_ : unit) -> Char.of_code (Int.add bit62 65)));
+  let a = [|10; 20|] in
+  print_endline (catch_invalid (fun (_ : unit) -> Array.get a min64));
+  print_endline (catch_invalid (fun (_ : unit) -> Array.set a min64 0));
+  print_endline (catch_invalid (fun (_ : unit) -> a.[min64]));
+  print_endline (catch_invalid (fun (_ : unit) -> a.[min64] <- 0));
+  print_endline (catch_invalid (fun (_ : unit) -> Array.make min64 0));
+  print_endline (catch_invalid (fun (_ : unit) -> Array.make max64 0));
+  [%expect {|
+    (-9223372036854775808 9223372036854775807 4611686018427387904
+     -4611686018427387904)
+    true
+    true
+    true
+    false
+    true
+    (-9223372036854775808 9223372036854775807 -9223372036854775808 0
+     -9223372036854775808 0)
+    (-1 1 -1 1)
+    true
+    true
+    true
+    false
+    false
+    true
+    true
+    true
+    true
+    (9223372036854775807 -1 9223372036854775807 1)
+    min64
+    zero
+    max64
+    bit62
+    neg_bit62
+    String.get: index -9223372036854775808 out of bounds of a string of length 3
+    String.get: index -9223372036854775808 out of bounds of a string of length 3
+    String.get: index 4611686018427387904 out of bounds of a string of length 3
+    String.sub: invalid substring (position -9223372036854775808, length 1) of a string of length 3
+    String.sub: invalid substring (position 0, length -9223372036854775808) of a string of length 3
+    String.sub: invalid substring (position 9223372036854775807, length 1) of a string of length 3
+    String.sub: invalid substring (position 1, length 9223372036854775807) of a string of length 3
+    Char.of_code: invalid character code -9223372036854775743
+    Char.of_code: invalid character code -9223372036854775743
+    Char.of_code: invalid character code 4611686018427387969
+    index out of bounds
+    index out of bounds
+    index out of bounds
+    index out of bounds
+    Array.make
+    Array.make
+    |}]

@@ -323,7 +323,8 @@ let all =
         let slen = String.length s in
         let slen64 = Int64.of_int slen in
         Some
-          (if Int64.(pos >= 0L && len >= 0L && pos <= slen64 && len <= slen64 - pos)
+          (if Int64.(
+                pos >= 0L && len >= 0L && pos <= slen64 && len <= slen64 - pos)
            then
              Ok
                (Value.String

@@ -106,7 +106,7 @@ the two show in order.
 Exit codes are 0..255, as the system keeps only 8 bits: others are errors, so
 that eg. [exit 256] can't report success.
 
-  $ for code in 0 255 '(-1)' 256 4611686018427387903; do
+  $ for code in 0 255 '(-1)' 256 9223372036854775807 '(-9223372036854775808)' '(Unsafe.Int.lsl 1 63)'; do
   >   echo "let main = exit $code" > code.stag
   >   stag run code.stag; echo "exit status $?"
   > done
@@ -123,9 +123,19 @@ that eg. [exit 256] can't report success.
   Error: exit 256: the exit code must be in 0..255
   exit status 1
   File "code.stag", line 1, characters 11-35:
-  1 | let main = exit 4611686018427387903
+  1 | let main = exit 9223372036854775807
                  ^^^^^^^^^^^^^^^^^^^^^^^^
-  Error: exit 4611686018427387903: the exit code must be in 0..255
+  Error: exit 9223372036854775807: the exit code must be in 0..255
+  exit status 1
+  File "code.stag", line 1, characters 11-38:
+  1 | let main = exit (-9223372036854775808)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: exit -9223372036854775808: the exit code must be in 0..255
+  exit status 1
+  File "code.stag", line 1, characters 11-36:
+  1 | let main = exit (Unsafe.Int.lsl 1 63)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: exit -9223372036854775808: the exit code must be in 0..255
   exit status 1
 
 An uncaught exception also flushes the output before its error.

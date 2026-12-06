@@ -389,7 +389,9 @@ let int_literal (t : State.t) (start : Loc.Pos.t) : Token.t =
   let text = State.text_from t start in
   if String.for_all digits ~f:(fun c -> Char.is_digit c || Char.equal c '_')
   then (
-    match Int64.of_string_opt (sign ^ String.filter digits ~f:Char.is_digit) with
+    match
+      Int64.of_string_opt (sign ^ String.filter digits ~f:Char.is_digit)
+    with
     | Some n -> Int n
     | None ->
       State.error t start (Int_literal_out_of_range text);
