@@ -2156,6 +2156,7 @@ let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
                | Row r -> Row (row r)
                | Mode _ -> arg) )
        | Arrow (a, b) -> Arrow (go a, go b)
+       | Curried_arrow (a, m, b) -> Curried_arrow (go a, m, go b)
        | Tuple tys -> Tuple (List.map tys ~f:go)
        | Code { inner; context } ->
          Code { inner = go inner; context = row context }

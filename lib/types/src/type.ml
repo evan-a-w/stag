@@ -1799,7 +1799,9 @@ module Printer = struct
          Written "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
-          | `Anonymous when crossing_applies t && t.crosses ty -> Unwritten
+          | `Anonymous
+            when (not t.signature) && crossing_applies t && t.crosses ty ->
+            Unwritten
           | `Anonymous -> Written "_"
           | `Name name -> Var_name name
           | `Atoms _ -> assert false))
@@ -2006,7 +2008,14 @@ module Printer = struct
     | _ -> None
   ;;
 
-  let rec ty_to_string ?curried ?(polarity = Variance.Covariant) t ~prec ty =
+  let rec ty_to_string
+    ?curried
+    ?(polarity = Variance.Covariant)
+    ?(on_spine = false)
+    t
+    ~prec
+    ty
+    =
     let canonical = canonical_ty ty in
     match canonical, t.recursive, abbreviation t ty with
     | ty, Some (body, name), _ when phys_equal ty body -> name
@@ -2025,8 +2034,9 @@ module Printer = struct
            t
            id
            ~name:(fun () -> cycle_name t id canonical)
-           ~render:(fun () -> structure ?curried ~polarity t ~prec canonical)
-       | _ -> structure ?curried ~polarity t ~prec canonical)
+           ~render:(fun () ->
+             structure ?curried ~polarity ~on_spine t ~prec canonical)
+       | _ -> structure ?curried ~polarity ~on_spine t ~prec canonical)
 
   and abbreviated
     ?(polarity = Variance.Covariant)
@@ -2043,6 +2053,7 @@ module Printer = struct
   and structure
     ?(curried = Arrow_modes.default_const)
     ?(polarity = Variance.Covariant)
+    ?(on_spine = false)
     t
     ~prec
     ty
@@ -2104,9 +2115,14 @@ module Printer = struct
         ty_to_string ~polarity:arg_polarity t ~prec:1 arg
         ^ mode_side t modes.arg ~ty:arg ~position:`Arg
       in
-      let curried =
+      let res_is_arrow =
         match canonical_ty res with
-        | TArrow _ ->
+        | TArrow _ -> true
+        | _ -> false
+      in
+      let curried =
+        if res_is_arrow
+        then
           (* As read back: a named argument adds nothing to the default. *)
           Arrow_modes.join_known
             curried
@@ -2117,7 +2133,7 @@ module Printer = struct
               | None ->
                 let lower = Mode.Var.lower var in
                 lower, lower)
-        | _ -> Arrow_modes.default_const
+        else Arrow_modes.default_const
       in
       let global = curried_global t ~curried modes.res in
       let bare =
@@ -2126,33 +2142,73 @@ module Printer = struct
       let unwritten =
         (is_default_side ~curried t modes.res ~ty:res && not global) || bare
       in
+      let is_unbounded_curry =
+        match modes.curry with
+        | Fixed const -> Mode.Locality.equal const.locality Local
+        | Var_at { locality; _ } -> Mode.Locality.equal locality Local
+        | Var var -> Mode.Locality.equal (Mode.Var.upper var).locality Local
+      in
+      let res_on_spine = on_spine && is_unbounded_curry in
       (match t.counting, t.modes, polarity, modes.curry with
        | Some _, Some mode_printer, (Contravariant | Invariant), Var var
          when t.signature
               && not (Mode_relation.unwritten_curry_is_any t.relation) ->
          Mode_printing.bound_curry mode_printer var
        | _ -> ());
-      let ty2 =
-        ty_to_string
-          t (* A result written with a mode is a function value of its own. *)
-          ~curried:(if unwritten then curried else Arrow_modes.default_const)
-          ~polarity
-          ~prec:(if unwritten then 0 else 1)
-          res
+      let curried_mode_candidate =
+        t.signature
+        && (not t.curried_moded)
+        && (not bare)
+        && on_spine
+        && (not (Mode_relation.unwritten_curry_is_any t.relation))
+        && res_is_arrow
+        && Variance.equal polarity Covariant
+        &&
+        match modes.curry, effective t modes.res with
+        | Fixed const, _ -> Mode.Locality.equal const.locality Local
+        | Var_at { locality; _ }, _ -> Mode.Locality.equal locality Local
+        | Var var, (Var _ | Var_at _) ->
+          Mode.Locality.equal (Mode.Var.upper var).locality Local
+        | Var _, Fixed _ -> false
       in
-      let res =
+      let compute_res_mode () =
         match mode_text ~curried t modes.res ~ty:res ~position:`Res, global with
-        | _ when bare -> ""
-        | text, false ->
-          Option.value_map
-            (Mode_text.to_string text)
-            ~default:""
-            ~f:(( ^ ) " @ ")
-        | Unwritten, true -> " @ global"
-        | Var_name name, true -> " @ " ^ name
-        | Written text, true -> " @ " ^ text ^ " global"
+        | _ when bare -> None
+        | text, false -> Mode_text.to_string text
+        | Unwritten, true -> Some "global"
+        | Var_name name, true -> Some name
+        | Written text, true -> Some (text ^ " global")
       in
-      parens_if (prec > 0) (sprintf "%s -> %s%s" ty1 ty2 res)
+      if curried_mode_candidate
+      then (
+        let res_mode = compute_res_mode () in
+        let ty2 =
+          ty_to_string
+            t
+            ~curried:(if unwritten then curried else Arrow_modes.default_const)
+            ~polarity
+            ~on_spine:res_on_spine
+            ~prec:0
+            res
+        in
+        match res_mode with
+        | Some mode ->
+          parens_if (prec > 0) (sprintf "%s -> @(%s) %s" ty1 mode ty2)
+        | None -> parens_if (prec > 0) (sprintf "%s -> %s" ty1 ty2))
+      else (
+        let ty2 =
+          ty_to_string
+            t (* A result written with a mode is a function value of its own. *)
+            ~curried:(if unwritten then curried else Arrow_modes.default_const)
+            ~polarity
+            ~on_spine:res_on_spine
+            ~prec:(if unwritten then 0 else 1)
+            res
+        in
+        let res =
+          Option.value_map (compute_res_mode ()) ~default:"" ~f:(( ^ ) " @ ")
+        in
+        parens_if (prec > 0) (sprintf "%s -> %s%s" ty1 ty2 res))
     | TTuple [] -> "()"
     | TTuple tys ->
       parens_if
@@ -2512,7 +2568,7 @@ module Printer = struct
   let ty ?(atomic = false) t ty =
     eliding t ~render:(fun t ->
       Hashtbl.clear t.introduced;
-      ty_to_string t ~prec:(if atomic then 2 else 0) ty)
+      ty_to_string ~on_spine:true t ~prec:(if atomic then 2 else 0) ty)
   ;;
 
   let mode_arg t mode = eliding t ~render:(fun t -> mode_arg_to_string t mode)

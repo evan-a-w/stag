@@ -300,7 +300,8 @@ let rec has_splice (expr : Type_expr.t) =
       | Ty ty -> has_splice ty
       | Row row -> row_has_splice row
       | Mode _ -> false)
-  | Arrow (ty1, ty2) -> has_splice ty1 || has_splice ty2
+  | Arrow (ty1, ty2) | Curried_arrow (ty1, _, ty2) ->
+    has_splice ty1 || has_splice ty2
   | Tuple tys -> List.exists tys ~f:has_splice
   | Code { inner; context } -> has_splice inner || row_has_splice context
   | Record row | Variant row -> row_has_splice row
@@ -1265,7 +1266,7 @@ let rec elaborate'
          result's default, written with a mode or not. *)
       let%bind.Result ty2, side2, syntax2 =
         match ty2.txt with
-        | Arrow _ ->
+        | Arrow _ | Curried_arrow _ ->
           (* A named argument adds nothing: its locality isn't known. *)
           let curried =
             Arrow_modes.join_known curried side1 ~var:(fun var ->
@@ -1275,7 +1276,7 @@ let rec elaborate'
             ty2
             ~default:curried
             ~elaborate:(elaborate' ~curried t module_ vars ~splices ~expansions)
-        | Moded ({ txt = Arrow _; _ }, _) ->
+        | Moded ({ txt = Arrow _ | Curried_arrow _; _ }, _) ->
           side
             ty2
             ~default:
@@ -1296,10 +1297,59 @@ let rec elaborate'
                   ~res:side2
                   ~curried_result:
                     (match syntax2.txt with
-                     | Arrow _ -> true
+                     | Arrow _ | Curried_arrow _ -> true
                      | _ -> false)
             } )
       , Type_expr.Arrow (syntax1, syntax2) )
+    | Curried_arrow (ty1, mode, ty2) ->
+      (match vars with
+       | Params _ ->
+         Error
+           (Typecheck_error.create
+              ~loc:mode.loc
+              (Invalid_mode
+                 "a curried arrow mode (`-> @(...)`) is not allowed in a \
+                  declaration"))
+       | Annotation _ ->
+         (match ty2.txt with
+          | Arrow _ | Curried_arrow _ ->
+            let default = Arrow_modes.default_const in
+            let%bind.Result ty1, side1, syntax1 =
+              match ty1.txt with
+              | Moded (inner, arg_mode) ->
+                let%bind.Result elaborated, syntax = elaborate inner in
+                let%map.Result side = Vars.mode_side vars arg_mode ~default in
+                ( elaborated
+                , side
+                , { ty1 with txt = Type_expr.Moded (syntax, arg_mode) } )
+              | _ ->
+                let%map.Result elaborated, syntax = elaborate ty1 in
+                elaborated, Vars.unwritten vars ~default ~loc:ty1.loc, syntax
+            in
+            let curried_default =
+              Arrow_modes.join_known curried side1 ~var:(fun var ->
+                Mode.Var.lower var, Mode.Var.upper var)
+            in
+            let%bind.Result side2 =
+              Vars.mode_side vars mode ~default:curried_default
+            in
+            let%bind.Result ty2, syntax2 = elaborate ty2 in
+            let%map.Result () = result_floor side2 ~loc:mode.loc in
+            ( Type.TArrow
+                ( ty1
+                , ty2
+                , { arg = side1
+                  ; res = side2
+                  ; curry = Vars.curry vars ~res:side2 ~curried_result:true
+                  } )
+            , Type_expr.Curried_arrow (syntax1, mode, syntax2) )
+          | _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode
+                    "a curried arrow mode (`-> @(...)`) must be followed by \
+                     another arrow"))))
     | Tuple tys ->
       let%map.Result tys = map_result tys ~f:elaborate in
       let tys, syntax = List.unzip tys in
@@ -2698,7 +2748,7 @@ let decl_reaches_splice t root =
     match expr.txt with
     | Splice _ -> true
     | Var _ -> false
-    | Arrow (a, b) ->
+    | Arrow (a, b) | Curried_arrow (a, _, b) ->
       expr_reaches_splice module_ ~by_value:false a
       || expr_reaches_splice module_ ~by_value:false b
     | Code { inner; context } ->

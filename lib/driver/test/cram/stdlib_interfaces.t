@@ -1,13 +1,44 @@
 print-interface prints the interface of a source of Core in a checkout, as
 within the prelude, ignoring its .stagi. Each reads back as a .stagi sealing its
-module, unless listed below as a gap (see docs/plans.md).
+module.
 
-  $ ROOT=$PWD && cd "$(mktemp -d)" && mkdir -p stag/stdlib && cp -RL "$ROOT"/../../../../stag-stdlib stag/ && cp -RL "$ROOT"/../../../../stdlib/core "$ROOT"/../../../../stdlib/prelude stag/stdlib/ && chmod -R u+w stag && cd stag && rm -f stdlib/core/*.stagi
+  $ ROOT=$PWD && cd "$(mktemp -d)" && mkdir -p stag/stdlib && cp -RL "$ROOT"/../../../../stag-stdlib stag/ && cp -RL "$ROOT"/../../../../stdlib/core "$ROOT"/../../../../stdlib/prelude stag/stdlib/ && chmod -R u+w stag && cd stag
+
+The checked-in .stagi files seal Core, hiding internal modules and keeping
+Core.Lru.t abstract.
+
+  $ stag check stdlib/prelude/prelude.stag > /dev/null && echo "prelude sealed"
+  prelude sealed
+  $ for expr in \
+  >   'Core.Char.Internal.is_between' \
+  >   'Core.Map.Internal.create' \
+  >   'Core.Lru.Internal.unlink' \
+  >   'Core.String.Internal.escape_char' \
+  >   'Core.Sexp.Internal.of_sexp_error' \
+  >   'Core.Sexp_parser.Context.create' \
+  >   'Core.Sexp_printer.Pretty.margin' \
+  >   'Core.Sexp_derive.Context.create'
+  > do
+  >   echo "let x = $expr" > prog.stag
+  >   stag check prog.stag 2>&1 | grep -m1 Error:
+  > done
+  Error: Unbound module Core.Char.Internal
+  Error: Unbound module Core.Map.Internal
+  Error: Unbound module Core.Lru.Internal
+  Error: Unbound module Core.String.Internal
+  Error: Unbound module Core.Sexp.Internal
+  Error: Unbound module Core.Sexp_parser.Context
+  Error: Unbound module Core.Sexp_printer.Pretty
+  Error: Unbound module Core.Sexp_derive.Context
+  $ echo 'let f (c : Core.Lru.t[int, int, gc]) = c.size' > prog.stag && stag check prog.stag 2>&1 | grep -m1 Error:
+  Error: Unbound record field prelude.Core.Lru.size (the signature of Core.Lru hides it)
+
+  $ rm -f stdlib/core/*.stagi
 
   $ stag print-interface stdlib/core/option.stag | head -3
   val some : 'a @ 'm0 -> option['a] @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-  val is_some : option['a] @ _ -> bool @@ const
-  val is_none : option['a] @ _ -> bool @@ const
+  val is_some : option['a] @ _ -> bool @ _ @@ const
+  val is_none : option['a] @ _ -> bool @ _ @@ const
 
   $ for f in $(ls stdlib/core/*.stag | LC_ALL=C sort); do
   >   stag print-interface $f > interface || echo "$f: print-interface failed"

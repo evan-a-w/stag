@@ -33,6 +33,9 @@ and may be checked along with them.
   $ cat >> stdlib/core/list.stag <<'X'
   > let length_plus_one l = Int.succ (length l)
   > X
+  $ cat >> stdlib/core/list.stagi <<'X'
+  > val length_plus_one : list['a] @ _ -> int @ _ @@ const
+  > X
   $ stag check tests/t.stag
   module T : sig
     val x : int
@@ -179,4 +182,8 @@ Without the marker, they are programs.
   235 |   | Cons * (_, rest), true -> drop (Int.pred n) rest
                                             ^^^^^^^^
   Error: Unbound value Int.pred
+  File "stag/stdlib/core/list.stagi", line 52, characters 4-19:
+  52 | val length_plus_one : list['a] @ _ -> int @ _ @@ const
+           ^^^^^^^^^^^^^^^
+  Error: The value length_plus_one of the signature is not defined by the module
   [1]

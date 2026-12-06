@@ -605,3 +605,91 @@ module type S = sig type w = int end|}
     end
     |}]
 ;;
+
+let%expect_test "a module signature can name its own types and earlier \
+                 submodules"
+  =
+  (* A nested module shadowing [type t] can still name the enclosing sealed
+     module's [t], and an earlier submodule via the sealed module's name. *)
+  File_check.check_files
+    [ ( "u.stag"
+      , {|type t = A of int | B of list[t]
+module Sub = struct
+  type s = string
+end
+module Inner = struct
+  type t = { outer : U.t; sub : U.Sub.s }
+  let make outer sub = { outer = outer; sub = sub }
+end|}
+      )
+    ; ( "u.stagi"
+      , {|type t = A of int | B of list[t]
+module Sub : sig
+  type s = string
+end
+module Inner : sig
+  type t = { outer : U.t; sub : U.Sub.s }
+  val make : U.t -> U.Sub.s -> t
+end|}
+      )
+    ];
+  [%expect
+    {|
+    module U : sig
+      type t = A of int | B of list[t]
+      module Sub : sig
+        type s = string
+      end
+      module Inner : sig
+        type t = { outer : U.t; sub : Sub.s }
+        val make : U.t -> Sub.s -> t
+      end
+    end
+    |}];
+  (* A submodule declared later is still not visible via the module's own name. *)
+  File_check.check_files
+    [ ( "u.stag"
+      , {|module Early = struct type u = int end
+module Late = struct type t = int end|}
+      )
+    ; ( "u.stagi"
+      , {|module Early : sig type u = U.Late.t end
+module Late : sig type t = int end|}
+      )
+    ];
+  [%expect
+    {|
+    File "u.stagi", line 1, characters 28-29:
+    1 | module Early : sig type u = U.Late.t end
+                                    ^
+    Error: Unbound module U
+    |}];
+  (* When an outer module has the same name, types not declared by the inner
+     module still resolve to the outer module. *)
+  File_check.check
+    {|module Q = struct type t = string end
+module type S = sig
+  module Q : sig type u = Q.t end
+end
+module X : S = struct
+  module Q = struct type u = string end
+end|};
+  [%expect
+    {|
+    module A : sig
+      module Q : sig
+        type t = string
+      end
+      module type S = sig
+        module Q : sig
+          type u = A.Q.t
+        end
+      end
+      module X : sig
+        module Q : sig
+          type u = A.Q.t
+        end
+      end
+    end
+    |}]
+;;

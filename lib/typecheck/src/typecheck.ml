@@ -5131,6 +5131,7 @@ let equivalent_module_types
         | Row row -> closed_row row
         | Mode mode -> closed_mode mode)
     | Arrow (a, b) -> closed a && closed b
+    | Curried_arrow (a, mode, b) -> closed a && closed_mode mode && closed b
     | Tuple tys -> List.for_all tys ~f:closed
     | Code { inner; context } -> closed inner && closed_row context
     | Record row | Variant row -> closed_row row

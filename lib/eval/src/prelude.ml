@@ -68,7 +68,7 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
         | Ty ty -> type_expr ~shadowed ty
         | Row r -> row ~shadowed r
         | Mode _ -> ())
-    | Arrow (a, b) ->
+    | Arrow (a, b) | Curried_arrow (a, _, b) ->
       type_expr ~shadowed a;
       type_expr ~shadowed b
     | Tuple tys -> List.iter tys ~f:(type_expr ~shadowed)
