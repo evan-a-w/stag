@@ -3740,28 +3740,33 @@ let find_path
 
 (* The error for [path], whose first name is not found from [t] past [blocked]. *)
 let unbound_head t namespace (path : Decl_path.t) ~loc ~unbound ~blocked =
-  let t, segments = start t path in
-  let member, kind, loc =
-    match segments, namespace with
-    | [], _ -> assert false
-    | [ name ], _ ->
-      (Member_kind.Member namespace, Path.Segment.name name), unbound path, loc
-    | Name head :: _, Namespace.Value when Prim.is_module head ->
-      (Module, head), unbound path, loc
-    | head :: _, _ ->
-      ( (Module, Path.Segment.name head)
-      , Typecheck_error.Kind.Unbound_module (with_names path [ head ])
-      , prefix_loc loc ~path ~written:[ head ] )
-  in
-  if after_failed_splice t member
-  then Typecheck_error.already_reported
-  else (
-    let after =
-      match blocked with
-      | Some _ -> None
-      | None -> generated_after t member
+  match path with
+  | Resolved _ | Resolved_module _ -> Typecheck_error.create ~loc (unbound path)
+  | Path _ | Root _ ->
+    let t, segments = start t path in
+    let member, kind, loc =
+      match segments, namespace with
+      | [], _ -> assert false
+      | [ name ], _ ->
+        ( (Member_kind.Member namespace, Path.Segment.name name)
+        , unbound path
+        , loc )
+      | Name head :: _, Namespace.Value when Prim.is_module head ->
+        (Module, head), unbound path, loc
+      | head :: _, _ ->
+        ( (Module, Path.Segment.name head)
+        , Typecheck_error.Kind.Unbound_module (with_names path [ head ])
+        , prefix_loc loc ~path ~written:[ head ] )
     in
-    Typecheck_error.create ~loc (with_note kind ~blocked ~after))
+    if after_failed_splice t member
+    then Typecheck_error.already_reported
+    else (
+      let after =
+        match blocked with
+        | Some _ -> None
+        | None -> generated_after t member
+      in
+      Typecheck_error.create ~loc (with_note kind ~blocked ~after))
 ;;
 
 module Peek = struct
@@ -5415,7 +5420,8 @@ let find_value t path ~loc : (Value.t, _) Result.t =
         | Some _, Some splice, _, _ -> Error (cycle splice ~name:path ~loc)
         | Some prim, None, _, _ -> Ok (Prim prim)
         | None, None, Some intrinsic, _ -> Ok (Intrinsic intrinsic)
-        | None, None, None, Path [ Name _ ] -> Ok Unbound
+        | None, None, None, (Path [ Name _ ] | Resolved _ | Resolved_module _)
+          -> Ok Unbound
         | None, _, _, _ ->
           Error (unbound_head t Value path ~loc ~unbound:not_in_scope ~blocked)))
 ;;

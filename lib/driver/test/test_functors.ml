@@ -656,7 +656,6 @@ let gg : M.G.G.G.t = Nil
         module P : sig
           type t = list[O.t]
         end
-        module G = F(F(F.H#1).P)
         type u = Mk of O.t
         module Q : sig
           type t = u
@@ -719,7 +718,7 @@ module M = F (A)
           module G (X : sig
             type t
           end) : sig end
-          module I = F(F.G.H#1).G(F(F.G.H#1).P)
+          module I : sig end
         end
       end
       module I = G(P)
