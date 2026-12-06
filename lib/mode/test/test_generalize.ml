@@ -1390,6 +1390,18 @@ let%expect_test "duplicate and inflationary self edges are skipped, respecting \
   print_s
     [%message
       "distinct morphisms" ~f_locality:((Var.lower f).locality : Locality.t)];
+  (* A non-inflationary self-edge (release) is NOT skipped. *)
+  let g = Var.create ids ~rank:0 in
+  ok (Var.submode ~locality:Locality_map.release g g (reason "release self"));
+  ok (Var.at_least g Locality Regional (reason "g regional"));
+  let h = Var.create ids ~rank:0 in
+  ok (Var.submode ~locality:Locality_map.release h h (reason "release self"));
+  ok (Var.at_most h Locality Regional (reason "h at most regional"));
+  print_s
+    [%message
+      "non-inflationary self-edge"
+        ~g_lower:((Var.lower g).locality : Locality.t)
+        ~h_upper:((Var.upper h).locality : Locality.t)];
   [%expect
     {|
     ((once 33) (fifty 33))
@@ -1397,6 +1409,7 @@ let%expect_test "duplicate and inflationary self edges are skipped, respecting \
     ("both rolled back" (d_locality Global))
     (re-added (d_locality Local))
     ("distinct morphisms" (f_locality Local))
+    ("non-inflationary self-edge" (g_lower Local) (h_upper Global))
     |}]
 ;;
 

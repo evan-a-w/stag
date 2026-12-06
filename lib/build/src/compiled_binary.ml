@@ -15,6 +15,11 @@ module Runtime = struct
           "Invalid runtime (expected \"c\" or \"stag\")" (runtime : string)]
   ;;
 
+  let to_string = function
+    | C -> "c"
+    | Stag -> "stag"
+  ;;
+
   let rt_archive = function
     | C -> None
     | Stag -> Some Stag_runtime_archive.content
@@ -33,10 +38,7 @@ module Options = struct
 
   let baseline_mode { runtime; opt_level } : Measure.Baseline.Mode.t =
     Compiled
-      { runtime =
-          (match runtime with
-           | C -> "c"
-           | Stag -> "stag")
+      { runtime = Runtime.to_string runtime
       ; opt_level = Llvm.Opt_level.to_int opt_level
       }
   ;;
@@ -48,7 +50,10 @@ module Options = struct
         (optional
            (Arg_type.create (fun string ->
               Runtime.of_string string |> Or_error.ok_exn)))
-        ~doc:"RUNTIME runtime to link with -compiled: c (default) or stag"
+        ~doc:
+          (sprintf
+             "RUNTIME runtime to link with -compiled: c or stag (default: %s)"
+             (Runtime.to_string default.runtime))
     and opt_level =
       flag
         "O"

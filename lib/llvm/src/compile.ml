@@ -54,19 +54,40 @@ let with_temp_dir ~f =
 (* Process-scoped on-disk cache of extracted runtime [.a] archives so repeated
    links don't rewrite a ~1 MB archive on every [ir_to_exe] call. *)
 module Cached_archive = struct
-  let cache_dir =
-    lazy
-      (let dir = Filename_unix.temp_dir "stag_rt_cache_" "" in
-       let owner = Core_unix.getpid () in
-       Stdlib.at_exit (fun () ->
-         if Pid.equal (Core_unix.getpid ()) owner then rm_rf dir);
-       dir)
-  ;;
-
+  let max_phys_entries = 16
+  let cache_dir : (Pid.t * string) option ref = ref None
   let by_phys : (string * string) list ref = ref []
   let by_digest : string String.Table.t = String.Table.create ()
 
+  let ensure_dir () =
+    let pid = Core_unix.getpid () in
+    match !cache_dir with
+    | Some (owner, dir) when Pid.equal owner pid && Stdlib.Sys.file_exists dir
+      -> dir
+    | _ ->
+      by_phys := [];
+      Hashtbl.clear by_digest;
+      let dir = Filename_unix.temp_dir "stag_rt_cache_" "" in
+      cache_dir := Some (pid, dir);
+      Stdlib.at_exit (fun () ->
+        if Pid.equal (Core_unix.getpid ()) pid then rm_rf dir);
+      dir
+  ;;
+
+  let write_atomic ~dir ~dst ~data =
+    let tmp = Filename_unix.temp_file ~in_dir:dir "libstag_rt_" ".tmp" in
+    try
+      Out_channel.write_all tmp ~data;
+      Core_unix.rename ~src:tmp ~dst
+    with
+    | exn ->
+      (try Core_unix.unlink tmp with
+       | _ -> ());
+      raise exn
+  ;;
+
   let path ~archive =
+    let dir = ensure_dir () in
     match
       List.find !by_phys ~f:(fun (bytes, _) -> phys_equal bytes archive)
     with
@@ -77,16 +98,16 @@ module Cached_archive = struct
         match Hashtbl.find by_digest digest with
         | Some path when Stdlib.Sys.file_exists path -> path
         | _ ->
-          let dir = force cache_dir in
           let path = Filename.concat dir (sprintf "libstag_rt_%s.a" digest) in
-          Out_channel.write_all path ~data:archive;
+          write_atomic ~dir ~dst:path ~data:archive;
           Hashtbl.set by_digest ~key:digest ~data:path;
           path
       in
-      by_phys
-      := (archive, path)
-         :: List.filter !by_phys ~f:(fun (bytes, _) ->
-           not (phys_equal bytes archive));
+      let rest =
+        List.filter !by_phys ~f:(fun (bytes, _) ->
+          not (phys_equal bytes archive))
+      in
+      by_phys := List.take ((archive, path) :: rest) max_phys_entries;
       path
   ;;
 end
