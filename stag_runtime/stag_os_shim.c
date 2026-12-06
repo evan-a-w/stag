@@ -12,8 +12,22 @@
 #include <string.h>
 #include <sys/stat.h>
 
-_Static_assert(sizeof(jmp_buf) <= 472,
+_Static_assert(sizeof(jmp_buf) < STAG_EXN_FRAME_OFF_SHADOW_DEPTH,
                "jmp_buf must fit before Stag exn frame metadata at offset 472");
+_Static_assert(sizeof(stag_exn_frame_t) == STAG_EXN_FRAME_BYTES,
+               "stag_exn_frame_t must be 512 bytes");
+_Static_assert(offsetof(stag_exn_frame_t, env) == 0U &&
+                   offsetof(stag_exn_frame_t, shadow_depth) ==
+                       STAG_EXN_FRAME_OFF_SHADOW_DEPTH &&
+                   offsetof(stag_exn_frame_t, region_mark) ==
+                       STAG_EXN_FRAME_OFF_REGION_MARK &&
+                   offsetof(stag_exn_frame_t, region_depth) ==
+                       STAG_EXN_FRAME_OFF_REGION_DEPTH &&
+                   offsetof(stag_exn_frame_t, region_pos) ==
+                       STAG_EXN_FRAME_OFF_REGION_POS &&
+                   offsetof(stag_exn_frame_t, prev) ==
+                       STAG_EXN_FRAME_OFF_PREV,
+               "stag_exn_frame_t field offsets must match stag_runtime/exn.stag");
 _Static_assert(sizeof(stag_gc_stats_t) == 48,
                "stag_gc_stats_t layout must match Gc.fill_stats");
 _Static_assert(offsetof(stag_gc_stats_t, collections) == 0 &&

@@ -91,6 +91,7 @@ let ds_init (_ : unit) : unit =
   g_ds_positions <- State.xcalloc 16 8;
   g_ds_generations <- State.xcalloc 16 8;
   g_ds_depth <- 0;
+  g_total_stack_words <- 0;
   ds_enter_seg 0
 
 let ds_free_segs_loop (i : int) : unit =
@@ -114,7 +115,8 @@ let ds_shutdown (_ : unit) : unit =
   g_ds_depth <- 0;
   g_ds_region_cap <- 0;
   g_ds_positions <- Unsafe.Raw_ptr.null;
-  g_ds_generations <- Unsafe.Raw_ptr.null
+  g_ds_generations <- Unsafe.Raw_ptr.null;
+  g_total_stack_words <- 0
 
 let ds_grow (bytes : int) : unit =
   ds_seg_set_end g_ds_cur_seg g_ds_top;

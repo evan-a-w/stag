@@ -18,44 +18,75 @@ let frame_off_prev = 504
 let mut g_exn_top = Unsafe.Raw_ptr.null
 let mut g_exn_names = Unsafe.Raw_ptr.null
 let mut g_exn_names_count = 0
+let mut g_exn_names_cap = 0
 
 let init (_ : unit) : unit =
   g_exn_top <- Unsafe.Raw_ptr.null;
   State.g_pending_exn <- Unsafe.Raw_ptr.null;
   g_exn_names <- Unsafe.Raw_ptr.null;
-  g_exn_names_count <- 0
+  g_exn_names_count <- 0;
+  g_exn_names_cap <- 0
 
 let shutdown (_ : unit) : unit =
   Os.c_free g_exn_names;
   g_exn_names <- Unsafe.Raw_ptr.null;
   g_exn_names_count <- 0;
+  g_exn_names_cap <- 0;
   g_exn_top <- Unsafe.Raw_ptr.null;
   State.g_pending_exn <- Unsafe.Raw_ptr.null
 
-let register_exn_names (names : Unsafe.Raw_ptr.t) (count : int) : unit =
+let grow_cap_loop (cap : int) (needed : int) (max_c : int) : int =
+  match Int.uge cap needed with
+  | true -> cap
+  | false ->
+    (match Int.ugt cap (Unsafe.Int.udiv max_c 2) with
+     | true -> needed
+     | false -> grow_cap_loop (Int.mul cap 2) needed max_c)
+
+let register_exn_names (first_id : int) (names : Unsafe.Raw_ptr.t) (count : int) : unit =
   State.require_init ();
-  let mut copy = Unsafe.Raw_ptr.null in
-  let mut new_count = 0 in
-  (match Unsafe.Raw_ptr.is_null names with
-   | true -> ()
-   | false ->
-     (match Int.ugt count 0 with
-      | true ->
-        let max_c = Unsafe.Int.udiv (Header.u64_max ()) 8 in
-        (match Int.ugt count max_c with
-         | true ->
-           let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "register_exn_names: count overflow") in
-           State.fatal_msg State.g_fatal_buf n
-         | false -> ());
-        let bytes = Int.mul count 8 in
-        let buf = State.xmalloc bytes in
-        Unsafe.Raw_ptr.memcpy buf names bytes;
-        copy <- buf;
-        new_count <- count
-      | false -> ()));
-  Os.c_free g_exn_names;
-  g_exn_names <- copy;
-  g_exn_names_count <- new_count
+  match Unsafe.Raw_ptr.is_null names with
+  | true -> ()
+  | false ->
+    (match Int.equal count 0 with
+     | true -> ()
+     | false ->
+       let umax = Header.u64_max () in
+       let max_c = Unsafe.Int.udiv umax 8 in
+       (match Int.ugt first_id (Int.sub umax count) with
+        | true ->
+          let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "register_exn_names: count overflow") in
+          State.fatal_msg State.g_fatal_buf n
+        | false -> ());
+       let needed = Int.add first_id count in
+       (match Int.ugt needed max_c with
+        | true ->
+          let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "register_exn_names: count overflow") in
+          State.fatal_msg State.g_fatal_buf n
+        | false -> ());
+       (match Int.ugt needed g_exn_names_cap with
+        | true ->
+          let start_cap =
+            match Int.equal g_exn_names_cap 0 with
+            | true -> 8
+            | false -> g_exn_names_cap
+          in
+          let new_cap = grow_cap_loop start_cap needed max_c in
+          let grown = State.xrealloc g_exn_names (Int.mul new_cap 8) in
+          let delta = Int.sub new_cap g_exn_names_cap in
+          Unsafe.Raw_ptr.memzero
+            (Unsafe.Raw_ptr.add grown (Int.mul g_exn_names_cap 8))
+            (Int.mul delta 8);
+          g_exn_names <- grown;
+          g_exn_names_cap <- new_cap
+        | false -> ());
+       Unsafe.Raw_ptr.memcpy
+         (Unsafe.Raw_ptr.add g_exn_names (Int.mul first_id 8))
+         names
+         (Int.mul count 8);
+       match Int.ugt needed g_exn_names_count with
+       | true -> g_exn_names_count <- needed
+       | false -> ())
 
 let exn_push (frame : Unsafe.Raw_ptr.t) : unit =
   State.require_init ();

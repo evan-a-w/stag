@@ -9,10 +9,24 @@
 #include <string.h>
 #include <unistd.h>
 
-_Static_assert(sizeof(stag_exn_frame_t) <= 512,
-               "stag_exn_frame_t fits in 512 bytes");
-_Static_assert(offsetof(stag_exn_frame_t, env) == 0,
+_Static_assert(sizeof(stag_exn_frame_t) == STAG_EXN_FRAME_BYTES,
+               "stag_exn_frame_t must be 512 bytes");
+_Static_assert(offsetof(stag_exn_frame_t, env) == 0U,
                "stag_exn_frame_t.env at offset 0");
+_Static_assert(offsetof(stag_exn_frame_t, shadow_depth) ==
+                   STAG_EXN_FRAME_OFF_SHADOW_DEPTH,
+               "stag_exn_frame_t.shadow_depth at offset 472");
+_Static_assert(offsetof(stag_exn_frame_t, region_mark) ==
+                   STAG_EXN_FRAME_OFF_REGION_MARK,
+               "stag_exn_frame_t.region_mark at offset 480");
+_Static_assert(offsetof(stag_exn_frame_t, region_depth) ==
+                   STAG_EXN_FRAME_OFF_REGION_DEPTH,
+               "stag_exn_frame_t.region_depth at offset 488");
+_Static_assert(offsetof(stag_exn_frame_t, region_pos) ==
+                   STAG_EXN_FRAME_OFF_REGION_POS,
+               "stag_exn_frame_t.region_pos at offset 496");
+_Static_assert(offsetof(stag_exn_frame_t, prev) == STAG_EXN_FRAME_OFF_PREV,
+               "stag_exn_frame_t.prev at offset 504");
 
 static const char *const k_default_exn_names[4] = {
     "Division_by_zero",
@@ -57,6 +71,7 @@ void stag_rt_destroy(stag_rt_t *rt) {
     stag_prim_shutdown_rt(rt);
     stag_exn_shutdown_rt(rt);
     stag_gc_shutdown_rt(rt);
+    stag_quote_shutdown_rt(rt);
     stag_stack_shutdown_rt(rt);
     stag_static_shutdown_rt(rt);
     stag_heap_shutdown_rt(rt);
@@ -109,25 +124,50 @@ void stag_exn_shutdown_rt(stag_rt_t *rt) {
 }
 
 void stag_rt_register_exn_names(stag_rt_t *rt,
+                                size_t first_id,
                                 const char *const *names,
                                 size_t count) {
   stag_rt_require(rt, "stag_rt_register_exn_names");
-  const char **copy = NULL;
-  size_t new_count = 0;
-  if (names != NULL && count > 0) {
-    if (count > SIZE_MAX / sizeof(const char *)) {
-      stag_rt_fatal("stag_rt_register_exn_names: count overflow (%zu)", count);
+  if (names == NULL || count == 0U) {
+    return;
+  }
+  if (first_id > SIZE_MAX - count) {
+    stag_rt_fatal("stag_rt_register_exn_names: count overflow (%zu + %zu)",
+                  first_id, count);
+  }
+  size_t needed = first_id + count;
+  if (needed > SIZE_MAX / sizeof(const char *)) {
+    stag_rt_fatal("stag_rt_register_exn_names: count overflow (%zu)", needed);
+  }
+  if (needed > rt->exn.names_cap) {
+    size_t new_cap = (rt->exn.names_cap == 0U) ? 8U : rt->exn.names_cap;
+    while (new_cap < needed) {
+      if (new_cap > SIZE_MAX / 2U) {
+        new_cap = needed;
+        break;
+      }
+      new_cap *= 2U;
     }
-    copy = (const char **)malloc(count * sizeof(const char *));
-    if (copy == NULL) {
+    if (new_cap > SIZE_MAX / sizeof(const char *)) {
+      new_cap = needed;
+    }
+    const char **grown = (const char **)realloc(
+        (void *)rt->exn.names, new_cap * sizeof(const char *));
+    if (grown == NULL) {
       stag_rt_fatal("out of memory (stag_rt_register_exn_names)");
     }
-    memcpy((void *)copy, names, count * sizeof(const char *));
-    new_count = count;
+    memset((void *)(grown + rt->exn.names_cap),
+           0,
+           (new_cap - rt->exn.names_cap) * sizeof(const char *));
+    rt->exn.names = grown;
+    rt->exn.names_cap = new_cap;
   }
-  free((void *)rt->exn.names);
-  rt->exn.names = copy;
-  rt->exn.names_count = new_count;
+  memcpy((void *)(rt->exn.names + first_id),
+         names,
+         count * sizeof(const char *));
+  if (needed > rt->exn.names_count) {
+    rt->exn.names_count = needed;
+  }
 }
 
 void stag_rt_exn_push(stag_rt_t *rt, stag_exn_frame_t *frame) {
@@ -291,9 +331,11 @@ STAG_NORETURN void stag_rt_raise(stag_rt_t *rt, void *exn_block) {
  * Default Global-Instance Exception Wrappers & Fatal Errors
  * ========================================================================= */
 
-void stag_register_exn_names(const char *const *names, size_t count) {
+void stag_register_exn_names(size_t first_id,
+                             const char *const *names,
+                             size_t count) {
   stag_rt_register_exn_names(stag_rt_require_default("stag_register_exn_names"),
-                             names, count);
+                             first_id, names, count);
 }
 
 void stag_exn_push(stag_exn_frame_t *frame) {

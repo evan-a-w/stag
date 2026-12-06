@@ -15,11 +15,26 @@
 
 #ifdef STAG_QUOTE_STANDALONE
 #define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << 40)
+#define STAG_CAPTURE_CHUNK_SLOTS ((size_t)64U)
+
+typedef struct stag_capture_chunk {
+  struct stag_capture_chunk *next;
+  void *slots[STAG_CAPTURE_CHUNK_SLOTS];
+} stag_capture_chunk_t;
+
+typedef struct {
+  stag_capture_chunk_t *chunks;
+  size_t current_used;
+  void ***free_slots;
+  size_t free_len;
+  size_t free_cap;
+} stag_capture_pool_t;
 
 extern void stag_set_handle_finalizer_if_null(stag_handle_finalizer_fn fn,
                                               void *userdata);
 
 static uint64_t g_standalone_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
+static stag_capture_pool_t g_standalone_capture_pool = {0};
 
 static STAG_NORETURN void stag_rt_fatal(const char *fmt, ...) {
   va_list ap;
@@ -196,6 +211,7 @@ typedef struct {
  * compiles. A GC root slot holds the box while the capture lives. */
 typedef struct {
   uint64_t refcount;
+  stag_capture_pool_t *pool;
   void **slot;
   uint64_t type_id;
 } stag_capture_t;
@@ -426,44 +442,72 @@ static stag_lit_t lit_clone(const stag_lit_t *lit) {
   return out;
 }
 
-/* GC root slots of captures, in chunks registered once and never freed. */
-enum { CAPTURE_CHUNK_SLOTS = 64 };
-
-static void ***g_capture_free_slots = NULL;
-static size_t g_capture_free_len = 0;
-static size_t g_capture_free_cap = 0;
-static void **g_capture_chunk = NULL;
-static size_t g_capture_chunk_used = CAPTURE_CHUNK_SLOTS;
-
-static void **capture_slot_alloc(stag_rt_t *rt) {
-  if (g_capture_free_len > 0U) {
-    return g_capture_free_slots[--g_capture_free_len];
-  }
-  if (g_capture_chunk_used == CAPTURE_CHUNK_SLOTS) {
-    g_capture_chunk = (void **)calloc(CAPTURE_CHUNK_SLOTS, sizeof(void *));
-    if (g_capture_chunk == NULL) {
-      stag_rt_fatal("stag_quote: out of memory (capture roots)");
-    }
-    stag_rt_register_global_roots(rt, g_capture_chunk, CAPTURE_CHUNK_SLOTS);
-    g_capture_chunk_used = 0U;
-  }
-  return &g_capture_chunk[g_capture_chunk_used++];
+/* Per-runtime pool of GC root slots for captured values, freed on shutdown. */
+static stag_capture_pool_t *capture_pool_of_rt(stag_rt_t *rt) {
+#ifdef STAG_QUOTE_STANDALONE
+  (void)rt;
+  return &g_standalone_capture_pool;
+#else
+  return &rt->capture_pool;
+#endif
 }
 
-static void capture_slot_free(void **slot) {
+static void **capture_slot_alloc(stag_rt_t *rt, stag_capture_pool_t **out_pool) {
+  stag_capture_pool_t *pool = capture_pool_of_rt(rt);
+  *out_pool = pool;
+  if (pool->free_len > 0U) {
+    return pool->free_slots[--pool->free_len];
+  }
+  if (pool->chunks == NULL || pool->current_used == STAG_CAPTURE_CHUNK_SLOTS) {
+    stag_capture_chunk_t *chunk =
+        (stag_capture_chunk_t *)calloc(1U, sizeof(stag_capture_chunk_t));
+    if (chunk == NULL) {
+      stag_rt_fatal("stag_quote: out of memory (capture roots)");
+    }
+    chunk->next = pool->chunks;
+    pool->chunks = chunk;
+    pool->current_used = 0U;
+    stag_rt_register_global_roots(rt, chunk->slots, STAG_CAPTURE_CHUNK_SLOTS);
+  }
+  return &pool->chunks->slots[pool->current_used++];
+}
+
+static void capture_slot_free(stag_capture_pool_t *pool, void **slot) {
   *slot = NULL;
-  if (g_capture_free_len == g_capture_free_cap) {
-    size_t cap = (g_capture_free_cap == 0U) ? 16U : (g_capture_free_cap * 2U);
+  if (pool->free_len == pool->free_cap) {
+    size_t cap = (pool->free_cap == 0U) ? 16U : (pool->free_cap * 2U);
     void ***grown =
-        (void ***)realloc(g_capture_free_slots, cap * sizeof(void **));
+        (void ***)realloc(pool->free_slots, cap * sizeof(void **));
     if (grown == NULL) {
       stag_rt_fatal("stag_quote: out of memory (capture roots)");
     }
-    g_capture_free_slots = grown;
-    g_capture_free_cap = cap;
+    pool->free_slots = grown;
+    pool->free_cap = cap;
   }
-  g_capture_free_slots[g_capture_free_len++] = slot;
+  pool->free_slots[pool->free_len++] = slot;
 }
+
+static void capture_pool_shutdown(stag_capture_pool_t *pool) {
+  stag_capture_chunk_t *chunk = pool->chunks;
+  while (chunk != NULL) {
+    stag_capture_chunk_t *next = chunk->next;
+    free(chunk);
+    chunk = next;
+  }
+  free(pool->free_slots);
+  memset(pool, 0, sizeof(*pool));
+}
+
+#ifdef STAG_QUOTE_STANDALONE
+void stag_quote_standalone_shutdown(void) {
+  capture_pool_shutdown(&g_standalone_capture_pool);
+  g_standalone_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
+}
+#else
+void stag_quote_shutdown_rt(stag_rt_t *rt) {
+  capture_pool_shutdown(&rt->capture_pool);
+}
+#endif
 
 static stag_capture_t *capture_ref(stag_capture_t *cap) {
   if (cap != NULL) {
@@ -477,7 +521,7 @@ static void capture_unref(stag_capture_t *cap) {
     return;
   }
   if (--cap->refcount == 0ULL) {
-    capture_slot_free(cap->slot);
+    capture_slot_free(cap->pool, cap->slot);
     free(cap);
   }
 }
@@ -2657,14 +2701,15 @@ void *stag_quote_build(const void *tmpl_bytes, uint64_t tmpl_len,
                           splices, num_splices, level, NULL, NULL, 0U);
 }
 
-void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
-                                const void *static_ptrs,
-                                void *const *splices, uint64_t num_splices,
-                                int64_t level,
-                                const int64_t *capture_desc,
-                                void *const *capture_srcs,
-                                uint64_t num_captures) {
-  stag_rt_t *rt = stag_rt_require_default("stag_quote_build_captured");
+static void *quote_build_captured_impl(stag_rt_t *rt,
+                                       const void *tmpl_bytes, uint64_t tmpl_len,
+                                       const void *static_ptrs,
+                                       void *const *splices, uint64_t num_splices,
+                                       int64_t level,
+                                       const int64_t *capture_desc,
+                                       void *const *capture_srcs,
+                                       uint64_t num_captures) {
+  stag_rt_require(rt, "stag_rt_quote_build_captured");
   int64_t *stamps = (int64_t *)xcalloc((size_t)num_captures, sizeof(int64_t));
   stag_capture_t **captures = (stag_capture_t **)xcalloc(
       (size_t)num_captures, sizeof(stag_capture_t *));
@@ -2676,7 +2721,7 @@ void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
     stag_capture_t *cap = (stag_capture_t *)xmalloc(sizeof(stag_capture_t));
     cap->refcount = 1ULL;
     cap->type_id = (uint64_t)desc[1];
-    cap->slot = capture_slot_alloc(rt);
+    cap->slot = capture_slot_alloc(rt, &cap->pool);
     void *box = stag_rt_gc_alloc(
         rt, stag_header_scanned(scalar_words + ptr_words, scalar_words,
                                 STAG_COLOR_UNMARKED));
@@ -2701,6 +2746,34 @@ void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
   free(captures);
   free(stamps);
   return handle;
+}
+
+#ifndef STAG_QUOTE_STANDALONE
+void *stag_rt_quote_build_captured(stag_rt_t *rt,
+                                   const void *tmpl_bytes, uint64_t tmpl_len,
+                                   const void *static_ptrs,
+                                   void *const *splices, uint64_t num_splices,
+                                   int64_t level,
+                                   const int64_t *capture_desc,
+                                   void *const *capture_srcs,
+                                   uint64_t num_captures) {
+  return quote_build_captured_impl(rt, tmpl_bytes, tmpl_len, static_ptrs,
+                                   splices, num_splices, level, capture_desc,
+                                   capture_srcs, num_captures);
+}
+#endif
+
+void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
+                                const void *static_ptrs,
+                                void *const *splices, uint64_t num_splices,
+                                int64_t level,
+                                const int64_t *capture_desc,
+                                void *const *capture_srcs,
+                                uint64_t num_captures) {
+  return quote_build_captured_impl(
+      stag_rt_require_default("stag_quote_build_captured"),
+      tmpl_bytes, tmpl_len, static_ptrs, splices, num_splices, level,
+      capture_desc, capture_srcs, num_captures);
 }
 
 static void *quote_deserialize_impl(stag_rt_t *rt,
@@ -5824,10 +5897,11 @@ static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
   stag_rt_fatal("ser_expr: invalid expr tag");
 }
 
-void *stag_code_erase_run(void *code_handle,
-                          const char *loc,
-                          void **dst_ast_bytes_p) {
-  stag_rt_t *rt = stag_rt_require_default("stag_code_erase_run");
+static void *code_erase_run_impl(stag_rt_t *rt,
+                                 void *code_handle,
+                                 const char *loc,
+                                 void **dst_ast_bytes_p) {
+  stag_rt_require(rt, "stag_rt_code_erase_run");
   stag_ast_t *ast = unwrap_code_handle(code_handle, "stag_code_erase_run");
   ser_ctx_t ctx;
   memset(&ctx, 0, sizeof(ctx));
@@ -5860,4 +5934,20 @@ void *stag_code_erase_run(void *code_handle,
   }
   free(ctx.run_caps);
   return caps_block;
+}
+
+#ifndef STAG_QUOTE_STANDALONE
+void *stag_rt_code_erase_run(stag_rt_t *rt,
+                             void *code_handle,
+                             const char *loc,
+                             void **dst_ast_bytes_p) {
+  return code_erase_run_impl(rt, code_handle, loc, dst_ast_bytes_p);
+}
+#endif
+
+void *stag_code_erase_run(void *code_handle,
+                          const char *loc,
+                          void **dst_ast_bytes_p) {
+  return code_erase_run_impl(stag_rt_require_default("stag_code_erase_run"),
+                             code_handle, loc, dst_ast_bytes_p);
 }

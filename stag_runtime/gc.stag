@@ -36,6 +36,7 @@ let init (_ : unit) : unit =
   g_min_words <- default_min_words;
   g_live_footprint_words <- 0;
   g_allocated_words <- 0;
+  g_total_heap_words <- 0;
   g_collections <- 0;
   g_marked_blocks <- 0;
   g_marked_words <- 0;
@@ -59,7 +60,14 @@ let shutdown (_ : unit) : unit =
   g_globals_count <- 0;
   g_globals_cap <- 0;
   g_live_footprint_words <- 0;
-  g_allocated_words <- 0
+  g_allocated_words <- 0;
+  g_total_heap_words <- 0;
+  g_collections <- 0;
+  g_marked_blocks <- 0;
+  g_marked_words <- 0;
+  g_freed_blocks <- 0;
+  g_freed_words <- 0;
+  g_live_words_stat <- 0
 
 let set_config (space_overhead : int) (min_words : int) : unit =
   State.require_init ();

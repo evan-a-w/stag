@@ -18,6 +18,7 @@
 
 #define STAG_GC_ERR_BUF_SIZE     ((size_t)512U)
 #define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << 40)
+#define STAG_CAPTURE_CHUNK_SLOTS ((size_t)64U)
 
 /* Fatal internal runtime error (aborts process). */
 STAG_NORETURN void stag_rt_fatal(const char *fmt, ...);
@@ -95,6 +96,7 @@ typedef struct {
   stag_static_seg_t *current;
   const void **registered_blocks;
   size_t registered_count;
+  size_t registered_cap;
 } stag_static_state_t;
 
 typedef struct {
@@ -179,7 +181,21 @@ typedef struct {
   void *pending_exn;
   const char **names;
   size_t names_count;
+  size_t names_cap;
 } stag_exn_state_t;
+
+typedef struct stag_capture_chunk {
+  struct stag_capture_chunk *next;
+  void *slots[STAG_CAPTURE_CHUNK_SLOTS];
+} stag_capture_chunk_t;
+
+typedef struct {
+  stag_capture_chunk_t *chunks;
+  size_t current_used;
+  void ***free_slots;
+  size_t free_len;
+  size_t free_cap;
+} stag_capture_pool_t;
 
 struct stag_rt {
   bool initialized;
@@ -189,6 +205,7 @@ struct stag_rt {
   stag_shadow_stack_t ss;
   stag_gc_state_t gc;
   stag_exn_state_t exn;
+  stag_capture_pool_t capture_pool;
   uint64_t next_quote_stamp;
   int argc;
   char **argv;
@@ -272,9 +289,10 @@ void stag_exn_init_rt(stag_rt_t *rt);
 void stag_exn_shutdown_rt(stag_rt_t *rt);
 
 /* =========================================================================
- * Primitives Internals (stag_prim.c)
+ * Primitives & Quote Internals (stag_prim.c, stag_quote.c)
  * ========================================================================= */
 
 void stag_prim_shutdown_rt(stag_rt_t *rt);
+void stag_quote_shutdown_rt(stag_rt_t *rt);
 
 #endif /* STAG_RT_INTERNAL_H */

@@ -4595,6 +4595,7 @@ module Jit = struct
       ; first_fn : int
       ; first_static : int
       ; first_global : int
+      ; first_exn : int
       ; entry : Fn_id.t
       }
   end
@@ -4658,6 +4659,7 @@ module Jit = struct
     let first_fn = prog.next_fn_id in
     let first_static = prog.next_static_id in
     let first_global = Queue.length prog.globals in
+    let first_exn = Queue.length prog.exn_names in
     let%bind compiled_fns, compiled_globals, closure_used =
       collect_reachable_new
         ~visited
@@ -4738,6 +4740,7 @@ module Jit = struct
     ; first_fn
     ; first_static
     ; first_global
+    ; first_exn
     ; entry
     }
   ;;

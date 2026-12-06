@@ -327,7 +327,7 @@ module Make (B : Ir_builder_intf.S) = struct
     let rt_register_exn_names () =
       declare_extern_once
         ~name:"stag_register_exn_names"
-        ~params:[ ty_raw, None; ty_i64, None ]
+        ~params:[ ty_i64, None; ty_raw, None; ty_i64, None ]
         ~ret:(ty_void, None)
         ~attrs:[]
     in
@@ -541,9 +541,11 @@ module Make (B : Ir_builder_intf.S) = struct
             [ B.const_int b ty_i64 hdr; bytes_const ]
         in
         B.set_initializer b g init;
-        Queue.enqueue
-          static_bytes_ptrs
-          (B.const_gep_bytes b (B.const_global_ptr b g) 8)
+        if not (static_is_extern s.id)
+        then
+          Queue.enqueue
+            static_bytes_ptrs
+            (B.const_gep_bytes b (B.const_global_ptr b g) 8)
       | Scanned { scalar_words; ptr_words } ->
         let scalar_count = Array.length scalar_words in
         let ptr_count = Array.length ptr_words in
@@ -667,13 +669,19 @@ module Make (B : Ir_builder_intf.S) = struct
     in
     (* Pass 5: exception name table and static bytes block table *)
     let exn_names_table =
-      let n = Array.length program.exn_names in
-      if freestanding || n = 0
+      let first_exn =
+        match jit_module with
+        | Some m -> m.first_exn
+        | None -> 0
+      in
+      let n = Array.length program.exn_names - first_exn in
+      if freestanding || n <= 0
       then None
       else (
         let name_ptrs =
-          Array.to_list program.exn_names
-          |> List.mapi ~f:(fun i exn_name ->
+          List.init n ~f:(fun offset ->
+            let i = first_exn + offset in
+            let exn_name = program.exn_names.(i) in
             let str_ty = B.array_ty b ty_i8 (String.length exn_name + 1) in
             let gv =
               B.declare_global
@@ -698,7 +706,7 @@ module Make (B : Ir_builder_intf.S) = struct
             ~align:8
         in
         B.set_initializer b table (B.const_array b ty_raw name_ptrs);
-        Some (table, n))
+        Some (first_exn, table, n))
     in
     let static_bytes_table =
       let ptrs = Queue.to_list static_bytes_ptrs in
@@ -1708,14 +1716,18 @@ module Make (B : Ir_builder_intf.S) = struct
             ~attrs:[]
             ~name:""
           : B.value option);
-       Option.iter exn_names_table ~f:(fun (table, count) ->
+       Option.iter exn_names_table ~f:(fun (first_exn, table, count) ->
          ignore
            (B.build_call
               b
               ~tail:false
               ~callee:(rt_register_exn_names ())
               ~args:
-                [ ty_raw, None, B.global_value b table
+                [ ( ty_i64
+                  , None
+                  , B.const_value
+                      (B.const_int b ty_i64 (Int64.of_int first_exn)) )
+                ; ty_raw, None, B.global_value b table
                 ; ( ty_i64
                   , None
                   , B.const_value (B.const_int b ty_i64 (Int64.of_int count)) )
@@ -1855,7 +1867,26 @@ module Make (B : Ir_builder_intf.S) = struct
              ~name:""
            : B.value option)
       in
-      Option.iter exn_names_table ~f:(register (rt_register_exn_names ()));
+      Option.iter exn_names_table ~f:(fun (first_exn, table, count) ->
+        ignore
+          (B.build_call
+             b
+             ~tail:false
+             ~callee:(rt_register_exn_names ())
+             ~args:
+               [ ( ty_i64
+                 , None
+                 , B.const_value
+                     (B.const_int b ty_i64 (Int64.of_int first_exn)) )
+               ; ty_raw, None, B.global_value b table
+               ; ( ty_i64
+                 , None
+                 , B.const_value (B.const_int b ty_i64 (Int64.of_int count)) )
+               ]
+             ~ret:(ty_void, None)
+             ~attrs:[]
+             ~name:""
+           : B.value option));
       Option.iter
         static_bytes_table
         ~f:(register (rt_register_static_blocks ()));

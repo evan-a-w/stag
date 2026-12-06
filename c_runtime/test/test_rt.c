@@ -1182,22 +1182,34 @@ static void test_static_data(void) {
   CHECK(!stag_rt_static_owns(rt, (const char *)reg_empty_ptr + 1));
   CHECK(!stag_rt_static_owns(rt, reg_b_ptr));
 
-  /* Re-registration replaces previous table. */
+  /* Subsequent registration appends without removing earlier blocks. */
   const void *table2[1] = {reg_b_ptr};
   stag_rt_register_static_blocks(rt, table2, 1U);
-  CHECK(!stag_rt_static_owns(rt, reg_a_ptr));
-  CHECK(!stag_rt_static_owns(rt, reg_empty_ptr));
+  CHECK(stag_rt_static_owns(rt, reg_a_ptr));
+  CHECK(stag_rt_static_owns(rt, reg_empty_ptr));
   CHECK(stag_rt_static_owns(rt, reg_b_ptr));
   CHECK(stag_rt_static_owns(rt, (const char *)reg_b_ptr + 7));
   CHECK(!stag_rt_static_owns(rt, (const char *)reg_b_ptr + 8));
 
-  /* NULL / 0 clears registered static blocks. */
+  /* NULL / 0 is a no-op (does not clear existing registrations). */
   stag_rt_register_static_blocks(rt, NULL, 0U);
-  CHECK(!stag_rt_static_owns(rt, reg_b_ptr));
-
-  /* Re-register before stag_rt_destroy to exercise cleanup of copied table. */
-  stag_rt_register_static_blocks(rt, table1, 2U);
   CHECK(stag_rt_static_owns(rt, reg_a_ptr));
+  CHECK(stag_rt_static_owns(rt, reg_b_ptr));
+
+  /* Growth beyond initial capacity (8) preserves all registered blocks. */
+  uint64_t extra_blocks[10][2];
+  const void *extra_ptrs[10];
+  for (size_t i = 0; i < 10U; i++) {
+    extra_blocks[i][0] = stag_header_bytes(4ULL, STAG_COLOR_IMMORTAL);
+    extra_blocks[i][1] = (uint64_t)i;
+    extra_ptrs[i] = &extra_blocks[i][1];
+  }
+  stag_rt_register_static_blocks(rt, extra_ptrs, 10U);
+  CHECK(stag_rt_static_owns(rt, reg_a_ptr));
+  CHECK(stag_rt_static_owns(rt, reg_b_ptr));
+  for (size_t i = 0; i < 10U; i++) {
+    CHECK(stag_rt_static_owns(rt, extra_ptrs[i]));
+  }
 
   stag_rt_destroy(rt);
   printf("static data: ok\n");
@@ -2516,6 +2528,124 @@ static void test_quote_gc_stress_and_finalizers(void) {
   printf("quote gc stress & finalizers: ok\n");
 }
 
+static void build_persistent_var_tmpl(qbuf_t *buf, uint64_t stamp,
+                                      const char *name) {
+  qbuf_init(buf);
+  qbuf_u8(buf, STAG_EXPR_VAR);
+  qbuf_u8(buf, STAG_VAR_PERSISTENT_LOCAL);
+  qbuf_ident(buf, stamp, name, 0);
+}
+
+static void test_capture_root_pool_and_exn_abi(void) {
+  /* Verify stag_exn_frame_t unified 512-byte layout. */
+  CHECK(sizeof(stag_exn_frame_t) == 512U);
+  CHECK(offsetof(stag_exn_frame_t, env) == 0U);
+  CHECK(offsetof(stag_exn_frame_t, shadow_depth) == 472U);
+  CHECK(offsetof(stag_exn_frame_t, region_mark) == 480U);
+  CHECK(offsetof(stag_exn_frame_t, region_depth) == 488U);
+  CHECK(offsetof(stag_exn_frame_t, region_pos) == 496U);
+  CHECK(offsetof(stag_exn_frame_t, prev) == 504U);
+
+  qbuf_t tmpl;
+  build_persistent_var_tmpl(&tmpl, 77ULL, "x");
+
+  /* 1. Default runtime shutdown + re-init must register capture root slots
+   *    on the fresh runtime (reused slots must not become unregistered). */
+  stag_rt_init(0, NULL);
+  {
+    void **roots = stag_shadow_push(2U);
+    roots[0] = stag_string_alloc("first-rt-capture", 16U);
+    int64_t desc[4] = {77, 1, 0, 1};
+    void *srcs[2] = {NULL, &roots[0]};
+    roots[1] = stag_quote_build_captured(tmpl.data, tmpl.len, NULL, NULL, 0U, 0,
+                                         desc, srcs, 1U);
+    roots[0] = NULL; /* Only reachable via capture root slot now. */
+    stag_gc_collect();
+    CHECK(stag_gc_check_invariants() == NULL);
+    stag_shadow_pop(2U);
+    stag_gc_collect(); /* Finalizes handle -> frees capture slot. */
+    CHECK(stag_quote_live_ast_count() == 0ULL);
+  }
+  stag_rt_shutdown();
+
+  stag_rt_init(0, NULL);
+  {
+    stag_gc_set_config(0U, 0U);
+    void **roots = stag_shadow_push(3U);
+    roots[0] = stag_string_alloc("second-rt-capture", 17U);
+    int64_t desc[4] = {77, 2, 0, 1};
+    void *srcs[2] = {NULL, &roots[0]};
+    roots[1] = stag_quote_build_captured(tmpl.data, tmpl.len, NULL, NULL, 0U, 0,
+                                         desc, srcs, 1U);
+    /* Drop direct root to the string; capture root slot must keep it alive. */
+    roots[0] = NULL;
+    for (int i = 0; i < 4; i++) {
+      (void)stag_string_alloc("garbage-to-force-sweep", 22U);
+      stag_gc_collect();
+      CHECK(stag_gc_check_invariants() == NULL);
+    }
+    void *caps = stag_code_erase_run(roots[1], "test.stag:1", &roots[2]);
+    CHECK(caps != NULL);
+    void *box = ((void **)caps)[2];
+    CHECK(stag_heap_owns(box));
+    void *captured_str = ((void **)box)[0];
+    CHECK(stag_heap_owns(captured_str));
+    CHECK(stag_string_len(captured_str) == 17U);
+    CHECK(memcmp(stag_string_data(captured_str), "second-rt-capture", 17U) == 0);
+    stag_shadow_pop(3U);
+  }
+  stag_rt_shutdown();
+  CHECK(stag_quote_live_ast_count() == 0ULL);
+
+  /* 2. Two simultaneous stag_rt_t instances with >64 captures (multi-chunk). */
+  stag_rt_t *rt1 = stag_rt_create();
+  stag_rt_t *rt2 = stag_rt_create();
+  enum { N_MULTI = 80 };
+  void **r1 = stag_rt_shadow_push(rt1, N_MULTI + 1U);
+  void **r2 = stag_rt_shadow_push(rt2, N_MULTI + 2U);
+  for (size_t i = 0; i < N_MULTI; i++) {
+    char msg1[32], msg2[32];
+    int n1 = snprintf(msg1, sizeof(msg1), "rt1-val-%zu", i);
+    int n2 = snprintf(msg2, sizeof(msg2), "rt2-val-%zu", i);
+    r1[N_MULTI] = stag_rt_string_alloc(rt1, msg1, (size_t)n1);
+    r2[N_MULTI] = stag_rt_string_alloc(rt2, msg2, (size_t)n2);
+    int64_t desc[4] = {77, (int64_t)i, 0, 1};
+    void *srcs1[2] = {NULL, &r1[N_MULTI]};
+    void *srcs2[2] = {NULL, &r2[N_MULTI]};
+    r1[i] = stag_rt_quote_build_captured(rt1, tmpl.data, tmpl.len, NULL, NULL,
+                                         0U, 0, desc, srcs1, 1U);
+    r2[i] = stag_rt_quote_build_captured(rt2, tmpl.data, tmpl.len, NULL, NULL,
+                                         0U, 0, desc, srcs2, 1U);
+    r1[N_MULTI] = NULL;
+    r2[N_MULTI] = NULL;
+  }
+  /* Destroy rt1 completely; rt2's capture roots and GC must remain unaffected. */
+  stag_rt_shadow_pop(rt1, N_MULTI + 1U);
+  stag_rt_destroy(rt1);
+
+  stag_rt_gc_collect(rt2);
+  CHECK(stag_rt_gc_check_invariants(rt2) == NULL);
+  for (size_t i = 0; i < N_MULTI; i++) {
+    char expected[32];
+    int n = snprintf(expected, sizeof(expected), "rt2-val-%zu", i);
+    void *caps = stag_rt_code_erase_run(rt2, r2[i], "test.stag:2", &r2[N_MULTI + 1U]);
+    void *box = ((void **)caps)[2];
+    CHECK(stag_rt_heap_is_live(rt2, box));
+    void *captured_str = ((void **)box)[0];
+    CHECK(stag_rt_heap_is_live(rt2, captured_str));
+    uint64_t h = stag_header_load(captured_str);
+    CHECK(stag_header_kind(h) == STAG_KIND_BYTES);
+    CHECK(stag_header_bytes_len(h) == (uint64_t)n);
+    CHECK(memcmp(captured_str, expected, (size_t)n) == 0);
+  }
+  stag_rt_shadow_pop(rt2, N_MULTI + 2U);
+  stag_rt_destroy(rt2);
+  CHECK(stag_quote_live_ast_count() == 0ULL);
+
+  qbuf_free(&tmpl);
+  printf("capture root pool & exn abi: ok\n");
+}
+
 /* =========================================================================
  * Main & Subcommand Modes (for Cram CLI/IO/Exit Tests)
  * ========================================================================= */
@@ -2628,8 +2758,30 @@ int main(int argc, char **argv) {
           "Division_by_zero", "Invalid_argument", "Failure", "Sys_error",
           "My_custom_exn",
       };
-      stag_register_exn_names(names, 5U);
+      stag_register_exn_names(0U, names, 5U);
       stag_raise(stag_alloc_exn_string(4, "custom payload"));
+    }
+
+    if (strcmp(mode, "uncaught-out-of-order") == 0) {
+      static const char *const base_names[] = {
+          "Division_by_zero", "Invalid_argument", "Failure", "Sys_error",
+      };
+      static const char *const mod_b_names[] = {
+          "Mod_b_exn_0", "Mod_b_exn_1",
+      };
+      static const char *const mod_a_names[] = {
+          "Mod_a_exn_0", "Mod_a_exn_1",
+      };
+      /* Module B registers [6..7] before Module A registers [4..5]. */
+      stag_register_exn_names(0U, base_names, 4U);
+      stag_register_exn_names(6U, mod_b_names, 2U);
+      stag_register_exn_names(4U, mod_a_names, 2U);
+      stag_fprint_uncaught_exn(stdout, stag_alloc_exn_unit(4));
+      stag_fprint_uncaught_exn(stdout, stag_alloc_exn_unit(5));
+      stag_fprint_uncaught_exn(stdout, stag_alloc_exn_unit(6));
+      stag_fprint_uncaught_exn(stdout, stag_alloc_exn_unit(7));
+      stag_rt_shutdown();
+      return 0;
     }
 
     if (strcmp(mode, "uncaught-nonstring") == 0) {
@@ -2808,6 +2960,7 @@ int main(int argc, char **argv) {
   test_shadow_indexed_access();
   test_quote_build_and_erase();
   test_quote_gc_stress_and_finalizers();
+  test_capture_root_pool_and_exn_abi();
   printf("all c_runtime tests passed\n");
   return 0;
 }
