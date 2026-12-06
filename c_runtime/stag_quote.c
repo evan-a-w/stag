@@ -233,7 +233,7 @@ typedef struct {
 
 typedef struct {
   stag_str_t key;
-  bool is_local;
+  stag_provider_tag_t provider;
   bool key_has_dot;
   stag_ident_t ident;
   void *ref_ptr;
@@ -656,7 +656,7 @@ static void subs_free(stag_subs_t *subs) {
   } else {
     for (uint32_t i = 0; i < subs->u.impl.count; i++) {
       str_free(&subs->u.impl.entries[i].key);
-      if (subs->u.impl.entries[i].is_local) {
+      if (subs->u.impl.entries[i].provider == STAG_PROVIDER_LOCAL) {
         ident_free(&subs->u.impl.entries[i].ident);
       }
     }
@@ -1651,14 +1651,19 @@ static bool lookup_entry(const entry_lookup_t *el,
         }
       }
       if (cmp == 0) {
-        if (entries[mid].is_local) {
-          out->tag = STAG_VAR_BOUND_LOCAL;
-          out->u.ident = ident_clone(&entries[mid].ident);
-        } else {
-          out->tag = STAG_VAR_TOPLEVEL;
-          out->u.ref_ptr = entries[mid].ref_ptr;
+        switch (entries[mid].provider) {
+          case STAG_PROVIDER_LOCAL:
+            out->tag = STAG_VAR_BOUND_LOCAL;
+            out->u.ident = ident_clone(&entries[mid].ident);
+            return true;
+          case STAG_PROVIDER_TOPLEVEL:
+            out->tag = STAG_VAR_TOPLEVEL;
+            out->u.ref_ptr = entries[mid].ref_ptr;
+            return true;
+          case STAG_PROVIDER_OUTSIDE_QUOTE:
+            return false;
         }
-        return true;
+        return false;
       } else if (cmp < 0) {
         hi = mid;
       } else {
@@ -1950,11 +1955,11 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
             const stag_implicit_entry_t *src = &e->u.splice.subs.u.impl.entries[i];
             stag_implicit_entry_t *dst = &out->u.splice.subs.u.impl.entries[i];
             dst->key = str_clone(src->key);
-            dst->is_local = src->is_local;
+            dst->provider = src->provider;
             dst->key_has_dot = src->key_has_dot;
-            if (src->is_local) {
+            if (src->provider == STAG_PROVIDER_LOCAL) {
               dst->ident = inst_rename_local(ctx, false, &src->ident);
-            } else {
+            } else if (src->provider == STAG_PROVIDER_TOPLEVEL) {
               dst->ref_ptr = src->ref_ptr;
             }
           }
@@ -2288,13 +2293,19 @@ static stag_subs_t parse_subs(parse_ctx_t *ctx, int64_t depth, const char *where
       for (uint32_t i = 0; i < count; i++) {
         stag_implicit_entry_t *e = &subs.u.impl.entries[i];
         e->key = bin_str(&ctx->r, where);
-        uint8_t is_local = bin_u8(&ctx->r, where);
-        e->is_local = (is_local != 0U);
-        if (e->is_local) {
+        uint8_t ptag = bin_u8(&ctx->r, where);
+        if (ptag == STAG_PROVIDER_LOCAL) {
+          e->provider = STAG_PROVIDER_LOCAL;
           e->ident = bin_ident(&ctx->r, where);
-        } else {
+        } else if (ptag == STAG_PROVIDER_TOPLEVEL) {
+          e->provider = STAG_PROVIDER_TOPLEVEL;
           e->key_has_dot = (bin_u8(&ctx->r, where) != 0U);
           e->ref_ptr = bin_static_ptr(&ctx->r, where);
+        } else if (ptag == STAG_PROVIDER_OUTSIDE_QUOTE) {
+          e->provider = STAG_PROVIDER_OUTSIDE_QUOTE;
+        } else {
+          stag_rt_fatal("%s: invalid implicit provider tag %u", where,
+                        (unsigned)ptag);
         }
       }
     }
@@ -3601,7 +3612,7 @@ static void collect_own_refs_for_taken_and_uses(const stag_ast_t *e,
   if (e->tag == STAG_EXPR_SPLICE && e->u.splice.subs.tag == STAG_SUBS_IMPLICIT) {
     for (uint32_t i = 0; i < e->u.splice.subs.u.impl.count; i++) {
       const stag_implicit_entry_t *ent = &e->u.splice.subs.u.impl.entries[i];
-      if (ent->is_local) {
+      if (ent->provider == STAG_PROVIDER_LOCAL) {
         if (taken != NULL) {
           str_set_add(taken, ent->ident.name);
         }
@@ -4496,7 +4507,7 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
         bool renamed = false;
         for (uint32_t i = 0; i < n; i++) {
           const stag_implicit_entry_t *ent = &e->u.splice.subs.u.impl.entries[i];
-          if (ent->is_local) {
+          if (ent->provider == STAG_PROVIDER_LOCAL) {
             const stag_str_t *nm = erase_local_name(ctx, &ent->ident);
             if (nm == NULL) {
               free(resolved_locals);
@@ -4522,12 +4533,13 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
             const stag_implicit_entry_t *ent =
                 &e->u.splice.subs.u.impl.entries[i];
             lift_node_t *path = NULL;
-            if (ent->is_local) {
+            if (ent->provider == STAG_PROVIDER_LOCAL) {
               path = lift_path_name(*resolved_locals[i]);
-            } else if (!ent->key_has_dot) {
+            } else if (ent->provider == STAG_PROVIDER_TOPLEVEL &&
+                       !ent->key_has_dot) {
               path = lift_path_ref(ent->ref_ptr);
             } else {
-              continue; /* Drop toplevels whose key contains '.'. */
+              continue; /* Drop toplevels whose key contains '.' and Outside_quote. */
             }
             lift_node_t *var_expr =
                 lift_var2(STAG_LIFT_EXPR_VAR, path, erase_annot_node(ctx, none));
@@ -5707,12 +5719,18 @@ static bool ser_subs(ser_ctx_t *ctx, const stag_subs_t *s) {
       for (uint32_t i = 0; i < s->u.impl.count; i++) {
         const stag_implicit_entry_t *ent = &s->u.impl.entries[i];
         ser_str(ctx, ent->key);
-        if (ent->is_local) {
-          ser_u8(ctx, 1U);
-          ser_ident(ctx, &ent->ident);
-        } else {
-          ser_u8(ctx, 0U);
-          ser_ptr(ctx, ent->ref_ptr);
+        switch (ent->provider) {
+          case STAG_PROVIDER_LOCAL:
+            ser_u8(ctx, (uint8_t)STAG_PROVIDER_LOCAL);
+            ser_ident(ctx, &ent->ident);
+            break;
+          case STAG_PROVIDER_TOPLEVEL:
+            ser_u8(ctx, (uint8_t)STAG_PROVIDER_TOPLEVEL);
+            ser_ptr(ctx, ent->ref_ptr);
+            break;
+          case STAG_PROVIDER_OUTSIDE_QUOTE:
+            ser_u8(ctx, (uint8_t)STAG_PROVIDER_OUTSIDE_QUOTE);
+            break;
         }
       }
       return true;

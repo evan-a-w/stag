@@ -726,23 +726,21 @@ let emit_quote_template
         emit_expr ~depth sub)
     | Implicit providers ->
       Bin_writer.write_u8 w 1;
-      let entries =
-        Map.to_alist providers
-        |> List.filter_map ~f:(fun (key, provider) ->
-          Option.map (Typed.Provider.binder provider) ~f:(fun binder ->
-            key, binder))
-      in
+      let entries = Map.to_alist providers in
       Bin_writer.write_u32 w (List.length entries);
-      List.fold_result entries ~init:() ~f:(fun () (key, binder) ->
+      List.fold_result entries ~init:() ~f:(fun () (key, provider) ->
         Bin_writer.write_string w key;
-        match binder with
-        | Typed.Binder.Local ident ->
+        match provider with
+        | Typed.Provider.Local (Local ident) ->
           Bin_writer.write_u8 w 1;
           emit_ident ident
-        | Toplevel ident ->
+        | Local (Toplevel ident) ->
           Bin_writer.write_u8 w 0;
           Bin_writer.write_u8 w (if Context_label.is_toplevel key then 1 else 0);
           emit_ref Value ident.name;
+          Ok ()
+        | Outside_quote ->
+          Bin_writer.write_u8 w 2;
           Ok ())
   and emit_expr ~depth (e : Typed.Expr.t) : unit Or_error.t =
     match e.desc with

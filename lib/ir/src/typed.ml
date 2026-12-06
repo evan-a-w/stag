@@ -749,6 +749,13 @@ module Expr = struct
     !acc
   ;;
 
+  let rec unwrap t =
+    match t.desc with
+    | Annotated (inner, _) | Marked (_, inner) | In_viewpoint { expr = inner; _ }
+      -> unwrap inner
+    | _ -> t
+  ;;
+
   let sub_exprs t =
     List.rev (fold_children t ~init:[] ~f:(fun acc _ e -> e :: acc))
   ;;

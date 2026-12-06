@@ -419,3 +419,22 @@ by the host program):
   caught-second
   Uncaught exception Jit_exns2.Second_exn "uncaught-second"
   [2]
+
+Nested quotes with Outside_quote implicit splice providers round-trip through
+runtime code generation and Ast_decode:
+
+  $ cat > outside_quote.stag <<'EOF'
+  > let mk_fn =
+  >   .< fun (n : int) ->
+  >        let q : <int>{x : int} = .< .~(.< Int.add x 1 >.) >. in
+  >        Stag.Code.run .< let x = Int.mul n 2 in .~q >. >.
+  > let main =
+  >   let f = Stag.Code.run mk_fn in
+  >   print_int (f 20);
+  >   print_endline ""
+  > EOF
+  $ stag run outside_quote.stag
+  41
+  $ stag compile -runtime-codegen outside_quote.stag -o outside_quote
+  $ ./outside_quote
+  41

@@ -89,12 +89,19 @@ typedef enum stag_pat_tag {
   STAG_PAT_ERROR        = 11  /* u32 count, pattern[count] */
 } stag_pat_tag_t;
 
+typedef enum stag_provider_tag {
+  STAG_PROVIDER_TOPLEVEL      = 0, /* u8 key_has_dot, u32 ref_ptr_idx */
+  STAG_PROVIDER_LOCAL         = 1, /* ident */
+  STAG_PROVIDER_OUTSIDE_QUOTE = 2  /* (no payload) */
+} stag_provider_tag_t;
+
 typedef enum stag_subs_tag {
   STAG_SUBS_EXPLICIT = 0, /* u32 count, { string name, expr }[count] */
   /* Entries MUST be sorted in ascending lexicographic `key` order:
-   *   u32 count, { string key, u8 is_local,
-   *                (if is_local != 0: ident
-   *                 else: u8 key_has_dot, u32 ref_ptr_idx) }[count] */
+   *   u32 count, { string key, u8 stag_provider_tag_t,
+   *                (TOPLEVEL: u8 key_has_dot, u32 ref_ptr_idx
+   *                 LOCAL: ident
+   *                 OUTSIDE_QUOTE: no payload) }[count] */
   STAG_SUBS_IMPLICIT = 1
 } stag_subs_tag_t;
 

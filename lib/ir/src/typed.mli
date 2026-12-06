@@ -488,6 +488,10 @@ module Expr : sig
   val iter_children : t -> f:(Child.t -> t -> unit) @ local -> unit
   val fold_children : t -> init:'a -> f:('a -> Child.t -> t -> 'a) @ local -> 'a
 
+  (** Strips transparent expression wrappers ([Annotated], [Marked],
+      [In_viewpoint]). *)
+  val unwrap : t -> t
+
   (** The children of [t], in order. *)
   val sub_exprs : t -> t list
 

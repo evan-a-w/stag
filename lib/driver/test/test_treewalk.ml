@@ -405,3 +405,172 @@ let%expect_test "t" = [%expect {|first|}]; [%expect {|second|}]
       (Ok ())
       |}]
 ;;
+
+let%expect_test "collect_transitive_captures traverses Ptr and cyclic Ptr \
+                 without looping"
+  =
+  let contents =
+    {|
+type node = { v : int; next : option[ptr[node]]; f : int -> int }
+
+let mk_ptr (n : int) =
+  let f = fun (y : int) -> Int.add n y in
+  Ptr.make f
+
+let mk_cyclic (k : int) =
+  let fn = fun (y : int) -> Int.add k y in
+  let p = Ptr.make { v = 7; next = None; f = fn } in
+  p.* <- { v = 7; next = Some p; f = fn };
+  p
+
+let build_ptr =
+  let p = mk_ptr 30 in
+  p
+
+let build_cyclic =
+  let c = mk_cyclic 10 in
+  c
+|}
+  in
+  let driver =
+    match
+      Driver.check_files
+        ~interpreter:Treewalk.interpreter
+        [ { Source_file.path = "t.stag"; contents } ]
+    with
+    | Ok d -> d
+    | Error errors ->
+      raise_s [%message "Check failed" (errors : Driver.Error.t list)]
+  in
+  let tw = Treewalk.of_interpreter (Driver.interpreter driver) in
+  let all_toplevels =
+    List.concat_map
+      (Driver.checked driver).program.sccs
+      ~f:(fun (scc : Typed.Scc.t) -> scc.members)
+  in
+  let quote_local_let name =
+    let tl =
+      List.find_exn all_toplevels ~f:(fun (tl : Typed.Toplevel.t) ->
+        String.is_suffix tl.ident.name ~suffix:("." ^ name))
+    in
+    match tl.body.desc with
+    | Let ({ ident; in_; _ } as let_) ->
+      let quoted_var =
+        { in_ with
+          desc =
+            Quote
+              { body = { in_ with desc = Var (Persistent (Local ident), []) }
+              ; viewpoint = Stag_types.Module_path.program [ "T" ]
+              }
+        }
+      in
+      let expr = { tl.body with desc = Let { let_ with in_ = quoted_var } } in
+      (match Treewalk.eval_expr tw expr |> ok_exn with
+       | Code { embedded_types; _ } ->
+         let names =
+           List.map embedded_types ~f:(fun (id, _) -> id.name)
+           |> List.sort ~compare:String.compare
+         in
+         print_s [%message name (names : string list)]
+       | other -> raise_s [%message "Expected Code" (other : Treewalk.Value.t)])
+    | _ -> raise_s [%message "Expected Let" (tl.body : Typed.Expr.t)]
+  in
+  quote_local_let "build_ptr";
+  quote_local_let "build_cyclic";
+  [%expect
+    {|
+    (build_ptr (names (n p)))
+    (build_cyclic (names (c k)))
+    |}]
+;;
+
+let%expect_test "In_viewpoint and Marked wrappers around places work in \
+                 Treewalk and Runtime_eval"
+  =
+  let contents =
+    {|
+type r = { a : int; b : int }
+
+let run_places =
+  let mut x : r = { a = 1; b = 2 } in
+  let pa = &x.a in
+  pa.* <- 10;
+  let p = Ptr.make { a = 20; b = 30 } in
+  p.*.b <- 40;
+  Int.add x.a p.*.b
+|}
+  in
+  let wrap_places (expr : Typed.Expr.t) =
+    let vp = Stag_types.Module_path.program [ "T" ] in
+    let wrap_vp e =
+      { e with
+        Typed.Expr.desc =
+          In_viewpoint { viewpoint = vp; sealed_ty = None; expr = e }
+      }
+    in
+    let wrap_marked e = { e with Typed.Expr.desc = Marked (Stack, e) } in
+    let rec go (e : Typed.Expr.t) : Typed.Expr.t =
+      let e = Typed.Expr.map_children e ~f:(fun _ child -> go child) in
+      match e.desc with
+      | Addr place ->
+        let wrapped_place =
+          match place.desc with
+          | Field (inner, field) ->
+            wrap_vp
+              { place with desc = Field (wrap_marked (wrap_vp inner), field) }
+          | _ -> wrap_vp place
+        in
+        { e with desc = Addr wrapped_place }
+      | Store (target, value) ->
+        let wrapped_target =
+          match target.desc with
+          | Field (inner, field) ->
+            wrap_vp
+              { target with desc = Field (wrap_marked (wrap_vp inner), field) }
+          | _ -> wrap_vp target
+        in
+        { e with desc = Store (wrapped_target, value) }
+      | _ -> e
+    in
+    go expr
+  in
+  List.iter
+    [ "treewalk", Treewalk.interpreter
+    ; "runtime_eval", Stag_runtime_eval.interpreter
+    ]
+    ~f:(fun (name, interpreter) ->
+      let driver =
+        match
+          Driver.check_files
+            ~interpreter
+            [ { Source_file.path = "t.stag"; contents } ]
+        with
+        | Ok d -> d
+        | Error errors ->
+          raise_s [%message "Check failed" (errors : Driver.Error.t list)]
+      in
+      let all_toplevels =
+        List.concat_map
+          (Driver.checked driver).program.sccs
+          ~f:(fun (scc : Typed.Scc.t) -> scc.members)
+      in
+      let tl =
+        List.find_exn all_toplevels ~f:(fun (tl : Typed.Toplevel.t) ->
+          String.is_suffix tl.ident.name ~suffix:".run_places")
+      in
+      let wrapped = wrap_places tl.body in
+      let v =
+        Interpreter.run
+          (Driver.interpreter driver)
+          wrapped
+          ~level:0
+          ~reflect:(fun _ -> Or_error.error_string "unexpected reflect")
+        |> ok_exn
+      in
+      print_s [%message name (v : Interpreter.Value.t)]);
+  [%expect
+    {|
+    (treewalk (v 50))
+    (runtime_eval (v 50))
+    |}]
+;;
