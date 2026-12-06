@@ -132,6 +132,8 @@ module Atom = struct
 end
 
 module Derived (O : Sexpable) = struct
+  module Arg = O
+
   type u = U of O.t | V
 
   include .~(Core.Sexp.derive (type u))
@@ -153,7 +155,7 @@ module Of_struct = Derived (struct
 end)
 
 type w =
-  | W of Of_variant.O.t
+  | W of Of_variant.Arg.t
   | W2 of Of_variant.u * Of_atom.u
   | W3 of Of_struct.r
 

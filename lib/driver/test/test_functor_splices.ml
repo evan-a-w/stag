@@ -999,7 +999,7 @@ module I = F (A) (CA)
   case {|let x = E P.A in .< x >.|};
   [%expect {| ok |}];
   case
-    {|let x = (`T (U 2), Box.make [P.A; P.B], { f = 0; g = P.A }) in .< x >.|};
+    {|let x = ((`T (U 2) : [`T of u]), Box.make [P.A; P.B], { f = 0; g = P.A }) in .< x >.|};
   [%expect {| ok |}];
   case {|let t = (type (P.c * u)) in .< t >.|};
   [%expect {| ok |}];
@@ -1055,4 +1055,38 @@ module I = F (A) (CA)
     |}];
   case {|let x : list[u] = [] in .< x >.|};
   [%expect {| ok |}]
+;;
+
+let%expect_test "a generated path names an instance's parameter only from \
+                 within the instance"
+  =
+  values
+    {|
+module type S = sig val x : int end
+module A = struct let x = 7 end
+module F (O : S) = struct
+  let y = .~(Stag.Expr.var ".F.O.x")
+end
+module M = F (A)
+let z = M.y
+|};
+  [%expect {|
+    (A.x 7)
+    ("F(A).y" 7)
+    (z 7)
+    |}];
+  located_errors
+    {|
+module type S = sig val x : int end
+module A = struct let x = 7 end
+module F (O : S) = struct let y = O.x end
+module M = F (A)
+let w = .~(Stag.Expr.var ".M.O.x")
+let v = .~(Stag.Expr.var ".F(.A).O.x")
+|};
+  [%expect
+    {|
+    t.stag:6:8-34: In the expression this splice gave: Unbound module .M.O
+    t.stag:7:8-38: In the expression this splice gave: Unbound module .F(.A).O
+    |}]
 ;;

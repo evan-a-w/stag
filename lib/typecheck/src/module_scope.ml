@@ -1288,6 +1288,22 @@ let is_instance_param_member (t : t) ((kind, name) : Member.t) =
   | Member _ -> false
 ;;
 
+let rec is_in (module_ : module_) ~(outer : module_) =
+  phys_equal module_ outer
+  || Option.exists module_.enclosing ~f:(fun enclosing ->
+    is_in enclosing.module_ ~outer)
+;;
+
+(* [member] of [module_] as [viewpoint] sees it: an instance's parameters only
+   from within the instance (a generated path may name it through its functor). *)
+let lookup_from ~(viewpoint : t) module_ member =
+  match%map.Result lookup (at_end module_) member with
+  | (Hidden _ | Absent _)
+    when is_instance_param_member (at_end module_) member
+         && is_in viewpoint.module_ ~outer:module_ -> Lookup.Visible
+  | found -> found
+;;
+
 (* The scope [member] is found in from [t] outwards. *)
 let find_scope ?modules_ordered t member =
   let rec search (t : t) ~blocked =
@@ -1862,12 +1878,6 @@ let rec enclosing_instances (module_ : module_) =
   match module_.enclosing with
   | Some enclosing -> enclosing_instances enclosing.module_
   | None -> []
-;;
-
-let rec is_in (module_ : module_) ~(outer : module_) =
-  phys_equal module_ outer
-  || Option.exists module_.enclosing ~f:(fun enclosing ->
-    is_in enclosing.module_ ~outer)
 ;;
 
 (* Whether [module_] is of [instances] (in one, or an argument of one), or
@@ -2964,7 +2974,7 @@ and find_module
       | [] -> Ok module_
       | (Path.Segment.Struct_arg _ as next) :: rest -> go module_ next rest
       | ((Name name | Apply (name, _)) as next) :: rest ->
-        (match%bind.Result lookup (at_end module_) (Module, name) with
+        (match%bind.Result lookup_from ~viewpoint module_ (Module, name) with
          | Visible -> go module_ next rest
          | Hidden _ | Absent _ -> unbound ())
     in
@@ -3139,7 +3149,7 @@ and find_written
         (if Hashtbl.mem module_.modules (Struct_arg (arg, i))
          then Lookup.Visible
          else Absent { blocked = None })
-    | Name _ | Apply _ -> lookup (at_end module_) member
+    | Name _ | Apply _ -> lookup_from ~viewpoint module_ member
   in
   match%bind.Result found with
   | (Hidden _ | Absent _) when is_view module_ ->

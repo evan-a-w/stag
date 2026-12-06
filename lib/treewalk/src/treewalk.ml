@@ -937,7 +937,9 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
                   ~scheme:info.ty
                   ~instance:expr.ty
               in
-              Value.Function { fn with type_subst }
+              if phys_equal type_subst fn.type_subst
+              then v
+              else Value.Function { fn with type_subst }
             | None -> v)
          | _ -> v
        in
