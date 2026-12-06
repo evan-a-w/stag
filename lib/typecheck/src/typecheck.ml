@@ -287,6 +287,22 @@ and seen_toplevel_type
     ~loc
     (toplevel_resolution ?static scope ~name:toplevel.ident.name entry)
 
+(* The module whose compile-time splice is currently being checked or evaluated. *)
+and compile_time_viewpoint (scope : Scope.t) =
+  Option.value
+    (Stack.top scope.program.compile_time_viewpoints)
+    ~default:scope.module_
+
+(* Whether [param] can't be used at compile time from [scope]: a functor
+   parameter never can, and an instance parameter can't from a splice within its
+   enclosing instance (outside the instance, its argument is concrete). *)
+and param_forbidden_at_compile_time (scope : Scope.t) (param : Module_path.t) =
+  let viewpoint = compile_time_viewpoint scope in
+  match Module_scope.instance_of_param viewpoint param with
+  | None -> true
+  | Some instance ->
+    Module_path.is_prefix (Module_scope.path viewpoint) ~prefix:instance
+
 (* [toplevel]'s entry seen through [seals], outermost first: of the outermost
    signature's type and mode, elaborated as seen from [scope]. *)
 and seen_toplevel_entry
@@ -297,30 +313,53 @@ and seen_toplevel_entry
   ~loc
   =
   use_seals scope.program seals;
-  let%bind.Result (entry : Env.Entry.t) =
-    toplevel_entry t scope toplevel ~loc
+  let at_compile_time = scope.level < 0 && Option.is_none scope.quote in
+  let param_seal =
+    if at_compile_time
+    then
+      List.find_map seals ~f:(fun (seal : Module_scope.Seal.t) ->
+        if Module_scope.is_instance_param seal.module_
+        then (
+          let param = Module_scope.path seal.module_ in
+          Option.some_if (param_forbidden_at_compile_time scope param) param)
+        else None)
+    else None
   in
-  match outermost_sig_val seals with
-  | None -> Ok entry
-  | Some ((_, sig_val) as seen) ->
-    let%map.Result sig_ty =
-      sig_val_type scope.program seen ~viewpoint:scope.module_ ~rank:scope.rank
+  match param_seal with
+  | Some param ->
+    error
+      ~loc
+      (Compile_time_use_of_param
+         { toplevel = toplevel.ident.name; param; direct = true })
+  | None ->
+    let%bind.Result (entry : Env.Entry.t) =
+      toplevel_entry t scope toplevel ~loc
     in
-    let mode =
-      Mode_rules.Binding.closure
-        (Mode_rules.annotated
-           ~why:
-             (sprintf
-                "the signature gives %s mode %s"
-                (Toplevel_binding.shown_name toplevel))
-           (Scope.modes scope)
-           (Some sig_val.mode)
-           ~var:(Scope.mode_var scope))
-    in
-    let entry = { entry with scheme = sig_ty } in
-    (match entry.held with
-     | None -> { entry with mode }
-     | Some _ -> { entry with held = Some mode })
+    (match outermost_sig_val seals with
+     | None -> Ok entry
+     | Some ((_, sig_val) as seen) ->
+       let%map.Result sig_ty =
+         sig_val_type
+           scope.program
+           seen
+           ~viewpoint:scope.module_
+           ~rank:scope.rank
+       in
+       let mode =
+         Mode_rules.Binding.closure
+           (Mode_rules.annotated
+              ~why:
+                (sprintf
+                   "the signature gives %s mode %s"
+                   (Toplevel_binding.shown_name toplevel))
+              (Scope.modes scope)
+              (Some sig_val.mode)
+              ~var:(Scope.mode_var scope))
+       in
+       let entry = { entry with scheme = sig_ty } in
+       (match entry.held with
+        | None -> { entry with mode }
+        | Some _ -> { entry with held = Some mode }))
 
 (* [static]: how the code being checked again resolved it when first checked,
    which holds as its modes are not checked again. *)
@@ -471,7 +510,8 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
      | _ when Component.failed component && at_compile_time ->
        (* Code that did not check is not run. *)
        Error Typecheck_error.already_reported
-     | Some (Param param) when at_compile_time ->
+     | Some (Param param)
+       when at_compile_time && param_forbidden_at_compile_time scope param ->
        error
          ~loc
          (Compile_time_use_of_param
@@ -4060,6 +4100,10 @@ let check_run_code
   ~ty
   ~level
   =
+  let ty =
+    Option.value_or_thunk ty ~default:(fun () ->
+      Type.TVar (Fresh.var t ~rank:0))
+  in
   let unfinished = Stack.length program.unfinished in
   let checked, errors =
     Program_env.isolated program ~f:(fun () ->
@@ -4239,17 +4283,23 @@ let evaluate_type_splice t program module_ expr ~loc =
 let forcing (program : Program_env.t) (scope : Scope.t) splice f
   : (_, Module_scope.Force_error.t) Result.t
   =
+  let module_ = Module_scope.Splice.module_ splice in
   let unfinished = Stack.length program.unfinished in
   Stack.push program.splice_starts scope.scc.lowlink;
-  match f () with
-  | exception Program_env.Uses_unfinished ->
-    ignore (Stack.pop_exn program.splice_starts : int);
-    abandon program scope.scc ~unfinished;
-    Error Uses_unfinished
-  | result ->
-    ignore (Stack.pop_exn program.splice_starts : int);
-    Result.map_error result ~f:(fun error : Module_scope.Force_error.t ->
-      Failed (Module_scope.within (Module_scope.Splice.module_ splice) error))
+  Program_env.with_muted
+    program
+    (Module_scope.in_instance module_)
+    ~f:(fun () ->
+      match f () with
+      | exception Program_env.Uses_unfinished ->
+        ignore (Stack.pop_exn program.splice_starts : int);
+        abandon program scope.scc ~unfinished;
+        Error Module_scope.Force_error.Uses_unfinished
+      | result ->
+        ignore (Stack.pop_exn program.splice_starts : int);
+        Result.map_error result ~f:(fun error : Module_scope.Force_error.t ->
+          Program_env.report program (Module_scope.within module_ error);
+          Failed Typecheck_error.already_reported))
 ;;
 
 (* The type declaration [type t = .~e] defined by what [e] evaluates to. *)

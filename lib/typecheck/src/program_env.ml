@@ -31,6 +31,7 @@ type t =
       (* Of instances' code, by [muted_count] once muted. *)
   ; mutable muted_count : int
   ; splice_starts : int Stack.t
+  ; compile_time_viewpoints : Module_scope.t Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
   ; modes : Mode.Id_source.t
   ; const_toplevels : bool
@@ -356,24 +357,30 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
             })
     }
   in
-  match Timings.record Compile_time (fun () -> f ~reflect) with
-  | Ok _ as ok -> ok
-  | Error runtime_error ->
-    (match !reflection_failed, Runtime_error.of_error runtime_error with
-     | Some reflection_error, _ -> Error reflection_error
-     | None, Some { kind = Reached_error; loc = _ } ->
-       Error Typecheck_error.already_reported
-     | None, (Some { kind = Message _ | Raised _ | Exited _; loc = _ } | None)
-       -> Error (error runtime_error))
-  | exception Uses_unfinished -> raise Uses_unfinished
-  | exception exn ->
-    Error
-      (Typecheck_error.create
-         ~loc
-         (Internal_error
-            (Error.tag_s
-               (Error.of_exn exn)
-               ~tag:[%message "Evaluating at compile time raised"])))
+  Stack.push program.compile_time_viewpoints viewpoint;
+  Exn.protect
+    ~finally:(fun () ->
+      ignore (Stack.pop_exn program.compile_time_viewpoints : Module_scope.t))
+    ~f:(fun () ->
+      match Timings.record Compile_time (fun () -> f ~reflect) with
+      | Ok _ as ok -> ok
+      | Error runtime_error ->
+        (match !reflection_failed, Runtime_error.of_error runtime_error with
+         | Some reflection_error, _ -> Error reflection_error
+         | None, Some { kind = Reached_error; loc = _ } ->
+           Error Typecheck_error.already_reported
+         | ( None
+           , (Some { kind = Message _ | Raised _ | Exited _; loc = _ } | None) )
+           -> Error (error runtime_error))
+      | exception Uses_unfinished -> raise Uses_unfinished
+      | exception exn ->
+        Error
+          (Typecheck_error.create
+             ~loc
+             (Internal_error
+                (Error.tag_s
+                   (Error.of_exn exn)
+                   ~tag:[%message "Evaluating at compile time raised"]))))
 ;;
 
 let create
@@ -407,6 +414,7 @@ let create
       ; muted_errors = []
       ; muted_count = 0
       ; splice_starts = Stack.create ()
+      ; compile_time_viewpoints = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
       ; modes
       ; const_toplevels

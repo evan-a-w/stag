@@ -63,7 +63,7 @@ module type S = sig
       code given must be fresh. *)
   val set_check_code
     :  t
-    -> (Run_code.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t)
+    -> (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
     -> unit
 
   (** Every ident evaluated needs its info: the typechecker adds each as it

@@ -1,11 +1,11 @@
 open! Import
 
-(** The toplevels [expr] uses when run, rather than in the code it builds or at
-    compile time. *)
+(** The toplevels [expr] uses when run (with the views each use crossed), rather
+    than in the code it builds or at compile time. *)
 val run_toplevels
   :  Typed.Expr.t
   -> depth:int
-  -> f:(Typed.Ident.t -> unit)
+  -> f:(Typed.Ident.t -> Syntax.Decl_name.View.t list -> unit)
   -> unit
 
 (** Where computing a local value, [body], may use the value itself, which is

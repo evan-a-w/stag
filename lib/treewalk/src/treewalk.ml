@@ -111,6 +111,9 @@ type t =
   ; mutable output : string -> unit
   ; mutable argv : string list
   ; mutable phase : Phase.t
+  ; mutable check_code :
+      (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
+        option
   ; c_functions : C_call.t
   }
 
@@ -157,6 +160,7 @@ let create ~stamps () =
   ; output = Out_channel.output_string stdout
   ; argv = []
   ; phase = Run_time
+  ; check_code = None
   ; c_functions = C_call.create ()
   }
 ;;
@@ -171,7 +175,7 @@ let with_output t output ~f =
 ;;
 
 let set_limits t limits = t.budget <- Budget.create limits
-let set_check_code _ _ = ()
+let set_check_code t check = t.check_code <- Some check
 
 let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info
@@ -1276,11 +1280,50 @@ and apply t (f : Value.t) arg ~loc : Next.t =
        exclave_ Value (Function { args; body; env; level; type_subst }))
   | Intrinsic { intrinsic = Run; applied = [] } ->
     (match arg with
-     | Code { expr; persistent; embedded_types = _; level; viewpoint = _ } ->
-       let env = Env.create () in
-       Map.iteri persistent ~f:(fun ~key ~data ->
-         Env.set env ~ident:key ~value:data);
-       exclave_ Eval { env; level; type_subst = Type_subst.empty; expr }
+     | Code { expr; persistent; embedded_types; level; viewpoint } ->
+       let checked =
+         match t.check_code with
+         | Some check_code when Phase.is_compile_time t.phase ->
+           let run_level = Int.min (-1) (level - 1) in
+           let%bind instantiated =
+             instantiate
+               t
+               expr
+               ~code_viewpoint:viewpoint
+               ~splice_viewpoint:viewpoint
+               ~entry:(fun _ -> None)
+           in
+           let wrapped : Typed.Expr.t =
+             { desc =
+                 In_viewpoint
+                   { viewpoint; sealed_ty = None; expr = instantiated }
+             ; ty = instantiated.ty
+             ; loc = instantiated.loc
+             ; made = Typed.Expr.Made.none
+             }
+           in
+           let embedded =
+             Map.to_alist persistent
+             |> List.map ~f:(fun (ident, _) ->
+               ident, (Hashtbl.find_exn t.ident_info ident).ty)
+           in
+           check_code
+             { Run_code.expr = Typed wrapped
+             ; embedded
+             ; captured = embedded_types
+             }
+             ~ty:None
+             ~level:run_level
+           |> Or_error.ignore_m
+         | Some _ | None -> Ok ()
+       in
+       (match checked with
+        | Error error -> exclave_ Next.of_local_result (Eval_result.error error)
+        | Ok () ->
+          let env = Env.create () in
+          Map.iteri persistent ~f:(fun ~key ~data ->
+            Env.set env ~ident:key ~value:data);
+          exclave_ Eval { env; level; type_subst = Type_subst.empty; expr })
      | _ ->
        raise_s
          [%message "Intrinsic applied to an ill-typed argument" (arg : Value.t)])

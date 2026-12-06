@@ -16,13 +16,34 @@ let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
       (match member.state with
        | In_progress { body = Some body; _ } ->
          With_return.with_return (fun { return } ->
-           Init_check.run_toplevels body ~depth:0 ~f:(fun ident ->
+           Init_check.run_toplevels body ~depth:0 ~f:(fun ident views ->
              if not (in_component ident)
              then (
                match (Program_env.toplevel program ident.name).state with
+               | Done { runtime_only = Some (Param param as why); _ } ->
+                 (match Module_scope.instance_of_param member.module_ param with
+                  | None -> return (Some why)
+                  | Some instance
+                    when Module_path.is_prefix
+                           (Module_scope.path member.module_)
+                           ~prefix:instance -> return (Some why)
+                  | Some _ -> ())
                | Done { runtime_only = Some why; _ } -> return (Some why)
                | Done { runtime_only = None; _ } | Unchecked | In_progress _ ->
-                 ()));
+                 ());
+             List.iter views ~f:(fun (view : Syntax.Decl_name.View.t) ->
+               Option.iter
+                 (Module_scope.instance_param_at member.module_ view.path)
+                 ~f:(fun param ->
+                   match
+                     Module_scope.instance_of_param member.module_ param
+                   with
+                   | Some instance
+                     when Module_path.is_prefix
+                            (Module_scope.path member.module_)
+                            ~prefix:instance ->
+                     return (Some (Toplevel_binding.Runtime_only.Param param))
+                   | Some _ | None -> ())));
            None)
        | In_progress { body = None; _ } | Unchecked | Done _ -> None))
 ;;

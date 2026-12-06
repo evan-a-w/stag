@@ -6721,3 +6721,27 @@ let innermost_instance t =
   in
   go t.module_
 ;;
+
+let instance_param_module (module_ : module_) =
+  let rec go (m : module_) =
+    if is_instance_param m
+    then Some m
+    else Option.bind m.enclosing ~f:(fun enclosing -> go enclosing.module_)
+  in
+  go module_
+;;
+
+let instance_param_at t path =
+  let%bind.Option module_ = module_at t path in
+  let%map.Option param = instance_param_module module_ in
+  param.path
+;;
+
+let instance_of_param t path =
+  let%bind.Option module_ = module_at t path in
+  let%bind.Option param = instance_param_module module_ in
+  let%map.Option enclosing = param.enclosing in
+  enclosing.module_.path
+;;
+
+let is_instance_param (t : t) = Option.is_some (instance_param_module t.module_)

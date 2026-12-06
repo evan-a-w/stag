@@ -31,7 +31,7 @@ val set_limits : t -> Limits.t -> unit
 
 val set_check_code
   :  t
-  -> (Run_code.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t)
+  -> (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
   -> unit
 
 val add_ident_info : t -> ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit

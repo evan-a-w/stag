@@ -90,11 +90,11 @@ let rec run_toplevels (expr : Typed.Expr.t) ~depth ~f =
   (match expr.desc with
    | Var
        ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
-       , _ )
+       , views )
    | Assign
        ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
-       , _
-       , _ ) -> if depth = 0 then f ident
+       , views
+       , _ ) -> if depth = 0 then f ident views
    | _ -> ());
   Typed.Expr.iter_children expr ~f:(fun child expr ->
     run_toplevels expr ~depth:(depth + child.depth) ~f)
@@ -154,7 +154,7 @@ let check_initialization_cycles
      | Call ident ->
        let toplevel = Option.value_exn (member ident) in
        add (Value ident) toplevel.body.loc;
-       run_toplevels toplevel.body ~depth:0 ~f:(fun used ->
+       run_toplevels toplevel.body ~depth:0 ~f:(fun used _ ->
          if Option.is_some (member used) then add (Call used) toplevel.body.loc));
     Queue.to_list found
   in

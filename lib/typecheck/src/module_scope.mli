@@ -625,6 +625,18 @@ val in_layer : t -> Layer.t -> t
     the functor's body: [F.O]. *)
 val param_of : t -> Module_path.t option
 
+(** Whether [t] is an instance's parameter (a view of its argument, e.g.
+    [F(A).O]). *)
+val is_instance_param : t -> bool
+
+(** If [path] names an instance's parameter as seen from [t], its path. *)
+val instance_param_at : t -> Module_path.t -> Module_path.t option
+
+(** If [path] names an instance's parameter as seen from [t], the path of its
+    enclosing instance ([F(A)] for [F(A).O]); [None] for a functor parameter
+    ([F.O]) or any other module. *)
+val instance_of_param : t -> Module_path.t -> Module_path.t option
+
 val map_type_paths
   :  Syntax.Type_expr.t
   -> f:(Syntax.Decl_path.t Located.t -> Syntax.Decl_path.t Located.t)

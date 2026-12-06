@@ -37,6 +37,9 @@ type t = private
   ; splice_starts : int Stack.t
   (** The index each declaration splice being generated began at, innermost
       first. *)
+  ; compile_time_viewpoints : Module_scope.t Stack.t
+  (** The viewpoint of each compile-time splice currently running, innermost
+      first. *)
   ; mutable_idents : Typed.Ident.Hash_set.t
   (** Of the [let mut]s, local and toplevel. *)
   ; modes : Mode.Id_source.t
