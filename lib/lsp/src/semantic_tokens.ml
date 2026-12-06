@@ -107,6 +107,8 @@ let of_lexical : Stag_syntax.Token.t -> Token_type.t option = function
   | Less
   | Greater
   | Backslash
+  | Minus
+  | Question
   | At
   | At_at
   | Dotdot -> Some Operator

@@ -40,7 +40,7 @@ let%expect_test "mode expressions" =
   [%expect
     {|
     ((Let x () ((mode (Atoms (Local)))) (Lit (Int 1))))
-    ((Let x () ((mode (Var m))) (Lit (Int 1))))
+    ((Let x () ((mode (Var (Named m)))) (Lit (Int 1))))
     ((Let x () ((mode (Atoms (Local Portable Gc)))) (Lit (Int 1))))
     ((Let x () ((ty (Con int ())) (mode (Atoms (Const)))) (Lit (Int 1))))
     t.stag:1:14-19: `local` and `local` are both locality modes
@@ -59,7 +59,9 @@ let%expect_test "annotated parameters, results and variables" =
   prog "let f (x @ local, y) = x";
   [%expect
     {|
-    ((Let f ((x ((mode (Atoms (Local))))) (y ((ty (Con int ())) (mode (Var m)))))
+    ((Let f
+      ((x ((mode (Atoms (Local)))))
+       (y ((ty (Con int ())) (mode (Var (Named m))))))
       ((ty (Con int ())) (mode (Atoms (Global)))) (Var x ())))
     (Fun ((x ((mode (Atoms (Local)))))) (Var x ()))
     (Var x ((ty (Con int ())) (mode (Atoms (Local)))))
@@ -83,7 +85,7 @@ let%expect_test "moded arrow types" =
     {|
     (Arrow (Moded (Con int ()) (Atoms (Local)))
      (Moded (Con int ()) (Atoms (Local))))
-    (Arrow (Moded (Var a) (Var m)) (Moded (Var b) (Var n)))
+    (Arrow (Moded (Var a) (Var (Named m))) (Moded (Var b) (Var (Named n))))
     (Arrow (Moded (Tuple ((Con int ()) (Con int ()))) (Atoms (Local)))
      (Con int ()))
     (Arrow
@@ -258,52 +260,60 @@ let%expect_test "mode constraints" =
     ((Let compose ()
       ((ty
         (Constrained
-         (Arrow (Arrow (Moded (Var b) (Var n)) (Var c))
-          (Arrow (Arrow (Var a) (Moded (Var b) (Var m))) (Arrow (Var a) (Var c))))
-         ((Submode (lower (Mode (Var m))) (upper (Mode (Var n))))))))
+         (Arrow (Arrow (Moded (Var b) (Var (Named n))) (Var c))
+          (Arrow (Arrow (Var a) (Moded (Var b) (Var (Named m))))
+           (Arrow (Var a) (Var c))))
+         ((Submode (lower (Mode (Var (Named m)))) (upper (Mode (Var (Named n)))))))))
       (Var f ())))
     ((Let f ()
       ((ty
-        (Constrained (Arrow (Moded (Var a) (Var m)) (Moded (Var a) (Var n)))
-         ((Submode (lower (Mode (Var m))) (upper (Mode (Var n))))
-          (Submode (lower (Mode (Var n))) (upper (Mode (Atoms (Portable)))))))))
+        (Constrained
+         (Arrow (Moded (Var a) (Var (Named m))) (Moded (Var a) (Var (Named n))))
+         ((Submode (lower (Mode (Var (Named m)))) (upper (Mode (Var (Named n)))))
+          (Submode (lower (Mode (Var (Named n))))
+           (upper (Mode (Atoms (Portable)))))))))
       (Var f ())))
     ((Let f ()
       ((ty
-        (Constrained (Arrow (Moded (Var a) (Var m)) (Var a))
-         ((Submode (lower (Mode (Atoms (Portable)))) (upper (Mode (Var m))))
-          (Submode (lower (Mode (Var m)))
+        (Constrained (Arrow (Moded (Var a) (Var (Named m))) (Var a))
+         ((Submode (lower (Mode (Atoms (Portable))))
+           (upper (Mode (Var (Named m)))))
+          (Submode (lower (Mode (Var (Named m))))
            (upper (Mode (Atoms (Local Portable)))))))))
       (Var f ())))
     (Var x
      ((ty
        (Constrained (Con int ())
-        ((Submode (lower (Mode (Var m))) (upper (Mode (Atoms (Portable))))))))
-      (mode (Var m))))
+        ((Submode (lower (Mode (Var (Named m))))
+          (upper (Mode (Atoms (Portable))))))))
+      (mode (Var (Named m)))))
     (Fun
      ((x
        ((ty
          (Constrained (Con int ())
-          ((Submode (lower (Mode (Var m))) (upper (Mode (Var n)))))))
-        (mode (Var m)))))
+          ((Submode (lower (Mode (Var (Named m))))
+            (upper (Mode (Var (Named n))))))))
+        (mode (Var (Named m))))))
      (Var x ()))
     ((Let f
       ((x
         ((ty
           (Constrained (Con int ())
-           ((Submode (lower (Mode (Atoms (Const)))) (upper (Mode (Var m)))))))
-         (mode (Var m)))))
+           ((Submode (lower (Mode (Atoms (Const))))
+             (upper (Mode (Var (Named m))))))))
+         (mode (Var (Named m))))))
       ((ty
         (Constrained (Con int ())
-         ((Submode (lower (Mode (Var m))) (upper (Mode (Var n)))))))
-       (mode (Var n)))
+         ((Submode (lower (Mode (Var (Named m)))) (upper (Mode (Var (Named n))))))))
+       (mode (Var (Named n))))
       (Var x ())))
     (Match
      (Var x
       ((ty
         (Constrained (Con int ())
-         ((Submode (lower (Mode (Var m))) (upper (Mode (Atoms (Portable))))))))
-       (mode (Var m))))
+         ((Submode (lower (Mode (Var (Named m))))
+           (upper (Mode (Atoms (Portable))))))))
+       (mode (Var (Named m)))))
      (((Var y) (Var y ()))))
     |}]
 ;;
@@ -347,16 +357,19 @@ let f : 'a @ 'm -> 'a @ 'n with stage('m) <= stage('n) and 'n <= portable = f
     {|
     ((Let f ()
       ((ty
-        (Constrained (Arrow (Moded (Var a) (Var m)) (Moded (Var a) (Var n)))
-         ((Submode (lower (Axis Stage (Var m))) (upper (Axis Stage (Var n))))))))
+        (Constrained
+         (Arrow (Moded (Var a) (Var (Named m))) (Moded (Var a) (Var (Named n))))
+         ((Submode (lower (Axis Stage (Var (Named m))))
+           (upper (Axis Stage (Var (Named n)))))))))
       (Var f ())))
     ((Let f ()
       ((ty
-        (Constrained (Arrow (Moded (Var a) (Var m)) (Moded (Var a) (Var n)))
-         ((Submode (lower (Axis Locality (Var m)))
-           (upper (Axis Locality (Var n))))
-          (Submode (lower (Axis Provenance (Var n)))
-           (upper (Axis Provenance (Var m))))))))
+        (Constrained
+         (Arrow (Moded (Var a) (Var (Named m))) (Moded (Var a) (Var (Named n))))
+         ((Submode (lower (Axis Locality (Var (Named m))))
+           (upper (Axis Locality (Var (Named n)))))
+          (Submode (lower (Axis Provenance (Var (Named n))))
+           (upper (Axis Provenance (Var (Named m)))))))))
       (Var f ())))
     t.stag:1:17-42: the sides of `<=` are on different axes, stage and locality
     t.stag:1:17-38: a bound is on the whole variable, as in `'m <= portable`
@@ -392,8 +405,8 @@ let f : 'a @ 'm -> 'a @ 'n with stage('n) <= const_if_static(provenance('m)) = f
     ((Let f ()
       ((ty
         (Constrained (Con int ())
-         ((Submode (lower (Meet (Axis Stage (Var m)) Portable))
-           (upper (Axis Stage (Var n))))))))
+         ((Submode (lower (Meet (Axis Stage (Var (Named m))) Portable))
+           (upper (Axis Stage (Var (Named n)))))))))
       (Var f ())))
     |}];
   (* Each function is on its side of [<=], of a term on its axis. *)
@@ -439,9 +452,10 @@ let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet(stage('m), stage('n),
         (Constrained (Con int ())
          ((Submode
            (lower
-            (Meet_terms (Meet_terms (Mode (Var m)) (Mode (Var n)))
-             (Mode (Var k))))
-           (upper (Mode (Var o))))))))
+            (Meet_terms
+             (Meet_terms (Mode (Var (Named m))) (Mode (Var (Named n))))
+             (Mode (Var (Named k)))))
+           (upper (Mode (Var (Named o)))))))))
       (Var f ())))
     t.stag:1:17-72: `meet(...)` of terms meets variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`
     t.stag:1:17-39: `meet(...)` of terms meets variables on one axis, as in `meet(stage('m), stage('n))`, or on every axis, as in `meet('m, 'n) <= 'o`
@@ -502,7 +516,7 @@ let%expect_test "modalities on type arguments" =
      ((Ty
        (Modality (Con ptr ((Ty (Modality (Con int ()) (Atoms (External))))))
         (Atoms (External))))))
-    (Con ptr ((Ty (Modality (Var a) (Var m)))))
+    (Con ptr ((Ty (Modality (Var a) (Var (Named m))))))
     t.stag:1:17-25: `gc` and `external` are both provenance modes
     t.stag:1:13-14: expected a mode like `local`, or a mode variable like `'m`, found `]`
     t.stag:1:7-9: a modality (`@@`) is only written on a type argument, as in `ptr[t @@ external]`
@@ -536,17 +550,18 @@ let%expect_test "a locality with a mode variable" =
      x";
   [%expect
     {|
-    (Arrow (Moded (Var a) (Var_at Local m))
-     (Moded (Arrow (Moded (Var a) (Var_at Local m)) (Con int ()))
-      (Var_at Regional n)))
-    (Arrow (Moded (Var a) (Var_at Global _)) (Var a))
-    ((Let f ((x ((mode (Var_at Local m)))))
-      ((ty (Con int ())) (mode (Var_at Global n))) (Var x ())))
+    (Arrow (Moded (Var a) (Var_at Local (Named m)))
+     (Moded (Arrow (Moded (Var a) (Var_at Local (Named m))) (Con int ()))
+      (Var_at Regional (Named n))))
+    (Arrow (Moded (Var a) (Var_at Global Anonymous)) (Var a))
+    ((Let f ((x ((mode (Var_at Local (Named m))))))
+      ((ty (Con int ())) (mode (Var_at Global (Named n)))) (Var x ())))
     ((Type
       ((name t) (params ((Mode p)))
        (kind
         (Record
-         ((f (Arrow (Moded (Con string ()) (Var_at Local p)) (Con int ())))))))))
+         ((f
+           (Arrow (Moded (Con string ()) (Var_at Local (Named p))) (Con int ())))))))))
     type t['p : mode] = {
       f : string @ local 'p -> (int @ local 'p -> int) @ global 'p;
     }

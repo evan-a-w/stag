@@ -401,6 +401,12 @@ module Of_value = struct
            | "Variant", 1 -> Variant (arg 0 (row ~labels:Label ~loc))
            | "Mut", 1 -> Mut (arg 0 (type_expr ~loc))
            | "Immut", 1 -> Immut (arg 0 (type_expr ~loc))
+           | "Maybe_mut", 2 ->
+             Maybe_mut (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~loc))
+           | "Maybe_present", 2 ->
+             Maybe_present (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~loc))
+           | "Recursive", 2 ->
+             Recursive (arg 0 (type_expr ~loc), arg 1 (name Tyvar ~loc))
            | "Splice", 1 -> Splice (arg 0 (expr ~loc))
            | "Moded", 2 ->
              (match at with
@@ -503,10 +509,16 @@ module Of_value = struct
         | "Const_if_static", 1 -> Const_if_static (arg 0 (mode_term ~loc))
         | _ -> raise Bad_arguments)
 
-  and mode_var value =
-    match string value with
-    | "_" -> "_"
-    | _ -> ident Tyvar value
+  and mode_var value : Mode_expr.Var_name.t =
+    variant
+      "Stag.Mode_expr.Var_name.t"
+      value
+      ~f:(fun constructor args : Mode_expr.Var_name.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "Named", 1 -> Named (arg 0 (ident Tyvar))
+        | "Anonymous", 0 -> Anonymous
+        | _ -> raise Bad_arguments)
 
   and mode_expr value ~loc : Mode_expr.t =
     Located.create
@@ -558,6 +570,8 @@ module Of_value = struct
                ( arg 0 (name labels ~loc)
                , arg 1 (type_expr ~loc)
                , arg 2 (row ~labels ~loc) )
+           | "Absent", 2 ->
+             Absent (arg 0 (name labels ~loc), arg 1 (row ~labels ~loc))
            | "Var", 1 -> Var (arg 0 (name Tyvar ~loc))
            | _ -> raise Bad_arguments))
 

@@ -4,7 +4,8 @@
 (rule
  (target stag_core_source.ml)
  (deps
-  (glob_files *.stag))
+  (glob_files *.stag)
+  (glob_files *.stagi))
  (action
   (with-stdout-to
    %{target}

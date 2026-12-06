@@ -37,6 +37,7 @@ let map ({ read; write } as t) ~f =
   else { read = read'; write = write' }
 ;;
 
-let same a b =
-  Arrow_modes.same_side a.read b.read && Arrow_modes.same_side a.write b.write
+let same ?same_var a b =
+  Arrow_modes.same_side ?same_var a.read b.read
+  && Arrow_modes.same_side ?same_var a.write b.write
 ;;

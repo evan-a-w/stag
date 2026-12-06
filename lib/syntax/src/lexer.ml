@@ -480,6 +480,8 @@ and token_or_skip (t : State.t) : Located.t =
        | '_', c when not (Option.exists c ~f:is_ident_char) ->
          simple 1 Underscore
        | '-', Some c when Char.is_digit c -> int_literal t start
+       | '-', _ -> simple 1 Minus
+       | '?', _ -> simple 1 Question
        | c, _ when Char.is_digit c -> int_literal t start
        | c, _ when Char.is_uppercase c -> Uident (ident t)
        | c, _ when is_ident_start c ->

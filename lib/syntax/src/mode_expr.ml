@@ -56,28 +56,35 @@ module Atom = struct
   ;;
 end
 
+module Var_name = struct
+  type t =
+    | Named of string
+    | Anonymous
+  [@@deriving sexp_of, compare, equal, hash]
+
+  let to_string = function
+    | Named name -> "'" ^ name
+    | Anonymous -> "_"
+  ;;
+end
+
 type desc =
-  | Var of string
+  | Var of Var_name.t
   | Atoms of Atom.t list
-  | Var_at of Atom.t * string
-  | Meet_vars of string * string
+  | Var_at of Atom.t * Var_name.t
+  | Meet_vars of Var_name.t * Var_name.t
 [@@deriving sexp_of, compare, equal]
 
 type t = desc Located.t [@@deriving sexp_of, compare, equal]
 
-let var_to_string = function
-  | "_" -> "_"
-  | name -> "'" ^ name
-;;
-
 let to_string (t : t) =
   match t.txt with
-  | Var name -> var_to_string name
+  | Var name -> Var_name.to_string name
   | Atoms atoms -> String.concat ~sep:" " (List.map atoms ~f:Atom.to_string)
   | Var_at (locality, name) ->
-    Atom.to_string locality ^ " " ^ var_to_string name
+    Atom.to_string locality ^ " " ^ Var_name.to_string name
   | Meet_vars (a, b) ->
-    sprintf "meet(%s, %s)" (var_to_string a) (var_to_string b)
+    sprintf "meet(%s, %s)" (Var_name.to_string a) (Var_name.to_string b)
 ;;
 
 let meet_vars_not_mode_argument =

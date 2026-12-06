@@ -117,7 +117,7 @@ val mode_holds : t -> loc:Loc.t -> (unit, Mode.Error.t) Result.t -> bool
 
 val modes : t -> Mode_rules.Ctx.t
 val arrow_mode : t -> Mode.Var.t
-val mode_var : t -> string -> loc:Loc.t -> Mode.Var.t
+val mode_var : t -> Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t
 
 (** Whether they unify: if not, what checked is to become [Error]. *)
 val unifies : Fresh.t -> t -> ty1:Type.ty -> ty2:Type.ty -> loc:Loc.t -> bool

@@ -346,12 +346,12 @@ let mode_expr t : Mode_expr.t =
     | Underscore | Tyvar _ | Weak_tyvar _ -> true
     | _ -> false
   in
-  let var t =
+  let var t : Mode_expr.Var_name.t =
     match peek t with
     | Underscore ->
       advance t;
-      "_"
-    | _ -> (tyvar t).txt
+      Anonymous
+    | _ -> Named (tyvar t).txt
   in
   (* A mode after the variable would be an axis it already gives. *)
   let no_atom_after ?locality t ~var =
@@ -366,16 +366,21 @@ let mode_expr t : Mode_expr.t =
              sprintf
                "a locality comes before the mode variable, as in `%s %s`"
                name
-               (Mode_expr.var_to_string var)
+               (Mode_expr.Var_name.to_string var)
            | (Stage | Provenance | Access), _ ->
              sprintf
                "the mode variable `%s` already gives the %s"
-               (Mode_expr.var_to_string var)
+               (Mode_expr.Var_name.to_string var)
                (Mode_expr.Axis.to_string (Mode_expr.Atom.axis atom)))
       | None -> ()
     in
     match peek t with
-    | Lident name when not (String.equal name "and") -> atom_after name
+    | Lident name
+      when not
+             (List.mem
+                [ "and"; "where"; "under"; "as" ]
+                name
+                ~equal:String.equal) -> atom_after name
     | External when not (starts_external t) ->
       atom_after (Token.to_string External)
     | Tyvar _ | Weak_tyvar _ | Underscore ->
@@ -401,7 +406,8 @@ let mode_expr t : Mode_expr.t =
   | Lident _ | External ->
     let rec loop acc =
       match peek t with
-      | Lident "and" when not (List.is_empty acc) -> List.rev acc
+      | Lident ("and" | "where" | "under" | "as") when not (List.is_empty acc)
+        -> List.rev acc
       | External when (not (List.is_empty acc)) && starts_external t ->
         List.rev acc
       | (Lident _ | External) as token ->
@@ -513,6 +519,15 @@ let layout_var t =
     "..'" ^ (tyvar t).txt
   | Tyvar _ -> "'" ^ (tyvar t).txt
   | _ -> expected t "a type variable like `'a`"
+;;
+
+(** [?'p], after a row entry's label. *)
+let optional_presence t =
+  if is t Question
+  then (
+    advance t;
+    Some (tyvar t))
+  else None
 ;;
 
 let pointer_free t =
@@ -631,6 +646,7 @@ and type_app t : Type_expr.t =
     else ty
   in
   (match peek t with
+   | Lident ("where" | "as") -> ()
    | Lident _ | Uident _ ->
      fail
        (loc t)
@@ -645,7 +661,8 @@ and type_arg t : Type_expr.arg =
     | _ -> false
   in
   match peek t with
-  | Lbrace -> Row (record_row t)
+  (* A row argument may be a code context's, so its entries may have modes. *)
+  | Lbrace -> Row (record_row ~allow_modes:true t)
   | first when is_atom first && is_atom (peek_at t 1) -> Mode (mode_expr t)
   (* A keyword, so never a type. *)
   | External -> Mode (mode_expr t)
@@ -663,10 +680,10 @@ and type_arg t : Type_expr.arg =
            (Type_expr.Modality (ty, mode))))
     else Ty ty
 
-and record_row t =
+and record_row ?(allow_modes = false) t =
   row
     t
-    ~allow_modes:false
+    ~allow_modes
     ~entry_label:(fun t ->
       match peek t with
       | Lident name ->
@@ -695,6 +712,14 @@ and type_atom t : Type_expr.t =
       since t start (Type_expr.Tuple []))
     else (
       let ty = type_expr t in
+      let ty =
+        if is t (Lident "as")
+        then (
+          advance t;
+          let var = tyvar t in
+          since t start (Type_expr.Recursive (ty, var)))
+        else ty
+      in
       close t Rparen ~opener:Lparen ~open_loc:start;
       since t start ty.txt)
   | Lbrace ->
@@ -707,28 +732,30 @@ and type_atom t : Type_expr.t =
     close t Greater ~opener:Less ~open_loc:start;
     if not (is t Lbrace)
     then expected t "the code type's context, like `{..'r}`";
-    let context =
-      row
-        t
-        ~allow_modes:true
-        ~entry_label:(fun t ->
-          match peek t with
-          | Label name ->
-            fail
-              (loc t)
-              (sprintf
-                 "the variables of a code context are written without a \
-                  backtick: %s"
-                 name)
-          | _ -> lident t ~what:"a variable name")
-        ~what:"a variable name"
-    in
+    let context = context_row t in
     since t start (Type_expr.Code { inner; context })
   | Splice ->
     advance t;
     let e = t.spliced_expr t in
     since t start (Type_expr.Splice e)
   | _ -> expected t "a type"
+
+(** A code type's context, [{x : t; ...; ..'r}]. *)
+and context_row t =
+  row
+    t
+    ~allow_modes:true
+    ~entry_label:(fun t ->
+      match peek t with
+      | Label name ->
+        fail
+          (loc t)
+          (sprintf
+             "the variables of a code context are written without a backtick: \
+              %s"
+             name)
+      | _ -> lident t ~what:"a variable name")
+    ~what:"a variable name"
 
 (** A zero width [Empty] row, before the current token. *)
 and empty_row t : Type_expr.row =
@@ -739,7 +766,7 @@ and extend_row name ty (rest : Type_expr.row) : Type_expr.row =
   let last =
     match rest.txt with
     | Empty -> ty.Located.loc
-    | Extend _ | Var _ -> rest.loc
+    | Extend _ | Absent _ | Var _ -> rest.loc
   in
   located
     ~loc:(Loc.merge name.Located.loc last)
@@ -782,11 +809,26 @@ and row t ~allow_modes ~entry_label ~what : Type_expr.row =
     match peek t with
     | Rbrace -> empty_row t
     | Dotdot -> row_tail t
+    | Minus ->
+      let start = loc t in
+      advance t;
+      let name = entry_label t in
+      let rest = rest () in
+      since t start (Type_expr.Absent (name, rest))
     | Label _ | Lident _ ->
       let name = entry_label t in
+      let presence_start = loc t in
+      let presence = optional_presence t in
       expect t Colon;
       let ty =
         match peek t with
+        | Mut when Token.equal (peek_at t 1) Question ->
+          let start = loc t in
+          advance t;
+          advance t;
+          let assigned = tyvar t in
+          let ty = entry_type ~allow_write:true in
+          since t start (Type_expr.Maybe_mut (assigned, ty))
         | Mut ->
           let start = loc t in
           advance t;
@@ -799,15 +841,20 @@ and row t ~allow_modes ~entry_label ~what : Type_expr.row =
           since t start (Type_expr.Immut ty)
         | _ -> entry_type ~allow_write:true
       in
-      let rest =
-        match peek t with
-        | Semi ->
-          advance t;
-          loop ()
-        | _ -> empty_row t
+      let ty =
+        match presence with
+        | None -> ty
+        | Some presence ->
+          since t presence_start (Type_expr.Maybe_present (presence, ty))
       in
-      extend_row name ty rest
+      extend_row name ty (rest ())
     | _ -> expected t what
+  and rest () =
+    match peek t with
+    | Semi ->
+      advance t;
+      loop ()
+    | _ -> empty_row t
   in
   let row = loop () in
   close t Rbrace ~opener:Lbrace ~open_loc;
@@ -837,8 +884,16 @@ and variant t : Type_expr.t =
   in
   let rec entries ~first : Type_expr.row =
     match peek t with
+    | Minus ->
+      let start = loc t in
+      advance t;
+      let tag = label t ~what:"a polymorphic variant tag like `A" in
+      let rest = rest () in
+      since t start (Type_expr.Absent (tag, rest))
     | Label _ ->
       let tag = label t ~what:"" in
+      let presence_start = loc t in
+      let presence = optional_presence t in
       let ty =
         if is t Of
         then (
@@ -850,25 +905,139 @@ and variant t : Type_expr.t =
             (Type_expr.Con
                (located ~loc:tag.loc (Decl_path.Root (Path.name "unit")), []))
       in
-      let rest : Type_expr.row =
-        match peek t with
-        | Bar ->
-          advance t;
-          entries ~first:false
-        | Semi ->
-          advance t;
-          tail ()
-        | _ -> empty_row t
+      let ty =
+        match presence with
+        | None -> ty
+        | Some presence ->
+          since t presence_start (Type_expr.Maybe_present (presence, ty))
       in
-      extend_row tag ty rest
+      extend_row tag ty (rest ())
     | Dotdot when first && not leading_bar -> row_tail t
     | Rbracket when first && not leading_bar -> empty_row t
     | _ -> expected t "a polymorphic variant tag like `A"
+  and rest () : Type_expr.row =
+    match peek t with
+    | Bar ->
+      advance t;
+      entries ~first:false
+    | Semi ->
+      advance t;
+      tail ()
+    | _ -> empty_row t
   in
   let row = entries ~first:true in
   close t Rbracket ~opener:Lbracket ~open_loc:start;
   let row = since t start row.txt in
   since t start (Type_expr.Variant row)
+;;
+
+(** [[closure m; region; exclave]], after [under]. *)
+let bound_locks t =
+  if is t (Lident "under")
+  then (
+    advance t;
+    delimited t ~opener:Lbracket ~close:Rbracket ~sep:Semi ~item:(fun t ->
+      let start = loc t in
+      match peek t with
+      | Lident "closure" ->
+        advance t;
+        let mode =
+          match peek t with
+          | Semi | Rbracket -> None
+          | _ -> Some (mode_expr t)
+        in
+        since t start (Type_expr.Bound.Lock.Closure mode)
+      | Lident "region" ->
+        advance t;
+        since t start Type_expr.Bound.Lock.Region
+      | Lident "exclave" ->
+        advance t;
+        since t start Type_expr.Bound.Lock.Exclave
+      | _ -> expected t "`closure m`, `region` or `exclave`"))
+  else []
+;;
+
+(** [assign(x : t @ m <= n under [...])], at [assign]. *)
+let assign_bound t ~guard : Type_expr.Bound.desc =
+  advance t;
+  let open_loc = loc t in
+  expect t Lparen;
+  let name = lident t ~what:"a variable name" in
+  expect t Colon;
+  let ty = type_tuple t in
+  expect t At;
+  let inner = mode_expr t in
+  if not (is t Less && Token.equal (peek_at t 1) Equal) then expected t "`<=`";
+  advance t;
+  advance t;
+  let outer = mode_expr t in
+  let locks = bound_locks t in
+  close t Rparen ~opener:Lparen ~open_loc;
+  Assign { guard; name; ty; inner; outer; locks }
+;;
+
+(** A [val]'s [where b, ...] clause, after [where]: the bounds of its type's
+    variables, as printed. *)
+let type_bounds t =
+  let less_equal () =
+    if not (is t Less && Token.equal (peek_at t 1) Equal) then expected t "`<=`";
+    advance t;
+    advance t
+  in
+  let conditional ~guard : Type_expr.Bound.desc =
+    match peek t, peek_at t 1 with
+    | Lident "assign", Lparen -> assign_bound t ~guard
+    | _ ->
+      let left = type_expr t in
+      expect t Equal;
+      let right = type_expr t in
+      Equal { guard; left; right }
+  in
+  let bound t : Type_expr.Bound.t =
+    let start = loc t in
+    let desc : Type_expr.Bound.desc =
+      match peek t, peek_at t 1, peek_at t 2 with
+      | (Dotdot | Lbrace), _, _ ->
+        let lower = if is t Dotdot then row_tail t else context_row t in
+        less_equal ();
+        let upper = context_row t in
+        let except =
+          if is t (Lident "except")
+          then (
+            advance t;
+            delimited
+              t
+              ~opener:Lbracket
+              ~close:Rbracket
+              ~sep:Semi
+              ~item:(fun t -> lident t ~what:"a variable name"))
+          else []
+        in
+        let locks = bound_locks t in
+        Row_bound { lower; upper; except; locks }
+      | Tyvar _, Less, Equal ->
+        let lower = tyvar t in
+        less_equal ();
+        let upper = tyvar t in
+        Presence_bound { lower; upper }
+      | Tyvar _, Equal, Greater ->
+        let guard = tyvar t in
+        advance t;
+        advance t;
+        conditional ~guard:(Some guard)
+      | _ -> conditional ~guard:None
+    in
+    since t start desc
+  in
+  let rec loop acc =
+    let acc = bound t :: acc in
+    if is t Comma
+    then (
+      advance t;
+      loop acc)
+    else List.rev acc
+  in
+  loop []
 ;;
 
 (* Patterns *)
@@ -2529,22 +2698,35 @@ and sig_item t : Module_type.Item.t =
     let name = lident t ~what:"a value name" in
     expect t Colon;
     let ty = maybe_modality t ~ty:type_expr in
+    (* [where] and [with] are of the type inside the modality. *)
+    let under_modality ty ~f : Type_expr.t =
+      match ty.Located.txt with
+      | Type_expr.Modality (inner, mode) ->
+        located
+          ~loc:(Loc.merge ty.loc (prev_loc t))
+          (Type_expr.Modality (f inner, mode))
+      | _ -> f ty
+    in
+    let ty =
+      if is t (Lident "where")
+      then (
+        advance t;
+        let bounds = type_bounds t in
+        under_modality ty ~f:(fun inner ->
+          located
+            ~loc:(Loc.merge inner.loc (prev_loc t))
+            (Type_expr.Bounded (inner, bounds))))
+      else ty
+    in
     let ty =
       if is t With
       then (
         advance t;
         let constraints = mode_constraints t in
-        let constrained (inner : Type_expr.t) =
+        under_modality ty ~f:(fun inner ->
           located
             ~loc:(Loc.merge inner.loc (prev_loc t))
-            (Type_expr.Constrained (inner, constraints))
-        in
-        match ty.txt with
-        | Modality (inner, mode) ->
-          located
-            ~loc:(Loc.merge ty.loc (prev_loc t))
-            (Type_expr.Modality (constrained inner, mode))
-        | _ -> constrained ty)
+            (Type_expr.Constrained (inner, constraints))))
       else ty
     in
     since t start (Module_type.Item.Val { name; mut_; ty })

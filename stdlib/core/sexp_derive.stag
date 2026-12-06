@@ -261,6 +261,9 @@ let conv (ctx : Context.t) dir ty =
     raise (failure ctx.generator "polymorphic records are not supported")
   | Stag.Type_expr.Mut _
   | Stag.Type_expr.Immut _
+  | Stag.Type_expr.Maybe_mut _
+  | Stag.Type_expr.Maybe_present _
+  | Stag.Type_expr.Recursive _
   | Stag.Type_expr.Splice _
   | Stag.Type_expr.Moded _
   | Stag.Type_expr.Write_mode _
@@ -352,6 +355,7 @@ let poly_cases (ctx : Context.t) row =
   | Stag.Type_expr.Row.Empty -> []
   | Stag.Type_expr.Row.Var _ ->
     raise (failure ctx.generator "open polymorphic variants are not supported")
+  | Stag.Type_expr.Row.Absent * (_, rest) -> poly_cases ctx rest
   | Stag.Type_expr.Row.Extend * (tag, ty, rest) ->
     let args =
       match is_prelude_type ["unit"] ty with

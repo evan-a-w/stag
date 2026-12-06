@@ -223,10 +223,25 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
     | Variant row -> walk_row ~add ~expr ~kind:Kind.Poly_tag row
     | Mut ty
     | Immut ty
+    | Maybe_mut (_, ty)
+    | Maybe_present (_, ty)
     | Moded (ty, _)
     | Write_mode (ty, _)
     | Constrained (ty, _)
+    | Recursive (ty, _)
     | Modality (ty, _) -> recurse ty
+    | Bounded (ty, bounds) ->
+      recurse ty;
+      List.iter bounds ~f:(fun (bound : Syntax.Type_expr.Bound.t) ->
+        match bound.txt with
+        | Row_bound { lower; upper; _ } ->
+          walk_row ~add ~expr ~kind:Kind.Poly_field lower;
+          walk_row ~add ~expr ~kind:Kind.Poly_field upper
+        | Presence_bound _ -> ()
+        | Equal { left; right; _ } ->
+          recurse left;
+          recurse right
+        | Assign { ty; _ } -> recurse ty)
     | Splice e -> expr e
   and walk_row ~(add : add) ~expr ~kind (row : Syntax.Type_expr.row) =
     match row.txt with
@@ -234,6 +249,9 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
     | Extend (label, ty, rest) ->
       add ~kind ~loc:label.loc [ label.txt ];
       walk_type_expr ~add ~expr ty;
+      walk_row ~add ~expr ~kind rest
+    | Absent (label, rest) ->
+      add ~kind ~loc:label.loc [ label.txt ];
       walk_row ~add ~expr ~kind rest
   and walk_pattern ~(add : add) (pattern : Syntax.Pattern.t) =
     let recurse = walk_pattern ~add in

@@ -2939,9 +2939,9 @@ f 0
        Mode_expr.Term/Var_at *)
     let constrained_expr : Syntax.Expr.t =
       let l x = Located.create ~loc:Loc.none x in
-      let m_var = l (Syntax.Mode_expr.Var "m") in
-      let n_var = l (Syntax.Mode_expr.Var "n") in
-      let m_var_at = l (Syntax.Mode_expr.Var_at (Local, "m")) in
+      let m_var = l (Syntax.Mode_expr.Var (Named "m")) in
+      let n_var = l (Syntax.Mode_expr.Var (Named "n")) in
+      let m_var_at = l (Syntax.Mode_expr.Var_at (Local, Named "m")) in
       let constraints : Syntax.Mode_expr.Constraint.t list =
         [ Submode
             { lower = Axis (Provenance, m_var)

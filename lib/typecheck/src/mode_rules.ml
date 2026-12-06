@@ -319,7 +319,7 @@ let annotate
           else Mode.Var.submode ?crossing:None ?locality:None)
            mode
            (var name ~loc)
-           (reason ~loc (why ("'" ^ name))))
+           (reason ~loc (why (Syntax.Mode_expr.Var_name.to_string name))))
     | Var_at (locality, name) ->
       fix_atom locality;
       let annotated = var name ~loc in

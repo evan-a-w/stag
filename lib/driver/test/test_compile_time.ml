@@ -44,7 +44,7 @@ let generated = wrap .<1>.
 |};
   [%expect
     {|
-    val wrap : <'a>{y?'b : immut 'a; ..'c} -> <'a * 'a>{..'d} where ..'c <= {..'d}
+    val wrap : <'a>{y?'b : immut 'a; ..'c} -> <'a * 'a>{..'d} where ..'c <= {..'d} except [y]
     val wrapped : int * int
     val generated : <int * int>{..'_a}
     (wrapped/5
@@ -62,7 +62,7 @@ let generated = wrap .<1>.
           ((Var (Bound (Local y/17)) : int) (Var (Bound (Local y/17)) : int)) :
           "int * int"))
         : "int * int"))
-      : "int * int" (where "..'_b <= {}")))
+      : "int * int" (where "..'_b <= {} except [y]")))
     -- evaluated at compile time
     (wrap <fun>)
     -- evaluated
@@ -1046,17 +1046,17 @@ let%expect_test "re-inference of a local bounded by an outer row" =
   [%expect
     {|
     -- annotated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val needx : <int>{x : int} -> unit
     val direct : <int>{x : immut int} -> <int>{x : int} -> unit
     -- evaluated at compile time
     -- not annotated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val needx : <int>{x : int} -> unit
-    val direct : <int>{x?'a : immut int; ..'b} -> <int>{x : mut?'c int} -> unit where ..'b <= {x : mut?'c int}, ..'b <= {x : int; y : int; ..'d}
+    val direct : <int>{x?'a : immut int; ..'b} -> <int>{x : mut?'c int} -> unit where ..'b <= {x : mut?'c int} except [x], ..'b <= {x : int; y : int; ..'d} except [x]
     -- evaluated at compile time
     -- generated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val needx : <int>{x : int} -> unit
     val gen : 'a -> <<int>{x : immut int} -> <int>{x : int} -> unit>{..'b}
     val user : <int>{x : immut int} -> <int>{x : int} -> unit
@@ -1068,17 +1068,17 @@ let%expect_test "re-inference of a local bounded by an outer row" =
     (gen <fun>)
     (user <fun>)
     -- annotated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val closeit : <int>{} -> unit
     val direct : <int>{} -> <int>{} -> unit
     -- evaluated at compile time
     -- not annotated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val closeit : <int>{} -> unit
-    val direct : <int>{-x; ..'a} -> <int>{} -> unit where ..'a <= {}
+    val direct : <int>{-x; ..'a} -> <int>{} -> unit where ..'a <= {} except [x]
     -- evaluated at compile time
     -- generated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val closeit : <int>{} -> unit
     val gen : 'a -> <<int>{} -> <int>{} -> unit>{..'b}
     val user : <int>{} -> <int>{} -> unit
@@ -1130,17 +1130,17 @@ let%expect_test "re-inference of a local bounded by an outer closed row" =
   [%expect
     {|
     -- annotated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val needx : <int>{x : int} -> unit
     val direct : <int>{x : immut int} -> <int>{x : int} -> unit
     -- evaluated at compile time
     -- not annotated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val needx : <int>{x : int} -> unit
     val direct : <int>{x?'a : immut int} -> <int>{x : int} -> unit
     -- evaluated at compile time
     -- generated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val needx : <int>{x : int} -> unit
     val gen : 'a -> <<int>{x : immut int} -> <int>{x : int} -> unit>{..'b}
     val user : <int>{x : immut int} -> <int>{x : int} -> unit
@@ -1154,7 +1154,7 @@ let%expect_test "re-inference of a local bounded by an outer closed row" =
     -- annotated
     ((Unused_substitution x) @ t.stag:6:12-13)
     -- not annotated
-    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g}
+    val tw : <'a>{x?'b : immut int; ..'c} -> <'a>{x?'d : mut?'e 'f; ..'g} where 'b <= 'd, 'b => int = 'f, ..'c <= {x?'d : mut?'e 'f; ..'g} except [x]
     val closeit : <int>{} -> unit
     val direct : <int>{} -> <int>{} -> unit
     -- evaluated at compile time

@@ -297,6 +297,26 @@ let iter_generalizable ~rank tys (visitor : Visitor.t) =
   | Error _ -> .
 ;;
 
+module Reached = struct
+  type t =
+    | Ty of (Type.ty, Nothing.t) Type.Var.t
+    | Row of (Type.row, Type.bound) Type.Var.t
+    | Presence of Presence_var.t
+end
+
+let reached_vars ~rank tys =
+  let vars = Queue.create () in
+  iter_generalizable
+    ~rank:(rank - 1)
+    tys
+    { ty = (fun var -> Queue.enqueue vars (Reached.Ty var))
+    ; row = (fun var -> Queue.enqueue vars (Reached.Row var))
+    ; presence = (fun var -> Queue.enqueue vars (Reached.Presence var))
+    ; mode = ignore
+    };
+  Queue.to_list vars
+;;
+
 let fix_joins_into fresh ~rank tys errors =
   iter_generalizable
     ~rank
@@ -1854,8 +1874,14 @@ let general_modes ~rank tys =
   (* The modes of functions' sides and types' mode arguments: [curry] relates
      only how local a tail call's partial application may be. *)
   let visited = Int.Hash_set.create () in
+  let visited_links = Int.Hash_set.create () in
   let rec sides (ty : Type.ty) =
-    match Type.canonical_ty ty with
+    match ty with
+    | TVar { state = Link target; id; _ } ->
+      (* An [as] cycle is through a link. *)
+      if Hash_set.strict_add visited_links id |> Hash_set.Ok_or_duplicate.is_ok
+      then sides target
+      else []
     | TArrow (arg, res, modes) ->
       let side : Arrow_modes.Side.t -> _ = function
         | Fixed _ -> []
@@ -1892,7 +1918,32 @@ let general_modes ~rank tys =
       @ row_sides rest
     | REmpty | RVar _ -> []
   in
-  List.concat_map tys ~f:sides
+  let side (side : Arrow_modes.Side.t) =
+    Option.to_list (Arrow_modes.Side.var side)
+  in
+  let locks locks =
+    List.filter_map locks ~f:(function
+      | Mode.Lock_chain.Lock.Closure var -> Some var
+      | Region | Exclave -> None)
+  in
+  (* Those a signature's bounds name are as general as its types' sides. *)
+  let in_bounds =
+    List.concat_map (reached_vars ~rank tys) ~f:(function
+      | Ty _ -> []
+      | Row var ->
+        List.concat_map var.bounds ~f:(fun (bound : Type.bound) ->
+          row_sides bound.row @ locks bound.locks)
+      | Presence var ->
+        List.concat_map var.bounds ~f:(function
+          | At_most _ | At_least _ -> []
+          | If_present (ty1, ty2) -> sides ty1 @ sides ty2
+          | If_assigned assign ->
+            side assign.outer
+            @ side assign.inner
+            @ locks assign.locks
+            @ sides assign.ty))
+  in
+  List.concat_map tys ~f:sides @ in_bounds
   |> List.filter ~f:(fun var ->
     Option.exists (Mode.Var.rank var) ~f:(fun rank' -> rank' >= rank))
 ;;

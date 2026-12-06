@@ -30,13 +30,16 @@ val count
 (** After counting a rendering: groups the variables counted so far. *)
 val settle : t -> unit
 
-(** How to print the variable of an arrow side or mode argument: its name, or,
-    if related to nothing and fixed on every axis it has, its points, which a
-    written constant reads back as. *)
+(** How to print the variable of an arrow side or mode argument: its name, [_]
+    if it is written once, or, if related to nothing and fixed on every axis it
+    has, its points, which a written constant reads back as. *)
 val side
   :  t
   -> Mode.Var.t
-  -> [ `Name of string | `Atoms of (Mode.Axis.Any.t * int) list ]
+  -> [ `Name of string | `Anonymous | `Atoms of (Mode.Axis.Any.t * int) list ]
+
+(** Whether two variables print as one. *)
+val same_class : t -> Mode.Var.t -> Mode.Var.t -> bool
 
 (** The constraints between the variables counted, as [["'m0 <= 'm1"]]. Those
     not added yet, as the layouts guarding them aren't known, print as

@@ -187,7 +187,7 @@ module Annotation_vars : sig
       or row variable. *)
   val mode
     :  t
-    -> string
+    -> Syntax.Mode_expr.Var_name.t
     -> loc:Loc.t
     -> (Mode.Var.t, Typecheck_error.t) Result.t
 

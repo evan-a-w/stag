@@ -252,11 +252,14 @@ module Kind = struct
     | Misplaced_type_splice
     | Splice_in_signature
     | Misplaced_mut
+    | Misplaced_presence
+    | Not_recursive of string
+    | Contradictory_bound
     | Misplaced_modality
     | Locality_in_mode_argument
     | Relative_locality_modality
     | Writable_modality
-    | Mode_variable_in_declaration of string
+    | Mode_variable_in_declaration of Syntax.Mode_expr.Var_name.t
     | Anonymous_mode_in_constraint
     | Invalid_mode of string
     | Invalid_external of
@@ -1079,14 +1082,14 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
        be provided by a variable bound by [let mut] or a mutable toplevel"
       name
       name
-  | Mode_variable_in_declaration "_" ->
+  | Mode_variable_in_declaration Anonymous ->
     "The anonymous mode _ is not allowed in a declaration: its arrows have \
      fixed modes, written as atoms like [local], or a mode parameter declared \
      ['p : mode]"
   | Anonymous_mode_in_constraint ->
     "The anonymous mode _ can't be constrained: name a mode variable like 'm \
      instead"
-  | Mode_variable_in_declaration var ->
+  | Mode_variable_in_declaration (Named var) ->
     sprintf
       "The mode variable '%s is not allowed in a declaration unless it is a \
        parameter declared ['%s : mode]: its arrows have fixed modes"
@@ -1165,6 +1168,14 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
   | Splice_in_signature ->
     "Splices aren't allowed in signatures' type definitions: a signature is \
      not evaluated"
+  | Misplaced_presence ->
+    "Only an entry of a row can be written with a presence, as [x?'p : t]"
+  | Contradictory_bound -> "This bound makes a presence both present and absent"
+  | Not_recursive name ->
+    sprintf
+      "This type has no '%s, so `as '%s` makes no cycle: write the type alone"
+      name
+      name
   | Misplaced_type_splice ->
     "A type splice runs at compile time, so it may be in a declaration, but \
      not within a quote or a compile-time expression"

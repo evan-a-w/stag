@@ -298,6 +298,10 @@ module Kind : sig
         evaluates it. *)
     | Misplaced_mut
     (** [mut t] other than as the type of an entry of a code type's context. *)
+    | Misplaced_presence (** [x?'p : t] other than as an entry of a row. *)
+    | Not_recursive of string (** [(t as 'a)] where [t] has no ['a]. *)
+    | Contradictory_bound
+    (** A [where] bound that makes a presence both present and absent. *)
     | Misplaced_modality
     (** [t @@ m] other than as a field's or constructor argument's type or
         [ptr]'s argument. *)
@@ -308,7 +312,7 @@ module Kind : sig
     (** A [regional] or [local] modality on a field or constructor argument. *)
     | Writable_modality
     (** A [writable] modality on a field or constructor argument. *)
-    | Mode_variable_in_declaration of string
+    | Mode_variable_in_declaration of Syntax.Mode_expr.Var_name.t
     (** A mode variable in a declaration's type, whose arrows have fixed modes. *)
     | Anonymous_mode_in_constraint
     (** [_] in a [with] constraint, which would relate nothing else. *)

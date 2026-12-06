@@ -1550,9 +1550,9 @@ let%expect_test "cyclic bounds" =
     (Ok ())
     <int>{..'_a} * <int>{..'_b} * <int>{..'_c} where ..'_a <= {..'_b}, ..'_b <= {..'_c}, ..'_c <= {..'_a}
     (Ok ())
-    <int>{x : immut int; ..'_a} * <int>{x : immut int; ..'_b} * <int>{x : immut int; ..'_c} where ..'_a <= {x : immut int; ..'_b}, ..'_b <= {x : immut int; ..'_c}, ..'_c <= {x : immut int; ..'_a}
+    <int>{x : immut int; ..'_a} * <int>{x : immut int; ..'_b} * <int>{x : immut int; ..'_c} where ..'_a <= {x : immut int; ..'_b} except [x], ..'_b <= {x : immut int; ..'_c} except [x], ..'_c <= {x : immut int; ..'_a} except [x]
     (Ok ())
-    <int>{x : immut int; y : immut bool; ..'_a} * <int>{x : immut int; y : immut bool; ..'_b} * <int>{x : immut int; y : immut bool; ..'_c} where ..'_a <= {x : immut int; y : immut bool; ..'_b}, ..'_b <= {x : immut int; y : immut bool; ..'_c}, ..'_c <= {x : immut int; y : immut bool; ..'_a}
+    <int>{x : immut int; y : immut bool; ..'_a} * <int>{x : immut int; y : immut bool; ..'_b} * <int>{x : immut int; y : immut bool; ..'_c} where ..'_a <= {x : immut int; y : immut bool; ..'_b} except [x; y], ..'_b <= {x : immut int; y : immut bool; ..'_c} except [x; y], ..'_c <= {x : immut int; y : immut bool; ..'_a} except [x; y]
     (Error
      (Type_mismatch (TCon int ()) (TCon bool ()) (Base_types_not_equal int bool)))
     (Ok ())
@@ -1590,7 +1590,7 @@ let%expect_test "bounds referring to the bounded variable" =
     (Ok ())
     <int>{..'_a} where ..'_a <= {x : immut int; ..'_a}
     (Ok ())
-    <int>{y : immut bool; ..'_a} where ..'_a <= {x : immut int; y : immut bool; ..'_a}
+    <int>{y : immut bool; ..'_a} where ..'_a <= {x : immut int; y : immut bool; ..'_a} except [y]
     (Ok ())
     <int>{x : immut int; y : immut bool}
     |}]
@@ -1700,7 +1700,7 @@ let%expect_test "a scheme keeps the bounds of outer rows to its variables" =
     <int>{x?'a : immut int; ..'b} where ..'_c <= {x?'a : immut int; ..'b}, ..'_c <= {x?'_d : immut int; ..'_e}
     <int>{..'_a} * <int>{x?'_b : immut int; ..'_c} * <int>{x?'_d : immut int; ..'_e} where ..'_a <= {x?'_d : immut int; ..'_e}, ..'_a <= {x?'_b : immut int; ..'_c}, ..'_a <= {x?'_f : immut int; ..'_g}
     (Ok ())
-    <int>{x : immut int; ..'_a} * <int>{x : immut int; ..'_b} * <int>{x : immut int; ..'_c} * <int>{x : immut int; ..'_d} where ..'_a <= {x : immut int; ..'_d}, ..'_a <= {x : immut int; ..'_e}, ..'_a <= {x : immut int; ..'_b}, ..'_a <= {x : immut int; ..'_c}
+    <int>{x : immut int; ..'_a} * <int>{x : immut int; ..'_b} * <int>{x : immut int; ..'_c} * <int>{x : immut int; ..'_d} where ..'_a <= {x : immut int; ..'_d} except [x], ..'_a <= {x : immut int; ..'_e} except [x], ..'_a <= {x : immut int; ..'_b} except [x], ..'_a <= {x : immut int; ..'_c} except [x]
     |}]
 ;;
 
@@ -1727,7 +1727,7 @@ let%expect_test "generalization adds the outside bounds implied through a \
     <int>{..'a} where ..'a <= {..'_b}, ..'_c <= {..'a}, ..'_c <= {..'_d}, ..'_d <= {..'_b}
     <int>{..'_a} * <int>{..'_b} where ..'_a <= {..'_c}, ..'_c <= {..'_b}
     (Ok ())
-    <int>{y : immut int; ..'_a} * <int>{y : mut?'_b int; ..'_c} where ..'_a <= {y : int; ..'_d}, ..'_d <= {y : mut?'_b int; ..'_c}, '_e <= '_b
+    <int>{y : immut int; ..'_a} * <int>{y : mut?'_b int; ..'_c} where ..'_a <= {y : int; ..'_d} except [y], ..'_d <= {y : mut?'_b int; ..'_c} except [y], '_e <= '_b
     (Error
      (Row_mismatch
       (RExtend y (PVar (Link Present)) (TVar (Link (TCon int ())))

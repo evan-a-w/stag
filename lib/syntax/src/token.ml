@@ -68,6 +68,8 @@ type t =
   | Dotdot
   | Underscore
   | Backslash
+  | Minus
+  | Question
   | Quote_open
   | Quote_close
   | Less
@@ -175,6 +177,8 @@ let to_string = function
   | Dotdot -> ".."
   | Underscore -> "_"
   | Backslash -> "\\"
+  | Minus -> "-"
+  | Question -> "?"
   | Quote_open -> ".<"
   | Quote_close -> ">."
   | Less -> "<"
@@ -254,6 +258,8 @@ let ends_atom : t -> bool = function
   | Dot_lbracket
   | Dotdot
   | Backslash
+  | Minus
+  | Question
   | Quote_open
   | Less
   | Greater
@@ -286,6 +292,8 @@ let ends_code : t -> bool = function
   | Dot_at
   | Root
   | Backslash
+  | Minus
+  | Question
   | Less
   | Let
   | Let_expect_test

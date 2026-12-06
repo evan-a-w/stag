@@ -337,20 +337,31 @@ val presence_bound_var
 val frontier : (ty, Nothing.t) Var.t -> (ty, Nothing.t) Var.t list option
 
 (** Whether two types are the same up to [Link]s: records and variants are only
-    the same if they are the same node, so this is conservative. *)
-val same_ty : ty -> ty -> bool
+    the same if they are the same node, so this is conservative. Mode variables
+    are the same if [same_var] says so: by default, if they are the same. *)
+val same_ty : ?same_var:(Mode.Var.t -> Mode.Var.t -> bool) -> ty -> ty -> bool
 
-val same_row : row -> row -> bool
+val same_row
+  :  ?same_var:(Mode.Var.t -> Mode.Var.t -> bool)
+  -> row
+  -> row
+  -> bool
+
 val same_presence : presence -> presence -> bool
+
+val same_assign_constraint
+  :  ?same_var:(Mode.Var.t -> Mode.Var.t -> bool)
+  -> assign_constraint
+  -> assign_constraint
+  -> bool
 
 (** Whether two bounds have the same entries, in order, and shadow the same
     names. Entries of types that are not the same are still the same if
     [same_entry_ty presence ty1 ty2] says those of [presence] of types [ty1] and
     [ty2] are interchangeable in a bound. *)
-val same_assign_constraint : assign_constraint -> assign_constraint -> bool
-
 val same_bound
-  :  ?same_entry_ty:(presence -> ty -> ty -> bool)
+  :  ?same_var:(Mode.Var.t -> Mode.Var.t -> bool)
+  -> ?same_entry_ty:(presence -> ty -> ty -> bool)
   -> bound
   -> bound
   -> bool
@@ -481,10 +492,6 @@ module Printer : sig
   (** Whether what it printed (with [where]) names a weak variable, which has no
       syntax. *)
   val weak : t -> bool
-
-  (** Whether what it printed (with [where]) uses presence-variable, row-bound,
-      or [If_assigned] constraints that have no [.stagi] syntax. *)
-  val unprintable_interface : t -> bool
 end
 
 (** One type rendered by a [Printer], followed by its [Printer.where]. *)

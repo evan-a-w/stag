@@ -20,7 +20,8 @@ let member_modality
           parameter")
   | Meet_vars _ ->
     error (Invalid_mode "a modality of a declaration is not a `meet(...)`")
-  | Var name ->
+  | Var Anonymous -> error (Mode_variable_in_declaration Anonymous)
+  | Var (Named name) ->
     (match
        List.findi params ~f:(fun _ param ->
          String.equal (Type_decl.Param.name param.txt) name)
@@ -28,7 +29,7 @@ let member_modality
      | Some (index, { txt = Mode _; _ }) -> Ok (Member_modality.Param index)
      | Some (_, { txt = Ty _ | Row _; _ }) ->
        error (Type_variable_kind_mismatch name)
-     | None -> error (Mode_variable_in_declaration name))
+     | None -> error (Mode_variable_in_declaration (Named name)))
 ;;
 
 let duplicate_param ~type_name (decl : Type_decl.t) =

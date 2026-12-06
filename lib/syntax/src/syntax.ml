@@ -356,6 +356,12 @@ module Defs = struct
     | Immut of type_expr
     (** [immut t]: the type of an entry of a code type's context the code
         doesn't assign. Without either, it may or may not. *)
+    | Maybe_mut of Name.t * type_expr
+    (** [mut?'a t]: the type of an entry of a code type's context the code
+        assigns if the presence ['a] is present. *)
+    | Maybe_present of Name.t * type_expr
+    (** [x?'p : t], as the type of a row's entry [x]: the entry is in the row if
+        the presence ['p] is present. *)
     | Splice of expr
     (** [.~e]: the type [e : Stag.Type_expr.t] evaluates to at compile time, or
         an antiquote in a struct quote. *)
@@ -366,6 +372,11 @@ module Defs = struct
     (** [t <- m] or [t @ r <- m]: a context entry's write mode. *)
     | Constrained of type_expr * Mode_expr.Constraint.t list
     (** [t with c and ...], non-empty: only as an annotation's type. *)
+    | Bounded of type_expr * type_bound list
+    (** [t where b, ...], non-empty: only as a [val]'s type, inside its
+        [Constrained]. *)
+    | Recursive of type_expr * Name.t
+    (** [(t as 'a)]: the type ['a] equal to [t], which may contain it. *)
     | Modality of type_expr * Mode_expr.t
     (** [t @@ m]: only as a record field's type, a constructor's argument or a
         pointer's type argument, as in [ptr[string @@ external]]. *)
@@ -375,7 +386,51 @@ module Defs = struct
   and row_desc =
     | Empty
     | Extend of Name.t * type_expr * row
+    | Absent of Name.t * row (** [-x]: the row has no entry [x]. *)
     | Var of Name.t
+
+  (** A constraint between the variables of a type, as inference makes them. *)
+  and type_bound = type_bound_desc Located.t
+
+  and type_bound_desc =
+    | Row_bound of
+        { lower : row
+        ; upper : row
+        ; except : Name.t list
+        ; locks : bound_lock Located.t list
+        }
+    (** [..'r <= {...} except [x; ...] under [lock; ...]]: every entry of [..'r]
+        not in [except] is also an entry of [upper], read and assigned through
+        [locks]. *)
+    | Presence_bound of
+        { lower : Name.t
+        ; upper : Name.t
+        } (** ['p <= 'q]: if ['p] is present so is ['q]. *)
+    | Equal of
+        { guard : Name.t option
+        ; left : type_expr
+        ; right : type_expr
+        }
+    (** ['p => t = u], or [t = u] unguarded: [t] and [u] are equal if ['p] is
+        present. *)
+    | Assign of
+        { guard : Name.t option
+        ; name : Name.t
+        ; ty : type_expr
+        ; inner : Mode_expr.t
+        ; outer : Mode_expr.t
+        ; locks : bound_lock Located.t list
+        }
+    (** ['a => assign(x : t @ m <= n under [...])], or [assign(...)] unguarded:
+        if ['a] is present, a value of mode [m] assigned to [x] is held at [n],
+        through [locks]. *)
+
+  and bound_lock =
+    | Closure of Mode_expr.t option
+    (** [closure m], or [closure] for the closure of an arrow written without a
+        mode *)
+    | Region (** [region] *)
+    | Exclave (** [exclave] *)
 
   and type_arg =
     | Ty of type_expr
@@ -644,16 +699,65 @@ module Type_expr = struct
     | Variant of row
     | Mut of t
     | Immut of t
+    | Maybe_mut of Name.t * t
+    | Maybe_present of Name.t * t
     | Splice of expr
     | Moded of t * Mode_expr.t
     | Write_mode of t * Mode_expr.t
     | Constrained of t * Mode_expr.Constraint.t list
+    | Bounded of t * type_bound list
+    | Recursive of t * Name.t
     | Modality of t * Mode_expr.t
 
   type nonrec row_desc = row_desc =
     | Empty
     | Extend of Name.t * t * row
+    | Absent of Name.t * row
     | Var of Name.t
+
+  module Bound = struct
+    module Lock = struct
+      type t = bound_lock =
+        | Closure of Mode_expr.t option
+        | Region
+        | Exclave
+
+      let sexp_of_t = sexp_of_bound_lock
+      let compare = compare_bound_lock
+      let equal = equal_bound_lock
+    end
+
+    type t = type_bound
+
+    type desc = type_bound_desc =
+      | Row_bound of
+          { lower : row
+          ; upper : row
+          ; except : Name.t list
+          ; locks : Lock.t Located.t list
+          }
+      | Presence_bound of
+          { lower : Name.t
+          ; upper : Name.t
+          }
+      | Equal of
+          { guard : Name.t option
+          ; left : type_expr
+          ; right : type_expr
+          }
+      | Assign of
+          { guard : Name.t option
+          ; name : Name.t
+          ; ty : type_expr
+          ; inner : Mode_expr.t
+          ; outer : Mode_expr.t
+          ; locks : Lock.t Located.t list
+          }
+
+    let sexp_of_t = sexp_of_type_bound
+    let compare = compare_type_bound
+    let equal = equal_type_bound
+  end
 
   let sexp_of_t = sexp_of_type_expr
   let compare = compare_type_expr
