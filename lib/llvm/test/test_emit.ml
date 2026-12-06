@@ -1078,3 +1078,68 @@ let f (x : int) : int = Int.add x g [@@export "f"]
     non_const_global: ("Freestanding compilation failed: reachable toplevel global requires runtime initialization"
     |}]
 ;;
+
+let%expect_test "Caller_region partial-application closure allocates zero GC \
+                 heap words in a loop"
+  =
+  let prog =
+    lower_source_exn
+      {|
+external alloc_counters : C.ptr -> unit = "stag_alloc_counters"
+external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+
+let counters_buf = Unsafe.Raw_ptr.static_buf 24
+
+let heap_words (_ : unit) : int =
+  alloc_counters counters_buf;
+  Unsafe.Raw_ptr.load_i64 counters_buf 0
+
+let stack_words (_ : unit) : int =
+  alloc_counters counters_buf;
+  Unsafe.Raw_ptr.load_i64 counters_buf 8
+
+let add (x : int @ local) (y : int) : int = Int.add x y
+
+let apply1
+    (f : int @ local -> (int -> int) @ local)
+    (x : int @ local)
+  : (int -> int) @ local
+  =
+  exclave_ (f x)
+
+let step (x : int) (y : int) : int =
+  let f = apply1 add x in
+  let r = f y in
+  r
+
+let loop (i : int) (acc : int) : int =
+  match Int.le i 0 with
+  | true -> acc
+  | false -> loop (Int.sub i 1) (Int.add acc (step i 1))
+
+let _ =
+  let h0 = heap_words () in
+  let s0 = stack_words () in
+  let sum = loop 5000 0 in
+  let h1 = heap_words () in
+  let s1 = stack_words () in
+  let inv_ok = Unsafe.Raw_ptr.is_null (gc_check_invariants ()) in
+  print_int sum;
+  print_string " heap_delta=";
+  print_int (Int.sub h1 h0);
+  print_string " stack_delta_gt0=";
+  print_int (match Int.gt (Int.sub s1 s0) 0 with | true -> 1 | false -> 0);
+  print_string " inv_ok=";
+  print_int (match inv_ok with | true -> 1 | false -> 0);
+  print_endline ""
+|}
+  in
+  let res = compile_and_run_program ~opt_level:O2 prog in
+  print_s [%message (res : Run_result.t)];
+  [%expect
+    {|
+    (res
+     ((exit_code 0) (stdout "12507500 heap_delta=0 stack_delta_gt0=1 inv_ok=1\n")
+      (stderr "")))
+    |}]
+;;

@@ -1763,3 +1763,39 @@ let%bench "sqn" n in [5] = sq n
     }
     |}]
 ;;
+
+let%expect_test "Caller_region partial-application closure uses Region_alloc \
+                 and zero Gc_alloc"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+let add (x : int @ local) (y : int) : int = Int.add x y
+
+let apply1
+    (f : int @ local -> (int -> int) @ local)
+    (x : int @ local)
+  : (int -> int) @ local
+  =
+  exclave_ (f x)
+
+let run (n : int) : int =
+  let f = apply1 add n in
+  let r = f 1 in
+  r
+|}
+  in
+  let apply_0 = find_fn_exn prog "add_apply_0" in
+  let has_region_alloc =
+    has_op apply_0 ~f:(function
+      | Region_alloc _ -> true
+      | _ -> false)
+  in
+  let has_gc_alloc =
+    has_op apply_0 ~f:(function
+      | Gc_alloc _ -> true
+      | _ -> false)
+  in
+  print_s [%message (has_region_alloc : bool) (has_gc_alloc : bool)];
+  [%expect {| ((has_region_alloc true) (has_gc_alloc false)) |}]
+;;

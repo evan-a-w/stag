@@ -3354,8 +3354,8 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
         in
         let is_region =
           match placement with
-          | Region -> true
-          | Heap | Caller_region -> false
+          | Region | Caller_region -> true
+          | Heap -> false
         in
         let has_any_ptrs =
           Layout.ptr_words fn.env_layout > 0
