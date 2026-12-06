@@ -1379,3 +1379,67 @@ let%expect_test "a bad application in a prelude functor's instance" =
     The argument for the parameter O of prelude.Core.Bad_nested_type.G does not match its signature: The value compare of the signature is not defined by the module
     |}]
 ;;
+
+let%expect_test "a functor declared directly inside Core is resolved as its \
+                 own prelude unit"
+  =
+  let direct_functor =
+    match
+      Parser.program
+        ~file:"<core>/direct_box.stag"
+        {|
+module Direct_box (O : sig type t  val x : t end) = struct
+  type t = Box of O.t
+  let v = Box O.x
+end
+|}
+    with
+    | Ok toplevels -> toplevels
+    | Error error -> raise_s [%sexp (error : Parser.Error.t)]
+  in
+  let prelude_toplevels =
+    List.map (prelude ()) ~f:(fun (toplevel : Syntax.Toplevel.t) ->
+      match toplevel.txt with
+      | Syntax.Toplevel.Module (name, items) when String.equal name.txt "Core"
+        ->
+        { toplevel with
+          txt = Syntax.Toplevel.Module (name, items @ direct_functor)
+        }
+      | _ -> toplevel)
+  in
+  let check source =
+    let toplevels =
+      match Parser.program ~file:"a.stag" source with
+      | Ok toplevels -> toplevels
+      | Error error -> raise_s [%sexp (error : Parser.Error.t)]
+    in
+    let stamps = Stamp_counter.create () in
+    let tc =
+      Typecheck.create
+        ~stamps
+        ~prelude:prelude_toplevels
+        ~interpreter:(Interpreter.create Stag_treewalk.interpreter ~stamps)
+        ()
+    in
+    match Typecheck.typecheck tc ~program:toplevels with
+    | Ok checked -> print_endline (Signature.to_string_hum checked.signature)
+    | Error { errors; _ } ->
+      List.iter errors ~f:(fun error ->
+        print_endline (Typecheck_error.message error))
+  in
+  check
+    {|
+module A = struct type t = int  let x = 42 end
+module B = Core.Direct_box (A)
+let z = B.v
+|};
+  [%expect
+    {|
+    module A : sig
+      type t = int
+      val x : int
+    end
+    module B = Core.Direct_box(A)
+    val z : Core.Direct_box(A).t
+    |}]
+;;

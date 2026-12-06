@@ -555,3 +555,104 @@ let main = print_int (I.g ())
     );
   [%expect {| ((Functor_argument_cut R) @ t.stag:18:9-11) |}]
 ;;
+
+let%expect_test "constant-argument recursive application is order-independent" =
+  (* M above F: must not false-positive as growing recursion. *)
+  run
+    {|
+module type S = sig type t  val x : int end
+module A = struct type t = int  let x = 1 end
+module Pair (O : S) = struct type t = O.t * O.t  let x = Int.add O.x 1 end
+module M = F (A)
+module F (X : S) = struct
+  module P = Pair (A)
+  module R = F (P)
+  let v = X.x
+end
+let z = M.R.v
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : int
+    end
+    module A : sig
+      type t = int
+      val x : int
+    end
+    module Pair (O : sig
+      type t
+      val x : int
+    end) : sig
+      type t = O.t * O.t
+      val x : int
+    end
+    module M = F(A)
+    module F (X : sig
+      type t
+      val x : int
+    end) : sig
+      module P = Pair(A)
+      module R = F(Pair(A))
+      val v : int
+    end
+    val z : int
+    -- evaluated at compile time
+    -- evaluated
+    (A.x 1)
+    ("Pair(A).x" 2)
+    ("F(Pair(A)).v" 2)
+    ("F(A).v" 1)
+    (z 2)
+    |}];
+  (* M below F: same result. *)
+  run
+    {|
+module type S = sig type t  val x : int end
+module A = struct type t = int  let x = 1 end
+module Pair (O : S) = struct type t = O.t * O.t  let x = Int.add O.x 1 end
+module F (X : S) = struct
+  module P = Pair (A)
+  module R = F (P)
+  let v = X.x
+end
+module M = F (A)
+let z = M.R.v
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : int
+    end
+    module A : sig
+      type t = int
+      val x : int
+    end
+    module Pair (O : sig
+      type t
+      val x : int
+    end) : sig
+      type t = O.t * O.t
+      val x : int
+    end
+    module F (X : sig
+      type t
+      val x : int
+    end) : sig
+      module P = Pair(A)
+      module R = F(Pair(A))
+      val v : int
+    end
+    module M = F(A)
+    val z : int
+    -- evaluated at compile time
+    -- evaluated
+    (A.x 1)
+    ("Pair(A).x" 2)
+    ("F(Pair(A)).v" 2)
+    ("F(A).v" 1)
+    (z 2)
+    |}]
+;;

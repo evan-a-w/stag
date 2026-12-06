@@ -155,3 +155,44 @@ dependents see them through the interface, so the whole program agrees:
                                    ^^^^^
   Error: This expression has type string but an expression was expected of type int
   [1]
+
+Interface stubs preserve value modalities (such as [@@ read_only]) on both
+plain modules and functors:
+
+  $ rm -r poly
+  $ mkdir mylib
+  $ echo '(library (name mylib))' > mylib/stag
+  $ cat > mylib/m.stag <<'X'
+  > let p = Ptr.make 1
+  > module F (O : sig type t end) = struct
+  >   let q = Ptr.make 2
+  > end
+  > X
+  $ cat > mylib/mylib.stagi <<'X'
+  > module M : sig
+  >   val p : ptr[int] @@ read_only
+  >   module F (O : sig type t end) : sig
+  >     val q : ptr[int] @@ read_only
+  >   end
+  > end
+  > X
+  $ echo '(executable (name main) (libraries mylib))' > bin/stag
+  $ cat > bin/main.stag <<'X'
+  > module A = struct type t = int end
+  > module Inst = Mylib.M.F (A)
+  > let main =
+  >   Mylib.M.p.* <- 99;
+  >   Inst.q.* <- 88
+  > X
+  $ stag-build build -explain
+  mylib: checked
+  main: checked as the whole program
+  File "bin/main.stag", line 4, characters 2-13:
+  4 |   Mylib.M.p.* <- 99;
+        ^^^^^^^^^^^
+  Error: This is read_only, because the signature gives Mylib.M.p mode read_only (at mylib/mylib.stagi:2:22-31), then Mylib.M.p is used (at bin/main.stag:4:2-11), then it is read from a pointer's cell, which may hold it (at bin/main.stag:4:2-13), then it is dereferenced (at bin/main.stag:4:2-13), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at bin/main.stag:4:2-13)
+  File "bin/main.stag", line 5, characters 2-10:
+  5 |   Inst.q.* <- 88
+        ^^^^^^^^
+  Error: This is read_only, because the signature gives Mylib.M.F(Main.A).q mode read_only (at mylib/mylib.stagi:4:24-33), then Mylib.M.F(Main.A).q is used (at bin/main.stag:5:2-8), then it is read from a pointer's cell, which may hold it (at bin/main.stag:5:2-10), then it is dereferenced (at bin/main.stag:5:2-10), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at bin/main.stag:5:2-10)
+  [1]

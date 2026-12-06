@@ -1090,3 +1090,81 @@ let v = .~(Stag.Expr.var ".F(.A).O.x")
     t.stag:7:8-38: In the expression this splice gave: Unbound module .F(.A).O
     |}]
 ;;
+
+let%expect_test "Stag.Code.run in a functor splice rejects parameter values \
+                 without evaluating the argument"
+  =
+  (* Direct O.x *)
+  located_errors_by_interpreter
+    {|
+module type S = sig val x : int end
+module F (O : S) = struct
+  let y = .~(Stag.Expr.int (Stag.Code.run .< O.x >.))
+end
+module A = struct
+  let x =
+    print_int 42;
+    1
+end
+module M = F (A)
+|};
+  [%expect
+    {| t.stag:4:10-53: This toplevel splice failed at compile time: t.stag:4:45-48: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application |}];
+  (* Indirect through functor toplevel k = O.x *)
+  located_errors_by_interpreter
+    {|
+module type S = sig val x : int end
+module F (O : S) = struct
+  let k = O.x
+  let y = .~(Stag.Expr.int (Stag.Code.run .< k >.))
+end
+module A = struct
+  let x =
+    print_int 42;
+    1
+end
+module M = F (A)
+|};
+  [%expect
+    {| t.stag:5:10-51: This toplevel splice failed at compile time: t.stag:5:45-46: The toplevel F.k is used at compile time, but it may use a value of the parameter O of the functor F when run: a functor's parameters' values are only known per application |}];
+  (* Through a toplevel helper building the quote at level 0 *)
+  located_errors_by_interpreter
+    {|
+module type S = sig val x : int end
+module F (O : S) = struct
+  let mk _ = .< O.x >.
+  let y = .~(Stag.Expr.int (Stag.Code.run (mk ())))
+end
+module A = struct
+  let x =
+    print_int 42;
+    1
+end
+module M = F (A)
+|};
+  [%expect
+    {| t.stag:5:10-51: This toplevel splice failed at compile time: t.stag:4:16-19: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application |}];
+  (* Outside the instance, M.k and Stag.Code.run M.q can still be used at
+     compile time. *)
+  values
+    {|
+module type S = sig val x : int end
+module A = struct let x = 7 end
+module F (O : S) = struct
+  let k = O.x
+  let q = .< O.x >.
+end
+module M = F (A)
+let z1 = .~(Stag.Expr.int M.k)
+let z2 = .~(Stag.Expr.int (Stag.Code.run M.q))
+|};
+  [%expect
+    {|
+    (A.x 7)
+    ("F(A).k" 7)
+    ("F(A).q"
+     (Code (Var (By_symbol A.x/4) (((path "F(A).O") (target A))) : int)))
+    (z1 7)
+    (z2 7)
+    |}]
+;;
