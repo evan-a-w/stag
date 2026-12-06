@@ -2399,7 +2399,7 @@ let rec module_at ?viewer t (path : Module_path.t) =
                          ; viewpoint = t
                          ; args =
                              List.map args ~f:(fun arg ->
-                               Decl_path.of_module_path arg.path)
+                               Decl_path.Resolved_module arg.path)
                          ; loc = t.module_.loc
                          ; functor_name = Module_path.to_string functor_.path
                          ; arg_modules = args
@@ -4117,6 +4117,7 @@ and elaborate_path
    parameters' signatures are elaborated describing modules of [self], and its
    result describing [self], where the parameters name those modules. *)
 and elaborate_mty
+  ?functor_name
   (mty : Module_type.t)
   scope
   ~owner
@@ -4136,10 +4137,30 @@ and elaborate_mty
       }
     in
     let outer = Outer.add_module outer name.txt param_self in
+    let outer =
+      match functor_name, result.txt with
+      | Some fname, Functor _ -> outer
+      | Some fname, (Sig _ | Path _ | With _) ->
+        if String.equal fname name.txt
+        then outer
+        else Outer.add_module outer fname self
+      | None, _ -> outer
+    in
     { mty with
       txt =
         Functor
-          ((name, param), elaborate_mty result scope ~owner ~self ~outer ~report)
+          ( (name, param)
+          , elaborate_mty
+              ?functor_name:
+                (match functor_name with
+                 | Some fname when String.equal fname name.txt -> None
+                 | other -> other)
+              result
+              scope
+              ~owner
+              ~self
+              ~outer
+              ~report )
     }
   | Path path ->
     elaborate_path path scope ~owner ~self ~outer ~loc:mty.loc ~report
@@ -4373,8 +4394,9 @@ and elaborate_items items scope ~owner ~self ~outer ~report =
             Map.set map ~key:name ~data:(member_string self name))
       }
   in
-  let nested name mty ~(sees : Outer.t) =
+  let nested ?functor_name name mty ~(sees : Outer.t) =
     elaborate_mty
+      ?functor_name
       mty
       scope
       ~owner
@@ -4393,7 +4415,8 @@ and elaborate_items items scope ~owner ~self ~outer ~report =
          | Exception (name, tys) ->
            Exception (name, List.map tys ~f:(map_type_paths ~f:resolve))
          | Module (name, mty) ->
-           Module (name, nested name.txt mty ~sees:!ordered)
+           Module
+             (name, nested ~functor_name:name.txt name.txt mty ~sees:!ordered)
          | Module_alias (name, target) ->
            (match
               resolve_application scope target.txt ~sibling ~loc:target.loc
@@ -4579,27 +4602,36 @@ and sig_alias scope (target : Decl_path.t Located.t) ~(outer : Outer.t)
     find_module ~modules_ordered:true scope target.txt ~loc:target.loc
     |> Result.map ~f:(fun module_ -> Sig_alias.Module module_)
   in
-  match target.txt with
-  | Path segments ->
-    (match Path.names segments with
-     | Some (first :: more) when Map.mem outer.modules first ->
-       Ok
-         (Declared
-            (Module_path.append
-               (Map.find_exn outer.modules first)
-               (names_segments more)))
-     | Some (first :: more) when Map.mem outer.aliases first ->
-       sig_alias_member
-         scope
-         (Map.find_exn outer.aliases first)
-         more
-         ~loc:target.loc
-     | Some _ | None -> found ())
-  | Root _ | Resolved _ -> found ()
-  | Resolved_module path ->
-    (match module_at scope path with
-     | Some module_ -> Ok (Module (followed module_))
-     | None -> Ok (Declared path))
+  match
+    resolve_application
+      scope
+      target.txt
+      ~sibling:(Outer.module_canonical outer)
+      ~loc:target.loc
+  with
+  | Some resolved -> Ok (Declared resolved)
+  | None ->
+    (match target.txt with
+     | Path segments ->
+       (match Path.names segments with
+        | Some (first :: more) when Map.mem outer.modules first ->
+          Ok
+            (Declared
+               (Module_path.append
+                  (Map.find_exn outer.modules first)
+                  (names_segments more)))
+        | Some (first :: more) when Map.mem outer.aliases first ->
+          sig_alias_member
+            scope
+            (Map.find_exn outer.aliases first)
+            more
+            ~loc:target.loc
+        | Some _ | None -> found ())
+     | Root _ | Resolved _ -> found ()
+     | Resolved_module path ->
+       (match module_at scope path with
+        | Some module_ -> Ok (Module (followed module_))
+        | None -> Ok (Declared path)))
 
 (* [path], [Resolved] at [scope] unless it names a type or module of an
    enclosing signature, its functor applications' modules named by [sibling] as
@@ -6750,6 +6782,10 @@ let instance_of_param t path =
   let%bind.Option param = instance_param_module module_ in
   let%map.Option enclosing = param.enclosing in
   enclosing.module_.path
+;;
+
+let instance_arg_path (t : t) =
+  (instance_arg ~viewer:(viewer_of t) t.module_).path
 ;;
 
 let is_instance_param (t : t) = Option.is_some (instance_param_module t.module_)

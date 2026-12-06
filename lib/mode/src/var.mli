@@ -104,6 +104,10 @@ module Node : sig
 
   val at_least : t -> int -> Reason.t -> (unit, Mode_error.t) Result.t
 
+  (** Whether [t] is a generic node constrained by an unfixed outer
+      (non-generic) mode variable. *)
+  val has_outer_constraint : t -> bool
+
   module Guarded : sig
     type node := t
 

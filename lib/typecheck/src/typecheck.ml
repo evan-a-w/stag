@@ -6099,7 +6099,7 @@ let rec match_items
           | Error _ -> ()
           | Ok (Some sub)
             when [%equal: Module_path.t option]
-                   (Some (Module_scope.path sub))
+                   (Some (Module_scope.instance_arg_path sub))
                    (Option.bind
                       expected_path
                       ~f:(Module_scope.followed_path target)) -> ()
@@ -6459,40 +6459,42 @@ and signature t (program_env : Program_env.t) module_ ~complete =
                .mty)
       | Functor { name = { txt = name; loc = _ }; _ } ->
         Some (functor_signature t program_env module_ (Name name) ~complete)
-      | Module_apply { name = { txt = name; loc = _ }; mty = None; args; _ }
-        when List.exists args ~f:(function
-               | Syntax.Module_arg.Arg_struct _ -> true
-               | Arg_path _ -> false) ->
-        (* No path names a generative instance: shown by its items. *)
-        (match Module_scope.resolve_alias module_ name with
-         | Ok (Some instance) when Module_scope.is_cut instance -> None
-         | Ok (Some instance) ->
-           let items =
-             match
-               ( Module_scope.outer_view module_ instance
-               , Module_scope.sealed_items instance )
-             with
-             | Some seal, _ ->
-               sealed_signature
-                 t
-                 program_env
-                 module_
-                 seal.module_
-                 ~items:seal.items
-             | None, Some items ->
-               sealed_signature t program_env module_ instance ~items
-             | None, None -> signature t program_env instance ~complete
-           in
-           Some
-             (Module
-                { name
-                ; implementation = Some (Module_scope.path instance)
-                ; items
-                })
-         | Ok None | Error _ -> None)
       | Module_apply { name = { txt = name; loc = _ }; mty = None; _ }
       | Module_alias ({ txt = name; loc = _ }, None, _) ->
+        let expand_module instance =
+          if Module_scope.is_cut instance
+          then None
+          else (
+            let items =
+              match
+                ( Module_scope.outer_view module_ instance
+                , Module_scope.sealed_items instance )
+              with
+              | Some seal, _ ->
+                sealed_signature
+                  t
+                  program_env
+                  module_
+                  seal.module_
+                  ~items:seal.items
+              | None, Some items ->
+                sealed_signature t program_env module_ instance ~items
+              | None, None -> signature t program_env instance ~complete
+            in
+            Some
+              (Signature.Item.Module
+                 { name
+                 ; implementation = Some (Module_scope.path instance)
+                 ; items
+                 }))
+        in
         (match Module_scope.resolve_alias module_ name with
+         | Ok (Some target)
+           when (not (Module_path.is_source_path (Module_scope.path target)))
+                || Module_scope.is_instance_param target ->
+           (* No source path names a generative instance or an instance
+              parameter: shown by its items. *)
+           expand_module target
          | Ok (Some target) ->
            Some (Module_alias { name; target = Module_scope.path target })
          | Ok None | Error _ -> None)

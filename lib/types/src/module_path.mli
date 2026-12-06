@@ -101,6 +101,10 @@ val substitute : t -> (t * t) list -> t
 (** Whether a segment, or an argument of an application, is a [Sig_stub]. *)
 val mentions_sig_stub : t -> bool
 
+(** Whether [t] can be written in source syntax: no segment or application
+    argument is a [Struct_arg] or [Sig_stub]. *)
+val is_source_path : t -> bool
+
 (** As the program writes it, for messages that otherwise show canonical paths:
     [Sig_stub]s as the functor items they are made of, and what is within one
     unapplied from within it. *)

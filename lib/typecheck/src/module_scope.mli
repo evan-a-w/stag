@@ -626,6 +626,10 @@ val in_layer : t -> Layer.t -> t
     the functor's body: [F.O]. *)
 val param_of : t -> Module_path.t option
 
+(** If [t] is a strengthened view (an instance's parameter or a submodule of
+    one), the path of the argument module it views; otherwise [path t]. *)
+val instance_arg_path : t -> Module_path.t
+
 (** Whether [t] is an instance's parameter (a view of its argument, e.g.
     [F(A).O]). *)
 val is_instance_param : t -> bool

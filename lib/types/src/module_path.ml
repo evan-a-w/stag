@@ -270,5 +270,14 @@ and segment_mentions_sig_stub = function
   | Name _ | Struct_arg _ -> false
 ;;
 
+let rec is_source_path t = List.for_all t.segments ~f:segment_is_source_path
+
+and segment_is_source_path = function
+  | Name _ -> true
+  | Apply (functor_, args) ->
+    segment_is_source_path functor_ && List.for_all args ~f:is_source_path
+  | Struct_arg _ | Sig_stub _ -> false
+;;
+
 include Hashable.Make_plain (T)
 include Comparable.Make_plain (T)

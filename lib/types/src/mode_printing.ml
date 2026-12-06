@@ -663,7 +663,12 @@ let settle t =
        | Lower (n, _) | Upper (n, _) -> not (Hashtbl.mem t.atoms n.var)
        | Relation _ | Plain _ | Meet _ -> true)
      |> List.stable_sort ~compare:(fun a b ->
-       [%compare: int * int * int list * int] (key a) (key b))
+       [%compare: int * int * int list * int] (key a) (key b));
+  if Hashtbl.exists t.vars ~f:(fun var ->
+       Mode.Var.is_generic var
+       && List.exists Mode.Axis.Any.all ~f:(fun (T axis) ->
+         Mode.Var.Node.has_outer_constraint (Mode.Var.node var axis)))
+  then t.weak <- true
 ;;
 
 let name t rep =
