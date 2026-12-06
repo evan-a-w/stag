@@ -925,9 +925,12 @@ end = struct ... end
 
 - Applicative, as OCaml: `Make(Int_ord)` names the same module (types, values,
   exceptions and state) wherever it is written, through `module S = Make
-  (Int_ord)` or the path `Make(Int_ord).t`. An argument path is followed
-  through aliases first. A `struct ... end` argument is generative: each such
-  application is a fresh module, with fresh types.
+  (Int_ord)` or applicative paths `Make(Int_ord).t` and chained applications
+  `F(A).G(B).u`. An argument path is followed through aliases first;
+  applications in signatures check their arguments too. A `struct ... end`
+  argument is generative: each such application is a fresh module, with fresh
+  types. A functor's parameters are visible only within its body (`M.O` is
+  unbound outside `module M = F (A)`).
 - A functor's body is checked once, its parameters modules made of their
   signatures' items (abstract types fresh). Its errors are reported there, not
   at applications; an application checks each argument against its
@@ -951,9 +954,9 @@ end = struct ... end
   can) is an error at the splice. Generated paths may apply functors
   (`.G(.A).g`), making instances no source wrote, and may name a `struct`
   argument's hidden module (`.H(.N.J#1)`) only as the argument of the
-  application it was written in. A splice can't use a
-  parameter's values, which are only known per application, directly or
-  through a toplevel that may use one when run.
+  application it was written in. A splice can't use a parameter's values, which
+  are only known per application, directly, through a toplevel that may use one
+  when run, or via `Stag.Code.run` at compile time.
 - A functor is not a module: it can only be applied (`module A = F` and `F.x`
   are errors). Functors are not values (first-class modules are step 3).
 - In a signature, `module F (X : S) : T` (or `module F : functor (X : S) -> T`)
@@ -964,7 +967,11 @@ end = struct ... end
   `T` names the parameters (`SET with type elt = X.t`). Applications through
   the seal see the signature's functor: arguments are matched against its
   parameters, and the types `T` leaves abstract are abstract (`F(A).t` is
-  still one type wherever written). `print-interface` and `.stagi` files write functors
+  still one type wherever written, and a re-sealing view can share it via
+  `type u = V1.F(O).u`). Module-type equality compares functor module types
+  structurally up to parameter renaming; `S with module M = P` strengthens
+  abstract types of `M` to `P`'s and checks that manifest types of `M` match
+  `P`'s. `print-interface` and `.stagi` files write functors
   this way, and a generative instance as a plain module (no path names it).
 
 ### Interface files

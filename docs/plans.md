@@ -453,8 +453,23 @@ together, shipping as two PRs (functors first):
      types are fresh: `M1.F(A).u` and `M2.F(A).u` (`M2 : S = Impl`) are
      distinct, and neither is `Impl.F(A).u`. The code is `Impl.F(A)`'s,
      emitted once. Re-sealing a view (`module M3 : S' = M1`) matches `S'`'s
-     functor item against the view's signature (as a hidden `F#sigN`), not
-     the functor it is a view of.
+     functor item against `M1.F` applied to the parameter stubs via
+     `view_instance` (making `M1.F(stub.O)`), so sharing constraints like
+     `type u = M1.F(O).u` match directly, and all signature matching goes
+     through seal-respecting lookups (`seen_toplevel_entry` / `resolved_seen`),
+     never bypassing seals. Module-type equivalence (`equivalent_module_types`)
+     is structural (no printed-form comparison), including `Functor, Functor`
+     with parameter alpha-renaming and modality normalization; `with module M
+     = P` strengthens abstract types and checks manifest types of `M` against
+     `P` (`check_with_modules`).
+   - Paths are represented structurally as `Module_path.t` (`Name | Apply |
+     Struct_arg | Sig_stub`), supporting chained applicative paths
+     (`F(A).G(B).u`) and exact segment inspection (including
+     `Prelude_units.unit_of_path` and `Decl_ref.root_path`). Functor
+     applications in signatures (including with sibling module arguments) check
+     their arguments, preserve described-view seals in `module_at`, and
+     `check_declarations` loops while pending seals/views enqueue further
+     applications or `with module` checks.
    - An instance is checked as its body written out for it, each parameter
      bound exactly as `module O : S' = A` would bind it there: a sealed view
      of the argument, `S'` the parameter's signature strengthened by the
@@ -527,15 +542,23 @@ together, shipping as two PRs (functors first):
      - Seals in the body are viewed from the instance's own modules as from
        the body's: a sealed submodule `N` sees its own `t`. An instance's
        code sees its arguments as its application did, not through seals
-       of modules enclosing them (`Module_scope.seals_on`): `H (struct ...
-       end)` inside `N : sig end`. Only for members inside an argument: the
-       other members of a module enclosing `Secret.Pub` stay sealed in
-       `F(Secret.Pub)`.
-     - A parameter's values can't be used at compile time, directly or
-       through a body's toplevel that may use one when run (`let k = O.n`,
-       `let h () = O.n`, a submodule's or an instance's toplevel applied to
-       the parameter): `Compile_time_use_of_param`, at the splice, found as
-       mutable toplevels are (`Toplevel_binding.Runtime_only`).
+       of modules strictly enclosing an argument when the application itself
+       originated inside that seal (`Module_scope.seals_on` with
+       `arg_from_within`): `H (struct ... end)` inside `N : sig end`. Direct
+       written accesses outside parameters (`~direct:true`, e.g. `Secret.x`,
+       `Secret.Pub.x`, `N3.K.id`) and applications made outside the seal
+       always cross the seal.
+     - A parameter's values can't be used at compile time, directly, through a
+       body's toplevel that may use one when run (`let k = O.n`, `let h () =
+       O.n`, a submodule's or an instance's toplevel applied to the
+       parameter), or via `Stag.Code.run` in a functor splice (both `Treewalk`
+       and `Runtime_eval` re-check `Stag.Code.run` at `level <= -1` via
+       `set_check_code`, and uses through enclosing instance parameters are
+       rejected without evaluating the argument): `Compile_time_use_of_param`,
+       at the splice, found as mutable toplevels are
+       (`Toplevel_binding.Runtime_only` and `compile_time_viewpoints`).
+       `Stag.Code.erase` preserves ref views (`Decl_name.View.t`) so
+       `.~(Stag.Code.erase M.c)` respects seals and parameter signatures.
      - Paths from reflection are code that means the reflected declaration
        where the splice is (so `Core.Sexp.derive` works in a functor's body
        and on instances' types outside it), and are the same in the body
@@ -588,9 +611,12 @@ together, shipping as two PRs (functors first):
      that runs (in no functor) is "functor instantiated infinitely"; code
      that doesn't run (a functor's body) sees it as the functor's value, its
      types renamed to the instance's (`Type.rename_cons`). Also cut:
-     an application of the functor to an argument that strictly contains an
-     argument of an enclosing instance of it as a subterm (`module W = Pair
-     (O)  module R = F (W)`, alternating between several functors). A cut
+     an application of the functor to an argument that depends on an enclosing
+     instance's parameter (tracked via `arg_params` / `through_params`) and
+     strictly contains an argument of that enclosing instance as a subterm
+     (`module W = Pair (O)  module R = F (W)`, alternating between several
+     functors); constant-argument applications (`module P = Pair (A)  module R
+     = F (P)`) are not cut regardless of declaration order. A cut
      instance passed as an argument whose signature has values is reported
      once, at the application (`Functor_argument_cut`), also when the
      application is made by an instance's code (otherwise unchecked); one
@@ -619,7 +645,8 @@ together, shipping as two PRs (functors first):
      made finds the prelude's (its unit imported first), so its types are the
      prelude's. Likewise what a unit's check makes in the shared tree (the
      hidden functors of signatures' functor items, and instances matching
-     them) is that check's own (`Module_scope.within_layer`), declared in its
+     them) is that check's own (explicit immutable `Module_scope.Layer.t` via
+     `create_layer` / `in_layer`, with no global ref), declared in its
      environment and left out of the unit's types; numbered within their
      module, they are named alike however the prelude is split. Hidden
      functors of signatures are seen through their module's seal.
