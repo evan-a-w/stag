@@ -55,6 +55,17 @@ module Expansion = struct
   include functor Hashable.Make_plain
 end
 
+module With_module_key = struct
+  type t =
+    { target : Module_path.t
+    ; type_name : string
+    ; loc : Loc.t
+    }
+  [@@deriving sexp_of, compare, hash]
+
+  include functor Hashable.Make_plain
+end
+
 (* The k-th entry of a module is at [At [k]], the j-th an include at [At p]
    generates at [At (p @ [j])]. Lists compare lexicographically, a prefix first,
    so an include is before what it generates. *)
@@ -124,6 +135,8 @@ and functor_ =
 and instance =
   { functor_ : module_
   ; args : module_ list
+  ; arg_params : Module_path.Set.t list
+      (* Instance parameters each argument depended on when applied. *)
   ; params : module_ String.Table.t
       (* Its parameters, by name: views of its arguments, named only from within
          it. *)
@@ -156,7 +169,9 @@ and alias =
       (* The aliases its target's path crosses, once resolved, each with the
          names its path has after it. *)
   ; mutable through_views : Decl_name.View.t list
-  (* The views crossed as views while resolving its target. *)
+      (* The views crossed as views while resolving its target. *)
+  ; mutable through_params : Module_path.Set.t
+  (* The instance parameters crossed while resolving its target. *)
   }
 
 and alias_state =
@@ -215,6 +230,8 @@ and program =
   ; expansions : (Module_type.t * Dropped.t list) Expansion.Table.t
   ; instances : module_ Queue.t (* Made, in order. *)
   ; applications : application Queue.t (* Not yet checked. *)
+  ; with_module_checks : with_module_check Queue.t (* Not yet checked. *)
+  ; with_module_checked : With_module_key.Hash_set.t (* Already queued. *)
   ; sig_functors : (module_ * Module_type.Item.t list) String.Table.t
       (* By [sig_functor]'s key: the functor, and its result's items. *)
   ; unvisited : module_ Queue.t
@@ -247,6 +264,14 @@ and application =
   ; cut_only : bool
   (* Not checked, as made by an instance's code, but for arguments in an
      instance cut short, which none of its uses could see the values of. *)
+  }
+
+(* A manifest type of [S with module M = P] to verify against [P]. *)
+and with_module_check =
+  { viewpoint : t
+  ; target : Module_path.t
+  ; decl : Type_decl.t
+  ; loc : Loc.t
   }
 
 module Splice = struct
@@ -350,6 +375,10 @@ let create_layer (t : t) ~declare ~owns ~made ~import : Layer.t =
     Queue.filter t.module_.program.applications ~f:(fun application ->
       owns application.viewpoint.module_.path)
   in
+  let with_module_checks =
+    Queue.filter t.module_.program.with_module_checks ~f:(fun check ->
+      owns check.viewpoint.module_.path)
+  in
   { t.module_.program with
     declare
   ; shared = false
@@ -358,6 +387,8 @@ let create_layer (t : t) ~declare ~owns ~made ~import : Layer.t =
   ; sig_functors = String.Table.create ()
   ; instances = Queue.create ()
   ; applications
+  ; with_module_checks
+  ; with_module_checked = With_module_key.Hash_set.create ()
   ; unvisited = Queue.create ()
   }
 ;;
@@ -453,6 +484,8 @@ let create_root
     ; expansions = Expansion.Table.create ()
     ; instances = Queue.create ()
     ; applications = Queue.create ()
+    ; with_module_checks = Queue.create ()
+    ; with_module_checked = With_module_key.Hash_set.create ()
     ; sig_functors = String.Table.create ()
     ; unvisited = Queue.create ()
     ; top = None
@@ -884,6 +917,7 @@ let rec register module_ toplevels ~parent ~generated_by =
                   ; implied = Unknown
                   ; through = []
                   ; through_views = []
+                  ; through_params = Module_path.Set.empty
                   }
             in
             module_.seal <- Option.map mty ~f:(fun mty -> mty, scope)
@@ -927,6 +961,7 @@ let rec register module_ toplevels ~parent ~generated_by =
                   ; implied = Unknown
                   ; through = []
                   ; through_views = []
+                  ; through_params = Module_path.Set.empty
                   }
             in
             module_.seal <- Option.map mty ~f:(fun mty -> mty, scope)
@@ -1868,8 +1903,12 @@ and segment_mentions (segment : Module_path.segment) ~path =
    through the code that applied the functors of the instances it is in) whose
    members [args] are made from, or one of whose arguments is applied to make
    one of [args]. *)
-let recursive_instance (functor_ : module_) args ~within =
+let recursive_instance ?arg_params (functor_ : module_) args ~within =
   let arg_paths = List.map args ~f:(fun (arg : module_) -> arg.path) in
+  let all_arg_params =
+    Option.map arg_params ~f:(fun params ->
+      List.fold params ~init:Module_path.Set.empty ~f:Set.union)
+  in
   let rec go (module_ : module_) ~seen =
     if Set.mem seen module_.path
     then false
@@ -1878,12 +1917,23 @@ let recursive_instance (functor_ : module_) args ~within =
       let here, creator =
         match module_.instance with
         | Some instance ->
+          let depends_on_param =
+            match all_arg_params with
+            | None -> true
+            | Some params ->
+              Set.exists params ~f:(fun param_path ->
+                Module_path.is_prefix param_path ~prefix:module_.path)
+          in
           ( phys_equal instance.functor_ functor_
             && (List.exists arg_paths ~f:(mentions ~path:module_.path)
-                || List.exists instance.args ~f:(fun (enclosing : module_) ->
-                  List.exists
-                    arg_paths
-                    ~f:(mentions ~in_args:true ~path:enclosing.path)))
+                || (depends_on_param
+                    && List.exists
+                         instance.args
+                         ~f:(fun (enclosing : module_) ->
+                           List.exists
+                             arg_paths
+                             ~f:(mentions ~in_args:true ~path:enclosing.path)))
+               )
           , instance.creator )
         | None -> false, None
       in
@@ -2010,7 +2060,15 @@ let application_segment (functor_ : module_) (args : module_ list)
 (* The instance of [functor_] (aliases followed) applied to [args] (aliases
    followed): a module of the module enclosing it, made once. [application] is
    checked if [checks] (see [checks_application]). *)
-let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
+let instantiate
+  ?within
+  ?loc
+  ?arg_params
+  (functor_ : module_)
+  args
+  ~application
+  ~checks
+  =
   let { params; result; body; declared = by_signature } =
     Option.value_exn functor_.functor_
   in
@@ -2043,7 +2101,8 @@ let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
            ~loc:(Option.value loc ~default:functor_.loc)
            (Functor_applications_too_deep max_instance_depth));
     let cut =
-      too_deep || recursive_instance functor_ args ~within:within_module
+      too_deep
+      || recursive_instance ?arg_params functor_ args ~within:within_module
     in
     let instance =
       create
@@ -2059,6 +2118,10 @@ let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
     <- Some
          { functor_
          ; args
+         ; arg_params =
+             Option.value
+               arg_params
+               ~default:(List.map args ~f:(fun _ -> Module_path.Set.empty))
          ; params = String.Table.create ()
          ; iterated = cut
          ; param_items = None
@@ -2102,6 +2165,7 @@ let instantiate ?within ?loc (functor_ : module_) args ~application ~checks =
             ; implied = Unknown
             ; through = []
             ; through_views = []
+            ; through_params = Module_path.Set.empty
             }
           ~path:(child instance (Name param.txt))
           ~loc:param.loc
@@ -2160,7 +2224,15 @@ let functor_view (module_ : module_) =
 (* The view [view] (as [functor_view]) applied to [args]: of the instance of the
    functor it is a view of, sealed by its functor type's result, made once per
    view, so as fresh as the view's types. *)
-let view_instance ?within ?loc (view : module_) args ~application ~checks =
+let view_instance
+  ?within
+  ?loc
+  ?arg_params
+  (view : module_)
+  args
+  ~application
+  ~checks
+  =
   let target, mty = Option.value_exn (functor_view view) in
   let enclosing = Option.value_exn view.enclosing in
   let container = enclosing.module_ in
@@ -2189,7 +2261,14 @@ let view_instance ?within ?loc (view : module_) args ~application ~checks =
     instance
   | None ->
     let instance =
-      instantiate ?within ?loc target args ~application:None ~checks:false
+      instantiate
+        ?within
+        ?loc
+        ?arg_params
+        target
+        args
+        ~application:None
+        ~checks:false
     in
     let path = Module_path.child container.path name in
     let items =
@@ -2214,6 +2293,7 @@ let view_instance ?within ?loc (view : module_) args ~application ~checks =
           ; implied = Unknown
           ; through = []
           ; through_views = []
+          ; through_params = Module_path.Set.empty
           }
         ~path
         ~loc:view.loc
@@ -2242,7 +2322,7 @@ let rec instance_arg ?viewer (module_ : module_) =
 ;;
 
 (* [functor_], a functor or a view of one, applied to [args]. *)
-let apply ?within ?loc functor_ args ~application =
+let apply ?within ?loc ?arg_params functor_ args ~application =
   let checks =
     Option.for_all within ~f:(fun (t : t) ->
       checks_application t.module_ ~functor_ ~args)
@@ -2254,13 +2334,15 @@ let apply ?within ?loc functor_ args ~application =
     instantiate
       ?within
       ?loc
+      ?arg_params
       functor_
       args
       ~application:
         (Option.map application ~f:(fun application instance ->
            application instance ~params:None))
       ~checks
-  | None -> view_instance ?within ?loc functor_ args ~application ~checks
+  | None ->
+    view_instance ?within ?loc ?arg_params functor_ args ~application ~checks
 ;;
 
 (* The parameters' count of [functor_], a functor or a view of one. *)
@@ -2672,10 +2754,14 @@ module Crossed = struct
   type t =
     { mutable through : (module_ * Path.t) list
     ; mutable views : Decl_name.View.t list
+    ; mutable params : Module_path.Set.t
     ; mutable from : module_ option
     }
 
-  let create () = { through = []; views = []; from = None }
+  let create () =
+    { through = []; views = []; params = Module_path.Set.empty; from = None }
+  ;;
+
   let modules t = List.map t.through ~f:fst
 
   let clear t =
@@ -2683,14 +2769,52 @@ module Crossed = struct
     t.views <- []
   ;;
 
+  let add_params t params = t.params <- Set.union t.params params
+
+  let instance_param_origins (module_ : module_) =
+    if not (is_instance_param module_)
+    then Module_path.Set.empty
+    else (
+      let origins =
+        match module_.enclosing, Module_path.split_last module_.path with
+        | Some enc, Some (_, Name name) ->
+          (match enc.module_.instance with
+           | Some { functor_; arg_params; _ } ->
+             (match functor_.functor_ with
+              | Some { params; _ } ->
+                (match
+                   List.findi params ~f:(fun _ ((p : Name.t), _) ->
+                     String.equal p.txt name)
+                 with
+                 | Some (i, _) ->
+                   Option.value
+                     (List.nth arg_params i)
+                     ~default:Module_path.Set.empty
+                 | None -> Module_path.Set.empty)
+              | None -> Module_path.Set.empty)
+           | None -> Module_path.Set.empty)
+        | _ -> Module_path.Set.empty
+      in
+      Set.add origins module_.path)
+  ;;
+
   (* [module_], then the aliases its alias's target path [through] crosses. *)
-  let add ?(views = []) t module_ ~rest ~through =
+  let add
+    ?(views = [])
+    ?(params = Module_path.Set.empty)
+    t
+    module_
+    ~rest
+    ~through
+    =
     t.through
     <- t.through
        @ ((module_, rest)
           :: List.map through ~f:(fun (crossed, after) -> crossed, after @ rest)
          );
-    t.views <- t.views @ views
+    t.views <- t.views @ views;
+    t.params
+    <- Set.union t.params (Set.union params (instance_param_origins module_))
   ;;
 end
 
@@ -2783,7 +2907,8 @@ let rec open_module
              ~rest
              ~through:alias.through
              ~views:
-               (Option.to_list (view_of module_ alias) @ alias.through_views);
+               (Option.to_list (view_of module_ alias) @ alias.through_views)
+             ~params:alias.through_params;
            Ok module_
          | false ->
            let%map.Result target =
@@ -2794,7 +2919,8 @@ let rec open_module
              module_
              ~rest
              ~through:alias.through
-             ~views:alias.through_views;
+             ~views:alias.through_views
+             ~params:alias.through_params;
            target))
 
 and alias_target ?viewer module_ alias =
@@ -2819,6 +2945,7 @@ and alias_target ?viewer module_ alias =
     in
     alias.through <- crossed.through;
     alias.through_views <- crossed.views;
+    alias.through_params <- crossed.params;
     alias.state
     <- (match result with
         | Ok target -> Resolved target
@@ -2928,10 +3055,18 @@ and is_struct_arg_of arg ~functor_ ~position =
 
 (* The instance of [functor_], which [functor_path] names, applied to the
    modules the written [arg_paths] name from [t]. *)
-and apply_written t functor_ ~functor_path arg_paths ~loc =
-  let%bind.Result args =
-    List.map arg_paths ~f:(fun arg -> find_module t arg ~loc) |> Result.all
+and apply_written ?crossed t functor_ ~functor_path arg_paths ~loc =
+  let%bind.Result resolved_args =
+    List.map arg_paths ~f:(fun arg ->
+      let arg_crossed = Crossed.create () in
+      let%map.Result module_ = find_module ~crossed:arg_crossed t arg ~loc in
+      module_, arg_crossed.params)
+    |> Result.all
   in
+  let args = List.map resolved_args ~f:fst in
+  let arg_params = List.map resolved_args ~f:snd in
+  Option.iter crossed ~f:(fun crossed ->
+    List.iter arg_params ~f:(Crossed.add_params crossed));
   let functor_name = Decl_path.to_string functor_path in
   let%bind.Result () =
     List.zip_exn arg_paths args
@@ -2962,6 +3097,7 @@ and apply_written t functor_ ~functor_path arg_paths ~loc =
       (apply
          ~within:t
          ~loc
+         ~arg_params
          functor_
          args
          ~application:
@@ -3026,7 +3162,7 @@ and open_segment
       | (Resolved _ | Resolved_module _) as prefix -> prefix
     in
     let%map.Result instance =
-      apply_written viewpoint functor_ ~functor_path args ~loc
+      apply_written ~crossed viewpoint functor_ ~functor_path args ~loc
     in
     if is_view instance then Crossed.add crossed instance ~rest ~through:[];
     instance
@@ -3905,7 +4041,7 @@ let rec elaborate_sig
      | Functor _ | Path _ | With _ -> not_a_signature mty ~self ~report)
   | With (inner, constraint_) ->
     let items = elaborate_sig inner scope ~owner ~self ~outer ~report in
-    constrain items constraint_ scope ~outer ~report ~loc:mty.loc
+    constrain items constraint_ scope ~owner ~outer ~report ~loc:mty.loc
   | Functor _ -> not_a_signature mty ~self ~report
 
 and not_a_signature (mty : Module_type.t) ~self ~report =
@@ -4532,6 +4668,7 @@ and constrain
   items
   (constraint_ : Module_type.Constraint.t)
   scope
+  ~(owner : program)
   ~outer
   ~report
   ~loc
@@ -4567,6 +4704,7 @@ and constrain
               sub
               (With_type (modules, with_decl))
               scope
+              ~owner
               ~outer
               ~report
               ~loc
@@ -4644,10 +4782,15 @@ and constrain
             (sprintf "The signature has no module %s" name.txt));
        items
      | Some sub_items ->
+       let target_module =
+         match sig_alias scope target ~outer with
+         | Ok alias -> Some (Sig_alias.canonical alias)
+         | Error _ -> None
+       in
        let rec strengthen items ~prefix =
          List.filter_map items ~f:(fun (item : Module_type.Item.t) ->
            match item.txt with
-           | Type ({ kind = Abstract; _ } as decl) ->
+           | Type decl ->
              let path =
                let more = prefix @ [ decl.name.txt ] in
                match target.txt with
@@ -4672,23 +4815,40 @@ and constrain
              (match resolve { target with txt = path } with
               | exception Unresolved_sig_path -> None
               | path ->
-                let args =
-                  List.map decl.params ~f:(fun param ->
-                    match param.txt with
-                    | Ty name -> Type_expr.Ty { param with txt = Var name }
-                    | Row name ->
-                      Type_expr.Row
-                        { param with txt = Var { param with txt = name } }
-                    | Mode name ->
-                      Type_expr.Mode { param with txt = Var (Named name) })
-                in
-                Some
-                  (Located.create
-                     ~loc
-                     (Module_type.Item.Type
-                        { decl with
-                          kind = Alias { path with txt = Con (path, args) }
-                        })))
+                (match decl.kind with
+                 | Abstract ->
+                   let args =
+                     List.map decl.params ~f:(fun param ->
+                       match param.txt with
+                       | Ty name -> Type_expr.Ty { param with txt = Var name }
+                       | Row name ->
+                         Type_expr.Row
+                           { param with txt = Var { param with txt = name } }
+                       | Mode name ->
+                         Type_expr.Mode { param with txt = Var (Named name) })
+                   in
+                   Some
+                     (Located.create
+                        ~loc
+                        (Module_type.Item.Type
+                           { decl with
+                             kind = Alias { path with txt = Con (path, args) }
+                           }))
+                 | Alias _ | Variant _ | Record _ | Splice _ | Malformed _ ->
+                   Option.iter target_module ~f:(fun target_mod ->
+                     let target =
+                       Module_path.append target_mod (names_segments prefix)
+                     in
+                     let key : With_module_key.t =
+                       { target; type_name = decl.name.txt; loc }
+                     in
+                     if not (Hash_set.mem owner.with_module_checked key)
+                     then (
+                       Hash_set.add owner.with_module_checked key;
+                       Queue.enqueue
+                         owner.with_module_checks
+                         { viewpoint = scope; target; decl; loc }));
+                   Some item))
            | Module (sub, ({ txt = Sig sub_items; _ } as mty)) ->
              Some
                { item with
@@ -5867,6 +6027,29 @@ let check_applications t ~f =
     Option.iter program.outside ~f:(fun (scope : t) ->
       if not scope.module_.program.shared
       then check scope.module_.program.applications;
+      outside scope.module_.program)
+  in
+  outside t.module_.program;
+  !checked
+;;
+
+let check_with_modules t ~f =
+  let viewer = viewer_of t in
+  let checked = ref false in
+  let check checks =
+    while not (Queue.is_empty checks) do
+      checked := true;
+      let { viewpoint; target; decl; loc } = Queue.dequeue_exn checks in
+      let viewpoint = with_viewer ~viewer viewpoint in
+      Option.iter (module_at ~viewer viewpoint target) ~f:(fun target ->
+        f ~viewpoint ~target:(at_end ~viewer target) ~decl ~loc)
+    done
+  in
+  check viewer.with_module_checks;
+  let rec outside (program : program) =
+    Option.iter program.outside ~f:(fun (scope : t) ->
+      if not scope.module_.program.shared
+      then check scope.module_.program.with_module_checks;
       outside scope.module_.program)
   in
   outside t.module_.program;

@@ -527,6 +527,14 @@ val check_applications
         -> unit)
   -> bool
 
+(** Checks the manifest types of [with module M = P] constraints elaborated in
+    [t]'s program (and enclosing non-shared roots) since the last call. Returns
+    whether any were checked. *)
+val check_with_modules
+  :  t
+  -> f:(viewpoint:t -> target:t -> decl:Syntax.Type_decl.t -> loc:Loc.t -> unit)
+  -> bool
+
 (** The module of the outermost seal [t] sees [module_] through, describing it,
     if any. *)
 val outer_view : t -> t -> Seal.t option

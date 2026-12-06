@@ -6785,23 +6785,78 @@ let check_pending_applications
   (program : Program_env.t)
   module_
   =
-  Module_scope.check_applications
-    module_
-    ~f:
-      (fun
-        ~viewpoint ~applied ~path ~loc ~cut_only ~param ~functor_ arg ~items ->
-      within_seal (Seal_check.Module applied) ~f:(fun () ->
-        check_argument
-          t
-          program
+  let apps =
+    Module_scope.check_applications
+      module_
+      ~f:
+        (fun
           ~viewpoint
+          ~applied
           ~path
           ~loc
           ~cut_only
           ~param
           ~functor_
           arg
-          ~items))
+          ~items
+        ->
+        within_seal (Seal_check.Module applied) ~f:(fun () ->
+          check_argument
+            t
+            program
+            ~viewpoint
+            ~path
+            ~loc
+            ~cut_only
+            ~param
+            ~functor_
+            arg
+            ~items))
+  in
+  let with_modules =
+    Module_scope.check_with_modules
+      module_
+      ~f:(fun ~viewpoint ~target ~decl ~loc ->
+        let view = Module_scope.view viewpoint (Module_scope.path target) in
+        match Seen.type_ view decl.name.txt with
+        | None ->
+          Program_env.report
+            program
+            (Typecheck_error.create
+               ~loc
+               (Signature_missing { kind = "type"; name = decl.name.txt }))
+        | Some (impl_module, defined, defined_at) ->
+          let defined =
+            match defined.kind with
+            | Abstract ->
+              Module_scope.strengthened
+                defined
+                ~name:(Module_scope.canonical_name target decl.name.txt)
+            | _ -> defined
+          in
+          let rank =
+            (toplevel_scope t program viewpoint ~level:0 ~in_expect_test:false)
+              .rank
+          in
+          if not
+               (matches_type_decl
+                  t
+                  program
+                  ~on_error:(fun _ -> false)
+                  ~sig_module:target
+                  ~impl_module
+                  ~viewpoint
+                  ~rank
+                  decl
+                  defined)
+          then
+            Program_env.report
+              program
+              (Typecheck_error.create
+                 ~loc
+                 (Signature_type_mismatch { name = decl.name.txt; defined_at })))
+  in
+  apps || with_modules
 ;;
 
 (* Matches the seals and checks the exception views [pending] holds, returning
