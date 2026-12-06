@@ -87,5 +87,32 @@ let%expect_test "relocating" =
         ((name (u @ t.stag:2:5-6)) (params ())
          (kind (Alias ((Con (<M.t> @ t.stag:2:9-12) ()) @ t.stag:2:9-12)))))
        @ t.stag:2:0-12)))
+    |}];
+  show
+    ~written:"let f (x : string @ 'm0 ->\n  @('m1) string @ _ -> bool) = x"
+    "let f (x : string @ 'm0 -> @('m1) string @ _ -> bool) = x";
+  show
+    ~written:"let f (x : string @ 'm0 -> @('m1) string @ _ -> bool) = x"
+    "let f (x : string @ 'm0 -> @('m2) string @ _ -> bool) = x";
+  [%expect
+    {|
+    ((((Let (f @ t.stag:1:4-5)
+        (((x @ t.stag:1:7-8)
+          ((ty
+            ((Curried_arrow
+              ((Moded ((Con (string @ t.stag:1:11-17) ()) @ t.stag:1:11-17)
+                ((Var (Named m0)) @ t.stag:1:20-23))
+               @ t.stag:1:11-23)
+              ((Var (Named m1)) @ t.stag:2:4-7)
+              ((Arrow
+                ((Moded ((Con (string @ t.stag:2:9-15) ()) @ t.stag:2:9-15)
+                  ((Var Anonymous) @ t.stag:2:18-19))
+                 @ t.stag:2:9-19)
+                ((Con (bool @ t.stag:2:23-27) ()) @ t.stag:2:23-27))
+               @ t.stag:2:9-27))
+             @ t.stag:1:11-2:27)))))
+        () ((Var x ()) @ t.stag:2:31-32))
+       @ t.stag:1:0-2:32)))
+    ()
     |}]
 ;;

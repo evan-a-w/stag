@@ -1310,7 +1310,14 @@ let rec elaborate'
               (Invalid_mode
                  "a curried arrow mode (`-> @(...)`) is not allowed in a \
                   declaration"))
-       | Annotation _ ->
+       | Annotation { signature = false; _ } ->
+         Error
+           (Typecheck_error.create
+              ~loc:mode.loc
+              (Invalid_mode
+                 "a curried arrow mode (`-> @(...)`) is only allowed in a \
+                  signature"))
+       | Annotation { signature = true; _ } ->
          (match ty2.txt with
           | Arrow _ | Curried_arrow _ ->
             let default = Arrow_modes.default_const in

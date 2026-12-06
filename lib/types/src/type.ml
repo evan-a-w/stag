@@ -2142,6 +2142,12 @@ module Printer = struct
       let unwritten =
         (is_default_side ~curried t modes.res ~ty:res && not global) || bare
       in
+      let curry_requires_local =
+        match modes.curry with
+        | Fixed const -> Mode.Locality.equal const.locality Local
+        | Var_at { locality; _ } -> Mode.Locality.equal locality Local
+        | Var var -> Mode.Locality.equal (Mode.Var.lower var).locality Local
+      in
       let is_unbounded_curry =
         match modes.curry with
         | Fixed const -> Mode.Locality.equal const.locality Local
@@ -2152,6 +2158,7 @@ module Printer = struct
       (match t.counting, t.modes, polarity, modes.curry with
        | Some _, Some mode_printer, (Contravariant | Invariant), Var var
          when t.signature
+              && (not curry_requires_local)
               && not (Mode_relation.unwritten_curry_is_any t.relation) ->
          Mode_printing.bound_curry mode_printer var
        | _ -> ());
@@ -2159,17 +2166,19 @@ module Printer = struct
         t.signature
         && (not t.curried_moded)
         && (not bare)
-        && on_spine
         && (not (Mode_relation.unwritten_curry_is_any t.relation))
         && res_is_arrow
-        && Variance.equal polarity Covariant
-        &&
-        match modes.curry, effective t modes.res with
-        | Fixed const, _ -> Mode.Locality.equal const.locality Local
-        | Var_at { locality; _ }, _ -> Mode.Locality.equal locality Local
-        | Var var, (Var _ | Var_at _) ->
-          Mode.Locality.equal (Mode.Var.upper var).locality Local
-        | Var _, Fixed _ -> false
+        && (curry_requires_local
+            || (on_spine
+                && Variance.equal polarity Covariant
+                &&
+                match modes.curry, effective t modes.res with
+                | Fixed const, _ -> Mode.Locality.equal const.locality Local
+                | Var_at { locality; _ }, _ ->
+                  Mode.Locality.equal locality Local
+                | Var var, (Var _ | Var_at _) ->
+                  Mode.Locality.equal (Mode.Var.upper var).locality Local
+                | Var _, Fixed _ -> false))
       in
       let compute_res_mode () =
         match mode_text ~curried t modes.res ~ty:res ~position:`Res, global with

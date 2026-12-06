@@ -79,15 +79,10 @@ let create nodes ~floors ?(ceilings = []) () =
   let solver = Mode_node.Table.create () in
   List.iter nodes ~f:(fun node ->
     Hashtbl.set solver ~key:(of_solver node) ~data:node);
-  let ceiling_table = Mode_node.Table.create () in
-  List.iter ceilings ~f:(fun (node, max_point) ->
-    Hashtbl.update ceiling_table (of_solver node) ~f:(function
-      | None -> max_point
-      | Some existing -> Int.min existing max_point));
   let t =
     { solver
     ; floors = []
-    ; ceilings = ceiling_table
+    ; ceilings = Mode_node.Table.create ()
     ; shared = Mode.Var.Node.Floors.create ()
     ; base = Mode_node.Table.create ()
     ; lowers = Mode_node.Table.create ()
@@ -105,14 +100,34 @@ let create nodes ~floors ?(ceilings = []) () =
     List.map floors ~f:(fun (node, point) -> solver_node t node, point)
     @ scheme_lowers
   in
-  match levels t floors with
-  | Some base -> { t with floors; base }
+  match Mode.Var.Node.raised ~floors:t.shared floors with
   | None ->
     raise_s
       [%message
         "Mode_closure: the floors can't all be raised"
           (List.map floors ~f:(fun (n, p) -> of_solver n, p)
            : (Mode_node.t * int) list)]
+  | Some raised ->
+    let raised_all = Mode_node.Table.create () in
+    List.iter raised ~f:(fun (n, point) ->
+      Hashtbl.update raised_all (of_solver n) ~f:(function
+        | None -> point
+        | Some point' -> Int.max point point'));
+    (* Drop any printing-only ceiling that the raised floors already exceed. *)
+    List.iter ceilings ~f:(fun (node, max_point) ->
+      let key = of_solver node in
+      let floor_point =
+        Hashtbl.find raised_all key |> Option.value ~default:0
+      in
+      if floor_point <= max_point
+      then
+        Hashtbl.update t.ceilings key ~f:(function
+          | None -> max_point
+          | Some existing -> Int.min existing max_point));
+    let base = Mode_node.Table.create () in
+    Hashtbl.iteri raised_all ~f:(fun ~key ~data ->
+      if Hashtbl.mem t.solver key then Hashtbl.set base ~key ~data);
+    { t with floors; base }
 ;;
 
 let domain t node =

@@ -46,16 +46,16 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
     | Path names ->
       (match (names :> string list) with
        | "Core" :: name :: _ :: _ when not is_module ->
-         if not (Set.mem shadowed "Core") then add ~shadowed name
+         if not (Set.mem shadowed "Core") then Hash_set.add deps name
        | "Core" :: name :: _ when is_module ->
-         if not (Set.mem shadowed "Core") then add ~shadowed name
+         if not (Set.mem shadowed "Core") then Hash_set.add deps name
        | name :: _ :: _ when not is_module -> add ~shadowed name
        | name :: _ when is_module -> add ~shadowed name
        | _ -> ())
     | Root names ->
       (match (names :> string list) with
-       | "Core" :: name :: _ :: _ when not is_module -> add ~shadowed name
-       | "Core" :: name :: _ when is_module -> add ~shadowed name
+       | "Core" :: name :: _ :: _ when not is_module -> Hash_set.add deps name
+       | "Core" :: name :: _ when is_module -> Hash_set.add deps name
        | _ -> ())
     | Resolved _ -> ()
   in

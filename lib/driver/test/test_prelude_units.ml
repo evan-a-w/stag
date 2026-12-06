@@ -782,8 +782,9 @@ let%expect_test "Core modules are sealed in signature dependency order" =
     Prelude.Sources.embedded.core
     @ [ { Source_file.path = "<core>/alpha.stag"
         ; contents =
-            {|type t = { z : Zeta.t }
-let make (z : Zeta.t) = { z = z }
+            {|module Zeta = struct type s = string end
+type t = { z : Core.Zeta.t; z2 : .Core.Zeta.t; local_s : Zeta.s }
+let make (z : Core.Zeta.t) = { z = z; z2 = z; local_s = "ok" }
 let secret = 42|}
         }
       ; { Source_file.path = "<core>/zeta.stag"
@@ -795,8 +796,10 @@ let zero : t = 0|}
   let interfaces =
     Prelude.Sources.embedded.interfaces
     @ [ { Source_file.path = "<core>/alpha.stagi"
-        ; contents = {|type t = { z : Zeta.t }
-val make : Zeta.t -> t @@ const|}
+        ; contents =
+            {|module Zeta : sig type s = string end
+type t = { z : Core.Zeta.t; z2 : .Core.Zeta.t; local_s : Zeta.s }
+val make : Core.Zeta.t -> t @@ const|}
         }
       ; { Source_file.path = "<core>/zeta.stagi"
         ; contents = {|type t = int

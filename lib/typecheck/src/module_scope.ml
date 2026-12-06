@@ -2383,7 +2383,7 @@ let rec elaborate_sig
     let { Outer.mty; outer } =
       Map.find_exn outer.module_types (List.hd_exn (names :> string list))
     in
-    elaborate_sig ~is_module mty scope ~self ~outer ~report:ignore
+    elaborate_sig ~is_module:false mty scope ~self ~outer ~report:ignore
   | Path path ->
     let expansions = scope.module_.program.expansions in
     let named = named_sig scope path ~loc:mty.loc in
@@ -2485,6 +2485,7 @@ and elaborate_items ~is_module items scope ~self ~outer ~report =
             { outer with
               modules = Map.remove outer.modules name.txt
             ; aliases = Map.remove outer.aliases name.txt
+            ; selves = Map.remove outer.selves name.txt
             })
        | Module_type (name, mty) ->
          { outer with
@@ -2839,13 +2840,17 @@ and resolve_outer
   match path.txt with
   | Resolved _ -> path
   | Path names ->
+    let fallback () =
+      match (names :> string list) with
+      | name :: (_ :: _ as rest) when Map.mem outer.modules name ->
+        resolved (join (Map.find_exn outer.modules name :: rest))
+      | name :: (_ :: _ as rest) when Map.mem outer.aliases name ->
+        through_alias scope (Map.find_exn outer.aliases name) rest path ~report
+      | _ -> resolve_at scope path ~report
+    in
     (match (names :> string list) with
      | [ name ] when Map.mem outer.types name ->
        resolved (Map.find_exn outer.types name)
-     | name :: (_ :: _ as rest) when Map.mem outer.modules name ->
-       resolved (join (Map.find_exn outer.modules name :: rest))
-     | name :: (_ :: _ as rest) when Map.mem outer.aliases name ->
-       through_alias scope (Map.find_exn outer.aliases name) rest path ~report
      | name :: (_ :: _ as rest) when Map.mem outer.selves name ->
        (match Map.find_exn outer.selves name, rest with
         | self_mod, [ ty ] when Set.mem self_mod.types ty ->
@@ -2859,8 +2864,8 @@ and resolve_outer
             more
             path
             ~report
-        | _ -> resolve_at scope path ~report)
-     | _ -> resolve_at scope path ~report)
+        | _ -> fallback ())
+     | _ -> fallback ())
   | Root _ -> resolve_at scope path ~report
 
 and resolve_at scope (path : Decl_path.t Located.t) ~report =

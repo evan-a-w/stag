@@ -628,6 +628,20 @@ let make_closure (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
   (match check [ "m.stag", "type r = { f : int -> @(local) int -> int }" ] with
    | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted declaration"
    | Error errors -> List.iter errors ~f:print_string);
+  (* [-> @(...)] is rejected in non-signature annotations and struct quotes
+     (clean error, no ICE). *)
+  (match check [ "m.stag", "let f (x : int -> @(local) int -> int) = x" ] with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted annotation"
+   | Error errors -> List.iter errors ~f:print_string);
+  (match
+     check
+       [ ( "m.stag"
+         , "let d = .< struct let f (x : int -> @(local) int -> int) = x end >."
+         )
+       ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted struct quote"
+   | Error errors -> List.iter errors ~f:print_string);
   [%expect
     {|
     val eq : string @ 'm0 -> @('m1) string @ _ -> bool @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
@@ -649,5 +663,30 @@ let make_closure (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
     1 | type r = { f : int -> @(local) int -> int }
                                 ^^^^^
     Error: This mode is invalid: a curried arrow mode (`-> @(...)`) is not allowed in a declaration
+    File "m.stag", line 1, characters 20-25:
+    1 | let f (x : int -> @(local) int -> int) = x
+                            ^^^^^
+    Error: This mode is invalid: a curried arrow mode (`-> @(...)`) is only allowed in a signature
+    File "m.stag", line 1, characters 38-43:
+    1 | let d = .< struct let f (x : int -> @(local) int -> int) = x end >.
+                                              ^^^^^
+    Error: A curried arrow mode (`-> @(...)`) is only allowed in a signature, not in a struct quote
+    |}]
+;;
+
+let%expect_test "round-trip contravariant and invariant curry lower bound local"
+  =
+  round_trip
+    {|
+let h (f : string -> (int -> int) @ local) (x : string) (y : int) = f x y
+let inv (p : ptr[string -> (int -> int) @ local]) (x : string) (y : int) = (p.*) x y
+let inv_bare (p : ptr[string @ local -> int -> int]) (x : string @ local) (y : int) = (p.*) x y
+|};
+  [%expect
+    {|
+    val h : (string -> @(local) int -> int) @ 'm0 -> @('m1) string @ 'm2 -> @('m3) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and gc <= 'm1 and 'm2 <= 'm3 and 'm2 <= global gc and gc <= 'm3
+    val inv : ptr[string -> @(local) int -> int] @ 'm0 -> @('m1) string @ 'm2 -> @('m3) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and gc <= 'm1 and 'm2 <= 'm3 and 'm2 <= global gc and gc <= 'm3
+    val inv_bare : ptr[string @ local -> int -> int] @ 'm0 -> @('m1) string @ 'm2 -> @('m3) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and gc <= 'm1 and local <= 'm2 and 'm2 <= 'm3 and 'm2 <= gc and gc <= 'm3
+    sealed
     |}]
 ;;
