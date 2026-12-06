@@ -590,21 +590,28 @@ val is_param : t -> string -> bool
     module in one: no path names it. *)
 val in_functor_body : t -> bool
 
-(** Runs [f] as the check of a part of [t]'s root, which is shared by several
-    checks (a prelude unit's): what the checker makes in the root's modules
-    meanwhile (instances, the functors of signatures' functor items) is the
-    check's own, as a program's is, declared by [declare], and kept in [made].
-    [import] adds what declares a canonical name, before an instance of that
-    name is made. The applications made in the root before that are of the part
-    if [owns] their viewpoint's path: the check's too, checked as its own are. *)
-val within_layer
+module Layer : sig
+  type t
+end
+
+(** A layer of [t]'s root, which is shared by several checks (a prelude unit's):
+    what the checker makes in the root's modules through scopes in this layer
+    (instances, the functors of signatures' functor items) is the layer's own,
+    as a program's is, declared by [declare], and kept in [made]. [import] adds
+    what declares a canonical name, before an instance of that name is made. The
+    applications made in the root before that are of the layer if [owns] their
+    viewpoint's path: the layer's too, checked as its own are. *)
+val create_layer
   :  t
   -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> owns:(Module_path.t -> bool)
   -> made:Made.t
   -> import:(string -> unit)
-  -> f:(unit -> 'a)
-  -> 'a
+  -> Layer.t
+
+(** [t] checked within [layer]: operations on it and scopes derived from it use
+    [layer] instead of [t]'s shared root. *)
+val in_layer : t -> Layer.t -> t
 
 (** The canonical name of the parameter of a functor that [t] is (or is in), in
     the functor's body: [F.O]. *)
