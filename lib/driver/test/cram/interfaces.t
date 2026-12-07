@@ -305,3 +305,111 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
   $ stag-build build
   $ ls _stag
   checked
+
+Nested library .stagi files with [%%generated] work both without and with a
+library-level .stagi:
+
+  $ mkdir mylib
+  $ echo '(library (name mylib))' > mylib/stag
+  $ cat > mylib/foo.stag <<'X'
+  > type t = int
+  > type u = string
+  > let x : t = 1
+  > let y : u = "hi"
+  > X
+  $ cat > mylib/foo.stagi <<'X'
+  > type t
+  > [%%generated]
+  > X
+  $ stag-build build
+  --- mylib/foo.stagi
+  +++ _stag/mylib/foo.stagi.corrected
+  @@ -1,2 +1,6 @@
+   type t
+  -[%%generated]
+  +[%%generated
+  +  type u = string
+  +  val x : t @@ const
+  +  val y : u @@ const
+  +]
+  File "mylib/foo.stagi", line 2, characters 0-13:
+  2 | [%%generated]
+      ^^^^^^^^^^^^^
+  Error: This [%%generated] block is out of date: its correction is written to the .corrected file
+  [1]
+  $ stag-build promote
+  Promoting _stag/mylib/foo.stagi.corrected to mylib/foo.stagi.
+  $ stag-build build
+
+With a library-level mylib/mylib.stagi sealing Mylib, updating mylib/foo.stag
+still detects stale [%%generated] in mylib/foo.stagi (and mylib/mylib.stagi
+with [%%generated] respects foo.stagi's seal):
+
+  $ cat > mylib/mylib.stagi <<'X'
+  > [%%generated]
+  > X
+  $ stag-build build
+  --- mylib/mylib.stagi
+  +++ _stag/mylib/mylib.stagi.corrected
+  @@ -1,1 +1,8 @@
+  -[%%generated]
+  +[%%generated
+  +  module Foo : sig
+  +    type t
+  +    type u = string
+  +    val x : t @@ const
+  +    val y : u @@ const
+  +  end
+  +]
+  File "mylib/mylib.stagi", line 1, characters 0-13:
+  1 | [%%generated]
+      ^^^^^^^^^^^^^
+  Error: This [%%generated] block is out of date: its correction is written to the .corrected file
+  [1]
+  $ stag-build promote
+  Promoting _stag/mylib/mylib.stagi.corrected to mylib/mylib.stagi.
+  $ stag-build build
+  $ cat >> mylib/foo.stag <<'X'
+  > let z = 3
+  > X
+  $ stag-build build
+  --- mylib/foo.stagi
+  +++ _stag/mylib/foo.stagi.corrected
+  @@ -3,4 +3,5 @@
+     type u = string
+     val x : t @@ const
+     val y : u @@ const
+  +  val z : int @@ const
+   ]
+  File "mylib/foo.stagi", lines 2-6, characters 0-1:
+  2 | [%%generated
+  3 |   type u = string
+  4 |   val x : t @@ const
+  5 |   val y : u @@ const
+  6 | ]
+  Error: This [%%generated] block is out of date: its correction is written to the .corrected file
+  [1]
+  $ stag-build promote
+  Promoting _stag/mylib/foo.stagi.corrected to mylib/foo.stagi.
+  $ stag-build build
+  --- mylib/mylib.stagi
+  +++ _stag/mylib/mylib.stagi.corrected
+  @@ -4,5 +4,6 @@
+       type u = string
+       val x : t @@ const
+       val y : u @@ const
+  +    val z : int @@ const
+     end
+   ]
+  File "mylib/mylib.stagi", lines 1-8, characters 0-1:
+  1 | [%%generated
+  2 |   module Foo : sig
+  3 |     type t
+    | ...
+  7 |   end
+  8 | ]
+  Error: This [%%generated] block is out of date: its correction is written to the .corrected file
+  [1]
+  $ stag-build promote
+  Promoting _stag/mylib/mylib.stagi.corrected to mylib/mylib.stagi.
+  $ stag-build build

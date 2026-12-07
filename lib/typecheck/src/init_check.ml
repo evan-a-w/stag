@@ -9,17 +9,31 @@ open! Import
    at all, let alone while the provider's value is computed, is only known of
    the expansion, which is checked in turn. Explicit substitutions are, though
    the code may not read them. Returns the locals it may call (or look into). *)
+let rec pattern_reads_cell (pat : Typed.Pattern.t) =
+  match pat.desc with
+  | Deref _ | Array _ -> true
+  | Any | Var _ | Lit _ -> false
+  | Tuple ps | Construct (_, ps) | Error ps ->
+    List.exists ps ~f:pattern_reads_cell
+  | Record fields -> List.exists fields ~f:(fun (_, p) -> pattern_reads_cell p)
+  | Poly_variant (_, p) -> Option.exists p ~f:pattern_reads_cell
+  | Poly_record { fields; rest = _ } ->
+    List.exists fields ~f:(fun (_, p) -> pattern_reads_cell p)
+  | Or (a, b) -> pattern_reads_cell a || pattern_reads_cell b
+;;
+
 let rec eager_uses
   ?(can_run = false)
   ?(in_run_quote = false)
   ?(on_intrinsic = fun _ ~called:_ -> ())
+  ?(on_indirect_read = fun ~called:_ -> ())
   (expr : Typed.Expr.t)
   ~depth
   ~built
   ~f
   : Typed.Ident.Set.t
   =
-  let go = eager_uses ~can_run ~on_intrinsic ~f in
+  let go = eager_uses ~can_run ~on_intrinsic ~on_indirect_read ~f in
   let all ~built exprs =
     Typed.Ident.Set.union_list
       (List.map exprs ~f:(go ~depth ~in_run_quote ~built))
@@ -84,10 +98,22 @@ let rec eager_uses
     Set.union
       (go body ~depth ~in_run_quote ~built:false)
       (go in_ ~depth ~in_run_quote ~built)
+  | Deref inner ->
+    if active then on_indirect_read ~called:(not built);
+    go inner ~depth ~in_run_quote ~built:false
+  | Index (arr, idx) ->
+    if active then on_indirect_read ~called:(not built);
+    Set.union
+      (go arr ~depth ~in_run_quote ~built:false)
+      (go idx ~depth ~in_run_quote ~built:false)
   | Match { scrutinee; cases; exception_cases } ->
+    let all_cases = cases @ exception_cases in
+    if active
+       && List.exists all_cases ~f:(fun (pat, _) -> pattern_reads_cell pat)
+    then on_indirect_read ~called:true;
     Set.union
       (go scrutinee ~depth ~in_run_quote ~built:false)
-      (all ~built (List.map (cases @ exception_cases) ~f:snd))
+      (all ~built (List.map all_cases ~f:snd))
   (* What failed to check is not known to call its parts: rather than blame them
      on its failure, as [(fun x -> f) : 'a] referring to [f] in [f]'s cyclic
      type. *)
@@ -151,31 +177,43 @@ let rec contains_quote (expr : Typed.Expr.t) =
 ;;
 
 (* Whether calling a toplevel (by canonical name) may reach [Intrinsic.Run] at
-   depth 0, memoized across the component. *)
+   depth 0, memoized across the component. Stubbed external toplevels, mutable
+   toplevels, and reads from mutable cells ([Deref] / [Index] / cell patterns)
+   are conservatively treated as able to reach [Run]. *)
 let make_toplevel_reaches_run
   (program : Program_env.t)
   (members : Typed.Toplevel.t list)
   =
   let member_by_name =
-    List.map members ~f:(fun (m : Typed.Toplevel.t) -> m.ident.name, m.body)
+    List.map members ~f:(fun (m : Typed.Toplevel.t) -> m.ident.name, m)
     |> String.Table.of_alist_exn
   in
-  let body_of name =
+  let classify name =
     match Hashtbl.find member_by_name name with
-    | Some body -> Some body
+    | Some { kind = Mut; _ } -> `May_run
+    | Some { body; kind = Value | Function _ } -> `Body body
     | None ->
       (match Program_env.find_toplevel program name with
-       | Some { state = Done { typed; _ }; _ } -> Some typed.body
-       | Some _ | None -> None)
+       | Some toplevel
+         when Loc.File.equal toplevel.expr.loc.file Interface_stub.file
+              || Toplevel_binding.is_mut toplevel -> `May_run
+       | Some { state = Done { typed; _ }; _ } -> `Body typed.body
+       | Some _ | None -> `Unknown)
   in
   let cache = String.Table.create () in
-  let rec expr_reaches_run ~visiting (expr : Typed.Expr.t) =
+  let rec expr_reaches_run ~visiting ~visited (expr : Typed.Expr.t) =
     let found = ref false in
+    let hit_cycle = ref false in
     let rec walk (expr : Typed.Expr.t) ~depth =
       if not !found
       then (
         (match expr.desc with
          | Var (Intrinsic Run, _) when depth = 0 -> found := true
+         | (Deref _ | Index _) when depth = 0 -> found := true
+         | Match { cases; exception_cases; _ }
+           when depth = 0
+                && List.exists (cases @ exception_cases) ~f:(fun (pat, _) ->
+                  pattern_reads_cell pat) -> found := true
          | Var
              ( ( Bound (Toplevel ident)
                | Persistent (Toplevel ident)
@@ -188,7 +226,10 @@ let make_toplevel_reaches_run
              , _
              , _ )
            when depth = 0 ->
-           if toplevel_reaches_run ~visiting ident.name then found := true
+           let reaches, cycle =
+             toplevel_reaches_run ~visiting ~visited ident.name
+           in
+           if reaches then found := true else if cycle then hit_cycle := true
          | _ -> ());
         if not !found
         then
@@ -196,23 +237,38 @@ let make_toplevel_reaches_run
             walk sub ~depth:(depth + child.depth)))
     in
     walk expr ~depth:0;
-    !found
-  and toplevel_reaches_run ~visiting name =
+    !found, !hit_cycle
+  and toplevel_reaches_run ~visiting ~visited name =
+    match Hashtbl.find cache name with
+    | Some result -> result, false
+    | None ->
+      if Set.mem visiting name || Hash_set.mem visited name
+      then false, true
+      else (
+        let result, hit_cycle =
+          match classify name with
+          | `May_run -> true, false
+          | `Unknown -> false, false
+          | `Body body ->
+            expr_reaches_run ~visiting:(Set.add visiting name) ~visited body
+        in
+        if result
+        then Hashtbl.set cache ~key:name ~data:true
+        else if not hit_cycle
+        then Hashtbl.set cache ~key:name ~data:false
+        else Hash_set.add visited name;
+        result, hit_cycle)
+  in
+  fun name ->
     match Hashtbl.find cache name with
     | Some result -> result
     | None ->
-      if Set.mem visiting name
-      then false
-      else (
-        let result =
-          match body_of name with
-          | None -> false
-          | Some body -> expr_reaches_run ~visiting:(Set.add visiting name) body
-        in
-        if Set.is_empty visiting then Hashtbl.set cache ~key:name ~data:result;
-        result)
-  in
-  fun name -> toplevel_reaches_run ~visiting:String.Set.empty name
+      let visited = String.Hash_set.create () in
+      let result, _ =
+        toplevel_reaches_run ~visiting:String.Set.empty ~visited name
+      in
+      Hashtbl.set cache ~key:name ~data:result;
+      result
 ;;
 
 module Init_need = struct
@@ -304,6 +360,7 @@ let check_initialization_cycles
                ~can_run:false
                ~on_intrinsic:(fun intrinsic ~called ->
                  if called && Intrinsic.equal intrinsic Run then found := true)
+               ~on_indirect_read:(fun ~called -> if called then found := true)
                toplevel.body
                ~depth:0
                ~built:true

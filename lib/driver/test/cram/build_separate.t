@@ -157,3 +157,100 @@ return depends on the C libraries and whatever they read.
   $ stag-build build -explain
   math: checked
   main: checked without math/ops.stag
+
+Type splices, generated declarations containing splices, and shape queries on
+stubbed abstract types all fall back cleanly to whole-program checking:
+
+  $ mkdir lib app
+  $ echo '(library (name lib))' > lib/stag
+  $ cat > lib/t.stag <<'X'
+  > type abs = int
+  > let int_ty (_ : unit) : Stag.Type_expr.t = Stag.Type.expr (type int)
+  > X
+  $ cat > lib/m.stag <<'X'
+  > let double (n : int) = Int.mul n 2
+  > X
+  $ cat > lib/r.stag <<'X'
+  > let run_code c = Stag.Code.run c
+  > X
+  $ cat > lib/lib.stagi <<'X'
+  > module T : sig
+  >   type abs
+  >   val int_ty : unit -> Stag.Type_expr.t
+  > end
+  > module M : sig
+  >   val double : int -> int
+  > end
+  > module R : sig
+  >   val run_code : <'a>{} -> 'a
+  > end
+  > X
+  $ echo '(executable (name app) (libraries lib))' > app/stag
+  $ cat > app/main.stag <<'X'
+  > let x : .~(Lib.T.int_ty ()) = 1
+  > let main = print_int x
+  > X
+  $ stag-build build -explain
+  lib: checked
+  app: checked as the whole program
+  math: checked
+  main: checked without math/ops.stag
+  $ stag-build exec app
+  1
+
+  $ cat > app/main.stag <<'X'
+  > let splice_expr =
+  >   Stag.Expr.Splice
+  >     (Ptr.make
+  >        { `expr = Stag.Code.erase .< let _ = Lib.M.double 3 in .< 1 >. >.
+  >        ; `subs = None
+  >        })
+  > include .~(.< struct let n = .~splice_expr end >.)
+  > let main = print_int n
+  > X
+  $ stag-build build -explain
+  lib: checked
+  app: checked as the whole program
+  math: checked
+  main: checked without math/ops.stag
+  $ stag-build exec app
+  1
+
+  $ cat > app/main.stag <<'X'
+  > exception E of Lib.T.abs
+  > let n = .~(match () with | _ -> .< 1 >. | exception E _ -> .< 2 >.)
+  > let main = print_int n
+  > X
+  $ stag-build build -explain
+  lib: checked
+  app: checked as the whole program
+  math: checked
+  main: checked without math/ops.stag
+  $ stag-build exec app
+  1
+
+Separate checking rejects initialization cycles through stubbed library
+functions consistently with whole-program checking:
+
+  $ cat > app/main.stag <<'X'
+  > let x : ptr[int] = Lib.R.run_code .< x >.
+  > X
+  $ stag-build build -explain
+  lib: checked
+  File "app/main.stag", line 1, characters 37-38:
+  1 | let x : ptr[int] = Lib.R.run_code .< x >.
+                                           ^
+  Error: The value of Main.x may be needed to compute itself: Main.x -> Main.x
+  math: checked
+  main: checked without math/ops.stag
+  [1]
+  $ rm lib/lib.stagi
+  $ stag-build build -explain
+  lib: checked
+  File "app/main.stag", line 1, characters 37-38:
+  1 | let x : ptr[int] = Lib.R.run_code .< x >.
+                                           ^
+  Error: The value of Main.x may be needed to compute itself: Main.x -> Main.x
+  math: checked
+  main: checked without math/ops.stag
+  [1]

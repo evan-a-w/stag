@@ -9,25 +9,17 @@ let is_stub (attributes : Syntax.Attribute.t list) =
 ;;
 
 let is_error (error : Typecheck_error.t) =
-  let is_stub_runtime_error runtime_error =
-    match Runtime_error.of_error runtime_error with
-    | Some { loc; kind } ->
-      Loc.File.equal loc.file file
-      ||
-        (match kind with
-        | Abstract_type _ -> true
-        | Message _ | Raised _ | Reached_error | Exited _ -> false)
-    | None -> false
-  in
-  let rec kind : Typecheck_error.Kind.t -> bool = function
-    | Splice_evaluation_failed { error; code = _ }
-    | Declaration_splice_failed error -> is_stub_runtime_error error
-    | Via_quote { error; _ }
-    | Generated_after_include { error; _ }
-    | Maybe_generated_by_running_include { error; _ } -> kind error
-    | _ -> false
-  in
-  kind error.kind
+  match Typecheck_error.splice_evaluation_error error with
+  | None -> false
+  | Some runtime_error ->
+    (match Runtime_error.of_error runtime_error with
+     | Some { loc; kind } ->
+       Loc.File.equal loc.file file
+       ||
+         (match kind with
+         | Abstract_type _ -> true
+         | Message _ | Raised _ | Reached_error | Exited _ -> false)
+     | None -> false)
 ;;
 
 let raising =

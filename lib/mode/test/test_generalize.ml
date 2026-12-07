@@ -1391,3 +1391,56 @@ let%expect_test "Layout.both, bound_by, and roots with pointer_free bounds and \
     ("composite lowers all bound pointer-free" (roots_empty true))
     |}]
 ;;
+
+let%expect_test "Layout.roots handles shared conjunct DAGs and cycles" =
+  let a = Layout.create layouts
+  and b = Layout.create layouts in
+  let ab = Layout.both layouts a b in
+  let rec chain n x =
+    if n = 0 then x else chain (n - 1) (Layout.both layouts x x)
+  in
+  let top = chain 30 ab in
+  print_s
+    [%message
+      "dag both unknown"
+        ~is_top:(List.equal phys_equal (Layout.roots [ top ]) [ top ] : bool)];
+  ok (Layout.raise a ~because:[ reason "a" ]);
+  print_s
+    [%message
+      "dag one side raised"
+        ~ab_is_b:(List.equal phys_equal (Layout.roots [ ab ]) [ b ] : bool)
+        ~top_is_top:
+          (List.equal phys_equal (Layout.roots [ top ]) [ top ] : bool)];
+  let c = Layout.create layouts
+  and d = Layout.create layouts in
+  let cd = chain 3 (Layout.both layouts c d) in
+  ok (Layout.raise c ~because:[ reason "c" ]);
+  ok (Layout.raise d ~because:[ reason "d" ]);
+  print_s
+    [%message
+      "dag both raised"
+        ~has_pointers:
+          (List.exists (Layout.roots [ cd ]) ~f:Layout.has_pointers : bool)];
+  let c1 = Layout.create layouts
+  and c2 = Layout.create layouts in
+  ok (Layout.add_below ~lower:c1 c2);
+  ok (Layout.add_below ~lower:c2 c1);
+  print_s
+    [%message
+      "isolated cycle" ~roots_empty:(List.is_empty (Layout.roots [ c1 ]) : bool)];
+  let z = Layout.create layouts in
+  ok (Layout.add_below ~lower:z c2);
+  print_s
+    [%message
+      "cycle with leaf"
+        ~c1_is_z:(List.equal phys_equal (Layout.roots [ c1 ]) [ z ] : bool)
+        ~c2_is_z:(List.equal phys_equal (Layout.roots [ c2 ]) [ z ] : bool)];
+  [%expect
+    {|
+    ("dag both unknown" (is_top true))
+    ("dag one side raised" (ab_is_b true) (top_is_top true))
+    ("dag both raised" (has_pointers true))
+    ("isolated cycle" (roots_empty true))
+    ("cycle with leaf" (c1_is_z true) (c2_is_z true))
+    |}]
+;;

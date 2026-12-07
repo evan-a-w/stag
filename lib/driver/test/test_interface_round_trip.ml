@@ -499,34 +499,17 @@ let%expect_test "Module_group.interface_paths and nested \
         ~interface_paths:
           (Option.map groups ~f:Driver.Module_group.interface_paths
            : string list String.Map.t option)];
-  (* Check [Interface_file.corrections] directly against a nested
-     [checked.implementations] at path [["Mylib"; "Foo"]]. *)
-  let driver =
+  (* Check [Interface_file.corrections] directly against a sealed nested library
+     module at path [["Mylib"; "Foo"]]. *)
+  let checked =
     match
       Driver.check_modules
         ~interpreter:Treewalk.interpreter
-        [ Driver.Module_group.Group
-            ( Located.create ~loc:Loc.none "Mylib"
-            , None
-            , [ Driver.Module_group.File
-                  (Source_file.parse
-                     { Source_file.path = "mylib/foo.stag"
-                     ; contents =
-                         "type t = int\n\
-                          type u = string\n\
-                          let x : t = 1\n\
-                          let y : u = \"hi\"\n"
-                     }
-                   |> Result.ok
-                   |> Option.value_exn)
-              ] )
-        ]
+        (Option.value_exn groups)
     with
-    | Ok driver -> driver
-    | Error _ -> assert false
+    | Ok driver -> Driver.checked driver
+    | Error { partial; _ } -> partial
   in
-  let checked = Driver.checked driver in
-  let checked = { checked with implementations = checked.signature } in
   let foo_stagi =
     { Source_file.path = "mylib/foo.stagi"
     ; contents = "type t = int\n[%%generated]\n"
