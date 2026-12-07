@@ -388,6 +388,10 @@ val type_visibility : t -> Canonical_name.t -> Type_visibility.t
     in the target module. *)
 val unview_for_viewpoint : t -> Canonical_name.t -> Canonical_name.t option
 
+(** Whether [t] is inside a sealed module that also encloses [name]'s module (so
+    a type abstract from outside that seal may be transparent from [t]). *)
+val seen_through_own_seal : t -> Canonical_name.t -> bool
+
 (** The declaration a signature crossed to reach the type of canonical [name]
     from [t] gives it, if manifest (the outermost), and the scope it is written
     in. *)
@@ -533,7 +537,15 @@ val check_applications
     whether any were checked. *)
 val check_with_modules
   :  t
-  -> f:(viewpoint:t -> target:t -> decl:Syntax.Type_decl.t -> loc:Loc.t -> unit)
+  -> f:
+       (viewpoint:t
+        -> target:
+             [ `Module of t
+             | `Items of Module_path.t * Syntax.Module_type.Item.t list
+             ]
+        -> decl:Syntax.Type_decl.t
+        -> loc:Loc.t
+        -> unit)
   -> bool
 
 (** The module of the outermost seal [t] sees [module_] through, describing it,
@@ -641,6 +653,15 @@ val instance_param_at : t -> Module_path.t -> Module_path.t option
     enclosing instance ([F(A)] for [F(A).O]); [None] for a functor parameter
     ([F.O]) or any other module. *)
 val instance_of_param : t -> Module_path.t -> Module_path.t option
+
+(** Whether [param] (an instance parameter as seen from [t]) belongs to an
+    instance enclosing [enclosing], either directly or transitively through a
+    helper functor applied to an enclosing instance's parameter. *)
+val param_in_enclosing_instance
+  :  t
+  -> Module_path.t
+  -> enclosing:Module_path.t
+  -> bool
 
 val map_type_paths
   :  Syntax.Type_expr.t

@@ -1435,3 +1435,72 @@ let bad_ro _ = (Stag.Code.run M.q_ro).* <- 99
     Error: This is read_only, because it is annotated read_only (at a.stag:7:25-34), then Stag.Code.run gives it, then the function returns it (at a.stag:16:15-37), then it is read from a pointer's cell, which may hold it (at a.stag:16:15-39), then it is dereferenced (at a.stag:16:15-39), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:16:15-39)
     |}]
 ;;
+
+let%expect_test "Stag.Code.run in a functor splice rejects parameter values \
+                 through helper functors without running argument effects"
+  =
+  check
+    {|
+module type S = sig val x : int end
+module G (P : S) = struct
+  let c = .< P.x >.
+end
+module F (O : S) = struct
+  module M = G (O)
+  let y = .~(let _n = Stag.Code.run M.c in .< 1 >.)
+end
+module A = struct
+  let x = (print_int 42; 42)
+end
+module Inst = F (A)
+|};
+  [%expect
+    {|
+    ((Splice_evaluation_failed
+      (code
+       (Let (ident _n/18) (args ()) (generalized false)
+        (body
+         (App (Var (Bound (Toplevel prelude.Stag.Code.run)) : "<int>{} -> int")
+          (Var (Bound (Toplevel "G(F.O).c/17")) : <int>{}) : int))
+        (in_ (Quote (Lit (Int 1) : int) : "<int @ const static>{}")) :
+        "<int @ const static>{}"))
+      (error
+       "t.stag:4:13-16: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application"))
+     @ t.stag:8:10-51)
+    |}];
+  (* Even when G(A) was cached beforehand and through nested helper functors. *)
+  check
+    {|
+module type S = sig val x : int end
+module H (Q : S) = struct
+  let c = .< Q.x >.
+end
+module G (P : S) = struct
+  module N = H (P)
+  let c = N.c
+end
+module A = struct
+  let x = (print_int 99; 99)
+end
+module Pre = G (A)
+module F (O : S) = struct
+  module M = G (O)
+  let y = .~(let _n = Stag.Code.run M.c in .< 1 >.)
+end
+module Inst = F (A)
+|};
+  [%expect
+    {|
+    ((Splice_evaluation_failed
+      (code
+       (Let (ident _n/24) (args ()) (generalized false)
+        (body
+         (App (Var (Bound (Toplevel prelude.Stag.Code.run)) : "<int>{} -> int")
+          (Var (Bound (Toplevel "G(F.O).c/22")) : <int>{}) : int))
+        (in_ (Quote (Lit (Int 1) : int) : "<int @ const static>{}")) :
+        "<int @ const static>{}"))
+      (error
+       "t.stag:4:13-16: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application"))
+     @ t.stag:16:10-51)
+    |}]
+;;

@@ -1374,3 +1374,32 @@ let f : F(A).O.t = 3
     end
     |}]
 ;;
+
+let%expect_test "functor applications inside expect tests and benches are \
+                 checked"
+  =
+  check
+    {|
+module type S = sig type t  val x : t end
+module F (O : S) = struct type u = O.t end
+module Bad = struct type t = int end
+
+let%expect_test "bypass" =
+  let f (x : F(Bad).u) : int = x in
+  print_int (f 42)
+
+let%bench "bypass_bench" =
+  let f (x : F(Bad).u) : int = x in
+  let _ = f 42 in
+  ()
+|};
+  [%expect
+    {|
+    ((Functor_argument_mismatch (functor_ F) (param O)
+      (error (Signature_missing (kind value) (name x))))
+     @ t.stag:7:13-21)
+    ((Functor_argument_mismatch (functor_ F) (param O)
+      (error (Signature_missing (kind value) (name x))))
+     @ t.stag:11:13-21)
+    |}]
+;;

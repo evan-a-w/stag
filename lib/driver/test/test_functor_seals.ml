@@ -1040,3 +1040,347 @@ module Use : T = struct let z = 1 end
      @ t.stag:14:28-36)
     |}]
 ;;
+
+let%expect_test "cached functor instance does not leak seal in either \
+                 declaration order"
+  =
+  (* Order 1: Secret applies F(Pub) inside its seal before M = F(Secret.Pub)
+     outside. Inside Secret, Inner sees Pub.t as ptr[int]; outside Secret, M
+     sees Secret.Pub.t as abstract, while nominal types of F(Secret.Pub) remain
+     shared. *)
+  run
+    {|
+module F (X : sig type t  val x : t end) = struct
+  type box = Box of X.t
+  type wrap = { v : X.t }
+  let y = X.x
+  let b = Box X.x
+  let r = { v = X.x }
+end
+module Secret : sig
+  module Pub : sig
+    type t
+    val x : t
+    val get : unit -> int
+  end
+  val escaped : F(Pub).box
+  val inner_val : int
+end = struct
+  let cell = Ptr.make 7
+  module Pub = struct
+    type t = ptr[int]
+    let x = cell
+    let get _ = cell.*
+  end
+  module Inner = F (Pub)
+  let ok_val : int = Inner.y.*
+  let ok_rec : int = Inner.r.v.*
+  let ok_var : int = match Inner.b with Inner.Box p -> p.*
+  let escaped = Inner.b
+  let inner_val = Int.add ok_val (Int.add ok_rec ok_var)
+end
+module M = F (Secret.Pub)
+let ok_shared : M.box = Secret.escaped
+let main = (Secret.inner_val, Secret.Pub.get ())
+|};
+  [%expect
+    {|
+    module F (X : sig
+      type t
+      val x : t
+    end) : sig
+      type box = Box of X.t
+      type wrap = { v : X.t }
+      val y : X.t
+      val b : box
+      val r : wrap
+    end
+    module Secret : sig
+      module Pub : sig
+        type t
+        val x : t
+        val get : unit -> int
+      end
+      val escaped : M.box
+      val inner_val : int
+    end
+    module M = F(Secret.Pub)
+    val ok_shared : M.box
+    val main : int * int
+    -- evaluated at compile time
+    -- evaluated
+    (Secret.cell (Ptr 7))
+    (Secret.Pub.x (Ptr 7))
+    (Secret.Pub.get <fun>)
+    ("F(Secret.Pub).y" (Ptr 7))
+    ("F(Secret.Pub).b" ("F(Secret.Pub).Box" (Ptr 7)))
+    ("F(Secret.Pub).r" ("F(Secret.Pub).wrap" (v (Ptr 7))))
+    (Secret.ok_val 7)
+    (Secret.ok_rec 7)
+    (Secret.ok_var 7)
+    (Secret.escaped ("F(Secret.Pub).Box" (Ptr 7)))
+    (Secret.inner_val 21)
+    (ok_shared ("F(Secret.Pub).Box" (Ptr 7)))
+    (main (Tuple 21 7))
+    |}];
+  check
+    {|
+module F (X : sig type t  val x : t end) = struct
+  type box = Box of X.t
+  type wrap = { v : X.t }
+  let y = X.x
+  let b = Box X.x
+  let r = { v = X.x }
+end
+module Secret : sig
+  module Pub : sig
+    type t
+    val x : t
+    val get : unit -> int
+  end
+end = struct
+  let cell = Ptr.make 0
+  module Pub = struct
+    type t = ptr[int]
+    let x = cell
+    let get _ = cell.*
+  end
+  module Inner = F (Pub)
+  let ok : int = Inner.y.*
+end
+module M = F (Secret.Pub)
+let bad_val : ptr[int] = M.y
+let bad_mut _ = M.y.* <- 999
+let bad_rec _ = M.r.v.*
+let bad_var _ = match M.b with M.Box p -> p.*
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch
+       (TCon ptr
+        ((ATy (TCon int ())) (AMode ((stage Nonportable) (provenance Gc)))))
+       (TCon Secret.Pub.t ()) (Base_types_not_equal ptr Secret.Pub.t)))
+     @ t.stag:26:25-28)
+    ((Unification_error
+      (Type_mismatch (TCon Secret.Pub.t ())
+       (TCon ptr ((ATy (TVar (Unbound 65 1))) (AMode (Var 134))))
+       (Base_types_not_equal Secret.Pub.t ptr)))
+     @ t.stag:27:16-21)
+    ((Unification_error
+      (Type_mismatch (TCon Secret.Pub.t ())
+       (TCon ptr ((ATy (TVar (Unbound 70 1))) (AMode (Var 144))))
+       (Base_types_not_equal Secret.Pub.t ptr)))
+     @ t.stag:28:16-23)
+    ((Unification_error
+      (Type_mismatch (TCon Secret.Pub.t ())
+       (TCon ptr ((ATy (TVar (Unbound 78 1))) (AMode (Var 155))))
+       (Base_types_not_equal Secret.Pub.t ptr)))
+     @ t.stag:29:42-45)
+    |}];
+  (* Order 2: M = F(Secret.Pub) appears BEFORE Secret. Inside Secret, Inner.y
+     still sees Pub.t as ptr[int], while outside Secret, M.y remains abstract. *)
+  run
+    {|
+module F (X : sig type t  val x : t end) = struct
+  let y = X.x
+end
+module M = F (Secret.Pub)
+module Secret : sig
+  module Pub : sig
+    type t
+    val x : t
+    val get : unit -> int
+  end
+  val inner_val : int
+end = struct
+  let cell = Ptr.make 42
+  module Pub = struct
+    type t = ptr[int]
+    let x = cell
+    let get _ = cell.*
+  end
+  module Inner = F (Pub)
+  let inner_val : int = Inner.y.*
+end
+let ok_outer : Secret.Pub.t = M.y
+let main = (Secret.inner_val, Secret.Pub.get ())
+|};
+  [%expect
+    {|
+    module F (X : sig
+      type t
+      val x : t
+    end) : sig
+      val y : X.t
+    end
+    module M = F(Secret.Pub)
+    module Secret : sig
+      module Pub : sig
+        type t
+        val x : t
+        val get : unit -> int
+      end
+      val inner_val : int
+    end
+    val ok_outer : Secret.Pub.t
+    val main : int * int
+    -- evaluated at compile time
+    -- evaluated
+    (Secret.cell (Ptr 42))
+    (Secret.Pub.x (Ptr 42))
+    ("F(Secret.Pub).y" (Ptr 42))
+    (Secret.Pub.get <fun>)
+    (Secret.inner_val 42)
+    (ok_outer (Ptr 42))
+    (main (Tuple 42 42))
+    |}];
+  check
+    {|
+module F (X : sig type t  val x : t end) = struct
+  let y = X.x
+end
+module M = F (Secret.Pub)
+module Secret : sig
+  module Pub : sig
+    type t
+    val x : t
+  end
+end = struct
+  let cell = Ptr.make 0
+  module Pub = struct
+    type t = ptr[int]
+    let x = cell
+  end
+  module Inner = F (Pub)
+  let ok : int = Inner.y.*
+end
+let bad : ptr[int] = M.y
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch
+       (TCon ptr
+        ((ATy (TCon int ())) (AMode ((stage Nonportable) (provenance Gc)))))
+       (TCon Secret.Pub.t ()) (Base_types_not_equal ptr Secret.Pub.t)))
+     @ t.stag:20:21-24)
+    |}]
+;;
+
+let%expect_test "duplicate functor parameter names and result submodule \
+                 collisions are rejected cleanly"
+  =
+  (* Repro A: non-injective renaming with duplicate parameter names. *)
+  check
+    {|
+module type T = sig type t end
+module Bad : sig
+  module type F = functor (X : T) (X : T) -> sig val f : X.t -> int end
+end = struct
+  module type F = functor (Y : T) (X : T) -> sig val f : Y.t -> int end
+end
+|};
+  [%expect
+    {|
+    ((Signature_module_type_mismatch (name F) (defined_at t.stag:6:2-71)) @
+     t.stag:4:2-71)
+    ((Duplicate_signature_item (Module X)) @ t.stag:4:35-36)
+    |}];
+  (* Repro B1: sealing a functor with duplicate parameter names does not ICE. *)
+  check
+    {|
+module type T = sig type t end
+module Bad_dup : sig
+  module F : functor (X : T) (X : T) -> sig val f : X.t -> int end
+end = struct
+  module F (X : T) (Y : T) = struct let f _ = 0 end
+end
+|};
+  [%expect {| ((Duplicate_signature_item (Module X)) @ t.stag:4:30-31) |}];
+  (* Repro B2: functor parameter colliding with result submodule does not ICE. *)
+  check
+    {|
+module type T = sig type t end
+module Bad_collide : sig
+  module F : functor (X : T) -> sig
+    module X : sig type t end
+    val f : X.t -> int
+  end
+end = struct
+  module F (X : T) = struct
+    let f _ = 0
+  end
+end
+|};
+  [%expect {| ((Duplicate_signature_item (Module X)) @ t.stag:5:4-29) |}];
+  (* Functor parameter signature declaring a functor with duplicate params does
+     not ICE. *)
+  check
+    {|
+module type T = sig type t end
+module G (P : sig
+  module F : functor (A : T) (A : T) -> sig type t end
+end) = struct
+  type u = int
+end
+|};
+  [%expect {| ((Duplicate_signature_item (Module A)) @ t.stag:4:30-31) |}]
+;;
+
+let%expect_test "with module checks manifest types against functor parameters \
+                 and signature-only modules"
+  =
+  check
+    {|
+module type S_int = sig module M : sig type t = int end end
+module type Bad_param =
+  functor (X : sig type t = string end) -> S_int with module M = X
+module type Bad_abs_param =
+  functor (X : sig type t end) -> S_int with module M = X
+module type Bad_sig_mod = sig
+  module A : sig type t = string end
+  module B : S_int with module M = A
+end
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch (name t) (defined_at t.stag:4:19-34)) @
+     t.stag:4:43-66)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:6:19-25)) @
+     t.stag:6:34-57)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:8:17-32)) @
+     t.stag:9:13-36)
+    |}];
+  check
+    {|
+module type S_int = sig module M : sig type t = int end end
+module type Good_param =
+  functor (X : sig type t = int end) -> S_int with module M = X
+module type Good_abs_self =
+  functor (X : sig type t end) ->
+    sig module M : sig type t = X.t end end with module M = X
+|};
+  [%expect
+    {|
+    module type S_int = sig
+      module M : sig
+        type t = int
+      end
+    end
+    module type Good_param = functor (X : sig
+      type t = int
+    end) -> sig
+      module M : sig
+        type t = int
+      end
+    end
+    module type Good_abs_self = functor (X : sig
+      type t
+    end) -> sig
+      module M : sig
+        type t = X.t
+      end
+    end
+    |}]
+;;

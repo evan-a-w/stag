@@ -310,6 +310,9 @@ let settle t =
                then Hashtbl.set t.order ~key:id ~data:(Hashtbl.length t.order);
                true)))))
   in
+  let has_outer_through_internal =
+    Hashtbl.exists t.internal ~f:Mode.Var.Node.has_outer_constraint
+  in
   let meets = Set.to_list !meets in
   let internal = Int.Hash_set.create () in
   Hashtbl.iter_keys t.internal ~f:(fun (n : Mode_node.t) ->
@@ -664,7 +667,8 @@ let settle t =
        | Relation _ | Plain _ | Meet _ -> true)
      |> List.stable_sort ~compare:(fun a b ->
        [%compare: int * int * int list * int] (key a) (key b));
-  if Hashtbl.exists t.vars ~f:(fun var ->
+  if has_outer_through_internal
+     || Hashtbl.exists t.vars ~f:(fun var ->
        Mode.Var.is_generic var
        && List.exists Mode.Axis.Any.all ~f:(fun (T axis) ->
          Mode.Var.Node.has_outer_constraint (Mode.Var.node var axis)))

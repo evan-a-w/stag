@@ -279,13 +279,21 @@ and seen_toplevel_type
   let%bind.Result (entry : Env.Entry.t) =
     seen_toplevel_entry t scope toplevel ~seals ~loc
   in
-  Uses.resolution_type
-    t
-    scope
-    ~at
-    ~name:(Toplevel_binding.shown_name toplevel)
-    ~loc
-    (toplevel_resolution ?static scope ~name:toplevel.ident.name entry)
+  let%map.Result ty, var_ref =
+    Uses.resolution_type
+      t
+      scope
+      ~at
+      ~name:(Toplevel_binding.shown_name toplevel)
+      ~loc
+      (toplevel_resolution ?static scope ~name:toplevel.ident.name entry)
+  in
+  ( Type_env.open_type_for_viewpoint
+      t
+      scope.program.type_env
+      ~viewpoint:scope.module_
+      ty
+  , var_ref )
 
 (* The module whose compile-time splice is currently being checked or evaluated. *)
 and compile_time_viewpoint (scope : Scope.t) =
@@ -300,8 +308,11 @@ and param_forbidden_at_compile_time (scope : Scope.t) (param : Module_path.t) =
   let viewpoint = compile_time_viewpoint scope in
   match Module_scope.instance_of_param viewpoint param with
   | None -> true
-  | Some instance ->
-    Module_path.is_prefix (Module_scope.path viewpoint) ~prefix:instance
+  | Some _ ->
+    Module_scope.param_in_enclosing_instance
+      viewpoint
+      param
+      ~enclosing:(Module_scope.path viewpoint)
 
 (* [toplevel]'s entry seen through [seals], outermost first: of the outermost
    signature's type and mode, elaborated as seen from [scope]. *)
@@ -5066,6 +5077,13 @@ let match_value
                   ~loc
                   (toplevel_resolution scope ~name:toplevel.ident.name entry)
               in
+              let ty =
+                Type_env.open_type_for_viewpoint
+                  t
+                  scope.program.type_env
+                  ~viewpoint:scope.module_
+                  ty
+              in
               expr_node ~loc (Var (var_ref, [])) ty)
         with
         | Ok checked -> checked
@@ -5419,7 +5437,9 @@ let equivalent_module_types
     | Path _ | Root _ -> path
   in
   let same_decl_path renaming (a : Syntax.Decl_path.t) (b : Syntax.Decl_path.t) =
+    let rev_renaming = List.map renaming ~f:(fun (pb, pa) -> pa, pb) in
     Syntax.Decl_path.equal a (rename_decl_path renaming b)
+    && Syntax.Decl_path.equal b (rename_decl_path rev_renaming a)
   in
   let same_mode_atoms a b =
     [%equal: Syntax.Mode_expr.Atom.t list]
@@ -5699,7 +5719,11 @@ let equivalent_module_types
     | Functor ((na, pa), ra), Functor ((nb, pb), rb) ->
       let param_a = Module_path.child self_a (Name na.txt) in
       let param_b = Module_path.child self_b (Name nb.txt) in
-      let renaming = (param_b, param_a) :: renaming in
+      let renaming =
+        (param_b, param_a)
+        :: List.filter renaming ~f:(fun (pb, pa) ->
+          not (Module_path.equal pb param_b || Module_path.equal pa param_a))
+      in
       same_mty renaming ~self_a:param_a ~self_b:param_b pa pb
       && same_mty renaming ~self_a ~self_b ra rb
     | _ -> false
@@ -6870,44 +6894,105 @@ let check_pending_applications
     Module_scope.check_with_modules
       module_
       ~f:(fun ~viewpoint ~target ~decl ~loc ->
-        let view = Module_scope.view viewpoint (Module_scope.path target) in
-        match Seen.type_ view decl.name.txt with
-        | None ->
-          Program_env.report
-            program
-            (Typecheck_error.create
-               ~loc
-               (Signature_missing { kind = "type"; name = decl.name.txt }))
-        | Some (impl_module, defined, defined_at) ->
+        let check_defined
+          ~sig_module
+          ~impl_module
+          ~target_path
+          defined
+          defined_at
+          =
           let defined =
-            match defined.kind with
+            match defined.Syntax.Type_decl.kind with
             | Abstract ->
               Module_scope.strengthened
                 defined
-                ~name:(Module_scope.canonical_name target decl.name.txt)
+                ~name:
+                  (Canonical_name.to_string
+                     (Canonical_name.create target_path decl.name.txt))
             | _ -> defined
           in
           let rank =
             (toplevel_scope t program viewpoint ~level:0 ~in_expect_test:false)
               .rank
           in
-          if not
-               (matches_type_decl
-                  t
-                  program
-                  ~on_error:(fun _ -> false)
-                  ~sig_module:target
-                  ~impl_module
-                  ~viewpoint
-                  ~rank
-                  decl
-                  defined)
+          let matches =
+            match target with
+            | `Module _ ->
+              matches_type_decl
+                t
+                program
+                ~on_error:(fun _ -> false)
+                ~sig_module
+                ~impl_module
+                ~viewpoint
+                ~rank
+                decl
+                defined
+            | `Items _ ->
+              let single d =
+                Located.create
+                  ~loc
+                  (Syntax.Module_type.Sig
+                     [ Located.create ~loc (Syntax.Module_type.Item.Type d) ])
+              in
+              equivalent_module_types
+                t
+                program
+                ~sig_module
+                ~impl_module
+                ~viewpoint
+                ~rank
+                ~self_a:target_path
+                ~self_b:target_path
+                (single decl)
+                (single defined)
+          in
+          if not matches
           then
             Program_env.report
               program
               (Typecheck_error.create
                  ~loc
-                 (Signature_type_mismatch { name = decl.name.txt; defined_at })))
+                 (Signature_type_mismatch { name = decl.name.txt; defined_at }))
+        in
+        match target with
+        | `Module target ->
+          let view = Module_scope.view viewpoint (Module_scope.path target) in
+          (match Seen.type_ view decl.name.txt with
+           | None ->
+             Program_env.report
+               program
+               (Typecheck_error.create
+                  ~loc
+                  (Signature_missing { kind = "type"; name = decl.name.txt }))
+           | Some (impl_module, defined, defined_at) ->
+             check_defined
+               ~sig_module:target
+               ~impl_module
+               ~target_path:(Module_scope.path target)
+               defined
+               defined_at)
+        | `Items (target_path, items) ->
+          (match
+             List.find_map items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+               match item.txt with
+               | Type d when String.equal d.name.txt decl.name.txt ->
+                 Some (d, item.loc)
+               | _ -> None)
+           with
+           | None ->
+             Program_env.report
+               program
+               (Typecheck_error.create
+                  ~loc
+                  (Signature_missing { kind = "type"; name = decl.name.txt }))
+           | Some (defined, defined_at) ->
+             check_defined
+               ~sig_module:viewpoint
+               ~impl_module:viewpoint
+               ~target_path
+               defined
+               defined_at))
   in
   apps || with_modules
 ;;
@@ -6933,6 +7018,25 @@ let check_pending
   Queue.to_list pending.deferred
 ;;
 
+(* Checks any newly instantiated functor instances and pending functor
+   applications / [with module] checks until quiescent, returning whether any
+   work ran and any deferred expect tests or benches found in new instances. *)
+let drain_instances t (program : Program_env.t) module_ =
+  let rec loop ran deferred =
+    let pending = Pending.create () in
+    let had_new =
+      Module_scope.iter_new_instances
+        module_
+        ~f:(check_declaration t program ~pending)
+    in
+    let had_apps = check_pending_applications t program module_ in
+    if had_new || had_apps
+    then loop true (deferred @ check_pending t program module_ pending)
+    else ran, deferred
+  in
+  loop false []
+;;
+
 (* Checks the declarations of [module_] and its modules not yet checked on
    demand, depth first in order, then its seals and exception views, returning
    the expect tests and benches to check after. *)
@@ -6942,19 +7046,8 @@ let check_declarations t (program : Program_env.t) module_ =
     module_
     ~f:(check_declaration t program ~pending);
   let deferred = check_pending t program module_ pending in
-  let rec instances deferred =
-    let pending = Pending.create () in
-    let had_new =
-      Module_scope.iter_new_instances
-        module_
-        ~f:(check_declaration t program ~pending)
-    in
-    let had_apps = check_pending_applications t program module_ in
-    if had_new || had_apps
-    then instances (deferred @ check_pending t program module_ pending)
-    else deferred
-  in
-  instances deferred
+  let _, more = drain_instances t program module_ in
+  deferred @ more
 ;;
 
 let rec items (program_env : Program_env.t) module_ =
@@ -7238,26 +7331,53 @@ let check_module t (program_env : Program_env.t) module_
   : (Checked.t, Failed.t) Result.t
   =
   let deferred = check_declarations t program_env module_ in
-  let checked =
-    List.map deferred ~f:(fun (module_, (kind : Deferred.t), loc, generated) ->
-      match kind with
-      | Expect_test (name, body) ->
-        let test =
-          check_expect_test t program_env module_ ~name ~body ~loc ~generated
-        in
-        Type_env.ensure_expr_types program_env.type_env test.body;
-        Either.First test
-      | Bench (name, param, body) ->
-        let bench =
-          check_bench t program_env module_ ~name ~param ~body ~loc ~generated
-        in
-        Type_env.ensure_expr_types program_env.type_env bench.body;
-        Option.iter bench.param ~f:(fun (_, args) ->
-          List.iter args ~f:(Type_env.ensure_expr_types program_env.type_env));
-        Either.Second bench)
+  let rec check_deferred acc deferred =
+    let checked =
+      List.map
+        deferred
+        ~f:(fun (module_, (kind : Deferred.t), loc, generated) ->
+          match kind with
+          | Expect_test (name, body) ->
+            let test =
+              check_expect_test
+                t
+                program_env
+                module_
+                ~name
+                ~body
+                ~loc
+                ~generated
+            in
+            Type_env.ensure_expr_types program_env.type_env test.body;
+            Either.First test
+          | Bench (name, param, body) ->
+            let bench =
+              check_bench
+                t
+                program_env
+                module_
+                ~name
+                ~param
+                ~body
+                ~loc
+                ~generated
+            in
+            Type_env.ensure_expr_types program_env.type_env bench.body;
+            Option.iter bench.param ~f:(fun (_, args) ->
+              List.iter
+                args
+                ~f:(Type_env.ensure_expr_types program_env.type_env));
+            Either.Second bench)
+    in
+    let acc = acc @ checked in
+    let ran_seals = Deferred_seals.run_used program_env.deferred_seals in
+    let had_work, more = drain_instances t program_env module_ in
+    if ran_seals || had_work || not (List.is_empty more)
+    then check_deferred acc more
+    else acc
   in
+  let checked = check_deferred [] deferred in
   let expect_tests, benches = List.partition_map checked ~f:Fn.id in
-  Deferred_seals.run_used program_env.deferred_seals;
   let program =
     { Typed.Program.sccs = Queue.to_list program_env.sccs |> List.map ~f:fst
     ; items = items program_env module_
