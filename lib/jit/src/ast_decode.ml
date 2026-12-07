@@ -34,12 +34,6 @@ module Reader = struct
             ~len:(t.len : int)]
   ;;
 
-  let peek_u8_at t offset =
-    if t.pos + offset < t.len
-    then Some (Char.to_int (String.get t.data (t.pos + offset)))
-    else None
-  ;;
-
   let read_u8 t =
     ensure t 1;
     let b = Char.to_int (String.get t.data t.pos) in
@@ -456,17 +450,7 @@ let decode
         raise_s
           [%message "Ast_decode: unexpected external in code" (symbol : string)]
       | 31 -> Type (read_type_val ())
-      | 33 ->
-        (* [Static_lift] emits [At_offset (p, o)] as
-           [Addr (At_offset (Deref p, o))]. *)
-        (match Reader.peek_u8_at r 0, Reader.peek_u8_at r 1 with
-         | Some 35, Some 16 ->
-           ignore (Reader.read_u8 r : int);
-           ignore (Reader.read_u8 r : int);
-           let pointer = read_expr () in
-           let offset = read_expr () in
-           At_offset (pointer, offset)
-         | _ -> Addr (read_expr ()))
+      | 33 -> Addr (read_expr ())
       | 34 ->
         let count = Reader.read_u32 r in
         let steps =
@@ -488,6 +472,10 @@ let decode
         let body = read_expr () in
         In_viewpoint
           { viewpoint = vp.viewpoint; sealed_ty = vp.sealed_ty; expr = body }
+      | 37 ->
+        let pointer = read_expr () in
+        let offset = read_expr () in
+        At_offset (pointer, offset)
       | tag -> raise_s [%message "Ast_decode: invalid expr tag" (tag : int)]
     in
     let expr = read_expr () in

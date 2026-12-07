@@ -438,3 +438,112 @@ runtime code generation and Ast_decode:
   $ stag compile -runtime-codegen outside_quote.stag -o outside_quote
   $ ./outside_quote
   41
+
+Offsets, pointer-level Ptr.at / .@, and place-level place.@o / &place.@o
+round-trip through both runtime codegen (Stag.Code.run) and Stag.Code.erase:
+
+  $ cat > offsets.stag <<'EOF'
+  > type t = { a : int; b : int }
+  > type u = { n : int; t : t }
+  > 
+  > let show_expr (e : Stag.Expr.t) : string =
+  >   match e with
+  >   | Stag.Expr.Lit (Stag.Lit.Int n) -> Int.to_string n
+  >   | Stag.Expr.Var (Stag.Path.Name s, _) -> s
+  >   | Stag.Expr.Var (Stag.Path.Ref r, _) -> Stag.Value_ref.name r
+  >   | Stag.Expr.App p ->
+  >     (match p.* with
+  >      | f, x -> String.concat "" ["App("; show_expr f; ","; show_expr x; ")"])
+  >   | Stag.Expr.Fun p ->
+  >     (match p.* with
+  >      | _, body -> String.concat "" ["Fun("; show_expr body; ")"])
+  >   | Stag.Expr.Let_mut p ->
+  >     (match p.* with
+  >      | x, _, _, in_ -> String.concat "" ["Let_mut("; x; ","; show_expr in_; ")"])
+  >   | Stag.Expr.Seq p ->
+  >     (match p.* with
+  >      | a, b -> String.concat "" ["Seq("; show_expr a; ","; show_expr b; ")"])
+  >   | Stag.Expr.Store p ->
+  >     (match p.* with
+  >      | dst, v -> String.concat "" ["Store("; show_expr dst; ","; show_expr v; ")"])
+  >   | Stag.Expr.Deref p -> String.concat "" ["Deref("; show_expr p.*; ")"]
+  >   | Stag.Expr.Addr p -> String.concat "" ["Addr("; show_expr p.*; ")"]
+  >   | Stag.Expr.Offset steps ->
+  >     let show_field (p : Stag.Path.t[Stag.Field_ref.t]) =
+  >       match p with
+  >       | Stag.Path.Name s -> s
+  >       | Stag.Path.Ref f -> Stag.Field_ref.name f
+  >     in
+  >     let show_steps xs =
+  >       match xs with
+  >       | Nil -> ""
+  >       | Cons b ->
+  >         (match b.* with
+  >          | Stag.Offset_step.Field f, Nil -> show_field f
+  >          | Stag.Offset_step.Field f, rest ->
+  >            String.concat "." [show_field f; show_steps rest]
+  >          | Stag.Offset_step.Poly_field l, Nil -> l
+  >          | Stag.Offset_step.Poly_field l, rest ->
+  >            String.concat "." [l; show_steps rest])
+  >     in
+  >     String.concat "" ["Offset("; show_steps steps; ")"]
+  >   | Stag.Expr.At_offset p ->
+  >     (match p.* with
+  >      | base, off -> String.concat "" ["At_offset("; show_expr base; ","; show_expr off; ")"])
+  >   | _ -> "<other>"
+  > 
+  > let ob = (.b)
+  > let o_tb = Offset.compose (.t) (.b)
+  > 
+  > let main =
+  >   let local_ob = (.b) in
+  >   let q_read = .< fun (p : ptr[t]) -> p.*.@ob >. in
+  >   let q_read_local = .< fun (p : ptr[t]) -> p.*.@local_ob >. in
+  >   let q_store = .< fun (p : ptr[t]) -> p.*.@(.b) <- 10 >. in
+  >   let q_addr = .< fun (p : ptr[t]) -> &p.*.@(.b) >. in
+  >   let q_ptr_at = .< fun (p : ptr[u]) -> Ptr.at p o_tb >. in
+  >   let q_local_place =
+  >     .< fun (x : int) ->
+  >          let mut r = { a = x; b = 2 } in
+  >          let pb = &r.@(.b) in
+  >          pb.* <- Int.add r.@(.a) 30;
+  >          r.@(.b) >.
+  >   in
+  >   print_endline (show_expr (Stag.Code.erase q_read));
+  >   print_endline (show_expr (Stag.Code.erase q_store));
+  >   print_endline (show_expr (Stag.Code.erase q_addr));
+  >   print_endline (show_expr (Stag.Code.erase q_ptr_at));
+  >   let f_read = Stag.Code.run q_read in
+  >   let f_read_local = Stag.Code.run q_read_local in
+  >   let f_store = Stag.Code.run q_store in
+  >   let f_addr = Stag.Code.run q_addr in
+  >   let f_ptr_at = Stag.Code.run q_ptr_at in
+  >   let f_local = Stag.Code.run q_local_place in
+  >   let p = Ptr.make { a = 1; b = 2 } in
+  >   let u = Ptr.make { n = 0; t = { a = 3; b = 4 } } in
+  >   print_int (f_read p);
+  >   print_string " ";
+  >   print_int (f_read_local p);
+  >   print_string " ";
+  >   f_store p;
+  >   print_int (f_addr p).*;
+  >   print_string " ";
+  >   (f_ptr_at u).* <- 99;
+  >   print_int u.*.t.b;
+  >   print_string " ";
+  >   print_int (f_local 12);
+  >   print_endline ""
+  > EOF
+  $ stag run offsets.stag
+  Fun(Deref(Addr(At_offset(Deref(Addr(Deref(p))),ob))))
+  Fun(Store(Deref(Addr(At_offset(Deref(Addr(Deref(p))),Offset(b)))),10))
+  Fun(Addr(Deref(Addr(At_offset(Deref(Addr(Deref(p))),Offset(b))))))
+  Fun(App(App(at,p),o_tb))
+  2 2 10 99 42
+  $ stag compile -runtime-codegen offsets.stag -o offsets
+  $ ./offsets
+  Fun(Deref(Addr(At_offset(Deref(Addr(Deref(p))),ob))))
+  Fun(Store(Deref(Addr(At_offset(Deref(Addr(Deref(p))),Offset(b)))),10))
+  Fun(Addr(Deref(Addr(At_offset(Deref(Addr(Deref(p))),Offset(b))))))
+  Fun(App(App(at,p),o_tb))
+  2 2 10 99 42

@@ -33,11 +33,6 @@ type t =
   (** The dormant constraints on it, fired or not: [generalize] follows them. *)
   ; mutable meets : meet list
   ; mutable state : state
-  ; mutable search : int
-  (** The last search to reach it, which [reached] and [reached_guards] are of. *)
-  ; mutable reached : int list (** The codes of the morphisms at which. *)
-  ; mutable reached_guards : (int * layout list) list
-  ; mutable kept_by : int (** The last generalization to keep it. *)
   }
 
 (* [meet(a, b) <= c]: on a chain, [a <= c] or [b <= c]. Once one can't hold, or
@@ -178,10 +173,6 @@ let create ~var_id axis ~rank =
   ; dormant = []
   ; meets = []
   ; state = Rank rank
-  ; search = 0
-  ; reached = []
-  ; reached_guards = []
-  ; kept_by = 0
   }
 ;;
 
@@ -426,13 +417,8 @@ module Attempted = struct
     }
 end
 
-let attempted : Attempted.t option ref = ref None
-
-let () =
-  Undo.register_scoped ~set_aside:(fun () ->
-    let outer = !attempted in
-    attempted := None;
-    fun () -> attempted := outer)
+let attempted : Attempted.t option Undo.Scoped.t =
+  Undo.Scoped.create ~name:"mode.graph.attempted" ~default:None
 ;;
 
 let fire dormant ~because =
@@ -444,7 +430,7 @@ let fire dormant ~because =
     let result = add_kind dormant.kind (dormant.dormant_reasons @ because) in
     if Result.is_error result
     then
-      Option.iter !attempted ~f:(fun attempted ->
+      Option.iter (Undo.Scoped.get attempted) ~f:(fun attempted ->
         attempted.failed <- dormant :: attempted.failed);
     result)
 ;;
@@ -505,7 +491,7 @@ module Layout_ = struct
        | Some bound -> Error (Mode_error.Has_pointers { because; bound })
        | None ->
          set_state t (Has_pointers because);
-         Option.iter !attempted ~f:(fun attempted ->
+         Option.iter (Undo.Scoped.get attempted) ~f:(fun attempted ->
            attempted.raised <- t :: attempted.raised);
          let%bind.Result () =
            List.fold_result (List.rev t.waiting) ~init:() ~f:(fun () dormant ->
@@ -685,13 +671,10 @@ module Layout = struct
   let add_below ~lower t = atomically (fun () -> add_below ~lower t)
 
   let attempt f =
-    let outer = !attempted in
+    let outer = Undo.Scoped.get attempted in
     let mine = { Attempted.failed = []; raised = [] } in
-    attempted := Some mine;
     let result =
-      Exn.protect
-        ~f:(fun () -> atomically f)
-        ~finally:(fun () -> attempted := outer)
+      Undo.Scoped.with_value attempted (Some mine) (fun () -> atomically f)
     in
     match result with
     | Ok _ ->
@@ -769,43 +752,35 @@ end
 
 (* Each node or edge a search of the graph looks at. *)
 let work = Work.create "mode.graph"
-let stamps = ref 0
 
-let new_stamp () =
-  incr stamps;
-  !stamps
-;;
+module Search_table = struct
+  type 'a entry =
+    { mutable stamp : int
+    ; mutable value : 'a
+    }
 
-(* A search keeps what it reached on the nodes themselves ([search], [reached],
-   [reached_guards]), reset when a later search first reaches them, so two
-   searches must not be under way at once. *)
-let searching = ref false
+  type 'a t =
+    { entries : 'a entry Int.Table.t
+    ; mutable stamp : int
+    }
 
-let with_search f =
-  if !searching then raise_s [%message "Graph: searches nest"];
-  searching := true;
-  Exn.protect
-    ~f:(fun () -> f (new_stamp ()))
-    ~finally:(fun () -> searching := false)
-;;
+  let create () = { entries = Int.Table.create (); stamp = 0 }
+  let reset t = t.stamp <- t.stamp + 1
 
-let in_search node ~search =
-  if node.search <> search
-  then (
-    node.search <- search;
-    node.reached <- [];
-    node.reached_guards <- [])
-;;
+  let find t key =
+    match Hashtbl.find t.entries key with
+    | Some entry when entry.stamp = t.stamp -> Some entry.value
+    | Some _ | None -> None
+  ;;
 
-(* Whether [node] was reached at [morphism] in [search] before; it is now. *)
-let reached_before node morphism ~search =
-  in_search node ~search;
-  let code = Morphism.code morphism in
-  List.mem node.reached code ~equal:Int.equal
-  ||
-  (node.reached <- code :: node.reached;
-   false)
-;;
+  let set t key value =
+    match Hashtbl.find t.entries key with
+    | Some entry ->
+      entry.stamp <- t.stamp;
+      entry.value <- value
+    | None -> Hashtbl.set t.entries ~key ~data:{ stamp = t.stamp; value }
+  ;;
+end
 
 let has_active_dormant node ~(direction : Direction.t) =
   List.exists node.dormant ~f:(fun dormant ->
@@ -824,53 +799,74 @@ let has_active_dormant node ~(direction : Direction.t) =
    [other <= m(start)] going [Down]. Also returns whether any visited node
    ([start] or a [through] node) has an unfired dormant constraint in
    [direction]. *)
-let implied start ~(direction : Direction.t) ~stop ~through =
-  with_search
-  @@ fun search ->
-  let found = ref [] in
-  let saw_dormant = ref false in
-  let rec visit node morphism path =
-    if (not !saw_dormant) && has_active_dormant node ~direction
-    then saw_dormant := true;
-    let edges =
-      match direction with
-      | Up -> node.succ
-      | Down -> node.pred
+let implied ~reached start ~(direction : Direction.t) ~stop ~through =
+  let edges_of node =
+    match direction with
+    | Up -> node.succ
+    | Down -> node.pred
+  in
+  match edges_of start with
+  | [] -> [], has_active_dormant start ~direction
+  | _ ->
+    Search_table.reset reached;
+    let reached_before node morphism =
+      let code = Morphism.code morphism in
+      match Hashtbl.find reached.entries node.id with
+      | Some entry when entry.stamp = reached.stamp ->
+        List.mem entry.value code ~equal:Int.equal
+        ||
+        (entry.value <- code :: entry.value;
+         false)
+      | Some entry ->
+        entry.stamp <- reached.stamp;
+        entry.value <- [ code ];
+        false
+      | None ->
+        Hashtbl.set
+          reached.entries
+          ~key:node.id
+          ~data:{ stamp = reached.stamp; value = [ code ] };
+        false
     in
-    List.iter edges ~f:(fun edge ->
-      Work.incr work;
-      let other, morphism =
-        match direction with
-        | Up -> edge.hi, Morphism.compose morphism edge.morphism
-        | Down -> edge.lo, Morphism.compose edge.morphism morphism
-      in
-      let path () =
-        match direction with
-        | Up -> Path.append path (Path.of_list edge.reasons)
-        | Down -> Path.append (Path.of_list edge.reasons) path
-      in
-      if stop other
-      then (
-        if not (reached_before other morphism ~search)
-        then
-          found
-          := { other
-             ; implied_morphism = morphism
-             ; path = Path.to_list (path ())
-             }
-             :: !found)
-      else if through other && not (reached_before other morphism ~search)
-      then visit other morphism (path ()))
-  in
-  visit start (Morphism.identity start.axis) Path.empty;
-  let implied =
-    List.rev !found
-    |> List.filter ~f:(fun implied ->
-      not
-        (phys_equal implied.other start
-         && Morphism.is_inflationary implied.implied_morphism))
-  in
-  implied, !saw_dormant
+    let found = ref [] in
+    let saw_dormant = ref false in
+    let rec visit node morphism path =
+      if (not !saw_dormant) && has_active_dormant node ~direction
+      then saw_dormant := true;
+      List.iter (edges_of node) ~f:(fun edge ->
+        Work.incr work;
+        let other, morphism =
+          match direction with
+          | Up -> edge.hi, Morphism.compose morphism edge.morphism
+          | Down -> edge.lo, Morphism.compose edge.morphism morphism
+        in
+        let path () =
+          match direction with
+          | Up -> Path.append path (Path.of_list edge.reasons)
+          | Down -> Path.append (Path.of_list edge.reasons) path
+        in
+        if stop other
+        then (
+          if not (reached_before other morphism)
+          then
+            found
+            := { other
+               ; implied_morphism = morphism
+               ; path = Path.to_list (path ())
+               }
+               :: !found)
+        else if through other && not (reached_before other morphism)
+        then visit other morphism (path ()))
+    in
+    visit start (Morphism.identity start.axis) Path.empty;
+    let implied =
+      List.rev !found
+      |> List.filter ~f:(fun implied ->
+        not
+          (phys_equal implied.other start
+           && Morphism.is_inflationary implied.implied_morphism))
+    in
+    implied, !saw_dormant
 ;;
 
 module Fate = struct
@@ -970,28 +966,31 @@ let guarded_implied
         | [] -> None
         | roots -> Some (List.sort roots ~compare:by_id))
     in
+    let reached_guards = Search_table.create () in
     let search ~(direction : Direction.t) =
       (* By node and morphism: the guards it was last visited with, [[]] once
          reached by a path not guarded. *)
-      with_search
-      @@ fun search ->
+      Search_table.reset reached_guards;
       let visited node morphism =
-        in_search node ~search;
-        List.Assoc.find
-          node.reached_guards
-          (Morphism.code morphism)
-          ~equal:Int.equal
+        Search_table.find reached_guards node.id
+        |> Option.bind ~f:(fun reached ->
+          List.Assoc.find reached (Morphism.code morphism) ~equal:Int.equal)
       in
       let unguarded = Queue.create ()
       and guarded = Queue.create () in
       let reach node morphism guards path =
         let visit guards =
-          node.reached_guards
-          <- List.Assoc.add
-               node.reached_guards
+          let current =
+            Search_table.find reached_guards node.id |> Option.value ~default:[]
+          in
+          Search_table.set
+            reached_guards
+            node.id
+            (List.Assoc.add
+               current
                (Morphism.code morphism)
                guards
-               ~equal:Int.equal;
+               ~equal:Int.equal);
           Queue.enqueue
             (if List.is_empty guards then unguarded else guarded)
             (node, morphism, guards, path)
@@ -1166,7 +1165,7 @@ let generalize nodes ~rank =
   in
   (* A meet can't be summarized by edges: the nodes of those reachable from the
      nodes kept are kept too. *)
-  let kept =
+  let kept, kept_ids =
     let local node =
       match node.state with
       | Rank r -> r > rank
@@ -1197,17 +1196,18 @@ let generalize nodes ~rank =
         List.iter node.pred ~f:(fun edge ->
           if local edge.lo then Stack.push todo edge.lo))
     done;
-    if Queue.is_empty extra
-    then kept
-    else
-      List.dedup_and_sort
-        (kept @ Queue.to_list extra)
-        ~compare:(fun a b -> Int.compare a.id b.id)
+    let kept =
+      if Queue.is_empty extra
+      then kept
+      else
+        List.dedup_and_sort
+          (kept @ Queue.to_list extra)
+          ~compare:(fun a b -> Int.compare a.id b.id)
+    in
+    kept, must
   in
-  let generalization = new_stamp () in
-  List.iter kept ~f:(fun node -> node.kept_by <- generalization);
   let fate node =
-    fate node ~rank ~kept:(fun node -> node.kept_by = generalization)
+    fate node ~rank ~kept:(fun node -> Hash_set.mem kept_ids node.id)
   in
   let is_kept node = Fate.equal (fate node) Kept in
   let is_outer node = Fate.equal (fate node) Outer in
@@ -1220,17 +1220,19 @@ let generalize nodes ~rank =
   let above = Int.Table.create ()
   and below = Int.Table.create ()
   and dormant_up = Int.Hash_set.create ()
-  and dormant_down = Int.Hash_set.create () in
+  and dormant_down = Int.Hash_set.create ()
+  and reached = Search_table.create () in
   List.iter kept ~f:(fun node ->
     let up, saw_up =
       implied
+        ~reached
         node
         ~direction:Up
         ~stop:(fun other -> is_kept other || is_outer other)
         ~through:internal
     in
     let down, saw_down =
-      implied node ~direction:Down ~stop:is_outer ~through:internal
+      implied ~reached node ~direction:Down ~stop:is_outer ~through:internal
     in
     Hashtbl.set above ~key:node.id ~data:up;
     Hashtbl.set below ~key:node.id ~data:down;

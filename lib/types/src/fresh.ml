@@ -48,51 +48,44 @@ let cons t =
 let next_id t = t.next_id
 
 (* What the outermost [settle] runs, of all [t]s: one drain at a time. *)
-let settling : (unit -> (unit, Unification_error.t) Result.t) Queue.t option ref
+let settling
+  : (unit -> (unit, Unification_error.t) Result.t) Queue.t option
+      Mode.Private.Undo.Scoped.t
   =
-  ref None
-;;
-
-let () =
-  Mode.Private.Undo.register_scoped ~set_aside:(fun () ->
-    let outer = !settling in
-    settling := None;
-    fun () -> settling := outer)
+  Mode.Private.Undo.Scoped.create ~name:"types.fresh.settling" ~default:None
 ;;
 
 let settle f =
-  match !settling with
+  match Mode.Private.Undo.Scoped.get settling with
   | Some queue ->
     Queue.enqueue queue f;
     Ok ()
   | None ->
     let queue = Queue.create () in
     Queue.enqueue queue f;
-    settling := Some queue;
-    let rec drain first_error first_exn =
-      match Queue.dequeue queue with
-      | None ->
-        Option.iter first_exn ~f:(fun (exn, backtrace) ->
-          Exn.raise_with_original_backtrace exn backtrace);
-        first_error
-      | Some f ->
-        (match f () with
-         | result ->
-           drain
-             (match first_error, result with
-              | (Error _ as error), _ | Ok (), error -> error)
-             first_exn
-         | exception exn ->
-           drain
-             first_error
-             (Some
-                (Option.value
-                   first_exn
-                   ~default:(exn, Backtrace.Exn.most_recent ()))))
-    in
-    Exn.protect
-      ~f:(fun () -> drain (Ok ()) None)
-      ~finally:(fun () -> settling := None)
+    Mode.Private.Undo.Scoped.with_value settling (Some queue) (fun () ->
+      let rec drain first_error first_exn =
+        match Queue.dequeue queue with
+        | None ->
+          Option.iter first_exn ~f:(fun (exn, backtrace) ->
+            Exn.raise_with_original_backtrace exn backtrace);
+          first_error
+        | Some f ->
+          (match f () with
+           | result ->
+             drain
+               (match first_error, result with
+                | (Error _ as error), _ | Ok (), error -> error)
+               first_exn
+           | exception exn ->
+             drain
+               first_error
+               (Some
+                  (Option.value
+                     first_exn
+                     ~default:(exn, Backtrace.Exn.most_recent ()))))
+      in
+      drain (Ok ()) None)
 ;;
 
 let id t =

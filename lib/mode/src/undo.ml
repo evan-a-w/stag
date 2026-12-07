@@ -1,39 +1,100 @@
 open! Import
 
-let log : (unit -> unit) list ref = ref []
-let depth = ref 0
+module State = struct
+  type t =
+    { mutable log : (unit -> unit) list
+    ; mutable depth : int
+    ; mutable suspended : int
+    ; settled_queue : (unit -> unit) Queue.t
+    ; mutable scoped : Univ_map.t
+    }
 
-(* The depths of the [atomically] groups that [permanent] sections suspend. *)
-let suspended = ref 0
-let settled_queue = Queue.create ()
-let scoped : (unit -> unit -> unit) list ref = ref []
-let register_scoped ~set_aside = scoped := set_aside :: !scoped
+  let create () =
+    { log = []
+    ; depth = 0
+    ; suspended = 0
+    ; settled_queue = Queue.create ()
+    ; scoped = Univ_map.empty
+    }
+  ;;
+end
+
+let current : State.t ref = ref (State.create ())
+let legacy_scoped : (unit -> unit -> unit) list ref = ref []
+let register_scoped ~set_aside = legacy_scoped := set_aside :: !legacy_scoped
+
+module Scoped = struct
+  type 'a t =
+    { key : 'a Univ_map.Key.t
+    ; default : 'a
+    }
+
+  let create ~name ~default =
+    { key = Univ_map.Key.create ~name sexp_of_opaque; default }
+  ;;
+
+  let get t =
+    match Univ_map.find !current.scoped t.key with
+    | Some value -> value
+    | None -> t.default
+  ;;
+
+  let with_value t value f =
+    let state = !current in
+    let saved = state.scoped in
+    state.scoped <- Univ_map.set state.scoped ~key:t.key ~data:value;
+    Exn.protect ~f ~finally:(fun () -> state.scoped <- saved)
+  ;;
+end
+
+let with_state next f =
+  let outer = !current in
+  let restores = ref [] in
+  current := next;
+  Exn.protect
+    ~f:(fun () ->
+      List.iter !legacy_scoped ~f:(fun set_aside ->
+        restores := set_aside () :: !restores);
+      f ())
+    ~finally:(fun () ->
+      List.iter !restores ~f:(fun restore -> restore ());
+      current := outer)
+;;
+
+module Session = struct
+  type t = State.t
+
+  let create = State.create
+  let with_session t f = with_state t f
+end
 
 let record undo =
-  assert (!depth > 0);
-  log := undo :: !log
+  let state = !current in
+  assert (state.depth > 0);
+  state.log <- undo :: state.log
 ;;
 
 let change ~undo f =
   f ();
-  if !depth > 0 then log := undo :: !log
+  let state = !current in
+  if state.depth > 0 then state.log <- undo :: state.log
 ;;
 
-let rollback ~saved =
-  while not (phys_equal !log saved) do
-    match !log with
+let rollback (state : State.t) ~saved =
+  while not (phys_equal state.log saved) do
+    match state.log with
     | [] -> assert false
     | undo :: rest ->
       undo ();
-      log := rest
+      state.log <- rest
   done
 ;;
 
-let settled () = !depth = 0 && !suspended = 0
+let settled (state : State.t) = state.depth = 0 && state.suspended = 0
 
-let drain () =
+let drain (state : State.t) =
   let rec drain first_exn =
-    match Queue.dequeue settled_queue with
+    match Queue.dequeue state.settled_queue with
     | None ->
       Option.iter first_exn ~f:(fun (exn, backtrace) ->
         Exn.raise_with_original_backtrace exn backtrace)
@@ -50,75 +111,55 @@ let drain () =
   drain None
 ;;
 
-let finish () =
-  decr depth;
-  if !depth = 0 then log := [];
-  if settled () then drain ()
+let finish (state : State.t) =
+  state.depth <- state.depth - 1;
+  if state.depth = 0 then state.log <- [];
+  if settled state then drain state
 ;;
 
 let atomically f =
-  let saved = !log in
-  incr depth;
+  let state = !current in
+  let saved = state.log in
+  state.depth <- state.depth + 1;
   match f () with
   | Ok _ as result ->
-    finish ();
+    finish state;
     result
   | Error _ as result ->
-    Exn.protect ~f:(fun () -> rollback ~saved) ~finally:finish;
+    Exn.protect
+      ~f:(fun () -> rollback state ~saved)
+      ~finally:(fun () -> finish state);
     result
   | exception exn ->
-    Exn.protect ~f:(fun () -> rollback ~saved) ~finally:finish;
+    Exn.protect
+      ~f:(fun () -> rollback state ~saved)
+      ~finally:(fun () -> finish state);
     raise exn
 ;;
 
 let permanent f =
-  let saved_log = !log in
-  let saved_depth = !depth in
-  suspended := !suspended + saved_depth;
-  depth := 0;
-  log := [];
-  let restores = ref [] in
-  Exn.protect
-    ~f:(fun () ->
-      List.iter !scoped ~f:(fun set_aside ->
-        restores := set_aside () :: !restores);
-      f ())
-    ~finally:(fun () ->
-      List.iter !restores ~f:(fun restore -> restore ());
-      suspended := !suspended - saved_depth;
-      depth := saved_depth;
-      log := saved_log)
+  let outer = !current in
+  let inner =
+    { State.log = []
+    ; depth = 0
+    ; suspended = outer.suspended + outer.depth
+    ; settled_queue = outer.settled_queue
+    ; scoped = Univ_map.empty
+    }
+  in
+  with_state inner f
 ;;
 
-let isolated f =
-  let saved_log = !log in
-  let saved_depth = !depth in
-  let saved_suspended = !suspended in
-  let saved_queue = Queue.copy settled_queue in
-  Queue.clear settled_queue;
-  depth := 0;
-  suspended := 0;
-  log := [];
-  let restores = ref [] in
-  Exn.protect
-    ~f:(fun () ->
-      List.iter !scoped ~f:(fun set_aside ->
-        restores := set_aside () :: !restores);
-      f ())
-    ~finally:(fun () ->
-      List.iter !restores ~f:(fun restore -> restore ());
-      Queue.clear settled_queue;
-      Queue.blit_transfer ~src:saved_queue ~dst:settled_queue ();
-      suspended := saved_suspended;
-      depth := saved_depth;
-      log := saved_log)
-;;
+let isolated f = with_state (State.create ()) f
+let cacheable () = !current.suspended = 0
 
-let cacheable () = !suspended = 0
-let when_settled f = if settled () then f () else Queue.enqueue settled_queue f
+let when_settled f =
+  let state = !current in
+  if settled state then f () else Queue.enqueue state.settled_queue f
+;;
 
 let assert_not_atomic what =
-  if !depth > 0
+  if !current.depth > 0
   then
     raise_s [%message "cannot be undone, so not allowed under atomically" what]
 ;;

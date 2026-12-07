@@ -1594,3 +1594,146 @@ let%expect_test "generalize skips guarded_implied when no dormant constraint \
      (reachable_down (358 2)))
     |}]
 ;;
+
+let%expect_test "independent graphs share no mutable search state even when \
+                 interleaved"
+  =
+  (* Two completely independent graphs with overlapping var/layout IDs (both
+     start from Id_source 0). *)
+  let ids1 = Id_source.create () in
+  let ids2 = Id_source.create () in
+  let lay1 = Id_source.create () in
+  let lay2 = Id_source.create () in
+  let a1 = Var.create ids1 ~rank:1
+  and mid1 = Var.create ids1 ~rank:1
+  and b1 = Var.create ids1 ~rank:1 in
+  let a2 = Var.create ids2 ~rank:1
+  and mid2 = Var.create ids2 ~rank:1
+  and b2 = Var.create ids2 ~rank:1 in
+  (* Verify overlapping IDs. *)
+  let overlapping_ids = Var.id a1 = Var.id a2 && Var.id b1 = Var.id b2 in
+  let l1 = Layout.create lay1 in
+  let l2 = Layout.create lay2 in
+  let c1 = Crossing.while_pointer_free l1 in
+  let c2 = Crossing.while_pointer_free l2 in
+  (* Graph 1: a1 <= mid1 <= b1 (plain), plus guarded mid1 <= Global on l1. *)
+  ok (Var.submode a1 mid1 (reason "g1: a1<=mid1"));
+  ok (Var.submode mid1 b1 (reason "g1: mid1<=b1"));
+  ok (Var.at_most ~crossing:c1 mid1 Locality Global (reason "g1: guarded"));
+  (* Graph 2: b2 <= mid2 <= a2 (opposite direction!), plus guarded mid2 <=
+     Global on l2. *)
+  ok (Var.submode b2 mid2 (reason "g2: b2<=mid2"));
+  ok (Var.submode mid2 a2 (reason "g2: mid2<=a2"));
+  ok (Var.at_most ~crossing:c2 mid2 Locality Global (reason "g2: guarded"));
+  (* Nest a full generalization and guarded query of Graph 2 INSIDE a search
+     (Var.Node.above ~more) of Graph 1! Previously, nested searches raised
+     "Graph: searches nest" or risked stamp/scratch corruption. *)
+  let g2_generalized = ref false in
+  let g2_guarded_count = ref 0 in
+  let above_g1 =
+    Var.Node.above
+      [ Var.node a1 Locality ]
+      ~more:(fun _ ->
+        if not !g2_generalized
+        then (
+          g2_generalized := true;
+          Var.generalize [ a2; b2 ] ~rank:0;
+          g2_guarded_count
+          := List.length
+               (Var.Node.Guarded.among
+                  [ Var.node a2 Locality; Var.node b2 Locality ]));
+        [])
+  in
+  Var.generalize [ a1; b1 ] ~rank:0;
+  let g1_guarded_count =
+    List.length
+      (Var.Node.Guarded.among [ Var.node a1 Locality; Var.node b1 Locality ])
+  in
+  (* Instantiate both generalized schemes independently and check propagation
+     direction matches each graph's own edges. *)
+  let inst1 = Var.Instance.create ids1 ~rank:0 in
+  let a1' = Var.Instance.instantiate inst1 a1 in
+  let b1' = Var.Instance.instantiate inst1 b1 in
+  ok (Var.at_least a1' Locality Local (reason "a1' local"));
+  let inst2 = Var.Instance.create ids2 ~rank:0 in
+  let a2' = Var.Instance.instantiate inst2 a2 in
+  let b2' = Var.Instance.instantiate inst2 b2 in
+  ok (Var.at_least b2' Locality Local (reason "b2' local"));
+  print_s
+    [%message
+      ""
+        (overlapping_ids : bool)
+        ~above_g1_count:(List.length above_g1 : int)
+        (g1_guarded_count : int)
+        ~g2_guarded_count:(!g2_guarded_count : int)
+        ~b1'_loc:((Var.lower b1').locality : Locality.t)
+        ~a2'_loc:((Var.lower a2').locality : Locality.t)];
+  [%expect
+    {|
+    ((overlapping_ids true) (above_g1_count 3) (g1_guarded_count 1)
+     (g2_guarded_count 1) (b1'_loc Local) (a2'_loc Local))
+    |}]
+;;
+
+let%expect_test "interleaved Layout.attempt across Undo.Session instances does \
+                 not leak dropped dormant constraints"
+  =
+  let s1 = Private.Undo.Session.create () in
+  let s2 = Private.Undo.Session.create () in
+  let ids1 = Id_source.create () in
+  let ids2 = Id_source.create () in
+  let lay1 = Id_source.create () in
+  let lay2 = Id_source.create () in
+  let x1 = Var.create ids1 ~rank:0 in
+  let x2 = Var.create ids2 ~rank:0 in
+  let l1 = Layout.create lay1 in
+  let l2 = Layout.create lay2 in
+  (* Guarded upper bound: x1 <= Global once l1 has pointers; x1 is Local so
+     raising l1 fails. *)
+  ok (Var.at_least x1 Locality Local (reason "x1 local"));
+  ok
+    (Var.at_most
+       ~crossing:(Crossing.while_pointer_free l1)
+       x1
+       Locality
+       Global
+       (reason "x1 global if ptrs"));
+  (* Same setup on independent graph 2, except x2 is unconstrained so raising l2
+     succeeds and caps x2 at Global. *)
+  ok
+    (Var.at_most
+       ~crossing:(Crossing.while_pointer_free l2)
+       x2
+       Locality
+       Global
+       (reason "x2 global if ptrs"));
+  let r1, r2 =
+    Private.Undo.Session.with_session s1 (fun () ->
+      let r2 = ref None in
+      let r1 =
+        Layout.attempt (fun () ->
+          (* Interleave a succeeding attempt in session 2 inside session 1's
+             failing attempt. *)
+          r2
+          := Some
+               (Private.Undo.Session.with_session s2 (fun () ->
+                  Layout.attempt (fun () ->
+                    Layout.raise l2 ~because:[ reason "l2 ptrs" ])));
+          Layout.raise l1 ~because:[ reason "l1 ptrs" ])
+      in
+      r1, Option.value_exn !r2)
+  in
+  print_s
+    [%message
+      ""
+        ~s1_ok:(Result.is_ok r1 : bool)
+        ~s2_ok:(Result.is_ok r2 : bool)
+        ~l1_has_ptrs:(Layout.has_pointers l1 : bool)
+        ~l2_has_ptrs:(Layout.has_pointers l2 : bool)
+        ~x2_upper:((Var.upper x2).locality : Locality.t)];
+  [%expect
+    {|
+    ((s1_ok false) (s2_ok true) (l1_has_ptrs false) (l2_has_ptrs true)
+     (x2_upper Global))
+    |}]
+;;

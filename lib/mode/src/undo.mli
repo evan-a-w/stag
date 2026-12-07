@@ -1,7 +1,27 @@
 open! Import
 
-(** A global log of how to undo changes, so that a group of changes either all
-    happen or none do. *)
+(** A log of how to undo changes, so that a group of changes either all happen
+    or none do. *)
+
+(** Dynamically scoped per-session state, set aside by [permanent], [isolated],
+    and [Session.with_session]. *)
+module Scoped : sig
+  type 'a t
+
+  val create : name:string -> default:'a -> 'a t
+  val get : 'a t -> 'a
+  val with_value : 'a t -> 'a -> (unit -> 'b) -> 'b
+end
+
+(** An independent undo session (its own log, depth, settled queue, and [Scoped]
+    values), so separate checks do not share transaction state even when
+    interleaved. *)
+module Session : sig
+  type t
+
+  val create : unit -> t
+  val with_session : t -> (unit -> 'a) -> 'a
+end
 
 (** Records how to undo a change. Only under [atomically]. *)
 val record : (unit -> unit) -> unit

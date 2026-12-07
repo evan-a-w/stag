@@ -150,11 +150,12 @@ typedef enum stag_expr_tag {
   STAG_EXPR_EXTERNAL      = 30, /* string symbol */
   STAG_EXPR_TYPE          = 31, /* u32 type_expr_ptr_idx */
   STAG_EXPR_ERROR         = 32, /* u32 count, expr[count] */
-  STAG_EXPR_ADDR          = 33, /* expr place */
-  STAG_EXPR_OFFSET        = 34, /* u32 count, { u8 kind, kind 0: u32 field_ref_ptr_idx,
-                                   kind 1: string label }[count] */
-  STAG_EXPR_AT_OFFSET     = 35, /* expr place, expr offset */
-  STAG_EXPR_VIEWPOINT     = 36  /* u32 vp_id, expr body */
+  STAG_EXPR_ADDR            = 33, /* expr place */
+  STAG_EXPR_OFFSET          = 34, /* u32 count, { u8 kind, kind 0: u32 field_ref_ptr_idx,
+                                     kind 1: string label }[count] */
+  STAG_EXPR_PLACE_AT_OFFSET = 35, /* expr place, expr offset */
+  STAG_EXPR_VIEWPOINT       = 36, /* u32 vp_id, expr body */
+  STAG_EXPR_AT_OFFSET       = 37  /* expr pointer, expr offset */
 } stag_expr_tag_t;
 
 /* =========================================================================
