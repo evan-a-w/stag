@@ -66,6 +66,12 @@ module type S = sig
     -> (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
     -> unit
 
+  (** Source of fresh [Type.Id.t]s for synthetic types the interpreter builds
+      (eg. when instantiating polymorphic captures), shared with the
+      typechecker's [Fresh.t] so ids stay in [[0, Id_pair.max_id]] and disjoint
+      across prelude units and the program. *)
+  val set_fresh_type_id : t -> (unit -> Type.Id.t) -> unit
+
   (** Every ident evaluated needs its info: the typechecker adds each as it
       binds it. *)
   val add_ident_info

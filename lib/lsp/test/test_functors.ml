@@ -70,7 +70,10 @@ end
         |}])
 ;;
 
-let%expect_test "instantiating a functor does not clobber hover inside its \
+(* [Type_env.record_reference] keys type references by [Loc.t], so [O.t]
+   annotations inside [F] still reflect the last checked instantiation; value
+   and expression hovers inside [F] stay abstract. *)
+let%expect_test "instantiating a functor preserves value hover inside its \
                  body, and instance uses jump to the functor"
   =
   Client.with_server

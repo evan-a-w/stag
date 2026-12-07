@@ -306,6 +306,7 @@ let with_output t output ~f =
 
 let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
+let set_fresh_type_id _ _ = ()
 
 let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info;

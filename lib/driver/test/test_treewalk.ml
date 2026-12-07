@@ -582,3 +582,74 @@ let run_places =
     (runtime_eval (v 50))
     |}]
 ;;
+
+let%expect_test "Type_subst mints non-negative, cross-instance disjoint type \
+                 ids valid for Id_pair"
+  =
+  let contents =
+    {|
+let make_code (r : { `a : 'a } @ portable) = .< r.`a >.
+let c = make_code { `a = 1 }
+|}
+  in
+  let driver =
+    match
+      Driver.check_files
+        ~interpreter:Treewalk.interpreter
+        [ { Source_file.path = "t.stag"; contents } ]
+    with
+    | Ok d -> d
+    | Error errors ->
+      raise_s [%message "Check failed" (errors : Driver.Error.t list)]
+  in
+  let checked = Driver.checked driver in
+  let c_tl =
+    List.concat_map checked.program.sccs ~f:(fun scc -> scc.members)
+    |> List.find_exn ~f:(fun (tl : Typed.Toplevel.t) ->
+      String.is_suffix tl.ident.name ~suffix:".c")
+  in
+  let record_id_of_code (value : Treewalk.Value.t) =
+    match value with
+    | Code { embedded_types; _ } ->
+      List.find_map_exn embedded_types ~f:(fun (_, ty) ->
+        match Type.canonical_ty ty with
+        | TRecord { id; _ } -> Some (id, ty)
+        | _ -> None)
+    | other -> raise_s [%message "Expected Code" (other : Treewalk.Value.t)]
+  in
+  let eval_on_fresh_treewalk ~first_id =
+    let stamps = Stamp_counter.create ~first:first_id () in
+    let tw = Treewalk.create ~stamps () in
+    Map.iteri checked.program.ident_info ~f:(fun ~key:ident ~data:info ->
+      Treewalk.add_ident_info tw ~ident ~info);
+    List.iter checked.program.sccs ~f:(fun scc ->
+      Treewalk.add_scc tw scc ~allocations:[]);
+    Treewalk.eval_toplevel tw ~ident:c_tl.ident |> ok_exn;
+    Treewalk.find tw ~ident:c_tl.ident |> ok_exn |> record_id_of_code
+  in
+  let tw_checked = Treewalk.of_interpreter (Driver.interpreter driver) in
+  Treewalk.eval_toplevel tw_checked ~ident:c_tl.ident |> ok_exn;
+  let checked_id, checked_ty =
+    Treewalk.find tw_checked ~ident:c_tl.ident |> ok_exn |> record_id_of_code
+  in
+  let id1, ty1 = eval_on_fresh_treewalk ~first_id:100_000 in
+  let id2, ty2 = eval_on_fresh_treewalk ~first_id:200_000 in
+  ignore (Stag_types.Id_pair.create checked_id id1 : Stag_types.Id_pair.t);
+  ignore (Stag_types.Id_pair.create id1 id2 : Stag_types.Id_pair.t);
+  let same_1_2 = Type.same_ty ty1 ty2 in
+  let same_checked_1 = Type.same_ty checked_ty ty1 in
+  print_s
+    [%message
+      ""
+        ~checked_non_negative:(checked_id >= 0 : bool)
+        (id1 : int)
+        (id2 : int)
+        ~disjoint:(id1 <> id2 : bool)
+        (same_1_2 : bool)
+        (same_checked_1 : bool)];
+  [%expect
+    {|
+    ((checked_non_negative true) (id1 100000) (id2 200000) (disjoint true)
+     (same_1_2 false) (same_checked_1 false))
+    |}]
+;;

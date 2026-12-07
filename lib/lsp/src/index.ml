@@ -608,9 +608,11 @@ let find_value (signature : Signature.t) (canonical : Canonical_name.t) =
           (match rest with
            | param_seg :: param_rest ->
              let param_name = Module_path.Segment.name param_seg in
-             (match List.Assoc.find params param_name ~equal:String.equal with
-              | Some param_items -> find param_items param_rest
-              | None -> find items rest)
+             Option.first_some
+               (Option.bind
+                  (List.Assoc.find params param_name ~equal:String.equal)
+                  ~f:(fun param_items -> find param_items param_rest))
+               (find items rest)
            | [] -> find items [])
         | _ -> None)
   in
