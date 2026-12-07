@@ -331,7 +331,7 @@ let of_box ty =
 ;;
 
 let offset_name = Builtin_type.name Offset
-let stag_type_name = Prelude_path.canonical "Stag.Type.t"
+let stag_type_name = Prelude_type.name Stag_type
 
 let offset ?(modality = Mode_arg.Fixed Mode_arg.Const.top) whole part =
   TCon (offset_name, [ ATy whole; ATy part; AMode modality ])
@@ -2244,7 +2244,11 @@ module Printer = struct
         ~presence_var_name
         ~entry:(fun tag ty ~mode:_ ~assigned_presence:_ ~assigned:_ ->
           match canonical_ty ty with
-          | TCon ("unit", []) -> tag
+          | TCon (name, [])
+            when Option.equal
+                   Builtin_type.Kind.equal
+                   (Builtin_type.find_kind name)
+                   (Some Unit) -> tag
           | _ -> sprintf "%s of %s" tag (ty_to_string t ~prec:0 ty))
     in
     let entries = String.concat entries ~sep:" | " in

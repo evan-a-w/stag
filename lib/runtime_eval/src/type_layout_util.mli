@@ -7,9 +7,6 @@ open! Import
 (** Thread-safe negative synthetic type-id generator. *)
 val fresh_id : unit -> int
 
-val stag_type_name : string
-val cons_canonical_name : string
-val ref_type_names : String.Set.t
 val addr_to_nativeint : Memory.Addr.t -> Nativeint.t
 val addr_of_nativeint : Nativeint.t -> Memory.Addr.t
 val qualify_member : type_name:string -> string -> string

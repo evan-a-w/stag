@@ -62,37 +62,54 @@ module Prim_op = struct
   [@@deriving sexp_of, compare, equal]
 
   let of_prim prim =
-    match Prim.name prim with
-    | "Int.add" -> Some Int_add
-    | "Int.sub" -> Some Int_sub
-    | "Int.mul" -> Some Int_mul
-    | "Int.div" -> Some Int_div
-    | "Int.rem" -> Some Int_rem
-    | "Int.neg" -> Some Int_neg
-    | "Int.equal" -> Some Int_equal
-    | "Int.compare" -> Some Int_compare
-    | "Int.lt" -> Some Int_lt
-    | "Int.le" -> Some Int_le
-    | "Int.gt" -> Some Int_gt
-    | "Int.ge" -> Some Int_ge
-    | "Int.band" -> Some Int_band
-    | "Int.bor" -> Some Int_bor
-    | "Int.bxor" -> Some Int_bxor
-    | "Int.bnot" -> Some Int_bnot
-    | "Int.ult" -> Some Int_ult
-    | "Int.ule" -> Some Int_ule
-    | "Int.ugt" -> Some Int_ugt
-    | "Int.uge" -> Some Int_uge
-    | "Bool.not" -> Some Bool_not
-    | "Bool.equal" -> Some Bool_equal
-    | "Char.equal" -> Some Char_equal
-    | "Char.code" -> Some Char_code
-    | "Char.of_code" -> Some Char_of_code
-    | "String.equal" -> Some String_equal
-    | "String.compare" -> Some String_compare
-    | "String.length" -> Some String_length
-    | "String.get" -> Some String_get
-    | _ -> None
+    match Prim.kind prim with
+    | Int_add -> Some Int_add
+    | Int_sub -> Some Int_sub
+    | Int_mul -> Some Int_mul
+    | Int_div -> Some Int_div
+    | Int_rem -> Some Int_rem
+    | Int_neg -> Some Int_neg
+    | Int_equal -> Some Int_equal
+    | Int_compare -> Some Int_compare
+    | Int_lt -> Some Int_lt
+    | Int_le -> Some Int_le
+    | Int_gt -> Some Int_gt
+    | Int_ge -> Some Int_ge
+    | Int_band -> Some Int_band
+    | Int_bor -> Some Int_bor
+    | Int_bxor -> Some Int_bxor
+    | Int_bnot -> Some Int_bnot
+    | Int_ult -> Some Int_ult
+    | Int_ule -> Some Int_ule
+    | Int_ugt -> Some Int_ugt
+    | Int_uge -> Some Int_uge
+    | Bool_not -> Some Bool_not
+    | Bool_equal -> Some Bool_equal
+    | Char_equal -> Some Char_equal
+    | Char_code -> Some Char_code
+    | Char_of_code -> Some Char_of_code
+    | String_equal -> Some String_equal
+    | String_compare -> Some String_compare
+    | String_length -> Some String_length
+    | String_get -> Some String_get
+    | Print_string
+    | Print_endline
+    | Print_int
+    | Print_char
+    | Prerr_string
+    | Prerr_endline
+    | Flush
+    | Read_line
+    | Read_all_stdin
+    | Read_file
+    | Write_file
+    | Argv
+    | Int_to_string
+    | Int_of_string_exn
+    | String_concat
+    | String_append
+    | String_sub
+    | Char_to_string -> None
   ;;
 end
 

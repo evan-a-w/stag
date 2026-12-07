@@ -85,7 +85,7 @@ module Prog_ctx : sig
     ; mutable fns : Func.t option array
     ; mutable next_fn_id : int
     ; eval_fn_map : Fn_info.t Compiled.Fn_id.Table.t
-    ; prim_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; prim_apply_memo : (Fn_id.t array * Static_id.t) Prim.Kind.Table.t
     ; intrinsic_apply_memo :
         (Fn_id.t array * Static_id.t) Intrinsic_apply_key.Table.t
     ; extern_apply_memo : (Fn_id.t array * Static_id.t) Extern_key.Table.t

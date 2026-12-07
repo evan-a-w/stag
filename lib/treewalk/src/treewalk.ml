@@ -1385,8 +1385,8 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
       let args = List.rev applied in
       let option_none =
         Value.Construct
-          ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
-            ; name = Prelude_path.canonical "None"
+          ( { Typed.Constructor_ref.type_name = Prelude_type.name Option
+            ; name = Prelude_type.Constructor.name None_
             ; index = 0
             ; views = []
             }
@@ -1394,8 +1394,8 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
       in
       let option_some v =
         Value.Construct
-          ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
-            ; name = Prelude_path.canonical "Some"
+          ( { Typed.Constructor_ref.type_name = Prelude_type.name Option
+            ; name = Prelude_type.Constructor.name Some_
             ; index = 1
             ; views = []
             }

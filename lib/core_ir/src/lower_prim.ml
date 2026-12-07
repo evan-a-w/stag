@@ -17,19 +17,19 @@ let layout_i8 =
   Layout.of_shape (Scalar { scalar = I8; valid = None }) |> Or_error.ok_exn
 ;;
 
-let layout_of_prim_ty (ty : Type.ty) =
+let layout_of_base_type (ty : Prim.Base_type.t) =
   match ty with
-  | TCon ("int", []) -> layout_i64
-  | TCon ("bool", []) | TCon ("char", []) -> layout_i8
-  | TCon ("unit", []) -> Eval_slot.unit_layout
-  | _ -> Eval_slot.ptr_layout
+  | Int -> layout_i64
+  | Bool | Char -> layout_i8
+  | Unit -> Eval_slot.unit_layout
+  | String | String_list | String_option -> Eval_slot.ptr_layout
 ;;
 
 let prim_param_layouts prim =
-  Prim.args prim |> List.map ~f:layout_of_prim_ty |> Array.of_list
+  Prim.arg_types prim |> List.map ~f:layout_of_base_type |> Array.of_list
 ;;
 
-let prim_result_layout prim = layout_of_prim_ty (Prim.result prim)
+let prim_result_layout prim = layout_of_base_type (Prim.result_type prim)
 let load_i64 b (a : Arg_loc.t) = Builder.load b ~ptr:a.s ~offset:0 I64
 let load_i8 b (a : Arg_loc.t) = Builder.load b ~ptr:a.s ~offset:0 I8
 let load_ptr b (a : Arg_loc.t) = Builder.load b ~ptr:a.p ~offset:0 (Ptr Gc)
@@ -171,55 +171,74 @@ let lower_prim_op
 
 let lower_prim (ctx : Fn_ctx.t) prim ~args ~dst_s ~dst_p =
   let b = ctx.b in
-  match Compiled.Prim_op.of_prim prim with
-  | Some op ->
-    lower_prim_op ctx op ~args ~dst_s ~dst_p;
-    Ok ()
-  | None ->
-    let call_void fn call_args =
-      Builder.emit_void b (Runtime_call { fn; args = call_args });
-      Ok ()
+  let call_void fn call_args =
+    Builder.emit_void b (Runtime_call { fn; args = call_args })
+  in
+  let call_ptr fn call_args =
+    let r =
+      Builder.emit_val b (Ptr Gc) (Runtime_call { fn; args = call_args })
     in
-    let call_ptr fn call_args =
-      let r =
-        Builder.emit_val b (Ptr Gc) (Runtime_call { fn; args = call_args })
-      in
-      Builder.store b ~ptr:dst_p ~offset:0 ~value:r (Ptr Gc);
-      Ok ()
-    in
-    let call_i64 fn call_args =
-      let r = Builder.emit_val b I64 (Runtime_call { fn; args = call_args }) in
-      Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64;
-      Ok ()
-    in
-    (match Prim.name prim with
-     | "print_string" -> call_void Print_string [ load_ptr b args.(0) ]
-     | "print_endline" -> call_void Print_endline [ load_ptr b args.(0) ]
-     | "print_int" -> call_void Print_int [ load_i64 b args.(0) ]
-     | "print_char" -> call_void Print_char [ load_i8 b args.(0) ]
-     | "prerr_string" -> call_void Prerr_string [ load_ptr b args.(0) ]
-     | "prerr_endline" -> call_void Prerr_endline [ load_ptr b args.(0) ]
-     | "flush" -> call_void Flush []
-     | "read_line" -> call_ptr Read_line []
-     | "read_all_stdin" -> call_ptr Read_all_stdin []
-     | "read_file" -> call_ptr Read_file [ load_ptr b args.(0) ]
-     | "write_file" ->
-       call_void Write_file [ load_ptr b args.(0); load_ptr b args.(1) ]
-     | "argv" -> call_ptr Argv []
-     | "Int.to_string" -> call_ptr String_of_int [ load_i64 b args.(0) ]
-     | "Int.of_string_exn" -> call_i64 Int_of_string [ load_ptr b args.(0) ]
-     | "String.concat" ->
-       call_ptr String_concat [ load_ptr b args.(0); load_ptr b args.(1) ]
-     | "String.append" ->
-       call_ptr String_append [ load_ptr b args.(0); load_ptr b args.(1) ]
-     | "String.sub" ->
-       call_ptr
-         String_sub
-         [ load_ptr b args.(0); load_i64 b args.(1); load_i64 b args.(2) ]
-     | "Char.to_string" -> call_ptr String_of_char [ load_i8 b args.(0) ]
-     | name ->
-       Or_error.error_s
-         [%message "Core_ir.Lower: unsupported primitive" (name : string)])
+    Builder.store b ~ptr:dst_p ~offset:0 ~value:r (Ptr Gc)
+  in
+  let call_i64 fn call_args =
+    let r = Builder.emit_val b I64 (Runtime_call { fn; args = call_args }) in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64
+  in
+  let prim_op op = lower_prim_op ctx op ~args ~dst_s ~dst_p in
+  match Prim.kind prim with
+  | Int_add -> prim_op Int_add
+  | Int_sub -> prim_op Int_sub
+  | Int_mul -> prim_op Int_mul
+  | Int_div -> prim_op Int_div
+  | Int_rem -> prim_op Int_rem
+  | Int_neg -> prim_op Int_neg
+  | Int_equal -> prim_op Int_equal
+  | Int_compare -> prim_op Int_compare
+  | Int_lt -> prim_op Int_lt
+  | Int_le -> prim_op Int_le
+  | Int_gt -> prim_op Int_gt
+  | Int_ge -> prim_op Int_ge
+  | Int_band -> prim_op Int_band
+  | Int_bor -> prim_op Int_bor
+  | Int_bxor -> prim_op Int_bxor
+  | Int_bnot -> prim_op Int_bnot
+  | Int_ult -> prim_op Int_ult
+  | Int_ule -> prim_op Int_ule
+  | Int_ugt -> prim_op Int_ugt
+  | Int_uge -> prim_op Int_uge
+  | Bool_not -> prim_op Bool_not
+  | Bool_equal -> prim_op Bool_equal
+  | Char_equal -> prim_op Char_equal
+  | Char_code -> prim_op Char_code
+  | Char_of_code -> prim_op Char_of_code
+  | String_equal -> prim_op String_equal
+  | String_compare -> prim_op String_compare
+  | String_length -> prim_op String_length
+  | String_get -> prim_op String_get
+  | Print_string -> call_void Print_string [ load_ptr b args.(0) ]
+  | Print_endline -> call_void Print_endline [ load_ptr b args.(0) ]
+  | Print_int -> call_void Print_int [ load_i64 b args.(0) ]
+  | Print_char -> call_void Print_char [ load_i8 b args.(0) ]
+  | Prerr_string -> call_void Prerr_string [ load_ptr b args.(0) ]
+  | Prerr_endline -> call_void Prerr_endline [ load_ptr b args.(0) ]
+  | Flush -> call_void Flush []
+  | Read_line -> call_ptr Read_line []
+  | Read_all_stdin -> call_ptr Read_all_stdin []
+  | Read_file -> call_ptr Read_file [ load_ptr b args.(0) ]
+  | Write_file ->
+    call_void Write_file [ load_ptr b args.(0); load_ptr b args.(1) ]
+  | Argv -> call_ptr Argv []
+  | Int_to_string -> call_ptr String_of_int [ load_i64 b args.(0) ]
+  | Int_of_string_exn -> call_i64 Int_of_string [ load_ptr b args.(0) ]
+  | String_concat ->
+    call_ptr String_concat [ load_ptr b args.(0); load_ptr b args.(1) ]
+  | String_append ->
+    call_ptr String_append [ load_ptr b args.(0); load_ptr b args.(1) ]
+  | String_sub ->
+    call_ptr
+      String_sub
+      [ load_ptr b args.(0); load_i64 b args.(1); load_i64 b args.(2) ]
+  | Char_to_string -> call_ptr String_of_char [ load_i8 b args.(0) ]
 ;;
 
 let extern_param_layouts (signature : C_signature.t) =

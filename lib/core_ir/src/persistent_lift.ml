@@ -231,35 +231,36 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
                  | Raw_ptr )
              | None )
            , args ) ->
-           if String.equal type_name Type_layout_util.stag_type_name
-              || Set.mem Type_layout_util.ref_type_names type_name
-           then f ~ty ~layout src_p
-           else (
-             let decl =
-               Runtime_types.Resolver.find resolver type_name
-               |> Option.value_exn
-             in
-             let subst = Type_layout_util.subst_decl_params decl args in
-             match decl.kind with
-             | Record fields ->
-               List.foldi
-                 fields
-                 ~init:(Ok ())
-                 ~f:(fun i acc (field : Signature.Field.t) ->
+           (match Prelude_type.find type_name with
+            | Some
+                (Stag_type | Type_ref | Constructor_ref | Field_ref | Value_ref)
+              -> f ~ty ~layout src_p
+            | Some (List | Option) | None ->
+              let decl =
+                Runtime_types.Resolver.find resolver type_name
+                |> Option.value_exn
+              in
+              let subst = Type_layout_util.subst_decl_params decl args in
+              (match decl.kind with
+               | Record fields ->
+                 List.foldi
+                   fields
+                   ~init:(Ok ())
+                   ~f:(fun i acc (field : Signature.Field.t) ->
+                     let%bind () = acc in
+                     part
+                       ~ty:(subst field.ty)
+                       ~place:(Layout.place layout [ Field i ]))
+               | Variant ctors ->
+                 let disc = Layout.discriminant layout |> Option.value_exn in
+                 let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+                 let ctor = List.nth_exn ctors case in
+                 List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
                    let%bind () = acc in
                    part
-                     ~ty:(subst field.ty)
-                     ~place:(Layout.place layout [ Field i ]))
-             | Variant ctors ->
-               let disc = Layout.discriminant layout |> Option.value_exn in
-               let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
-               let ctor = List.nth_exn ctors case in
-               List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
-                 let%bind () = acc in
-                 part
-                   ~ty:(subst arg_ty)
-                   ~place:(Layout.place layout [ Case case; Field j ]))
-             | Alias _ | Abstract -> Ok ()))
+                     ~ty:(subst arg_ty)
+                     ~place:(Layout.place layout [ Case case; Field j ]))
+               | Alias _ | Abstract -> Ok ())))
       | other ->
         Or_error.error_s
           [%message
@@ -504,41 +505,45 @@ let collect_reachable_fns
            | ( ( Some (Int | Bool | Char | Unit | String | Exn | Error | Raw_ptr)
                | None )
              , args ) ->
-             if String.equal type_name Type_layout_util.stag_type_name
-                || Set.mem Type_layout_util.ref_type_names type_name
-             then Ok ()
-             else (
-               let decl =
-                 Runtime_types.Resolver.find resolver type_name
-                 |> Option.value_exn
-               in
-               let subst = Type_layout_util.subst_decl_params decl args in
-               match decl.kind with
-               | Record fields ->
-                 List.foldi
-                   fields
-                   ~init:(Ok ())
-                   ~f:(fun i acc (field : Signature.Field.t) ->
+             (match Prelude_type.find type_name with
+              | Some
+                  ( Stag_type
+                  | Type_ref
+                  | Constructor_ref
+                  | Field_ref
+                  | Value_ref ) -> Ok ()
+              | Some (List | Option) | None ->
+                let decl =
+                  Runtime_types.Resolver.find resolver type_name
+                  |> Option.value_exn
+                in
+                let subst = Type_layout_util.subst_decl_params decl args in
+                (match decl.kind with
+                 | Record fields ->
+                   List.foldi
+                     fields
+                     ~init:(Ok ())
+                     ~f:(fun i acc (field : Signature.Field.t) ->
+                       let%bind () = acc in
+                       let place = Layout.place layout [ Field i ] in
+                       walk_value
+                         ~ty:(subst field.ty)
+                         ~layout:place.layout
+                         ~src_s:(Addr.add src_s place.scalar_offset)
+                         ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+                 | Variant ctors ->
+                   let disc = Layout.discriminant layout |> Option.value_exn in
+                   let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+                   let ctor = List.nth_exn ctors case in
+                   List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
                      let%bind () = acc in
-                     let place = Layout.place layout [ Field i ] in
+                     let place = Layout.place layout [ Case case; Field j ] in
                      walk_value
-                       ~ty:(subst field.ty)
+                       ~ty:(subst arg_ty)
                        ~layout:place.layout
                        ~src_s:(Addr.add src_s place.scalar_offset)
                        ~src_p:(Addr.add src_p (place.ptr_index * 8)))
-               | Variant ctors ->
-                 let disc = Layout.discriminant layout |> Option.value_exn in
-                 let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
-                 let ctor = List.nth_exn ctors case in
-                 List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
-                   let%bind () = acc in
-                   let place = Layout.place layout [ Case case; Field j ] in
-                   walk_value
-                     ~ty:(subst arg_ty)
-                     ~layout:place.layout
-                     ~src_s:(Addr.add src_s place.scalar_offset)
-                     ~src_p:(Addr.add src_p (place.ptr_index * 8)))
-               | Alias _ | Abstract -> Ok ()))
+                 | Alias _ | Abstract -> Ok ())))
         | TArrow _ ->
           let addr = Memory.load_addr src_p in
           if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
@@ -768,36 +773,37 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
          | ( ( Some (Int | Bool | Char | Unit | String | Exn | Error | Raw_ptr)
              | None )
            , args ) ->
-           if String.equal type_name Type_layout_util.stag_type_name
-              || Set.mem Type_layout_util.ref_type_names type_name
-           then true
-           else (
-             let decl =
-               Runtime_types.Resolver.find resolver type_name
-               |> Option.value_exn
-             in
-             let subst = Type_layout_util.subst_decl_params decl args in
-             match decl.kind with
-             | Record fields ->
-               List.for_alli fields ~f:(fun i (field : Signature.Field.t) ->
-                 let place = Layout.place layout [ Field i ] in
-                 go
-                   ~ty:(subst field.ty)
-                   ~layout:place.layout
-                   ~src_s:(Addr.add src_s place.scalar_offset)
-                   ~src_p:(Addr.add src_p (place.ptr_index * 8)))
-             | Variant ctors ->
-               let disc = Layout.discriminant layout |> Option.value_exn in
-               let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
-               let ctor = List.nth_exn ctors case in
-               List.for_alli ctor.args ~f:(fun j arg_ty ->
-                 let place = Layout.place layout [ Case case; Field j ] in
-                 go
-                   ~ty:(subst arg_ty)
-                   ~layout:place.layout
-                   ~src_s:(Addr.add src_s place.scalar_offset)
-                   ~src_p:(Addr.add src_p (place.ptr_index * 8)))
-             | Alias _ | Abstract -> true))
+           (match Prelude_type.find type_name with
+            | Some
+                (Stag_type | Type_ref | Constructor_ref | Field_ref | Value_ref)
+              -> true
+            | Some (List | Option) | None ->
+              let decl =
+                Runtime_types.Resolver.find resolver type_name
+                |> Option.value_exn
+              in
+              let subst = Type_layout_util.subst_decl_params decl args in
+              (match decl.kind with
+               | Record fields ->
+                 List.for_alli fields ~f:(fun i (field : Signature.Field.t) ->
+                   let place = Layout.place layout [ Field i ] in
+                   go
+                     ~ty:(subst field.ty)
+                     ~layout:place.layout
+                     ~src_s:(Addr.add src_s place.scalar_offset)
+                     ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+               | Variant ctors ->
+                 let disc = Layout.discriminant layout |> Option.value_exn in
+                 let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+                 let ctor = List.nth_exn ctors case in
+                 List.for_alli ctor.args ~f:(fun j arg_ty ->
+                   let place = Layout.place layout [ Case case; Field j ] in
+                   go
+                     ~ty:(subst arg_ty)
+                     ~layout:place.layout
+                     ~src_s:(Addr.add src_s place.scalar_offset)
+                     ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+               | Alias _ | Abstract -> true)))
       | TArrow _ ->
         let addr = Memory.load_addr src_p in
         if Addr.is_non_pointer addr
@@ -1165,41 +1171,42 @@ let lower_persistent_global
                       | Raw_ptr )
                   | None )
                 , _ ) ->
-                if String.equal name Type_layout_util.stag_type_name
-                then (
-                  match
-                    Runtime_state.get_handle
-                      state
-                      Runtime_objects.Type_val.handle_kind
-                      addr
-                  with
-                  | Some ty_expr ->
-                    let sid = Static_lift.emit_type_val static_lift ty_expr in
-                    Hashtbl.set t.static_visited ~key ~data:sid;
-                    Ok sid
-                  | None ->
-                    Or_error.error_string
-                      "Persistent_lift: expected Type_val handle")
-                else if Set.mem Type_layout_util.ref_type_names name
-                then (
-                  match
-                    Runtime_state.get_handle
-                      state
-                      Runtime_objects.Decl_ref_val.handle_kind
-                      addr
-                  with
-                  | Some decl_ref ->
-                    let sid = Static_lift.emit_decl_ref static_lift decl_ref in
-                    Hashtbl.set t.static_visited ~key ~data:sid;
-                    Ok sid
-                  | None ->
-                    Or_error.error_string
-                      "Persistent_lift: expected Decl_ref_val handle")
-                else
-                  Or_error.error_s
-                    [%message
-                      "Persistent_lift: cannot emit static block for type"
-                        ~ty:(Type.to_string_hum ty : string)])
+                (match Prelude_type.find name with
+                 | Some Stag_type ->
+                   (match
+                      Runtime_state.get_handle
+                        state
+                        Runtime_objects.Type_val.handle_kind
+                        addr
+                    with
+                    | Some ty_expr ->
+                      let sid = Static_lift.emit_type_val static_lift ty_expr in
+                      Hashtbl.set t.static_visited ~key ~data:sid;
+                      Ok sid
+                    | None ->
+                      Or_error.error_string
+                        "Persistent_lift: expected Type_val handle")
+                 | Some (Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+                   (match
+                      Runtime_state.get_handle
+                        state
+                        Runtime_objects.Decl_ref_val.handle_kind
+                        addr
+                    with
+                    | Some decl_ref ->
+                      let sid =
+                        Static_lift.emit_decl_ref static_lift decl_ref
+                      in
+                      Hashtbl.set t.static_visited ~key ~data:sid;
+                      Ok sid
+                    | None ->
+                      Or_error.error_string
+                        "Persistent_lift: expected Decl_ref_val handle")
+                 | Some (List | Option) | None ->
+                   Or_error.error_s
+                     [%message
+                       "Persistent_lift: cannot emit static block for type"
+                         ~ty:(Type.to_string_hum ty : string)]))
            | TArrow _ -> emit_static_arrow ~ty ~addr ~visit_key:key
            | other ->
              Or_error.error_s
@@ -1563,45 +1570,53 @@ let lower_persistent_global
                      | Raw_ptr )
                  | None )
                , args ) ->
-               if String.equal type_name Type_layout_util.stag_type_name
-                  || Set.mem Type_layout_util.ref_type_names type_name
-               then emit_static_leaf ()
-               else (
-                 let decl =
-                   Runtime_types.Resolver.find resolver type_name
-                   |> Option.value_exn
-                 in
-                 let subst = Type_layout_util.subst_decl_params decl args in
-                 match decl.kind with
-                 | Record fields ->
-                   List.foldi
-                     fields
-                     ~init:(Ok ())
-                     ~f:(fun i acc (field : Signature.Field.t) ->
+               (match Prelude_type.find type_name with
+                | Some
+                    ( Stag_type
+                    | Type_ref
+                    | Constructor_ref
+                    | Field_ref
+                    | Value_ref ) -> emit_static_leaf ()
+                | Some (List | Option) | None ->
+                  let decl =
+                    Runtime_types.Resolver.find resolver type_name
+                    |> Option.value_exn
+                  in
+                  let subst = Type_layout_util.subst_decl_params decl args in
+                  (match decl.kind with
+                   | Record fields ->
+                     List.foldi
+                       fields
+                       ~init:(Ok ())
+                       ~f:(fun i acc (field : Signature.Field.t) ->
+                         let%bind () = acc in
+                         let place = Layout.place layout [ Field i ] in
+                         emit_static_inline
+                           ~ty:(subst field.ty)
+                           ~layout:place.layout
+                           ~src_s:(Addr.add src_s place.scalar_offset)
+                           ~src_p:(Addr.add src_p (place.ptr_index * 8))
+                           ~ptrs
+                           ~ptr_off:(ptr_off + place.ptr_index))
+                   | Variant ctors ->
+                     let disc =
+                       Layout.discriminant layout |> Option.value_exn
+                     in
+                     let case =
+                       Layout_mem.read_discriminant disc ~src_s ~src_p
+                     in
+                     let ctor = List.nth_exn ctors case in
+                     List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
                        let%bind () = acc in
-                       let place = Layout.place layout [ Field i ] in
+                       let place = Layout.place layout [ Case case; Field j ] in
                        emit_static_inline
-                         ~ty:(subst field.ty)
+                         ~ty:(subst arg_ty)
                          ~layout:place.layout
                          ~src_s:(Addr.add src_s place.scalar_offset)
                          ~src_p:(Addr.add src_p (place.ptr_index * 8))
                          ~ptrs
                          ~ptr_off:(ptr_off + place.ptr_index))
-                 | Variant ctors ->
-                   let disc = Layout.discriminant layout |> Option.value_exn in
-                   let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
-                   let ctor = List.nth_exn ctors case in
-                   List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
-                     let%bind () = acc in
-                     let place = Layout.place layout [ Case case; Field j ] in
-                     emit_static_inline
-                       ~ty:(subst arg_ty)
-                       ~layout:place.layout
-                       ~src_s:(Addr.add src_s place.scalar_offset)
-                       ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                       ~ptrs
-                       ~ptr_off:(ptr_off + place.ptr_index))
-                 | Alias _ | Abstract -> Ok ()))
+                   | Alias _ | Abstract -> Ok ())))
           | other ->
             Or_error.error_s
               [%message
