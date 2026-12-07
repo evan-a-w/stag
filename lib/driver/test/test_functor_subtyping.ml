@@ -1,0 +1,606 @@
+open! Import
+open Source_helpers
+
+(* A signature's functor item is matched against the implementation's functor as
+   OCaml does: its parameters contravariantly, its result covariantly. *)
+
+let ord =
+  {|
+module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module type SET = sig
+  type elt
+  type t
+  val empty : t
+  val add : elt -> t -> t
+  val size : t -> int
+end
+module Int_ord = struct
+  type t = int
+  let compare (a : int) (b : int) = Int.sub a b
+end
+|}
+;;
+
+let%expect_test "a parameter may accept more than the signature's" =
+  check
+    (ord
+     ^ {|
+module L : sig
+  module Make (X : ORD) : sig
+    type t
+    val v : t
+  end
+  module Wider (X : sig type t val compare : t -> t -> int val extra : int end)
+    : sig type u end
+end = struct
+  module Make (O : sig type t end) = struct
+    type t = int
+    let v = 1
+  end
+  module Wider (O : ORD) = struct
+    type u = O.t
+  end
+end
+|}
+    );
+  [%expect
+    {|
+    module type ORD = sig
+      type t
+      val compare : t -> t -> int
+    end
+    module type SET = sig
+      type elt
+      type t
+      val empty : t
+      val add : elt -> t -> t
+      val size : t -> int
+    end
+    module Int_ord : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module L : sig
+      module Make (X : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        type t
+        val v : t
+      end
+      module Wider (X : sig
+        type t
+        val compare : t -> t -> int
+        val extra : int
+      end) : sig
+        type u
+      end
+    end
+    |}]
+;;
+
+let%expect_test "a parameter must accept all the signature's does" =
+  check
+    (ord
+     ^ {|
+module L : sig
+  module Make (X : sig type t end) : sig type t end
+  module Typed (X : sig type t val compare : int end) : sig end
+end = struct
+  module Make (O : ORD) = struct
+    type t = O.t
+    let c = O.compare
+  end
+  module Typed (O : ORD) = struct end
+end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_param_mismatch (name Make) (param X) (impl_param O)
+      (error (Signature_missing (kind value) (name compare))))
+     @ t.stag:19:2-51)
+    ((Functor_signature_param_mismatch (name Typed) (param X) (impl_param O)
+      (error
+       (Signature_value_mismatch (name compare) (got int)
+        (expected "X.t -> X.t -> int") (defined_at t.stag:20:31-48))))
+     @ t.stag:20:2-63)
+    |}]
+;;
+
+let%expect_test "the result must match the signature's, the parameters \
+                 substituted"
+  =
+  check
+    (ord
+     ^ {|
+module L : sig
+  module Good (X : ORD) : SET with type elt = X.t
+  module Wrong_elt (X : ORD) : SET with type elt = X.t
+  module Missing (X : ORD) : sig val v : X.t end
+  module Exposed (X : ORD) : sig type t = X.t end
+end = struct
+  module Good (O : ORD) = struct
+    type elt = O.t
+    type t = list[elt]
+    let empty = Nil
+    let add x s = Cons (Box.make (x, s))
+    let size (_ : t) = 0
+  end
+  module Wrong_elt (O : ORD) = struct
+    type elt = int
+    type t = int
+    let empty = 0
+    let add (_ : int) (s : int) = s
+    let size (s : int) = s
+  end
+  module Missing (O : ORD) = struct end
+  module Exposed (O : ORD) : sig type t end = struct
+    type t = O.t
+  end
+end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name Wrong_elt)
+      (error (Signature_type_mismatch (name elt) (defined_at t.stag:32:4-18))))
+     @ t.stag:20:2-54)
+    ((Functor_signature_result_mismatch (name Missing)
+      (error (Signature_missing (kind value) (name v))))
+     @ t.stag:21:2-48)
+    ((Functor_signature_result_mismatch (name Exposed)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:39:33-39))))
+     @ t.stag:22:2-49)
+    |}]
+;;
+
+let%expect_test "multi-parameter functors are matched parameter by parameter" =
+  check
+    (ord
+     ^ {|
+module type PAIR = functor (A : ORD) -> functor (B : ORD) -> sig
+  val f : A.t -> B.t -> int
+end
+module L : sig
+  module Curried : PAIR
+  module Wrong_second (A : ORD) (B : sig type t end) : sig
+    val f : A.t -> B.t -> int
+  end
+  module Swapped (A : ORD) (B : ORD) : sig
+    val f : A.t -> B.t -> int
+  end
+  module Dependent (A : ORD) (B : sig val x : A.t end) : sig
+    val y : A.t
+  end
+end = struct
+  module Curried (P : ORD) (Q : ORD) = struct
+    let f (a : P.t) (b : Q.t) = Int.add (P.compare a a) (Q.compare b b)
+  end
+  module Wrong_second (P : ORD) (Q : ORD) = struct
+    let f (a : P.t) (b : Q.t) = Q.compare b b
+  end
+  module Swapped (P : ORD) (Q : ORD) = struct
+    let f (a : Q.t) (b : P.t) = 0
+  end
+  module Dependent (P : ORD) (Q : sig val x : P.t end) = struct
+    let y = Q.x
+  end
+end
+module C = L.Curried (Int_ord) (Int_ord)
+let r = C.f 1 2
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_param_mismatch (name Wrong_second) (param B)
+      (impl_param Q) (error (Signature_missing (kind value) (name compare))))
+     @ t.stag:23:2-25:5)
+    ((Functor_signature_result_mismatch (name Swapped)
+      (error
+       (Signature_value_mismatch (name f) (got "B.t -> A.t -> int")
+        (expected "A.t -> B.t -> int") (defined_at t.stag:40:4-33))))
+     @ t.stag:26:2-28:5)
+    |}]
+;;
+
+let%expect_test "through the seal, applications see the signature's functor" =
+  check
+    (ord
+     ^ {|
+module L : sig
+  module Make (X : ORD) : SET with type elt = X.t
+  module Narrow (X : ORD) : sig type t val v : t end
+end = struct
+  module Make (O : ORD) = struct
+    type elt = O.t
+    type t = list[elt]
+    let empty = Nil
+    let add x s = Cons (Box.make (x, s))
+    let size (s : t) =
+      match s with
+      | Nil -> 0
+      | Cons _ -> 1
+  end
+  module Narrow (O : sig type t end) = struct
+    type t = int
+    let v = 1
+  end
+end
+module S = L.Make (Int_ord)
+module T = L.Make (Int_ord)
+let a : L.Make(Int_ord).elt = 3
+let b : S.t = S.add a S.empty
+let c : T.t = b
+module N = L.Narrow (Int_ord)
+module Anonymous = L.Narrow (struct
+  type t = int
+  let compare (a : int) (b : int) = 0
+end)
+|}
+    );
+  [%expect
+    {|
+    module type ORD = sig
+      type t
+      val compare : t -> t -> int
+    end
+    module type SET = sig
+      type elt
+      type t
+      val empty : t
+      val add : elt -> t -> t
+      val size : t -> int
+    end
+    module Int_ord : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module L : sig
+      module Make (X : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        type elt = X.t
+        type t
+        val empty : t
+        val add : X.t -> t -> t
+        val size : t -> int
+      end
+      module Narrow (X : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        type t
+        val v : t
+      end
+    end
+    module S = L.Make(Int_ord)
+    module T = L.Make(Int_ord)
+    val a : int
+    val b : S.t
+    val c : S.t
+    module N = L.Narrow(Int_ord)
+    module Anonymous : sig
+      type t
+      val v : t
+    end
+    |}];
+  (* The signature's result keeps [t] abstract, and its parameter needs
+     [compare], though the implementation's doesn't. *)
+  check
+    (ord
+     ^ {|
+module L : sig
+  module Narrow (X : ORD) : sig type t val v : t end
+end = struct
+  module Narrow (O : sig type t end) = struct
+    type t = int
+    let v = 1
+  end
+end
+module N = L.Narrow (Int_ord)
+let x : int = N.v
+module No_compare = struct type t = int end
+module M = L.Narrow (No_compare)
+|}
+    );
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon int ()) (TCon "L.Narrow(Int_ord).t" ())
+       (Base_types_not_equal int "L.Narrow(Int_ord).t")))
+     @ t.stag:27:14-17)
+    ((Functor_argument_mismatch (functor_ L.Narrow) (param X)
+      (error (Signature_missing (kind value) (name compare))))
+     @ t.stag:29:11-19)
+    |}]
+;;
+
+let%expect_test "applications through the seal run the implementation" =
+  Option.iter
+    (typecheck
+       (ord
+        ^ {|
+module L : sig
+  module Make (X : ORD) : SET with type elt = X.t
+end = struct
+  module Make (O : ORD) = struct
+    type elt = O.t
+    type t = list[elt]
+    let empty = Nil
+    let add x s = Cons (Box.make (x, s))
+    let size s =
+      match s with
+      | Nil -> 0
+      | Cons *(_, rest) -> Int.add 1 (size rest)
+  end
+end
+module S = L.Make (Int_ord)
+let n = S.size (S.add 1 (S.add 2 S.empty))
+|}
+       ))
+    ~f:(fun t -> eval_and_print_values t);
+  [%expect
+    {|
+    (Int_ord.compare <fun>)
+    ("L.Make(Int_ord).empty" (Nil))
+    ("L.Make(Int_ord).add" <fun>)
+    ("L.Make(Int_ord).size" <fun>)
+    (n 2)
+    |}]
+;;
+
+let%expect_test "functor items of nested modules" =
+  check
+    (ord
+     ^ {|
+module L : sig
+  module Inner : sig
+    type key
+    module Make (X : ORD) : sig val compare : X.t -> X.t -> int val k : key end
+    module Bad (X : ORD) : sig val k : key end
+  end
+end = struct
+  module Inner = struct
+    type key = int
+    module Make (O : ORD) = struct
+      let compare = O.compare
+      let k : key = 1
+    end
+    module Bad (O : sig val compare : int end) = struct
+      let k = 1
+    end
+  end
+end
+module M = L.Inner.Make (Int_ord)
+let r = M.compare 1 2
+let k : L.Inner.key = M.k
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_param_mismatch (name Bad) (param X) (impl_param O)
+      (error
+       (Signature_value_mismatch (name compare) (got "X.t -> X.t -> int")
+        (expected int) (defined_at t.stag:4:2-29))))
+     @ t.stag:22:4-46)
+    |}]
+;;
+
+let%expect_test "parameters' modes and modalities are matched contravariantly" =
+  check
+    (ord
+     ^ {|
+module L : sig
+  module Ok (X : sig val p : ptr[int] end) : sig end
+  module Bad (X : sig val p : ptr[int] @@ read_only end) : sig end
+  module Takes (X : sig val f : ptr[int] @ local -> int end) : sig end
+  module Takes_bad (X : sig val f : ptr[int] -> int end) : sig end
+end = struct
+  module Ok (O : sig val p : ptr[int] @@ read_only end) = struct end
+  module Bad (O : sig val p : ptr[int] end) = struct end
+  module Takes (O : sig val f : ptr[int] -> int end) = struct end
+  module Takes_bad (O : sig val f : ptr[int] @ local -> int end) = struct end
+end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_param_mismatch (name Bad) (param X) (impl_param O)
+      (error
+       (Mode_error
+        ("Mode mismatch" (var m170) (axis access) (lower Read_only)
+         (upper Writable)
+         (lower_because
+          (("the signature gives X.p mode read_only" t.stag:20:42-51)
+           ("X.p is used" t.stag:25:22-38)))
+         (upper_because
+          (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
+            t.stag:25:30-38)))))))
+     @ t.stag:20:2-66)
+    ((Functor_signature_param_mismatch (name Takes_bad) (param X) (impl_param O)
+      (error
+       (Signature_value_mismatch (name f) (got "ptr[int] -> int")
+        (expected "ptr[int] @ local -> int") (defined_at t.stag:22:28-51))))
+     @ t.stag:22:2-66)
+    |}]
+;;
+
+let%expect_test "an interface file's functors" =
+  File_check.check_files
+    [ ( "a.stag"
+      , {|module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Make (O : sig type t end) = struct
+  type t = list[O.t]
+  let empty = Nil
+end
+module Wrong (O : ORD) = struct
+  let c = O.compare
+end|}
+      )
+    ; ( "a.stagi"
+      , {|module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Make (X : ORD) : sig
+  type t
+  val empty : t
+end
+module Wrong (X : sig type t end) : sig end|}
+      )
+    ; ( "b.stag"
+      , {|module Int_ord = struct
+  type t = int
+  let compare (a : int) (b : int) = Int.sub a b
+end
+module S = A.Make (Int_ord)
+let e : A.Make(Int_ord).t = S.empty
+let x : list[int] = S.empty|}
+      )
+    ];
+  [%expect
+    {|
+    File "a.stagi", line 9, characters 0-43:
+    9 | module Wrong (X : sig type t end) : sig end
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The functor Wrong does not match its declaration in the signature: its parameter O must accept every module the signature's parameter X accepts, but X does not match O's signature: The value compare of the signature is not defined by the module
+    File "b.stag", line 7, characters 20-27:
+    7 | let x : list[int] = S.empty
+                            ^^^^^^^
+    Error: This expression has type A.Make(B.Int_ord).t but an expression was expected of type list[int]
+    |}]
+;;
+
+let functor_type =
+  {|
+module type F = functor (X : sig type t end) -> sig type u = X.t end
+module type G = F
+module type H = G
+|}
+;;
+
+let%expect_test "a functor type named through module type aliases" =
+  check
+    (functor_type
+     ^ {|
+module Wrong_g : sig module Make : G end = struct
+  module Make (X : sig type t end) = struct type u = string end
+end
+module Wrong_h : sig module Make : H end = struct
+  module Make (X : sig type t end) = struct type u = string end
+end
+module Right : sig module Make : H end = struct
+  module Make (X : sig type t end) = struct type u = X.t end
+end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name Make)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:7:44-59))))
+     @ t.stag:6:21-36)
+    ((Functor_signature_result_mismatch (name Make)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:10:44-59))))
+     @ t.stag:9:21-36)
+    |}]
+;;
+
+let%expect_test "a functor type named through aliases is accepted where it fits"
+  =
+  check
+    (functor_type
+     ^ {|
+module Right : sig module Make : H end = struct
+  module Make (X : sig type t end) = struct type u = X.t end
+end
+module type In_sig = sig
+  module type F2 = functor (X : sig type t end) -> sig type u = X.t end
+  module type G2 = F2
+  module Make : G2
+end
+|}
+    );
+  [%expect
+    {|
+    module type F = functor (X : sig
+      type t
+    end) -> sig
+      type u = X.t
+    end
+    module type G = functor (X : sig
+      type t
+    end) -> sig
+      type u = X.t
+    end
+    module type H = functor (X : sig
+      type t
+    end) -> sig
+      type u = X.t
+    end
+    module Right : sig
+      module Make (X : sig
+        type t
+      end) : sig
+        type u = X.t
+      end
+    end
+    module type In_sig = sig
+      module type F2 = functor (X : sig
+        type t
+      end) -> sig
+        type u = X.t
+      end
+      module type G2 = functor (X : sig
+        type t
+      end) -> sig
+        type u = X.t
+      end
+      module Make (X : sig
+        type t
+      end) : sig
+        type u = X.t
+      end
+    end
+    |}]
+;;
+
+let%expect_test "a functor type named through aliases is not a signature" =
+  check
+    (functor_type
+     ^ {|
+module type S = sig include H end
+module type In_sig = sig
+  module type F2 = functor (X : sig type t end) -> sig type u = X.t end
+  module type G2 = F2
+  include G2
+end
+|}
+    );
+  [%expect
+    {|
+    ((Invalid_constraint "A functor type is not a signature") @ t.stag:6:28-29)
+    ((Invalid_constraint "A functor type is not a signature") @ t.stag:10:10-12)
+    |}]
+;;
+
+let%expect_test "an aliased functor type's errors are reported once, at it" =
+  check
+    {|
+module type F = functor (X : sig type t end) -> sig type u = Nope.t end
+module type G = F
+module type H = G
+module W : sig module Make : H  module Make2 : G end = struct
+  module Make (X : sig type t end) = struct type u = int end
+  module Make2 (X : sig type t end) = struct type u = int end
+end
+|};
+  [%expect {| ((Unbound_module Nope) @ t.stag:2:61-65) |}]
+;;

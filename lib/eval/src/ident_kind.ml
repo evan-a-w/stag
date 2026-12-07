@@ -58,51 +58,80 @@ module Decl_path_kind = struct
   let describe t = describe (to_ident_kind t)
 end
 
-let parse_decl_path (kind : Decl_path_kind.t) text : Syntax.Decl_path.t option =
-  let ident_kind = Decl_path_kind.to_ident_kind kind in
-  match Lexer.tokenize ~file:"" text with
-  | Error _ -> None
-  | Ok tokens ->
-    let len = Array.length tokens in
-    let rec loop i expected_offset acc =
-      if i >= len
-      then None
-      else (
-        let ({ token; loc } : Lexer.Located.t) = tokens.(i) in
-        if loc.start.#offset <> expected_offset
-        then None
-        else (
-          let next_offset = loc.stop.#offset in
-          let next_is_eof =
-            i + 1 < len
-            && Token.equal tokens.(i + 1).token Eof
-            && next_offset = String.length text
-          in
-          if next_is_eof
-          then (
-            match token_name ident_kind token with
-            | Some last ->
-              Some (Syntax.Path.of_list_exn (List.rev (last :: acc)))
-            | None -> None)
-          else (
-            match token with
-            | Uident m when i + 1 < len ->
-              let ({ token = dot; loc = dot_loc } : Lexer.Located.t) =
-                tokens.(i + 1)
-              in
-              if Token.equal dot Dot && dot_loc.start.#offset = next_offset
-              then loop (i + 2) dot_loc.stop.#offset (m :: acc)
-              else None
-            | _ -> None)))
+(* A recursive descent over a written path: its segments, separated by [.] (but
+   in parentheses); each a module's (a capitalized identifier, applied to
+   parenthesized paths, or, in an argument, a [struct] argument's [M#1]), the
+   last as [kind] accepts. *)
+let parse_decl_path (kind : Decl_path_kind.t) text =
+  let t = Decl_path_kind.to_ident_kind kind in
+  let length = String.length text in
+  let exception Malformed in
+  let ident pos =
+    let stop =
+      Option.value
+        (String.lfindi text ~pos ~f:(fun _ c ->
+           match c with
+           | '.' | '(' | ')' | '#' -> true
+           | _ -> false))
+        ~default:length
     in
-    if len < 2
-    then None
+    String.sub text ~pos ~len:(stop - pos), stop
+  in
+  let rec decl_path pos ~last : Syntax.Decl_path.t * int =
+    let root, pos =
+      if pos < length && Char.equal text.[pos] '.'
+      then true, pos + 1
+      else false, pos
+    in
+    let segments, pos = segments pos ~last ~in_arg:(Option.is_none last) [] in
+    let path = Syntax.Path.of_segments_exn segments in
+    (if root then Root path else Path path), pos
+  and segments pos ~last ~in_arg acc =
+    let name, pos = ident pos in
+    let at c pos = pos < length && Char.equal text.[pos] c in
+    if at '#' pos
+    then (
+      if not (in_arg && accepts Upper name) then raise Malformed;
+      let digits, pos = ident (pos + 1) in
+      if String.is_empty digits || not (String.for_all digits ~f:Char.is_digit)
+      then raise Malformed;
+      more
+        (Syntax.Path.Segment.Struct_arg (name, Int.of_string digits - 1))
+        pos
+        ~last
+        ~in_arg
+        acc)
+    else if at '(' pos
+    then (
+      if not (accepts Upper name) then raise Malformed;
+      let rec args pos acc =
+        if at '(' pos
+        then (
+          let arg, pos = decl_path (pos + 1) ~last:None in
+          if not (at ')' pos) then raise Malformed;
+          args (pos + 1) (arg :: acc))
+        else List.rev acc, pos
+      in
+      let args, pos = args pos [] in
+      more (Apply (name, args)) pos ~last ~in_arg acc)
+    else if at '.' pos
+    then (
+      if not (accepts Upper name) then raise Malformed;
+      segments (pos + 1) ~last ~in_arg (Syntax.Path.Segment.Name name :: acc))
     else (
-      let ({ token = first; loc = first_loc } : Lexer.Located.t) = tokens.(0) in
-      match first with
-      | Root when first_loc.start.#offset = 0 ->
-        Option.map (loop 1 first_loc.stop.#offset []) ~f:(fun path ->
-          Syntax.Decl_path.Root path)
-      | _ ->
-        Option.map (loop 0 0 []) ~f:(fun path -> Syntax.Decl_path.Path path))
+      (match last with
+       | Some t -> if not (accepts t name) then raise Malformed
+       | None -> if not (accepts Upper name) then raise Malformed);
+      List.rev (Syntax.Path.Segment.Name name :: acc), pos)
+  and more segment pos ~last ~in_arg acc =
+    if pos < length && Char.equal text.[pos] '.'
+    then segments (pos + 1) ~last ~in_arg (segment :: acc)
+    else (
+      match last with
+      | Some _ -> raise Malformed
+      | None -> List.rev (segment :: acc), pos)
+  in
+  match decl_path 0 ~last:(Some t) with
+  | path, pos when pos = length -> Some path
+  | _ | (exception Malformed) -> None
 ;;

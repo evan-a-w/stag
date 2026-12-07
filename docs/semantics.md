@@ -881,6 +881,27 @@ every later stage uses.
   the same semantics as `module Foo : sig ... end`. They are parsed, not
   compiled separately: the program is checked whole, so changing an
   implementation still rechecks its dependents.
+- **Functors** are compile-time module functions with structured paths
+  (`Module_path.t` segments: `Name`, `Apply`, `Struct_arg`, `Sig_stub`). A
+  functor's generic body is checked once against typed parameter stubs made
+  from its parameter signatures (preserving modalities, `val mut`, and mode /
+  code-type `where` bounds). Each distinct application to canonical module
+  paths is cached and monomorphised once (`F(A)` shares types, values,
+  exceptions, and mutable state wherever written; `F (struct ... end)` is
+  generative with a fresh hidden `Struct_arg` module), so later stages see
+  ordinary monomorphic toplevels and functors have zero runtime cost. Within
+  an instance, parameters live in a separate parameter table (invisible from
+  outside) as strengthened sealed views of the arguments; seals enclosing an
+  argument are skipped only for non-direct accesses when the application
+  originated inside that seal (or for a `struct` argument's hidden module),
+  preventing seal leaks. Re-sealing a view of a functor matches through the
+  view's own applied instance (`V1.F(O)`), module-type equivalence compares
+  functors structurally up to parameter alpha-renaming, `with module M = P`
+  checks manifest types against `P`, and recursion cutting tracks parameter
+  dataflow so constant-argument recursive applications are order-independent.
+  Splices in a functor body run in both the body and each instance and must
+  agree up to body-relative names; parameter values cannot be used at compile
+  time, including via `Stag.Code.run` in a functor splice.
 
 ## Pipeline
 

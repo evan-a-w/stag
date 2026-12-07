@@ -32,7 +32,7 @@ module Viewed_key = struct
   module T = struct
     type t =
       { decl : string
-      ; viewpoint : string list
+      ; viewpoint : Module_path.t
       }
     [@@deriving compare, hash, sexp_of]
   end
@@ -101,6 +101,8 @@ module Type_splice = struct
 
   type t =
     { expr : Expr.t
+    ; module_ : Module_path.t
+        (* A functor's instances evaluate its body's splices anew. *)
     ; mutable state : State.t
     }
 end
@@ -187,7 +189,8 @@ type t =
       -> loc:Loc.t
       -> (Type_expr.t, Typecheck_error.t) Result.t
   ; type_splices : Type_splice.t list Loc.Table.t
-      (* By location, then physically: each splice is evaluated once. *)
+      (* By location, then physically and by module: each splice is evaluated
+         once per module it is in. *)
   ; types : Decl.t String.Table.t
   ; exceptions : Exception_decl.t String.Table.t
   ; constructors : Constructor.t String.Table.t
@@ -283,11 +286,20 @@ let find_resolved t module_ namespace path ~loc ~unbound ~find =
   find t name ~loc
 ;;
 
+(* The canonical name, and the name reflection sees it by (see
+   [Module_scope.find_type]). *)
 let resolve_type module_ (path : Decl_path.t) ~loc =
   match path with
-  | Resolved decl -> Ok (Decl_name.canonical_string decl)
-  | Path _ | Root _ ->
-    Module_scope.find module_ Type path ~loc ~unbound:(fun path ->
+  | Resolved decl ->
+    let%map.Result name, (_ : Module_scope.Seal.t list) =
+      Module_scope.resolved_seen module_ decl Type ~loc ~unbound:(fun path ->
+        Unbound_type path)
+    in
+    (match Module_scope.through_param module_ name with
+     | Some { canonical; _ } -> canonical, name
+     | None -> name, name)
+  | Path _ | Root _ | Resolved_module _ ->
+    Module_scope.find_type module_ path ~loc ~unbound:(fun path ->
       Unbound_type path)
 ;;
 
@@ -347,12 +359,16 @@ let rec kind_has_splice : Type_decl.Kind.t -> bool = function
    anew. *)
 let evaluate_splice t module_ (expr : Expr.t) ~loc =
   let splices = Hashtbl.find_multi t.type_splices expr.loc in
-  match List.find splices ~f:(fun splice -> phys_equal splice.expr expr) with
+  let path = Module_scope.path module_ in
+  match
+    List.find splices ~f:(fun splice ->
+      phys_equal splice.expr expr && Module_path.equal splice.module_ path)
+  with
   | Some { state = Evaluated result; _ } -> result
   | Some { state = Evaluating; _ } ->
     Error (Typecheck_error.create ~loc Type_splice_cycle)
   | None ->
-    let splice = { Type_splice.expr; state = Evaluating } in
+    let splice = { Type_splice.expr; module_ = path; state = Evaluating } in
     Hashtbl.add_multi t.type_splices ~key:expr.loc ~data:splice;
     (match t.evaluate_splice module_ expr ~loc with
      | exception exn ->
@@ -430,24 +446,16 @@ let references t =
 ;;
 
 let find_type t module_ path ~loc =
-  let%bind.Result name = resolve_type module_ path ~loc in
-  let%bind.Result name =
-    match path with
-    | Path _ | Root _ -> Ok name
-    | Resolved decl ->
-      Module_scope.resolved_seen module_ decl Type ~loc ~unbound:(fun path ->
-        Unbound_type path)
-      |> Result.map ~f:fst
-  in
+  let%bind.Result name, reflected = resolve_type module_ path ~loc in
   match find t t.types name with
   | Some decl ->
     (match path with
      | Path _ | Root _ -> record_type_reference t name ~loc
-     | Resolved _ -> ());
-    Ok decl
+     | Resolved _ | Resolved_module _ -> ());
+    Ok (decl, reflected)
   | None ->
     Error
-      (Typecheck_error.create ~loc (Unbound_type (Path (Path.of_string name))))
+      (Typecheck_error.create ~loc (Unbound_type (Decl_path.of_canonical name)))
 ;;
 
 type env = t
@@ -567,8 +575,8 @@ end
 
 (* A mode atom written as a type argument, as in [cell[t, external]]. *)
 let atom_of_path (path : Path.t) =
-  match (path :> string list) with
-  | [ name ] -> Syntax.Mode_expr.Atom.of_string name
+  match path with
+  | [ Name name ] -> Syntax.Mode_expr.Atom.of_string name
   | _ -> None
 ;;
 
@@ -1720,7 +1728,7 @@ and elaborate_con
   ~loc
   =
   let error ~loc kind = Error (Typecheck_error.create ~loc kind) in
-  let%bind.Result decl = find_type t module_ path ~loc:path_loc in
+  let%bind.Result decl, reflected = find_type t module_ path ~loc:path_loc in
   let%bind.Result () =
     if decl.failed then Error Typecheck_error.already_reported else Ok ()
   in
@@ -1768,7 +1776,7 @@ and elaborate_con
   let args, args_syntax = List.unzip args in
   let syntax =
     Type_expr.Con
-      ( { located_path with txt = Decl_path.resolved decl.name }
+      ( { located_path with txt = Decl_path.resolved reflected }
       , Ptr_sugar.resugar sugar args_syntax )
   in
   let%bind.Result kind = definition decl ~loc in
@@ -2041,6 +2049,30 @@ let check_exception t name =
     in
     decl.checked <- Some checked;
     checked
+;;
+
+let con t ~viewpoint name args =
+  let unexpanded = Type.TCon (name, args) in
+  match find t t.types name with
+  | Some ({ decl = { kind = Alias body; _ }; _ } as decl)
+    when not
+           (Module_scope.Type_visibility.equal
+              (Module_scope.type_visibility
+                 viewpoint
+                 (Canonical_name.of_string name))
+              Abstract) ->
+    let decl, body =
+      match seen_decl decl ~viewpoint with
+      | { decl = { kind = Alias body; _ }; _ } as seen -> seen, body
+      | _ -> decl, body
+    in
+    (match
+       viewed t ~viewpoint (fun () ->
+         expand t decl ~args ~expansions:(String.Table.create ()) body)
+     with
+     | Ok (target, _) -> target
+     | Error _ -> unexpanded)
+  | Some _ | None -> unexpanded
 ;;
 
 let prepare_kind t (decl : Decl.t) =
@@ -2970,10 +3002,7 @@ let is_empty_variant t name =
 let find_member t ~types ~members name ~loc ~unbound =
   match find t types name with
   | None ->
-    Error
-      (Typecheck_error.create
-         ~loc
-         (unbound (Decl_path.Path (Path.of_string name))))
+    Error (Typecheck_error.create ~loc (unbound (Decl_path.of_canonical name)))
   | Some type_name ->
     let%map.Result (_ : Signature.Type_decl.t) = check t type_name in
     find_exn t members name
@@ -3039,6 +3068,257 @@ let view_member
     view_member_with_seals t module_ ~type_name ~seals ~f
 ;;
 
+let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
+  =
+  let needs_open_con name =
+    let cn = Canonical_name.of_string name in
+    match Module_scope.unview_for_viewpoint viewpoint cn with
+    | Some target_cn ->
+      let target_name = Canonical_name.to_string target_cn in
+      Option.is_some (find t t.types target_name)
+    | None ->
+      Module_scope.seen_through_own_seal viewpoint cn
+      && Module_scope.Type_visibility.equal
+           (Module_scope.type_visibility viewpoint cn)
+           Transparent
+      &&
+        (match find t t.types name with
+        | Some decl ->
+          (match (seen_decl decl ~viewpoint).decl.kind with
+           | Alias _ -> true
+           | _ -> false)
+        | None -> false)
+  in
+  let scan_ty_seen = Int.Hash_set.create () in
+  let scan_row_seen = Int.Hash_set.create () in
+  let rec scan_ty (ty : Type.ty) =
+    match ty with
+    | TVar { state = Link target; id; _ } ->
+      if Hash_set.mem scan_ty_seen id
+      then false
+      else (
+        Hash_set.add scan_ty_seen id;
+        scan_ty target)
+    | TVar { state = Unbound _ | Generic; _ } -> false
+    | TCon (name, args) -> needs_open_con name || List.exists args ~f:scan_arg
+    | TArrow (a, r, _) -> scan_ty a || scan_ty r
+    | TTuple ts -> List.exists ts ~f:scan_ty
+    | TCode { inner; context; mode = _ } -> scan_ty inner || scan_row context
+    | TRecord { id; row } | TVariant { id; row } ->
+      if Hash_set.mem scan_ty_seen id
+      then false
+      else (
+        Hash_set.add scan_ty_seen id;
+        scan_row row)
+  and scan_arg : Type.arg -> bool = function
+    | ATy t -> scan_ty t
+    | ARow r -> scan_row r
+    | AMode _ -> false
+  and scan_row (row : Type.row) =
+    match row with
+    | REmpty | RVar { state = Unbound _ | Generic; _ } -> false
+    | RVar { state = Link target; id; _ } ->
+      if Hash_set.mem scan_row_seen id
+      then false
+      else (
+        Hash_set.add scan_row_seen id;
+        scan_row target)
+    | RExtend (_, _, _, _, t, rest) -> scan_ty t || scan_row rest
+  in
+  if not (scan_ty ty)
+  then ty
+  else (
+    let visited_ty = Int.Table.create () in
+    let visited_row = Int.Table.create () in
+    let expanded_con = String.Table.create () in
+    let rec go_ty ~expanding (ty : Type.ty) : Type.ty =
+      match ty with
+      | TVar { state = Link target; id; _ } ->
+        (match Hashtbl.find visited_ty id with
+         | Some res -> res
+         | None ->
+           Hash_set.clear scan_ty_seen;
+           Hash_set.clear scan_row_seen;
+           if not (scan_ty target)
+           then ty
+           else (
+             let knot_var = Fresh.var fresh ~rank:0 in
+             let knot = Type.TVar knot_var in
+             Hashtbl.set visited_ty ~key:id ~data:knot;
+             let target' = go_ty ~expanding target in
+             let res = if phys_equal target' target then ty else knot in
+             Type.Var.set_state
+               knot_var
+               (Link (if phys_equal target' target then ty else target'));
+             Hashtbl.set visited_ty ~key:id ~data:res;
+             res))
+      | TVar { state = Unbound _ | Generic; _ } -> ty
+      | TCon (name, args) ->
+        let args' = List.map args ~f:(go_arg ~expanding) in
+        let args_changed =
+          List.exists2_exn args args' ~f:(fun a b -> not (phys_equal a b))
+        in
+        let cn = Canonical_name.of_string name in
+        let cn', name', name_changed =
+          match Module_scope.unview_for_viewpoint viewpoint cn with
+          | Some target_cn ->
+            let target_name = Canonical_name.to_string target_cn in
+            if Option.is_some (find t t.types target_name)
+            then target_cn, target_name, true
+            else cn, name, false
+          | None -> cn, name, false
+        in
+        let expanded =
+          if (name_changed || Module_scope.seen_through_own_seal viewpoint cn')
+             && not (Set.mem expanding name')
+          then (
+            match args' with
+            | [] when Hashtbl.mem expanded_con name' ->
+              Hashtbl.find_exn expanded_con name'
+            | _ ->
+              let res =
+                match Module_scope.type_visibility viewpoint cn' with
+                | Transparent ->
+                  (match find t t.types name' with
+                   | Some decl ->
+                     (match seen_decl decl ~viewpoint with
+                      | { decl = { kind = Alias body; _ }; _ } as seen
+                        when List.length seen.decl.params = List.length args' ->
+                        (match
+                           viewed t ~viewpoint (fun () ->
+                             expand
+                               t
+                               seen
+                               ~args:args'
+                               ~expansions:(String.Table.create ())
+                               body)
+                         with
+                         | Ok (expanded_ty, _) ->
+                           Some
+                             (go_ty
+                                ~expanding:(Set.add expanding name')
+                                expanded_ty)
+                         | Error _ -> None)
+                      | _ -> None)
+                   | None -> None)
+                | Abstract | Hidden -> None
+              in
+              if List.is_empty args' && Set.is_empty expanding
+              then Hashtbl.set expanded_con ~key:name' ~data:res;
+              res)
+          else None
+        in
+        (match expanded with
+         | Some ty' -> ty'
+         | None ->
+           if args_changed || name_changed then TCon (name', args') else ty)
+      | TArrow (a, r, m) ->
+        let a' = go_ty ~expanding a in
+        let r' = if phys_equal r a then a' else go_ty ~expanding r in
+        if phys_equal a' a && phys_equal r' r then ty else TArrow (a', r', m)
+      | TTuple ts ->
+        let rec map_dedup seen = function
+          | [] -> []
+          | x :: xs ->
+            let y =
+              match List.find seen ~f:(fun (k, _) -> phys_equal k x) with
+              | Some (_, y) -> y
+              | None -> go_ty ~expanding x
+            in
+            y :: map_dedup ((x, y) :: seen) xs
+        in
+        let ts' = map_dedup [] ts in
+        if List.for_all2_exn ts ts' ~f:phys_equal then ty else TTuple ts'
+      | TCode { inner; context; mode } ->
+        let inner' = go_ty ~expanding inner in
+        let context' = go_row ~expanding context in
+        if phys_equal inner' inner && phys_equal context' context
+        then ty
+        else TCode { inner = inner'; context = context'; mode }
+      | TRecord { id; row } ->
+        (match Hashtbl.find visited_ty id with
+         | Some res -> res
+         | None ->
+           Hash_set.clear scan_ty_seen;
+           Hash_set.clear scan_row_seen;
+           if not (scan_row row)
+           then ty
+           else (
+             let knot_var = Fresh.var fresh ~rank:0 in
+             let knot = Type.TVar knot_var in
+             Hashtbl.set visited_ty ~key:id ~data:knot;
+             let row' = go_row ~expanding row in
+             let res =
+               if phys_equal row' row
+               then ty
+               else TRecord { id = Fresh.id fresh; row = row' }
+             in
+             Type.Var.set_state knot_var (Link res);
+             Hashtbl.set visited_ty ~key:id ~data:res;
+             res))
+      | TVariant { id; row } ->
+        (match Hashtbl.find visited_ty id with
+         | Some res -> res
+         | None ->
+           Hash_set.clear scan_ty_seen;
+           Hash_set.clear scan_row_seen;
+           if not (scan_row row)
+           then ty
+           else (
+             let knot_var = Fresh.var fresh ~rank:0 in
+             let knot = Type.TVar knot_var in
+             Hashtbl.set visited_ty ~key:id ~data:knot;
+             let row' = go_row ~expanding row in
+             let res =
+               if phys_equal row' row
+               then ty
+               else TVariant { id = Fresh.id fresh; row = row' }
+             in
+             Type.Var.set_state knot_var (Link res);
+             Hashtbl.set visited_ty ~key:id ~data:res;
+             res))
+    and go_arg ~expanding (arg : Type.arg) : Type.arg =
+      match arg with
+      | ATy t ->
+        let t' = go_ty ~expanding t in
+        if phys_equal t' t then arg else ATy t'
+      | ARow r ->
+        let r' = go_row ~expanding r in
+        if phys_equal r' r then arg else ARow r'
+      | AMode _ -> arg
+    and go_row ~expanding (row : Type.row) : Type.row =
+      match row with
+      | REmpty -> row
+      | RVar { state = Link target; id; _ } ->
+        (match Hashtbl.find visited_row id with
+         | Some res -> res
+         | None ->
+           Hash_set.clear scan_ty_seen;
+           Hash_set.clear scan_row_seen;
+           if not (scan_row target)
+           then row
+           else (
+             let knot_var = Fresh.var fresh ~rank:0 in
+             let knot = Type.RVar knot_var in
+             Hashtbl.set visited_row ~key:id ~data:knot;
+             let target' = go_row ~expanding target in
+             let res = if phys_equal target' target then row else knot in
+             Type.Var.set_state
+               knot_var
+               (Link (if phys_equal target' target then row else target'));
+             Hashtbl.set visited_row ~key:id ~data:res;
+             res))
+      | RVar { state = Unbound _ | Generic; _ } -> row
+      | RExtend (l, p, a, m, t, rest) ->
+        let t' = go_ty ~expanding t in
+        let rest' = go_row ~expanding rest in
+        if phys_equal t' t && phys_equal rest' rest
+        then row
+        else RExtend (l, p, a, m, t', rest')
+    in
+    go_ty ~expanding:String.Set.empty ty)
+;;
+
 let view_seen_field ?seals ?(views = []) t module_ (field : Field.t) ~loc =
   let%map.Result viewed =
     view_member
@@ -3057,7 +3337,9 @@ let view_seen_field ?seals ?(views = []) t module_ (field : Field.t) ~loc =
           Some { field with ty }
         | Variant _ | Alias _ | Abstract -> None)
   in
-  Option.value viewed ~default:field
+  let field = Option.value viewed ~default:field in
+  let ty = open_type_for_viewpoint t.fresh t ~viewpoint:module_ field.ty in
+  if phys_equal ty field.ty then field else { field with ty }
 ;;
 
 let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
@@ -3069,7 +3351,7 @@ let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
     in
     let%bind.Result field = field t name ~loc in
     view_seen_field ~seals t module_ field ~loc
-  | Path _ | Root _ ->
+  | Path _ | Root _ | Resolved_module _ ->
     let%bind.Result name, seals =
       Module_scope.find_seen module_ Field path ~loc ~unbound:(fun path ->
         Unbound_field path)
@@ -3124,6 +3406,16 @@ let view_seen_constructor
   (constructor : Constructor.t)
   ~loc
   =
+  let open_constructor (constructor : Constructor.t) =
+    let args =
+      List.map
+        constructor.args
+        ~f:(open_type_for_viewpoint t.fresh t ~viewpoint:module_)
+    in
+    if List.for_all2_exn args constructor.args ~f:phys_equal
+    then constructor
+    else { constructor with args }
+  in
   if mem t t.exceptions constructor.name
   then (
     let seals =
@@ -3131,7 +3423,7 @@ let view_seen_constructor
       | Some seals -> seals
       | None -> Module_scope.crossed_seals module_ constructor.name
     in
-    Ok (view_exception t module_ ~seals constructor))
+    Ok (open_constructor (view_exception t module_ ~seals constructor)))
   else (
     let%map.Result viewed =
       view_member
@@ -3152,7 +3444,7 @@ let view_seen_constructor
             Some { constructor with args; modalities }
           | Record _ | Alias _ | Abstract -> None)
     in
-    Option.value viewed ~default:constructor)
+    open_constructor (Option.value viewed ~default:constructor))
 ;;
 
 let find_named_constructor
@@ -3181,7 +3473,7 @@ let find_named_constructor
         ~added:decl.views
     in
     constructor, views
-  | Path _ | Root _ ->
+  | Path _ | Root _ | Resolved_module _ ->
     let%bind.Result name, seals, views =
       Module_scope.find_seen_named
         module_
@@ -3216,7 +3508,87 @@ let view_field ?views t module_ (field : Field.t) ~loc =
   view_seen_field ?views t module_ field ~loc
 ;;
 
-let reflect t (decl : Decl_name.t) ~viewpoint =
+(* A type of a functor instance's parameter is reflected as its body's
+   parameter's, the parameter's signature's, with the body's names the
+   instance's: as in the body, whatever the argument is. *)
+let rename_reflected
+  (reflected : Reflected_decl.t option)
+  ~(rename : Module_scope.Namespace.t -> string -> string)
+  =
+  let renamed namespace name =
+    Decl_name.canonical (rename namespace (Decl_name.canonical_string name))
+  in
+  let ty =
+    Module_scope.map_type_paths ~f:(fun path ->
+      match path.txt with
+      | Resolved decl -> { path with txt = Resolved (renamed Type decl) }
+      | Path _ | Root _ | Resolved_module _ -> path)
+  in
+  Option.map reflected ~f:(fun { Reflected_decl.params; kind } ->
+    { Reflected_decl.params
+    ; kind =
+        (match kind with
+         | Variant constructors ->
+           Variant
+             (List.map constructors ~f:(fun (name, args) ->
+                renamed Constructor name, List.map args ~f:ty))
+         | Record fields ->
+           Record
+             (List.map fields ~f:(fun (name, arg) -> renamed Field name, ty arg))
+         | Alias body -> Alias (ty body))
+    })
+;;
+
+(* In an instance, as the body reflects it, so that its splices see what the
+   body's do, but named as the instance's code names it. Where the body names no
+   such declaration (the instance reached it by a name the body didn't write,
+   eg. [G (A)] for the body's [G (O)] or the reverse), it is reflected as the
+   instance sees it: if a splice's expansion then differs from the body's,
+   [Splice_agreement] reports it. *)
+let rec reflect t (decl : Decl_name.t) ~viewpoint =
+  match
+    let%bind.Option body_name, body, rename =
+      Module_scope.in_body viewpoint (Decl_name.canonical_string decl)
+    in
+    let%map.Option reflected =
+      Result.ok
+        (reflect_outside_instance
+           t
+           (Decl_name.canonical body_name)
+           ~viewpoint:body)
+    in
+    rename_reflected reflected ~rename:(fun _ name -> rename name)
+  with
+  | Some reflected -> Ok reflected
+  | None -> reflect_outside_instance t decl ~viewpoint
+
+and reflect_outside_instance t decl ~viewpoint =
+  match
+    Module_scope.through_param viewpoint (Decl_name.canonical_string decl)
+  with
+  | Some { generic; instance; functor_; canonical = _ } ->
+    let%map.Result reflected =
+      reflect t (Decl_name.canonical generic) ~viewpoint:functor_
+    in
+    rename_reflected reflected ~rename:(fun namespace name ->
+      Option.value
+        (Module_scope.rename_in_instance ~functor_ ~instance namespace name)
+        ~default:name)
+  | None ->
+    (* An instance's declarations name its parameters' types by the parameter,
+       for its own code: outside it, they are the arguments'. *)
+    let%map.Result reflected = reflect_canonical t decl ~viewpoint in
+    rename_reflected reflected ~rename:(fun namespace name ->
+      match namespace with
+      | Type ->
+        (match Module_scope.through_param viewpoint name with
+         | Some { canonical; instance; _ }
+           when not (Module_scope.is_within viewpoint ~outer:instance) ->
+           canonical
+         | Some _ | None -> name)
+      | Constructor | Field | Value | Module_type -> name)
+
+and reflect_canonical t (decl : Decl_name.t) ~viewpoint =
   match
     Module_scope.resolved_seen
       viewpoint
@@ -3520,159 +3892,4 @@ let freeze t (slice : Slice.t) =
   List.iter slice.exceptions ~f:(fun (name, _) ->
     t.attribute.within name (fun () ->
       ignore (check_exception t name : _ Result.t)))
-;;
-
-let subst_params fresh params args body =
-  let ty_map = Int.Table.create () in
-  let row_map = Int.Table.create () in
-  let mode_map = Int.Table.create () in
-  List.iter2_exn params args ~f:(fun (param : Type.arg) (arg : Type.arg) ->
-    match param, arg with
-    | ATy (TVar v), ATy ty -> Hashtbl.set ty_map ~key:v.id ~data:ty
-    | ARow (RVar v), ARow row -> Hashtbl.set row_map ~key:v.id ~data:row
-    | AMode (Var v), AMode (Var arg_v) ->
-      Hashtbl.set mode_map ~key:(Mode.Var.id v) ~data:arg_v
-    | _ -> ());
-  Type.map_ty
-    { ty = (fun v -> Hashtbl.find ty_map v.id |> Option.value ~default:(TVar v))
-    ; row =
-        (fun v -> Hashtbl.find row_map v.id |> Option.value ~default:(RVar v))
-    ; presence = (fun v -> PVar v)
-    ; keeps =
-        (fun (type a b) (v : (a, b) Type.Var.t) ->
-          not (Hashtbl.mem ty_map v.id || Hashtbl.mem row_map v.id))
-    ; id = (fun () -> Fresh.id fresh)
-    ; mode =
-        (fun v ->
-          Hashtbl.find mode_map (Mode.Var.id v) |> Option.value ~default:v)
-    }
-    body
-;;
-
-let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
-  =
-  let visited_ty = Int.Table.create () in
-  let visited_row = Int.Table.create () in
-  let rec go_ty ~expanding (ty : Type.ty) : Type.ty =
-    match ty with
-    | TVar { state = Link target; id; _ } ->
-      (match Hashtbl.find visited_ty id with
-       | Some res -> res
-       | None ->
-         Hashtbl.set visited_ty ~key:id ~data:ty;
-         let target' = go_ty ~expanding target in
-         let res = if phys_equal target' target then ty else target' in
-         Hashtbl.set visited_ty ~key:id ~data:res;
-         res)
-    | TVar { state = Unbound _ | Generic; _ } -> ty
-    | TCon (name, args) ->
-      let args' = List.map args ~f:(go_arg ~expanding) in
-      let args_changed =
-        List.exists2_exn args args' ~f:(fun a b -> not (phys_equal a b))
-      in
-      let cn = Canonical_name.of_string name in
-      let cn', name', name_changed =
-        match Module_scope.unview_for_viewpoint viewpoint cn with
-        | Some target_cn ->
-          let target_name = Canonical_name.to_string target_cn in
-          if Option.is_some (find t t.types target_name)
-          then target_cn, target_name, true
-          else cn, name, false
-        | None -> cn, name, false
-      in
-      let expanded =
-        match Module_scope.type_visibility viewpoint cn' with
-        | Transparent when not (Set.mem expanding name') ->
-          (match find t t.types name' with
-           | Some decl ->
-             (match prepare t decl with
-              | Ok (Alias body, _)
-                when List.length (Decl.params decl) = List.length args' ->
-                Some
-                  (go_ty
-                     ~expanding:(Set.add expanding name')
-                     (subst_params fresh (Decl.params decl) args' body))
-              | Ok _ | Error _ -> None)
-           | None -> None)
-        | Transparent | Abstract | Hidden -> None
-      in
-      (match expanded with
-       | Some ty' -> ty'
-       | None ->
-         if args_changed || name_changed then TCon (name', args') else ty)
-    | TArrow (a, r, m) ->
-      let a' = go_ty ~expanding a in
-      let r' = go_ty ~expanding r in
-      if phys_equal a' a && phys_equal r' r then ty else TArrow (a', r', m)
-    | TTuple ts ->
-      let ts' = List.map ts ~f:(go_ty ~expanding) in
-      if List.for_all2_exn ts ts' ~f:phys_equal then ty else TTuple ts'
-    | TCode { inner; context; mode } ->
-      let inner' = go_ty ~expanding inner in
-      let context' = go_row ~expanding context in
-      if phys_equal inner' inner && phys_equal context' context
-      then ty
-      else TCode { inner = inner'; context = context'; mode }
-    | TRecord { id; row } ->
-      (match Hashtbl.find visited_ty id with
-       | Some res -> res
-       | None ->
-         let knot_var = Fresh.var fresh ~rank:0 in
-         let knot = Type.TVar knot_var in
-         Hashtbl.set visited_ty ~key:id ~data:knot;
-         let row' = go_row ~expanding row in
-         let res =
-           if phys_equal row' row
-           then ty
-           else TRecord { id = Fresh.id fresh; row = row' }
-         in
-         Type.Var.set_state knot_var (Link res);
-         Hashtbl.set visited_ty ~key:id ~data:res;
-         res)
-    | TVariant { id; row } ->
-      (match Hashtbl.find visited_ty id with
-       | Some res -> res
-       | None ->
-         let knot_var = Fresh.var fresh ~rank:0 in
-         let knot = Type.TVar knot_var in
-         Hashtbl.set visited_ty ~key:id ~data:knot;
-         let row' = go_row ~expanding row in
-         let res =
-           if phys_equal row' row
-           then ty
-           else TVariant { id = Fresh.id fresh; row = row' }
-         in
-         Type.Var.set_state knot_var (Link res);
-         Hashtbl.set visited_ty ~key:id ~data:res;
-         res)
-  and go_arg ~expanding (arg : Type.arg) : Type.arg =
-    match arg with
-    | ATy t ->
-      let t' = go_ty ~expanding t in
-      if phys_equal t' t then arg else ATy t'
-    | ARow r ->
-      let r' = go_row ~expanding r in
-      if phys_equal r' r then arg else ARow r'
-    | AMode _ -> arg
-  and go_row ~expanding (row : Type.row) : Type.row =
-    match row with
-    | REmpty -> row
-    | RVar { state = Link target; id; _ } ->
-      (match Hashtbl.find visited_row id with
-       | Some res -> res
-       | None ->
-         Hashtbl.set visited_row ~key:id ~data:row;
-         let target' = go_row ~expanding target in
-         let res = if phys_equal target' target then row else target' in
-         Hashtbl.set visited_row ~key:id ~data:res;
-         res)
-    | RVar { state = Unbound _ | Generic; _ } -> row
-    | RExtend (l, p, a, m, t, rest) ->
-      let t' = go_ty ~expanding t in
-      let rest' = go_row ~expanding rest in
-      if phys_equal t' t && phys_equal rest' rest
-      then row
-      else RExtend (l, p, a, m, t', rest')
-  in
-  go_ty ~expanding:String.Set.empty ty
 ;;

@@ -564,7 +564,7 @@ end
   [%expect
     {|
     ((Mode_error
-      ("Mode mismatch" (var m78) (axis access) (lower Read_only) (upper Writable)
+      ("Mode mismatch" (var m79) (axis access) (lower Read_only) (upper Writable)
        (lower_because
         (("the signature gives O.I.r mode read_only" t.stag:5:37-46)
          ("O.I.r is used" t.stag:3:17-33)))

@@ -21,6 +21,17 @@ module Kind : sig
   [@@deriving sexp_of]
 end
 
+(** Why a toplevel can't be run at compile time: it may use, when run, the
+    mutable toplevel [Mutable] (mutable toplevels have only a runtime instance),
+    or a value of the parameter [Param] of the functor whose body it is in (the
+    argument is only known per application). *)
+module Runtime_only : sig
+  type t =
+    | Mutable of string
+    | Param of Module_path.t
+  [@@deriving sexp_of]
+end
+
 module State : sig
   type t =
     | Unchecked
@@ -46,9 +57,7 @@ module State : sig
         ; component : Component.t
         (** If it failed (an error in it, or in a toplevel it uses), it is not
             run at compile time. *)
-        ; runtime_only : string option
-        (** The mutable toplevel it may use when run, if any, so it can't be run
-            at compile time, where there is none. *)
+        ; runtime_only : Runtime_only.t option
         ; awaiting : Awaiting.t option
         }
   [@@deriving sexp_of]
@@ -59,6 +68,9 @@ type t = private
   ; module_ : Module_scope.t
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
+  ; declared : bool
+  (** Declared by a signature ([Interface_stub]): its binding is of the mode
+      [mode], whatever its code's, which is a placeholder. *)
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
   ; export : string Located.t option
@@ -78,6 +90,7 @@ val create
   -> kind:Kind.t
   -> annot:Syntax.Type_expr.t option
   -> mode:Syntax.Mode_expr.t option
+  -> declared:bool
   -> expr:Syntax.Expr.t
   -> export:string Located.t option
   -> generated:Generated.t option
@@ -98,3 +111,7 @@ val take_awaited_by : t -> Awaiting.t list
 val is_function : t -> bool
 val is_mut : t -> bool
 val args : t -> Syntax.Binding.t list
+
+(** Its canonical name as [Module_path.as_written] gives its module's path, for
+    messages. *)
+val shown_name : t -> string

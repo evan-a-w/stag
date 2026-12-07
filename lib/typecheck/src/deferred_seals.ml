@@ -16,10 +16,15 @@ let use t checks =
         Queue.enqueue_all t.used (List.rev runs)))
 ;;
 
-let rec run_used t =
-  match Queue.dequeue t.used with
-  | None -> ()
-  | Some run ->
-    run ();
-    run_used t
+let run_used t =
+  let ran = ref false in
+  let rec loop () =
+    match Queue.dequeue t.used with
+    | None -> !ran
+    | Some run ->
+      ran := true;
+      run ();
+      loop ()
+  in
+  loop ()
 ;;

@@ -909,6 +909,74 @@ module C : ORD = M                    (* a sealed view of M *)
   print-interface` prints the exact polymorphic form, for writing
   interfaces.
 
+### Functors
+
+```ocaml
+module Make (O : ORD) : SET with type elt = O.t = struct ... end
+module F (A : S) (B : T) = struct ... end      (* several parameters *)
+module G = functor (O : ORD) -> struct ... end (* anonymous *)
+module S = Make (Int_ord)                      (* application *)
+module R : SET = Make (Int_ord)                (* sealed application *)
+module U = Make (struct type t = int let compare = Int.compare end)
+type t = Make(Int_ord).t                       (* applicative paths *)
+
+module type MAKER = functor (O : ORD) -> SET   (* functor types *)
+module L : sig
+  module Make (O : ORD) : SET with type elt = O.t
+end = struct ... end
+```
+
+- Applicative, as OCaml: `Make(Int_ord)` names the same module (types, values,
+  exceptions and state) wherever it is written, through `module S = Make
+  (Int_ord)` or applicative paths `Make(Int_ord).t` and chained applications
+  `F(A).G(B).u`. An argument path is followed through aliases first;
+  applications in signatures check their arguments too. A `struct ... end`
+  argument is generative: each such application is a fresh module, with fresh
+  types. A functor's parameters are visible only within its body (`M.O` is
+  unbound outside `module M = F (A)`).
+- A functor's body is checked once, its parameters modules made of their
+  signatures' items (abstract types fresh). Its errors are reported there, not
+  at applications; an application checks each argument against its
+  parameter's signature (as sealing does, modes and `val mut` included),
+  reporting mismatches at the application.
+- Applications are monomorphised: each distinct instance is the body
+  specialised to its arguments, as a polymorphic function's instance is.
+- Splices in a functor's body are evaluated in the body and in each instance,
+  and see the same in both: its parameters through their signatures, not the
+  arguments (`Stag.Type.decl (type O.t)` is `None` for an abstract `O.t`,
+  whatever the argument). Reflected paths are code that names the
+  declaration where the splice is, and are the same in the body and every
+  instance: within them, the functor's members (its parameters, its items,
+  and instances the body makes from its parameters) are named through the
+  functor (`Stag.Type_ref.path` of `O.t` ends `["F"; "O"; "t"]`, of `G(O).g`
+  `["G(.F.O)"; "g"]`), which each instance resolves to its own. Outside an
+  instance, its members are named by its application (`["F(.A)"; "u"]`) and
+  its parameter's types reflect as the argument's. A splice must expand the
+  same in every instance as in the body: one that doesn't (within `F (A)`,
+  `G (A)` and `G (O)` are the same module, so a splice telling them apart
+  can) is an error at the splice. Generated paths may apply functors
+  (`.G(.A).g`), making instances no source wrote, and may name a `struct`
+  argument's hidden module (`.H(.N.J#1)`) only as the argument of the
+  application it was written in. A splice can't use a parameter's values, which
+  are only known per application, directly, through a toplevel that may use one
+  when run, or via `Stag.Code.run` at compile time.
+- A functor is not a module: it can only be applied (`module A = F` and `F.x`
+  are errors). Functors are not values (first-class modules are step 3).
+- In a signature, `module F (X : S) : T` (or `module F : functor (X : S) -> T`)
+  requires a functor of as many parameters, matched as OCaml does: each of
+  its parameters must accept every module `S` describes (contravariance:
+  `S` may say more than the implementation's, not less), and its result,
+  applied to modules of the signature's parameters, must match `T`, where
+  `T` names the parameters (`SET with type elt = X.t`). Applications through
+  the seal see the signature's functor: arguments are matched against its
+  parameters, and the types `T` leaves abstract are abstract (`F(A).t` is
+  still one type wherever written, and a re-sealing view can share it via
+  `type u = V1.F(O).u`). Module-type equality compares functor module types
+  structurally up to parameter renaming; `S with module M = P` strengthens
+  abstract types of `M` to `P`'s and checks that manifest types of `M` match
+  `P`'s. `print-interface` and `.stagi` files write functors
+  this way, and a generative instance as a plain module (no path names it).
+
 ### Interface files
 
 `foo.stagi` beside `foo.stag` is its interface: the items of a `sig ... end`,

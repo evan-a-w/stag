@@ -11,7 +11,10 @@ let%expect_test "Prim.Kind exhaustiveness and round-trip" =
   in
   let name_and_canonical_round_trip =
     List.for_all Prim.all ~f:(fun prim ->
-      let by_path = Prim.find (Syntax.Path.of_string (Prim.name prim)) in
+      let by_path =
+        Prim.find
+          (Syntax.Path.of_list_exn (String.split ~on:'.' (Prim.name prim)))
+      in
       let by_canon = Prim.of_canonical_name (Prim.canonical_name prim) in
       Option.equal Prim.equal by_path (Some prim)
       && Option.equal Prim.equal by_canon (Some prim))

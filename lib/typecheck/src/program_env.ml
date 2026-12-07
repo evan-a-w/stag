@@ -26,7 +26,12 @@ type t =
   ; mutable warnings : Report.t list
   ; mutable reported : int
   ; mutable syntax_errors : bool
+  ; mutable muted : bool
+  ; mutable muted_errors : (int * Typecheck_error.t) list
+      (* Of instances' code, by [muted_count] once muted. *)
+  ; mutable muted_count : int
   ; splice_starts : int Stack.t
+  ; compile_time_viewpoints : Module_scope.t Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
   ; modes : Mode.Id_source.t
   ; const_toplevels : bool
@@ -40,6 +45,8 @@ type t =
   ; imports : Imports.t
   ; deferred_seals : Deferred_seals.t
   ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
+  ; splice_agreement : Splice_agreement.t
+  ; syntax_splices : Syntax_splice.t String.Table.t
   }
 
 let allocation_id t =
@@ -70,11 +77,24 @@ let rec report_as ~declaration ?component ?once ?(fallback = false) t error =
       then { error with Typecheck_error.kind = Already_reported }
       else error
   in
-  t.reported <- t.reported + 1;
-  t.reports
-  <- { Report.error; component; once; fallback; seq = t.reported; declaration }
-     :: t.reports;
-  Imports.record_error t.imports ~seq:t.reported
+  if t.muted
+  then (
+    if not (Typecheck_error.is_already_reported error)
+    then (
+      t.muted_count <- t.muted_count + 1;
+      t.muted_errors <- (t.muted_count, error) :: t.muted_errors))
+  else (
+    t.reported <- t.reported + 1;
+    t.reports
+    <- { Report.error
+       ; component
+       ; once
+       ; fallback
+       ; seq = t.reported
+       ; declaration
+       }
+       :: t.reports;
+    Imports.record_error t.imports ~seq:t.reported)
 
 and use_seals t check =
   Deferred_seals.use t.deferred_seals (Seal_check.with_enclosing check);
@@ -92,12 +112,25 @@ let report ?component ?once ?fallback t error =
   report_as ~declaration:false ?component ?once ?fallback t error
 ;;
 
-let retract t ~since ~f =
+module Mark = struct
+  type t =
+    { reported : int
+    ; muted : int
+    }
+end
+
+let mark t = { Mark.reported = t.reported; muted = t.muted_count }
+
+let retract t ~(since : Mark.t) ~f =
   let recent, older =
-    List.split_while t.reports ~f:(fun { Report.seq; _ } -> seq > since)
+    List.split_while t.reports ~f:(fun { Report.seq; _ } ->
+      seq > since.reported)
   in
   t.reports
-  <- List.filter recent ~f:(fun { Report.error; _ } -> not (f error)) @ older
+  <- List.filter recent ~f:(fun { Report.error; _ } -> not (f error)) @ older;
+  t.muted_errors
+  <- List.filter t.muted_errors ~f:(fun (seq, error) ->
+       seq <= since.muted || not (f error))
 ;;
 
 let report_imported t ({ error; component; once; fallback } : Imports.Report.t) =
@@ -290,7 +323,7 @@ exception Uses_unfinished
 
 let at_compile_time (program : t) ~viewpoint f ~loc ~error =
   let reflection_failed = ref None in
-  let reflect name =
+  let decl name =
     let reflected =
       let%bind.Result decl =
         Type_env.reflect program.type_env name ~viewpoint
@@ -310,28 +343,47 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
       reflection_failed := Some reflection_error;
       Error.of_string "Reflection failed")
   in
-  match Timings.record Compile_time (fun () -> f ~reflect) with
-  | Ok _ as ok -> ok
-  | Error runtime_error ->
-    (match !reflection_failed, Runtime_error.of_error runtime_error with
-     | Some reflection_error, _ -> Error reflection_error
-     | None, Some { kind = Reached_error; loc = _ } ->
-       Error Typecheck_error.already_reported
-     | ( None
-       , ( Some
-             { kind = Message _ | Raised _ | Exited _ | Abstract_type _
-             ; loc = _
-             }
-         | None ) ) -> Error (error runtime_error))
-  | exception Uses_unfinished -> raise Uses_unfinished
-  | exception exn ->
-    Error
-      (Typecheck_error.create
-         ~loc
-         (Internal_error
-            (Error.tag_s
-               (Error.of_exn exn)
-               ~tag:[%message "Evaluating at compile time raised"])))
+  let reflect : Reflector.t =
+    { decl
+    ; type_path =
+        (fun ref_ ->
+          Decl_ref.root_path
+            { ref_ with
+              name =
+                Syntax.Decl_name.canonical
+                  (Module_scope.body_relative
+                     viewpoint
+                     (Syntax.Decl_name.canonical_string ref_.name))
+            })
+    }
+  in
+  Stack.push program.compile_time_viewpoints viewpoint;
+  Exn.protect
+    ~finally:(fun () ->
+      ignore (Stack.pop_exn program.compile_time_viewpoints : Module_scope.t))
+    ~f:(fun () ->
+      match Timings.record Compile_time (fun () -> f ~reflect) with
+      | Ok _ as ok -> ok
+      | Error runtime_error ->
+        (match !reflection_failed, Runtime_error.of_error runtime_error with
+         | Some reflection_error, _ -> Error reflection_error
+         | None, Some { kind = Reached_error; loc = _ } ->
+           Error Typecheck_error.already_reported
+         | ( None
+           , ( Some
+                 { kind = Message _ | Raised _ | Exited _ | Abstract_type _
+                 ; loc = _
+                 }
+             | None ) ) -> Error (error runtime_error))
+      | exception Uses_unfinished -> raise Uses_unfinished
+      | exception exn ->
+        Error
+          (Typecheck_error.create
+             ~loc
+             (Internal_error
+                (Error.tag_s
+                   (Error.of_exn exn)
+                   ~tag:[%message "Evaluating at compile time raised"]))))
 ;;
 
 let create
@@ -361,7 +413,11 @@ let create
       ; warnings = []
       ; reported = 0
       ; syntax_errors = false
+      ; muted = false
+      ; muted_errors = []
+      ; muted_count = 0
       ; splice_starts = Stack.create ()
+      ; compile_time_viewpoints = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
       ; modes
       ; const_toplevels
@@ -371,6 +427,8 @@ let create
       ; imports = Imports.create ()
       ; deferred_seals = Deferred_seals.create ()
       ; added = Queue.create ()
+      ; splice_agreement = Splice_agreement.create ()
+      ; syntax_splices = String.Table.create ()
       }
   in
   Lazy.force t
@@ -451,4 +509,28 @@ let imported_entry t toplevel entry =
     ~modes:t.modes
     ~report:(report_imported t)
     ~add_scc:(add_scc t)
+;;
+
+let with_muted t muted ~f =
+  let before = t.muted in
+  t.muted <- muted;
+  Exn.protect ~f ~finally:(fun () -> t.muted <- before)
+;;
+
+let report_unmuted ?once t error =
+  with_muted t false ~f:(fun () -> report ?once t error)
+;;
+
+let record_splice t ~viewpoint ~loc ~code expansion =
+  Option.iter
+    (Splice_agreement.record t.splice_agreement ~viewpoint ~loc ~code expansion)
+    ~f:(report_unmuted t)
+;;
+
+let record_splice_failure t ~viewpoint ~loc ~code =
+  Splice_agreement.record_failure t.splice_agreement ~viewpoint ~loc ~code
+;;
+
+let splice_body_status t ~viewpoint ~loc ~code =
+  Splice_agreement.body_status t.splice_agreement ~viewpoint ~loc ~code
 ;;

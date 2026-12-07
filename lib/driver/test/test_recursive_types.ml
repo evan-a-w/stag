@@ -1106,7 +1106,12 @@ let h (z : t%d[int]) = g z
              printf "%s : _ -> %s " name (Type.to_string_hum result);
              print_parts arg
            | _ -> assert false)
-        | Type _ | Exception _ | Module _ | Module_alias _ | Module_type _ -> ()))
+        | Type _
+        | Exception _
+        | Module _
+        | Module_alias _
+        | Module_type _
+        | Functor _ -> ()))
   in
   check ~step:(fun t -> sprintf "[`L of %s | `R of %s]" t t);
   check ~step:(fun t -> sprintf "%s * %s" t t);

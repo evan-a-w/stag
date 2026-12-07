@@ -27,6 +27,9 @@ module Decl_path_kind : sig
   val describe : t -> string
 end
 
-(** Parses a path of capitalized module identifiers ending in an identifier of
-    the given kind, optionally rooted with a leading [.], using the lexer. *)
+(** Of a path written as text, its modules capitalized, its last name of the
+    kind, from the root with a leading [.]. A module may be a functor's
+    application to rooted paths, as reflection names an instance's members
+    ([.M.F(.M.A).x], [Decl_ref.root_path]), which source can't write in a
+    value's path. *)
 val parse_decl_path : Decl_path_kind.t -> string -> Syntax.Decl_path.t option

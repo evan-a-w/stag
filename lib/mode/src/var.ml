@@ -336,6 +336,7 @@ module Node = struct
 
   let at_most = Graph.at_most
   let at_least = Graph.at_least
+  let has_outer_constraint = Graph.has_outer_constraint
 
   module Guarded = struct
     type kind = Graph.Guarded.kind =

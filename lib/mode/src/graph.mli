@@ -256,3 +256,7 @@ val reason_from_rank : t -> rank:int -> Reason.t list
     guarded constraints or meets) already holds when each is replaced by its
     witness. *)
 val witnessed : (t * [ `Node of t | `Point of int ]) list -> bool
+
+(** Whether [t] is a generic node whose scheme carries a non-trivial constraint
+    linking it to an unfixed non-generic (outer) node. *)
+val has_outer_constraint : t -> bool

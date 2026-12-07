@@ -10,6 +10,10 @@ module Value : sig
 
   val to_string_hum : ?max_length:int -> t -> string
   val to_syntax : t -> 'a Generated_syntax.t -> loc:Loc.t -> 'a Or_error.t
+
+  (** [Interpreter_intf.Value.same], false of values of different kinds of
+      interpreter. *)
+  val same : t -> t -> same_name:(string -> string -> bool) -> bool
 end
 
 val create : (module Interpreter_intf.S) -> stamps:Stamp_counter.t -> t
@@ -27,7 +31,7 @@ val set_limits : t -> Limits.t -> unit
 
 val set_check_code
   :  t
-  -> (Run_code.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t)
+  -> (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
   -> unit
 
 val add_ident_info : t -> ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
@@ -40,14 +44,14 @@ val splice
   -> level:int
   -> viewpoint:Module_path.t
   -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
-  -> reflect:(Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t)
+  -> reflect:Reflector.t
   -> (Typed.Expr.t * (Typed.Ident.t * Type.ty) list) Or_error.t
 
 val run
   :  t
   -> Typed.Expr.t
   -> level:int
-  -> reflect:(Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t)
+  -> reflect:Reflector.t
   -> Value.t Or_error.t
 
 val global_info : t -> ident:Typed.Ident.t -> Typed.Ident_info.t option

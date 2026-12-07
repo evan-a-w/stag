@@ -6,6 +6,8 @@ module Syntax_value = Syntax_value
 module Value = struct
   include Value
 
+  let type_id = Type_equal.Id.create ~name:"Treewalk.Value" sexp_of_t
+
   let to_syntax : type a. a Generated_syntax.t -> t -> loc:Loc.t -> a Or_error.t
     =
     fun syntax value ~loc ->
@@ -83,7 +85,11 @@ end
 module Phase = struct
   type t =
     | Run_time
-    | Compile_time of { reflect : Syntax.Decl_name.t -> Value.t Or_error.t }
+    | Compile_time of
+        { reflect : Syntax.Decl_name.t -> Value.t Or_error.t
+        ; type_path :
+            Decl_ref.t -> [ `Prelude of string list | `Program of string list ]
+        }
     | Expect_test of { on_expect : string Located.t -> unit }
 
   let is_compile_time = function
@@ -105,6 +111,9 @@ type t =
   ; mutable output : string -> unit
   ; mutable argv : string list
   ; mutable phase : Phase.t
+  ; mutable check_code :
+      (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
+        option
   ; c_functions : C_call.t
   }
 
@@ -151,6 +160,7 @@ let create ~stamps () =
   ; output = Out_channel.output_string stdout
   ; argv = []
   ; phase = Run_time
+  ; check_code = None
   ; c_functions = C_call.create ()
   }
 ;;
@@ -165,7 +175,7 @@ let with_output t output ~f =
 ;;
 
 let set_limits t limits = t.budget <- Budget.create limits
-let set_check_code _ _ = ()
+let set_check_code t check = t.check_code <- Some check
 
 let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info
@@ -972,7 +982,9 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
                   ~scheme:info.ty
                   ~instance:expr.ty
               in
-              Value.Function { fn with type_subst }
+              if phys_equal type_subst fn.type_subst
+              then v
+              else Value.Function { fn with type_subst }
             | None -> v)
          | _ -> v
        in
@@ -1319,11 +1331,50 @@ and apply t (f : Value.t) arg ~loc : Next.t =
        exclave_ Value (Function { args; body; env; level; type_subst }))
   | Intrinsic { intrinsic = Run; applied = [] } ->
     (match arg with
-     | Code { expr; persistent; embedded_types = _; level; viewpoint = _ } ->
-       let env = Env.create () in
-       Map.iteri persistent ~f:(fun ~key ~data ->
-         Env.set env ~ident:key ~value:data);
-       exclave_ Eval { env; level; type_subst = Type_subst.empty; expr }
+     | Code { expr; persistent; embedded_types; level; viewpoint } ->
+       let checked =
+         match t.check_code with
+         | Some check_code when Phase.is_compile_time t.phase ->
+           let run_level = Int.min (-1) (level - 1) in
+           let%bind instantiated =
+             instantiate
+               t
+               expr
+               ~code_viewpoint:viewpoint
+               ~splice_viewpoint:viewpoint
+               ~entry:(fun _ -> None)
+           in
+           let wrapped : Typed.Expr.t =
+             { desc =
+                 In_viewpoint
+                   { viewpoint; sealed_ty = None; expr = instantiated }
+             ; ty = instantiated.ty
+             ; loc = instantiated.loc
+             ; made = Typed.Expr.Made.none
+             }
+           in
+           let embedded =
+             Map.to_alist persistent
+             |> List.map ~f:(fun (ident, _) ->
+               ident, (Hashtbl.find_exn t.ident_info ident).ty)
+           in
+           check_code
+             { Run_code.expr = Typed wrapped
+             ; embedded
+             ; captured = embedded_types
+             }
+             ~ty:None
+             ~level:run_level
+           |> Or_error.ignore_m
+         | Some _ | None -> Ok ()
+       in
+       (match checked with
+        | Error error -> exclave_ Next.of_local_result (Eval_result.error error)
+        | Ok () ->
+          let env = Env.create () in
+          Map.iteri persistent ~f:(fun ~key ~data ->
+            Env.set env ~ident:key ~value:data);
+          exclave_ Eval { env; level; type_subst = Type_subst.empty; expr })
      | _ ->
        raise_s
          [%message "Intrinsic applied to an ill-typed argument" (arg : Value.t)])
@@ -1411,7 +1462,10 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
         Eval_result.return (Value.String (Decl_ref.short_name ref_))
       | Type_ref_path, [ Ref ref_ ] ->
         Eval_result.return
-          (Syntax_value.type_ref_path (Decl_ref.root_path ref_))
+          (Syntax_value.type_ref_path
+             (match t.phase with
+              | Compile_time { type_path; _ } -> type_path ref_
+              | Run_time | Expect_test _ -> Decl_ref.root_path ref_))
       | Raise, [ exn ] -> raise_exn ~loc exn
       | Exit, [ Int code ] ->
         if Phase.is_compile_time t.phase
@@ -1574,7 +1628,7 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
                 (Error.to_string_hum error)))
       | Type_decl, [ Ref { kind = Type; name } ] ->
         (match t.phase with
-         | Compile_time { reflect } -> Eval_result.of_or_error (reflect name)
+         | Compile_time { reflect; _ } -> Eval_result.of_or_error (reflect name)
          | Run_time | Expect_test _ ->
            runtime_error
              ~loc
@@ -1722,14 +1776,15 @@ let in_phase t phase ~f =
     ~finally:(fun () -> t.phase <- outer)
 ;;
 
-let at_compile_time t ~reflect ~f =
+let at_compile_time t ~(reflect : Reflector.t) ~f =
   in_phase
     t
     (Compile_time
-       { reflect =
+       { type_path = reflect.type_path
+       ; reflect =
            (fun name ->
              let%map ({ decl; decl_type } : Reflected_decl.Reflection.t) =
-               reflect name
+               reflect.decl name
              in
              Syntax_value.reflected_decl decl ~decl_type)
        })

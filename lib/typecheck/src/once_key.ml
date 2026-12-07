@@ -134,6 +134,54 @@ module Error_key = struct
           }
       | Module_alias_cycle of string
       | Module_type_cycle of string
+      | Splice_in_signature
+      | Functor_as_module of string
+      | Functor_instantiated_infinitely of string
+      | Functor_applications_too_deep of int
+      | Functor_argument_cut of string
+      | Struct_argument_named of
+          { argument : string
+          ; functor_ : string
+          }
+      | Splice_differs_in_instance of
+          { instance : string
+          ; functor_ : string
+          }
+      | Splice_incomparable_in_instance of
+          { instance : string
+          ; functor_ : string
+          }
+      | Functor_application_in_value_path of string
+      | Not_a_functor of string
+      | Functor_arity of
+          { functor_ : string
+          ; expected : int
+          ; got : int
+          }
+      | Functor_signature_mismatch of
+          { name : string
+          ; reason : string
+          }
+      | Functor_argument_mismatch of
+          { functor_ : string
+          ; param : string
+          ; error : t
+          }
+      | Functor_signature_param_mismatch of
+          { name : string
+          ; param : string
+          ; impl_param : string
+          ; error : t
+          }
+      | Functor_signature_result_mismatch of
+          { name : string
+          ; error : t
+          }
+      | Compile_time_use_of_param of
+          { toplevel : string
+          ; param : Module_path.t
+          ; direct : bool
+          }
       | Signature_immutable of string
       | Ambiguous_view of
           { name : Canonical_name.t
@@ -269,7 +317,7 @@ module Error_key = struct
           }
       | Hidden_by_signature of
           { error : t
-          ; module_ : string
+          ; module_ : Module_path.t
           ; erroneous : bool
           }
       | Shadowed_prelude_module of
@@ -283,7 +331,7 @@ module Error_key = struct
           }
       | Writable_modality
       | Already_reported
-      | Alias_unresolvable of string
+      | Alias_unresolvable of Module_path.t
       | Internal_error of string
     [@@deriving compare, equal, hash, sexp_of]
 
@@ -344,6 +392,33 @@ module Error_key = struct
         Signature_module_alias_mismatch { name; expected }
       | Module_alias_cycle s -> Module_alias_cycle s
       | Module_type_cycle s -> Module_type_cycle s
+      | Splice_in_signature -> Splice_in_signature
+      | Functor_as_module s -> Functor_as_module s
+      | Functor_instantiated_infinitely s -> Functor_instantiated_infinitely s
+      | Functor_applications_too_deep n -> Functor_applications_too_deep n
+      | Functor_argument_cut s -> Functor_argument_cut s
+      | Struct_argument_named { argument; functor_ } ->
+        Struct_argument_named { argument; functor_ }
+      | Splice_differs_in_instance { instance; functor_ } ->
+        Splice_differs_in_instance { instance; functor_ }
+      | Splice_incomparable_in_instance { instance; functor_ } ->
+        Splice_incomparable_in_instance { instance; functor_ }
+      | Functor_application_in_value_path s ->
+        Functor_application_in_value_path s
+      | Not_a_functor s -> Not_a_functor s
+      | Functor_arity { functor_; expected; got } ->
+        Functor_arity { functor_; expected; got }
+      | Functor_signature_mismatch { name; reason } ->
+        Functor_signature_mismatch { name; reason }
+      | Functor_argument_mismatch { functor_; param; error } ->
+        Functor_argument_mismatch { functor_; param; error = of_kind error }
+      | Functor_signature_param_mismatch { name; param; impl_param; error } ->
+        Functor_signature_param_mismatch
+          { name; param; impl_param; error = of_kind error }
+      | Functor_signature_result_mismatch { name; error } ->
+        Functor_signature_result_mismatch { name; error = of_kind error }
+      | Compile_time_use_of_param { toplevel; param; direct } ->
+        Compile_time_use_of_param { toplevel; param; direct }
       | Signature_immutable s -> Signature_immutable s
       | Ambiguous_view { name; views } -> Ambiguous_view { name; views }
       | Duplicate_type s -> Duplicate_type s
@@ -482,13 +557,15 @@ module T = struct
         ; error : Error_key.t
         }
     | Seal_item of
-        { path : string list
+        { path : Module_path.t
         ; kind : Error_key.Kind.t
         }
     | Generated_declaration of
         { loc : Loc.t
         ; declaration : string
         }
+    | Initialization_cycle of Loc.t
+    | Functor_cut of Loc.t
   [@@deriving compare, equal, hash, sexp_of]
 end
 

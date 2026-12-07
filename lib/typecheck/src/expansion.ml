@@ -22,7 +22,7 @@ let status ~written generated ~column ~path =
         let shortest () = path namespace ~modules ~locals decl_path.txt in
         let path : Syntax.Decl_path.t =
           match decl_path.txt with
-          | Path _ -> decl_path.txt
+          | Path _ | Resolved_module _ -> decl_path.txt
           | Root _ -> Option.value (shortest ()) ~default:decl_path.txt
           | Resolved decl ->
             Option.value_or_thunk (shortest ()) ~default:(fun () ->

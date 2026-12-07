@@ -1,26 +1,51 @@
 open! Import
 
-(* The mutable toplevel a component may use when run, if any. *)
-let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list) =
+(* Why a component can't be run at compile time, if it can't. *)
+let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
+  : Toplevel_binding.Runtime_only.t option
+  =
   let in_component (ident : Typed.Ident.t) =
     List.exists members ~f:(fun member -> Typed.Ident.equal member.ident ident)
   in
   List.find_map members ~f:(fun member ->
-    if Toplevel_binding.is_mut member
-    then Some member.ident.name
-    else (
-      match member.state with
-      | In_progress { body = Some body; _ } ->
-        With_return.with_return (fun { return } ->
-          Init_check.run_toplevels body ~depth:0 ~f:(fun ident ->
-            if not (in_component ident)
-            then (
-              match (Program_env.toplevel program ident.name).state with
-              | Done { runtime_only = Some global; _ } -> return (Some global)
-              | Done { runtime_only = None; _ } | Unchecked | In_progress _ ->
-                ()));
-          None)
-      | In_progress { body = None; _ } | Unchecked | Done _ -> None))
+    match Module_scope.param_of member.module_ with
+    | Some param -> Some (Toplevel_binding.Runtime_only.Param param)
+    | None when Toplevel_binding.is_mut member ->
+      Some (Mutable member.ident.name)
+    | None ->
+      (match member.state with
+       | In_progress { body = Some body; _ } ->
+         With_return.with_return (fun { return } ->
+           Init_check.run_toplevels body ~depth:0 ~f:(fun ident views ->
+             if not (in_component ident)
+             then (
+               match (Program_env.toplevel program ident.name).state with
+               | Done { runtime_only = Some (Param param as why); _ } ->
+                 (match Module_scope.instance_of_param member.module_ param with
+                  | None -> return (Some why)
+                  | Some instance
+                    when Module_path.is_prefix
+                           (Module_scope.path member.module_)
+                           ~prefix:instance -> return (Some why)
+                  | Some _ -> ())
+               | Done { runtime_only = Some why; _ } -> return (Some why)
+               | Done { runtime_only = None; _ } | Unchecked | In_progress _ ->
+                 ());
+             List.iter views ~f:(fun (view : Syntax.Decl_name.View.t) ->
+               Option.iter
+                 (Module_scope.instance_param_at member.module_ view.path)
+                 ~f:(fun param ->
+                   match
+                     Module_scope.instance_of_param member.module_ param
+                   with
+                   | Some instance
+                     when Module_path.is_prefix
+                            (Module_scope.path member.module_)
+                            ~prefix:instance ->
+                     return (Some (Toplevel_binding.Runtime_only.Param param))
+                   | Some _ | None -> ())));
+           None)
+       | In_progress { body = None; _ } | Unchecked | Done _ -> None))
 ;;
 
 let kind (member : Toplevel_binding.t) ~args : Typed.Toplevel.Kind.t =
@@ -362,6 +387,9 @@ let finish_scc
     Component.failed component
     || (not recursive_uses_unified)
     || Init_check.check_initialization_cycles
+         ~in_instance:
+           (List.exists members ~f:(fun (member : Toplevel_binding.t) ->
+              Module_scope.in_instance member.module_))
          program
          (List.filter_map members ~f:(fun member ->
             match member.state with

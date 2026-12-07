@@ -420,7 +420,266 @@ together, shipping as two PRs (functors first):
      unbound.
    - Aliases can still print expanded on some inference paths, and `Lift`
      (struct quotes) raises on signatures instead of reporting an error.
-2. Functors.
+2. *(done)* Functors: `module F (X : S) ... = struct ... end`, `functor (X :
+   S) -> ...`, applications (`module M = F (A) (B)`, sealed `module M : S = F
+   (A)`, generative `F (struct ... end)`), applicative paths `F(A).t`, functor
+   types in signatures and module types, `.stagi`/`print-interface`, across
+   files. Design: a parameter is a module made of its signature's items (stub
+   declarations, abstract types fresh: `Module_scope` populates it on first
+   use), the mechanism `(val e)` will reuse. The body is checked once with its
+   parameters abstract; each distinct application is an instance module (the
+   body re-registered under the canonical name `F(A)`, its parameters aliases
+   of the arguments), checked with errors muted and emitted once, so every
+   backend sees ordinary monomorphic toplevels (no backend changes; the
+   differential corpus covers `tests/functors.stag`). Arguments are matched
+   with step 1's `match_items`, mismatches reported at the application.
+   Decisions:
+   - Applications to the same paths (aliases followed) are one instance:
+     types, values, exceptions and mutable state are shared (OCaml re-runs the
+     body per application, making fresh exceptions and state; here `F(A).E`
+     must be one exception wherever written, as `F(A).t` is one type).
+   - `struct ... end` arguments are generative, as OCaml: each such
+     application is a fresh instance; the argument is a hidden module `M#i`,
+     and print-interface shows the instance as a plain module.
+   - A functor is not a module (`module A = F`, `F.x` are errors) nor a value.
+   - A signature's functor item is matched as OCaml's (parameters
+     contravariantly, result covariantly), against a hidden functor
+     `F#sigN` made of the signature's parameters and stubs of its result
+     (errors leave its name out); its parameters' values' modes, as their
+     signatures give them, are matched too. Tested in prelude units and
+     through `stag-build`'s stubs (`build_functors.t`).
+   - A sealed module path argument (`F (V)`, `V : T = A`) is matched through
+     its seal, and is its own instance, distinct from `F (A)`.
+   - A seal's view of a functor (`M1.F` with `M1 : S = Impl`) can be applied,
+     in declarations and type paths: `M1.F(A)` is a view of `Impl.F(A)`
+     sealed by the functor type's result, made once per view, so its abstract
+     types are fresh: `M1.F(A).u` and `M2.F(A).u` (`M2 : S = Impl`) are
+     distinct, and neither is `Impl.F(A).u`. The code is `Impl.F(A)`'s,
+     emitted once. Re-sealing a view (`module M3 : S' = M1`) matches `S'`'s
+     functor item against `M1.F` applied to the parameter stubs via
+     `view_instance` (making `M1.F(stub.O)`), so sharing constraints like
+     `type u = M1.F(O).u` match directly, and all signature matching goes
+     through seal-respecting lookups (`seen_toplevel_entry` / `resolved_seen`),
+     never bypassing seals. Module-type equivalence (`equivalent_module_types`)
+     is structural (no printed-form comparison), including `Functor, Functor`
+     with parameter alpha-renaming and modality normalization; `with module M
+     = P` strengthens abstract types and checks manifest types of `M` against
+     `P` (`check_with_modules`).
+   - Paths are represented structurally as `Module_path.t` (`Name | Apply |
+     Struct_arg | Sig_stub`), supporting chained applicative paths
+     (`F(A).G(B).u`) and exact segment inspection (including
+     `Prelude_units.unit_of_path` and `Decl_ref.root_path`). Functor
+     applications in signatures (including with sibling module arguments) check
+     their arguments, preserve described-view seals in `module_at`, and
+     `check_declarations` loops while pending seals/views enqueue further
+     applications or `with module` checks.
+   - An instance is checked as its body written out for it, each parameter
+     bound exactly as `module O : S' = A` would bind it there: a sealed view
+     of the argument, `S'` the parameter's signature strengthened by the
+     argument (OCaml's `S with type t = A.t ...`, earlier parameters
+     substituted; `Module_scope.elaborate_seal` and `strengthen`). Every
+     lookup through the parameter (values, modes and modalities, `val mut`,
+     submodules, module aliases and functors inside the signature and their
+     applications, exceptions) is the ordinary view and seal machinery's, as
+     for any other sealed alias, so seals the body or the functor's result put
+     around the parameter (`module VX : S2 = X`, `sig module M : S2 end` with
+     `module M = X`) compose as nested views. A parameter is
+     `is_strengthened`, as are the modules of its view: its types,
+     constructors and fields are its target's (`through_strengthened`
+     resolves a member found through one to its target's), so its types are
+     the argument's without seal equations, while its values keep the
+     signature's types and modes. Applying a functor to a strengthened view
+     names the instance by its target (`instance_arg`): `Pair(O)` in
+     `F(A)` is `Pair(A)`. An instance's parameters are in their own table
+     (`Module_scope.instance.params`), not among its members: a name
+     written within the instance finds them (`find_scope`), and resolved
+     paths reach them (`find_sub`), but a path from outside does not
+     (`M.O` is unbound outside `M = F(A)`), and they are not in its
+     signature, nor matched as seals (the application matches them).
+   - The functor's generic body sees each parameter as a stub module made
+     from its signature (`Interface_stub.of_items`): values, submodules'
+     values and `val mut` cells are declared by the signature's types, with
+     their constraints and modalities (`Toplevel_binding.declared`,
+     `Mode_rules.Toplevel.declared`). A functor declared by a signature
+     (`Module_scope.functor_.declared`) instantiates to the stubs of its
+     result with the parameters and itself substituted, so its instances
+     are typed too.
+   - Instances are cached per functor and canonical arguments, but every
+     application checks its argument against the parameter's signature as
+     seen from its own site (`instantiate` and `view_instance` enqueue the
+     application check even for a cached instance): an instance made where
+     the functor was seen with a weaker parameter signature (inside its
+     sealed module) doesn't let a later application outside skip the
+     stricter one.
+   - Uses of an instance's value see the instance's own entry, the
+     single source of truth: its types, modes, weak type and mode variables
+     and the constraints guarded by them are the instance's, so a use of one
+     instance constrains only it (storing a local pointer in an instance's
+     weak `let mut` cell is rejected as without the functor), and
+     `F(A).h "str"` is rejected when `F`'s `h = O.g` and `O.g : O.t -> O.t`,
+     even if `A.g : 'a -> 'a`. A value's type through an instance prints in
+     the argument's types (`val y : A.t`). Codegen still monomorphises the
+     body for the arguments. Guard rail: an error in an instance's code (muted,
+     as its functor's body reports it) when the program otherwise has none is
+     an internal error, as the body and the application checking imply the
+     instance does. Warnings of an instance's code are muted too (its body
+     warns), as an instance can warn where the body doesn't (an exception arm
+     unused when two parameters are given one module).
+   - A functor body's splices (declaration, type and expression splices) are
+     evaluated in the body, where the parameters are their signatures
+     (abstract types abstract), and again in each instance, as ordinary code
+     of the instance (type splices are cached per module,
+     `Type_env.evaluate_splice`). What a splice can observe at compile time
+     is made the same in both by construction, so the expansions agree up to
+     the instance's names, and the guard rail catches a divergence:
+     - Reflection (`Stag.Type.decl`/`expr`, type splices, `reflect`) in an
+       instance sees a parameter's types through the parameter's signature,
+       not strengthened: a type reached through the parameter from within
+       the instance is named by the parameter (`F(A).O.t`,
+       `Module_scope.find_type`), which typing resolves to the argument's
+       (`Module_scope.through_param`) and reflection reflects as the body's
+       parameter's (`Type_env.reflect`), its names the instance's. Manifest
+       types written in the signature stay visible, as in the body. Outside
+       the instance, its parameter's types are the arguments' (`M.P.t` with
+       `module P = O` in the body, and `M.u`'s `U of O.t`, reflect `A.t`).
+     - Seals in the body are viewed from the instance's own modules as from
+       the body's: a sealed submodule `N` sees its own `t`. An instance's
+       code sees its arguments as its application did, not through seals
+       of modules strictly enclosing an argument when the application itself
+       originated inside that seal (`Module_scope.seals_on` with
+       `arg_from_within`): `H (struct ... end)` inside `N : sig end`. Direct
+       written accesses outside parameters (`~direct:true`, e.g. `Secret.x`,
+       `Secret.Pub.x`, `N3.K.id`) and applications made outside the seal
+       always cross the seal.
+     - A parameter's values can't be used at compile time, directly, through a
+       body's toplevel that may use one when run (`let k = O.n`, `let h () =
+       O.n`, a submodule's or an instance's toplevel applied to the
+       parameter), or via `Stag.Code.run` in a functor splice (both `Treewalk`
+       and `Runtime_eval` re-check `Stag.Code.run` at `level <= -1` via
+       `set_check_code`, and uses through enclosing instance parameters are
+       rejected without evaluating the argument): `Compile_time_use_of_param`,
+       at the splice, found as mutable toplevels are
+       (`Toplevel_binding.Runtime_only` and `compile_time_viewpoints`).
+       `Stag.Code.erase` preserves ref views (`Decl_name.View.t`) so
+       `.~(Stag.Code.erase M.c)` respects seals and parameter signatures.
+     - Paths from reflection are code that means the reflected declaration
+       where the splice is (so `Core.Sexp.derive` works in a functor's body
+       and on instances' types outside it), and are the same in the body
+       and its instances (`Reflector.type_path`): within either, a name is
+       first made body-relative (`Module_scope.body_relative`: an
+       instance's members as its functor's, arguments within applications
+       as the parameters, innermost instance first), then made a root path
+       (`Decl_ref.root_path`): `.T.F.u`, `.T.F.O.t`, `.T.G(.T.F.O).g`.
+       A generated path reaching `F` resolves, within the body or an
+       instance of it, to the innermost such module
+       (`Module_scope.enclosing_of_functor`; only for root paths: source
+       writing `F.x` in `F` is still `Functor_as_module`). Outside, an
+       instance's member is named by its application, its arguments from
+       the root (`F(.A).u`; a `struct` argument by its hidden module,
+       `F(.P#1).u`, which a generated path may name only as the argument
+       of that functor at that position, so it shows no more than the
+       instance does: `Struct_argument_named`). Generated paths may apply
+       functors, making instances no source wrote (`.G(.B).g`).
+       Reflection in an instance reflects the body-relative name from the
+       body's corresponding module and renames the result back
+       (`Module_scope.in_body`, `Type_env.reflect`), so declarations
+       reflect the same too.
+     - Backstop (`Splice_agreement`): each splice's expansion in an
+       instance (declarations, type definitions, type, expression and
+       typed-code splices, and splices those generate), its resolved names
+       made body-relative (arguments as parameters), is compared with the
+       body's, matched by module, location and the splice's code; a
+       difference is `Splice_differs_in_instance` at the splice, reported
+       even from the instance, and an instance expansion with no body
+       expansion is an internal error. Known source (false positives, a
+       rejection, not unsound): an instance names a module by its
+       argument, not by how it was reached. Within `F (A)`, `G (A)` and
+       `G (O)` (so `G(O).X.t` and `A.t`) are the same module, and within
+       `F(B).H(B)` `G(B)` is both the body's `G (O)` and `G (P)`: a
+       reflected path or declaration there can't be the body's. Fixing it
+       means names recording the parameter an argument was reached by.
+     Known differences: a splice's side effects (printing) happen once per
+     instance and once in the body. Canonical names a printed value shows
+     are the instance's (`F(A).K`); `Stag.*_ref.name` is the short name, the
+     same. A
+     functor matched against a signature's functor item is instantiated
+     hidden, its declaration splices expanded
+     (`Module_scope.force_includes`).
+   - Applying a functor within an instance of it (lexically, or through the
+     instances it was applied from) to arguments made from that instance's
+     members is part of an unbounded recursion (`module G = F (P)` with `P`
+     made from `O`, `F (struct type t = O.t end)`, `F(F(O)).u`): the instance
+     is made, so type paths through it work, but its body isn't checked or
+     emitted, nor its applications made. A use of one of its values from code
+     that runs (in no functor) is "functor instantiated infinitely"; code
+     that doesn't run (a functor's body) sees it as the functor's value, its
+     types renamed to the instance's (`Type.rename_cons`). Also cut:
+     an application of the functor to an argument that depends on an enclosing
+     instance's parameter (tracked via `arg_params` / `through_params`) and
+     strictly contains an argument of that enclosing instance as a subterm
+     (`module W = Pair (O)  module R = F (W)`, alternating between several
+     functors); constant-argument applications (`module P = Pair (A)  module R
+     = F (P)`) are not cut regardless of declaration order. A cut
+     instance passed as an argument whose signature has values is reported
+     once, at the application (`Functor_argument_cut`), also when the
+     application is made by an instance's code (otherwise unchecked); one
+     bound under a seal whose signature has values (`module Rv : T = R`), once,
+     at the binding, and uses through that seal are not reported again. An
+     instance applied to a module of a functor's body (`module N : S = ...
+     module R = F (N)` in `F`) has no path naming it: its seals are matched
+     without one, as the body's.
+   - Backstop: an instance made by code nested in more than 100 instances
+     (`max_instance_depth`) is reported "functor applications nested too
+     deeply" at the application, and made empty: `type u = F(Pair(O)).u`
+     would otherwise expand without bound.
+   - An instance's code sees a sealed argument through its seal (`F (V)`,
+     `V : T = A`, sees `X.v : V.t`). Applications made by an instance's code
+     are not matched against their parameters again: the functor body's check
+     covers them.
+   - Each instance has its own weak variables, type and mode. The functor's
+     printed interface keeps `'_a`.
+   - Prelude units: an instance a program makes of a prelude functor (to its
+     own modules, `struct ... end`, or prelude modules the prelude didn't
+     apply it to) is the program's: kept in the program's state (beside the
+     shared module tree, by the path of the module it is in), declared and
+     emitted with the program, and dropped after it, so programs checked in
+     one process each make their own. Instances the prelude makes itself are
+     made before it is split, and shared: a program's application the prelude
+     made finds the prelude's (its unit imported first), so its types are the
+     prelude's. Likewise what a unit's check makes in the shared tree (the
+     hidden functors of signatures' functor items, and instances matching
+     them) is that check's own (explicit immutable `Module_scope.Layer.t` via
+     `create_layer` / `in_layer`, with no global ref), declared in its
+     environment and left out of the unit's types; numbered within their
+     module, they are named alike however the prelude is split. Hidden
+     functors of signatures are seen through their module's seal.
+   - The prelude's names print as written, arguments of functor
+     applications included (`Core.Functors.Box(Core.Functors.Int_ord).t`).
+   - Initialization cycles found in an instance (`module R = F (A)  let v =
+     R.v`) are reported even though its other errors are muted, once per
+     location.
+   - Seals inside a functor's body can name the parameter (its parameters are
+     marked before the body is registered); instances' sealed types are
+     abstract and per instance.
+   - `F(A).v` in an expression reports that a value path can't apply a
+     functor (bind the instance with `module M = F(A)`).
+   Known gaps of step 2:
+   - A functor body's typed-code splice whose code embeds locals of the
+     compile-time code is compared with its instances' by the locals' values
+     (`Interpreter.Value.same`): immutable data structurally, the names it
+     holds (constructors, record types, exceptions, types and refs)
+     body-relative as `Splice_agreement`'s other names, and functions,
+     pointers and arrays only by identity (quotes can't embed pointers). So one
+     embedding a function the body and the instance each make is rejected
+     once the functor is applied (`Splice_differs_in_instance`), even if
+     every instance would agree; Runtime_eval has no value of a local
+     function or of a polymorphic local (even immutable data, `[]`) to compare
+     at all (`Splice_incomparable_in_instance`), even of a toplevel function.
+   - Struct quotes can't hold functors.
+   - Arguments must be module paths or `struct ... end` (no `F (G (A))`
+     arguments in declarations, though `F(G(A)).t` paths work).
+   - Every instance's body is rechecked per application (errors muted), so
+     checking cost grows with the number of distinct instances.
 3. First-class modules over sized values: packing, `(val e)`, `let module`,
    the escape check, and the monomorphic-values rule. Treewalk,
    Runtime_eval, Core IR and LLVM, with differential tests.

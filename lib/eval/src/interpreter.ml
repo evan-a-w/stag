@@ -12,6 +12,12 @@ module Value = struct
   let to_syntax (T ((module V), value)) syntax ~loc =
     V.to_syntax syntax value ~loc
   ;;
+
+  let same (T ((module A), a)) (T ((module B), b)) ~same_name =
+    match Type_equal.Id.same_witness A.type_id B.type_id with
+    | Some T -> A.same a b ~same_name
+    | None -> false
+  ;;
 end
 
 type t = T : (module Interpreter_intf.S with type t = 'a) * 'a -> t

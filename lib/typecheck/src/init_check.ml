@@ -148,11 +148,11 @@ let rec run_toplevels_with_quotes
   (match expr.desc with
    | Var
        ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
-       , _ )
+       , views )
    | Assign
        ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
-       , _
-       , _ ) -> if depth = 0 || (include_quotes && depth > 0) then f ident
+       , views
+       , _ ) -> if depth = 0 || (include_quotes && depth > 0) then f ident views
    | _ -> ());
   Typed.Expr.iter_children expr ~f:(fun child expr ->
     run_toplevels_with_quotes
@@ -284,6 +284,7 @@ module Init_need = struct
 end
 
 let check_initialization_cycles
+  ?(in_instance = false)
   (program : Program_env.t)
   (members : Typed.Toplevel.t list)
   =
@@ -333,7 +334,7 @@ let check_initialization_cycles
          ~include_quotes:can_run
          toplevel.body
          ~depth:0
-         ~f:(fun used ->
+         ~f:(fun used _ ->
            if Option.is_some (member used)
            then add (Call used) toplevel.body.loc));
     Queue.to_list found
@@ -430,8 +431,15 @@ let check_initialization_cycles
           | [ name ] -> [ name; name ]
           | names -> names
         in
-        Program_env.report
-          program
-          (Typecheck_error.create ~loc (Toplevel_initialization_cycle names));
+        (* An instance's cycle may be its own, as through its arguments or an
+           application to the same ones: its functor's check does not find it,
+           and finds the others at the same place. *)
+        let error =
+          Typecheck_error.create ~loc (Toplevel_initialization_cycle names)
+        in
+        let once = Once_key.Initialization_cycle loc in
+        if in_instance
+        then Program_env.report_unmuted ~once program error
+        else Program_env.report ~once program error;
         true))
 ;;

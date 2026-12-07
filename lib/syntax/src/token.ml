@@ -33,6 +33,7 @@ type t =
   | Module
   | Struct
   | Sig
+  | Functor
   | Val
   | Include
   | End
@@ -102,6 +103,7 @@ let keyword = function
   | "module" -> Some Module
   | "struct" -> Some Struct
   | "sig" -> Some Sig
+  | "functor" -> Some Functor
   | "val" -> Some Val
   | "include" -> Some Include
   | "end" -> Some End
@@ -140,6 +142,7 @@ let to_string = function
   | Module -> "module"
   | Struct -> "struct"
   | Sig -> "sig"
+  | Functor -> "functor"
   | Val -> "val"
   | Include -> "include"
   | End -> "end"
@@ -226,6 +229,7 @@ let ends_atom : t -> bool = function
   | Module
   | Struct
   | Sig
+  | Functor
   | Val
   | Include
   | End
@@ -296,6 +300,7 @@ let ends_code : t -> bool = function
   | Let_bench
   | Match
   | Fun
+  | Functor
   | Exception
   | External
   | Type

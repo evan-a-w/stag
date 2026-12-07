@@ -523,7 +523,11 @@ let by_kind =
 let of_kind k = Map.find_exn by_kind k
 let all = List.map Kind.all ~f:of_kind
 let by_name = String.Map.of_alist_exn (List.map all ~f:(fun t -> t.name, t))
-let find path = Map.find by_name (Syntax.Path.to_string path)
+
+let find path =
+  Option.bind (Syntax.Path.names path) ~f:(fun names ->
+    Map.find by_name (String.concat names ~sep:"."))
+;;
 
 let canonical_name t =
   let segments =
@@ -531,16 +535,14 @@ let canonical_name t =
     | Some m -> [ "Prim"; m ]
     | None -> [ "Prim" ]
   in
-  Canonical_name.create (Module_path.prelude segments) t.short_name
+  Canonical_name.create (Module_path.of_names Prelude segments) t.short_name
   |> Canonical_name.to_string
 ;;
 
-let of_canonical_name name =
-  match Canonical_name.of_string name with
-  | { module_ = { root = Prelude; segments = "Prim" :: rest }; name } ->
-    find (Syntax.Path.of_list_exn (rest @ [ name ]))
-  | _ -> None
+let by_canonical_name =
+  String.Map.of_alist_exn (List.map all ~f:(fun t -> canonical_name t, t))
 ;;
 
+let of_canonical_name name = Map.find by_canonical_name name
 let modules = List.filter_map all ~f:(fun t -> t.module_) |> String.Set.of_list
 let is_module name = Set.mem modules name

@@ -7,6 +7,7 @@ module Value : sig
     include Value
   end
 
+  val type_id : t Type_equal.Id.t
   val to_syntax : 'a Generated_syntax.t -> t -> loc:Loc.t -> 'a Or_error.t
 end
 

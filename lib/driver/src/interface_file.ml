@@ -73,13 +73,6 @@ let blocks items interface ~written =
         | items -> block, Ok items))
 ;;
 
-let rec strip_prefix ~prefix list =
-  match prefix, list with
-  | [], rest -> Some rest
-  | p :: ps, x :: xs when String.equal p x -> strip_prefix ~prefix:ps xs
-  | _ -> None
-;;
-
 let correction
   ~crosses
   ~crosses_access
@@ -117,11 +110,16 @@ let correction
            (Item_namespace.Name.Set.of_list
               (List.map generated ~f:Signature.declared_name))
        in
+       let prefix = Module_path.of_names Program path in
        let abbreviation canonical =
-         match strip_prefix ~prefix:path (String.split canonical ~on:'.') with
-         | Some [ name ] -> Set.mem declared (Type, name)
-         | Some (name :: _ :: _) -> Set.mem declared (Module, name)
-         | Some [] | None -> true
+         let { Canonical_name.module_; name } =
+           Canonical_name.of_string canonical
+         in
+         match Module_path.chop_prefix module_ ~prefix with
+         | Some [] -> Set.mem declared (Type, name)
+         | Some (Name sub :: _) -> Set.mem declared (Module, sub)
+         | Some ((Apply _ | Struct_arg _ | Sig_stub _) :: _) -> false
+         | None -> true
        in
        let stale =
          List.filter_map
@@ -197,7 +195,8 @@ let abstract_types signature =
       | Exception _
       | Module _
       | Module_alias _
-      | Module_type _ -> [])
+      | Module_type _
+      | Functor _ -> [])
   in
   String.Set.of_list (items ~path:[] signature)
 ;;

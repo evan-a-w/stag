@@ -41,10 +41,18 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
   let add ~shadowed name =
     if not (Set.mem shadowed name) then Hash_set.add deps name
   in
-  let add_path ~shadowed ~is_module (path : Syntax.Decl_path.t) =
+  let rec add_path ~shadowed ~is_module (path : Syntax.Decl_path.t) =
+    let add_segment_args (seg : Syntax.Path.Segment.t) =
+      match seg with
+      | Name _ | Struct_arg _ -> ()
+      | Apply (_, args) ->
+        List.iter args ~f:(fun arg -> add_path ~shadowed ~is_module:true arg)
+    in
+    let seg_name = Syntax.Path.Segment.name in
     match path with
-    | Path names ->
-      (match (names :> string list) with
+    | Path segments ->
+      List.iter segments ~f:add_segment_args;
+      (match List.map segments ~f:seg_name with
        | "Core" :: name :: _ :: _ when not is_module ->
          if not (Set.mem shadowed "Core") then Hash_set.add deps name
        | "Core" :: name :: _ when is_module ->
@@ -52,12 +60,13 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
        | name :: _ :: _ when not is_module -> add ~shadowed name
        | name :: _ when is_module -> add ~shadowed name
        | _ -> ())
-    | Root names ->
-      (match (names :> string list) with
+    | Root segments ->
+      List.iter segments ~f:add_segment_args;
+      (match List.map segments ~f:seg_name with
        | "Core" :: name :: _ :: _ when not is_module -> Hash_set.add deps name
        | "Core" :: name :: _ when is_module -> Hash_set.add deps name
        | _ -> ())
-    | Resolved _ -> ()
+    | Resolved _ | Resolved_module _ -> ()
   in
   let rec type_expr ~shadowed (ty : Syntax.Type_expr.t) =
     match ty.txt with
@@ -155,6 +164,9 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
     | With (inner, With_module (_, target)) ->
       module_type ~shadowed inner;
       add_path ~shadowed ~is_module:true target.txt
+    | Functor ((param, param_mty), result) ->
+      module_type ~shadowed param_mty;
+      module_type ~shadowed:(Set.add shadowed param.txt) result
   and walk_toplevels ~shadowed toplevels =
     ignore
       (List.fold
@@ -173,6 +185,23 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
            | Module_alias (name, mty, target) ->
              Option.iter mty ~f:(module_type ~shadowed);
              add_path ~shadowed ~is_module:true target.txt;
+             Set.add shadowed name.txt
+           | Module_apply { name; mty; functor_; args } ->
+             Option.iter mty ~f:(module_type ~shadowed);
+             add_path ~shadowed ~is_module:true functor_.txt;
+             List.iter args ~f:(function
+               | Syntax.Module_arg.Arg_path p ->
+                 add_path ~shadowed ~is_module:true p.txt
+               | Arg_struct body -> walk_toplevels ~shadowed body.txt);
+             Set.add shadowed name.txt
+           | Functor { name; params; result; body } ->
+             let body_shadowed =
+               List.fold params ~init:shadowed ~f:(fun s (p, p_mty) ->
+                 module_type ~shadowed:s p_mty;
+                 Set.add s p.txt)
+             in
+             Option.iter result ~f:(module_type ~shadowed:body_shadowed);
+             walk_toplevels ~shadowed:body_shadowed body;
              Set.add shadowed name.txt
            | Module_type (_, mty) ->
              module_type ~shadowed mty;

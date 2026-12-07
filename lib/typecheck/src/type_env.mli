@@ -222,6 +222,15 @@ val elaborate
   -> splices:bool
   -> (Type.ty * Syntax.Type_expr.t, Typecheck_error.t) Result.t
 
+(** Evaluates (or retrieves the cached result of) the type splice [.~expr] at
+    [loc] in [module_]. *)
+val evaluate_splice
+  :  t
+  -> Module_scope.t
+  -> Syntax.Expr.t
+  -> loc:Loc.t
+  -> (Syntax.Type_expr.t, Typecheck_error.t) Result.t
+
 (** As a declaration's type, [expr] having no type variables and its arrows
     fixed modes, unwritten ones the default. *)
 val elaborate_declared
@@ -295,6 +304,10 @@ val layouts : t -> Var_layout.t
     checked and does not require evaluating a splice, so [on_type_decl] has been
     called for all of them. *)
 val ensure_decl : t -> string -> unit
+
+(** The type [name] applied to [args], as [viewpoint] sees it: an alias expanded
+    unless a seal it is outside of makes it abstract. *)
+val con : t -> viewpoint:Module_scope.t -> string -> Type.arg list -> Type.ty
 
 (** As [ensure_decl] for every declared type reachable from [ty]. *)
 val ensure_types : t -> Type.ty -> unit

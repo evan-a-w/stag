@@ -334,3 +334,26 @@ let f (v : t) = match v with `Nil -> 0
   [%expect
     {| t.stag:3:16-38: Error: This match is not exhaustive [non-exhaustive]: it does not cover ``Cons _` |}]
 ;;
+
+let%expect_test "a functor's instances warn only as its body does" =
+  let source =
+    {|
+module type S = sig exception E end
+module A = struct exception E end
+module F (X : S) (Y : S) = struct
+  let f g = match g () with | exception X.E -> 1 | exception Y.E -> 2 | n -> n
+  let h g = match g () with | exception X.E -> 1 | exception X.E -> 2 | n -> n
+end
+module M = F (A) (A)
+module N = F (A) (struct exception E end)
+|}
+  in
+  check source;
+  [%expect
+    {| t.stag:6:61-64: Warning: This exception case is unused [unused-arm]: the exception cases before it match every exception it does |}];
+  check ~w:[ "@all" ] source;
+  [%expect
+    {| t.stag:6:61-64: Error: This exception case is unused [unused-arm]: the exception cases before it match every exception it does |}];
+  check ~w:[ "@all" ] ({|[@@@warning "-unused-arm"]|} ^ source);
+  [%expect {| ok |}]
+;;

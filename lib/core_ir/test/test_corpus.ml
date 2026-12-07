@@ -100,6 +100,10 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
        (core_option.stag "Ok (464 fns)") (core_sexp.stag "Ok (918 fns)")
        (core_sexp_conv.stag "Ok (1871 fns)") (core_shadowing.stag "Ok (434 fns)")
        (core_string.stag "Ok (553 fns)") (evaluation.stag "Ok (139 fns)")
+       (functor_instances.stag "Ok (59 fns)")
+       (functor_interfaces.stag "Ok (15 fns)")
+       (functor_signatures.stag "Ok (21 fns)")
+       (functor_splices.stag "Ok (925 fns)") (functors.stag "Ok (111 fns)")
        (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (207 fns)")
        (places.stag "Ok (75 fns)") (sealing.stag "Ok (55 fns)"))))
     |}]

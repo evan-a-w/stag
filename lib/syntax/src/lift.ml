@@ -94,6 +94,8 @@ module Make (B : Builder) = struct
     | Path p -> con "Stag.Path.Name" [ B.string (Path.to_string p) ]
     | Root p -> con "Stag.Path.Name" [ B.string ("." ^ Path.to_string p) ]
     | Resolved name -> con "Stag.Path.Ref" [ B.ref_ kind name ]
+    | Resolved_module _ ->
+      raise_s [%message "Lift: a module's path is not a declaration's"]
   ;;
 
   let decl_path kind ({ txt; loc = _ } : Decl_path.t Located.t) =
@@ -395,10 +397,13 @@ module Make (B : Builder) = struct
           | Path p -> Path.to_string p
           | Root p -> "." ^ Path.to_string p
           | Resolved decl -> Decl_name.canonical_string decl
+          | Resolved_module path -> Module_path.to_string path
         in
         con "Module_alias" [ name alias_name; B.string target ]
       | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
+      | Functor _ | Module_apply _ ->
+        raise_s [%message "Lift: functors are not supported in struct quotes"]
       | Module_splice (module_name, e, _) ->
         (match A.antiquote Item e with
          | Some items -> con "Module" [ name module_name; items ]

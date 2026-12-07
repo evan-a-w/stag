@@ -65,18 +65,26 @@ module Item : sig
     | Exception of Constructor.t
     | Module of
         { name : string
-        ; implementation : string option
+        ; implementation : Module_path.t option
         (** The canonical path of the module whose items these are, if not the
             module of this name's: of an alias's target. *)
         ; items : t list
         }
     | Module_alias of
         { name : string
-        ; target : string (** Canonical. *)
+        ; target : Module_path.t
         }
     | Module_type of
         { name : string
         ; lines : string list (** Of [module type name = ...], printed. *)
+        }
+    | Functor of
+        { name : string
+        ; implementation : Module_path.t option [@sexp.option]
+        (** The canonical path its items are named under, if not its own: of the
+            functor a signature declares. *)
+        ; params : (string * t list) list
+        ; items : t list (** Of its result. *)
         }
   [@@deriving sexp_of]
 end

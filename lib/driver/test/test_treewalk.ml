@@ -346,8 +346,14 @@ let y = x
   print_s
     [%sexp
       (Or_error.try_with (fun () ->
-         Interpreter.run interpreter use_y ~level:0 ~reflect:(fun _ ->
-           raise_s [%message "abandoned"]))
+         Interpreter.run
+           interpreter
+           use_y
+           ~level:0
+           ~reflect:
+             { decl = (fun _ -> raise_s [%message "abandoned"])
+             ; type_path = Stag_syntax.Decl_ref.root_path
+             })
        : Interpreter.Value.t Or_error.t Or_error.t)];
   print_s
     [%sexp
@@ -460,7 +466,7 @@ let build_cyclic =
           desc =
             Quote
               { body = { in_ with desc = Var (Persistent (Local ident), []) }
-              ; viewpoint = Stag_types.Module_path.program [ "T" ]
+              ; viewpoint = Stag_types.Module_path.program [ Name "T" ]
               }
         }
       in
@@ -501,7 +507,7 @@ let run_places =
 |}
   in
   let wrap_places (expr : Typed.Expr.t) =
-    let vp = Stag_types.Module_path.program [ "T" ] in
+    let vp = Stag_types.Module_path.program [ Name "T" ] in
     let wrap_vp e =
       { e with
         Typed.Expr.desc =
@@ -564,7 +570,10 @@ let run_places =
           (Driver.interpreter driver)
           wrapped
           ~level:0
-          ~reflect:(fun _ -> Or_error.error_string "unexpected reflect")
+          ~reflect:
+            { decl = (fun _ -> Or_error.error_string "unexpected reflect")
+            ; type_path = Stag_syntax.Decl_ref.root_path
+            }
         |> ok_exn
       in
       print_s [%message name (v : Interpreter.Value.t)]);

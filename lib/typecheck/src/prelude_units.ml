@@ -28,6 +28,8 @@ module Checked_unit = struct
     (** The units it uses, transitively, each after those it uses. *)
     ; toplevels : (string * Toplevel_binding.t) list
     ; types : Type_env.Slice.t
+    ; made : Module_scope.Made.t
+    (** The instances its check made in its modules, which [types] declares. *)
     ; type_decls : (string * Signature.Type_decl.t) list
     ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
     ; sccs : (Typed.Scc.t * Typed.Allocation.t list) list
@@ -70,6 +72,7 @@ type check =
   t
   -> session:Session.t
   -> name:string
+  -> made:Module_scope.Made.t
   -> first_id:int
   -> stamps:Stamp_counter.t
   -> interpreter:Interpreter.t
@@ -89,8 +92,9 @@ let no_splices splice : (_, Module_scope.Force_error.t) Result.t =
              (Error.of_string "the prelude cannot have declaration splices"))))
 ;;
 
-let unit_of_path = function
-  | _root :: "Core" :: module_ :: _ -> "Core." ^ module_
+let unit_of_path (path : Module_path.t) =
+  match path.segments with
+  | Name "Core" :: segment :: _ -> "Core." ^ Module_path.Segment.name segment
   | _ -> "prelude"
 ;;
 
@@ -98,19 +102,22 @@ let unit_of_declaration module_ (toplevel : Syntax.Toplevel.t) =
   match
     Module_scope.path module_, (fst (Syntax.Toplevel.unattributed toplevel)).txt
   with
-  | ( [ _root; "Core" ]
+  | ( { Module_path.root = Prelude; segments = [ Name "Core" ] }
     , ( Module (name, _)
       | Sealed_module (name, _, _)
       | Module_alias (name, _, _)
+      | Module_apply { name; _ }
+      | Functor { name; _ }
       | Module_type (name, _) ) ) -> "Core." ^ name.txt
   | path, _ -> unit_of_path path
 ;;
 
+(* The unit of the prelude's member or module of canonical name [name]. *)
 let unit_of_name name =
-  Option.map (Prelude_path.relative name) ~f:(fun relative ->
-    match String.split relative ~on:'.' with
-    | "Core" :: module_ :: _ -> "Core." ^ module_
-    | _ -> "prelude")
+  let path = Module_path.of_string name in
+  match path.root with
+  | Prelude -> Some (unit_of_path path)
+  | Program -> None
 ;;
 
 let create toplevels ~const_toplevels ~interpreter =
@@ -142,12 +149,13 @@ let create toplevels ~const_toplevels ~interpreter =
   let scope =
     Module_scope.create_root
       ~enclosing:builtins
-      ~path:[ Prelude_path.root ]
+      ~path:(Module_path.prelude [])
       ~warnings:Warning.Settings.off
       ~types:[]
       ~declare
       ~force:no_splices
       ~report:(Queue.enqueue errors)
+      ~shared:true
       ()
   in
   Timings.record Module_scope (fun () -> Module_scope.add scope toplevels);
@@ -179,6 +187,7 @@ let create toplevels ~const_toplevels ~interpreter =
 ;;
 
 let group t unit = Hashtbl.find t.group unit |> Option.value ~default:unit
+let owns t ~name path = String.equal (group t (unit_of_path path)) name
 
 let members t name =
   Hashtbl.keys t.index
@@ -187,10 +196,11 @@ let members t name =
        ~compare:(Comparable.lift Int.compare ~f:(Hashtbl.find_exn t.index))
 ;;
 
-let rec add (env : Program_env.t) (unit : Checked_unit.t) ~added =
+let rec add (env : Program_env.t) (unit : Checked_unit.t) ~made ~added =
   if not (Hash_set.mem (Imports.units env.imports) unit.name)
   then (
-    List.iter unit.deps ~f:(add env ~added);
+    List.iter unit.deps ~f:(add env ~made ~added);
+    Module_scope.Made.adopt made unit.made;
     Program_env.add_unit
       env
       ~name:unit.name
@@ -230,16 +240,22 @@ let check_program_ids t env ~fresh =
 
 (* What of [env], which checked the unit [name] with ids from [first_id], is the
    unit's own. *)
-let finish t (env : Program_env.t) ~fresh ~name ~first_id ~type_decls =
+let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
   check_ids
     env
     ~fresh
     ~limit:(first_id + t.id_block)
     ~what:(sprintf "The prelude unit %s" name);
-  let own_name key =
-    Option.exists (unit_of_name key) ~f:(fun unit ->
-      String.equal (group t unit) name)
+  (* The functors of signatures' functor items it made are its check's own. The
+     instances it made are kept with their declarations. *)
+  let own_path (path : Module_path.t) =
+    (not (Module_path.mentions_sig_stub path))
+    &&
+    match path.root with
+    | Prelude -> String.equal (group t (unit_of_path path)) name
+    | Program -> false
   in
+  let own_name key = own_path (Canonical_name.of_string key).module_ in
   let own_ident (ident : Typed.Ident.t) =
     ident.stamp >= first_id && ident.stamp < first_id + t.id_block
   in
@@ -272,6 +288,7 @@ let finish t (env : Program_env.t) ~fresh ~name ~first_id ~type_decls =
   ; deps
   ; toplevels
   ; types
+  ; made = Module_scope.Made.owned made ~own:own_path
   ; type_decls
   ; ident_info = Map.filter_keys env.ident_info ~f:own_ident
   ; sccs =
@@ -314,6 +331,7 @@ let rec checked t unit ~session ~(check : check) =
              let type_decls = Queue.create () in
              let stamps = Stamp_counter.create ~first:first_id () in
              let interpreter = t.interpreter ~stamps in
+             let made = Module_scope.Made.create () in
              Interpreter.set_limits interpreter limits;
              Interpreter.set_output interpreter ignore;
              let env, fresh =
@@ -321,6 +339,7 @@ let rec checked t unit ~session ~(check : check) =
                  t
                  ~session
                  ~name
+                 ~made
                  ~first_id
                  ~stamps
                  ~interpreter
@@ -335,6 +354,7 @@ let rec checked t unit ~session ~(check : check) =
                env
                ~fresh
                ~name
+               ~made
                ~first_id
                ~type_decls:(Queue.to_list type_decls)))
      with
@@ -362,7 +382,7 @@ let rec checked t unit ~session ~(check : check) =
          checked t first ~session ~check))
 ;;
 
-let prepare t (env : Program_env.t) ~session ?own ~check () =
+let prepare t (env : Program_env.t) ~session ?own ~made ~check () =
   List.iter Type_env.builtins ~f:(Type_env.declare env.type_env t.builtins);
   Queue.iter t.externals ~f:(fun (symbol, loc) ->
     if not (Hashtbl.mem env.externals symbol)
@@ -381,7 +401,7 @@ let prepare t (env : Program_env.t) ~session ?own ~check () =
     match unit_of_name name with
     | Some unit when (not (Hash_set.mem units unit)) && Hashtbl.mem t.items unit
       ->
-      add env (checked t unit ~session ~check) ~added;
+      add env (checked t unit ~session ~check) ~made ~added;
       true
     | Some _ | None -> false)
 ;;
@@ -443,4 +463,5 @@ let find toplevels ~const_toplevels ~interpreter =
 
 module Private = struct
   let set_id_block size = id_block_override := size
+  let expansion_count t = Module_scope.expansion_count t.scope
 end

@@ -119,7 +119,12 @@ let of_toplevels text toplevels =
       [ symbol ~detail:"bench" ~kind:Event ~loc ~name_loc:name.loc name.txt ]
     | Include (_, expansion) -> of_expansion expansion
     | Attributed (toplevel, _) -> of_toplevel toplevel
-    | Attribute _ | Sealed_module _ | Module_alias _ | Module_type _ -> []
+    | Attribute _
+    | Sealed_module _
+    | Module_alias _
+    | Module_type _
+    | Functor _
+    | Module_apply _ -> []
   and of_expansion expansion =
     Option.value_map expansion ~default:[] ~f:(fun expansion ->
       List.concat_map expansion.txt ~f:of_toplevel)
@@ -132,6 +137,7 @@ let of_interface text interface =
   let rec of_module_type (mty : Syntax.Module_type.t) =
     match mty.txt with
     | Sig items -> List.concat_map items ~f:of_item
+    | Functor (_, result) -> of_module_type result
     | With (mty, _) -> of_module_type mty
     | Path _ -> []
   and of_item (item : Syntax.Module_type.Item.t) =

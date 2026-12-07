@@ -140,6 +140,48 @@ module Kind : sig
         ; expected : string
         }
     | Module_alias_cycle of string
+    | Functor_as_module of string
+    | Functor_instantiated_infinitely of string
+    | Functor_applications_too_deep of int
+    | Functor_argument_cut of string
+    | Struct_argument_named of
+        { argument : string
+        ; functor_ : string
+        }
+    | Splice_differs_in_instance of
+        { instance : string
+        ; functor_ : string
+        }
+    | Splice_incomparable_in_instance of
+        { instance : string
+        ; functor_ : string
+        }
+    | Functor_application_in_value_path of string
+    | Not_a_functor of string
+    | Functor_arity of
+        { functor_ : string
+        ; expected : int
+        ; got : int
+        }
+    | Functor_signature_mismatch of
+        { name : string
+        ; reason : string
+        }
+    | Functor_argument_mismatch of
+        { functor_ : string
+        ; param : string
+        ; error : t
+        }
+    | Functor_signature_param_mismatch of
+        { name : string
+        ; param : string
+        ; impl_param : string
+        ; error : t
+        }
+    | Functor_signature_result_mismatch of
+        { name : string
+        ; error : t
+        }
     | Module_type_cycle of string
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)
@@ -197,6 +239,13 @@ module Kind : sig
         }
     (** Of [toplevel], which may use the mutable toplevel [mutable_] when run:
         mutable toplevels have only a runtime instance. *)
+    | Compile_time_use_of_param of
+        { toplevel : string
+        ; param : Module_path.t
+        ; direct : bool
+        }
+    (** Of [toplevel], which is ([direct]) or may use when run a value of the
+        functor's parameter [param], by its canonical name ([F.O]). *)
     | Mode_error of Mode.Error.t
     (** A value whose mode exceeds what its use allows, eg. a [nonportable] one
         captured by a closure used in a quote. *)
@@ -244,6 +293,7 @@ module Kind : sig
         antiquotes, eg. one with an antiquote where a name is expected: the
         message says why. *)
     | Misplaced_type_splice
+    | Splice_in_signature
     (** A type splice within a quote or compile-time code, where nothing
         evaluates it. *)
     | Misplaced_mut
@@ -344,7 +394,7 @@ module Kind : sig
         after the splice. *)
     | Hidden_by_signature of
         { error : t
-        ; module_ : string
+        ; module_ : Module_path.t
         ; erroneous : bool
         }
     (** [error], for a member that the signature of [module_] hides: if
@@ -366,7 +416,7 @@ module Kind : sig
     | Already_reported
     (** In place of an error reported already, eg. what the declaration splice
         that failed would have generated, to report nothing more. *)
-    | Alias_unresolvable of string
+    | Alias_unresolvable of Module_path.t
     (** [Already_reported], for a path through the alias module of this
         canonical name, which failed to resolve. *)
     | Internal_error of Error.t
@@ -413,7 +463,7 @@ val already_reported : t
 val is_already_reported : t -> bool
 
 (** The module and [erroneous] of the [Hidden_by_signature] [t] is, or wraps. *)
-val hidden_by_signature : t -> (string * bool) option
+val hidden_by_signature : t -> (Module_path.t * bool) option
 
 (** The runtime error of a splice evaluation failure [t] is, or wraps. *)
 val splice_evaluation_error : t -> Error.t option

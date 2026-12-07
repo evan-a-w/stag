@@ -29,8 +29,16 @@ type t = private
       included. *)
   ; mutable syntax_errors : bool
   (** Whether the program has code that did not parse, reported by the parser. *)
+  ; mutable muted : bool
+  (** Errors are not reported: of a functor instance's code. *)
+  ; mutable muted_errors : (int * Typecheck_error.t) list
+  (** The errors muted, latest first, each with [muted_count] once it was. *)
+  ; mutable muted_count : int (** How many errors were muted. *)
   ; splice_starts : int Stack.t
   (** The index each declaration splice being generated began at, innermost
+      first. *)
+  ; compile_time_viewpoints : Module_scope.t Stack.t
+  (** The viewpoint of each compile-time splice currently running, innermost
       first. *)
   ; mutable_idents : Typed.Ident.Hash_set.t
   (** Of the [let mut]s, local and toplevel. *)
@@ -51,6 +59,10 @@ type t = private
   ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
   (** The infos of the units added, in order, and what reports their errors not
       attributed, which [isolated] keeps. *)
+  ; splice_agreement : Splice_agreement.t
+  ; syntax_splices : Syntax_splice.t String.Table.t
+  (** By [Loc.to_string] of the splice: what errors found later at it, of checks
+      deferred (functor applications), are in. *)
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -86,9 +98,16 @@ val use_seals : t -> Seal_check.t -> unit
 (** An error of a declaration, which reports it only once. *)
 val report_declaration : t -> Typecheck_error.t -> unit
 
-(** Drops the errors [f] holds of among those reported since [t.reported] was
-    [since]: consequences of an error reported instead. *)
-val retract : t -> since:int -> f:(Typecheck_error.t -> bool) -> unit
+(** When some errors were reported or muted, to [retract] those since. *)
+module Mark : sig
+  type t
+end
+
+val mark : t -> Mark.t
+
+(** Drops the errors [f] holds of among those reported or muted since [since]:
+    consequences of an error reported instead. *)
+val retract : t -> since:Mark.t -> f:(Typecheck_error.t -> bool) -> unit
 
 (** A [fallback] error is shown only if no other of the component is. *)
 val report_by
@@ -142,9 +161,7 @@ exception Uses_unfinished
 val at_compile_time
   :  t
   -> viewpoint:Module_scope.t
-  -> (reflect:
-        (Syntax.Decl_name.t -> (Reflected_decl.Reflection.t, Error.t) Result.t)
-      -> ('a, Error.t) Result.t)
+  -> (reflect:Reflector.t -> ('a, Error.t) Result.t)
   -> loc:Loc.t
   -> error:(Error.t -> Typecheck_error.t)
   -> ('a, Typecheck_error.t) Result.t
@@ -177,3 +194,34 @@ val imported_entry : t -> Toplevel_binding.t -> Env.Entry.t -> Env.Entry.t
     picks those shown: a check importing them picks those it shows of them with
     its own. *)
 val imported_uses : t -> drop:(Typecheck_error.t -> bool) -> Imports.Uses.t
+
+(** Runs [f] with [muted] as [t.muted]. *)
+val with_muted : t -> bool -> f:(unit -> 'a) -> 'a
+
+(** [report], even from an instance, whose errors are muted. *)
+val report_unmuted : ?once:Once_key.t -> t -> Typecheck_error.t -> unit
+
+(** [Splice_agreement.record], reporting its error even from an instance. *)
+val record_splice
+  :  t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> code:Syntax.Expr.t option
+  -> Splice_agreement.Expansion.t
+  -> unit
+
+(** [Splice_agreement.record_failure]. *)
+val record_splice_failure
+  :  t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> code:Syntax.Expr.t option
+  -> unit
+
+(** [Splice_agreement.body_status]. *)
+val splice_body_status
+  :  t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> code:Syntax.Expr.t option
+  -> [ `Expanded | `Failed | `Unchecked ]

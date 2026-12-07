@@ -13,7 +13,9 @@ let constructor_refs =
      let rec add ~(module_ : Module_path.t) (item : Syntax.Toplevel.t) =
        match item.txt with
        | Module (name, items) | Sealed_module (name, _, items) ->
-         List.iter items ~f:(add ~module_:(Module_path.child module_ name.txt))
+         List.iter
+           items
+           ~f:(add ~module_:(Module_path.child module_ (Name name.txt)))
        | Attributed (item, _) -> add ~module_ item
        | Type { name; kind = Variant constructors; params = _; nonrec_ = _ } ->
          let type_name = qualify module_ name.txt in
@@ -35,6 +37,8 @@ let constructor_refs =
        | Module_alias _
        | Module_splice _
        | Module_type _
+       | Functor _
+       | Module_apply _
        | Include _
        | Attribute _ -> ()
      in

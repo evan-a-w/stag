@@ -3,7 +3,7 @@ open Syntax
 
 let none = Located.create
 let name : string -> Name.t = none
-let located_path name = none (Decl_path.Path (Path.of_string name))
+let located_path name = none (Decl_path.of_canonical name)
 let labelled = List.map ~f:(fun (label, x) -> name label, x)
 
 module Ty = struct
@@ -19,7 +19,7 @@ let expr desc : Expr.t = none desc
 let int n = expr (Lit (Int (Int64.of_int n)))
 let string s = expr (Lit (String s))
 let unit = expr (Lit Unit)
-let var name = expr (Var (Path (Path.of_string name), Annot.none))
+let var name = expr (Var (Decl_path.of_canonical name, Annot.none))
 let app f args = List.fold args ~init:f ~f:(fun f x -> expr (App (f, x)))
 
 let binder s : Binder.t =

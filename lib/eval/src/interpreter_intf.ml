@@ -10,6 +10,16 @@ module type Value = sig
       [max_length], it is cut there and followed by [...]. *)
   val to_string_hum : ?max_length:int -> t -> string
 
+  val type_id : t Type_equal.Id.t
+
+  (** Whether [a] and [b] are the same value: immutable data (scalars, strings,
+      tuples, records, constructors, boxes, types, refs) structurally, the names
+      it holds (of constructors, record types, ...) the same by
+      [same_name a_name b_name], and anything else (pointers and arrays, whose
+      contents may change, functions and code) only if it is the same object.
+      Functions made separately differ even when they would behave the same. *)
+  val same : t -> t -> same_name:(string -> string -> bool) -> bool
+
   (** The syntax [t] represents as a value of the [Prelude]'s type of it
       ([Stag.Expr.t] etc.), as [Syntax_value_intf.S.of_value]. *)
   val to_syntax : 'a Generated_syntax.t -> t -> loc:Loc.t -> 'a Or_error.t
@@ -53,7 +63,7 @@ module type S = sig
       code given must be fresh. *)
   val set_check_code
     :  t
-    -> (Run_code.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t)
+    -> (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
     -> unit
 
   (** Every ident evaluated needs its info: the typechecker adds each as it
@@ -94,7 +104,7 @@ module type S = sig
     -> level:int
     -> viewpoint:Module_path.t
     -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
-    -> reflect:(Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t)
+    -> reflect:Reflector.t
     -> (Typed.Expr.t * (Typed.Ident.t * Type.ty) list) Or_error.t
 
   (** Evaluates [expr] at compile time, as [splice], at [level] in an empty env,
@@ -103,7 +113,7 @@ module type S = sig
     :  t
     -> Typed.Expr.t
     -> level:int
-    -> reflect:(Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t)
+    -> reflect:Reflector.t
     -> Value.t Or_error.t
 
   (** The info of [ident] if it is bound globally, eg. a value embedded by a

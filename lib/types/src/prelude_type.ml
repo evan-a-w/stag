@@ -12,17 +12,23 @@ type t =
 
 let canonical_name = function
   | Stag_type ->
-    Canonical_name.create (Module_path.prelude [ "Stag"; "Type" ]) "t"
+    Canonical_name.create (Module_path.of_names Prelude [ "Stag"; "Type" ]) "t"
   | Type_ref ->
-    Canonical_name.create (Module_path.prelude [ "Stag"; "Type_ref" ]) "t"
+    Canonical_name.create
+      (Module_path.of_names Prelude [ "Stag"; "Type_ref" ])
+      "t"
   | Constructor_ref ->
     Canonical_name.create
-      (Module_path.prelude [ "Stag"; "Constructor_ref" ])
+      (Module_path.of_names Prelude [ "Stag"; "Constructor_ref" ])
       "t"
   | Field_ref ->
-    Canonical_name.create (Module_path.prelude [ "Stag"; "Field_ref" ]) "t"
+    Canonical_name.create
+      (Module_path.of_names Prelude [ "Stag"; "Field_ref" ])
+      "t"
   | Value_ref ->
-    Canonical_name.create (Module_path.prelude [ "Stag"; "Value_ref" ]) "t"
+    Canonical_name.create
+      (Module_path.of_names Prelude [ "Stag"; "Value_ref" ])
+      "t"
   | List -> Canonical_name.create (Module_path.prelude []) "list"
   | Option -> Canonical_name.create (Module_path.prelude []) "option"
 ;;

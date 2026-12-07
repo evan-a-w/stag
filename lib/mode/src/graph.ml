@@ -2071,3 +2071,29 @@ let witnessed pairs =
       && List.for_all below ~f:(fun c ->
         holds (image c.other) c.implied_morphism img))
 ;;
+
+let is_open_outer node =
+  match node.state with
+  | Rank _ -> node.lower < node.upper
+  | Generic _ -> false
+;;
+
+let has_outer_constraint node =
+  match node.state with
+  | Rank _ -> false
+  | Generic { above; below; guarded; scheme_meets } ->
+    List.exists above ~f:(fun { other; implied_morphism; _ } ->
+      is_open_outer other
+      && Morphism.left implied_morphism node.upper > other.lower)
+    || List.exists below ~f:(fun { other; implied_morphism; _ } ->
+      is_open_outer other
+      && Morphism.left implied_morphism other.upper > node.lower)
+    || List.exists guarded ~f:(fun { kind; _ } ->
+      match kind with
+      | Edge (lo, m, hi) ->
+        (is_open_outer lo || is_open_outer hi)
+        && Morphism.left m lo.upper > hi.lower
+      | Upper _ | Lower _ -> false)
+    || List.exists scheme_meets ~f:(fun { a; b; c; _ } ->
+      is_open_outer a || is_open_outer b || is_open_outer c)
+;;

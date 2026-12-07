@@ -146,8 +146,13 @@ let constructor_path (c : Typed.Constructor_ref.t) =
   resolved c.name ~views:c.views
 ;;
 
-let expr_or_error (expr : Typed.Expr.t) =
+let expr_or_error ?embedded (expr : Typed.Expr.t) =
   let open Or_error.Let_syntax in
+  let local names ident =
+    match Names.local names ident, embedded with
+    | Error _, Some embedded -> Ok (embedded ident)
+    | result, (Some _ | None) -> result
+  in
   let located loc txt = Located.create ~loc txt in
   let rec pattern names (p : Typed.Pattern.t) : Syntax.Pattern.t =
     let go = pattern names in
@@ -186,11 +191,11 @@ let expr_or_error (expr : Typed.Expr.t) =
     let resolved name = resolved ~views name in
     function
     | Bound (Local ident) | Persistent (Local ident) ->
-      let%map name = Names.local names ident in
+      let%map name = local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Ok (resolved ident.name)
-    | Free name -> Ok (Path (Syntax.Path.of_string name))
+    | Free name -> Ok (Syntax.Decl_path.of_canonical name)
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
     | Intrinsic Ptr_make -> Ok (resolved (Prelude_path.canonical "Ptr.make"))
     | Intrinsic Box_make -> Ok (resolved (Prelude_path.canonical "Box.make"))
@@ -336,7 +341,7 @@ let expr_or_error (expr : Typed.Expr.t) =
             |> Map.map ~f:(fun (binder : Typed.Binder.t) ->
               match binder with
               | Local ident ->
-                let%map name = Names.local names ident in
+                let%map name = local names ident in
                 `Local name
               | Toplevel ident -> Ok (`Toplevel ident))
             |> Map.combine_errors
@@ -479,8 +484,8 @@ let expr_or_error (expr : Typed.Expr.t) =
   go (Names.create expr) expr
 ;;
 
-let expr expr : (_, Error.t) Result.t =
-  match expr_or_error expr with
+let expr ?embedded expr : (_, Error.t) Result.t =
+  match expr_or_error ?embedded expr with
   | Ok expr -> Ok expr
   | Error error -> Error (Inexpressible error)
   | exception Reached -> Error Reached_error

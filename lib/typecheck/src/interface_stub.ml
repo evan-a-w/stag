@@ -8,6 +8,16 @@ let is_stub (attributes : Syntax.Attribute.t list) =
     String.equal attribute.name.txt attribute_name)
 ;;
 
+let mark (toplevel : Syntax.Toplevel.t) =
+  Located.create
+    ~loc:toplevel.loc
+    (Syntax.Toplevel.Attributed
+       ( toplevel
+       , { name = Located.create ~loc:toplevel.loc attribute_name
+         ; payload = None
+         } ))
+;;
+
 let is_error (error : Typecheck_error.t) =
   match Typecheck_error.splice_evaluation_error error with
   | None -> false
@@ -36,24 +46,73 @@ let raising =
            "Interface_stub: template" (error : Stag_syntax.Parser.Error.t)])
 ;;
 
+(* The value's declaration, of the signature's type and mode: [Sig_val]'s, which
+   is how a seal shows it. Its code raises, when called if a function. *)
+let val_ ~mut_ (ty : Syntax.Type_expr.t) =
+  let { Sig_val.ty; mode; mut_ = _ } = Sig_val.create ~mut_ ty in
+  let rec curried_arity (ty : Syntax.Type_expr.t) =
+    match ty.txt with
+    | Constrained (ty, _) | Bounded (ty, _) -> curried_arity ty
+    | Arrow (_, ty2) | Curried_arrow (_, _, ty2) ->
+      (match ty2.txt with
+       | Arrow _ | Curried_arrow _ -> 1 + curried_arity ty2
+       | _ -> 1)
+    | _ -> 0
+  in
+  let annot = { Syntax.Annot.ty = Some ty; mode = Some mode } in
+  let expr : Syntax.Expr.t =
+    let body = force raising in
+    let arity = curried_arity ty in
+    if arity > 0
+    then
+      Located.create
+        ~loc:body.loc
+        (Syntax.Expr.Fun
+           ( List.init arity ~f:(fun _ ->
+               Syntax.Binder.Wildcard body.loc, Syntax.Annot.none)
+           , body ))
+    else body
+  in
+  annot, expr
+;;
+
 let rec items ~module_types (sig_items : Syntax.Module_type.Item.t list) =
   let module_types = ref module_types in
   List.map sig_items ~f:(fun (item : Syntax.Module_type.Item.t) ->
     let toplevel (desc : Syntax.Toplevel.desc) =
       Some [ Located.create ~loc:item.loc desc ]
     in
+    let declared desc = Some [ mark (Located.create ~loc:item.loc desc) ] in
     match item.txt with
     | Type decl -> toplevel (Syntax.Toplevel.Type decl)
-    | Val { name; mut_ = false; ty = _ } ->
-      toplevel (Let (name, [], Syntax.Annot.none, force raising))
-    | Val { name; mut_ = true; ty = _ } ->
-      toplevel (Let_mut (name, Syntax.Annot.none, force raising))
+    | Val { name; mut_ = false; ty } ->
+      let annot, expr = val_ ~mut_:false ty in
+      declared (Let (name, [], annot, expr))
+    | Val { name; mut_ = true; ty } ->
+      let annot, expr = val_ ~mut_:true ty in
+      declared (Let_mut (name, annot, expr))
     | Exception (name, args) -> toplevel (Exception (name, args))
     | Module_alias (name, target) ->
       toplevel (Module_alias (name, None, target))
     | Module_type (name, mty) ->
       module_types := (name.txt, mty) :: !module_types;
       toplevel (Module_type (name, mty))
+    | Module (name, ({ txt = Functor _; _ } as mty)) ->
+      let rec unfold (mty : Syntax.Module_type.t) params =
+        match mty.txt with
+        | Functor (param, result) -> unfold result (param :: params)
+        | _ -> List.rev params, mty
+      in
+      let params, result = unfold mty [] in
+      Option.map
+        (of_module_type ~module_types:!module_types result)
+        ~f:(fun body ->
+          [ mark
+              (Located.create
+                 ~loc:item.loc
+                 (Syntax.Toplevel.Functor
+                    { name; params; result = Some result; body }))
+          ])
     | Module (name, mty) ->
       Option.map
         (of_module_type ~module_types:!module_types mty)
@@ -67,8 +126,8 @@ and of_module_type ~module_types (mty : Syntax.Module_type.t) =
   match mty.txt with
   | Sig sig_items -> items ~module_types sig_items
   | Path (Path path) ->
-    (match (path :> string list) with
-     | [ name ] ->
+    (match path with
+     | [ Name name ] ->
        (* A module type is defined in terms of the ones before it. *)
        (match
           List.drop_while module_types ~f:(fun (name', _) ->
@@ -77,7 +136,9 @@ and of_module_type ~module_types (mty : Syntax.Module_type.t) =
         | (_, mty) :: before -> of_module_type ~module_types:before mty
         | [] -> None)
      | _ -> None)
-  | Path (Root _ | Resolved _) | With (_, With_module _) -> None
+  | Path (Root _ | Resolved _ | Resolved_module _)
+  | With (_, With_module _)
+  | Functor _ -> None
   | With (inner, With_type (modules, (decl : Syntax.Type_decl.t))) ->
     Option.bind (of_module_type ~module_types inner) ~f:(with_type modules decl)
 
@@ -110,13 +171,10 @@ and with_type
 
 let sealed (name : Syntax.Name.t) (mty : Syntax.Module_type.t) =
   Option.map (of_module_type ~module_types:[] mty) ~f:(fun body ->
-    Located.create
-      ~loc:name.loc
-      (Syntax.Toplevel.Attributed
-         ( Located.create
-             ~loc:name.loc
-             (Syntax.Toplevel.Sealed_module (name, mty, body))
-         , { name = Located.create ~loc:name.loc attribute_name
-           ; payload = None
-           } )))
+    mark
+      (Located.create
+         ~loc:name.loc
+         (Syntax.Toplevel.Sealed_module (name, mty, body))))
 ;;
+
+let of_items sig_items = items ~module_types:[] sig_items

@@ -33,6 +33,7 @@ type t =
   | Module
   | Struct
   | Sig
+  | Functor
   | Val
   | Include
   | End

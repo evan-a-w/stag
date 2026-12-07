@@ -218,5 +218,9 @@ let match_scheme ~aliases ~parent ~caller ~scheme ~instance =
     walk_scheme String.Set.empty s_row
   in
   match_ty scheme inst;
-  { ty_map = !ty_map; row_map = !row_map; pres_map = !pres_map }
+  if phys_equal !ty_map parent.ty_map
+     && phys_equal !row_map parent.row_map
+     && phys_equal !pres_map parent.pres_map
+  then parent
+  else { ty_map = !ty_map; row_map = !row_map; pres_map = !pres_map }
 ;;

@@ -653,6 +653,37 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
   | Module_type (n, s), Module_type (n', s') when Module_type.equal s s' ->
     let+ n = name n n' in
     Toplevel.Module_type (n, s)
+  | ( Functor { name = n; params; result; body }
+    , Functor { name = n'; params = params'; result = result'; body = body' } )
+    when List.equal
+           (fun ((p : Name.t), s) ((p' : Name.t), s') ->
+             String.equal p.txt p'.txt && Module_type.equal s s')
+           params
+           params'
+         && Option.equal Module_type.equal result result' ->
+    let* n = name n n' in
+    let+ body = toplevels body body' in
+    Toplevel.Functor { name = n; params; result; body }
+  | ( Module_apply { name = n; mty; functor_; args }
+    , Module_apply { name = n'; mty = mty'; functor_ = functor'; args = args' }
+    )
+    when Option.equal Module_type.equal mty mty'
+         && Decl_path.equal functor_.txt functor'.txt ->
+    let* n = name n n' in
+    let+ args =
+      list
+        (fun (arg : Module_arg.t) (arg' : Module_arg.t) ->
+          match arg, arg' with
+          | Arg_path p, Arg_path p' when Decl_path.equal p.txt p'.txt ->
+            Some arg
+          | Arg_struct ts, Arg_struct ts' ->
+            let+ ts = located toplevels ts ts' in
+            Module_arg.Arg_struct ts
+          | (Arg_path _ | Arg_struct _), _ -> None)
+        args
+        args'
+    in
+    Toplevel.Module_apply { name = n; mty; functor_; args }
   | Module_splice (n, e, x), Module_splice (n', e', x') ->
     let* n = name n n' in
     let* e = expr e e' in
@@ -699,6 +730,8 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
       | Module_alias _
       | Sealed_module _
       | Module_type _
+      | Functor _
+      | Module_apply _
       | Module_splice _
       | Include _
       | Expect_test _

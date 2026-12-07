@@ -119,6 +119,7 @@ let signature_of_source t (signature : Signature.t) path =
         | Module _
         | Module_alias _
         | Module_type _
+        | Functor _
         | Value _
         | Type _
         | Exception _ -> true))
@@ -141,11 +142,13 @@ let signature_of_source t (signature : Signature.t) path =
                    | Type _
                    | Exception _
                    | Module_alias _
-                   | Module_type _ -> false)
+                   | Module_type _
+                   | Functor _ -> false)
              })
       | Module _
       | Module_alias _
       | Module_type _
+      | Functor _
       | Value _
       | Type _
       | Exception _ -> None))

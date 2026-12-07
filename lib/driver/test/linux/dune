@@ -7,4 +7,10 @@
  (preprocess
   (pps ppx_jane))
  (inline_tests)
- (libraries core stag_common stag_syntax stag_driver stag_treewalk stag_runtime_eval))
+ (libraries
+  core
+  stag_common
+  stag_syntax
+  stag_driver
+  stag_treewalk
+  stag_runtime_eval))

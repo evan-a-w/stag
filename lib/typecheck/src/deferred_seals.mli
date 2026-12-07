@@ -12,5 +12,6 @@ val add : t -> Seal_check.t -> (unit -> unit) -> unit
 (** Marks the checks to run. *)
 val use : t -> Seal_check.t list -> unit
 
-(** Runs the checks marked, and those marked as they run. *)
-val run_used : t -> unit
+(** Runs the checks marked, and those marked as they run, returning whether any
+    ran. *)
+val run_used : t -> bool

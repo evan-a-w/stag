@@ -27,9 +27,7 @@ end
 module Phase = struct
   type t =
     | Run_time
-    | Compile_time of
-        { reflect : Syntax.Decl_name.t -> Reflected_decl.Reflection.t Or_error.t
-        }
+    | Compile_time of { reflect : Reflector.t }
     | Expect_test of { on_expect : string Located.t -> unit }
 
   let is_compile_time = function
@@ -247,7 +245,8 @@ type t =
   ; global_slots : Global_entry.t Compiled.Global_id.Table.t
   ; mutable persistent_roots : Root_table.Id.t list
   ; mutable check_code :
-      (Run_code.t -> ty:Type.ty -> level:int -> Typed.Expr.t Or_error.t) option
+      (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
+        option
   ; pending_exn : Rt.Global.t
   ; expr_unit_cache : Expr_cache_entry.t list Expr_cache_key.Table.t
   ; tail_scratch : Tail_scratch.t
@@ -2616,6 +2615,12 @@ and run_code
          ~f:(fun (ident, ((snap : Runtime_objects.Value_snapshot.t), _)) ->
            ident, snap.ty)
   in
+  let run_level =
+    if Phase.is_compile_time t.phase
+    then Int.min (-1) (level - 1)
+    else level - 1
+  in
+  let delta = level - run_level in
   let binders = Queue.create () in
   let%map unit =
     Exn.protect
@@ -2627,8 +2632,12 @@ and run_code
             ~find_ident_info:(fun ident -> Hashtbl.find_exn t.ident_info ident)
             ~add_ident_info:(fun ~ident ~(info : Typed.Ident_info.t) ->
               Queue.enqueue binders ident;
-              (* The code runs a level below the one it was built for. *)
-              add_ident_info t ~ident ~info:{ info with level = info.level - 1 })
+              (* The code runs a level below the one it was built for, and at
+                 compile time always below level 0. *)
+              add_ident_info
+                t
+                ~ident
+                ~info:{ info with level = info.level - delta })
             ~code_viewpoint:viewpoint
             ~splice_viewpoint:viewpoint
             expr
@@ -2650,12 +2659,12 @@ and run_code
                   ident, capture_ty)
             ; captured = embedded_captures
             }
-            ~ty:result_ty
-            ~level:(level - 1)
+            ~ty:(Some result_ty)
+            ~level:run_level
         in
         (* Code built while it runs instantiates the binders of its quotes. *)
         if has_quote expr then Queue.clear binders;
-        Lower.compile_expr t.lower ~level:(level - 1) ~bindings expr)
+        Lower.compile_expr t.lower ~level:run_level ~bindings expr)
       ~finally:(fun () ->
         Queue.iter binders ~f:(fun ident ->
           Hashtbl.remove t.ident_info ident;
@@ -3037,7 +3046,7 @@ let find t ~ident =
 
 let check_run_code t code ~ty ~level =
   match t.check_code with
-  | Some check_code -> check_code code ~ty ~level
+  | Some check_code -> check_code code ~ty:(Some ty) ~level
   | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
 ;;
 

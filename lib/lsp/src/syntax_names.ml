@@ -29,8 +29,9 @@ end
 type add = ?declaration:bool -> kind:Kind.t -> loc:Loc.t -> string list -> unit
 
 let decl_path ~(add : add) ~kind ~loc : Syntax.Decl_path.t -> unit = function
-  | Path path | Root path -> add ~kind ~loc (path :> string list)
-  | Resolved _ -> ()
+  | Path path | Root path ->
+    add ~kind ~loc (List.map path ~f:Syntax.Path.Segment.name)
+  | Resolved _ | Resolved_module _ -> ()
 ;;
 
 let rec is_function_type (ty : Syntax.Type_expr.t) =
@@ -86,6 +87,9 @@ let collect ?(walk_expansion = Fn.const true) f =
     match mty.txt with
     | Path _ -> ()
     | Sig items -> List.iter items ~f:(walk_sig_item ~quoted)
+    | Functor ((_, param), result) ->
+      walk_module_type ~quoted param;
+      walk_module_type ~quoted result
     | With (mty, constraint_) ->
       walk_module_type ~quoted mty;
       (match constraint_ with
@@ -175,6 +179,20 @@ let collect ?(walk_expansion = Fn.const true) f =
       Option.iter mty ~f:module_type;
       decl_path ~add ~kind:Module ~loc:target.loc target.txt
     | Module_type (_, mty) -> module_type mty
+    | Functor { name = module_name; params; result; body } ->
+      name ~declaration:true Module module_name;
+      List.iter params ~f:(fun (param, mty) ->
+        name ~declaration:true Module param;
+        module_type mty);
+      Option.iter result ~f:module_type;
+      walk_toplevels ~quoted body
+    | Module_apply { name = module_name; mty; functor_; args } ->
+      name ~declaration:true Module module_name;
+      Option.iter mty ~f:module_type;
+      decl_path ~add ~kind:Module ~loc:functor_.loc functor_.txt;
+      List.iter args ~f:(function
+        | Arg_path path -> decl_path ~add ~kind:Module ~loc:path.loc path.txt
+        | Arg_struct toplevels -> walk_toplevels ~quoted toplevels.txt)
     | Attribute _ -> ()
   and expansion_toplevels = function
     | Some (expansion : Syntax.Toplevel.t list Located.t)

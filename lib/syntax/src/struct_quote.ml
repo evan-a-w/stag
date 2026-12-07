@@ -39,9 +39,9 @@ module Bound = struct
           (fun () namespace p ->
             (match namespace, p.txt with
              | Value, Path path ->
-               (match (path :> string list) with
-                | [ name ] -> Hash_set.add names name
-                | _ -> ())
+               (match Path.names path with
+                | Some [ name ] -> Hash_set.add names name
+                | Some _ | None -> ())
              | _ -> ());
             p)
       ; expr =
@@ -139,6 +139,9 @@ let validate toplevels =
                  ( toplevel.loc
                  , "A struct quote can't hold a signature or sealed module yet"
                  ))
+          | Functor _ | Module_apply _ ->
+            raise
+              (Error (toplevel.loc, "A struct quote can't hold a functor yet"))
           | Attributed ({ txt = Include (e, _); _ }, _)
             when Option.is_some (Antiquote.index e) ->
             raise

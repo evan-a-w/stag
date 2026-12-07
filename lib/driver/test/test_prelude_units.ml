@@ -102,6 +102,63 @@ end
   ; "leaky", {|
 module L : sig val x : int end = struct let x = "a" end
 |}
+  ; ( "functors"
+    , {|
+module type ORD = sig
+  type t
+  val compare : t -> t -> int
+end
+module Int_ord = struct
+  type t = int
+  let compare (a : int) (b : int) = Int.sub a b
+end
+module Box (O : ORD) = struct
+  type t = Box of O.t
+  let get b = match b with Box x -> x
+end
+module Int_box = Box (Int_ord)
+module Str_ord = struct
+  type t = string
+  let compare (a : string) (b : string) = 0
+end
+module Cell (O : ORD) = struct
+  let mut r = None
+  let set x = r <- Some x
+  let get d = match r with None -> d | Some x -> x
+end
+module Str_cell = Cell (Str_ord)
+module Sealed_box : sig
+  module Make (O : ORD) : sig
+    type t
+    val make : O.t -> t
+    val get : t -> O.t
+  end
+end = struct
+  module Make (O : ORD) = struct
+    type t = O.t
+    let make x = x
+    let get x = x
+  end
+end
+module Int_sealed = Sealed_box.Make (Int_ord)
+module type MAKER = sig
+  module Make (O : ORD) : sig
+    type t
+    val make : O.t -> t
+  end
+end
+module Named : MAKER = Sealed_box
+module Bad : sig
+  module Make (O : ORD) : sig
+    val make : O.t -> string
+  end
+end = struct
+  module Make (O : ORD) = struct
+    let make x = x
+  end
+end
+|}
+    )
   ; ( "viewer"
     , {|
 module V : sig
@@ -191,6 +248,69 @@ module M = Nope
 module X : T = struct type t = int end
 module Y : sig type u = M.t end = struct type u = int end
 let ok = 1
+|}
+    )
+  ; ( "nested_mty"
+    , {|
+module type Inner = sig val x : int end
+module type Outer = sig module M : Inner end
+|}
+    )
+  ; ( "bad_app"
+    , {|
+module type ORD = sig type t val compare : t -> t -> int end
+module F (O : ORD) = struct type u = U of O.t end
+module No_compare = struct type t = int end
+module Applied = F (No_compare)
+let ok = 1
+|}
+    )
+  ; ( "bad_path"
+    , {|
+module type ORD = sig type t val compare : t -> t -> int end
+module F (O : ORD) = struct type u = U of O.t end
+module No_compare = struct type t = int end
+let ok = 1
+let f (x : F(No_compare).u) = x
+|}
+    )
+  ; ( "good_path"
+    , {|
+module type S = sig type t end
+module F (O : S) = struct type u = U of O.t end
+module A = struct type t = int end
+let f (x : F(A).u) = x
+|}
+    )
+  ; ( "cross_path"
+    , {|
+module B = struct type t = string end
+module FB = Core.Good_path.F (B)
+let mk (s : string) : Core.Good_path.F(B).u = FB.U s
+let get (x : Core.Good_path.F(B).u) = match x with FB.U s -> s
+|}
+    )
+  ; ( "bad_nested_app"
+    , {|
+module type ORD = sig type t val compare : t -> t -> int end
+module No_compare = struct type t = int end
+module G (O : ORD) = struct type g = G of O.t end
+module F (X : sig end) = struct
+  module Bad = G (No_compare)
+  type u = Bad.g
+end
+module Empty = struct end
+let f (x : F(Empty).u) = x
+|}
+    )
+  ; ( "bad_nested_type"
+    , {|
+module type ORD = sig type t val compare : t -> t -> int end
+module No_compare = struct type t = int end
+module G (O : ORD) = struct type g = G of O.t end
+module F (X : sig end) = struct type u = G(No_compare).g end
+module Empty = struct end
+let f (x : F(Empty).u) = x
 |}
     )
   ; ( "probe_sigty"
@@ -546,6 +666,23 @@ let%expect_test "seals, module types and views in the prelude" =
     |}]
 ;;
 
+let%expect_test "functors in the prelude" =
+  check
+    {| let b = Core.Functors.Int_box.Box 1 let n = Core.Functors.Int_box.get b |};
+  check
+    {| module B = Core.Functors.Box (Core.Functors.Int_ord)
+let same (b : B.t) : Core.Functors.Int_box.t = b |};
+  check {| let forged : Core.Functors.Int_box.t = 1 |};
+  [%expect
+    {|
+    val b : Core.Functors.Box(Core.Functors.Int_ord).t
+    val n : Core.Functors.Int_ord.t
+    module B = Core.Functors.Box(Core.Functors.Int_ord)
+    val same : Core.Functors.Box(Core.Functors.Int_ord).t -> Core.Functors.Box(Core.Functors.Int_ord).t
+    This expression has type int but an expression was expected of type Core.Functors.Box(Core.Functors.Int_ord).t
+    |}]
+;;
+
 let%expect_test "errors of a seal in the prelude, where its module is used" =
   check {| let a = Core.Probe_badsig.w |};
   check {| let a = Core.Probe_badsig.B.y |};
@@ -772,6 +909,538 @@ end
         val y : int
       end
     end
+    |}]
+;;
+
+let%expect_test "a program applies a prelude functor to its own modules" =
+  let my =
+    {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+module B = Core.Functors.Box (My)
+let b = B.Box 1
+let n = B.get b |}
+  in
+  let struct_arg =
+    {| module B = Core.Functors.Box (struct type t = string let compare (a : string) (b : string) = 0 end)
+let b = B.Box "x"
+let s : string = B.get b |}
+  in
+  let unbound = {| let b : Core.Functors.Box(My).t = 1 |} in
+  check my;
+  check struct_arg;
+  check unbound;
+  check my;
+  check struct_arg;
+  [%expect
+    {|
+    module My : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(My)
+    val b : Core.Functors.Box(My).t
+    val n : My.t
+    module B : sig
+      type t = Box of string
+      val get : t -> string
+    end
+    val b : Core.Functors.Box(B#1).t
+    val s : string
+    Unbound module My
+    module My : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(My)
+    val b : Core.Functors.Box(My).t
+    val n : My.t
+    module B : sig
+      type t = Box of string
+      val get : t -> string
+    end
+    val b : Core.Functors.Box(B#1).t
+    val s : string
+    |}]
+;;
+
+let%expect_test "uses of an instance of a prelude functor change no other check"
+  =
+  let shared = "Core.Functors.Str_cell" in
+  let own = {| module C = Core.Functors.Cell (Core.Functors.Str_ord) |} in
+  List.iter
+    [ shared, ""; "C", own ]
+    ~f:(fun (cell, prefix) ->
+      let check source =
+        check
+          (prefix ^ String.substr_replace_all source ~pattern:"CELL" ~with_:cell)
+      in
+      check {| let set (p : ptr[int] @ read_only) = CELL.set p |};
+      check
+        {| let write u = match CELL.r with Some p -> p.* <- 1 | None -> () |};
+      check
+        {| let set (p : ptr[int] @ read_only) = CELL.set p
+let write u = match CELL.r with Some p -> p.* <- 1 | None -> () |};
+      check
+        {| let fill (y : int) = let p = stack_ (Ptr.make y) in CELL.set p [@nontail] |};
+      check {| let fill (y : int) = CELL.set (Ptr.make y) |};
+      check {| let s = CELL.set "x" |});
+  [%expect
+    {|
+    val set : ptr[int] @ read_only -> unit
+    val write : 'a -> unit
+    This is read_only, because it is annotated read_only (at a.stag:1:25-34), then p is passed to the function (at a.stag:1:38-66), then p is used (at a.stag:1:65-66), then it is passed to a function (at a.stag:1:38-66), then x is passed to the function (at <core>/functors.stag:21:14-25), then x is used (at <core>/functors.stag:21:24-25), then it is held (at <core>/functors.stag:21:24-25), then it is assigned to prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r (at <core>/functors.stag:21:14-25), then its type turned out to be ptr[int], which has pointers, then prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r is used (at a.stag:2:20-44), then p is used (at a.stag:2:60-61), then it is read from a pointer's cell, which may hold it (at a.stag:2:60-63), then it is dereferenced (at a.stag:2:60-63), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:2:60-63)
+    This is local, because it is allocated by [stack_] (at a.stag:1:30-49), then it is part of the value (at a.stag:1:30-49), then p is used (at a.stag:1:80-81), then it is passed to a function (at a.stag:1:53-81), but must be at most global, because prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r is a toplevel (at <core>/functors.stag:20:14-18), then its type turned out to be ptr[int], which has pointers, then prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r holds it (at <core>/functors.stag:20:14-18), then it is assigned to prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r (at <core>/functors.stag:21:14-25), then it is held (at <core>/functors.stag:21:24-25), then x is used (at <core>/functors.stag:21:24-25), then x is passed to the function (at <core>/functors.stag:21:14-25)
+    val fill : int -> unit
+    val s : unit
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val set : ptr[int] @ read_only -> unit
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val write : 'a -> unit
+    This is read_only, because it is annotated read_only (at a.stag:1:80-89), then p is passed to the function (at a.stag:1:93-100), then p is used (at a.stag:1:99-100), then it is passed to a function (at a.stag:1:93-100), then x is passed to the function (at <core>/functors.stag:21:14-25), then x is used (at <core>/functors.stag:21:24-25), then it is held (at <core>/functors.stag:21:24-25), then it is assigned to prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r (at <core>/functors.stag:21:14-25), then its type turned out to be ptr[int], which has pointers, then prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r is used (at a.stag:2:20-23), then p is used (at a.stag:2:39-40), then it is read from a pointer's cell, which may hold it (at a.stag:2:39-42), then it is dereferenced (at a.stag:2:39-42), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at a.stag:2:39-42)
+    This is local, because it is allocated by [stack_] (at a.stag:1:85-104), then it is part of the value (at a.stag:1:85-104), then p is used (at a.stag:1:114-115), then it is passed to a function (at a.stag:1:108-115), but must be at most global, because prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r is a toplevel (at <core>/functors.stag:20:14-18), then its type turned out to be ptr[int], which has pointers, then prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r holds it (at <core>/functors.stag:20:14-18), then it is assigned to prelude.Core.Functors.Cell(prelude.Core.Functors.Str_ord).r (at <core>/functors.stag:21:14-25), then it is held (at <core>/functors.stag:21:24-25), then x is used (at <core>/functors.stag:21:24-25), then x is passed to the function (at <core>/functors.stag:21:14-25)
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val fill : int -> unit
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val s : unit
+    |}]
+;;
+
+let%expect_test "a program's instances of prelude modules are its own" =
+  let set =
+    {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
+let u = C.set "a" |}
+  in
+  let read =
+    {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
+let x = C.r |}
+  in
+  let set_int =
+    {| module C = Core.Functors.Cell (Core.Functors.Str_ord)
+let u = C.set 1  let x = C.r |}
+  in
+  check read;
+  check set;
+  check read;
+  check set_int;
+  check read;
+  check
+    {| module S = Core.Functors.Sealed_box.Make (Core.Functors.Str_ord)
+let a : string = S.get (S.make "x") |};
+  check
+    {| module B = Core.Functors.Box (Core.Functors.Int_ord)
+let b : Core.Functors.Int_box.t = B.Box 1 |};
+  [%expect
+    {|
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val x : option['_a]
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val u : unit
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val x : option['_a]
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val u : unit
+    val x : option[int]
+    module C = Core.Functors.Cell(Core.Functors.Str_ord)
+    val x : option['_a]
+    module S = Core.Functors.Sealed_box.Make(Core.Functors.Str_ord)
+    val a : string
+    module B = Core.Functors.Box(Core.Functors.Int_ord)
+    val b : Core.Functors.Box(Core.Functors.Int_ord).t
+    |}]
+;;
+
+let%expect_test "signatures' functor items in the prelude" =
+  check
+    {| let a = Core.Functors.Int_sealed.get (Core.Functors.Int_sealed.make 3) |};
+  check {| let a : int = Core.Functors.Int_sealed.make 3 |};
+  check
+    {| module N = Core.Functors.Named.Make (Core.Functors.Str_ord)
+let a = N.make "x" |};
+  check
+    {| module N = Core.Functors.Bad.Make (Core.Functors.Str_ord)
+let a = N.make "x" |};
+  [%expect
+    {|
+    val a : Core.Functors.Int_ord.t
+    This expression has type Core.Functors.Sealed_box.Make(Core.Functors.Int_ord).t but an expression was expected of type int
+    module N = Core.Functors.Named.Make(Core.Functors.Str_ord)
+    val a : Core.Functors.Named.Make(Core.Functors.Str_ord).t
+    The functor Make does not match its declaration in the signature: its result does not match the signature's: The value make has type 'a -> 'a, which is not as general as the type O.t -> string of the signature
+    |}]
+;;
+
+let%expect_test "a program re-seals a prelude module with a functor" =
+  let reseal =
+    {| module type M2 = sig
+  module Make (O : Core.Functors.ORD) : sig
+    type t
+    val make : O.t -> t
+  end
+end
+module X : M2 = Core.Functors.Sealed_box
+module N = X.Make (Core.Functors.Str_ord)
+let a = N.make "x" |}
+  in
+  let wider =
+    {| module type M2 = sig
+  module Make (O : sig type t end) : sig
+    type t
+  end
+end
+module X : M2 = Core.Functors.Sealed_box |}
+  in
+  check reseal;
+  check wider;
+  check reseal;
+  [%expect
+    {|
+    module type M2 = sig
+      module Make (O : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        type t
+        val make : O.t -> t
+      end
+    end
+    module X : sig
+      module Make (O : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        type t
+        val make : O.t -> t
+      end
+    end
+    module N = X.Make(Core.Functors.Str_ord)
+    val a : N.t
+    The functor Make does not match its declaration in the signature: its parameter O must accept every module the signature's parameter O accepts, but O does not match O's signature: The value compare of the signature is not defined by the module
+    module type M2 = sig
+      module Make (O : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        type t
+        val make : O.t -> t
+      end
+    end
+    module X : sig
+      module Make (O : sig
+        type t
+        val compare : t -> t -> int
+      end) : sig
+        type t
+        val make : O.t -> t
+      end
+    end
+    module N = X.Make(Core.Functors.Str_ord)
+    val a : N.t
+    |}]
+;;
+
+(* Checks and runs [source] on the treewalk interpreter, in both modes. *)
+let run source =
+  let run_once () =
+    let output = Buffer.create 64 in
+    let program =
+      Parser.program ~file:"a.stag" source
+      |> Result.map_error ~f:(fun e ->
+        Error.create_s [%sexp (e : Parser.Error.t)])
+      |> Or_error.ok_exn
+    in
+    (match
+       Driver.check
+         ~output:(Buffer.add_string output)
+         ~prelude:(force custom)
+         program
+     with
+     | Error { errors; partial = _ } ->
+       List.iter errors ~f:(fun error ->
+         Buffer.add_string output (Typecheck_error.message error ^ "\n"))
+     | Ok driver ->
+       (match Driver.eval driver with
+        | Ok () -> ()
+        | Error error -> Buffer.add_string output (Error.to_string_hum error)));
+    Buffer.contents output
+  in
+  let units = run_once () in
+  Typecheck.Private.set_single_env true;
+  let single =
+    Exn.protect ~f:run_once ~finally:(fun () ->
+      Typecheck.Private.set_single_env false)
+  in
+  print_endline units;
+  if not (String.equal units single)
+  then print_s [%message "With the prelude checked with the program" single]
+;;
+
+let%expect_test "running instances of prelude functors" =
+  let program =
+    {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+module B = Core.Functors.Box (My)
+module C = Core.Functors.Cell (Core.Functors.Str_ord)
+module S = Core.Functors.Sealed_box.Make (Core.Functors.Int_ord)
+let main =
+  print_int (B.get (B.Box 41));
+  print_int (Core.Functors.Int_box.get (Core.Functors.Int_box.Box 2));
+  C.set "cell";
+  print_string (C.get "none");
+  print_int (Core.Functors.Int_sealed.get (Core.Functors.Int_sealed.make 3));
+  print_int (S.get (S.make 4)) |}
+  in
+  run program;
+  run program;
+  [%expect {|
+    412cell34
+    412cell34
+    |}]
+;;
+
+let%expect_test "a program's expansions of the prelude's module types are its \
+                 own"
+  =
+  let stamps = Stamp_counter.create () in
+  let units =
+    Prelude_units.find
+      (force custom)
+      ~const_toplevels:false
+      ~interpreter:(Interpreter.create Treewalk.interpreter ~stamps)
+  in
+  let count () =
+    print_s
+      [%message
+        "" ~expansions:(Prelude_units.Private.expansion_count units : int)]
+  in
+  check {| let x = 1 |};
+  count ();
+  List.iter [ "X"; "Y"; "Z" ] ~f:(fun name ->
+    check
+      [%string
+        {| module %{name} : Core.Nested_mty.Outer = struct module M = struct let x = 1 end end |}];
+    count ());
+  [%expect
+    {|
+    val x : int
+    (expansions 32)
+    module X : sig
+      module M : sig
+        val x : int
+      end
+    end
+    (expansions 33)
+    module Y : sig
+      module M : sig
+        val x : int
+      end
+    end
+    (expansions 33)
+    module Z : sig
+      module M : sig
+        val x : int
+      end
+    end
+    (expansions 33)
+    |}]
+;;
+
+let%expect_test "a bad application in a prelude unit, reported where it's used" =
+  check {| let a = Core.Weak.n |};
+  check {| let a = Core.Bad_app.ok |};
+  check {| let a = Core.Bad_app.Applied.U 1 |};
+  check {| let a = Core.Bad_path.ok |};
+  check {| let a = Core.Bad_path.f |};
+  [%expect
+    {|
+    val a : int
+    val a : int
+    The argument for the parameter O of prelude.Core.Bad_app.F does not match its signature: The value compare of the signature is not defined by the module
+    val a : int
+    The argument for the parameter O of prelude.Core.Bad_path.F does not match its signature: The value compare of the signature is not defined by the module
+    |}]
+;;
+
+let%expect_test "a reflected path roots the arguments of a prelude functor's \
+                 application"
+  =
+  run
+    {| module My = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+module B = Core.Functors.Box (My)
+let rooted ty =
+  match Stag.Type.expr ty with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+    (match Stag.Type_ref.path r with
+     | Stag.Type_ref.Path.Program names -> Core.String.concat "" ["."; Core.String.concat "." names]
+     | Stag.Type_ref.Path.Prelude names -> Core.String.concat "" ["."; Core.String.concat "." names])
+  | _ -> "?"
+let main =
+  print_endline .~(Stag.Expr.string (rooted (type B.t)));
+  print_endline .~(Stag.Expr.string (rooted (type Core.Functors.Int_box.t)))
+module Q = struct
+  module My = struct end
+  module Core = struct end
+  let x : .~(Stag.Type_expr.con (rooted (type B.t)) []) = B.Box 1
+  let y : .~(Stag.Type_expr.con (rooted (type .Core.Functors.Int_box.t)) []) =
+    .Core.Functors.Int_box.Box 2
+  let z = print_int (.Core.Functors.Int_box.get y)
+end |};
+  [%expect
+    {|
+    .Core.Functors.Box(.My).t
+    .Core.Functors.Box(.Core.Functors.Int_ord).t
+    2
+    |}]
+;;
+
+let%expect_test "a program names an instance a prelude unit's types use" =
+  check
+    {| let g (x : Core.Good_path.F(Core.Good_path.A).u) = Core.Good_path.f x |};
+  check {| let h = Core.Good_path.f |};
+  [%expect
+    {|
+    val g : Core.Good_path.F(Core.Good_path.A).u -> Core.Good_path.F(Core.Good_path.A).u
+    val h : Core.Good_path.F(Core.Good_path.A).u -> Core.Good_path.F(Core.Good_path.A).u
+    |}]
+;;
+
+let%expect_test "a prelude unit's instance of another unit's functor" =
+  check {| let s = Core.Cross_path.get (Core.Cross_path.mk "a") |};
+  check
+    {| let s = Core.Cross_path.mk "a" let t = match s with Core.Cross_path.FB.U s -> s |};
+  check
+    {| let g (x : Core.Good_path.F(Core.Cross_path.B).u) = Core.Cross_path.get x |};
+  check {| let t = match Core.Cross_path.mk "a" with U s -> s |};
+  check {| let s = Core.Cross_path.mk "a" let t = Core.Good_path.f s |};
+  [%expect
+    {|
+    val s : Core.Cross_path.B.t
+    val s : Core.Good_path.F(Core.Cross_path.B).u
+    val t : Core.Cross_path.B.t
+    val g : Core.Good_path.F(Core.Cross_path.B).u -> Core.Cross_path.B.t
+    val t : Core.Cross_path.B.t
+    This expression has type Core.Good_path.F(Core.Cross_path.B).u but an expression was expected of type Core.Good_path.F(Core.Good_path.A).u
+    |}]
+;;
+
+let%expect_test "a program's applications of a prelude functor are its own" =
+  let stamps = Stamp_counter.create () in
+  let units =
+    Prelude_units.find
+      (force custom)
+      ~const_toplevels:false
+      ~interpreter:(Interpreter.create Treewalk.interpreter ~stamps)
+  in
+  let count () =
+    print_s
+      [%message
+        "" ~expansions:(Prelude_units.Private.expansion_count units : int)]
+  in
+  check {| let x = 1 |};
+  count ();
+  List.iter [ "A1"; "A2"; "A3" ] ~f:(fun name ->
+    check
+      [%string
+        {| module %{name} = struct type t = int let compare (a : int) (b : int) = Int.sub a b end
+module B = Core.Functors.Box (%{name})
+let b = B.Box 1 |}];
+    count ());
+  [%expect
+    {|
+    val x : int
+    (expansions 39)
+    module A1 : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(A1)
+    val b : Core.Functors.Box(A1).t
+    (expansions 39)
+    module A2 : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(A2)
+    val b : Core.Functors.Box(A2).t
+    (expansions 39)
+    module A3 : sig
+      type t = int
+      val compare : int -> int -> int
+    end
+    module B = Core.Functors.Box(A3)
+    val b : Core.Functors.Box(A3).t
+    (expansions 39)
+    |}]
+;;
+
+let%expect_test "a bad application in a prelude functor's instance" =
+  check {| let a = Core.Bad_nested_app.f |};
+  check {| let a = Core.Bad_nested_type.f |};
+  [%expect
+    {|
+    The argument for the parameter O of prelude.Core.Bad_nested_app.G does not match its signature: The value compare of the signature is not defined by the module
+    The argument for the parameter O of prelude.Core.Bad_nested_type.G does not match its signature: The value compare of the signature is not defined by the module
+    |}]
+;;
+
+let%expect_test "a functor declared directly inside Core is resolved as its \
+                 own prelude unit"
+  =
+  let direct_functor =
+    match
+      Parser.program
+        ~file:"<core>/direct_box.stag"
+        {|
+module Direct_box (O : sig type t  val x : t end) = struct
+  type t = Box of O.t
+  let v = Box O.x
+end
+|}
+    with
+    | Ok toplevels -> toplevels
+    | Error error -> raise_s [%sexp (error : Parser.Error.t)]
+  in
+  let prelude_toplevels =
+    List.map (prelude ()) ~f:(fun (toplevel : Syntax.Toplevel.t) ->
+      match toplevel.txt with
+      | Syntax.Toplevel.Module (name, items) when String.equal name.txt "Core"
+        ->
+        { toplevel with
+          txt = Syntax.Toplevel.Module (name, items @ direct_functor)
+        }
+      | _ -> toplevel)
+  in
+  let check source =
+    let toplevels =
+      match Parser.program ~file:"a.stag" source with
+      | Ok toplevels -> toplevels
+      | Error error -> raise_s [%sexp (error : Parser.Error.t)]
+    in
+    let stamps = Stamp_counter.create () in
+    let tc =
+      Typecheck.create
+        ~stamps
+        ~prelude:prelude_toplevels
+        ~interpreter:(Interpreter.create Stag_treewalk.interpreter ~stamps)
+        ()
+    in
+    match Typecheck.typecheck tc ~program:toplevels with
+    | Ok checked -> print_endline (Signature.to_string_hum checked.signature)
+    | Error { errors; _ } ->
+      List.iter errors ~f:(fun error ->
+        print_endline (Typecheck_error.message error))
+  in
+  check
+    {|
+module A = struct type t = int  let x = 42 end
+module B = Core.Direct_box (A)
+let z = B.v
+|};
+  [%expect
+    {|
+    module A : sig
+      type t = int
+      val x : int
+    end
+    module B = Core.Direct_box(A)
+    val z : Core.Direct_box(A).t
     |}]
 ;;
 

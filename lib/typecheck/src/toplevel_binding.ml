@@ -18,6 +18,13 @@ module Kind = struct
   [@@deriving sexp_of]
 end
 
+module Runtime_only = struct
+  type t =
+    | Mutable of string
+    | Param of Module_path.t
+  [@@deriving sexp_of]
+end
+
 module State = struct
   type t =
     | Unchecked
@@ -38,7 +45,7 @@ module State = struct
         { entry : Env.Entry.t
         ; typed : Typed.Toplevel.t
         ; component : (Component.t[@sexp.opaque])
-        ; runtime_only : string option
+        ; runtime_only : Runtime_only.t option
         ; awaiting : Awaiting.t option
         }
   [@@deriving sexp_of]
@@ -49,6 +56,7 @@ type t =
   ; module_ : Module_scope.t
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
+  ; declared : bool
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
   ; export : string Located.t option
@@ -59,12 +67,14 @@ type t =
   }
 [@@deriving sexp_of]
 
-let create ~ident ~module_ ~kind ~annot ~mode ~expr ~export ~generated =
+let create ~ident ~module_ ~kind ~annot ~mode ~declared ~expr ~export ~generated
+  =
   { ident
   ; module_
   ; kind
   ; annot
   ; mode
+  ; declared
   ; expr
   ; export
   ; generated
@@ -110,4 +120,11 @@ let args t =
   match t.kind with
   | Function args -> Nonempty_list.to_list args
   | Value | Mut | External _ -> []
+;;
+
+let shown_name t =
+  Canonical_name.to_string
+    (Canonical_name.create
+       (Module_path.as_written (Module_scope.path t.module_))
+       (Prelude_path.short_name t.ident.name))
 ;;

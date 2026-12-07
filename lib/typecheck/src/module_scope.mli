@@ -47,6 +47,22 @@ module Force_error : sig
     | Uses_unfinished
 end
 
+(** What a check made in modules of a root it doesn't own (the prelude's, which
+    several checks share): instances, and the views of instances that seals'
+    functors give, by the module they are in. *)
+module Made : sig
+  type t
+
+  val create : unit -> t
+
+  (** Those of [t] whose paths [own] holds. *)
+  val owned : t -> own:(Module_path.t -> bool) -> t
+
+  (** Adds [made]'s to [t], made by a check whose declarations [t]'s check adds:
+      none is in [t] already. *)
+  val adopt : t -> t -> unit
+end
+
 (** The end of a root module, of canonical names under [path] (none by default),
     whose only members are the types [types]. Names not found in it are looked
     up in [enclosing].
@@ -62,15 +78,26 @@ end
     Errors not returned are passed to [report]: a splice's error, once, after
     which it generates nothing, and those of declarations whose names are not
     unique, which are dropped. Names not found where a failed splice may have
-    generated them are [Typecheck_error.already_reported]. *)
+    generated them are [Typecheck_error.already_reported].
+
+    An instance that code of the root makes of a functor outside it (of the
+    prelude) is the root's own: only the root sees it, through the functor's
+    paths, and its declarations are [declare]d. Before making one, [import] is
+    told the functor's canonical name, to add what may already have made it.
+    Unless [shared] (by default), by the roots within it, they are seen from it
+    too, as checked with them. They are kept in [made] if given. *)
 val create_root
   :  ?enclosing:t
-  -> ?path:string list
+  -> ?path:Module_path.t
   -> ?warnings:Warning.Settings.t
   -> types:string list
   -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> force:(Splice.t -> (Syntax.Toplevel.t list, Force_error.t) Result.t)
   -> report:(Typecheck_error.t -> unit)
+  -> ?report_always:(Typecheck_error.t -> unit)
+  -> ?import:(string -> unit)
+  -> ?shared:bool
+  -> ?made:Made.t
   -> unit
   -> t
 
@@ -93,6 +120,38 @@ val iter_declarations
   -> f:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> unit
 
+(** As [iter_declarations], the functor instances made since, if any. *)
+val iter_new_instances
+  :  t
+  -> f:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
+  -> bool
+
+(** Whether [t] is a functor instance first asked this, so its items are
+    evaluated where it is asked, from [from]: one the root of [from] made, not
+    the prelude's, whose items are evaluated as the prelude's are. *)
+val first_emitted : t -> from:t -> bool
+
+(** Whether [t] is an instance made in an unbounded recursion of applications,
+    whose body is not checked: its types are usable, its values not. *)
+val is_cut : t -> bool
+
+(** Whether the canonical name [name] is in an instance [is_cut]. *)
+val in_cut_instance : t -> string -> bool
+
+(** Whether [t], aliases followed, is in an instance [is_cut]. *)
+val in_cut : t -> bool
+
+(** Where [t]'s module is declared. *)
+val loc : t -> Loc.t
+
+(** Whether [t] is in an instance applied to a module [in_cut]: the application
+    reports it, not the uses of its values in the instance. *)
+val has_cut_argument : t -> bool
+
+(** Whether code of [t] may run: it is in no functor, nor in an instance of code
+    in one. *)
+val runs : t -> bool
+
 (** The warnings' settings at [t]: those of the root's [create_root], changed by
     the [warning] attributes of the declarations enclosing [t] and the floating
     ones before it, in order. *)
@@ -101,17 +160,26 @@ val warnings : t -> Warning.Settings.t
 (** The full path of member [name] of [t]'s module, joined with [.]. *)
 val canonical_name : t -> string -> string
 
-(** The full path of [t]'s module. *)
-val path : t -> string list
+(** The canonical path of [t]'s module. *)
+val path : t -> Module_path.t
 
-(** The structured path of [t]'s module. *)
-val module_path : t -> Module_path.t
+(** How many expansions of named module types [t]'s program keeps. *)
+val expansion_count : t -> int
+
+(** Whether the canonical [name] is of a member of [t]'s module, or of a module
+    in it. *)
+val encloses : t -> string -> bool
+
+(** The end of the member module [name] of [t]'s module, which must exist, or
+    one [viewer]'s program made in it. *)
+val enter : ?viewer:t -> t -> string -> t
+
+(** As [enter], of the module of segment [segment]: a [struct] argument's or a
+    signature's functor's hidden module. *)
+val enter_segment : ?viewer:t -> t -> Module_path.segment -> t
 
 (** The end of the module at [path], found structurally from [t]'s roots. *)
 val at_path : t -> Module_path.t -> t option
-
-(** The end of the member module [name] of [t]'s module, which must exist. *)
-val enter : t -> string -> t
 
 module Namespace : sig
   type t =
@@ -200,15 +268,19 @@ val module_type_scope : t -> string -> t
 
 module Elaborated_signature : sig
   type t =
-    { items : Syntax.Module_type.Item.t list
-    ; module_types : string list
+    { mty : Syntax.Module_type.t
+    ; module_types : Canonical_name.t list
     (** The canonical names of the named module types expanded. *)
     ; complete : bool (** No item was left out. *)
     }
+
+  (** [mty]'s items, if a signature. *)
+  val items : t -> Syntax.Module_type.Item.t list
 end
 
-(** The items of the module type [mty] written at [t], describing the module of
-    canonical path [self]: includes spliced, constraints applied, nested
+(** The module type [mty] written at [t], elaborated as [Sig] items or a functor
+    type of them, describing the module of canonical path [self] (a functor's
+    parameters, its modules): includes spliced, constraints applied, nested
     signatures elaborated, and type paths [Resolved] but for single names of the
     types declared alongside, which name the described module's. With
     [is_module], [self]'s own module name is also in scope for type paths naming
@@ -218,18 +290,19 @@ val elaborate_signature
   :  ?is_module:bool
   -> t
   -> Syntax.Module_type.t
-  -> self:string list
+  -> self:Module_path.t
   -> report:(Typecheck_error.t -> unit)
   -> Elaborated_signature.t
 
-(** Whether every type path of [decl] is [Resolved]: in an elaborated signature,
-    whether it names none of the described module's own types. *)
-val all_paths_resolved : Syntax.Type_decl.t -> bool
+(** Whether every type path of [decl] is [Resolved] to a module that exists as
+    seen from [t]: in an elaborated signature, whether it names none of the
+    described module's own types or bound functor parameters. *)
+val all_paths_resolved : t -> Syntax.Type_decl.t -> bool
 
 (** Whether elaborating the signature of a sealed module [t] is in, or [t]'s
     own, left out items of what describes the module (or module type) [self] or
     what it contains. *)
-val dropped_within : t -> string list -> bool
+val dropped_within : t -> Module_path.t -> bool
 
 (** The elaborated signature of a sealed module, by its scope at its end. *)
 val sealed_items : t -> Syntax.Module_type.Item.t list option
@@ -240,6 +313,8 @@ module Seal : sig
     (** The module of a seal's signature describing the member's module, at its
         end. *)
     ; items : Syntax.Module_type.Item.t list (** Of [module_]. *)
+    ; self : Module_path.t
+    (** The path [items] name [module_] by: its path in the signature. *)
     ; name : string (** The member's. *)
     }
 end
@@ -249,10 +324,13 @@ end
     [t]), outermost first. *)
 val crossed_seals : t -> string -> Seal.t list
 
+(** As [crossed_seals], for the member [name] of [module_]. *)
+val member_seals : t -> t -> string -> Seal.t list
+
 (** The sealed module whose signature hides the member of canonical [name] from
     [t], if one does, and whether it declares the member but its declaration
     failed to elaborate. *)
-val hiding_seal : t -> string -> Namespace.t -> (string * bool) option
+val hiding_seal : t -> string -> Namespace.t -> (Module_path.t * bool) option
 
 (** As [find], with the seals [path] sees the member through, outermost first
     (as [Value.Toplevel]'s). *)
@@ -313,6 +391,10 @@ val type_visibility : t -> Canonical_name.t -> Type_visibility.t
     in the target module. *)
 val unview_for_viewpoint : t -> Canonical_name.t -> Canonical_name.t option
 
+(** Whether [t] is inside a sealed module that also encloses [name]'s module (so
+    a type abstract from outside that seal may be transparent from [t]). *)
+val seen_through_own_seal : t -> Canonical_name.t -> bool
+
 (** The declaration a signature crossed to reach the type of canonical [name]
     from [t] gives it, if manifest (the outermost), and the scope it is written
     in. *)
@@ -323,6 +405,19 @@ val sig_manifest : t -> string -> (t * Syntax.Type_decl.t) option
     error, which only its declaration's check reports: elsewhere, a path through
     it fails as [Alias_unresolvable]. *)
 val resolve_alias : t -> string -> (t option, Typecheck_error.t) Result.t
+
+(** As [resolve_alias], but only when [name] is exposed from [viewpoint] as a
+    transparent (unsealed, non-view) alias, following only transparent aliases. *)
+val transparent_alias
+  :  viewpoint:t
+  -> t
+  -> string
+  -> (t option, Typecheck_error.t) Result.t
+
+(** The module [path] names as seen from [t], following only transparent
+    (unsealed, non-view) aliases (and stripping strengthened instance-parameter
+    views). *)
+val transparent_path : t -> Module_path.t -> Module_path.t option
 
 (** The end of the module that the member module [name] of [t]'s module is an
     alias of, aliases and views followed to a module that is not an alias. *)
@@ -374,15 +469,16 @@ val find_value
 (** The error for the name [path] that [find_value] finds [Unbound]. *)
 val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
 
-(** Elaborated signature items with their resolved paths written as found from
-    [t]'s member module type [name], for printing: relative to the innermost
-    enclosing signature or module that names them unshadowed by the signatures
-    within it. *)
-val printable_items
+(** An elaborated module type describing the module [self] (under [t]'s module),
+    with its resolved paths written as found from where they are in it, for
+    printing: relative to the innermost enclosing signature, functor type (whose
+    parameters it declares) or module that names them unshadowed by the
+    signatures within it. *)
+val printable
   :  t
-  -> name:string
-  -> Syntax.Module_type.Item.t list
-  -> Syntax.Module_type.Item.t list
+  -> self:Module_path.t
+  -> Syntax.Module_type.t
+  -> Syntax.Module_type.t
 
 (** How a module is seen from a position. *)
 module View : sig
@@ -396,10 +492,11 @@ end
 
 (** The module of canonical path [path] as seen from [t], unsealed aliases
     followed. *)
-val view : t -> string list -> View.t
+val view : t -> Module_path.t -> View.t
 
-(** The root path naming the canonical [name] from [t], if one does. *)
-val root_path : t -> string -> Syntax.Decl_path.t option
+(** The root path naming the module or member of full canonical path [path] from
+    [t], if one does. *)
+val root_path : t -> Module_path.t -> Syntax.Decl_path.t option
 
 (** [path] followed by the member [name]. *)
 val member_path : Syntax.Decl_path.t -> string -> Syntax.Decl_path.t
@@ -413,4 +510,236 @@ val alias_source : t -> string -> (t * Syntax.Decl_path.t) option
 val strengthened : Syntax.Type_decl.t -> name:string -> Syntax.Type_decl.t
 
 (** The path of the module of canonical [name], aliases followed. *)
-val followed_path : t -> string -> string list option
+val followed_path : t -> Module_path.t -> Module_path.t option
+
+(** The names of the parameters of the functor [name] of [t], if it is one. *)
+val functor_params : ?viewer:t -> t -> Module_path.segment -> string list option
+
+(** Whether [path] names a functor (or a view of one) from [t]. *)
+val names_functor : t -> Syntax.Decl_path.t -> bool
+
+(** Reports the errors of the signatures of the functor [name] declared at [t]. *)
+val check_functor_signature
+  :  t
+  -> string
+  -> params:(Syntax.Name.t * Syntax.Module_type.t) list
+  -> result:Syntax.Module_type.t option
+  -> report:(Typecheck_error.t -> unit)
+  -> unit
+
+(** Passes each argument of the functor applications made since last called to
+    [f], with the items of its parameter's signature, as they describe it: the
+    earlier parameters' paths are the earlier arguments'. Applied through a seal
+    declaring the functor, the parameters are the outermost such seal's. With
+    [cut_only], the application is made by an instance's code, so not checked
+    but for arguments in instances cut short. *)
+val check_applications
+  :  t
+  -> f:
+       (viewpoint:t
+        -> applied:Module_path.t
+        -> path:Syntax.Decl_path.t
+        -> loc:Loc.t
+        -> cut_only:bool
+        -> param:string
+        -> functor_:string
+        -> t
+        -> items:Syntax.Module_type.Item.t list
+        -> unit)
+  -> bool
+
+(** Checks the manifest types of [with module M = P] constraints elaborated in
+    [t]'s program (and enclosing non-shared roots) since the last call. Returns
+    whether any were checked. *)
+val check_with_modules
+  :  t
+  -> f:
+       (viewpoint:t
+        -> target:
+             [ `Module of t
+             | `Items of Module_path.t * Syntax.Module_type.Item.t list
+             ]
+        -> decl:Syntax.Type_decl.t
+        -> loc:Loc.t
+        -> unit)
+  -> bool
+
+(** The module of the outermost seal [t] sees [module_] through, describing it,
+    if any. *)
+val outer_view : t -> t -> Seal.t option
+
+(** The module holding the hidden functor that the signature's functor item
+    [mty] (elaborated with [self] its module's path) declares as the member
+    [name] of [t]'s module (of its target's module, if a view), made once, its
+    name, and the items of its result; [None] if [mty] isn't a functor of
+    signatures. *)
+val declared_functor
+  :  viewer:t
+  -> t
+  -> string
+  -> Syntax.Module_type.t
+  -> self:Module_path.t
+  -> (t * Module_path.segment * Syntax.Module_type.Item.t list) option
+
+(** How the functor a signature's functor item declares is matched against the
+    implementation's. *)
+module Functor_match : sig
+  type nonrec t =
+    { stub : Module_path.t
+    (** The hidden functor's canonical path, which errors leave out. *)
+    ; params : (string * string * t * Syntax.Module_type.Item.t list) list
+    (** For each parameter of the signature, its name, the implementation's
+        parameter's, the signature's as a module, and the items of the
+        implementation's parameter's signature describing that module. *)
+    ; result : t * Syntax.Module_type.Item.t list
+    (** The implementation applied to those modules, and the items of the
+        signature's result describing it. *)
+    }
+end
+
+(** The functor [name] of [t]'s module matched against the signature's
+    elaborated functor type [mty], [self] the path of [t]'s module in the
+    signature, if it is a functor of as many parameters. The signature's
+    parameters are made a hidden functor of [t]'s module, whose result is stubs
+    of the signature's. *)
+val functor_match
+  :  viewer:t
+  -> t
+  -> string
+  -> Syntax.Module_type.t
+  -> self:Module_path.t
+  -> Functor_match.t option
+
+(** Whether [t] is in a functor's instance, whose errors are its body's,
+    reported once checked with its parameters abstract, or its arguments'. *)
+val in_instance : t -> bool
+
+(** Of the canonical name of a member of a functor's instance (the innermost one
+    it is in): the name of the functor's member it is an instance of, and the
+    renaming of the functor's types (its parameters', its body's) to the
+    instance's. *)
+val instance_origin : t -> string -> (string * (string -> string option)) option
+
+(** Whether [name] is a parameter of the functor [t]. *)
+val is_param : t -> string -> bool
+
+(** Whether [t] is in a functor's body (not an instance's), or an instance of a
+    module in one: no path names it. *)
+val in_functor_body : t -> bool
+
+module Layer : sig
+  type t
+end
+
+(** A layer of [t]'s root, which is shared by several checks (a prelude unit's):
+    what the checker makes in the root's modules through scopes in this layer
+    (instances, the functors of signatures' functor items) is the layer's own,
+    as a program's is, declared by [declare], and kept in [made]. [import] adds
+    what declares a canonical name, before an instance of that name is made. The
+    applications made in the root before that are of the layer if [owns] their
+    viewpoint's path: the layer's too, checked as its own are. *)
+val create_layer
+  :  t
+  -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
+  -> owns:(Module_path.t -> bool)
+  -> made:Made.t
+  -> import:(string -> unit)
+  -> Layer.t
+
+(** [t] checked within [layer]: operations on it and scopes derived from it use
+    [layer] instead of [t]'s shared root. *)
+val in_layer : t -> Layer.t -> t
+
+(** The canonical name of the parameter of a functor that [t] is (or is in), in
+    the functor's body: [F.O]. *)
+val param_of : t -> Module_path.t option
+
+(** If [t] is a strengthened view (an instance's parameter or a submodule of
+    one), the path of the argument module it views; otherwise [path t]. *)
+val instance_arg_path : t -> Module_path.t
+
+(** Whether [t] is an instance's parameter (a view of its argument, e.g.
+    [F(A).O]). *)
+val is_instance_param : t -> bool
+
+(** If [path] names an instance's parameter as seen from [t], its path. *)
+val instance_param_at : t -> Module_path.t -> Module_path.t option
+
+(** If [path] names an instance's parameter as seen from [t], the path of its
+    enclosing instance ([F(A)] for [F(A).O]); [None] for a functor parameter
+    ([F.O]) or any other module. *)
+val instance_of_param : t -> Module_path.t -> Module_path.t option
+
+(** Forces the corresponding splice in the enclosing functor body of [splice],
+    if any and still pending. *)
+val force_body_splice : Splice.t -> unit
+
+val map_type_paths
+  :  Syntax.Type_expr.t
+  -> f:(Syntax.Decl_path.t Located.t -> Syntax.Decl_path.t Located.t)
+  -> Syntax.Type_expr.t
+
+(** As [find] for a type, with the name reflection sees it by: through the
+    parameter of a functor's instance (its alias of the argument), the
+    parameter's ([F(A).O.t]), which [through_param] resolves; else the canonical
+    name. *)
+val find_type
+  :  t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> (string * string, Typecheck_error.t) Result.t
+
+(** Whether [t] is [outer] or in it. *)
+val is_within : t -> outer:t -> bool
+
+module Param_type : sig
+  type nonrec t =
+    { canonical : string (** The type it stands for. *)
+    ; generic : string (** The same type of the functor's body's parameter. *)
+    ; instance : t
+    ; functor_ : t (** Of [instance]. *)
+    }
+end
+
+(** Of a type's name as [find_type] gives it through an instance's parameter. *)
+val through_param : t -> string -> Param_type.t option
+
+(** The canonical name, in [namespace], of what [name], in the body of
+    [functor_], is in its instance [instance], if [name] is in the body. *)
+val rename_in_instance
+  :  functor_:t
+  -> instance:t
+  -> Namespace.t
+  -> string
+  -> string option
+
+(** [name] as the code of the functor's body that the code at [t] is an instance
+    of would name it, its instances' members by their functors', and their
+    arguments by their parameters, innermost first: [F(A).G(A).x] as [F.G.x]
+    within [F(A).G(A)], and as [F.G(F.O).x] within [F(A)] only, [O] being [F]'s
+    parameter. Code within no instance names it [name]. An argument is named by
+    its parameter only within an application, by the innermost parameter it is
+    the argument of. *)
+val body_relative : t -> string -> string
+
+(** Every name the body may have written for what [name] names at [t]: as
+    [body_relative], but each argument both as itself and as each parameter it
+    is the argument of (an instance can't tell which the body wrote). *)
+val body_names : t -> string -> String.Set.t
+
+(** [t]'s module's path as [body_relative] gives names. *)
+val body_relative_module : t -> Module_path.t
+
+(** The canonical paths of the innermost functor instance [t] is in, and of its
+    functor. *)
+val innermost_instance : t -> (Module_path.t * Module_path.t) option
+
+(** Of code at [t] in a functor's instance: [name] as [body_relative] gives it,
+    the module of the functor's body [t]'s is the instance of, and the renaming
+    of names of the body to the instance's, which undoes [body_relative]. *)
+val in_body : t -> string -> (string * t * (string -> string)) option
+
+(** Of code at [t] in a functor's instance: the corresponding scope in the
+    functor's body, at the matching position. *)
+val body_scope : t -> t option

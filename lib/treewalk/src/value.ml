@@ -136,6 +136,51 @@ let same_cell a b =
   | Slot _, Element _ | Element _, Slot _ -> false
 ;;
 
+let rec same a b ~same_name =
+  let same_list = List.equal (same ~same_name) in
+  match a, b with
+  | Int a, Int b -> Int64.equal a b
+  | Bool a, Bool b -> Bool.equal a b
+  | String a, String b -> String.equal a b
+  | Char a, Char b -> Char.equal a b
+  | Unit, Unit -> true
+  | Tuple a, Tuple b -> same_list a b
+  | Raw_ptr a, Raw_ptr b -> Int64.equal a b
+  | Offset a, Offset b -> Field_path.equal a b
+  | Box a, Box b -> same a b ~same_name
+  | Construct (a, a_args), Construct (b, b_args) ->
+    same_name a.name b.name && same_list a_args b_args
+  | Record (a, a_fields), Record (b, b_fields) ->
+    same_name a.name b.name && Array.equal (same ~same_name) a_fields b_fields
+  | Poly_record a, Poly_record b -> Map.equal (same ~same_name) a b
+  | Poly_variant (a_tag, a), Poly_variant (b_tag, b) ->
+    String.equal a_tag b_tag && same a b ~same_name
+  | Type a, Type b -> Resolved_names.same_type_expr a b ~same_name
+  | Ref a, Ref b -> Resolved_names.same_decl_ref a b ~same_name
+  | Ptr a, Ptr b -> same_cell a.cell b.cell && Field_path.equal a.path b.path
+  | Array a, Array b -> phys_equal a b
+  | (Function _ | Code _ | Prim _ | External _ | Intrinsic _), _ ->
+    phys_equal a b
+  | ( ( Int _
+      | Bool _
+      | String _
+      | Char _
+      | Unit
+      | Tuple _
+      | Raw_ptr _
+      | Offset _
+      | Box _
+      | Construct _
+      | Record _
+      | Poly_record _
+      | Poly_variant _
+      | Type _
+      | Ref _
+      | Ptr _
+      | Array _ )
+    , _ ) -> false
+;;
+
 (* A list is [Nil] or [Cons] of an element and a list: constructors without and
    with arguments. *)
 let string_list value =
@@ -305,11 +350,10 @@ let sexp_of_t value =
          | payload -> List [ Atom "Cons"; List [ Atom "Box"; payload ] ])
       | Construct ({ name; _ }, values) ->
         List
-          (Atom (Prelude_path.to_string_hum name)
-           :: List.map values ~f:sexp_of_t)
+          (Atom (Canonical_name.string_hum name) :: List.map values ~f:sexp_of_t)
       | Record (record_type, values) ->
         List
-          (Atom (Prelude_path.to_string_hum record_type.name)
+          (Atom (Canonical_name.string_hum record_type.name)
            :: Array.to_list
                 (Array.mapi values ~f:(fun index value ->
                    Sexp.List
@@ -400,18 +444,18 @@ let to_string_hum ?max_length value =
     | Box value ->
       add "Box.make ";
       argument value
-    | Construct ({ name; _ }, []) -> add (Prelude_path.to_string_hum name)
+    | Construct ({ name; _ }, []) -> add (Canonical_name.string_hum name)
     | Construct ({ name; _ }, [ (Tuple _ as value) ]) ->
-      add (Prelude_path.to_string_hum name);
+      add (Canonical_name.string_hum name);
       add " (";
       value_ value;
       add ")"
     | Construct ({ name; _ }, [ value ]) ->
-      add (Prelude_path.to_string_hum name);
+      add (Canonical_name.string_hum name);
       add " ";
       argument value
     | Construct ({ name; _ }, values) ->
-      add (Prelude_path.to_string_hum name);
+      add (Canonical_name.string_hum name);
       add " ";
       tuple values
     | Record (record_type, values) ->
@@ -421,7 +465,7 @@ let to_string_hum ?max_length value =
         (* The first qualified, as a constructor is: the rest are found from it. *)
         let name =
           if index = 0
-          then Prelude_path.to_string_hum record_type.fields.(index)
+          then Canonical_name.string_hum record_type.fields.(index)
           else field_name record_type index
         in
         add (sprintf "%s = " name);
