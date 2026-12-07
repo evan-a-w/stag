@@ -22,8 +22,8 @@ let ugt = Prim.Int.ugt
 let uge = Prim.Int.uge
 let succ n = add n 1
 let pred n = sub n 1
-let max_value = 4611686018427387903
-let min_value = -4611686018427387904
+let max_value = 9223372036854775807
+let min_value = -9223372036854775808
 
 let abs n =
   match lt n 0 with

@@ -3,7 +3,7 @@ open Syntax
 
 let bump_lits ~into_expansions program =
   let bump : Lit.t -> Lit.t = function
-    | Int n -> Int (n + 1)
+    | Int n -> Int (Int64.succ n)
     | lit -> lit
   in
   let default =
@@ -32,7 +32,10 @@ let rec bump_sexp_lits (sexp : Sexp.t) : Sexp.t =
   | List [ Atom "Lit"; List [ Atom "Int"; Atom n ] ] ->
     List
       [ Atom "Lit"
-      ; List [ Atom "Int"; Atom (Int.to_string (Int.of_string n + 1)) ]
+      ; List
+          [ Atom "Int"
+          ; Atom (Int64.to_string (Int64.succ (Int64.of_string n)))
+          ]
       ]
   | Atom _ -> sexp
   | List sexps -> List (List.map sexps ~f:bump_sexp_lits)

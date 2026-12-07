@@ -326,8 +326,9 @@ let%expect_test "*_of_sexp: atoms" =
   convert Core.Sexp.sexp_of_bool Core.Sexp.bool_of_sexp "True";
   convert Core.Sexp.sexp_of_bool Core.Sexp.bool_of_sexp "(true)";
   convert Core.Sexp.sexp_of_int Core.Sexp.int_of_sexp "42";
-  convert Core.Sexp.sexp_of_int Core.Sexp.int_of_sexp "-4611686018427387904";
-  convert Core.Sexp.sexp_of_int Core.Sexp.int_of_sexp "4611686018427387904";
+  convert Core.Sexp.sexp_of_int Core.Sexp.int_of_sexp "-9223372036854775808";
+  convert Core.Sexp.sexp_of_int Core.Sexp.int_of_sexp "9223372036854775807";
+  convert Core.Sexp.sexp_of_int Core.Sexp.int_of_sexp "9223372036854775808";
   convert Core.Sexp.sexp_of_int Core.Sexp.int_of_sexp "4x";
   convert Core.Sexp.sexp_of_int Core.Sexp.int_of_sexp "\"\"";
   convert Core.Sexp.sexp_of_int Core.Sexp.int_of_sexp "(1)";
@@ -348,8 +349,9 @@ let%expect_test "*_of_sexp: atoms" =
     True -> Ok true
     (true) -> Error bool_of_sexp: atom needed: (true)
     42 -> Ok 42
-    -4611686018427387904 -> Ok -4611686018427387904
-    4611686018427387904 -> Error int_of_sexp: integer needed: 4611686018427387904
+    -9223372036854775808 -> Ok -9223372036854775808
+    9223372036854775807 -> Ok 9223372036854775807
+    9223372036854775808 -> Error int_of_sexp: integer needed: 9223372036854775808
     4x -> Error int_of_sexp: integer needed: 4x
     "" -> Error int_of_sexp: integer needed: ""
     (1) -> Error int_of_sexp: atom needed: (1)

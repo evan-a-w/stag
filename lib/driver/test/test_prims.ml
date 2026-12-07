@@ -50,8 +50,8 @@ let main3 =
   show (Int.compare 1 2); show (Int.compare 2 2); show (Int.compare 3 2);
   show_bool (Int.equal 1 1); show_bool (Int.lt 1 2); show_bool (Int.le 2 2);
   show_bool (Int.gt 1 2); show_bool (Int.ge 1 2);
-  show (Int.of_string_exn "-12"); show (Int.of_string_exn "4611686018427387903");
-  show (Int.add 4611686018427387903 1)
+  show (Int.of_string_exn "-12"); show (Int.of_string_exn "9223372036854775807");
+  show (Int.add 9223372036854775807 1)
 |};
   [%expect
     {|
@@ -74,8 +74,8 @@ let main3 =
     false
     false
     -12
-    4611686018427387903
-    -4611686018427387904
+    9223372036854775807
+    -9223372036854775808
     |}]
 ;;
 

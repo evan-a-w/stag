@@ -262,7 +262,7 @@ module Const_scalar_eval = struct
     =
     let go = eval_i64_expr ~eval_lower ~visiting in
     match e with
-    | Lit (Int n) -> Some (Int64.of_int n)
+    | Lit (Int n) -> Some n
     | Exclave inner -> go inner
     | Global { id; _ } ->
       if Hash_set.mem visiting id
@@ -435,7 +435,7 @@ module Const_scalar_eval = struct
       match e with
       | Lit Unit -> true
       | Lit (Int n) ->
-        write_i64_le buf offset (Int64.of_int n);
+        write_i64_le buf offset n;
         true
       | Lit (Bool b) ->
         write_u8 buf offset (if b then 1 else 0);
@@ -1736,7 +1736,7 @@ let lower_expr
              b
              ~ptr:dst_s
              ~offset:0
-             ~value:(Builder.const_int b n)
+             ~value:(Builder.const_i64 b n)
              I64
          | Bool bv ->
            Builder.store

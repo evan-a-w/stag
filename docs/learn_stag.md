@@ -895,7 +895,7 @@ let x = .~(write_file "out.txt" ""; .< 1 >.)
 types: `int`, `bool` and `char` as themselves (an `int` is an `int64_t`), C's
 integer types as `C.int`, `C.uint8`, `C.size_t` etc., and `unit` results as
 `void`. Stag sees each C integer type as an `int`: arguments are range checked,
-and so are results, as an `int` has 63 bits. A `string` argument is passed as a
+and so are results, as an `int` is signed 64-bit. A `string` argument is passed as a
 `const char *` to a NUL-terminated copy, valid only during the call.
 
 ```stag

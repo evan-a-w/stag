@@ -291,7 +291,7 @@ let%expect_test "differential corpus: all tests/*.stag" =
     ("tests/*.stag differential" (files 19)
      (summaries
       ((arrays.stag (Ok (9 7))) (basics.stag (Ok (12 8)))
-       (code_run.stag (Ok (13 15))) (core_basics.stag (Ok (5 4)))
+       (code_run.stag (Ok (14 17))) (core_basics.stag (Ok (6 4)))
        (core_derive_sexp.stag (Ok (27 109))) (core_exn.stag (Ok (4 5)))
        (core_list.stag (Ok (18 9))) (core_lru.stag (Ok (8 13)))
        (core_map.stag (Ok (10 27))) (core_option.stag (Ok (8 8)))
@@ -1202,5 +1202,45 @@ let result = stress_partials 30
        (nested_exceptions_across_regions true ((result 6000)))
        (arrays_resize_pop_clear_copy_stack true ((result 1915)))
        (arrays_stack_partials_and_bounds true ((result 1819))))))
+    |}]
+;;
+
+let%expect_test "differential: 64-bit int error parity (exit, \
+                 Unsafe.Int.sdiv/srem, C FFI)"
+  =
+  let cases =
+    [ "exit_min64_lit", {|let main = exit (-9223372036854775808)|}
+    ; "exit_min64_shift", {|let main = exit (Unsafe.Int.lsl 1 63)|}
+    ; ( "sdiv_min64_neg1"
+      , {|let main = Unsafe.Int.sdiv (Unsafe.Int.lsl 1 63) (-1)|} )
+    ; ( "srem_min64_neg1"
+      , {|let main = Unsafe.Int.srem (Unsafe.Int.lsl 1 63) (-1)|} )
+    ; ( "c_uint64_overflow"
+      , {|
+external strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+let main = strtoull "9223372036854775808" (Unsafe.Raw_ptr.of_int 0) 10
+|}
+      )
+    ]
+  in
+  let results =
+    List.map cases ~f:(fun (name, source) -> run_error_parity ~name source)
+  in
+  print_s [%sexp (results : (string * string * string * string) list)];
+  [%expect
+    {|
+    ((exit_min64_lit Message
+      "exit -9223372036854775808: the exit code must be in 0..255"
+      err.stag:1:11-38)
+     (exit_min64_shift Message
+      "exit -9223372036854775808: the exit code must be in 0..255"
+      err.stag:1:11-37)
+     (sdiv_min64_neg1 Message "Unsafe.Int.sdiv: signed division overflow"
+      err.stag:1:11-53)
+     (srem_min64_neg1 Message "Unsafe.Int.srem: signed remainder overflow"
+      err.stag:1:11-53)
+     (c_uint64_overflow Message
+      "The external strtoull could not be called: it returned 9223372036854775808, which is out of the range of int (64 bits)"
+      err.stag:3:11-70))
     |}]
 ;;

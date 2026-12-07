@@ -96,10 +96,11 @@ let list_items items = List.map items ~f:(fun item -> Loc.none, item)
 let lit t : Lit.t =
   pick
     t
-    [ Lit.Int 0
-    ; Int 42
-    ; Int (-1)
-    ; Int Int.min_value
+    [ Lit.Int 0L
+    ; Int 42L
+    ; Int (-1L)
+    ; Int Int64.min_value
+    ; Int Int64.max_value
     ; Bool true
     ; Bool false
     ; String (string t)

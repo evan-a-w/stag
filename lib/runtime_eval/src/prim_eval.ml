@@ -130,15 +130,11 @@ let eval_prim_op
   ~dst_p:_
   ~(raise_prim_exn : Prim.Exception.t -> unit)
   =
-  let[@inline] arg_int i =
-    Int64_u.to_int
-      (Memory.load_64 (Addr.add frame_s arg_slots.(i).scalar_offset))
+  let[@inline] arg_i64_u i =
+    Memory.load_64 (Addr.add frame_s arg_slots.(i).scalar_offset)
   in
-  let[@inline] arg_i64 i =
-    Int64_u.to_int64
-      (Memory.load_64 (Addr.add frame_s arg_slots.(i).scalar_offset))
-  in
-  let[@inline] store_i64 n = Memory.store_64 dst_s (Int64_u.of_int64 n) in
+  let[@inline] store_i64_u n = Memory.store_64 dst_s n in
+  let min_i64_u = Int64_u.shift_left #1L 63 in
   let[@inline] arg_u8 i =
     Layout_mem.load_scalar_int I8 (Addr.add frame_s arg_slots.(i).scalar_offset)
   in
@@ -146,75 +142,80 @@ let eval_prim_op
     Memory.load_addr (Addr.add frame_p (arg_slots.(i).ptr_index * 8))
   in
   match op with
-  | Int_add -> store_int dst_s (arg_int 0 + arg_int 1)
-  | Int_sub -> store_int dst_s (arg_int 0 - arg_int 1)
-  | Int_mul -> store_int dst_s (arg_int 0 * arg_int 1)
+  | Int_add -> store_i64_u (Int64_u.add (arg_i64_u 0) (arg_i64_u 1))
+  | Int_sub -> store_i64_u (Int64_u.sub (arg_i64_u 0) (arg_i64_u 1))
+  | Int_mul -> store_i64_u (Int64_u.mul (arg_i64_u 0) (arg_i64_u 1))
   | Int_div ->
-    let a = arg_int 0 in
-    let b = arg_int 1 in
-    if b = 0
+    let a = arg_i64_u 0 in
+    let b = arg_i64_u 1 in
+    if Int64_u.equal b #0L
     then raise_prim_exn Prim.Exception.Division_by_zero
-    else store_int dst_s (a / b)
+    else if Int64_u.equal a min_i64_u && Int64_u.equal b (-#1L)
+    then store_i64_u min_i64_u
+    else store_i64_u (Int64_u.div a b)
   | Int_rem ->
-    let a = arg_int 0 in
-    let b = arg_int 1 in
-    if b = 0
+    let a = arg_i64_u 0 in
+    let b = arg_i64_u 1 in
+    if Int64_u.equal b #0L
     then raise_prim_exn Prim.Exception.Division_by_zero
-    else store_int dst_s (Int.rem a b)
-  | Int_neg -> store_int dst_s (-arg_int 0)
-  | Int_equal -> store_bool dst_s (Int.equal (arg_int 0) (arg_int 1))
+    else if Int64_u.equal a min_i64_u && Int64_u.equal b (-#1L)
+    then store_i64_u #0L
+    else store_i64_u (Int64_u.rem a b)
+  | Int_neg -> store_i64_u (Int64_u.neg (arg_i64_u 0))
+  | Int_equal -> store_bool dst_s (Int64_u.equal (arg_i64_u 0) (arg_i64_u 1))
   | Int_compare ->
-    let a = arg_int 0 in
-    let b = arg_int 1 in
-    store_int dst_s (if a < b then -1 else if a > b then 1 else 0)
-  | Int_lt -> store_bool dst_s (arg_int 0 < arg_int 1)
-  | Int_le -> store_bool dst_s (arg_int 0 <= arg_int 1)
-  | Int_gt -> store_bool dst_s (arg_int 0 > arg_int 1)
-  | Int_ge -> store_bool dst_s (arg_int 0 >= arg_int 1)
-  | Int_band -> store_i64 (Int64.bit_and (arg_i64 0) (arg_i64 1))
-  | Int_bor -> store_i64 (Int64.bit_or (arg_i64 0) (arg_i64 1))
-  | Int_bxor -> store_i64 (Int64.bit_xor (arg_i64 0) (arg_i64 1))
-  | Int_bnot -> store_i64 (Int64.bit_not (arg_i64 0))
+    let c = Int64_u.compare (arg_i64_u 0) (arg_i64_u 1) in
+    store_int dst_s (if c < 0 then -1 else if c > 0 then 1 else 0)
+  | Int_lt -> store_bool dst_s (Int64_u.compare (arg_i64_u 0) (arg_i64_u 1) < 0)
+  | Int_le -> store_bool dst_s (Int64_u.compare (arg_i64_u 0) (arg_i64_u 1) <= 0)
+  | Int_gt -> store_bool dst_s (Int64_u.compare (arg_i64_u 0) (arg_i64_u 1) > 0)
+  | Int_ge -> store_bool dst_s (Int64_u.compare (arg_i64_u 0) (arg_i64_u 1) >= 0)
+  | Int_band -> store_i64_u (Int64_u.logand (arg_i64_u 0) (arg_i64_u 1))
+  | Int_bor -> store_i64_u (Int64_u.logor (arg_i64_u 0) (arg_i64_u 1))
+  | Int_bxor -> store_i64_u (Int64_u.logxor (arg_i64_u 0) (arg_i64_u 1))
+  | Int_bnot -> store_i64_u (Int64_u.lognot (arg_i64_u 0))
   | Int_ult ->
     store_bool
       dst_s
-      (Int64.compare
-         (Int64.bit_xor (arg_i64 0) Int64.min_value)
-         (Int64.bit_xor (arg_i64 1) Int64.min_value)
+      (Int64_u.compare
+         (Int64_u.logxor (arg_i64_u 0) min_i64_u)
+         (Int64_u.logxor (arg_i64_u 1) min_i64_u)
        < 0)
   | Int_ule ->
     store_bool
       dst_s
-      (Int64.compare
-         (Int64.bit_xor (arg_i64 0) Int64.min_value)
-         (Int64.bit_xor (arg_i64 1) Int64.min_value)
+      (Int64_u.compare
+         (Int64_u.logxor (arg_i64_u 0) min_i64_u)
+         (Int64_u.logxor (arg_i64_u 1) min_i64_u)
        <= 0)
   | Int_ugt ->
     store_bool
       dst_s
-      (Int64.compare
-         (Int64.bit_xor (arg_i64 0) Int64.min_value)
-         (Int64.bit_xor (arg_i64 1) Int64.min_value)
+      (Int64_u.compare
+         (Int64_u.logxor (arg_i64_u 0) min_i64_u)
+         (Int64_u.logxor (arg_i64_u 1) min_i64_u)
        > 0)
   | Int_uge ->
     store_bool
       dst_s
-      (Int64.compare
-         (Int64.bit_xor (arg_i64 0) Int64.min_value)
-         (Int64.bit_xor (arg_i64 1) Int64.min_value)
+      (Int64_u.compare
+         (Int64_u.logxor (arg_i64_u 0) min_i64_u)
+         (Int64_u.logxor (arg_i64_u 1) min_i64_u)
        >= 0)
   | Bool_not -> store_bool dst_s (arg_u8 0 = 0)
   | Bool_equal -> store_bool dst_s (Bool.equal (arg_u8 0 <> 0) (arg_u8 1 <> 0))
   | Char_equal -> store_bool dst_s (Int.equal (arg_u8 0) (arg_u8 1))
   | Char_code -> store_int dst_s (arg_u8 0)
   | Char_of_code ->
-    let n = arg_int 0 in
-    if n >= 0 && n <= 255
-    then Memory.store_8 dst_s (Int8_u.of_int n)
+    let n = arg_i64_u 0 in
+    if Int64_u.compare n #0L >= 0 && Int64_u.compare n #255L <= 0
+    then Memory.store_8 dst_s (Int8_u.of_int (Int64_u.to_int n))
     else
       raise_prim_exn
         (Prim.Exception.Invalid_argument
-           (sprintf "Char.of_code: invalid character code %d" n))
+           (sprintf
+              "Char.of_code: invalid character code %Ld"
+              (Int64_u.to_int64 n)))
   | String_equal -> store_bool dst_s (equal_mem_strings (arg_ptr 0) (arg_ptr 1))
   | String_compare ->
     store_int dst_s (compare_mem_strings (arg_ptr 0) (arg_ptr 1))
@@ -224,15 +225,16 @@ let eval_prim_op
   | String_get ->
     let s_addr = arg_ptr 0 in
     let len = Header.length (Header.load s_addr) in
-    let i = arg_int 1 in
-    if i >= 0 && i < len
-    then Memory.store_8 dst_s (Memory.load_8 (Addr.add s_addr i))
+    let i = arg_i64_u 1 in
+    if Int64_u.compare i #0L >= 0 && Int64_u.compare i (Int64_u.of_int len) < 0
+    then
+      Memory.store_8 dst_s (Memory.load_8 (Addr.add s_addr (Int64_u.to_int i)))
     else
       raise_prim_exn
         (Prim.Exception.Invalid_argument
            (sprintf
-              "String.get: index %d out of bounds of a string of length %d"
-              i
+              "String.get: index %Ld out of bounds of a string of length %d"
+              (Int64_u.to_int64 i)
               len))
 ;;
 
@@ -313,7 +315,7 @@ let decode_prim_arg ~runtime_types (arg_ty : Type.ty) ~src_s ~src_p
   : Prim.Value.t
   =
   match expand_ty runtime_types arg_ty with
-  | TCon ("int", []) -> Int (Int64_u.to_int (Memory.load_64 src_s))
+  | TCon ("int", []) -> Int (Int64_u.to_int64 (Memory.load_64 src_s))
   | TCon ("bool", []) -> Bool (Layout_mem.load_scalar_int I8 src_s <> 0)
   | TCon ("char", []) ->
     Char (Char.of_int_exn (Layout_mem.load_scalar_int I8 src_s))

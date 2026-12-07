@@ -174,7 +174,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
       | TCon (name, args) ->
         (match Builtin_type.find_kind name, args with
          | Some Int, [] ->
-           Atom (Int.to_string (Int64_u.to_int (Memory.load_64 src_s)))
+           Atom (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
          | Some Offset, _ -> Atom "<offset>"
          | Some Raw_ptr, [] ->
            List
@@ -453,7 +453,7 @@ let to_string_hum_mem
       not (is_unit_ty runtime_types payload_ty)
     | TCon (name, args) ->
       (match Builtin_type.find_kind name, args with
-       | Some Int, [] -> Int64_u.to_int (Memory.load_64 src_s) < 0
+       | Some Int, [] -> Int64_u.compare (Memory.load_64 src_s) #0L < 0
        | Some Ptr, _ ->
          let word = addr_to_nativeint (Memory.load_addr src_p) in
          not (List.exists !pointers ~f:(Nativeint.equal word))
@@ -567,7 +567,7 @@ let to_string_hum_mem
     | TCon (name, args) ->
       (match Builtin_type.find_kind name, args with
        | Some Int, [] ->
-         add (Int.to_string (Int64_u.to_int (Memory.load_64 src_s)))
+         add (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
        | Some Offset, _ -> add "<offset>"
        | Some Raw_ptr, [] ->
          add

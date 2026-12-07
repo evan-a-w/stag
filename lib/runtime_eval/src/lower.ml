@@ -3295,7 +3295,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%bind root, steps = place_path t ctx path in
     let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in
     (match Layout.address_offset root_layout steps with
-     | Some offset -> Ok (Compiled.Expr.Lit (Int offset))
+     | Some offset -> Ok (Compiled.Expr.Lit (Int (Int64.of_int offset)))
      | None ->
        let%bind part_ty, _ = layout_of_ty t ctx.subst path.ty in
        Error

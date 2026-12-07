@@ -18,7 +18,7 @@ exception Out_of_range of string
 exception
   Argument_out_of_range of
     { index : int
-    ; value : int
+    ; value : int64
     ; c_int : C_int.t
     }
 
@@ -28,13 +28,14 @@ exception
     ; string : string
     }
 
-(* A C integer type as stag ints: [to_int] is [None] out of the range of [int]. *)
+(* A C integer type as stag ints: [to_int64] is [None] out of signed 64-bit
+   range. *)
 type c_int =
   | C_int :
       { typ : 'a Ctypes.typ
       ; signed : bool
-      ; of_int : int -> 'a
-      ; to_int : 'a -> int option
+      ; of_int64 : int64 -> 'a
+      ; to_int64 : 'a -> int64 option
       ; to_string : 'a -> string
       }
       -> c_int
@@ -43,11 +44,11 @@ let unsigned (type a) typ (module U : Unsigned.S with type t = a) =
   C_int
     { typ
     ; signed = false
-    ; of_int = (fun n -> U.of_int64 (Int64.of_int n))
-    ; to_int =
+    ; of_int64 = U.of_int64
+    ; to_int64 =
         (fun n ->
           let n = U.to_int64 n in
-          if Int64.(n < zero) then None else Int64.to_int n)
+          if Int64.(n < zero) then None else Some n)
     ; to_string = U.to_string
     }
 ;;
@@ -56,8 +57,8 @@ let small_signed typ =
   C_int
     { typ
     ; signed = true
-    ; of_int = Fn.id
-    ; to_int = Option.some
+    ; of_int64 = Int64.to_int_trunc
+    ; to_int64 = (fun n -> Some (Int64.of_int n))
     ; to_string = Int.to_string
     }
 ;;
@@ -70,24 +71,24 @@ let c_int : C_int.t -> c_int = function
     C_int
       { typ = Ctypes.int32_t
       ; signed = true
-      ; of_int = Int32.of_int_trunc
-      ; to_int = (fun n -> Some (Int32.to_int_exn n))
+      ; of_int64 = Int64.to_int32_trunc
+      ; to_int64 = (fun n -> Some (Int64.of_int32 n))
       ; to_string = Int32.to_string
       }
   | Int64 ->
     C_int
       { typ = Ctypes.int64_t
       ; signed = true
-      ; of_int = Int64.of_int
-      ; to_int = Int64.to_int
+      ; of_int64 = Fn.id
+      ; to_int64 = Option.some
       ; to_string = Int64.to_string
       }
   | Long ->
     C_int
       { typ = Ctypes.long
       ; signed = true
-      ; of_int = Signed.Long.of_int
-      ; to_int = (fun n -> Int64.to_int (Signed.Long.to_int64 n))
+      ; of_int64 = Signed.Long.of_int64
+      ; to_int64 = (fun n -> Some (Signed.Long.to_int64 n))
       ; to_string = Signed.Long.to_string
       }
   | Uint8 -> unsigned Ctypes.uint8_t (module Unsigned.UInt8)
@@ -100,30 +101,28 @@ let c_int : C_int.t -> c_int = function
 ;;
 
 (* Whether [n] is in the range of a C integer type of [bits] bits. *)
-let in_range n ~bits ~signed =
+let in_range (n : int64) ~bits ~signed =
   match signed with
   | true ->
-    bits >= Int.num_bits || (n >= -(1 lsl (bits - 1)) && n < 1 lsl (bits - 1))
-  | false -> n >= 0 && (bits >= Int.num_bits || n < 1 lsl bits)
+    bits >= 64
+    ||
+    let bound = Int64.shift_left 1L (bits - 1) in
+    Int64.(n >= neg bound && n < bound)
+  | false ->
+    Int64.(n >= zero) && (bits >= 64 || Int64.(n < Int64.shift_left 1L bits))
 ;;
 
 let result_ : C_signature.Result.t -> result_ = function
-  | Int ->
-    Result_
-      ( Ctypes.int64_t
-      , fun n ->
-          match Int64.to_int n with
-          | Some n -> Value.Int n
-          | None -> raise (Out_of_range (Int64.to_string n)) )
+  | Int -> Result_ (Ctypes.int64_t, fun n -> Value.Int n)
   | Bool -> Result_ (Ctypes.bool, fun b -> Value.Bool b)
   | Char -> Result_ (Ctypes.char, fun c -> Value.Char c)
   | Unit -> Result_ (Ctypes.void, fun () -> Value.Unit)
   | C_int kind ->
-    let (C_int { typ; to_int; to_string; _ }) = c_int kind in
+    let (C_int { typ; to_int64; to_string; _ }) = c_int kind in
     Result_
       ( typ
       , fun n ->
-          match to_int n with
+          match to_int64 n with
           | Some n -> Value.Int n
           | None -> raise (Out_of_range (to_string n)) )
   | Raw_ptr ->
@@ -138,7 +137,7 @@ let arg ~index : C_signature.Arg.t -> arg = function
     Arg
       ( Ctypes.int64_t
       , function
-        | Int n -> Int64.of_int n
+        | Int n -> n
         | value -> bad_value value )
   | Bool ->
     Arg
@@ -161,12 +160,12 @@ let arg ~index : C_signature.Arg.t -> arg = function
         | String s -> s
         | value -> bad_value value )
   | C_int kind ->
-    let (C_int { typ; signed; of_int; _ }) = c_int kind in
+    let (C_int { typ; signed; of_int64; _ }) = c_int kind in
     let bits = 8 * Ctypes.sizeof typ in
     Arg
       ( typ
       , function
-        | Int n when in_range n ~bits ~signed -> of_int n
+        | Int n when in_range n ~bits ~signed -> of_int64 n
         | Int value ->
           raise (Argument_out_of_range { index; value; c_int = kind })
         | value -> bad_value value )
@@ -259,13 +258,13 @@ let call t ~symbol (signature : C_signature.t) args =
           Error
             (Failed
                (sprintf
-                  "it returned %s, which is out of the range of int (63 bits)"
+                  "it returned %s, which is out of the range of int (64 bits)"
                   n))
         | exception Argument_out_of_range { index; value; c_int } ->
           Error
             (Failed
                (sprintf
-                  "argument %d (%d) is out of the range of C.%s"
+                  "argument %d (%Ld) is out of the range of C.%s"
                   index
                   value
                   (C_int.name c_int)))

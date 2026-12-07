@@ -15,8 +15,7 @@ let kind_handle = 3
 let max_size_words = 4294967295
 let max_scalar_words = 16777215
 
-(* Computed at runtime (folded to constants by LLVM -O2) so 64-bit values
-   are never truncated by the 63-bit compile-time OCaml interpreter. *)
+(* 64-bit bounds (folded to constants by LLVM -O2). *)
 let u64_max (_ : unit) : int = Int.neg 1
 let i64_min (_ : unit) : int = Unsafe.Int.lsl 1 63
 let i64_max (_ : unit) : int = Unsafe.Int.lsr (Int.neg 1) 1

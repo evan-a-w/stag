@@ -16,7 +16,7 @@ module Ty = struct
 end
 
 let expr desc : Expr.t = none desc
-let int n = expr (Lit (Int n))
+let int n = expr (Lit (Int (Int64.of_int n)))
 let string s = expr (Lit (String s))
 let unit = expr (Lit Unit)
 let var name = expr (Var (Path (Path.of_string name), Annot.none))

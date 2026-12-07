@@ -956,7 +956,7 @@ let rec eval_expr
   match expr with
   | Lit lit ->
     (match lit with
-     | Int n -> Memory.store_64 dst_s (Int64_u.of_int n)
+     | Int n -> Memory.store_64 dst_s (Int64_u.of_int64 n)
      | Bool b -> Memory.store_8 dst_s (Int8_u.of_int (if b then 1 else 0))
      | Char c -> Memory.store_8 dst_s (Int8_u.of_int (Char.to_int c))
      | String s ->

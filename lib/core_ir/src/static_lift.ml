@@ -6,7 +6,7 @@ module Node = struct
   module T = struct
     type t =
       | Con of string * t list
-      | Int of int
+      | Int of int64
       | Bool of bool
       | String of string
       | Char of char
@@ -286,7 +286,7 @@ and emit_node_into
   match node with
   | Int n ->
     expect_prim_ty rt_types ty Int;
-    write_bytes_i64_le scalars scalar_off (Int64.of_int n)
+    write_bytes_i64_le scalars scalar_off n
   | Bool b ->
     expect_prim_ty rt_types ty Bool;
     write_bytes_u8 scalars scalar_off (if b then 1 else 0)
@@ -533,7 +533,7 @@ let emit_quote_template
   let emit_lit : Syntax.Lit.t -> unit = function
     | Int n ->
       Bin_writer.write_u8 w 0;
-      Bin_writer.write_i64 w (Int64.of_int n)
+      Bin_writer.write_i64 w n
     | Bool b ->
       Bin_writer.write_u8 w 1;
       Bin_writer.write_u8 w (if b then 1 else 0)

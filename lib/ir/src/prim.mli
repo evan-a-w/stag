@@ -8,7 +8,7 @@ open! Import
 (** The values prims take and return. *)
 module Value : sig
   type t =
-    | Int of int
+    | Int of int64
     | Bool of bool
     | String of string
     | Char of char

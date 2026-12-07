@@ -811,7 +811,7 @@ let%expect_test "printing" =
                        , Arrow_modes.default ))
                 , mk (Var (Bound (Local x_ident), [])) Type.int ))
              (Type.TArrow (Type.int, Type.int, Arrow_modes.default))
-         , mk (Lit (Int 6)) Type.int ))
+         , mk (Lit (Int 6L)) Type.int ))
       Type.int
   in
   let eval_with n =

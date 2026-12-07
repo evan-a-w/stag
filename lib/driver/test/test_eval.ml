@@ -105,10 +105,10 @@ let failure = only_minus_one (A -2)
 let%expect_test "printed negative ints parse back" =
   List.iter
     Treewalk.Value.
-      [ Int (-1)
-      ; Int Int.min_value
-      ; Poly_variant ("A", Int (-2))
-      ; Tuple [ Int (-3); Poly_variant ("B", Int 4) ]
+      [ Int (-1L)
+      ; Int Int64.min_value
+      ; Poly_variant ("A", Int (-2L))
+      ; Tuple [ Int (-3L); Poly_variant ("B", Int 4L) ]
       ]
     ~f:(fun value ->
       let printed = Treewalk.Value.to_string_hum value in
@@ -117,7 +117,7 @@ let%expect_test "printed negative ints parse back" =
       | Error error -> print_endline (Parser.Error.to_string error));
   [%expect {|
     -1
-    -4611686018427387904
+    -9223372036854775808
     `A (-2)
     (-3, `B 4)
     |}]

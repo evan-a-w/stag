@@ -2,7 +2,7 @@ open! Import
 
 module Value = struct
   type t =
-    | Int of int
+    | Int of int64
     | Bool of bool
     | String of string
     | Char of char
@@ -93,7 +93,9 @@ let prim ?(run_time_only = false) name args result impl =
   t
 ;;
 
-let int_compare a b = Value.Int (Int.sign (Int.compare a b) |> Sign.to_int)
+let int_compare a b =
+  Value.Int (if Int64.(a < b) then -1L else if Int64.(a > b) then 1L else 0L)
+;;
 
 let int_binop name f =
   prim name [ Int; Int ] Int (fun ~io:_ -> function
@@ -103,7 +105,7 @@ let int_binop name f =
 
 let int_division name f =
   prim name [ Int; Int ] Int (fun ~io:_ -> function
-    | [ Int _; Int 0 ] -> Some (Error Exception.Division_by_zero)
+    | [ Int _; Int 0L ] -> Some (Error Exception.Division_by_zero)
     | [ Int a; Int b ] -> Some (Ok (Value.Int (f a b)))
     | _ -> None)
 ;;
@@ -193,7 +195,7 @@ let fresh s = Bytes.to_string (Bytes.of_string s)
 let int_of_string s =
   let digits = String.chop_prefix s ~prefix:"-" |> Option.value ~default:s in
   if (not (String.is_empty digits)) && String.for_all digits ~f:Char.is_digit
-  then Int.of_string_opt s
+  then Int64.of_string_opt s
   else None
 ;;
 
@@ -205,7 +207,7 @@ let all =
       | String s -> Some (s ^ "\n")
       | _ -> None)
   ; print "print_int" Int (function
-      | Int n -> Some (Int.to_string n)
+      | Int n -> Some (Int64.to_string n)
       | _ -> None)
   ; print "print_char" Char (function
       | Char c -> Some (String.of_char c)
@@ -246,39 +248,39 @@ let all =
   ; prim ~run_time_only:true "argv" [ Unit ] String_list (fun ~io -> function
       | [ Unit ] -> ok (Value.String_list (List.map io.argv ~f:fresh))
       | _ -> None)
-  ; int_binop "Int.add" ( + )
-  ; int_binop "Int.sub" ( - )
-  ; int_binop "Int.mul" ( * )
-  ; int_division "Int.div" ( / )
-  ; int_division "Int.rem" Int.rem
+  ; int_binop "Int.add" Int64.( + )
+  ; int_binop "Int.sub" Int64.( - )
+  ; int_binop "Int.mul" Int64.( * )
+  ; int_division "Int.div" (fun a b ->
+      if Int64.(a = min_value && b = -1L)
+      then Int64.min_value
+      else Int64.( / ) a b)
+  ; int_division "Int.rem" (fun a b ->
+      if Int64.(a = min_value && b = -1L) then 0L else Int64.rem a b)
   ; unary "Int.neg" Int Int (function
-      | Int n -> ok (Value.Int (-n))
+      | Int n -> ok (Value.Int (Int64.neg n))
       | _ -> None)
-  ; int_relation "Int.equal" ( = )
+  ; int_relation "Int.equal" Int64.equal
   ; binary "Int.compare" [ Int; Int ] Int (fun a b ->
       match a, b with
       | Int a, Int b -> ok (int_compare a b)
       | _ -> None)
-  ; int_relation "Int.lt" ( < )
-  ; int_relation "Int.le" ( <= )
-  ; int_relation "Int.gt" ( > )
-  ; int_relation "Int.ge" ( >= )
-  ; int_binop "Int.band" ( land )
-  ; int_binop "Int.bor" ( lor )
-  ; int_binop "Int.bxor" ( lxor )
+  ; int_relation "Int.lt" Int64.( < )
+  ; int_relation "Int.le" Int64.( <= )
+  ; int_relation "Int.gt" Int64.( > )
+  ; int_relation "Int.ge" Int64.( >= )
+  ; int_binop "Int.band" Int64.bit_and
+  ; int_binop "Int.bor" Int64.bit_or
+  ; int_binop "Int.bxor" Int64.bit_xor
   ; unary "Int.bnot" Int Int (function
-      | Int n -> ok (Value.Int (lnot n))
+      | Int n -> ok (Value.Int (Int64.bit_not n))
       | _ -> None)
-  ; int_relation "Int.ult" (fun a b ->
-      Int.(a lxor min_value < b lxor min_value))
-  ; int_relation "Int.ule" (fun a b ->
-      Int.(a lxor min_value <= b lxor min_value))
-  ; int_relation "Int.ugt" (fun a b ->
-      Int.(a lxor min_value > b lxor min_value))
-  ; int_relation "Int.uge" (fun a b ->
-      Int.(a lxor min_value >= b lxor min_value))
+  ; int_relation "Int.ult" (fun a b -> Stdlib.Int64.unsigned_compare a b < 0)
+  ; int_relation "Int.ule" (fun a b -> Stdlib.Int64.unsigned_compare a b <= 0)
+  ; int_relation "Int.ugt" (fun a b -> Stdlib.Int64.unsigned_compare a b > 0)
+  ; int_relation "Int.uge" (fun a b -> Stdlib.Int64.unsigned_compare a b >= 0)
   ; unary "Int.to_string" Int String (function
-      | Int n -> ok (Value.String (Int.to_string n))
+      | Int n -> ok (Value.String (Int64.to_string n))
       | _ -> None)
   ; unary "Int.of_string_exn" String Int (function
       | String s ->
@@ -298,37 +300,48 @@ let all =
       | String a, String b -> ok (Value.String (a ^ b))
       | _ -> None)
   ; unary "String.length" String Int (function
-      | String s -> ok (Value.Int (String.length s))
+      | String s -> ok (Value.Int (Int64.of_int (String.length s)))
       | _ -> None)
   ; binary "String.get" [ String; Int ] Char (fun a b ->
       match a, b with
       | String s, Int i ->
+        let slen = String.length s in
         Some
-          (if i >= 0 && i < String.length s
-           then Ok (Value.Char s.[i])
+          (if Int64.(i >= 0L && i < of_int slen)
+           then Ok (Value.Char s.[Int64.to_int_trunc i])
            else
              Error
                (Invalid_argument
                   (sprintf
-                     "String.get: index %d out of bounds of a string of length \
-                      %d"
+                     "String.get: index %Ld out of bounds of a string of \
+                      length %d"
                      i
-                     (String.length s))))
+                     slen)))
       | _ -> None)
   ; prim "String.sub" [ String; Int; Int ] String (fun ~io:_ -> function
       | [ String s; Int pos; Int len ] ->
+        let slen = String.length s in
+        let slen64 = Int64.of_int slen in
         Some
-          (if pos >= 0 && len >= 0 && pos + len <= String.length s
-           then Ok (Value.String (fresh (String.sub s ~pos ~len)))
+          (if Int64.(
+                pos >= 0L && len >= 0L && pos <= slen64 && len <= slen64 - pos)
+           then
+             Ok
+               (Value.String
+                  (fresh
+                     (String.sub
+                        s
+                        ~pos:(Int64.to_int_trunc pos)
+                        ~len:(Int64.to_int_trunc len))))
            else
              Error
                (Invalid_argument
                   (sprintf
-                     "String.sub: invalid substring (position %d, length %d) \
+                     "String.sub: invalid substring (position %Ld, length %Ld) \
                       of a string of length %d"
                      pos
                      len
-                     (String.length s))))
+                     slen)))
       | _ -> None)
   ; binary "String.equal" [ String; String ] Bool (fun a b ->
       match a, b with
@@ -337,24 +350,26 @@ let all =
   ; binary "String.compare" [ String; String ] Int (fun a b ->
       match a, b with
       | String a, String b ->
-        ok (Value.Int (Int.sign (String.compare a b) |> Sign.to_int))
+        ok
+          (Value.Int
+             (Int64.of_int (Int.sign (String.compare a b) |> Sign.to_int)))
       | _ -> None)
   ; binary "Char.equal" [ Char; Char ] Bool (fun a b ->
       match a, b with
       | Char a, Char b -> ok (Value.Bool (Char.equal a b))
       | _ -> None)
   ; unary "Char.code" Char Int (function
-      | Char c -> ok (Value.Int (Char.to_int c))
+      | Char c -> ok (Value.Int (Int64.of_int (Char.to_int c)))
       | _ -> None)
   ; unary "Char.of_code" Int Char (function
       | Int n ->
         Some
-          (match Char.of_int n with
-           | Some c -> Ok (Value.Char c)
-           | None ->
+          (if Int64.(n >= 0L && n <= 255L)
+           then Ok (Value.Char (Char.of_int_exn (Int64.to_int_trunc n)))
+           else
              Error
                (Invalid_argument
-                  (sprintf "Char.of_code: invalid character code %d" n)))
+                  (sprintf "Char.of_code: invalid character code %Ld" n)))
       | _ -> None)
   ; unary "Char.to_string" Char String (function
       | Char c -> ok (Value.String (String.of_char c))

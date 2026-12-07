@@ -255,28 +255,32 @@ let code = .<labs 1>.
     |}]
 ;;
 
-(* [labs] of the least int is one more than the greatest. *)
+(* Unsigned 64-bit C results >= 2^63 are out of the range of signed 64-bit
+   [int]. *)
 let%expect_test "a C result out of the range of int errs" =
   run
     {|
 external labs : int -> int = "labs"
-let least = Int.sub (Int.sub 0 4611686018427387903) 1
-let in_range = labs (Int.add least 1)
-let out_of_range = labs least
+external strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+let in_range = labs (-9223372036854775807)
+let max_u64 = strtoull "9223372036854775807" (Unsafe.Raw_ptr.of_int 0) 10
+let out_of_range = strtoull "9223372036854775808" (Unsafe.Raw_ptr.of_int 0) 10
 |};
   [%expect
     {|
     val labs : int -> int
-    val least : int
+    val strtoull : string -> C.ptr -> int -> int
     val in_range : int
+    val max_u64 : int
     val out_of_range : int
     -- evaluated at compile time
     -- evaluated
     (labs <fun>)
-    (least -4611686018427387904)
-    (in_range 4611686018427387903)
-    ("The external labs could not be called: it returned 4611686018427387904, which is out of the range of int (63 bits)"
-     @ t.stag:5:19-29)
+    (strtoull <fun>)
+    (in_range 9223372036854775807)
+    (max_u64 9223372036854775807)
+    ("The external strtoull could not be called: it returned 9223372036854775808, which is out of the range of int (64 bits)"
+     @ t.stag:6:19-78)
     |}]
 ;;
 
@@ -522,46 +526,130 @@ external byte : C.uint8 -> C.uint8 = "abs"
     |}]
 ;;
 
-(* [atoll] returns a [long long], which may be out of the range of [int]. *)
-let%expect_test "C results out of the range of int err" =
+(* Full signed 64-bit [C.int64] results fit in [int]; [C.uint64] >= 2^63 errs. *)
+let%expect_test "C results at 64-bit bounds" =
   List.iter
-    [ {|let max = atoll "4611686018427387903"|}
-    ; {|let too_big = atoll "4611686018427387904"|}
-    ; {|let min = atoll "-4611686018427387904"|}
-    ; {|let too_small = atoll "-4611686018427387905"|}
+    [ {|let mid = atoll "4611686018427387904"|}
+    ; {|let max = atoll "9223372036854775807"|}
+    ; {|let min = atoll "-9223372036854775808"|}
     ]
     ~f:(fun line ->
       run ({|
 external atoll : string -> C.int64 = "atoll"
 |} ^ line));
+  run
+    {|
+external strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+let too_big = strtoull "18446744073709551615" (Unsafe.Raw_ptr.of_int 0) 10
+|};
   [%expect
     {|
+    val atoll : string -> int
+    val mid : int
+    -- evaluated at compile time
+    -- evaluated
+    (atoll <fun>)
+    (mid 4611686018427387904)
     val atoll : string -> int
     val max : int
     -- evaluated at compile time
     -- evaluated
     (atoll <fun>)
-    (max 4611686018427387903)
-    val atoll : string -> int
-    val too_big : int
-    -- evaluated at compile time
-    -- evaluated
-    (atoll <fun>)
-    ("The external atoll could not be called: it returned 4611686018427387904, which is out of the range of int (63 bits)"
-     @ t.stag:3:14-41)
+    (max 9223372036854775807)
     val atoll : string -> int
     val min : int
     -- evaluated at compile time
     -- evaluated
     (atoll <fun>)
-    (min -4611686018427387904)
-    val atoll : string -> int
-    val too_small : int
+    (min -9223372036854775808)
+    val strtoull : string -> C.ptr -> int -> int
+    val too_big : int
     -- evaluated at compile time
     -- evaluated
-    (atoll <fun>)
-    ("The external atoll could not be called: it returned -4611686018427387905, which is out of the range of int (63 bits)"
-     @ t.stag:3:16-44)
+    (strtoull <fun>)
+    ("The external strtoull could not be called: it returned 18446744073709551615, which is out of the range of int (64 bits)"
+     @ t.stag:3:14-74)
+    |}]
+;;
+
+let%expect_test "C arguments at 64-bit bounds" =
+  run
+    {|
+external ffsll : C.int64 -> C.int = "ffsll"
+external strnlen : string -> C.size_t -> C.size_t = "strnlen"
+let min64 = Int.sub (-9223372036854775807) 1
+let max64 = 9223372036854775807
+let min_bit = ffsll min64
+let max_bit = ffsll max64
+let bounded_len = strnlen "abc" max64
+|};
+  List.iter
+    [ "let neg_u64 = ffsll_u64 (-1)"
+    ; "let min_u64 = ffsll_u64 (Int.sub (-9223372036854775807) 1)"
+    ; {|let neg_size = strnlen "abc" (-1)|}
+    ; {|let min_size = strnlen "abc" (Int.sub (-9223372036854775807) 1)|}
+    ]
+    ~f:(fun line ->
+      run
+        ({|
+external ffsll_u64 : C.uint64 -> C.int = "ffsll"
+external strnlen : string -> C.size_t -> C.size_t = "strnlen"
+|}
+         ^ line));
+  [%expect
+    {|
+    val ffsll : int -> int
+    val strnlen : string -> int -> int
+    val min64 : int
+    val max64 : int
+    val min_bit : int
+    val max_bit : int
+    val bounded_len : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll <fun>)
+    (strnlen <fun>)
+    (min64 -9223372036854775808)
+    (max64 9223372036854775807)
+    (min_bit 64)
+    (max_bit 1)
+    (bounded_len 3)
+    val ffsll_u64 : int -> int
+    val strnlen : string -> int -> int
+    val neg_u64 : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll_u64 <fun>)
+    (strnlen <fun>)
+    ("The external ffsll could not be called: argument 1 (-1) is out of the range of C.uint64"
+     @ t.stag:4:14-28)
+    val ffsll_u64 : int -> int
+    val strnlen : string -> int -> int
+    val min_u64 : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll_u64 <fun>)
+    (strnlen <fun>)
+    ("The external ffsll could not be called: argument 1 (-9223372036854775808) is out of the range of C.uint64"
+     @ t.stag:4:14-58)
+    val ffsll_u64 : int -> int
+    val strnlen : string -> int -> int
+    val neg_size : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll_u64 <fun>)
+    (strnlen <fun>)
+    ("The external strnlen could not be called: argument 2 (-1) is out of the range of C.size_t"
+     @ t.stag:4:15-33)
+    val ffsll_u64 : int -> int
+    val strnlen : string -> int -> int
+    val min_size : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll_u64 <fun>)
+    (strnlen <fun>)
+    ("The external strnlen could not be called: argument 2 (-9223372036854775808) is out of the range of C.size_t"
+     @ t.stag:4:15-63)
     |}]
 ;;
 

@@ -249,7 +249,7 @@ module Of_value = struct
         value
   ;;
 
-  let int : Value.t -> int = function
+  let int : Value.t -> int64 = function
     | Int n -> n
     | value -> unexpected ~expected:"an int" value
   ;;
