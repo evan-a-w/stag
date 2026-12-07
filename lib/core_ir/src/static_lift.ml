@@ -187,14 +187,18 @@ let type_ref_path_layout t =
   Type_layout_util.layout_of_ty_exn (runtime_types t) type_ref_path_ty
 ;;
 
-let expect_prim_ty runtime_types ty expected =
+let expect_prim_ty runtime_types ty (expected : Builtin_type.Kind.t) =
   match Type_layout_util.expand_ty runtime_types ty with
-  | TCon (name, []) when String.equal name expected -> ()
+  | TCon (name, [])
+    when Option.equal
+           Builtin_type.Kind.equal
+           (Builtin_type.find_kind name)
+           (Some expected) -> ()
   | expanded ->
     raise_s
       [%message
         "Static_lift: target type mismatch"
-          ~expected
+          (expected : Builtin_type.Kind.t)
           ~got:(Type.to_string_hum expanded : string)]
 ;;
 
@@ -281,17 +285,17 @@ and emit_node_into
   let resolver = Runtime_types.resolver rt_types in
   match node with
   | Int n ->
-    expect_prim_ty rt_types ty "int";
+    expect_prim_ty rt_types ty Int;
     write_bytes_i64_le scalars scalar_off (Int64.of_int n)
   | Bool b ->
-    expect_prim_ty rt_types ty "bool";
+    expect_prim_ty rt_types ty Bool;
     write_bytes_u8 scalars scalar_off (if b then 1 else 0)
   | Char c ->
-    expect_prim_ty rt_types ty "char";
+    expect_prim_ty rt_types ty Char;
     write_bytes_u8 scalars scalar_off (Char.to_int c)
-  | Unit -> expect_prim_ty rt_types ty "unit"
+  | Unit -> expect_prim_ty rt_types ty Unit
   | String s ->
-    expect_prim_ty rt_types ty "string";
+    expect_prim_ty rt_types ty String;
     let sid = Prog_ctx.intern_bytes t.prog s in
     ptrs.(ptr_off) <- Static_data.Ptr_word.Static_addr sid
   | Ref ref_ ->
@@ -355,14 +359,18 @@ and emit_node_into
            "Static_lift: expected poly record type"
              ~ty:(Type.to_string_hum expanded : string)])
   | Ptr inner | Box inner ->
-    let expected_name =
+    let expected_kind : Builtin_type.Kind.t =
       match node with
-      | Ptr _ -> Runtime_types.ptr_name
-      | Box _ -> Type.box_name
+      | Ptr _ -> Ptr
+      | Box _ -> Box
       | _ -> assert false
     in
     (match Type_layout_util.expand_ty rt_types ty with
-     | TCon (name, args) when String.equal name expected_name ->
+     | TCon (name, args)
+       when Option.equal
+              Builtin_type.Kind.equal
+              (Builtin_type.find_kind name)
+              (Some expected_kind) ->
        let elem_ty =
          Type_layout_util.extract_single_ty_arg args |> Option.value_exn
        in
@@ -372,7 +380,7 @@ and emit_node_into
        raise_s
          [%message
            "Static_lift: expected ptr/box type"
-             (expected_name : string)
+             (expected_kind : Builtin_type.Kind.t)
              ~ty:(Type.to_string_hum expanded : string)])
   | Con (ctor_name, arg_nodes) ->
     (match Type_layout_util.expand_ty rt_types ty with
@@ -1229,44 +1237,6 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                    })
             else (
               match ty with
-              | TCon ("unit", []) -> Ok Lift_ty_desc.Unit
-              | TCon ("int", []) -> Ok Lift_ty_desc.Int
-              | TCon ("bool", []) -> Ok Lift_ty_desc.Bool
-              | TCon ("char", []) -> Ok Lift_ty_desc.Char
-              | TCon ("string", []) -> Ok Lift_ty_desc.String
-              | TCon (name, _) when Set.mem Type_layout_util.ref_type_names name
-                -> Ok Lift_ty_desc.Raw_ptr
-              | TCon (name, []) when String.equal name type_expr_name ->
-                Ok
-                  (Lift_ty_desc.Static_copy
-                     { scalar_bytes = Layout.scalar_bytes layout
-                     ; ptr_words = Layout.ptr_words layout
-                     })
-              | TCon (name, args)
-                when String.equal name Type.box_name
-                     || String.equal name Runtime_types.ptr_name ->
-                let%bind elem_ty =
-                  match Type_layout_util.extract_single_ty_arg args with
-                  | Some t -> Ok t
-                  | None ->
-                    Or_error.error_s
-                      [%message
-                        "Static_lift.emit_erase_layout_desc: malformed box/ptr"
-                          (name : string)]
-                in
-                let%bind elem_layout =
-                  Type_layout_util.layout_of_ty rt_types elem_ty
-                in
-                let%map elem_ty_id = intern_ty elem_ty in
-                let elem_scalar_bytes = Layout.scalar_bytes elem_layout in
-                let elem_ptr_words = Layout.ptr_words elem_layout in
-                if String.equal name Type.box_name
-                then
-                  Lift_ty_desc.Box
-                    { elem_ty_id; elem_scalar_bytes; elem_ptr_words }
-                else
-                  Lift_ty_desc.Ptr
-                    { elem_ty_id; elem_scalar_bytes; elem_ptr_words }
               | TTuple elem_tys ->
                 let%map fields =
                   List.foldi elem_tys ~init:(Ok []) ~f:(fun i acc elem_ty ->
@@ -1300,97 +1270,166 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                 in
                 Lift_ty_desc.Product fields
               | TCon (type_name, args) ->
-                let%bind decl =
-                  match Runtime_types.Resolver.find resolver type_name with
-                  | Some decl -> Ok decl
-                  | None ->
-                    Or_error.error_s
-                      [%message
-                        "Static_lift.emit_erase_layout_desc: unknown type"
-                          (type_name : string)]
+                let emit_box_or_ptr ~make args =
+                  let%bind elem_ty =
+                    match Type_layout_util.extract_single_ty_arg args with
+                    | Some t -> Ok t
+                    | None ->
+                      Or_error.error_s
+                        [%message
+                          "Static_lift.emit_erase_layout_desc: malformed \
+                           box/ptr"
+                            (type_name : string)]
+                  in
+                  let%bind elem_layout =
+                    Type_layout_util.layout_of_ty rt_types elem_ty
+                  in
+                  let%map elem_ty_id = intern_ty elem_ty in
+                  let elem_scalar_bytes = Layout.scalar_bytes elem_layout in
+                  let elem_ptr_words = Layout.ptr_words elem_layout in
+                  make ~elem_ty_id ~elem_scalar_bytes ~elem_ptr_words
                 in
-                let subst = Type_layout_util.subst_decl_params decl args in
-                (match decl.kind with
-                 | Record fields ->
-                   let%map fields =
-                     List.foldi
-                       fields
-                       ~init:(Ok [])
-                       ~f:(fun i acc (field : Signature.Field.t) ->
-                         let%bind acc in
-                         let place = Layout.place layout [ Field i ] in
-                         let%map ty_id = intern_ty (subst field.ty) in
-                         { Lift_field_desc.scalar_offset = place.scalar_offset
-                         ; ptr_index = place.ptr_index
-                         ; ty_id
-                         }
-                         :: acc)
-                     >>| List.rev
-                   in
-                   Lift_ty_desc.Product fields
-                 | Variant ctors ->
-                   let%bind () = check_prelude_variant_order ~type_name ctors in
-                   let%map cases =
-                     List.foldi
-                       ctors
-                       ~init:(Ok [])
-                       ~f:(fun case acc (ctor : Signature.Constructor.t) ->
-                         let%bind acc in
-                         let plan = Layout.write_plan layout [] ~case in
-                         let%bind disc_kind, disc_pos, disc_val =
-                           match plan.discriminant with
-                           | None -> Ok (0, 0, 0L)
-                           | Some (Scalar { scalar_offset; scalar = I8 }, v) ->
-                             Ok (1, scalar_offset, Int64.of_int v)
-                           | Some (Scalar { scalar_offset; scalar = I16 }, v) ->
-                             Ok (2, scalar_offset, Int64.of_int v)
-                           | Some (Scalar { scalar_offset; scalar = I32 }, v) ->
-                             Ok (3, scalar_offset, Int64.of_int v)
-                           | Some
-                               (Scalar { scalar_offset; scalar = I64 | Code }, v)
-                             -> Ok (4, scalar_offset, Int64.of_int v)
-                           | Some (Ptr { ptr_index }, v) ->
-                             Ok (5, ptr_index, Int64.of_int v)
-                           | Some (Scalar { scalar = F32 | F64; _ }, _) ->
-                             Or_error.error_string
-                               "Static_lift.emit_erase_layout_desc: unexpected \
-                                float discriminant"
-                         in
-                         let%map fields =
-                           List.foldi
-                             ctor.args
-                             ~init:(Ok [])
-                             ~f:(fun j acc arg_ty ->
-                               let%bind acc in
-                               let place =
-                                 Layout.place layout [ Case case; Field j ]
-                               in
-                               let%map ty_id = intern_ty (subst arg_ty) in
-                               { Lift_field_desc.scalar_offset =
-                                   place.scalar_offset
-                               ; ptr_index = place.ptr_index
-                               ; ty_id
-                               }
-                               :: acc)
-                           >>| List.rev
-                         in
-                         { Lift_case_desc.zero_ptr_index = plan.ptr_index
-                         ; zero_ptr_words = plan.ptr_words
-                         ; disc_kind
-                         ; disc_pos
-                         ; disc_val
-                         ; fields
-                         }
-                         :: acc)
-                     >>| List.rev
-                   in
-                   Lift_ty_desc.Variant cases
-                 | Alias _ | Abstract ->
-                   Or_error.error_s
-                     [%message
-                       "Static_lift.emit_erase_layout_desc: unexpected decl \
-                        kind"
-                         (type_name : string)])
+                (match Builtin_type.find_kind type_name, args with
+                 | Some Unit, [] -> Ok Lift_ty_desc.Unit
+                 | Some Int, [] -> Ok Lift_ty_desc.Int
+                 | Some Bool, [] -> Ok Lift_ty_desc.Bool
+                 | Some Char, [] -> Ok Lift_ty_desc.Char
+                 | Some String, [] -> Ok Lift_ty_desc.String
+                 | Some Box, args ->
+                   emit_box_or_ptr
+                     ~make:
+                       (fun
+                         ~elem_ty_id ~elem_scalar_bytes ~elem_ptr_words ->
+                       Lift_ty_desc.Box
+                         { elem_ty_id; elem_scalar_bytes; elem_ptr_words })
+                     args
+                 | Some Ptr, args ->
+                   emit_box_or_ptr
+                     ~make:
+                       (fun
+                         ~elem_ty_id ~elem_scalar_bytes ~elem_ptr_words ->
+                       Lift_ty_desc.Ptr
+                         { elem_ty_id; elem_scalar_bytes; elem_ptr_words })
+                     args
+                 | ( ( Some
+                         ( Int
+                         | Bool
+                         | Char
+                         | Unit
+                         | String
+                         | Exn
+                         | Error
+                         | Array
+                         | Offset
+                         | Raw_ptr )
+                     | None )
+                   , args ) ->
+                   if Set.mem Type_layout_util.ref_type_names type_name
+                   then Ok Lift_ty_desc.Raw_ptr
+                   else if String.equal type_name type_expr_name
+                           && List.is_empty args
+                   then
+                     Ok
+                       (Lift_ty_desc.Static_copy
+                          { scalar_bytes = Layout.scalar_bytes layout
+                          ; ptr_words = Layout.ptr_words layout
+                          })
+                   else (
+                     let%bind decl =
+                       match Runtime_types.Resolver.find resolver type_name with
+                       | Some decl -> Ok decl
+                       | None ->
+                         Or_error.error_s
+                           [%message
+                             "Static_lift.emit_erase_layout_desc: unknown type"
+                               (type_name : string)]
+                     in
+                     let subst = Type_layout_util.subst_decl_params decl args in
+                     match decl.kind with
+                     | Record fields ->
+                       let%map fields =
+                         List.foldi
+                           fields
+                           ~init:(Ok [])
+                           ~f:(fun i acc (field : Signature.Field.t) ->
+                             let%bind acc in
+                             let place = Layout.place layout [ Field i ] in
+                             let%map ty_id = intern_ty (subst field.ty) in
+                             { Lift_field_desc.scalar_offset =
+                                 place.scalar_offset
+                             ; ptr_index = place.ptr_index
+                             ; ty_id
+                             }
+                             :: acc)
+                         >>| List.rev
+                       in
+                       Lift_ty_desc.Product fields
+                     | Variant ctors ->
+                       let%bind () =
+                         check_prelude_variant_order ~type_name ctors
+                       in
+                       let%map cases =
+                         List.foldi
+                           ctors
+                           ~init:(Ok [])
+                           ~f:(fun case acc (ctor : Signature.Constructor.t) ->
+                             let%bind acc in
+                             let plan = Layout.write_plan layout [] ~case in
+                             let%bind disc_kind, disc_pos, disc_val =
+                               match plan.discriminant with
+                               | None -> Ok (0, 0, 0L)
+                               | Some (Scalar { scalar_offset; scalar = I8 }, v)
+                                 -> Ok (1, scalar_offset, Int64.of_int v)
+                               | Some (Scalar { scalar_offset; scalar = I16 }, v)
+                                 -> Ok (2, scalar_offset, Int64.of_int v)
+                               | Some (Scalar { scalar_offset; scalar = I32 }, v)
+                                 -> Ok (3, scalar_offset, Int64.of_int v)
+                               | Some
+                                   ( Scalar
+                                       { scalar_offset; scalar = I64 | Code }
+                                   , v ) -> Ok (4, scalar_offset, Int64.of_int v)
+                               | Some (Ptr { ptr_index }, v) ->
+                                 Ok (5, ptr_index, Int64.of_int v)
+                               | Some (Scalar { scalar = F32 | F64; _ }, _) ->
+                                 Or_error.error_string
+                                   "Static_lift.emit_erase_layout_desc: \
+                                    unexpected float discriminant"
+                             in
+                             let%map fields =
+                               List.foldi
+                                 ctor.args
+                                 ~init:(Ok [])
+                                 ~f:(fun j acc arg_ty ->
+                                   let%bind acc in
+                                   let place =
+                                     Layout.place layout [ Case case; Field j ]
+                                   in
+                                   let%map ty_id = intern_ty (subst arg_ty) in
+                                   { Lift_field_desc.scalar_offset =
+                                       place.scalar_offset
+                                   ; ptr_index = place.ptr_index
+                                   ; ty_id
+                                   }
+                                   :: acc)
+                               >>| List.rev
+                             in
+                             { Lift_case_desc.zero_ptr_index = plan.ptr_index
+                             ; zero_ptr_words = plan.ptr_words
+                             ; disc_kind
+                             ; disc_pos
+                             ; disc_val
+                             ; fields
+                             }
+                             :: acc)
+                         >>| List.rev
+                       in
+                       Lift_ty_desc.Variant cases
+                     | Alias _ | Abstract ->
+                       Or_error.error_s
+                         [%message
+                           "Static_lift.emit_erase_layout_desc: unexpected \
+                            decl kind"
+                             (type_name : string)]))
               | other ->
                 Or_error.error_s
                   [%message

@@ -1444,3 +1444,153 @@ let%expect_test "Layout.roots handles shared conjunct DAGs and cycles" =
     ("cycle with leaf" (c1_is_z true) (c2_is_z true))
     |}]
 ;;
+
+let%expect_test "duplicate and inflationary self edges are skipped, respecting \
+                 undo"
+  =
+  let graph_steps f =
+    let _, counts = Work.Private.measure f in
+    Map.find counts "mode.graph" |> Option.value ~default:0
+  in
+  let measure_generalize ~copies =
+    let ids = Id_source.create () in
+    let a = Var.create ids ~rank:1
+    and mid = Var.create ids ~rank:1
+    and b = Var.create ids ~rank:1 in
+    for _ = 1 to copies do
+      ok (Var.submode a mid (reason "a <= mid"));
+      ok (Var.submode mid b (reason "mid <= b"));
+      ok (Var.submode mid mid (reason "self"))
+    done;
+    graph_steps (fun () -> Var.generalize [ a; b ] ~rank:0)
+  in
+  let once = measure_generalize ~copies:1 in
+  let fifty = measure_generalize ~copies:50 in
+  print_s [%message (once : int) (fifty : int)];
+  (* Undo case 1: outer edge survives rollback of a duplicate inside atomically. *)
+  let ids = Id_source.create () in
+  let a = Var.create ids ~rank:0
+  and b = Var.create ids ~rank:0 in
+  ok (Var.submode a b (reason "outer"));
+  ignore
+    (Private.Undo.atomically (fun () ->
+       ok (Var.submode a b (reason "dup inside"));
+       Error "rollback")
+     : (unit, string) Result.t);
+  ok (Var.at_least a Locality Local (reason "a local"));
+  print_s
+    [%message
+      "outer survives" ~b_locality:((Var.lower b).locality : Locality.t)];
+  (* Undo case 2: edge + duplicate inside the same failing atomically are both
+     undone. *)
+  let c = Var.create ids ~rank:0
+  and d = Var.create ids ~rank:0 in
+  ignore
+    (Private.Undo.atomically (fun () ->
+       ok (Var.submode c d (reason "inner 1"));
+       ok (Var.submode c d (reason "inner 2"));
+       Error "rollback")
+     : (unit, string) Result.t);
+  ok (Var.at_least c Locality Local (reason "c local"));
+  print_s
+    [%message
+      "both rolled back" ~d_locality:((Var.lower d).locality : Locality.t)];
+  (* Undo case 3: after rollback, adding the same edge again works. *)
+  ok (Var.submode c d (reason "after rollback"));
+  print_s
+    [%message "re-added" ~d_locality:((Var.lower d).locality : Locality.t)];
+  (* Distinct morphisms between the same nodes are kept. *)
+  let e = Var.create ids ~rank:0
+  and f = Var.create ids ~rank:0 in
+  ok (Var.submode ~locality:Locality_map.borrow e f (reason "borrow"));
+  ok (Var.submode ~locality:Locality_map.id e f (reason "id"));
+  ok (Var.at_least e Locality Local (reason "e local"));
+  print_s
+    [%message
+      "distinct morphisms" ~f_locality:((Var.lower f).locality : Locality.t)];
+  (* A non-inflationary self-edge (release) is NOT skipped. *)
+  let g = Var.create ids ~rank:0 in
+  ok (Var.submode ~locality:Locality_map.release g g (reason "release self"));
+  ok (Var.at_least g Locality Regional (reason "g regional"));
+  let h = Var.create ids ~rank:0 in
+  ok (Var.submode ~locality:Locality_map.release h h (reason "release self"));
+  ok (Var.at_most h Locality Regional (reason "h at most regional"));
+  print_s
+    [%message
+      "non-inflationary self-edge"
+        ~g_lower:((Var.lower g).locality : Locality.t)
+        ~h_upper:((Var.upper h).locality : Locality.t)];
+  [%expect
+    {|
+    ((once 33) (fifty 33))
+    ("outer survives" (b_locality Local))
+    ("both rolled back" (d_locality Global))
+    (re-added (d_locality Local))
+    ("distinct morphisms" (f_locality Local))
+    ("non-inflationary self-edge" (g_lower Local) (h_upper Global))
+    |}]
+;;
+
+let%expect_test "generalize skips guarded_implied when no dormant constraint \
+                 is reachable"
+  =
+  let graph_steps f =
+    let _, counts = Work.Private.measure f in
+    Map.find counts "mode.graph" |> Option.value ~default:0
+  in
+  let run ~mode =
+    let ids = Id_source.create () in
+    let n = 20 in
+    let chain = Array.init n ~f:(fun _ -> Var.create ids ~rank:1) in
+    for i = 0 to n - 2 do
+      ok (Var.submode chain.(i) chain.(i + 1) (reason "chain"))
+    done;
+    let layout = Layout.create layouts in
+    let crossing = Crossing.while_pointer_free layout in
+    let outer = Var.create ids ~rank:0 in
+    let unrelated_a = Var.create ids ~rank:1
+    and unrelated_b = Var.create ids ~rank:1 in
+    (match mode with
+     | `None -> ()
+     | `Unrelated_dormant ->
+       ok (Var.submode ~crossing unrelated_a unrelated_b (reason "unrelated"))
+     | `Reachable_up ->
+       ok (Var.submode ~crossing chain.(n / 2) outer (reason "up to outer"))
+     | `Reachable_down ->
+       ok (Var.submode ~crossing outer chain.(n / 2) (reason "down from outer"))
+     | `Fired_dormant ->
+       ok (Var.submode ~crossing chain.(n / 2) outer (reason "fired"));
+       ok (Layout.raise layout ~because:[ reason "has ptrs" ]));
+    let steps =
+      graph_steps (fun () ->
+        Var.generalize [ chain.(0); chain.(n - 1) ] ~rank:0)
+    in
+    let guarded_count =
+      Var.Node.Guarded.among
+        [ Var.node chain.(0) Locality
+        ; Var.node chain.(n - 1) Locality
+        ; Var.node outer Locality
+        ]
+      |> List.length
+    in
+    steps, guarded_count
+  in
+  let none = run ~mode:`None in
+  let unrelated = run ~mode:`Unrelated_dormant in
+  let fired = run ~mode:`Fired_dormant in
+  let reachable_up = run ~mode:`Reachable_up in
+  let reachable_down = run ~mode:`Reachable_down in
+  print_s
+    [%message
+      ""
+        (none : int * int)
+        (unrelated : int * int)
+        (fired : int * int)
+        (reachable_up : int * int)
+        (reachable_down : int * int)];
+  [%expect
+    {|
+    ((none (237 0)) (unrelated (237 0)) (fired (252 0)) (reachable_up (362 1))
+     (reachable_down (358 2)))
+    |}]
+;;

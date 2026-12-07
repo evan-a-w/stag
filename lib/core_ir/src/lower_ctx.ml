@@ -8,6 +8,13 @@ let header_scanned_i64 ~size_words ~scalar_words =
   Int64_u.to_int64 (Header.to_int64 h)
 ;;
 
+module Global_init_state = struct
+  let uninitialized = 0
+  let evaluating = 1
+  let evaluated = 2
+  let failed = 3
+end
+
 module Global_entry = struct
   type t =
     | Static_fn of Static_id.t option
@@ -19,6 +26,7 @@ module Global_entry = struct
         { data_g : Global_id.t
         ; state_g : Global_id.t
         ; init_fn : Fn_id.t
+        ; force_fn : Fn_id.t option
         ; layout : Layout.t
         }
 end

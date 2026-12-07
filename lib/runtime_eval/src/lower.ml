@@ -311,11 +311,29 @@ let rec shapes_equal (a : Shape.t) (b : Shape.t) =
 
 let unit_shape = Shape.Struct { repr = Default; fields = [] }
 
+let is_error_builtin name =
+  match Builtin_type.find_kind name with
+  | Some Error -> true
+  | Some
+      ( Int
+      | Bool
+      | Char
+      | Unit
+      | String
+      | Exn
+      | Ptr
+      | Array
+      | Box
+      | Offset
+      | Raw_ptr )
+  | None -> false
+;;
+
 let replace_error_with_unit ~fresh_id ty =
   let seen = Int.Table.create () in
   let rec go_ty (ty : Type.ty) : Type.ty =
     match Type.canonical_ty ty with
-    | TCon (name, _) when String.equal name Type.error_name -> Type.unit
+    | TCon (name, _) when is_error_builtin name -> Type.unit
     | TVar _ as ty -> ty
     | TArrow (a, r, m) -> TArrow (go_ty a, go_ty r, m)
     | TTuple tys -> TTuple (List.map tys ~f:go_ty)
@@ -369,7 +387,7 @@ let shape_of_concrete_ty t ty =
     (match
        Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) ty
      with
-     | TCon (name, _) when String.equal name Type.error_name -> Ok unit_shape
+     | TCon (name, _) when is_error_builtin name -> Ok unit_shape
      | _ ->
        let compute ty =
          let err error =
@@ -403,8 +421,7 @@ let layout_of_concrete_ty t ty =
     (match
        Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) ty
      with
-     | TCon (name, _) when String.equal name Type.error_name ->
-       Ok Slot.unit_layout
+     | TCon (name, _) when is_error_builtin name -> Ok Slot.unit_layout
      | _ ->
        let compute ty =
          let err error =

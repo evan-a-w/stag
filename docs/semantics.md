@@ -273,6 +273,27 @@ Callbacks are not implemented yet.
 
 Tail calls are guaranteed in tail position (LLVM `tailcc` + `musttail`).
 
+## Toplevel initialization
+
+Each runtime-initialized toplevel value (immutable or `let mut`) follows a
+four-state machine across all engines (`Treewalk`, `Runtime_eval`, and
+compiled native code): `Uninitialized`, `Evaluating`, `Evaluated`, `Failed`.
+
+- A toplevel is initialized at most once, either when top-level program
+  evaluation reaches it or earlier on first read or assignment by a user
+  expression.
+- Reading or assigning a toplevel while it is `Evaluating` (an indirect cycle
+  through a closure or pointer cell not rejected statically) raises an
+  uncatchable fatal runtime error (`<name> is used before its value is defined
+  (a value may not depend on itself)`).
+- If a toplevel's initializer raises an exception, its pointer storage is
+  cleared and its state transitions to `Failed`. When triggered by top-level
+  program initialization, the exception propagates as an uncaught exception.
+  When triggered by a user expression (read or assignment), or on any
+  subsequent read or assignment to a `Failed` toplevel, an uncatchable fatal
+  runtime error is raised: a toplevel's initialization failure cannot be
+  handled by its users.
+
 ## Input and output
 
 Programs act on the world through prims (see

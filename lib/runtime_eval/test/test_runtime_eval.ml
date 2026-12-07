@@ -1446,3 +1446,140 @@ let read = (a.*, u.*, s.*, e.*, us.*, z.*)
        : [ `Ok of (string * string) list * string | `Error of string ])];
   [%expect {| (Ok (((read "(1, (), \"s3\", 5, (), ())")) "")) |}]
 ;;
+
+let%expect_test "global init cycles, assign-during-init, and failed \
+                 initializers match across treewalk and runtime_eval"
+  =
+  let run_both source =
+    let tw_driver = check_with ~interpreter:Treewalk.interpreter source in
+    let tw_res =
+      match Driver.eval tw_driver with
+      | Ok () -> "Ok"
+      | Error err -> format_eval_error err
+    in
+    let rt_driver = check_with ~interpreter:Runtime_eval.interpreter source in
+    let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+    let rt_res =
+      match Driver.eval rt_driver with
+      | Ok () -> "Ok"
+      | Error err -> format_eval_error err
+    in
+    Or_error.ok_exn (Runtime_eval.check_invariants rt);
+    let depth = Runtime_eval.shadow_stack_depth rt in
+    let _stats = Runtime_eval.collect rt in
+    Or_error.ok_exn (Runtime_eval.check_invariants rt);
+    Runtime_eval.destroy rt;
+    let matches = String.equal tw_res rt_res in
+    print_s [%message (matches : bool) (rt_res : string) (depth : int)]
+  in
+  (* 1. Read during own init inside catch-all Failure handler: uncatchable. *)
+  run_both
+    {|
+let hook : ptr[unit -> int] = Ptr.make (fun (_ : unit) -> 0)
+let read_g (_ : unit) =
+  match g with
+  | n -> n
+  | exception Failure _ -> 99
+let install : unit = hook.* <- read_g
+let g : int = hook.* ()
+|};
+  (* 2. Assign to mutable global during own init (bare and inside handler):
+     uncatchable. *)
+  run_both
+    {|
+let hook : ptr[unit -> unit] = Ptr.make (fun (_ : unit) -> ())
+let write_g (_ : unit) = g <- 10
+let install : unit = hook.* <- write_g
+let mut g : int = hook.* (); 20
+|};
+  run_both
+    {|
+let hook : ptr[unit -> unit] = Ptr.make (fun (_ : unit) -> ())
+let write_g (_ : unit) =
+  match g <- "early" with
+  | () -> ()
+  | exception Failure _ -> ()
+let install : unit = hook.* <- write_g
+let mut g : string = hook.* (); "final"
+|};
+  (* 3. User read or assign forcing a global whose initializer raises:
+     uncatchable. *)
+  run_both
+    {|
+let caller =
+  match bad with
+  | n -> n
+  | exception Failure _ -> 99
+let bad : int = raise (Failure "boom")
+|};
+  run_both
+    {|
+let caller =
+  match bad <- "ok" with
+  | () -> 0
+  | exception Failure _ -> 99
+let mut bad : string = raise (Failure "boom")
+|};
+  (* 4. Direct eval_toplevel fails with Failure "boom", then subsequent read and assign fail fatally. *)
+  let seq_source =
+    {|
+let mut bad : string = raise (Failure "boom")
+let try_read =
+  match bad with
+  | s -> s
+  | exception Failure _ -> "caught"
+let try_assign =
+  match bad <- "ok" with
+  | () -> "assigned"
+  | exception Failure _ -> "caught"
+|}
+  in
+  let eval_seq ~interpreter =
+    let d = check_with ~interpreter seq_source in
+    let interp = Driver.interpreter d in
+    let eval_top name =
+      match Interpreter.eval_toplevel interp ~ident:(find_top d name) with
+      | Ok () -> "Ok"
+      | Error err -> format_eval_error err
+    in
+    let r1 = eval_top "bad" in
+    let r2 = eval_top "try_read" in
+    let r3 = eval_top "try_assign" in
+    if phys_equal interpreter Runtime_eval.interpreter
+    then (
+      let rt = Runtime_eval.of_interpreter interp in
+      Or_error.ok_exn (Runtime_eval.check_invariants rt);
+      let _ = Runtime_eval.collect rt in
+      Or_error.ok_exn (Runtime_eval.check_invariants rt);
+      Runtime_eval.destroy rt);
+    r1, r2, r3
+  in
+  let tw_seq = eval_seq ~interpreter:Treewalk.interpreter in
+  let rt_seq = eval_seq ~interpreter:Runtime_eval.interpreter in
+  let seq_matches = [%equal: string * string * string] tw_seq rt_seq in
+  print_s [%message (seq_matches : bool) (rt_seq : string * string * string)];
+  [%expect
+    {|
+    ((matches true)
+     (rt_res
+      "g is used before its value is defined (a value may not depend on itself)")
+     (depth 0))
+    ((matches true)
+     (rt_res
+      "g is used before its value is defined (a value may not depend on itself)")
+     (depth 0))
+    ((matches true)
+     (rt_res
+      "g is used before its value is defined (a value may not depend on itself)")
+     (depth 0))
+    ((matches true) (rt_res "Initialization of bad raised Failure \"boom\"")
+     (depth 0))
+    ((matches true) (rt_res "Initialization of bad raised Failure \"boom\"")
+     (depth 0))
+    ((seq_matches true)
+     (rt_seq
+      ("Uncaught exception Failure \"boom\""
+       "Initialization of bad raised Failure \"boom\""
+       "Initialization of bad raised Failure \"boom\"")))
+    |}]
+;;
