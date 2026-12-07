@@ -1775,3 +1775,198 @@ module type U_secret = functor (X : S_sealed) -> T_secret with module M = X
   [%expect
     {| ((Signature_missing (kind type) (name secret)) @ t.stag:30:49-75) |}]
 ;;
+
+let%expect_test "open external alias in a seal does not weaken sibling seals \
+                 aliasing the same target or its submodules"
+  =
+  (* Repro 1: Restricted = Ext alongside Open = Ext *)
+  check
+    {|
+module Ext = struct
+  type t = int
+  let secret = 1
+end
+module S : sig
+  module Open = Ext
+  module Restricted : sig type t end
+end = struct
+  module Open = Ext
+  module Restricted = Ext
+end
+let ok_val = S.Open.secret
+let ok_ty : S.Open.t = 1
+let bad_val = S.Restricted.secret
+let bad_ty : S.Restricted.t = 1
+|};
+  [%expect
+    {|
+    ((Hidden_by_signature (error (Not_in_scope S.Restricted.secret))
+      (module_ S.Restricted))
+     @ t.stag:15:14-33)
+    ((Unification_error
+      (Type_mismatch (TCon S.Restricted.t ()) (TCon int ())
+       (Base_types_not_equal S.Restricted.t int)))
+     @ t.stag:16:30-31)
+    |}];
+  (* Repro 2: Restricted = Ext.Sub alongside Open = Ext *)
+  check
+    {|
+module Ext = struct
+  module Sub = struct
+    type u = int
+    let secret = 1
+  end
+end
+module S : sig
+  module Open = Ext
+  module Restricted : sig type u end
+end = struct
+  module Open = Ext
+  module Restricted = Ext.Sub
+end
+let ok_val = S.Open.Sub.secret
+let ok_ty : S.Open.Sub.u = 1
+let bad_val = S.Restricted.secret
+let bad_ty : S.Restricted.u = 1
+|};
+  [%expect
+    {|
+    ((Hidden_by_signature (error (Not_in_scope S.Restricted.secret))
+      (module_ S.Restricted))
+     @ t.stag:17:14-33)
+    ((Unification_error
+      (Type_mismatch (TCon S.Restricted.u ()) (TCon int ())
+       (Base_types_not_equal S.Restricted.u int)))
+     @ t.stag:18:30-31)
+    |}];
+  (* Repro 3: A : sig module Sub : sig type u end end = Ext alongside Open = Ext *)
+  check
+    {|
+module Ext = struct
+  module Sub = struct
+    type u = int
+    let secret = 1
+  end
+end
+module S : sig
+  module Open = Ext
+  module A : sig
+    module Sub : sig
+      type u
+    end
+  end
+end = struct
+  module Open = Ext
+  module A = Ext
+end
+let ok_val = S.Open.Sub.secret
+let ok_ty : S.Open.Sub.u = 1
+let bad_val = S.A.Sub.secret
+let bad_ty : S.A.Sub.u = 1
+|};
+  [%expect
+    {|
+    ((Hidden_by_signature (error (Not_in_scope S.A.Sub.secret))
+      (module_ S.A.Sub))
+     @ t.stag:21:14-28)
+    ((Unification_error
+      (Type_mismatch (TCon S.A.Sub.u ()) (TCon int ())
+       (Base_types_not_equal S.A.Sub.u int)))
+     @ t.stag:22:25-26)
+    |}]
+;;
+
+let%expect_test "external module alias in signature cannot bypass seals on \
+                 target submodules"
+  =
+  (* Sealed enclosing module restricts Sub to sig type t end *)
+  check
+    {|
+module Real = struct
+  type t = int
+  let secret = 1
+end
+module A : sig module Sub : sig type t end end = struct
+  module Sub = Real
+end
+module B : sig module Sub = Real end = A
+let leak_val = B.Sub.secret
+let leak_ty : B.Sub.t = 1
+|};
+  [%expect
+    {|
+    ((Signature_module_alias_mismatch (name Sub) (expected Real)) @
+     t.stag:9:15-32)
+    ((Hidden_by_signature (error (Not_in_scope B.Sub.secret)) (module_ A.Sub)) @
+     t.stag:10:15-27)
+    ((Unification_error
+      (Type_mismatch (TCon A.Sub.t ()) (TCon int ())
+       (Base_types_not_equal A.Sub.t int)))
+     @ t.stag:11:24-25)
+    |}];
+  (* Sealed submodule view inside A *)
+  check
+    {|
+module Real = struct
+  type t = int
+  let secret = 1
+end
+module A = struct
+  module Sub : sig type t end = Real
+end
+module B : sig module Sub = Real end = A
+let leak_val = B.Sub.secret
+let leak_ty : B.Sub.t = 1
+|};
+  [%expect
+    {|
+    ((Signature_module_alias_mismatch (name Sub) (expected Real)) @
+     t.stag:9:15-32)
+    ((Hidden_by_signature (error (Not_in_scope B.Sub.secret)) (module_ A.Sub)) @
+     t.stag:10:15-27)
+    ((Unification_error
+      (Type_mismatch (TCon A.Sub.t ()) (TCon int ())
+       (Base_types_not_equal A.Sub.t int)))
+     @ t.stag:11:24-25)
+    |}];
+  (* Functor parameter expecting module Sub = Real given sealed A *)
+  check
+    {|
+module Real = struct
+  type t = int
+  let secret = 1
+end
+module A : sig module Sub : sig type t end end = struct
+  module Sub = Real
+end
+module F (X : sig module Sub = Real end) = struct
+  let v = X.Sub.secret
+  let t_val : X.Sub.t = 1
+end
+module R = F (A)
+|};
+  [%expect
+    {|
+    ((Signature_module_alias_mismatch (name Sub) (expected Real)) @
+     t.stag:9:18-35)
+    |}];
+  (* Hidden submodule in A: B fails signature match and cannot leak Real.secret *)
+  check
+    {|
+module Real = struct
+  type t = int
+  let secret = 1
+end
+module A : sig end = struct
+  module Sub = Real
+end
+module B : sig module Sub = Real end = A
+let x = B.Sub.secret
+|};
+  [%expect
+    {|
+    ((Signature_missing (kind module) (name Sub)) @ t.stag:9:22-25)
+    ((Hidden_by_signature (error (Not_in_scope B.Sub.secret)) (module_ A)) @
+     t.stag:10:8-20)
+    |}]
+;;

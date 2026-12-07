@@ -406,6 +406,19 @@ val sig_manifest : t -> string -> (t * Syntax.Type_decl.t) option
     it fails as [Alias_unresolvable]. *)
 val resolve_alias : t -> string -> (t option, Typecheck_error.t) Result.t
 
+(** As [resolve_alias], but only when [name] is exposed from [viewpoint] as a
+    transparent (unsealed, non-view) alias, following only transparent aliases. *)
+val transparent_alias
+  :  viewpoint:t
+  -> t
+  -> string
+  -> (t option, Typecheck_error.t) Result.t
+
+(** The module [path] names as seen from [t], following only transparent
+    (unsealed, non-view) aliases (and stripping strengthened instance-parameter
+    views). *)
+val transparent_path : t -> Module_path.t -> Module_path.t option
+
 (** The end of the module that the member module [name] of [t]'s module is an
     alias of, aliases and views followed to a module that is not an alias. *)
 val underlying : t -> string -> (t, Typecheck_error.t) Result.t

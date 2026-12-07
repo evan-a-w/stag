@@ -1849,3 +1849,50 @@ end
     end
     |}]
 ;;
+
+let%expect_test "body_scope preserves position in nested unapplied functors \
+                 before later includes"
+  =
+  check
+    {|
+module type S = sig type t end
+module A = struct type t = int end
+let gen_later = Stag.Type.expr (type int)
+let gen_string = Stag.Type.expr (type string)
+module Inst = F (A)
+module Sub = Inst.G (A) (A)
+let v : Sub.u = { a = 1 }
+module F (O : S) = struct
+  module G (P : S) (Q : S) = struct
+    type u = { a : .~(gen_later) }
+    include .~([Stag.Toplevel.let_ "gen_later" [] (Stag.Expr.var "gen_string")])
+  end
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+    end
+    module A : sig
+      type t = int
+    end
+    val gen_later : Stag.Type_expr.t
+    val gen_string : Stag.Type_expr.t
+    module Inst = F(A)
+    module Sub = F(A).G(A)(A)
+    val v : Sub.u
+    module F (O : sig
+      type t
+    end) : sig
+      module G (P : sig
+        type t
+      end) (Q : sig
+        type t
+      end) : sig
+        type u = { a : int }
+        val gen_later : Stag.Type_expr.t
+      end
+    end
+    |}]
+;;

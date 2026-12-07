@@ -2621,12 +2621,8 @@ let sealed_views ?(direct = false) ?(through = []) t (module_ : module_) name =
     let levels = levels ~viewer ~sealed ~path:sealed.path sealed items in
     let open_alias (level : Level.t) =
       Option.is_none level.items
-      && (List.exists described ~f:(fun d ->
-            phys_equal level.described d
-            || Module_path.is_prefix d.path ~prefix:level.described.path)
-          || List.exists through ~f:(fun m ->
-            Module_path.is_prefix m.path ~prefix:sealed.path
-            && phys_equal (final m) level.described))
+      && (List.exists through ~f:(fun m -> Module_path.equal m.path level.path)
+          || Module_path.equal module_.path level.path)
     in
     if List.exists levels ~f:open_alias
     then None
@@ -2635,7 +2631,7 @@ let sealed_views ?(direct = false) ?(through = []) t (module_ : module_) name =
         List.find_map described ~f:(fun described ->
           match
             List.filter levels ~f:(fun level ->
-              phys_equal level.described described)
+              Option.is_some level.items && phys_equal level.described described)
           with
           | [] -> None
           | describing -> Some describing)
@@ -3060,11 +3056,20 @@ and populate_view ?viewer module_ alias =
                    } ))
           | Module_alias
               (name, ({ txt = Resolved_module path; _ } as alias_target))
-            when Module_path.is_prefix path ~prefix:module_.path
-                 || Hashtbl.mem target.modules (Name name.txt) ->
-            (* An alias of a module of the signature: of the view's, or of an
-               external module the target also exposes. *)
+            when Module_path.is_prefix path ~prefix:module_.path ->
+            (* An alias of a module of the signature: of the view's. *)
             toplevel (Toplevel.Module_alias (name, None, alias_target))
+          | Module_alias (name, { txt = Resolved_module _; _ })
+            when Hashtbl.mem target.modules (Name name.txt) ->
+            (* An alias of an external module: route through [target]'s member
+               so any seal on [target] still applies. *)
+            toplevel
+              (Toplevel.Module_alias
+                 ( name
+                 , None
+                 , { txt = Resolved_module (child target (Name name.txt))
+                   ; loc = name.loc
+                   } ))
           | _ -> None)
       in
       register module_ toplevels ~parent:None ~generated_by:None)
@@ -4310,33 +4315,46 @@ let resolve_real_module
    seen from [scope]. *)
 let type_in_real_module scope (m : module_) name =
   let viewer = viewer_of scope in
-  let rec from_module (m : module_) =
-    populate_param m;
-    let views = seal_views scope m "" in
-    if List.exists views ~f:List.is_empty
+  let find_in_seal (seal : Seal.t) =
+    List.find_map seal.items ~f:(fun (item : Module_type.Item.t) ->
+      match item.txt with
+      | Type d when String.equal d.name.txt name -> Some (d, item.loc)
+      | _ -> None)
+  in
+  let rec from_module ~seen (m : module_) =
+    if Set.mem seen m.path
     then None
     else (
-      match List.concat views, m.alias with
-      | seal :: _, _ ->
-        List.find_map seal.items ~f:(fun (item : Module_type.Item.t) ->
-          match item.txt with
-          | Type d when String.equal d.name.txt name -> Some (d, item.loc)
-          | _ -> None)
-      | [], Some alias ->
-        (match alias_target ~viewer m alias with
-         | Ok target -> from_module target
-         | Error _ -> None)
-      | [], None ->
-        (match lookup_from ~viewpoint:scope m (Member Type, name) with
-         | Ok Visible ->
-           List.find_map (declarations_of m.entries) ~f:(fun toplevel ->
-             let toplevel, _ = Toplevel.unattributed toplevel in
-             match toplevel.txt with
-             | Type d when String.equal d.name.txt name -> Some (d, toplevel.loc)
-             | _ -> None)
-         | Ok (Hidden _ | Absent _) | Error _ -> None))
+      let seen = Set.add seen m.path in
+      populate_param m;
+      let views = seal_views scope m "" in
+      if List.exists views ~f:List.is_empty
+      then None
+      else (
+        match views, m.alias with
+        | _ :: _, _ ->
+          let found_per_seal =
+            List.map views ~f:(fun seals -> List.find_map seals ~f:find_in_seal)
+          in
+          if List.for_all found_per_seal ~f:Option.is_some
+          then List.hd_exn found_per_seal
+          else None
+        | [], Some alias ->
+          (match alias_target ~viewer m alias with
+           | Ok target -> from_module ~seen target
+           | Error _ -> None)
+        | [], None ->
+          (match lookup_from ~viewpoint:scope m (Member Type, name) with
+           | Ok Visible ->
+             List.find_map (declarations_of m.entries) ~f:(fun toplevel ->
+               let toplevel, _ = Toplevel.unattributed toplevel in
+               match toplevel.txt with
+               | Type d when String.equal d.name.txt name ->
+                 Some (d, toplevel.loc)
+               | _ -> None)
+           | Ok (Hidden _ | Absent _) | Error _ -> None)))
   in
-  from_module m
+  from_module ~seen:Module_path.Set.empty m
 ;;
 
 (* [mty]'s items, written at [scope], describing the module [self]: without
@@ -6445,6 +6463,23 @@ let resolve_alias t name =
      | Error error, (Unresolved | Resolving | Resolved _) -> Error error)
 ;;
 
+let is_transparent_alias (m : module_) =
+  Option.is_some m.alias && (not (is_view m)) && Option.is_none m.seal
+;;
+
+let follow_transparent ~viewer (m : module_) =
+  if is_view m || Option.is_some m.seal
+  then Ok m
+  else (
+    match m.alias with
+    | None -> Ok m
+    | Some alias ->
+      (match alias_target ~viewer m alias, alias.state with
+       | Ok target, _ -> Ok target
+       | Error _, Unresolvable error -> Error error
+       | Error error, (Unresolved | Resolving | Resolved _) -> Error error))
+;;
+
 let underlying t name =
   let viewer = viewer_of t in
   let rec go (module_ : module_) =
@@ -6656,6 +6691,45 @@ let rec view t path : View.t =
          | Ok target -> view t target.path
          | Error _ -> Hidden)
       | [], None -> Members (at_end ~viewer:(viewer_of t) module_))
+;;
+
+let transparent_alias ~viewpoint t name =
+  let viewer = viewer_of viewpoint in
+  match view viewpoint t.module_.path with
+  | Hidden -> Ok None
+  | Signature seal ->
+    (match
+       List.find_map seal.items ~f:(fun (item : Module_type.Item.t) ->
+         match item.txt with
+         | Module_alias (n, { txt = Resolved_module target_path; _ })
+           when String.equal n.txt name -> Some target_path
+         | _ -> None)
+     with
+     | None -> Ok None
+     | Some target_path ->
+       (match module_at ~viewer viewpoint target_path with
+        | None -> Ok None
+        | Some target ->
+          Result.map (follow_transparent ~viewer target) ~f:(fun m ->
+            Some (at_end ~viewer m))))
+  | Members m ->
+    (match Hashtbl.find m.module_.modules (Name name) with
+     | None -> Ok None
+     | Some sub ->
+       if not (is_transparent_alias sub)
+       then Ok None
+       else (
+         match follow_transparent ~viewer sub with
+         | Ok target -> Ok (Some (at_end ~viewer target))
+         | Error error -> Error error))
+;;
+
+let transparent_path t path =
+  let viewer = viewer_of t in
+  Option.bind (module_at ~viewer t path) ~f:(fun m ->
+    match follow_transparent ~viewer m with
+    | Ok target -> Some (instance_arg ~viewer target).path
+    | Error _ -> Some m.path)
 ;;
 
 let root_path t (path : Module_path.t) =
@@ -7522,10 +7596,10 @@ let body_scope (t : t) =
   | levels ->
     let%map.Option body = module_at t (unsubstituted levels t.module_.path) in
     let position : Position.t =
-      match t.position, body.functor_ with
-      | At (i :: rest), Some { params; _ } ->
+      match t.position, t.module_.instance, body.functor_ with
+      | At (i :: rest), Some _, Some { params; _ } ->
         At ((i + List.length params) :: rest)
-      | (At _ | End), _ -> t.position
+      | (At _ | End), _, _ -> t.position
     in
     { t with module_ = body; position; layer = layer_of (viewer_of t) body }
 ;;

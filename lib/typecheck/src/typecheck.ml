@@ -6247,17 +6247,28 @@ let rec match_items
         | Some path -> Module_path.to_string path
         | None -> Syntax.Decl_path.to_string expected
       in
+      let expected_resolved =
+        Option.bind expected_path ~f:(fun path ->
+          let path =
+            match Module_path.chop_prefix path ~prefix:self with
+            | Some rest
+              when not (Module_path.equal self (Module_scope.path target)) ->
+              Module_path.append (Module_scope.path target) rest
+            | Some _ | None -> path
+          in
+          Module_scope.transparent_path viewpoint path)
+      in
       (match Seen.module_ view alias_name.txt with
        | None -> missing ~kind:"module" alias_name
        | Some _ ->
-         (match Module_scope.resolve_alias target alias_name.txt with
+         (match
+            Module_scope.transparent_alias ~viewpoint target alias_name.txt
+          with
           | Error _ -> ()
           | Ok (Some sub)
             when [%equal: Module_path.t option]
                    (Some (Module_scope.instance_arg_path sub))
-                   (Option.bind
-                      expected_path
-                      ~f:(Module_scope.followed_path target)) -> ()
+                   expected_resolved -> ()
           | Ok _ ->
             mismatch
               ~loc:item.loc
