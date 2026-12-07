@@ -819,6 +819,7 @@ module Toplevel = struct
     ; body : Expr.t
     ; partials : Allocation.Id.t list [@sexp.list]
     ; export : (string * C_signature.t) option [@sexp.option]
+    ; viewpoint : Module_path.t [@sexp_drop_if fun _ -> true]
     }
   [@@deriving sexp_of]
 

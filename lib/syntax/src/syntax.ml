@@ -331,6 +331,14 @@ module Attribute = struct
   ;;
 end
 
+module Sealed_ty = struct
+  type t = Type.ty
+
+  let sexp_of_t = Type.sexp_of_ty
+  let equal a b = Type.same_ty a b
+  let compare = Type.compare_ty
+end
+
 (* The syntax's types are mutually recursive, as splices in type positions hold
    expressions and struct quotes hold declarations; each is re-exported by its
    module below. They are in [Defs], so that their constructors (eg. [Error])
@@ -569,9 +577,18 @@ module Defs = struct
         [Var]'s. *)
     | Forget of Name.t list * expr
     (** [forget x, y in e]: [e] without the bindings of [x] and [y]. *)
+    | In_viewpoint of sealed_expr
+    (** An expression erased across a seal boundary, carrying the quote's
+        viewpoint and optional sealed type; opaque in [Stag.Expr.t]. *)
     | Antiquote of int
     (** Placeholder for the [i]th antiquote while expanding a struct quote. *)
     | Error (** In place of what did not parse. *)
+
+  and sealed_expr =
+    { viewpoint : Module_path.t
+    ; sealed_ty : Sealed_ty.t option [@sexp.option]
+    ; expr : expr
+    }
 
   and bench_param =
     { name : Name.t
@@ -935,6 +952,7 @@ module Expr = struct
     | Attributed of t * Attribute.t
     | Annotated of t * Annot.t
     | Forget of Name.t list * t
+    | In_viewpoint of sealed_expr
     | Antiquote of int
     | Error
 
@@ -949,6 +967,18 @@ module Expr = struct
   let sexp_of_t = sexp_of_expr
   let compare = compare_expr
   let equal = equal_expr
+end
+
+module Sealed_expr = struct
+  type t = sealed_expr =
+    { viewpoint : Module_path.t
+    ; sealed_ty : Sealed_ty.t option
+    ; expr : Expr.t
+    }
+
+  let sexp_of_t = sexp_of_sealed_expr
+  let compare = compare_sealed_expr
+  let equal = equal_sealed_expr
 end
 
 module Module_type = struct

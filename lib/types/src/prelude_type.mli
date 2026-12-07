@@ -8,6 +8,7 @@ type t =
   | Constructor_ref (** [Stag.Constructor_ref.t] *)
   | Field_ref (** [Stag.Field_ref.t] *)
   | Value_ref (** [Stag.Value_ref.t] *)
+  | Sealed_expr (** [Stag.Sealed_expr.t] *)
   | List (** [list] *)
   | Option (** [option] *)
 [@@deriving compare, equal, hash, sexp_of, enumerate]

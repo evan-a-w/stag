@@ -306,6 +306,7 @@ let with_output t output ~f =
 
 let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
+let set_viewpoint_seal t seal = Lower.set_viewpoint_seal t.lower seal
 let set_fresh_type_id _ _ = ()
 
 let add_ident_info t ~ident ~info =
@@ -1203,6 +1204,7 @@ let rec eval_expr
          ~runtime_types:(Lower.runtime_types t.lower)
          ~is_compile_time:(Phase.is_compile_time t.phase)
          ~reflect:(Phase.reflect t.phase)
+         ~viewpoint_seal:(Lower.viewpoint_seal t.lower)
          ~run_code:(run_code t)
          ~raise_stag_exn:(raise_stag_exn t)
          ~raise_prim_exn:(raise_prim_exn t ~loc)
@@ -2155,6 +2157,7 @@ and dispatch_indirect
               ~runtime_types:(Lower.runtime_types t.lower)
               ~is_compile_time:(Phase.is_compile_time t.phase)
               ~reflect:(Phase.reflect t.phase)
+              ~viewpoint_seal:(Lower.viewpoint_seal t.lower)
               ~run_code:(run_code t)
               ~raise_stag_exn:(raise_stag_exn t)
               ~raise_prim_exn:(raise_prim_exn t ~loc)
@@ -2331,6 +2334,7 @@ and dispatch_indirect
              ~runtime_types:(Lower.runtime_types t.lower)
              ~is_compile_time:(Phase.is_compile_time t.phase)
              ~reflect:(Phase.reflect t.phase)
+             ~viewpoint_seal:(Lower.viewpoint_seal t.lower)
              ~run_code:(run_code t)
              ~raise_stag_exn:(raise_stag_exn t)
              ~raise_prim_exn:(raise_prim_exn t ~loc)
@@ -2938,12 +2942,12 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
       expr, embedded_captures)
 ;;
 
-let run t expr ~level ~reflect =
+let run t ?viewpoint expr ~level ~reflect =
   in_phase
     t
     (Compile_time { reflect })
     ~f:(fun () ->
-      let%bind unit = Lower.compile_expr t.lower ~level expr in
+      let%bind unit = Lower.compile_expr t.lower ~level ?viewpoint expr in
       eval_unit_to_value t ~loc:expr.loc unit)
 ;;
 

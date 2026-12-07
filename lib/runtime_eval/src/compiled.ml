@@ -268,6 +268,10 @@ module Intrinsic_info = struct
   type t =
     | Array of Array_info.t
     | Run of { result_ty : Mono_type.Mono_ty.t }
+    | Erase of
+        { inner_ty : Mono_type.Mono_ty.t option
+        ; caller_viewpoint : Module_path.t option
+        }
   [@@deriving sexp_of, compare, equal, hash]
 end
 

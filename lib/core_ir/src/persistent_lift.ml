@@ -233,8 +233,12 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
            , args ) ->
            (match Prelude_type.find type_name with
             | Some
-                (Stag_type | Type_ref | Constructor_ref | Field_ref | Value_ref)
-              -> f ~ty ~layout src_p
+                ( Stag_type
+                | Type_ref
+                | Constructor_ref
+                | Field_ref
+                | Value_ref
+                | Sealed_expr ) -> f ~ty ~layout src_p
             | Some (List | Option) | None ->
               let decl =
                 Runtime_types.Resolver.find resolver type_name
@@ -511,7 +515,8 @@ let collect_reachable_fns
                   | Type_ref
                   | Constructor_ref
                   | Field_ref
-                  | Value_ref ) -> Ok ()
+                  | Value_ref
+                  | Sealed_expr ) -> Ok ()
               | Some (List | Option) | None ->
                 let decl =
                   Runtime_types.Resolver.find resolver type_name
@@ -775,8 +780,12 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
            , args ) ->
            (match Prelude_type.find type_name with
             | Some
-                (Stag_type | Type_ref | Constructor_ref | Field_ref | Value_ref)
-              -> true
+                ( Stag_type
+                | Type_ref
+                | Constructor_ref
+                | Field_ref
+                | Value_ref
+                | Sealed_expr ) -> true
             | Some (List | Option) | None ->
               let decl =
                 Runtime_types.Resolver.find resolver type_name
@@ -1202,6 +1211,22 @@ let lower_persistent_global
                     | None ->
                       Or_error.error_string
                         "Persistent_lift: expected Decl_ref_val handle")
+                 | Some Sealed_expr ->
+                   (match
+                      Runtime_state.get_handle
+                        state
+                        Runtime_objects.Sealed_expr_val.handle_kind
+                        addr
+                    with
+                    | Some sealed_expr ->
+                      let sid =
+                        Static_lift.emit_sealed_expr static_lift sealed_expr
+                      in
+                      Hashtbl.set t.static_visited ~key ~data:sid;
+                      Ok sid
+                    | None ->
+                      Or_error.error_string
+                        "Persistent_lift: expected Sealed_expr_val handle")
                  | Some (List | Option) | None ->
                    Or_error.error_s
                      [%message
@@ -1576,7 +1601,8 @@ let lower_persistent_global
                     | Type_ref
                     | Constructor_ref
                     | Field_ref
-                    | Value_ref ) -> emit_static_leaf ()
+                    | Value_ref
+                    | Sealed_expr ) -> emit_static_leaf ()
                 | Some (List | Option) | None ->
                   let decl =
                     Runtime_types.Resolver.find resolver type_name

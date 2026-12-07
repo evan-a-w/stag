@@ -40,6 +40,8 @@ let%expect_test "Prelude_type round-trip and ref classification" =
         (round_trip true) (is_ref true) (is_ref_agree true))
        ((t Value_ref) (name prelude.Stag.Value_ref.t) (canonical_eq true)
         (round_trip true) (is_ref true) (is_ref_agree true))
+       ((t Sealed_expr) (name prelude.Stag.Sealed_expr.t) (canonical_eq true)
+        (round_trip true) (is_ref false) (is_ref_agree true))
        ((t List) (name prelude.list) (canonical_eq true) (round_trip true)
         (is_ref false) (is_ref_agree true))
        ((t Option) (name prelude.option) (canonical_eq true) (round_trip true)

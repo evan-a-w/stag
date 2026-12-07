@@ -146,7 +146,11 @@ let constructor_path (c : Typed.Constructor_ref.t) =
   resolved c.name ~views:c.views
 ;;
 
-let expr_or_error ?embedded (expr : Typed.Expr.t) =
+let expr_or_error
+  ?embedded
+  ?(should_seal = fun ~viewpoint:_ ~sealed_ty:_ -> true)
+  (expr : Typed.Expr.t)
+  =
   let open Or_error.Let_syntax in
   let local names ident =
     match Names.local names ident, embedded with
@@ -338,7 +342,11 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
     | Quote { body; viewpoint = _ } ->
       let%bind body = go names body in
       node (Quote body)
-    | In_viewpoint { viewpoint = _; sealed_ty = _; expr } -> go names expr
+    | In_viewpoint { viewpoint; sealed_ty; expr } ->
+      let%bind erased = go names expr in
+      if should_seal ~viewpoint ~sealed_ty
+      then node (In_viewpoint { viewpoint; sealed_ty; expr = erased })
+      else Ok erased
     | Tuple es ->
       let%bind es = all es in
       node (Tuple es)
@@ -441,9 +449,54 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
   go (Names.create expr) expr
 ;;
 
-let expr ?embedded expr : (_, Error.t) Result.t =
-  match expr_or_error ?embedded expr with
+let expr ?embedded ?should_seal expr : (_, Error.t) Result.t =
+  match expr_or_error ?embedded ?should_seal expr with
   | Ok expr -> Ok expr
   | Error error -> Error (Inexpressible error)
   | exception Reached -> Error Reached_error
+;;
+
+let code
+  ?(seal : Viewpoint_seal.t option)
+  ~code_vp
+  ~caller_vp
+  ~sealed_ty
+  typed_expr
+  =
+  let sealed_ty =
+    match seal, sealed_ty with
+    | Some seal, Some ty -> Some (seal.normalize_sealed_ty ~caller_vp ty)
+    | _ -> sealed_ty
+  in
+  let should_seal_from ~caller ~viewpoint ~sealed_ty =
+    match seal with
+    | None -> true
+    | Some seal ->
+      Viewpoint_seal.should_seal
+        seal
+        ~code_vp:viewpoint
+        ~caller_vp:caller
+        ~sealed_ty
+  in
+  let wrap_outer =
+    match seal with
+    | None -> false
+    | Some seal ->
+      Viewpoint_seal.should_seal seal ~code_vp ~caller_vp ~sealed_ty
+  in
+  if wrap_outer
+  then (
+    let%map.Result erased =
+      expr ~should_seal:(should_seal_from ~caller:(Some code_vp)) typed_expr
+    in
+    match erased.txt with
+    | In_viewpoint { viewpoint; sealed_ty = inner_ty; expr = _ }
+      when Module_path.equal viewpoint code_vp
+           && Option.equal Syntax.Sealed_ty.equal inner_ty sealed_ty -> erased
+    | _ ->
+      Located.create
+        ~loc:erased.loc
+        (Syntax.Expr.In_viewpoint
+           { viewpoint = code_vp; sealed_ty; expr = erased }))
+  else expr ~should_seal:(should_seal_from ~caller:caller_vp) typed_expr
 ;;

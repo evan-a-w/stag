@@ -341,6 +341,8 @@ val frontier : (ty, Nothing.t) Var.t -> (ty, Nothing.t) Var.t list option
     are the same if [same_var] says so: by default, if they are the same. *)
 val same_ty : ?same_var:(Mode.Var.t -> Mode.Var.t -> bool) -> ty -> ty -> bool
 
+val compare_ty : ty -> ty -> int
+
 val same_row
   :  ?same_var:(Mode.Var.t -> Mode.Var.t -> bool)
   -> row

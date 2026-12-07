@@ -401,6 +401,7 @@ let finish_scc
                 ; body
                 ; partials
                 ; export = None
+                ; viewpoint = Module_scope.path member.module_
                 }
             | In_progress { body = None; _ } | Unchecked | Done _ -> None))
   in
@@ -595,6 +596,7 @@ let finish_scc
           ; body
           ; partials
           ; export
+          ; viewpoint = Module_scope.path member.module_
           }
         in
         Toplevel_binding.set_state

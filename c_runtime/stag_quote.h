@@ -154,7 +154,7 @@ typedef enum stag_expr_tag {
   STAG_EXPR_OFFSET          = 34, /* u32 count, { u8 kind, kind 0: u32 field_ref_ptr_idx,
                                      kind 1: string label }[count] */
   STAG_EXPR_PLACE_AT_OFFSET = 35, /* expr place, expr offset */
-  STAG_EXPR_VIEWPOINT       = 36, /* u32 vp_id, expr body */
+  STAG_EXPR_VIEWPOINT       = 36, /* u32 vp_id, u32 seal_id, u8 sealed_by_ty, expr body */
   STAG_EXPR_AT_OFFSET       = 37  /* expr pointer, expr offset */
 } stag_expr_tag_t;
 
@@ -200,7 +200,8 @@ typedef enum stag_lift_ty_kind {
   STAG_LIFT_TY_BOX         = 7,
   STAG_LIFT_TY_PTR         = 8,
   STAG_LIFT_TY_PRODUCT     = 9,
-  STAG_LIFT_TY_VARIANT     = 10
+  STAG_LIFT_TY_VARIANT     = 10,
+  STAG_LIFT_TY_SEALED_EXPR = 11
 } stag_lift_ty_kind_t;
 
 typedef enum stag_lift_disc_kind {
@@ -306,7 +307,8 @@ typedef enum stag_lift_expr_case {
   STAG_LIFT_EXPR_ATTRIBUTED    = 37,
   STAG_LIFT_EXPR_ADDR          = 38,
   STAG_LIFT_EXPR_OFFSET        = 39,
-  STAG_LIFT_EXPR_AT_OFFSET     = 40
+  STAG_LIFT_EXPR_AT_OFFSET     = 40,
+  STAG_LIFT_EXPR_SEALED        = 41
 } stag_lift_expr_case_t;
 
 /* Diagnostic helper (for unit tests): total live refcounted C AST nodes. */

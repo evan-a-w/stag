@@ -32,9 +32,27 @@ module Shape = struct
 
   let of_expansion (expansion : Expansion.t) ~f =
     let names = Queue.create () in
+    let default_visitor =
+      Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true
+    in
     let visitor =
-      { (Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true) with
-        decl_path =
+      { default_visitor with
+        expr =
+          (fun v () child (expr : Syntax.Expr.t) ->
+            let expr = default_visitor.expr v () child expr in
+            match expr.txt with
+            | In_viewpoint { viewpoint; sealed_ty = _; expr = inner } ->
+              Queue.enqueue names (f (Module_path.to_string viewpoint));
+              { expr with
+                txt =
+                  In_viewpoint
+                    { viewpoint = Module_path.program []
+                    ; sealed_ty = None
+                    ; expr = inner
+                    }
+              }
+            | _ -> expr)
+      ; decl_path =
           (fun () _ (path : Syntax.Decl_path.t Located.t) ->
             match path.txt with
             | Resolved decl ->

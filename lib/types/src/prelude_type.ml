@@ -6,6 +6,7 @@ type t =
   | Constructor_ref
   | Field_ref
   | Value_ref
+  | Sealed_expr
   | List
   | Option
 [@@deriving compare, equal, hash, sexp_of, enumerate]
@@ -29,6 +30,10 @@ let canonical_name = function
     Canonical_name.create
       (Module_path.of_names Prelude [ "Stag"; "Value_ref" ])
       "t"
+  | Sealed_expr ->
+    Canonical_name.create
+      (Module_path.of_names Prelude [ "Stag"; "Sealed_expr" ])
+      "t"
   | List -> Canonical_name.create (Module_path.prelude []) "list"
   | Option -> Canonical_name.create (Module_path.prelude []) "option"
 ;;
@@ -39,7 +44,7 @@ let find name = Map.find by_name name
 
 let is_ref = function
   | Type_ref | Constructor_ref | Field_ref | Value_ref -> true
-  | Stag_type | List | Option -> false
+  | Stag_type | Sealed_expr | List | Option -> false
 ;;
 
 let is_ref_name name = Option.exists (find name) ~f:is_ref

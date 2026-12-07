@@ -102,6 +102,8 @@ module Prog_ctx : sig
     ; viewpoints : Viewpoint_entry.t Queue.t
     (** Viewpoints attached to quotes and [In_viewpoint] wrappers, indexed by
         the id written into quote templates. *)
+    ; viewpoint_no_ty_memo : int Module_path.Table.t
+    ; seal_ids : int Module_path.Table.t
     }
 
   val create
@@ -144,6 +146,10 @@ module Prog_ctx : sig
 
   val intern_exn : t -> string -> int
   val intern_viewpoint : t -> Viewpoint_entry.t -> int
+  val intern_seal_path : t -> Module_path.t -> int
+  val seal_id_of_viewpoint : t -> Module_path.t -> int
+  val caller_seal_ids : t -> Module_path.t option -> int list
+  val viewpoint_seal : t -> Viewpoint_seal.t option
 
   val intern_extern
     :  t

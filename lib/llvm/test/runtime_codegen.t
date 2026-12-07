@@ -547,3 +547,66 @@ round-trip through both runtime codegen (Stag.Code.run) and Stag.Code.erase:
   Fun(Addr(Deref(Addr(At_offset(Deref(Addr(Deref(p))),Offset(b))))))
   Fun(App(App(at,p),o_tb))
   2 2 10 99 42
+
+Sealed viewpoints are preserved opaquely by Stag.Code.erase and executed
+soundly by Stag.Code.run at run time:
+
+  $ cat > sealed_viewpoint.stag <<'EOF'
+  > let show_expr (e : Stag.Expr.t) : string =
+  >   match e with
+  >   | Stag.Expr.Lit (Stag.Lit.Int n) -> Int.to_string n
+  >   | Stag.Expr.Var (Stag.Path.Name s, _) -> s
+  >   | Stag.Expr.Var (Stag.Path.Ref v, _) -> Stag.Value_ref.name v
+  >   | Stag.Expr.App p ->
+  >     (match p.* with
+  >      | f, a -> String.concat "" ["App("; show_expr f; ","; show_expr a; ")"])
+  >   | Stag.Expr.Sealed _ -> "Sealed"
+  >   | _ -> "<other>"
+  > 
+  > module Secret : sig
+  >   type t
+  >   val c : <t>{} @@ const
+  >   val reveal : t -> int
+  > end = struct
+  >   type t = int
+  >   let c = .< 42 >.
+  >   let reveal x = x
+  > end
+  > 
+  > module type S = sig type t end
+  > 
+  > module F (X : S) : sig
+  >   val c : <int>{} @@ const
+  > end = struct
+  >   let secret = 123
+  >   let c = .< secret >.
+  > end
+  > 
+  > module A = F(struct type t = int end)
+  > 
+  > let main =
+  >   let nested = .< Int.add 1 .~(A.c) >. in
+  >   print_endline (show_expr (Stag.Code.erase Secret.c));
+  >   print_endline (show_expr (Stag.Code.erase A.c));
+  >   print_endline (show_expr (Stag.Code.erase nested));
+  >   print_endline (show_expr (Stag.Code.erase .< Int.add 1 2 >.));
+  >   print_int (Secret.reveal (Stag.Code.run Secret.c));
+  >   print_string " ";
+  >   print_int (Stag.Code.run A.c);
+  >   print_string " ";
+  >   print_int (Stag.Code.run nested);
+  >   print_endline ""
+  > EOF
+  $ stag run sealed_viewpoint.stag
+  Sealed
+  Sealed
+  App(App(add,1),Sealed)
+  App(App(add,1),2)
+  42 123 124
+  $ stag compile -runtime-codegen sealed_viewpoint.stag -o sealed_viewpoint
+  $ ./sealed_viewpoint
+  Sealed
+  Sealed
+  App(App(add,1),Sealed)
+  App(App(add,1),2)
+  42 123 124

@@ -663,7 +663,7 @@ let lower_intrinsic_saturated
   let require_array_info () =
     match intrinsic_info with
     | Some (Compiled.Intrinsic_info.Array info) -> Ok info
-    | Some (Run _) | None ->
+    | Some (Run _ | Erase _) | None ->
       Or_error.error_s
         [%message
           "Core_ir.Lower: missing array info for intrinsic"
@@ -727,7 +727,7 @@ let lower_intrinsic_saturated
              generation (the (runtime_codegen) stanza field, or stag compile \
              -runtime-codegen)"
             (if String.is_empty loc then "" else loc ^ ": "))
-     | Some _, (None | Some (Array _)) ->
+     | Some _, (None | Some (Array _ | Erase _)) ->
        Or_error.error_s
          [%message "Core_ir.Lower: Stag.Code.run without its result type"]
      | Some { program; lib }, Some (Run { result_ty }) ->
@@ -791,6 +791,38 @@ let lower_intrinsic_saturated
     let%map layout_desc_sid, layout_desc_len, layout_static_ptrs_sid =
       Static_lift.emit_erase_layout_desc static_lift
     in
+    let inner_ty, caller_vp =
+      match intrinsic_info with
+      | Some (Compiled.Intrinsic_info.Erase { inner_ty; caller_viewpoint }) ->
+        inner_ty, caller_viewpoint
+      | Some (Array _ | Run _) | None -> None, None
+    in
+    let caller_seals = Prog_ctx.caller_seal_ids ctx.prog caller_vp in
+    let caller_seals_ptr, num_caller_seals =
+      match caller_seals with
+      | [] -> Builder.null_ptr b Gc, 0
+      | ids ->
+        let buf = Buffer.create (List.length ids * 4) in
+        List.iter ids ~f:(fun id ->
+          Buffer.add_char buf (Char.of_int_exn (id land 0xff));
+          Buffer.add_char buf (Char.of_int_exn ((id lsr 8) land 0xff));
+          Buffer.add_char buf (Char.of_int_exn ((id lsr 16) land 0xff));
+          Buffer.add_char buf (Char.of_int_exn ((id lsr 24) land 0xff)));
+        let sid = Prog_ctx.intern_bytes ctx.prog (Buffer.contents buf) in
+        Builder.emit_val b (Ptr Gc) (Static_addr sid), List.length ids
+    in
+    let force_seal_root =
+      match Prog_ctx.viewpoint_seal ctx.prog, inner_ty with
+      | Some seal, Some ty ->
+        if seal.type_has_sealed_view ~caller_vp ty then 1 else 0
+      | None, _ | Some _, None -> 0
+    in
+    let caller_vp_id =
+      match caller_vp with
+      | Some vp ->
+        Prog_ctx.intern_viewpoint ctx.prog { viewpoint = vp; sealed_ty = None }
+      | None -> -1
+    in
     let code_ptr = Builder.load b ~ptr:args.(0).p ~offset:0 (Ptr Gc) in
     let desc_ptr = Builder.emit_val b (Ptr Gc) (Static_addr layout_desc_sid) in
     let desc_len_v = Builder.const_int b layout_desc_len in
@@ -804,7 +836,18 @@ let lower_intrinsic_saturated
       (Runtime_call
          { fn = Code_erase
          ; args =
-             [ code_ptr; desc_ptr; desc_len_v; lsp_ptr; loc_ptr; dst_s; dst_p ]
+             [ code_ptr
+             ; desc_ptr
+             ; desc_len_v
+             ; lsp_ptr
+             ; loc_ptr
+             ; dst_s
+             ; dst_p
+             ; caller_seals_ptr
+             ; Builder.const_int b num_caller_seals
+             ; Builder.const_int b force_seal_root
+             ; Builder.const_int b caller_vp_id
+             ]
          })
   | Raise ->
     let exn = Builder.load b ~ptr:args.(0).p ~offset:0 (Ptr Gc) in

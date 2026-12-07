@@ -120,6 +120,12 @@ let resolved : Syntax.Program.t =
                            (Var (Path (Syntax.Path.name "v"), Syntax.Annot.none))
                        , resolved "A.f" ))
                 ; expr (Type (at (Syntax.Type_expr.Con (resolved "A.t", []))))
+                ; expr
+                    (In_viewpoint
+                       { viewpoint = Module_path.of_names Program [ "A" ]
+                       ; sealed_ty = Some Type.int
+                       ; expr = expr (Lit (Int 42L))
+                       })
                 ]) ))
   ]
 ;;

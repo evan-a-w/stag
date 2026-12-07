@@ -15,6 +15,7 @@ Core unit and stress tests for libstag_rt.a:
   shadow indexed access: ok
   quote build & erase: ok
   quote gc stress & finalizers: ok
+  quote viewpoint erase: ok
   capture root pool & exn abi: ok
   all c_runtime tests passed
 

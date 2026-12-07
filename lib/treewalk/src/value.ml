@@ -97,6 +97,7 @@ type t =
       ; env : t Env.t
       ; level : int
       ; type_subst : Type_subst.t
+      ; viewpoint : Module_path.t option
       }
   | Code of
       { expr : Typed.Expr.t
@@ -121,6 +122,7 @@ type t =
       }
   | Type of Syntax.Type_expr.t
   | Ref of Decl_ref.t
+  | Sealed_expr of Syntax.Sealed_expr.t
 
 and cell =
   | Slot of t Env.Slot.t
@@ -157,6 +159,8 @@ let rec same a b ~same_name =
     String.equal a_tag b_tag && same a b ~same_name
   | Type a, Type b -> Resolved_names.same_type_expr a b ~same_name
   | Ref a, Ref b -> Resolved_names.same_decl_ref a b ~same_name
+  | Sealed_expr a, Sealed_expr b ->
+    Resolved_names.same_sealed_expr a b ~same_name
   | Ptr a, Ptr b -> same_cell a.cell b.cell && Field_path.equal a.path b.path
   | Array a, Array b -> phys_equal a b
   | (Function _ | Code _ | Prim _ | External _ | Intrinsic _), _ ->
@@ -176,6 +180,7 @@ let rec same a b ~same_name =
       | Poly_variant _
       | Type _
       | Ref _
+      | Sealed_expr _
       | Ptr _
       | Array _ )
     , _ ) -> false
@@ -214,7 +219,8 @@ let to_prim : t -> Prim.Value.t or_null = function
   | External _
   | Intrinsic _
   | Type _
-  | Ref _ -> Null
+  | Ref _
+  | Sealed_expr _ -> Null
 ;;
 
 let of_lit : Syntax.Lit.t -> t = function
@@ -366,6 +372,8 @@ let sexp_of_t value =
       | Function _ | Prim _ | External _ | Intrinsic _ -> Atom "<fun>"
       | Type ty -> List [ Atom "Type"; Syntax.Type_expr.sexp_of_t ty ]
       | Ref ref_ -> List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
+      | Sealed_expr sealed ->
+        List [ Atom "Sealed_expr"; Syntax.Sealed_expr.sexp_of_t sealed ]
       | Code { expr; persistent; level = _; viewpoint = _ } ->
         List
           (Atom "Code"
@@ -486,6 +494,7 @@ let to_string_hum ?max_length value =
     | Code _ -> add "<code>"
     | Type _ -> add "<type>"
     | Ref ref_ -> add (Decl_ref.to_string_hum ref_)
+    | Sealed_expr _ -> add "<sealed>"
   and tuple values =
     add "(";
     List.iteri values ~f:(fun i value ->

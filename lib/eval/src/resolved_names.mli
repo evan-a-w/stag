@@ -15,3 +15,9 @@ val same_decl_ref
   -> Decl_ref.t
   -> same_name:(string -> string -> bool)
   -> bool
+
+val same_sealed_expr
+  :  Syntax.Sealed_expr.t
+  -> Syntax.Sealed_expr.t
+  -> same_name:(string -> string -> bool)
+  -> bool

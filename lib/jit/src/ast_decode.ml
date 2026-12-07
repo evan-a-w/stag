@@ -468,6 +468,8 @@ let decode
         Deref (At_offset (Addr place, offset))
       | 36 ->
         let vp_id = Reader.read_u32 r in
+        let (_seal_id : int) = Reader.read_u32 r in
+        let (_sealed_by_ty : int) = Reader.read_u8 r in
         let vp = find_viewpoint vp_id in
         let body = read_expr () in
         In_viewpoint

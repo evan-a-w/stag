@@ -31,6 +31,7 @@ module Node = struct
     | Poly_record of (string * t) list
     | Nominal_record of t array
     | Ref of Decl_ref.t
+    | Sealed_expr of Syntax.Sealed_expr.t
   [@@deriving sexp_of]
 end
 
@@ -47,6 +48,7 @@ module Node_lift = Lift.Make (struct
     let box v = Node.Box v
     let record fields = Node.Poly_record fields
     let ref_ kind name = Node.Ref { kind; name }
+    let sealed_expr sealed = Node.Sealed_expr sealed
 
     let rec append (xs : Node.t) ys =
       match xs with
@@ -98,6 +100,25 @@ let rec emit_node
            "Syntax_lift: expected ref type"
              ~ty:(Type.to_string_hum expanded : string)
              (ref_ : Decl_ref.t)])
+  | Sealed_expr sealed ->
+    (match expand_ty runtime_types ty with
+     | TCon (name, [])
+       when Option.equal
+              Prelude_type.equal
+              (Prelude_type.find name)
+              (Some Sealed_expr) ->
+       let addr =
+         Runtime_state.alloc_handle
+           state
+           Runtime_objects.Sealed_expr_val.handle_kind
+           sealed
+       in
+       Memory.store_addr dst_p addr
+     | expanded ->
+       raise_s
+         [%message
+           "Syntax_lift: expected Stag.Sealed_expr.t"
+             ~ty:(Type.to_string_hum expanded : string)])
   | Tuple elems ->
     (match expand_ty runtime_types ty with
      | TTuple elem_tys when List.length elem_tys = List.length elems ->

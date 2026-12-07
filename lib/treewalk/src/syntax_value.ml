@@ -68,6 +68,7 @@ module To_value = struct
       let box v = Value.Box v
       let record fields = Value.Poly_record (String.Map.of_alist_exn fields)
       let ref_ kind name = Value.Ref { kind; name }
+      let sealed_expr sealed = Value.Sealed_expr sealed
 
       let rec append (xs : Value.t) ys =
         match xs with
@@ -814,6 +815,11 @@ module Of_value = struct
            Attributed
              ( arg 0 (expr ~loc)
              , arg 1 (attribute ~loc ~position:Attribute.Position.Expr) )
+         | "Sealed", 1 ->
+           In_viewpoint
+             (arg 0 (function
+               | Value.Sealed_expr sealed -> sealed
+               | value -> unexpected ~expected:"a Stag.Sealed_expr.t" value))
          | _ -> raise Bad_arguments))
 
   and attribute value ~loc ~position : Attribute.t =

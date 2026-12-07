@@ -22,6 +22,7 @@ module Reflected_decl = Stag_eval.Reflected_decl
 module Reflector = Stag_eval.Reflector
 module Ident_kind = Stag_eval.Ident_kind
 module Erase = Stag_eval.Erase
+module Viewpoint_seal = Stag_eval.Viewpoint_seal
 module Interpreter_intf = Stag_eval.Interpreter_intf
 module Resolved_names = Stag_eval.Resolved_names
 module Syntax_value_intf = Stag_eval.Syntax_value_intf

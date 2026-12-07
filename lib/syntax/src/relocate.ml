@@ -529,6 +529,12 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let* ns = list name ns ns' in
     let+ e = expr e e' in
     Expr.Forget (ns, e)
+  | ( In_viewpoint { viewpoint; sealed_ty; expr = e }
+    , In_viewpoint { viewpoint = vp'; sealed_ty = ty'; expr = e' } )
+    when Module_path.equal viewpoint vp'
+         && Option.equal Syntax.Sealed_ty.equal sealed_ty ty' ->
+    let+ e = expr e e' in
+    Expr.In_viewpoint { viewpoint; sealed_ty; expr = e }
   | Antiquote i, Antiquote i' when Int.equal i i' -> Some (Expr.Antiquote i)
   | ( ( Lit _
       | Var _
@@ -571,6 +577,7 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Attributed _
       | Annotated _
       | Forget _
+      | In_viewpoint _
       | Antiquote _
       | Error )
     , _ ) -> None

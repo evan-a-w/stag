@@ -31,6 +31,7 @@ module C_int = Stag_ir.C_int
 module Compile_time_c_calls = Stag_ir.Compile_time_c_calls
 module Shared_c_call = Stag_c_call.C_call
 module Erase = Stag_eval.Erase
+module Viewpoint_seal = Stag_eval.Viewpoint_seal
 module Generated_syntax = Stag_eval.Generated_syntax
 module Ident_kind = Stag_eval.Ident_kind
 module Interpreter = Stag_eval.Interpreter

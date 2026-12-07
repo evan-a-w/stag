@@ -320,6 +320,8 @@ struct stag_ast {
     stag_ast_t *unary; /* DEREF, ADDR */
     struct {
       uint32_t vp_id;
+      uint32_t seal_id;
+      uint8_t sealed_by_ty;
       stag_ast_t *body;
     } viewpoint; /* QUOTE, VIEWPOINT */
     struct {
@@ -1892,6 +1894,8 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
       break;
     case STAG_EXPR_VIEWPOINT:
       out->u.viewpoint.vp_id = e->u.viewpoint.vp_id;
+      out->u.viewpoint.seal_id = e->u.viewpoint.seal_id;
+      out->u.viewpoint.sealed_by_ty = e->u.viewpoint.sealed_by_ty;
       out->u.viewpoint.body = inst_expr(ctx, depth, e->u.viewpoint.body);
       break;
     case STAG_EXPR_LET: {
@@ -2406,6 +2410,8 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       break;
     case STAG_EXPR_VIEWPOINT:
       node->u.viewpoint.vp_id = bin_u32(&ctx->r, where);
+      node->u.viewpoint.seal_id = bin_u32(&ctx->r, where);
+      node->u.viewpoint.sealed_by_ty = bin_u8(&ctx->r, where);
       node->u.viewpoint.body = parse_expr(ctx, depth);
       break;
     case STAG_EXPR_LET: {
@@ -2845,7 +2851,8 @@ typedef enum {
   LIFT_NODE_BOX,
   LIFT_NODE_PTR,
   LIFT_NODE_PRODUCT,
-  LIFT_NODE_VARIANT
+  LIFT_NODE_VARIANT,
+  LIFT_NODE_SEALED_EXPR
 } lift_node_kind_t;
 
 typedef struct lift_node lift_node_t;
@@ -2857,6 +2864,7 @@ struct lift_node {
     uint8_t u8;
     stag_str_t str;
     void *ptr;
+    stag_ast_t *sealed_ast;
     lift_node_t *child;
     struct {
       lift_node_t **elems;
@@ -2908,8 +2916,18 @@ static void lift_node_free(lift_node_t *n) {
       }
       free(n->u.var.fields);
       break;
+    case LIFT_NODE_SEALED_EXPR:
+      stag_ast_unref(n->u.sealed_ast);
+      break;
   }
   free(n);
+}
+
+static lift_node_t *lift_sealed_expr(stag_ast_t *ast) {
+  lift_node_t *n = lift_alloc(LIFT_NODE_SEALED_EXPR);
+  ast->refcount++;
+  n->u.sealed_ast = ast;
+  return n;
 }
 
 static lift_node_t *lift_int(int64_t v) {
@@ -3554,9 +3572,28 @@ typedef struct {
   size_t trail_len;
   size_t trail_cap;
   void *annot_none_ptr;
+  const stag_ast_t *root_ast;
+  const uint8_t *caller_seals;
+  uint64_t num_caller_seals;
+  bool force_seal_root;
+  int64_t caller_vp_id;
   erase_err_kind_t err_kind;
   char *err_msg;
 } erase_ctx_t;
+
+static bool seal_in_caller(const erase_ctx_t *ctx, uint32_t seal_id) {
+  if (ctx->caller_seals == NULL || ctx->num_caller_seals == 0U) {
+    return false;
+  }
+  for (uint64_t i = 0; i < ctx->num_caller_seals; i++) {
+    uint32_t id = 0;
+    memcpy(&id, ctx->caller_seals + (i * 4U), sizeof(id));
+    if (id == seal_id) {
+      return true;
+    }
+  }
+  return false;
+}
 
 static void erase_set_reached(erase_ctx_t *ctx) {
   if (ctx->err_kind == ERASE_OK) {
@@ -4606,8 +4643,26 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
       return lift_var1(STAG_LIFT_EXPR_QUOTE, lift_ptr(body));
     }
 
-    case STAG_EXPR_VIEWPOINT:
-      return erase_expr(ctx, e->u.viewpoint.body);
+    case STAG_EXPR_VIEWPOINT: {
+      bool is_root = (e == ctx->root_ast);
+      bool sealed =
+          (e->u.viewpoint.sealed_by_ty != 0U) ||
+          (e->u.viewpoint.seal_id != 0U &&
+           !seal_in_caller(ctx, e->u.viewpoint.seal_id)) ||
+          (is_root && ctx->force_seal_root &&
+           (ctx->caller_vp_id < 0 ||
+            (int64_t)e->u.viewpoint.vp_id != ctx->caller_vp_id));
+      if (!sealed) {
+        return erase_expr(ctx, e->u.viewpoint.body);
+      }
+      lift_node_t *checked = erase_expr(ctx, e->u.viewpoint.body);
+      if (checked == NULL) {
+        return NULL;
+      }
+      lift_node_free(checked);
+      return lift_var1(STAG_LIFT_EXPR_SEALED,
+                       lift_sealed_expr((stag_ast_t *)e));
+    }
 
     case STAG_EXPR_TUPLE: {
       lift_node_t *lst = erase_expr_list(ctx, e->u.list.items, e->u.list.count);
@@ -5005,6 +5060,7 @@ static void parse_layout_desc(const void *bytes,
       case STAG_LIFT_TY_CHAR:
       case STAG_LIFT_TY_STRING:
       case STAG_LIFT_TY_RAW_PTR:
+      case STAG_LIFT_TY_SEALED_EXPR:
         break;
       case STAG_LIFT_TY_STATIC_COPY:
         td->u.static_copy.scalar_bytes = bin_u32(&r, where);
@@ -5153,6 +5209,17 @@ static void stag_lift_write(stag_rt_t *rt,
       dst_p[0] = node->u.ptr;
       break;
 
+    case STAG_LIFT_TY_SEALED_EXPR: {
+      if (node->kind != LIFT_NODE_SEALED_EXPR) {
+        stag_rt_fatal("stag_lift_write: expected SEALED_EXPR, got node kind %u",
+                      (unsigned)node->kind);
+      }
+      stag_ast_t *ast = node->u.sealed_ast;
+      ast->refcount++;
+      dst_p[0] = alloc_code_handle(rt, ast);
+      break;
+    }
+
     case STAG_LIFT_TY_STATIC_COPY: {
       if (node->kind != LIFT_NODE_STATIC_COPY) {
         stag_rt_fatal("stag_lift_write: expected STATIC_COPY, got node kind %u",
@@ -5295,7 +5362,9 @@ static void code_erase_impl(stag_rt_t *rt,
                             const void *layout_desc, uint64_t layout_desc_len,
                             const void *layout_static_ptrs,
                             const char *loc,
-                            void *dst_s, void **dst_p) {
+                            void *dst_s, void **dst_p,
+                            const void *caller_seals, uint64_t num_caller_seals,
+                            uint64_t force_seal_root, int64_t caller_vp_id) {
   stag_rt_require(rt, "stag_rt_code_erase");
   stag_ast_t *ast = unwrap_code_handle(code_handle, "stag_rt_code_erase");
 
@@ -5305,6 +5374,11 @@ static void code_erase_impl(stag_rt_t *rt,
   scope_map_init(&ctx.scopes);
   ident_str_map_init(&ctx.names);
   str_idents_map_init(&ctx.named);
+  ctx.root_ast = ast;
+  ctx.caller_seals = (const uint8_t *)caller_seals;
+  ctx.num_caller_seals = num_caller_seals;
+  ctx.force_seal_root = (force_seal_root != 0U);
+  ctx.caller_vp_id = caller_vp_id;
   if (layout_static_ptrs != NULL) {
     void *const *lsp = (void *const *)layout_static_ptrs;
     ctx.annot_none_ptr = lsp[STAG_LAYOUT_STATIC_ANNOT_NONE];
@@ -5381,9 +5455,13 @@ void stag_rt_code_erase(stag_rt_t *rt,
                         const void *layout_desc, uint64_t layout_desc_len,
                         const void *layout_static_ptrs,
                         const char *loc,
-                        void *dst_s, void **dst_p) {
+                        void *dst_s, void **dst_p,
+                        const void *caller_seals, uint64_t num_caller_seals,
+                        uint64_t force_seal_root, int64_t caller_vp_id) {
   code_erase_impl(rt, code_handle, layout_desc, layout_desc_len,
-                  layout_static_ptrs, loc, dst_s, dst_p);
+                  layout_static_ptrs, loc, dst_s, dst_p,
+                  caller_seals, num_caller_seals,
+                  force_seal_root, caller_vp_id);
 }
 #endif
 
@@ -5391,10 +5469,14 @@ void stag_code_erase(void *code_handle,
                      const void *layout_desc, uint64_t layout_desc_len,
                      const void *layout_static_ptrs,
                      const char *loc,
-                     void *dst_s, void **dst_p) {
+                     void *dst_s, void **dst_p,
+                     const void *caller_seals, uint64_t num_caller_seals,
+                     uint64_t force_seal_root, int64_t caller_vp_id) {
   code_erase_impl(stag_rt_require_default("stag_code_erase"),
                   code_handle, layout_desc, layout_desc_len,
-                  layout_static_ptrs, loc, dst_s, dst_p);
+                  layout_static_ptrs, loc, dst_s, dst_p,
+                  caller_seals, num_caller_seals,
+                  force_seal_root, caller_vp_id);
 }
 
 /* =========================================================================
@@ -5785,8 +5867,12 @@ static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
     case STAG_EXPR_ADDR:
       return ser_expr(ctx, e->u.unary);
     case STAG_EXPR_QUOTE:
+      ser_u32(ctx, e->u.viewpoint.vp_id);
+      return ser_expr(ctx, e->u.viewpoint.body);
     case STAG_EXPR_VIEWPOINT:
       ser_u32(ctx, e->u.viewpoint.vp_id);
+      ser_u32(ctx, e->u.viewpoint.seal_id);
+      ser_u8(ctx, e->u.viewpoint.sealed_by_ty);
       return ser_expr(ctx, e->u.viewpoint.body);
     case STAG_EXPR_LET:
       ser_ident(ctx, &e->u.let_.ident);

@@ -417,7 +417,7 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Annotated (expr, annot) ->
       recurse expr;
       Option.iter annot.ty ~f:type_expr
-    | Forget (_, expr) -> recurse expr
+    | Forget (_, expr) | In_viewpoint { expr; _ } -> recurse expr
   in
   f ~walk_toplevels ~walk_sig_items:(List.iter ~f:(walk_sig_item ~quoted:false));
   Queue.to_list occurrences

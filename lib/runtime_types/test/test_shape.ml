@@ -941,6 +941,7 @@ let%expect_test "prelude meta types" =
       ; "Stag.Constructor_ref.t"
       ; "Stag.Field_ref.t"
       ; "Stag.Value_ref.t"
+      ; "Stag.Sealed_expr.t"
       ]
       ~f:Prelude_path.canonical
   in
@@ -1017,6 +1018,7 @@ let%expect_test "prelude meta types" =
     (prelude.Stag.Constructor_ref.t (Ok Ptr))
     (prelude.Stag.Field_ref.t (Ok Ptr))
     (prelude.Stag.Value_ref.t (Ok Ptr))
+    (prelude.Stag.Sealed_expr.t (Ok Ptr))
     (Stag.Type.t[]
      (Error (Wrong_arity (name prelude.Stag.Type.t) (expected 1) (got 0))))
     ("Stag.Type.t[int, bool]"
@@ -1034,6 +1036,8 @@ let%expect_test "prelude meta types" =
      (Error (Wrong_arity (name prelude.Stag.Field_ref.t) (expected 0) (got 1))))
     (prelude.Stag.Value_ref.t[int]
      (Error (Wrong_arity (name prelude.Stag.Value_ref.t) (expected 0) (got 1))))
+    (prelude.Stag.Sealed_expr.t[int]
+     (Error (Wrong_arity (name prelude.Stag.Sealed_expr.t) (expected 0) (got 1))))
     (0 1
      ((Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0) (last 0)
        (start 0))))

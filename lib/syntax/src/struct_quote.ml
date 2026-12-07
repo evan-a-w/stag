@@ -217,6 +217,10 @@ let expand_exn toplevels ~loc =
                  (Decl_name.to_string_hum name) ))
       ;;
 
+      let sealed_expr (_ : Syntax.Sealed_expr.t) =
+        raise (Error (loc, "A struct quote can't hold a sealed expression"))
+      ;;
+
       let append a b =
         let append = node (Expr.Var (resolved "Stag.append", Annot.none)) in
         node (Expr.App (node (Expr.App (append, a)), b))

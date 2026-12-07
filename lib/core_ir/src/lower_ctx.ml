@@ -111,6 +111,8 @@ module Prog_ctx = struct
     (** The type of each value code captures, by the index it passes
         [Runtime_fn.Quote_build_captured]. *)
     ; viewpoints : Viewpoint_entry.t Queue.t
+    ; viewpoint_no_ty_memo : int Module_path.Table.t
+    ; seal_ids : int Module_path.Table.t
     }
 
   let create
@@ -155,13 +157,48 @@ module Prog_ctx = struct
     ; run_sites = Queue.create ()
     ; capture_tys = Queue.create ()
     ; viewpoints = Queue.create ()
+    ; viewpoint_no_ty_memo = Module_path.Table.create ()
+    ; seal_ids = Module_path.Table.create ()
     }
   ;;
 
-  let intern_viewpoint t entry =
-    let idx = Queue.length t.viewpoints in
-    Queue.enqueue t.viewpoints entry;
-    idx
+  let viewpoint_seal t = Eval_lower.viewpoint_seal t.eval_lower
+
+  let intern_viewpoint t (entry : Viewpoint_entry.t) =
+    match entry.sealed_ty with
+    | None ->
+      Hashtbl.find_or_add
+        t.viewpoint_no_ty_memo
+        entry.viewpoint
+        ~default:(fun () ->
+          let idx = Queue.length t.viewpoints in
+          Queue.enqueue t.viewpoints entry;
+          idx)
+    | Some _ ->
+      let idx = Queue.length t.viewpoints in
+      Queue.enqueue t.viewpoints entry;
+      idx
+  ;;
+
+  let intern_seal_path t path =
+    Hashtbl.find_or_add t.seal_ids path ~default:(fun () ->
+      Hashtbl.length t.seal_ids + 1)
+  ;;
+
+  let seal_id_of_viewpoint t vp =
+    match viewpoint_seal t with
+    | None -> 0
+    | Some seal ->
+      (match List.last (seal.enclosing_seals vp) with
+       | None -> 0
+       | Some innermost -> intern_seal_path t innermost)
+  ;;
+
+  let caller_seal_ids t caller_vp =
+    match viewpoint_seal t, caller_vp with
+    | Some seal, Some vp ->
+      List.map (seal.enclosing_seals vp) ~f:(intern_seal_path t)
+    | None, _ | Some _, None -> []
   ;;
 
   let reserve_static_id t =

@@ -25,6 +25,7 @@ module Typed = Stag_ir.Typed
 module Interpreter = Stag_eval.Interpreter
 module Generated_syntax = Stag_eval.Generated_syntax
 module Erase = Stag_eval.Erase
+module Viewpoint_seal = Stag_eval.Viewpoint_seal
 module Runtime_error = Stag_eval.Runtime_error
 module Prelude_path = Stag_types.Prelude_path
 module Module_path = Stag_types.Module_path
