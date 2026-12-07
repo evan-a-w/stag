@@ -197,57 +197,14 @@ let expr_or_error ?embedded (expr : Typed.Expr.t) =
       Ok (resolved ident.name)
     | Free name -> Ok (Syntax.Decl_path.of_canonical name)
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
-    | Intrinsic Ptr_make -> Ok (resolved (Prelude_path.canonical "Ptr.make"))
-    | Intrinsic Box_make -> Ok (resolved (Prelude_path.canonical "Box.make"))
-    | Intrinsic Assume_global ->
-      Ok (resolved (Prelude_path.canonical "Unsafe.assume_global"))
-    | Intrinsic Opaque_identity ->
-      Ok (resolved (Prelude_path.canonical "Sys.opaque_identity"))
-    | Intrinsic
-        (( Array_length
-         | Array_get
-         | Array_set
-         | Array_make
-         | Array_push
-         | Array_pop
-         | Array_clear
-         | Array_copy
-         | Int_lsl
-         | Int_lsr
-         | Int_asr
-         | Int_udiv
-         | Int_urem
-         | Int_sdiv
-         | Int_srem
-         | Raw_ptr_of_int
-         | Raw_ptr_to_int
-         | Raw_ptr_is_null
-         | Raw_ptr_equal
-         | Raw_ptr_lt
-         | Raw_ptr_le
-         | Raw_ptr_add
-         | Raw_ptr_sub
-         | Offset_compose
-         | Raw_ptr_load_u8
-         | Raw_ptr_store_u8
-         | Raw_ptr_load_u16
-         | Raw_ptr_store_u16
-         | Raw_ptr_load_u32
-         | Raw_ptr_store_u32
-         | Raw_ptr_load_i64
-         | Raw_ptr_store_i64
-         | Raw_ptr_load_ptr
-         | Raw_ptr_store_ptr
-         | Raw_ptr_memcpy
-         | Raw_ptr_memzero
-         | Raw_ptr_static_buf
-         | Transmute ) as intrinsic) ->
-      Ok (resolved (Prelude_path.canonical (Intrinsic.public_name intrinsic)))
     | Intrinsic intrinsic ->
-      Or_error.error_s
-        [%message
-          "intrinsics are named only in the prelude, which quotes none"
-            (intrinsic : Intrinsic.t)]
+      (match Intrinsic.erasable_public_name intrinsic with
+       | Some name -> Ok (resolved (Prelude_path.canonical name))
+       | None ->
+         Or_error.error_s
+           [%message
+             "intrinsics are named only in the prelude, which quotes none"
+               (intrinsic : Intrinsic.t)])
   in
   let rec go (names : Names.t) (e : Typed.Expr.t) : Syntax.Expr.t Or_error.t =
     let loc = e.loc in

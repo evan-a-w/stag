@@ -574,70 +574,18 @@ let emit_quote_template
       Bin_writer.write_u8 w 4;
       emit_ref Value (Prim.canonical_name prim);
       Ok ()
-    | Intrinsic Ptr_make ->
-      Bin_writer.write_u8 w 4;
-      emit_ref Value (Prelude_path.canonical "Ptr.make");
-      Ok ()
-    | Intrinsic Box_make ->
-      Bin_writer.write_u8 w 4;
-      emit_ref Value (Prelude_path.canonical "Box.make");
-      Ok ()
-    | Intrinsic Assume_global ->
-      Bin_writer.write_u8 w 4;
-      emit_ref Value (Prelude_path.canonical "Unsafe.assume_global");
-      Ok ()
-    | Intrinsic Opaque_identity ->
-      Bin_writer.write_u8 w 4;
-      emit_ref Value (Prelude_path.canonical "Sys.opaque_identity");
-      Ok ()
-    | Intrinsic
-        (( Array_length
-         | Array_get
-         | Array_set
-         | Array_make
-         | Array_push
-         | Array_pop
-         | Array_clear
-         | Array_copy
-         | Int_lsl
-         | Int_lsr
-         | Int_asr
-         | Int_udiv
-         | Int_urem
-         | Int_sdiv
-         | Int_srem
-         | Raw_ptr_of_int
-         | Raw_ptr_to_int
-         | Raw_ptr_is_null
-         | Raw_ptr_equal
-         | Raw_ptr_lt
-         | Raw_ptr_le
-         | Raw_ptr_add
-         | Raw_ptr_sub
-         | Offset_compose
-         | Raw_ptr_load_u8
-         | Raw_ptr_store_u8
-         | Raw_ptr_load_u16
-         | Raw_ptr_store_u16
-         | Raw_ptr_load_u32
-         | Raw_ptr_store_u32
-         | Raw_ptr_load_i64
-         | Raw_ptr_store_i64
-         | Raw_ptr_load_ptr
-         | Raw_ptr_store_ptr
-         | Raw_ptr_memcpy
-         | Raw_ptr_memzero
-         | Raw_ptr_static_buf
-         | Transmute ) as intrinsic) ->
-      Bin_writer.write_u8 w 4;
-      emit_ref Value (Prelude_path.canonical (Intrinsic.public_name intrinsic));
-      Ok ()
     | Intrinsic intrinsic ->
-      Bin_writer.write_u8 w 5;
-      Bin_writer.write_string
-        w
-        (Sexp.to_string_mach (Intrinsic.sexp_of_t intrinsic));
-      Ok ()
+      (match Intrinsic.erasable_public_name intrinsic with
+       | Some name ->
+         Bin_writer.write_u8 w 4;
+         emit_ref Value (Prelude_path.canonical name);
+         Ok ()
+       | None ->
+         Bin_writer.write_u8 w 5;
+         Bin_writer.write_string
+           w
+           (Sexp.to_string_mach (Intrinsic.sexp_of_t intrinsic));
+         Ok ())
   in
   let rec emit_pat (p : Typed.Pattern.t) : unit Or_error.t =
     match p.desc with

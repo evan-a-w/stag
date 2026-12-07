@@ -107,6 +107,7 @@ type t =
   ; closure_captures : Typed.Ident.Hash_set.t Typed.Ident.Table.t
   ; mutable env : Value.t Env.t
   ; stamps : Stamp_counter.t
+  ; mutable next_type_id : int
   ; mutable budget : Budget.t
   ; mutable output : string -> unit
   ; mutable argv : string list
@@ -156,6 +157,7 @@ let create ~stamps () =
   ; closure_captures = Typed.Ident.Table.create ()
   ; env = Env.create ()
   ; stamps
+  ; next_type_id = -1
   ; budget = Budget.create Limits.unlimited
   ; output = Out_channel.output_string stdout
   ; argv = []
@@ -163,6 +165,12 @@ let create ~stamps () =
   ; check_code = None
   ; c_functions = C_call.create ()
   }
+;;
+
+let fresh_type_id t () =
+  let id = t.next_type_id in
+  t.next_type_id <- id - 1;
+  id
 ;;
 
 let set_output t output = t.output <- output
@@ -650,7 +658,9 @@ let collect_transitive_captures t (embedded : Embedded.t) (value : Value.t) =
           Hash_set.add seen_idents ident;
           (match Hashtbl.find t.ident_info ident with
            | Some info ->
-             let ty = Type_subst.apply type_subst info.ty in
+             let ty =
+               Type_subst.apply type_subst ~fresh_id:(fresh_type_id t) info.ty
+             in
              Embedded.add_type embedded ~ident ~ty
            | None -> ());
           walk_val value))
@@ -977,6 +987,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
               let type_subst =
                 Type_subst.match_scheme
                   ~aliases:t.type_decls
+                  ~fresh_id:(fresh_type_id t)
                   ~parent:fn.type_subst
                   ~caller:type_subst
                   ~scheme:info.ty
@@ -1704,7 +1715,12 @@ and build_step
          | Error { global = error } -> Error error
          | Ok { global = value } ->
            let orig_info = Hashtbl.find_exn t.ident_info ident in
-           let capture_ty = Type_subst.apply type_subst orig_info.ty in
+           let capture_ty =
+             Type_subst.apply
+               type_subst
+               ~fresh_id:(fresh_type_id t)
+               orig_info.ty
+           in
            let renamed =
              fresh_like t ident ~info:{ orig_info with ty = capture_ty }
            in

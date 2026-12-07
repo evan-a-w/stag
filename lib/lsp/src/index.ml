@@ -19,13 +19,19 @@ module Target = struct
   type t =
     | Loc of Loc.t
     | Local of Typed.Ident.t
+    | Value of Canonical_name.t
+end
+
+module Label = struct
+  type t =
     | Value of string
+    | Type of string
 end
 
 module Entry = struct
   type t =
     { loc : Loc.t
-    ; label : string option
+    ; label : Label.t option
     ; ty : Type.ty option
     ; target : Target.t option
     }
@@ -42,7 +48,7 @@ end
 type t =
   { entries : Entry.t Queue.t String.Table.t
   ; locals : Loc.t Typed.Ident.Table.t
-  ; values : Loc.t String.Table.t
+  ; values : Loc.t Canonical_name.Table.t
   ; functions : Int.Hash_set.t String.Table.t
   ; splices : Span.Hash_set.t
   ; of_prelude : bool
@@ -236,7 +242,7 @@ let add_binder t (name : Syntax.Name.t) ~label ~ty ~ident =
   add
     t
     { loc = name.loc
-    ; label = Some label
+    ; label = Some (Label.Value label)
     ; ty = Some ty
     ; target = Some (Loc name.loc)
     }
@@ -264,21 +270,18 @@ let last_name (path : Syntax.Decl_path.t) =
   | Resolved { name; views = _ } -> name.name
   | Resolved_module path ->
     Option.value_map
-      (Stag_types.Module_path.split_last path)
+      (Module_path.split_last path)
       ~default:""
-      ~f:(fun (_, last) -> Stag_types.Module_path.Segment.name last)
-;;
-
-let unqualified name =
-  match String.rsplit2 name ~on:'.' with
-  | Some (_, name) -> name
-  | None -> name
+      ~f:(fun (_, last) -> Module_path.Segment.name last)
 ;;
 
 (* The written field of [fields] that is [field]. *)
 let field_path fields (field : Typed.Field_ref.t) =
+  let short_name =
+    (Canonical_name.of_string (Typed.Field_ref.name field)).name
+  in
   List.find fields ~f:(fun (path : Syntax.Decl_path.t Located.t) ->
-    String.equal (last_name path.txt) (unqualified (Typed.Field_ref.name field)))
+    String.equal (last_name path.txt) short_name)
 ;;
 
 let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
@@ -316,7 +319,7 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
       add
         t
         { loc = path.loc
-        ; label = Some constructor.name
+        ; label = Some (Label.Value constructor.name)
         ; ty = Some p.ty
         ; target = Syntax_at.declaration syntax path.loc
         });
@@ -329,7 +332,7 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
         add
           t
           { loc = path.loc
-          ; label = Some (Typed.Field_ref.name field)
+          ; label = Some (Label.Value (Typed.Field_ref.name field))
           ; ty = Some p.ty
           ; target = Syntax_at.declaration syntax path.loc
           });
@@ -347,7 +350,13 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
   let recurse = expr t ~syntax ~program in
   let at table = Hashtbl.find table (Span.of_loc e.loc) in
   let typed ?label ?target () =
-    add t { loc = e.loc; label; ty = Some e.ty; target }
+    add
+      t
+      { loc = e.loc
+      ; label = Option.map label ~f:(fun l -> Label.Value l)
+      ; ty = Some e.ty
+      ; target
+      }
   in
   let fields paths fields =
     List.iter
@@ -357,7 +366,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
           add
             t
             { loc = path.loc
-            ; label = Some (Typed.Field_ref.name field)
+            ; label = Some (Label.Value (Typed.Field_ref.name field))
             ; ty = Some value.ty
             ; target = Syntax_at.declaration syntax path.loc
             }))
@@ -366,8 +375,10 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
     | Bound binder | Persistent binder ->
       (match binder with
        | Local ident -> ident.name, Some (Target.Local ident)
-       | Toplevel ident -> ident.name, Some (Value ident.name))
-    | By_symbol ident -> ident.name, Some (Value ident.name)
+       | Toplevel ident ->
+         ident.name, Some (Value (Canonical_name.of_string ident.name)))
+    | By_symbol ident ->
+      ident.name, Some (Value (Canonical_name.of_string ident.name))
     | Free name -> name, None
     | Prim prim -> Sexp.to_string (Prim.sexp_of_t prim), None
     | Intrinsic intrinsic -> Intrinsic.public_name intrinsic, None
@@ -389,7 +400,13 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      Option.iter (at syntax.assigned) ~f:(fun path ->
        let label, target = var_target var in
-       add t { loc = path.loc; label = Some label; ty = Some value.ty; target })
+       add
+         t
+         { loc = path.loc
+         ; label = Some (Label.Value label)
+         ; ty = Some value.ty
+         ; target
+         })
    | Fun { args; _ } ->
      typed ();
      Option.iter (at syntax.funs) ~f:(fun bindings ->
@@ -404,7 +421,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
        add
          t
          { loc = path.loc
-         ; label = Some constructor.name
+         ; label = Some (Label.Value constructor.name)
          ; ty = Some e.ty
          ; target = Syntax_at.declaration syntax path.loc
          })
@@ -419,7 +436,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
          add
            t
            { loc = path.loc
-           ; label = Some (Typed.Field_ref.name field)
+           ; label = Some (Label.Value (Typed.Field_ref.name field))
            ; ty = Some e.ty
            ; target = Syntax_at.declaration syntax path.loc
            }))
@@ -477,8 +494,30 @@ let splice_span (toplevel : Syntax.Toplevel.t) =
   | _ -> Span.of_loc toplevel.loc
 ;;
 
-(* The declarations of [toplevels], in the module [prefix] (eg. ["Foo"; "A"]),
-   by canonical name. *)
+let rec sig_value_decls t ~prefix (mty : Syntax.Module_type.t) =
+  match mty.txt with
+  | Sig items ->
+    List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+      match item.txt with
+      | Val { name; _ } ->
+        Hashtbl.set
+          t.values
+          ~key:(Canonical_name.create prefix name.txt)
+          ~data:name.loc
+      | Module (name, mty) ->
+        sig_value_decls t ~prefix:(Module_path.child prefix (Name name.txt)) mty
+      | Type _ | Exception _ | Module_alias _ | Module_type _ | Include _ -> ())
+  | With (mty, _) -> sig_value_decls t ~prefix mty
+  | Functor ((param, param_mty), result) ->
+    sig_value_decls
+      t
+      ~prefix:(Module_path.child prefix (Name param.txt))
+      param_mty;
+    sig_value_decls t ~prefix result
+  | Path _ -> ()
+;;
+
+(* The declarations of [toplevels], in the module [prefix], by canonical name. *)
 let rec declarations
   t
   ~up_to_date
@@ -487,7 +526,7 @@ let rec declarations
   (toplevels : Syntax.Toplevel.t list)
   =
   let canonical (name : Syntax.Name.t) =
-    String.concat ~sep:"." (prefix @ [ name.txt ])
+    Canonical_name.create prefix name.txt
   in
   let set table (name : Syntax.Name.t) =
     Hashtbl.set table ~key:(canonical name) ~data:name.loc
@@ -509,15 +548,34 @@ let rec declarations
         t
         ~up_to_date
         ~values
-        ~prefix:(prefix @ [ name.txt ])
+        ~prefix:(Module_path.child prefix (Name name.txt))
         toplevels
+    | Functor { name; params; result = _; body } ->
+      let prefix = Module_path.child prefix (Name name.txt) in
+      List.iter params ~f:(fun (param, mty) ->
+        sig_value_decls
+          t
+          ~prefix:(Module_path.child prefix (Name param.txt))
+          mty);
+      declarations t ~up_to_date ~values ~prefix body
+    | Module_apply { name; args; _ } ->
+      List.iteri args ~f:(fun i arg ->
+        match arg with
+        | Arg_path _ -> ()
+        | Arg_struct toplevels ->
+          declarations
+            t
+            ~up_to_date
+            ~values
+            ~prefix:(Module_path.child prefix (Struct_arg (name.txt, i)))
+            toplevels.txt)
     | Module_splice (name, _, _) ->
       Hash_set.add t.splices (splice_span toplevel);
       declarations
         t
         ~up_to_date
         ~values
-        ~prefix:(prefix @ [ name.txt ])
+        ~prefix:(Module_path.child prefix (Name name.txt))
         (up_to_date_expansion ~up_to_date toplevel)
     | Include _ ->
       Hash_set.add t.splices (splice_span toplevel);
@@ -527,65 +585,124 @@ let rec declarations
         ~values
         ~prefix
         (up_to_date_expansion ~up_to_date toplevel)
-    | Expect_test _
-    | Bench _
-    | Module_alias _
-    | Module_type _
-    | Functor _
-    | Module_apply _ -> ()
+    | Expect_test _ | Bench _ | Module_alias _ | Module_type _ -> ()
   in
   List.iter toplevels ~f:item
 ;;
 
-(* The [val]s of the signatures sealing modules, as their uses: of the type the
-   signature gives, defined by the implementation. *)
-let sig_items t ~(signature : Signature.t) ~prefix items =
-  let rec find (items : Signature.t) path =
-    match path with
-    | [] -> None
-    | [ name ] ->
+let find_value (signature : Signature.t) (canonical : Canonical_name.t) =
+  let rec find (items : Signature.t) (segments : Module_path.Segment.t list) =
+    match segments with
+    | [] ->
       List.find_map items ~f:(function
-        | Value value when String.equal value.name name -> Some value.scheme
+        | Value value when String.equal value.name canonical.name ->
+          Some value.scheme
         | _ -> None)
-    | module_name :: rest ->
+    | segment :: rest ->
+      let module_name = Module_path.Segment.name segment in
       List.find_map items ~f:(function
         | Module { name; items; _ } when String.equal name module_name ->
           find items rest
+        | Functor { name; params; items; _ } when String.equal name module_name
+          ->
+          (match rest with
+           | param_seg :: param_rest ->
+             let param_name = Module_path.Segment.name param_seg in
+             (match List.Assoc.find params param_name ~equal:String.equal with
+              | Some param_items -> find param_items param_rest
+              | None -> find items rest)
+           | [] -> find items [])
         | _ -> None)
   in
-  let rec sig_items ~prefix (items : Syntax.Module_type.Item.t list) =
-    List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
-      match item.txt with
-      | Val { name; _ } ->
-        let path = prefix @ [ name.txt ] in
-        let canonical = String.concat ~sep:"." path in
-        add
-          t
-          { loc = name.loc
-          ; label = Some canonical
-          ; ty = find signature path
-          ; target = Some (Value canonical)
-          }
-      | Module (name, { txt = Sig items; _ }) ->
-        sig_items ~prefix:(prefix @ [ name.txt ]) items
-      | _ -> ())
-  in
-  sig_items ~prefix items
+  find signature canonical.module_.segments
+;;
+
+(* The [val]s of the signatures sealing modules (and functor
+   parameters/results), as their uses: of the type the signature gives, defined
+   by the implementation. *)
+let rec sig_mty
+  t
+  ~(signature : Signature.t)
+  ~prefix
+  (mty : Syntax.Module_type.t)
+  =
+  match mty.txt with
+  | Sig items -> sig_items t ~signature ~prefix items
+  | Functor ((param, param_mty), result) ->
+    sig_mty
+      t
+      ~signature
+      ~prefix:(Module_path.child prefix (Name param.txt))
+      param_mty;
+    sig_mty t ~signature ~prefix result
+  | With (mty, _) -> sig_mty t ~signature ~prefix mty
+  | Path _ -> ()
+
+and sig_items t ~(signature : Signature.t) ~prefix items =
+  List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+    match item.txt with
+    | Val { name; _ } ->
+      let canonical = Canonical_name.create prefix name.txt in
+      add
+        t
+        { loc = name.loc
+        ; label = Some (Label.Value (Canonical_name.to_string canonical))
+        ; ty = find_value signature canonical
+        ; target = Some (Value canonical)
+        }
+    | Module (name, mty) ->
+      sig_mty
+        t
+        ~signature
+        ~prefix:(Module_path.child prefix (Name name.txt))
+        mty
+    | Type _ | Exception _ | Module_alias _ | Module_type _ | Include _ -> ())
 ;;
 
 let rec sig_vals t ~signature ~prefix (toplevels : Syntax.Toplevel.t list) =
-  let sig_items = sig_items t ~signature in
   List.iter toplevels ~f:(fun (toplevel : Syntax.Toplevel.t) ->
     match toplevel.txt with
+    | Attributed (toplevel, _) -> sig_vals t ~signature ~prefix [ toplevel ]
     | Sealed_module (name, mty, toplevels) ->
-      let prefix = prefix @ [ name.txt ] in
-      (match mty.txt with
-       | Sig items -> sig_items ~prefix items
-       | Path _ | With _ | Functor _ -> ());
+      let prefix = Module_path.child prefix (Name name.txt) in
+      sig_mty t ~signature ~prefix mty;
       sig_vals t ~signature ~prefix toplevels
     | Module (name, toplevels) ->
-      sig_vals t ~signature ~prefix:(prefix @ [ name.txt ]) toplevels
+      sig_vals
+        t
+        ~signature
+        ~prefix:(Module_path.child prefix (Name name.txt))
+        toplevels
+    | Functor { name; params; result; body } ->
+      let prefix = Module_path.child prefix (Name name.txt) in
+      List.iter params ~f:(fun (param, mty) ->
+        sig_mty
+          t
+          ~signature
+          ~prefix:(Module_path.child prefix (Name param.txt))
+          mty);
+      Option.iter result ~f:(sig_mty t ~signature ~prefix);
+      sig_vals t ~signature ~prefix body
+    | Module_apply { name; mty; args; _ } ->
+      let app_prefix = Module_path.child prefix (Name name.txt) in
+      Option.iter mty ~f:(sig_mty t ~signature ~prefix:app_prefix);
+      List.iteri args ~f:(fun i arg ->
+        match arg with
+        | Arg_path _ -> ()
+        | Arg_struct toplevels ->
+          sig_vals
+            t
+            ~signature
+            ~prefix:(Module_path.child prefix (Struct_arg (name.txt, i)))
+            toplevels.txt)
     | _ -> ())
+;;
+
+let enter_module (prefix : Module_path.t) name =
+  match prefix with
+  | { root = Program; segments = [] } when String.equal name Prelude_path.root
+    -> Module_path.prelude []
+  | _ -> Module_path.child prefix (Name name)
 ;;
 
 (* The interfaces of the groups, as [Module_type] toplevels, with the paths of
@@ -594,7 +711,7 @@ let rec group_interfaces ~prefix (group : Driver.Module_group.t) =
   match group with
   | File _ -> []
   | Group (name, interface, members) ->
-    let prefix = prefix @ [ name.txt ] in
+    let prefix = enter_module prefix name.txt in
     (match interface with
      | Some mty ->
        [ ( prefix
@@ -610,7 +727,23 @@ let rec files ~prefix (group : Driver.Module_group.t) =
   match group with
   | File toplevel -> [ prefix, toplevel ]
   | Group (name, _, members) ->
-    List.concat_map members ~f:(files ~prefix:(prefix @ [ name.txt ]))
+    List.concat_map members ~f:(files ~prefix:(enter_module prefix name.txt))
+;;
+
+let has_apply (path : Module_path.t) =
+  List.exists path.segments ~f:(function
+    | Apply _ -> true
+    | Name _ | Struct_arg _ | Sig_stub _ -> false)
+;;
+
+let rec unapply_segment : Module_path.Segment.t -> Module_path.Segment.t
+  = function
+  | Apply (functor_, _) -> unapply_segment functor_
+  | (Name _ | Struct_arg _ | Sig_stub _) as segment -> segment
+;;
+
+let unapply_path (path : Module_path.t) =
+  { path with segments = List.map path.segments ~f:unapply_segment }
 ;;
 
 let create
@@ -628,20 +761,29 @@ let create
       | Stale _ -> None)
     |> Span.Hash_set.of_list
   in
-  let files = List.concat_map groups ~f:(files ~prefix:[]) in
-  let interfaces = List.concat_map groups ~f:(group_interfaces ~prefix:[]) in
+  let root = Module_path.program [] in
+  let files = List.concat_map groups ~f:(files ~prefix:root) in
+  let interfaces = List.concat_map groups ~f:(group_interfaces ~prefix:root) in
   let rec toplevel_files (toplevel : Syntax.Toplevel.t) =
     toplevel.loc.file
     ::
     (match toplevel.txt with
-     | Module (_, members) | Sealed_module (_, _, members) ->
+     | Module (_, members)
+     | Sealed_module (_, _, members)
+     | Functor { body = members; _ } ->
        List.concat_map members ~f:toplevel_files
+     | Module_apply { args; _ } ->
+       List.concat_map args ~f:(function
+         | Arg_path _ -> []
+         | Arg_struct toplevels ->
+           List.concat_map toplevels.txt ~f:toplevel_files)
+     | Attributed (toplevel, _) -> toplevel_files toplevel
      | _ -> [])
   in
   let t =
     { entries = String.Table.create ()
     ; locals = Typed.Ident.Table.create ()
-    ; values = String.Table.create ()
+    ; values = Canonical_name.Table.create ()
     ; functions = String.Table.create ()
     ; splices = Span.Hash_set.create ()
     ; of_prelude
@@ -650,10 +792,10 @@ let create
   declarations
     t
     ~up_to_date
-    ~values:(String.Table.create ())
-    ~prefix:[ Prelude_path.root ]
+    ~values:(Canonical_name.Table.create ())
+    ~prefix:(Module_path.prelude [])
     prelude;
-  let values = String.Table.create () in
+  let values = Canonical_name.Table.create () in
   List.iter files ~f:(fun (prefix, toplevel) ->
     declarations t ~up_to_date ~values ~prefix [ toplevel ]);
   let syntax =
@@ -716,23 +858,21 @@ let create
             else
               Option.map
                 (Hashtbl.find syntax.references (Span.of_loc loc))
-                ~f:(fun reference -> reference.name)
+                ~f:(fun reference -> Canonical_name.of_string reference.name)
+          in
+          let type_name =
+            match target with
+            | Some target
+              when (not (Module_path.Root.equal target.module_.root Prelude))
+                   || t.of_prelude ->
+              Module_path.to_string
+                (Module_path.as_written (Canonical_name.path target))
+            | Some _ | None -> Module_path.(to_string (of_names Program path))
           in
           add
             t
             { loc
-            ; label =
-                Some
-                  ("type "
-                   ^
-                   match target with
-                   | Some target
-                     when (not
-                             (String.is_prefix
-                                target
-                                ~prefix:(Prelude_path.root ^ ".")))
-                          || t.of_prelude -> target
-                   | Some _ | None -> String.concat ~sep:"." path)
+            ; label = Some (Label.Type type_name)
             ; ty = None
             ; target =
                 (if quoted then None else Syntax_at.declaration syntax loc)
@@ -748,29 +888,32 @@ let create
         | Pattern_var -> ()));
   List.iter program.sccs ~f:(fun scc ->
     List.iter scc.members ~f:(fun { ident; kind; scheme; body; partials = _ } ->
+      let canonical = Canonical_name.of_string ident.name in
       if at_splice t body.loc
-      then Hashtbl.add t.values ~key:ident.name ~data:body.loc |> ignore
-      else
-        Option.iter
-          (Hashtbl.find values ident.name)
-          ~f:(fun (name, bindings, (written : Syntax.Expr.t)) ->
-            if Span.equal (Span.of_loc written.loc) (Span.of_loc body.loc)
-            then (
-              add_binder t name ~label:ident.name ~ty:scheme ~ident:None;
-              local_binders
-                t
-                program
-                (List.map bindings ~f:fst)
-                (match kind with
-                 | Function args -> Nonempty_list.to_list args
-                 | Value | Mut -> [])));
-      expr t ~syntax ~program body));
+      then Hashtbl.add t.values ~key:canonical ~data:body.loc |> ignore;
+      if not (has_apply canonical.module_)
+      then (
+        if not (at_splice t body.loc)
+        then
+          Option.iter
+            (Hashtbl.find values canonical)
+            ~f:(fun (name, bindings, (written : Syntax.Expr.t)) ->
+              if Span.equal (Span.of_loc written.loc) (Span.of_loc body.loc)
+              then (
+                add_binder t name ~label:ident.name ~ty:scheme ~ident:None;
+                local_binders
+                  t
+                  program
+                  (List.map bindings ~f:fst)
+                  (match kind with
+                   | Function args -> Nonempty_list.to_list args
+                   | Value | Mut -> [])));
+        expr t ~syntax ~program body)));
   List.iter files ~f:(fun (prefix, toplevel) ->
     sig_vals t ~signature:checked.signature ~prefix [ toplevel ]);
   List.iter interfaces ~f:(fun (prefix, (toplevel : Syntax.Toplevel.t)) ->
     match toplevel.txt with
-    | Module_type (_, { txt = Sig items; _ }) ->
-      sig_items t ~signature:checked.signature ~prefix items
+    | Module_type (_, mty) -> sig_mty t ~signature:checked.signature ~prefix mty
     | _ -> ());
   List.iter program.declaration_splices ~f:(expr t ~syntax ~program);
   List.iter program.expect_tests ~f:(fun test ->
@@ -844,10 +987,9 @@ let hover t ~file ~offset =
     else name
   in
   let label =
-    Option.map entry.label ~f:(fun label ->
-      match String.chop_prefix label ~prefix:"type " with
-      | Some type_ -> "type " ^ name type_
-      | None -> name label)
+    Option.map entry.label ~f:(function
+      | Label.Type type_ -> "type " ^ name type_
+      | Label.Value label -> name label)
   in
   let ty ty =
     let printer =
@@ -872,7 +1014,13 @@ let definition t ~file ~offset =
   match target with
   | Loc loc -> Some loc
   | Local ident -> Hashtbl.find t.locals ident
-  | Value name -> Hashtbl.find t.values name
+  | Value canonical ->
+    (match Hashtbl.find t.values canonical with
+     | Some _ as loc -> loc
+     | None ->
+       Hashtbl.find
+         t.values
+         (Canonical_name.create (unapply_path canonical.module_) canonical.name))
 ;;
 
 let is_function t ~file ~offset =
