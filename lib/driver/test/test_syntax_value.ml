@@ -276,9 +276,6 @@ let%expect_test "the prelude's signature" =
         val is_print : char -> bool
         val lowercase : char -> char
         val uppercase : char -> char
-        module Internal : sig
-          val is_between : char -> char -> char -> bool
-        end
       end
       module Int : sig
         val add : int -> int -> int
@@ -366,17 +363,9 @@ let%expect_test "the prelude's signature" =
         val dedup : ('a -> 'a -> int) -> list['a] -> list['a]
       end
       module Lru : sig
-        type link['a, 'b, 'm0 : mode] = Nil | Entry of ptr[entry['a, 'b, 'm0] @@ 'm0]
-        type entry['a, 'b, 'm0 : mode] = { key : 'a; value : 'b; prev : link['a, 'b, 'm0]; next : link['a, 'b, 'm0] }
-        type t['a, 'b, 'm0 : mode] = { capacity : int; compare : 'a @ local 'm0 -> ('a @ local 'm0 -> int) @ local external; index : ptr[Map.t['a, ptr[entry['a, 'b, 'm0] @@ 'm0], 'm0] @@ 'm0]; first : ptr[link['a, 'b, 'm0] @@ 'm0]; last : ptr[link['a, 'b, 'm0] @@ 'm0]; size : ptr[int] }
+        type t['a, 'b, 'm0 : mode]
         val create : int -> ('a @ local -> ('a @ local -> int) @ local external) -> t['a, 'b, 'm0]
         val length : t['a, 'b, 'm0] -> int
-        module Internal : sig
-          val unlink : t['a, 'b, 'm0] -> ptr[entry['a, 'b, 'm1]] -> unit
-          val push_front : t['a, 'b, 'm0] -> ptr[entry['a, 'b, 'm1]] -> unit
-          val use : t['a, 'b, 'm0] -> ptr[entry['a, 'b, 'm1]] -> unit
-          val evict_last : t['a, 'b, 'm0] -> unit
-        end
         val find : t['a, 'b, 'm0] -> 'a -> option['b]
         val add : t['a, 'b, 'm0] -> 'a -> 'b -> unit
         val mem : t['a, 'b, 'm0] -> 'a -> bool
@@ -392,17 +381,6 @@ let%expect_test "the prelude's signature" =
         val height : t['a, 'b, 'm0] -> int
         val min_binding : t['a, 'b, 'm0] -> option['a * 'b]
         val max_binding : t['a, 'b, 'm0] -> option['a * 'b]
-        module Internal : sig
-          val max : int -> int -> int
-          val create : t['a, 'b, 'm0] -> 'a -> 'b -> t['a, 'b, 'm0] -> t['a, 'b, 'm1]
-          val bal : t['a, 'b, 'm0] -> 'a -> 'b -> t['a, 'b, 'm1] -> t['a, 'b, 'm2]
-          val onto : t['a, 'b, 'm0] -> list['a * 'b] -> list['a * 'b]
-          val add_min : 'a -> 'b -> t['a, 'b, 'm0] -> t['a, 'b, 'm1]
-          val add_max : 'a -> 'b -> t['a, 'b, 'm0] -> t['a, 'b, 'm1]
-          val join : t['a, 'b, 'm0] -> 'a -> 'b -> t['a, 'b, 'm1] -> t['a, 'b, 'm2]
-          val concat : t['a, 'b, 'm0] -> t['a, 'b, 'm1] -> t['a, 'b, 'm2]
-          val remove : ('a -> 'b -> int) -> t['b, 'c, 'm0] -> 'a -> t['b, 'c, 'm1]
-        end
         val singleton : 'a -> 'b -> t['a, 'b, 'm0]
         val add : ('a -> 'a -> int) -> t['a, 'b, 'm0] -> 'a -> 'b -> t['a, 'b, 'm1]
         val find : ('a -> 'b -> int) -> t['b, 'c, 'm0] -> 'a -> option['c]
@@ -458,6 +436,15 @@ let%expect_test "the prelude's signature" =
         val equal : t -> t -> bool
         val to_string : t -> string
         val to_string_hum : t -> string
+        module Of_sexp_error : sig
+          type t = { message : string; sexp : Sexp.t }
+          val create : string -> Sexp.t -> t
+          val to_string : t -> string
+          val sexp_of_t : t -> Sexp.t
+          val t_of_sexp_exn : Sexp.t -> t
+          val t_of_sexp : Sexp.t -> result[t, t]
+        end
+        exception Of_sexp_error of Of_sexp_error.t
         module Parse_error : sig
           type t = { message : string; offset : int; line : int; col : int }
           val create : string -> int -> string -> t
@@ -471,15 +458,6 @@ let%expect_test "the prelude's signature" =
         exception Parse_error of Parse_error.t
         val of_string_exn : string -> t
         val of_string_many_exn : string -> list[t]
-        module Of_sexp_error : sig
-          type t = { message : string; sexp : Sexp.t }
-          val create : string -> Sexp.t -> t
-          val to_string : t -> string
-          val sexp_of_t : t -> Sexp.t
-          val t_of_sexp_exn : Sexp.t -> t
-          val t_of_sexp : Sexp.t -> result[t, t]
-        end
-        exception Of_sexp_error of Of_sexp_error.t
         val of_sexp_exn : ('a -> result['b, Of_sexp_error.t]) -> 'a -> 'b
         val sexp_of_unit : unit -> t
         val unit_of_sexp : t -> result[unit, Of_sexp_error.t]
@@ -531,143 +509,21 @@ let%expect_test "the prelude's signature" =
           val tuple_error : string -> int -> t -> 'a
           val record_fields : string -> list[string] -> t -> list[t]
         end
-        module Internal : sig
-          val of_sexp_error : string -> t -> result['a, Of_sexp_error.t]
-          val of_sexp_fail : string -> string -> t -> 'a
-          val record_fields_any_order : string -> list[string] -> list[t] -> t -> list[t]
-          module Variant_error : sig
-            type t = { requires_args : string; unexpected : string; takes_no_args : string; tag : string; invalid : string }
-            val sum : t
-            val poly : t
-            val raise_ : t -> string -> list[string] -> list[string] -> Sexp.t -> Sexp.t -> 'a
-          end
-        end
       end
       module Sexp_derive : sig
-        val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
-        val expr : string -> Dir.t -> Stag.Type.t['a] -> Stag.Expr.t
         module Dir : sig
           type t = To_sexp | Of_sexp | Of_sexp_exn
-          val conv_name : t -> string -> string
         end
-        module Context : sig
-          type t = { self : option[list[string]]; name : string; generator : string }
-        end
-        module Case : sig
-          type t = { tag : string; args : list[Stag.Type_expr.t]; construct : list[Stag.Expr.t] -> Stag.Expr.t; pattern : list[Stag.Pattern.t] -> Stag.Pattern.t }
-        end
-        val failure : string -> string -> exn
-        val erase : <'a>{..'b} -> Stag.Expr.t
-        val var : string -> Stag.Expr.t
-        val pvar : string -> Stag.Pattern.t
-        val apply : Stag.Expr.t -> list[Stag.Expr.t] -> Stag.Expr.t
-        val atom_c : Stag.Path.t[Stag.Constructor_ref.t]
-        val list_c : Stag.Path.t[Stag.Constructor_ref.t]
-        val atom : string -> Stag.Expr.t
-        val atom_pattern : string -> Stag.Pattern.t
-        val sexp_list : list[Stag.Expr.t] -> Stag.Expr.t
-        val list_pattern : list[Stag.Pattern.t] -> Stag.Pattern.t
-        val strings : list[string] -> Stag.Expr.t
-        val fst : 'a * 'b -> 'a
-        val snd : 'a * 'b -> 'b
-        val vars : string -> int -> list[string]
-        val param_conv : string -> string
-        val is_prelude_type : list[string] -> Stag.Type_expr.t -> bool
-        module Builtin : sig
-          type t = { path : list[string]; to_sexp : Stag.Expr.t; of_sexp : Stag.Expr.t; of_sexp_exn : Stag.Expr.t }
-          val create : list[string] -> <'a>{..'b} -> <'c>{..'d} -> <'e>{..'f} -> t
-          val all : list[t]
-          val find : list[string] -> option[t]
-          val conv : t -> Dir.t -> Stag.Expr.t
-        end
-        val is_sexp : Stag.Type_expr.t -> bool
-        val named : Context.t -> Dir.t -> Stag.Type_ref.t -> Stag.Expr.t
-        val conv : Context.t -> Dir.t -> Stag.Type_expr.t -> Stag.Expr.t
-        val conv_in_place : Context.t -> Dir.t -> Stag.Type_expr.t -> Stag.Expr.t
-        val to_sexp : Context.t -> Stag.Type_expr.t -> Stag.Expr.t -> string -> Stag.Expr.t
-        val bind : Context.t -> Stag.Type_expr.t -> string -> Stag.Pattern.t * Stag.Expr.t
-        val bind_tuple : Context.t -> list[Stag.Type_expr.t] -> string -> Stag.Pattern.t * Stag.Expr.t
-        val of_sexp : Context.t -> Stag.Type_expr.t -> string -> string -> Stag.Expr.t
-        val of_sexps : Context.t -> list[Stag.Type_expr.t] -> list[string] -> list[Stag.Expr.t]
-        val tuple_of_sexp : Context.t -> list[Stag.Type_expr.t] -> string -> string -> Stag.Expr.t
-        val nominal_case : Stag.Constructor_ref.t * list[Stag.Type_expr.t] -> Case.t
-        val poly_cases : Context.t -> Stag.Type_expr.Row.t -> list[Case.t]
-        val variant_to_sexp : Context.t -> list[Case.t] -> Stag.Expr.t -> string -> Stag.Expr.t
-        val variant_of_sexp : Context.t -> bool -> list[Case.t] -> string -> string -> Stag.Expr.t
-        val record_to_sexp : Context.t -> list[Stag.Field_ref.t * Stag.Type_expr.t] -> Stag.Expr.t
-        val record_of_sexp : Context.t -> list[Stag.Field_ref.t * Stag.Type_expr.t] -> string -> Stag.Expr.t
-        val conv_type : Dir.t -> Stag.Type_expr.t -> Stag.Type_expr.t
-        val has_variant : Stag.Type_expr.t -> bool
-        val derive_failure : string -> exn
-        val declared : Stag.Type.t['a] -> string * Stag.Type.Decl.t * list[string]
-        val params : Stag.Type.Decl.t -> list[string]
-        val unmoded : Stag.Type_expr.t -> Stag.Type_expr.t
-        val decl_bodies : Context.t -> Stag.Type.Decl.t -> Stag.Expr.t * Stag.Expr.t
-        val decl_of_sexp : Context.t -> Stag.Type.Decl.t -> string -> list[string] -> Stag.Expr.t
+        val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+        val expr : string -> Dir.t -> Stag.Type.t['a] -> Stag.Expr.t
       end
       module Sexp_parser : sig
         val one : string -> result[Sexp.t, Sexp.Parse_error.t]
         val many : string -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val fail : string -> int -> string -> result['a, Sexp.Parse_error.t]
-        module Context : sig
-          type t['a] = { single : bool; frames : list[list['a]]; depth : int; ignoring : list[int]; full : int }
-          val create : bool -> t['a]
-          val ignoring : t['a] -> bool
-          val check_new : string -> int -> t['a] -> result[t['a], Sexp.Parse_error.t]
-          val added : string -> int -> t['a] -> list[list['b]] -> int -> result[t['b], Sexp.Parse_error.t]
-          val add : string -> int -> t['a] -> 'a -> result[t['a], Sexp.Parse_error.t]
-          val open_ : string -> int -> t['a] -> result[t['a], Sexp.Parse_error.t]
-          val close : string -> int -> t[Sexp.t] -> result[t[Sexp.t], Sexp.Parse_error.t]
-          val start_comment : t['a] -> t['a]
-          val finish : string -> t['a] -> result[list['a], Sexp.Parse_error.t]
-        end
-        val at_end : string -> int -> bool
-        val next_char : string -> int -> option[char]
-        val is_blank : char -> bool
-        val ends_atom : char -> bool
-        val escape_digits : string -> int -> int -> int -> string -> string -> result[int * int, Sexp.Parse_error.t]
-        val decimal_escape : string -> int -> string -> result[int * int, Sexp.Parse_error.t]
-        val hex_escape : string -> int -> string -> result[int * int, Sexp.Parse_error.t]
-        val between : string -> int -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val after_cr : string -> int -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val line_comment : string -> int -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val atom : string -> int -> int -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val after_hash : string -> int -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val quoted : string -> int -> int -> list[string] -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val escape : string -> int -> list[string] -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val escaped_cr : string -> int -> list[string] -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val continuation : string -> int -> list[string] -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val block_comment : string -> int -> int -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
-        val comment_string : string -> int -> int -> Context.t[Sexp.t] -> result[list[Sexp.t], Sexp.Parse_error.t]
       end
       module Sexp_printer : sig
         val to_string : Sexp.t -> string
         val to_string_hum : Sexp.t -> string
-        val must_escape : string -> bool
-        val quote : string -> string
-        module Pretty : sig
-          module Box : sig
-            type t = Hov | B | Fits
-          end
-          module Token : sig
-            type t = Text of string | Begin of Box.t * int * int * int | End | Break of int * int | Newline
-            val length : t -> int
-          end
-          val margin : int
-          val max_indent : int
-          val infinity : int
-          module State : sig
-            type t = { space_left : int; indent : int; new_line : bool; boxes : list[Box.t * int]; front : list[Token.t]; back : list[Token.t]; left : int; right : int; out : list[string] }
-            val init : t
-            val output : t -> string -> t
-            val new_line : t -> int -> int -> t
-            val same_line : t -> t
-          end
-          val tokens : Sexp.t -> list[Token.t] -> int -> list[Token.t] * int * int
-          val format : State.t -> Token.t -> int -> State.t
-          val advance : State.t -> int -> State.t
-          val run : State.t -> list[Token.t] -> int -> State.t
-        end
       end
       module String : sig
         val length : string -> int
@@ -707,10 +563,6 @@ let%expect_test "the prelude's signature" =
         val split_on_char : char -> string -> list[string]
         val split_on_string : string -> string -> list[string]
         val escaped : string -> string
-        module Internal : sig
-          val fold_range : ('a -> int -> 'a) -> 'a -> int -> int -> 'a
-          val escape_char : char -> string
-        end
       end
     end
     |}]

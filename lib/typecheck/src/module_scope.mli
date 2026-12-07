@@ -210,10 +210,13 @@ end
 (** The items of the module type [mty] written at [t], describing the module of
     canonical path [self]: includes spliced, constraints applied, nested
     signatures elaborated, and type paths [Resolved] but for single names of the
-    types declared alongside, which name the described module's. Paths that
-    don't resolve are [report]ed and their items left out. *)
+    types declared alongside, which name the described module's. With
+    [is_module], [self]'s own module name is also in scope for type paths naming
+    its declared types and earlier submodules. Paths that don't resolve are
+    [report]ed and their items left out. *)
 val elaborate_signature
-  :  t
+  :  ?is_module:bool
+  -> t
   -> Syntax.Module_type.t
   -> self:string list
   -> report:(Typecheck_error.t -> unit)

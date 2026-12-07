@@ -84,9 +84,9 @@ signature says. An abstract type crosses as the interface sees it.
     type t
     val mk : int -> t
   end
-  val g : int -> int @@ const
-  val h : M.t @ 'm0 -> int @@ const with read_only <= 'm0
-  val k : int -> int @@ const
+  val g : int @ _ -> int @ _ @@ const
+  val h : M.t @ 'm0 -> int @ _ @@ const with read_only <= 'm0
+  val k : int @ _ -> int @ _ @@ const
   $ stag check cross.stag > /dev/null
   $ stag print-interface cross.stag | diff cross.stagi -
 

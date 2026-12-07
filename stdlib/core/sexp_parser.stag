@@ -145,12 +145,15 @@ let ends_atom c =
 
 (* [n] digits in [base] from [i]: their value and the offset after them. *)
 let escape_digits s i n base message eof_message =
+  let is_between low high c =
+    match Int.ge (Char.code c) (Char.code low) with
+    | true -> Int.le (Char.code c) (Char.code high)
+    | false -> false
+  in
   let digit c =
     let from low = Int.sub (Char.code c) (Char.code low) in
     match
-      (Char.is_digit c,
-       Char.Internal.is_between 'a' 'f' c,
-       Char.Internal.is_between 'A' 'F' c)
+      (Char.is_digit c, is_between 'a' 'f' c, is_between 'A' 'F' c)
     with
     | true, _, _ -> Some (from '0')
     | _, true, _ -> Some (Int.add 10 (from 'a'))

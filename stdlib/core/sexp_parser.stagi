@@ -1,0 +1,2 @@
+val one : string @ 'm0 -> result[Sexp.t, Sexp.Parse_error.t] @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
+val many : string @ 'm0 -> result[list[Sexp.t], Sexp.Parse_error.t] @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1

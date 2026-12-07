@@ -14,7 +14,5 @@ program is checked against the interface printed for it (in place of its own
   >   fi
   >   cd ..
   > done
-  core_derive_sexp:
-  Error: Unbound module X
   sealing:
   Error: The module Counter_again does not match its declaration in the signature: it must be an alias of Sealing.Counter

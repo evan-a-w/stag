@@ -652,7 +652,10 @@ A function type's side written without a mode, or the axes its mode doesn't
 name, are the default, `global nonportable gc writable`, in an annotation as
 in a declaration: `(f : int -> int)` takes and returns global values, and
 `int @ local -> int` is `int @ local nonportable gc -> int`. A mode variable
-keeps a side polymorphic: `(f : int @ 'm -> int @ 'n)`.
+keeps a side polymorphic: `(f : int @ 'm -> int @ 'n)`. In a signature `val`,
+`a @ 'm0 -> @('m1) b -> c` gives a curried arrow's partial application mode `'m1`
+while keeping its `curry` unbounded (unlike `a @ 'm0 -> (b -> c) @ 'm1`, which
+describes a function returning a function value).
 
 ```ocaml
 let x @ const = 1                       (* a binder's mode *)
