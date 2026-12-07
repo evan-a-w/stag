@@ -2804,9 +2804,59 @@ static void test_quote_viewpoint_erase(void) {
 
   qbuf_free(&seal_tbl);
   qbuf_free(&empty_tbl);
-  qbuf_free(&ldesc);
   stag_rt_destroy(rt);
   CHECK(stag_quote_live_ast_count() == 0ULL);
+
+  /* 6. Extra seals must be cleared across runtime shutdown/re-init (default rt) */
+  {
+    qbuf_t tmpl;
+    qbuf_init(&tmpl);
+    qbuf_u8(&tmpl, STAG_EXPR_VIEWPOINT);
+    qbuf_u32(&tmpl, 20U);
+    qbuf_u32(&tmpl, 8U);
+    qbuf_u8(&tmpl, STAG_EXPR_LIT);
+    qbuf_u8(&tmpl, STAG_LIT_INT);
+    qbuf_i64(&tmpl, 99);
+
+    qbuf_t delta;
+    qbuf_init(&delta);
+    qbuf_u32(&delta, 7U);
+    qbuf_u32(&delta, 20U);
+    qbuf_u32(&delta, 8U);
+
+    stag_rt_init(0, NULL);
+    {
+      void **r = stag_shadow_push(4U);
+      r[0] = stag_quote_build(tmpl.data, tmpl.len, NULL, NULL, 0U, 0);
+      stag_quote_register_seals(delta.data, 1U);
+      char s[24];
+      stag_code_erase(r[0], ldesc.data, ldesc.len, NULL, "vp.stag:6a", s, &r[2],
+                      NULL, 7, 0U);
+      CHECK(read_u64_at(s) == STAG_LIFT_EXPR_SEALED);
+      stag_shadow_pop(4U);
+    }
+    stag_rt_shutdown();
+    CHECK(stag_quote_live_ast_count() == 0ULL);
+
+    /* Fresh default runtime must NOT inherit stale extra seals from prior run! */
+    stag_rt_init(0, NULL);
+    {
+      void **r = stag_shadow_push(4U);
+      r[0] = stag_quote_build(tmpl.data, tmpl.len, NULL, NULL, 0U, 0);
+      char s[24];
+      stag_code_erase(r[0], ldesc.data, ldesc.len, NULL, "vp.stag:6b", s, &r[2],
+                      NULL, 7, 0U);
+      CHECK(read_u64_at(s) == STAG_LIFT_EXPR_LIT);
+      stag_shadow_pop(4U);
+    }
+    stag_rt_shutdown();
+    CHECK(stag_quote_live_ast_count() == 0ULL);
+
+    qbuf_free(&delta);
+    qbuf_free(&tmpl);
+  }
+
+  qbuf_free(&ldesc);
   printf("quote viewpoint erase: ok\n");
 }
 

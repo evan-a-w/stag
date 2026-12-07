@@ -123,7 +123,7 @@ typedef enum stag_expr_tag {
   STAG_EXPR_ANNOTATED     = 8,  /* expr inner, annot */
   STAG_EXPR_MARKED        = 9,  /* u8 marker, expr inner */
   STAG_EXPR_SPLICE        = 10, /* u8 has_code,
-                                   (if has_code == 0: u32 splice_idx
+                                   (if has_code == 0: u32 splice_idx, u32 splice_ty_id
                                     else: expr code),
                                    subs */
   STAG_EXPR_QUOTE         = 11, /* u32 vp_id, expr body */
@@ -154,7 +154,7 @@ typedef enum stag_expr_tag {
   STAG_EXPR_OFFSET          = 34, /* u32 count, { u8 kind, kind 0: u32 field_ref_ptr_idx,
                                      kind 1: string label }[count] */
   STAG_EXPR_PLACE_AT_OFFSET = 35, /* expr place, expr offset */
-  STAG_EXPR_VIEWPOINT       = 36, /* u32 vp_id, u32 seal_id, u8 sealed_by_ty, expr body */
+  STAG_EXPR_VIEWPOINT       = 36, /* u32 vp_id, u32 ty_id, expr body */
   STAG_EXPR_AT_OFFSET       = 37  /* expr pointer, expr offset */
 } stag_expr_tag_t;
 

@@ -499,14 +499,49 @@ static void capture_pool_shutdown(stag_capture_pool_t *pool) {
   memset(pool, 0, sizeof(*pool));
 }
 
+typedef struct {
+  stag_rt_t *rt;
+  int32_t caller_vp_id;
+  uint32_t code_vp_id;
+  uint32_t ty_id; /* 0 = unconditionally sealed for code_vp_id */
+} extra_seal_entry_t;
+
+static extra_seal_entry_t *g_extra_seals = NULL;
+static size_t g_extra_seals_len = 0;
+static size_t g_extra_seals_cap = 0;
+
+static void extra_seals_shutdown_all(void) {
+  free(g_extra_seals);
+  g_extra_seals = NULL;
+  g_extra_seals_len = 0;
+  g_extra_seals_cap = 0;
+}
+
+#ifndef STAG_QUOTE_STANDALONE
+static void extra_seals_shutdown_rt(stag_rt_t *rt) {
+  size_t dst = 0;
+  for (size_t i = 0; i < g_extra_seals_len; i++) {
+    if (g_extra_seals[i].rt != rt) {
+      g_extra_seals[dst++] = g_extra_seals[i];
+    }
+  }
+  g_extra_seals_len = dst;
+  if (g_extra_seals_len == 0U) {
+    extra_seals_shutdown_all();
+  }
+}
+#endif
+
 #ifdef STAG_QUOTE_STANDALONE
 void stag_quote_standalone_shutdown(void) {
   capture_pool_shutdown(&g_standalone_capture_pool);
   g_standalone_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
+  extra_seals_shutdown_all();
 }
 #else
 void stag_quote_shutdown_rt(stag_rt_t *rt) {
   capture_pool_shutdown(&rt->capture_pool);
+  extra_seals_shutdown_rt(rt);
 }
 #endif
 
@@ -3577,17 +3612,6 @@ typedef enum {
   ERASE_REACHED_ERROR = 1,
   ERASE_INEXPRESSIBLE = 2
 } erase_err_kind_t;
-
-typedef struct {
-  stag_rt_t *rt;
-  int32_t caller_vp_id;
-  uint32_t code_vp_id;
-  uint32_t ty_id; /* 0 = unconditionally sealed for code_vp_id */
-} extra_seal_entry_t;
-
-static extra_seal_entry_t *g_extra_seals = NULL;
-static size_t g_extra_seals_len = 0;
-static size_t g_extra_seals_cap = 0;
 
 static uint32_t read_u32_le(const uint8_t *p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |

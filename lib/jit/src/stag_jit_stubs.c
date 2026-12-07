@@ -40,15 +40,17 @@ value stag_jit_read_int(value addr) {
 
 typedef void (*stag_register_seals_fn)(const void *entries, uint64_t count);
 
+static stag_register_seals_fn g_host_register_seals = NULL;
+
+void stag_jit_set_register_seals(stag_register_seals_fn fn) {
+  g_host_register_seals = fn;
+}
+
 value stag_jit_register_seals(value bytes) {
   CAMLparam1(bytes);
   mlsize_t len = caml_string_length(bytes);
-  if (len >= 12U) {
-    stag_register_seals_fn fn =
-        (stag_register_seals_fn)dlsym(RTLD_DEFAULT, "stag_quote_register_seals");
-    if (fn != NULL) {
-      fn(Bytes_val(bytes), (uint64_t)(len / 12U));
-    }
+  if (len >= 12U && g_host_register_seals != NULL) {
+    g_host_register_seals(Bytes_val(bytes), (uint64_t)(len / 12U));
   }
   CAMLreturn(Val_unit);
 }

@@ -639,3 +639,41 @@ soundly by Stag.Code.run at run time:
   Tuple(1,Sealed)
   App(App(add,1),2)
   42 123 124 1,7
+
+AOT Stag.Code.erase receives incremental seal_delta registrations when a
+JIT-compiled Stag.Code.run builds a quote introducing new viewpoints or
+sealed types:
+
+  $ cat > jit_seal_delta.stag <<'EOF'
+  > module M = struct
+  >   type t = int
+  >   let c = .< 42 >.
+  > end
+  > module Secret_view : sig
+  >   type t
+  >   val c : <t>{} @@ const
+  > end = M
+  > let aot_erase (x : <int * Secret_view.t>{}) =
+  >   match Stag.Code.erase x with
+  >   | Stag.Expr.Tuple (Cons b) ->
+  >     (match b.* with
+  >      | Stag.Expr.Lit (Stag.Lit.Int 1), Cons b2 ->
+  >        (match b2.* with
+  >         | Stag.Expr.Sealed _, Nil -> "Tuple(1, Sealed)"
+  >         | _ -> "bad-second")
+  >      | _ -> "bad-first")
+  >   | _ -> "bad"
+  > let main =
+  >   let jit_built : <int * Secret_view.t>{} =
+  >     Stag.Code.run .< .< (1, .~(Secret_view.c)) >. >.
+  >   in
+  >   print_endline (aot_erase jit_built)
+  > EOF
+  $ stag run jit_seal_delta.stag
+  Tuple(1, Sealed)
+  $ stag compile -runtime-codegen jit_seal_delta.stag -o jit_seal_delta
+  $ ./jit_seal_delta
+  Tuple(1, Sealed)
+  $ stag compile -runtime-codegen -runtime stag jit_seal_delta.stag -o jit_seal_delta_stag_rt
+  $ ./jit_seal_delta_stag_rt
+  Tuple(1, Sealed)
