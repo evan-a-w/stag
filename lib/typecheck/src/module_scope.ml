@@ -5930,7 +5930,7 @@ let () =
              ~is_module:true
              mty
              scope
-             ~owner:module_.program
+             ~owner:(viewer_of scope)
              ~self:module_.path
              ~report:ignore
              ~outer:

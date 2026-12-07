@@ -257,7 +257,119 @@ end = struct
 end
 |};
   [%expect
-    {| The module type S does not match its declaration in the signature |}]
+    {| The module type S does not match its declaration in the signature |}];
+  (* Implicit fresh presence vars in code contexts must not unify with
+     mut/immut. *)
+  show
+    {|
+type u = int
+module M : sig
+  module type S = sig val c : <u>{z : int} end
+end = struct
+  module type S = sig val c : <int>{z : mut int} end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  show
+    {|
+type u = int
+module M : sig
+  module type S = sig val c : <u>{z : int} end
+end = struct
+  module type S = sig val c : <int>{z : immut int} end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  show
+    {|
+type u = int
+module M : sig
+  module type S = sig val c : <u>{z : int} end
+end = struct
+  module type S = sig val c : <int>{z : int} end
+end
+|};
+  [%expect
+    {|
+    type u = int
+    module M : sig
+      module type S = sig
+        val c : <u>{z : int}
+      end
+    end
+    |}];
+  (* Implicit fresh curry mode vars in code contexts must not collapse to Fixed
+     global. *)
+  show
+    {|
+type fn = int @ local -> int -> int
+module M : sig
+  module type S = sig val c : <int>{f : immut (int @ local -> int -> int)} end
+end = struct
+  module type S = sig val c : <int>{f : immut fn} end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  show
+    {|
+type fn = int @ local -> int -> int
+module M : sig
+  module type S = sig val c : <int>{f : immut fn} end
+end = struct
+  module type S = sig val c : <int>{f : immut (int @ local -> int -> int)} end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  show
+    {|
+type u = int
+module M : sig
+  module type S = sig val c : <u>{f : immut (int @ local -> int -> int)} end
+end = struct
+  module type S = sig val c : <int>{f : immut (int @ local -> int -> int)} end
+end
+|};
+  [%expect
+    {|
+    type u = int
+    module M : sig
+      module type S = sig
+        val c : <u>{f : immut int @ local -> int -> int}
+      end
+    end
+    |}];
+  (* matches_type_decl uses declaration elaboration: unmarked context entry is
+     immut, not mut. *)
+  show
+    {|
+type u = int
+module M : sig
+  type t = <u>{z : int}
+end = struct
+  type t = <int>{z : mut int}
+end
+|};
+  [%expect {| The type t does not match its declaration in the signature |}];
+  show
+    {|
+type u = int
+module M : sig
+  type t = <u>{z : int}
+end = struct
+  type t = <int>{z : immut int}
+end
+|};
+  [%expect
+    {|
+    type u = int
+    module M : sig
+      type t = <u>{z : immut int}
+    end
+    |}]
 ;;
 
 let%expect_test "unsatisfiable curried arrow in functor parameter signature \
