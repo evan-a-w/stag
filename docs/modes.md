@@ -192,7 +192,7 @@ closure's own mode is the mode of the arrow value, like any value's.
   result, a field or constructor argument), the types' structure is unified
   but the modes in them are related by variance: a function's argument modes
   contravariantly, its result modes covariantly (nesting composes: an
-  argument's argument is covariant), the [curry] mode exactly. A type's
+  argument's argument is covariant), the [curry] mode contravariantly. A type's
   parameters get the variance of their uses: an immutable field, a
   constructor argument and a `box`'s contents covariant, a `ptr`'s contents
   and mode argument invariant (aliases of a cell must agree), solved as a

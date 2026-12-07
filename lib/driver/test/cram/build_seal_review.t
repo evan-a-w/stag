@@ -11,7 +11,7 @@ without it. Checked against the interface (build) and as the whole program
   > let f (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
   > X
   $ stag print-interface lib/m.stag | tee lib/m.stagi
-  val f : int -> (int -> int) @ 'm0 @@ const with local gc <= 'm0
+  val f : int @ _ -> (int @ _ -> int @ _) @ 'm0 @@ const with local gc <= 'm0
   $ cat > bin/main.stag <<'X'
   > let call (a : int) = Lib.M.f a 2
   > let main = print_int (call 1)
@@ -20,11 +20,11 @@ without it. Checked against the interface (build) and as the whole program
   lib: checked
   File "bin/main.stag", line 1, characters 21-30:
   1 | let call (a : int) = Lib.M.f a 2
-  Error: This is local, because it is annotated local gc <= 'm0 (at lib/m.stagi:1:48-63), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at bin/main.stag:1:21-30), but must be at most regional, because a function type fixes it, as the function types are unified
+  Error: This is local, because it is annotated local gc <= 'm0 (at lib/m.stagi:1:60-75), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at bin/main.stag:1:21-30), but must be at most regional, because a function type fixes it, as the function types are unified
   $ stag-build exec main 2>&1 | grep -v '^ '
   File "bin/main.stag", line 1, characters 21-30:
   1 | let call (a : int) = Lib.M.f a 2
-  Error: This is local, because it is annotated local gc <= 'm0 (at lib/m.stagi:1:48-63), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at bin/main.stag:1:21-30), but must be at most regional, because a function type fixes it, as the function types are unified
+  Error: This is local, because it is annotated local gc <= 'm0 (at lib/m.stagi:1:60-75), then a tail call gives it further arguments, after the current region has ended (mark the call [@nontail]) (at bin/main.stag:1:21-30), but must be at most regional, because a function type fixes it, as the function types are unified
   $ cat > bin/main.stag <<'X'
   > let call (a : int) = Lib.M.f a 2 [@nontail]
   > let main = print_int (call 1)

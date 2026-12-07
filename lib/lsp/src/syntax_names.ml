@@ -220,7 +220,7 @@ let collect ?(walk_expansion = Fn.const true) f =
         | Ty ty -> recurse ty
         | Row row -> walk_row ~add ~expr ~kind:Kind.Poly_field row
         | Mode _ -> ())
-    | Arrow (a, b) ->
+    | Arrow (a, b) | Curried_arrow (a, _, b) ->
       recurse a;
       recurse b
     | Tuple tys -> List.iter tys ~f:recurse

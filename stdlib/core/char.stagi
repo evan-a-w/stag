@@ -1,0 +1,15 @@
+val equal : char @ _ -> (char @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val code : char @ _ -> int @@ const
+val compare : char @ 'm0 -> @('m1) char @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+val of_code : int @ _ -> option[char] @ _ @@ const
+val of_code_exn : int @ _ -> char @@ const
+val to_string : char @ _ -> string @@ const
+val is_digit : char @ _ -> bool @ _ @@ const
+val is_lowercase : char @ _ -> bool @ _ @@ const
+val is_uppercase : char @ _ -> bool @ _ @@ const
+val is_alpha : char @ _ -> bool @ _ @@ const
+val is_alphanum : char @ _ -> bool @ _ @@ const
+val is_whitespace : char @ _ -> bool @ _ @@ const
+val is_print : char @ _ -> bool @ _ @@ const
+val lowercase : char @ _ -> char @ _ @@ const
+val uppercase : char @ _ -> char @ _ @@ const

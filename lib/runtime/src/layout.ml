@@ -1,15 +1,20 @@
 open! Import
 
+let hash_fold_array hash_fold_elt state arr =
+  let state = Int.hash_fold_t state (Array.length arr) in
+  Array.fold arr ~init:state ~f:hash_fold_elt
+;;
+
 module Path = struct
   module Step = struct
     type t =
       | Field of int
       | Case of int
       | Index of int
-    [@@deriving sexp_of]
+    [@@deriving sexp_of, compare, equal, hash]
   end
 
-  type t = Step.t list [@@deriving sexp_of]
+  type t = Step.t list [@@deriving sexp_of, compare, equal, hash]
 end
 
 module Leaf = struct
@@ -19,7 +24,7 @@ module Leaf = struct
         ; scalar : Shape.Scalar.t
         }
     | Ptr of { ptr_index : int }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 
   let bytes = function
     | Scalar { scalar; _ } -> Shape.Scalar.bytes scalar
@@ -50,7 +55,7 @@ module Niche = struct
     ; start : int
     ; available : int
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 
   let shift t ~scalar_offset ~ptr_index =
     { t with leaf = Leaf.shift t.leaf ~scalar_offset ~ptr_index }
@@ -90,7 +95,7 @@ module Discriminant = struct
         ; last : int
         ; start : int
         }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 type t =
@@ -124,7 +129,7 @@ and place =
   ; ptr_index : int
   ; layout : t
   }
-[@@deriving sexp_of]
+[@@deriving sexp_of, compare, equal, hash]
 
 module Place = struct
   type nonrec t = place =
@@ -132,7 +137,7 @@ module Place = struct
     ; ptr_index : int
     ; layout : t
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 module Element = struct
@@ -141,7 +146,7 @@ module Element = struct
     ; ptr_stride : int
     ; layout : t
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 module Write_plan = struct
@@ -150,7 +155,7 @@ module Write_plan = struct
     ; ptr_words : int
     ; discriminant : (Leaf.t * int) option
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 let scalar_bytes t = t.scalar_bytes

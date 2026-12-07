@@ -1,11 +1,5 @@
 open! Import
 
-module Mono_ty = struct
-  type t = Type.ty
-
-  let sexp_of_t ty = Sexp.Atom (Type.to_string_hum ty)
-end
-
 module Owner_key = struct
   module T = struct
     type t =
@@ -1045,4 +1039,21 @@ module Subst = struct
     ; unpinned_to_lower = false
     }
   ;;
+end
+
+module Mono_ty = struct
+  type t = Type.ty
+
+  let sexp_of_t ty = Sexp.Atom (Type.to_string_hum ty)
+
+  let compare a b =
+    Key.compare (Subst.key_of_concrete_ty a) (Subst.key_of_concrete_ty b)
+  ;;
+
+  let equal a b =
+    Key.equal (Subst.key_of_concrete_ty a) (Subst.key_of_concrete_ty b)
+  ;;
+
+  let hash_fold_t state ty = Key.hash_fold_t state (Subst.key_of_concrete_ty ty)
+  let hash ty = Key.hash (Subst.key_of_concrete_ty ty)
 end

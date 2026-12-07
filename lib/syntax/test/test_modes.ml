@@ -577,3 +577,35 @@ let%expect_test "a locality with a mode variable" =
     t.stag:1:37-71: a constraint relates whole variables or axes, as in `'m <= 'n` or `locality('m) <= locality('n)`: a locality with a variable, as in `local 'm`, is only the mode of a type or binding
     |}]
 ;;
+
+let%expect_test "curried arrow mode syntax -> @(...)" =
+  ty "string @ 'm0 -> @('m1) string @ _ -> bool";
+  ty "'a @ 'm0 -> @('m1) 'b @ 'm2 -> @('m3) 'c -> 'd";
+  ty "int * int @ local -> @(local external) int -> int";
+  ty "(int -> @(local) int -> int) @ 'm0 -> int";
+  print
+    "module M : sig\n\
+    \  val f : string @ 'm0 -> @('m1) string @ _ -> bool\n\
+    \  val g : ('a @ 'm1 -> @(local) 'b -> 'c) @ 'm0 -> @('m2) 'a -> 'c\n\
+     end = struct end";
+  [%expect
+    {|
+    (Curried_arrow (Moded (Con string ()) (Var (Named m0))) (Var (Named m1))
+     (Arrow (Moded (Con string ()) (Var Anonymous)) (Con bool ())))
+    (Curried_arrow (Moded (Var a) (Var (Named m0))) (Var (Named m1))
+     (Curried_arrow (Moded (Var b) (Var (Named m2))) (Var (Named m3))
+      (Arrow (Var c) (Var d))))
+    (Curried_arrow (Moded (Tuple ((Con int ()) (Con int ()))) (Atoms (Local)))
+     (Atoms (Local External)) (Arrow (Con int ()) (Con int ())))
+    (Arrow
+     (Moded
+      (Curried_arrow (Con int ()) (Atoms (Local))
+       (Arrow (Con int ()) (Con int ())))
+      (Var (Named m0)))
+     (Con int ()))
+    module M : sig
+      val f : string @ 'm0 -> @('m1) string @ _ -> bool
+      val g : ('a @ 'm1 -> @(local) 'b -> 'c) @ 'm0 -> @('m2) 'a -> 'c
+    end = struct end
+    |}]
+;;

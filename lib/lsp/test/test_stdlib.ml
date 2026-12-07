@@ -109,48 +109,48 @@ let%expect_test "errors in the prelude's sources are located in them" =
         122:12-122:20 error: Unbound value Int.succ
         158:14-158:22 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp.stag:
-        22:28-22:36 error: Unbound value Int.succ
-        23:33-23:41 error: Unbound value Int.succ
+        49:28-49:36 error: Unbound value Int.succ
+        50:33-50:41 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp_parser.stag:
         46:31-46:39 error: Unbound value Int.succ
         85:18-85:26 error: Unbound value Int.succ
-        169:25-169:33 error: Unbound value Int.succ
-        196:15-196:23 error: Unbound value Int.succ
-        220:25-220:33 error: Unbound value Int.succ
-        228:25-228:33 error: Unbound value Int.succ
-        229:26-229:34 error: Unbound value Int.succ
-        230:27-230:35 error: Unbound value Int.succ
-        252:31-252:39 error: Unbound value Int.succ
-        262:24-262:32 error: Unbound value Int.succ
-        263:30-263:38 error: Unbound value Int.succ
-        276:54-276:62 error: Unbound value Int.succ
-        277:24-277:32 error: Unbound value Int.succ
-        278:27-278:35 error: Unbound value Int.succ
-        290:15-290:23 error: Unbound value Int.succ
-        314:30-314:38 error: Unbound value Int.succ
-        321:32-321:40 error: Unbound value Int.succ
-        322:33-322:41 error: Unbound value Int.succ
-        330:15-330:23 error: Unbound value Int.succ
-        337:31-337:39 error: Unbound value Int.succ
-        338:38-338:46 error: Unbound value Int.succ
-        342:38-342:46 error: Unbound value Int.succ
-        342:54-342:62 error: Unbound value Int.succ
-        354:30-354:38 error: Unbound value Int.succ
-        356:18-356:26 error: Unbound value Int.succ
-        361:45-361:53 error: Unbound value Int.succ
-        365:40-365:48 error: Unbound value Int.succ
-        366:29-366:37 error: Unbound value Int.succ
+        172:25-172:33 error: Unbound value Int.succ
+        199:15-199:23 error: Unbound value Int.succ
+        223:25-223:33 error: Unbound value Int.succ
+        231:25-231:33 error: Unbound value Int.succ
+        232:26-232:34 error: Unbound value Int.succ
+        233:27-233:35 error: Unbound value Int.succ
+        255:31-255:39 error: Unbound value Int.succ
+        265:24-265:32 error: Unbound value Int.succ
+        266:30-266:38 error: Unbound value Int.succ
+        279:54-279:62 error: Unbound value Int.succ
+        280:24-280:32 error: Unbound value Int.succ
+        281:27-281:35 error: Unbound value Int.succ
+        293:15-293:23 error: Unbound value Int.succ
+        317:30-317:38 error: Unbound value Int.succ
+        324:32-324:40 error: Unbound value Int.succ
+        325:33-325:41 error: Unbound value Int.succ
+        333:15-333:23 error: Unbound value Int.succ
+        340:31-340:39 error: Unbound value Int.succ
+        341:38-341:46 error: Unbound value Int.succ
+        345:38-345:46 error: Unbound value Int.succ
+        345:54-345:62 error: Unbound value Int.succ
+        357:30-357:38 error: Unbound value Int.succ
+        359:18-359:26 error: Unbound value Int.succ
+        364:45-364:53 error: Unbound value Int.succ
+        368:40-368:48 error: Unbound value Int.succ
+        369:29-369:37 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp_printer.stag:
-        46:41-46:49 error: Unbound value Int.succ
-        58:22-58:30 error: Unbound value Int.succ
-        62:28-62:36 error: Unbound value Int.succ
-        154:9-154:17 error: Unbound value Int.succ
-        170:63-170:71 error: Unbound value Int.succ
-        170:75-170:83 error: Unbound value Int.succ
-        181:68-181:76 error: Unbound value Int.succ
-        186:77-186:85 error: Unbound value Int.succ
-        191:68-191:76 error: Unbound value Int.succ
-        205:71-205:79 error: Unbound value Int.succ
+        51:41-51:49 error: Unbound value Int.succ
+        63:22-63:30 error: Unbound value Int.succ
+        67:28-67:36 error: Unbound value Int.succ
+        159:9-159:17 error: Unbound value Int.succ
+        175:63-175:71 error: Unbound value Int.succ
+        175:75-175:83 error: Unbound value Int.succ
+        186:68-186:76 error: Unbound value Int.succ
+        191:77-191:85 error: Unbound value Int.succ
+        196:68-196:76 error: Unbound value Int.succ
+        210:71-210:79 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/string.stag:
         57:23-57:31 error: Unbound value Int.succ
         72:24-72:32 error: Unbound value Int.succ
@@ -502,11 +502,11 @@ let%expect_test "definitions of the prelude's types, constructors and fields" =
         0:11 0:11-0:17 ```stag type option ```
         0:11 -> stag/stdlib/prelude/prelude.stag 14:5-14:11
         1:30 1:8-1:31 ```stag type Core.Sexp.Parse_error.t ```
-        1:30 -> stag/stdlib/core/sexp.stag 17:7-17:8
+        1:30 -> stag/stdlib/core/sexp.stag 44:7-44:8
         1:36 1:36-1:43 ```stag prelude.Core.Sexp.Parse_error.message : string ```
-        1:36 -> stag/stdlib/core/sexp.stag 17:12-17:19
+        1:36 -> stag/stdlib/core/sexp.stag 44:12-44:19
         2:10 2:10-2:17 ```stag prelude.Core.Sexp.Parse_error.message : string ```
-        2:10 -> stag/stdlib/core/sexp.stag 17:12-17:19
+        2:10 -> stag/stdlib/core/sexp.stag 44:12-44:19
         3:18 3:8-3:19 ```stag type Core.Sexp.t ```
         3:18 -> stag/stdlib/core/sexp.stag 3:5-3:6
         3:32 3:22-3:36 ```stag prelude.Core.Sexp.Atom : Core.Sexp.t ```

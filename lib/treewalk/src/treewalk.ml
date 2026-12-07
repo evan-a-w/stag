@@ -628,6 +628,8 @@ let code_of_value (value : Value.t)
 
 let collect_transitive_captures t (embedded : Embedded.t) (value : Value.t) =
   let seen_idents = Typed.Ident.Hash_set.create () in
+  let seen_ptrs = ref [] in
+  let seen_arrays = ref [] in
   let rec walk_val (v : Value.t) =
     match v with
     | Function { env; type_subst; _ } ->
@@ -642,28 +644,41 @@ let collect_transitive_captures t (embedded : Embedded.t) (value : Value.t) =
              Embedded.add_type embedded ~ident ~ty
            | None -> ());
           walk_val value))
-    | Tuple vs | Construct (_, vs) -> List.iter vs ~f:walk_val
+    | Tuple vs
+    | Construct (_, vs)
+    | Prim { applied = vs; _ }
+    | External { applied = vs; _ }
+    | Intrinsic { applied = vs; _ } -> List.iter vs ~f:walk_val
     | Box v | Poly_variant (_, v) -> walk_val v
     | Record (_, arr) -> Array.iter arr ~f:walk_val
     | Poly_record m -> Map.iter m ~f:walk_val
     | Array buf ->
-      for i = 0 to buf.length - 1 do
-        walk_val buf.data.(i)
-      done
-    | Code { embedded_types; _ } ->
+      if not (List.exists !seen_arrays ~f:(phys_equal buf))
+      then (
+        seen_arrays := buf :: !seen_arrays;
+        for i = 0 to buf.length - 1 do
+          walk_val buf.data.(i)
+        done)
+    | Ptr { cell; path } ->
+      if not
+           (List.exists !seen_ptrs ~f:(fun (c, p) ->
+              Value.same_cell c cell && Value.Field_path.equal p path))
+      then (
+        seen_ptrs := (cell, path) :: !seen_ptrs;
+        match Value.load ~cell ~path with
+        | Ok target -> walk_val target
+        | Error _ -> ())
+    | Code { persistent; embedded_types; _ } ->
       List.iter embedded_types ~f:(fun (ident, ty) ->
-        Embedded.add_type embedded ~ident ~ty)
+        Embedded.add_type embedded ~ident ~ty);
+      Map.iter persistent ~f:walk_val
     | Int _
     | Bool _
     | String _
     | Char _
     | Unit
-    | Ptr _
     | Raw_ptr _
     | Offset _
-    | Prim _
-    | External _
-    | Intrinsic _
     | Type _
     | Ref _ -> ()
   in
@@ -786,6 +801,7 @@ and bind_functions t ({ members } : Typed.Scc.t) : unit Eval_result.t @ local
 and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
   : Store_place.t Eval_result.t @ local
   = exclave_
+  let expr = Typed.Expr.unwrap expr in
   match expr.desc with
   | Deref pointer ->
     let%bindl.Local_result { global = pointer } =
@@ -1104,6 +1120,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
        Eval_result.return (Value.Ptr { cell; path }))
   | Offset path ->
     let rec steps (e : Typed.Expr.t) acc : Value.Field_path.t =
+      let e = Typed.Expr.unwrap e in
       match e.desc with
       | Field (inner, field) ->
         steps inner (Value.Field_path.Step.Field field.index :: acc)

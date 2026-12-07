@@ -282,25 +282,25 @@ let sub_side ?(crossing = Mode.Crossing.none) (lower : Side.t) (upper : Side.t) 
     on Access
 ;;
 
-let sub_curry (lower : Side.t) (upper : Side.t) =
+let sub_curry' ~reason ~fixed_reason (lower : Side.t) (upper : Side.t) =
   match Side.on_axis lower Locality, Side.on_axis upper Locality with
   | Point (lower, _), Point (upper, _) ->
-    Mode.Error.le_on Locality ~lower ~upper sub_reason
+    Mode.Error.le_on Locality ~lower ~upper reason
   | Var var, Point (p, why) ->
-    Mode.Var.at_most var Locality p (Option.value why ~default:sub_fixed_reason)
+    Mode.Var.at_most var Locality p (Option.value why ~default:fixed_reason)
   | Point (p, why), Var var ->
-    Mode.Var.at_least
-      var
-      Locality
-      p
-      (Option.value why ~default:sub_fixed_reason)
-  | Var lower, Var upper -> Mode.Var.submode_on lower upper Locality sub_reason
+    Mode.Var.at_least var Locality p (Option.value why ~default:fixed_reason)
+  | Var lower, Var upper -> Mode.Var.submode_on lower upper Locality reason
+;;
+
+let sub_curry lower upper =
+  sub_curry' ~reason:sub_reason ~fixed_reason:sub_fixed_reason lower upper
 ;;
 
 let sub ~lower ~upper =
   let%bind.Result () = sub_side upper.arg lower.arg in
   let%bind.Result () = sub_side lower.res upper.res in
-  equate_side lower.curry upper.curry ~reason:curry_reason
+  sub_curry' ~reason:curry_reason ~fixed_reason upper.curry lower.curry
 ;;
 
 let join_known (const : Mode.Const.t) (side : Side.t) ~var =

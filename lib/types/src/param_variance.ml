@@ -67,7 +67,7 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
       in
       side contra modes.arg;
       side variance modes.res;
-      side (Variance.compose ~outer:variance Invariant) modes.curry
+      side contra modes.curry
     | TTuple tys -> List.iter tys ~f:(ty variance)
     | TCode { inner; context; mode } ->
       ty variance inner;

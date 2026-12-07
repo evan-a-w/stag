@@ -117,6 +117,12 @@ let validate toplevels =
             raise
               (Error
                  (ty.loc, "A struct quote can't hold a `where` constraint yet"))
+          | Curried_arrow (_, mode, _) ->
+            raise
+              (Error
+                 ( mode.loc
+                 , "A curried arrow mode (`-> @(...)`) is only allowed in a \
+                    signature, not in a struct quote" ))
           | _ -> Traverse.type_expr v () ty)
     ; toplevel =
         (fun v () (toplevel : Toplevel.t) ->
