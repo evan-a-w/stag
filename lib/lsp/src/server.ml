@@ -310,17 +310,31 @@ let find_document t (text_document : Types.TextDocumentIdentifier.t) =
   Hashtbl.find t.documents (Lsp.Uri.to_string text_document.uri)
 ;;
 
-let parse (document : Document.t) =
-  Source_file.parse
-    { path = document.path; contents = Text.contents document.text }
-  |> Result.ok
+module Parsed_document = struct
+  type t =
+    | Implementation of Syntax.Toplevel.t
+    | Interface of Interface.t
+end
+
+let parse (document : Document.t) : Parsed_document.t option =
+  let contents = Text.contents document.text in
+  if Source_file.is_interface document.path
+  then
+    Some
+      (Interface
+         (fst (Parser.interface_recovering ~file:document.path contents)))
+  else
+    Source_file.parse { path = document.path; contents }
+    |> Result.ok
+    |> Option.map ~f:(fun toplevel -> Parsed_document.Implementation toplevel)
 ;;
 
 let semantic_tokens t (document : Document.t) =
   let index = current_index t document in
   let occurrences =
     match parse document with
-    | Some toplevel -> Syntax_names.of_toplevels [ toplevel ]
+    | Some (Implementation toplevel) -> Syntax_names.of_toplevels [ toplevel ]
+    | Some (Interface interface) -> Syntax_names.of_interface interface
     | None -> []
   in
   let tokens =
@@ -395,13 +409,20 @@ let definition t text_document position =
 ;;
 
 let document_symbols (document : Document.t) =
-  let%map.Option toplevel = parse document in
-  let toplevels =
-    match toplevel.txt with
-    | Module (_, toplevels) -> toplevels
-    | _ -> [ toplevel ]
+  let%map.Option parsed = parse document in
+  let symbols =
+    match parsed with
+    | Implementation toplevel ->
+      let toplevels =
+        match toplevel.txt with
+        | Module (_, toplevels) -> toplevels
+        | _ -> [ toplevel ]
+      in
+      Document_symbols.of_toplevels document.text toplevels
+    | Interface interface ->
+      Document_symbols.of_interface document.text interface
   in
-  `DocumentSymbol (Document_symbols.of_toplevels document.text toplevels)
+  `DocumentSymbol symbols
 ;;
 
 let capabilities ~encoding =
@@ -477,6 +498,7 @@ let handle_request t (jsonrpc : Jsonrpc.Request.t) =
       | Running, TextDocumentFormatting params ->
         Ok (Option.map (find_document t params.textDocument) ~f:formatting)
       | Running, SemanticTokensFull params ->
+        check_pending t;
         Ok
           (Option.map
              (find_document t params.textDocument)

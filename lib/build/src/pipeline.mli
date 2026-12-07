@@ -13,6 +13,9 @@ module Checked : sig
     ; driver : Driver.t option (** If there are no [diagnostics]. *)
     ; diagnostics : Diagnostic.t list (** Parse and type errors, by location. *)
     ; warnings : Diagnostic.t list (** By location. *)
+    ; hit_interface_stub : bool
+    (** Whether compile-time evaluation hit a stubbed dependency interface
+        ([Interface_stub.is_error]). *)
     }
 
   val to_result : t -> (Driver.t, Diagnostic.t list) Result.t

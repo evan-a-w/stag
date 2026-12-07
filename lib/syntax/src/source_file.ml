@@ -150,8 +150,7 @@ let parse_all_recovering files =
   ; orphans =
       List.filter_map interfaces ~f:(fun (path, (file, interface)) ->
         match interface with
-        | Ok (interface, None) when not (implemented path) ->
-          Some (file, interface)
+        | Ok (interface, _) when not (implemented path) -> Some (file, interface)
         | Ok _ | Error _ -> None)
   ; errors =
       List.concat_map parsed ~f:snd

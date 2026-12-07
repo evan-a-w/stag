@@ -25,5 +25,12 @@ val subst_decl_params
 
 val extract_single_ty_arg : Type.arg list -> Type.ty option
 val is_unit_ty : Runtime_types.t -> Type.ty -> bool
+
+val error_of_runtime_type_error
+  :  where:string
+  -> ty:Type.ty
+  -> Runtime_types.Error.t
+  -> Error.t
+
 val layout_of_ty : Runtime_types.t -> Type.ty -> Layout.t Or_error.t
 val layout_of_ty_exn : Runtime_types.t -> Type.ty -> Layout.t

@@ -1,17 +1,32 @@
 open! Import
 
 let attribute_name = "interface stub"
+let file = Loc.File.of_string "<interface stub>"
 
 let is_stub (attributes : Syntax.Attribute.t list) =
   List.exists attributes ~f:(fun attribute ->
     String.equal attribute.name.txt attribute_name)
 ;;
 
+let is_error (error : Typecheck_error.t) =
+  match Typecheck_error.splice_evaluation_error error with
+  | None -> false
+  | Some runtime_error ->
+    (match Runtime_error.of_error runtime_error with
+     | Some { loc; kind } ->
+       Loc.File.equal loc.file file
+       ||
+         (match kind with
+         | Abstract_type _ -> true
+         | Message _ | Raised _ | Reached_error | Exited _ -> false)
+     | None -> false)
+;;
+
 let raising =
   lazy
     (match
        Stag_syntax.Parser.expr
-         ~file:"<interface stub>"
+         ~file:(Loc.File.to_string file)
          {|.raise (.Failure "interface stub")|}
      with
      | Ok expr -> expr

@@ -919,3 +919,23 @@ let h (x : alias) = x
     Error: This type splice failed at compile time: Uncaught exception A.Fail
     |}]
 ;;
+
+let%expect_test "parse error and unsupported constructs inside struct quotes" =
+  check {|let q = .< struct let x = ) end >.|};
+  [%expect
+    {|
+    File "a.stag", line 1, characters 26-27:
+    1 | let q = .< struct let x = ) end >.
+                                  ^
+    Error: Expected an expression, found `)`
+    |}];
+  check
+    {|let q = .< struct let r = .< struct module type S = sig end end >. end >.|};
+  [%expect
+    {|
+    File "a.stag", line 1, characters 36-59:
+    1 | let q = .< struct let r = .< struct module type S = sig end end >. end >.
+                                            ^^^^^^^^^^^^^^^^^^^^^^^
+    Error: A struct quote can't hold a signature or sealed module yet
+    |}]
+;;

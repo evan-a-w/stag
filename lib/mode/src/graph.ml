@@ -531,10 +531,15 @@ module Layout_ = struct
 
   let both ids a b =
     let both = create_with ~conjunct_of:(a, b) ids in
-    (match a.layout_state, b.layout_state with
-     | Pointer_free, _ | _, Pointer_free -> pointer_free both
-     | Has_pointers because, Has_pointers because' ->
-       set_state both (Has_pointers (because @ because'))
+    (match state a, state b with
+     | `Pointer_free, _ | _, `Pointer_free -> pointer_free both
+     | `Has_pointers, `Has_pointers ->
+       let because =
+         match a.layout_state, b.layout_state with
+         | Has_pointers because, Has_pointers because' -> because @ because'
+         | _ -> []
+       in
+       set_state both (Has_pointers because)
      | _ ->
        List.iter
          [ a, b; b, a ]
@@ -553,6 +558,7 @@ module Layout_ = struct
     | Unknown, None ->
       log (fun () -> t.bound <- None);
       t.bound <- Some bound;
+      List.iter t.conjuncts ~f:(fun (_, both) -> pointer_free both);
       List.fold_result t.layout_below ~init:() ~f:(fun () below ->
         bound_by below bound)
   ;;
@@ -575,24 +581,63 @@ module Layout_ = struct
   ;;
 
   (* The layouts without [layout_below] that decide whether [t] has pointers:
-     those of unbound variables. *)
+     those of unbound variables, or conjuncts whose two sides are both still
+     unknown (a conjunct with one side known simplifies to the other, or to
+     pointer-free). *)
   let roots ts =
-    let seen = Int.Hash_set.create () in
-    let found = Queue.create () in
-    let rec visit t =
-      if Hash_set.strict_add seen t.layout_id |> Hash_set.Ok_or_duplicate.is_ok
-      then (
-        match t.layout_state with
-        | Pointer_free -> ()
-        | Has_pointers _ -> Queue.enqueue found t
-        | Unknown ->
-          if List.is_empty t.layout_below
-          then Queue.enqueue found t
-          else List.iter t.layout_below ~f:visit)
+    let memo = Int.Table.create () in
+    let visiting = Int.Hash_set.create () in
+    let dedup xs =
+      List.dedup_and_sort xs ~compare:(fun a b ->
+        Int.compare a.layout_id b.layout_id)
     in
-    List.iter ts ~f:visit;
-    Queue.to_list found
-    |> List.sort ~compare:(fun a b -> Int.compare a.layout_id b.layout_id)
+    let rec eval t =
+      match state t with
+      | `Pointer_free -> [], false
+      | `Has_pointers -> [ t ], false
+      | `Unknown ->
+        (match Hashtbl.find memo t.layout_id with
+         | Some cached -> cached, false
+         | None ->
+           if Hash_set.mem visiting t.layout_id
+           then [], true
+           else (
+             Hash_set.add visiting t.layout_id;
+             let from_below, below_cycle =
+               List.fold
+                 t.layout_below
+                 ~init:([], false)
+                 ~f:(fun (acc, cyc) below ->
+                   let rs, c = eval below in
+                   rs @ acc, cyc || c)
+             in
+             let result, hit_cycle =
+               match t.conjunct_of with
+               | Some (a, b) ->
+                 let ra, ca = eval a in
+                 let rb, cb = eval b in
+                 let own =
+                   match
+                     List.find ra ~f:has_pointers, List.find rb ~f:has_pointers
+                   with
+                   | Some hp, Some _ -> [ hp ]
+                   | Some _, None -> rb
+                   | None, Some _ -> ra
+                   | None, None ->
+                     if List.is_empty ra || List.is_empty rb then [] else [ t ]
+                 in
+                 dedup (own @ from_below), below_cycle || ca || cb
+               | None ->
+                 if List.is_empty t.layout_below
+                 then [ t ], false
+                 else dedup from_below, below_cycle
+             in
+             Hash_set.remove visiting t.layout_id;
+             if not hit_cycle
+             then Hashtbl.set memo ~key:t.layout_id ~data:result;
+             result, hit_cycle))
+    in
+    List.concat_map ts ~f:(fun t -> fst (eval t)) |> dedup
   ;;
 end
 

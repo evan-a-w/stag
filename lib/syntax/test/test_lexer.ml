@@ -865,3 +865,40 @@ let%expect_test "minus and question" =
     (Eof t.stag:1:28-28 "")
     |}]
 ;;
+
+let%expect_test "quoted strings inside comments" =
+  (* A quoted string delimiter inside a comment is not closed by its own opening
+     bar. *)
+  lex "(* {|} *) 1 (* |} *) 2";
+  [%expect {|
+    ((Int 2) t.stag:1:21-22 2)
+    (Eof t.stag:1:22-22 "")
+    |}];
+  lex "(* {a|a} *) 1 (* |a} *) 2";
+  [%expect {|
+    ((Int 2) t.stag:1:24-25 2)
+    (Eof t.stag:1:25-25 "")
+    |}];
+  lex "(* {||} *) 1";
+  [%expect {|
+    ((Int 1) t.stag:1:11-12 1)
+    (Eof t.stag:1:12-12 "")
+    |}];
+  lex "(* {a||a} *) 1";
+  [%expect {|
+    ((Int 1) t.stag:1:13-14 1)
+    (Eof t.stag:1:14-14 "")
+    |}];
+  lex "(* {|} *)";
+  [%expect
+    {|
+    ((kind Unterminated_comment) (loc t.stag:1:0-2))
+    t.stag:1:0-2: unterminated comment
+    |}];
+  lex "(* {|";
+  [%expect
+    {|
+    ((kind Unterminated_comment) (loc t.stag:1:0-2))
+    t.stag:1:0-2: unterminated comment
+    |}]
+;;

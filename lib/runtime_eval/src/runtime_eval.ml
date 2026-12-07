@@ -2798,7 +2798,10 @@ and force_global t gid : unit Or_error.t =
                       "Initialization of %s raised %s"
                       g.name
                       (Runtime_error.Raised.to_string_for_message exn)))
-            | Some { kind = Message _ | Reached_error | Exited _; loc = _ }
+            | Some
+                { kind = Message _ | Reached_error | Exited _ | Abstract_type _
+                ; loc = _
+                }
             | None -> error
           in
           entry.state <- Failed { error; uncatchable };

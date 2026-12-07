@@ -198,8 +198,8 @@ end
    With [against_interfaces], a target is checked against the interfaces of the
    libraries it depends on ([Program.against_interfaces]), which were checked
    themselves first, and so can't be run; not at all if it was before against
-   the same ones ([Check_cache]); and as the whole program if it fails, for its
-   errors (eg. its compile-time code runs the libraries). [explain] prints how. *)
+   the same ones ([Check_cache]); and as the whole program only if its
+   compile-time code hits a stubbed library interface. [explain] prints how. *)
 let outcomes
   ?(stale_are_errors = false)
   ?(against_interfaces = false)
@@ -299,9 +299,11 @@ let outcomes
           let outcome, quiet = finish target checked in
           if quiet then Option.iter key ~f:(Check_cache.record project target);
           outcome
-        | Ok _ | Error (_ : Diagnostic.t) ->
+        | Ok (_, checked) when checked.hit_interface_stub ->
           say "%s: checked as the whole program" name;
-          whole target))
+          whole target
+        | Ok (_, checked) -> fst (finish target checked)
+        | Error (_ : Diagnostic.t) -> Failed))
   in
   let status = String.Table.create () in
   let rec check (target : Project.Target.t) =

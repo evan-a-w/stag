@@ -305,43 +305,45 @@ let rec checked t unit ~session ~(check : check) =
     let own = members t name in
     let first_id = (Hashtbl.find_exn t.index name + 1) * t.id_block in
     (match
-       Undo.isolated (fun () ->
-         let type_decls = Queue.create () in
-         let stamps = Stamp_counter.create ~first:first_id () in
-         let interpreter = t.interpreter ~stamps in
-         Interpreter.set_limits interpreter limits;
-         Interpreter.set_output interpreter ignore;
-         let env, fresh =
-           check
-             t
-             ~session
-             ~name
-             ~first_id
-             ~stamps
-             ~interpreter
-             ~on_type_decl:(fun ~name ~decl ->
-               if Option.is_some (unit_of_name name)
-               then Queue.enqueue type_decls (name, decl))
-             (List.concat_map own ~f:(fun member ->
-                Queue.to_list (Hashtbl.find_exn t.items member)))
-         in
-         finish
-           t
-           env
-           ~fresh
-           ~name
-           ~first_id
-           ~type_decls:(Queue.to_list type_decls))
+       Exn.protect
+         ~finally:(fun () ->
+           Hashtbl.remove session name;
+           Hashtbl.remove t.deps name)
+         ~f:(fun () ->
+           Undo.isolated (fun () ->
+             let type_decls = Queue.create () in
+             let stamps = Stamp_counter.create ~first:first_id () in
+             let interpreter = t.interpreter ~stamps in
+             Interpreter.set_limits interpreter limits;
+             Interpreter.set_output interpreter ignore;
+             let env, fresh =
+               check
+                 t
+                 ~session
+                 ~name
+                 ~first_id
+                 ~stamps
+                 ~interpreter
+                 ~on_type_decl:(fun ~name ~decl ->
+                   if Option.is_some (unit_of_name name)
+                   then Queue.enqueue type_decls (name, decl))
+                 (List.concat_map own ~f:(fun member ->
+                    Queue.to_list (Hashtbl.find_exn t.items member)))
+             in
+             finish
+               t
+               env
+               ~fresh
+               ~name
+               ~first_id
+               ~type_decls:(Queue.to_list type_decls)))
      with
      | unit ->
-       Hashtbl.remove session name;
        if unit.shared
        then Hashtbl.set t.shared ~key:name ~data:unit
        else Hashtbl.set session ~key:name ~data:(Checked unit);
        unit
      | exception Cycle cycle ->
-       Hashtbl.remove session name;
-       Hashtbl.remove t.deps name;
        if not (String.equal cycle.target name)
        then (
          cycle.through <- name :: cycle.through;
@@ -385,8 +387,6 @@ let prepare t (env : Program_env.t) ~session ?own ~check () =
 ;;
 
 module Shared = struct
-  module Ephemeron = Stdlib.Ephemeron.K1
-
   module Key = struct
     type t =
       { const_toplevels : bool
@@ -395,16 +395,27 @@ module Shared = struct
     [@@deriving equal]
   end
 
+  module Table = Stdlib.Ephemeron.K1.Make (struct
+      type t = Syntax.Toplevel.t list
+
+      let equal = phys_equal
+
+      let hash = function
+        | [] -> 0
+        | (first : Syntax.Toplevel.t) :: _ -> Hashtbl.hash first.loc
+      ;;
+    end)
+
   type nonrec t =
     { mutable on : bool
-    ; mutable entries : (Key.t * (Syntax.Toplevel.t list, t) Ephemeron.t) list
+    ; entries : (Key.t * t) list Table.t
     (** Each dropped once its prelude is unreachable. *)
     }
 end
 
-let shared = { Shared.on = true; entries = [] }
+let shared = { Shared.on = true; entries = Shared.Table.create 4 }
 let set_sharing on = shared.on <- on
-let clear_shared () = shared.entries <- []
+let clear_shared () = Shared.Table.clear shared.entries
 
 let find toplevels ~const_toplevels ~interpreter =
   let create () =
@@ -413,27 +424,20 @@ let find toplevels ~const_toplevels ~interpreter =
       ~const_toplevels
       ~interpreter:(Interpreter.creator interpreter)
   in
-  if not shared.on
+  if (not shared.on) || List.is_empty toplevels
   then create ()
   else (
     let key =
       { Shared.Key.const_toplevels; interpreter = Interpreter.kind interpreter }
     in
-    match
-      List.find_map shared.entries ~f:(fun (key', entry) ->
-        if Shared.Key.equal key key'
-        then Shared.Ephemeron.query entry toplevels
-        else None)
-    with
+    let existing =
+      Shared.Table.find_opt shared.entries toplevels |> Option.value ~default:[]
+    in
+    match List.Assoc.find existing ~equal:Shared.Key.equal key with
     | Some units -> units
     | None ->
       let units = create () in
-      let entry = Shared.Ephemeron.make toplevels units in
-      shared.entries <- (key, entry) :: shared.entries;
-      Gc.Expert.add_finalizer_last_exn toplevels (fun () ->
-        shared.entries
-        <- List.filter shared.entries ~f:(fun (_, entry') ->
-             not (phys_equal entry entry')));
+      Shared.Table.replace shared.entries toplevels ((key, units) :: existing);
       units)
 ;;
 

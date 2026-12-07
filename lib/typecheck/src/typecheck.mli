@@ -32,13 +32,15 @@ val create
   -> t
 
 module Checked : sig
+  type sealed_implementations
+
   type t =
     { signature : Signature.t
     (** The signature of the program, mirroring it item by item, without its
         expect tests. *)
-    ; implementations : Signature.t
-    (** Of each root module sealed (eg. by its interface file), its module as
-        its implementation defines it, unsealed. *)
+    ; sealed_implementations : sealed_implementations
+    (** Unsealed implementation signatures of sealed modules at every nesting
+        level. *)
     ; program : Typed.Program.t
     ; expansions : Expansion.t list
     (** Of each [include%inline] and [module%inline], in source order. *)
@@ -55,6 +57,11 @@ module Checked : sig
     (** Whether values of a type of the program cross every mode axis (hold no
         pointers), for [Signature.interface_to_string_hum]. *)
     }
+
+  (** The program's signature with the sealed modules along [path] replaced by
+      their unsealed implementations, while preserving seals inside [path] and
+      in sibling modules. *)
+  val implementation : t -> path:string list -> Signature.t
 end
 
 (** What checked of a program with errors. *)

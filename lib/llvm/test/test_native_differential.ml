@@ -3403,6 +3403,7 @@ let%expect_test "native parity: global init cycles, assign-during-init, and \
            | Raised _ -> "Raised"
            | Reached_error -> "Reached_error"
            | Exited code -> sprintf "Exited(%d)" code
+           | Abstract_type { name; _ } -> sprintf "Abstract_type(%s)" name
          in
          sprintf "%s: %s" kind (Runtime_error.message re)
        | None -> sprintf "Other: %s" (Error.to_string_hum err))

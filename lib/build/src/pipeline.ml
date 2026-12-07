@@ -7,6 +7,7 @@ module Checked = struct
     ; driver : Driver.t option
     ; diagnostics : Diagnostic.t list
     ; warnings : Diagnostic.t list
+    ; hit_interface_stub : bool
     }
 
   let to_result t =
@@ -22,10 +23,16 @@ module Checked = struct
         || not (Source_file.is_interface (Loc.file_name d.loc)))
     in
     let corrections, errors =
-      match t.checked with
-      | Some checked when not implementation_failed ->
-        Interface_file.corrections ~files checked
-      | Some _ | None -> [], []
+      match t.groups, t.checked with
+      | Some groups, Some checked when not implementation_failed ->
+        let paths = Driver.Module_group.interface_paths groups in
+        let interfaces =
+          List.filter_map files ~f:(fun (file : Source_file.t) ->
+            let%map.Option path = Map.find paths file.path in
+            file, path)
+        in
+        Interface_file.corrections ~files:interfaces checked
+      | _, _ -> [], []
     in
     let stale = List.concat_map corrections ~f:(fun c -> c.stale) in
     let within (loc : Loc.t) =
@@ -66,6 +73,7 @@ module Checked = struct
           (List.map
              checked.warnings
              ~f:(Diagnostic.of_typecheck_error ~warning:true))
+    ; hit_interface_stub = List.exists type_errors ~f:Interface_stub.is_error
     }
   ;;
 end
@@ -124,6 +132,7 @@ let check_sources
     ; driver = None
     ; diagnostics = Diagnostic.sort errors
     ; warnings = []
+    ; hit_interface_stub = false
     }
   | Some modules ->
     Driver.check_modules

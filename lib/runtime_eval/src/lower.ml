@@ -390,6 +390,13 @@ let shape_of_concrete_ty t ty =
      | TCon (name, _) when is_error_builtin name -> Ok unit_shape
      | _ ->
        let compute ty =
+         let err error =
+           Error
+             (Type_layout_util.error_of_runtime_type_error
+                ~where:"Lower: cannot compute shape"
+                ~ty
+                error)
+         in
          match Runtime_types.shape t.runtime_types ty with
          | Ok shape ->
            Hashtbl.set t.shape_cache ~key ~data:shape;
@@ -400,18 +407,8 @@ let shape_of_concrete_ty t ty =
             | Ok shape ->
               Hashtbl.set t.shape_cache ~key ~data:shape;
               Ok shape
-            | Error error ->
-              Or_error.error_s
-                [%message
-                  "Lower: cannot compute shape"
-                    ~ty:(Type.to_string_hum ty : string)
-                    (error : Runtime_types.Error.t)])
-         | Error error ->
-           Or_error.error_s
-             [%message
-               "Lower: cannot compute shape"
-                 ~ty:(Type.to_string_hum ty : string)
-                 (error : Runtime_types.Error.t)]
+            | Error error -> err error)
+         | Error error -> err error
        in
        compute ty)
 ;;
@@ -427,6 +424,13 @@ let layout_of_concrete_ty t ty =
      | TCon (name, _) when is_error_builtin name -> Ok Slot.unit_layout
      | _ ->
        let compute ty =
+         let err error =
+           Error
+             (Type_layout_util.error_of_runtime_type_error
+                ~where:"Lower: cannot compute layout"
+                ~ty
+                error)
+         in
          match Runtime_types.layout t.runtime_types ty with
          | Ok layout ->
            Hashtbl.set t.layout_cache ~key ~data:layout;
@@ -437,18 +441,8 @@ let layout_of_concrete_ty t ty =
             | Ok layout ->
               Hashtbl.set t.layout_cache ~key ~data:layout;
               Ok layout
-            | Error error ->
-              Or_error.error_s
-                [%message
-                  "Lower: cannot compute layout"
-                    ~ty:(Type.to_string_hum ty : string)
-                    (error : Runtime_types.Error.t)])
-         | Error error ->
-           Or_error.error_s
-             [%message
-               "Lower: cannot compute layout"
-                 ~ty:(Type.to_string_hum ty : string)
-                 (error : Runtime_types.Error.t)]
+            | Error error -> err error)
+         | Error error -> err error
        in
        compute ty)
 ;;

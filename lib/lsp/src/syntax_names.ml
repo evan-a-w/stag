@@ -33,7 +33,17 @@ let decl_path ~(add : add) ~kind ~loc : Syntax.Decl_path.t -> unit = function
   | Resolved _ -> ()
 ;;
 
-let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
+let rec is_function_type (ty : Syntax.Type_expr.t) =
+  match ty.txt with
+  | Arrow _ -> true
+  | Moded (inner, _)
+  | Modality (inner, _)
+  | Constrained (inner, _)
+  | Bounded (inner, _) -> is_function_type inner
+  | _ -> false
+;;
+
+let collect ?(walk_expansion = Fn.const true) f =
   let occurrences = Queue.create () in
   let add ?(declaration = false) ~quoted ~kind ~loc path =
     if not (Loc.is_none loc)
@@ -44,6 +54,71 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
   in
   let rec walk_toplevels ?(quoted = false) toplevels =
     List.iter toplevels ~f:(walk_toplevel ~quoted)
+  and walk_type_decl
+    ~quoted
+    ({ name = type_name; params = _; kind; nonrec_ = _ } : Syntax.Type_decl.t)
+    =
+    let add = add ~quoted in
+    let name ?declaration kind (name : Syntax.Name.t) =
+      add ?declaration ~kind ~loc:name.loc [ name.txt ]
+    in
+    let toplevels = walk_toplevels ~quoted:true in
+    let rec type_expr ty = walk_type_expr ~add ~expr ty
+    and expr e = walk_expr ~add ~type_expr ~toplevels e in
+    name ~declaration:true Type type_name;
+    let rec decl_kind : Syntax.Type_decl.Kind.t -> unit = function
+      | Variant constructors ->
+        List.iter constructors ~f:(fun (constructor, args) ->
+          name ~declaration:true Constructor constructor;
+          List.iter args ~f:type_expr)
+      | Record fields ->
+        List.iter fields ~f:(fun (field, ty) ->
+          name ~declaration:true Field field;
+          type_expr ty)
+      | Alias ty -> type_expr ty
+      | Splice e -> expr e.txt
+      | Abstract -> ()
+      | Malformed kind -> decl_kind kind
+    in
+    decl_kind kind
+  and walk_module_type ~quoted (mty : Syntax.Module_type.t) =
+    let add = add ~quoted in
+    match mty.txt with
+    | Path _ -> ()
+    | Sig items -> List.iter items ~f:(walk_sig_item ~quoted)
+    | With (mty, constraint_) ->
+      walk_module_type ~quoted mty;
+      (match constraint_ with
+       | With_type (_, decl) -> walk_type_decl ~quoted decl
+       | With_module (_, path) ->
+         decl_path ~add ~kind:Module ~loc:path.loc path.txt)
+  and walk_sig_item ~quoted (item : Syntax.Module_type.Item.t) =
+    let add = add ~quoted in
+    let name ?declaration kind (name : Syntax.Name.t) =
+      add ?declaration ~kind ~loc:name.loc [ name.txt ]
+    in
+    let toplevels = walk_toplevels ~quoted:true in
+    let rec type_expr ty = walk_type_expr ~add ~expr ty
+    and expr e = walk_expr ~add ~type_expr ~toplevels e in
+    match item.txt with
+    | Type decl -> walk_type_decl ~quoted decl
+    | Val { name = val_name; mut_ = _; ty } ->
+      add
+        ~declaration:true
+        ~kind:(Kind.Let { is_function = is_function_type ty })
+        ~loc:val_name.loc
+        [ val_name.txt ];
+      type_expr ty
+    | Exception (exn, args) ->
+      name ~declaration:true Constructor exn;
+      List.iter args ~f:type_expr
+    | Module (module_name, mty) ->
+      name ~declaration:true Module module_name;
+      walk_module_type ~quoted mty
+    | Module_alias (module_name, target) ->
+      name ~declaration:true Module module_name;
+      decl_path ~add ~kind:Module ~loc:target.loc target.txt
+    | Module_type (_, mty) | Include mty -> walk_module_type ~quoted mty
   and walk_toplevel ~quoted (toplevel : Syntax.Toplevel.t) =
     let add = add ~quoted in
     let name ?declaration kind (name : Syntax.Name.t) =
@@ -53,57 +128,8 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
     let toplevels = walk_toplevels ~quoted:true in
     let rec type_expr ty = walk_type_expr ~add ~expr ty
     and expr e = walk_expr ~add ~type_expr ~toplevels e in
-    let type_decl
-      ({ name = type_name; params = _; kind; nonrec_ = _ } : Syntax.Type_decl.t)
-      =
-      name ~declaration:true Type type_name;
-      let rec decl_kind : Syntax.Type_decl.Kind.t -> unit = function
-        | Variant constructors ->
-          List.iter constructors ~f:(fun (constructor, args) ->
-            name ~declaration:true Constructor constructor;
-            List.iter args ~f:type_expr)
-        | Record fields ->
-          List.iter fields ~f:(fun (field, ty) ->
-            name ~declaration:true Field field;
-            type_expr ty)
-        | Alias ty -> type_expr ty
-        | Splice e -> expr e.txt
-        | Abstract -> ()
-        | Malformed kind -> decl_kind kind
-      in
-      decl_kind kind
-    in
-    let rec module_type (mty : Syntax.Module_type.t) =
-      match mty.txt with
-      | Path _ -> ()
-      | Sig items -> List.iter items ~f:sig_item
-      | With (mty, constraint_) ->
-        module_type mty;
-        (match constraint_ with
-         | With_type (_, decl) -> type_decl decl
-         | With_module (_, path) ->
-           decl_path ~add ~kind:Module ~loc:path.loc path.txt)
-    and sig_item (item : Syntax.Module_type.Item.t) =
-      match item.txt with
-      | Type decl -> type_decl decl
-      | Val { name = val_name; mut_ = _; ty } ->
-        add
-          ~declaration:true
-          ~kind:(Kind.Let { is_function = false })
-          ~loc:val_name.loc
-          [ val_name.txt ];
-        type_expr ty
-      | Exception (exn, args) ->
-        name ~declaration:true Constructor exn;
-        List.iter args ~f:type_expr
-      | Module (module_name, mty) ->
-        name ~declaration:true Module module_name;
-        module_type mty
-      | Module_alias (module_name, target) ->
-        name ~declaration:true Module module_name;
-        decl_path ~add ~kind:Module ~loc:target.loc target.txt
-      | Module_type (_, mty) | Include mty -> module_type mty
-    in
+    let type_decl = walk_type_decl ~quoted in
+    let module_type = walk_module_type ~quoted in
     match toplevel.txt with
     | Let (binder, bindings, annot, body)
     | Let_nonrec (binder, bindings, annot, body) ->
@@ -375,6 +401,16 @@ let of_toplevels ?(walk_expansion = Fn.const true) toplevels =
       Option.iter annot.ty ~f:type_expr
     | Forget (_, expr) -> recurse expr
   in
-  walk_toplevels toplevels;
+  f ~walk_toplevels ~walk_sig_items:(List.iter ~f:(walk_sig_item ~quoted:false));
   Queue.to_list occurrences
+;;
+
+let of_toplevels ?walk_expansion toplevels =
+  collect ?walk_expansion (fun ~walk_toplevels ~walk_sig_items:_ ->
+    walk_toplevels toplevels)
+;;
+
+let of_interface interface =
+  collect (fun ~walk_toplevels:_ ~walk_sig_items ->
+    walk_sig_items (Interface.items interface))
 ;;

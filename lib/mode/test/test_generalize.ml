@@ -1327,6 +1327,124 @@ let%expect_test "an identical meet is added once" =
   [%expect {| 1 |}]
 ;;
 
+let%expect_test "Layout.both, bound_by, and roots with pointer_free bounds and \
+                 conjuncts"
+  =
+  let show_state name layout =
+    print_s
+      [%message
+        name
+          ~state:
+            (Layout.state layout : [ `Has_pointers | `Pointer_free | `Unknown ])
+          ~roots:(List.map (Layout.roots [ layout ]) ~f:Layout.id : int list)]
+  in
+  (* [both] with a variable already bound pointer-free is immediately
+     pointer-free. *)
+  let a = Layout.create layouts
+  and b = Layout.create layouts in
+  ok (Layout.bound_by b (reason "b : pointer_free"));
+  let ab = Layout.both layouts a b in
+  ok (Layout.raise a ~because:[ reason "a" ]);
+  show_state "bound before both" ab;
+  (* [bound_by] propagates pointer-free to existing conjuncts. *)
+  let c = Layout.create layouts
+  and d = Layout.create layouts in
+  let cd = Layout.both layouts c d in
+  ok (Layout.bound_by d (reason "d : pointer_free"));
+  ok (Layout.raise c ~because:[ reason "c" ]);
+  show_state "bound after both" cd;
+  (* [roots] simplifies a conjunct with one side [Has_pointers] to the other's
+     leaf layout, while keeping a conjunct whose two sides are both unknown. *)
+  let e = Layout.create layouts
+  and f = Layout.create layouts in
+  let ef = Layout.both layouts e f in
+  print_s
+    [%message
+      "both unknown keeps conjunct"
+        ~is_conjunct:(List.equal phys_equal (Layout.roots [ ef ]) [ ef ] : bool)];
+  ok (Layout.raise e ~because:[ reason "e" ]);
+  print_s
+    [%message
+      "one side has pointers simplifies to leaf"
+        ~is_f:(List.equal phys_equal (Layout.roots [ ef ]) [ f ] : bool)];
+  (* A conjunct over a composite whose lowers all became bound pointer-free has
+     no live roots. *)
+  let g = Layout.create layouts
+  and h1 = Layout.create layouts
+  and h2 = Layout.create layouts in
+  let composite = Layout.create layouts in
+  ok (Layout.add_below ~lower:h1 composite);
+  ok (Layout.add_below ~lower:h2 composite);
+  let gc = Layout.both layouts g composite in
+  ok (Layout.bound_by h1 (reason "h1 : pointer_free"));
+  ok (Layout.bound_by h2 (reason "h2 : pointer_free"));
+  print_s
+    [%message
+      "composite lowers all bound pointer-free"
+        ~roots_empty:(List.is_empty (Layout.roots [ gc ]) : bool)];
+  [%expect
+    {|
+    ("bound before both" (state Pointer_free) (roots ()))
+    ("bound after both" (state Pointer_free) (roots ()))
+    ("both unknown keeps conjunct" (is_conjunct true))
+    ("one side has pointers simplifies to leaf" (is_f true))
+    ("composite lowers all bound pointer-free" (roots_empty true))
+    |}]
+;;
+
+let%expect_test "Layout.roots handles shared conjunct DAGs and cycles" =
+  let a = Layout.create layouts
+  and b = Layout.create layouts in
+  let ab = Layout.both layouts a b in
+  let rec chain n x =
+    if n = 0 then x else chain (n - 1) (Layout.both layouts x x)
+  in
+  let top = chain 30 ab in
+  print_s
+    [%message
+      "dag both unknown"
+        ~is_top:(List.equal phys_equal (Layout.roots [ top ]) [ top ] : bool)];
+  ok (Layout.raise a ~because:[ reason "a" ]);
+  print_s
+    [%message
+      "dag one side raised"
+        ~ab_is_b:(List.equal phys_equal (Layout.roots [ ab ]) [ b ] : bool)
+        ~top_is_top:
+          (List.equal phys_equal (Layout.roots [ top ]) [ top ] : bool)];
+  let c = Layout.create layouts
+  and d = Layout.create layouts in
+  let cd = chain 3 (Layout.both layouts c d) in
+  ok (Layout.raise c ~because:[ reason "c" ]);
+  ok (Layout.raise d ~because:[ reason "d" ]);
+  print_s
+    [%message
+      "dag both raised"
+        ~has_pointers:
+          (List.exists (Layout.roots [ cd ]) ~f:Layout.has_pointers : bool)];
+  let c1 = Layout.create layouts
+  and c2 = Layout.create layouts in
+  ok (Layout.add_below ~lower:c1 c2);
+  ok (Layout.add_below ~lower:c2 c1);
+  print_s
+    [%message
+      "isolated cycle" ~roots_empty:(List.is_empty (Layout.roots [ c1 ]) : bool)];
+  let z = Layout.create layouts in
+  ok (Layout.add_below ~lower:z c2);
+  print_s
+    [%message
+      "cycle with leaf"
+        ~c1_is_z:(List.equal phys_equal (Layout.roots [ c1 ]) [ z ] : bool)
+        ~c2_is_z:(List.equal phys_equal (Layout.roots [ c2 ]) [ z ] : bool)];
+  [%expect
+    {|
+    ("dag both unknown" (is_top true))
+    ("dag one side raised" (ab_is_b true) (top_is_top true))
+    ("dag both raised" (has_pointers true))
+    ("isolated cycle" (roots_empty true))
+    ("cycle with leaf" (c1_is_z true) (c2_is_z true))
+    |}]
+;;
+
 let%expect_test "duplicate and inflationary self edges are skipped, respecting \
                  undo"
   =

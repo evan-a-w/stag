@@ -322,8 +322,15 @@ let comment (t : State.t) =
         skip_string ();
         loop depth
       | Some '{', _, _, _ when Option.is_some (quoted_string_id t) ->
-        let close = "|" ^ Option.value_exn (quoted_string_id t) ^ "}" in
-        (match String.substr_index t.src ~pos:t.offset ~pattern:close with
+        let id = Option.value_exn (quoted_string_id t) in
+        let open_len = String.length id + 2 in
+        let close = "|" ^ id ^ "}" in
+        let search_from = t.offset + open_len in
+        (match
+           if search_from >= String.length t.src
+           then None
+           else String.substr_index t.src ~pos:search_from ~pattern:close
+         with
          | Some i ->
            State.bump_n t (i + String.length close - t.offset);
            loop depth

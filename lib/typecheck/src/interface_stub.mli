@@ -12,5 +12,12 @@ open! Import
     name), and [with module]. *)
 val sealed : Syntax.Name.t -> Syntax.Module_type.t -> Syntax.Toplevel.t option
 
+(** Synthetic filename used by stubbed module values. *)
+val file : Loc.File.t
+
 (** Whether a sealed module with these attributes is a stub. *)
 val is_stub : Syntax.Attribute.t list -> bool
+
+(** Whether [error] was raised by compile-time evaluation hitting a stubbed
+    module value. *)
+val is_error : Typecheck_error.t -> bool

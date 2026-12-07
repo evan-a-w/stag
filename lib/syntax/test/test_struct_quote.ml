@@ -114,5 +114,125 @@ let%expect_test "expansion" =
   [%expect {| A struct quote can't hold a signature or sealed module yet |}];
   expand {|.< struct let x = .~e.{y} end >.|};
   [%expect
-    {| An antiquote of a struct quote takes no substitutions: write `.~e`, of a `Stag.Expr.t` |}]
+    {| An antiquote of a struct quote takes no substitutions: write `.~e`, of a `Stag.Expr.t` |}];
+  (* Nested struct quotes with signatures or sealed modules, and [where]
+     constraints at top level or nested, are rejected instead of crashing Lift. *)
+  expand {|.< struct let q = .< struct module type S = sig end end >. end >.|};
+  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  expand
+    {|.< struct let q = .< struct module M : sig end = struct end end >. end >.|};
+  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  expand {|.< struct let q = .< struct module M : sig end = N end >. end >.|};
+  [%expect {| A struct quote can't hold a signature or sealed module yet |}];
+  let bounded_toplevel () =
+    let loc = Loc.none in
+    let bounded =
+      Located.create
+        ~loc
+        (Syntax.Type_expr.Bounded
+           ( Located.create
+               ~loc
+               (Syntax.Type_expr.Var "a" : Syntax.Type_expr.desc)
+           , [ Located.create
+                 ~loc
+                 (Syntax.Type_expr.Bound.Presence_bound
+                    { lower = Located.create ~loc "p"
+                    ; upper = Located.create ~loc "q"
+                    })
+             ] ))
+    in
+    Located.create
+      ~loc
+      (Syntax.Toplevel.Let
+         ( Located.create ~loc "x"
+         , []
+         , { ty = Some bounded; mode = None }
+         , Located.create ~loc (Syntax.Expr.Lit Unit) ))
+  in
+  let check_ast toplevels =
+    match Struct_quote.expand toplevels ~loc:Loc.none with
+    | Ok expr -> print_endline (Printer.expr ~width:80 expr)
+    | Error (_, message) -> print_endline message
+  in
+  check_ast [ bounded_toplevel () ];
+  [%expect {| A struct quote can't hold a `where` constraint yet |}];
+  check_ast
+    [ Located.create
+        ~loc:Loc.none
+        (Syntax.Toplevel.Let
+           ( Located.create ~loc:Loc.none "q"
+           , []
+           , Syntax.Annot.none
+           , Located.create
+               ~loc:Loc.none
+               (Syntax.Expr.Struct_quote [ bounded_toplevel () ]) ))
+    ];
+  [%expect {| A struct quote can't hold a `where` constraint yet |}]
+;;
+
+let%expect_test "struct quote parse error bails cleanly" =
+  let program, errors =
+    Parser.program_recovering
+      ~file:"t.stag"
+      {|let q = .< struct let x = ) end >.|}
+  in
+  List.iter errors ~f:(fun error ->
+    print_endline (Parser.Error.to_string error));
+  (match program with
+   | [ { txt = Let (_, _, _, { txt = Struct_quote toplevels; loc }); _ } ] ->
+     (match Struct_quote.expand toplevels ~loc with
+      | Ok expr -> print_endline (Printer.expr ~width:80 expr)
+      | Error (_, message) -> print_endline message)
+   | _ -> print_endline "unexpected");
+  [%expect
+    {|
+    t.stag:1:26-27: expected an expression, found `)`
+    <error>
+    |}]
+;;
+
+let%expect_test "antiquote binding hygiene" =
+  (* A real variable reference named [antiquote_0] bumps the prefix. *)
+  expand {|.< struct let a = .~x let b = .~antiquote_0 end >.|};
+  [%expect
+    {|
+    let antiquote__0 : .Stag.Expr.t = x in
+    let antiquote__1 : .Stag.Expr.t = antiquote_0 in
+    [
+      .Stag.Toplevel.Let ("a", [], {`ty = .None; `mode = .None}, antiquote__0);
+      .Stag.Toplevel.Let ("b", [], {`ty = .None; `mode = .None}, antiquote__1);
+    ]
+    |}];
+  (* A string literal containing "antiquote_0" does not collide. *)
+  expand {|.< struct let a = .~"antiquote_0" let b = .~y end >.|};
+  [%expect
+    {|
+    let antiquote_0 : .Stag.Expr.t = "antiquote_0" in
+    let antiquote_1 : .Stag.Expr.t = y in
+    [
+      .Stag.Toplevel.Let ("a", [], {`ty = .None; `mode = .None}, antiquote_0);
+      .Stag.Toplevel.Let ("b", [], {`ty = .None; `mode = .None}, antiquote_1);
+    ]
+    |}];
+  (* Shorthand splice substitution and [forget] count as value references. *)
+  expand {|.< struct let a = .~x let b = .~(f .< .~c.{antiquote_0} >.) end >.|};
+  [%expect
+    {|
+    let antiquote__0 : .Stag.Expr.t = x in
+    let antiquote__1 : .Stag.Expr.t = f .< .~c.{antiquote_0} >. in
+    [
+      .Stag.Toplevel.Let ("a", [], {`ty = .None; `mode = .None}, antiquote__0);
+      .Stag.Toplevel.Let ("b", [], {`ty = .None; `mode = .None}, antiquote__1);
+    ]
+    |}];
+  expand {|.< struct let a = .~x let b = .~(forget antiquote_0 in y) end >.|};
+  [%expect
+    {|
+    let antiquote__0 : .Stag.Expr.t = x in
+    let antiquote__1 : .Stag.Expr.t = forget antiquote_0 in y in
+    [
+      .Stag.Toplevel.Let ("a", [], {`ty = .None; `mode = .None}, antiquote__0);
+      .Stag.Toplevel.Let ("b", [], {`ty = .None; `mode = .None}, antiquote__1);
+    ]
+    |}]
 ;;
