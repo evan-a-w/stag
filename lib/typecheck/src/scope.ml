@@ -56,6 +56,7 @@ let entry
   ; locks = t.locks
   ; binder = Local ident
   ; defining
+  ; sealed = false
   }
 ;;
 
@@ -120,11 +121,13 @@ let enter_closure ids t mode =
   }
 ;;
 
-let mode_crossing t ty = Type_env.mode_crossing t.program.type_env ty
+let mode_crossing t ty =
+  Type_env.mode_crossing ~viewpoint:t.module_ t.program.type_env ty
+;;
 
 let embeddable t ty mode ~known_stage ~(finality : Var_layout.Finality.t) =
   let layout : [ `Pointer_free | `Has_pointers | `Unknown ] =
-    match Type_env.layout_of t.program.type_env ty with
+    match Type_env.layout_of ~viewpoint:t.module_ t.program.type_env ty with
     | Pointer_free -> `Pointer_free
     | Has_pointers -> `Has_pointers
     | Depends layouts ->
@@ -223,26 +226,29 @@ let mode_var t name ~loc =
 ;;
 
 let unifies ids t ~ty1 ~ty2 ~loc =
-  match Unify.unify_ty ids ~ty1 ~ty2 with
-  | Ok () -> true
-  | Error error ->
-    report t (Typecheck_error.unification_error ~loc error);
-    false
+  Type_env.with_viewpoint t.program.type_env t.module_ (fun () ->
+    match Unify.unify_ty ids ~ty1 ~ty2 with
+    | Ok () -> true
+    | Error error ->
+      report t (Typecheck_error.unification_error ~loc error);
+      false)
 ;;
 
 let subtypes ids t ~lower ~upper ~loc =
-  match Unify.sub_ty ids ~lower ~upper with
-  | Ok () -> true
-  | Error error ->
-    report t (Typecheck_error.unification_error ~loc error);
-    false
+  Type_env.with_viewpoint t.program.type_env t.module_ (fun () ->
+    match Unify.sub_ty ids ~lower ~upper with
+    | Ok () -> true
+    | Error error ->
+      report t (Typecheck_error.unification_error ~loc error);
+      false)
 ;;
 
 let elaborate_resolved t annot =
-  Type_env.elaborate
-    t.program.type_env
-    t.module_
-    t.annotation_vars
-    annot
-    ~splices:(splices t)
+  Type_env.with_viewpoint t.program.type_env t.module_ (fun () ->
+    Type_env.elaborate
+      t.program.type_env
+      t.module_
+      t.annotation_vars
+      annot
+      ~splices:(splices t))
 ;;

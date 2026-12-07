@@ -1766,7 +1766,12 @@ let%expect_test "same_bound compares structure up to links, conservatively" =
   in
   let record = Fresh.record fresh (row [ "x", int ]) in
   let bound ?(shadowed = []) row =
-    { row; shadowed = String.Set.of_list shadowed; locks = []; loc = Loc.none }
+    { row
+    ; shadowed = String.Set.of_list shadowed
+    ; locks = []
+    ; loc = Loc.none
+    ; viewpoint = None
+    }
   in
   let x_y ?(px = PVar p) ?(tx = int) ?(rest = tail) () =
     ext "x" tx ~presence:px (ext "y" bool rest)
@@ -2204,7 +2209,8 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
           | "box1" -> Some [ Covariant ]
           | "box2" -> Some [ Covariant; Covariant ]
           | _ -> None)
-    ; crossing = (fun _ -> Mode.Crossing.none)
+    ; crossing = (fun ?viewpoint:_ _ -> Mode.Crossing.none)
+    ; current_viewpoint = (fun () -> None)
     };
   let returning locality =
     TArrow

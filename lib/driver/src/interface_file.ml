@@ -73,9 +73,40 @@ let blocks items interface ~written =
         | items -> block, Ok items))
 ;;
 
+let generated_concrete_types ~path items =
+  let rec go ~module_path =
+    List.concat_map ~f:(function
+      | Signature.Item.Type { name; kind = Alias _ | Record _ | Variant _; _ }
+        ->
+        [ Canonical_name.create module_path name |> Canonical_name.to_string ]
+      | Module { name; implementation; items = inner } ->
+        let sub =
+          Option.value
+            implementation
+            ~default:(Module_path.child module_path (Name name))
+        in
+        go ~module_path:sub inner
+      | Functor { name; implementation; params; items = inner } ->
+        let sub =
+          Option.value
+            implementation
+            ~default:(Module_path.child module_path (Name name))
+        in
+        List.concat_map params ~f:(fun (param, param_items) ->
+          go ~module_path:(Module_path.child sub (Name param)) param_items)
+        @ go ~module_path:sub inner
+      | Type { kind = Abstract; _ }
+      | Value _ | Exception _ | Module_alias _ | Module_type _ -> [])
+  in
+  String.Set.of_list (go ~module_path:(Module_path.of_names Program path) items)
+;;
+
 let correction
-  ~crosses
-  ~crosses_access
+  ~(interface_crossing :
+      ?generated:(string -> bool)
+      -> path:string list
+      -> unit
+      -> (Type.ty -> bool) * (Type.ty -> bool))
   implementation
   (file : Source_file.t)
   ~path
@@ -102,6 +133,10 @@ let correction
        let generated =
          List.concat_map blocks ~f:(fun (_, result) ->
            Result.ok result |> Option.value ~default:[])
+       in
+       let generated_types = generated_concrete_types ~path generated in
+       let crosses, crosses_access =
+         interface_crossing ~generated:(Set.mem generated_types) ~path ()
        in
        (* An alias is kept if the interface declares it, else expanded. *)
        let declared =
@@ -182,59 +217,17 @@ let correction
        correction, errors)
 ;;
 
-(* The canonical names of the types [signature] declares abstract. *)
-let abstract_types signature =
-  let rec items ~path =
-    List.concat_map ~f:(function
-      | Signature.Item.Type { name; kind = Abstract; _ } ->
-        [ String.concat ~sep:"." (path @ [ name ]) ]
-      | Module { name; implementation = None; items = inner } ->
-        items ~path:(path @ [ name ]) inner
-      | Value _
-      | Type _
-      | Exception _
-      | Module _
-      | Module_alias _
-      | Module_type _
-      | Functor _ -> [])
-  in
-  String.Set.of_list (items ~path:[] signature)
-;;
-
-(* Whether [ty] crosses as [crosses] says, as the interface sees it: not if it
-   reaches a type the interface leaves abstract, whose layout it hides. *)
-let in_interface ~signature crosses =
-  let abstract = abstract_types signature in
-  let rec reveals (ty : Type.ty) =
-    match Type.canonical_ty ty with
-    | TVar _ -> true
-    | TCon (name, args) ->
-      (not (Set.mem abstract name))
-      && List.for_all args ~f:(function
-        | ATy ty -> reveals ty
-        | ARow _ | AMode _ -> true)
-    | TArrow (arg, res, _) -> reveals arg && reveals res
-    | TTuple tys -> List.for_all tys ~f:reveals
-    | TCode _ | TRecord _ | TVariant _ -> false
-  in
-  fun ty -> reveals ty && crosses ty
-;;
-
-let parent_signature (checked : Typecheck.Checked.t) ~path =
-  let parent_path = Option.value (List.drop_last path) ~default:[] in
-  Typecheck.Checked.implementation checked ~path:parent_path
-;;
-
 let corrections ~files (checked : Typecheck.Checked.t) =
   let results =
     List.filter_map files ~f:(fun ((file : Source_file.t), path) ->
       Option.some_if
         (Source_file.is_interface file.path)
-        (let signature = parent_signature checked ~path in
-         let crosses = in_interface ~signature checked.crosses in
-         let crosses_access = in_interface ~signature checked.crosses_access in
-         let implementation = Typecheck.Checked.implementation checked ~path in
-         correction ~crosses ~crosses_access implementation file ~path))
+        (let implementation = Typecheck.Checked.implementation checked ~path in
+         correction
+           ~interface_crossing:checked.interface_crossing
+           implementation
+           file
+           ~path))
   in
   List.filter_map results ~f:fst, List.concat_map results ~f:snd
 ;;
@@ -247,11 +240,11 @@ let stale_diagnostic loc =
 ;;
 
 let print ?of_prelude (checked : Typecheck.Checked.t) ~path =
-  let signature = parent_signature checked ~path in
+  let crosses, crosses_access = checked.interface_crossing ~path () in
   Signature.interface_to_string_hum
     ?of_prelude
-    ~crosses:(in_interface ~signature checked.crosses)
-    ~crosses_access:(in_interface ~signature checked.crosses_access)
+    ~crosses
+    ~crosses_access
     (Typecheck.Checked.implementation checked ~path)
     ~path
 ;;

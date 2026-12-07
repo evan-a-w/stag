@@ -11,7 +11,8 @@ module Cons : sig
   type t =
     { value_parameters : Value_layout.parameters
     ; variances : Variance.of_con
-    ; crossing : Type.ty -> Mode.Crossing.t
+    ; crossing : ?viewpoint:Module_path.t option -> Type.ty -> Mode.Crossing.t
+    ; current_viewpoint : unit -> Module_path.t option
     }
 
   (** Of none: those of every parameter are taken to be stored by value and

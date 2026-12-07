@@ -56,12 +56,168 @@ let error ~type_name (decl : Type_decl.t) =
     | Malformed kind -> members kind
     | Alias _ | Abstract | Splice _ -> []
   in
+  let rec body_exprs : Type_decl.Kind.t -> Type_expr.t list = function
+    | Alias ty -> [ ty ]
+    | Record fields -> List.map fields ~f:snd
+    | Variant constructors -> List.concat_map constructors ~f:snd
+    | Malformed kind -> body_exprs kind
+    | Abstract | Splice _ -> []
+  in
+  let param_kinds =
+    List.fold
+      decl.params
+      ~init:String.Map.empty
+      ~f:(fun acc { txt = param; _ } ->
+        match param with
+        | Ty name -> Map.set acc ~key:name ~data:`Ty
+        | Row name -> Map.set acc ~key:name ~data:`Row
+        | Mode name -> Map.set acc ~key:name ~data:`Mode)
+  in
+  let check_mode_var ~loc (name : Mode_expr.Var_name.t) =
+    match name with
+    | Anonymous ->
+      Some
+        (Typecheck_error.create ~loc (Mode_variable_in_declaration Anonymous))
+    | Named name ->
+      (match Map.find param_kinds name with
+       | Some `Mode -> None
+       | Some (`Ty | `Row) ->
+         Some (Typecheck_error.create ~loc (Type_variable_kind_mismatch name))
+       | None ->
+         Some
+           (Typecheck_error.create
+              ~loc
+              (Mode_variable_in_declaration (Named name))))
+  in
+  let check_mode ({ txt; loc } : Mode_expr.t) =
+    match txt with
+    | Atoms _ -> None
+    | Var name | Var_at (_, name) -> check_mode_var ~loc name
+    | Meet_vars (a, b) ->
+      Option.first_some (check_mode_var ~loc a) (check_mode_var ~loc b)
+  in
+  let check_ty_var ~allow_mode ~loc name =
+    match Map.find param_kinds name with
+    | Some `Ty -> None
+    | Some `Mode when allow_mode -> None
+    | Some (`Row | `Mode) ->
+      Some (Typecheck_error.create ~loc (Type_variable_kind_mismatch name))
+    | None -> Some (Typecheck_error.create ~loc (Unbound_type_variable name))
+  in
+  let check_row_var ({ txt = name; loc } : Name.t) =
+    match Map.find param_kinds name with
+    | Some `Row -> None
+    | Some (`Ty | `Mode) ->
+      Some (Typecheck_error.create ~loc (Type_variable_kind_mismatch name))
+    | None -> Some (Typecheck_error.create ~loc (Unbound_type_variable name))
+  in
+  let check_presence_var ({ txt = name; loc } : Name.t) =
+    match Map.find param_kinds name with
+    | Some (`Ty | `Row | `Mode) ->
+      Some (Typecheck_error.create ~loc (Type_variable_kind_mismatch name))
+    | None -> Some (Typecheck_error.create ~loc (Unbound_type_variable name))
+  in
+  let rec check_term (term : Mode_expr.Term.t) =
+    match term with
+    | Mode mode | Axis (_, mode) -> check_mode mode
+    | Meet (t, _) | Release t | Static_if_const t | Const_if_static t ->
+      check_term t
+    | Meet_terms (a, b) -> Option.first_some (check_term a) (check_term b)
+  in
+  let check_locks locks =
+    List.find_map locks ~f:(fun (lock : Type_expr.Bound.Lock.t Located.t) ->
+      match lock.txt with
+      | Closure (Some mode) -> check_mode mode
+      | Closure None | Region | Exclave -> None)
+  in
+  let rec check_ty (ty : Type_expr.t) =
+    match ty.txt with
+    | Var name -> check_ty_var ~allow_mode:false ~loc:ty.loc name
+    | Con (_, args) -> List.find_map args ~f:check_arg
+    | Arrow (a, b) -> Option.first_some (check_ty a) (check_ty b)
+    | Curried_arrow (a, m, b) ->
+      Option.first_some
+        (check_ty a)
+        (Option.first_some (check_mode m) (check_ty b))
+    | Tuple tys -> List.find_map tys ~f:check_ty
+    | Code { inner; context } ->
+      Option.first_some (check_ty inner) (check_row context)
+    | Record row | Variant row -> check_row row
+    | Mut inner | Immut inner -> check_ty inner
+    | Maybe_mut (name, inner) | Maybe_present (name, inner) ->
+      Option.first_some (check_presence_var name) (check_ty inner)
+    | Splice _ -> None
+    | Moded (inner, mode) | Write_mode (inner, mode) ->
+      Option.first_some (check_ty inner) (check_mode mode)
+    | Modality (inner, mode) ->
+      Option.first_some (check_ty inner) (check_mode mode)
+    | Recursive (inner, name) ->
+      Option.first_some
+        (check_ty_var ~allow_mode:false ~loc:name.loc name.txt)
+        (check_ty inner)
+    | Constrained (inner, constraints) ->
+      Option.first_some
+        (check_ty inner)
+        (List.find_map constraints ~f:(function
+          | Mode_expr.Constraint.Submode { lower; upper } ->
+            Option.first_some (check_term lower) (check_term upper)
+          | Pointer_free var ->
+            (match String.chop_prefix var ~prefix:"..'" with
+             | Some name -> check_row_var (Located.create ~loc:ty.loc name)
+             | None ->
+               check_ty_var
+                 ~allow_mode:false
+                 ~loc:ty.loc
+                 (String.chop_prefix_if_exists var ~prefix:"'"))))
+    | Bounded (inner, bounds) ->
+      Option.first_some
+        (check_ty inner)
+        (List.find_map bounds ~f:(fun (bound : Type_expr.Bound.t) ->
+           match bound.txt with
+           | Row_bound { lower; upper; except = _; locks } ->
+             Option.first_some
+               (check_row lower)
+               (Option.first_some (check_row upper) (check_locks locks))
+           | Presence_bound { lower; upper } ->
+             Option.first_some
+               (check_presence_var lower)
+               (check_presence_var upper)
+           | Equal { guard; left; right } ->
+             Option.first_some
+               (Option.bind guard ~f:check_presence_var)
+               (Option.first_some (check_ty left) (check_ty right))
+           | Assign { guard; name = _; ty; inner; outer; locks } ->
+             Option.first_some
+               (Option.bind guard ~f:check_presence_var)
+               (Option.first_some
+                  (check_ty ty)
+                  (Option.first_some
+                     (check_mode inner)
+                     (Option.first_some (check_mode outer) (check_locks locks))))))
+  and check_arg (arg : Type_expr.arg) =
+    match arg with
+    | Ty { txt = Var name; loc } -> check_ty_var ~allow_mode:true ~loc name
+    | Ty ty -> check_ty ty
+    | Row row -> check_row row
+    | Mode mode -> check_mode mode
+  and check_row (row : Type_expr.row) =
+    match row.txt with
+    | Empty -> None
+    | Var name -> check_row_var name
+    | Extend (_, ty, rest) -> Option.first_some (check_ty ty) (check_row rest)
+    | Absent (_, rest) -> check_row rest
+  in
   match duplicate_param ~type_name decl with
   | Some error -> Some error
   | None ->
-    List.find_map (members decl.kind) ~f:(fun member ->
-      match member.txt with
-      | Modality (_, mode) ->
-        member_modality ~params:decl.params mode |> Result.error
-      | _ -> None)
+    let modality_error =
+      List.find_map (members decl.kind) ~f:(fun member ->
+        match member.txt with
+        | Modality (_, mode) ->
+          member_modality ~params:decl.params mode |> Result.error
+        | _ -> None)
+    in
+    (match modality_error with
+     | Some _ as err -> err
+     | None -> List.find_map (body_exprs decl.kind) ~f:check_ty)
 ;;

@@ -75,6 +75,7 @@ and assign_constraint =
   ; inner : Arrow_modes.Side.t
   ; locks : Mode.Lock_chain.Lock.t list
   ; loc : Loc.t
+  ; viewpoint : Module_path.t option
   }
 
 and presence_bound =
@@ -93,6 +94,7 @@ and bound =
   ; shadowed : String.Set.t
   ; locks : Mode.Lock_chain.Lock.t list
   ; loc : Loc.t
+  ; viewpoint : Module_path.t option
   }
 
 and bounded =
@@ -229,7 +231,11 @@ module Var = struct
   ;;
 
   let layout_key = Type_equal.Id.create ~name:"layout" sexp_of_opaque
-  let layout t = Watcher.find t.watchers layout_key
+  let layouts t = Watcher.find_all t.watchers layout_key
+
+  let layout_at t ~viewpoint =
+    List.Assoc.find (layouts t) viewpoint ~equal:[%equal: Module_path.t option]
+  ;;
 
   let rank_exn t =
     match t.state with
@@ -1551,14 +1557,15 @@ let sexp_of_presence_bound = function
   | At_most presence -> [%sexp At_most (sexp_of_presence presence : Sexp.t)]
   | At_least presence -> [%sexp At_least (sexp_of_presence presence : Sexp.t)]
   | If_present (ty1, ty2) -> [%sexp If_present (ty1 : ty), (ty2 : ty)]
-  | If_assigned { name; ty; outer = _; inner = _; locks; loc = _ } ->
+  | If_assigned
+      { name; ty; outer = _; inner = _; locks; loc = _; viewpoint = _ } ->
     [%sexp
       If_assigned (name : string)
       , (ty : ty)
       , (locks : Mode.Lock_chain.Lock.t list)]
 ;;
 
-let sexp_of_bound { row; shadowed; locks = _; loc = _ } =
+let sexp_of_bound { row; shadowed; locks = _; loc = _; viewpoint = _ } =
   [%sexp { row : row; shadowed : String.Set.t }]
 ;;
 
@@ -1698,12 +1705,13 @@ module Printer = struct
     let name = prefix ^ var_name t var in
     if first_appearance
     then (
-      Option.iter (Var.layout var) ~f:(fun layout ->
+      List.iter (Var.layouts var) ~f:(fun (_, layout) ->
         Hashtbl.set
           t.layout_names
           ~key:(Mode.Layout.id layout)
           ~data:(var_name t var);
         if Option.is_some (Mode.Layout.bound layout)
+           && not (Queue.mem t.pointer_free name ~equal:String.equal)
         then Queue.enqueue t.pointer_free name);
       if not (List.is_empty var.bounds)
       then Queue.enqueue t.bounded (Bounds (fun () -> bounds name));

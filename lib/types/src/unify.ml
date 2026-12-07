@@ -235,7 +235,9 @@ let apply_lock_chain state ~assign (c : Type.assign_constraint) =
     in
     let outer = Arrow_modes.Side.to_var ids ~rank c.outer in
     let inner = Arrow_modes.Side.to_var ids ~rank c.inner in
-    let crossing = (Fresh.cons state.fresh).crossing c.ty in
+    let crossing =
+      (Fresh.cons state.fresh).crossing ~viewpoint:c.viewpoint c.ty
+    in
     Mode.Lock_chain.apply
       ~ids
       ~rank
@@ -677,7 +679,8 @@ and bind_rvar state (var : _ Type.Var.t) row =
       ~bound:bound.row
       ~shadowed:bound.shadowed
       ~locks:bound.locks
-      ~loc:bound.loc)
+      ~loc:bound.loc
+      ~viewpoint:bound.viewpoint)
 
 and in_record' state row ~whole =
   match Type.canonical_row row with
@@ -835,7 +838,7 @@ and rewrite
     in
     px, ax, mx, Some tx, rest
 
-and constrain_row' state ~row ~bound ~shadowed ~locks ~loc =
+and constrain_row' state ~row ~bound ~shadowed ~locks ~loc ~viewpoint =
   match Type.canonical_row row with
   | REmpty -> Ok ()
   | RExtend (name, presence, assigned, mode, ty, rest) ->
@@ -870,7 +873,14 @@ and constrain_row' state ~row ~bound ~shadowed ~locks ~loc =
             then Ok ()
             else (
               let read_c : Type.assign_constraint =
-                { name; ty; outer = outer.read; inner = inner.read; locks; loc }
+                { name
+                ; ty
+                ; outer = outer.read
+                ; inner = inner.read
+                ; locks
+                ; loc
+                ; viewpoint
+                }
               in
               let write_c : Type.assign_constraint =
                 { name
@@ -879,6 +889,7 @@ and constrain_row' state ~row ~bound ~shadowed ~locks ~loc =
                 ; inner = inner.write
                 ; locks
                 ; loc
+                ; viewpoint
                 }
               in
               let%bind.Result () =
@@ -904,19 +915,21 @@ and constrain_row' state ~row ~bound ~shadowed ~locks ~loc =
       ~shadowed:(Set.add shadowed name)
       ~locks
       ~loc
+      ~viewpoint
   | RVar var ->
     (match Type.canonical_row bound with
      | RVar var' when phys_equal var var' && List.is_empty locks -> Ok ()
      | _
        when may_be_in_bounds_of (`Row bound) ~bounded:var
             && List.exists var.bounds ~f:(fun bound' ->
-              Type.same_bound
-                ~same_entry_ty:equal_if_present
-                { row = bound; shadowed; locks; loc }
-                bound') -> Ok ()
+              Option.equal Module_path.equal bound'.viewpoint viewpoint
+              && Type.same_bound
+                   ~same_entry_ty:equal_if_present
+                   { row = bound; shadowed; locks; loc; viewpoint }
+                   bound') -> Ok ()
      | _ ->
        record_in_bounds_of (fun iter -> Type.iter_row iter bound) (Row_var var);
-       Type.Var.add_bound var { row = bound; shadowed; locks; loc };
+       Type.Var.add_bound var { row = bound; shadowed; locks; loc; viewpoint };
        Ok ())
 
 (* Binding a variable passes its bounds on to what it is bound to. *)
@@ -1022,7 +1035,8 @@ and constrain_if_assigned' state ~assigned (assign : Type.assign_constraint) =
     | PVar var ->
       if List.exists var.bounds ~f:(function
            | Type.If_assigned assign' ->
-             Type.same_assign_constraint assign assign'
+             Option.equal Module_path.equal assign.viewpoint assign'.viewpoint
+             && Type.same_assign_constraint assign assign'
            | At_most _ | At_least _ | If_present _ -> false)
       then Ok ()
       else (
@@ -1474,8 +1488,28 @@ let unify_if_present fresh ~presence ~ty1 ~ty2 =
 
 let in_record fresh row = in_record' (State.create fresh) row ~whole:row
 
-let constrain_row ?(locks = []) ?(loc = Loc.none) fresh ~row ~bound ~shadowed =
-  constrain_row' (State.create fresh) ~row ~bound ~shadowed ~locks ~loc
+let constrain_row
+  ?(locks = [])
+  ?(loc = Loc.none)
+  ?viewpoint
+  fresh
+  ~row
+  ~bound
+  ~shadowed
+  =
+  let viewpoint =
+    match viewpoint with
+    | Some viewpoint -> viewpoint
+    | None -> (Fresh.cons fresh).current_viewpoint ()
+  in
+  constrain_row'
+    (State.create fresh)
+    ~row
+    ~bound
+    ~shadowed
+    ~locks
+    ~loc
+    ~viewpoint
 ;;
 
 let constrain_if_assigned fresh ~assigned assign =

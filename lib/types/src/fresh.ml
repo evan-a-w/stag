@@ -4,13 +4,15 @@ module Cons = struct
   type t =
     { value_parameters : Value_layout.parameters
     ; variances : Variance.of_con
-    ; crossing : Type.ty -> Mode.Crossing.t
+    ; crossing : ?viewpoint:Module_path.t option -> Type.ty -> Mode.Crossing.t
+    ; current_viewpoint : unit -> Module_path.t option
     }
 
   let conservative =
     { value_parameters = (fun _ -> None)
     ; variances = (fun _ -> None)
-    ; crossing = (fun _ -> Mode.Crossing.none)
+    ; crossing = (fun ?viewpoint:_ _ -> Mode.Crossing.none)
+    ; current_viewpoint = (fun () -> None)
     }
   ;;
 end

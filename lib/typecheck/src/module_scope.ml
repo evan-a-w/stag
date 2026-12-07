@@ -2468,36 +2468,86 @@ let rec levels ~viewer ~(sealed : module_) ~path (module_ : module_) items
            items
        | None -> [])
     | Module (name, ({ txt = Functor _; _ } as mty)) ->
-      List.fold
-        (modules_seen ~viewer scope)
-        ~init:[]
-        ~f:(fun levels' (key, instance) ->
-          let of_functor =
-            match (key : Module_path.segment) with
-            | Apply (Name base, _) -> String.equal base name.txt
-            | Apply ((Apply _ | Struct_arg _ | Sig_stub _), _)
-            | Name _ | Struct_arg _ | Sig_stub _ -> false
-          in
-          let path = Module_path.child path key in
-          match instance.instance with
-          | Some { args; _ } when of_functor ->
-            (match
-               instance_items
-                 mty
-                 ~functor_path:(child scope (Name name.txt))
-                 ~instance_path:instance.path
-                 ~arg_paths:(List.map args ~f:(fun arg -> arg.path))
-             with
-             | Some items ->
-               levels ~viewer ~sealed ~path instance items @ levels'
-             | None -> levels')
-          | None when of_functor ->
-            (* A view's instance, sealed by the functor type's result. *)
-            (match instance.sig_ with
-             | Some (items, _) ->
-               levels ~viewer ~sealed ~path instance items @ levels'
-             | None -> levels')
-          | Some _ | None -> levels')
+      let own_levels =
+        match Hashtbl.find scope.modules (Name name.txt) with
+        | Some sub ->
+          let sub = followed ~viewer sub in
+          let functor_path = child scope (Name name.txt) in
+          let sub_path = Module_path.child path (Name name.txt) in
+          (match sub.functor_ with
+           | Some { params = impl_params; _ } ->
+             let arg_paths =
+               List.map impl_params ~f:(fun (param, _) ->
+                 Module_path.child sub.path (Name param.txt))
+             in
+             let body_levels =
+               match
+                 instance_items
+                   mty
+                   ~functor_path
+                   ~instance_path:sub.path
+                   ~arg_paths
+               with
+               | Some items -> levels ~viewer ~sealed ~path:sub_path sub items
+               | None -> []
+             in
+             let param_levels =
+               match
+                 param_items mty ~functor_path ~arg_paths
+                 |> Option.bind ~f:(fun sig_params ->
+                   zipped impl_params sig_params)
+               with
+               | Some paired ->
+                 List.concat_map
+                   paired
+                   ~f:(fun ((impl_param, _), (_, param_items)) ->
+                     match Hashtbl.find sub.modules (Name impl_param.txt) with
+                     | Some param_mod ->
+                       levels
+                         ~viewer
+                         ~sealed
+                         ~path:
+                           (Module_path.child sub_path (Name impl_param.txt))
+                         param_mod
+                         param_items
+                     | None -> [])
+               | None -> []
+             in
+             body_levels @ param_levels
+           | None -> [])
+        | None -> []
+      in
+      own_levels
+      @ List.fold
+          (modules_seen ~viewer scope)
+          ~init:[]
+          ~f:(fun levels' (key, instance) ->
+            let of_functor =
+              match (key : Module_path.segment) with
+              | Apply (Name base, _) -> String.equal base name.txt
+              | Apply ((Apply _ | Struct_arg _ | Sig_stub _), _)
+              | Name _ | Struct_arg _ | Sig_stub _ -> false
+            in
+            let path = Module_path.child path key in
+            match instance.instance with
+            | Some { args; _ } when of_functor ->
+              (match
+                 instance_items
+                   mty
+                   ~functor_path:(child scope (Name name.txt))
+                   ~instance_path:instance.path
+                   ~arg_paths:(List.map args ~f:(fun arg -> arg.path))
+               with
+               | Some items ->
+                 levels ~viewer ~sealed ~path instance items @ levels'
+               | None -> levels')
+            | None when of_functor ->
+              (* A view's instance, sealed by the functor type's result. *)
+              (match instance.sig_ with
+               | Some (items, _) ->
+                 levels ~viewer ~sealed ~path instance items @ levels'
+               | None -> levels')
+            | Some _ | None -> levels')
     | Module_alias (name, { txt = Resolved_module target; _ }) ->
       if Module_path.is_prefix target ~prefix:sealed.path
       then []
@@ -5372,9 +5422,9 @@ and constrain
     items
   | With_type ([], with_decl) ->
     let name = with_decl.name.txt in
-    (match Type_decl_check.duplicate_param ~type_name:name with_decl with
-     | Some duplicate ->
-       report duplicate;
+    (match Type_decl_check.error ~type_name:name with_decl with
+     | Some error ->
+       report error;
        items
      | None ->
        (match map_decl_paths with_decl ~f:resolve with
@@ -5488,12 +5538,14 @@ and constrain
                            decl.name.txt))
                  | Resolved target ->
                    Resolved
-                     (Decl_name.of_canonical
-                        (Canonical_name.create
+                     { target with
+                       name =
+                         Canonical_name.create
                            (Module_path.append
                               (Canonical_name.path target.name)
                               (names_segments prefix))
-                           decl.name.txt))
+                           decl.name.txt
+                     }
                in
                match resolve { target with txt = path } with
                | exception Unresolved_sig_path -> None

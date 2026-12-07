@@ -2,7 +2,7 @@ open! Import
 
 let rec is_function_type (ty : Syntax.Type_expr.t) =
   match ty.txt with
-  | Arrow _ -> true
+  | Arrow _ | Curried_arrow _ -> true
   | Moded (inner, _)
   | Modality (inner, _)
   | Constrained (inner, _)

@@ -72,16 +72,17 @@ let has_failed (toplevel : Toplevel_binding.t) =
    instance of a scheme that failed, eg. as its own use of the toplevel differs,
    or of a local's whose use failed, the error was reported there. *)
 let relate_use t (program : Program_env.t) (use : Quoted_use.t) ~ty =
-  match Unify.sub_ty t ~lower:ty ~upper:use.ty with
-  | Ok () -> true
-  | Error error ->
-    Quoted_use.fail use;
-    if Quoted_use.template_failed use
-       || List.exists use.via ~f:(fun via ->
-         has_failed (Program_env.toplevel program via.toplevel))
-    then Component.fail use.reporter.component
-    else Program_env.report_use program use error;
-    false
+  Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
+    match Unify.sub_ty t ~lower:ty ~upper:use.ty with
+    | Ok () -> true
+    | Error error ->
+      Quoted_use.fail use;
+      if Quoted_use.template_failed use
+         || List.exists use.via ~f:(fun via ->
+           has_failed (Program_env.toplevel program via.toplevel))
+      then Component.fail use.reporter.component
+      else Program_env.report_use program use error;
+      false)
 ;;
 
 (* [awaiting] has uses of [toplevel], which is not finished: it is refined once
@@ -103,24 +104,26 @@ let scheme (toplevel : Toplevel_binding.t) =
    its scheme awaits are of the code of [use], through [awaited]'s quote. *)
 let instance_for_use
   t
+  (program : Program_env.t)
   (awaited : Toplevel_binding.t)
   (use : Quoted_use.t)
   ~rank
   ~on_use
   =
-  Uses.instance
-    awaited
-    ~scheme:(scheme awaited)
-    ~instantiate:(Scheme.instantiate t ~rank)
-    ~on_use:(fun added ~ty ->
-      on_use
-        (Quoted_use.instance
-           added
-           ~toplevel:awaited.ident.name
-           ~ty
-           ~loc:use.loc
-           ~via:use.via
-           ~reporter:use.reporter))
+  Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
+    Uses.instance
+      awaited
+      ~scheme:(scheme awaited)
+      ~instantiate:(Scheme.instantiate t ~rank)
+      ~on_use:(fun added ~ty ->
+        on_use
+          (Quoted_use.instance
+             added
+             ~toplevel:awaited.ident.name
+             ~ty
+             ~loc:use.loc
+             ~via:use.via
+             ~reporter:use.reporter)))
 ;;
 
 (* Fixes the mode arguments of [ty], of toplevel [name] not generalized, each by
@@ -153,7 +156,9 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
     then raise_s [%message "refine: a use not awaited" (use : Quoted_use.t)]);
   if not (List.is_empty finished)
   then (
-    let schemes = List.map awaiting.schemes ~f:snd @ awaiting.locals in
+    let schemes =
+      List.map awaiting.schemes ~f:snd @ List.map awaiting.locals ~f:snd
+    in
     (match
        Scheme.reopen
          t
@@ -171,6 +176,7 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
       let ty =
         instance_for_use
           t
+          program
           (awaited use)
           use
           ~rank:Scc_frame.toplevel_rank
@@ -178,21 +184,31 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
       in
       ignore (relate_use t program use ~ty : bool));
     let uses = remaining @ List.rev !added in
-    let errors =
-      Scheme.generalize_watchers
-        t
-        ~rank:0
-        (schemes @ List.map uses ~f:(fun (use : Quoted_use.t) -> use.ty))
+    let report_errors errors =
+      match finished with
+      | use :: _ -> List.iter errors ~f:(Program_env.report_use program use)
+      | [] -> ()
     in
-    (match finished with
-     | use :: _ -> List.iter errors ~f:(Program_env.report_use program use)
-     | [] -> ());
+    List.iter awaiting.schemes ~f:(fun (name, ty) ->
+      let member = Program_env.toplevel program name in
+      Type_env.with_viewpoint program.type_env member.module_ (fun () ->
+        report_errors (Scheme.generalize_watchers t ~rank:0 [ ty ])));
+    List.iter awaiting.locals ~f:(fun (module_, ty) ->
+      Type_env.with_viewpoint program.type_env module_ (fun () ->
+        report_errors (Scheme.generalize_watchers t ~rank:0 [ ty ])));
+    List.iter uses ~f:(fun (use : Quoted_use.t) ->
+      Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
+        List.iter
+          (Scheme.generalize_watchers t ~rank:0 [ use.ty ])
+          ~f:(Program_env.report_use program use)));
     Scheme.generalize
       t
       ~rank:0
       (schemes @ List.map uses ~f:(fun (use : Quoted_use.t) -> use.ty));
     List.iter awaiting.schemes ~f:(fun (name, ty) ->
-      default_mode_args t ty ~name);
+      let member = Program_env.toplevel program name in
+      Type_env.with_viewpoint program.type_env member.module_ (fun () ->
+        default_mode_args t ty ~name));
     List.iter schemes ~f:(Type_env.ensure_types program.type_env);
     awaiting.uses <- uses;
     List.iter uses ~f:(fun use -> await awaiting (awaited use)))
@@ -208,7 +224,7 @@ let settle t (program : Program_env.t) (members : Toplevel_binding.t list) =
         if not (Component.is_abandoned use.reporter.component)
         then (
           let ty =
-            instance_for_use t member use ~rank:0 ~on_use:(fun added ->
+            instance_for_use t program member use ~rank:0 ~on_use:(fun added ->
               let awaited = Program_env.toplevel program added.awaited.name in
               Toplevel_binding.add_pending_use awaited added)
           in
@@ -482,18 +498,25 @@ let finish_scc
     else Scheme.fix_joins t [ ty ]
   in
   List.iter2_exn members tys ~f:(fun member ty ->
-    List.iter (settle_joins ty) ~f:(fun error ->
-      Program_env.report
-        program
-        (Module_scope.within
-           member.module_
-           (Typecheck_error.unification_error ~loc:member.expr.loc error))));
+    Type_env.with_viewpoint program.type_env member.module_ (fun () ->
+      List.iter (settle_joins ty) ~f:(fun error ->
+        Program_env.report
+          program
+          (Module_scope.within
+             member.module_
+             (Typecheck_error.unification_error ~loc:member.expr.loc error)))));
   List.iter others ~f:(fun (use : Quoted_use.t) ->
-    List.iter (settle_joins use.ty) ~f:(Program_env.report_use program use));
+    Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
+      List.iter (settle_joins use.ty) ~f:(Program_env.report_use program use)));
   List.iter reopened ~f:(fun (local : Local_uses.Generalized.t) ->
-    List.iter
-      (settle_joins local.scheme)
-      ~f:(Program_env.report_use program (Nonempty_list.hd local.templates)));
+    let template = Nonempty_list.hd local.templates in
+    Type_env.with_viewpoint
+      program.type_env
+      template.reporter.module_
+      (fun () ->
+         List.iter
+           (settle_joins local.scheme)
+           ~f:(Program_env.report_use program template)));
   (* The layouts of what its types reach but it doesn't generalize are decided
      where they are bound. *)
   let except =
@@ -556,7 +579,10 @@ let finish_scc
                 tys
                 ~f:(fun (member : Toplevel_binding.t) ty ->
                   member.ident.name, ty)
-          ; locals = reopened_tys
+          ; locals =
+              List.map reopened ~f:(fun (local : Local_uses.Generalized.t) ->
+                ( (Nonempty_list.hd local.templates).reporter.module_
+                , local.scheme ))
           ; uses = others
           }
         in
@@ -571,7 +597,8 @@ let finish_scc
   if failed then Component.fail component;
   Component.finish component;
   List.iter2_exn members tys ~f:(fun member ty ->
-    default_mode_args t ty ~name:member.ident.name);
+    Type_env.with_viewpoint program.type_env member.module_ (fun () ->
+      default_mode_args t ty ~name:member.ident.name));
   let members =
     List.map2_exn members tys ~f:(fun member ty ->
       match member.state with

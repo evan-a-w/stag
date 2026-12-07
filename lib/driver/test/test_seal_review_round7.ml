@@ -68,7 +68,7 @@ let make (n : int) : S.I.t = match T.E n with S.I.E v -> v | _ -> raise (T.E 0)
         exception E of t
       end
     end
-    val make : int @ _ -> S.I.t @ _
+    val make : int @ _ -> S.I.t @ 'm0 with nonportable gc <= 'm0
     |}]
 ;;
 

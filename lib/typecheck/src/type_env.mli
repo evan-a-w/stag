@@ -276,25 +276,50 @@ val record_member_reference : t -> string -> loc:Loc.t -> unit
 (** By location of the name, if [create]d to record them. *)
 val references : t -> (Loc.t * Name_reference.t) list option
 
+(** Runs [f] with [viewpoint] as the active module viewpoint for type
+    visibility, layout, cell-reachability, variance, and alias expansion. *)
+val with_viewpoint : t -> Module_scope.t -> (unit -> 'a) -> 'a
+
+(** Registers [viewpoint] so deferred constraints carrying its path can resolve
+    it later, and returns its [Module_path.t]. *)
+val viewpoint_path : t -> Module_scope.t -> Module_path.t
+
 (** Whether values of [ty] hold no pointers by value (immediates, and tuples,
     records and variants of such types), don't whatever its unknown variables
     become, or that depends on whether theirs have pointers. An entry of unknown
     presence with pointers depends on whether it is present, and a type a splice
-    is still computing on its definition. *)
-val layout_of : t -> Type.ty -> Var_layout.Layout_of.t
+    is still computing on its definition. Types abstract or hidden from
+    [viewpoint] (default: the active viewpoint, or outside every seal) are
+    treated as having pointers, except hidden types satisfied by [generated]. *)
+val layout_of
+  :  ?viewpoint:Module_scope.t
+  -> ?generated:(string -> bool)
+  -> t
+  -> Type.ty
+  -> Var_layout.Layout_of.t
 
 (** Whether no [ptr] or [array] can be reached from a value of [ty], other than
     through a closure or code: such a value crosses the access axis. False of
-    unknown variables and abstract types. *)
-val reaches_no_cell : t -> Type.ty -> bool
+    unknown variables and types abstract or hidden from [viewpoint]. *)
+val reaches_no_cell
+  :  ?viewpoint:Module_scope.t
+  -> ?generated:(string -> bool)
+  -> t
+  -> Type.ty
+  -> bool
 
 (** Mode crossing of [ty]: plain data crosses locality, provenance, access, and
     stage up to [portable]; values reaching no cell cross access. *)
-val mode_crossing : t -> Type.ty -> Mode.Crossing.t
+val mode_crossing : ?viewpoint:Module_scope.t -> t -> Type.ty -> Mode.Crossing.t
 
 (** Whether every value of [ty] crosses the access axis: it is pointer-free or
     [reaches_no_cell]. *)
-val crosses_access : t -> Type.ty -> bool
+val crosses_access
+  :  ?viewpoint:Module_scope.t
+  -> ?generated:(string -> bool)
+  -> t
+  -> Type.ty
+  -> bool
 
 (** The layouts of the variables of its types. *)
 val layouts : t -> Var_layout.t

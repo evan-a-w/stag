@@ -218,3 +218,56 @@ let%expect_test "orphan library .stagi with syntax error still seals the \
           3:11-3:12 error: Expected `:`, found `=`
         |}])
 ;;
+
+let%expect_test "curried arrow in .stagi is classified as Function" =
+  let print_symbols client file =
+    match
+      Client.request
+        client
+        "textDocument/documentSymbol"
+        (Client.text_document client file)
+    with
+    | None -> print_endline "none"
+    | Some json -> Client.print_json client json
+  in
+  Client.with_server
+    ~files:
+      [ "a.stag", "let f (x : int) (y : int) = Int.add x y\n"
+      ; "a.stagi", "val f : int -> @(local) int -> int\n"
+      ]
+    (fun client ->
+      Client.did_open client "a.stagi";
+      print_endline "-- tokens --";
+      Client.print_semantic_tokens client "a.stagi";
+      print_endline "-- symbols --";
+      print_symbols client "a.stagi";
+      [%expect
+        {|
+        -- tokens --
+        0:0+3 Keyword "val"
+        0:4+1 Function (declaration) "f"
+        0:8+3 Type "int"
+        0:12+2 Operator "->"
+        0:15+1 Operator "@"
+        0:17+5 Variable "local"
+        0:24+3 Type "int"
+        0:28+2 Operator "->"
+        0:31+3 Type "int"
+        -- symbols --
+        [
+          {
+            "children": [],
+            "kind": 12,
+            "name": "f",
+            "range": {
+              "start": { "line": 0, "character": 0 },
+              "end": { "line": 0, "character": 34 }
+            },
+            "selectionRange": {
+              "start": { "line": 0, "character": 4 },
+              "end": { "line": 0, "character": 5 }
+            }
+          }
+        ]
+        |}])
+;;
