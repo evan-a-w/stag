@@ -23,6 +23,7 @@ let create
   ()
   =
   let fresh = Fresh.create () in
+  Interpreter.set_fresh_type_id interpreter (fun () -> Fresh.id fresh);
   { fresh
   ; modes = Fresh.modes fresh
   ; stamps
@@ -7390,6 +7391,7 @@ let rec check_unit
       Module_scope.in_layer module_ layer, toplevel)
   in
   Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
+  Interpreter.set_fresh_type_id interpreter (fun () -> Fresh.id fresh);
   Prelude_units.prepare
     units
     program_env

@@ -6,10 +6,11 @@ type t
 
 val empty : t
 val is_empty : t -> bool
-val apply : t -> Type.ty -> Type.ty
+val apply : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty
 
 val match_scheme
   :  aliases:Signature.Type_decl.t String.Table.t
+  -> fresh_id:(unit -> int)
   -> parent:t
   -> caller:t
   -> scheme:Type.ty

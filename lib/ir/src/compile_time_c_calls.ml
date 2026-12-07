@@ -44,16 +44,14 @@ let of_libraries libraries = Libraries libraries
 let policy t ~external_ : Policy.t =
   match t with
   | All -> Allowed
-  | Libraries _ when Option.is_some (Prelude_path.relative external_) -> Allowed
   | Libraries libraries ->
-    let root =
-      match String.lsplit2 external_ ~on:'.' with
-      | Some (root, _) -> Some root
-      | None -> None
-    in
-    (match Option.bind root ~f:(Map.find libraries) with
-     | Some { allowed = true; _ } -> Allowed
-     | Some { name; allowed = false } ->
-       Denied { external_; library = Some name }
-     | None -> Denied { external_; library = None })
+    (match (Canonical_name.of_string external_).module_ with
+     | { root = Prelude; _ } -> Allowed
+     | { root = Program; segments = Name root :: _ } ->
+       (match Map.find libraries root with
+        | Some { allowed = true; _ } -> Allowed
+        | Some { name; allowed = false } ->
+          Denied { external_; library = Some name }
+        | None -> Denied { external_; library = None })
+     | { root = Program; segments = _ } -> Denied { external_; library = None })
 ;;

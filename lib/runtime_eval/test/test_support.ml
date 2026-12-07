@@ -34,6 +34,7 @@ let make_prelude_rt () =
     let with_output t = Treewalk.with_output t.inner
     let set_limits t = Treewalk.set_limits t.inner
     let set_check_code t = Treewalk.set_check_code t.inner
+    let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
     let add_ident_info t = Treewalk.add_ident_info t.inner
 
     let add_type_decl t ~name ~decl =
@@ -1248,6 +1249,7 @@ let%expect_test "Lower Part A: Mut and monomorphic Value toplevel \
     let with_output t = Treewalk.with_output t.inner
     let set_limits t = Treewalk.set_limits t.inner
     let set_check_code t = Treewalk.set_check_code t.inner
+    let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
 
     let add_ident_info t ~ident ~info =
       Lower.add_ident_info t.lower ~ident ~info;

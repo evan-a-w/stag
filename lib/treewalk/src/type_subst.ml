@@ -14,19 +14,11 @@ let is_empty t =
   Map.is_empty t.ty_map && Map.is_empty t.row_map && Map.is_empty t.pres_map
 ;;
 
-let next_id = ref (-1)
+let rec apply_ty t ~fresh_id ~resolving ty =
+  if is_empty t then ty else Type.map_ty (mapper t ~fresh_id ~resolving) ty
 
-let fresh_id () =
-  let id = !next_id in
-  decr next_id;
-  id
-;;
-
-let rec apply_ty t ~resolving ty =
-  if is_empty t then ty else Type.map_ty (mapper t ~resolving) ty
-
-and apply_row t ~resolving row =
-  if is_empty t then row else Type.map_row (mapper t ~resolving) row
+and apply_row t ~fresh_id ~resolving row =
+  if is_empty t then row else Type.map_row (mapper t ~fresh_id ~resolving) row
 
 and apply_pres t ~resolving pres =
   match Type.canonical_presence pres with
@@ -37,7 +29,7 @@ and apply_pres t ~resolving pres =
        apply_pres t ~resolving:(Set.add resolving var.id) bound
      | Some _ | None -> PVar var)
 
-and mapper t ~resolving : Type.Mapper.t =
+and mapper t ~fresh_id ~resolving : Type.Mapper.t =
   { keeps =
       (fun var ->
         (not (Map.mem t.ty_map var.id))
@@ -47,13 +39,13 @@ and mapper t ~resolving : Type.Mapper.t =
       (fun var ->
         match Map.find t.ty_map var.id with
         | Some bound when not (Set.mem resolving var.id) ->
-          apply_ty t ~resolving:(Set.add resolving var.id) bound
+          apply_ty t ~fresh_id ~resolving:(Set.add resolving var.id) bound
         | Some _ | None -> TVar var)
   ; row =
       (fun var ->
         match Map.find t.row_map var.id with
         | Some bound when not (Set.mem resolving var.id) ->
-          apply_row t ~resolving:(Set.add resolving var.id) bound
+          apply_row t ~fresh_id ~resolving:(Set.add resolving var.id) bound
         | Some _ | None -> RVar var)
   ; presence =
       (fun var ->
@@ -66,7 +58,7 @@ and mapper t ~resolving : Type.Mapper.t =
   }
 ;;
 
-let apply t ty = apply_ty t ~resolving:Int.Set.empty ty
+let apply t ~fresh_id ty = apply_ty t ~fresh_id ~resolving:Int.Set.empty ty
 
 module Int_pair = struct
   module T = struct
@@ -77,7 +69,7 @@ module Int_pair = struct
   include Hashable.Make_plain (T)
 end
 
-let expand_alias_once aliases name args =
+let expand_alias_once aliases ~fresh_id name args =
   match Hashtbl.find aliases name with
   | Some ({ params; kind = Alias body; _ } : Signature.Type_decl.t)
     when List.length params = List.length args ->
@@ -111,12 +103,12 @@ let expand_alias_once aliases name args =
       ; pres_map = Int.Map.empty
       }
     in
-    Some (apply subst body)
+    Some (apply subst ~fresh_id body)
   | Some _ | None -> None
 ;;
 
-let match_scheme ~aliases ~parent ~caller ~scheme ~instance =
-  let inst = apply caller instance in
+let match_scheme ~aliases ~fresh_id ~parent ~caller ~scheme ~instance =
+  let inst = apply caller ~fresh_id instance in
   let ty_map = ref parent.ty_map in
   let row_map = ref parent.row_map in
   let pres_map = ref parent.pres_map in
@@ -140,17 +132,17 @@ let match_scheme ~aliases ~parent ~caller ~scheme ~instance =
         | AMode _, AMode _ -> ()
         | _ -> ())
     | TCon (sn, sargs), i ->
-      (match expand_alias_once aliases sn sargs with
+      (match expand_alias_once aliases ~fresh_id sn sargs with
        | Some expanded -> match_ty expanded i
        | None ->
          (match i with
           | TCon (in_, iargs) ->
-            (match expand_alias_once aliases in_ iargs with
+            (match expand_alias_once aliases ~fresh_id in_ iargs with
              | Some expanded' -> match_ty s expanded'
              | None -> ())
           | _ -> ()))
     | s, TCon (in_, iargs) ->
-      (match expand_alias_once aliases in_ iargs with
+      (match expand_alias_once aliases ~fresh_id in_ iargs with
        | Some expanded' -> match_ty s expanded'
        | None -> ())
     | TCode { inner = si; context = sc }, TCode { inner = ii; context = ic } ->

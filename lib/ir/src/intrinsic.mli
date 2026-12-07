@@ -66,12 +66,17 @@ type t =
   | Raw_ptr_memcpy (** [Unsafe.Raw_ptr.t -> Unsafe.Raw_ptr.t -> int -> unit] *)
   | Raw_ptr_memzero (** [Unsafe.Raw_ptr.t -> int -> unit] *)
   | Raw_ptr_static_buf (** [int -> Unsafe.Raw_ptr.t] *)
-[@@deriving sexp, equal, compare, hash]
+[@@deriving sexp, equal, compare, hash, enumerate]
 
 val arity : t -> int
 
 (** Its name in the prelude, eg. [Stag.Type.expr]. *)
 val public_name : t -> string
+
+(** Its prelude-relative public name when erasing or lifting may emit a
+    reference to its prelude binding (eg. [Ptr.make]), or [None] for intrinsics
+    that only appear inside the prelude. *)
+val erasable_public_name : t -> string option
 
 (** [var], [row] and [mode] make each type, row and mode variable, so [ty] is an
     instance. *)

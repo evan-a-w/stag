@@ -24,6 +24,7 @@ module Lowering_interpreter = struct
   let with_output t output ~f = Treewalk.with_output t.inner output ~f
   let set_limits t limits = Treewalk.set_limits t.inner limits
   let set_check_code t = Treewalk.set_check_code t.inner
+  let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
 
   let add_ident_info t ~ident ~info =
     Lower.add_ident_info t.lower ~ident ~info;
