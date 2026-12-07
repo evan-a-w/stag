@@ -24,6 +24,12 @@ module Lowering_interpreter = struct
   let with_output t output ~f = Treewalk.with_output t.inner output ~f
   let set_limits t limits = Treewalk.set_limits t.inner limits
   let set_check_code t = Treewalk.set_check_code t.inner
+
+  let set_viewpoint_seal t seal =
+    Lower.set_viewpoint_seal t.lower seal;
+    Treewalk.set_viewpoint_seal t.inner seal
+  ;;
+
   let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
 
   let add_ident_info t ~ident ~info =
@@ -45,7 +51,10 @@ module Lowering_interpreter = struct
     Treewalk.splice t.inner ~code ~level ~viewpoint ~entry ~reflect
   ;;
 
-  let run t expr ~level ~reflect = Treewalk.run t.inner expr ~level ~reflect
+  let run t ?viewpoint expr ~level ~reflect =
+    Treewalk.run t.inner ?viewpoint expr ~level ~reflect
+  ;;
+
   let global_info t ~ident = Treewalk.global_info t.inner ~ident
 
   let run_expect_test t test ~on_expect =
@@ -560,7 +569,8 @@ module Pretty = struct
           { placement : Compiled.Placement.t
           ; level : int
           ; splices : Sexp.t array =
-              Array.map splices ~f:(fun (e, s) -> Sexp.List [ slot s; expr e ])
+              Array.map splices ~f:(fun (e, s, _) ->
+                Sexp.List [ slot s; expr e ])
           ; captures : Sexp.t array = Array.map captures ~f:quote_capture
           }]
     | Type_val ty -> [%sexp Type_val (ty : Syntax.Type_expr.t)]

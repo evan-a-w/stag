@@ -324,6 +324,8 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
     | Forget (names, e) ->
       let hidden = List.map names ~f:(fun (n : Name.t) -> n.txt) in
       Forget (names, child (Child.binding hidden) e)
+    | In_viewpoint { viewpoint; sealed_ty; expr } ->
+      In_viewpoint { viewpoint; sealed_ty; expr = sub expr }
   in
   { e with txt }
 

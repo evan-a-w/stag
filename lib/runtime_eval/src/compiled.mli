@@ -240,6 +240,12 @@ module Intrinsic_info : sig
     | Array of Array_info.t
     | Run of { result_ty : Mono_type.Mono_ty.t }
     (** The concrete type the code is run at. *)
+    | Erase of
+        { inner_ty : Mono_type.Mono_ty.t option
+        ; caller_viewpoint : Module_path.t option
+        }
+    (** The unexpanded inner code type and caller viewpoint at
+        [Stag.Code.erase]. *)
   [@@deriving sexp_of, compare, equal, hash]
 end
 
@@ -559,7 +565,7 @@ module Expr : sig
     | Quote of
         { body : Typed.Expr.t
         ; viewpoint : Module_path.t
-        ; splices : (t * Slot.t) array
+        ; splices : (t * Slot.t * Type.ty) array
         ; captures : Quote_capture.t array
         ; placement : Placement.t
         ; level : int

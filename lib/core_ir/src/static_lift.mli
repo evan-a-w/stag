@@ -7,6 +7,7 @@ val create : Prog_ctx.t -> t
 val type_expr_layout : t -> Layout.t
 val type_ref_path_layout : t -> Layout.t
 val emit_decl_ref : t -> Decl_ref.t -> Static_id.t
+val emit_sealed_expr : t -> Syntax.Sealed_expr.t -> Static_id.t
 val emit_type_val : t -> Syntax.Type_expr.t -> Static_id.t
 val emit_static_annot : t -> Syntax.Annot.t -> Static_id.t
 
@@ -14,7 +15,7 @@ val emit_quote_template
   :  t
   -> for_quote:bool
   -> ?viewpoint:Module_path.t
-  -> ?expected_splices:int
+  -> ?splice_tys:Type.ty array
   -> Typed.Expr.t
   -> (Static_id.t * int * Static_id.t option) Or_error.t
 

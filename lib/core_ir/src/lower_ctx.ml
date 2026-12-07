@@ -42,11 +42,22 @@ module Fn_info = struct
     }
 end
 
-module Viewpoint_entry = struct
-  type t =
-    { viewpoint : Module_path.t
-    ; sealed_ty : Type.ty option
-    }
+module Caller_vp_key = struct
+  module T = struct
+    type t = Module_path.t option [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Sealed_ty_key = struct
+  module T = struct
+    type t = Syntax.Sealed_ty.t [@@deriving compare, equal, sexp_of]
+  end
+
+  include T
+  include Comparator.Make (T)
 end
 
 module Extern_key = struct
@@ -110,7 +121,14 @@ module Prog_ctx = struct
     ; capture_tys : Type.ty Queue.t
     (** The type of each value code captures, by the index it passes
         [Runtime_fn.Quote_build_captured]. *)
-    ; viewpoints : Viewpoint_entry.t Queue.t
+    ; vp_paths : Module_path.t Queue.t
+    ; vp_path_memo : int Module_path.Table.t
+    ; sealed_tys : Type.ty Queue.t
+    ; mutable sealed_ty_memo : int Map.M(Sealed_ty_key).t
+    ; mutable pending_seal_tables : (Module_path.t option * Static_id.t) list
+    ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
+    ; all_caller_vps : Module_path.t option Queue.t
+    ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
     }
 
   let create
@@ -154,14 +172,139 @@ module Prog_ctx = struct
     ; runtime_codegen
     ; run_sites = Queue.create ()
     ; capture_tys = Queue.create ()
-    ; viewpoints = Queue.create ()
+    ; vp_paths = Queue.create ()
+    ; vp_path_memo = Module_path.Table.create ()
+    ; sealed_tys = Queue.create ()
+    ; sealed_ty_memo = Map.empty (module Sealed_ty_key)
+    ; pending_seal_tables = []
+    ; seal_table_memo = Caller_vp_key.Table.create ()
+    ; all_caller_vps = Queue.create ()
+    ; all_caller_vp_seen = Caller_vp_key.Hash_set.create ()
     }
   ;;
 
-  let intern_viewpoint t entry =
-    let idx = Queue.length t.viewpoints in
-    Queue.enqueue t.viewpoints entry;
-    idx
+  let viewpoint_seal t = Eval_lower.viewpoint_seal t.eval_lower
+
+  let intern_vp_path t vp =
+    Hashtbl.find_or_add t.vp_path_memo vp ~default:(fun () ->
+      let idx = Queue.length t.vp_paths in
+      Queue.enqueue t.vp_paths vp;
+      idx)
+  ;;
+
+  let intern_sealed_ty t = function
+    | None -> 0
+    | Some ty ->
+      (match Map.find t.sealed_ty_memo ty with
+       | Some id -> id
+       | None ->
+         let id = Queue.length t.sealed_tys + 1 in
+         Queue.enqueue t.sealed_tys ty;
+         t.sealed_ty_memo <- Map.set t.sealed_ty_memo ~key:ty ~data:id;
+         id)
+  ;;
+
+  let write_u32_le buf v =
+    Buffer.add_char buf (Char.of_int_exn (v land 0xff));
+    Buffer.add_char buf (Char.of_int_exn ((v lsr 8) land 0xff));
+    Buffer.add_char buf (Char.of_int_exn ((v lsr 16) land 0xff));
+    Buffer.add_char buf (Char.of_int_exn ((v lsr 24) land 0xff))
+  ;;
+
+  let encode_seal_table t caller_vp =
+    let buf = Buffer.create 32 in
+    match viewpoint_seal t with
+    | None ->
+      write_u32_le buf 0;
+      write_u32_le buf 0;
+      Buffer.contents buf
+    | Some seal ->
+      let n_vps = Queue.length t.vp_paths in
+      let n_tys = Queue.length t.sealed_tys in
+      let sealed_vps = Queue.create () in
+      let vp_sealed = Array.create ~len:n_vps false in
+      for vp_id = 0 to n_vps - 1 do
+        let code_vp = Queue.get t.vp_paths vp_id in
+        if Viewpoint_seal.should_seal seal ~code_vp ~caller_vp ~sealed_ty:None
+        then (
+          vp_sealed.(vp_id) <- true;
+          Queue.enqueue sealed_vps vp_id)
+      done;
+      let sealed_pairs = Queue.create () in
+      for vp_id = 0 to n_vps - 1 do
+        if not vp_sealed.(vp_id)
+        then (
+          let code_vp = Queue.get t.vp_paths vp_id in
+          for ty_idx = 0 to n_tys - 1 do
+            let ty = Queue.get t.sealed_tys ty_idx in
+            if Viewpoint_seal.should_seal
+                 seal
+                 ~code_vp
+                 ~caller_vp
+                 ~sealed_ty:(Some ty)
+            then Queue.enqueue sealed_pairs (vp_id, ty_idx + 1)
+          done)
+      done;
+      write_u32_le buf (Queue.length sealed_vps);
+      Queue.iter sealed_vps ~f:(write_u32_le buf);
+      write_u32_le buf (Queue.length sealed_pairs);
+      Queue.iter sealed_pairs ~f:(fun (vp_id, ty_id) ->
+        write_u32_le buf vp_id;
+        write_u32_le buf ty_id);
+      Buffer.contents buf
+  ;;
+
+  let encode_seal_delta t ~prev_vps ~prev_tys =
+    let n_vps = Queue.length t.vp_paths in
+    let n_tys = Queue.length t.sealed_tys in
+    if n_vps = prev_vps && n_tys = prev_tys
+    then ""
+    else (
+      match viewpoint_seal t with
+      | None -> ""
+      | Some seal ->
+        let buf = Buffer.create 32 in
+        Queue.iter t.all_caller_vps ~f:(fun caller_vp ->
+          let caller_vp_id =
+            match caller_vp with
+            | None -> -1
+            | Some vp -> intern_vp_path t vp
+          in
+          let vp_sealed = Array.create ~len:n_vps false in
+          for vp_id = 0 to n_vps - 1 do
+            let code_vp = Queue.get t.vp_paths vp_id in
+            if Viewpoint_seal.should_seal
+                 seal
+                 ~code_vp
+                 ~caller_vp
+                 ~sealed_ty:None
+            then (
+              vp_sealed.(vp_id) <- true;
+              if vp_id >= prev_vps
+              then (
+                write_u32_le buf caller_vp_id;
+                write_u32_le buf vp_id;
+                write_u32_le buf 0))
+          done;
+          for vp_id = 0 to n_vps - 1 do
+            if not vp_sealed.(vp_id)
+            then (
+              let code_vp = Queue.get t.vp_paths vp_id in
+              let start_ty = if vp_id >= prev_vps then 0 else prev_tys in
+              for ty_idx = start_ty to n_tys - 1 do
+                let ty = Queue.get t.sealed_tys ty_idx in
+                if Viewpoint_seal.should_seal
+                     seal
+                     ~code_vp
+                     ~caller_vp
+                     ~sealed_ty:(Some ty)
+                then (
+                  write_u32_le buf caller_vp_id;
+                  write_u32_le buf vp_id;
+                  write_u32_le buf (ty_idx + 1))
+              done)
+          done);
+        Buffer.contents buf)
   ;;
 
   let reserve_static_id t =
@@ -184,6 +327,25 @@ module Prog_ctx = struct
   let define_static t id kind =
     let idx = Static_id.to_int id in
     t.statics.(idx) <- Some { Static_data.id; kind }
+  ;;
+
+  let reserve_seal_table t caller_vp =
+    let caller_vp_id =
+      match caller_vp with
+      | None -> -1
+      | Some vp -> intern_vp_path t vp
+    in
+    if not (Hash_set.mem t.all_caller_vp_seen caller_vp)
+    then (
+      Hash_set.add t.all_caller_vp_seen caller_vp;
+      Queue.enqueue t.all_caller_vps caller_vp);
+    let sid =
+      Hashtbl.find_or_add t.seal_table_memo caller_vp ~default:(fun () ->
+        let sid = reserve_static_id t in
+        t.pending_seal_tables <- (caller_vp, sid) :: t.pending_seal_tables;
+        sid)
+    in
+    sid, caller_vp_id
   ;;
 
   let add_static t kind =
@@ -273,6 +435,13 @@ module Prog_ctx = struct
   ;;
 
   let finalize_program t ~init_fns ~entry_fn : Program.t =
+    List.iter t.pending_seal_tables ~f:(fun (caller_vp, sid) ->
+      define_static
+        t
+        sid
+        (Static_data.Kind.Bytes (encode_seal_table t caller_vp)));
+    t.pending_seal_tables <- [];
+    Hashtbl.clear t.seal_table_memo;
     let statics =
       Array.init t.next_static_id ~f:(fun i ->
         match t.statics.(i) with

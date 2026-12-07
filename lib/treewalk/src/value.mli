@@ -59,6 +59,7 @@ type t =
       ; env : t Env.t
       ; level : int
       ; type_subst : Type_subst.t
+      ; viewpoint : Module_path.t option
       }
   | Code of
       { expr : Typed.Expr.t
@@ -81,12 +82,17 @@ type t =
   | Intrinsic of
       { intrinsic : Intrinsic.t
       ; applied : t list (** Fewer than its arity, latest first. *)
+      ; viewpoint : Module_path.t option
+      (** For [Erase], the program viewpoint where the first-class intrinsic was
+          captured, matching [fun x -> Stag.Code.erase x]. *)
       }
   | Type of Syntax.Type_expr.t
   (** A [Stag.Type.t], its types named by canonical names. *)
   | Ref of Decl_ref.t
   (** A [Stag.Type_ref.t], [Stag.Constructor_ref.t], [Stag.Field_ref.t] or
       [Stag.Value_ref.t]. *)
+  | Sealed_expr of Syntax.Sealed_expr.t
+  (** A [Stag.Sealed_expr.t], opaque to user code. *)
 
 (** What a pointer points into. *)
 and cell =

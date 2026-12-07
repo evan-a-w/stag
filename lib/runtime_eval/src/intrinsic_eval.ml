@@ -64,7 +64,7 @@ let require_array_info ~intrinsic
   : Compiled.Intrinsic_info.t option -> Compiled.Array_info.t
   = function
   | Some (Array info) -> info
-  | Some (Run _) | None ->
+  | Some (Run _ | Erase _) | None ->
     raise_s
       [%message "Intrinsic_eval: missing array info" (intrinsic : Intrinsic.t)]
 ;;
@@ -74,6 +74,7 @@ let eval
   ~runtime_types
   ~is_compile_time
   ~reflect
+  ~viewpoint_seal
   ~run_code
   ~raise_stag_exn
   ~raise_prim_exn
@@ -374,8 +375,21 @@ let eval
        raise_s
          [%message
            "Intrinsic_eval: expected code handle" (intrinsic : Intrinsic.t)]
-     | Some { expr; persistent = _; level = _; viewpoint = _ } ->
-       (match Erase.expr expr with
+     | Some { expr; persistent = _; level = _; viewpoint } ->
+       let sealed_ty, caller_vp =
+         match intrinsic_info with
+         | Some (Erase { inner_ty; caller_viewpoint }) ->
+           inner_ty, caller_viewpoint
+         | Some (Array _ | Run _) | None -> None, None
+       in
+       (match
+          Erase.code
+            ?seal:viewpoint_seal
+            ~code_vp:viewpoint
+            ~caller_vp
+            ~sealed_ty
+            expr
+        with
         | Ok syntax_expr ->
           Syntax_lift.write_expr ~state ~runtime_types ~dst_s ~dst_p syntax_expr;
           Ok ()

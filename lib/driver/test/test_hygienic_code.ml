@@ -777,8 +777,9 @@ let e_literal = Stag.Code.erase .< match [x; [1]] with [y; []] -> [] | _ -> [y] 
     |}]
 ;;
 
-let%expect_test "erased code from two disagreeing views via functions, \
-                 containers, and abstract types is ambiguous"
+let%expect_test "erased code from two disagreeing views via functions and \
+                 containers preserves viewpoint when erased outside, while \
+                 erasing inside remains ambiguous"
   =
   check_files
     ~run:true
@@ -833,48 +834,6 @@ let b8 : Outer.B.t = .~(Outer.B.erase_abs Outer.B.abs_code)
     ];
   [%expect
     {|
-    File "a.stag", line 38, characters 21-56:
-    38 | let b1 : Outer.B.t = .~(Stag.Code.erase (Outer.B.mk ()))
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
-    Note: The splice gave the expression:
-      .A.Outer.M.x
-    File "a.stag", line 39, characters 21-69:
-    39 | let b2 : Outer.B.t = .~(let f = Outer.B.mk in Stag.Code.erase (f ()))
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
-    Note: The splice gave the expression:
-      .A.Outer.M.x
-    File "a.stag", line 40, characters 21-60:
-    40 | let b3 : Outer.B.t = .~(Stag.Code.erase (Outer.B.mk2 () ()))
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
-    Note: The splice gave the expression:
-      .A.Outer.M.x
-    File "a.stag", line 41, characters 21-76:
-    41 | let b4 : Outer.B.t = .~(match Outer.B.pair with (q, _) -> Stag.Code.erase q)
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
-    Note: The splice gave the expression:
-      .A.Outer.M.x
-    File "a.stag", line 42, characters 21-55:
-    42 | let b5 : Outer.B.t = .~(Stag.Code.erase Outer.B.rec_.q)
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
-    Note: The splice gave the expression:
-      .A.Outer.M.x
-    File "a.stag", line 43, characters 21-101:
-    43 | let b6 : Outer.B.t = .~(match Outer.B.opt with Some q -> Stag.Code.erase q | None -> Stag.Expr.int 0)
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
-    Note: The splice gave the expression:
-      .A.Outer.M.x
-    File "a.stag", line 44, characters 21-56:
-    44 | let b7 : Outer.B.t = .~(Stag.Code.erase Outer.B.boxed.*)
-                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: In the expression this splice gave: The reference to A.Outer.M.x, which a signature hides here, is ambiguous: the views A.Outer.A, A.Outer.B each expose it differently, and nothing says which it is seen through
-    Note: The splice gave the expression:
-      .A.Outer.M.x
     File "a.stag", line 45, characters 21-59:
     45 | let b8 : Outer.B.t = .~(Outer.B.erase_abs Outer.B.abs_code)
                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

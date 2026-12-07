@@ -22,7 +22,8 @@ static void jit_fatal(const char *fmt, ...) {
   abort();
 }
 
-typedef void (*stag_jit_init_fn)(void);
+typedef void (*stag_jit_register_seals_fn)(const void *entries, uint64_t count);
+typedef void (*stag_jit_init_fn)(stag_jit_register_seals_fn register_seals);
 typedef void *(*stag_jit_compile_fn)(const char *program, const char *lib,
                                      int64_t site, const char *ast_data,
                                      int64_t ast_len, void *captures,
@@ -44,7 +45,7 @@ static void stag_jit_load(const char *lib) {
   if (init == NULL || compile == NULL) {
     jit_fatal("Stag.Code.run: %s isn't a stag_jit_runner library", path);
   }
-  init();
+  init(&stag_quote_register_seals);
   stag_jit_compile = compile;
 }
 

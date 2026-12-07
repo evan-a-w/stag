@@ -23,6 +23,9 @@ module type Builder = sig
   (** A [Stag.Path.Ref]'s ref, of the declaration of canonical name [name]. *)
   val ref_ : Decl_ref.Kind.t -> Decl_name.t -> t
 
+  (** A [Stag.Sealed_expr.t] payload of [Stag.Expr.Sealed]. *)
+  val sealed_expr : Syntax.Sealed_expr.t -> t
+
   (** The concatenation of two lists, for an antiquoted item. *)
   val append : t -> t -> t
 end

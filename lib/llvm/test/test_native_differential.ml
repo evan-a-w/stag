@@ -3840,3 +3840,215 @@ let _ = c_strtoull "9223372036854775808" (Unsafe.Raw_ptr.of_int 0) 10
         "Uncaught exception Failure \"The external strtoull: returned value out of signed 64-bit int range\"\n"))))
     |}]
 ;;
+
+let%expect_test "native parity: Stag.Code.erase preserves In_viewpoint opaquely"
+  =
+  let run_rt_source source =
+    let out = Buffer.create 64 in
+    let program =
+      match Parser.program ~file:"viewpoint_parity.stag" source with
+      | Ok p -> p
+      | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+    in
+    let driver =
+      match
+        Driver.check
+          ~interpreter:Runtime_eval.interpreter
+          ~output:(Buffer.add_string out)
+          program
+      with
+      | Ok d -> d
+      | Error failed ->
+        raise_s
+          [%message
+            "RT typecheck error"
+              (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+    in
+    let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+    Exn.protect
+      ~finally:(fun () -> Runtime_eval.destroy rt)
+      ~f:(fun () ->
+        let err_msg =
+          match Driver.eval driver with
+          | Ok () -> None
+          | Error err ->
+            Some
+              (Stag_eval.Runtime_error.of_error err
+               |> Option.value_exn
+               |> Stag_eval.Runtime_error.message)
+        in
+        Buffer.contents out, err_msg)
+  in
+  let source =
+    {|
+let show_expr (e : Stag.Expr.t) : string =
+  let show_list xs =
+    let go xs =
+      match xs with
+      | Nil -> ""
+      | Cons b ->
+        (match b.* with
+         | x, Nil -> show_expr x
+         | x, rest -> String.concat "," [show_expr x; go rest])
+    in
+    go xs
+  in
+  match e with
+  | Stag.Expr.Lit (Stag.Lit.Int n) -> String.concat "" ["Int("; Int.to_string n; ")"]
+  | Stag.Expr.Var (Stag.Path.Name s, _) -> String.concat "" ["Var(Name("; s; "))"]
+  | Stag.Expr.Var (Stag.Path.Ref v, _) -> String.concat "" ["Var(Ref("; Stag.Value_ref.name v; "))"]
+  | Stag.Expr.App p ->
+    (match p.* with
+     | f, a -> String.concat "" ["App("; show_expr f; ","; show_expr a; ")"])
+  | Stag.Expr.Tuple xs -> String.concat "" ["Tuple("; show_list xs; ")"]
+  | Stag.Expr.Sealed _ -> "Sealed"
+  | _ -> "<other>"
+
+module Secret : sig
+  type t
+  val c : <t>{} @@ const
+  val erased_inside : unit -> Stag.Expr.t
+  val erased_pair_inside : unit -> Stag.Expr.t
+  val eraser : <t>{} -> Stag.Expr.t
+  val eraser_eta : <t>{} -> Stag.Expr.t
+  val get_eraser : unit -> (<t>{} -> Stag.Expr.t)
+end = struct
+  type t = int
+  let c = .< 42 >.
+  let pair : <int * t>{} = .< (1, .~c) >.
+  let erased_inside _ = Stag.Code.erase c
+  let erased_pair_inside _ = Stag.Code.erase pair
+  let eraser = Stag.Code.erase
+  let eraser_eta x = Stag.Code.erase x
+  let get_eraser _ = Stag.Code.erase
+end
+
+module M = struct
+  type t = int
+  let c = .< 7 >.
+  let pair : <int * t>{} = .< (1, .~c) >.
+  let erase_inside _ = Stag.Code.erase pair
+  module Sub = struct
+    type t = int
+    let c = .< 99 >.
+  end
+end
+
+module Secret_view : sig
+  type t
+  val c : <t>{} @@ const
+  module Sub : sig
+    type t
+    val c : <t>{} @@ const
+  end
+end = M
+
+type alias_view = Secret_view.t
+let c_alias_view : <alias_view>{} = Secret_view.c
+
+let wrap (x : <'a>{}) : <int * 'a>{} = .< (1, .~(x)) >.
+
+let pair_code = .< (10, .~(Secret.c)) >.
+
+module Unsealed_sub = struct
+  let erase_pair _ = Stag.Code.erase pair_code
+end
+
+let ext_eraser = Stag.Code.erase
+
+module type S = sig type t end
+
+module F (X : S) : sig
+  val c : <int>{} @@ const
+end = struct
+  let secret = 123
+  let c = .< secret >.
+end
+
+module A = F(struct type t = int end)
+
+include .~([ Stag.Toplevel.let_ "spliced_a" [] (Stag.Code.erase A.c) ])
+include .~([ Stag.Toplevel.let_ "spliced_nested" [] (Stag.Code.erase .< Int.add 1 .~(A.c) >.) ])
+
+let persisted_sealed =
+  .~(let c = Secret.c in .< Stag.Code.erase c >.)
+
+let persisted_view =
+  .~(let c = Secret_view.c in .< Stag.Code.erase c >.)
+
+let persisted_functor =
+  .~(let c = A.c in .< Stag.Code.erase c >.)
+
+let main =
+  print_endline (show_expr (Stag.Code.erase Secret.c));
+  print_endline (show_expr (Secret.erased_inside ()));
+  print_endline (show_expr (Secret.erased_pair_inside ()));
+  print_endline (show_expr (M.erase_inside ()));
+  print_endline (show_expr (Unsealed_sub.erase_pair ()));
+  print_endline (show_expr (Stag.Code.erase M.c));
+  print_endline (show_expr (Stag.Code.erase Secret_view.c));
+  print_endline (show_expr (Stag.Code.erase c_alias_view));
+  print_endline (show_expr (Stag.Code.erase .< (1, .~(Secret_view.c)) >.));
+  print_endline (show_expr (Stag.Code.erase .< .~(Secret_view.c) >.));
+  print_endline (show_expr (Stag.Code.erase (wrap Secret_view.c)));
+  print_endline (show_expr (Stag.Code.erase Secret_view.Sub.c));
+  print_endline (show_expr (Stag.Code.erase .< (1, .~(Secret_view.Sub.c)) >.));
+  print_endline (show_expr (Secret.eraser Secret.c));
+  print_endline (show_expr (Secret.eraser_eta Secret.c));
+  print_endline (show_expr ((Secret.get_eraser ()) Secret.c));
+  print_endline (show_expr (ext_eraser Secret.c));
+  print_endline (show_expr (Stag.Code.erase A.c));
+  print_endline (show_expr (Stag.Code.erase .< Int.add 1 .~(A.c) >.));
+  print_endline (show_expr (Stag.Code.erase .< Int.add 1 2 >.));
+  print_endline (show_expr persisted_sealed);
+  print_endline (show_expr persisted_view);
+  print_endline (show_expr persisted_functor);
+  print_int spliced_a;
+  print_string " ";
+  print_int spliced_nested;
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let rt_out, rt_err = run_rt_source source in
+  let native_o0 = compile_and_run_both_sources ~opt_level:O0 source in
+  let native_o2 = compile_and_run_both_sources ~opt_level:O2 source in
+  let all_match =
+    Option.is_none tw_err
+    && Option.is_none rt_err
+    && native_o0.exit_code = 0
+    && Run_result.equal native_o0 native_o2
+    && String.equal tw_out native_o0.stdout
+    && String.equal rt_out native_o0.stdout
+  in
+  print_s [%message (all_match : bool)];
+  print_string native_o0.stdout;
+  [%expect
+    {|
+    (all_match true)
+    Sealed
+    Int(42)
+    Tuple(Int(1),Int(42))
+    Tuple(Int(1),Int(7))
+    Tuple(Int(10),Sealed)
+    Int(7)
+    Sealed
+    Sealed
+    Tuple(Int(1),Sealed)
+    Sealed
+    Tuple(Int(1),Sealed)
+    Sealed
+    Tuple(Int(1),Sealed)
+    Int(42)
+    Int(42)
+    Int(42)
+    Sealed
+    Sealed
+    App(App(Var(Ref(add)),Int(1)),Sealed)
+    App(App(Var(Ref(add)),Int(1)),Int(2))
+    Sealed
+    Sealed
+    Sealed
+    123 124
+    |}]
+;;

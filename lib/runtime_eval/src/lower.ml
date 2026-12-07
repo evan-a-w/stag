@@ -94,6 +94,7 @@ module Frame_ctx = struct
     ; owner : Typed.Allocation.Owner.t option
     ; scope_id : int
     ; level : int
+    ; viewpoint : Module_path.t option
     }
 end
 
@@ -130,6 +131,8 @@ type t =
   ; mutable next_scope_id : int
   ; mutable next_synthetic_stamp : int
   ; mutable active_tx : Tx.t option
+  ; mutable viewpoint_seal : Viewpoint_seal.t option
+  ; mutable fresh_type_id : unit -> int
   }
 
 let create () =
@@ -151,10 +154,16 @@ let create () =
   ; next_scope_id = 1
   ; next_synthetic_stamp = -1
   ; active_tx = None
+  ; viewpoint_seal = None
+  ; fresh_type_id = Type_layout_util.fresh_id
   }
 ;;
 
 let runtime_types t = t.runtime_types
+let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
+let viewpoint_seal t = t.viewpoint_seal
+let set_fresh_type_id t f = t.fresh_type_id <- f
+let fresh_type_id t = t.fresh_type_id
 
 let add_type_decl t ~name ~decl =
   Runtime_types.add_decl t.runtime_types ~name ~decl
@@ -186,7 +195,7 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
     then Queue.enqueue t.exported_toplevels top.ident)
 ;;
 
-let fresh_id _t = Type_layout_util.fresh_id
+let fresh_id t = t.fresh_type_id
 
 let add_fn_memo t key data =
   Hashtbl.set t.fn_memo ~key ~data;
@@ -528,7 +537,13 @@ let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
         , _ )
       when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
-       | Some { kind = Value; body; _ } -> go (ident :: seen) body
+       | Some { kind = Value; body; viewpoint; _ } ->
+         (match go (ident :: seen) body with
+          | Some Intrinsic.Erase ->
+            (match viewpoint.root with
+             | Prelude -> Some Intrinsic.Erase
+             | Program -> None)
+          | other -> other)
        | Some _ | None -> None)
     | _ -> None
   in
@@ -569,7 +584,19 @@ let array_elem_ty t subst ty =
         "Lower: expected array type" ~ty:(Type.to_string_hum expanded : string)]
 ;;
 
-let info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
+let rec head_expand_aliases t ty =
+  match Type.canonical_ty ty with
+  | Type.TCon (name, args) ->
+    (match Runtime_types.Resolver.find (resolver t) name with
+     | Some ({ kind = Alias body; _ } as decl) ->
+       let subst = Type_layout_util.subst_decl_params decl args in
+       head_expand_aliases t (subst body)
+     | Some _ | None -> ty)
+  | other -> other
+;;
+
+let info_of_intrinsic t (ctx : Frame_ctx.t) (intrinsic : Intrinsic.t) fn_ty =
+  let subst = ctx.subst in
   let unwrap_arrow ty =
     match expand_ty t subst ty with
     | Type.TArrow (arg, res, _) -> Ok (arg, res)
@@ -618,6 +645,22 @@ let info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
     let%bind _, result_ty = unwrap_arrow fn_ty in
     let%map result_ty, _ = layout_of_ty t subst result_ty in
     Some (Compiled.Intrinsic_info.Run { result_ty })
+  | Erase ->
+    let concrete =
+      Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) fn_ty
+    in
+    let inner_ty =
+      match head_expand_aliases t concrete with
+      | Type.TArrow (arg, _, _) ->
+        (match head_expand_aliases t arg with
+         | Type.TCode { inner; _ } -> Some inner
+         | _ -> None)
+      | _ -> None
+    in
+    Ok
+      (Some
+         (Compiled.Intrinsic_info.Erase
+            { inner_ty; caller_viewpoint = ctx.viewpoint }))
   | Type_expr
   | Type_ref_name
   | Type_ref_path
@@ -625,7 +668,6 @@ let info_of_intrinsic t subst (intrinsic : Intrinsic.t) fn_ty =
   | Field_ref_name
   | Type_decl
   | Value_ref_name
-  | Erase
   | Raise
   | Exit
   | Ptr_make
@@ -1161,6 +1203,7 @@ let rec specialize_toplevel_fn
         ~subst:child_subst
         ~owner:(Some owner)
         ~level:0
+        ~viewpoint:(Some top.viewpoint)
         ~env:Typed.Ident.Map.empty
         ~env_layout:Slot.unit_layout
         ~env_fields:[||]
@@ -1266,6 +1309,7 @@ and specialize_toplevel_global
           ; owner = Some owner
           ; scope_id = alloc_scope_id t
           ; level = 0
+          ; viewpoint = Some top.viewpoint
           }
         in
         let%map init =
@@ -1302,6 +1346,7 @@ and compile_fn_body
   ~subst
   ~owner
   ~level
+  ~viewpoint
   ~env
   ~env_layout
   ~env_fields
@@ -1320,7 +1365,7 @@ and compile_fn_body
       Map.set env ~key:param ~data:(Binding.Local { slot; is_cell = false; ty }))
   in
   let ctx : Frame_ctx.t =
-    { builder; subst; owner; scope_id = alloc_scope_id t; level }
+    { builder; subst; owner; scope_id = alloc_scope_id t; level; viewpoint }
   in
   let%bind compiled_body = lower_expr t ctx env body ~tail:true in
   let%map result_ty, result_layout = layout_of_ty t subst body.ty in
@@ -1414,6 +1459,7 @@ and specialize_generic_fn
         ~subst:child_subst
         ~owner
         ~level:ctx.level
+        ~viewpoint:ctx.viewpoint
         ~env:child_env
         ~env_layout
         ~env_fields
@@ -1678,6 +1724,7 @@ and specialize_persistent_poly_fn
         ~subst:child_subst
         ~owner:None
         ~level
+        ~viewpoint:ctx.viewpoint
         ~env:child_env
         ~env_layout:Slot.unit_layout
         ~env_fields:[||]
@@ -1744,6 +1791,7 @@ and specialize_persistent_poly_value
       ; owner = None
       ; scope_id = alloc_scope_id t
       ; level
+      ; viewpoint = ctx.viewpoint
       }
     in
     let child_env =
@@ -1941,9 +1989,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           let%bind () =
             check_intrinsic_instance t ctx.subst intrinsic head.ty ~loc
           in
-          let%bind intrinsic_info =
-            info_of_intrinsic t ctx.subst intrinsic head.ty
-          in
+          let%bind intrinsic_info = info_of_intrinsic t ctx intrinsic head.ty in
           let placement = placement_of_made t ctx.subst expr.made.made in
           if given = arity
           then (
@@ -2357,9 +2403,7 @@ and lower_var
           let%bind () =
             check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
           in
-          let%bind intrinsic_info =
-            info_of_intrinsic t ctx.subst intrinsic expr.ty
-          in
+          let%bind intrinsic_info = info_of_intrinsic t ctx intrinsic expr.ty in
           let%map param_layouts, result_layout =
             intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
           in
@@ -2398,7 +2442,7 @@ and lower_var
     let%bind () =
       check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
     in
-    let%bind intrinsic_info = info_of_intrinsic t ctx.subst intrinsic expr.ty in
+    let%bind intrinsic_info = info_of_intrinsic t ctx intrinsic expr.ty in
     let%map param_layouts, result_layout =
       intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
     in
@@ -3003,7 +3047,10 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
     | Splice { code; subs } when depth = 1 ->
       let%bind compiled_code = lower_expr t ctx env code ~tail:false in
       let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
-      Queue.enqueue splices (compiled_code, slot);
+      let sealed_ty =
+        Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) e.ty
+      in
+      Queue.enqueue splices (compiled_code, slot, sealed_ty);
       (match subs with
        | Explicit subs ->
          List.fold_result subs ~init:() ~f:(fun () (_, sub) -> walk ~depth sub)
@@ -3044,8 +3091,9 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Lit lit -> Ok (Compiled.Expr.Lit lit)
   | Var (var_ref, _) -> lower_var t ctx env expr ~tail var_ref
   | App _ -> lower_app t ctx env expr ~tail
-  | Annotated (inner, _) | In_viewpoint { expr = inner; _ } ->
-    lower_expr t ctx env inner ~tail
+  | Annotated (inner, _) -> lower_expr t ctx env inner ~tail
+  | In_viewpoint { viewpoint; sealed_ty = _; expr = inner } ->
+    lower_expr t { ctx with viewpoint = Some viewpoint } env inner ~tail
   | Toplevel_splice { code = _; expansion } ->
     lower_expr t ctx env expansion ~tail
   | Marked (Stack, inner) -> lower_expr t ctx env inner ~tail
@@ -3176,6 +3224,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
           ~subst:ctx.subst
           ~owner:let_owner
           ~level:ctx.level
+          ~viewpoint:ctx.viewpoint
           ~env:child_env
           ~env_layout
           ~env_fields
@@ -3388,6 +3437,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         ~subst:ctx.subst
         ~owner:ctx.owner
         ~level:ctx.level
+        ~viewpoint:ctx.viewpoint
         ~env:child_env
         ~env_layout
         ~env_fields
@@ -3807,7 +3857,13 @@ let specialize_toplevel t ~ident ?ty () =
         ~instance_ty:ty)
 ;;
 
-let compile_expr t ?(bindings = []) ?(level = 0) (expr : Typed.Expr.t) =
+let compile_expr
+  t
+  ?(bindings = [])
+  ?(level = 0)
+  ?viewpoint
+  (expr : Typed.Expr.t)
+  =
   with_transaction t ~f:(fun () ->
     let builder = Frame_layout.Builder.create () in
     let%bind bound_pairs =
@@ -3833,6 +3889,7 @@ let compile_expr t ?(bindings = []) ?(level = 0) (expr : Typed.Expr.t) =
       ; owner = None
       ; scope_id = alloc_scope_id t
       ; level
+      ; viewpoint
       }
     in
     let%bind body = lower_expr t ctx env expr ~tail:false in

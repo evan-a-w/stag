@@ -746,6 +746,25 @@ let decode
            | "Attributed", 2 ->
              Attributed
                (arg 0 expr, arg 1 (attribute ~position:Attribute.Position.Expr))
+           | "Sealed", 1 ->
+             In_viewpoint
+               (arg 0 (fun (c : Cursor.t) : Syntax.Sealed_expr.t ->
+                  match expand_ty runtime_types c.ty with
+                  | TCon (n, [])
+                    when Option.equal
+                           Prelude_type.equal
+                           (Prelude_type.find n)
+                           (Some Sealed_expr) ->
+                    let addr = Memory.load_addr c.src_p in
+                    (match
+                       Runtime_state.get_handle
+                         state
+                         Runtime_objects.Sealed_expr_val.handle_kind
+                         addr
+                     with
+                     | Some sealed -> sealed
+                     | None -> unexpected ~expected:"a Stag.Sealed_expr.t" c)
+                  | _ -> unexpected ~expected:"a Stag.Sealed_expr.t" c))
            | _ -> raise Bad_arguments))
   and attribute cursor ~position : Attribute.t =
     let attribute : Attribute.t =

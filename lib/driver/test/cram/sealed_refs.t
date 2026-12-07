@@ -1,8 +1,11 @@
-Code erased from a quote names what it refers to by canonical name. Spliced
-elsewhere, those names are seen through the seals between there and their
-declarations, as a path written there would be: abstract types stay
-abstract, modalities apply, and hidden or immutable-in-the-signature
-bindings can't be used or assigned.
+Code erased from a quote inside a sealed module names what it refers to by
+canonical name. Spliced elsewhere, those names are seen through the seals
+between there and their declarations, as a path written there would be:
+abstract types stay abstract, modalities apply, and hidden or
+immutable-in-the-signature bindings can't be used or assigned. Erasing a
+sealed module's quote from outside the seal produces an opaque
+[Stag.Expr.Sealed] expression, so its private references cannot even be
+extracted.
 
   $ cat > secret.stag <<'X'
   > module Secret : sig
@@ -11,6 +14,7 @@ bindings can't be used or assigned.
   >   val ro : ptr[int] @@ read_only
   >   val get_private_mut : unit -> int
   >   val q : <int>{}
+  >   val erased_q : unit -> Stag.Expr.t
   > end = struct
   >   type t = int
   >   let x = 42
@@ -18,9 +22,14 @@ bindings can't be used or assigned.
   >   let mut private_c = 10
   >   let get_private_mut _ = private_c
   >   let q = .< (x, ro, private_c); 0 >.
+  >   let erased_q _ = Stag.Code.erase q
   > end
-  > let extract _ =
+  > let outside_is_opaque =
   >   match Stag.Code.erase Secret.q with
+  >   | Stag.Expr.Sealed _ -> true
+  >   | _ -> false
+  > let extract _ =
+  >   match Secret.erased_q () with
   >   | Stag.Expr.Seq *(Stag.Expr.Tuple [ Stag.Expr.Var (rx, _); Stag.Expr.Var (rro, _); Stag.Expr.Var (rc, _) ], _) -> (rx, rro, rc)
   >   | _ -> raise (Failure "unexpected")
   > let leaked_int : int = .~(match extract () with (rx, _, _) -> Stag.Expr.Var (rx, Stag.Annot.none))
@@ -33,7 +42,7 @@ bindings can't be used or assigned.
   > X
   $ stag run secret.stag 2>&1 | grep Error
   Error: In the expression this splice gave: This expression has type Secret.Secret.t but an expression was expected of type int
-  Error: In the expression this splice gave: This is read_only, because the signature gives Secret.Secret.ro mode read_only (at secret.stag:4:23-32), then Secret.Secret.ro is used (at secret.stag:20:17-171), then it is read from a pointer's cell, which may hold it (at secret.stag:20:17-171), then it is dereferenced (at secret.stag:20:17-171), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at secret.stag:20:17-171)
+  Error: In the expression this splice gave: This is read_only, because the signature gives Secret.Secret.ro mode read_only (at secret.stag:4:23-32), then Secret.Secret.ro is used (at secret.stag:26:17-171), then it is read from a pointer's cell, which may hold it (at secret.stag:26:17-171), then it is dereferenced (at secret.stag:26:17-171), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at secret.stag:26:17-171)
   Error: In the expression this splice gave: Unbound value Secret.Secret.private_c (the signature of Secret.Secret hides it)
 
 One module's refs to what its signature hides, spliced by the other files.
@@ -178,10 +187,10 @@ through: its types, constructors and exceptions are that view's.
   $ stag check two_views_mixed.stag 2>&1 | grep Error
   Error: In the expression this splice gave: This expression has type Two_views_mixed.Outer.A.t but an expression was expected of type Two_views_mixed.Outer.B.t
 
-Code checked inside the hidden module names its members canonically, without
-views. Views are not attached to values at run time, so erasing code obtained
-through one of two disagreeing views leaves its refs ambiguous; typed code
-(.~q, Stag.Code.run q) is unaffected because it uses its quote's viewpoint.
+Erasing code obtained through one of two disagreeing views from outside the
+seal preserves the quote's viewpoint and sealed type ([Outer.B.t]) opaquely:
+splicing at [Outer.B.t] succeeds, while splicing at [Outer.A.t] is rejected
+as a type mismatch.
 
   $ cat > two_views_inside.stag <<'X'
   > module Outer : sig
@@ -196,8 +205,7 @@ through one of two disagreeing views leaves its refs ambiguous; typed code
   > let b : Outer.B.t = .~(Stag.Code.erase Outer.B.q)
   > X
   $ stag check two_views_inside.stag 2>&1 | grep Error
-  Error: In the expression this splice gave: The reference to Two_views_inside.Outer.M.x, which a signature hides here, is ambiguous: the views Two_views_inside.Outer.A, Two_views_inside.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to Two_views_inside.Outer.M.x, which a signature hides here, is ambiguous: the views Two_views_inside.Outer.A, Two_views_inside.Outer.B each expose it differently, and nothing says which it is seen through
+  Error: This expression has type Two_views_inside.Outer.B.t but an expression was expected of type Two_views_inside.Outer.A.t
 
 A ref written inside the sealed module through an alias still works there,
 and outside through another alias of the view.
@@ -217,17 +225,21 @@ and outside through another alias of the view.
   $ stag check alias_inside.stag 2>&1 | grep Error
   [1]
 
-A [let mut] the signature declares [val] can't be assigned.
+A [let mut] the signature declares [val] can't be assigned through raw erased
+syntax (and erasing [M.q] from outside [M] is opaque so its ref cannot be
+extracted).
 
   $ cat > immutable.stag <<'X'
   > module M : sig
   >   val c : int
   >   val q : <unit>{}
+  >   val erased_q : unit -> Stag.Expr.t
   > end = struct
   >   let mut c = 0
   >   let q = .< c <- 1 >.
+  >   let erased_q _ = Stag.Code.erase q
   > end
-  > let e _ = match Stag.Code.erase M.q with Stag.Expr.Assign *(r, _) -> r | _ -> raise (Failure "x")
+  > let e _ = match M.erased_q () with Stag.Expr.Assign *(r, _) -> r | _ -> raise (Failure "x")
   > let set _ = .~(Stag.Expr.Assign (Ptr.make (e (), Stag.Expr.int 5)))
   > X
   $ stag check immutable.stag 2>&1 | grep Error
@@ -314,11 +326,8 @@ Across files, a ref written through an alias names it by its root path too.
   $ stag run views.stag user.stag
   7
 
-When two views disagree (one declares [c] immutable, the other mutable; each
-has its own abstract [t]), erasing code quoted inside the hidden module is
-rejected as ambiguous regardless of which view it was obtained through or
-signature order. Typed code (`.~q`, `Stag.Code.run q`) uses its quote's
-viewpoint and is unaffected.
+Erasing code from outside [Outer] preserves its quote viewpoint and sealed
+type (just as [.~q] does), regardless of signature order.
 
   $ cat > two_views_order.stag <<'X'
   > module Outer : sig
@@ -337,10 +346,10 @@ viewpoint and is unaffected.
   > end
   > let set _ = .~(Stag.Code.erase Outer.B.q)
   > let b : Outer.B.t = .~(Stag.Code.erase Outer.B.qx)
+  > let main = set (); print_int (Outer.B.get ()); print_string " "; print_int (Outer.B.show b); print_endline ""
   > X
-  $ stag check two_views_order.stag 2>&1 | grep Error
-  Error: In the expression this splice gave: The reference to Two_views_order.Outer.M.c, which a signature hides here, is ambiguous: the views Two_views_order.Outer.A, Two_views_order.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to Two_views_order.Outer.M.x, which a signature hides here, is ambiguous: the views Two_views_order.Outer.A, Two_views_order.Outer.B each expose it differently, and nothing says which it is seen through
+  $ stag run two_views_order.stag
+  5 42
 
   $ cat > two_views_order_a.stag <<'X'
   > module Outer : sig
@@ -354,7 +363,7 @@ viewpoint and is unaffected.
   > let set _ = .~(Stag.Code.erase Outer.A.q)
   > X
   $ stag check two_views_order_a.stag 2>&1 | grep Error
-  Error: In the expression this splice gave: The reference to Two_views_order_a.Outer.M.c, which a signature hides here, is ambiguous: the views Two_views_order_a.Outer.A, Two_views_order_a.Outer.B each expose it differently, and nothing says which it is seen through
+  [1]
 
   $ cat > two_views_typed.stag <<'X'
   > module Outer : sig
@@ -454,15 +463,6 @@ viewpoint.
   > let b10 : Outer.B.t = .~(Outer.B.erase_abs Outer.B.abs_code)
   > X
   $ stag check view_code_containers_erased.stag 2>&1 | grep Error
-  Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
-  Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
   Error: In the expression this splice gave: The reference to View_code_containers_erased.Outer.M.x, which a signature hides here, is ambiguous: the views View_code_containers_erased.Outer.A, View_code_containers_erased.Outer.B each expose it differently, and nothing says which it is seen through
 
   $ cat > view_code_containers.stag <<'X'

@@ -352,7 +352,13 @@ void stag_rt_code_erase(stag_rt_t *rt,
                         const void *layout_desc, uint64_t layout_desc_len,
                         const void *layout_static_ptrs,
                         const char *loc,
-                        void *dst_s, void **dst_p);
+                        void *dst_s, void **dst_p,
+                        const void *seal_table,
+                        int64_t caller_vp_id,
+                        uint64_t root_ty_id);
+void stag_rt_quote_register_seals(stag_rt_t *rt,
+                                  const void *entries,
+                                  uint64_t count);
 void *stag_rt_code_erase_run(stag_rt_t *rt,
                              void *code_handle,
                              const char *loc,
@@ -442,7 +448,11 @@ void stag_code_erase(void *code_handle,
                      const void *layout_desc, uint64_t layout_desc_len,
                      const void *layout_static_ptrs,
                      const char *loc,
-                     void *dst_s, void **dst_p);
+                     void *dst_s, void **dst_p,
+                     const void *seal_table,
+                     int64_t caller_vp_id,
+                     uint64_t root_ty_id);
+void stag_quote_register_seals(const void *entries, uint64_t count);
 /* Serializes the typed AST of [code_handle] into a Stag string stored in
    [*dst_ast_bytes_p] (for [stag_jit_run]), and returns a block of
    [count][type id of each], then the boxed value of each captured local. */

@@ -207,3 +207,9 @@ module Decl_ref_val : sig
 
   val handle_kind : t Handle_kind.t
 end
+
+module Sealed_expr_val : sig
+  type t = Syntax.Sealed_expr.t [@@deriving sexp_of]
+
+  val handle_kind : t Handle_kind.t
+end

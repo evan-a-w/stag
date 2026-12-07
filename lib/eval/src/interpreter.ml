@@ -31,6 +31,7 @@ let set_argv (T ((module I), t)) argv = I.set_argv t argv
 let with_output (T ((module I), t)) output ~f = I.with_output t output ~f
 let set_limits (T ((module I), t)) limits = I.set_limits t limits
 let set_check_code (T ((module I), t)) check = I.set_check_code t check
+let set_viewpoint_seal (T ((module I), t)) seal = I.set_viewpoint_seal t seal
 let set_fresh_type_id (T ((module I), t)) fresh = I.set_fresh_type_id t fresh
 
 let add_ident_info (T ((module I), t)) ~ident ~info =
@@ -47,8 +48,8 @@ let splice (T ((module I), t)) ~code ~level ~viewpoint ~entry ~reflect =
   I.splice t ~code ~level ~viewpoint ~entry ~reflect
 ;;
 
-let run (T ((module I), t)) expr ~level ~reflect =
-  I.run t expr ~level ~reflect
+let run (T ((module I), t)) ?viewpoint expr ~level ~reflect =
+  I.run t ?viewpoint expr ~level ~reflect
   |> Or_error.map ~f:(fun value -> Value.T ((module I.Value), value))
 ;;
 

@@ -34,6 +34,7 @@ let make_prelude_rt () =
     let with_output t = Treewalk.with_output t.inner
     let set_limits t = Treewalk.set_limits t.inner
     let set_check_code t = Treewalk.set_check_code t.inner
+    let set_viewpoint_seal t = Treewalk.set_viewpoint_seal t.inner
     let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
     let add_ident_info t = Treewalk.add_ident_info t.inner
 
@@ -1187,6 +1188,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                   string stay rooted *)
                ignore (Runtime_state.collect state : Rt.Gc_stats.t);
                Ok ())
+             ~splice_sealed_ty:(fun _ -> Type.int)
              ~dst_p:(Addr.add fp (dst_slot.ptr_index * 8)));
         ignore (Runtime_state.collect state : Rt.Gc_stats.t);
         let code_addr =
@@ -1249,6 +1251,12 @@ let%expect_test "Lower Part A: Mut and monomorphic Value toplevel \
     let with_output t = Treewalk.with_output t.inner
     let set_limits t = Treewalk.set_limits t.inner
     let set_check_code t = Treewalk.set_check_code t.inner
+
+    let set_viewpoint_seal t seal =
+      Lower.set_viewpoint_seal t.lower seal;
+      Treewalk.set_viewpoint_seal t.inner seal
+    ;;
+
     let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
 
     let add_ident_info t ~ident ~info =

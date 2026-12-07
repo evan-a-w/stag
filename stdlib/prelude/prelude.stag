@@ -249,6 +249,12 @@ module Stag = struct
     let name = Intrinsic.value_ref_name
   end
 
+  (* An expression checked from a sealed module's viewpoint. Only [Code.erase]
+     makes them; its contents are opaque to inspection so seals stay intact. *)
+  module Sealed_expr = struct
+    type t
+  end
+
   (* What names a type, constructor, field or value (['r] is [Type_ref.t],
      [Constructor_ref.t], [Field_ref.t] or [Value_ref.t]): a path, resolved
      where the syntax is spliced, or a ref. *)
@@ -519,6 +525,8 @@ module Stag = struct
       | Offset of list[Offset_step.t]
       (* [e.@o], [e] a place. *)
       | At_offset of ptr[t * t]
+      (* An expression from a sealed viewpoint, opaque to inspection. *)
+      | Sealed of Sealed_expr.t
 
     let var name = Var (Path.Name name, Annot.none)
     let construct name args = Construct (Path.Name name, args)

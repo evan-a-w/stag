@@ -8,8 +8,12 @@
 #include <caml/memory.h>
 #include <caml/mlvalues.h>
 
-void stag_jit_runner_init(void) {
+typedef void (*stag_register_seals_fn)(const void *entries, uint64_t count);
+extern void stag_jit_set_register_seals(stag_register_seals_fn fn);
+
+void stag_jit_runner_init(stag_register_seals_fn register_seals) {
   static char *argv[] = {"stag_jit_runner", NULL};
+  stag_jit_set_register_seals(register_seals);
   caml_startup(argv);
 }
 

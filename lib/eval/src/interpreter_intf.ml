@@ -66,6 +66,10 @@ module type S = sig
     -> (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
     -> unit
 
+  (** Module-seal queries used by [Stag.Code.erase] to preserve [In_viewpoint]
+      opaquely across seal boundaries. *)
+  val set_viewpoint_seal : t -> Viewpoint_seal.t -> unit
+
   (** Source of fresh [Type.Id.t]s for synthetic types the interpreter builds
       (eg. when instantiating polymorphic captures), shared with the
       typechecker's [Fresh.t] so ids stay in [[0, Id_pair.max_id]] and disjoint
@@ -117,6 +121,7 @@ module type S = sig
       eg. a declaration splice's expression. *)
   val run
     :  t
+    -> ?viewpoint:Module_path.t
     -> Typed.Expr.t
     -> level:int
     -> reflect:Reflector.t

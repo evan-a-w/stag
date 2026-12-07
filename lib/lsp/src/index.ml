@@ -197,7 +197,7 @@ module Syntax_at = struct
     | Stack e | Exclave e | Region e | Nontail e | Attributed (e, _) ->
       recurse e
     | Annotated (e, _) -> recurse e
-    | Forget (_, e) -> recurse e
+    | Forget (_, e) | In_viewpoint { expr = e; _ } -> recurse e
   ;;
 end
 

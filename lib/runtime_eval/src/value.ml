@@ -290,6 +290,16 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                 |> Option.value_exn
               in
               List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
+            | Some Sealed_expr ->
+              let addr = Memory.load_addr src_p in
+              let sealed =
+                Runtime_state.get_handle
+                  state
+                  Runtime_objects.Sealed_expr_val.handle_kind
+                  addr
+                |> Option.value_exn
+              in
+              List [ Atom "Sealed_expr"; Syntax.Sealed_expr.sexp_of_t sealed ]
             | Some (List | Option) | None ->
               (match Runtime_types.Resolver.find resolver name with
                | None ->
@@ -476,8 +486,13 @@ let to_string_hum_mem
          Array.length desc.arg_tys > 0
        | (Some (Int | Exn) | None), _ ->
          (match Prelude_type.find name with
-          | Some (Stag_type | Type_ref | Constructor_ref | Field_ref | Value_ref)
-            -> false
+          | Some
+              ( Stag_type
+              | Type_ref
+              | Constructor_ref
+              | Field_ref
+              | Value_ref
+              | Sealed_expr ) -> false
           | Some (List | Option) | None ->
             (match Runtime_types.Resolver.find resolver name with
              | Some { kind = Variant constructors; _ } ->
@@ -672,6 +687,7 @@ let to_string_hum_mem
               |> Option.value_exn
             in
             add (Decl_ref.to_string_hum ref_)
+          | Some Sealed_expr -> add "<sealed>"
           | Some (List | Option) | None ->
             (match Runtime_types.Resolver.find resolver name with
              | None ->
@@ -803,8 +819,13 @@ let is_builtin_or_prelude_special name =
   Option.is_some (Builtin_type.find_kind name)
   ||
   match Prelude_type.find name with
-  | Some (Stag_type | Type_ref | Constructor_ref | Field_ref | Value_ref) ->
-    true
+  | Some
+      ( Stag_type
+      | Type_ref
+      | Constructor_ref
+      | Field_ref
+      | Value_ref
+      | Sealed_expr ) -> true
   | Some (List | Option) | None -> false
 ;;
 
@@ -926,6 +947,18 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
                |> Option.value_exn
              in
              Resolved_names.same_decl_ref (decl_ref a) (decl_ref b) ~same_name
+           | Some Sealed_expr ->
+             let sealed_expr (place : Place.t) =
+               Runtime_state.get_handle
+                 state
+                 Runtime_objects.Sealed_expr_val.handle_kind
+                 (Memory.load_addr place.p)
+               |> Option.value_exn
+             in
+             Resolved_names.same_sealed_expr
+               (sealed_expr a)
+               (sealed_expr b)
+               ~same_name
            | Some (List | Option) | None -> false))
     | TCon (a_name, a_args), TCon (b_name, b_args) ->
       (match

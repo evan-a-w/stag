@@ -5,6 +5,7 @@ external dlsym_default : string -> Nativeint.t = "stag_jit_dlsym_default"
 external dlopen : string -> string -> Nativeint.t = "stag_jit_dlopen"
 external read_cstring : Nativeint.t -> string = "stag_jit_read_cstring"
 external read_int : Nativeint.t -> int = "stag_jit_read_int"
+external register_seals : string -> unit = "stag_jit_register_seals"
 
 module Entry_key = struct
   module T = struct
@@ -146,7 +147,8 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
           ~refs:t.refs
           ~annots:t.annots
           ~type_vals:t.type_vals
-          ~viewpoint:(Jit.viewpoint t.jit)
+          ~vp_path:(Jit.vp_path t.jit)
+          ~sealed_ty:(Jit.sealed_ty t.jit)
           ~captures:capture_idents
           ast_bytes
       in
@@ -173,6 +175,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
     if debug then eprintf "stag_jit: compiling the code of run site %d\n%!" site;
     (match load m with
      | Ok entry ->
+       if not (String.is_empty m.seal_delta) then register_seals m.seal_delta;
        Hashtbl.set t.entries ~key ~data:entry;
        refresh_statics t;
        Ok entry

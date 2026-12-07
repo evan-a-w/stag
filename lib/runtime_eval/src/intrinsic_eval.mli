@@ -16,6 +16,7 @@ val eval
   -> runtime_types:Runtime_types.t
   -> is_compile_time:bool
   -> reflect:Reflector.t option
+  -> viewpoint_seal:Viewpoint_seal.t option
   -> run_code:
        (Runtime_objects.Code.t
         -> result_ty:Type.ty

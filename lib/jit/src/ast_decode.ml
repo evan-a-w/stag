@@ -84,7 +84,8 @@ let decode
   ~refs
   ~annots
   ~type_vals
-  ~viewpoint
+  ~vp_path
+  ~sealed_ty
   ~captures
   bytes
   =
@@ -130,11 +131,20 @@ let decode
         raise_s
           [%message "Ast_decode: unknown static Type_expr" (addr : Nativeint.t)]
     in
-    let find_viewpoint vp_id : Core_ir.Lower.Jit.Viewpoint_entry.t =
-      match viewpoint vp_id with
+    let find_vp_path vp_id : Module_path.t =
+      match vp_path vp_id with
       | Some vp -> vp
       | None ->
         raise_s [%message "Ast_decode: unknown viewpoint id" (vp_id : int)]
+    in
+    let find_sealed_ty ty_id : Type.ty option =
+      if ty_id = 0
+      then None
+      else (
+        match sealed_ty ty_id with
+        | Some ty -> Some ty
+        | None ->
+          raise_s [%message "Ast_decode: unknown sealed type id" (ty_id : int)])
     in
     let read_lit () : Syntax.Lit.t =
       match Reader.read_u8 r with
@@ -341,9 +351,9 @@ let decode
         Splice { code; subs }
       | 11 ->
         let vp_id = Reader.read_u32 r in
-        let vp = find_viewpoint vp_id in
+        let viewpoint = find_vp_path vp_id in
         let body = read_expr () in
-        Quote { body; viewpoint = vp.viewpoint }
+        Quote { body; viewpoint }
       | 12 ->
         let count = Reader.read_u32 r in
         Tuple (read_list count read_expr)
@@ -468,10 +478,11 @@ let decode
         Deref (At_offset (Addr place, offset))
       | 36 ->
         let vp_id = Reader.read_u32 r in
-        let vp = find_viewpoint vp_id in
+        let ty_id = Reader.read_u32 r in
+        let viewpoint = find_vp_path vp_id in
+        let sealed_ty = find_sealed_ty ty_id in
         let body = read_expr () in
-        In_viewpoint
-          { viewpoint = vp.viewpoint; sealed_ty = vp.sealed_ty; expr = body }
+        In_viewpoint { viewpoint; sealed_ty; expr = body }
       | 37 ->
         let pointer = read_expr () in
         let offset = read_expr () in

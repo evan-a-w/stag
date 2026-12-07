@@ -26,19 +26,45 @@ end
 module Shape = struct
   type 'name t =
     { syntax : Syntax_shape.t
+    ; sealed_tys : Resolved_names.Ty_shape.t option list
     ; names : 'name list
     ; values : Interpreter.Value.t option list
     }
 
   let of_expansion (expansion : Expansion.t) ~f =
     let names = Queue.create () in
+    let sealed_tys = Queue.create () in
+    let record_name name = Queue.enqueue names (f name) in
+    let default_visitor =
+      Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true
+    in
     let visitor =
-      { (Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true) with
-        decl_path =
+      { default_visitor with
+        expr =
+          (fun v () child (expr : Syntax.Expr.t) ->
+            let expr = default_visitor.expr v () child expr in
+            match expr.txt with
+            | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
+              record_name (Module_path.to_string viewpoint);
+              Queue.enqueue
+                sealed_tys
+                (Option.map
+                   sealed_ty
+                   ~f:(Resolved_names.Ty_shape.of_ty ~record_name));
+              { expr with
+                txt =
+                  In_viewpoint
+                    { viewpoint = Module_path.program []
+                    ; sealed_ty = None
+                    ; expr = inner
+                    }
+              }
+            | _ -> expr)
+      ; decl_path =
           (fun () _ (path : Syntax.Decl_path.t Located.t) ->
             match path.txt with
             | Resolved decl ->
-              Queue.enqueue names (f (Syntax.Decl_name.canonical_string decl));
+              record_name (Syntax.Decl_name.canonical_string decl);
               { path with txt = Resolved_module (Module_path.program []) }
             | Path _ | Root _ | Resolved_module _ -> path)
       }
@@ -52,7 +78,11 @@ module Shape = struct
       | Embedding { expr; values } ->
         Embedding (Traverse.expr visitor () expr), values
     in
-    { syntax; names = Queue.to_list names; values }
+    { syntax
+    ; sealed_tys = Queue.to_list sealed_tys
+    ; names = Queue.to_list names
+    ; values
+    }
   ;;
 
   let comparable { values; _ } = List.for_all values ~f:Option.is_some
@@ -76,6 +106,10 @@ module Instance_expansion = struct
       | Unequal_lengths -> false
     in
     Syntax_shape.equal expansion.syntax body.syntax
+    && List.equal
+         (Option.equal Resolved_names.Ty_shape.equal)
+         expansion.sealed_tys
+         body.sealed_tys
     && pairwise expansion.names body.names ~f:(fun names name ->
       Set.mem names name)
     && pairwise expansion.values body.values ~f:(fun value body_value ->

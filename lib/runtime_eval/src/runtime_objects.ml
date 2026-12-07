@@ -429,3 +429,11 @@ module Decl_ref_val = struct
     Handle_kind.create ~name:"decl_ref" sexp_of_t ~refs:(fun _ -> [||])
   ;;
 end
+
+module Sealed_expr_val = struct
+  type t = Syntax.Sealed_expr.t [@@deriving sexp_of]
+
+  let handle_kind =
+    Handle_kind.create ~name:"sealed_expr" sexp_of_t ~refs:(fun _ -> [||])
+  ;;
+end

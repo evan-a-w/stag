@@ -37,6 +37,13 @@ module Node_lift = Syntax_lift_maker.Make (struct
     let record fields = Node.Poly_record fields
     let ref_ kind name = Node.Ref { kind; name }
 
+    let sealed_expr (_ : Syntax.Sealed_expr.t) =
+      raise_s
+        [%message
+          "Static_lift.Node_lift: unexpected sealed expression in type or \
+           annotation"]
+    ;;
+
     let rec append (xs : Node.t) ys =
       match xs with
       | Node.Con ("Cons", [ Box (Tuple [ x; rest ]) ]) ->
@@ -255,6 +262,12 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
     Hashtbl.set t.decl_ref_memo ~key:ref_ ~data:sid;
     Hashtbl.set t.decl_refs ~key:sid ~data:ref_;
     sid
+
+and emit_sealed_expr t (_ : Syntax.Sealed_expr.t) : Static_id.t =
+  Prog_ctx.add_static_scanned
+    t.prog
+    ~scalar_words:[| Static_data.Word.Int64 0L |]
+    ~ptr_words:[||]
 
 and emit_boxed_node t ~ty (node : Node.t) : Static_id.t =
   let rt_types = runtime_types t in
@@ -501,7 +514,7 @@ let emit_quote_template
   t
   ~for_quote
   ?viewpoint
-  ?expected_splices
+  ?splice_tys
   (expr : Typed.Expr.t)
   : (Static_id.t * int * Static_id.t option) Or_error.t
   =
@@ -767,8 +780,15 @@ let emit_quote_template
       then (
         let idx = !next_splice_idx in
         incr next_splice_idx;
+        let splice_ty_id =
+          match splice_tys with
+          | Some tys when idx < Array.length tys ->
+            Prog_ctx.intern_sealed_ty t.prog (Some tys.(idx))
+          | _ -> Prog_ctx.intern_sealed_ty t.prog (Some e.ty)
+        in
         Bin_writer.write_u8 w 0;
         Bin_writer.write_u32 w idx;
+        Bin_writer.write_u32 w splice_ty_id;
         emit_subs ~depth subs)
       else (
         Bin_writer.write_u8 w 1;
@@ -778,15 +798,15 @@ let emit_quote_template
         emit_subs ~depth subs)
     | Quote { body; viewpoint } ->
       Bin_writer.write_u8 w 11;
-      let vp_id =
-        Prog_ctx.intern_viewpoint t.prog { viewpoint; sealed_ty = None }
-      in
+      let vp_id = Prog_ctx.intern_vp_path t.prog viewpoint in
       Bin_writer.write_u32 w vp_id;
       emit_expr ~depth:(if for_quote then depth + 1 else 0) body
     | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
       Bin_writer.write_u8 w 36;
-      let vp_id = Prog_ctx.intern_viewpoint t.prog { viewpoint; sealed_ty } in
+      let vp_id = Prog_ctx.intern_vp_path t.prog viewpoint in
+      let ty_id = Prog_ctx.intern_sealed_ty t.prog sealed_ty in
       Bin_writer.write_u32 w vp_id;
+      Bin_writer.write_u32 w ty_id;
       emit_expr ~depth inner
     | Tuple es ->
       Bin_writer.write_u8 w 12;
@@ -937,20 +957,19 @@ let emit_quote_template
     match viewpoint with
     | Some vp ->
       Bin_writer.write_u8 w 36;
-      let vp_id =
-        Prog_ctx.intern_viewpoint t.prog { viewpoint = vp; sealed_ty = None }
-      in
+      let vp_id = Prog_ctx.intern_vp_path t.prog vp in
       Bin_writer.write_u32 w vp_id;
+      Bin_writer.write_u32 w 0;
       emit_expr ~depth:(if for_quote then 1 else 0) expr
     | None -> emit_expr ~depth:(if for_quote then 1 else 0) expr
   in
   let%map () =
-    match expected_splices with
-    | Some k when !next_splice_idx <> k ->
+    match splice_tys with
+    | Some tys when !next_splice_idx <> Array.length tys ->
       Or_error.error_s
         [%message
           "Static_lift.emit_quote_template: splice count mismatch"
-            ~expected:(k : int)
+            ~expected:(Array.length tys : int)
             ~emitted:(!next_splice_idx : int)]
     | _ -> Ok ()
   in
@@ -1040,6 +1059,7 @@ let expected_prelude_constructors =
         ; "Addr"
         ; "Offset"
         ; "At_offset"
+        ; "Sealed"
         ] )
     ]
 ;;
@@ -1067,7 +1087,12 @@ let check_prelude_variant_order
 let rec expand_ty_for_erase rt_types ty =
   match Type.canonical_ty ty with
   | Type.TCon (name, args) as ty ->
-    if String.equal name type_expr_name || Prelude_type.is_ref_name name
+    if String.equal name type_expr_name
+       || Prelude_type.is_ref_name name
+       || Option.equal
+            Prelude_type.equal
+            (Prelude_type.find name)
+            (Some Sealed_expr)
     then ty
     else (
       match
@@ -1123,6 +1148,7 @@ module Lift_ty_desc = struct
         }
     | Product of Lift_field_desc.t list
     | Variant of Lift_case_desc.t list
+    | Sealed_expr
 end
 
 let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
@@ -1276,6 +1302,11 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                    , args ) ->
                    if Prelude_type.is_ref_name type_name
                    then Ok Lift_ty_desc.Raw_ptr
+                   else if Option.equal
+                             Prelude_type.equal
+                             (Prelude_type.find type_name)
+                             (Some Sealed_expr)
+                   then Ok Lift_ty_desc.Sealed_expr
                    else if String.equal type_name type_expr_name
                            && List.is_empty args
                    then
@@ -1440,6 +1471,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
             Bin_writer.write_u32 w c.disc_pos;
             Bin_writer.write_u64 w c.disc_val;
             write_fields c.fields)
+        | Sealed_expr -> Bin_writer.write_u8 w 11
       done;
       let bytes = Bin_writer.contents w in
       let desc_sid = Prog_ctx.intern_bytes t.prog bytes in

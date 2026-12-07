@@ -37,11 +37,16 @@ module Fn_info : sig
     }
 end
 
-module Viewpoint_entry : sig
-  type t =
-    { viewpoint : Module_path.t
-    ; sealed_ty : Type.ty option
-    }
+module Caller_vp_key : sig
+  type t = Module_path.t option [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+module Sealed_ty_key : sig
+  type t = Syntax.Sealed_ty.t [@@deriving compare, equal, sexp_of]
+
+  include Comparator.S with type t := t
 end
 
 module Extern_key : sig
@@ -99,9 +104,17 @@ module Prog_ctx : sig
     ; capture_tys : Type.ty Queue.t
     (** The type of each value code captures, by the index it passes
         [Runtime_fn.Quote_build_captured]. *)
-    ; viewpoints : Viewpoint_entry.t Queue.t
-    (** Viewpoints attached to quotes and [In_viewpoint] wrappers, indexed by
-        the id written into quote templates. *)
+    ; vp_paths : Module_path.t Queue.t
+    (** Deduplicated module viewpoint paths, indexed by [vp_id >= 0]. *)
+    ; vp_path_memo : int Module_path.Table.t
+    ; sealed_tys : Type.ty Queue.t
+    (** Deduplicated sealed types, indexed by [ty_id - 1] ([ty_id = 0] means
+        [None]). *)
+    ; mutable sealed_ty_memo : int Map.M(Sealed_ty_key).t
+    ; mutable pending_seal_tables : (Module_path.t option * Static_id.t) list
+    ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
+    ; all_caller_vps : Module_path.t option Queue.t
+    ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
     }
 
   val create
@@ -143,7 +156,23 @@ module Prog_ctx : sig
     -> Global_id.t
 
   val intern_exn : t -> string -> int
-  val intern_viewpoint : t -> Viewpoint_entry.t -> int
+  val intern_vp_path : t -> Module_path.t -> int
+  val intern_sealed_ty : t -> Type.ty option -> int
+
+  (** Reserves (or reuses within the current module) the static seal decision
+      table for [caller_vp], returning [(table_static_id, caller_vp_id)] where
+      [caller_vp_id = -1] for [None]. The table's bytes are populated in
+      [finalize_program] using [Viewpoint_seal.should_seal] once all viewpoints
+      and sealed types of the module are interned. *)
+  val reserve_seal_table : t -> Module_path.t option -> Static_id.t * int
+
+  (** Encodes incremental seal entries [(caller_vp_id, code_vp_id, ty_id)]
+      needed by previously lowered caller viewpoints for any [vp_paths] or
+      [sealed_tys] newly added since [(prev_vps, prev_tys)] (empty string if
+      none). *)
+  val encode_seal_delta : t -> prev_vps:int -> prev_tys:int -> string
+
+  val viewpoint_seal : t -> Viewpoint_seal.t option
 
   val intern_extern
     :  t

@@ -244,6 +244,7 @@ let level (e : Expr.t) : Level.t =
   | Record_update _
   | Expect _
   | Annotated _
+  | In_viewpoint _
   | Antiquote _
   | Error -> Atom
 ;;
@@ -954,6 +955,7 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     ^^ hardline
     ^^ text "end >."
   | Antiquote i -> text (sprintf "%%antiquote.%d" i)
+  | In_viewpoint { expr = inner; _ } -> parens (flat roots inner)
   | Deref pointer -> postfix roots pointer ^^ text ".*"
   | Addr place -> text "&" ^^ postfix roots place
   | Offset steps ->

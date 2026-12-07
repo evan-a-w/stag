@@ -20,8 +20,24 @@ module Error : sig
 end
 
 (** With [embedded], a local the code embeds is named [embedded] of it, rather
-    than an error: syntax to compare code by, not to splice. *)
+    than an error: syntax to compare code by, not to splice.
+
+    With [should_seal], each [In_viewpoint] node is preserved as an opaque
+    [Syntax.Expr.In_viewpoint] only when [should_seal] returns [true]; by
+    default every [In_viewpoint] node is preserved. *)
 val expr
   :  ?embedded:(Typed.Ident.t -> string)
+  -> ?should_seal:(viewpoint:Module_path.t -> sealed_ty:Type.ty option -> bool)
+  -> Typed.Expr.t
+  -> (Syntax.Expr.t, Error.t) Result.t
+
+(** Erases a code value quoted at [code_vp] with static inner type [sealed_ty],
+    called from [caller_vp]. Preserves [In_viewpoint] opaquely when [seal]
+    requires sealing across the boundary. *)
+val code
+  :  ?seal:Viewpoint_seal.t
+  -> code_vp:Module_path.t
+  -> caller_vp:Module_path.t option
+  -> sealed_ty:Type.ty option
   -> Typed.Expr.t
   -> (Syntax.Expr.t, Error.t) Result.t

@@ -71,7 +71,10 @@ end
 module Toplevel_state = struct
   type t =
     | Component of Typed.Scc.t (** None of its members' closures are bound. *)
-    | Unevaluated of Typed.Expr.t
+    | Unevaluated of
+        { body : Typed.Expr.t
+        ; viewpoint : Module_path.t
+        }
     | Evaluating
     | Evaluated
     | Failed of
@@ -115,6 +118,8 @@ type t =
   ; mutable check_code :
       (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
         option
+  ; mutable viewpoint_seal : Viewpoint_seal.t option
+  ; mutable viewpoint : Module_path.t option
   ; c_functions : C_call.t
   }
 
@@ -169,6 +174,8 @@ let create ~stamps () =
   ; argv = []
   ; phase = Run_time
   ; check_code = None
+  ; viewpoint_seal = None
+  ; viewpoint = None
   ; c_functions = C_call.create ()
   }
 ;;
@@ -184,6 +191,7 @@ let with_output t output ~f =
 
 let set_limits t limits = t.budget <- Budget.create limits
 let set_check_code t check = t.check_code <- Some check
+let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
 let set_fresh_type_id t fresh = t.fresh_type_id <- fresh
 
 let add_ident_info t ~ident ~info =
@@ -701,7 +709,8 @@ let collect_transitive_captures t (embedded : Embedded.t) (value : Value.t) =
     | Raw_ptr _
     | Offset _
     | Type _
-    | Ref _ -> ()
+    | Ref _
+    | Sealed_expr _ -> ()
   in
   walk_val value
 ;;
@@ -722,21 +731,29 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
     let%bindl.Local_result { global = () } = bind_functions t scc in
     force t ident
   | Some (Failed { error; uncatchable = _ }) -> Eval_result.error error
-  | Some (Unevaluated body) ->
+  | Some (Unevaluated { body; viewpoint }) ->
     Hashtbl.set t.toplevels ~key:ident ~data:Evaluating;
+    let prev_vp = t.viewpoint in
+    t.viewpoint <- Some viewpoint;
     (* An exception, eg. from [reflect], abandons the evaluation, to be done
        again when next forced. *)
     (match
        eval t ~env:(Env.create ()) ~level:0 ~type_subst:Type_subst.empty body
      with
      | exception exn ->
-       Hashtbl.set t.toplevels ~key:ident ~data:(Unevaluated body);
+       t.viewpoint <- prev_vp;
+       Hashtbl.set
+         t.toplevels
+         ~key:ident
+         ~data:(Unevaluated { body; viewpoint });
        raise exn
      | Ok { global = value } ->
+       t.viewpoint <- prev_vp;
        Env.set t.env ~ident ~value;
        Hashtbl.set t.toplevels ~key:ident ~data:Evaluated;
        Eval_result.return ()
      | Error { global = error } ->
+       t.viewpoint <- prev_vp;
        let uncatchable =
          match Runtime_error.of_error error with
          | Some { kind = Raised exn; loc } ->
@@ -816,12 +833,13 @@ and bind_functions t ({ members } : Typed.Scc.t) : unit Eval_result.t @ local
   match
     Eval_result.List.map
       functions
-      ~f:(fun ({ ident; body; _ }, args) -> exclave_
+      ~f:(fun ({ ident; body; viewpoint; _ }, args) -> exclave_
         closure
           t
           ~env:t.env
           ~level:0
           ~type_subst:Type_subst.empty
+          ~viewpoint:(Some viewpoint)
           ~ident
           ~args
           ~body)
@@ -837,8 +855,8 @@ and bind_functions t ({ members } : Typed.Scc.t) : unit Eval_result.t @ local
     List.iter2_exn functions closures ~f:(fun ({ ident; _ }, _) value ->
       Env.set t.env ~ident ~value;
       Hashtbl.set t.toplevels ~key:ident ~data:Evaluated);
-    List.iter values ~f:(fun { ident; body; _ } ->
-      Hashtbl.set t.toplevels ~key:ident ~data:(Unevaluated body));
+    List.iter values ~f:(fun { ident; body; viewpoint; _ } ->
+      Hashtbl.set t.toplevels ~key:ident ~data:(Unevaluated { body; viewpoint }));
     Eval_result.return ()
 
 and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
@@ -902,7 +920,9 @@ and eval t ~env ~level ~type_subst expr : Value.t Eval_result.t @ local
   match Budget.enter t.budget ~loc:expr.loc with
   | Error error -> Eval_result.error error
   | Ok () ->
+    let prev_vp = t.viewpoint in
     let result = run t ~env ~level ~type_subst expr in
+    t.viewpoint <- prev_vp;
     Budget.exit t.budget;
     result
 
@@ -925,8 +945,12 @@ and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
      | Ok { global = f } ->
        (match eval t ~env ~level ~type_subst arg with
         | Error { global = error } -> exclave_ Failed error
-        | Ok { global = arg } -> exclave_ apply t f arg ~loc:expr.loc))
-  | Annotated (expr, _) | Marked (_, expr) | In_viewpoint { expr; _ } ->
+        | Ok { global = arg_val } ->
+          exclave_ apply t f arg_val ~arg_ty:arg.ty ~type_subst ~loc:expr.loc))
+  | Annotated (expr, _) | Marked (_, expr) ->
+    exclave_ Eval { env; level; type_subst; expr }
+  | In_viewpoint { viewpoint; sealed_ty = _; expr } ->
+    t.viewpoint <- Some viewpoint;
     exclave_ Eval { env; level; type_subst; expr }
   | Let { ident; args; body; in_; _ } ->
     (match bind_let t ~env ~level ~type_subst ~ident ~args ~body with
@@ -998,6 +1022,12 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
               then v
               else Value.Function { fn with type_subst }
             | None -> v)
+         | Value.Intrinsic
+             ({ intrinsic = Erase; applied = []; viewpoint = None } as r) ->
+           (match t.viewpoint with
+            | Some ({ root = Program; _ } as vp) ->
+              Value.Intrinsic { r with viewpoint = Some vp }
+            | Some { root = Prelude; _ } | None -> v)
          | _ -> v
        in
        Eval_result.return v)
@@ -1008,7 +1038,12 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
     Eval_result.return
       (Value.External { symbol; signature; at_compile_time; applied = [] })
   | Var (Intrinsic intrinsic, _) ->
-    Eval_result.return (Value.Intrinsic { intrinsic; applied = [] })
+    let viewpoint =
+      match intrinsic, t.viewpoint with
+      | Erase, Some ({ root = Program; _ } as vp) -> Some vp
+      | _ -> None
+    in
+    Eval_result.return (Value.Intrinsic { intrinsic; applied = []; viewpoint })
   | Type ty -> Eval_result.return (Value.Type ty)
   | Assign (var_ref, _, value) ->
     let%bindl.Local_result { global = value } =
@@ -1054,6 +1089,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
       ~env
       ~level
       ~type_subst
+      ~viewpoint:t.viewpoint
       ~ident:first
       ~args:(Nonempty_list.to_list args)
       ~body
@@ -1316,11 +1352,20 @@ and bind_let t ~env ~level ~type_subst ~ident ~args ~body
   let%mapl_fun.Local_result { global = value } =
     match args with
     | [] -> eval t ~env ~level ~type_subst body
-    | _ :: _ -> closure t ~env ~level ~type_subst ~ident ~args ~body
+    | _ :: _ ->
+      closure
+        t
+        ~env
+        ~level
+        ~type_subst
+        ~viewpoint:t.viewpoint
+        ~ident
+        ~args
+        ~body
   in
   { global = Env.set env ~ident ~value }
 
-and closure t ~env ~level ~type_subst ~ident ~args ~body
+and closure t ~env ~level ~type_subst ~viewpoint ~ident ~args ~body
   : Value.t Eval_result.t @ local
   = exclave_
   let captures =
@@ -1329,19 +1374,44 @@ and closure t ~env ~level ~type_subst ~ident ~args ~body
   in
   match Env.of_captures env ~fallback:t.env ~captures with
   | Ok env ->
-    Eval_result.return (Value.Function { args; body; env; level; type_subst })
+    Eval_result.return
+      (Value.Function { args; body; env; level; type_subst; viewpoint })
   | Error error -> Eval_result.error error
 
-and apply t (f : Value.t) arg ~loc : Next.t =
+and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
+  let rec head_expand (ty : Type.ty) =
+    match Type.canonical_ty ty with
+    | Type.TCon (name, args) ->
+      (match
+         Type_subst.expand_alias_once
+           t.type_decls
+           ~fresh_id:t.fresh_type_id
+           name
+           args
+       with
+       | Some expanded -> head_expand expanded
+       | None -> ty)
+    | other -> other
+  in
+  let inst = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id arg_ty in
+  match head_expand inst with
+  | Type.TCode { inner; _ } -> Some inner
+  | _ -> None
+
+and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
   match f with
-  | Function { args = param :: args; body; env; level; type_subst } ->
+  | Function { args = param :: args; body; env; level; type_subst; viewpoint }
+    ->
     let env = Env.extend env in
     Env.set env ~ident:param ~value:arg;
     (match args with
-     | [] -> exclave_ Eval { env; level; type_subst; expr = body }
+     | [] ->
+       t.viewpoint <- viewpoint;
+       exclave_ Eval { env; level; type_subst; expr = body }
      | _ :: _ ->
-       exclave_ Value (Function { args; body; env; level; type_subst }))
-  | Intrinsic { intrinsic = Run; applied = [] } ->
+       exclave_
+       Value (Function { args; body; env; level; type_subst; viewpoint }))
+  | Intrinsic { intrinsic = Run; applied = []; viewpoint = _ } ->
     (match arg with
      | Code { expr; persistent; embedded_types; level; viewpoint } ->
        let checked =
@@ -1390,9 +1460,12 @@ and apply t (f : Value.t) arg ~loc : Next.t =
      | _ ->
        raise_s
          [%message "Intrinsic applied to an ill-typed argument" (arg : Value.t)])
-  | _ -> exclave_ Next.of_local_result (apply_non_function t f arg ~loc)
+  | _ ->
+    exclave_
+    Next.of_local_result (apply_non_function t f arg ~arg_ty ~type_subst ~loc)
 
-and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
+and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
+  : Value.t Eval_result.t @ local
   = exclave_
   match f with
   | Prim { prim; applied } ->
@@ -1439,10 +1512,12 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
       | Error (Failure message) ->
         raise_exn ~loc (prim_exception (Failure message))
       | Error (Runtime_error message) -> runtime_error ~loc message)
-  | Intrinsic { intrinsic; applied } ->
+  | Intrinsic { intrinsic; applied; viewpoint = intrinsic_vp } ->
     let applied = arg :: applied in
     if List.length applied < Intrinsic.arity intrinsic
-    then Eval_result.return (Value.Intrinsic { intrinsic; applied })
+    then
+      Eval_result.return
+        (Value.Intrinsic { intrinsic; applied; viewpoint = intrinsic_vp })
     else (
       let args = List.rev applied in
       let option_none =
@@ -1621,14 +1696,18 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
              (Intrinsic.public_name intrinsic))
       | ( Erase
         , [ Code
-              { expr
-              ; persistent = _
-              ; embedded_types = _
-              ; level = _
-              ; viewpoint = _
-              }
+              { expr; persistent = _; embedded_types = _; level = _; viewpoint }
           ] ) ->
-        (match Erase.expr expr with
+        let sealed_ty = code_inner_ty t ~type_subst arg_ty in
+        let caller_vp = Option.first_some intrinsic_vp t.viewpoint in
+        (match
+           Erase.code
+             ?seal:t.viewpoint_seal
+             ~code_vp:viewpoint
+             ~caller_vp
+             ~sealed_ty
+             expr
+         with
          | Ok expr -> Eval_result.return (Syntax_value.Expr.to_value expr)
          | Error Reached_error -> reached_error ~loc
          | Error (Inexpressible error) ->
@@ -1753,7 +1832,7 @@ and build_step
       code_expr
       ~code_viewpoint
       ~splice_viewpoint:viewpoint
-      ~sealed_ty:expr.ty
+      ~sealed_ty:(Type_subst.apply type_subst ~fresh_id:t.fresh_type_id expr.ty)
       ~loc:expr.loc
       ~subs
       ~level:(level + 1)
@@ -1807,30 +1886,45 @@ let at_compile_time t ~(reflect : Reflector.t) ~f =
 
 let splice t ~code ~level ~viewpoint ~entry ~reflect =
   at_compile_time t ~reflect ~f:(fun () ->
-    let%bind code_expr, embedded, embedded_types, code_viewpoint =
-      eval_code t ~env:(Env.create ()) ~level ~type_subst:Type_subst.empty code
-    in
-    Map.iteri embedded ~f:(fun ~key ~data ->
-      Env.set t.env ~ident:key ~value:data);
-    let%map instantiated =
-      instantiate t code_expr ~code_viewpoint ~splice_viewpoint:viewpoint ~entry
-    in
-    let expr =
-      if Module_path.equal code_viewpoint viewpoint
-      then instantiated
-      else
-        { Typed.Expr.desc =
-            In_viewpoint
-              { viewpoint = code_viewpoint
-              ; sealed_ty = None
-              ; expr = instantiated
-              }
-        ; ty = instantiated.ty
-        ; loc = instantiated.loc
-        ; made = Typed.Expr.Made.none
-        }
-    in
-    expr, embedded_types)
+    let outer_vp = t.viewpoint in
+    t.viewpoint <- Some viewpoint;
+    Exn.protect
+      ~finally:(fun () -> t.viewpoint <- outer_vp)
+      ~f:(fun () ->
+        let%bind code_expr, embedded, embedded_types, code_viewpoint =
+          eval_code
+            t
+            ~env:(Env.create ())
+            ~level
+            ~type_subst:Type_subst.empty
+            code
+        in
+        Map.iteri embedded ~f:(fun ~key ~data ->
+          Env.set t.env ~ident:key ~value:data);
+        let%map instantiated =
+          instantiate
+            t
+            code_expr
+            ~code_viewpoint
+            ~splice_viewpoint:viewpoint
+            ~entry
+        in
+        let expr =
+          if Module_path.equal code_viewpoint viewpoint
+          then instantiated
+          else
+            { Typed.Expr.desc =
+                In_viewpoint
+                  { viewpoint = code_viewpoint
+                  ; sealed_ty = None
+                  ; expr = instantiated
+                  }
+            ; ty = instantiated.ty
+            ; loc = instantiated.loc
+            ; made = Typed.Expr.Made.none
+            }
+        in
+        expr, embedded_types))
 ;;
 
 let eval_global t ~env ~level expr =
@@ -1838,9 +1932,13 @@ let eval_global t ~env ~level expr =
     (eval t ~env ~level ~type_subst:Type_subst.empty expr) [@nontail]
 ;;
 
-let run t expr ~level ~reflect =
+let run t ?viewpoint expr ~level ~reflect =
   at_compile_time t ~reflect ~f:(fun () ->
-    eval_global t ~env:(Env.create ()) ~level expr)
+    let prev_vp = t.viewpoint in
+    t.viewpoint <- viewpoint;
+    Exn.protect
+      ~f:(fun () -> eval_global t ~env:(Env.create ()) ~level expr)
+      ~finally:(fun () -> t.viewpoint <- prev_vp))
 ;;
 
 let run_expect_test t ({ body; _ } : Typed.Expect_test.t) ~on_expect =

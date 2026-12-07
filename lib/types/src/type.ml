@@ -551,6 +551,158 @@ let comparison ?(same_var = Arrow_modes.same_var) () =
 let same_ty ?same_var ty1 ty2 = same_ty' (comparison ?same_var ()) ty1 ty2
 let same_row ?same_var row1 row2 = same_row' (comparison ?same_var ()) row1 row2
 
+let compare_mode_side (a : Arrow_modes.Side.t) (b : Arrow_modes.Side.t) =
+  let tag = function
+    | Arrow_modes.Side.Fixed _ -> 0
+    | Var _ -> 1
+    | Var_at _ -> 2
+  in
+  match a, b with
+  | Fixed a, Fixed b -> Mode.Const.compare a b
+  | Var a, Var b -> Int.compare (Mode.Var.id a) (Mode.Var.id b)
+  | Var_at a, Var_at b ->
+    let c = Int.compare (Mode.Var.id a.var) (Mode.Var.id b.var) in
+    if c <> 0 then c else Mode.Locality.compare a.locality b.locality
+  | (Fixed _ | Var _ | Var_at _), _ -> Int.compare (tag a) (tag b)
+;;
+
+let compare_arrow_modes (a : Arrow_modes.t) (b : Arrow_modes.t) =
+  let c = compare_mode_side a.arg b.arg in
+  if c <> 0
+  then c
+  else (
+    let c = compare_mode_side a.res b.res in
+    if c <> 0 then c else compare_mode_side a.curry b.curry)
+;;
+
+let compare_entry_modes (a : Entry_modes.t) (b : Entry_modes.t) =
+  let c = compare_mode_side a.read b.read in
+  if c <> 0 then c else compare_mode_side a.write b.write
+;;
+
+let compare_mode_arg (a : Mode_arg.t) (b : Mode_arg.t) =
+  match a, b with
+  | Fixed a, Fixed b ->
+    let c = Mode.Stage.compare a.stage b.stage in
+    if c <> 0 then c else Mode.Provenance.compare a.provenance b.provenance
+  | Var a, Var b -> Int.compare (Mode.Var.id a) (Mode.Var.id b)
+  | Fixed _, Var _ -> -1
+  | Var _, Fixed _ -> 1
+;;
+
+let compare_presence p1 p2 =
+  let tag = function
+    | Present -> 0
+    | Absent -> 1
+    | PVar _ -> 2
+  in
+  match canonical_presence p1, canonical_presence p2 with
+  | Present, Present | Absent, Absent -> 0
+  | PVar v1, PVar v2 -> Int.compare v1.id v2.id
+  | p1, p2 -> Int.compare (tag p1) (tag p2)
+;;
+
+let compare_ty ty1 ty2 =
+  let tys = Link_pairs.create () in
+  let rows = Link_pairs.create () in
+  let ty_tag = function
+    | TVar _ -> 0
+    | TCon _ -> 1
+    | TArrow _ -> 2
+    | TTuple _ -> 3
+    | TCode _ -> 4
+    | TRecord _ -> 5
+    | TVariant _ -> 6
+  in
+  let rec go_ty ty1 ty2 =
+    if phys_equal ty1 ty2
+    then 0
+    else (
+      let left = canonical_ty ty1 in
+      let right = canonical_ty ty2 in
+      if phys_equal left right
+      then 0
+      else if match left, right with
+              | TRecord _, TRecord _ | TVariant _, TVariant _ -> false
+              | _ -> Link_pairs.ty tys ty1 ty2
+      then 0
+      else (
+        match left, right with
+        | TVar v1, TVar v2 -> Int.compare v1.id v2.id
+        | TCon (n1, args1), TCon (n2, args2) ->
+          let c = String.compare n1 n2 in
+          if c <> 0 then c else List.compare go_arg args1 args2
+        | TArrow (a1, b1, m1), TArrow (a2, b2, m2) ->
+          let c = compare_arrow_modes m1 m2 in
+          if c <> 0
+          then c
+          else (
+            let c = go_ty a1 a2 in
+            if c <> 0 then c else go_ty b1 b2)
+        | TTuple ts1, TTuple ts2 -> List.compare go_ty ts1 ts2
+        | TCode c1, TCode c2 ->
+          let c = compare_mode_side c1.mode c2.mode in
+          if c <> 0
+          then c
+          else (
+            let c = go_ty c1.inner c2.inner in
+            if c <> 0 then c else go_row c1.context c2.context)
+        | TRecord { id = id1; _ }, TRecord { id = id2; _ }
+        | TVariant { id = id1; _ }, TVariant { id = id2; _ } ->
+          Int.compare id1 id2
+        | ( ( TVar _
+            | TCon _
+            | TArrow _
+            | TTuple _
+            | TCode _
+            | TRecord _
+            | TVariant _ )
+          , _ ) -> Int.compare (ty_tag left) (ty_tag right)))
+  and go_row row1 row2 =
+    let row_tag = function
+      | REmpty -> 0
+      | RVar _ -> 1
+      | RExtend _ -> 2
+    in
+    if phys_equal row1 row2 || Link_pairs.row rows row1 row2
+    then 0
+    else (
+      match canonical_row row1, canonical_row row2 with
+      | REmpty, REmpty -> 0
+      | RVar v1, RVar v2 -> Int.compare v1.id v2.id
+      | RExtend (n1, p1, a1, m1, t1, r1), RExtend (n2, p2, a2, m2, t2, r2) ->
+        let c = String.compare n1 n2 in
+        if c <> 0
+        then c
+        else (
+          let c = compare_presence p1 p2 in
+          if c <> 0
+          then c
+          else (
+            let c = compare_presence a1 a2 in
+            if c <> 0
+            then c
+            else (
+              let c = Option.compare compare_entry_modes m1 m2 in
+              if c <> 0
+              then c
+              else (
+                let c = go_ty t1 t2 in
+                if c <> 0 then c else go_row r1 r2))))
+      | r1, r2 -> Int.compare (row_tag r1) (row_tag r2))
+  and go_arg a1 a2 =
+    match a1, a2 with
+    | ATy t1, ATy t2 -> go_ty t1 t2
+    | ARow r1, ARow r2 -> go_row r1 r2
+    | AMode m1, AMode m2 -> compare_mode_arg m1 m2
+    | ATy _, (ARow _ | AMode _) -> -1
+    | ARow _, AMode _ -> -1
+    | ARow _, ATy _ -> 1
+    | AMode _, (ATy _ | ARow _) -> 1
+  in
+  go_ty ty1 ty2
+;;
+
 let same_lock
   ~same_var
   (a : Mode.Lock_chain.Lock.t)

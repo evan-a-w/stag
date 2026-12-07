@@ -432,6 +432,8 @@ module Expr = struct
     | Annotated (expr, annot) -> Annotated (sub expr, annot)
     | Forget (names, expr) -> Forget (names, sub expr)
     | Attributed (expr, attribute) -> Attributed (sub expr, attribute)
+    | In_viewpoint { viewpoint; sealed_ty; expr } ->
+      In_viewpoint { viewpoint; sealed_ty; expr = sub expr }
     | Antiquote _ | Error -> Error
   ;;
 

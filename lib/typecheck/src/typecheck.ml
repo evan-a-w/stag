@@ -3128,6 +3128,7 @@ and splice_syntax
       (fun ~reflect ->
         Interpreter.run
           program.interpreter
+          ~viewpoint:(Module_scope.path scope.module_)
           code
           ~level:(scope.level - 1)
           ~reflect)
@@ -4308,7 +4309,12 @@ let run_at_compile_time
         ~loc
         program
         (fun ~reflect ->
-          Interpreter.run program.interpreter expr ~level:(-1) ~reflect)
+          Interpreter.run
+            program.interpreter
+            ~viewpoint:(Module_scope.path scope.module_)
+            expr
+            ~level:(-1)
+            ~reflect)
         ~error
     in
     if Result.is_error res
@@ -7501,6 +7507,9 @@ let rec check_unit
       Module_scope.in_layer module_ layer, toplevel)
   in
   Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
+  Interpreter.set_viewpoint_seal
+    interpreter
+    (Viewpoint_seals.create fresh program_env.type_env root);
   Interpreter.set_fresh_type_id interpreter (fun () -> Fresh.id fresh);
   Prelude_units.prepare
     units
@@ -7851,6 +7860,9 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
   in
   Timings.record Module_scope (fun () -> Module_scope.add root program);
   Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
+  Interpreter.set_viewpoint_seal
+    interpreter
+    (Viewpoint_seals.create fresh program_env.type_env root);
   let checked = check_module fresh program_env root in
   check_ids ();
   checked
