@@ -54,3 +54,9 @@ val of_type : Type.ty -> (t, Problem.t) Core.Result.t
 (** The type of the external as a stag value, of a type [of_type] accepts: [ty]
     with its C integer types ([C.int] etc.) as [int], and the same modes. *)
 val value_type : Type.ty -> Type.ty
+
+module Marshalling_error : sig
+  val nul_in_string : symbol:string -> index:int -> string
+  val arg_out_of_range : symbol:string -> index:int -> c_int:C_int.t -> string
+  val result_out_of_range : symbol:string -> string
+end

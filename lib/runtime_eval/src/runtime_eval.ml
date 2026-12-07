@@ -1301,6 +1301,7 @@ let rec eval_expr
      with
      | Ok () -> Done
      | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
+     | Error (Failure msg) -> raise_prim_exn t ~loc (Failure msg)
      | Error (Runtime_error msg) -> raise_runtime_error ~loc msg)
   | External_val { symbol; signature; at_compile_time } ->
     let handle =
@@ -2388,6 +2389,7 @@ and dispatch_indirect
          with
          | Ok () -> Done
          | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
+         | Error (Failure msg) -> raise_prim_exn t ~loc (Failure msg)
          | Error (Runtime_error msg) -> raise_runtime_error ~loc msg)
      | None ->
        raise (Eval_failed (Error.create_s [%message "Applied a non-function"])))

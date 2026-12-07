@@ -4,8 +4,6 @@
   (pps ppx_jane))
  (libraries
   core
-  ctypes
-  ctypes-foreign
   stdlib_stable
   stdlib_upstream_compatible
   stag_common
@@ -13,6 +11,7 @@
   stag_types
   stag_syntax
   stag_ir
+  stag_c_call
   stag_eval
   stag_runtime
   stag_runtime_types))

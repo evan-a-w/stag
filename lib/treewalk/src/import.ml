@@ -28,5 +28,6 @@ module Local_result = Stag_common.Local_result
 module C_signature = Stag_ir.C_signature
 module C_int = Stag_ir.C_int
 module Compile_time_c_calls = Stag_ir.Compile_time_c_calls
+module Shared_c_call = Stag_c_call.C_call
 module Type = Stag_types.Type
 module Signature = Stag_types.Signature

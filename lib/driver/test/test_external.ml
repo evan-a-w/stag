@@ -279,7 +279,7 @@ let out_of_range = strtoull "9223372036854775808" (Unsafe.Raw_ptr.of_int 0) 10
     (strtoull <fun>)
     (in_range 9223372036854775807)
     (max_u64 9223372036854775807)
-    ("The external strtoull could not be called: it returned 9223372036854775808, which is out of the range of int (64 bits)"
+    ("Uncaught exception Failure \"The external strtoull: returned value out of signed 64-bit int range\""
      @ t.stag:6:19-78)
     |}]
 ;;
@@ -494,7 +494,7 @@ external byte : C.uint8 -> C.uint8 = "abs"
     -- evaluated
     (abs <fun>)
     (byte <fun>)
-    ("The external abs could not be called: argument 1 (2147483648) is out of the range of C.int"
+    ("Uncaught exception Failure \"The external abs: argument 1 is out of range of C.int\""
      @ t.stag:4:14-28)
     val abs : int -> int
     val byte : int -> int
@@ -503,7 +503,7 @@ external byte : C.uint8 -> C.uint8 = "abs"
     -- evaluated
     (abs <fun>)
     (byte <fun>)
-    ("The external abs could not be called: argument 1 (-2147483649) is out of the range of C.int"
+    ("Uncaught exception Failure \"The external abs: argument 1 is out of range of C.int\""
      @ t.stag:4:16-54)
     val abs : int -> int
     val byte : int -> int
@@ -512,7 +512,7 @@ external byte : C.uint8 -> C.uint8 = "abs"
     -- evaluated
     (abs <fun>)
     (byte <fun>)
-    ("The external abs could not be called: argument 1 (-1) is out of the range of C.uint8"
+    ("Uncaught exception Failure \"The external abs: argument 1 is out of range of C.uint8\""
      @ t.stag:4:24-42)
     val abs : int -> int
     val byte : int -> int
@@ -521,7 +521,7 @@ external byte : C.uint8 -> C.uint8 = "abs"
     -- evaluated
     (abs <fun>)
     (byte <fun>)
-    ("The external abs could not be called: argument 1 (256) is out of the range of C.uint8"
+    ("Uncaught exception Failure \"The external abs: argument 1 is out of range of C.uint8\""
      @ t.stag:4:19-27)
     |}]
 ;;
@@ -567,7 +567,7 @@ let too_big = strtoull "18446744073709551615" (Unsafe.Raw_ptr.of_int 0) 10
     -- evaluated at compile time
     -- evaluated
     (strtoull <fun>)
-    ("The external strtoull could not be called: it returned 18446744073709551615, which is out of the range of int (64 bits)"
+    ("Uncaught exception Failure \"The external strtoull: returned value out of signed 64-bit int range\""
      @ t.stag:3:14-74)
     |}]
 ;;
@@ -621,7 +621,7 @@ external strnlen : string -> C.size_t -> C.size_t = "strnlen"
     -- evaluated
     (ffsll_u64 <fun>)
     (strnlen <fun>)
-    ("The external ffsll could not be called: argument 1 (-1) is out of the range of C.uint64"
+    ("Uncaught exception Failure \"The external ffsll: argument 1 is out of range of C.uint64\""
      @ t.stag:4:14-28)
     val ffsll_u64 : int -> int
     val strnlen : string -> int -> int
@@ -630,7 +630,7 @@ external strnlen : string -> C.size_t -> C.size_t = "strnlen"
     -- evaluated
     (ffsll_u64 <fun>)
     (strnlen <fun>)
-    ("The external ffsll could not be called: argument 1 (-9223372036854775808) is out of the range of C.uint64"
+    ("Uncaught exception Failure \"The external ffsll: argument 1 is out of range of C.uint64\""
      @ t.stag:4:14-58)
     val ffsll_u64 : int -> int
     val strnlen : string -> int -> int
@@ -639,7 +639,7 @@ external strnlen : string -> C.size_t -> C.size_t = "strnlen"
     -- evaluated
     (ffsll_u64 <fun>)
     (strnlen <fun>)
-    ("The external strnlen could not be called: argument 2 (-1) is out of the range of C.size_t"
+    ("Uncaught exception Failure \"The external strnlen: argument 2 is out of range of C.size_t\""
      @ t.stag:4:15-33)
     val ffsll_u64 : int -> int
     val strnlen : string -> int -> int
@@ -648,7 +648,7 @@ external strnlen : string -> C.size_t -> C.size_t = "strnlen"
     -- evaluated
     (ffsll_u64 <fun>)
     (strnlen <fun>)
-    ("The external strnlen could not be called: argument 2 (-9223372036854775808) is out of the range of C.size_t"
+    ("Uncaught exception Failure \"The external strnlen: argument 2 is out of range of C.size_t\""
      @ t.stag:4:15-63)
     |}]
 ;;
@@ -695,7 +695,7 @@ let nul = strlen "a\000b"
     -- evaluated at compile time
     -- evaluated
     (strlen <fun>)
-    ("The external strlen could not be called: argument 1, the string \"a\\000b\", has a NUL character, so can't be passed to C"
+    ("Uncaught exception Failure \"The external strlen: argument 1 contains a NUL byte\""
      @ t.stag:3:10-25)
     |}];
   run
@@ -710,7 +710,7 @@ let long = strcmp "fine" "a string longer than is shown in an error, \000 with a
     -- evaluated at compile time
     -- evaluated
     (strcmp <fun>)
-    ("The external strcmp could not be called: argument 2, the string \"a string longer than is shown in\"..., has a NUL character, so can't be passed to C"
+    ("Uncaught exception Failure \"The external strcmp: argument 2 contains a NUL byte\""
      @ t.stag:3:11-85)
     |}];
   run
@@ -725,7 +725,7 @@ let second = abs3 1 256 0
     -- evaluated at compile time
     -- evaluated
     (abs3 <fun>)
-    ("The external abs could not be called: argument 2 (256) is out of the range of C.uint8"
+    ("Uncaught exception Failure \"The external abs: argument 2 is out of range of C.uint8\""
      @ t.stag:3:13-25)
     |}];
   run
@@ -740,7 +740,7 @@ let third = abs3 1 2 128
     -- evaluated at compile time
     -- evaluated
     (abs3 <fun>)
-    ("The external abs could not be called: argument 3 (128) is out of the range of C.int8"
+    ("Uncaught exception Failure \"The external abs: argument 3 is out of range of C.int8\""
      @ t.stag:3:12-24)
     |}]
 ;;
@@ -761,4 +761,94 @@ external r : int -> C.int8 = "r"
   modes {|external c : C.int -> string = "c"|};
   [%expect
     {| The external c has no C signature: string would be returned by C as a pointer, which is not supported yet |}]
+;;
+
+let%expect_test "C marshalling errors raise catchable Failure, while missing \
+                 symbols remain fatal"
+  =
+  run
+    {|
+external strlen : string -> C.size_t = "strlen"
+external strnlen : string -> C.size_t -> C.size_t = "strnlen"
+external narrow_i8 : C.int8 -> C.int = "abs"
+external ffsll_u64 : C.uint64 -> C.int = "ffsll"
+external strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+
+let nul_caught =
+  match strlen "a\000b" with
+  | n -> Int.to_string n
+  | exception Failure msg -> String.append "CAUGHT: " msg
+
+let i8_caught =
+  match narrow_i8 128 with
+  | n -> Int.to_string n
+  | exception Failure msg -> String.append "CAUGHT: " msg
+
+let u64_arg_caught =
+  match ffsll_u64 (-1) with
+  | n -> Int.to_string n
+  | exception Failure msg -> String.append "CAUGHT: " msg
+
+let u64_ret_caught =
+  match strtoull "9223372036854775808" (Unsafe.Raw_ptr.of_int 0) 10 with
+  | n -> Int.to_string n
+  | exception Failure msg -> String.append "CAUGHT: " msg
+
+let curried_caught =
+  let f = strnlen "abc" in
+  match f (-1) with
+  | n -> Int.to_string n
+  | exception Failure msg -> String.append "CAUGHT: " msg
+|};
+  [%expect
+    {|
+    val strlen : string -> int
+    val strnlen : string -> int -> int
+    val narrow_i8 : int -> int
+    val ffsll_u64 : int -> int
+    val strtoull : string -> C.ptr -> int -> int
+    val nul_caught : string
+    val i8_caught : string
+    val u64_arg_caught : string
+    val u64_ret_caught : string
+    val curried_caught : string
+    -- evaluated at compile time
+    -- evaluated
+    (strlen <fun>)
+    (strnlen <fun>)
+    (narrow_i8 <fun>)
+    (ffsll_u64 <fun>)
+    (strtoull <fun>)
+    (nul_caught
+     (String "CAUGHT: The external strlen: argument 1 contains a NUL byte"))
+    (i8_caught
+     (String "CAUGHT: The external abs: argument 1 is out of range of C.int8"))
+    (u64_arg_caught
+     (String
+      "CAUGHT: The external ffsll: argument 1 is out of range of C.uint64"))
+    (u64_ret_caught
+     (String
+      "CAUGHT: The external strtoull: returned value out of signed 64-bit int range"))
+    (curried_caught
+     (String
+      "CAUGHT: The external strnlen: argument 2 is out of range of C.size_t"))
+    |}];
+  run
+    {|
+external missing : int -> int = "stag_no_such_symbol"
+let uncaught_missing =
+  match missing 1 with
+  | n -> Int.to_string n
+  | exception _ -> "should not be caught"
+|};
+  [%expect
+    {|
+    val missing : int -> int
+    val uncaught_missing : string
+    -- evaluated at compile time
+    -- evaluated
+    (missing <fun>)
+    ("The external stag_no_such_symbol could not be called: there is no such C symbol"
+     @ t.stag:4:8-17)
+    |}]
 ;;

@@ -979,9 +979,9 @@ int64 uint8 uint16 uint32 uint64 int uint long ulong size_t`; the result may be
 meaningful only in an external's type: stag sees each as an `int`, so
 `external abs : C.int -> C.int = "abs"` is `val abs : int -> int`, and
 converting is checked: an argument out of the C type's range, or a result out
-of `int`'s signed 64-bit range, is a runtime error. A `string` argument is passed as a
+of `int`'s signed 64-bit range, raises `Failure`. A `string` argument is passed as a
 `const char *` to a NUL-terminated copy, valid only during the call; a string
-holding a NUL is a runtime error. Other pointers (a `string` result,
+holding a NUL raises `Failure`. Other pointers (a `string` result,
 `ptr[...]`) are not supported yet, and other types are rejected. The symbol
 must be non-empty, with no NUL character. The C function must have exactly
 that signature: nothing checks it. For instance C's `isdigit` returns an

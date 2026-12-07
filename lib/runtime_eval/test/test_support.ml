@@ -502,13 +502,9 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
     {|
     ((abs_ok (Ok 42))
      (abs_hi
-      (Error
-       (Runtime_error
-        "The external abs could not be called: argument 1 (2147483648) is out of the range of C.int")))
+      (Error (Failure "The external abs: argument 1 is out of range of C.int")))
      (abs_u8_neg
-      (Error
-       (Runtime_error
-        "The external abs could not be called: argument 1 (-1) is out of the range of C.uint8")))
+      (Error (Failure "The external abs: argument 1 is out of range of C.uint8")))
      (denied
       (Error
        (Runtime_error
@@ -519,19 +515,15 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
         "The external stag_no_such_symbol_xyz could not be called: there is no such C symbol")))
      (strlen_ok (Ok 5))
      (strlen_nul
-      (Error
-       (Runtime_error
-        "The external strlen could not be called: argument 1, the string \"a\\000b\", has a NUL character, so can't be passed to C")))
+      (Error (Failure "The external strlen: argument 1 contains a NUL byte")))
      (strlen_long_nul
-      (Error
-       (Runtime_error
-        "The external strlen could not be called: argument 1, the string \"a string longer than is shown in\"..., has a NUL character, so can't be passed to C")))
+      (Error (Failure "The external strlen: argument 1 contains a NUL byte")))
      (atoll_big (Ok 4611686018427387904)) (atoll_max (Ok 9223372036854775807))
      (atoll_min (Ok -9223372036854775808)) (labs_64 (Ok 9223372036854775807))
      (uint64_overflow
       (Error
-       (Runtime_error
-        "The external strtoull could not be called: it returned 9223372036854775808, which is out of the range of int (64 bits)")))
+       (Failure
+        "The external strtoull: returned value out of signed 64-bit int range")))
      (strcmp_snap (Ok Neg)))
     |}]
 ;;
