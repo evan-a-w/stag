@@ -265,8 +265,14 @@ Only immediates cross the boundary for now (`int` as `int64_t`, `bool`,
 and `unit` as `void`), and `string` arguments, as a `const char *` to a
 NUL-terminated copy (on the data stack, once compiled) that C may not retain
 beyond the call: other pointers are not supported yet, and signatures that
-can't be expressed are rejected. Stag's buffered output is flushed before
-each call, so C's writes (and its `exit`) keep their order with stag's. A stag function passed to C as a
+can't be expressed are rejected. Value-marshalling failures — a `string`
+argument containing a NUL byte, an integer argument outside its C integer
+type's range, or an unsigned 64-bit return value outside signed 64-bit `int`
+range — raise a catchable `Failure` exception consistently across
+`Treewalk`, `Runtime_eval`, and compiled native code. Missing C symbols and
+compile-time C-call policy denials remain uncatchable fatal runtime errors.
+Stag's buffered output is flushed before each call, so C's writes (and its
+`exit`) keep their order with stag's. A stag function passed to C as a
 callback must be `@ static`: a
 `static` closure carries a C ABI entry point, as it needs no environment.
 Callbacks are not implemented yet.

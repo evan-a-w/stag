@@ -3666,3 +3666,173 @@ let _ =
        (stderr "Fatal error: test.stag:3:23-45: Initialization of bad failed\n"))))
     |}]
 ;;
+
+let%expect_test "native parity: C FFI marshalling errors raise catchable \
+                 Failure across Treewalk, Runtime_eval, and native (C + Stag \
+                 runtimes)"
+  =
+  let run_rt_source source =
+    let out = Buffer.create 64 in
+    let program =
+      match Parser.program ~file:"ffi_parity.stag" source with
+      | Ok p -> p
+      | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+    in
+    let driver =
+      match
+        Driver.check
+          ~interpreter:Runtime_eval.interpreter
+          ~output:(Buffer.add_string out)
+          program
+      with
+      | Ok d -> d
+      | Error failed ->
+        raise_s
+          [%message
+            "RT typecheck error"
+              (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+    in
+    let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+    Exn.protect
+      ~finally:(fun () -> Runtime_eval.destroy rt)
+      ~f:(fun () ->
+        let err_msg =
+          match Driver.eval driver with
+          | Ok () -> None
+          | Error err ->
+            Some
+              (Stag_eval.Runtime_error.of_error err
+               |> Option.value_exn
+               |> Stag_eval.Runtime_error.message)
+        in
+        Buffer.contents out, err_msg)
+  in
+  let caught_source =
+    {|
+external c_strlen : string -> C.size_t = "strlen"
+external c_strnlen : string -> C.size_t -> C.size_t = "strnlen"
+external c_strcmp : string -> string -> C.int = "strcmp"
+external c_i8 : C.int8 -> C.int = "toupper"
+external c_u8 : C.uint8 -> C.int = "tolower"
+external c_i16 : C.int16 -> C.int = "isdigit"
+external c_u16 : C.uint16 -> C.int = "isalpha"
+external c_abs : C.int -> C.int = "abs"
+external c_u32 : C.uint32 -> C.int = "isspace"
+external c_ffsll_u64 : C.uint64 -> C.int = "ffsll"
+external c_strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+
+let report label f =
+  let res =
+    match f () with
+    | n -> Int.to_string n
+    | exception Failure msg -> String.append "CAUGHT: " msg
+  in
+  print_string label;
+  print_string " => ";
+  print_endline res
+
+let _ =
+  let null = Unsafe.Raw_ptr.of_int 0 in
+  report "strlen_nul" (fun _ -> c_strlen "a\000b");
+  report "int8_hi" (fun _ -> c_i8 128);
+  report "int8_lo" (fun _ -> c_i8 (-129));
+  report "uint8_neg" (fun _ -> c_u8 (-1));
+  report "uint8_hi" (fun _ -> c_u8 256);
+  report "int16_hi" (fun _ -> c_i16 32768);
+  report "uint16_neg" (fun _ -> c_u16 (-1));
+  report "int_hi" (fun _ -> c_abs 2147483648);
+  report "uint32_neg" (fun _ -> c_u32 (-1));
+  report "uint64_neg" (fun _ -> c_ffsll_u64 (-1));
+  report "size_t_neg" (fun _ -> c_strnlen "abc" (-1));
+  report "uint64_ret_min_oob" (fun _ -> c_strtoull "9223372036854775808" null 10);
+  report "uint64_ret_max_oob" (fun _ -> c_strtoull "18446744073709551615" null 10);
+  let partial_strnlen = c_strnlen "abc" in
+  report "curried_size_t_neg" (fun _ -> partial_strnlen (-1));
+  let partial_strcmp = c_strcmp "ok" in
+  report "curried_strcmp_nul" (fun _ -> partial_strcmp "bad\000str");
+  report "left_to_right_arg_order" (fun _ -> c_strnlen "a\000b" (-1))
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source caught_source in
+  let rt_out, rt_err = run_rt_source caught_source in
+  let native_o0 = compile_and_run_both_sources ~opt_level:O0 caught_source in
+  let native_o2 = compile_and_run_both_sources ~opt_level:O2 caught_source in
+  let all_match =
+    Option.is_none tw_err
+    && Option.is_none rt_err
+    && native_o0.exit_code = 0
+    && Run_result.equal native_o0 native_o2
+    && String.equal tw_out native_o0.stdout
+    && String.equal rt_out native_o0.stdout
+  in
+  print_s [%message (all_match : bool)];
+  print_string native_o0.stdout;
+  (* Uncaught FFI Failure at top level across all three engines. *)
+  let uncaught_cases =
+    [ ( "uncaught_nul"
+      , {|
+external c_strlen : string -> C.size_t = "strlen"
+let _ = c_strlen "a\000b"
+|}
+      )
+    ; ( "uncaught_u64_ret"
+      , {|
+external c_strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+let _ = c_strtoull "9223372036854775808" (Unsafe.Raw_ptr.of_int 0) 10
+|}
+      )
+    ]
+  in
+  List.iter uncaught_cases ~f:(fun (name, source) ->
+    let _, tw_err = run_treewalk_source source in
+    let _, rt_msg = run_rt_source source in
+    let native = compile_and_run_both_sources ~opt_level:O2 source in
+    let tw_msg =
+      Option.map tw_err ~f:(fun e ->
+        Stag_eval.Runtime_error.of_error e
+        |> Option.value_exn
+        |> Stag_eval.Runtime_error.message)
+    in
+    let interp_match = Option.equal String.equal tw_msg rt_msg in
+    let native_matches =
+      match tw_msg with
+      | Some m -> String.equal native.stderr (m ^ "\n")
+      | None -> false
+    in
+    print_s
+      [%message
+        name
+          (interp_match : bool)
+          (native_matches : bool)
+          (native : Run_result.t)]);
+  [%expect
+    {|
+    (all_match true)
+    strlen_nul => CAUGHT: The external strlen: argument 1 contains a NUL byte
+    int8_hi => CAUGHT: The external toupper: argument 1 is out of range of C.int8
+    int8_lo => CAUGHT: The external toupper: argument 1 is out of range of C.int8
+    uint8_neg => CAUGHT: The external tolower: argument 1 is out of range of C.uint8
+    uint8_hi => CAUGHT: The external tolower: argument 1 is out of range of C.uint8
+    int16_hi => CAUGHT: The external isdigit: argument 1 is out of range of C.int16
+    uint16_neg => CAUGHT: The external isalpha: argument 1 is out of range of C.uint16
+    int_hi => CAUGHT: The external abs: argument 1 is out of range of C.int
+    uint32_neg => CAUGHT: The external isspace: argument 1 is out of range of C.uint32
+    uint64_neg => CAUGHT: The external ffsll: argument 1 is out of range of C.uint64
+    size_t_neg => CAUGHT: The external strnlen: argument 2 is out of range of C.size_t
+    uint64_ret_min_oob => CAUGHT: The external strtoull: returned value out of signed 64-bit int range
+    uint64_ret_max_oob => CAUGHT: The external strtoull: returned value out of signed 64-bit int range
+    curried_size_t_neg => CAUGHT: The external strnlen: argument 2 is out of range of C.size_t
+    curried_strcmp_nul => CAUGHT: The external strcmp: argument 2 contains a NUL byte
+    left_to_right_arg_order => CAUGHT: The external strnlen: argument 1 contains a NUL byte
+    (uncaught_nul (interp_match true) (native_matches true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Uncaught exception Failure \"The external strlen: argument 1 contains a NUL byte\"\n"))))
+    (uncaught_u64_ret (interp_match true) (native_matches true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Uncaught exception Failure \"The external strtoull: returned value out of signed 64-bit int range\"\n"))))
+    |}]
+;;

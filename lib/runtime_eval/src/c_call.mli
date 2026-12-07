@@ -1,22 +1,13 @@
 open! Import
 
-(** Calls C functions of the current process through libffi, reading arguments
-    directly from [Stag_runtime] frame slots or [Value_snapshot.t]s and writing
-    the result into [(dst_s, dst_p)]. *)
+(** Adapter from [Stag_runtime] frame slots and [Value_snapshot.t]s to
+    [Stag_c_call.C_call]. *)
 
-type t
+type t = Shared_c_call.t
 
 val create : unit -> t
 
-module Call_error : sig
-  type t =
-    | Sys_error of string
-    (** Flushing stdout/stderr before the call raised [Sys_error]. *)
-    | Runtime_error of string
-    (** Compile-time policy denial, missing symbol, out-of-range int/result, or
-        NUL byte in string. *)
-  [@@deriving sexp_of]
-end
+module Call_error = Shared_c_call.Call_error
 
 val call_slots
   :  t

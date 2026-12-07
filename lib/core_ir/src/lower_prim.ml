@@ -310,8 +310,7 @@ let emit_checked_cstr (ctx : Fn_ctx.t) ~temp_mark ~symbol ~index ~str_gc =
   Fn_ctx.raise_exn_string
     ctx
     ~exn_id:2
-    ~msg:
-      (sprintf "The external %s: argument %d contains a NUL byte" symbol index);
+    ~msg:(C_signature.Marshalling_error.nul_in_string ~symbol ~index);
   Builder.switch_to b ok_bb;
   let len1 = Builder.binop b I64 Add len (Builder.const_i64 b 1L) in
   (* Header.bytes: (length << 8) | (STAG_KIND_BYTES << 2) *)
@@ -380,11 +379,10 @@ let lower_extern_call
           | Int64 | Long | Uint64 | Ulong | Size_t -> v)
         else (
           let msg =
-            sprintf
-              "The external %s: argument %d is out of range of C.%s"
-              symbol
-              idx
-              (C_int.name kind)
+            C_signature.Marshalling_error.arg_out_of_range
+              ~symbol
+              ~index:idx
+              ~c_int:kind
           in
           match kind with
           | Int8 ->
@@ -483,11 +481,7 @@ let lower_extern_call
           Fn_ctx.raise_exn_string
             ctx
             ~exn_id:2
-            ~msg:
-              (sprintf
-                 "The external %s: returned value out of signed 64-bit int \
-                  range"
-                 symbol);
+            ~msg:(C_signature.Marshalling_error.result_out_of_range ~symbol);
           Builder.switch_to b ok_bb;
           v)
     in

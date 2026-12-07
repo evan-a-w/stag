@@ -1361,22 +1361,21 @@ and apply_non_function t (f : Value.t) arg ~loc : Value.t Eval_result.t @ local
       Eval_result.return
         (Value.External { symbol; signature; at_compile_time; applied })
     else (
-      match at_compile_time with
-      | Denied { external_; library } when Phase.is_compile_time t.phase ->
-        runtime_error
-          ~loc
-          (Compile_time_c_calls.Policy.denial ~external_ ~library)
-      | Allowed | Denied _ ->
-        (match
-           C_call.call t.c_functions ~symbol signature (List.rev applied)
-         with
-         | Ok result -> Eval_result.return result
-         | Error (Sys_error message) ->
-           raise_exn ~loc (prim_exception (Sys_error message))
-         | Error (Failed message) ->
-           runtime_error
-             ~loc
-             (sprintf "The external %s could not be called: %s" symbol message)))
+      match
+        C_call.call
+          t.c_functions
+          ~symbol
+          ~signature
+          ~at_compile_time
+          ~is_compile_time:(Phase.is_compile_time t.phase)
+          (List.rev applied)
+      with
+      | Ok result -> Eval_result.return result
+      | Error (Sys_error message) ->
+        raise_exn ~loc (prim_exception (Sys_error message))
+      | Error (Failure message) ->
+        raise_exn ~loc (prim_exception (Failure message))
+      | Error (Runtime_error message) -> runtime_error ~loc message)
   | Intrinsic { intrinsic; applied } ->
     let applied = arg :: applied in
     if List.length applied < Intrinsic.arity intrinsic
