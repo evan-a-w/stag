@@ -744,6 +744,24 @@ let%expect_test "unrelated" = print_endline "fine"; [%expect {| fine |}]
     3 | let x = Int.add 1 (raise E)
                           ^^^^^^^^^
     Error: Expect test "second" failed: Initialization of A.x raised A.E
+    |}];
+  run_tests_only
+    {xx|
+exception E
+let mut m : int = raise E
+let%expect_test "assign first" = match m <- 1 with () -> print_endline "ok" | exception E -> print_endline "caught"
+let%expect_test "assign second" = match m <- 2 with () -> print_endline "ok" | exception E -> print_endline "caught"
+|xx};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 18-25:
+    3 | let mut m : int = raise E
+                          ^^^^^^^
+    Error: Expect test "assign first" failed: Initialization of A.m raised A.E
+    File "a.stag", line 3, characters 18-25:
+    3 | let mut m : int = raise E
+                          ^^^^^^^
+    Error: Expect test "assign second" failed: Initialization of A.m raised A.E
     |}]
 ;;
 

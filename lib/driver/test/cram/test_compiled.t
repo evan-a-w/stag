@@ -83,11 +83,11 @@ optimisation level builds another.
 
   $ ls _stag/compiled | wc -l | tr -d ' '
   1
-  $ stag test -compiled t.stag > /dev/null 2>&1
+  $ stag test -compiled -O 0 t.stag > /dev/null 2>&1
   [1]
   $ ls _stag/compiled | wc -l | tr -d ' '
   1
-  $ stag test -compiled -runtime stag -O 0 t.stag 2>&1 | tail -1
+  $ stag test -compiled -runtime stag -O 2 t.stag 2>&1 | tail -1
   2 of 4 test(s) failed
   $ ls _stag/compiled | wc -l | tr -d ' '
   2

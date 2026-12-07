@@ -13,6 +13,7 @@ module Located = Stag_common.Located
 module Stamp_counter = Stag_common.Stamp_counter
 module Mode = Stag_mode
 module Type = Stag_types.Type
+module Builtin_type = Stag_types.Builtin_type
 module Arrow_modes = Stag_types.Arrow_modes
 module Signature = Stag_types.Signature
 module Prelude_path = Stag_types.Prelude_path

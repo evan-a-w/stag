@@ -689,7 +689,14 @@ let collect_transitive_captures t (embedded : Embedded.t) (value : Value.t) =
    what it needs. *)
 let rec force t ident : unit Eval_result.t @ local = exclave_
   match Hashtbl.find t.toplevels ident with
-  | None | Some (Evaluating | Evaluated) -> Eval_result.return ()
+  | None | Some Evaluated -> Eval_result.return ()
+  | Some Evaluating ->
+    runtime_error
+      ~loc:Loc.none
+      (sprintf
+         "%s is used before its value is defined (a value may not depend on \
+          itself)"
+         ident.name)
   | Some (Component scc) ->
     let%bindl.Local_result { global = () } = bind_functions t scc in
     force t ident
@@ -725,6 +732,27 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
        Hashtbl.set t.toplevels ~key:ident ~data:(Failed { error; uncatchable });
        Eval_result.error error)
 
+and ensure_toplevel_ready t ident ~loc : unit Eval_result.t @ local = exclave_
+  match Hashtbl.find t.toplevels ident with
+  | None | Some Evaluated -> Eval_result.return ()
+  | Some Evaluating ->
+    runtime_error
+      ~loc
+      (sprintf
+         "%s is used before its value is defined (a value may not depend on \
+          itself)"
+         ident.name)
+  | Some (Failed { uncatchable; error = _ }) -> Eval_result.error uncatchable
+  | Some (Component _ | Unevaluated _) ->
+    (match force t ident with
+     | Ok _ as ok -> ok
+     | Error error ->
+       (match Hashtbl.find t.toplevels ident with
+        | Some (Failed { uncatchable; error = _ }) ->
+          Eval_result.error uncatchable
+        | Some (Component _ | Unevaluated _ | Evaluating | Evaluated) | None ->
+          Error error))
+
 (* A filled slot's toplevel is [Evaluated], so needs no [force]. *)
 and lookup t env ident ~loc : Value.t Eval_result.t @ local = exclave_
   match Env.find_slot env ~fallback:t.env ident with
@@ -732,23 +760,17 @@ and lookup t env ident ~loc : Value.t Eval_result.t @ local = exclave_
   | This { value = Null } | Null -> lookup_forcing t env ident ~loc
 
 and lookup_forcing t env ident ~loc : Value.t Eval_result.t @ local = exclave_
-  match force t ident with
-  | Error error ->
-    (match Hashtbl.find t.toplevels ident with
-     | Some (Failed { uncatchable; error = _ }) -> Eval_result.error uncatchable
-     | Some (Component _ | Unevaluated _ | Evaluating | Evaluated) | None ->
-       Error error)
-  | Ok { global = () } ->
-    (match Env.find_slot env ~fallback:t.env ident with
-     | This { value = This value } -> Eval_result.return value
-     | This { value = Null } ->
-       runtime_error
-         ~loc
-         (sprintf
-            "%s is used before its value is defined (a value may not depend on \
-             itself)"
-            ident.name)
-     | Null -> Eval_result.of_or_error (Env.lookup env ~fallback:t.env ~ident))
+  let%bindl.Local_result { global = () } = ensure_toplevel_ready t ident ~loc in
+  match Env.find_slot env ~fallback:t.env ident with
+  | This { value = This value } -> Eval_result.return value
+  | This { value = Null } ->
+    runtime_error
+      ~loc
+      (sprintf
+         "%s is used before its value is defined (a value may not depend on \
+          itself)"
+         ident.name)
+  | Null -> Eval_result.of_or_error (Env.lookup env ~fallback:t.env ~ident)
 
 (* Making closures reads nothing, so a component's functions are all bound at
    once, and its values evaluated each when first used. Its members leave
@@ -969,8 +991,17 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
      | Bound (Local ident | Toplevel ident)
      | Persistent (Local ident | Toplevel ident)
      | By_symbol ident ->
-       let%bindl.Local_result { global = () } = force t ident in
+       let%bindl.Local_result { global = () } =
+         ensure_toplevel_ready t ident ~loc:expr.loc
+       in
        (match Env.find_slot env ~fallback:t.env ident with
+        | This { value = Null } ->
+          runtime_error
+            ~loc:expr.loc
+            (sprintf
+               "%s is used before its value is defined (a value may not depend \
+                on itself)"
+               ident.name)
         | This slot ->
           slot.value <- This value;
           Eval_result.return Value.Unit
