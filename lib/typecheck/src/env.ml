@@ -48,6 +48,7 @@ module Entry = struct
     ; locks : (Lock.t list[@sexp.opaque])
     ; binder : Typed.Binder.t
     ; defining : bool
+    ; sealed : bool
     }
   [@@deriving sexp_of]
 
@@ -61,6 +62,7 @@ module Entry = struct
     ; locks = []
     ; binder = Toplevel ident
     ; defining
+    ; sealed = false
     }
   ;;
 

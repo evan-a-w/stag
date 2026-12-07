@@ -364,7 +364,7 @@ and seen_toplevel_entry
               (Some sig_val.mode)
               ~var:(Scope.mode_var scope))
        in
-       let entry = { entry with scheme = sig_ty } in
+       let entry = { entry with scheme = sig_ty; sealed = true } in
        (match entry.held with
         | None -> { entry with mode }
         | Some _ -> { entry with held = Some mode }))
@@ -491,6 +491,7 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
             ; locks = []
             ; binder
             ; defining = false
+            ; sealed = false
             }
             ~name:ident.name
             ~loc;

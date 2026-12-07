@@ -53,6 +53,9 @@ module Entry : sig
     ; defining : bool
     (** Used in its own definition, so its mode isn't final: nothing is decided
         by its current bounds. *)
+    ; sealed : bool
+    (** Seen through a module seal whose signature replaced [scheme] with the
+        signature's type, independent of the implementation's [awaiting.uses]. *)
     }
   [@@deriving sexp_of]
 

@@ -72,20 +72,23 @@ let instantiate_entry t (scope : Scope.t) (entry : Env.Entry.t) ~loc =
            ~reporter:(Scope.reporter scope)));
     ty
   | Toplevel ident ->
-    instance
-      (Program_env.toplevel scope.program ident.name)
-      ~scheme:entry.scheme
-      ~instantiate
-      ~on_use:(fun use ~ty ->
-        Local_uses.add
-          scope.uses
-          (Quoted_use.instance
-             use
-             ~toplevel:ident.name
-             ~ty
-             ~loc
-             ~via:[]
-             ~reporter:(Scope.reporter scope)))
+    if entry.sealed
+    then instantiate entry.scheme
+    else
+      instance
+        (Program_env.toplevel scope.program ident.name)
+        ~scheme:entry.scheme
+        ~instantiate
+        ~on_use:(fun use ~ty ->
+          Local_uses.add
+            scope.uses
+            (Quoted_use.instance
+               use
+               ~toplevel:ident.name
+               ~ty
+               ~loc
+               ~via:[]
+               ~reporter:(Scope.reporter scope)))
 ;;
 
 let use_entry

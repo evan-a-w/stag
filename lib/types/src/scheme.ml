@@ -1690,6 +1690,7 @@ let reopen fresh ~rank tys =
           Unify.constrain_row
             ~locks:bound.locks
             ~loc:bound.loc
+            ~viewpoint:bound.viewpoint
             fresh
             ~row:(RVar lower)
             ~bound:bound.row

@@ -104,24 +104,26 @@ let scheme (toplevel : Toplevel_binding.t) =
    its scheme awaits are of the code of [use], through [awaited]'s quote. *)
 let instance_for_use
   t
+  (program : Program_env.t)
   (awaited : Toplevel_binding.t)
   (use : Quoted_use.t)
   ~rank
   ~on_use
   =
-  Uses.instance
-    awaited
-    ~scheme:(scheme awaited)
-    ~instantiate:(Scheme.instantiate t ~rank)
-    ~on_use:(fun added ~ty ->
-      on_use
-        (Quoted_use.instance
-           added
-           ~toplevel:awaited.ident.name
-           ~ty
-           ~loc:use.loc
-           ~via:use.via
-           ~reporter:use.reporter))
+  Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
+    Uses.instance
+      awaited
+      ~scheme:(scheme awaited)
+      ~instantiate:(Scheme.instantiate t ~rank)
+      ~on_use:(fun added ~ty ->
+        on_use
+          (Quoted_use.instance
+             added
+             ~toplevel:awaited.ident.name
+             ~ty
+             ~loc:use.loc
+             ~via:use.via
+             ~reporter:use.reporter)))
 ;;
 
 (* Fixes the mode arguments of [ty], of toplevel [name] not generalized, each by
@@ -154,7 +156,9 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
     then raise_s [%message "refine: a use not awaited" (use : Quoted_use.t)]);
   if not (List.is_empty finished)
   then (
-    let schemes = List.map awaiting.schemes ~f:snd @ awaiting.locals in
+    let schemes =
+      List.map awaiting.schemes ~f:snd @ List.map awaiting.locals ~f:snd
+    in
     (match
        Scheme.reopen
          t
@@ -172,6 +176,7 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
       let ty =
         instance_for_use
           t
+          program
           (awaited use)
           use
           ~rank:Scc_frame.toplevel_rank
@@ -179,21 +184,31 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
       in
       ignore (relate_use t program use ~ty : bool));
     let uses = remaining @ List.rev !added in
-    let errors =
-      Scheme.generalize_watchers
-        t
-        ~rank:0
-        (schemes @ List.map uses ~f:(fun (use : Quoted_use.t) -> use.ty))
+    let report_errors errors =
+      match finished with
+      | use :: _ -> List.iter errors ~f:(Program_env.report_use program use)
+      | [] -> ()
     in
-    (match finished with
-     | use :: _ -> List.iter errors ~f:(Program_env.report_use program use)
-     | [] -> ());
+    List.iter awaiting.schemes ~f:(fun (name, ty) ->
+      let member = Program_env.toplevel program name in
+      Type_env.with_viewpoint program.type_env member.module_ (fun () ->
+        report_errors (Scheme.generalize_watchers t ~rank:0 [ ty ])));
+    List.iter awaiting.locals ~f:(fun (module_, ty) ->
+      Type_env.with_viewpoint program.type_env module_ (fun () ->
+        report_errors (Scheme.generalize_watchers t ~rank:0 [ ty ])));
+    List.iter uses ~f:(fun (use : Quoted_use.t) ->
+      Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
+        List.iter
+          (Scheme.generalize_watchers t ~rank:0 [ use.ty ])
+          ~f:(Program_env.report_use program use)));
     Scheme.generalize
       t
       ~rank:0
       (schemes @ List.map uses ~f:(fun (use : Quoted_use.t) -> use.ty));
     List.iter awaiting.schemes ~f:(fun (name, ty) ->
-      default_mode_args t ty ~name);
+      let member = Program_env.toplevel program name in
+      Type_env.with_viewpoint program.type_env member.module_ (fun () ->
+        default_mode_args t ty ~name));
     List.iter schemes ~f:(Type_env.ensure_types program.type_env);
     awaiting.uses <- uses;
     List.iter uses ~f:(fun use -> await awaiting (awaited use)))
@@ -209,7 +224,7 @@ let settle t (program : Program_env.t) (members : Toplevel_binding.t list) =
         if not (Component.is_abandoned use.reporter.component)
         then (
           let ty =
-            instance_for_use t member use ~rank:0 ~on_use:(fun added ->
+            instance_for_use t program member use ~rank:0 ~on_use:(fun added ->
               let awaited = Program_env.toplevel program added.awaited.name in
               Toplevel_binding.add_pending_use awaited added)
           in
@@ -563,7 +578,10 @@ let finish_scc
                 tys
                 ~f:(fun (member : Toplevel_binding.t) ty ->
                   member.ident.name, ty)
-          ; locals = reopened_tys
+          ; locals =
+              List.map reopened ~f:(fun (local : Local_uses.Generalized.t) ->
+                ( (Nonempty_list.hd local.templates).reporter.module_
+                , local.scheme ))
           ; uses = others
           }
         in

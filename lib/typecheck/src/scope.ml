@@ -56,6 +56,7 @@ let entry
   ; locks = t.locks
   ; binder = Local ident
   ; defining
+  ; sealed = false
   }
 ;;
 

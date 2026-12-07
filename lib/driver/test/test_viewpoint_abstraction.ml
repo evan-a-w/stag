@@ -936,3 +936,130 @@ module A = F(struct type t = int end)
     sealed pass 2 stale count: 0
     |}]
 ;;
+
+let%expect_test "Scc_finish.instance_for_use stamps instantiated watchers with \
+                 the use's viewpoint"
+  =
+  (* Inside M, M.q finishes first and awaits polymorphic [need_pf] defined
+     outside M: [M.t] is pointer-free inside M -> ACCEPTED. *)
+  show
+    {|
+let need_pf (x : 'a with 'a : pointer_free) =
+  let _ = M.q in
+  x
+module M : sig
+  type t
+  val q : <t -> t>{}
+end = struct
+  type t = { a : int }
+  let q = .< fun (x : t) -> need_pf x >.
+end
+|};
+  [%expect
+    {|
+    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1)
+    module M : sig
+      type t
+      val q : <t -> t>{}
+    end
+    |}];
+  (* Same when M is declared before need_pf, with a trigger calling need_pf
+     first so M.q finishes first and awaits need_pf -> ACCEPTED. *)
+  show
+    {|
+let trigger (u : unit) =
+  let _ = need_pf 1 in
+  ()
+module M : sig
+  type t
+  val q : <t -> t>{}
+end = struct
+  type t = { a : int }
+  let q = .< fun (x : t) -> need_pf x >.
+end
+let need_pf (x : 'a with 'a : pointer_free) =
+  let _ = M.q in
+  x
+|};
+  [%expect
+    {|
+    val trigger : unit @ _ -> unit @ _
+    module M : sig
+      type t
+      val q : <t -> t>{}
+    end
+    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1)
+    |}];
+  (* Symmetric reverse: M.need_pf declared first, outer_q finishes first and
+     awaits M.need_pf, applying it to M.t outside M -> REJECTED. *)
+  show
+    {|
+module M : sig
+  type t
+  val need_pf : 'a -> 'a with 'a : pointer_free
+end = struct
+  type t = { a : int }
+  let need_pf (x : 'a with 'a : pointer_free) =
+    let _ = outer_q in
+    x
+end
+let outer_q = .< fun (x : M.t) -> M.need_pf x >.
+|};
+  [%expect
+    {| This type has pointers, because its type turned out to be M.t, which has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:4:16-47) |}];
+  (* Sealed polymorphic M.q awaiting need_pf: if the signature omits
+     pointer_free, seal checking rejects M.q after refine; if the signature
+     declares pointer_free, instantiating at int outside M succeeds while
+     instantiating at M.t outside M is rejected. *)
+  show
+    {|
+let need_pf (x : 'a with 'a : pointer_free) =
+  let _ = (M.q : <M.t -> M.t>{}) in
+  x
+module M : sig
+  type t
+  val q : <'b -> 'b>{}
+end = struct
+  type t = { a : int }
+  let q = .< fun x -> need_pf x >.
+end
+|};
+  [%expect
+    {| This type has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:2:17-42) |}];
+  show
+    {|
+let need_pf (x : 'a with 'a : pointer_free) =
+  let _ = (M.q : <int -> int>{}) in
+  x
+module M : sig
+  type t
+  val q : <'b -> 'b>{} with 'b : pointer_free
+end = struct
+  type t = { a : int }
+  let q = .< fun (x : 'b with 'b : pointer_free) -> need_pf x >.
+end
+|};
+  [%expect
+    {|
+    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1)
+    module M : sig
+      type t
+      val q : <'a -> 'a>{} with 'a : pointer_free
+    end
+    |}];
+  show
+    {|
+let need_pf (x : 'a with 'a : pointer_free) =
+  let _ = (M.q : <M.t -> M.t>{}) in
+  x
+module M : sig
+  type t
+  val q : <'b -> 'b>{} with 'b : pointer_free
+end = struct
+  type t = { a : int }
+  let q = .< fun (x : 'b with 'b : pointer_free) -> need_pf x >.
+end
+|};
+  [%expect
+    {| This type has pointers, because its type turned out to be M.t, which has pointers, but must be pointer-free, because it is annotated 'b : pointer_free (at t.stag:7:10-45) |}]
+;;
