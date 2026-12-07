@@ -1650,10 +1650,10 @@ static void build_test_layout_desc(qbuf_t *b) {
   qbuf_u32(b, 8U);
   qbuf_u32(b, 3U);
 
-  /* TY_EXPR: 38 cases (s=24: u64 tag@0, payload@8..24; p=2) */
+  /* TY_EXPR: 41 cases (s=24: u64 tag@0, payload@8..24; p=2) */
   qbuf_u8(b, STAG_LIFT_TY_VARIANT);
-  qbuf_u32(b, 38U);
-  for (uint32_t c = 0; c < 38U; c++) {
+  qbuf_u32(b, 41U);
+  for (uint32_t c = 0; c < 41U; c++) {
     switch (c) {
       case STAG_LIFT_EXPR_LIT:
         ldesc_case_hdr(b, 0U, 2U, STAG_LIFT_DISC_U64, 0U, c, 1U);
@@ -1668,6 +1668,7 @@ static void build_test_layout_desc(qbuf_t *b) {
       case STAG_LIFT_EXPR_SEQ:
       case STAG_LIFT_EXPR_STORE:
       case STAG_LIFT_EXPR_INDEX:
+      case STAG_LIFT_EXPR_AT_OFFSET:
         ldesc_case_hdr(b, 0U, 2U, STAG_LIFT_DISC_U64, 0U, c, 1U);
         ldesc_field(b, 8U, 0U, TY_PTR_EXPR2);
         break;
@@ -1694,6 +1695,7 @@ static void build_test_layout_desc(qbuf_t *b) {
         break;
       case STAG_LIFT_EXPR_QUOTE:
       case STAG_LIFT_EXPR_DEREF:
+      case STAG_LIFT_EXPR_ADDR:
       case STAG_LIFT_EXPR_STACK:
       case STAG_LIFT_EXPR_EXCLAVE:
       case STAG_LIFT_EXPR_REGION:
@@ -2425,6 +2427,80 @@ static void test_quote_build_and_erase(void) {
     qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_PERSISTENT_LOCAL); qbuf_ident(&tmpl, 50ULL, "p", 0);
     roots[0] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
     CHECK(roots[0] != NULL);
+    qbuf_free(&tmpl);
+  }
+
+  /* 8. Distinct wire tags for STAG_EXPR_PLACE_AT_OFFSET (35) vs STAG_EXPR_AT_OFFSET (37) */
+  {
+    /* Place-level: Place_at_offset(Free "place", Free "off") */
+    qbuf_t tmpl;
+    qbuf_init(&tmpl);
+    qbuf_u8(&tmpl, STAG_EXPR_PLACE_AT_OFFSET);
+    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "place");
+    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "off");
+
+    roots[0] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
+    stag_rt_code_erase(rt, roots[0], ldesc.data, ldesc.len, layout_static_ptrs,
+                       "t.stag:10", expr_s, expr_p);
+    CHECK(read_u64_at(expr_s) == STAG_LIFT_EXPR_AT_OFFSET);
+    char *pair_blk = (char *)expr_p[0];
+    void **pair_p = (void **)(void *)(pair_blk + 48);
+    CHECK(read_u64_at(pair_blk) == STAG_LIFT_EXPR_VAR);
+    CHECK(stag_str_eq(pair_p[0], "place"));
+    CHECK(read_u64_at(pair_blk + 24) == STAG_LIFT_EXPR_VAR);
+    CHECK(stag_str_eq(pair_p[2], "off"));
+
+    void *ser_place = NULL;
+    roots[1] = stag_rt_code_erase_run(rt, roots[0], "t.stag:10", &ser_place);
+    CHECK(stag_string_len(ser_place) > 0U);
+    CHECK((uint8_t)stag_string_data(ser_place)[0] == STAG_EXPR_PLACE_AT_OFFSET);
+    qbuf_free(&tmpl);
+
+    /* Pointer-level: At_offset(Free "ptr", Free "off") */
+    qbuf_init(&tmpl);
+    qbuf_u8(&tmpl, STAG_EXPR_AT_OFFSET);
+    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "ptr");
+    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "off");
+
+    roots[2] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
+    stag_rt_code_erase(rt, roots[2], ldesc.data, ldesc.len, layout_static_ptrs,
+                       "t.stag:11", expr_s, expr_p);
+    /* Erases to Addr(At_offset(Deref(Var "ptr"), Var "off")) */
+    CHECK(read_u64_at(expr_s) == STAG_LIFT_EXPR_ADDR);
+    char *addr_inner = (char *)expr_p[0];
+    void **addr_inner_p = (void **)(void *)(addr_inner + 24);
+    CHECK(read_u64_at(addr_inner) == STAG_LIFT_EXPR_AT_OFFSET);
+    char *at_pair = (char *)addr_inner_p[0];
+    void **at_pair_p = (void **)(void *)(at_pair + 48);
+    CHECK(read_u64_at(at_pair) == STAG_LIFT_EXPR_DEREF);
+    char *deref_inner = (char *)at_pair_p[0];
+    void **deref_inner_p = (void **)(void *)(deref_inner + 24);
+    CHECK(read_u64_at(deref_inner) == STAG_LIFT_EXPR_VAR);
+    CHECK(stag_str_eq(deref_inner_p[0], "ptr"));
+    CHECK(read_u64_at(at_pair + 24) == STAG_LIFT_EXPR_VAR);
+    CHECK(stag_str_eq(at_pair_p[2], "off"));
+
+    void *ser_ptr = NULL;
+    roots[3] = stag_rt_code_erase_run(rt, roots[2], "t.stag:11", &ser_ptr);
+    CHECK(stag_string_len(ser_ptr) > 0U);
+    CHECK((uint8_t)stag_string_data(ser_ptr)[0] == STAG_EXPR_AT_OFFSET);
+    qbuf_free(&tmpl);
+
+    /* Explicit Addr(Place_at_offset(Deref(Free "ptr"), Free "off")) stays distinct */
+    qbuf_init(&tmpl);
+    qbuf_u8(&tmpl, STAG_EXPR_ADDR);
+    qbuf_u8(&tmpl, STAG_EXPR_PLACE_AT_OFFSET);
+    qbuf_u8(&tmpl, STAG_EXPR_DEREF);
+    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "ptr");
+    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "off");
+
+    roots[4] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
+    void *ser_addr = NULL;
+    roots[5] = stag_rt_code_erase_run(rt, roots[4], "t.stag:12", &ser_addr);
+    CHECK(stag_string_len(ser_addr) >= 3U);
+    CHECK((uint8_t)stag_string_data(ser_addr)[0] == STAG_EXPR_ADDR);
+    CHECK((uint8_t)stag_string_data(ser_addr)[1] == STAG_EXPR_PLACE_AT_OFFSET);
+    CHECK((uint8_t)stag_string_data(ser_addr)[2] == STAG_EXPR_DEREF);
     qbuf_free(&tmpl);
   }
 

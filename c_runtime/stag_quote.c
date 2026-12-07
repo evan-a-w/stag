@@ -686,6 +686,7 @@ static void stag_ast_unref(stag_ast_t *ast) {
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
+    case STAG_EXPR_PLACE_AT_OFFSET:
     case STAG_EXPR_AT_OFFSET:
       stag_ast_unref(ast->u.bin.a);
       stag_ast_unref(ast->u.bin.b);
@@ -1871,6 +1872,7 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
+    case STAG_EXPR_PLACE_AT_OFFSET:
     case STAG_EXPR_AT_OFFSET:
       out->u.bin.a = inst_expr(ctx, depth, e->u.bin.a);
       out->u.bin.b = inst_expr(ctx, depth, e->u.bin.b);
@@ -2384,6 +2386,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
+    case STAG_EXPR_PLACE_AT_OFFSET:
     case STAG_EXPR_AT_OFFSET:
       node->u.bin.a = parse_expr(ctx, depth);
       node->u.bin.b = parse_expr(ctx, depth);
@@ -3642,6 +3645,7 @@ static uses_t erase_analyze(erase_ctx_t *ctx, const stag_ast_t *e) {
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
+    case STAG_EXPR_PLACE_AT_OFFSET:
     case STAG_EXPR_AT_OFFSET: {
       uses_t ua = erase_analyze(ctx, e->u.bin.a);
       uses_union_into(&acc, &ua);
@@ -4331,7 +4335,7 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
       return lift_var1(STAG_LIFT_EXPR_STORE, lift_ptr(lift_prod2(a, b)));
     }
 
-    case STAG_EXPR_AT_OFFSET: {
+    case STAG_EXPR_PLACE_AT_OFFSET: {
       lift_node_t *a = erase_expr(ctx, e->u.bin.a);
       if (a == NULL) {
         return NULL;
@@ -4342,6 +4346,22 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
         return NULL;
       }
       return lift_var1(STAG_LIFT_EXPR_AT_OFFSET, lift_ptr(lift_prod2(a, b)));
+    }
+
+    case STAG_EXPR_AT_OFFSET: {
+      lift_node_t *pointer = erase_expr(ctx, e->u.bin.a);
+      if (pointer == NULL) {
+        return NULL;
+      }
+      lift_node_t *offset = erase_expr(ctx, e->u.bin.b);
+      if (offset == NULL) {
+        lift_node_free(pointer);
+        return NULL;
+      }
+      lift_node_t *deref = lift_var1(STAG_LIFT_EXPR_DEREF, lift_ptr(pointer));
+      lift_node_t *at =
+          lift_var1(STAG_LIFT_EXPR_AT_OFFSET, lift_ptr(lift_prod2(deref, offset)));
+      return lift_var1(STAG_LIFT_EXPR_ADDR, lift_ptr(at));
     }
 
     case STAG_EXPR_SEQ: {
@@ -5755,6 +5775,7 @@ static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
     case STAG_EXPR_SEQ:
     case STAG_EXPR_INDEX:
     case STAG_EXPR_STORE:
+    case STAG_EXPR_PLACE_AT_OFFSET:
     case STAG_EXPR_AT_OFFSET:
       return ser_expr(ctx, e->u.bin.a) && ser_expr(ctx, e->u.bin.b);
     case STAG_EXPR_INDEX_SET:

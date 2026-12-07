@@ -50,7 +50,7 @@ let%expect_test "undo" =
   [%expect
     {|
     ((exn (Failure raised)) (r 3))
-    "Assert_failure lib/mode/src/undo.ml:13:2"
+    "Assert_failure lib/mode/src/undo.ml:63:2"
     |}]
 ;;
 
@@ -132,29 +132,6 @@ let%expect_test "permanent and when_settled" =
     |}]
 ;;
 
-let%expect_test "permanent sets aside what is scoped to the enclosing groups" =
-  let scope = ref "none" in
-  Undo.register_scoped ~set_aside:(fun () ->
-    let outer = !scope in
-    scope := "none";
-    fun () -> scope := outer);
-  let show where = print_s [%message where ~scope:(!scope : string)] in
-  ignore
-    (Undo.atomically (fun () ->
-       scope := "attempt";
-       Undo.permanent (fun () ->
-         show "in permanent";
-         scope := "permanent's own");
-       show "after permanent";
-       Error ())
-     : (unit, unit) Result.t);
-  [%expect
-    {|
-    ("in permanent" (scope none))
-    ("after permanent" (scope attempt))
-    |}]
-;;
-
 let%expect_test "what is queued until settled all runs, even if one raises" =
   let result =
     Or_error.try_with (fun () ->
@@ -174,11 +151,10 @@ let%expect_test "what is queued until settled all runs, even if one raises" =
     |}]
 ;;
 
-let%expect_test "a set aside that raises leaves the enclosing group as it was" =
-  let fail = ref false in
-  Undo.register_scoped ~set_aside:(fun () ->
-    if !fail then failwith "set aside raises";
-    Fn.id);
+let%expect_test "Scoped.with_value restores on exception and permanent raising \
+                 leaves the enclosing group intact"
+  =
+  let cell = Undo.Scoped.create ~name:"test.exn_cell" ~default:"default" in
   let r = ref 0 in
   let set x =
     let old = !r in
@@ -188,20 +164,132 @@ let%expect_test "a set aside that raises leaves the enclosing group as it was" =
   let result =
     Undo.atomically (fun () ->
       set 1;
-      fail := true;
-      let permanent =
-        Or_error.try_with (fun () -> Undo.permanent (fun () -> set 2))
-      in
-      fail := false;
-      print_s [%message (permanent : unit Or_error.t)];
-      (* Still within the group, so its changes are still undone. *)
-      set 3;
-      Error ())
+      Undo.Scoped.with_value cell "outer" (fun () ->
+        let inner =
+          Or_error.try_with (fun () ->
+            Undo.Scoped.with_value cell "inner" (fun () ->
+              print_s [%message "in inner" ~value:(Undo.Scoped.get cell)];
+              failwith "inner raises"))
+        in
+        print_s
+          [%message
+            "after inner"
+              (inner : unit Or_error.t)
+              ~value:(Undo.Scoped.get cell)];
+        let permanent =
+          Or_error.try_with (fun () ->
+            Undo.permanent (fun () ->
+              print_s [%message "in permanent" ~value:(Undo.Scoped.get cell)];
+              failwith "permanent raises"))
+        in
+        print_s
+          [%message
+            "after permanent"
+              (permanent : unit Or_error.t)
+              ~value:(Undo.Scoped.get cell)];
+        (* Still within the group, so its changes are still undone. *)
+        set 3;
+        Error ()))
   in
-  print_s [%message (result : (unit, unit) Result.t) ~r:(!r : int)];
+  print_s
+    [%message
+      (result : (unit, unit) Result.t)
+        ~r:(!r : int)
+        ~value:(Undo.Scoped.get cell)];
   [%expect
     {|
-    (permanent (Error (Failure "set aside raises")))
-    ((result (Error ())) (r 0))
+    ("in inner" (value inner))
+    ("after inner" (inner (Error (Failure "inner raises"))) (value outer))
+    ("in permanent" (value default))
+    ("after permanent" (permanent (Error (Failure "permanent raises")))
+     (value outer))
+    ((result (Error ())) (r 0) (value default))
+    |}]
+;;
+
+let%expect_test "Scoped values are set aside by permanent and isolated" =
+  let cell = Undo.Scoped.create ~name:"test.cell" ~default:"default" in
+  let show where = print_s [%message where ~value:(Undo.Scoped.get cell)] in
+  show "outside";
+  Undo.Scoped.with_value cell "outer" (fun () ->
+    show "in outer";
+    Undo.permanent (fun () ->
+      show "in permanent";
+      Undo.Scoped.with_value cell "permanent-inner" (fun () ->
+        show "in permanent inner"));
+    show "after permanent";
+    Undo.isolated (fun () ->
+      show "in isolated";
+      Undo.Scoped.with_value cell "isolated-inner" (fun () ->
+        show "in isolated inner"));
+    show "after isolated");
+  show "restored";
+  [%expect
+    {|
+    (outside (value default))
+    ("in outer" (value outer))
+    ("in permanent" (value default))
+    ("in permanent inner" (value permanent-inner))
+    ("after permanent" (value outer))
+    ("in isolated" (value default))
+    ("in isolated inner" (value isolated-inner))
+    ("after isolated" (value outer))
+    (restored (value default))
+    |}]
+;;
+
+let%expect_test "independent Undo.Session instances do not interfere when \
+                 interleaved"
+  =
+  let s1 = Undo.Session.create () in
+  let s2 = Undo.Session.create () in
+  let tag = Undo.Scoped.create ~name:"test.session_tag" ~default:"none" in
+  let r1 = ref 0 in
+  let r2 = ref 0 in
+  let set cell x =
+    let old = !cell in
+    Undo.change ~undo:(fun () -> cell := old) (fun () -> cell := x)
+  in
+  let res1 =
+    Undo.Session.with_session s1 (fun () ->
+      Undo.Scoped.with_value tag "s1" (fun () ->
+        Undo.atomically (fun () ->
+          set r1 10;
+          Undo.when_settled (fun () -> print_endline "s1 settled");
+          (* Interleave an independent session [s2] right inside [s1]'s atomic
+             transaction. *)
+          let res2 =
+            Undo.Session.with_session s2 (fun () ->
+              let seen_tag = Undo.Scoped.get tag in
+              Undo.Scoped.with_value tag "s2" (fun () ->
+                let ok2 =
+                  Undo.atomically (fun () ->
+                    set r2 20;
+                    Undo.when_settled (fun () -> print_endline "s2 settled");
+                    Ok (Undo.Scoped.get tag))
+                in
+                seen_tag, ok2))
+          in
+          print_s
+            [%message
+              "inside s1 after s2"
+                ~s1_tag:(Undo.Scoped.get tag)
+                (res2 : string * (string, unit) Result.t)
+                ~r1:(!r1 : int)
+                ~r2:(!r2 : int)];
+          Error "s1 rolled back")))
+  in
+  print_s
+    [%message
+      "after both"
+        (res1 : (unit, string) Result.t)
+        ~r1:(!r1 : int)
+        ~r2:(!r2 : int)];
+  [%expect
+    {|
+    s2 settled
+    ("inside s1 after s2" (s1_tag s1) (res2 (none (Ok s2))) (r1 10) (r2 20))
+    s1 settled
+    ("after both" (res1 (Error "s1 rolled back")) (r1 0) (r2 20))
     |}]
 ;;

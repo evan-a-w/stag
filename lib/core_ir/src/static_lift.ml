@@ -885,10 +885,7 @@ let emit_quote_template
       Or_error.error_s
         [%message "Static_lift: a bare offset base" ~loc:(e.loc : Loc.t)]
     | At_offset (pointer, offset) ->
-      (* As [Erase]: [&pointer.*.@offset]. *)
-      Bin_writer.write_u8 w 33;
-      Bin_writer.write_u8 w 35;
-      Bin_writer.write_u8 w 16;
+      Bin_writer.write_u8 w 37;
       let%bind () = emit_expr ~depth pointer in
       emit_expr ~depth offset
     | Construct (ctor, es) ->
