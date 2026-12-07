@@ -20,8 +20,6 @@ module State = struct
 end
 
 let current : State.t ref = ref (State.create ())
-let legacy_scoped : (unit -> unit -> unit) list ref = ref []
-let register_scoped ~set_aside = legacy_scoped := set_aside :: !legacy_scoped
 
 module Scoped = struct
   type 'a t =
@@ -49,16 +47,8 @@ end
 
 let with_state next f =
   let outer = !current in
-  let restores = ref [] in
   current := next;
-  Exn.protect
-    ~f:(fun () ->
-      List.iter !legacy_scoped ~f:(fun set_aside ->
-        restores := set_aside () :: !restores);
-      f ())
-    ~finally:(fun () ->
-      List.iter !restores ~f:(fun restore -> restore ());
-      current := outer)
+  Exn.protect ~f ~finally:(fun () -> current := outer)
 ;;
 
 module Session = struct

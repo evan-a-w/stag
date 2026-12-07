@@ -780,6 +780,22 @@ module Search_table = struct
       entry.value <- value
     | None -> Hashtbl.set t.entries ~key ~data:{ stamp = t.stamp; value }
   ;;
+
+  let mem_or_add t key x ~equal =
+    match Hashtbl.find t.entries key with
+    | Some entry when entry.stamp = t.stamp ->
+      List.mem entry.value x ~equal
+      ||
+      (entry.value <- x :: entry.value;
+       false)
+    | Some entry ->
+      entry.stamp <- t.stamp;
+      entry.value <- [ x ];
+      false
+    | None ->
+      Hashtbl.set t.entries ~key ~data:{ stamp = t.stamp; value = [ x ] };
+      false
+  ;;
 end
 
 let has_active_dormant node ~(direction : Direction.t) =
@@ -810,23 +826,11 @@ let implied ~reached start ~(direction : Direction.t) ~stop ~through =
   | _ ->
     Search_table.reset reached;
     let reached_before node morphism =
-      let code = Morphism.code morphism in
-      match Hashtbl.find reached.entries node.id with
-      | Some entry when entry.stamp = reached.stamp ->
-        List.mem entry.value code ~equal:Int.equal
-        ||
-        (entry.value <- code :: entry.value;
-         false)
-      | Some entry ->
-        entry.stamp <- reached.stamp;
-        entry.value <- [ code ];
-        false
-      | None ->
-        Hashtbl.set
-          reached.entries
-          ~key:node.id
-          ~data:{ stamp = reached.stamp; value = [ code ] };
-        false
+      Search_table.mem_or_add
+        reached
+        node.id
+        (Morphism.code morphism)
+        ~equal:Int.equal
     in
     let found = ref [] in
     let saw_dormant = ref false in

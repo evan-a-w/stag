@@ -1625,9 +1625,9 @@ let%expect_test "independent graphs share no mutable search state even when \
   ok (Var.submode b2 mid2 (reason "g2: b2<=mid2"));
   ok (Var.submode mid2 a2 (reason "g2: mid2<=a2"));
   ok (Var.at_most ~crossing:c2 mid2 Locality Global (reason "g2: guarded"));
-  (* Nest a full generalization and guarded query of Graph 2 INSIDE a search
-     (Var.Node.above ~more) of Graph 1! Previously, nested searches raised
-     "Graph: searches nest" or risked stamp/scratch corruption. *)
+  (* Interleave generalizing and querying Graph 2 inside a [Var.Node.above]
+     traversal of Graph 1, verifying independent graphs with overlapping IDs
+     share no mutable search state. *)
   let g2_generalized = ref false in
   let g2_guarded_count = ref 0 in
   let above_g1 =

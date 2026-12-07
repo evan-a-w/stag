@@ -3,8 +3,9 @@ open! Import
 (** A log of how to undo changes, so that a group of changes either all happen
     or none do. *)
 
-(** Dynamically scoped per-session state, set aside by [permanent], [isolated],
-    and [Session.with_session]. *)
+(** Dynamically scoped per-session state. [permanent] and [isolated] reset it to
+    its default while they run; [Session.with_session] switches to that
+    session's own values (preserving values when re-entering the same session). *)
 module Scoped : sig
   type 'a t
 
@@ -46,11 +47,6 @@ val permanent : (unit -> 'a) -> 'a
     none that the enclosing groups may change: it runs as if nothing enclosed
     it, so neither caches nor [when_settled] wait for them. *)
 val isolated : (unit -> 'a) -> 'a
-
-(** Registers state that belongs to the enclosing [atomically] groups (such as
-    what an attempt collects), which [permanent] sets aside while it runs:
-    [set_aside ()] resets it, and returns how to restore it. *)
-val register_scoped : set_aside:(unit -> unit -> unit) -> unit
 
 (** Runs [f] now if neither under [atomically] nor in [permanent] under it, or
     else once the outermost [atomically] group finishes, whatever its outcome:
