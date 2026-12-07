@@ -658,3 +658,29 @@ let%expect_test "a zero-size part's address is the value's, not its end" =
      (0))
     |}]
 ;;
+
+let%expect_test "Layout.equal, compare, and hash agree structurally" =
+  let a1 = layout (struct_ [ i64; option ptr ]) in
+  let a2 = layout (struct_ [ i64; option ptr ]) in
+  let b = layout (struct_ [ i64; ptr ]) in
+  let c = layout (union [ struct_ [ i64 ]; ptr ]) in
+  let d = layout (array i64 ~length:2) in
+  let e = layout (array i64 ~length:3) in
+  let check label x y =
+    let eq = Layout.equal x y in
+    let cmp_zero = Int.equal (Layout.compare x y) 0 in
+    let hash_ok = (not eq) || Int.equal (Layout.hash x) (Layout.hash y) in
+    print_s [%message label (eq : bool) (cmp_zero : bool) (hash_ok : bool)]
+  in
+  check "same_struct" a1 a2;
+  check "option_ptr_vs_ptr" a1 b;
+  check "struct_vs_union" a1 c;
+  check "different_array_len" d e;
+  [%expect
+    {|
+    (same_struct (eq true) (cmp_zero true) (hash_ok true))
+    (option_ptr_vs_ptr (eq false) (cmp_zero false) (hash_ok true))
+    (struct_vs_union (eq false) (cmp_zero false) (hash_ok true))
+    (different_array_len (eq false) (cmp_zero false) (hash_ok true))
+    |}]
+;;

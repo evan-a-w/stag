@@ -377,10 +377,13 @@ together, shipping as two PRs (functors first):
    - An implementation's curry bound doesn't depend on how local its returned
      function value is: against `int @ local -> int -> int`, an
      implementation returning a global function value is rejected (write the
-     result's mode). print-interface writes such results with a mode
-     variable, so through it a tail call of a local partial application needs
-     `[@nontail]`. Reasons for a signature's fixed curry say "a function type
-     fixes it".
+     result's mode). A curried arrow whose partial application carries a mode
+     (`a @ 'm0 -> @('m1) b -> c`) keeps its curry unbounded (as bare `->`
+     does), while `a -> (b -> c) @ 'm1` bounds it to `regional` for a returned
+     function value; `print-interface` uses `-> @(...)` for curried partial
+     applications so tail calls of sealed multi-argument functions with local
+     arguments need no `[@nontail]`. Reasons for a signature's fixed curry say
+     "a function type fixes it".
    - Abstract types from a `.stagi` don't cross modes under separate checking,
      though whole-program checking sees the implementation's crossing.
    - `.stagi`: `include` items aren't counted as declared by `[%%generated]`,
@@ -1006,15 +1009,12 @@ What `print-interface` prints that doesn't yet read back as sealing its
 program (`lib/driver/test/cram/interface_round_trip.t`,
 `stdlib_interfaces.t`, `test_interface_round_trip.ml`):
 
-- A `.stagi` can't name its own module (`tests/core_derive_sexp.stag`'s
-  `X` path, `Sexp.t` in `sexp.stagi`), nor a sibling sealed later in Core
-  (`Map` in `lru.stagi`).
 - A module alias of a sealed module doesn't re-seal (`tests/sealing.stag`).
-- `map.stag`: the locality of the curried `compare` argument's result reads
-  back as `local` where the implementation's is `regional`.
-- So `map.stagi` and `lru.stagi` must not be added until Core seals its
-  modules in dependency order rather than name order (`lru` comes before
-  `map`) and `compare`'s locality reads back.
 - Modules made by struct quotes or declaration splices aren't found, and a
   function a toplevel splice uses before a later definition doesn't re-seal.
 - Compile-time output of a program is printed into `print-interface`'s.
+
+The checked-in `stdlib/core/*.stagi` interface files are currently overly
+complicated (heavy with verbose mode and curry annotations) and should be
+revisited in the future to simplify both the files themselves and signature
+ergonomics.

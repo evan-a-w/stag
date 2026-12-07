@@ -19,7 +19,7 @@ module Placement = struct
     | Heap
     | Region
     | Caller_region
-  [@@deriving sexp_of, compare, equal]
+  [@@deriving sexp_of, compare, equal, hash]
 
   let of_allocation : Typed.Allocation.Placement.t -> t = function
     | Heap -> Heap
@@ -198,7 +198,7 @@ module Array_pop_plan = struct
     { none_plan : Layout.Write_plan.t
     ; some_plan : (Layout.Write_plan.t * Layout.Place.t) option
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 module Array_info = struct
@@ -206,14 +206,14 @@ module Array_info = struct
     { elem_layout : Layout.t
     ; pop_plan : Array_pop_plan.t option
     }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 module Intrinsic_info = struct
   type t =
     | Array of Array_info.t
     | Run of { result_ty : Mono_type.Mono_ty.t }
-  [@@deriving sexp_of]
+  [@@deriving sexp_of, compare, equal, hash]
 end
 
 module Pattern = struct

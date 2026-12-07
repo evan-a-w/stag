@@ -5,8 +5,15 @@ open! Import
 type t
 
 (** Of [nodes], with each node of [floors] raised to its point, as reading back
-    a [with] clause assumes (a result's [portable]). Fails if one can't be. *)
-val create : Mode.Var.Node.t list -> floors:(Mode_node.t * int) list -> t
+    a [with] clause assumes (a result's [portable]), and each node of [ceilings]
+    bounded above by its point (an unprinted [curry] that reads back as
+    [regional]). Fails if one can't be. *)
+val create
+  :  Mode.Var.Node.t list
+  -> floors:(Mode_node.t * int) list
+  -> ?ceilings:(Mode.Var.Node.t * int) list
+  -> unit
+  -> t
 
 val lower : t -> Mode_node.t -> int
 

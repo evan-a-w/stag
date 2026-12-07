@@ -605,3 +605,173 @@ module type S = sig type w = int end|}
     end
     |}]
 ;;
+
+let%expect_test "a module signature can name its own types and earlier \
+                 submodules"
+  =
+  (* A nested module shadowing [type t] can still name the enclosing sealed
+     module's [t], and an earlier submodule via the sealed module's name. *)
+  File_check.check_files
+    [ ( "u.stag"
+      , {|type t = A of int | B of list[t]
+module Sub = struct
+  type s = string
+end
+module Inner = struct
+  type t = { outer : U.t; sub : U.Sub.s }
+  let make outer sub = { outer = outer; sub = sub }
+end|}
+      )
+    ; ( "u.stagi"
+      , {|type t = A of int | B of list[t]
+module Sub : sig
+  type s = string
+end
+module Inner : sig
+  type t = { outer : U.t; sub : U.Sub.s }
+  val make : U.t -> U.Sub.s -> t
+end|}
+      )
+    ];
+  [%expect
+    {|
+    module U : sig
+      type t = A of int | B of list[t]
+      module Sub : sig
+        type s = string
+      end
+      module Inner : sig
+        type t = { outer : U.t; sub : Sub.s }
+        val make : U.t -> Sub.s -> t
+      end
+    end
+    |}];
+  (* A submodule declared later is still not visible via the module's own name. *)
+  File_check.check_files
+    [ ( "u.stag"
+      , {|module Early = struct type u = int end
+module Late = struct type t = int end|}
+      )
+    ; ( "u.stagi"
+      , {|module Early : sig type u = U.Late.t end
+module Late : sig type t = int end|}
+      )
+    ];
+  [%expect
+    {|
+    File "u.stagi", line 1, characters 28-29:
+    1 | module Early : sig type u = U.Late.t end
+                                    ^
+    Error: Unbound module U
+    |}];
+  (* When an outer module has the same name, types not declared by the inner
+     module still resolve to the outer module. *)
+  File_check.check
+    {|module Q = struct type t = string end
+module type S = sig
+  module Q : sig type u = Q.t end
+end
+module X : S = struct
+  module Q = struct type u = string end
+end|};
+  [%expect
+    {|
+    module A : sig
+      module Q : sig
+        type t = string
+      end
+      module type S = sig
+        module Q : sig
+          type u = A.Q.t
+        end
+      end
+      module X : sig
+        module Q : sig
+          type u = A.Q.t
+        end
+      end
+    end
+    |}];
+  (* An inner self-module shadows an outer signature's module of the same name,
+     while members not declared in the inner self-module still fall back to the
+     outer one. *)
+  File_check.check
+    {|module Outer : sig
+  module Q : sig
+    type t = string
+    type u = bool
+  end
+  module A : sig
+    module Q : sig
+      type t = int
+      module Inner : sig
+        type t = bool
+        val f : Q.t -> int
+        val g : Q.u -> bool
+      end
+    end
+  end
+end = struct
+  module Q = struct
+    type t = string
+    type u = bool
+  end
+  module A = struct
+    module Q = struct
+      type t = int
+      module Inner = struct
+        type t = bool
+        let f (x : int) = x
+        let g (b : bool) = b
+      end
+    end
+  end
+end|};
+  [%expect
+    {|
+    module A : sig
+      module Outer : sig
+        module Q : sig
+          type t = string
+          type u = bool
+        end
+        module A : sig
+          module Q : sig
+            type t = int
+            module Inner : sig
+              type t = bool
+              val f : Q.t -> int
+              val g : Outer.Q.u -> bool
+            end
+          end
+        end
+      end
+    end
+    |}];
+  (* A local module type expanded inside a module signature does not treat the
+     module type's name as a self-module. *)
+  File_check.check
+    {|module M : sig
+  module type S = sig
+    type t
+    val x : S.t
+  end
+  module N : S
+end = struct
+  module type S = sig
+    type t
+    val x : int
+  end
+  module N = struct
+    type t = int
+    let x = 1
+  end
+end|};
+  [%expect
+    {|
+    File "a.stag", line 4, characters 12-13:
+    4 |     val x : S.t
+                    ^
+    Error: Unbound module S
+    |}]
+;;

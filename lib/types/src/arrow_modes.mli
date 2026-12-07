@@ -93,7 +93,7 @@ val same : ?same_var:(Mode.Var.t -> Mode.Var.t -> bool) -> t -> t -> bool
 
 (** Constrains the arrow of modes [lower] to be usable as one of modes [upper]:
     its argument takes at least what [upper]'s does, its result is at most
-    [upper]'s. [curry] is equated. *)
+    [upper]'s, and its [curry] is at least [upper]'s. *)
 val sub : lower:t -> upper:t -> (unit, Mode.Error.t) Result.t
 
 (** [lower <= upper], on every axis but those other than stage that values of

@@ -252,11 +252,14 @@ let decode
         let entries =
           read_list count (fun () ->
             let key = Reader.read_string r in
-            let is_local = Reader.read_u8 r <> 0 in
             let provider : Decoded.Provider.t =
-              if is_local
-              then Local (read_ident ())
-              else Toplevel (read_decl_name ()).name
+              match Reader.read_u8 r with
+              | 0 -> Toplevel (read_decl_name ()).name
+              | 1 -> Local (read_ident ())
+              | 2 -> Outside_quote
+              | tag ->
+                raise_s
+                  [%message "Ast_decode: invalid provider tag" (tag : int)]
             in
             key, provider)
         in
