@@ -2619,10 +2619,18 @@ let sealed_views ?(direct = false) ?(through = []) t (module_ : module_) name =
       Option.value (sealed_items (at_end ~viewer sealed)) ~default:[]
     in
     let levels = levels ~viewer ~sealed ~path:sealed.path sealed items in
+    let crossed_level (level : Level.t) =
+      List.exists through ~f:(fun m -> Module_path.equal m.path level.path)
+      || Module_path.equal module_.path level.path
+    in
     let open_alias (level : Level.t) =
       Option.is_none level.items
-      && (List.exists through ~f:(fun m -> Module_path.equal m.path level.path)
-          || Module_path.equal module_.path level.path)
+      && crossed_level level
+      && not
+           (List.exists levels ~f:(fun other ->
+              Option.is_some other.items
+              && (not (Module_path.is_prefix level.path ~prefix:other.path))
+              && crossed_level other))
     in
     if List.exists levels ~f:open_alias
     then None

@@ -1873,6 +1873,63 @@ let bad_ty : S.A.Sub.u = 1
       (Type_mismatch (TCon S.A.Sub.u ()) (TCon int ())
        (Base_types_not_equal S.A.Sub.u int)))
      @ t.stag:22:25-26)
+    |}];
+  (* Repro 4: Restricted = Open (sig end) alongside Open = Ext *)
+  check
+    {|
+module Ext = struct
+  type secret_t = int
+  let secret = 1
+end
+module S : sig
+  module Open = Ext
+  module Restricted : sig end
+end = struct
+  module Open = Ext
+  module Restricted = Open
+end
+let ok_val = S.Open.secret
+let ok_ty : S.Open.secret_t = 1
+let bad_val = S.Restricted.secret
+let bad_ty : S.Restricted.secret_t = 1
+|};
+  [%expect
+    {|
+    ((Hidden_by_signature (error (Not_in_scope S.Restricted.secret))
+      (module_ S.Restricted))
+     @ t.stag:15:14-33)
+    ((Hidden_by_signature (error (Unbound_type S.Restricted.secret_t))
+      (module_ S.Restricted))
+     @ t.stag:16:13-34)
+    |}];
+  (* Repro 5: Restricted = Open (sig type t end) alongside Open = Ext *)
+  check
+    {|
+module Ext = struct
+  type t = int
+  let secret = 1
+end
+module S : sig
+  module Open = Ext
+  module Restricted : sig type t end
+end = struct
+  module Open = Ext
+  module Restricted = Open
+end
+let ok_val = S.Open.secret
+let ok_ty : S.Open.t = 1
+let bad_val = S.Restricted.secret
+let bad_ty : S.Restricted.t = 1
+|};
+  [%expect
+    {|
+    ((Hidden_by_signature (error (Not_in_scope S.Restricted.secret))
+      (module_ S.Restricted))
+     @ t.stag:15:14-33)
+    ((Unification_error
+      (Type_mismatch (TCon S.Restricted.t ()) (TCon int ())
+       (Base_types_not_equal S.Restricted.t int)))
+     @ t.stag:16:30-31)
     |}]
 ;;
 
