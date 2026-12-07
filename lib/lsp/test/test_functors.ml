@@ -70,11 +70,8 @@ end
         |}])
 ;;
 
-(* [Type_env.record_reference] keys type references by [Loc.t], so [O.t]
-   annotations inside [F] still reflect the last checked instantiation; value
-   and expression hovers inside [F] stay abstract. *)
-let%expect_test "instantiating a functor preserves value hover inside its \
-                 body, and instance uses jump to the functor"
+let%expect_test "instantiating a functor preserves value and type hovers \
+                 inside its body, and instance uses jump to the functor"
   =
   Client.with_server
     ~files:
@@ -126,14 +123,14 @@ let b : M2.box = M2.wrap M2.y
         {|
         5:6 5:6-5:7 ```stag A.F.y : A.F.O.t ```
         5:6 -> a.stag 5:6-5:7
-        5:12 5:10-5:13 ```stag type A.Str_arg.t ```
-        5:12 -> a.stag 15:7-15:8
+        5:12 5:10-5:13 ```stag type A.F.O.t ```
+        5:12 -> a.stag 1:7-1:8
         5:18 5:16-5:19 ```stag A.F.O.x : A.F.O.t ```
         5:18 -> a.stag 2:6-2:7
         6:6 6:6-6:10 ```stag A.F.wrap : A.F.O.t -> A.F.box ```
         6:6 -> a.stag 6:6-6:10
-        6:16 6:16-6:19 ```stag type A.Str_arg.t ```
-        6:16 -> a.stag 15:7-15:8
+        6:16 6:16-6:19 ```stag type A.F.O.t ```
+        6:16 -> a.stag 1:7-1:8
         22:11 22:8-22:12 ```stag A.F(A.Int_arg).y : int ```
         22:11 -> a.stag 5:6-5:7
         23:12 23:8-23:14 ```stag type A.F(A.Str_arg).box ```

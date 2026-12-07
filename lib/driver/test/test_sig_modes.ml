@@ -171,3 +171,237 @@ end
   [%expect
     {| The value stash has type ptr[int] @ 'm0 -> unit @ _ with 'm0 <= global, which is not as general as the type ptr[int] @ global 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:41-55), then p is used (at t.stag:6:54-55), then it is held (at t.stag:6:54-55), then it is assigned to M.cell (at t.stag:6:41-55)) |}]
 ;;
+
+let%expect_test "curried mode propagation through -> @(mode) and parenthesized \
+                 moded arrows"
+  =
+  show
+    {|
+module M2 : sig
+  val f : string @ local -> @(local) int -> int -> int
+end = struct
+  let f (s : string @ local) (n : int) (k : int) : int =
+    Int.add (Int.add (String.length s) n) k
+end
+|};
+  [%expect
+    {|
+    module M2 : sig
+      val f : string @ local -> int -> int -> int
+    end
+    |}];
+  show
+    {|
+module M3 : sig
+  val f : int -> @(local) int -> int -> int
+  val g : string @ local -> (int -> int -> int) @ local
+  val h : string @ local -> (int -> int -> int) @ global
+end = struct
+  let f (a : int) (b : int) (c : int) : int = Int.add (Int.add a b) c
+  let g (s : string @ local) (n : int) (k : int) : int =
+    Int.add (Int.add (String.length s) n) k
+  let h (s : string @ local) : (int -> int -> int) @ global =
+    let len = String.length s in
+    fun (n : int) (k : int) -> Int.add (Int.add len n) k
+end
+|};
+  [%expect
+    {|
+    module M3 : sig
+      val f : int -> (int -> int -> int) @ local
+      val g : string @ local -> (int -> int -> int) @ local
+      val h : string @ local -> (int -> int -> int) @ global
+    end
+    |}]
+;;
+
+let%expect_test "equivalent module types compare curried arrow modes across \
+                 type abbreviations"
+  =
+  show
+    {|
+type my_int = int
+module M : sig
+  module type S = sig val f : int -> @(local) int -> int end
+end = struct
+  module type S = sig val f : my_int -> @(local) int -> int end
+end
+|};
+  [%expect
+    {|
+    type my_int = int
+    module M : sig
+      module type S = sig
+        val f : int -> @(local) int -> int
+      end
+    end
+    |}];
+  show
+    {|
+type my_int = int
+module M : sig
+  module type S = sig val f : int -> @(local) int -> int end
+end = struct
+  module type S = sig val f : my_int -> @(global) int -> int end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  show
+    {|
+type my_int = int
+module M : sig
+  module type S = sig val f : int -> @(local) int -> int end
+end = struct
+  module type S = sig val f : my_int -> (int -> int) @ local end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  (* Implicit fresh presence vars in code contexts must not unify with
+     mut/immut. *)
+  show
+    {|
+type u = int
+module M : sig
+  module type S = sig val c : <u>{z : int} end
+end = struct
+  module type S = sig val c : <int>{z : mut int} end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  show
+    {|
+type u = int
+module M : sig
+  module type S = sig val c : <u>{z : int} end
+end = struct
+  module type S = sig val c : <int>{z : immut int} end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  show
+    {|
+type u = int
+module M : sig
+  module type S = sig val c : <u>{z : int} end
+end = struct
+  module type S = sig val c : <int>{z : int} end
+end
+|};
+  [%expect
+    {|
+    type u = int
+    module M : sig
+      module type S = sig
+        val c : <u>{z : int}
+      end
+    end
+    |}];
+  (* Implicit fresh curry mode vars in code contexts must not collapse to Fixed
+     global. *)
+  show
+    {|
+type fn = int @ local -> int -> int
+module M : sig
+  module type S = sig val c : <int>{f : immut (int @ local -> int -> int)} end
+end = struct
+  module type S = sig val c : <int>{f : immut fn} end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  show
+    {|
+type fn = int @ local -> int -> int
+module M : sig
+  module type S = sig val c : <int>{f : immut fn} end
+end = struct
+  module type S = sig val c : <int>{f : immut (int @ local -> int -> int)} end
+end
+|};
+  [%expect
+    {| The module type S does not match its declaration in the signature |}];
+  show
+    {|
+type u = int
+module M : sig
+  module type S = sig val c : <u>{f : immut (int @ local -> int -> int)} end
+end = struct
+  module type S = sig val c : <int>{f : immut (int @ local -> int -> int)} end
+end
+|};
+  [%expect
+    {|
+    type u = int
+    module M : sig
+      module type S = sig
+        val c : <u>{f : immut int @ local -> int -> int}
+      end
+    end
+    |}];
+  (* matches_type_decl uses declaration elaboration: unmarked context entry is
+     immut, not mut. *)
+  show
+    {|
+type u = int
+module M : sig
+  type t = <u>{z : int}
+end = struct
+  type t = <int>{z : mut int}
+end
+|};
+  [%expect {| The type t does not match its declaration in the signature |}];
+  show
+    {|
+type u = int
+module M : sig
+  type t = <u>{z : int}
+end = struct
+  type t = <int>{z : immut int}
+end
+|};
+  [%expect
+    {|
+    type u = int
+    module M : sig
+      type t = <u>{z : immut int}
+    end
+    |}]
+;;
+
+let%expect_test "unsatisfiable curried arrow in functor parameter signature \
+                 points to the user's val, not <interface stub>"
+  =
+  let source =
+    {|module type S = sig
+  val f : string @ local -> @(global) int -> int
+end
+module F (X : S) = struct
+  let g (s : string @ local) : int -> int = X.f s
+end
+|}
+  in
+  (match
+     Driver.check_files
+       ~interpreter:Treewalk.interpreter
+       [ { Source_file.path = "t.stag"; contents = source } ]
+   with
+   | Ok _ -> print_endline "ok"
+   | Error errors ->
+     List.iter errors ~f:(fun error ->
+       print_string
+         (Diagnostic.to_string_hum
+            ~contents:(fun path ->
+              Option.some_if (String.equal path "t.stag") source)
+            (Diagnostic.of_driver_error error))));
+  [%expect
+    {|
+    File "t.stag", line 2, characters 2-48:
+    2 |   val f : string @ local -> @(global) int -> int
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This is local, because it is annotated local (at t.stag:2:19-24), then a partial application holds it (at t.stag:2:2-48), then the partial application is made (at t.stag:2:2-48), but must be at most global, because it is annotated global (at t.stag:2:30-36)
+    |}]
+;;

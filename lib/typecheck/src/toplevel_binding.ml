@@ -57,6 +57,7 @@ type t =
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
   ; declared : bool
+  ; loc : Loc.t
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
   ; export : string Located.t option
@@ -67,7 +68,17 @@ type t =
   }
 [@@deriving sexp_of]
 
-let create ~ident ~module_ ~kind ~annot ~mode ~declared ~expr ~export ~generated
+let create
+  ~ident
+  ~module_
+  ~kind
+  ~annot
+  ~mode
+  ~declared
+  ~loc
+  ~expr
+  ~export
+  ~generated
   =
   { ident
   ; module_
@@ -75,6 +86,7 @@ let create ~ident ~module_ ~kind ~annot ~mode ~declared ~expr ~export ~generated
   ; annot
   ; mode
   ; declared
+  ; loc
   ; expr
   ; export
   ; generated
@@ -121,6 +133,8 @@ let args t =
   | Function args -> Nonempty_list.to_list args
   | Value | Mut | External _ -> []
 ;;
+
+let error_loc t = if t.declared then t.loc else t.expr.loc
 
 let shown_name t =
   Canonical_name.to_string

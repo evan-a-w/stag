@@ -84,6 +84,7 @@ let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
        |> Result.bind ~f:(fun (constructor : Type_env.Constructor.t) ->
          Type_env.record_member_reference
            scope.program.type_env
+           ~module_:scope.module_
            constructor.name
            ~loc:path.loc;
          Type_env.view_constructor
@@ -124,6 +125,7 @@ let find_field (scope : Scope.t) ~loc ~known (field : Source.Field.t) =
        |> Result.bind ~f:(fun field ->
          Type_env.record_member_reference
            scope.program.type_env
+           ~module_:scope.module_
            (Type_env.Field.name field)
            ~loc:path.loc;
          Type_env.view_field

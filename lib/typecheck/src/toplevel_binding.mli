@@ -71,6 +71,7 @@ type t = private
   ; declared : bool
   (** Declared by a signature ([Interface_stub]): its binding is of the mode
       [mode], whatever its code's, which is a placeholder. *)
+  ; loc : Loc.t
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
   ; export : string Located.t option
@@ -91,6 +92,7 @@ val create
   -> annot:Syntax.Type_expr.t option
   -> mode:Syntax.Mode_expr.t option
   -> declared:bool
+  -> loc:Loc.t
   -> expr:Syntax.Expr.t
   -> export:string Located.t option
   -> generated:Generated.t option
@@ -111,6 +113,10 @@ val take_awaited_by : t -> Awaiting.t list
 val is_function : t -> bool
 val is_mut : t -> bool
 val args : t -> Syntax.Binding.t list
+
+(** Location for diagnostics on [t]: its declaration's when [declared] (so
+    stubbed [val]s never report [<interface stub>]), else its [expr]'s. *)
+val error_loc : t -> Loc.t
 
 (** Its canonical name as [Module_path.as_written] gives its module's path, for
     messages. *)

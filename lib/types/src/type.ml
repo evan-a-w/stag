@@ -2235,13 +2235,29 @@ module Printer = struct
         | Var_name name, true -> Some name
         | Written text, true -> Some (text ^ " global")
       in
+      let res_curried =
+        if not res_is_arrow
+        then Arrow_modes.default_const
+        else if unwritten
+        then curried
+        else
+          Arrow_modes.override_known
+            curried
+            (effective t modes.res)
+            ~var:(fun var ->
+              match t.modes with
+              | Some _ -> Mode.Const.min, Mode.Const.max
+              | None ->
+                let lower = Mode.Var.lower var in
+                lower, lower)
+      in
       if curried_mode_candidate
       then (
         let res_mode = compute_res_mode () in
         let ty2 =
           ty_to_string
             t
-            ~curried:(if unwritten then curried else Arrow_modes.default_const)
+            ~curried:res_curried
             ~polarity
             ~on_spine:res_on_spine
             ~prec:0
@@ -2254,8 +2270,8 @@ module Printer = struct
       else (
         let ty2 =
           ty_to_string
-            t (* A result written with a mode is a function value of its own. *)
-            ~curried:(if unwritten then curried else Arrow_modes.default_const)
+            t
+            ~curried:res_curried
             ~polarity
             ~on_spine:res_on_spine
             ~prec:(if unwritten then 0 else 1)

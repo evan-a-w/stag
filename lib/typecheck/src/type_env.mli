@@ -271,7 +271,12 @@ val modality : Member_modality.t -> of_:Type.ty -> Modality.t
     in [t] (else nothing is recorded). Declared types, types named in type
     expressions and constructors and fields found by path are recorded by [t]
     itself. *)
-val record_member_reference : t -> string -> loc:Loc.t -> unit
+val record_member_reference
+  :  t
+  -> module_:Module_scope.t
+  -> string
+  -> loc:Loc.t
+  -> unit
 
 (** By location of the name, if [create]d to record them. *)
 val references : t -> (Loc.t * Name_reference.t) list option

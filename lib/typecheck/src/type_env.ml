@@ -447,18 +447,23 @@ let find_exn t table name =
 
 let mem t table name = Option.is_some (find t table name)
 
-let record_reference t ~declared name ~loc =
+let record_reference t ~module_ ~declared name ~loc =
   Option.iter t.references ~f:(fun references ->
-    Option.iter (find t declared name) ~f:(fun declaration ->
-      Hashtbl.set references ~key:loc ~data:{ Name_reference.name; declaration }))
+    if not (Module_scope.in_instance module_ && Hashtbl.mem references loc)
+    then
+      Option.iter (find t declared name) ~f:(fun declaration ->
+        Hashtbl.set
+          references
+          ~key:loc
+          ~data:{ Name_reference.name; declaration }))
 ;;
 
-let record_type_reference t name ~loc =
-  record_reference t ~declared:t.declared_types name ~loc
+let record_type_reference t ~module_ name ~loc =
+  record_reference t ~module_ ~declared:t.declared_types name ~loc
 ;;
 
-let record_member_reference t name ~loc =
-  record_reference t ~declared:t.declared_members name ~loc
+let record_member_reference t ~module_ name ~loc =
+  record_reference t ~module_ ~declared:t.declared_members name ~loc
 ;;
 
 let references t =
@@ -472,7 +477,7 @@ let find_type t module_ path ~loc =
   match find t t.types name with
   | Some decl ->
     (match path with
-     | Path _ | Root _ -> record_type_reference t name ~loc
+     | Path _ | Root _ -> record_type_reference t ~module_ name ~loc
      | Resolved _ | Resolved_module _ -> ());
     Ok (decl, reflected)
   | None ->
@@ -1311,24 +1316,25 @@ let rec elaborate'
          so are as they are on every axis, as in OxCaml: so is a function
          result's default, written with a mode or not. *)
       let%bind.Result ty2, side2, syntax2 =
+        let var_bounds var = Mode.Var.lower var, Mode.Var.upper var in
         match ty2.txt with
         | Arrow _ | Curried_arrow _ ->
           (* A named argument adds nothing: its locality isn't known. *)
-          let curried =
-            Arrow_modes.join_known curried side1 ~var:(fun var ->
-              Mode.Var.lower var, Mode.Var.upper var)
-          in
+          let curried = Arrow_modes.join_known curried side1 ~var:var_bounds in
           side
             ty2
             ~default:curried
             ~elaborate:(elaborate' ~curried t module_ vars ~splices ~expansions)
-        | Moded ({ txt = Arrow _ | Curried_arrow _; _ }, _) ->
-          side
-            ty2
-            ~default:
-              (Arrow_modes.join_known curried side1 ~var:(fun var ->
-                 Mode.Var.lower var, Mode.Var.upper var))
-            ~elaborate
+        | Moded (({ txt = Arrow _ | Curried_arrow _; _ } as inner), mode) ->
+          let curried = Arrow_modes.join_known curried side1 ~var:var_bounds in
+          let%bind.Result side2 = Vars.mode_side vars mode ~default:curried in
+          let curried =
+            Arrow_modes.override_known curried side2 ~var:var_bounds
+          in
+          let%map.Result elaborated, syntax =
+            elaborate' ~curried t module_ vars ~splices ~expansions inner
+          in
+          elaborated, side2, { ty2 with txt = Type_expr.Moded (syntax, mode) }
         | _ -> side ty2 ~default ~elaborate
       in
       let%map.Result () = result_floor side2 ~loc:syntax2.loc in
@@ -1379,14 +1385,19 @@ let rec elaborate'
                 let%map.Result elaborated, syntax = elaborate ty1 in
                 elaborated, Vars.unwritten vars ~default ~loc:ty1.loc, syntax
             in
+            let var_bounds var = Mode.Var.lower var, Mode.Var.upper var in
             let curried_default =
-              Arrow_modes.join_known curried side1 ~var:(fun var ->
-                Mode.Var.lower var, Mode.Var.upper var)
+              Arrow_modes.join_known curried side1 ~var:var_bounds
             in
             let%bind.Result side2 =
               Vars.mode_side vars mode ~default:curried_default
             in
-            let%bind.Result ty2, syntax2 = elaborate ty2 in
+            let curried =
+              Arrow_modes.override_known curried_default side2 ~var:var_bounds
+            in
+            let%bind.Result ty2, syntax2 =
+              elaborate' ~curried t module_ vars ~splices ~expansions ty2
+            in
             let%map.Result () = result_floor side2 ~loc:mode.loc in
             ( Type.TArrow
                 ( ty1
@@ -1979,7 +1990,7 @@ let declare
   in
   if not lazily then ignore (force params : Type.arg list);
   Hashtbl.set t.declared_types ~key:name ~data:decl.name.loc;
-  record_type_reference t name ~loc:decl.name.loc;
+  record_type_reference t ~module_ name ~loc:decl.name.loc;
   Hashtbl.add_exn
     t.types
     ~key:name
@@ -3474,7 +3485,7 @@ let find_field t module_ ({ txt = path; loc } : Decl_path.t Located.t) =
         Unbound_field path)
     in
     let%bind.Result field = field t name ~loc in
-    record_member_reference t (Field.name field) ~loc;
+    record_member_reference t ~module_ (Field.name field) ~loc;
     view_seen_field ~seals t module_ field ~loc
 ;;
 
@@ -3600,7 +3611,7 @@ let find_named_constructor
         ~unbound:(fun path -> Unbound_constructor path)
     in
     let%bind.Result constructor = constructor t name ~loc in
-    record_member_reference t constructor.name ~loc;
+    record_member_reference t ~module_ constructor.name ~loc;
     let%map.Result constructor =
       view_seen_constructor ~seals t module_ constructor ~loc
     in
