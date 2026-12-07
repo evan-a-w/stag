@@ -64,7 +64,6 @@ module Decl = struct
     ; mutable prepared :
         (Signature.Type_decl.Kind.t * Reflected_decl.Kind.t option) option
     ; mutable value_parameters : Int.Set.t option
-    ; mutable variances : Variance.t list option
     ; mutable checked : Signature.Type_decl.t option
     ; mutable checking : bool
     ; mutable failed : bool (** Checking it reported an error. *)
@@ -120,6 +119,7 @@ module Link_layout = struct
     { target : Type.ty
     ; frontier : (Type.ty, Nothing.t) Type.Var.t list
     ; generic : bool list
+    ; viewpoint : Module_path.t option
     ; pointer_free : bool
     ; depends_on : (Type.ty, Nothing.t) Type.Var.t list
     }
@@ -142,12 +142,19 @@ module Link_layout = struct
       (fun () -> Hashtbl.set table ~key:var.id ~data:t)
   ;;
 
-  let find table (var : (Type.ty, Nothing.t) Type.Var.t) ~target ~frontier =
+  let find
+    table
+    (var : (Type.ty, Nothing.t) Type.Var.t)
+    ~target
+    ~frontier
+    ~viewpoint
+    =
     match Hashtbl.find table var.id with
     | Some t
       when phys_equal t.target target
            && List.equal phys_equal t.frontier frontier
-           && List.equal Bool.equal t.generic (generic frontier) -> Some t
+           && List.equal Bool.equal t.generic (generic frontier)
+           && Option.equal Module_path.equal t.viewpoint viewpoint -> Some t
     | Some _ | None -> None
   ;;
 end
@@ -157,6 +164,7 @@ module Link_no_cell = struct
     { target : Type.ty
     ; frontier : (Type.ty, Nothing.t) Type.Var.t list
     ; generic : bool list
+    ; viewpoint : Module_path.t option
     ; no_cell : bool
     }
 
@@ -170,12 +178,19 @@ module Link_no_cell = struct
       (fun () -> Hashtbl.set table ~key:var.id ~data:t)
   ;;
 
-  let find table (var : (Type.ty, Nothing.t) Type.Var.t) ~target ~frontier =
+  let find
+    table
+    (var : (Type.ty, Nothing.t) Type.Var.t)
+    ~target
+    ~frontier
+    ~viewpoint
+    =
     match Hashtbl.find table var.id with
     | Some t
       when phys_equal t.target target
            && List.equal phys_equal t.frontier frontier
-           && List.equal Bool.equal t.generic (Link_layout.generic frontier) ->
+           && List.equal Bool.equal t.generic (Link_layout.generic frontier)
+           && Option.equal Module_path.equal t.viewpoint viewpoint ->
       Some t.no_cell
     | Some _ | None -> None
   ;;
@@ -218,6 +233,8 @@ type t =
   ; viewed_kinds : Signature.Type_decl.Kind.t Viewed_key.Table.t
   (** Kinds of declarations as seen from outside a seal, by declaration and
       viewpoint. *)
+  ; variances : Variance.t list Viewed_key.Table.t
+  (** Variances of declarations, by declaration and viewpoint. *)
   ; mutable import : string -> bool
   ; mutable found : (string -> unit) option
   ; mutable attribute : Attribute.t
@@ -253,6 +270,7 @@ let create_tables
   ; link_no_cell_optimistic = Int.Table.create ()
   ; viewpoint = None
   ; viewed_kinds = Viewed_key.Table.create ()
+  ; variances = Viewed_key.Table.create ()
   ; import = (fun _ -> false)
   ; found = None
   ; attribute = { within = (fun _ f -> f ()) }
@@ -1209,6 +1227,8 @@ let viewed t ~viewpoint f =
   Exn.protect ~f ~finally:(fun () -> t.viewpoint <- outer)
 ;;
 
+let with_viewpoint t viewpoint f = viewed t ~viewpoint f
+
 (* [decl] as [viewpoint] sees it: as a signature crossed to reach it writes it,
    if one declares it manifest. *)
 let seen_decl (decl : Decl.t) ~viewpoint =
@@ -1216,7 +1236,9 @@ let seen_decl (decl : Decl.t) ~viewpoint =
   | Some (module_, sig_decl)
     when Syntax.Type_decl.same_param_kinds sig_decl decl.decl ->
     (match sig_decl.kind, decl.decl.kind with
-     | Alias _, Alias _ | Variant _, Variant _ | Record _, Record _ ->
+     | Alias _, (Alias _ | Variant _ | Record _)
+     | Variant _, Variant _
+     | Record _, Record _ ->
        { decl with decl = { sig_decl with name = decl.decl.name }; module_ }
      | _ -> decl)
   | Some _ | None -> decl
@@ -1954,7 +1976,6 @@ let declare
       ; pending_layouts = None
       ; prepared = None
       ; value_parameters = None
-      ; variances = None
       ; checked = None
       ; checking = false
       ; failed =
@@ -2025,15 +2046,16 @@ let check_exception t name =
       Typecheck_error.already_reported)
     @@
     let%map.Result args =
-      map_result decl.args ~f:(fun arg ->
-        elaborate'
-          t
-          decl.module_
-          (Params String.Map.empty)
-          ~splices:true
-          ~expansions:(String.Table.create ())
-          arg
-        |> Result.map ~f:fst)
+      viewed t ~viewpoint:decl.module_ (fun () ->
+        map_result decl.args ~f:(fun arg ->
+          elaborate'
+            t
+            decl.module_
+            (Params String.Map.empty)
+            ~splices:true
+            ~expansions:(String.Table.create ())
+            arg
+          |> Result.map ~f:fst))
     in
     let { Typed.Constructor_ref.type_name; index; name = _ } =
       Typed.Constructor_ref.exception_ name
@@ -2141,11 +2163,7 @@ let prepare t (decl : Decl.t) =
   | None ->
     Undo.permanent (fun () ->
       let%map.Result prepared =
-        let outer = t.viewpoint in
-        t.viewpoint <- None;
-        Exn.protect
-          ~f:(fun () -> prepare_kind t decl)
-          ~finally:(fun () -> t.viewpoint <- outer)
+        viewed t ~viewpoint:decl.module_ (fun () -> prepare_kind t decl)
       in
       decl.prepared <- Some prepared;
       prepared)
@@ -2280,11 +2298,27 @@ let value_parameters ?viewpoint t (root : Decl.t) =
   visit root ~viewpoint
 ;;
 
+let effective_viewpoint ~viewpoint (decl : Decl.t) =
+  match viewpoint with
+  | Some viewpoint -> viewpoint
+  | None -> Module_scope.root decl.module_
+;;
+
+let decl_is_opaque ~viewpoint ?generated (decl : Decl.t) =
+  match
+    Module_scope.type_visibility viewpoint (Canonical_name.of_string decl.name)
+  with
+  | Transparent -> false
+  | Abstract -> true
+  | Hidden -> not (Option.exists generated ~f:(fun g -> g decl.name))
+;;
+
 (* A recursive group is solved by iterating from [Bivariant] until nothing
    changes. Only the outermost declaration's result is cached, as the others'
    depend on assumptions about it. A definition its splice is still computing
    isn't known: what depends on it takes it to be invariant, and isn't cached. *)
-let variances t =
+let variances ?viewpoint t name =
+  let viewpoint = Option.first_some viewpoint t.viewpoint in
   let assumed = String.Table.create () in
   let complete = ref true in
   let rec lookup name =
@@ -2292,48 +2326,66 @@ let variances t =
     | Some builtin -> Some builtin.variances
     | None -> Option.bind (find t t.types name) ~f:of_decl
   and of_decl (decl : Decl.t) =
-    match decl.variances with
-    | Some variances -> Some variances
-    | None ->
-      (match Hashtbl.find assumed decl.name with
-       | Some variances -> Some variances
-       | None ->
-         Undo.permanent
-         @@ fun () ->
-         (match
-            match decl.decl.kind with
-            | Splice _ -> Error `Splice
-            | _ -> Result.map_error (prepare t decl) ~f:(fun _ -> `Failed)
-          with
-          | Error `Splice ->
-            complete := false;
-            None
-          | Error `Failed ->
-            Some (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
-          | Ok (kind, _) ->
-            let outermost = Hashtbl.is_empty assumed in
-            if outermost then complete := true;
-            let rec solve assumption =
-              Hashtbl.set assumed ~key:decl.name ~data:assumption;
-              let variances =
-                Param_variance.compute
-                  ~con:lookup
-                  ~params:(Decl.params decl)
-                  kind
+    let vp = effective_viewpoint ~viewpoint decl in
+    if decl_is_opaque ~viewpoint:vp decl
+    then Some (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
+    else (
+      let key =
+        { Viewed_key.decl = decl.name; viewpoint = Module_scope.path vp }
+      in
+      match Hashtbl.find t.variances key with
+      | Some variances -> Some variances
+      | None ->
+        (match Hashtbl.find assumed decl.name with
+         | Some variances -> Some variances
+         | None ->
+           Undo.permanent
+           @@ fun () ->
+           let kind =
+             match Module_scope.sig_manifest vp decl.name with
+             | Some _ ->
+               (match viewed_kind t decl ~viewpoint:vp with
+                | Some kind -> Ok kind
+                | None -> Error `Failed)
+             | None ->
+               (match decl.decl.kind with
+                | Splice _ -> Error `Splice
+                | _ ->
+                  Result.map_error (prepare t decl) ~f:(fun _ -> `Failed)
+                  |> Result.map ~f:fst)
+           in
+           (match kind with
+            | Error `Splice ->
+              complete := false;
+              None
+            | Error `Failed ->
+              Some
+                (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
+            | Ok kind ->
+              let outermost = Hashtbl.is_empty assumed in
+              if outermost then complete := true;
+              let rec solve assumption =
+                Hashtbl.set assumed ~key:decl.name ~data:assumption;
+                let variances =
+                  Param_variance.compute
+                    ~con:lookup
+                    ~params:(Decl.params decl)
+                    kind
+                in
+                if [%equal: Variance.t list] variances assumption
+                then variances
+                else solve variances
               in
-              if [%equal: Variance.t list] variances assumption
-              then variances
-              else solve variances
-            in
-            let variances =
-              solve
-                (List.map (Decl.params decl) ~f:(fun _ -> Variance.Bivariant))
-            in
-            Hashtbl.remove assumed decl.name;
-            if outermost && !complete then decl.variances <- Some variances;
-            Some variances))
+              let variances =
+                solve
+                  (List.map (Decl.params decl) ~f:(fun _ -> Variance.Bivariant))
+              in
+              Hashtbl.remove assumed decl.name;
+              if outermost && !complete
+              then Hashtbl.set t.variances ~key ~data:variances;
+              Some variances)))
   in
-  lookup
+  lookup name
 ;;
 
 let define t (decl : Decl.t) =
@@ -2434,7 +2486,10 @@ let builtin_pointer_free (builtin : Builtin_type.t) =
   | Has_pointers -> false
 ;;
 
-let pointer_free' t ~check root =
+let pointer_free' ?viewpoint ?generated t ~check root =
+  let viewpoint = Option.first_some viewpoint t.viewpoint in
+  let vp_path = Option.map viewpoint ~f:Module_scope.path in
+  let can_cache = Option.is_none generated && Mode.Private.Undo.cacheable () in
   let collected = ref [] in
   let unknown layout =
     collected := layout :: !collected;
@@ -2511,10 +2566,17 @@ let pointer_free' t ~check root =
           | Some builtin -> builtin_pointer_free builtin
           | None ->
             (match find t t.types name with
-             | Some
-                 ({ decl = { kind = Splice _; _ }; checked = None; _ } as decl)
-               -> pending params decl args
-             | _ -> nominal name (List.map args ~f:(arg params))))
+             | Some decl ->
+               let vp = effective_viewpoint ~viewpoint decl in
+               if decl_is_opaque ~viewpoint:vp ?generated decl
+               then false
+               else (
+                 match decl with
+                 | { decl = { kind = Splice _; _ }; checked = None; _ }
+                   when Option.is_none (Module_scope.sig_manifest vp decl.name)
+                   -> pending params decl args
+                 | _ -> nominal name (List.map args ~f:(arg params)))
+             | None -> false))
        | TTuple tys -> List.for_all tys ~f:(ty_ params)
        | TRecord { id; row } | TVariant { id; row } ->
          node params id ~f:(fun () -> row_ params row))
@@ -2562,7 +2624,12 @@ let pointer_free' t ~check root =
       collected := mine @ !collected;
       result
   and link var ~target ~frontier ~compute =
-    match Link_layout.find t.link_layouts var ~target ~frontier with
+    match
+      if can_cache
+      then
+        Link_layout.find t.link_layouts var ~target ~frontier ~viewpoint:vp_path
+      else None
+    with
     | Some { pointer_free; depends_on; _ } ->
       List.iter depends_on ~f:(fun var -> ignore (unknown_var var : bool));
       pointer_free
@@ -2579,8 +2646,8 @@ let pointer_free' t ~check root =
       collected := mine @ !collected;
       let ids layouts = List.map layouts ~f:Mode.Layout.id |> Int.Set.of_list in
       (* Only what is found again from the variables is kept. *)
-      if (not pending)
-         && Mode.Private.Undo.cacheable ()
+      if can_cache
+         && (not pending)
          && Set.equal
               (ids mine)
               (ids (List.map depends_on ~f:(Var_layout.of_ty (layouts t))))
@@ -2591,6 +2658,7 @@ let pointer_free' t ~check root =
           { target
           ; frontier
           ; generic = Link_layout.generic frontier
+          ; viewpoint = vp_path
           ; pointer_free
           ; depends_on =
               List.dedup_and_sort depends_on ~compare:(fun a b ->
@@ -2630,41 +2698,59 @@ let pointer_free' t ~check root =
   and nominal' name args =
     (not (Hash_set.mem visiting name))
     &&
-    match
-      (* A type computed by a splice isn't forced: that may need what is being
-         checked. *)
-      match find t t.types name with
-      | None -> Error ()
-      | Some { checked = Some checked; _ } -> Ok checked
-      | Some { decl = { kind = Splice _; _ }; _ } -> Error ()
-      | Some _ -> Result.map_error (check name) ~f:ignore
-    with
-    | Error () -> false
-    | Ok decl ->
-      Hash_set.add visiting name;
-      let params =
-        List.zip_exn decl.params args
-        |> List.filter_map ~f:(fun (param, pointer_free) ->
-          match param with
-          | ATy (TVar v) -> Some (v.id, pointer_free)
-          | ARow (RVar v) -> Some (v.id, pointer_free)
-          | _ -> None)
-        |> Int.Map.of_alist_exn
-      in
-      let result =
-        match decl.kind with
-        | Abstract ->
-          Option.exists (Builtin_type.find name) ~f:builtin_pointer_free
-        | Alias body -> ty_ params body
-        | Record fields ->
-          List.for_all fields ~f:(fun (field : Signature.Field.t) ->
-            ty_ params field.ty)
-        | Variant constructors ->
-          List.for_all constructors ~f:(fun (ctor : Signature.Constructor.t) ->
-            List.for_all ctor.args ~f:(ty_ params))
-      in
-      Hash_set.remove visiting name;
-      result
+    match find t t.types name with
+    | None -> false
+    | Some decl ->
+      let vp = effective_viewpoint ~viewpoint decl in
+      if decl_is_opaque ~viewpoint:vp ?generated decl
+      then false
+      else (
+        let kind =
+          match Module_scope.sig_manifest vp decl.name with
+          | Some _ ->
+            Option.map (viewed_kind t decl ~viewpoint:vp) ~f:(fun kind ->
+              Decl.params decl, kind)
+          | None ->
+            (* A type computed by a splice isn't forced: that may need what is
+               being checked. *)
+            (match decl with
+             | { checked = Some checked; _ } ->
+               Some (checked.params, checked.kind)
+             | { decl = { kind = Splice _; _ }; _ } -> None
+             | _ ->
+               Result.ok (check name)
+               |> Option.map ~f:(fun (checked : Signature.Type_decl.t) ->
+                 checked.params, checked.kind))
+        in
+        match kind with
+        | None -> false
+        | Some (decl_params, kind) ->
+          Hash_set.add visiting name;
+          let params =
+            List.zip_exn decl_params args
+            |> List.filter_map ~f:(fun (param, pointer_free) ->
+              match param with
+              | ATy (TVar v) -> Some (v.id, pointer_free)
+              | ARow (RVar v) -> Some (v.id, pointer_free)
+              | _ -> None)
+            |> Int.Map.of_alist_exn
+          in
+          let result =
+            match kind with
+            | Abstract ->
+              Option.exists (Builtin_type.find name) ~f:builtin_pointer_free
+            | Alias body -> ty_ params body
+            | Record fields ->
+              List.for_all fields ~f:(fun (field : Signature.Field.t) ->
+                ty_ params field.ty)
+            | Variant constructors ->
+              List.for_all
+                constructors
+                ~f:(fun (ctor : Signature.Constructor.t) ->
+                  List.for_all ctor.args ~f:(ty_ params))
+          in
+          Hash_set.remove visiting name;
+          result)
   in
   collecting (fun () ->
     match root with
@@ -2672,8 +2758,8 @@ let pointer_free' t ~check root =
     | `Nominal (name, args) -> nominal name args)
 ;;
 
-let layout_of' t ~check root : Var_layout.Layout_of.t =
-  match pointer_free' t ~check root with
+let layout_of' ?viewpoint ?generated t ~check root : Var_layout.Layout_of.t =
+  match pointer_free' ?viewpoint ?generated t ~check root with
   | false, _ -> Has_pointers
   | true, unknown ->
     (match Mode.Layout.roots unknown with
@@ -2695,7 +2781,13 @@ let decide_pending t (decl : Decl.t) ~check =
         (sprintf "its type turned out to be %s, %s" decl.decl.name.txt why)
     in
     let decide ~why layout pointer_free =
-      match layout_of' t ~check (`Nominal (decl.name, pointer_free)) with
+      match
+        layout_of'
+          ~viewpoint:decl.module_
+          t
+          ~check
+          (`Nominal (decl.name, pointer_free))
+      with
       | Pointer_free ->
         Mode.Layout.pointer_free layout;
         Ok ()
@@ -3644,19 +3736,19 @@ let field_modality t name ~record =
   modality (find_exn t t.fields name).modality ~of_:record
 ;;
 
-let layout_of t ty : Var_layout.Layout_of.t =
-  layout_of' t ~check:(check t) (`Ty ty)
+let layout_of ?viewpoint ?generated t ty : Var_layout.Layout_of.t =
+  layout_of' ?viewpoint ?generated t ~check:(check t) (`Ty ty)
 ;;
 
-let reaches_no_cell' ~unbound_var t ty =
+let reaches_no_cell' ?viewpoint ?generated ~unbound_var t ty =
+  let viewpoint = Option.first_some viewpoint t.viewpoint in
+  let vp_path = Option.map viewpoint ~f:Module_scope.path in
   (* A conjunction over what is reachable, keyed by what is known of the
      arguments: a state seen before adds nothing. *)
   let cache =
     if unbound_var then t.link_no_cell_optimistic else t.link_no_cell_strict
   in
-  let can_cache =
-    Option.is_none t.viewpoint && Mode.Private.Undo.cacheable ()
-  in
+  let can_cache = Option.is_none generated && Mode.Private.Undo.cacheable () in
   let seen = Reach_key.Hash_set.create () in
   let uncacheable = ref false in
   let once key f =
@@ -3673,7 +3765,9 @@ let reaches_no_cell' ~unbound_var t ty =
     | TVar ({ id; state = Link target; _ } as var) ->
       (match Type.frontier var with
        | Some frontier when can_cache && Map.is_empty params ->
-         (match Link_no_cell.find cache var ~target ~frontier with
+         (match
+            Link_no_cell.find cache var ~target ~frontier ~viewpoint:vp_path
+          with
           | Some no_cell -> no_cell
           | None ->
             let outer_uncacheable = !uncacheable in
@@ -3693,6 +3787,7 @@ let reaches_no_cell' ~unbound_var t ty =
                 { target
                 ; frontier
                 ; generic = Link_layout.generic frontier
+                ; viewpoint = vp_path
                 ; no_cell
                 };
             no_cell)
@@ -3732,66 +3827,86 @@ let reaches_no_cell' ~unbound_var t ty =
   and nominal name args =
     once (Nominal (name, args))
     @@ fun () ->
-    match
-      match find t t.types name with
-      | None -> None
-      | Some { checked = Some checked; _ } -> Some checked
-      | Some { decl = { kind = Splice _; _ }; _ } ->
-        uncacheable := true;
-        None
-      | Some _ -> Result.ok (check t name)
-    with
-    | Some decl ->
-      let params =
-        List.zip_exn decl.params args
-        |> List.filter_map ~f:(fun (param, holds) ->
-          match param with
-          | ATy (TVar v) -> Some (v.id, holds)
-          | ARow (RVar v) -> Some (v.id, holds)
-          | _ -> None)
-        |> Int.Map.of_alist_exn
-      in
-      (match decl.kind with
-       | Abstract -> false
-       | Alias body -> ty_ params body
-       | Record fields ->
-         List.for_all fields ~f:(fun (field : Signature.Field.t) ->
-           ty_ params field.ty)
-       | Variant constructors ->
-         List.for_all constructors ~f:(fun (ctor : Signature.Constructor.t) ->
-           List.for_all ctor.args ~f:(ty_ params)))
+    match find t t.types name with
     | None -> false
+    | Some decl ->
+      let vp = effective_viewpoint ~viewpoint decl in
+      if decl_is_opaque ~viewpoint:vp ?generated decl
+      then false
+      else (
+        let kind =
+          match Module_scope.sig_manifest vp decl.name with
+          | Some _ ->
+            Option.map (viewed_kind t decl ~viewpoint:vp) ~f:(fun kind ->
+              Decl.params decl, kind)
+          | None ->
+            (match decl with
+             | { checked = Some checked; _ } ->
+               Some (checked.params, checked.kind)
+             | { decl = { kind = Splice _; _ }; _ } ->
+               uncacheable := true;
+               None
+             | _ ->
+               Result.ok (check t name)
+               |> Option.map ~f:(fun (checked : Signature.Type_decl.t) ->
+                 checked.params, checked.kind))
+        in
+        match kind with
+        | Some (decl_params, kind) ->
+          let params =
+            List.zip_exn decl_params args
+            |> List.filter_map ~f:(fun (param, holds) ->
+              match param with
+              | ATy (TVar v) -> Some (v.id, holds)
+              | ARow (RVar v) -> Some (v.id, holds)
+              | _ -> None)
+            |> Int.Map.of_alist_exn
+          in
+          (match kind with
+           | Abstract -> false
+           | Alias body -> ty_ params body
+           | Record fields ->
+             List.for_all fields ~f:(fun (field : Signature.Field.t) ->
+               ty_ params field.ty)
+           | Variant constructors ->
+             List.for_all
+               constructors
+               ~f:(fun (ctor : Signature.Constructor.t) ->
+                 List.for_all ctor.args ~f:(ty_ params)))
+        | None -> false)
   in
   ty_ Int.Map.empty ty
 ;;
 
-let reaches_no_cell t ty = reaches_no_cell' ~unbound_var:false t ty
+let reaches_no_cell ?viewpoint ?generated t ty =
+  reaches_no_cell' ?viewpoint ?generated ~unbound_var:false t ty
+;;
 
-let crosses_access t ty =
-  match layout_of t ty with
-  | Pointer_free | Has_pointers -> reaches_no_cell t ty
+let crosses_access ?viewpoint ?generated t ty =
+  match layout_of ?viewpoint ?generated t ty with
+  | Pointer_free | Has_pointers -> reaches_no_cell ?viewpoint ?generated t ty
   | Depends _ -> false
 ;;
 
-let mode_crossing t ty =
+let mode_crossing ?viewpoint t ty =
   let immediate () =
-    if reaches_no_cell t ty
+    if reaches_no_cell ?viewpoint t ty
     then Mode.Crossing.immediate
     else { Mode.Crossing.immediate with access = Never }
   in
   let guarded layout =
     let crossing = Mode.Crossing.while_pointer_free layout in
-    if reaches_no_cell' ~unbound_var:true t ty
+    if reaches_no_cell' ?viewpoint ~unbound_var:true t ty
     then crossing
     else { crossing with access = Never }
   in
-  match layout_of t ty with
+  match layout_of ?viewpoint t ty with
   | Pointer_free -> immediate ()
   | Depends layouts
     when List.for_all layouts ~f:(fun layout ->
            Option.is_some (Mode.Layout.bound layout)) -> immediate ()
   | Has_pointers ->
-    if reaches_no_cell t ty
+    if reaches_no_cell ?viewpoint t ty
     then { Mode.Crossing.none with access = Always }
     else Mode.Crossing.none
   | Depends [ layout ] -> guarded layout
@@ -3819,17 +3934,21 @@ let create
     { value_parameters =
         (fun name ->
           Option.bind (find t t.types name) ~f:(fun decl ->
-            (* Unification doesn't know where it is: as from outside every seal. *)
-            let viewpoint = Module_scope.root decl.module_ in
+            let viewpoint =
+              Option.value t.viewpoint ~default:(Module_scope.root decl.module_)
+            in
             match value_parameters t decl ~viewpoint with
             | Ok params -> params
             | Error _ -> None))
-    ; variances = variances t
-    ; crossing = mode_crossing t
+    ; variances = (fun name -> variances t name)
+    ; crossing = (fun ty -> mode_crossing t ty)
     };
   Set_once.set_exn
     t.layouts
-    (Var_layout.create ?first_id:first_layout_id ~layout_of:(layout_of t) ());
+    (Var_layout.create
+       ?first_id:first_layout_id
+       ~layout_of:(fun ty -> layout_of t ty)
+       ());
   t
 ;;
 
@@ -3888,7 +4007,7 @@ let freeze t (slice : Slice.t) =
     t.attribute.within name (fun () ->
       ignore (check t name : _ Result.t);
       ignore (value_parameters t decl : _ Result.t);
-      ignore (variances t name : Variance.t list option)));
+      ignore (variances ~viewpoint:decl.module_ t name : Variance.t list option)));
   List.iter slice.exceptions ~f:(fun (name, _) ->
     t.attribute.within name (fun () ->
       ignore (check_exception t name : _ Result.t)))

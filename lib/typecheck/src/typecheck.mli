@@ -56,6 +56,14 @@ module Checked : sig
     ; crosses : Type.ty -> bool
     (** Whether values of a type of the program cross every mode axis (hold no
         pointers), for [Signature.interface_to_string_hum]. *)
+    ; interface_crossing :
+        ?generated:(string -> bool)
+        -> path:string list
+        -> unit
+        -> (Type.ty -> bool) * (Type.ty -> bool)
+    (** [(crosses, crosses_access)] as seen from the parent of [path] (outside
+        [path]'s seal, inside enclosing seals), treating hidden types satisfied
+        by [generated] as transparent. *)
     }
 
   (** The program's signature with the sealed modules along [path] replaced by

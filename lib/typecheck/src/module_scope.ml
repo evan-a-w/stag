@@ -5372,9 +5372,9 @@ and constrain
     items
   | With_type ([], with_decl) ->
     let name = with_decl.name.txt in
-    (match Type_decl_check.duplicate_param ~type_name:name with_decl with
-     | Some duplicate ->
-       report duplicate;
+    (match Type_decl_check.error ~type_name:name with_decl with
+     | Some error ->
+       report error;
        items
      | None ->
        (match map_decl_paths with_decl ~f:resolve with
@@ -5488,12 +5488,14 @@ and constrain
                            decl.name.txt))
                  | Resolved target ->
                    Resolved
-                     (Decl_name.of_canonical
-                        (Canonical_name.create
+                     { target with
+                       name =
+                         Canonical_name.create
                            (Module_path.append
                               (Canonical_name.path target.name)
                               (names_segments prefix))
-                           decl.name.txt))
+                           decl.name.txt
+                     }
                in
                match resolve { target with txt = path } with
                | exception Unresolved_sig_path -> None

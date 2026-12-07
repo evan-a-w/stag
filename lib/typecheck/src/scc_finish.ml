@@ -72,16 +72,17 @@ let has_failed (toplevel : Toplevel_binding.t) =
    instance of a scheme that failed, eg. as its own use of the toplevel differs,
    or of a local's whose use failed, the error was reported there. *)
 let relate_use t (program : Program_env.t) (use : Quoted_use.t) ~ty =
-  match Unify.sub_ty t ~lower:ty ~upper:use.ty with
-  | Ok () -> true
-  | Error error ->
-    Quoted_use.fail use;
-    if Quoted_use.template_failed use
-       || List.exists use.via ~f:(fun via ->
-         has_failed (Program_env.toplevel program via.toplevel))
-    then Component.fail use.reporter.component
-    else Program_env.report_use program use error;
-    false
+  Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
+    match Unify.sub_ty t ~lower:ty ~upper:use.ty with
+    | Ok () -> true
+    | Error error ->
+      Quoted_use.fail use;
+      if Quoted_use.template_failed use
+         || List.exists use.via ~f:(fun via ->
+           has_failed (Program_env.toplevel program via.toplevel))
+      then Component.fail use.reporter.component
+      else Program_env.report_use program use error;
+      false)
 ;;
 
 (* [awaiting] has uses of [toplevel], which is not finished: it is refined once
@@ -481,18 +482,25 @@ let finish_scc
     else Scheme.fix_joins t [ ty ]
   in
   List.iter2_exn members tys ~f:(fun member ty ->
-    List.iter (settle_joins ty) ~f:(fun error ->
-      Program_env.report
-        program
-        (Module_scope.within
-           member.module_
-           (Typecheck_error.unification_error ~loc:member.expr.loc error))));
+    Type_env.with_viewpoint program.type_env member.module_ (fun () ->
+      List.iter (settle_joins ty) ~f:(fun error ->
+        Program_env.report
+          program
+          (Module_scope.within
+             member.module_
+             (Typecheck_error.unification_error ~loc:member.expr.loc error)))));
   List.iter others ~f:(fun (use : Quoted_use.t) ->
-    List.iter (settle_joins use.ty) ~f:(Program_env.report_use program use));
+    Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
+      List.iter (settle_joins use.ty) ~f:(Program_env.report_use program use)));
   List.iter reopened ~f:(fun (local : Local_uses.Generalized.t) ->
-    List.iter
-      (settle_joins local.scheme)
-      ~f:(Program_env.report_use program (Nonempty_list.hd local.templates)));
+    let template = Nonempty_list.hd local.templates in
+    Type_env.with_viewpoint
+      program.type_env
+      template.reporter.module_
+      (fun () ->
+         List.iter
+           (settle_joins local.scheme)
+           ~f:(Program_env.report_use program template)));
   (* The layouts of what its types reach but it doesn't generalize are decided
      where they are bound. *)
   let except =
@@ -506,14 +514,15 @@ let finish_scc
   (match members with
    | [] -> ()
    | first :: _ ->
-     List.iter
-       (Var_layout.decide ?except layouts ~rank:0 ~finality:Final)
-       ~f:(fun error ->
-         Program_env.report
-           program
-           (Module_scope.within
-              first.module_
-              (Typecheck_error.create ~loc:first.expr.loc (Mode_error error)))));
+     Type_env.with_viewpoint program.type_env first.module_ (fun () ->
+       List.iter
+         (Var_layout.decide ?except layouts ~rank:0 ~finality:Final)
+         ~f:(fun error ->
+           Program_env.report
+             program
+             (Module_scope.within
+                first.module_
+                (Typecheck_error.create ~loc:first.expr.loc (Mode_error error))))));
   (* Ensure reachable non-splice declarations before mutating SCC state. *)
   List.map2_exn members tys ~f:(fun member ty ->
     match member.state with
@@ -570,7 +579,8 @@ let finish_scc
   if failed then Component.fail component;
   Component.finish component;
   List.iter2_exn members tys ~f:(fun member ty ->
-    default_mode_args t ty ~name:member.ident.name);
+    Type_env.with_viewpoint program.type_env member.module_ (fun () ->
+      default_mode_args t ty ~name:member.ident.name));
   let members =
     List.map2_exn members tys ~f:(fun member ty ->
       match member.state with
