@@ -91,16 +91,16 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
     {|
     (tests/*.stag
      (results
-      ((arrays.stag "Ok (258 fns)") (basics.stag "Ok (61 fns)")
+      ((arrays.stag "Ok (273 fns)") (basics.stag "Ok (61 fns)")
        (code_run.stag
         "ERROR: code_run.stag:63:15-45: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
-       (core_basics.stag "Ok (358 fns)") (core_derive_sexp.stag "Ok (2356 fns)")
-       (core_exn.stag "Ok (766 fns)") (core_list.stag "Ok (1159 fns)")
-       (core_lru.stag "Ok (588 fns)") (core_map.stag "Ok (968 fns)")
-       (core_option.stag "Ok (444 fns)") (core_sexp.stag "Ok (898 fns)")
-       (core_sexp_conv.stag "Ok (1815 fns)") (core_shadowing.stag "Ok (419 fns)")
-       (core_string.stag "Ok (533 fns)") (evaluation.stag "Ok (121 fns)")
-       (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (194 fns)")
+       (core_basics.stag "Ok (393 fns)") (core_derive_sexp.stag "Ok (2375 fns)")
+       (core_exn.stag "Ok (791 fns)") (core_list.stag "Ok (1187 fns)")
+       (core_lru.stag "Ok (611 fns)") (core_map.stag "Ok (1000 fns)")
+       (core_option.stag "Ok (464 fns)") (core_sexp.stag "Ok (918 fns)")
+       (core_sexp_conv.stag "Ok (1871 fns)") (core_shadowing.stag "Ok (434 fns)")
+       (core_string.stag "Ok (553 fns)") (evaluation.stag "Ok (139 fns)")
+       (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (207 fns)")
        (places.stag "Ok (75 fns)") (sealing.stag "Ok (55 fns)"))))
     |}]
 ;;
@@ -120,8 +120,8 @@ let%expect_test "whole-corpus lowering and verification: bench/programs/*.stag" 
     (bench/programs/*.stag
      (results
       ((fib.stag "Ok (7 fns)") (loops.stag "Ok (10 fns)")
-       (matching.stag "Ok (38 fns)") (power.stag "Ok (16 fns)")
-       (sort.stag "Ok (43 fns)") (strings.stag "Ok (22 fns)"))))
+       (matching.stag "Ok (39 fns)") (power.stag "Ok (16 fns)")
+       (sort.stag "Ok (45 fns)") (strings.stag "Ok (23 fns)"))))
     |}]
 ;;
 
@@ -176,7 +176,7 @@ let%expect_test "expect tests of quote-containing files lower and verify" =
     {|
     (expect_tests_only
      (results
-      ((tests/arrays.stag 257) (tests/core_sexp_conv.stag 1162)
+      ((tests/arrays.stag 271) (tests/core_sexp_conv.stag 1203)
        (bench/programs/power.stag 7))))
     |}]
 ;;
