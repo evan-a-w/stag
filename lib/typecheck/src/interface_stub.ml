@@ -35,20 +35,26 @@ let raising =
    is how a seal shows it. Its code raises, when called if a function. *)
 let val_ ~loc ~mut_ (ty : Syntax.Type_expr.t) =
   let { Sig_val.ty; mode; mut_ = _ } = Sig_val.create ~mut_ ty in
-  let rec is_function (ty : Syntax.Type_expr.t) =
+  let rec curried_arity (ty : Syntax.Type_expr.t) =
     match ty.txt with
-    | Constrained (ty, _) -> is_function ty
-    | Arrow _ -> true
-    | _ -> false
+    | Constrained (ty, _) | Bounded (ty, _) -> curried_arity ty
+    | Arrow (_, ty2) | Curried_arrow (_, _, ty2) ->
+      (match ty2.txt with
+       | Arrow _ | Curried_arrow _ -> 1 + curried_arity ty2
+       | _ -> 1)
+    | _ -> 0
   in
   let annot = { Syntax.Annot.ty = Some ty; mode = Some mode } in
   let expr : Syntax.Expr.t =
-    if is_function ty
+    let arity = curried_arity ty in
+    if arity > 0
     then
       Located.create
         ~loc
         (Syntax.Expr.Fun
-           ([ Syntax.Binder.Wildcard loc, Syntax.Annot.none ], force raising))
+           ( List.init arity ~f:(fun _ ->
+               Syntax.Binder.Wildcard loc, Syntax.Annot.none)
+           , force raising ))
     else force raising
   in
   annot, expr

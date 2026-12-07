@@ -119,10 +119,10 @@ it as the .stagi then matches.
   type box['a] = { contents : 'a; size : int }
   exception Bad of string
   val mut count : int @@ static
-  val area : shape -> int @@ const
-  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> (('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> ('c @ 'm8 -> 'b @ 'm9) @ 'm7) @ 'm3 @@ const with 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm9 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5) and gc <= 'm7 and gc <= 'm3
+  val area : shape @ _ -> int @ _ @@ const
+  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> @('m3) ('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> @('m7) 'c @ 'm8 -> 'b @ 'm9 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm2 <= 'm9 and gc <= 'm3 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and gc <= 'm7 and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5)
   val borrow : 'a @ 'm0 -> 'a @ 'm1 @@ const with local <= 'm0 and 'm0 <= 'm1
-  val code : <int>{..'a} @@ const
+  val code : <int @ _>{..'a} @@ const
   module Inner : sig
     type t = shape
     val unit_circle : t @@ const
@@ -168,8 +168,8 @@ are not reported.
    [%%generated
   -  val to_int : t -> int
   -  val removed : int
-  +  val to_int : t @ _ -> int @@ const
-  +  val of_int : int -> t @ _ @@ const
+  +  val to_int : t @ _ -> int @ _ @@ const
+  +  val of_int : int @ _ -> t @ _ @@ const
    ]
   File "gen.stagi", lines 4-7, characters 0-1:
   4 | [%%generated
@@ -198,8 +198,8 @@ diff against it (so dune promote accepts it).
   val handwritten : int -> int
   
   [%%generated
-    val to_int : t @ _ -> int @@ const
-    val of_int : int -> t @ _ @@ const
+    val to_int : t @ _ -> int @ _ @@ const
+    val of_int : int @ _ -> t @ _ @@ const
     val zero : t @@ const
   ]
 
@@ -276,12 +276,12 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
   -[%%generated]
   +[%%generated
   +  module Helpers : sig
-  +    val double : int -> int @@ const
+  +    val double : int @ _ -> int @ _ @@ const
   +  end
   +  module Ops : sig
   +    type t = int
-  +    val of_int : int -> t @@ const
-  +    val quadruple : t -> int @@ const
+  +    val of_int : int @ _ -> t @ _ @@ const
+  +    val quadruple : t @ _ -> int @ _ @@ const
   +  end
   +]
   File "math/math.stagi", line 1, characters 0-13:
@@ -294,12 +294,12 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
   $ cat math/math.stagi
   [%%generated
     module Helpers : sig
-      val double : int -> int @@ const
+      val double : int @ _ -> int @ _ @@ const
     end
     module Ops : sig
       type t = int
-      val of_int : int -> t @@ const
-      val quadruple : t -> int @@ const
+      val of_int : int @ _ -> t @ _ @@ const
+      val quadruple : t @ _ -> int @ _ @@ const
     end
   ]
   $ stag-build build

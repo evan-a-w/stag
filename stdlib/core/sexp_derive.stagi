@@ -1,0 +1,5 @@
+module Dir : sig
+  type t = To_sexp | Of_sexp | Of_sexp_exn
+end
+val derive : Stag.Type.t['a] @ 'm0 -> list[Stag.Toplevel.t] @ 'm1 @@ const with 'm0 <= global gc writable and nonportable gc <= 'm1
+val expr : string @ 'm0 -> @('m1) Dir.t @ 'm2 -> @('m3) Stag.Type.t['a] @ 'm4 -> Stag.Expr.t @ 'm5 @@ const with 'm0 <= 'm1 and 'm0 <= 'm3 and 'm0 <= global gc and gc <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm3 and 'm4 <= global gc writable and nonportable gc <= 'm5

@@ -523,3 +523,11 @@ let record_splice t ~viewpoint ~loc ~code expansion =
     (Splice_agreement.record t.splice_agreement ~viewpoint ~loc ~code expansion)
     ~f:(report_unmuted t)
 ;;
+
+let record_splice_failure t ~viewpoint ~loc ~code =
+  Splice_agreement.record_failure t.splice_agreement ~viewpoint ~loc ~code
+;;
+
+let splice_body_status t ~viewpoint ~loc ~code =
+  Splice_agreement.body_status t.splice_agreement ~viewpoint ~loc ~code
+;;

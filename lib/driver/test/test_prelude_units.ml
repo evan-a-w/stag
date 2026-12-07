@@ -1443,3 +1443,49 @@ let z = B.v
     val z : Core.Direct_box(A).t
     |}]
 ;;
+
+let%expect_test "Core modules are sealed in signature dependency order" =
+  (* [Alpha] comes before [Zeta] alphabetically, yet [alpha.stagi] refers to
+     [Zeta.t] and hides [Alpha.secret]. *)
+  let core =
+    Prelude.Sources.embedded.core
+    @ [ { Source_file.path = "<core>/alpha.stag"
+        ; contents =
+            {|module Zeta = struct type s = string end
+type t = { z : Core.Zeta.t; z2 : .Core.Zeta.t; local_s : Zeta.s }
+let make (z : Core.Zeta.t) = { z = z; z2 = z; local_s = "ok" }
+let secret = 42|}
+        }
+      ; { Source_file.path = "<core>/zeta.stag"
+        ; contents = {|type t = int
+let zero : t = 0|}
+        }
+      ]
+  in
+  let interfaces =
+    Prelude.Sources.embedded.interfaces
+    @ [ { Source_file.path = "<core>/alpha.stagi"
+        ; contents =
+            {|module Zeta : sig type s = string end
+type t = { z : Core.Zeta.t; z2 : .Core.Zeta.t; local_s : Zeta.s }
+val make : Core.Zeta.t -> t @@ const|}
+        }
+      ; { Source_file.path = "<core>/zeta.stagi"
+        ; contents = {|type t = int
+val zero : t @@ const|}
+        }
+      ]
+  in
+  let prelude =
+    match Prelude.parse { Prelude.Sources.embedded with core; interfaces } with
+    | Ok toplevels -> toplevels
+    | Error error -> raise_s [%sexp (error : Source_file.Error.t)]
+  in
+  check ~prelude {|let v = Core.Alpha.make Core.Zeta.zero|};
+  check ~prelude {|let v = Core.Alpha.secret|};
+  [%expect
+    {|
+    val v : Core.Alpha.t
+    Unbound value Core.Alpha.secret (the signature of Core.Alpha hides it)
+    |}]
+;;

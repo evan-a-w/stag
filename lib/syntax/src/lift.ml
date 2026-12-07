@@ -238,7 +238,7 @@ module Make (B : Builder) = struct
       | Constrained (t, cs) ->
         con "Constrained" [ type_expr t; list mode_constraint cs ]
       | Recursive (t, var) -> con "Recursive" [ type_expr t; name var ]
-      | Bounded _ ->
+      | Bounded _ | Curried_arrow _ ->
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
       | Splice e ->
         (match A.antiquote Type_expr e with

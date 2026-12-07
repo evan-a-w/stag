@@ -83,6 +83,14 @@ static void *xcalloc(size_t n, size_t size) {
   return p;
 }
 
+static void *xrealloc(void *ptr, size_t bytes) {
+  void *p = realloc(ptr, bytes);
+  if (p == NULL) {
+    stag_rt_fatal("out of memory (realloc %zu bytes)", bytes);
+  }
+  return p;
+}
+
 /* =========================================================================
  * Page Table (open addressing with backward-shift deletion)
  * ========================================================================= */
@@ -737,19 +745,38 @@ void stag_rt_register_static_blocks(stag_rt_t *rt,
                                     const void *const *blocks,
                                     size_t count) {
   stag_rt_require(rt, "stag_rt_register_static_blocks");
-  const void **copy = NULL;
-  size_t new_count = 0;
-  if (blocks != NULL && count > 0) {
-    if (count > SIZE_MAX / sizeof(const void *)) {
-      stag_rt_fatal("stag_rt_register_static_blocks: count overflow (%zu)", count);
-    }
-    copy = (const void **)xmalloc(count * sizeof(const void *));
-    memcpy((void *)copy, blocks, count * sizeof(const void *));
-    new_count = count;
+  if (blocks == NULL || count == 0U) {
+    return;
   }
-  free((void *)rt->static_data.registered_blocks);
-  rt->static_data.registered_blocks = copy;
-  rt->static_data.registered_count = new_count;
+  stag_static_state_t *sd = &rt->static_data;
+  if (count > SIZE_MAX - sd->registered_count) {
+    stag_rt_fatal("stag_rt_register_static_blocks: count overflow (%zu)", count);
+  }
+  size_t needed = sd->registered_count + count;
+  if (needed > SIZE_MAX / sizeof(const void *)) {
+    stag_rt_fatal("stag_rt_register_static_blocks: count overflow (%zu)",
+                  needed);
+  }
+  if (needed > sd->registered_cap) {
+    size_t new_cap = (sd->registered_cap == 0U) ? 8U : sd->registered_cap;
+    while (new_cap < needed) {
+      if (new_cap > SIZE_MAX / 2U) {
+        new_cap = needed;
+        break;
+      }
+      new_cap *= 2U;
+    }
+    if (new_cap > SIZE_MAX / sizeof(const void *)) {
+      new_cap = needed;
+    }
+    sd->registered_blocks = (const void **)xrealloc(
+        (void *)sd->registered_blocks, new_cap * sizeof(const void *));
+    sd->registered_cap = new_cap;
+  }
+  memcpy((void *)(sd->registered_blocks + sd->registered_count),
+         blocks,
+         count * sizeof(const void *));
+  sd->registered_count = needed;
 }
 
 void stag_register_static_blocks(const void *const *blocks, size_t count) {

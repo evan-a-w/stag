@@ -1504,3 +1504,210 @@ module Inst = F (A)
      @ t.stag:16:10-51)
     |}]
 ;;
+
+let%expect_test "Stag.Code.run in a functor splice allows concrete helper \
+                 applications alongside parameter-dependent ones"
+  =
+  (* Repro (a): F has both G(O) and G(A) and runs Concrete.c; must accept. *)
+  run
+    {|
+module type S = sig val x : int end
+module G (P : S) = struct
+  let c = .< P.x >.
+end
+module A = struct
+  let x = 42
+end
+module F (O : S) = struct
+  module M = G (O)
+  module Concrete = G (A)
+  let y = .~(let n = Stag.Code.run Concrete.c in .< n >.)
+end
+module Inst = F (A)
+let main = Inst.y
+|};
+  [%expect
+    {|
+    module type S = sig
+      val x : int
+    end
+    module G (P : sig
+      val x : int
+    end) : sig
+      val c : <int>{..'a}
+    end
+    module A : sig
+      val x : int
+    end
+    module F (O : sig
+      val x : int
+    end) : sig
+      module M = G(O)
+      module Concrete = G(A)
+      val y : int
+    end
+    module Inst = F(A)
+    val main : int
+    -- evaluated at compile time
+    (A.x 42)
+    ("G(A).c"
+     (Code (Var (By_symbol A.x/5) (((path "G(A).P") (target A))) : int)))
+    -- evaluated
+    (A.x 42)
+    ("G(A).c"
+     (Code (Var (By_symbol A.x/5) (((path "G(A).P") (target A))) : int)))
+    ("F(A).y" 42)
+    (main 42)
+    |}];
+  (* Repro (b): G(P)(Q) quotes only Q.x, and F applies G(O)(A); must accept. *)
+  run
+    {|
+module type S = sig val x : int end
+module G (P : S) (Q : S) = struct
+  let c = .< Q.x >.
+end
+module A = struct
+  let x = 42
+end
+module F (O : S) = struct
+  module M = G (O) (A)
+  let y = .~(let n = Stag.Code.run M.c in .< n >.)
+end
+module Inst = F (A)
+let main = Inst.y
+|};
+  [%expect
+    {|
+    module type S = sig
+      val x : int
+    end
+    module G (P : sig
+      val x : int
+    end) (Q : sig
+      val x : int
+    end) : sig
+      val c : <int>{..'a}
+    end
+    module A : sig
+      val x : int
+    end
+    module F (O : sig
+      val x : int
+    end) : sig
+      module M = G(O)(A)
+      val y : int
+    end
+    module Inst = F(A)
+    val main : int
+    -- evaluated at compile time
+    (A.x 42)
+    ("G(F.O)(A).c"
+     (Code (Var (By_symbol A.x/5) (((path "G(F.O)(A).Q") (target A))) : int)))
+    ("G(A)(A).c"
+     (Code (Var (By_symbol A.x/5) (((path "G(A)(A).Q") (target A))) : int)))
+    -- evaluated
+    (A.x 42)
+    ("G(F.O)(A).c"
+     (Code (Var (By_symbol A.x/5) (((path "G(F.O)(A).Q") (target A))) : int)))
+    ("G(A)(A).c"
+     (Code (Var (By_symbol A.x/5) (((path "G(A)(A).Q") (target A))) : int)))
+    ("F(A).y" 42)
+    (main 42)
+    |}];
+  (* Opposite of (b): G(P)(Q) quotes P.x, and F applies G(O)(A); must reject
+     without running A.x. *)
+  check
+    {|
+module type S = sig val x : int end
+module G (P : S) (Q : S) = struct
+  let c = .< P.x >.
+end
+module A = struct
+  let x = (print_int 77; 77)
+end
+module F (O : S) = struct
+  module M = G (O) (A)
+  let y = .~(let _n = Stag.Code.run M.c in .< 1 >.)
+end
+module Inst = F (A)
+|};
+  [%expect
+    {|
+    ((Splice_evaluation_failed
+      (code
+       (Let (ident _n/19) (args ()) (generalized false)
+        (body
+         (App (Var (Bound (Toplevel prelude.Stag.Code.run)) : "<int>{} -> int")
+          (Var (Bound (Toplevel "G(F.O)(A).c/18")) : <int>{}) : int))
+        (in_ (Quote (Lit (Int 1) : int) : "<int @ const static>{}")) :
+        "<int @ const static>{}"))
+      (error
+       "t.stag:4:13-16: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application"))
+     @ t.stag:11:10-51)
+    |}];
+  (* Forward-referenced instance before functor body: must still reject without
+     running A.x. *)
+  check
+    {|
+module type S = sig val x : int end
+module G (P : S) = struct
+  let c = .< P.x >.
+end
+module A = struct
+  let x = (print_int 88; 88)
+end
+module Inst = F (A)
+let z = Inst.y
+module F (O : S) = struct
+  module M = G (O)
+  let y = .~(let _n = Stag.Code.run M.c in .< 1 >.)
+end
+|};
+  [%expect
+    {|
+    ((Splice_evaluation_failed
+      (code
+       (Let (ident _n/20) (args ()) (generalized false)
+        (body
+         (App (Var (Bound (Toplevel prelude.Stag.Code.run)) : "<int>{} -> int")
+          (Var (Bound (Toplevel "G(F.O).c/22")) : <int>{}) : int))
+        (in_ (Quote (Lit (Int 1) : int) : "<int @ const static>{}")) :
+        "<int @ const static>{}"))
+      (error
+       "t.stag:4:13-16: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application"))
+     @ t.stag:13:10-51)
+    |}];
+  (* Pre-cached G(A) before F: F(O) running G(O).c must still reject without
+     running A.x. *)
+  check
+    {|
+module type S = sig val x : int end
+module G (P : S) = struct
+  let c = .< P.x >.
+end
+module A = struct
+  let x = (print_int 99; 99)
+end
+module Pre = G (A)
+let pre = Pre.c
+module F (O : S) = struct
+  module M = G (O)
+  let y = .~(let _n = Stag.Code.run M.c in .< 1 >.)
+end
+module Inst = F (A)
+|};
+  [%expect
+    {|
+    ((Splice_evaluation_failed
+      (code
+       (Let (ident _n/20) (args ()) (generalized false)
+        (body
+         (App (Var (Bound (Toplevel prelude.Stag.Code.run)) : "<int>{} -> int")
+          (Var (Bound (Toplevel "G(F.O).c/19")) : <int>{}) : int))
+        (in_ (Quote (Lit (Int 1) : int) : "<int @ const static>{}")) :
+        "<int @ const static>{}"))
+      (error
+       "t.stag:4:13-16: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application"))
+     @ t.stag:13:10-51)
+    |}]
+;;

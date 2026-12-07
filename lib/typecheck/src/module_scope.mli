@@ -282,10 +282,13 @@ end
     type of them, describing the module of canonical path [self] (a functor's
     parameters, its modules): includes spliced, constraints applied, nested
     signatures elaborated, and type paths [Resolved] but for single names of the
-    types declared alongside, which name the described module's. Paths that
-    don't resolve are [report]ed and their items left out. *)
+    types declared alongside, which name the described module's. With
+    [is_module], [self]'s own module name is also in scope for type paths naming
+    its declared types and earlier submodules. Paths that don't resolve are
+    [report]ed and their items left out. *)
 val elaborate_signature
-  :  t
+  :  ?is_module:bool
+  -> t
   -> Syntax.Module_type.t
   -> self:Module_path.t
   -> report:(Typecheck_error.t -> unit)
@@ -654,14 +657,9 @@ val instance_param_at : t -> Module_path.t -> Module_path.t option
     ([F.O]) or any other module. *)
 val instance_of_param : t -> Module_path.t -> Module_path.t option
 
-(** Whether [param] (an instance parameter as seen from [t]) belongs to an
-    instance enclosing [enclosing], either directly or transitively through a
-    helper functor applied to an enclosing instance's parameter. *)
-val param_in_enclosing_instance
-  :  t
-  -> Module_path.t
-  -> enclosing:Module_path.t
-  -> bool
+(** Forces the splice at [loc] in the enclosing functor body of [t], if any and
+    still pending. *)
+val force_body_splice : t -> loc:Loc.t -> unit
 
 val map_type_paths
   :  Syntax.Type_expr.t

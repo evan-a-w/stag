@@ -116,11 +116,11 @@ val fix_join
 
 (** [lower <= upper]: what has type [lower] may be used where [upper] is
     expected. Their structures are unified as by [unify_ty], but the modes in
-    them are related by variance: a function's argument contravariantly, its
-    result and a tuple's components covariantly, a nominal type's parameters as
-    [Fresh.cons] says (invariantly if it doesn't know). Records, variants, code
-    contexts and arrows' [curry] are unified exactly, and so is a variable with
-    what it is bound to. *)
+    them are related by variance: a function's argument and [curry]
+    contravariantly, its result and a tuple's components covariantly, a nominal
+    type's parameters as [Fresh.cons] says (invariantly if it doesn't know).
+    Records, variants and code contexts are unified exactly, and so is a
+    variable with what it is bound to. *)
 val sub_ty
   :  Fresh.t
   -> lower:Type.ty

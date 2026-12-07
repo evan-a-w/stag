@@ -15,6 +15,7 @@ Core unit and stress tests for libstag_rt.a:
   shadow indexed access: ok
   quote build & erase: ok
   quote gc stress & finalizers: ok
+  capture root pool & exn abi: ok
   all c_runtime tests passed
 
 argv () returns program arguments excluding argv[0]:
@@ -84,6 +85,11 @@ Uncaught exceptions flush stdout, format to stderr, and exit with code 2:
   $ ./test_rt.exe --mode uncaught-custom 2>&1
   Uncaught exception My_custom_exn "custom payload"
   [2]
+  $ ./test_rt.exe --mode uncaught-out-of-order
+  Uncaught exception Mod_a_exn_0
+  Uncaught exception Mod_a_exn_1
+  Uncaught exception Mod_b_exn_0
+  Uncaught exception Mod_b_exn_1
   $ ./test_rt.exe --mode uncaught-nonstring 2>&1
   Uncaught exception Failure
   [2]

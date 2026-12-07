@@ -98,6 +98,20 @@ let unit_of_path (path : Module_path.t) =
   | _ -> "prelude"
 ;;
 
+let unit_of_declaration module_ (toplevel : Syntax.Toplevel.t) =
+  match
+    Module_scope.path module_, (fst (Syntax.Toplevel.unattributed toplevel)).txt
+  with
+  | ( { Module_path.root = Prelude; segments = [ Name "Core" ] }
+    , ( Module (name, _)
+      | Sealed_module (name, _, _)
+      | Module_alias (name, _, _)
+      | Module_apply { name; _ }
+      | Functor { name; _ }
+      | Module_type (name, _) ) ) -> "Core." ^ name.txt
+  | path, _ -> unit_of_path path
+;;
+
 (* The unit of the prelude's member or module of canonical name [name]. *)
 let unit_of_name name =
   let path = Module_path.of_string name in
@@ -122,7 +136,7 @@ let create toplevels ~const_toplevels ~interpreter =
   let externals = Queue.create () in
   let errors = Queue.create () in
   let declare module_ (toplevel : Syntax.Toplevel.t) ~generated_by:_ =
-    let unit = unit_of_path (Module_scope.path module_) in
+    let unit = unit_of_declaration module_ toplevel in
     if not (Hashtbl.mem index unit)
     then Hashtbl.set index ~key:unit ~data:(Hashtbl.length index);
     Queue.enqueue

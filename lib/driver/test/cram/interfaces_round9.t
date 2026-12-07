@@ -117,4 +117,4 @@ the arguments' join prints bare:
   end
   $ stag print-interface crossing.stag
   val a : ptr[int] @ read_only -> int -> int @@ const
-  val e : ptr[int] @ 'm0 -> (int -> int) @ 'm1 @@ const with external <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val e : ptr[int] @ 'm0 -> @('m1) int @ _ -> int @ _ @@ const with external <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)

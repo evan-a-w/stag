@@ -103,6 +103,9 @@ let rec type_expr (v : _ Visitor_type.t) ctx (t : Type_expr.t) : Type_expr.t =
     | Arrow (a, b) ->
       let a = sub a in
       Arrow (a, sub b)
+    | Curried_arrow (a, m, b) ->
+      let a = sub a in
+      Curried_arrow (a, m, sub b)
     | Tuple ts -> Tuple (map ts ~f:sub)
     | Code { inner; context } ->
       let inner = sub inner in

@@ -62,6 +62,11 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
     let* a = type_expr a a' in
     let+ b = type_expr b b' in
     Type_expr.Arrow (a, b)
+  | Curried_arrow (a, m, b), Curried_arrow (a', m', b') ->
+    let* a = type_expr a a' in
+    let* m = mode_expr m m' in
+    let+ b = type_expr b b' in
+    Type_expr.Curried_arrow (a, m, b)
   | Tuple ts, Tuple ts' ->
     let+ ts = list type_expr ts ts' in
     Type_expr.Tuple ts
@@ -119,6 +124,7 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
   | ( ( Var _
       | Con _
       | Arrow _
+      | Curried_arrow _
       | Tuple _
       | Code _
       | Record _

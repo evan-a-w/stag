@@ -312,7 +312,8 @@ let rec has_splice (expr : Type_expr.t) =
       | Ty ty -> has_splice ty
       | Row row -> row_has_splice row
       | Mode _ -> false)
-  | Arrow (ty1, ty2) -> has_splice ty1 || has_splice ty2
+  | Arrow (ty1, ty2) | Curried_arrow (ty1, _, ty2) ->
+    has_splice ty1 || has_splice ty2
   | Tuple tys -> List.exists tys ~f:has_splice
   | Code { inner; context } -> has_splice inner || row_has_splice context
   | Record row | Variant row -> row_has_splice row
@@ -1273,7 +1274,7 @@ let rec elaborate'
          result's default, written with a mode or not. *)
       let%bind.Result ty2, side2, syntax2 =
         match ty2.txt with
-        | Arrow _ ->
+        | Arrow _ | Curried_arrow _ ->
           (* A named argument adds nothing: its locality isn't known. *)
           let curried =
             Arrow_modes.join_known curried side1 ~var:(fun var ->
@@ -1283,7 +1284,7 @@ let rec elaborate'
             ty2
             ~default:curried
             ~elaborate:(elaborate' ~curried t module_ vars ~splices ~expansions)
-        | Moded ({ txt = Arrow _; _ }, _) ->
+        | Moded ({ txt = Arrow _ | Curried_arrow _; _ }, _) ->
           side
             ty2
             ~default:
@@ -1304,14 +1305,66 @@ let rec elaborate'
                   ~res:side2
                   ~curried_result:
                     (match syntax2.txt with
-                     (* [@ _] relates the result to nothing, so, as printed for
-                        an inferred curried function, to its curry. *)
-                     | Arrow _
-                     | Moded ({ txt = Arrow _; _ }, { txt = Var Anonymous; _ })
-                       -> true
+                     | Arrow _ | Curried_arrow _ -> true
                      | _ -> false)
             } )
       , Type_expr.Arrow (syntax1, syntax2) )
+    | Curried_arrow (ty1, mode, ty2) ->
+      (match vars with
+       | Params _ ->
+         Error
+           (Typecheck_error.create
+              ~loc:mode.loc
+              (Invalid_mode
+                 "a curried arrow mode (`-> @(...)`) is not allowed in a \
+                  declaration"))
+       | Annotation { signature = false; _ } ->
+         Error
+           (Typecheck_error.create
+              ~loc:mode.loc
+              (Invalid_mode
+                 "a curried arrow mode (`-> @(...)`) is only allowed in a \
+                  signature"))
+       | Annotation { signature = true; _ } ->
+         (match ty2.txt with
+          | Arrow _ | Curried_arrow _ ->
+            let default = Arrow_modes.default_const in
+            let%bind.Result ty1, side1, syntax1 =
+              match ty1.txt with
+              | Moded (inner, arg_mode) ->
+                let%bind.Result elaborated, syntax = elaborate inner in
+                let%map.Result side = Vars.mode_side vars arg_mode ~default in
+                ( elaborated
+                , side
+                , { ty1 with txt = Type_expr.Moded (syntax, arg_mode) } )
+              | _ ->
+                let%map.Result elaborated, syntax = elaborate ty1 in
+                elaborated, Vars.unwritten vars ~default ~loc:ty1.loc, syntax
+            in
+            let curried_default =
+              Arrow_modes.join_known curried side1 ~var:(fun var ->
+                Mode.Var.lower var, Mode.Var.upper var)
+            in
+            let%bind.Result side2 =
+              Vars.mode_side vars mode ~default:curried_default
+            in
+            let%bind.Result ty2, syntax2 = elaborate ty2 in
+            let%map.Result () = result_floor side2 ~loc:mode.loc in
+            ( Type.TArrow
+                ( ty1
+                , ty2
+                , { arg = side1
+                  ; res = side2
+                  ; curry = Vars.curry vars ~res:side2 ~curried_result:true
+                  } )
+            , Type_expr.Curried_arrow (syntax1, mode, syntax2) )
+          | _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode
+                    "a curried arrow mode (`-> @(...)`) must be followed by \
+                     another arrow"))))
     | Tuple tys ->
       let%map.Result tys = map_result tys ~f:elaborate in
       let tys, syntax = List.unzip tys in
@@ -2734,7 +2787,7 @@ let decl_reaches_splice t root =
     match expr.txt with
     | Splice _ -> true
     | Var _ -> false
-    | Arrow (a, b) ->
+    | Arrow (a, b) | Curried_arrow (a, _, b) ->
       expr_reaches_splice module_ ~by_value:false a
       || expr_reaches_splice module_ ~by_value:false b
     | Code { inner; context } ->
@@ -3015,33 +3068,6 @@ let view_member
     view_member_with_seals t module_ ~type_name ~seals ~f
 ;;
 
-let subst_params fresh params args body =
-  let ty_map = Int.Table.create () in
-  let row_map = Int.Table.create () in
-  let mode_map = Int.Table.create () in
-  List.iter2_exn params args ~f:(fun (param : Type.arg) (arg : Type.arg) ->
-    match param, arg with
-    | ATy (TVar v), ATy ty -> Hashtbl.set ty_map ~key:v.id ~data:ty
-    | ARow (RVar v), ARow row -> Hashtbl.set row_map ~key:v.id ~data:row
-    | AMode (Var v), AMode (Var arg_v) ->
-      Hashtbl.set mode_map ~key:(Mode.Var.id v) ~data:arg_v
-    | _ -> ());
-  Type.map_ty
-    { ty = (fun v -> Hashtbl.find ty_map v.id |> Option.value ~default:(TVar v))
-    ; row =
-        (fun v -> Hashtbl.find row_map v.id |> Option.value ~default:(RVar v))
-    ; presence = (fun v -> PVar v)
-    ; keeps =
-        (fun (type a b) (v : (a, b) Type.Var.t) ->
-          not (Hashtbl.mem ty_map v.id || Hashtbl.mem row_map v.id))
-    ; id = (fun () -> Fresh.id fresh)
-    ; mode =
-        (fun v ->
-          Hashtbl.find mode_map (Mode.Var.id v) |> Option.value ~default:v)
-    }
-    body
-;;
-
 let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
   =
   let needs_open_con name =
@@ -3057,8 +3083,11 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
            Transparent
       &&
         (match find t t.types name with
-        | Some { decl = { kind = Alias _; _ }; _ } -> true
-        | Some _ | None -> false)
+        | Some decl ->
+          (match (seen_decl decl ~viewpoint).decl.kind with
+           | Alias _ -> true
+           | _ -> false)
+        | None -> false)
   in
   let scan_ty_seen = Int.Hash_set.create () in
   let scan_row_seen = Int.Hash_set.create () in
@@ -3108,15 +3137,21 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
         (match Hashtbl.find visited_ty id with
          | Some res -> res
          | None ->
-           Hashtbl.set visited_ty ~key:id ~data:ty;
-           let target' = go_ty ~expanding target in
-           let res =
-             if phys_equal target' target
-             then ty
-             else TVar (Type.Var.create (Fresh.id fresh) (Link target'))
-           in
-           Hashtbl.set visited_ty ~key:id ~data:res;
-           res)
+           Hash_set.clear scan_ty_seen;
+           Hash_set.clear scan_row_seen;
+           if not (scan_ty target)
+           then ty
+           else (
+             let knot_var = Fresh.var fresh ~rank:0 in
+             let knot = Type.TVar knot_var in
+             Hashtbl.set visited_ty ~key:id ~data:knot;
+             let target' = go_ty ~expanding target in
+             let res = if phys_equal target' target then ty else knot in
+             Type.Var.set_state
+               knot_var
+               (Link (if phys_equal target' target then ty else target'));
+             Hashtbl.set visited_ty ~key:id ~data:res;
+             res))
       | TVar { state = Unbound _ | Generic; _ } -> ty
       | TCon (name, args) ->
         let args' = List.map args ~f:(go_arg ~expanding) in
@@ -3146,15 +3181,25 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
                 | Transparent ->
                   (match find t t.types name' with
                    | Some decl ->
-                     (match prepare t decl with
-                      | Ok (Alias body, _)
-                        when List.length (Decl.params decl) = List.length args'
-                        ->
-                        Some
-                          (go_ty
-                             ~expanding:(Set.add expanding name')
-                             (subst_params fresh (Decl.params decl) args' body))
-                      | Ok _ | Error _ -> None)
+                     (match seen_decl decl ~viewpoint with
+                      | { decl = { kind = Alias body; _ }; _ } as seen
+                        when List.length seen.decl.params = List.length args' ->
+                        (match
+                           viewed t ~viewpoint (fun () ->
+                             expand
+                               t
+                               seen
+                               ~args:args'
+                               ~expansions:(String.Table.create ())
+                               body)
+                         with
+                         | Ok (expanded_ty, _) ->
+                           Some
+                             (go_ty
+                                ~expanding:(Set.add expanding name')
+                                expanded_ty)
+                         | Error _ -> None)
+                      | _ -> None)
                    | None -> None)
                 | Abstract | Hidden -> None
               in
@@ -3248,11 +3293,21 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
         (match Hashtbl.find visited_row id with
          | Some res -> res
          | None ->
-           Hashtbl.set visited_row ~key:id ~data:row;
-           let target' = go_row ~expanding target in
-           let res = if phys_equal target' target then row else target' in
-           Hashtbl.set visited_row ~key:id ~data:res;
-           res)
+           Hash_set.clear scan_ty_seen;
+           Hash_set.clear scan_row_seen;
+           if not (scan_row target)
+           then row
+           else (
+             let knot_var = Fresh.var fresh ~rank:0 in
+             let knot = Type.RVar knot_var in
+             Hashtbl.set visited_row ~key:id ~data:knot;
+             let target' = go_row ~expanding target in
+             let res = if phys_equal target' target then row else knot in
+             Type.Var.set_state
+               knot_var
+               (Link (if phys_equal target' target then row else target'));
+             Hashtbl.set visited_row ~key:id ~data:res;
+             res))
       | RVar { state = Unbound _ | Generic; _ } -> row
       | RExtend (l, p, a, m, t, rest) ->
         let t' = go_ty ~expanding t in

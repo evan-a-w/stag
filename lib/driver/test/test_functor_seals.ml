@@ -1164,17 +1164,17 @@ let bad_var _ = match M.b with M.Box p -> p.*
      @ t.stag:26:25-28)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 65 1))) (AMode (Var 134))))
+       (TCon ptr ((ATy (TVar (Unbound 66 1))) (AMode (Var 134))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:27:16-21)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 70 1))) (AMode (Var 144))))
+       (TCon ptr ((ATy (TVar (Unbound 71 1))) (AMode (Var 144))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:28:16-23)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 78 1))) (AMode (Var 155))))
+       (TCon ptr ((ATy (TVar (Unbound 79 1))) (AMode (Var 155))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:29:42-45)
     |}];
@@ -1382,5 +1382,205 @@ module type Good_abs_self =
         type t = X.t
       end
     end
+    |}]
+;;
+
+let%expect_test "open_type_for_viewpoint respects inner seal manifest" =
+  check
+    {|
+module F (X : sig type b  val x : b end) = struct
+  let y = X.x
+end
+module Outer : sig
+  val ok_outer : int
+end = struct
+  module Secret : sig
+    module Pub : sig
+      type a
+      type b = a
+      val x : b
+      val get : unit -> int
+    end
+  end = struct
+    let cell = Ptr.make 0
+    module Pub = struct
+      type a = ptr[int]
+      type b = ptr[int]
+      let x = cell
+      let get _ = cell.*
+    end
+  end
+  module M = F (Secret.Pub)
+  let ok : Secret.Pub.a = M.y
+  let bad _ = M.y.* <- 999
+  let ok_outer = Secret.Pub.get ()
+end
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon Outer.Secret.Pub.a ())
+       (TCon ptr ((ATy (TVar (Unbound 62 1))) (AMode (Var 113))))
+       (Base_types_not_equal Outer.Secret.Pub.a ptr)))
+     @ t.stag:26:14-19)
+    |}]
+;;
+
+let%expect_test "open_type_for_viewpoint preserves Fixed mode arguments" =
+  check
+    {|
+module F (X : sig
+  type cell['a, 'p : mode]
+  val x : cell[int, external]
+end) = struct
+  let y = X.x
+end
+module Secret : sig
+  module Pub : sig
+    type cell['a, 'p : mode]
+    val x : cell[int, external]
+  end
+end = struct
+  module Pub = struct
+    type cell['a, 'p : mode] = ptr['a @@ 'p]
+    let x : ptr[int @@ external] = Ptr.make 0
+  end
+  module Inner = F (Pub)
+  let ok : ptr[int @@ external] = Inner.y
+  let bad : ptr[int @@ gc] = Inner.y
+end
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch
+       (TCon ptr
+        ((ATy (TCon int ())) (AMode ((stage Nonportable) (provenance Gc)))))
+       (TCon ptr
+        ((ATy (TCon int ())) (AMode ((stage Nonportable) (provenance External)))))
+       (Modes
+        ("Modes unequal" (axis provenance) (first Gc) (second External)
+         (because "the types are unified")))))
+     @ t.stag:20:29-36)
+    |}]
+;;
+
+let%expect_test "open_type_for_viewpoint ties knot on cyclic alias types" =
+  check
+    {|
+module F (X : sig type t  val x : t end) = struct
+  type r = X.t * ptr[r]
+  let mk (f : unit -> r) : r = (X.x, Ptr.make (f ()))
+  let v : r =
+    let go _ : r = mk go in
+    go ()
+end
+module Secret : sig
+  module Pub : sig
+    type t
+    val x : t
+  end
+  val sum : int
+end = struct
+  let cell = Ptr.make 5
+  module Pub = struct
+    type t = ptr[int]
+    let x = cell
+  end
+  module Inner = F (Pub)
+  let sum =
+    match Inner.v with
+    | (p1, n1) ->
+      (match n1.* with
+       | (p2, n2) ->
+         (match n2.* with
+          | (p3, n3) ->
+            (match n3.* with
+             | (p4, _) -> Int.add p1.* (Int.add p2.* (Int.add p3.* p4.*)))))
+end
+|};
+  [%expect
+    {|
+    module F (X : sig
+      type t
+      val x : t
+    end) : sig
+      type r = X.t * ptr[r]
+      val mk : (unit -> X.t * ptr[(X.t * ptr['a] as 'a)]) -> X.t * ptr[(X.t * ptr['b] as 'b)]
+      val v : X.t * ptr[(X.t * ptr['a] as 'a)]
+    end
+    module Secret : sig
+      module Pub : sig
+        type t
+        val x : t
+      end
+      val sum : int
+    end
+    |}]
+;;
+
+let%expect_test "with module reports missing submodules, missing abstract \
+                 types, and wrong-arity abstract types on functor parameters \
+                 and signature-only modules"
+  =
+  check
+    {|
+module type S_sub = sig
+  module M : sig
+    module Sub : sig
+      type t = int
+    end
+  end
+end
+module type S_abs = sig
+  module M : sig
+    type t
+  end
+end
+module type Bad_missing_sub =
+  functor (X : sig end) -> S_sub with module M = X
+module type Bad_missing_abs =
+  functor (X : sig end) -> S_abs with module M = X
+module type Bad_arity_abs =
+  functor (X : sig type t['a] end) -> S_abs with module M = X
+module type Bad_sig_missing_sub = sig
+  module A : sig end
+  module B : S_sub with module M = A
+end
+module type Bad_sig_missing_abs = sig
+  module A : sig end
+  module B : S_abs with module M = A
+end
+module type Bad_sig_arity_abs = sig
+  module A : sig type t['a] end
+  module B : S_abs with module M = A
+end
+|};
+  [%expect
+    {|
+    ((Signature_missing (kind module) (name Sub)) @ t.stag:15:27-50)
+    ((Signature_missing (kind type) (name t)) @ t.stag:17:27-50)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:19:19-29)) @
+     t.stag:19:38-61)
+    ((Signature_missing (kind module) (name Sub)) @ t.stag:22:13-36)
+    ((Signature_missing (kind type) (name t)) @ t.stag:26:13-36)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:29:17-27)) @
+     t.stag:30:13-36)
+    |}]
+;;
+
+let%expect_test "functor inline result seal does not treat parameters as \
+                 result submodules"
+  =
+  check
+    {|
+module type T = sig type t end
+module F (X : T) : sig module X : T end = struct end
+module G (X : T) : sig module X = X end = struct end
+|};
+  [%expect
+    {|
+    ((Signature_missing (kind module) (name X)) @ t.stag:3:30-31)
+    ((Module_alias_cycle G.X) @ t.stag:4:34-35)
     |}]
 ;;

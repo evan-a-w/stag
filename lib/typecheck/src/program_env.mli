@@ -209,3 +209,19 @@ val record_splice
   -> code:Syntax.Expr.t option
   -> Splice_agreement.Expansion.t
   -> unit
+
+(** [Splice_agreement.record_failure]. *)
+val record_splice_failure
+  :  t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> code:Syntax.Expr.t option
+  -> unit
+
+(** [Splice_agreement.body_status]. *)
+val splice_body_status
+  :  t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> code:Syntax.Expr.t option
+  -> [ `Expanded | `Failed | `Unchecked ]

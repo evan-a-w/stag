@@ -344,6 +344,8 @@ module Defs = struct
     | Var of string
     | Con of Decl_path.t Located.t * type_arg list
     | Arrow of type_expr * type_expr
+    | Curried_arrow of type_expr * Mode_expr.t * type_expr
+    (** [a -> @(m) b]: a curried arrow whose partial application has mode [m]. *)
     | Tuple of type_expr list
     | Code of
         { inner : type_expr
@@ -690,6 +692,7 @@ module Type_expr = struct
     | Var of string
     | Con of Decl_path.t Located.t * arg list
     | Arrow of t * t
+    | Curried_arrow of t * Mode_expr.t * t
     | Tuple of t list
     | Code of
         { inner : t

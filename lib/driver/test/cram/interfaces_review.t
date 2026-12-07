@@ -20,9 +20,9 @@ hand-written abstract type stays abstract.
   -[%%generated]
   +[%%generated
   +  type pair['a] = 'a * 'a
-  +  val mk : int -> t @@ const
-  +  val get : t -> int @@ const
-  +  val both : pair[t] -> pair[t] @@ const
+  +  val mk : int @ _ -> t @ _ @@ const
+  +  val get : t @ _ -> int @ _ @@ const
+  +  val both : pair[t] @ _ -> pair[t] @ _ @@ const
   +]
   File "a.stagi", line 2, characters 0-13:
   2 | [%%generated]
@@ -34,9 +34,9 @@ hand-written abstract type stays abstract.
   type t
   [%%generated
     type pair['a] = 'a * 'a
-    val mk : int -> t @@ const
-    val get : t -> int @@ const
-    val both : pair[t] -> pair[t] @@ const
+    val mk : int @ _ -> t @ _ @@ const
+    val get : t @ _ -> int @ _ @@ const
+    val both : pair[t] @ _ -> pair[t] @ _ @@ const
   ]
   $ stag check a.stag
   module A : sig
@@ -315,7 +315,7 @@ A weakly polymorphic value has no interface: print-interface comments it out.
   > X
   $ stag print-interface weak.stag | tee weak.stagi
   (* val mut r : list['_a]: weakly polymorphic, so annotate r *)
-  (* val keep : '_a @ 'm0 -> unit @@ const with 'm0 <= global unless pointer_free('_a): weakly polymorphic, so annotate keep *)
+  (* val keep : '_a @ 'm0 -> unit @ _ @@ const with 'm0 <= global unless pointer_free('_a): weakly polymorphic, so annotate keep *)
   val n : int @@ const
   $ stag check weak.stag
   module Weak : sig

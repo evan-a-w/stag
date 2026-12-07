@@ -42,6 +42,7 @@ let mut g_handle_finalizer_userdata = Unsafe.Raw_ptr.null
 (* Registered static blocks (from compiled LLVM module) *)
 let mut g_reg_static_blocks = Unsafe.Raw_ptr.null
 let mut g_reg_static_count = 0
+let mut g_reg_static_cap = 0
 
 let class_words (ci : int) : int =
   Unsafe.Raw_ptr.load_i64 g_size_classes (Int.mul ci 8)
@@ -508,6 +509,7 @@ let init (_ : unit) : unit =
   g_handle_finalizer_userdata <- Unsafe.Raw_ptr.null;
   g_reg_static_blocks <- Unsafe.Raw_ptr.null;
   g_reg_static_count <- 0;
+  g_reg_static_cap <- 0;
   init_size_classes ();
   pt_init ()
 
@@ -582,36 +584,58 @@ let shutdown (_ : unit) : unit =
   Os.c_free g_reg_static_blocks;
   g_reg_static_blocks <- Unsafe.Raw_ptr.null;
   g_reg_static_count <- 0;
+  g_reg_static_cap <- 0;
   Unsafe.Raw_ptr.memzero g_free_lists 288;
   g_live_blocks <- 0;
   g_live_words <- 0;
   g_handle_finalizer <- Unsafe.Raw_ptr.null;
   g_handle_finalizer_userdata <- Unsafe.Raw_ptr.null
 
+let grow_reg_cap_loop (cap : int) (needed : int) (max_c : int) : int =
+  match Int.uge cap needed with
+  | true -> cap
+  | false ->
+    (match Int.ugt cap (Unsafe.Int.udiv max_c 2) with
+     | true -> needed
+     | false -> grow_reg_cap_loop (Int.mul cap 2) needed max_c)
+
 let register_static_blocks (blocks : Unsafe.Raw_ptr.t) (count : int) : unit =
   State.require_init ();
-  let mut copy = Unsafe.Raw_ptr.null in
-  let mut new_count = 0 in
-  (match Unsafe.Raw_ptr.is_null blocks with
-   | true -> ()
-   | false ->
-     (match Int.ugt count 0 with
-      | true ->
-        let max_c = Unsafe.Int.udiv (Header.u64_max ()) 8 in
-        (match Int.ugt count max_c with
-         | true ->
-           let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "register_static_blocks: count overflow") in
-           State.fatal_msg State.g_fatal_buf len
-         | false -> ());
-        let bytes = Int.mul count 8 in
-        let buf = State.xmalloc bytes in
-        Unsafe.Raw_ptr.memcpy buf blocks bytes;
-        copy <- buf;
-        new_count <- count
-      | false -> ()));
-  Os.c_free g_reg_static_blocks;
-  g_reg_static_blocks <- copy;
-  g_reg_static_count <- new_count
+  match Unsafe.Raw_ptr.is_null blocks with
+  | true -> ()
+  | false ->
+    (match Int.equal count 0 with
+     | true -> ()
+     | false ->
+       let umax = Header.u64_max () in
+       let max_c = Unsafe.Int.udiv umax 8 in
+       (match Int.ugt count (Int.sub umax g_reg_static_count) with
+        | true ->
+          let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "register_static_blocks: count overflow") in
+          State.fatal_msg State.g_fatal_buf len
+        | false -> ());
+       let needed = Int.add g_reg_static_count count in
+       (match Int.ugt needed max_c with
+        | true ->
+          let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "register_static_blocks: count overflow") in
+          State.fatal_msg State.g_fatal_buf len
+        | false -> ());
+       (match Int.ugt needed g_reg_static_cap with
+        | true ->
+          let start_cap =
+            match Int.equal g_reg_static_cap 0 with
+            | true -> 8
+            | false -> g_reg_static_cap
+          in
+          let new_cap = grow_reg_cap_loop start_cap needed max_c in
+          g_reg_static_blocks <- State.xrealloc g_reg_static_blocks (Int.mul new_cap 8);
+          g_reg_static_cap <- new_cap
+        | false -> ());
+       Unsafe.Raw_ptr.memcpy
+         (Unsafe.Raw_ptr.add g_reg_static_blocks (Int.mul g_reg_static_count 8))
+         blocks
+         (Int.mul count 8);
+       g_reg_static_count <- needed)
 
 let is_reg_static_loop (addr : Unsafe.Raw_ptr.t) (i : int) : bool =
   match Int.uge i g_reg_static_count with

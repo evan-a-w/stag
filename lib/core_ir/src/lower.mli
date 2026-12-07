@@ -45,15 +45,16 @@ module Jit : sig
   type t
 
   (** What [add] lowered. [program] is the program's and every module's so far:
-      only its functions, statics and globals from [first_fn], [first_static]
-      and [first_global] on are new, the rest are defined by the program or an
-      earlier module. *)
+      only its functions, statics, globals and exception names from [first_fn],
+      [first_static], [first_global] and [first_exn] on are new, the rest are
+      defined by the program or an earlier module. *)
   module Module : sig
     type t =
       { program : Program.t
       ; first_fn : int
       ; first_static : int
       ; first_global : int
+      ; first_exn : int
       ; entry : Fn_id.t
       (** Writes the code's result to its two arguments, [dst_s] and [dst_p]. *)
       }

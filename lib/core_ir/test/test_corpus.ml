@@ -91,20 +91,20 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
     {|
     (tests/*.stag
      (results
-      ((arrays.stag "Ok (254 fns)") (basics.stag "Ok (61 fns)")
+      ((arrays.stag "Ok (258 fns)") (basics.stag "Ok (61 fns)")
        (code_run.stag
         "ERROR: code_run.stag:63:15-45: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
-       (core_basics.stag "Ok (354 fns)") (core_derive_sexp.stag "Ok (2369 fns)")
-       (core_exn.stag "Ok (758 fns)") (core_list.stag "Ok (1184 fns)")
-       (core_lru.stag "Ok (584 fns)") (core_map.stag "Ok (964 fns)")
-       (core_option.stag "Ok (442 fns)") (core_sexp.stag "Ok (890 fns)")
-       (core_sexp_conv.stag "Ok (1812 fns)") (core_shadowing.stag "Ok (411 fns)")
-       (core_string.stag "Ok (539 fns)") (evaluation.stag "Ok (121 fns)")
+       (core_basics.stag "Ok (358 fns)") (core_derive_sexp.stag "Ok (2356 fns)")
+       (core_exn.stag "Ok (766 fns)") (core_list.stag "Ok (1159 fns)")
+       (core_lru.stag "Ok (588 fns)") (core_map.stag "Ok (968 fns)")
+       (core_option.stag "Ok (444 fns)") (core_sexp.stag "Ok (898 fns)")
+       (core_sexp_conv.stag "Ok (1815 fns)") (core_shadowing.stag "Ok (419 fns)")
+       (core_string.stag "Ok (533 fns)") (evaluation.stag "Ok (121 fns)")
        (functor_instances.stag "Ok (50 fns)")
        (functor_interfaces.stag "Ok (15 fns)")
        (functor_signatures.stag "Ok (18 fns)")
-       (functor_splices.stag "Ok (885 fns)") (functors.stag "Ok (105 fns)")
-       (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (190 fns)")
+       (functor_splices.stag "Ok (894 fns)") (functors.stag "Ok (105 fns)")
+       (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (194 fns)")
        (places.stag "Ok (75 fns)") (sealing.stag "Ok (55 fns)"))))
     |}]
 ;;
@@ -180,7 +180,7 @@ let%expect_test "expect tests of quote-containing files lower and verify" =
     {|
     (expect_tests_only
      (results
-      ((tests/arrays.stag 253) (tests/core_sexp_conv.stag 1159)
+      ((tests/arrays.stag 257) (tests/core_sexp_conv.stag 1162)
        (bench/programs/power.stag 7))))
     |}]
 ;;

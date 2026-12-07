@@ -39,6 +39,24 @@ val record
   -> Expansion.t
   -> Typecheck_error.t option
 
+(** Records that the splice of [code] at [loc] failed in a functor body, so
+    instances skip running it. *)
+val record_failure
+  :  t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> code:Syntax.Expr.t option
+  -> unit
+
+(** Whether the splice of [code] at [loc] has already been checked in the
+    enclosing functor's body. *)
+val body_status
+  :  t
+  -> viewpoint:Module_scope.t
+  -> loc:Loc.t
+  -> code:Syntax.Expr.t option
+  -> [ `Expanded | `Failed | `Unchecked ]
+
 (** The splices expanded in an instance, with the instance, whose body's
     expansion was never recorded. *)
 val unmatched : t -> (Loc.t * string) list

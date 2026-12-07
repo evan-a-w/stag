@@ -108,9 +108,9 @@ let h (u : unit) = let f = fun v -> c v in f .< 1 >.
 |};
   [%expect
     {|
-    val ident : int -> int @@ const
-    val c : <int>{..'a} @ 'm0 -> <int @ 'm2>{..'b} @ 'm1 @@ const where ..'a <= {..'b} with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm0 <= global and portable <= 'm2 and gc <= 'm1
-    val h : unit -> <int @ 'm1>{..'a} @ 'm0 @@ const with portable <= 'm1 and gc <= 'm0
+    val ident : int @ _ -> int @ _ @@ const
+    val c : <int @ _>{..'a} @ 'm0 -> <int @ 'm2>{..'b} @ 'm1 @@ const where ..'a <= {..'b} with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm0 <= global and portable <= 'm2 and gc <= 'm1
+    val h : unit @ _ -> <int @ 'm1>{..'a} @ 'm0 @@ const with portable <= 'm1 and gc <= 'm0
     sealed
     |}]
 ;;
@@ -158,7 +158,7 @@ let h (u : unit) = let f = fun v -> let k = c v in (k, (v : <'a>{..'r})) in f .<
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val c : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 @@ const where ..'b <= {..'c} with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and nonportable <= 'm3 and gc <= 'm2
-    val h : unit -> <int @ 'm1>{..'a} * <int>{..'b} @ 'm0 @@ const where ..'b <= {..'c}, ..'b <= {..'a} with nonportable <= 'm1 and gc <= 'm0
+    val h : unit @ _ -> <int @ 'm1>{..'a} * <int>{..'b} @ 'm0 @@ const where ..'b <= {..'c}, ..'b <= {..'a} with nonportable <= 'm1 and gc <= 'm0
     sealed
     |}]
 ;;
@@ -175,7 +175,7 @@ let main = print_int (ok ())
   [%expect
     {|
     val f : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {..'d} except [g] under [closure 'm6] with stage('m0) <= stage('m4) and provenance('m0) <= provenance('m4) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
-    val ok : 'a @ _ -> int @@ const
+    val ok : 'a @ _ -> int @ _ @@ const
     val main : unit @@ portable static
     sealed
     |}]
@@ -189,7 +189,7 @@ let c1 = .< fun c -> .< fun x -> (.~c, forget x in .< x >.) >. >.
 |};
   [%expect
     {|
-    val value : string @ 'm0 -> (<'a @ _>{..'b} @ 'm2 -> list[Stag.Toplevel.t] @ 'm3) @ 'm1 @@ const with 'm0 <= 'm3 and 'm0 <= 'm1 and 'm0 <= global and 'm2 <= global gc and nonportable gc <= 'm3 and gc <= 'm1
+    val value : string @ 'm0 -> @('m1) <'a @ _>{..'b} @ 'm2 -> list[Stag.Toplevel.t] @ 'm3 @@ const with 'm0 <= 'm1 and 'm0 <= 'm3 and 'm0 <= global and gc <= 'm1 and 'm2 <= global gc and nonportable gc <= 'm3
     val c1 : <(<'a @ 'm1>{x?'b : immut 'c @ 'm2; ..'d} @ 'm0 -> <('c @ 'm5 -> 'a * <'e @ 'm7>{x : 'e @ 'm8 <- _; ..'f} @ 'm6) @ 'm4>{..'g} @ 'm3) @ _>{..'h} @@ const where ..'d <= {..'g} except [x] under [closure 'm9] with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and 'm0 <= global and 'm1 <= 'm6 and release(locality('m1)) <= locality('m6) and 'm1 <= regional and portable <= 'm2 and stage('m5) <= stage('m2) and provenance('m5) <= provenance('m2) and meet(locality('m5), regional) <= locality('m2) and access('m5) <= access('m2) and 'm8 <= 'm7 and nonportable <= 'm6 and gc <= 'm3 and nonportable gc <= 'm9 and 'm9 <= 'm4 and release(locality('m9)) <= locality('m4)
     sealed
     |}]
@@ -221,9 +221,9 @@ let both = n ()
 |};
   [%expect
     {|
-    val k : int -> int @@ const
-    val m : <int>{..'a} @ 'm0 -> <int @ 'm2>{..'b} @ 'm1 @@ const where ..'a <= {..'b} with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm0 <= global and portable <= 'm2 and gc <= 'm1
-    val n : unit -> <<int @ 'm1>{..'a} @ 'm0>{..'b} @ _ @@ const with gc <= 'm0 and portable <= 'm1
+    val k : int @ _ -> int @ _ @@ const
+    val m : <int @ _>{..'a} @ 'm0 -> <int @ 'm2>{..'b} @ 'm1 @@ const where ..'a <= {..'b} with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm0 <= global and portable <= 'm2 and gc <= 'm1
+    val n : unit @ _ -> <<int @ 'm1>{..'a} @ 'm0>{..'b} @ _ @@ const with gc <= 'm0 and portable <= 'm1
     (* val both : <<int @ '_m1>{..'_a} @ '_m0>{..'_b} @@ portable static with gc <= '_m0 and portable <= '_m1: weakly polymorphic, so annotate both *)
     sealed
     |}]
@@ -243,7 +243,7 @@ let main = print_int (ok ())
   [%expect
     {|
     val wrap : <'a @ 'm1>{..'b} @ 'm0 -> <('c @ _ -> 'a @ 'm4) @ 'm3>{..'d} @ 'm2 @@ const where ..'b <= {..'d} under [exclave; closure 'm5] with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and 'm0 <= global and 'm1 <= 'm4 and nonportable <= 'm4 and gc <= 'm2 and nonportable gc <= 'm5 and 'm5 <= 'm3 and release(locality('m5)) <= locality('m3)
-    val ok : 'a @ _ -> int @@ const
+    val ok : 'a @ _ -> int @ _ @@ const
     val main : unit @@ portable static
     sealed
     |}]
@@ -262,7 +262,7 @@ let main = print_int (run ())
   [%expect
     {|
     val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {..'d} except [g] under [closure 'm6] with stage('m0) <= stage('m4) and provenance('m0) <= provenance('m4) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
-    val run : 'a @ _ -> int @@ const
+    val run : 'a @ _ -> int @ _ @@ const
     val main : unit @@ portable static
     sealed
     |}]
@@ -318,7 +318,7 @@ let main = print_int (run ())
     {|
     val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {..'d} except [g] under [closure 'm6] with stage('m0) <= stage('m4) and provenance('m0) <= provenance('m4) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
     val use : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <int @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {x?'e : mut?'f ptr[int @@ 'm10] @ 'm6 <- 'm9; ..'g} except [g] under [closure 'm8], 'f => assign(x : ptr[int @@ 'm10] @ 'm9 <= 'm7), ..'g <= {..'d} except [x] with stage('m0) <= stage('m4) and provenance('m0) <= provenance('m4) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and nonportable <= 'm5 and gc <= 'm4 and nonportable gc <= 'm8 and meet(locality('m8), regional) <= locality('m2) and local nonportable gc <= 'm7 and 'm7 <= 'm6
-    val run : 'a @ _ -> int @@ const
+    val run : 'a @ _ -> int @ _ @@ const
     val main : unit @@ portable static
     sealed
     |}]
@@ -337,7 +337,7 @@ let main = print_int (run ())
   [%expect
     {|
     val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {..'d} except [g] under [closure 'm6] with stage('m0) <= stage('m4) and provenance('m0) <= provenance('m4) and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
-    val run : 'a @ _ -> int @@ const
+    val run : 'a @ _ -> int @ _ @@ const
     val main : unit @@ portable static
     sealed
     |}]
@@ -357,7 +357,7 @@ let used = cube 7
     {|
     type nat = Z | S of ptr[nat]
     type list['a] = Nil | Cons of box['a * list['a]]
-    val power : nat @ 'm0 -> (<'a @ 'm3>{..'b} @ 'm2 -> <list['a] @ 'm5>{..'c} @ 'm4) @ 'm1 @@ const where ..'b <= {..'c} with nonportable gc <= 'm0 and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and portable <= 'm2 and provenance('m2) <= provenance('m4) and 'm2 <= global and 'm3 <= 'm5 and nonportable gc <= 'm5 and release(locality('m5)) <= locality('m5) and nonportable gc <= 'm4 and 'm4 <= global and nonportable <= 'm1
+    val power : nat @ 'm0 -> @('m1) <'a @ 'm3>{..'b} @ 'm2 -> <list['a] @ 'm5>{..'c} @ 'm4 @@ const where ..'b <= {..'c} with nonportable gc <= 'm0 and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and nonportable <= 'm1 and portable <= 'm2 and provenance('m2) <= provenance('m4) and 'm2 <= global and 'm3 <= 'm5 and nonportable gc <= 'm5 and release(locality('m5)) <= locality('m5) and nonportable gc <= 'm4 and 'm4 <= global
     val three : nat
     val cube : 'a @ 'm0 -> list['a] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global and nonportable gc <= 'm1
     val used : list[int]
@@ -456,7 +456,7 @@ let spliced
     val ran : <int @ 'm0>{..'a} @@ const with nonportable <= 'm0
     val ran_value : int @@ static
     val mixed : <unit @ 'm0>{x : mut int @ _ <- 'm1; ..'a} @@ const with nonportable <= 'm0 and portable <= 'm1
-    val generator : <int>{..'a} @ 'm0 -> <unit @ 'm2>{y : mut int @ 'm3 <- 'm4; ..'b} @ 'm1 @@ const where ..'a <= {y : mut int @ 'm3 <- 'm4; ..'b} with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm0 <= global and nonportable <= 'm2 and portable <= 'm4 and gc <= 'm1
+    val generator : <int @ _>{..'a} @ 'm0 -> <unit @ 'm2>{y : mut int @ 'm3 <- 'm4; ..'b} @ 'm1 @@ const where ..'a <= {y : mut int @ 'm3 <- 'm4; ..'b} with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm0 <= global and nonportable <= 'm2 and portable <= 'm4 and gc <= 'm1
     (* val twice : <int * int @ '_m0>{} @@ portable with nonportable <= '_m0: weakly polymorphic, so annotate twice *)
     val twice_value : int * int @@ static
     val mut global : int @@ static
@@ -509,16 +509,16 @@ let cube x = .~(P.power 3 .< x >.)
       val mul : t -> t -> t
     end) : sig
       type elt = R.t
-      val power : int @ 'm0 -> (<R.t @ 'm3>{..'a} @ 'm2 -> <R.t>{..'b} @ 'm4) @ 'm1 @@ const where ..'a <= {..'b} with portable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and portable <= 'm2 and stage('m2) <= stage('m4) and provenance('m2) <= provenance('m4) and 'm2 <= global and 'm3 <= global gc writable and gc <= 'm4 and 'm4 <= global and gc <= 'm1
+      val power : int @ 'm0 -> @('m1) <R.t @ 'm3>{..'a} @ 'm2 -> <R.t>{..'b} @ 'm4 @@ const where ..'a <= {..'b} with portable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1 and portable <= 'm2 and stage('m2) <= stage('m4) and provenance('m2) <= provenance('m4) and 'm2 <= global and 'm3 <= global gc writable and gc <= 'm4 and 'm4 <= global
       val wrap : <'a @ 'm1>{y?'b : immut R.t @ 'm2; ..'c} @ 'm0 -> <'a @ 'm4>{..'d} @ 'm3 @@ const where ..'c <= {..'d} except [y] with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and 'm0 <= global and 'm1 <= 'm4 and nonportable gc <= 'm2 and nonportable <= 'm4 and gc <= 'm3
     end
     module Int_ring : sig
       type t = int
       val one : int @@ const
-      val mul : int @ 'm0 -> (int -> int) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+      val mul : int @ 'm0 -> @('m1) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     end
     module P = Power(Int_ring)
-    val cube : Int_ring.t -> int @@ const
+    val cube : Int_ring.t @ _ -> int @ _ @@ const
     sealed
     |}]
 ;;
@@ -574,6 +574,225 @@ end
         val mk : u -> P.t -> u * P.t
       end
     end
+    sealed
+    |}]
+;;
+
+let%expect_test "curried function argument locality read-back" =
+  (* A higher-order function that calls [compare] non-tail leaves [compare]'s
+     [curry] unconstrained, so its printed interface reads back with [regional]
+     curry and accepts both record-held comparators and sealed curried ones. One
+     that tail-calls [f] prints a [regional] upper bound on [f]'s partial
+     result, so it accepts sealed mode-polymorphic functions while rejecting a
+     record-held comparator whose partial result may be [local]. *)
+  let check files =
+    let files =
+      List.map files ~f:(fun (path, contents) -> { Source_file.path; contents })
+    in
+    Driver.check_files ~interpreter:Treewalk.interpreter files
+    |> Result.map_error ~f:(fun errors ->
+      List.map errors ~f:(fun error ->
+        Diagnostic.to_string_hum
+          ~contents:(fun path ->
+            List.find_map files ~f:(fun (file : Source_file.t) ->
+              Option.some_if (String.equal file.path path) file.contents))
+          (Diagnostic.of_driver_error error)))
+  in
+  let lib =
+    {|
+let nontail compare x y =
+  let c : int = compare x y in
+  Int.equal c 0
+
+let tail compare x y = compare x y
+|}
+  in
+  let interface =
+    match check [ "lib.stag", lib ] with
+    | Error errors -> failwith (String.concat errors)
+    | Ok driver ->
+      Option.value_exn
+        (Stag_driver.Interface_file.print
+           (Driver.checked driver)
+           ~path:[ "Lib" ])
+  in
+  print_string interface;
+  let sealed_cmp_stag =
+    {|
+let cmp (a @ local) (b @ local) = Core.String.compare a b
+|}
+  in
+  let sealed_cmp_stagi =
+    {|
+val cmp : string @ local -> string @ local -> int @@ const
+|}
+  in
+  let ok_user =
+    {|
+type holder = { cmp : string @ local -> (string @ local -> int) @ local external }
+let ok_holder (h : holder) = Lib.nontail h.cmp "a" "b"
+let ok_curried = Lib.nontail Cmp.cmp "a" "b"
+let ok_stdlib = Lib.nontail Core.String.compare "a" "b"
+let ok_tail_stdlib = Lib.tail Core.String.compare "a" "b"
+|}
+  in
+  (match
+     check
+       [ "lib.stag", lib
+       ; "lib.stagi", interface
+       ; "cmp.stag", sealed_cmp_stag
+       ; "cmp.stagi", sealed_cmp_stagi
+       ; "user.stag", ok_user
+       ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "ok_user checked"
+   | Error errors -> List.iter errors ~f:print_string);
+  let bad_user =
+    {|
+type holder = { cmp : string @ local -> (string @ local -> int) @ local external }
+let bad_tail (h : holder) = Lib.tail h.cmp "a" "b"
+|}
+  in
+  (match
+     check [ "lib.stag", lib; "lib.stagi", interface; "user.stag", bad_user ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted"
+   | Error errors -> List.iter errors ~f:print_string);
+  [%expect
+    {|
+    val nontail : ('a @ 'm1 -> ('b @ 'm2 -> int @ _) @ _) @ 'm0 -> @('m3) 'a @ 'm4 -> @('m5) 'b @ 'm6 -> bool @ _ @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm5 and release(locality('m0)) <= locality('m5) and portable <= 'm1 and portable <= 'm2 and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and gc <= 'm5 and stage('m6) <= stage('m2) and provenance('m6) <= provenance('m2) and meet(locality('m6), regional) <= locality('m2) and access('m6) <= access('m2)
+    val tail : ('a @ 'm1 -> ('b @ 'm3 -> 'c @ 'm4) @ 'm2) @ 'm0 -> @('m5) 'a @ 'm6 -> @('m7) 'b @ 'm8 -> 'c @ 'm9 @@ const with 'm0 <= 'm5 and release(locality('m0)) <= locality('m5) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and portable <= 'm1 and portable <= 'm3 and 'm4 <= 'm9 and 'm2 <= regional and gc <= 'm5 and stage('m6) <= stage('m1) and provenance('m6) <= provenance('m1) and meet(locality('m6), regional) <= locality('m1) and access('m6) <= access('m1) and 'm6 <= 'm7 and release(locality('m6)) <= locality('m7) and gc <= 'm7 and stage('m8) <= stage('m3) and provenance('m8) <= provenance('m3) and meet(locality('m8), regional) <= locality('m3) and access('m8) <= access('m3)
+    ok_user checked
+    File "user.stag", line 3, characters 37-42:
+    3 | let bad_tail (h : holder) = Lib.tail h.cmp "a" "b"
+                                             ^^^^^
+    Error: This expression has type string @ local -> (string @ local -> int) @ local external but an expression was expected of type string -> string -> int
+    Their modes differ: This is local, because a function type fixes it, as a function is used at a type with other modes, but must be at most regional, because it is annotated 'm2 <= regional (at lib.stagi:2:297-312)
+    |}]
+;;
+
+let%expect_test "curried arrow mode syntax -> @(mode)" =
+  let check files =
+    let files =
+      List.map files ~f:(fun (path, contents) -> { Source_file.path; contents })
+    in
+    Driver.check_files ~interpreter:Treewalk.interpreter files
+    |> Result.map_error ~f:(fun errors ->
+      List.map errors ~f:(fun error ->
+        Diagnostic.to_string_hum
+          ~contents:(fun path ->
+            List.find_map files ~f:(fun (file : Source_file.t) ->
+              Option.some_if (String.equal file.path path) file.contents))
+          (Diagnostic.of_driver_error error)))
+  in
+  (* A curried multi-argument function prints with [-> @('m)], keeping its curry
+     unbounded so tail calls with local arguments work without [@nontail]. *)
+  let curried =
+    {|
+let eq a b = String.equal a b
+let make_closure (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
+|}
+  in
+  let interface =
+    match check [ "m.stag", curried ] with
+    | Error errors -> failwith (String.concat errors)
+    | Ok driver ->
+      Option.value_exn
+        (Stag_driver.Interface_file.print (Driver.checked driver) ~path:[ "M" ])
+  in
+  print_string interface;
+  (match
+     check
+       [ "m.stag", curried
+       ; "m.stagi", interface
+       ; "use.stag", "let f (a @ local) (b @ local) = M.eq a b"
+       ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "curried tail call ok"
+   | Error errors -> List.iter errors ~f:print_string);
+  (* A function returning a local closure cannot be sealed with [-> @('m)]. *)
+  (match
+     check
+       [ ( "m.stag"
+         , "let f (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)" )
+       ; ( "m.stagi"
+         , "val f : int @ _ -> @('m0) int @ _ -> int @ _ @@ const with local \
+            gc <= 'm0" )
+       ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted closure"
+   | Error errors -> List.iter errors ~f:print_string);
+  (* [-> @(...)] is rejected before a non-arrow and in type declarations. *)
+  (match
+     check
+       [ "m.stag", "let x = 1"
+       ; "m.stagi", "val x : int -> @('m0) int @@ const"
+       ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted non-arrow"
+   | Error errors -> List.iter errors ~f:print_string);
+  (match check [ "m.stag", "type r = { f : int -> @(local) int -> int }" ] with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted declaration"
+   | Error errors -> List.iter errors ~f:print_string);
+  (* [-> @(...)] is rejected in non-signature annotations and struct quotes
+     (clean error, no ICE). *)
+  (match check [ "m.stag", "let f (x : int -> @(local) int -> int) = x" ] with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted annotation"
+   | Error errors -> List.iter errors ~f:print_string);
+  (match
+     check
+       [ ( "m.stag"
+         , "let d = .< struct let f (x : int -> @(local) int -> int) = x end >."
+         )
+       ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted struct quote"
+   | Error errors -> List.iter errors ~f:print_string);
+  [%expect
+    {|
+    val eq : string @ 'm0 -> @('m1) string @ _ -> bool @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val make_closure : int @ _ -> (int @ _ -> int @ _) @ 'm0 @@ const with local gc <= 'm0
+    curried tail call ok
+    File "m.stagi", line 1, characters 0-74:
+    1 | val f : int @ _ -> @('m0) int @ _ -> int @ _ @@ const with local gc <= 'm0
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in int -> (int -> int) @ local
+    File "m.stag", line 1, characters 0-64:
+    1 | let f (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    File "m.stagi", line 1, characters 17-20:
+    1 | val x : int -> @('m0) int @@ const
+                         ^^^
+    Error: This mode is invalid: a curried arrow mode (`-> @(...)`) must be followed by another arrow
+    File "m.stag", line 1, characters 24-29:
+    1 | type r = { f : int -> @(local) int -> int }
+                                ^^^^^
+    Error: This mode is invalid: a curried arrow mode (`-> @(...)`) is not allowed in a declaration
+    File "m.stag", line 1, characters 20-25:
+    1 | let f (x : int -> @(local) int -> int) = x
+                            ^^^^^
+    Error: This mode is invalid: a curried arrow mode (`-> @(...)`) is only allowed in a signature
+    File "m.stag", line 1, characters 38-43:
+    1 | let d = .< struct let f (x : int -> @(local) int -> int) = x end >.
+                                              ^^^^^
+    Error: A curried arrow mode (`-> @(...)`) is only allowed in a signature, not in a struct quote
+    |}]
+;;
+
+let%expect_test "round-trip contravariant and invariant curry lower bound local"
+  =
+  round_trip
+    {|
+let h (f : string -> (int -> int) @ local) (x : string) (y : int) = f x y
+let inv (p : ptr[string -> (int -> int) @ local]) (x : string) (y : int) = (p.*) x y
+let inv_bare (p : ptr[string @ local -> int -> int]) (x : string @ local) (y : int) = (p.*) x y
+|};
+  [%expect
+    {|
+    val h : (string -> @(local) int -> int) @ 'm0 -> @('m1) string @ 'm2 -> @('m3) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and gc <= 'm1 and 'm2 <= 'm3 and 'm2 <= global gc and gc <= 'm3
+    val inv : ptr[string -> @(local) int -> int] @ 'm0 -> @('m1) string @ 'm2 -> @('m3) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and gc <= 'm1 and 'm2 <= 'm3 and 'm2 <= global gc and gc <= 'm3
+    val inv_bare : ptr[string @ local -> int -> int] @ 'm0 -> @('m1) string @ 'm2 -> @('m3) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and gc <= 'm1 and local <= 'm2 and 'm2 <= 'm3 and 'm2 <= gc and gc <= 'm3
     sealed
     |}]
 ;;

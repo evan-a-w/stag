@@ -94,6 +94,7 @@ type t =
   ; results : Int.Hash_set.t
   ; on_arrows : Int.Hash_set.t
   ; access_read : Int.Hash_set.t
+  ; curry_ceilings : Mode.Var.Node.t Int.Table.t
   ; rep : int Int.Table.t
   ; atoms : (Mode.Axis.Any.t * int) list Int.Table.t
   ; names : string Int.Table.t
@@ -112,6 +113,7 @@ let create ?(name_all = false) () =
   ; results = Int.Hash_set.create ()
   ; on_arrows = Int.Hash_set.create ()
   ; access_read = Int.Hash_set.create ()
+  ; curry_ceilings = Int.Table.create ()
   ; rep = Int.Table.create ()
   ; atoms = Int.Table.create ()
   ; names = Int.Table.create ()
@@ -140,6 +142,16 @@ let count t var ~(side : [ `Arg | `Res | `Res_at | `Mode_arg ]) ~reads_access =
 ;;
 
 let portable = Mode.Stage.index Portable
+let regional = Mode.Locality.index Regional
+
+let bound_curry t var =
+  if Mode.Locality.compare (Mode.Var.lower var).locality Regional <= 0
+  then
+    Hashtbl.set
+      t.curry_ceilings
+      ~key:(Mode.Var.id var)
+      ~data:(Mode.Var.node var Locality)
+;;
 
 (* Whether [b] is at least [a] on the axis. *)
 let at_least closure a b axis =
@@ -338,6 +350,10 @@ let settle t =
            Option.some_if
              (Hash_set.mem t.results id)
              ({ Mode_node.var = id; axis = T Stage }, portable)))
+      ~ceilings:
+        (Hashtbl.data t.curry_ceilings
+         |> List.map ~f:(fun node -> node, regional))
+      ()
   in
   let read var (Mode.Axis.Any.T axis) =
     match axis with

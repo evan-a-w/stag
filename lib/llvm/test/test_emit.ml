@@ -559,6 +559,9 @@ let _ = print_int (bad ())
     ; "stag_g_0_scalar"
     ; "stag_exn_names"
     ; "stag_static_bytes"
+    ; "stag_string_len"
+    ; "stag_empty_block"
+    ; "stag_empty_bytes"
     ; "llvm.memmove.p0.p0.i64"
     ]
     ~f:check_reserved;
@@ -595,6 +598,12 @@ let _ =
      (symbol stag_exn_names))
     stag_static_bytes: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
      (symbol stag_static_bytes))
+    stag_string_len: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
+     (symbol stag_string_len))
+    stag_empty_block: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
+     (symbol stag_empty_block))
+    stag_empty_bytes: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
+     (symbol stag_empty_bytes))
     llvm.memmove.p0.p0.i64: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
      (symbol llvm.memmove.p0.p0.i64))
     (res ((exit_code 0) (stdout "1\n") (stderr "")))
@@ -956,6 +965,8 @@ let%expect_test "export collisions with reserved runtime symbols in normal vs \
   in
   check_mode ~freestanding:false "stag_rt_init";
   check_mode ~freestanding:true "stag_rt_init";
+  check_mode ~freestanding:false "stag_string_len";
+  check_mode ~freestanding:true "stag_string_len";
   check_mode ~freestanding:false "main";
   check_mode ~freestanding:true "main";
   check_mode ~freestanding:false "stag_fn_0";
@@ -965,6 +976,9 @@ let%expect_test "export collisions with reserved runtime symbols in normal vs \
     stag_rt_init (freestanding=false): ("Stag_llvm.Emit: exported symbol collides with a reserved compiler/runtime symbol"
      (symbol stag_rt_init))
     stag_rt_init (freestanding=true): OK
+    stag_string_len (freestanding=false): ("Stag_llvm.Emit: exported symbol collides with a reserved compiler/runtime symbol"
+     (symbol stag_string_len))
+    stag_string_len (freestanding=true): OK
     main (freestanding=false): ("Stag_llvm.Emit: exported symbol collides with a reserved compiler/runtime symbol"
      (symbol main))
     main (freestanding=true): OK
@@ -972,6 +986,50 @@ let%expect_test "export collisions with reserved runtime symbols in normal vs \
      (symbol stag_fn_0))
     stag_fn_0 (freestanding=true): ("Stag_llvm.Emit: exported symbol uses a reserved compiler prefix"
      (symbol stag_fn_0))
+    |}]
+;;
+
+let%expect_test "negative: conflicting external declarations for same C symbol" =
+  let check label source =
+    let prog = lower_source_exn source in
+    match Llvm.Compile.emit_llvm_ir prog with
+    | Ok _ -> printf "%s: OK\n" label
+    | Error err -> printf "%s: %s\n" label (Error.to_string_hum err)
+  in
+  check
+    "different_return_ty"
+    {|
+external foo_i : int -> int = "my_c_foo"
+external foo_u : int -> unit = "my_c_foo"
+let _ =
+  print_int (foo_i 1);
+  foo_u 2
+|};
+  check
+    "different_param_attr"
+    {|
+external bar_s : C.int8 -> int = "my_c_bar"
+external bar_u : C.uint8 -> int = "my_c_bar"
+let _ =
+  print_int (Int.add (bar_s 1) (bar_u 2))
+|};
+  check
+    "compatible_duplicate"
+    {|
+external baz1 : int -> int = "my_c_baz"
+external baz2 : C.int64 -> C.int64 = "my_c_baz"
+let _ =
+  print_int (Int.add (baz1 1) (baz2 2))
+|};
+  [%expect
+    {|
+    different_return_ty: ("Stag_llvm.Emit: conflicting external declarations for the same symbol"
+     (symbol my_c_foo) (prev_sig ((params ((I64 ()))) (ret (I64 ()))))
+     (new_sig ((params ((I64 ()))) (ret (Void ())))))
+    different_param_attr: ("Stag_llvm.Emit: conflicting external declarations for the same symbol"
+     (symbol my_c_bar) (prev_sig ((params ((I8 (Signext)))) (ret (I64 ()))))
+     (new_sig ((params ((I8 (Zeroext)))) (ret (I64 ())))))
+    compatible_duplicate: OK
     |}]
 ;;
 
@@ -1018,5 +1076,70 @@ let f (x : int) : int = Int.add x g [@@export "f"]
     gc_box: ("Freestanding verification failed: function uses shadow stack" (fn f)
     raise_exn: ("Freestanding verification failed: exception names table not allowed"
     non_const_global: ("Freestanding compilation failed: reachable toplevel global requires runtime initialization"
+    |}]
+;;
+
+let%expect_test "Caller_region partial-application closure allocates zero GC \
+                 heap words in a loop"
+  =
+  let prog =
+    lower_source_exn
+      {|
+external alloc_counters : C.ptr -> unit = "stag_alloc_counters"
+external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
+
+let counters_buf = Unsafe.Raw_ptr.static_buf 24
+
+let heap_words (_ : unit) : int =
+  alloc_counters counters_buf;
+  Unsafe.Raw_ptr.load_i64 counters_buf 0
+
+let stack_words (_ : unit) : int =
+  alloc_counters counters_buf;
+  Unsafe.Raw_ptr.load_i64 counters_buf 8
+
+let add (x : int @ local) (y : int) : int = Int.add x y
+
+let apply1
+    (f : int @ local -> (int -> int) @ local)
+    (x : int @ local)
+  : (int -> int) @ local
+  =
+  exclave_ (f x)
+
+let step (x : int) (y : int) : int =
+  let f = apply1 add x in
+  let r = f y in
+  r
+
+let loop (i : int) (acc : int) : int =
+  match Int.le i 0 with
+  | true -> acc
+  | false -> loop (Int.sub i 1) (Int.add acc (step i 1))
+
+let _ =
+  let h0 = heap_words () in
+  let s0 = stack_words () in
+  let sum = loop 5000 0 in
+  let h1 = heap_words () in
+  let s1 = stack_words () in
+  let inv_ok = Unsafe.Raw_ptr.is_null (gc_check_invariants ()) in
+  print_int sum;
+  print_string " heap_delta=";
+  print_int (Int.sub h1 h0);
+  print_string " stack_delta_gt0=";
+  print_int (match Int.gt (Int.sub s1 s0) 0 with | true -> 1 | false -> 0);
+  print_string " inv_ok=";
+  print_int (match inv_ok with | true -> 1 | false -> 0);
+  print_endline ""
+|}
+  in
+  let res = compile_and_run_program ~opt_level:O2 prog in
+  print_s [%message (res : Run_result.t)];
+  [%expect
+    {|
+    (res
+     ((exit_code 0) (stdout "12507500 heap_delta=0 stack_delta_gt0=1 inv_ok=1\n")
+      (stderr "")))
     |}]
 ;;

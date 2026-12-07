@@ -308,11 +308,8 @@ and param_forbidden_at_compile_time (scope : Scope.t) (param : Module_path.t) =
   let viewpoint = compile_time_viewpoint scope in
   match Module_scope.instance_of_param viewpoint param with
   | None -> true
-  | Some _ ->
-    Module_scope.param_in_enclosing_instance
-      viewpoint
-      param
-      ~enclosing:(Module_scope.path viewpoint)
+  | Some instance ->
+    Module_path.is_prefix (Module_scope.path viewpoint) ~prefix:instance
 
 (* [toplevel]'s entry seen through [seals], outermost first: of the outermost
    signature's type and mode, elaborated as seen from [scope]. *)
@@ -635,7 +632,11 @@ and check_toplevel_in
     ; quote = None
     ; module_ = toplevel.module_
     ; scc
-    ; annotation_vars = Type_env.Annotation_vars.create program.type_env ~rank
+    ; annotation_vars =
+        Type_env.Annotation_vars.create
+          ~signature:toplevel.declared
+          program.type_env
+          ~rank
     ; in_expect_test = false
     ; generated = toplevel.generated
     ; syntax_splice = None
@@ -2665,7 +2666,13 @@ and splice_type
           ~children:[ code ]
       | Implicit | Providers _ ->
         if failed code
-        then node (Error [ code ]) Type.error
+        then (
+          Program_env.record_splice_failure
+            scope.program
+            ~viewpoint:scope.module_
+            ~loc
+            ~code:code_syntax;
+          node (Error [ code ]) Type.error)
         else (
           match
             splice_syntax t scope ~at ~code ~code_syntax ~loc ?expected ~hint
@@ -2701,7 +2708,12 @@ and splice_type
          | Error error -> fail error ~children:[ code ]
          | Ok (subs, bindings) ->
            if failed code
-           then
+           then (
+             Program_env.record_splice_failure
+               scope.program
+               ~viewpoint:scope.module_
+               ~loc
+               ~code:code_syntax;
              (* Code that did not check is not run. *)
              node
                (Error
@@ -2710,7 +2722,7 @@ and splice_type
                    (match subs with
                     | Explicit subs -> List.map subs ~f:snd
                     | Implicit _ -> [])))
-               Type.error
+               Type.error)
            else (
              let name_locs =
                match source_subs with
@@ -3122,6 +3134,39 @@ and annotate
 (* Runs the toplevel splice [code] of a [Stag.Expr.t], then infers the
    expression it gives here, checking it against [expected] so that a mismatch
    is reported as the expression's. *)
+and ensure_body_toplevels t (scope : Scope.t) =
+  Stack.iter scope.program.checking ~f:(fun (scc : Scc_frame.t) ->
+    List.iter scc.pending ~f:(fun toplevel ->
+      if Module_scope.in_instance toplevel.module_
+      then (
+        let body_name =
+          Module_scope.body_relative toplevel.module_ toplevel.ident.name
+        in
+        match Program_env.find_toplevel scope.program body_name with
+        | Some ({ state = Unchecked; _ } as body_toplevel) ->
+          ignore (check_toplevel t scope.program body_toplevel : Scc_frame.t)
+        | Some _ | None -> ())))
+
+and ensure_body_splice_ok (scope : Scope.t) ~loc ~code_syntax ~ensure_body =
+  match Module_scope.innermost_instance scope.module_ with
+  | None -> Ok ()
+  | Some _ ->
+    let status () =
+      Program_env.splice_body_status
+        scope.program
+        ~viewpoint:scope.module_
+        ~loc
+        ~code:code_syntax
+    in
+    (match status () with
+     | `Expanded -> Ok ()
+     | `Failed -> Error Typecheck_error.already_reported
+     | `Unchecked ->
+       Program_env.with_muted scope.program false ~f:ensure_body;
+       (match status () with
+        | `Failed -> Error Typecheck_error.already_reported
+        | `Expanded | `Unchecked -> Ok ()))
+
 and splice_syntax
   ?expected
   ~hint
@@ -3133,6 +3178,20 @@ and splice_syntax
   ~loc
   =
   let program = scope.program in
+  let%bind.Result () =
+    ensure_body_splice_ok scope ~loc ~code_syntax ~ensure_body:(fun () ->
+      ensure_body_toplevels t scope)
+  in
+  let record_failure res =
+    if Result.is_error res
+    then
+      Program_env.record_splice_failure
+        program
+        ~viewpoint:scope.module_
+        ~loc
+        ~code:code_syntax;
+    res
+  in
   Type_env.ensure_expr_types program.type_env code;
   let%bind.Result value =
     Program_env.at_compile_time
@@ -3147,11 +3206,13 @@ and splice_syntax
           ~reflect)
       ~error:(fun error ->
         Typecheck_error.create ~loc (Splice_evaluation_failed { code; error }))
+    |> record_failure
   in
   let%map.Result generated =
     Interpreter.Value.to_syntax value Generated_syntax.Expr ~loc
     |> Result.map_error ~f:(fun error ->
       Typecheck_error.create ~loc (Malformed_syntax_splice error))
+    |> record_failure
   in
   Program_env.record_splice
     program
@@ -3241,22 +3302,36 @@ and expand
     Hash_set.add used name;
     entry name
   in
+  let%bind.Result () =
+    ensure_body_splice_ok scope ~loc ~code_syntax ~ensure_body:(fun () ->
+      ensure_body_toplevels t scope)
+  in
   Type_env.ensure_expr_types program.type_env code;
   let%bind.Result generated, embedded_captures =
-    Program_env.at_compile_time
-      ~viewpoint:scope.module_
-      ~loc
-      program
-      (fun ~reflect ->
-        Interpreter.splice
-          program.interpreter
-          ~code
-          ~level:(scope.level - 1)
-          ~viewpoint:(Module_scope.path scope.module_)
-          ~entry
-          ~reflect)
-      ~error:(fun error ->
-        Typecheck_error.create ~loc (Splice_evaluation_failed { code; error }))
+    let res =
+      Program_env.at_compile_time
+        ~viewpoint:scope.module_
+        ~loc
+        program
+        (fun ~reflect ->
+          Interpreter.splice
+            program.interpreter
+            ~code
+            ~level:(scope.level - 1)
+            ~viewpoint:(Module_scope.path scope.module_)
+            ~entry
+            ~reflect)
+        ~error:(fun error ->
+          Typecheck_error.create ~loc (Splice_evaluation_failed { code; error }))
+    in
+    if Result.is_error res
+    then
+      Program_env.record_splice_failure
+        program
+        ~viewpoint:scope.module_
+        ~loc
+        ~code:code_syntax;
+    res
   in
   let%bind.Result () =
     match
@@ -4225,7 +4300,17 @@ let stag_type name = Type.TCon (Prelude_path.canonical name, [])
 
 (* Checks [expr], written in [scope], and runs it at compile time, unless it did
    not check. *)
-let run_at_compile_time t (program : Program_env.t) scope ~expr ~ty ~loc ~error =
+let run_at_compile_time
+  t
+  (program : Program_env.t)
+  scope
+  ~expr
+  ~ty
+  ~loc
+  ~ensure_body
+  ~error
+  =
+  let code_syntax = Some expr in
   let reported = program.reported in
   let expr =
     checking_code t scope (fun () ->
@@ -4239,10 +4324,19 @@ let run_at_compile_time t (program : Program_env.t) scope ~expr ~ty ~loc ~error 
   Scc_frame.hand_over scope.Scope.scc;
   Var_layout.check_waiting (Type_env.layouts program.type_env);
   if program.reported > reported
-  then Error Typecheck_error.already_reported
+  then (
+    Program_env.record_splice_failure
+      program
+      ~viewpoint:scope.module_
+      ~loc
+      ~code:code_syntax;
+    Error Typecheck_error.already_reported)
   else (
+    let%bind.Result () =
+      ensure_body_splice_ok scope ~loc ~code_syntax ~ensure_body
+    in
     Type_env.ensure_expr_types program.type_env expr;
-    let%map.Result value =
+    let res =
       Program_env.at_compile_time
         ~viewpoint:scope.module_
         ~loc
@@ -4251,6 +4345,14 @@ let run_at_compile_time t (program : Program_env.t) scope ~expr ~ty ~loc ~error 
           Interpreter.run program.interpreter expr ~level:(-1) ~reflect)
         ~error
     in
+    if Result.is_error res
+    then
+      Program_env.record_splice_failure
+        program
+        ~viewpoint:scope.module_
+        ~loc
+        ~code:code_syntax;
+    let%map.Result value = res in
     Queue.enqueue program.declaration_splices expr;
     value)
 ;;
@@ -4265,14 +4367,16 @@ let compile_time_scope t program module_ =
 let evaluate_type_splice t program module_ expr ~loc =
   Result.map_error ~f:(Module_scope.within module_)
   @@
+  let scope = compile_time_scope t program module_ in
   let%bind.Result value =
     run_at_compile_time
       t
       program
-      (compile_time_scope t program module_)
+      scope
       ~expr
       ~ty:(stag_type "Stag.Type_expr.t")
       ~loc
+      ~ensure_body:(fun () -> ensure_body_toplevels t scope)
       ~error:(fun error ->
         Typecheck_error.create ~loc (Type_splice_failed error))
   in
@@ -4328,6 +4432,10 @@ let define_type t (program : Program_env.t) splice =
         ~expr:(Module_scope.Splice.expr splice)
         ~ty:(stag_type "Stag.Type_decl.Kind.t")
         ~loc
+        ~ensure_body:(fun () ->
+          Module_scope.force_body_splice
+            (Module_scope.Splice.module_ splice)
+            ~loc)
         ~error:(fun error ->
           Typecheck_error.create ~loc (Type_splice_failed error))
     in
@@ -4364,6 +4472,10 @@ let generate_unrecorded t (program : Program_env.t) splice
           ~expr:(Module_scope.Splice.expr splice)
           ~ty:declarations_type
           ~loc
+          ~ensure_body:(fun () ->
+            Module_scope.force_body_splice
+              (Module_scope.Splice.module_ splice)
+              ~loc)
           ~error:(fun error ->
             Typecheck_error.create ~loc (Declaration_splice_failed error))
       in
@@ -4395,6 +4507,7 @@ let generate t (program : Program_env.t) splice
 
 (* Reports the errors of the signature [mty] of [name], declared in [module_]. *)
 let check_signature
+  ?(is_module = false)
   (program : Program_env.t)
   module_
   ~(name : Syntax.Name.t)
@@ -4431,6 +4544,7 @@ let check_signature
   in
   let { Module_scope.Elaborated_signature.mty; module_types; complete = _ } =
     Module_scope.elaborate_signature
+      ~is_module
       module_
       mty
       ~self:(Module_path.child (Module_scope.path module_) (Name name.txt))
@@ -4475,7 +4589,8 @@ let declare
         (Option.some_if
            (not (Interface_stub.is_stub attrs))
            (module_, name.txt))
-      ~check:(fun () -> check_signature program module_ ~name mty)
+      ~check:(fun () ->
+        check_signature ~is_module:true program module_ ~name mty)
   in
   let export_attrs =
     List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
@@ -4750,7 +4865,7 @@ let value_mode ~(mode : Binding.t) ~(held : Binding.t option) =
 ;;
 
 let with_modes ty =
-  let printer = Type.Printer.create ~modes:true () in
+  let printer = Type.Printer.create ~modes:true ~signature:true () in
   let printed = Type.Printer.ty printer ty in
   printed ^ Type.Printer.where printer
 ;;
@@ -5188,7 +5303,11 @@ let match_value
              ( got_moded
              , expected_printed ~print:(fun ty ->
                  let printer =
-                   Type.Printer.create ~modes:true ~name_modes:true ()
+                   Type.Printer.create
+                     ~modes:true
+                     ~signature:true
+                     ~name_modes:true
+                     ()
                  in
                  let printed = Type.Printer.ty printer ty in
                  printed ^ Type.Printer.where printer) )
@@ -5270,21 +5389,25 @@ module Seen = struct
   ;;
 
   let module_ view name =
-    find
-      view
-      ~toplevel:(function
-        | Syntax.Toplevel.Module (name', _)
-        | Sealed_module (name', _, _)
-        | Module_alias (name', _, _)
-        | Functor { name = name'; _ }
-        | Module_apply { name = name'; _ }
-        | Module_splice (name', _, _)
-          when String.equal name'.txt name -> Some ()
-        | _ -> None)
-      ~item:(function
-        | (Syntax.Module_type.Item.Module (name', _) | Module_alias (name', _))
-          when String.equal name'.txt name -> Some ()
-        | _ -> None)
+    match view with
+    | Module_scope.View.Members module_ when Module_scope.is_param module_ name
+      -> None
+    | Hidden | Members _ | Signature _ ->
+      find
+        view
+        ~toplevel:(function
+          | Syntax.Toplevel.Module (name', _)
+          | Sealed_module (name', _, _)
+          | Module_alias (name', _, _)
+          | Functor { name = name'; _ }
+          | Module_apply { name = name'; _ }
+          | Module_splice (name', _, _)
+            when String.equal name'.txt name -> Some ()
+          | _ -> None)
+        ~item:(function
+          | (Syntax.Module_type.Item.Module (name', _) | Module_alias (name', _))
+            when String.equal name'.txt name -> Some ()
+          | _ -> None)
   ;;
 
   (* Elaborated, as signatures' items are, with the path its own items are named
@@ -5520,6 +5643,10 @@ let equivalent_module_types
     | Arrow (a1, a2), Arrow (b1, b2) ->
       Option.bind (same_type_expr renaming alpha a1 b1) ~f:(fun alpha ->
         same_type_expr renaming alpha a2 b2)
+    | Curried_arrow (a1, m1, a2), Curried_arrow (b1, m2, b2) ->
+      Option.bind (same_type_expr renaming alpha a1 b1) ~f:(fun alpha ->
+        Option.bind (same_mode alpha m1 m2) ~f:(fun alpha ->
+          same_type_expr renaming alpha a2 b2))
     | Tuple ts_a, Tuple ts_b ->
       fold_pairs alpha ts_a ts_b ~f:(same_type_expr renaming)
     | Code { inner = i1; context = c1 }, Code { inner = i2; context = c2 } ->
@@ -5656,6 +5783,7 @@ let equivalent_module_types
         | Row row -> closed_row row
         | Mode mode -> closed_mode mode)
     | Arrow (a, b) -> closed a && closed b
+    | Curried_arrow (a, mode, b) -> closed a && closed_mode mode && closed b
     | Tuple tys -> List.for_all tys ~f:closed
     | Code { inner; context } -> closed inner && closed_row context
     | Record row | Variant row -> closed_row row

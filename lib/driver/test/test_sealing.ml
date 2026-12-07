@@ -1063,7 +1063,12 @@ end = struct
   let x = 1
 end
 |};
-  [%expect {| ((Unbound_module M) @ t.stag:4:10-11) |}]
+  [%expect {|
+    module M : sig
+      type t
+      val x : t
+    end
+    |}]
 ;;
 
 let%expect_test "a signature's cyclic abbreviation is reported, not dropped" =

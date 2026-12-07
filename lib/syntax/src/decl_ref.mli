@@ -11,14 +11,16 @@ module Kind : sig
     | Constructor
     | Field
     | Value
-  [@@deriving equal]
+  [@@deriving compare, equal, hash]
 end
 
 type t =
   { kind : Kind.t
   ; name : Decl_name.t
   }
-[@@deriving sexp_of]
+[@@deriving sexp_of, compare, equal, hash]
+
+include Hashable.S_plain with type t := t
 
 (** The last name of [name], as declared, eg. [C] of [M.C]. *)
 val short_name : t -> string

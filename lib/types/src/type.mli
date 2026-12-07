@@ -454,10 +454,14 @@ module Printer : sig
       of an arrow side whose type [crosses_access] (by default none) is
       unobservable, so left unprinted. [name_modes] names every mode variable,
       even one written once. A curried arrow's result that reads back as written
-      without a mode is printed so, unless [curried_moded]. *)
+      without a mode is printed so, unless [curried_moded]. With [signature],
+      unprinted arrow [curry] modes in contravariant or invariant positions read
+      back as [regional], so variables constrained below them print their
+      implied [regional] upper bound. *)
   val create
     :  ?type_name:(string -> string)
     -> ?modes:bool
+    -> ?signature:bool
     -> ?name_mode_args:bool
     -> ?declaration:bool
     -> ?abbreviations:(string -> bool)

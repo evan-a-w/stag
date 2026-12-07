@@ -56,10 +56,10 @@ module Field_path = struct
     type t =
       | Field of int
       | Poly_field of string
-    [@@deriving equal, sexp_of]
+    [@@deriving sexp_of, equal]
   end
 
-  type t = Step.t list [@@deriving equal, sexp_of]
+  type t = Step.t list [@@deriving sexp_of, equal]
 end
 
 type t =

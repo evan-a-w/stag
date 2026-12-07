@@ -23,12 +23,10 @@ let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
                | Done { runtime_only = Some (Param param as why); _ } ->
                  (match Module_scope.instance_of_param member.module_ param with
                   | None -> return (Some why)
-                  | Some _
-                    when Module_scope.param_in_enclosing_instance
-                           member.module_
-                           param
-                           ~enclosing:(Module_scope.path member.module_) ->
-                    return (Some why)
+                  | Some instance
+                    when Module_path.is_prefix
+                           (Module_scope.path member.module_)
+                           ~prefix:instance -> return (Some why)
                   | Some _ -> ())
                | Done { runtime_only = Some why; _ } -> return (Some why)
                | Done { runtime_only = None; _ } | Unchecked | In_progress _ ->
@@ -37,12 +35,15 @@ let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
                Option.iter
                  (Module_scope.instance_param_at member.module_ view.path)
                  ~f:(fun param ->
-                   if Module_scope.param_in_enclosing_instance
-                        member.module_
-                        param
-                        ~enclosing:(Module_scope.path member.module_)
-                   then
-                     return (Some (Toplevel_binding.Runtime_only.Param param)))));
+                   match
+                     Module_scope.instance_of_param member.module_ param
+                   with
+                   | Some instance
+                     when Module_path.is_prefix
+                            (Module_scope.path member.module_)
+                            ~prefix:instance ->
+                     return (Some (Toplevel_binding.Runtime_only.Param param))
+                   | Some _ | None -> ())));
            None)
        | In_progress { body = None; _ } | Unchecked | Done _ -> None))
 ;;

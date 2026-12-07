@@ -588,10 +588,22 @@ and moded_type_expr t : Type_expr.t =
   if is t Arrow
   then (
     advance t;
-    let codomain = moded_type_expr t in
-    located
-      ~loc:(Loc.merge domain.loc codomain.loc)
-      (Type_expr.Arrow (domain, codomain)))
+    if is t At
+    then (
+      advance t;
+      let open_loc = loc t in
+      expect t Lparen;
+      let mode = mode_expr t in
+      close t Rparen ~opener:Lparen ~open_loc;
+      let codomain = moded_type_expr t in
+      located
+        ~loc:(Loc.merge domain.loc codomain.loc)
+        (Type_expr.Curried_arrow (domain, mode, codomain)))
+    else (
+      let codomain = moded_type_expr t in
+      located
+        ~loc:(Loc.merge domain.loc codomain.loc)
+        (Type_expr.Arrow (domain, codomain))))
   else domain
 
 and arrow_operand t : Type_expr.t =

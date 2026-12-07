@@ -34,6 +34,11 @@ let to_string_hum t =
    double quote or backslash, or the start or end of a block comment (hash and
    bar, either way round). *)
 let must_escape s =
+  let is_between low high c =
+    match Int.ge (Char.code c) (Char.code low) with
+    | true -> Int.le (Char.code c) (Char.code high)
+    | false -> false
+  in
   let delimits i =
     match String.get s i with
     | '(' -> true
@@ -41,7 +46,7 @@ let must_escape s =
     | ';' -> true
     | '"' -> true
     | '\\' -> true
-    | c -> Bool.not (Char.Internal.is_between '!' '~' c)
+    | c -> Bool.not (is_between '!' '~' c)
   in
   let block_comment i =
     match (String.get s i, String.get s (Int.succ i)) with
