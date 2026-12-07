@@ -1,0 +1,2 @@
+val to_string : Sexp.t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
+val to_string_hum : Sexp.t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1

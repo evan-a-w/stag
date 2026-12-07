@@ -353,23 +353,31 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
          (group
             (separate (text "," ^^ line) (List.map args ~f:(type_arg roots))))
     ^^ text "]"
-  | Arrow _ ->
+  | Arrow _ | Curried_arrow _ ->
     let rec arrows (t : Type_expr.t) =
       match t.txt with
-      | Arrow (domain, codomain) -> domain :: arrows codomain
-      | _ -> [ t ]
+      | Arrow (domain, codomain) ->
+        let rest, last = arrows codomain in
+        (domain, None) :: rest, last
+      | Curried_arrow (domain, mode, codomain) ->
+        let rest, last = arrows codomain in
+        (domain, Some mode) :: rest, last
+      | _ -> [], t
     in
-    let tys = arrows t in
-    paren_if
-      (prec > 0)
-      (group
-         (separate
-            (text " ->" ^^ line)
-            (List.mapi tys ~f:(fun i ty ->
-               type_expr
-                 roots
-                 ~prec:(if i = List.length tys - 1 then 0 else 1)
-                 ty))))
+    let args, last = arrows t in
+    let body =
+      List.fold_right
+        args
+        ~init:(type_expr roots ~prec:0 last)
+        ~f:(fun (domain, mode) acc ->
+          let arrow =
+            match mode with
+            | None -> text " ->"
+            | Some mode -> text (" -> @(" ^ Mode_expr.to_string mode ^ ")")
+          in
+          type_expr roots ~prec:1 domain ^^ arrow ^^ line ^^ acc)
+    in
+    paren_if (prec > 0) (group body)
   | Tuple [] -> text "()"
   | Tuple [ t ] -> type_expr roots ~prec t
   | Tuple tys ->
@@ -512,6 +520,7 @@ and starts_with_record (t : Type_expr.t) =
   match t.txt with
   | Record _ -> true
   | Arrow (first, _)
+  | Curried_arrow (first, _, _)
   | Tuple (first :: _)
   | Moded (first, _)
   | Write_mode (first, _)
@@ -535,6 +544,7 @@ and starts_with_splice (t : Type_expr.t) =
   match t.txt with
   | Splice _ -> true
   | Arrow (first, _)
+  | Curried_arrow (first, _, _)
   | Tuple (first :: _)
   | Moded (first, _)
   | Write_mode (first, _)

@@ -572,6 +572,87 @@ let too_big = strtoull "18446744073709551615" (Unsafe.Raw_ptr.of_int 0) 10
     |}]
 ;;
 
+let%expect_test "C arguments at 64-bit bounds" =
+  run
+    {|
+external ffsll : C.int64 -> C.int = "ffsll"
+external strnlen : string -> C.size_t -> C.size_t = "strnlen"
+let min64 = Int.sub (-9223372036854775807) 1
+let max64 = 9223372036854775807
+let min_bit = ffsll min64
+let max_bit = ffsll max64
+let bounded_len = strnlen "abc" max64
+|};
+  List.iter
+    [ "let neg_u64 = ffsll_u64 (-1)"
+    ; "let min_u64 = ffsll_u64 (Int.sub (-9223372036854775807) 1)"
+    ; {|let neg_size = strnlen "abc" (-1)|}
+    ; {|let min_size = strnlen "abc" (Int.sub (-9223372036854775807) 1)|}
+    ]
+    ~f:(fun line ->
+      run
+        ({|
+external ffsll_u64 : C.uint64 -> C.int = "ffsll"
+external strnlen : string -> C.size_t -> C.size_t = "strnlen"
+|}
+         ^ line));
+  [%expect
+    {|
+    val ffsll : int -> int
+    val strnlen : string -> int -> int
+    val min64 : int
+    val max64 : int
+    val min_bit : int
+    val max_bit : int
+    val bounded_len : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll <fun>)
+    (strnlen <fun>)
+    (min64 -9223372036854775808)
+    (max64 9223372036854775807)
+    (min_bit 64)
+    (max_bit 1)
+    (bounded_len 3)
+    val ffsll_u64 : int -> int
+    val strnlen : string -> int -> int
+    val neg_u64 : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll_u64 <fun>)
+    (strnlen <fun>)
+    ("The external ffsll could not be called: argument 1 (-1) is out of the range of C.uint64"
+     @ t.stag:4:14-28)
+    val ffsll_u64 : int -> int
+    val strnlen : string -> int -> int
+    val min_u64 : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll_u64 <fun>)
+    (strnlen <fun>)
+    ("The external ffsll could not be called: argument 1 (-9223372036854775808) is out of the range of C.uint64"
+     @ t.stag:4:14-58)
+    val ffsll_u64 : int -> int
+    val strnlen : string -> int -> int
+    val neg_size : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll_u64 <fun>)
+    (strnlen <fun>)
+    ("The external strnlen could not be called: argument 2 (-1) is out of the range of C.size_t"
+     @ t.stag:4:15-33)
+    val ffsll_u64 : int -> int
+    val strnlen : string -> int -> int
+    val min_size : int
+    -- evaluated at compile time
+    -- evaluated
+    (ffsll_u64 <fun>)
+    (strnlen <fun>)
+    ("The external strnlen could not be called: argument 2 (-9223372036854775808) is out of the range of C.size_t"
+     @ t.stag:4:15-63)
+    |}]
+;;
+
 let%expect_test "strings are passed to C as NUL-terminated copies" =
   run
     {|

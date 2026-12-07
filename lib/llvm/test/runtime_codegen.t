@@ -122,17 +122,18 @@ Values the code captures are passed to it, closures included:
   7seven
 
 The code calls the program's own runtime, even functions the program doesn't
-otherwise use (here, of the test harness):
+otherwise use:
 
   $ cat > ext.stag <<'EOF'
-  > external start_index : unit -> int = "stag_test_start_index"
+  > external shadow_depth : unit -> C.size_t = "stag_shadow_depth"
   > let main =
-  >   print_int (Stag.Code.run .< start_index () >.);
-  >   print_endline ""
+  >   print_int (Stag.Code.run .< shadow_depth () >.);
+  >   print_string " ";
+  >   print_endline (Stag.Code.run .< String.concat "-" ["a"; "b"] >.)
   > EOF
   $ stag compile -runtime-codegen ext.stag -o ext
-  $ STAG_TEST_START=7 ./ext
-  7
+  $ ./ext
+  1 a-b
 
 Code capturing a polymorphic local can't be compiled:
 
@@ -377,3 +378,63 @@ records, so this is checked when the program is:
                                                                   ^^^
   Error: This is read_only, because it is annotated read_only (at poly_mode.stag:2:20-29), then Poly_mode.ro is used (at poly_mode.stag:3:15-17), then the function returns it (at poly_mode.stag:3:15-17), then the function returns it (at poly_mode.stag:4:54-58), then Stag.Code.run gives it, then the function returns it (at poly_mode.stag:5:30-56), then w is used (at poly_mode.stag:5:60-61), then it is read from a pointer's cell, which may hold it (at poly_mode.stag:5:60-63), then it is dereferenced (at poly_mode.stag:5:60-63), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at poly_mode.stag:5:60-63)
   [1]
+
+Multiple JIT modules register their own exception names and static string
+payloads without clobbering each other (including exceptions never referenced
+by the host program):
+
+  $ cat > jit_exns.stag <<'EOF'
+  > exception First_exn of string
+  > exception Second_exn of string
+  > let main =
+  >   (match Stag.Code.run .< raise (First_exn "from-first"); 0 >. with
+  >    | _ -> ()
+  >    | exception _ -> print_endline "caught-first");
+  >   (match Stag.Code.run .< raise (Second_exn "from-second"); 0 >. with
+  >    | _ -> ()
+  >    | exception _ -> print_endline "caught-second");
+  >   Stag.Code.run .< raise (First_exn "uncaught-first"); () >.
+  > EOF
+  $ stag compile -runtime-codegen jit_exns.stag -o jit_exns
+  $ ./jit_exns 2>&1
+  caught-first
+  caught-second
+  Uncaught exception Jit_exns.First_exn "uncaught-first"
+  [2]
+  $ cat > jit_exns2.stag <<'EOF'
+  > exception First_exn of string
+  > exception Second_exn of string
+  > let main =
+  >   (match Stag.Code.run .< raise (First_exn "from-first"); 0 >. with
+  >    | _ -> ()
+  >    | exception _ -> print_endline "caught-first");
+  >   (match Stag.Code.run .< raise (Second_exn "from-second"); 0 >. with
+  >    | _ -> ()
+  >    | exception _ -> print_endline "caught-second");
+  >   Stag.Code.run .< raise (Second_exn "uncaught-second"); () >.
+  > EOF
+  $ stag compile -runtime-codegen jit_exns2.stag -o jit_exns2
+  $ ./jit_exns2 2>&1
+  caught-first
+  caught-second
+  Uncaught exception Jit_exns2.Second_exn "uncaught-second"
+  [2]
+
+Nested quotes with Outside_quote implicit splice providers round-trip through
+runtime code generation and Ast_decode:
+
+  $ cat > outside_quote.stag <<'EOF'
+  > let mk_fn =
+  >   .< fun (n : int) ->
+  >        let q : <int>{x : int} = .< .~(.< Int.add x 1 >.) >. in
+  >        Stag.Code.run .< let x = Int.mul n 2 in .~q >. >.
+  > let main =
+  >   let f = Stag.Code.run mk_fn in
+  >   print_int (f 20);
+  >   print_endline ""
+  > EOF
+  $ stag run outside_quote.stag
+  41
+  $ stag compile -runtime-codegen outside_quote.stag -o outside_quote
+  $ ./outside_quote
+  41

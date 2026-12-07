@@ -6,11 +6,25 @@ external dlopen : string -> string -> Nativeint.t = "stag_jit_dlopen"
 external read_cstring : Nativeint.t -> string = "stag_jit_read_cstring"
 external read_int : Nativeint.t -> int = "stag_jit_read_int"
 
+module Entry_key = struct
+  module T = struct
+    type t =
+      { site : int
+      ; ast_bytes : string
+      ; capture_type_ids : int list
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 type t =
   { rt : Runtime_eval.t
   ; jit : Jit.t
   ; mutable broken : bool
-  ; entries : Nativeint.t String.Table.t
+  ; entries : Nativeint.t Entry_key.Table.t
   ; mutable refs : Decl_ref.t Nativeint.Map.t
   ; mutable annots : Syntax.Annot.t Nativeint.Map.t
   ; mutable type_vals : Syntax.Type_expr.t Nativeint.Map.t
@@ -58,7 +72,7 @@ let create ~program ~lib =
       { rt
       ; jit
       ; broken = false
-      ; entries = String.Table.create ()
+      ; entries = Entry_key.Table.create ()
       ; refs = Nativeint.Map.empty
       ; annots = Nativeint.Map.empty
       ; type_vals = Nativeint.Map.empty
@@ -106,12 +120,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
     List.init (read_int captures) ~f:(fun i ->
       read_int (Nativeint.( + ) captures (Nativeint.of_int ((1 + i) * 8))))
   in
-  let key =
-    [%sexp (site : int), (ast_bytes : string), (capture_type_ids : int list)]
-    |> Sexp.to_string
-    |> Md5.digest_string
-    |> Md5.to_binary
-  in
+  let key = { Entry_key.site; ast_bytes; capture_type_ids } in
   match Hashtbl.find t.entries key with
   | Some entry -> Ok entry
   | None ->

@@ -782,7 +782,7 @@ let ro : ptr[int] @ read_only = p
 let main = M.step (fun (q : ptr[int]) -> q.* <- 42) p; M.step (fun _ -> ()) ro; print_int p.*
 |};
   [%expect
-    {| The value step has type (ptr[int] @ 'm1 -> unit @ _) @ 'm0 -> (ptr[int] @ 'm3 -> unit @ _) @ 'm2 with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and 'm0 <= global and portable <= 'm1 and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) and gc <= 'm2, which is not as general as the type (ptr[int] @ 'm0 -> unit) -> ptr[int] @ 'm0 -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:17-64), then p is used (at t.stag:6:63-64), then its type turned out to be ptr[int], which has pointers, then it is passed to a function (at t.stag:6:59-64)) |}];
+    {| The value step has type (ptr[int] @ 'm1 -> unit @ _) @ 'm0 -> @('m2) ptr[int] @ 'm3 -> unit @ _ with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and 'm0 <= global and portable <= 'm1 and gc <= 'm2 and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1), which is not as general as the type (ptr[int] @ 'm0 -> unit) -> ptr[int] @ 'm0 -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:17-64), then p is used (at t.stag:6:63-64), then its type turned out to be ptr[int], which has pointers, then it is passed to a function (at t.stag:6:59-64)) |}];
   show
     {|
 module M : sig

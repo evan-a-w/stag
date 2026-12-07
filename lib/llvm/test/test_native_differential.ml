@@ -2328,15 +2328,15 @@ external gc_collect : unit -> unit = "stag_gc_collect"
 external gc_check_invariants : unit -> C.ptr = "stag_gc_check_invariants"
 external shadow_push : C.size_t -> C.ptr = "test_shadow_push"
 external shadow_pop : C.size_t -> unit = "test_shadow_pop"
-external rt_string_alloc : string -> C.size_t -> C.ptr = "stag_string_alloc"
-external rt_string_compare : C.ptr -> C.ptr -> C.int64 = "stag_string_compare"
-external rt_print_string : C.ptr -> unit = "stag_print_string"
-external rt_file_exists : C.ptr -> C.uint8 = "stag_file_exists"
-external rt_remove_file : C.ptr -> unit = "stag_remove_file"
-external rt_rename_file : C.ptr -> C.ptr -> unit = "stag_rename_file"
-external rt_mkdir : C.ptr -> C.int64 -> unit = "stag_mkdir"
-external rt_readdir : C.ptr -> C.ptr = "stag_readdir"
-external rt_getenv : C.ptr -> C.ptr = "stag_getenv"
+external rt_string_alloc : string -> C.size_t -> C.ptr = "test_string_alloc"
+external rt_string_compare : C.ptr -> C.ptr -> C.int64 = "test_string_compare"
+external rt_print_string : C.ptr -> unit = "test_print_string"
+external rt_file_exists : C.ptr -> C.uint8 = "test_file_exists"
+external rt_remove_file : C.ptr -> unit = "test_remove_file"
+external rt_rename_file : C.ptr -> C.ptr -> unit = "test_rename_file"
+external rt_mkdir : C.ptr -> C.int64 -> unit = "test_mkdir"
+external rt_readdir : C.ptr -> C.ptr = "test_readdir"
+external rt_getenv : C.ptr -> C.ptr = "test_getenv"
 
 let assert_invariants label =
   let err = gc_check_invariants () in
@@ -2495,10 +2495,29 @@ let _ =
         ~data:
           {|
 #include <stddef.h>
+#include <stdint.h>
 extern void **stag_shadow_push(size_t n_slots);
 extern void stag_shadow_pop(size_t n_slots);
+extern void *stag_string_alloc(const char *bytes, size_t len);
+extern int64_t stag_string_compare(const void *a, const void *b);
+extern void stag_print_string(const void *s);
+extern uint8_t stag_file_exists(const void *path);
+extern void stag_remove_file(const void *path);
+extern void stag_rename_file(const void *old_path, const void *new_path);
+extern void stag_mkdir(const void *path, int64_t mode);
+extern void *stag_readdir(const void *path);
+extern void *stag_getenv(const void *name);
 void **test_shadow_push(size_t n_slots) { return stag_shadow_push(n_slots); }
 void test_shadow_pop(size_t n_slots) { stag_shadow_pop(n_slots); }
+void *test_string_alloc(const char *bytes, size_t len) { return stag_string_alloc(bytes, len); }
+int64_t test_string_compare(const void *a, const void *b) { return stag_string_compare(a, b); }
+void test_print_string(const void *s) { stag_print_string(s); }
+uint8_t test_file_exists(const void *path) { return stag_file_exists(path); }
+void test_remove_file(const void *path) { stag_remove_file(path); }
+void test_rename_file(const void *old_path, const void *new_path) { stag_rename_file(old_path, new_path); }
+void test_mkdir(const void *path, int64_t mode) { stag_mkdir(path, mode); }
+void *test_readdir(const void *path) { return stag_readdir(path); }
+void *test_getenv(const void *name) { return stag_getenv(name); }
 |};
       let cc_res =
         run_process
@@ -3200,5 +3219,180 @@ let _ =
       ((exit_code 1) (stdout "")
        (stderr
         "Error: exit -9223372036854775808: the exit code must be in 0..255\n"))))
+    |}]
+;;
+
+let%expect_test "native parity: runtime shutdown/re-init resets counters, \
+                 capture roots, and append-only registrations"
+  =
+  let c_driver =
+    {|
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+extern void stag_rt_init(int argc, char **argv);
+extern void stag_rt_shutdown(void);
+extern void stag_alloc_counters(int64_t *out);
+extern void *stag_gc_alloc(uint64_t header);
+extern void stag_gc_collect(void);
+extern const char *stag_gc_check_invariants(void);
+extern uint64_t stag_region_enter(void);
+extern void stag_region_exit(uint64_t mark);
+extern void *stag_region_alloc(uint64_t header);
+extern void **stag_shadow_push(size_t n_slots);
+extern void stag_shadow_pop(size_t n_slots);
+extern void *stag_string_alloc(const char *bytes, size_t len);
+extern size_t stag_string_len(const void *str);
+extern const char *stag_string_data(const void *str);
+extern void stag_register_exn_names(size_t first_id, const char *const *names, size_t count);
+extern void stag_register_static_blocks(const void *const *blocks, size_t count);
+extern void *stag_alloc_exn_unit(int64_t exn_id);
+extern void stag_fprint_uncaught_exn(void *out, void *exn_block);
+extern void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
+                                       const void *static_ptrs,
+                                       void *const *splices, uint64_t num_splices,
+                                       int64_t level,
+                                       const int64_t *capture_desc,
+                                       void *const *capture_srcs,
+                                       uint64_t num_captures);
+extern void *stag_code_erase_run(void *code_handle, const char *loc, void **dst_ast_bytes_p);
+
+static uint64_t hdr_scanned(uint32_t size_words, uint32_t scalar_words) {
+  return ((uint64_t)size_words << 32) | ((uint64_t)scalar_words << 8);
+}
+
+static uint64_t hdr_bytes(uint64_t len, uint8_t color) {
+  return (len << 8) | (UINT64_C(1) << 2) | (uint64_t)color;
+}
+
+int main(void) {
+  /* 1. Counters reset across shutdown + re-init */
+  stag_rt_init(0, NULL);
+  (void)stag_gc_alloc(hdr_scanned(4U, 4U));
+  uint64_t mark = stag_region_enter();
+  (void)stag_region_alloc(hdr_scanned(3U, 3U));
+  stag_region_exit(mark);
+  stag_gc_collect();
+  int64_t c1[3] = {0, 0, 0};
+  stag_alloc_counters(c1);
+  printf("before_reset: heap_gt0=%d stack_gt0=%d gc_gt0=%d\n",
+         c1[0] > 0, c1[1] > 0, c1[2] > 0);
+
+  /* Also build & drop a captured quote in run 1 to populate free list */
+  uint8_t tmpl[2 + 8 + 4 + 1 + 4] = {
+    1, /* STAG_EXPR_VAR */
+    1, /* STAG_VAR_PERSISTENT_LOCAL */
+    77, 0, 0, 0, 0, 0, 0, 0, /* stamp = 77 */
+    1, 0, 0, 0, 'x',         /* name = "x" */
+    0, 0, 0, 0               /* level = 0 */
+  };
+  void **r1 = stag_shadow_push(2U);
+  r1[0] = stag_string_alloc("first", 5U);
+  int64_t desc1[4] = {77, 1, 0, 1};
+  void *srcs1[2] = {NULL, &r1[0]};
+  r1[1] = stag_quote_build_captured(tmpl, sizeof(tmpl), NULL, NULL, 0U, 0,
+                                    desc1, srcs1, 1U);
+  r1[0] = NULL;
+  stag_shadow_pop(2U);
+  stag_gc_collect();
+  stag_rt_shutdown();
+
+  stag_rt_init(0, NULL);
+  int64_t c2[3] = {-1, -1, -1};
+  stag_alloc_counters(c2);
+  printf("after_reset: heap=%lld stack=%lld gc=%lld\n",
+         (long long)c2[0], (long long)c2[1], (long long)c2[2]);
+
+  /* 2. Capture root pool after re-init keeps captured string alive across GC */
+  void **r2 = stag_shadow_push(3U);
+  r2[0] = stag_string_alloc("reinit-ok", 9U);
+  int64_t desc2[4] = {77, 2, 0, 1};
+  void *srcs2[2] = {NULL, &r2[0]};
+  r2[1] = stag_quote_build_captured(tmpl, sizeof(tmpl), NULL, NULL, 0U, 0,
+                                    desc2, srcs2, 1U);
+  r2[0] = NULL;
+  for (int i = 0; i < 3; i++) {
+    (void)stag_string_alloc("garbage", 7U);
+    stag_gc_collect();
+  }
+  const char *inv = stag_gc_check_invariants();
+  void *caps = stag_code_erase_run(r2[1], "t.stag:1", &r2[2]);
+  void *box = ((void **)caps)[2];
+  void *str = ((void **)box)[0];
+  printf("capture_after_reinit: inv=%s str=%.*s\n",
+         inv == NULL ? "ok" : inv,
+         (int)stag_string_len(str), stag_string_data(str));
+  stag_shadow_pop(3U);
+
+  /* 3. Out-of-order exn names & append-only static blocks */
+  static const char *const base[] = {"Division_by_zero", "Invalid_argument", "Failure", "Sys_error"};
+  static const char *const late[] = {"Late_exn"};
+  static const char *const early[] = {"Early_exn"};
+  stag_register_exn_names(0U, base, 4U);
+  stag_register_exn_names(5U, late, 1U);
+  stag_register_exn_names(4U, early, 1U);
+
+  uint64_t s1[2] = {hdr_bytes(5ULL, 2U), 0};
+  uint64_t s2[2] = {hdr_bytes(5ULL, 2U), 0};
+  memcpy(&s1[1], "msg-1", 5U);
+  memcpy(&s2[1], "msg-2", 5U);
+  const void *b1[1] = {&s1[1]};
+  const void *b2[1] = {&s2[1]};
+  stag_register_static_blocks(b1, 1U);
+  stag_register_static_blocks(b2, 1U);
+
+  void **exn_roots = stag_shadow_push(2U);
+  exn_roots[0] = stag_gc_alloc(hdr_scanned(2U, 1U));
+  ((int64_t *)exn_roots[0])[0] = 4;
+  ((void **)exn_roots[0])[1] = &s1[1];
+  exn_roots[1] = stag_gc_alloc(hdr_scanned(2U, 1U));
+  ((int64_t *)exn_roots[1])[0] = 5;
+  ((void **)exn_roots[1])[1] = &s2[1];
+  stag_fprint_uncaught_exn(stdout, exn_roots[0]);
+  stag_fprint_uncaught_exn(stdout, exn_roots[1]);
+  stag_shadow_pop(2U);
+  stag_rt_shutdown();
+  return 0;
+}
+|}
+  in
+  let run_with_archive ~rt_archive =
+    with_temp_dir ~f:(fun dir ->
+      let main_c = Filename.concat dir "driver.c" in
+      let rt_a = Filename.concat dir "libstag_rt.a" in
+      let exe = Filename.concat dir "driver" in
+      Out_channel.write_all main_c ~data:c_driver;
+      Out_channel.write_all rt_a ~data:rt_archive;
+      let cc_res =
+        run_process
+          ~dir
+          ~prog:"clang"
+          ~args:[ "-std=c11"; "-O2"; main_c; rt_a; "-o"; exe ]
+      in
+      if cc_res.exit_code <> 0
+      then
+        raise_s [%message "Failed to compile C driver" (cc_res : Run_result.t)];
+      run_process ~dir ~prog:exe ~args:[])
+  in
+  let c_res =
+    run_with_archive ~rt_archive:(Llvm.Compile.embedded_rt_archive ())
+  in
+  let stag_res = run_with_archive ~rt_archive:Stag_runtime_archive.content in
+  let exact_match = Run_result.equal c_res stag_res in
+  print_s [%message (exact_match : bool) (c_res : Run_result.t)];
+  [%expect
+    {|
+    ((exact_match true)
+     (c_res
+      ((exit_code 0)
+       (stdout
+         "before_reset: heap_gt0=1 stack_gt0=1 gc_gt0=1\
+        \nafter_reset: heap=0 stack=0 gc=0\
+        \ncapture_after_reinit: inv=ok str=reinit-ok\
+        \nUncaught exception Early_exn \"msg-1\"\
+        \nUncaught exception Late_exn \"msg-2\"\
+        \n")
+       (stderr ""))))
     |}]
 ;;

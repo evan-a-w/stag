@@ -818,9 +818,9 @@ let extend_owner
 
 let rec is_addressed ident (expr : Typed.Expr.t) =
   let rec root (e : Typed.Expr.t) =
+    let e = Typed.Expr.unwrap e in
     match e.desc with
-    | Field (inner, _) | Poly_field (inner, _) | Annotated (inner, _) ->
-      root inner
+    | Field (inner, _) | Poly_field (inner, _) -> root inner
     | _ -> e
   in
   match expr.desc with
@@ -1022,6 +1022,7 @@ let find_entry_with_ty entries label =
 (* A place's root (a variable, [p.*] or [a.[i]]) and the fields to the part. *)
 let place_path t (ctx : Frame_ctx.t) (place : Typed.Expr.t) =
   let rec go (e : Typed.Expr.t) steps =
+    let e = Typed.Expr.unwrap e in
     match e.desc with
     | Field (inner, field) ->
       go inner (Layout.Path.Step.Field field.index :: steps)
@@ -1032,7 +1033,6 @@ let place_path t (ctx : Frame_ctx.t) (place : Typed.Expr.t) =
        | None ->
          Or_error.error_s
            [%message "Lower: place poly field not in row" (label : string)])
-    | Annotated (inner, _) -> go inner steps
     | _ -> Ok (e, steps)
   in
   go place []

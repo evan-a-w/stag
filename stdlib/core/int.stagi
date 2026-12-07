@@ -1,0 +1,30 @@
+val add : int @ _ -> (int @ _ -> int) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val sub : int @ _ -> (int @ _ -> int) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val mul : int @ _ -> (int @ _ -> int) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val div : int @ _ -> (int @ _ -> int) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val rem : int @ _ -> (int @ _ -> int) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val neg : int @ _ -> int @@ const
+val equal : int @ _ -> (int @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val compare : int @ _ -> (int @ _ -> int) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val lt : int @ _ -> (int @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val le : int @ _ -> (int @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val gt : int @ _ -> (int @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val ge : int @ _ -> (int @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val band : int @ _ -> (int @ _ -> int) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val bor : int @ _ -> (int @ _ -> int) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val bxor : int @ _ -> (int @ _ -> int) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val bnot : int @ _ -> int @@ const
+val ult : int @ _ -> (int @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val ule : int @ _ -> (int @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val ugt : int @ _ -> (int @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val uge : int @ _ -> (int @ _ -> bool) @ 'm0 @@ const with gc <= 'm0 and 'm0 <= global
+val succ : int @ _ -> int @ _ @@ const
+val pred : int @ _ -> int @ _ @@ const
+val max_value : int @@ const
+val min_value : int @@ const
+val abs : int @ _ -> int @ _ @@ const
+val min : int @ 'm0 -> @('m1) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+val max : int @ 'm0 -> @('m1) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+val to_string : int @ _ -> string @@ const
+val of_string : string @ _ -> option[int] @ _ @@ const
+val of_string_exn : string @ _ -> int @@ const

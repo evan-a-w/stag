@@ -225,7 +225,7 @@ let%expect_test "Runtime_error, Runtime_state idempotence, immortal closures, \
 ;;
 
 let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
-                 NUL, and 63-bit overflow"
+                 NUL, and 64-bit overflow"
   =
   with_state (fun state ->
     let c = C_call.create () in

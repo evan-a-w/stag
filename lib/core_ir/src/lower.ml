@@ -1518,14 +1518,13 @@ let get_intrinsic_apply_chain
     | _ -> ""
   in
   let key =
-    Sexp.to_string_mach
-      [%message
-        (intrinsic : Intrinsic.t)
-          (loc : string)
-          (intrinsic_info : Compiled.Intrinsic_info.t option)
-          (param_layouts : Layout.t array)
-          (result_layout : Layout.t)
-          (placement : Compiled.Placement.t)]
+    { Intrinsic_apply_key.intrinsic
+    ; loc
+    ; intrinsic_info
+    ; param_layouts = Array.to_list param_layouts
+    ; result_layout
+    ; placement
+    }
   in
   match Hashtbl.find prog.intrinsic_apply_memo key with
   | Some v -> Ok v
@@ -1553,9 +1552,7 @@ let get_intrinsic_apply_chain
 ;;
 
 let get_extern_apply_chain (prog : Prog_ctx.t) ~symbol ~signature =
-  let key =
-    Sexp.to_string_mach [%message (symbol : string) (signature : C_signature.t)]
-  in
+  let key = { Extern_key.symbol; signature } in
   match Hashtbl.find prog.extern_apply_memo key with
   | Some v -> Ok v
   | None ->
@@ -3354,8 +3351,8 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
         in
         let is_region =
           match placement with
-          | Region -> true
-          | Heap | Caller_region -> false
+          | Region | Caller_region -> true
+          | Heap -> false
         in
         let has_any_ptrs =
           Layout.ptr_words fn.env_layout > 0
@@ -4595,6 +4592,7 @@ module Jit = struct
       ; first_fn : int
       ; first_static : int
       ; first_global : int
+      ; first_exn : int
       ; entry : Fn_id.t
       }
   end
@@ -4658,6 +4656,7 @@ module Jit = struct
     let first_fn = prog.next_fn_id in
     let first_static = prog.next_static_id in
     let first_global = Queue.length prog.globals in
+    let first_exn = Queue.length prog.exn_names in
     let%bind compiled_fns, compiled_globals, closure_used =
       collect_reachable_new
         ~visited
@@ -4738,6 +4737,7 @@ module Jit = struct
     ; first_fn
     ; first_static
     ; first_global
+    ; first_exn
     ; entry
     }
   ;;

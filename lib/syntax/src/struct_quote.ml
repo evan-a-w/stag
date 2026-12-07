@@ -144,7 +144,21 @@ let check_no_expansions toplevels =
   in
   let visitor =
     { default with
-      expr = (fun _ () _ e -> e)
+      expr =
+        (fun v () _ (e : Expr.t) ->
+          match e.txt with
+          | Struct_quote _ -> e
+          | _ -> Traverse.expr v () e)
+    ; type_expr =
+        (fun v () (ty : Type_expr.t) ->
+          match ty.txt with
+          | Curried_arrow (_, mode, _) ->
+            raise
+              (Error
+                 ( mode.loc
+                 , "A curried arrow mode (`-> @(...)`) is only allowed in a \
+                    signature, not in a struct quote" ))
+          | _ -> Traverse.type_expr v () ty)
     ; toplevel =
         (fun v () (toplevel : Toplevel.t) ->
           match toplevel.txt with
