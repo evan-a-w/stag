@@ -135,6 +135,25 @@ module Module_group = struct
          | None -> Syntax.Toplevel.Module (name, members)
          | Some mty -> Syntax.Toplevel.Sealed_module (name, mty, members))
   ;;
+
+  let interface_paths groups =
+    let rec walk ~prefix acc = function
+      | File toplevel ->
+        (match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+         | Sealed_module (name, mty, _) ->
+           Map.set acc ~key:(Loc.file_name mty.loc) ~data:(prefix @ [ name.txt ])
+         | _ -> acc)
+      | Group (name, interface, members) ->
+        let prefix = prefix @ [ name.txt ] in
+        let acc =
+          match interface with
+          | None -> acc
+          | Some mty -> Map.set acc ~key:(Loc.file_name mty.loc) ~data:prefix
+        in
+        List.fold members ~init:acc ~f:(walk ~prefix)
+    in
+    List.fold groups ~init:String.Map.empty ~f:(walk ~prefix:[])
+  ;;
 end
 
 (* The toplevels each toplevel refers to. *)

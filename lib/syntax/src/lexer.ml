@@ -322,8 +322,15 @@ let comment (t : State.t) =
         skip_string ();
         loop depth
       | Some '{', _, _, _ when Option.is_some (quoted_string_id t) ->
-        let close = "|" ^ Option.value_exn (quoted_string_id t) ^ "}" in
-        (match String.substr_index t.src ~pos:t.offset ~pattern:close with
+        let id = Option.value_exn (quoted_string_id t) in
+        let open_len = String.length id + 2 in
+        let close = "|" ^ id ^ "}" in
+        let search_from = t.offset + open_len in
+        (match
+           if search_from >= String.length t.src
+           then None
+           else String.substr_index t.src ~pos:search_from ~pattern:close
+         with
          | Some i ->
            State.bump_n t (i + String.length close - t.offset);
            loop depth
@@ -389,14 +396,16 @@ let int_literal (t : State.t) (start : Loc.Pos.t) : Token.t =
   let text = State.text_from t start in
   if String.for_all digits ~f:(fun c -> Char.is_digit c || Char.equal c '_')
   then (
-    match Int.of_string_opt (sign ^ String.filter digits ~f:Char.is_digit) with
+    match
+      Int64.of_string_opt (sign ^ String.filter digits ~f:Char.is_digit)
+    with
     | Some n -> Int n
     | None ->
       State.error t start (Int_literal_out_of_range text);
-      Int 0)
+      Int 0L)
   else (
     State.error t start (Invalid_int_literal text);
-    Int 0)
+    Int 0L)
 ;;
 
 let rec skip_trivia (t : State.t) =

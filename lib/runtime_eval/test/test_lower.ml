@@ -2904,7 +2904,7 @@ let calls_good (x : int) : int = good x
     mk
       (App
          ( mk (Var (Bound (Toplevel calls_good_ident), [])) calls_good_top.scheme
-         , mk (Lit (Int 1)) Type.int ))
+         , mk (Lit (Int 1L)) Type.int ))
       Type.int
   in
   let bad_expr =

@@ -94,9 +94,13 @@ let decode
     let argument = Option.some_if (args_count values > 1) i in
     within (Constructor { name = constructor; argument }) read values.(i)
   in
-  let deref_block ~expected_name (cursor : Cursor.t) =
+  let deref_block ~(expected : Builtin_type.Kind.t) (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
-    | TCon (name, args) when String.equal name expected_name ->
+    | TCon (name, args)
+      when Option.equal
+             Builtin_type.Kind.equal
+             (Builtin_type.find_kind name)
+             (Some expected) ->
       (match extract_single_ty_arg args with
        | Some inner_ty ->
          let addr = Memory.load_addr cursor.src_p in
@@ -111,9 +115,12 @@ let decode
     | _ -> None
   in
   let constructor ty (cursor : Cursor.t) =
-    let expected_type_name = Prelude_path.canonical ty in
+    let expected_type = Canonical_name.of_string (Prelude_path.canonical ty) in
     match expand_ty runtime_types cursor.ty with
-    | TCon (type_name', args) when String.equal expected_type_name type_name' ->
+    | TCon (type_name', args)
+      when Canonical_name.equal
+             expected_type
+             (Canonical_name.of_string type_name') ->
       let decl =
         Runtime_types.Resolver.find resolver type_name' |> Option.value_exn
       in
@@ -139,9 +146,7 @@ let decode
            match Lift.indirect_arity hum_name, arg_cursors with
            | None, _ -> Array.of_list arg_cursors
            | Some arity, [ ptr_cursor ] ->
-             (match
-                deref_block ~expected_name:Runtime_types.ptr_name ptr_cursor
-              with
+             (match deref_block ~expected:Ptr ptr_cursor with
               | None ->
                 unexpected ~expected:"an indirect constructor's pointer" cursor
               | Some cell ->
@@ -177,7 +182,7 @@ let decode
       match constructor "list" cursor with
       | "Nil", _, [||] -> List.rev acc
       | "Cons", _, [| box_cursor |] ->
-        (match deref_block ~expected_name:Type.box_name box_cursor with
+        (match deref_block ~expected:Box box_cursor with
          | Some cell ->
            (match expand_ty runtime_types cell.ty with
             | TTuple [ x_ty; tail_ty ] ->
@@ -213,25 +218,34 @@ let decode
         ~expected:(hum_name ^ " applied to its declared arguments")
         cursor
   in
+  let expect_prim (expected : Builtin_type.Kind.t) name args =
+    List.is_empty args
+    && Option.equal
+         Builtin_type.Kind.equal
+         (Builtin_type.find_kind name)
+         (Some expected)
+  in
   let int (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
-    | TCon ("int", []) -> Int64_u.to_int (Memory.load_64 cursor.src_s)
+    | TCon (name, args) when expect_prim Int name args ->
+      Int64_u.to_int64 (Memory.load_64 cursor.src_s)
     | _ -> unexpected ~expected:"an int" cursor
   in
   let bool (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
-    | TCon ("bool", []) -> Layout_mem.load_scalar_int I8 cursor.src_s <> 0
+    | TCon (name, args) when expect_prim Bool name args ->
+      Layout_mem.load_scalar_int I8 cursor.src_s <> 0
     | _ -> unexpected ~expected:"a bool" cursor
   in
   let char (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
-    | TCon ("char", []) ->
+    | TCon (name, args) when expect_prim Char name args ->
       Char.of_int_exn (Layout_mem.load_scalar_int I8 cursor.src_s)
     | _ -> unexpected ~expected:"a char" cursor
   in
   let string (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
-    | TCon ("string", []) ->
+    | TCon (name, args) when expect_prim String name args ->
       Runtime_state.read_string (Memory.load_addr cursor.src_p)
     | _ -> unexpected ~expected:"a string" cursor
   in
@@ -273,16 +287,16 @@ let decode
     else unexpected ~expected:(Ident_kind.describe kind) cursor
   in
   let name kind cursor = Located.create ~loc (ident kind cursor) in
-  let path kind cursor : Decl_path.t =
-    match Ident_kind.parse_path kind (string cursor) with
-    | Some path -> path
+  let path (kind : Ident_kind.Decl_path_kind.t) cursor : Decl_path.t =
+    match Ident_kind.parse_decl_path kind (string cursor) with
+    | Some decl_path -> decl_path
     | None ->
       unexpected
         ~expected:
           (sprintf
              "a path, optionally from the root ([.M.x]), of capitalized \
               identifiers ending in %s"
-             (Ident_kind.describe kind))
+             (Ident_kind.Decl_path_kind.describe kind))
         cursor
   in
   let decl_path kind cursor =
@@ -298,7 +312,7 @@ let decode
            | "Ref", 1 ->
              arg 0 (fun (c : Cursor.t) : Decl_path.t ->
                match expand_ty runtime_types c.ty with
-               | TCon (n, _) when Set.mem ref_type_names n ->
+               | TCon (n, _) when Prelude_type.is_ref_name n ->
                  let addr = Memory.load_addr c.src_p in
                  (match
                     match decl_ref with

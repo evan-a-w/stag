@@ -370,8 +370,11 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
          | None, Some { kind = Reached_error; loc = _ } ->
            Error Typecheck_error.already_reported
          | ( None
-           , (Some { kind = Message _ | Raised _ | Exited _; loc = _ } | None) )
-           -> Error (error runtime_error))
+           , ( Some
+                 { kind = Message _ | Raised _ | Exited _ | Abstract_type _
+                 ; loc = _
+                 }
+             | None ) ) -> Error (error runtime_error))
       | exception Uses_unfinished -> raise Uses_unfinished
       | exception exn ->
         Error

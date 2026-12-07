@@ -171,191 +171,234 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
         else (
           let place = Layout.place layout [ Case case; Field 0 ] in
           List [ Atom ("`" ^ label); sub ~ty:payload_ty ~place ])
-      | TCon ("int", []) ->
-        Atom (Int.to_string (Int64_u.to_int (Memory.load_64 src_s)))
-      | TCon (name, _) when String.equal name Type.offset_name ->
-        Atom "<offset>"
-      | TCon (name, []) when String.equal name Type.raw_ptr_name ->
-        List
-          [ Atom "Raw_ptr"
-          ; Atom (sprintf "0x%Lx" (Int64_u.to_int64 (Memory.load_64 src_s)))
-          ]
-      | TCon ("bool", []) ->
-        sexp_of_bool (Layout_mem.load_scalar_int I8 src_s <> 0)
-      | TCon ("char", []) ->
-        let c = Char.of_int_exn (Layout_mem.load_scalar_int I8 src_s) in
-        List [ Atom "Char"; sexp_of_char c ]
-      | TCon ("string", []) ->
-        let s = Runtime_state.read_string (Memory.load_addr src_p) in
-        List [ Atom "String"; Atom s ]
-      | TCon ("unit", []) -> Atom "()"
-      | TCon ("exn", []) ->
-        let addr = Memory.load_addr src_p in
-        let id = Runtime_objects.exn_id addr in
-        let desc =
-          Runtime_objects.Exn_table.find (Runtime_state.exn_table state) id
-        in
-        let p_s = Runtime_objects.exn_payload_scalars addr in
-        let p_p = Runtime_objects.exn_payload_ptrs desc.payload_layout addr in
-        let args =
-          Array.to_list
-            (Array.mapi desc.arg_tys ~f:(fun i arg_ty ->
-               let place = Layout.place desc.payload_layout [ Field i ] in
-               sexp
+      | TCon (name, args) ->
+        (match Builtin_type.find_kind name, args with
+         | Some Int, [] ->
+           Atom (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
+         | Some Offset, _ -> Atom "<offset>"
+         | Some Raw_ptr, [] ->
+           List
+             [ Atom "Raw_ptr"
+             ; Atom (sprintf "0x%Lx" (Int64_u.to_int64 (Memory.load_64 src_s)))
+             ]
+         | Some Bool, [] ->
+           sexp_of_bool (Layout_mem.load_scalar_int I8 src_s <> 0)
+         | Some Char, [] ->
+           let c = Char.of_int_exn (Layout_mem.load_scalar_int I8 src_s) in
+           List [ Atom "Char"; sexp_of_char c ]
+         | Some String, [] ->
+           let s = Runtime_state.read_string (Memory.load_addr src_p) in
+           List [ Atom "String"; Atom s ]
+         | Some Unit, [] -> Atom "()"
+         | Some Exn, [] ->
+           let addr = Memory.load_addr src_p in
+           let id = Runtime_objects.exn_id addr in
+           let desc =
+             Runtime_objects.Exn_table.find (Runtime_state.exn_table state) id
+           in
+           let p_s = Runtime_objects.exn_payload_scalars addr in
+           let p_p =
+             Runtime_objects.exn_payload_ptrs desc.payload_layout addr
+           in
+           let args =
+             Array.to_list
+               (Array.mapi desc.arg_tys ~f:(fun i arg_ty ->
+                  let place = Layout.place desc.payload_layout [ Field i ] in
+                  sexp
+                    (depth + 1)
+                    pointers
+                    arg_ty
+                    place.layout
+                    (Addr.add p_s place.scalar_offset)
+                    (Addr.add p_p (place.ptr_index * 8))))
+           in
+           List (Atom (Canonical_name.string_hum desc.name) :: args)
+         | Some Ptr, args ->
+           let addr = Memory.load_addr src_p in
+           let word = addr_to_nativeint addr in
+           if List.exists pointers ~f:(Nativeint.equal word)
+           then Atom "<cycle>"
+           else (
+             let elem_ty = extract_single_ty_arg args |> Option.value_exn in
+             let elem_layout = layout_of_ty_exn runtime_types elem_ty in
+             List
+               [ Atom "Ptr"
+               ; sexp
+                   (depth + 1)
+                   (word :: pointers)
+                   elem_ty
+                   elem_layout
+                   addr
+                   (Layout_mem.block_ptrs elem_layout addr)
+               ])
+         | Some Box, args ->
+           let addr = Memory.load_addr src_p in
+           let elem_ty = extract_single_ty_arg args |> Option.value_exn in
+           let elem_layout = layout_of_ty_exn runtime_types elem_ty in
+           List
+             [ Atom "Box"
+             ; sexp
                  (depth + 1)
                  pointers
-                 arg_ty
-                 place.layout
-                 (Addr.add p_s place.scalar_offset)
-                 (Addr.add p_p (place.ptr_index * 8))))
-        in
-        List (Atom (Canonical_name.string_hum desc.name) :: args)
-      | TCon (name, args) when String.equal name Runtime_types.ptr_name ->
-        let addr = Memory.load_addr src_p in
-        let word = addr_to_nativeint addr in
-        if List.exists pointers ~f:(Nativeint.equal word)
-        then Atom "<cycle>"
-        else (
-          let elem_ty = extract_single_ty_arg args |> Option.value_exn in
-          let elem_layout = layout_of_ty_exn runtime_types elem_ty in
-          List
-            [ Atom "Ptr"
-            ; sexp
-                (depth + 1)
-                (word :: pointers)
-                elem_ty
-                elem_layout
-                addr
-                (Layout_mem.block_ptrs elem_layout addr)
-            ])
-      | TCon (name, args) when String.equal name Type.box_name ->
-        let addr = Memory.load_addr src_p in
-        let elem_ty = extract_single_ty_arg args |> Option.value_exn in
-        let elem_layout = layout_of_ty_exn runtime_types elem_ty in
-        List
-          [ Atom "Box"
-          ; sexp
-              (depth + 1)
-              pointers
-              elem_ty
-              elem_layout
-              addr
-              (Layout_mem.block_ptrs elem_layout addr)
-          ]
-      | TCon (name, args) when String.equal name Type.array_name ->
-        let hdr = Memory.load_addr src_p in
-        let word = addr_to_nativeint hdr in
-        if List.exists pointers ~f:(Nativeint.equal word)
-        then Atom "<cycle>"
-        else (
-          let elem_ty = extract_single_ty_arg args |> Option.value_exn in
-          let elem_layout = layout_of_ty_exn runtime_types elem_ty in
-          let len = Array_mem.length hdr in
-          let cap = Array_mem.capacity hdr in
-          let data_ptr = Array_mem.data_ptr hdr in
-          List
-            (Atom "Array"
-             :: List.init len ~f:(fun i ->
-               sexp
-                 (depth + 1)
-                 (word :: pointers)
                  elem_ty
                  elem_layout
-                 (Array_mem.elem_scalars ~elem_layout ~data_ptr i)
-                 (Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i))))
-      | TCon (name, _) when String.equal name stag_type_name ->
-        let addr = Memory.load_addr src_p in
-        let ty_expr =
-          Runtime_state.get_handle
-            state
-            Runtime_objects.Type_val.handle_kind
-            addr
-          |> Option.value_exn
-        in
-        List [ Atom "Type"; Syntax.Type_expr.sexp_of_t ty_expr ]
-      | TCon (name, _) when Set.mem ref_type_names name ->
-        let addr = Memory.load_addr src_p in
-        let ref_ =
-          Runtime_state.get_handle
-            state
-            Runtime_objects.Decl_ref_val.handle_kind
-            addr
-          |> Option.value_exn
-        in
-        List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
-      | TCon (name, args) ->
-        (match Runtime_types.Resolver.find resolver name with
-         | None ->
-           raise_s [%message "Value.sexp_of_t: unknown type" (name : string)]
-         | Some decl ->
-           let subst = subst_decl_params decl args in
-           (match decl.kind with
-            | Variant constructors ->
-              let disc = Layout.discriminant layout |> Option.value_exn in
-              let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
-              let ctor = List.nth_exn constructors case in
-              let canon_name = qualify_member ~type_name:name ctor.name in
-              let arg_tys = List.map ctor.args ~f:subst in
-              (match arg_tys with
-               | [ box_ty ] when String.equal canon_name cons_canonical_name ->
-                 (match expand_ty runtime_types box_ty with
-                  | TCon (bname, bargs) when String.equal bname Type.box_name ->
-                    (match extract_single_ty_arg bargs with
-                     | Some cell_ty ->
-                       (match expand_ty runtime_types cell_ty with
-                        | TTuple [ _; _ ] ->
-                          let place =
-                            Layout.place layout [ Case case; Field 0 ]
-                          in
-                          let box_addr =
-                            Memory.load_addr
-                              (Addr.add src_p (place.ptr_index * 8))
-                          in
-                          let cell_layout =
-                            layout_of_ty_exn runtime_types cell_ty
-                          in
-                          (match
-                             sexp
-                               (depth + 1)
-                               pointers
-                               cell_ty
-                               cell_layout
-                               box_addr
-                               (Layout_mem.block_ptrs cell_layout box_addr)
-                           with
-                           | List (Atom "Tuple" :: values) ->
-                             List (Atom "Cons" :: values)
-                           | payload ->
-                             List [ Atom "Cons"; List [ Atom "Box"; payload ] ])
+                 addr
+                 (Layout_mem.block_ptrs elem_layout addr)
+             ]
+         | Some Array, args ->
+           let hdr = Memory.load_addr src_p in
+           let word = addr_to_nativeint hdr in
+           if List.exists pointers ~f:(Nativeint.equal word)
+           then Atom "<cycle>"
+           else (
+             let elem_ty = extract_single_ty_arg args |> Option.value_exn in
+             let elem_layout = layout_of_ty_exn runtime_types elem_ty in
+             let len = Array_mem.length hdr in
+             let cap = Array_mem.capacity hdr in
+             let data_ptr = Array_mem.data_ptr hdr in
+             List
+               (Atom "Array"
+                :: List.init len ~f:(fun i ->
+                  sexp
+                    (depth + 1)
+                    (word :: pointers)
+                    elem_ty
+                    elem_layout
+                    (Array_mem.elem_scalars ~elem_layout ~data_ptr i)
+                    (Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i))))
+         | ( ( Some (Int | Bool | Char | Unit | String | Exn | Error | Raw_ptr)
+             | None )
+           , args ) ->
+           (match Prelude_type.find name with
+            | Some Stag_type ->
+              let addr = Memory.load_addr src_p in
+              let ty_expr =
+                Runtime_state.get_handle
+                  state
+                  Runtime_objects.Type_val.handle_kind
+                  addr
+                |> Option.value_exn
+              in
+              List [ Atom "Type"; Syntax.Type_expr.sexp_of_t ty_expr ]
+            | Some (Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+              let addr = Memory.load_addr src_p in
+              let ref_ =
+                Runtime_state.get_handle
+                  state
+                  Runtime_objects.Decl_ref_val.handle_kind
+                  addr
+                |> Option.value_exn
+              in
+              List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
+            | Some (List | Option) | None ->
+              (match Runtime_types.Resolver.find resolver name with
+               | None ->
+                 raise_s
+                   [%message "Value.sexp_of_t: unknown type" (name : string)]
+               | Some decl ->
+                 let subst = subst_decl_params decl args in
+                 (match decl.kind with
+                  | Variant constructors ->
+                    let disc = Layout.discriminant layout |> Option.value_exn in
+                    let case =
+                      Layout_mem.read_discriminant disc ~src_s ~src_p
+                    in
+                    let ctor = List.nth_exn constructors case in
+                    let canon_name = qualify_member ~type_name:name ctor.name in
+                    let arg_tys = List.map ctor.args ~f:subst in
+                    (match
+                       Prelude_type.Constructor.find canon_name, arg_tys
+                     with
+                     | Some Cons, [ box_ty ] ->
+                       let is_box bname =
+                         match Builtin_type.find_kind bname with
+                         | Some Box -> true
+                         | Some
+                             ( Int
+                             | Bool
+                             | Char
+                             | Unit
+                             | String
+                             | Exn
+                             | Error
+                             | Ptr
+                             | Array
+                             | Offset
+                             | Raw_ptr )
+                         | None -> false
+                       in
+                       (match expand_ty runtime_types box_ty with
+                        | TCon (bname, bargs) when is_box bname ->
+                          (match extract_single_ty_arg bargs with
+                           | Some cell_ty ->
+                             (match expand_ty runtime_types cell_ty with
+                              | TTuple [ _; _ ] ->
+                                let place =
+                                  Layout.place layout [ Case case; Field 0 ]
+                                in
+                                let box_addr =
+                                  Memory.load_addr
+                                    (Addr.add src_p (place.ptr_index * 8))
+                                in
+                                let cell_layout =
+                                  layout_of_ty_exn runtime_types cell_ty
+                                in
+                                (match
+                                   sexp
+                                     (depth + 1)
+                                     pointers
+                                     cell_ty
+                                     cell_layout
+                                     box_addr
+                                     (Layout_mem.block_ptrs
+                                        cell_layout
+                                        box_addr)
+                                 with
+                                 | List (Atom "Tuple" :: values) ->
+                                   List (Atom "Cons" :: values)
+                                 | payload ->
+                                   List
+                                     [ Atom "Cons"
+                                     ; List [ Atom "Box"; payload ]
+                                     ])
+                              | _ ->
+                                let place =
+                                  Layout.place layout [ Case case; Field 0 ]
+                                in
+                                List [ Atom "Cons"; sub ~ty:box_ty ~place ])
+                           | None ->
+                             let place =
+                               Layout.place layout [ Case case; Field 0 ]
+                             in
+                             List [ Atom "Cons"; sub ~ty:box_ty ~place ])
                         | _ ->
                           let place =
                             Layout.place layout [ Case case; Field 0 ]
                           in
                           List [ Atom "Cons"; sub ~ty:box_ty ~place ])
-                     | None ->
-                       let place = Layout.place layout [ Case case; Field 0 ] in
-                       List [ Atom "Cons"; sub ~ty:box_ty ~place ])
-                  | _ ->
-                    let place = Layout.place layout [ Case case; Field 0 ] in
-                    List [ Atom "Cons"; sub ~ty:box_ty ~place ])
-               | _ ->
-                 List
-                   (Atom (Canonical_name.string_hum canon_name)
-                    :: List.mapi arg_tys ~f:(fun j arg_ty ->
-                      sub
-                        ~ty:arg_ty
-                        ~place:(Layout.place layout [ Case case; Field j ]))))
-            | Record fields ->
-              List
-                (Atom (Canonical_name.string_hum name)
-                 :: List.mapi fields ~f:(fun i (field : Signature.Field.t) ->
-                   let field_ty = subst field.ty in
-                   let place = Layout.place layout [ Field i ] in
-                   Sexp.List [ Atom field.name; sub ~ty:field_ty ~place ]))
-            | Alias _ | Abstract ->
-              raise_s
-                [%message
-                  "Value.sexp_of_t: unexpected declaration kind" (name : string)])))
+                     | _ ->
+                       List
+                         (Atom (Canonical_name.string_hum canon_name)
+                          :: List.mapi arg_tys ~f:(fun j arg_ty ->
+                            sub
+                              ~ty:arg_ty
+                              ~place:
+                                (Layout.place layout [ Case case; Field j ]))))
+                  | Record fields ->
+                    List
+                      (Atom (Canonical_name.string_hum name)
+                       :: List.mapi
+                            fields
+                            ~f:(fun i (field : Signature.Field.t) ->
+                              let field_ty = subst field.ty in
+                              let place = Layout.place layout [ Field i ] in
+                              Sexp.List
+                                [ Atom field.name; sub ~ty:field_ty ~place ]))
+                  | Alias _ | Abstract ->
+                    raise_s
+                      [%message
+                        "Value.sexp_of_t: unexpected declaration kind"
+                          (name : string)])))))
   and sexp_persistent
     depth
     pointers
@@ -408,40 +451,41 @@ let to_string_hum_mem
   in
   let needs_parens ty layout src_s src_p =
     match expand_ty runtime_types ty with
-    | TCon ("int", []) -> Int64_u.to_int (Memory.load_64 src_s) < 0
-    | TCon (name, _) when String.equal name Runtime_types.ptr_name ->
-      let word = addr_to_nativeint (Memory.load_addr src_p) in
-      not (List.exists !pointers ~f:(Nativeint.equal word))
-    | TCon (name, _) when String.equal name Type.box_name -> true
-    | TCon (name, _) when String.equal name Type.array_name -> false
-    | TCon ("exn", []) ->
-      let addr = Memory.load_addr src_p in
-      let desc =
-        Runtime_objects.Exn_table.find
-          (Runtime_state.exn_table state)
-          (Runtime_objects.exn_id addr)
-      in
-      Array.length desc.arg_tys > 0
     | TVariant { row; _ } ->
       let entries = Mono_type.Subst.sorted_concrete_row_entries row in
       let disc = Layout.discriminant layout |> Option.value_exn in
       let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
       let _, payload_ty = List.nth_exn entries case in
       not (is_unit_ty runtime_types payload_ty)
-    | TCon (name, _)
-      when (not (String.equal name "bool"))
-           && (not (String.equal name "char"))
-           && (not (String.equal name "string"))
-           && (not (String.equal name "unit"))
-           && (not (String.equal name stag_type_name))
-           && not (Set.mem ref_type_names name) ->
-      (match Runtime_types.Resolver.find resolver name with
-       | Some { kind = Variant constructors; _ } ->
-         let disc = Layout.discriminant layout |> Option.value_exn in
-         let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
-         let ctor = List.nth_exn constructors case in
-         not (List.is_empty ctor.args)
-       | Some _ | None -> false)
+    | TCon (name, args) ->
+      (match Builtin_type.find_kind name, args with
+       | Some Int, [] -> Int64_u.compare (Memory.load_64 src_s) #0L < 0
+       | Some Ptr, _ ->
+         let word = addr_to_nativeint (Memory.load_addr src_p) in
+         not (List.exists !pointers ~f:(Nativeint.equal word))
+       | Some Box, _ -> true
+       | ( Some (Bool | Char | String | Unit | Array | Offset | Raw_ptr | Error)
+         , _ ) -> false
+       | Some Exn, [] ->
+         let addr = Memory.load_addr src_p in
+         let desc =
+           Runtime_objects.Exn_table.find
+             (Runtime_state.exn_table state)
+             (Runtime_objects.exn_id addr)
+         in
+         Array.length desc.arg_tys > 0
+       | (Some (Int | Exn) | None), _ ->
+         (match Prelude_type.find name with
+          | Some (Stag_type | Type_ref | Constructor_ref | Field_ref | Value_ref)
+            -> false
+          | Some (List | Option) | None ->
+            (match Runtime_types.Resolver.find resolver name with
+             | Some { kind = Variant constructors; _ } ->
+               let disc = Layout.discriminant layout |> Option.value_exn in
+               let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+               let ctor = List.nth_exn constructors case in
+               not (List.is_empty ctor.args)
+             | Some _ | None -> false)))
     | _ -> false
   in
   let rec value_ ty layout src_s src_p =
@@ -527,138 +571,151 @@ let to_string_hum_mem
           place.layout
           (Addr.add src_s place.scalar_offset)
           (Addr.add src_p (place.ptr_index * 8)))
-    | TCon ("int", []) ->
-      add (Int.to_string (Int64_u.to_int (Memory.load_64 src_s)))
-    | TCon (name, _) when String.equal name Type.offset_name -> add "<offset>"
-    | TCon (name, []) when String.equal name Type.raw_ptr_name ->
-      add (sprintf "<raw_ptr 0x%Lx>" (Int64_u.to_int64 (Memory.load_64 src_s)))
-    | TCon ("bool", []) ->
-      add (Bool.to_string (Layout_mem.load_scalar_int I8 src_s <> 0))
-    | TCon ("char", []) ->
-      let c = Char.of_int_exn (Layout_mem.load_scalar_int I8 src_s) in
-      add (sprintf "%C" c)
-    | TCon ("string", []) ->
-      let s = Runtime_state.read_string (Memory.load_addr src_p) in
-      add (sprintf "%S" s)
-    | TCon ("unit", []) -> add "()"
-    | TCon ("exn", []) ->
-      let addr = Memory.load_addr src_p in
-      let desc =
-        Runtime_objects.Exn_table.find
-          (Runtime_state.exn_table state)
-          (Runtime_objects.exn_id addr)
-      in
-      let p_s = Runtime_objects.exn_payload_scalars addr in
-      let p_p = Runtime_objects.exn_payload_ptrs desc.payload_layout addr in
-      print_ctor
-        ~hum_name:(Canonical_name.string_hum desc.name)
-        ~arg_tys:(Array.to_list desc.arg_tys)
-        ~arg_place:(fun j -> Layout.place desc.payload_layout [ Field j ])
-        ~base_s:p_s
-        ~base_p:p_p
-    | TCon (name, args) when String.equal name Runtime_types.ptr_name ->
-      let addr = Memory.load_addr src_p in
-      let word = addr_to_nativeint addr in
-      if List.exists !pointers ~f:(Nativeint.equal word)
-      then add "<cycle>"
-      else (
-        let elem_ty = extract_single_ty_arg args |> Option.value_exn in
-        let elem_layout = layout_of_ty_exn runtime_types elem_ty in
-        let previous = !pointers in
-        pointers := word :: previous;
-        add "Ptr.make ";
-        argument
-          elem_ty
-          elem_layout
-          addr
-          (Layout_mem.block_ptrs elem_layout addr);
-        pointers := previous)
-    | TCon (name, args) when String.equal name Type.box_name ->
-      let addr = Memory.load_addr src_p in
-      let elem_ty = extract_single_ty_arg args |> Option.value_exn in
-      let elem_layout = layout_of_ty_exn runtime_types elem_ty in
-      add "Box.make ";
-      argument elem_ty elem_layout addr (Layout_mem.block_ptrs elem_layout addr)
-    | TCon (name, args) when String.equal name Type.array_name ->
-      let hdr = Memory.load_addr src_p in
-      let word = addr_to_nativeint hdr in
-      if List.exists !pointers ~f:(Nativeint.equal word)
-      then add "<cycle>"
-      else (
-        let len = Array_mem.length hdr in
-        if len = 0
-        then add "[| |]"
-        else (
-          let elem_ty = extract_single_ty_arg args |> Option.value_exn in
-          let elem_layout = layout_of_ty_exn runtime_types elem_ty in
-          let cap = Array_mem.capacity hdr in
-          let data_ptr = Array_mem.data_ptr hdr in
-          let previous = !pointers in
-          pointers := word :: previous;
-          add "[| ";
-          for i = 0 to len - 1 do
-            if i > 0 then add "; ";
-            value_
-              elem_ty
-              elem_layout
-              (Array_mem.elem_scalars ~elem_layout ~data_ptr i)
-              (Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i)
-          done;
-          add " |]";
-          pointers := previous))
-    | TCon (name, _) when String.equal name stag_type_name -> add "<type>"
-    | TCon (name, _) when Set.mem ref_type_names name ->
-      let addr = Memory.load_addr src_p in
-      let ref_ =
-        Runtime_state.get_handle
-          state
-          Runtime_objects.Decl_ref_val.handle_kind
-          addr
-        |> Option.value_exn
-      in
-      add (Decl_ref.to_string_hum ref_)
     | TCon (name, args) ->
-      (match Runtime_types.Resolver.find resolver name with
-       | None ->
-         raise_s [%message "Value.to_string_hum: unknown type" (name : string)]
-       | Some decl ->
-         let subst = subst_decl_params decl args in
-         (match decl.kind with
-          | Variant constructors ->
-            let disc = Layout.discriminant layout |> Option.value_exn in
-            let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
-            let ctor = List.nth_exn constructors case in
-            let canon_name = qualify_member ~type_name:name ctor.name in
-            print_ctor
-              ~hum_name:(Canonical_name.string_hum canon_name)
-              ~arg_tys:(List.map ctor.args ~f:subst)
-              ~arg_place:(fun j -> Layout.place layout [ Case case; Field j ])
-              ~base_s:src_s
-              ~base_p:src_p
-          | Record fields ->
-            add "{";
-            List.iteri fields ~f:(fun index (field : Signature.Field.t) ->
-              if index > 0 then add "; ";
-              let field_label =
-                if index = 0
-                then
-                  Canonical_name.string_hum
-                    (qualify_member ~type_name:name field.name)
-                else field.name
-              in
-              add (sprintf "%s = " field_label);
-              let place = Layout.place layout [ Field index ] in
-              value_
-                (subst field.ty)
-                place.layout
-                (Addr.add src_s place.scalar_offset)
-                (Addr.add src_p (place.ptr_index * 8)));
-            add "}"
-          | Alias _ | Abstract ->
-            raise_s
-              [%message
-                "Value.to_string_hum: unexpected declaration kind"
-                  (name : string)]))
+      (match Builtin_type.find_kind name, args with
+       | Some Int, [] ->
+         add (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
+       | Some Offset, _ -> add "<offset>"
+       | Some Raw_ptr, [] ->
+         add
+           (sprintf "<raw_ptr 0x%Lx>" (Int64_u.to_int64 (Memory.load_64 src_s)))
+       | Some Bool, [] ->
+         add (Bool.to_string (Layout_mem.load_scalar_int I8 src_s <> 0))
+       | Some Char, [] ->
+         let c = Char.of_int_exn (Layout_mem.load_scalar_int I8 src_s) in
+         add (sprintf "%C" c)
+       | Some String, [] ->
+         let s = Runtime_state.read_string (Memory.load_addr src_p) in
+         add (sprintf "%S" s)
+       | Some Unit, [] -> add "()"
+       | Some Exn, [] ->
+         let addr = Memory.load_addr src_p in
+         let desc =
+           Runtime_objects.Exn_table.find
+             (Runtime_state.exn_table state)
+             (Runtime_objects.exn_id addr)
+         in
+         let p_s = Runtime_objects.exn_payload_scalars addr in
+         let p_p = Runtime_objects.exn_payload_ptrs desc.payload_layout addr in
+         print_ctor
+           ~hum_name:(Canonical_name.string_hum desc.name)
+           ~arg_tys:(Array.to_list desc.arg_tys)
+           ~arg_place:(fun j -> Layout.place desc.payload_layout [ Field j ])
+           ~base_s:p_s
+           ~base_p:p_p
+       | Some Ptr, args ->
+         let addr = Memory.load_addr src_p in
+         let word = addr_to_nativeint addr in
+         if List.exists !pointers ~f:(Nativeint.equal word)
+         then add "<cycle>"
+         else (
+           let elem_ty = extract_single_ty_arg args |> Option.value_exn in
+           let elem_layout = layout_of_ty_exn runtime_types elem_ty in
+           let previous = !pointers in
+           pointers := word :: previous;
+           add "Ptr.make ";
+           argument
+             elem_ty
+             elem_layout
+             addr
+             (Layout_mem.block_ptrs elem_layout addr);
+           pointers := previous)
+       | Some Box, args ->
+         let addr = Memory.load_addr src_p in
+         let elem_ty = extract_single_ty_arg args |> Option.value_exn in
+         let elem_layout = layout_of_ty_exn runtime_types elem_ty in
+         add "Box.make ";
+         argument
+           elem_ty
+           elem_layout
+           addr
+           (Layout_mem.block_ptrs elem_layout addr)
+       | Some Array, args ->
+         let hdr = Memory.load_addr src_p in
+         let word = addr_to_nativeint hdr in
+         if List.exists !pointers ~f:(Nativeint.equal word)
+         then add "<cycle>"
+         else (
+           let len = Array_mem.length hdr in
+           if len = 0
+           then add "[| |]"
+           else (
+             let elem_ty = extract_single_ty_arg args |> Option.value_exn in
+             let elem_layout = layout_of_ty_exn runtime_types elem_ty in
+             let cap = Array_mem.capacity hdr in
+             let data_ptr = Array_mem.data_ptr hdr in
+             let previous = !pointers in
+             pointers := word :: previous;
+             add "[| ";
+             for i = 0 to len - 1 do
+               if i > 0 then add "; ";
+               value_
+                 elem_ty
+                 elem_layout
+                 (Array_mem.elem_scalars ~elem_layout ~data_ptr i)
+                 (Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i)
+             done;
+             add " |]";
+             pointers := previous))
+       | ( ( Some (Int | Bool | Char | Unit | String | Exn | Error | Raw_ptr)
+           | None )
+         , args ) ->
+         (match Prelude_type.find name with
+          | Some Stag_type -> add "<type>"
+          | Some (Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+            let addr = Memory.load_addr src_p in
+            let ref_ =
+              Runtime_state.get_handle
+                state
+                Runtime_objects.Decl_ref_val.handle_kind
+                addr
+              |> Option.value_exn
+            in
+            add (Decl_ref.to_string_hum ref_)
+          | Some (List | Option) | None ->
+            (match Runtime_types.Resolver.find resolver name with
+             | None ->
+               raise_s
+                 [%message "Value.to_string_hum: unknown type" (name : string)]
+             | Some decl ->
+               let subst = subst_decl_params decl args in
+               (match decl.kind with
+                | Variant constructors ->
+                  let disc = Layout.discriminant layout |> Option.value_exn in
+                  let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+                  let ctor = List.nth_exn constructors case in
+                  let canon_name = qualify_member ~type_name:name ctor.name in
+                  print_ctor
+                    ~hum_name:(Canonical_name.string_hum canon_name)
+                    ~arg_tys:(List.map ctor.args ~f:subst)
+                    ~arg_place:(fun j ->
+                      Layout.place layout [ Case case; Field j ])
+                    ~base_s:src_s
+                    ~base_p:src_p
+                | Record fields ->
+                  add "{";
+                  List.iteri fields ~f:(fun index (field : Signature.Field.t) ->
+                    if index > 0 then add "; ";
+                    let field_label =
+                      if index = 0
+                      then
+                        Canonical_name.string_hum
+                          (qualify_member ~type_name:name field.name)
+                      else field.name
+                    in
+                    add (sprintf "%s = " field_label);
+                    let place = Layout.place layout [ Field index ] in
+                    value_
+                      (subst field.ty)
+                      place.layout
+                      (Addr.add src_s place.scalar_offset)
+                      (Addr.add src_p (place.ptr_index * 8)));
+                  add "}"
+                | Alias _ | Abstract ->
+                  raise_s
+                    [%message
+                      "Value.to_string_hum: unexpected declaration kind"
+                        (name : string)]))))
   and argument ty layout src_s src_p =
     if needs_parens ty layout src_s src_p
     then (
@@ -742,23 +799,13 @@ module Place = struct
   ;;
 end
 
-let builtin_type_names =
-  Set.union
-    ref_type_names
-    (String.Set.of_list
-       [ "int"
-       ; "bool"
-       ; "char"
-       ; "string"
-       ; "unit"
-       ; "exn"
-       ; Runtime_types.ptr_name
-       ; Type.box_name
-       ; Type.array_name
-       ; Type.raw_ptr_name
-       ; Type.offset_name
-       ; stag_type_name
-       ])
+let is_builtin_or_prelude_special name =
+  Option.is_some (Builtin_type.find_kind name)
+  ||
+  match Prelude_type.find name with
+  | Some (Stag_type | Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+    true
+  | Some (List | Option) | None -> false
 ;;
 
 (* Values of different types (a functor body's and an instance's) are compared
@@ -811,19 +858,19 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
            (Place.sub a ~ty:a_payload [ Case a_case; Field 0 ])
            (Place.sub b ~ty:b_payload [ Case b_case; Field 0 ])
     | TCon (a_name, a_args), TCon (b_name, b_args)
-      when Set.mem builtin_type_names a_name
-           || Set.mem builtin_type_names b_name ->
+      when is_builtin_or_prelude_special a_name
+           || is_builtin_or_prelude_special b_name ->
       String.equal a_name b_name
       &&
-        (match a_name with
-        | "unit" -> true
-        | "int" -> Int64.equal (Place.int64 a) (Place.int64 b)
-        | "bool" | "char" -> Place.i8 a = Place.i8 b
-        | "string" ->
+        (match Builtin_type.find_kind a_name with
+        | Some Unit -> true
+        | Some Int -> Int64.equal (Place.int64 a) (Place.int64 b)
+        | Some (Bool | Char) -> Place.i8 a = Place.i8 b
+        | Some String ->
           String.equal
             (Runtime_state.read_string (Memory.load_addr a.p))
             (Runtime_state.read_string (Memory.load_addr b.p))
-        | "exn" ->
+        | Some Exn ->
           let payload (place : Place.t) =
             let addr = Memory.load_addr place.p in
             let desc =
@@ -845,39 +892,41 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
           let a_tys = Array.to_list a_desc.arg_tys in
           let b_tys = Array.to_list b_desc.arg_tys in
           fields_of a_payload b_payload a_tys b_tys ~path:(fun i -> [ Field i ])
-        | _ when String.equal a_name Type.box_name ->
+        | Some Box ->
           (match extract_single_ty_arg a_args, extract_single_ty_arg b_args with
            | Some a_ty, Some b_ty ->
              go
                (Place.pointee a ~runtime_types ~ty:a_ty)
                (Place.pointee b ~runtime_types ~ty:b_ty)
            | None, _ | _, None -> false)
-        | _
-          when String.equal a_name Type.raw_ptr_name
-               || String.equal a_name Type.offset_name ->
-          Int64.equal (Place.int64 a) (Place.int64 b)
-        | _
-          when String.equal a_name Runtime_types.ptr_name
-               || String.equal a_name Type.array_name ->
+        | Some (Raw_ptr | Offset) -> Int64.equal (Place.int64 a) (Place.int64 b)
+        | Some (Ptr | Array) ->
           Nativeint.equal (Place.pointer a) (Place.pointer b)
-        | _ when String.equal a_name stag_type_name ->
-          let type_expr (place : Place.t) =
-            Runtime_state.get_handle
-              state
-              Runtime_objects.Type_val.handle_kind
-              (Memory.load_addr place.p)
-            |> Option.value_exn
-          in
-          Resolved_names.same_type_expr (type_expr a) (type_expr b) ~same_name
-        | _ ->
-          let decl_ref (place : Place.t) =
-            Runtime_state.get_handle
-              state
-              Runtime_objects.Decl_ref_val.handle_kind
-              (Memory.load_addr place.p)
-            |> Option.value_exn
-          in
-          Resolved_names.same_decl_ref (decl_ref a) (decl_ref b) ~same_name)
+        | Some Error -> false
+        | None ->
+          (match Prelude_type.find a_name with
+           | Some Stag_type ->
+             let type_expr (place : Place.t) =
+               Runtime_state.get_handle
+                 state
+                 Runtime_objects.Type_val.handle_kind
+                 (Memory.load_addr place.p)
+               |> Option.value_exn
+             in
+             Resolved_names.same_type_expr
+               (type_expr a)
+               (type_expr b)
+               ~same_name
+           | Some (Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+             let decl_ref (place : Place.t) =
+               Runtime_state.get_handle
+                 state
+                 Runtime_objects.Decl_ref_val.handle_kind
+                 (Memory.load_addr place.p)
+               |> Option.value_exn
+             in
+             Resolved_names.same_decl_ref (decl_ref a) (decl_ref b) ~same_name
+           | Some (List | Option) | None -> false))
     | TCon (a_name, a_args), TCon (b_name, b_args) ->
       (match
          ( Runtime_types.Resolver.find resolver a_name

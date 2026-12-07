@@ -38,6 +38,7 @@ let error_summary err =
       | Raised _ -> "Raised"
       | Reached_error -> "Reached_error"
       | Exited code -> sprintf "Exited(%d)" code
+      | Abstract_type { name; _ } -> sprintf "Abstract_type(%s)" name
     in
     kind_tag, Runtime_error.message re, Loc.to_string re.loc
   | None -> "Other", Error.to_string_hum err, ""
@@ -291,7 +292,7 @@ let%expect_test "differential corpus: all tests/*.stag" =
     ("tests/*.stag differential" (files 24)
      (summaries
       ((arrays.stag (Ok (9 7))) (basics.stag (Ok (12 8)))
-       (code_run.stag (Ok (13 15))) (core_basics.stag (Ok (5 4)))
+       (code_run.stag (Ok (14 17))) (core_basics.stag (Ok (6 4)))
        (core_derive_sexp.stag (Ok (27 109))) (core_exn.stag (Ok (4 5)))
        (core_list.stag (Ok (18 9))) (core_lru.stag (Ok (8 13)))
        (core_map.stag (Ok (10 27))) (core_option.stag (Ok (8 8)))
@@ -1204,5 +1205,231 @@ let result = stress_partials 30
        (nested_exceptions_across_regions true ((result 6000)))
        (arrays_resize_pop_clear_copy_stack true ((result 1915)))
        (arrays_stack_partials_and_bounds true ((result 1819))))))
+    |}]
+;;
+
+let%expect_test "differential: 64-bit int error parity (exit, \
+                 Unsafe.Int.sdiv/srem, C FFI)"
+  =
+  let cases =
+    [ "exit_min64_lit", {|let main = exit (-9223372036854775808)|}
+    ; "exit_min64_shift", {|let main = exit (Unsafe.Int.lsl 1 63)|}
+    ; ( "sdiv_min64_neg1"
+      , {|let main = Unsafe.Int.sdiv (Unsafe.Int.lsl 1 63) (-1)|} )
+    ; ( "srem_min64_neg1"
+      , {|let main = Unsafe.Int.srem (Unsafe.Int.lsl 1 63) (-1)|} )
+    ; ( "c_uint64_overflow"
+      , {|
+external strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+let main = strtoull "9223372036854775808" (Unsafe.Raw_ptr.of_int 0) 10
+|}
+      )
+    ]
+  in
+  let results =
+    List.map cases ~f:(fun (name, source) -> run_error_parity ~name source)
+  in
+  print_s [%sexp (results : (string * string * string * string) list)];
+  [%expect
+    {|
+    ((exit_min64_lit Message
+      "exit -9223372036854775808: the exit code must be in 0..255"
+      err.stag:1:11-38)
+     (exit_min64_shift Message
+      "exit -9223372036854775808: the exit code must be in 0..255"
+      err.stag:1:11-37)
+     (sdiv_min64_neg1 Message "Unsafe.Int.sdiv: signed division overflow"
+      err.stag:1:11-53)
+     (srem_min64_neg1 Message "Unsafe.Int.srem: signed remainder overflow"
+      err.stag:1:11-53)
+     (c_uint64_overflow Raised
+      "Uncaught exception Failure \"The external strtoull: returned value out of signed 64-bit int range\""
+      err.stag:3:11-70))
+    |}]
+;;
+
+let%expect_test "differential: C FFI marshalling Failure vs fatal symbol error" =
+  let error_cases =
+    [ ( "c_nul_in_string"
+      , {|
+external c_strlen : string -> C.size_t = "strlen"
+let main = c_strlen "a\000b"
+|}
+      )
+    ; ( "c_int8_out_of_range"
+      , {|
+external c_abs8 : C.int8 -> C.int = "abs"
+let main = c_abs8 128
+|} )
+    ; ( "c_uint64_neg_arg"
+      , {|
+external c_ffsll : C.uint64 -> C.int = "ffsll"
+let main = c_ffsll (-1)
+|}
+      )
+    ; ( "c_curried_nul"
+      , {|
+external c_strcmp : string -> string -> C.int = "strcmp"
+let f = c_strcmp "ok"
+let main = f "bad\000str"
+|}
+      )
+    ; ( "c_missing_symbol_uncatchable"
+      , {|
+external missing : int -> int = "stag_no_such_symbol"
+let main =
+  match missing 1 with
+  | n -> n
+  | exception _ -> 0
+|}
+      )
+    ]
+  in
+  let results =
+    List.map error_cases ~f:(fun (name, source) ->
+      run_error_parity ~name source)
+  in
+  print_s [%sexp (results : (string * string * string * string) list)];
+  [%expect
+    {|
+    ((c_nul_in_string Raised
+      "Uncaught exception Failure \"The external strlen: argument 1 contains a NUL byte\""
+      err.stag:3:11-28)
+     (c_int8_out_of_range Raised
+      "Uncaught exception Failure \"The external abs: argument 1 is out of range of C.int8\""
+      err.stag:3:11-21)
+     (c_uint64_neg_arg Raised
+      "Uncaught exception Failure \"The external ffsll: argument 1 is out of range of C.uint64\""
+      err.stag:3:11-23)
+     (c_curried_nul Raised
+      "Uncaught exception Failure \"The external strcmp: argument 2 contains a NUL byte\""
+      err.stag:4:11-25)
+     (c_missing_symbol_uncatchable Message
+      "The external stag_no_such_symbol could not be called: there is no such C symbol"
+      err.stag:4:8-17))
+    |}];
+  let caught_source =
+    {|
+external c_strlen : string -> C.size_t = "strlen"
+external c_strnlen : string -> C.size_t -> C.size_t = "strnlen"
+external c_strcmp : string -> string -> C.int = "strcmp"
+external c_abs8 : C.int8 -> C.int = "abs"
+external c_ffsll : C.uint64 -> C.int = "ffsll"
+external c_strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+
+let catch_int f =
+  match f () with
+  | n -> Int.to_string n
+  | exception Failure msg -> String.append "CAUGHT: " msg
+
+let r1 = catch_int (fun _ -> c_strlen "a\000b")
+let r2 = catch_int (fun _ -> c_abs8 128)
+let r3 = catch_int (fun _ -> c_abs8 (-129))
+let r4 = catch_int (fun _ -> c_ffsll (-1))
+let r5 = catch_int (fun _ -> c_strtoull "9223372036854775808" (Unsafe.Raw_ptr.of_int 0) 10)
+let r6 =
+  let f = c_strnlen "abc" in
+  catch_int (fun _ -> f (-1))
+let r7 =
+  let f = c_strcmp "ok" in
+  catch_int (fun _ -> f "bad\000str")
+let r8 = catch_int (fun _ -> c_strnlen "a\000b" (-1))
+|}
+  in
+  let tw_out = Buffer.create 64 in
+  let rt_out = Buffer.create 64 in
+  let program =
+    match Parser.program ~file:"ffi_caught.stag" caught_source with
+    | Ok p -> p
+    | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+  in
+  let tw_driver =
+    match
+      Driver.check
+        ~interpreter:Treewalk.interpreter
+        ~output:(Buffer.add_string tw_out)
+        program
+    with
+    | Ok d -> d
+    | Error failed ->
+      raise_s
+        [%message
+          "TW check failed"
+            (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+  in
+  let rt_driver =
+    match
+      Driver.check
+        ~interpreter:Runtime_eval.interpreter
+        ~output:(Buffer.add_string rt_out)
+        program
+    with
+    | Ok d -> d
+    | Error failed ->
+      raise_s
+        [%message
+          "RT check failed"
+            (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+  in
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+  Exn.protect
+    ~finally:(fun () -> Runtime_eval.destroy rt)
+    ~f:(fun () ->
+      Or_error.ok_exn (Driver.eval tw_driver);
+      Or_error.ok_exn (Driver.eval rt_driver);
+      let checked = Driver.checked tw_driver in
+      List.iter checked.program.sccs ~f:(fun scc ->
+        List.iter scc.members ~f:(fun member ->
+          if String.is_prefix member.ident.name ~prefix:"r"
+          then (
+            let tw_v =
+              Interpreter.find
+                (Driver.interpreter tw_driver)
+                ~ident:member.ident
+              |> Or_error.ok_exn
+            in
+            let rt_v =
+              Interpreter.find
+                (Driver.interpreter rt_driver)
+                ~ident:member.ident
+              |> Or_error.ok_exn
+            in
+            let tw_s = Sexp.to_string (Interpreter.Value.sexp_of_t tw_v) in
+            let rt_s = Sexp.to_string (Interpreter.Value.sexp_of_t rt_v) in
+            if not (String.equal tw_s rt_s)
+            then
+              raise_s
+                [%message
+                  "Treewalk vs Runtime_eval mismatch"
+                    (member.ident.name : string)
+                    (tw_s : string)
+                    (rt_s : string)];
+            print_s [%message (member.ident.name : string) (tw_s : string)]))));
+  [%expect
+    {|
+    (("(member.ident).name" r1)
+     (tw_s
+      "(String\"CAUGHT: The external strlen: argument 1 contains a NUL byte\")"))
+    (("(member.ident).name" r2)
+     (tw_s
+      "(String\"CAUGHT: The external abs: argument 1 is out of range of C.int8\")"))
+    (("(member.ident).name" r3)
+     (tw_s
+      "(String\"CAUGHT: The external abs: argument 1 is out of range of C.int8\")"))
+    (("(member.ident).name" r4)
+     (tw_s
+      "(String\"CAUGHT: The external ffsll: argument 1 is out of range of C.uint64\")"))
+    (("(member.ident).name" r5)
+     (tw_s
+      "(String\"CAUGHT: The external strtoull: returned value out of signed 64-bit int range\")"))
+    (("(member.ident).name" r6)
+     (tw_s
+      "(String\"CAUGHT: The external strnlen: argument 2 is out of range of C.size_t\")"))
+    (("(member.ident).name" r7)
+     (tw_s
+      "(String\"CAUGHT: The external strcmp: argument 2 contains a NUL byte\")"))
+    (("(member.ident).name" r8)
+     (tw_s
+      "(String\"CAUGHT: The external strnlen: argument 1 contains a NUL byte\")"))
     |}]
 ;;

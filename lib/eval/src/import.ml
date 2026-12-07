@@ -9,6 +9,7 @@ module Syntax = Stag_syntax.Syntax
 module Prim = Stag_ir.Prim
 module Typed = Stag_ir.Typed
 module Lexer = Stag_syntax.Lexer
+module Token = Stag_syntax.Token
 module Source_file = Stag_syntax.Source_file
 module Prelude_path = Stag_types.Prelude_path
 module Module_path = Stag_types.Module_path

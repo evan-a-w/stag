@@ -1,8 +1,11 @@
 include Core
 module Arrow_modes = Stag_types.Arrow_modes
+module Builtin_type = Stag_types.Builtin_type
+module Canonical_name = Stag_types.Canonical_name
 module Context_label = Stag_types.Context_label
 module Fresh = Stag_types.Fresh
 module Id_pair = Stag_types.Id_pair
+module Prelude_type = Stag_types.Prelude_type
 module Scheme = Stag_types.Scheme
 module Type = Stag_types.Type
 module Unification_error = Stag_types.Unification_error

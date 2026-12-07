@@ -18,14 +18,24 @@ module Array_buf = struct
     { data; length = t.length }
   ;;
 
-  let get t i = if i < 0 || i >= t.length then None else Some t.data.(i)
+  let check_index t i =
+    if Int64.(i < 0L || i >= of_int t.length)
+    then None
+    else Some (Int64.to_int_trunc i)
+  ;;
+
+  let get t i =
+    match check_index t i with
+    | None -> None
+    | Some i -> Some t.data.(i)
+  ;;
 
   let set t i v =
-    if i < 0 || i >= t.length
-    then false
-    else (
+    match check_index t i with
+    | None -> false
+    | Some i ->
       t.data.(i) <- v;
-      true)
+      true
   ;;
 
   let push t v ~dummy =
@@ -63,7 +73,7 @@ module Field_path = struct
 end
 
 type t =
-  | Int of int
+  | Int of int64
   | Bool of bool
   | String of string
   | Char of char
@@ -129,7 +139,7 @@ let same_cell a b =
 let rec same a b ~same_name =
   let same_list = List.equal (same ~same_name) in
   match a, b with
-  | Int a, Int b -> Int.equal a b
+  | Int a, Int b -> Int64.equal a b
   | Bool a, Bool b -> Bool.equal a b
   | String a, String b -> String.equal a b
   | Char a, Char b -> Char.equal a b
@@ -304,7 +314,7 @@ let sexp_of_t value =
       decr remaining;
       let sexp_of_t = sexp (depth + 1) pointers arrays in
       match value with
-      | Int n -> Atom (Int.to_string n)
+      | Int n -> Atom (Int64.to_string n)
       | Bool b -> sexp_of_bool b
       | String s -> List [ Atom "String"; Atom s ]
       | Char c -> List [ Atom "Char"; sexp_of_char c ]
@@ -331,7 +341,10 @@ let sexp_of_t value =
       | Offset _ -> Atom "<offset>"
       | Box value -> List [ Atom "Box"; sexp_of_t value ]
       | Construct ({ name; _ }, [ Box (Tuple [ _; _ ] as cell) ])
-        when String.equal name (Prelude_path.canonical "Cons") ->
+        when Option.equal
+               Prelude_type.Constructor.equal
+               (Prelude_type.Constructor.find name)
+               (Some Cons) ->
         (match sexp_of_t cell with
          | List (Atom "Tuple" :: values) -> List (Atom "Cons" :: values)
          | payload -> List [ Atom "Cons"; List [ Atom "Box"; payload ] ])
@@ -393,7 +406,7 @@ let to_string_hum ?max_length value =
       print_value value;
       decr depth)
   and print_value : t -> unit = function
-    | Int n -> add (Int.to_string n)
+    | Int n -> add (Int64.to_string n)
     | Bool b -> add (Bool.to_string b)
     | String s -> add (sprintf "%S" s)
     | Char c -> add (sprintf "%C" c)
@@ -488,7 +501,7 @@ let to_string_hum ?max_length value =
       add "(";
       value_ value;
       add ")"
-    | Int n when n < 0 ->
+    | Int n when Int64.(n < 0L) ->
       add "(";
       value_ value;
       add ")"

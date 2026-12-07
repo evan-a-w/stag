@@ -9,8 +9,9 @@ module Array_buf : sig
   val create : 'a list -> 'a t
   val make : int -> 'a -> 'a t
   val copy : 'a t -> 'a t
-  val get : 'a t -> int -> 'a option
-  val set : 'a t -> int -> 'a -> bool
+  val check_index : 'a t -> int64 -> int option
+  val get : 'a t -> int64 -> 'a option
+  val set : 'a t -> int64 -> 'a -> bool
   val push : 'a t -> 'a -> dummy:'a -> unit
 
   (** [pop] and [clear] leave the removed elements in the buffer, as compiled
@@ -34,7 +35,7 @@ module Field_path : sig
 end
 
 type t =
-  | Int of int
+  | Int of int64
   | Bool of bool
   | String of string
   | Char of char

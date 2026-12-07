@@ -5,10 +5,79 @@ open! Import
     them: [print_int] at the root, and modules such as [Int], whose members are
     named by paths ([Int.add]). *)
 
+module Kind : sig
+  type t =
+    | Print_string
+    | Print_endline
+    | Print_int
+    | Print_char
+    | Prerr_string
+    | Prerr_endline
+    | Flush
+    | Read_line
+    | Read_all_stdin
+    | Read_file
+    | Write_file
+    | Argv
+    | Int_add
+    | Int_sub
+    | Int_mul
+    | Int_div
+    | Int_rem
+    | Int_neg
+    | Int_equal
+    | Int_compare
+    | Int_lt
+    | Int_le
+    | Int_gt
+    | Int_ge
+    | Int_band
+    | Int_bor
+    | Int_bxor
+    | Int_bnot
+    | Int_ult
+    | Int_ule
+    | Int_ugt
+    | Int_uge
+    | Int_to_string
+    | Int_of_string_exn
+    | String_concat
+    | String_append
+    | String_length
+    | String_get
+    | String_sub
+    | String_equal
+    | String_compare
+    | Char_equal
+    | Char_code
+    | Char_of_code
+    | Char_to_string
+    | Bool_not
+    | Bool_equal
+  [@@deriving compare, equal, hash, sexp_of, enumerate]
+
+  include Comparable.S_plain with type t := t
+  include Hashable.S_plain with type t := t
+end
+
+module Base_type : sig
+  type t =
+    | Int
+    | Bool
+    | String
+    | Char
+    | Unit
+    | String_list
+    | String_option
+  [@@deriving compare, equal, sexp_of]
+
+  val ty : t -> Type.ty
+end
+
 (** The values prims take and return. *)
 module Value : sig
   type t =
-    | Int of int
+    | Int of int64
     | Bool of bool
     | String of string
     | Char of char
@@ -41,8 +110,17 @@ end
     function may return an argument itself. *)
 type t [@@deriving sexp_of, equal]
 
+val all : t list
+val kind : t -> Kind.t
+val of_kind : Kind.t -> t
+
 (** As written, eg. [print_string] or [String.length]. *)
 val name : t -> string
+
+(** The base types of its arguments, in order. *)
+val arg_types : t -> Base_type.t list
+
+val result_type : t -> Base_type.t
 
 (** The types of its arguments, in order. *)
 val args : t -> Type.ty list

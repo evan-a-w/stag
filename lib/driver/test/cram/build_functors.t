@@ -60,7 +60,6 @@ The interface's result keeps [t] abstract, and its parameter needs [compare]:
   > X
   $ stag-build build -explain
   sets: checked
-  main: checked as the whole program
   File "bin/main.stag", line 2, characters 11-22:
   2 | module S = Sets.Make.F (No_compare)
                  ^^^^^^^^^^^
@@ -133,7 +132,6 @@ dependents see them through the interface, so the whole program agrees:
   > X
   $ stag-build build -explain
   poly: checked
-  main: checked as the whole program
   File "bin/main.stag", line 3, characters 24-35:
   3 | let main = print_string (M.h "str")
                               ^^^^^^^^^^^
@@ -186,7 +184,6 @@ plain modules and functors:
   > X
   $ stag-build build -explain
   mylib: checked
-  main: checked as the whole program
   File "bin/main.stag", line 4, characters 2-13:
   4 |   Mylib.M.p.* <- 99;
         ^^^^^^^^^^^

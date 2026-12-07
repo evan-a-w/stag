@@ -17,9 +17,19 @@ val describe : t -> string
     printed syntax would parse back. *)
 val accepts : t -> string -> bool
 
+(** The kinds of final identifier allowed in a declaration path. *)
+module Decl_path_kind : sig
+  type t =
+    | Lower
+    | Upper
+  [@@deriving sexp_of]
+
+  val describe : t -> string
+end
+
 (** Of a path written as text, its modules capitalized, its last name of the
     kind, from the root with a leading [.]. A module may be a functor's
     application to rooted paths, as reflection names an instance's members
     ([.M.F(.M.A).x], [Decl_ref.root_path]), which source can't write in a
     value's path. *)
-val parse_path : t -> string -> Syntax.Decl_path.t option
+val parse_decl_path : Decl_path_kind.t -> string -> Syntax.Decl_path.t option

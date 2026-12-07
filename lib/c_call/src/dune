@@ -1,0 +1,5 @@
+(library
+ (name stag_c_call)
+ (preprocess
+  (pps ppx_jane))
+ (libraries core ctypes ctypes-foreign stag_ir))

@@ -1326,3 +1326,271 @@ let%expect_test "an identical meet is added once" =
   print_s [%sexp (List.length (Var.Node.meets (Var.node a Stage)) : int)];
   [%expect {| 1 |}]
 ;;
+
+let%expect_test "Layout.both, bound_by, and roots with pointer_free bounds and \
+                 conjuncts"
+  =
+  let show_state name layout =
+    print_s
+      [%message
+        name
+          ~state:
+            (Layout.state layout : [ `Has_pointers | `Pointer_free | `Unknown ])
+          ~roots:(List.map (Layout.roots [ layout ]) ~f:Layout.id : int list)]
+  in
+  (* [both] with a variable already bound pointer-free is immediately
+     pointer-free. *)
+  let a = Layout.create layouts
+  and b = Layout.create layouts in
+  ok (Layout.bound_by b (reason "b : pointer_free"));
+  let ab = Layout.both layouts a b in
+  ok (Layout.raise a ~because:[ reason "a" ]);
+  show_state "bound before both" ab;
+  (* [bound_by] propagates pointer-free to existing conjuncts. *)
+  let c = Layout.create layouts
+  and d = Layout.create layouts in
+  let cd = Layout.both layouts c d in
+  ok (Layout.bound_by d (reason "d : pointer_free"));
+  ok (Layout.raise c ~because:[ reason "c" ]);
+  show_state "bound after both" cd;
+  (* [roots] simplifies a conjunct with one side [Has_pointers] to the other's
+     leaf layout, while keeping a conjunct whose two sides are both unknown. *)
+  let e = Layout.create layouts
+  and f = Layout.create layouts in
+  let ef = Layout.both layouts e f in
+  print_s
+    [%message
+      "both unknown keeps conjunct"
+        ~is_conjunct:(List.equal phys_equal (Layout.roots [ ef ]) [ ef ] : bool)];
+  ok (Layout.raise e ~because:[ reason "e" ]);
+  print_s
+    [%message
+      "one side has pointers simplifies to leaf"
+        ~is_f:(List.equal phys_equal (Layout.roots [ ef ]) [ f ] : bool)];
+  (* A conjunct over a composite whose lowers all became bound pointer-free has
+     no live roots. *)
+  let g = Layout.create layouts
+  and h1 = Layout.create layouts
+  and h2 = Layout.create layouts in
+  let composite = Layout.create layouts in
+  ok (Layout.add_below ~lower:h1 composite);
+  ok (Layout.add_below ~lower:h2 composite);
+  let gc = Layout.both layouts g composite in
+  ok (Layout.bound_by h1 (reason "h1 : pointer_free"));
+  ok (Layout.bound_by h2 (reason "h2 : pointer_free"));
+  print_s
+    [%message
+      "composite lowers all bound pointer-free"
+        ~roots_empty:(List.is_empty (Layout.roots [ gc ]) : bool)];
+  [%expect
+    {|
+    ("bound before both" (state Pointer_free) (roots ()))
+    ("bound after both" (state Pointer_free) (roots ()))
+    ("both unknown keeps conjunct" (is_conjunct true))
+    ("one side has pointers simplifies to leaf" (is_f true))
+    ("composite lowers all bound pointer-free" (roots_empty true))
+    |}]
+;;
+
+let%expect_test "Layout.roots handles shared conjunct DAGs and cycles" =
+  let a = Layout.create layouts
+  and b = Layout.create layouts in
+  let ab = Layout.both layouts a b in
+  let rec chain n x =
+    if n = 0 then x else chain (n - 1) (Layout.both layouts x x)
+  in
+  let top = chain 30 ab in
+  print_s
+    [%message
+      "dag both unknown"
+        ~is_top:(List.equal phys_equal (Layout.roots [ top ]) [ top ] : bool)];
+  ok (Layout.raise a ~because:[ reason "a" ]);
+  print_s
+    [%message
+      "dag one side raised"
+        ~ab_is_b:(List.equal phys_equal (Layout.roots [ ab ]) [ b ] : bool)
+        ~top_is_top:
+          (List.equal phys_equal (Layout.roots [ top ]) [ top ] : bool)];
+  let c = Layout.create layouts
+  and d = Layout.create layouts in
+  let cd = chain 3 (Layout.both layouts c d) in
+  ok (Layout.raise c ~because:[ reason "c" ]);
+  ok (Layout.raise d ~because:[ reason "d" ]);
+  print_s
+    [%message
+      "dag both raised"
+        ~has_pointers:
+          (List.exists (Layout.roots [ cd ]) ~f:Layout.has_pointers : bool)];
+  let c1 = Layout.create layouts
+  and c2 = Layout.create layouts in
+  ok (Layout.add_below ~lower:c1 c2);
+  ok (Layout.add_below ~lower:c2 c1);
+  print_s
+    [%message
+      "isolated cycle" ~roots_empty:(List.is_empty (Layout.roots [ c1 ]) : bool)];
+  let z = Layout.create layouts in
+  ok (Layout.add_below ~lower:z c2);
+  print_s
+    [%message
+      "cycle with leaf"
+        ~c1_is_z:(List.equal phys_equal (Layout.roots [ c1 ]) [ z ] : bool)
+        ~c2_is_z:(List.equal phys_equal (Layout.roots [ c2 ]) [ z ] : bool)];
+  [%expect
+    {|
+    ("dag both unknown" (is_top true))
+    ("dag one side raised" (ab_is_b true) (top_is_top true))
+    ("dag both raised" (has_pointers true))
+    ("isolated cycle" (roots_empty true))
+    ("cycle with leaf" (c1_is_z true) (c2_is_z true))
+    |}]
+;;
+
+let%expect_test "duplicate and inflationary self edges are skipped, respecting \
+                 undo"
+  =
+  let graph_steps f =
+    let _, counts = Work.Private.measure f in
+    Map.find counts "mode.graph" |> Option.value ~default:0
+  in
+  let measure_generalize ~copies =
+    let ids = Id_source.create () in
+    let a = Var.create ids ~rank:1
+    and mid = Var.create ids ~rank:1
+    and b = Var.create ids ~rank:1 in
+    for _ = 1 to copies do
+      ok (Var.submode a mid (reason "a <= mid"));
+      ok (Var.submode mid b (reason "mid <= b"));
+      ok (Var.submode mid mid (reason "self"))
+    done;
+    graph_steps (fun () -> Var.generalize [ a; b ] ~rank:0)
+  in
+  let once = measure_generalize ~copies:1 in
+  let fifty = measure_generalize ~copies:50 in
+  print_s [%message (once : int) (fifty : int)];
+  (* Undo case 1: outer edge survives rollback of a duplicate inside atomically. *)
+  let ids = Id_source.create () in
+  let a = Var.create ids ~rank:0
+  and b = Var.create ids ~rank:0 in
+  ok (Var.submode a b (reason "outer"));
+  ignore
+    (Private.Undo.atomically (fun () ->
+       ok (Var.submode a b (reason "dup inside"));
+       Error "rollback")
+     : (unit, string) Result.t);
+  ok (Var.at_least a Locality Local (reason "a local"));
+  print_s
+    [%message
+      "outer survives" ~b_locality:((Var.lower b).locality : Locality.t)];
+  (* Undo case 2: edge + duplicate inside the same failing atomically are both
+     undone. *)
+  let c = Var.create ids ~rank:0
+  and d = Var.create ids ~rank:0 in
+  ignore
+    (Private.Undo.atomically (fun () ->
+       ok (Var.submode c d (reason "inner 1"));
+       ok (Var.submode c d (reason "inner 2"));
+       Error "rollback")
+     : (unit, string) Result.t);
+  ok (Var.at_least c Locality Local (reason "c local"));
+  print_s
+    [%message
+      "both rolled back" ~d_locality:((Var.lower d).locality : Locality.t)];
+  (* Undo case 3: after rollback, adding the same edge again works. *)
+  ok (Var.submode c d (reason "after rollback"));
+  print_s
+    [%message "re-added" ~d_locality:((Var.lower d).locality : Locality.t)];
+  (* Distinct morphisms between the same nodes are kept. *)
+  let e = Var.create ids ~rank:0
+  and f = Var.create ids ~rank:0 in
+  ok (Var.submode ~locality:Locality_map.borrow e f (reason "borrow"));
+  ok (Var.submode ~locality:Locality_map.id e f (reason "id"));
+  ok (Var.at_least e Locality Local (reason "e local"));
+  print_s
+    [%message
+      "distinct morphisms" ~f_locality:((Var.lower f).locality : Locality.t)];
+  (* A non-inflationary self-edge (release) is NOT skipped. *)
+  let g = Var.create ids ~rank:0 in
+  ok (Var.submode ~locality:Locality_map.release g g (reason "release self"));
+  ok (Var.at_least g Locality Regional (reason "g regional"));
+  let h = Var.create ids ~rank:0 in
+  ok (Var.submode ~locality:Locality_map.release h h (reason "release self"));
+  ok (Var.at_most h Locality Regional (reason "h at most regional"));
+  print_s
+    [%message
+      "non-inflationary self-edge"
+        ~g_lower:((Var.lower g).locality : Locality.t)
+        ~h_upper:((Var.upper h).locality : Locality.t)];
+  [%expect
+    {|
+    ((once 33) (fifty 33))
+    ("outer survives" (b_locality Local))
+    ("both rolled back" (d_locality Global))
+    (re-added (d_locality Local))
+    ("distinct morphisms" (f_locality Local))
+    ("non-inflationary self-edge" (g_lower Local) (h_upper Global))
+    |}]
+;;
+
+let%expect_test "generalize skips guarded_implied when no dormant constraint \
+                 is reachable"
+  =
+  let graph_steps f =
+    let _, counts = Work.Private.measure f in
+    Map.find counts "mode.graph" |> Option.value ~default:0
+  in
+  let run ~mode =
+    let ids = Id_source.create () in
+    let n = 20 in
+    let chain = Array.init n ~f:(fun _ -> Var.create ids ~rank:1) in
+    for i = 0 to n - 2 do
+      ok (Var.submode chain.(i) chain.(i + 1) (reason "chain"))
+    done;
+    let layout = Layout.create layouts in
+    let crossing = Crossing.while_pointer_free layout in
+    let outer = Var.create ids ~rank:0 in
+    let unrelated_a = Var.create ids ~rank:1
+    and unrelated_b = Var.create ids ~rank:1 in
+    (match mode with
+     | `None -> ()
+     | `Unrelated_dormant ->
+       ok (Var.submode ~crossing unrelated_a unrelated_b (reason "unrelated"))
+     | `Reachable_up ->
+       ok (Var.submode ~crossing chain.(n / 2) outer (reason "up to outer"))
+     | `Reachable_down ->
+       ok (Var.submode ~crossing outer chain.(n / 2) (reason "down from outer"))
+     | `Fired_dormant ->
+       ok (Var.submode ~crossing chain.(n / 2) outer (reason "fired"));
+       ok (Layout.raise layout ~because:[ reason "has ptrs" ]));
+    let steps =
+      graph_steps (fun () ->
+        Var.generalize [ chain.(0); chain.(n - 1) ] ~rank:0)
+    in
+    let guarded_count =
+      Var.Node.Guarded.among
+        [ Var.node chain.(0) Locality
+        ; Var.node chain.(n - 1) Locality
+        ; Var.node outer Locality
+        ]
+      |> List.length
+    in
+    steps, guarded_count
+  in
+  let none = run ~mode:`None in
+  let unrelated = run ~mode:`Unrelated_dormant in
+  let fired = run ~mode:`Fired_dormant in
+  let reachable_up = run ~mode:`Reachable_up in
+  let reachable_down = run ~mode:`Reachable_down in
+  print_s
+    [%message
+      ""
+        (none : int * int)
+        (unrelated : int * int)
+        (fired : int * int)
+        (reachable_up : int * int)
+        (reachable_down : int * int)];
+  [%expect
+    {|
+    ((none (237 0)) (unrelated (237 0)) (fired (252 0)) (reachable_up (362 1))
+     (reachable_down (358 2)))
+    |}]
+;;

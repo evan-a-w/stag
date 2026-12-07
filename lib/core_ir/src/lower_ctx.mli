@@ -3,6 +3,13 @@ open! Import
 val round_up_word : int -> int
 val header_scanned_i64 : size_words:int -> scalar_words:int -> int64
 
+module Global_init_state : sig
+  val uninitialized : int
+  val evaluating : int
+  val evaluated : int
+  val failed : int
+end
+
 module Global_entry : sig
   type t =
     | Static_fn of Static_id.t option
@@ -14,6 +21,7 @@ module Global_entry : sig
         { data_g : Global_id.t
         ; state_g : Global_id.t
         ; init_fn : Fn_id.t
+        ; force_fn : Fn_id.t option
         ; layout : Layout.t
         }
 end
@@ -77,7 +85,7 @@ module Prog_ctx : sig
     ; mutable fns : Func.t option array
     ; mutable next_fn_id : int
     ; eval_fn_map : Fn_info.t Compiled.Fn_id.Table.t
-    ; prim_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; prim_apply_memo : (Fn_id.t array * Static_id.t) Prim.Kind.Table.t
     ; intrinsic_apply_memo :
         (Fn_id.t array * Static_id.t) Intrinsic_apply_key.Table.t
     ; extern_apply_memo : (Fn_id.t array * Static_id.t) Extern_key.Table.t

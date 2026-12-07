@@ -2,7 +2,7 @@ open! Import
 
 module Lit = struct
   type t =
-    | Int of int
+    | Int of int64
     | Bool of bool
     | String of string
     | Char of char

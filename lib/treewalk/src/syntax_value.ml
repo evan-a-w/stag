@@ -7,18 +7,20 @@ module type S = Syntax_value_intf.S with type value := Value.t
 let constructor_refs =
   lazy
     (let refs = String.Table.create () in
-     let qualify path name =
-       Prelude_path.canonical (String.concat (path @ [ name ]) ~sep:".")
+     let qualify module_ name =
+       Canonical_name.create module_ name |> Canonical_name.to_string
      in
-     let rec add ~path (item : Syntax.Toplevel.t) =
+     let rec add ~(module_ : Module_path.t) (item : Syntax.Toplevel.t) =
        match item.txt with
        | Module (name, items) | Sealed_module (name, _, items) ->
-         List.iter items ~f:(add ~path:(path @ [ name.txt ]))
-       | Attributed (item, _) -> add ~path item
+         List.iter
+           items
+           ~f:(add ~module_:(Module_path.child module_ (Name name.txt)))
+       | Attributed (item, _) -> add ~module_ item
        | Type { name; kind = Variant constructors; params = _; nonrec_ = _ } ->
-         let type_name = qualify path name.txt in
+         let type_name = qualify module_ name.txt in
          List.iteri constructors ~f:(fun index (constructor, _) ->
-           let name = qualify path constructor.txt in
+           let name = qualify module_ constructor.txt in
            Hashtbl.add_exn
              refs
              ~key:name
@@ -40,7 +42,9 @@ let constructor_refs =
        | Include _
        | Attribute _ -> ()
      in
-     List.iter (force Prelude.toplevels) ~f:(add ~path:[]);
+     List.iter
+       (force Prelude.toplevels)
+       ~f:(add ~module_:(Module_path.prelude []));
      refs)
 ;;
 
@@ -68,10 +72,15 @@ module To_value = struct
       let rec append (xs : Value.t) ys =
         match xs with
         | Construct ({ name; _ }, [ Box (Tuple [ x; rest ]) ])
-          when String.equal name (Prelude_path.canonical "Cons") ->
-          con "Cons" [ box (tuple [ x; append rest ys ]) ]
+          when Option.equal
+                 Prelude_type.Constructor.equal
+                 (Prelude_type.Constructor.find name)
+                 (Some Cons) -> con "Cons" [ box (tuple [ x; append rest ys ]) ]
         | Construct ({ name; _ }, [])
-          when String.equal name (Prelude_path.canonical "Nil") -> ys
+          when Option.equal
+                 Prelude_type.Constructor.equal
+                 (Prelude_type.Constructor.find name)
+                 (Some Nil) -> ys
         | _ ->
           raise_s [%message "Syntax_value.append: not a list" (xs : Value.t)]
       ;;
@@ -179,17 +188,23 @@ module Of_value = struct
   (** The constructor of [value], of the prelude's type [ty], by its name
       relative to its type's module. *)
   let constructor ty value =
-    let type_name = Prelude_path.canonical ty in
+    let expected_type = Canonical_name.of_string (Prelude_path.canonical ty) in
     match (value : Value.t) with
     | Construct ({ type_name = type_name'; name; index = _ }, args)
-      when String.equal type_name type_name' ->
-      let prefix =
-        match String.rsplit2 type_name ~on:'.' with
-        | Some (prefix, _) -> prefix ^ "."
-        | None -> ""
-      in
+      when Canonical_name.equal
+             expected_type
+             (Canonical_name.of_string type_name') ->
+      let ctor = Canonical_name.of_string name in
+      if not (Module_path.equal ctor.module_ expected_type.module_)
+      then
+        raise_s
+          [%message
+            "Syntax_value.constructor: constructor outside type's module"
+              (expected_type : Canonical_name.t)
+              (ctor : Canonical_name.t)];
+      let hum_name = Canonical_name.to_string_hum ctor in
       let args =
-        match Lift.indirect_arity (Canonical_name.string_hum name), args with
+        match Lift.indirect_arity hum_name, args with
         | None, _ -> args
         | Some arity, [ (Ptr { cell; path } as pointer) ] ->
           let contents =
@@ -207,10 +222,7 @@ module Of_value = struct
         | Some _, _ ->
           unexpected ~expected:"an indirect constructor's pointer" value
       in
-      ( String.chop_prefix_exn name ~prefix
-      , { Args.constructor = Canonical_name.string_hum name
-        ; values = Array.of_list args
-        } )
+      ctor.name, { Args.constructor = hum_name; values = Array.of_list args }
     | _ -> unexpected ~expected:ty value
   ;;
 
@@ -251,7 +263,7 @@ module Of_value = struct
         value
   ;;
 
-  let int : Value.t -> int = function
+  let int : Value.t -> int64 = function
     | Int n -> n
     | value -> unexpected ~expected:"an int" value
   ;;
@@ -295,16 +307,16 @@ module Of_value = struct
 
   (* The modules of a path are capitalized, its last name of [kind]. A leading
      [.] makes it a root path. *)
-  let path kind value : Decl_path.t =
-    match Ident_kind.parse_path kind (string value) with
-    | Some path -> path
+  let path (kind : Ident_kind.Decl_path_kind.t) value : Decl_path.t =
+    match Ident_kind.parse_decl_path kind (string value) with
+    | Some decl_path -> decl_path
     | None ->
       unexpected
         ~expected:
           (sprintf
              "a path, optionally from the root ([.M.x]), of capitalized \
               identifiers ending in %s"
-             (Ident_kind.describe kind))
+             (Ident_kind.Decl_path_kind.describe kind))
         value
   ;;
 

@@ -32,6 +32,10 @@ module Kind = struct
     | Raised of Raised.t
     | Reached_error
     | Exited of int
+    | Abstract_type of
+        { name : string
+        ; detail : Sexp.t
+        }
   [@@deriving sexp_of]
 end
 
@@ -50,6 +54,7 @@ let message t =
   | Raised exn -> "Uncaught exception " ^ Raised.to_string_for_message exn
   | Reached_error -> "Reached code that did not check"
   | Exited code -> sprintf "Exited with code %d" code
+  | Abstract_type { name = _; detail } -> Sexp.to_string_hum detail
 ;;
 
 exception Runtime_error of t
@@ -74,11 +79,15 @@ let of_error error =
 let raised error =
   match of_error error with
   | Some { kind = Raised exn; loc = _ } -> Some exn
-  | Some { kind = Message _ | Reached_error | Exited _; loc = _ } | None -> None
+  | Some
+      { kind = Message _ | Reached_error | Exited _ | Abstract_type _; loc = _ }
+  | None -> None
 ;;
 
 let exit_code error =
   match of_error error with
   | Some { kind = Exited code; loc = _ } -> Some code
-  | Some { kind = Message _ | Raised _ | Reached_error; loc = _ } | None -> None
+  | Some
+      { kind = Message _ | Raised _ | Reached_error | Abstract_type _; loc = _ }
+  | None -> None
 ;;

@@ -17,19 +17,19 @@ let layout_i8 =
   Layout.of_shape (Scalar { scalar = I8; valid = None }) |> Or_error.ok_exn
 ;;
 
-let layout_of_prim_ty (ty : Type.ty) =
+let layout_of_base_type (ty : Prim.Base_type.t) =
   match ty with
-  | TCon ("int", []) -> layout_i64
-  | TCon ("bool", []) | TCon ("char", []) -> layout_i8
-  | TCon ("unit", []) -> Eval_slot.unit_layout
-  | _ -> Eval_slot.ptr_layout
+  | Int -> layout_i64
+  | Bool | Char -> layout_i8
+  | Unit -> Eval_slot.unit_layout
+  | String | String_list | String_option -> Eval_slot.ptr_layout
 ;;
 
 let prim_param_layouts prim =
-  Prim.args prim |> List.map ~f:layout_of_prim_ty |> Array.of_list
+  Prim.arg_types prim |> List.map ~f:layout_of_base_type |> Array.of_list
 ;;
 
-let prim_result_layout prim = layout_of_prim_ty (Prim.result prim)
+let prim_result_layout prim = layout_of_base_type (Prim.result_type prim)
 let load_i64 b (a : Arg_loc.t) = Builder.load b ~ptr:a.s ~offset:0 I64
 let load_i8 b (a : Arg_loc.t) = Builder.load b ~ptr:a.s ~offset:0 I8
 let load_ptr b (a : Arg_loc.t) = Builder.load b ~ptr:a.p ~offset:0 (Ptr Gc)
@@ -171,55 +171,47 @@ let lower_prim_op
 
 let lower_prim (ctx : Fn_ctx.t) prim ~args ~dst_s ~dst_p =
   let b = ctx.b in
-  match Compiled.Prim_op.of_prim prim with
-  | Some op ->
-    lower_prim_op ctx op ~args ~dst_s ~dst_p;
-    Ok ()
-  | None ->
-    let call_void fn call_args =
-      Builder.emit_void b (Runtime_call { fn; args = call_args });
-      Ok ()
+  let call_void fn call_args =
+    Builder.emit_void b (Runtime_call { fn; args = call_args })
+  in
+  let call_ptr fn call_args =
+    let r =
+      Builder.emit_val b (Ptr Gc) (Runtime_call { fn; args = call_args })
     in
-    let call_ptr fn call_args =
-      let r =
-        Builder.emit_val b (Ptr Gc) (Runtime_call { fn; args = call_args })
-      in
-      Builder.store b ~ptr:dst_p ~offset:0 ~value:r (Ptr Gc);
-      Ok ()
-    in
-    let call_i64 fn call_args =
-      let r = Builder.emit_val b I64 (Runtime_call { fn; args = call_args }) in
-      Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64;
-      Ok ()
-    in
-    (match Prim.name prim with
-     | "print_string" -> call_void Print_string [ load_ptr b args.(0) ]
-     | "print_endline" -> call_void Print_endline [ load_ptr b args.(0) ]
-     | "print_int" -> call_void Print_int [ load_i64 b args.(0) ]
-     | "print_char" -> call_void Print_char [ load_i8 b args.(0) ]
-     | "prerr_string" -> call_void Prerr_string [ load_ptr b args.(0) ]
-     | "prerr_endline" -> call_void Prerr_endline [ load_ptr b args.(0) ]
-     | "flush" -> call_void Flush []
-     | "read_line" -> call_ptr Read_line []
-     | "read_all_stdin" -> call_ptr Read_all_stdin []
-     | "read_file" -> call_ptr Read_file [ load_ptr b args.(0) ]
-     | "write_file" ->
+    Builder.store b ~ptr:dst_p ~offset:0 ~value:r (Ptr Gc)
+  in
+  let call_i64 fn call_args =
+    let r = Builder.emit_val b I64 (Runtime_call { fn; args = call_args }) in
+    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64
+  in
+  match Compiled.Prim_op.classify prim with
+  | Fast op -> lower_prim_op ctx op ~args ~dst_s ~dst_p
+  | Slow slow ->
+    (match slow with
+     | Print_string -> call_void Print_string [ load_ptr b args.(0) ]
+     | Print_endline -> call_void Print_endline [ load_ptr b args.(0) ]
+     | Print_int -> call_void Print_int [ load_i64 b args.(0) ]
+     | Print_char -> call_void Print_char [ load_i8 b args.(0) ]
+     | Prerr_string -> call_void Prerr_string [ load_ptr b args.(0) ]
+     | Prerr_endline -> call_void Prerr_endline [ load_ptr b args.(0) ]
+     | Flush -> call_void Flush []
+     | Read_line -> call_ptr Read_line []
+     | Read_all_stdin -> call_ptr Read_all_stdin []
+     | Read_file -> call_ptr Read_file [ load_ptr b args.(0) ]
+     | Write_file ->
        call_void Write_file [ load_ptr b args.(0); load_ptr b args.(1) ]
-     | "argv" -> call_ptr Argv []
-     | "Int.to_string" -> call_ptr String_of_int [ load_i64 b args.(0) ]
-     | "Int.of_string_exn" -> call_i64 Int_of_string [ load_ptr b args.(0) ]
-     | "String.concat" ->
+     | Argv -> call_ptr Argv []
+     | Int_to_string -> call_ptr String_of_int [ load_i64 b args.(0) ]
+     | Int_of_string_exn -> call_i64 Int_of_string [ load_ptr b args.(0) ]
+     | String_concat ->
        call_ptr String_concat [ load_ptr b args.(0); load_ptr b args.(1) ]
-     | "String.append" ->
+     | String_append ->
        call_ptr String_append [ load_ptr b args.(0); load_ptr b args.(1) ]
-     | "String.sub" ->
+     | String_sub ->
        call_ptr
          String_sub
          [ load_ptr b args.(0); load_i64 b args.(1); load_i64 b args.(2) ]
-     | "Char.to_string" -> call_ptr String_of_char [ load_i8 b args.(0) ]
-     | name ->
-       Or_error.error_s
-         [%message "Core_ir.Lower: unsupported primitive" (name : string)])
+     | Char_to_string -> call_ptr String_of_char [ load_i8 b args.(0) ])
 ;;
 
 let extern_param_layouts (signature : C_signature.t) =
@@ -310,8 +302,7 @@ let emit_checked_cstr (ctx : Fn_ctx.t) ~temp_mark ~symbol ~index ~str_gc =
   Fn_ctx.raise_exn_string
     ctx
     ~exn_id:2
-    ~msg:
-      (sprintf "The external %s: argument %d contains a NUL byte" symbol index);
+    ~msg:(C_signature.Marshalling_error.nul_in_string ~symbol ~index);
   Builder.switch_to b ok_bb;
   let len1 = Builder.binop b I64 Add len (Builder.const_i64 b 1L) in
   (* Header.bytes: (length << 8) | (STAG_KIND_BYTES << 2) *)
@@ -380,11 +371,10 @@ let lower_extern_call
           | Int64 | Long | Uint64 | Ulong | Size_t -> v)
         else (
           let msg =
-            sprintf
-              "The external %s: argument %d is out of range of C.%s"
-              symbol
-              idx
-              (C_int.name kind)
+            C_signature.Marshalling_error.arg_out_of_range
+              ~symbol
+              ~index:idx
+              ~c_int:kind
           in
           match kind with
           | Int8 ->
@@ -483,11 +473,7 @@ let lower_extern_call
           Fn_ctx.raise_exn_string
             ctx
             ~exn_id:2
-            ~msg:
-              (sprintf
-                 "The external %s: returned value out of signed 64-bit int \
-                  range"
-                 symbol);
+            ~msg:(C_signature.Marshalling_error.result_out_of_range ~symbol);
           Builder.switch_to b ok_bb;
           v)
     in

@@ -38,3 +38,6 @@ val of_toplevels
   :  ?walk_expansion:(Syntax.Toplevel.t list Located.t -> bool)
   -> Syntax.Toplevel.t list
   -> Occurrence.t list
+
+(** The occurrences in an interface file. *)
+val of_interface : Interface.t -> Occurrence.t list

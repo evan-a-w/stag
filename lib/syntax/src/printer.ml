@@ -76,7 +76,7 @@ let quoted_string s =
 ;;
 
 let lit : Lit.t -> Doc.t = function
-  | Int n -> text (Int.to_string n)
+  | Int n -> text (Int64.to_string n)
   | Bool b -> text (Bool.to_string b)
   | String s -> text (string_literal s)
   | Char c -> text (sprintf "'%s'" (Char.escaped c))
@@ -220,7 +220,7 @@ let level (e : Expr.t) : Level.t =
   | Forget _ -> Item
   | Assign _ | Store _ | Index_set _ -> Assign
   | Nontail _ | Attributed _ -> Construct
-  | Lit (Int n) when n < 0 -> Item
+  | Lit (Int n) when Int64.(n < 0L) -> Item
   | _ when is_construct e -> Construct
   | App _ -> App
   | Splice _ -> Splice
@@ -646,7 +646,7 @@ and pattern_desc roots ~prec (p : Pattern.t) =
   match p.txt with
   | Any -> text "_"
   | Var name -> text name
-  | Lit (Int n as l) when n < 0 -> paren_if (prec > 1) (lit l)
+  | Lit (Int n as l) when Int64.(n < 0L) -> paren_if (prec > 1) (lit l)
   | Lit l -> lit l
   | Deref p -> text "*" ^^ pattern roots ~prec:2 p
   | Tuple [] -> text "()"

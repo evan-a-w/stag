@@ -955,7 +955,7 @@ let rec eval_expr
   match expr with
   | Lit lit ->
     (match lit with
-     | Int n -> Memory.store_64 dst_s (Int64_u.of_int n)
+     | Int n -> Memory.store_64 dst_s (Int64_u.of_int64 n)
      | Bool b -> Memory.store_8 dst_s (Int8_u.of_int (if b then 1 else 0))
      | Char c -> Memory.store_8 dst_s (Int8_u.of_int (Char.to_int c))
      | String s ->
@@ -993,25 +993,8 @@ let rec eval_expr
       ~dst_p;
     Done
   | Global { id; loc } ->
+    let entry = ensure_global_ready t id ~loc in
     let g = Lower.global t.lower id in
-    let entry = global_entry t id in
-    (match entry.state with
-     | Evaluated -> ()
-     | Evaluating ->
-       raise_runtime_error
-         ~loc
-         (sprintf
-            "%s is used before its value is defined (a value may not depend on \
-             itself)"
-            g.name)
-     | Failed { uncatchable; _ } -> raise (Eval_failed uncatchable)
-     | Unevaluated ->
-       (match force_global t id with
-        | Ok () -> ()
-        | Error err ->
-          (match entry.state with
-           | Failed { uncatchable; _ } -> raise (Eval_failed uncatchable)
-           | Unevaluated | Evaluating | Evaluated -> raise (Eval_failed err))));
     Layout_mem.copy
       g.layout
       ~src_s:(Rt.Global.scalars entry.storage)
@@ -1317,6 +1300,7 @@ let rec eval_expr
      with
      | Ok () -> Done
      | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
+     | Error (Failure msg) -> raise_prim_exn t ~loc (Failure msg)
      | Error (Runtime_error msg) -> raise_runtime_error ~loc msg)
   | External_val { symbol; signature; at_compile_time } ->
     let handle =
@@ -1600,15 +1584,9 @@ let rec eval_expr
       ~dst_s:(slot_s frame.frame_s slot)
       ~dst_p:(slot_p frame.frame_p slot);
     Done
-  | Assign_global { global; value; value_slot; loc = _ } ->
+  | Assign_global { global; value; value_slot; loc } ->
     eval_into_slot t frame value value_slot;
-    let entry = global_entry t global in
-    (match force_global t global with
-     | Ok () -> ()
-     | Error err ->
-       (match entry.state with
-        | Failed { uncatchable; _ } -> raise (Eval_failed uncatchable)
-        | Unevaluated | Evaluating | Evaluated -> raise (Eval_failed err)));
+    let entry = ensure_global_ready t global ~loc in
     let g = Lower.global t.lower global in
     Layout_mem.copy
       g.layout
@@ -2410,6 +2388,7 @@ and dispatch_indirect
          with
          | Ok () -> Done
          | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
+         | Error (Failure msg) -> raise_prim_exn t ~loc (Failure msg)
          | Error (Runtime_error msg) -> raise_runtime_error ~loc msg)
      | None ->
        raise (Eval_failed (Error.create_s [%message "Applied a non-function"])))
@@ -2706,10 +2685,42 @@ and run_code
     ~dst_s
     ~dst_p
 
+and ensure_global_ready t gid ~loc : Global_entry.t =
+  let entry = global_entry t gid in
+  (match entry.state with
+   | Evaluated -> ()
+   | Evaluating ->
+     let g = Lower.global t.lower gid in
+     raise_runtime_error
+       ~loc
+       (sprintf
+          "%s is used before its value is defined (a value may not depend on \
+           itself)"
+          g.name)
+   | Failed { uncatchable; _ } -> raise (Eval_failed uncatchable)
+   | Unevaluated ->
+     (match force_global t gid with
+      | Ok () -> ()
+      | Error err ->
+        (match entry.state with
+         | Failed { uncatchable; _ } -> raise (Eval_failed uncatchable)
+         | Unevaluated | Evaluating | Evaluated -> raise (Eval_failed err))));
+  entry
+
 and force_global t gid : unit Or_error.t =
   let entry = global_entry t gid in
   match entry.state with
-  | Evaluated | Evaluating -> Ok ()
+  | Evaluated -> Ok ()
+  | Evaluating ->
+    let g = Lower.global t.lower gid in
+    Error
+      (Runtime_error.to_error
+         (Runtime_error.create
+            ~loc:Loc.none
+            (sprintf
+               "%s is used before its value is defined (a value may not depend \
+                on itself)"
+               g.name)))
   | Failed { error; uncatchable = _ } -> Error error
   | Unevaluated ->
     let g = Lower.global t.lower gid in
@@ -2798,7 +2809,10 @@ and force_global t gid : unit Or_error.t =
                       "Initialization of %s raised %s"
                       g.name
                       (Runtime_error.Raised.to_string_for_message exn)))
-            | Some { kind = Message _ | Reached_error | Exited _; loc = _ }
+            | Some
+                { kind = Message _ | Reached_error | Exited _ | Abstract_type _
+                ; loc = _
+                }
             | None -> error
           in
           entry.state <- Failed { error; uncatchable };

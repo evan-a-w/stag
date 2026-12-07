@@ -986,6 +986,228 @@ let main = print_int (Stag.Code.run prog)
     |}]
 ;;
 
+let%expect_test "toplevel initialization cycles through Stag.Code.run" =
+  (* Direct cycle through [Stag.Code.run]. *)
+  check {|let x : ptr[int] = Stag.Code.run .< x >.|};
+  [%expect
+    {|
+    File "a.stag", line 1, characters 36-37:
+    1 | let x : ptr[int] = Stag.Code.run .< x >.
+                                            ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Through a helper wrapping [Stag.Code.run]. *)
+  check
+    {|
+let run_code c = Stag.Code.run c
+let x : ptr[int] = run_code .< x >.
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 31-32:
+    3 | let x : ptr[int] = run_code .< x >.
+                                       ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Through a helper function in the same component. *)
+  check
+    {|
+let f (_ : unit) : ptr[int] = Stag.Code.run .< x >.
+let x : ptr[int] = f ()
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 19-20:
+    3 | let x : ptr[int] = f ()
+                           ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.f -> A.x
+    |}];
+  (* Through a quoted toplevel value in the same component. *)
+  check {|
+let q : <ptr[int]>{} = .< x >.
+let x : ptr[int] = Stag.Code.run q
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 33-34:
+    3 | let x : ptr[int] = Stag.Code.run q
+                                         ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.q -> A.x
+    |}];
+  (* Through a higher-order helper. *)
+  check {|
+let apply f a = f a
+let x : ptr[int] = apply Stag.Code.run .< x >.
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 42-43:
+    3 | let x : ptr[int] = apply Stag.Code.run .< x >.
+                                                  ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Mutual cycle. *)
+  check {|
+let x : ptr[int] = Stag.Code.run .< y >.
+let y : ptr[int] = x
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 19-20:
+    3 | let y : ptr[int] = x
+                           ^
+    Error: The value of A.y may be needed to compute itself: A.y -> A.x -> A.y
+    |}];
+  (* Non-cyclic uses: building a quote without running it, or running it only
+     inside a function, remain allowed. *)
+  check
+    ~run:true
+    {|
+let q : <ptr[int]>{} = .< x >.
+let f (_ : unit) = Stag.Code.run q
+let x : ptr[int] = Ptr.make 7
+let main = print_int (f ()).*
+|};
+  [%expect
+    {|
+    module A : sig
+      val q : <ptr[int]>{}
+      val f : unit -> ptr[int]
+      val x : ptr[int]
+      val main : unit
+    end
+    --- output ---
+    7
+    |}];
+  check
+    ~run:true
+    {|
+let x : int =
+  let _ = .< x >. in
+  Stag.Code.run .< 1 >.
+let main = print_int x
+|};
+  [%expect
+    {|
+    module A : sig
+      val x : int
+      val main : unit
+    end
+    --- output ---
+    1
+    |}];
+  (* Indirect through a mutable pointer cell. *)
+  check
+    {|
+let r : ptr[<ptr[int]>{} -> ptr[int]] = Ptr.make (fun _ -> Ptr.make 0)
+let setup = r.* <- Stag.Code.run
+let x : ptr[int] = r.* .< x >.
+|};
+  [%expect
+    {|
+    File "a.stag", line 4, characters 26-27:
+    4 | let x : ptr[int] = r.* .< x >.
+                                  ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Indirect through a helper dereferencing a mutable pointer cell. *)
+  check
+    {|
+let r : ptr[<ptr[int]>{} -> ptr[int]] = Ptr.make (fun _ -> Ptr.make 0)
+let setup = r.* <- Stag.Code.run
+let run_it c = r.* c
+let x : ptr[int] = run_it .< x >.
+|};
+  [%expect
+    {|
+    File "a.stag", line 5, characters 29-30:
+    5 | let x : ptr[int] = run_it .< x >.
+                                     ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Indirect through a mutable array cell. *)
+  check
+    {|
+let a : array[<ptr[int]>{} -> ptr[int]] = [| fun _ -> Ptr.make 0 |]
+let setup = a.[0] <- Stag.Code.run
+let x : ptr[int] = a.[0] .< x >.
+|};
+  [%expect
+    {|
+    File "a.stag", line 4, characters 28-29:
+    4 | let x : ptr[int] = a.[0] .< x >.
+                                    ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Indirect through a mutable toplevel. *)
+  check
+    {|
+let mut f : <ptr[int]>{} -> ptr[int] = fun _ -> Ptr.make 0
+let setup = f <- Stag.Code.run
+let x : ptr[int] = f .< x >.
+|};
+  [%expect
+    {|
+    File "a.stag", line 4, characters 24-25:
+    4 | let x : ptr[int] = f .< x >.
+                                ^
+    Error: The value of A.x may be needed to compute itself: A.x -> A.x
+    |}];
+  (* Deep shared DAG of callees must finish in linear time in
+     [make_toplevel_reaches_run]. *)
+  let dag_defs =
+    "let f30 (_ : unit) = 0\n"
+    ^ String.concat
+        ~sep:"\n"
+        (List.init 30 ~f:(fun i ->
+           let n = 29 - i in
+           sprintf
+             "let f%d (_ : unit) = Int.add (f%d ()) (f%d ())"
+             n
+             (n + 1)
+             (n + 1)))
+    ^ "\nlet x = let _ = f0 () in .< 1 >.\n"
+  in
+  check dag_defs;
+  [%expect
+    {|
+    module A : sig
+      val f30 : unit -> int
+      val f29 : unit -> int
+      val f28 : unit -> int
+      val f27 : unit -> int
+      val f26 : unit -> int
+      val f25 : unit -> int
+      val f24 : unit -> int
+      val f23 : unit -> int
+      val f22 : unit -> int
+      val f21 : unit -> int
+      val f20 : unit -> int
+      val f19 : unit -> int
+      val f18 : unit -> int
+      val f17 : unit -> int
+      val f16 : unit -> int
+      val f15 : unit -> int
+      val f14 : unit -> int
+      val f13 : unit -> int
+      val f12 : unit -> int
+      val f11 : unit -> int
+      val f10 : unit -> int
+      val f9 : unit -> int
+      val f8 : unit -> int
+      val f7 : unit -> int
+      val f6 : unit -> int
+      val f5 : unit -> int
+      val f4 : unit -> int
+      val f3 : unit -> int
+      val f2 : unit -> int
+      val f1 : unit -> int
+      val f0 : unit -> int
+      val x : <int>{..'_a}
+    end
+    |}]
+;;
+
 let%expect_test "places wrapped in Annotated work for &" =
   both
     {|

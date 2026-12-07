@@ -20,7 +20,7 @@ let sorted_stag_files dir =
 ;;
 
 let compile_and_run_both_programs
-  ?(opt_level = Llvm.Opt_level.O2)
+  ?(opt_level = Llvm.Opt_level.O0)
   ?runtime_codegen
   ?argv
   program
@@ -91,7 +91,7 @@ let diff_file ~expect_only ~dir filename =
          t
          ~on_expect:(fun _ -> ())));
   let tw_stdout = Buffer.contents tw_out in
-  (* 2. Lower to Core IR via Runtime_eval, compile natively at -O2, and run *)
+  (* 2. Lower to Core IR via Runtime_eval, compile natively, and run *)
   let rt_out = Buffer.create 256 in
   let rt_driver =
     Driver.check_files
@@ -136,7 +136,6 @@ let diff_file ~expect_only ~dir filename =
   Or_error.ok_exn (Core_ir.Verify.check_program prog);
   let res =
     compile_and_run_both_programs
-      ~opt_level:O2
       ~runtime_codegen:(Option.is_some runtime_codegen)
       prog
   in
@@ -145,41 +144,7 @@ let diff_file ~expect_only ~dir filename =
     raise_s
       [%message
         "Native execution failed" (filename : string) (res : Run_result.t)];
-  let equal_stdout =
-    if String.equal filename "core_basics.stag"
-    then (
-      (* Native code uses full 64-bit signed int64_t while Treewalk runs on
-         OCaml's 63-bit tagged int, so the 3 explicit 63-bit boundary tests in
-         core_basics.stag legitimately differ. Verify all other lines match
-         identically. *)
-      let normalize_63bit_to_64bit s =
-        s
-        |> String.substr_replace_all
-             ~pattern:"-46116860184273879040 -> (0)"
-             ~with_:"46116860184273879040 -> (0)"
-        |> String.substr_replace_all
-             ~pattern:"4611686018427387904 -> ()"
-             ~with_:"4611686018427387904 -> (4611686018427387904)"
-        |> String.substr_replace_all
-             ~pattern:"-4611686018427387905 -> ()"
-             ~with_:"-4611686018427387905 -> (-4611686018427387905)"
-      in
-      String.equal (normalize_63bit_to_64bit tw_stdout) res.stdout)
-    else if String.equal filename "core_sexp.stag"
-    then (
-      (* Same 64-bit vs 63-bit int_of_sexp boundary in core_sexp.stag. *)
-      let normalized =
-        String.substr_replace_all
-          tw_stdout
-          ~pattern:
-            "4611686018427387904 -> Error int_of_sexp: integer needed: \
-             4611686018427387904"
-          ~with_:"4611686018427387904 -> Ok 4611686018427387904"
-      in
-      String.equal normalized res.stdout)
-    else String.equal tw_stdout res.stdout
-  in
-  if not equal_stdout
+  if not (String.equal tw_stdout res.stdout)
   then
     raise_s
       [%message
@@ -207,11 +172,11 @@ let%expect_test "native differential parity: all tests/*.stag" =
     ("tests/*.stag native parity"
      (results
       ((arrays.stag (Matched (9 501))) (basics.stag (Matched (12 223)))
-       (code_run.stag (Matched (13 122))) (core_basics.stag (Matched (5 941)))
+       (code_run.stag (Matched (14 251))) (core_basics.stag (Matched (6 2314)))
        (core_derive_sexp.stag (Matched (27 3976)))
        (core_exn.stag (Matched (4 1088))) (core_list.stag (Matched (18 1112)))
        (core_lru.stag (Matched (8 273))) (core_map.stag (Matched (10 544)))
-       (core_option.stag (Matched (8 423))) (core_sexp.stag (Matched (15 4441)))
+       (core_option.stag (Matched (8 423))) (core_sexp.stag (Matched (15 4519)))
        (core_sexp_conv.stag (Matched (10 1003)))
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
@@ -275,7 +240,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -344,7 +309,7 @@ let%expect_test "native parity: uncaught exceptions, exit codes, match \
   in
   List.iter cases ~f:(fun (label, argv, source) ->
     let tw_out, _tw_err = run_treewalk_source ~argv source in
-    let native = compile_and_run_both_sources ~opt_level:O2 ~argv source in
+    let native = compile_and_run_both_sources ~argv source in
     let stdout_matches = String.equal tw_out native.stdout in
     print_s [%message label (stdout_matches : bool) (native : Run_result.t)]);
   [%expect
@@ -658,7 +623,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -723,7 +688,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -788,7 +753,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -882,7 +847,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -940,7 +905,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
   in
   List.iter cases ~f:(fun (label, source) ->
     let _tw_out, tw_err = run_treewalk_source source in
-    let native = compile_and_run_both_sources ~opt_level:O2 source in
+    let native = compile_and_run_both_sources source in
     let tw_failed = Option.is_some tw_err in
     print_s [%message label (tw_failed : bool) (native : Run_result.t)]);
   (* Also test erasing a Typed.Expr.External node (direct & first-class) by
@@ -1022,7 +987,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
           Or_error.ok_exn (Core_ir.Verify.check_program prog);
           prog)
     in
-    let native = compile_and_run_both_programs ~opt_level:O2 prog in
+    let native = compile_and_run_both_programs prog in
     Buffer.contents tw_out, tw_err, native
   in
   let ext_cases =
@@ -1145,7 +1110,7 @@ let persisted_test =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -1202,7 +1167,7 @@ let persisted =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -1271,7 +1236,7 @@ let _ =
   print_endline (sum bs ts es 0 "")
 |}
   in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   print_s [%message (native : Run_result.t)];
   [%expect
     {|
@@ -1329,7 +1294,7 @@ let _ =
   print_endline ""
 |}
   in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   print_s [%message (native : Run_result.t)];
   [%expect
     {| (native ((exit_code 0) (stdout "total_nodes=660 live_asts=0\n") (stderr ""))) |}]
@@ -1457,7 +1422,7 @@ let run_persisted_differential
         Or_error.ok_exn (Core_ir.Verify.check_program prog);
         prog)
   in
-  let native = compile_and_run_both_programs ~opt_level:O2 prog in
+  let native = compile_and_run_both_programs prog in
   tw_out, tw_err, native
 ;;
 
@@ -1543,7 +1508,7 @@ let%expect_test "dup_keys" =
         Or_error.ok_exn (Core_ir.Verify.check_program prog);
         prog)
   in
-  let native = compile_and_run_both_programs ~opt_level:O2 prog in
+  let native = compile_and_run_both_programs prog in
   let exact_stdout_match = String.equal tw_stdout native.stdout in
   print_s [%message (exact_stdout_match : bool) (native : Run_result.t)];
   [%expect
@@ -1654,9 +1619,7 @@ let _ =
     >.)
 |}
   in
-  let native_code =
-    compile_and_run_both_sources ~opt_level:O2 code_share_source
-  in
+  let native_code = compile_and_run_both_sources code_share_source in
   print_s [%message (native_code : Run_result.t)];
   [%expect
     {|
@@ -1865,7 +1828,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source surface_source in
-  let native = compile_and_run_both_sources ~opt_level:O2 surface_source in
+  let native = compile_and_run_both_sources surface_source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -1971,7 +1934,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -2130,7 +2093,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native_res = compile_and_run_both_sources ~opt_level:O2 source in
+  let native_res = compile_and_run_both_sources source in
   let matches =
     Option.is_none tw_err && String.equal tw_out native_res.stdout
   in
@@ -2222,7 +2185,7 @@ let _ =
       else None)
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native_res = compile_and_run_both_programs ~opt_level:O2 prog in
+  let native_res = compile_and_run_both_programs prog in
   let matches =
     Option.is_none tw_err && String.equal tw_out native_res.stdout
   in
@@ -2337,7 +2300,7 @@ let _ =
   run_round 2
 |}
   in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   print_s [%message (native : Run_result.t)];
   [%expect
     {|
@@ -2570,17 +2533,11 @@ void *test_getenv(const void *name) { return stag_getenv(name); }
       let extra_objects = [ shim_o ] in
       let c_res =
         with_temp_dir ~f:(fun dir ->
-          compile_and_run_program
-            ~opt_level:O2
-            ~extra_objects
-            ~argv:[ dir ]
-            ~env
-            prog)
+          compile_and_run_program ~extra_objects ~argv:[ dir ] ~env prog)
       in
       let stag_res =
         with_temp_dir ~f:(fun dir ->
           compile_and_run_program
-            ~opt_level:O2
             ~rt_archive:Stag_runtime_archive.content
             ~extra_objects
             ~argv:[ dir ]
@@ -3021,7 +2978,7 @@ let _ =
   print_endline ""
 |}
   in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   print_s [%message (native : Run_result.t)];
   [%expect {| (native ((exit_code 0) (stdout "ok 1 2\n") (stderr ""))) |}]
 ;;
@@ -3165,6 +3122,98 @@ let%expect_test "elements" =
     {|
     ((tw_err false) (exact_stdout_match true)
      (native ((exit_code 0) (stdout "db30a204\n") (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: 64-bit C FFI values and exit min64" =
+  let c_ffi_source =
+    {|
+external atoll : string -> C.int64 = "atoll"
+external labs : int -> int = "labs"
+external strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+
+let _ =
+  let null = Unsafe.Raw_ptr.of_int 0 in
+  let v1 = atoll "4611686018427387904" in
+  let v2 = atoll "9223372036854775807" in
+  let v3 = atoll "-9223372036854775808" in
+  let v4 = atoll "-4611686018427387905" in
+  let v5 = labs (-9223372036854775807) in
+  let v6 = labs (-4611686018427387904) in
+  let v7 = strtoull "9223372036854775807" null 10 in
+  print_int v1; print_endline "";
+  print_int v2; print_endline "";
+  print_int v3; print_endline "";
+  print_int v4; print_endline "";
+  print_int v5; print_endline "";
+  print_int v6; print_endline "";
+  print_int v7; print_endline ""
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source c_ffi_source in
+  let rt_out = Buffer.create 64 in
+  let rt_ok =
+    let program =
+      match Parser.program ~file:"c_ffi64.stag" c_ffi_source with
+      | Ok p -> p
+      | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+    in
+    let driver =
+      match
+        Driver.check
+          ~interpreter:Runtime_eval.interpreter
+          ~output:(Buffer.add_string rt_out)
+          program
+      with
+      | Ok d -> d
+      | Error failed ->
+        raise_s
+          [%message
+            "Typecheck error"
+              (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+    in
+    let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+    Exn.protect
+      ~finally:(fun () -> Runtime_eval.destroy rt)
+      ~f:(fun () ->
+        Or_error.ok_exn (Driver.eval driver);
+        true)
+  in
+  let native = compile_and_run_both_sources ~opt_level:O2 c_ffi_source in
+  let tw_matches_native = String.equal tw_out native.stdout in
+  let rt_matches_native = String.equal (Buffer.contents rt_out) native.stdout in
+  let exit_min64_native =
+    compile_and_run_both_sources
+      ~opt_level:O2
+      {|let main = exit (Unsafe.Int.lsl 1 63)|}
+  in
+  print_s
+    [%message
+      (tw_err : Error.t option)
+        (rt_ok : bool)
+        (tw_matches_native : bool)
+        (rt_matches_native : bool)
+        (native : Run_result.t)
+        (exit_min64_native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err ()) (rt_ok true) (tw_matches_native true) (rt_matches_native true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "4611686018427387904\
+        \n9223372036854775807\
+        \n-9223372036854775808\
+        \n-4611686018427387905\
+        \n9223372036854775807\
+        \n4611686018427387904\
+        \n9223372036854775807\
+        \n")
+       (stderr "")))
+     (exit_min64_native
+      ((exit_code 1) (stdout "")
+       (stderr
+        "Error: exit -9223372036854775808: the exit code must be in 0..255\n"))))
     |}]
 ;;
 
@@ -3340,5 +3389,454 @@ int main(void) {
         \nUncaught exception Late_exn \"msg-2\"\
         \n")
        (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: global init cycles, assign-during-init, and \
+                 failed initializers across treewalk, runtime_eval, C and Stag \
+                 runtimes"
+  =
+  let format_err = function
+    | None -> "Ok"
+    | Some err ->
+      (match Runtime_error.of_error err with
+       | Some re ->
+         let kind =
+           match re.kind with
+           | Message _ -> "Fatal"
+           | Raised _ -> "Raised"
+           | Reached_error -> "Reached_error"
+           | Exited code -> sprintf "Exited(%d)" code
+           | Abstract_type { name; _ } -> sprintf "Abstract_type(%s)" name
+         in
+         sprintf "%s: %s" kind (Runtime_error.message re)
+       | None -> sprintf "Other: %s" (Error.to_string_hum err))
+  in
+  let run_interp ~interpreter ~destroy source =
+    let program =
+      match Parser.program ~file:"test.stag" source with
+      | Ok p -> p
+      | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+    in
+    let out = Buffer.create 128 in
+    let driver =
+      match
+        Driver.check ~interpreter ~output:(Buffer.add_string out) program
+      with
+      | Ok d -> d
+      | Error failed ->
+        raise_s
+          [%message
+            "Typecheck error"
+              (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+    in
+    Buffer.clear out;
+    Exn.protect
+      ~finally:(fun () -> destroy (Driver.interpreter driver))
+      ~f:(fun () ->
+        let err = Result.error (Driver.eval driver) in
+        Buffer.contents out, format_err err)
+  in
+  let check_all label source =
+    let tw_out, tw_s =
+      run_interp ~interpreter:Treewalk.interpreter ~destroy:ignore source
+    in
+    let rt_out, rt_s =
+      run_interp
+        ~interpreter:Runtime_eval.interpreter
+        ~destroy:(fun interp ->
+          Runtime_eval.destroy (Runtime_eval.of_interpreter interp))
+        source
+    in
+    let native = compile_and_run_both_sources ~opt_level:O2 source in
+    let interp_match = String.equal tw_s rt_s && String.equal tw_out rt_out in
+    let stdout_match = String.equal tw_out native.stdout in
+    print_s
+      [%message
+        label
+          (interp_match : bool)
+          (stdout_match : bool)
+          (rt_s : string)
+          (native : Run_result.t)]
+  in
+  (* 1. Reading a global during its own init inside exception Failure _ handler *)
+  check_all
+    "read_during_init_caught_handler"
+    {|
+let hook : ptr[unit -> int] = Ptr.make (fun (_ : unit) -> 0)
+let read_g (_ : unit) =
+  match g with
+  | n -> n
+  | exception Failure _ -> 99
+let install : unit = hook.* <- read_g
+let g : int = hook.* ()
+|};
+  (* 2. Assigning to a mutable global during its own init (bare + caught
+     handler) *)
+  check_all
+    "assign_during_init_bare"
+    {|
+let hook : ptr[unit -> unit] = Ptr.make (fun (_ : unit) -> ())
+let write_g (_ : unit) = g <- 10
+let install : unit = hook.* <- write_g
+let mut g : int = hook.* (); 20
+|};
+  check_all
+    "assign_during_init_caught_handler"
+    {|
+let hook : ptr[unit -> unit] = Ptr.make (fun (_ : unit) -> ())
+let write_g (_ : unit) =
+  match g <- "early" with
+  | () -> ()
+  | exception Failure _ -> ()
+let install : unit = hook.* <- write_g
+let mut g : string = hook.* (); "final"
+|};
+  (* 3. Taking &g.* on a ptr global during g's own init *)
+  check_all
+    "addr_deref_during_init"
+    {|
+let hook : ptr[unit -> int] = Ptr.make (fun (_ : unit) -> 0)
+let read_g_addr (_ : unit) =
+  match (&g.*).* with
+  | n -> n
+  | exception Failure _ -> 99
+let install : unit = hook.* <- read_g_addr
+let g : ptr[int] = let _ = hook.* () in Ptr.make 1
+|};
+  (* 4a. Top-level global initializer raising Failure "boom" *)
+  check_all
+    "toplevel_init_raises"
+    {|
+let mut bad : string = raise (Failure "boom")
+|};
+  (* 4b. User read / assign forcing a global whose initializer raises:
+     uncatchable *)
+  check_all
+    "user_read_forces_raising_global"
+    {|
+let caller : int =
+  match bad with
+  | n -> n
+  | exception Failure _ -> 99
+let bad : int = raise (Failure "boom")
+|};
+  check_all
+    "user_assign_forces_raising_global"
+    {|
+let caller : int =
+  match bad <- "ok" with
+  | () -> 0
+  | exception Failure _ -> 99
+let mut bad : string = raise (Failure "boom")
+|};
+  (* 4c. Directly test native Failed (state = 3) transition when init_bad ()
+     raises and is caught by an outer Core IR frame, followed by GC and
+     subsequent read or assignment inside a catch-all exception handler. *)
+  let test_native_failed_state ~second_action =
+    let source =
+      {|
+external gc_collect : unit -> unit = "stag_gc_collect"
+let mut bad : string = raise (Failure "boom")
+let after_read (_ : unit) =
+  match bad with
+  | s -> print_endline s
+  | exception _ -> print_endline "caught-read"
+let after_assign (_ : unit) =
+  match bad <- "x" with
+  | () -> print_endline "assigned"
+  | exception _ -> print_endline "caught-assign"
+let call_gc (_ : unit) = gc_collect (); print_endline "caught-init"
+let _ =
+  match false with
+  | true -> after_read (); after_assign (); call_gc ()
+  | false -> ()
+|}
+    in
+    let base = lower_source_exn source in
+    let find_fn prefix =
+      Array.find_exn base.functions ~f:(fun (fn : Core_ir.Fn.t) ->
+        String.is_prefix fn.name ~prefix)
+    in
+    let init_bad = find_fn "init_global_bad_" in
+    let call_gc = find_fn "call_gc" in
+    let second_fn = find_fn second_action in
+    let new_entry_id = Core_ir.Fn_id.of_int (Array.length base.functions) in
+    let b =
+      Core_ir.Builder.create ~id:new_entry_id ~name:"test_failed_main" ~ret:None
+    in
+    let exn_slot = Core_ir.Builder.alloc_exn_slot b in
+    let entry_bb, _ = Core_ir.Builder.new_block b () in
+    let try_bb, _ = Core_ir.Builder.new_block b () in
+    let catch_bb, _ = Core_ir.Builder.new_block b () in
+    Core_ir.Builder.switch_to b entry_bb;
+    Core_ir.Builder.emit_void b (Exn_push exn_slot);
+    let sj = Core_ir.Builder.emit_val b I32 (Exn_setjmp exn_slot) in
+    let is_normal =
+      Core_ir.Builder.icmp b Eq sj (Core_ir.Builder.const_i32 b 0l)
+    in
+    Core_ir.Builder.terminate
+      b
+      (Branch
+         { cond = is_normal
+         ; then_ = try_bb
+         ; then_args = []
+         ; else_ = catch_bb
+         ; else_args = []
+         });
+    Core_ir.Builder.switch_to b try_bb;
+    Core_ir.Builder.emit_void
+      b
+      (Direct_call { callee = init_bad.id; args = [] });
+    Core_ir.Builder.emit_void b (Exn_pop exn_slot);
+    Core_ir.Builder.terminate b (Return None);
+    Core_ir.Builder.switch_to b catch_bb;
+    let (_ : Core_ir.Vreg.t) =
+      Core_ir.Builder.emit_val
+        b
+        (Ptr Gc)
+        (Runtime_call { fn = Take_pending_exn; args = [] })
+    in
+    Core_ir.Builder.emit_void b (Direct_call { callee = call_gc.id; args = [] });
+    Core_ir.Builder.emit_void
+      b
+      (Direct_call { callee = second_fn.id; args = [] });
+    Core_ir.Builder.terminate b (Return None);
+    let main_fn = Core_ir.Builder.finalize b ~entry:entry_bb in
+    let prog : Core_ir.Program.t =
+      { base with
+        functions = Array.append base.functions [| main_fn |]
+      ; entry_fn = Some new_entry_id
+      }
+    in
+    Or_error.ok_exn (Core_ir.Verify.check_program prog);
+    let res = compile_and_run_both_programs ~opt_level:O2 prog in
+    print_s [%message second_action (res : Run_result.t)]
+  in
+  test_native_failed_state ~second_action:"after_read";
+  test_native_failed_state ~second_action:"after_assign";
+  [%expect
+    {|
+    (read_during_init_caught_handler (interp_match true) (stdout_match true)
+     (rt_s
+      "Fatal: g is used before its value is defined (a value may not depend on itself)")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:4:8-9: g is used before its value is defined (a value may not depend on itself)\n"))))
+    (assign_during_init_bare (interp_match true) (stdout_match true)
+     (rt_s
+      "Fatal: g is used before its value is defined (a value may not depend on itself)")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:3:25-32: g is used before its value is defined (a value may not depend on itself)\n"))))
+    (assign_during_init_caught_handler (interp_match true) (stdout_match true)
+     (rt_s
+      "Fatal: g is used before its value is defined (a value may not depend on itself)")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:4:8-20: g is used before its value is defined (a value may not depend on itself)\n"))))
+    (addr_deref_during_init (interp_match true) (stdout_match true)
+     (rt_s
+      "Fatal: g is used before its value is defined (a value may not depend on itself)")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:4:10-11: g is used before its value is defined (a value may not depend on itself)\n"))))
+    (toplevel_init_raises (interp_match true) (stdout_match true)
+     (rt_s "Raised: Uncaught exception Failure \"boom\"")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr "Uncaught exception Failure \"boom\"\n"))))
+    (user_read_forces_raising_global (interp_match true) (stdout_match true)
+     (rt_s "Fatal: Initialization of bad raised Failure \"boom\"")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr "Fatal error: test.stag:6:16-38: Initialization of bad failed\n"))))
+    (user_assign_forces_raising_global (interp_match true) (stdout_match true)
+     (rt_s "Fatal: Initialization of bad raised Failure \"boom\"")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr "Fatal error: test.stag:6:23-45: Initialization of bad failed\n"))))
+    (after_read
+     (res
+      ((exit_code 2) (stdout "caught-init\n")
+       (stderr "Fatal error: test.stag:3:23-45: Initialization of bad failed\n"))))
+    (after_assign
+     (res
+      ((exit_code 2) (stdout "caught-init\n")
+       (stderr "Fatal error: test.stag:3:23-45: Initialization of bad failed\n"))))
+    |}]
+;;
+
+let%expect_test "native parity: C FFI marshalling errors raise catchable \
+                 Failure across Treewalk, Runtime_eval, and native (C + Stag \
+                 runtimes)"
+  =
+  let run_rt_source source =
+    let out = Buffer.create 64 in
+    let program =
+      match Parser.program ~file:"ffi_parity.stag" source with
+      | Ok p -> p
+      | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+    in
+    let driver =
+      match
+        Driver.check
+          ~interpreter:Runtime_eval.interpreter
+          ~output:(Buffer.add_string out)
+          program
+      with
+      | Ok d -> d
+      | Error failed ->
+        raise_s
+          [%message
+            "RT typecheck error"
+              (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+    in
+    let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+    Exn.protect
+      ~finally:(fun () -> Runtime_eval.destroy rt)
+      ~f:(fun () ->
+        let err_msg =
+          match Driver.eval driver with
+          | Ok () -> None
+          | Error err ->
+            Some
+              (Stag_eval.Runtime_error.of_error err
+               |> Option.value_exn
+               |> Stag_eval.Runtime_error.message)
+        in
+        Buffer.contents out, err_msg)
+  in
+  let caught_source =
+    {|
+external c_strlen : string -> C.size_t = "strlen"
+external c_strnlen : string -> C.size_t -> C.size_t = "strnlen"
+external c_strcmp : string -> string -> C.int = "strcmp"
+external c_i8 : C.int8 -> C.int = "toupper"
+external c_u8 : C.uint8 -> C.int = "tolower"
+external c_i16 : C.int16 -> C.int = "isdigit"
+external c_u16 : C.uint16 -> C.int = "isalpha"
+external c_abs : C.int -> C.int = "abs"
+external c_u32 : C.uint32 -> C.int = "isspace"
+external c_ffsll_u64 : C.uint64 -> C.int = "ffsll"
+external c_strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+
+let report label f =
+  let res =
+    match f () with
+    | n -> Int.to_string n
+    | exception Failure msg -> String.append "CAUGHT: " msg
+  in
+  print_string label;
+  print_string " => ";
+  print_endline res
+
+let _ =
+  let null = Unsafe.Raw_ptr.of_int 0 in
+  report "strlen_nul" (fun _ -> c_strlen "a\000b");
+  report "int8_hi" (fun _ -> c_i8 128);
+  report "int8_lo" (fun _ -> c_i8 (-129));
+  report "uint8_neg" (fun _ -> c_u8 (-1));
+  report "uint8_hi" (fun _ -> c_u8 256);
+  report "int16_hi" (fun _ -> c_i16 32768);
+  report "uint16_neg" (fun _ -> c_u16 (-1));
+  report "int_hi" (fun _ -> c_abs 2147483648);
+  report "uint32_neg" (fun _ -> c_u32 (-1));
+  report "uint64_neg" (fun _ -> c_ffsll_u64 (-1));
+  report "size_t_neg" (fun _ -> c_strnlen "abc" (-1));
+  report "uint64_ret_min_oob" (fun _ -> c_strtoull "9223372036854775808" null 10);
+  report "uint64_ret_max_oob" (fun _ -> c_strtoull "18446744073709551615" null 10);
+  let partial_strnlen = c_strnlen "abc" in
+  report "curried_size_t_neg" (fun _ -> partial_strnlen (-1));
+  let partial_strcmp = c_strcmp "ok" in
+  report "curried_strcmp_nul" (fun _ -> partial_strcmp "bad\000str");
+  report "left_to_right_arg_order" (fun _ -> c_strnlen "a\000b" (-1))
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source caught_source in
+  let rt_out, rt_err = run_rt_source caught_source in
+  let native_o0 = compile_and_run_both_sources ~opt_level:O0 caught_source in
+  let native_o2 = compile_and_run_both_sources ~opt_level:O2 caught_source in
+  let all_match =
+    Option.is_none tw_err
+    && Option.is_none rt_err
+    && native_o0.exit_code = 0
+    && Run_result.equal native_o0 native_o2
+    && String.equal tw_out native_o0.stdout
+    && String.equal rt_out native_o0.stdout
+  in
+  print_s [%message (all_match : bool)];
+  print_string native_o0.stdout;
+  (* Uncaught FFI Failure at top level across all three engines. *)
+  let uncaught_cases =
+    [ ( "uncaught_nul"
+      , {|
+external c_strlen : string -> C.size_t = "strlen"
+let _ = c_strlen "a\000b"
+|}
+      )
+    ; ( "uncaught_u64_ret"
+      , {|
+external c_strtoull : string -> C.ptr -> C.int -> C.uint64 = "strtoull"
+let _ = c_strtoull "9223372036854775808" (Unsafe.Raw_ptr.of_int 0) 10
+|}
+      )
+    ]
+  in
+  List.iter uncaught_cases ~f:(fun (name, source) ->
+    let _, tw_err = run_treewalk_source source in
+    let _, rt_msg = run_rt_source source in
+    let native = compile_and_run_both_sources ~opt_level:O2 source in
+    let tw_msg =
+      Option.map tw_err ~f:(fun e ->
+        Stag_eval.Runtime_error.of_error e
+        |> Option.value_exn
+        |> Stag_eval.Runtime_error.message)
+    in
+    let interp_match = Option.equal String.equal tw_msg rt_msg in
+    let native_matches =
+      match tw_msg with
+      | Some m -> String.equal native.stderr (m ^ "\n")
+      | None -> false
+    in
+    print_s
+      [%message
+        name
+          (interp_match : bool)
+          (native_matches : bool)
+          (native : Run_result.t)]);
+  [%expect
+    {|
+    (all_match true)
+    strlen_nul => CAUGHT: The external strlen: argument 1 contains a NUL byte
+    int8_hi => CAUGHT: The external toupper: argument 1 is out of range of C.int8
+    int8_lo => CAUGHT: The external toupper: argument 1 is out of range of C.int8
+    uint8_neg => CAUGHT: The external tolower: argument 1 is out of range of C.uint8
+    uint8_hi => CAUGHT: The external tolower: argument 1 is out of range of C.uint8
+    int16_hi => CAUGHT: The external isdigit: argument 1 is out of range of C.int16
+    uint16_neg => CAUGHT: The external isalpha: argument 1 is out of range of C.uint16
+    int_hi => CAUGHT: The external abs: argument 1 is out of range of C.int
+    uint32_neg => CAUGHT: The external isspace: argument 1 is out of range of C.uint32
+    uint64_neg => CAUGHT: The external ffsll: argument 1 is out of range of C.uint64
+    size_t_neg => CAUGHT: The external strnlen: argument 2 is out of range of C.size_t
+    uint64_ret_min_oob => CAUGHT: The external strtoull: returned value out of signed 64-bit int range
+    uint64_ret_max_oob => CAUGHT: The external strtoull: returned value out of signed 64-bit int range
+    curried_size_t_neg => CAUGHT: The external strnlen: argument 2 is out of range of C.size_t
+    curried_strcmp_nul => CAUGHT: The external strcmp: argument 2 contains a NUL byte
+    left_to_right_arg_order => CAUGHT: The external strnlen: argument 1 contains a NUL byte
+    (uncaught_nul (interp_match true) (native_matches true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Uncaught exception Failure \"The external strlen: argument 1 contains a NUL byte\"\n"))))
+    (uncaught_u64_ret (interp_match true) (native_matches true)
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Uncaught exception Failure \"The external strtoull: returned value out of signed 64-bit int range\"\n"))))
     |}]
 ;;

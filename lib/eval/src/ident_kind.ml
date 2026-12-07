@@ -16,6 +16,16 @@ let describe = function
   | Tyvar -> "a type variable name"
 ;;
 
+let token_name (t : t) (token : Token.t) =
+  match t, token with
+  | (Lower | Binder), Lident name -> Some name
+  | Binder, Underscore -> Some "_"
+  | Upper, Uident name -> Some name
+  | Label, Label name -> Some name
+  | Tyvar, Tyvar name -> Some name
+  | _ -> None
+;;
+
 let accepts t text =
   let prefix =
     match t with
@@ -28,19 +38,32 @@ let accepts t text =
   | Ok [| { token; loc }; { token = Eof; _ } |] ->
     loc.start.#offset = 0
     && loc.stop.#offset = String.length written
-    &&
-      (match t, token with
-      | (Lower | Binder), Lident _ | Binder, Underscore -> true
-      | Upper, Uident _ | Label, Label _ | Tyvar, Tyvar _ -> true
-      | _ -> false)
+    && Option.is_some (token_name t token)
   | Ok _ | Error _ -> false
 ;;
+
+module Decl_path_kind = struct
+  type outer = t
+
+  type t =
+    | Lower
+    | Upper
+  [@@deriving sexp_of]
+
+  let to_ident_kind : t -> outer = function
+    | Lower -> Lower
+    | Upper -> Upper
+  ;;
+
+  let describe t = describe (to_ident_kind t)
+end
 
 (* A recursive descent over a written path: its segments, separated by [.] (but
    in parentheses); each a module's (a capitalized identifier, applied to
    parenthesized paths, or, in an argument, a [struct] argument's [M#1]), the
-   last as [t] accepts. *)
-let parse_path t text =
+   last as [kind] accepts. *)
+let parse_decl_path (kind : Decl_path_kind.t) text =
+  let t = Decl_path_kind.to_ident_kind kind in
   let length = String.length text in
   let exception Malformed in
   let ident pos =

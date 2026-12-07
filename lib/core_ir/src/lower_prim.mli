@@ -26,7 +26,7 @@ val lower_prim
   -> args:Arg_loc.t array
   -> dst_s:Vreg.t
   -> dst_p:Vreg.t
-  -> unit Or_error.t
+  -> unit
 
 val extern_param_layouts : C_signature.t -> Layout.t array
 val extern_result_layout : C_signature.t -> Layout.t

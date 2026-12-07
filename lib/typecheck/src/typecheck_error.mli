@@ -465,6 +465,9 @@ val is_already_reported : t -> bool
 (** The module and [erroneous] of the [Hidden_by_signature] [t] is, or wraps. *)
 val hidden_by_signature : t -> (Module_path.t * bool) option
 
+(** The runtime error of a splice evaluation failure [t] is, or wraps. *)
+val splice_evaluation_error : t -> Error.t option
+
 (** [t] with [in_scope], unless it has one. *)
 val within : t -> in_scope:In_scope.t Lazy.t -> t
 

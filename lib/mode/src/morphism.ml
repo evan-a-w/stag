@@ -14,6 +14,7 @@ type t =
   }
 
 let compare a b = Int.compare a.code b.code
+let equal a b = Int.equal a.code b.code
 
 let make_code ~src_index ~dst_index right =
   Array.fold

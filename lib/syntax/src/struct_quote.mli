@@ -1,9 +1,5 @@
 open! Import
 
-(** Whether the declarations hold an expression that did not parse, which
-    [expand] can't express. *)
-val did_not_parse : Syntax.Toplevel.t list -> bool
-
 (** The expression a struct quote [.< struct toplevels end >.] at [loc] is sugar
     for: building its declarations as a [list[Stag.Toplevel.t]] with the
     prelude's constructors. Each antiquote is first bound, in order, by a let

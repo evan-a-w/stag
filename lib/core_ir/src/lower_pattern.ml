@@ -121,7 +121,7 @@ let rec lower_pattern
        | Unit -> Ok ()
        | Int expected ->
          let v = Builder.load b ~ptr:src_s ~offset:0 I64 in
-         let c = Builder.const_int b expected in
+         let c = Builder.const_i64 b expected in
          let cond = Builder.icmp b Eq v c in
          let ok_bb, _ = Builder.new_block b () in
          Builder.terminate

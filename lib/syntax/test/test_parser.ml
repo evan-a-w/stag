@@ -75,7 +75,7 @@ let show_locs sexp_of_t parse source =
 
 let%expect_test "literals and variables" =
   expr "1";
-  expr "4611686018427387903";
+  expr "9223372036854775807";
   expr "true";
   expr "false";
   expr "'c'";
@@ -89,7 +89,7 @@ let%expect_test "literals and variables" =
   [%expect
     {|
     (Lit (Int 1))
-    (Lit (Int 4611686018427387903))
+    (Lit (Int 9223372036854775807))
     (Lit (Bool true))
     (Lit (Bool false))
     (Lit (Char c))
@@ -105,7 +105,7 @@ let%expect_test "literals and variables" =
 
 let%expect_test "negative literals" =
   expr "-1";
-  expr "-4611686018427387904";
+  expr "-9223372036854775808";
   expr "f -1";
   expr "f -1 -2_000";
   expr "Some -1";
@@ -121,7 +121,7 @@ let%expect_test "negative literals" =
   [%expect
     {|
     (Lit (Int -1))
-    (Lit (Int -4611686018427387904))
+    (Lit (Int -9223372036854775808))
     (App (Var f ()) (Lit (Int -1)))
     (App (App (Var f ()) (Lit (Int -1))) (Lit (Int -2000)))
     (Construct Some ((Lit (Int -1))))

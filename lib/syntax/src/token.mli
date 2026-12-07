@@ -1,7 +1,7 @@
 open! Import
 
 type t =
-  | Int of int
+  | Int of int64
   | Char of char
   | String of string
   | Lident of string

@@ -843,7 +843,7 @@ let%expect_test "an update of fields by ref round trips" =
     expr
       (Record_update
          ( expr (Var (Path (Syntax.Path.name "v"), Syntax.Annot.none))
-         , [ at (Syntax.Decl_path.resolved "A.N.x"), expr (Lit (Int 1))
+         , [ at (Syntax.Decl_path.resolved "A.N.x"), expr (Lit (Int 1L))
            ; at (Syntax.Decl_path.Path (Syntax.Path.name "y")), expr (Lit Unit)
            ] ))
   in
@@ -1083,7 +1083,7 @@ let other = Mine.Some 1
   in
   print_program (replace_none (values "Other.decls"));
   [%expect {| ((Let x () () (Lit (Int 1)))) |}];
-  print_program (Int 1);
+  print_program (Int 1L);
   [%expect {| Malformed syntax: expected list, got 1 |}]
 ;;
 
@@ -1866,7 +1866,7 @@ let%expect_test "nontail is rejected in Stag.Expr.Attributed" =
     at
       (Syntax.Expr.App
          ( at (Syntax.Expr.Var (Path (Syntax.Path.name "f"), Syntax.Annot.none))
-         , at (Syntax.Expr.Lit (Int 1)) ))
+         , at (Syntax.Expr.Lit (Int 1L)) ))
   in
   let check_attr name payload =
     let expr =

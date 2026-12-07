@@ -3,27 +3,14 @@ module Addr = Memory.Addr
 
 let next_synthetic_id = Stdlib.Atomic.make (-1_000_000_000)
 let fresh_id () = Stdlib.Atomic.fetch_and_add next_synthetic_id (-1)
-let stag_type_name = Prelude_path.canonical "Stag.Type.t"
-let cons_canonical_name = Prelude_path.canonical "Cons"
-
-let ref_type_names =
-  String.Set.of_list
-    (List.map
-       [ "Stag.Type_ref.t"
-       ; "Stag.Constructor_ref.t"
-       ; "Stag.Field_ref.t"
-       ; "Stag.Value_ref.t"
-       ]
-       ~f:Prelude_path.canonical)
-;;
-
 let addr_to_nativeint addr = Nativeint_u.to_nativeint (Addr.to_word addr)
 let addr_of_nativeint word = Addr.of_word (Nativeint_u.of_nativeint word)
 
 let qualify_member ~type_name member_name =
-  match String.rsplit2 type_name ~on:'.' with
-  | Some (prefix, _) -> prefix ^ "." ^ member_name
-  | None -> member_name
+  let { Canonical_name.module_; name = _ } =
+    Canonical_name.of_string type_name
+  in
+  Canonical_name.create module_ member_name |> Canonical_name.to_string
 ;;
 
 let expand_ty runtime_types ty =
@@ -108,19 +95,61 @@ let extract_single_ty_arg (args : Type.arg list) : Type.ty option =
 
 let is_unit_ty runtime_types ty =
   match expand_ty runtime_types ty with
-  | TCon ("unit", []) | TVar _ -> true
+  | TVar _ -> true
+  | TCon (name, []) ->
+    (match Builtin_type.find_kind name with
+     | Some Unit -> true
+     | Some
+         ( Int
+         | Bool
+         | Char
+         | String
+         | Exn
+         | Error
+         | Ptr
+         | Array
+         | Box
+         | Offset
+         | Raw_ptr )
+     | None -> false)
   | _ -> false
+;;
+
+let error_of_runtime_type_error ~where ~ty (error : Runtime_types.Error.t) =
+  let detail =
+    [%message
+      where ~ty:(Type.to_string_hum ty : string) (error : Runtime_types.Error.t)]
+  in
+  match error with
+  | Abstract_type name ->
+    Stag_eval.Runtime_error.to_error
+      { Stag_eval.Runtime_error.loc = Loc.none
+      ; kind = Abstract_type { name; detail }
+      }
+  | Unresolved_ty _
+  | Unresolved_row _
+  | Unresolved_presence _
+  | Recursive_row _
+  | Unknown_type _
+  | Wrong_arity _
+  | Recursive_ty _
+  | Row_expected _
+  | Recursive _
+  | Error_type
+  | Too_deep _
+  | Too_large _
+  | Layout _ -> Error.create_s detail
 ;;
 
 let layout_of_ty runtime_types ty =
   match Runtime_types.layout runtime_types ty with
   | Ok layout -> Ok layout
   | Error error ->
-    Or_error.error_s
-      [%message
-        "Type_layout_util: cannot compute layout"
-          ~ty:(Type.to_string_hum ty : string)
-          (error : Runtime_types.Error.t)]
+    Error
+      (error_of_runtime_type_error
+         ~where:"Type_layout_util: cannot compute layout"
+         ~ty
+         error)
 ;;
 
 let layout_of_ty_exn runtime_types ty =

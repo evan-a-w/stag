@@ -935,9 +935,6 @@ and expr_type
             && Option.is_none scope.quote
     then node (Expect expected) Type.unit
     else fail (Typecheck_error.create ~loc Expect_outside_expect_test)
-  | Struct_quote toplevels when Struct_quote.did_not_parse toplevels ->
-    Program_env.mark_syntax_errors scope.program;
-    node (Error []) Type.error
   | Struct_quote toplevels ->
     (match Struct_quote.expand toplevels ~loc with
      | Ok expanded ->
@@ -4044,10 +4041,18 @@ and provides_assigned t ~name ~assigned ~mutable_ ~loc =
       ~error:(Typecheck_error.create ~loc (Spliced_code_assigns_immutable name))
 ;;
 
+module Path_key = struct
+  type t = string list [@@deriving compare, sexp_of]
+
+  include functor Comparable.Make_plain
+end
+
 module Checked = struct
+  type sealed_implementations = Signature.t Path_key.Map.t
+
   type t =
     { signature : Signature.t
-    ; implementations : Signature.t
+    ; sealed_implementations : sealed_implementations
     ; program : Typed.Program.t
     ; expansions : Expansion.t list
     ; references : (Loc.t * Name_reference.t) list option
@@ -4055,6 +4060,29 @@ module Checked = struct
     ; warnings : Typecheck_error.t list
     ; crosses : Type.ty -> bool
     }
+
+  let implementation t ~path =
+    let rec replace items ~prefix = function
+      | [] -> items
+      | segment :: rest ->
+        let next_prefix = prefix @ [ segment ] in
+        List.map items ~f:(function
+          | Signature.Item.Module { name; implementation = None; items }
+            when String.equal name segment ->
+            let items =
+              Option.value
+                (Map.find t.sealed_implementations next_prefix)
+                ~default:items
+            in
+            Signature.Item.Module
+              { name
+              ; implementation = None
+              ; items = replace items ~prefix:next_prefix rest
+              }
+          | item -> item)
+    in
+    replace t.signature ~prefix:[] path
+  ;;
 end
 
 module Failed = struct
@@ -7583,25 +7611,27 @@ let check_module t (program_env : Program_env.t) module_
       ]
     | errors -> errors
   in
+  let rec collect_sealed_implementations module_ ~prefix =
+    List.concat_map (Module_scope.declarations module_) ~f:(fun toplevel ->
+      match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+      | Sealed_module (name, _, _) ->
+        let child = Module_scope.enter module_ name.txt in
+        let path = prefix @ [ name.txt ] in
+        (path, signature t program_env child ~complete:false)
+        :: collect_sealed_implementations child ~prefix:path
+      | Module (name, _) | Module_splice (name, _, _) ->
+        let child = Module_scope.enter module_ name.txt in
+        let path = prefix @ [ name.txt ] in
+        collect_sealed_implementations child ~prefix:path
+      | _ -> [])
+  in
   let checked =
     { Checked.signature =
         signature t program_env module_ ~complete:(List.is_empty errors)
-    ; implementations =
-        List.filter_map (Module_scope.declarations module_) ~f:(fun toplevel ->
-          match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-          | Sealed_module (name, _, _) ->
-            Some
-              (Signature.Item.Module
-                 { name = name.txt
-                 ; implementation = None
-                 ; items =
-                     signature
-                       t
-                       program_env
-                       (Module_scope.enter module_ name.txt)
-                       ~complete:false
-                 })
-          | _ -> None)
+    ; sealed_implementations =
+        Path_key.Map.of_alist_reduce
+          (collect_sealed_implementations module_ ~prefix:[])
+          ~f:(fun first _ -> first)
     ; program
     ; expansions = expansions module_
     ; references = Type_env.references program_env.type_env

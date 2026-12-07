@@ -1,7 +1,7 @@
 open! Import
 
 type t =
-  | Int of int
+  | Int of int64
   | Char of char
   | String of string
   | Lident of string
@@ -111,7 +111,7 @@ let keyword = function
 ;;
 
 let to_string = function
-  | Int n -> Int.to_string n
+  | Int n -> Int64.to_string n
   | Char c -> sprintf "'%s'" (Char.escaped c)
   | String s -> sprintf "\"%s\"" (String.escaped s)
   | Lident s | Uident s -> s

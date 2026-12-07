@@ -84,6 +84,39 @@ module Prim_op : sig
     | String_get
   [@@deriving sexp_of, compare, equal]
 
+  module Slow : sig
+    type t =
+      | Print_string
+      | Print_endline
+      | Print_int
+      | Print_char
+      | Prerr_string
+      | Prerr_endline
+      | Flush
+      | Read_line
+      | Read_all_stdin
+      | Read_file
+      | Write_file
+      | Argv
+      | Int_to_string
+      | Int_of_string_exn
+      | String_concat
+      | String_append
+      | String_sub
+      | Char_to_string
+    [@@deriving sexp_of, compare, equal]
+  end
+
+  module Classification : sig
+    type fast := t
+
+    type t =
+      | Fast of fast
+      | Slow of Slow.t
+    [@@deriving sexp_of, compare, equal]
+  end
+
+  val classify : Prim.t -> Classification.t
   val of_prim : Prim.t -> t option
 end
 

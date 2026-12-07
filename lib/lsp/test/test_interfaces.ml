@@ -106,3 +106,115 @@ let%expect_test "hover and definitions through a library's interface" =
         1:7 -> lib/counter.stag 0:4-0:8
         |}])
 ;;
+
+let%expect_test "semantic tokens and document symbols for .stagi files" =
+  let print_symbols client file =
+    match
+      Client.request
+        client
+        "textDocument/documentSymbol"
+        (Client.text_document client file)
+    with
+    | None -> print_endline "none"
+    | Some json -> Client.print_json client json
+  in
+  Client.with_server ~files:project (fun client ->
+    Client.did_open client "lib/counter.stagi";
+    print_endline "-- tokens --";
+    Client.print_semantic_tokens client "lib/counter.stagi";
+    print_endline "-- symbols --";
+    print_symbols client "lib/counter.stagi";
+    [%expect
+      {|
+      -- tokens --
+      0:0+4 Keyword "type"
+      0:5+1 Type (declaration) "t"
+      1:0+3 Keyword "val"
+      1:4+4 Function (declaration) "make"
+      1:11+3 Type "int"
+      1:15+2 Operator "->"
+      1:18+1 Type "t"
+      2:0+3 Keyword "val"
+      2:4+3 Function (declaration) "get"
+      2:10+1 Type "t"
+      2:12+2 Operator "->"
+      2:15+3 Type "int"
+      -- symbols --
+      [
+        {
+          "children": [],
+          "kind": 5,
+          "name": "t",
+          "range": {
+            "start": { "line": 0, "character": 0 },
+            "end": { "line": 0, "character": 6 }
+          },
+          "selectionRange": {
+            "start": { "line": 0, "character": 5 },
+            "end": { "line": 0, "character": 6 }
+          }
+        },
+        {
+          "children": [],
+          "kind": 12,
+          "name": "make",
+          "range": {
+            "start": { "line": 1, "character": 0 },
+            "end": { "line": 1, "character": 19 }
+          },
+          "selectionRange": {
+            "start": { "line": 1, "character": 4 },
+            "end": { "line": 1, "character": 8 }
+          }
+        },
+        {
+          "children": [],
+          "kind": 12,
+          "name": "get",
+          "range": {
+            "start": { "line": 2, "character": 0 },
+            "end": { "line": 2, "character": 18 }
+          },
+          "selectionRange": {
+            "start": { "line": 2, "character": 4 },
+            "end": { "line": 2, "character": 7 }
+          }
+        }
+      ]
+      |}])
+;;
+
+let%expect_test "orphan library .stagi with syntax error still seals the \
+                 library"
+  =
+  Client.with_server
+    ~files:
+      [ "stag-project", ""
+      ; "lib/stag", "(library (name lib))"
+      ; "lib/counter.stag", "let make (n : int) = n\nlet hidden = 1\n"
+      ; "lib/lib.stagi", "module Counter : sig\n  val make : int -> int\nend\n"
+      ; "app/stag", "(executable (name app) (libraries lib))"
+      ; ( "app/main.stag"
+        , "let c = Lib.Counter.make 1\nlet d = Lib.Counter.hidden\n" )
+      ]
+    (fun client ->
+      Client.did_open client "app/main.stag";
+      Client.did_open client "lib/lib.stagi";
+      [%expect
+        {|
+        diagnostics app/main.stag (version 1):
+          1:8-1:26 error: Unbound value Lib.Counter.hidden (the signature of Lib.Counter hides it)
+        |}];
+      (* Introducing a syntax error after [module Counter] keeps [Lib] sealed by
+         the recovered items before the error: [hidden] stays hidden. *)
+      Client.did_change
+        client
+        "lib/lib.stagi"
+        ~version:2
+        "module Counter : sig\n  val make : int -> int\nend\nval broken = (\n";
+      [%expect
+        {|
+        diagnostics lib/lib.stagi (version 2):
+          3:11-3:12 error: Expected `:`, found `=`
+        |}])
+;;

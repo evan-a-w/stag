@@ -67,12 +67,12 @@ Errors are reported like OCaml's.
       ^
   Error: Expected `)` to close this `(` (opened at 1:8), found end of file
   [1]
-  $ printf 'let x = 4611686018427387904\n' > big.stag
+  $ printf 'let x = 9223372036854775808\n' > big.stag
   $ stag check big.stag
   File "big.stag", line 1, characters 8-27:
-  1 | let x = 4611686018427387904
+  1 | let x = 9223372036854775808
               ^^^^^^^^^^^^^^^^^^^
-  Error: Integer literal 4611686018427387904 exceeds the range of int
+  Error: Integer literal 9223372036854775808 exceeds the range of int
   [1]
   $ printf 'let s = "abc\n' > lex.stag
   $ stag check lex.stag

@@ -668,3 +668,19 @@ type t['a] = .~(%{splice})
     type t['a] = A of 'a
     |}]
 ;;
+
+let%expect_test "optional record field with pointer_free bound crosses modes" =
+  let source =
+    {|
+let f : {`x?'p : 'a} @ local -> {`x?'p : 'a} @ global with 'a : pointer_free = fun r -> r
+let g (r : {`x?'p : 'a} @ local) : {`x?'p : 'a} @ global with 'a : pointer_free = r
+|}
+  in
+  modes source;
+  Mode_helpers.round_trip source ~show:`Quiet;
+  [%expect
+    {|
+    val f : {`x?'a : 'b} @ local -> {`x?'a : 'b} with 'b : pointer_free
+    val g : {`x?'a : 'b} @ 'm0 -> {`x?'a : 'b} @ 'm1 with 'b : pointer_free and local <= 'm0 and access('m0) <= access('m1) and 'm1 <= global
+    |}]
+;;

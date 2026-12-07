@@ -297,8 +297,8 @@ let catch_invalid f =
 
 let%expect_test "out-of-bounds and invalid length exceptions" =
   let a = [|1; 2|] in
-  let min_int = Int.sub (-4611686018427387903) 1 in
-  let max_int = 4611686018427387903 in
+  let min_int = -9223372036854775808 in
+  let max_int = 9223372036854775807 in
   print_endline (catch_invalid (fun (_ : unit) -> a.[-1]));
   print_endline (catch_invalid (fun (_ : unit) -> a.[2]));
   print_endline (catch_invalid (fun (_ : unit) -> a.[min_int]));

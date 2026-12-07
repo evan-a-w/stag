@@ -311,11 +311,29 @@ let rec shapes_equal (a : Shape.t) (b : Shape.t) =
 
 let unit_shape = Shape.Struct { repr = Default; fields = [] }
 
+let is_error_builtin name =
+  match Builtin_type.find_kind name with
+  | Some Error -> true
+  | Some
+      ( Int
+      | Bool
+      | Char
+      | Unit
+      | String
+      | Exn
+      | Ptr
+      | Array
+      | Box
+      | Offset
+      | Raw_ptr )
+  | None -> false
+;;
+
 let replace_error_with_unit ~fresh_id ty =
   let seen = Int.Table.create () in
   let rec go_ty (ty : Type.ty) : Type.ty =
     match Type.canonical_ty ty with
-    | TCon (name, _) when String.equal name Type.error_name -> Type.unit
+    | TCon (name, _) when is_error_builtin name -> Type.unit
     | TVar _ as ty -> ty
     | TArrow (a, r, m) -> TArrow (go_ty a, go_ty r, m)
     | TTuple tys -> TTuple (List.map tys ~f:go_ty)
@@ -369,9 +387,16 @@ let shape_of_concrete_ty t ty =
     (match
        Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) ty
      with
-     | TCon (name, _) when String.equal name Type.error_name -> Ok unit_shape
+     | TCon (name, _) when is_error_builtin name -> Ok unit_shape
      | _ ->
        let compute ty =
+         let err error =
+           Error
+             (Type_layout_util.error_of_runtime_type_error
+                ~where:"Lower: cannot compute shape"
+                ~ty
+                error)
+         in
          match Runtime_types.shape t.runtime_types ty with
          | Ok shape ->
            Hashtbl.set t.shape_cache ~key ~data:shape;
@@ -382,18 +407,8 @@ let shape_of_concrete_ty t ty =
             | Ok shape ->
               Hashtbl.set t.shape_cache ~key ~data:shape;
               Ok shape
-            | Error error ->
-              Or_error.error_s
-                [%message
-                  "Lower: cannot compute shape"
-                    ~ty:(Type.to_string_hum ty : string)
-                    (error : Runtime_types.Error.t)])
-         | Error error ->
-           Or_error.error_s
-             [%message
-               "Lower: cannot compute shape"
-                 ~ty:(Type.to_string_hum ty : string)
-                 (error : Runtime_types.Error.t)]
+            | Error error -> err error)
+         | Error error -> err error
        in
        compute ty)
 ;;
@@ -406,10 +421,16 @@ let layout_of_concrete_ty t ty =
     (match
        Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) ty
      with
-     | TCon (name, _) when String.equal name Type.error_name ->
-       Ok Slot.unit_layout
+     | TCon (name, _) when is_error_builtin name -> Ok Slot.unit_layout
      | _ ->
        let compute ty =
+         let err error =
+           Error
+             (Type_layout_util.error_of_runtime_type_error
+                ~where:"Lower: cannot compute layout"
+                ~ty
+                error)
+         in
          match Runtime_types.layout t.runtime_types ty with
          | Ok layout ->
            Hashtbl.set t.layout_cache ~key ~data:layout;
@@ -420,18 +441,8 @@ let layout_of_concrete_ty t ty =
             | Ok layout ->
               Hashtbl.set t.layout_cache ~key ~data:layout;
               Ok layout
-            | Error error ->
-              Or_error.error_s
-                [%message
-                  "Lower: cannot compute layout"
-                    ~ty:(Type.to_string_hum ty : string)
-                    (error : Runtime_types.Error.t)])
-         | Error error ->
-           Or_error.error_s
-             [%message
-               "Lower: cannot compute layout"
-                 ~ty:(Type.to_string_hum ty : string)
-                 (error : Runtime_types.Error.t)]
+            | Error error -> err error)
+         | Error error -> err error
        in
        compute ty)
 ;;
@@ -3278,7 +3289,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%bind root, steps = place_path t ctx path in
     let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in
     (match Layout.address_offset root_layout steps with
-     | Some offset -> Ok (Compiled.Expr.Lit (Int offset))
+     | Some offset -> Ok (Compiled.Expr.Lit (Int (Int64.of_int offset)))
      | None ->
        let%bind part_ty, _ = layout_of_ty t ctx.subst path.ty in
        Error

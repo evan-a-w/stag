@@ -2,21 +2,25 @@ open! Import
 open Type_layout_util
 module Addr = Memory.Addr
 
-let expect_prim_ty runtime_types ty expected =
+let expect_prim_ty runtime_types ty (expected : Builtin_type.Kind.t) =
   match expand_ty runtime_types ty with
-  | TCon (name, []) when String.equal name expected -> ()
+  | TCon (name, [])
+    when Option.equal
+           Builtin_type.Kind.equal
+           (Builtin_type.find_kind name)
+           (Some expected) -> ()
   | expanded ->
     raise_s
       [%message
         "Syntax_lift: target type mismatch"
-          ~expected
+          (expected : Builtin_type.Kind.t)
           ~got:(Type.to_string_hum expanded : string)]
 ;;
 
 module Node = struct
   type t =
     | Con of string * t list
-    | Int of int
+    | Int of int64
     | Bool of bool
     | String of string
     | Char of char
@@ -65,22 +69,22 @@ let rec emit_node
   let resolver = Runtime_types.resolver runtime_types in
   match node with
   | Int n ->
-    expect_prim_ty runtime_types ty "int";
-    Memory.store_64 dst_s (Int64_u.of_int n)
+    expect_prim_ty runtime_types ty Int;
+    Memory.store_64 dst_s (Int64_u.of_int64 n)
   | Bool b ->
-    expect_prim_ty runtime_types ty "bool";
+    expect_prim_ty runtime_types ty Bool;
     Memory.store_8 dst_s (Int8_u.of_int (if b then 1 else 0))
   | Char c ->
-    expect_prim_ty runtime_types ty "char";
+    expect_prim_ty runtime_types ty Char;
     Memory.store_8 dst_s (Int8_u.of_int (Char.to_int c))
-  | Unit -> expect_prim_ty runtime_types ty "unit"
+  | Unit -> expect_prim_ty runtime_types ty Unit
   | String s ->
-    expect_prim_ty runtime_types ty "string";
+    expect_prim_ty runtime_types ty String;
     let addr = Runtime_state.alloc_string state s in
     Memory.store_addr dst_p addr
   | Ref ref_ ->
     (match expand_ty runtime_types ty with
-     | TCon (name, _) when Set.mem ref_type_names name ->
+     | TCon (name, _) when Prelude_type.is_ref_name name ->
        let addr =
          Runtime_state.alloc_handle
            state
@@ -171,14 +175,18 @@ let rec emit_node
            "Syntax_lift: expected nominal record type"
              ~ty:(Type.to_string_hum expanded : string)])
   | Ptr inner | Box inner ->
-    let expected_name =
+    let expected_kind : Builtin_type.Kind.t =
       match node with
-      | Ptr _ -> Runtime_types.ptr_name
-      | Box _ -> Type.box_name
+      | Ptr _ -> Ptr
+      | Box _ -> Box
       | _ -> assert false
     in
     (match expand_ty runtime_types ty with
-     | TCon (name, args) when String.equal name expected_name ->
+     | TCon (name, args)
+       when Option.equal
+              Builtin_type.Kind.equal
+              (Builtin_type.find_kind name)
+              (Some expected_kind) ->
        let elem_ty = extract_single_ty_arg args |> Option.value_exn in
        let elem_layout = layout_of_ty_exn runtime_types elem_ty in
        let block = Runtime_state.alloc_heap_block state elem_layout in
@@ -197,7 +205,7 @@ let rec emit_node
        raise_s
          [%message
            "Syntax_lift: expected ptr/box type"
-             (expected_name : string)
+             (expected_kind : Builtin_type.Kind.t)
              ~ty:(Type.to_string_hum expanded : string)])
   | Con (ctor_name, arg_nodes) ->
     (match expand_ty runtime_types ty with

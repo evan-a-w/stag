@@ -322,27 +322,42 @@ and lower_upper_edges t point why =
         (Morphism.right edge.morphism t.upper)
         (Step { reasons = List.rev edge.reasons; prev = t.upper_why })))
 
+and has_edge lo morphism hi =
+  let rec loop succ pred =
+    match succ, pred with
+    | [], _ | _, [] -> false
+    | e :: succ, e' :: pred ->
+      (phys_equal e.hi hi && Morphism.equal e.morphism morphism)
+      || (phys_equal e'.lo lo && Morphism.equal e'.morphism morphism)
+      || loop succ pred
+  in
+  loop lo.succ hi.pred
+
 and add_edge' lo morphism hi reasons =
   assert (Axis.Any.equal (Morphism.dst morphism) lo.axis);
   assert (Axis.Any.equal (Morphism.src morphism) hi.axis);
-  let edge = { lo; morphism; hi; reasons } in
-  let succ = lo.succ
-  and pred = hi.pred in
-  log (fun () ->
-    lo.succ <- succ;
-    hi.pred <- pred);
-  lo.succ <- edge :: lo.succ;
-  hi.pred <- edge :: hi.pred;
-  let%bind.Result () =
-    raise_lower
-      hi
-      (Morphism.left morphism lo.lower)
-      (Step { reasons; prev = lo.lower_why })
-  in
-  lower_upper
-    lo
-    (Morphism.right morphism hi.upper)
-    (Step { reasons = List.rev reasons; prev = hi.upper_why })
+  if (phys_equal lo hi && Morphism.is_inflationary morphism)
+     || has_edge lo morphism hi
+  then Ok ()
+  else (
+    let edge = { lo; morphism; hi; reasons } in
+    let succ = lo.succ
+    and pred = hi.pred in
+    log (fun () ->
+      lo.succ <- succ;
+      hi.pred <- pred);
+    lo.succ <- edge :: lo.succ;
+    hi.pred <- edge :: hi.pred;
+    let%bind.Result () =
+      raise_lower
+        hi
+        (Morphism.left morphism lo.lower)
+        (Step { reasons; prev = lo.lower_why })
+    in
+    lower_upper
+      lo
+      (Morphism.right morphism hi.upper)
+      (Step { reasons = List.rev reasons; prev = hi.upper_why }))
 ;;
 
 let meets t =
@@ -516,10 +531,15 @@ module Layout_ = struct
 
   let both ids a b =
     let both = create_with ~conjunct_of:(a, b) ids in
-    (match a.layout_state, b.layout_state with
-     | Pointer_free, _ | _, Pointer_free -> pointer_free both
-     | Has_pointers because, Has_pointers because' ->
-       set_state both (Has_pointers (because @ because'))
+    (match state a, state b with
+     | `Pointer_free, _ | _, `Pointer_free -> pointer_free both
+     | `Has_pointers, `Has_pointers ->
+       let because =
+         match a.layout_state, b.layout_state with
+         | Has_pointers because, Has_pointers because' -> because @ because'
+         | _ -> []
+       in
+       set_state both (Has_pointers because)
      | _ ->
        List.iter
          [ a, b; b, a ]
@@ -538,6 +558,7 @@ module Layout_ = struct
     | Unknown, None ->
       log (fun () -> t.bound <- None);
       t.bound <- Some bound;
+      List.iter t.conjuncts ~f:(fun (_, both) -> pointer_free both);
       List.fold_result t.layout_below ~init:() ~f:(fun () below ->
         bound_by below bound)
   ;;
@@ -560,24 +581,63 @@ module Layout_ = struct
   ;;
 
   (* The layouts without [layout_below] that decide whether [t] has pointers:
-     those of unbound variables. *)
+     those of unbound variables, or conjuncts whose two sides are both still
+     unknown (a conjunct with one side known simplifies to the other, or to
+     pointer-free). *)
   let roots ts =
-    let seen = Int.Hash_set.create () in
-    let found = Queue.create () in
-    let rec visit t =
-      if Hash_set.strict_add seen t.layout_id |> Hash_set.Ok_or_duplicate.is_ok
-      then (
-        match t.layout_state with
-        | Pointer_free -> ()
-        | Has_pointers _ -> Queue.enqueue found t
-        | Unknown ->
-          if List.is_empty t.layout_below
-          then Queue.enqueue found t
-          else List.iter t.layout_below ~f:visit)
+    let memo = Int.Table.create () in
+    let visiting = Int.Hash_set.create () in
+    let dedup xs =
+      List.dedup_and_sort xs ~compare:(fun a b ->
+        Int.compare a.layout_id b.layout_id)
     in
-    List.iter ts ~f:visit;
-    Queue.to_list found
-    |> List.sort ~compare:(fun a b -> Int.compare a.layout_id b.layout_id)
+    let rec eval t =
+      match state t with
+      | `Pointer_free -> [], false
+      | `Has_pointers -> [ t ], false
+      | `Unknown ->
+        (match Hashtbl.find memo t.layout_id with
+         | Some cached -> cached, false
+         | None ->
+           if Hash_set.mem visiting t.layout_id
+           then [], true
+           else (
+             Hash_set.add visiting t.layout_id;
+             let from_below, below_cycle =
+               List.fold
+                 t.layout_below
+                 ~init:([], false)
+                 ~f:(fun (acc, cyc) below ->
+                   let rs, c = eval below in
+                   rs @ acc, cyc || c)
+             in
+             let result, hit_cycle =
+               match t.conjunct_of with
+               | Some (a, b) ->
+                 let ra, ca = eval a in
+                 let rb, cb = eval b in
+                 let own =
+                   match
+                     List.find ra ~f:has_pointers, List.find rb ~f:has_pointers
+                   with
+                   | Some hp, Some _ -> [ hp ]
+                   | Some _, None -> rb
+                   | None, Some _ -> ra
+                   | None, None ->
+                     if List.is_empty ra || List.is_empty rb then [] else [ t ]
+                 in
+                 dedup (own @ from_below), below_cycle || ca || cb
+               | None ->
+                 if List.is_empty t.layout_below
+                 then [ t ], false
+                 else dedup from_below, below_cycle
+             in
+             Hash_set.remove visiting t.layout_id;
+             if not hit_cycle
+             then Hashtbl.set memo ~key:t.layout_id ~data:result;
+             result, hit_cycle))
+    in
+    List.concat_map ts ~f:(fun t -> fst (eval t)) |> dedup
   ;;
 end
 
@@ -747,14 +807,31 @@ let reached_before node morphism ~search =
    false)
 ;;
 
+let has_active_dormant node ~(direction : Direction.t) =
+  List.exists node.dormant ~f:(fun dormant ->
+    (not dormant.fired)
+    &&
+    match dormant.kind, direction with
+    | Upper (n, _), Up -> phys_equal n node
+    | Lower (n, _), Down -> phys_equal n node
+    | Edge (lo, _, _), Up -> phys_equal lo node
+    | Edge (_, _, hi), Down -> phys_equal hi node
+    | Upper _, Down | Lower _, Up -> false)
+;;
+
 (* The constraints between [start] and the nodes [stop] accepts, through paths
    in nodes [through] accepts: [start <= m(other)] going [Up],
-   [other <= m(start)] going [Down]. *)
+   [other <= m(start)] going [Down]. Also returns whether any visited node
+   ([start] or a [through] node) has an unfired dormant constraint in
+   [direction]. *)
 let implied start ~(direction : Direction.t) ~stop ~through =
   with_search
   @@ fun search ->
   let found = ref [] in
+  let saw_dormant = ref false in
   let rec visit node morphism path =
+    if (not !saw_dormant) && has_active_dormant node ~direction
+    then saw_dormant := true;
     let edges =
       match direction with
       | Up -> node.succ
@@ -786,11 +863,14 @@ let implied start ~(direction : Direction.t) ~stop ~through =
       then visit other morphism (path ()))
   in
   visit start (Morphism.identity start.axis) Path.empty;
-  List.rev !found
-  |> List.filter ~f:(fun implied ->
-    not
-      (phys_equal implied.other start
-       && Morphism.is_inflationary implied.implied_morphism))
+  let implied =
+    List.rev !found
+    |> List.filter ~f:(fun implied ->
+      not
+        (phys_equal implied.other start
+         && Morphism.is_inflationary implied.implied_morphism))
+  in
+  implied, !saw_dormant
 ;;
 
 module Fate = struct
@@ -841,214 +921,232 @@ module Kind_key = struct
   include Hashable.Make_plain (T)
 end
 
-let guarded_implied x ~is_kept ~is_outer ~internal ~above ~below ~above_of =
-  let by_id a b = Int.compare a.layout_id b.layout_id in
-  let union a b =
-    List.merge a b ~compare:by_id
-    |> List.remove_consecutive_duplicates ~equal:phys_equal
-  in
-  let subset a b =
-    List.for_all a ~f:(fun layout -> List.mem b layout ~equal:phys_equal)
-  in
-  let kind_key = function
-    | Edge (lo, morphism, hi) ->
-      Kind_key.Edge (lo.id, Morphism.code morphism, hi.id)
-    | Upper (_, point) -> Upper point
-    | Lower (_, point) -> Lower point
-  in
-  (* By kind: the guards so far, and the reasons of the first path found. *)
-  let found = Kind_key.Table.create () in
-  let add kind guards path =
-    if not (List.is_empty guards)
-    then
-      Hashtbl.update found (kind_key kind) ~f:(function
-        | None -> kind, guards, path
-        | Some (kind, guards', path) -> kind, union guards guards', path)
-  in
-  (* An annotated layout never has pointers. *)
-  let guards_of dormant =
-    if dormant.fired
-    then None
-    else (
-      match
-        List.filter (Layout.roots dormant.guards) ~f:(fun layout ->
-          Option.is_none layout.bound)
-      with
-      | [] -> None
-      | roots -> Some (List.sort roots ~compare:by_id))
-  in
-  let search ~(direction : Direction.t) =
-    (* By node and morphism: the guards it was last visited with, [[]] once
-       reached by a path not guarded. *)
-    with_search
-    @@ fun search ->
-    let visited node morphism =
-      in_search node ~search;
-      List.Assoc.find
-        node.reached_guards
-        (Morphism.code morphism)
-        ~equal:Int.equal
+let guarded_implied
+  ?(search_up = true)
+  ?(search_down = true)
+  x
+  ~is_kept
+  ~is_outer
+  ~internal
+  ~above
+  ~below
+  ~above_of
+  =
+  if not (search_up || search_down)
+  then []
+  else (
+    let by_id a b = Int.compare a.layout_id b.layout_id in
+    let union a b =
+      List.merge a b ~compare:by_id
+      |> List.remove_consecutive_duplicates ~equal:phys_equal
     in
-    let unguarded = Queue.create ()
-    and guarded = Queue.create () in
-    let reach node morphism guards path =
-      let visit guards =
-        node.reached_guards
-        <- List.Assoc.add
-             node.reached_guards
-             (Morphism.code morphism)
-             guards
-             ~equal:Int.equal;
-        Queue.enqueue
-          (if List.is_empty guards then unguarded else guarded)
-          (node, morphism, guards, path)
-      in
-      match visited node morphism with
-      | Some [] -> ()
-      | None -> visit guards
-      | Some current ->
-        if List.is_empty guards
-        then visit []
-        else if not (subset guards current)
-        then visit (union guards current)
+    let subset a b =
+      List.for_all a ~f:(fun layout -> List.mem b layout ~equal:phys_equal)
     in
-    let step other morphism guards path =
-      Work.incr work;
-      let kept =
-        match direction with
-        | Up -> is_kept other
-        | Down -> false
-      in
-      if kept || is_outer other
+    let kind_key = function
+      | Edge (lo, morphism, hi) ->
+        Kind_key.Edge (lo.id, Morphism.code morphism, hi.id)
+      | Upper (_, point) -> Upper point
+      | Lower (_, point) -> Lower point
+    in
+    (* By kind: the guards so far, and the reasons of the first path found. *)
+    let found = Kind_key.Table.create () in
+    let add kind guards path =
+      if not (List.is_empty guards)
       then
-        add
-          (match direction with
-           | Up -> Edge (x, morphism, other)
-           | Down -> Edge (other, morphism, x))
-          guards
-          (lazy (Path.to_list path))
-      else if internal other
-      then reach other morphism guards path
+        Hashtbl.update found (kind_key kind) ~f:(function
+          | None -> kind, guards, path
+          | Some (kind, guards', path) -> kind, union guards guards', path)
     in
-    let visit (node, morphism, guards, path) =
-      (* Unless visited again since, with more guards. *)
-      if List.equal phys_equal guards (Option.value_exn (visited node morphism))
-      then (
-        if (not (List.is_empty guards)) && not (phys_equal node x)
+    (* An annotated layout never has pointers. *)
+    let guards_of dormant =
+      if dormant.fired
+      then None
+      else (
+        match
+          List.filter (Layout.roots dormant.guards) ~f:(fun layout ->
+            Option.is_none layout.bound)
+        with
+        | [] -> None
+        | roots -> Some (List.sort roots ~compare:by_id))
+    in
+    let search ~(direction : Direction.t) =
+      (* By node and morphism: the guards it was last visited with, [[]] once
+         reached by a path not guarded. *)
+      with_search
+      @@ fun search ->
+      let visited node morphism =
+        in_search node ~search;
+        List.Assoc.find
+          node.reached_guards
+          (Morphism.code morphism)
+          ~equal:Int.equal
+      in
+      let unguarded = Queue.create ()
+      and guarded = Queue.create () in
+      let reach node morphism guards path =
+        let visit guards =
+          node.reached_guards
+          <- List.Assoc.add
+               node.reached_guards
+               (Morphism.code morphism)
+               guards
+               ~equal:Int.equal;
+          Queue.enqueue
+            (if List.is_empty guards then unguarded else guarded)
+            (node, morphism, guards, path)
+        in
+        match visited node morphism with
+        | Some [] -> ()
+        | None -> visit guards
+        | Some current ->
+          if List.is_empty guards
+          then visit []
+          else if not (subset guards current)
+          then visit (union guards current)
+      in
+      let step other morphism guards path =
+        Work.incr work;
+        let kept =
+          match direction with
+          | Up -> is_kept other
+          | Down -> false
+        in
+        if kept || is_outer other
+        then
+          add
+            (match direction with
+             | Up -> Edge (x, morphism, other)
+             | Down -> Edge (other, morphism, x))
+            guards
+            (lazy (Path.to_list path))
+        else if internal other
+        then reach other morphism guards path
+      in
+      let visit (node, morphism, guards, path) =
+        (* Unless visited again since, with more guards. *)
+        if List.equal
+             phys_equal
+             guards
+             (Option.value_exn (visited node morphism))
         then (
+          if (not (List.is_empty guards)) && not (phys_equal node x)
+          then (
+            match direction with
+            | Up ->
+              add
+                (Upper (x, Morphism.right morphism node.upper))
+                guards
+                (lazy
+                  (Why.to_list node.upper_why @ List.rev (Path.to_list path)))
+            | Down ->
+              add
+                (Lower (x, Morphism.left morphism node.lower))
+                guards
+                (lazy (Why.to_list node.lower_why @ Path.to_list path)));
+          List.iter node.dormant ~f:(fun dormant ->
+            match guards_of dormant with
+            | None -> ()
+            | Some dormant_guards ->
+              let guards = union guards dormant_guards in
+              (match dormant.kind, direction with
+               | Upper (n, point), Up when phys_equal n node ->
+                 add
+                   (Upper (x, Morphism.right morphism point))
+                   guards
+                   (lazy
+                     (dormant.dormant_reasons @ List.rev (Path.to_list path)))
+               | Lower (n, point), Down when phys_equal n node ->
+                 add
+                   (Lower (x, Morphism.left morphism point))
+                   guards
+                   (lazy (dormant.dormant_reasons @ Path.to_list path))
+               | Edge (lo, edge_morphism, hi), Up when phys_equal lo node ->
+                 step
+                   hi
+                   (Morphism.compose morphism edge_morphism)
+                   guards
+                   (Path.append path (Path.of_list dormant.dormant_reasons))
+               | Edge (lo, edge_morphism, hi), Down when phys_equal hi node ->
+                 step
+                   lo
+                   (Morphism.compose edge_morphism morphism)
+                   guards
+                   (Path.append (Path.of_list dormant.dormant_reasons) path)
+               | (Edge _ | Upper _ | Lower _), _ -> ()));
           match direction with
           | Up ->
-            add
-              (Upper (x, Morphism.right morphism node.upper))
-              guards
-              (lazy (Why.to_list node.upper_why @ List.rev (Path.to_list path)))
+            List.iter node.succ ~f:(fun edge ->
+              step
+                edge.hi
+                (Morphism.compose morphism edge.morphism)
+                guards
+                (Path.append path (Path.of_list edge.reasons)))
           | Down ->
-            add
-              (Lower (x, Morphism.left morphism node.lower))
-              guards
-              (lazy (Why.to_list node.lower_why @ Path.to_list path)));
-        List.iter node.dormant ~f:(fun dormant ->
-          match guards_of dormant with
-          | None -> ()
-          | Some dormant_guards ->
-            let guards = union guards dormant_guards in
-            (match dormant.kind, direction with
-             | Upper (n, point), Up when phys_equal n node ->
-               add
-                 (Upper (x, Morphism.right morphism point))
-                 guards
-                 (lazy (dormant.dormant_reasons @ List.rev (Path.to_list path)))
-             | Lower (n, point), Down when phys_equal n node ->
-               add
-                 (Lower (x, Morphism.left morphism point))
-                 guards
-                 (lazy (dormant.dormant_reasons @ Path.to_list path))
-             | Edge (lo, edge_morphism, hi), Up when phys_equal lo node ->
-               step
-                 hi
-                 (Morphism.compose morphism edge_morphism)
-                 guards
-                 (Path.append path (Path.of_list dormant.dormant_reasons))
-             | Edge (lo, edge_morphism, hi), Down when phys_equal hi node ->
-               step
-                 lo
-                 (Morphism.compose edge_morphism morphism)
-                 guards
-                 (Path.append (Path.of_list dormant.dormant_reasons) path)
-             | (Edge _ | Upper _ | Lower _), _ -> ()));
-        match direction with
-        | Up ->
-          List.iter node.succ ~f:(fun edge ->
-            step
-              edge.hi
-              (Morphism.compose morphism edge.morphism)
-              guards
-              (Path.append path (Path.of_list edge.reasons)))
-        | Down ->
-          List.iter node.pred ~f:(fun edge ->
-            step
-              edge.lo
-              (Morphism.compose edge.morphism morphism)
-              guards
-              (Path.append (Path.of_list edge.reasons) path)))
+            List.iter node.pred ~f:(fun edge ->
+              step
+                edge.lo
+                (Morphism.compose edge.morphism morphism)
+                guards
+                (Path.append (Path.of_list edge.reasons) path)))
+      in
+      reach x (Morphism.identity x.axis) [] Path.empty;
+      (* What paths not guarded reach first, so that guarded ones skip it. *)
+      while not (Queue.is_empty unguarded) do
+        visit (Queue.dequeue_exn unguarded)
+      done;
+      while not (Queue.is_empty guarded) do
+        visit (Queue.dequeue_exn guarded)
+      done
     in
-    reach x (Morphism.identity x.axis) [] Path.empty;
-    (* What paths not guarded reach first, so that guarded ones skip it. *)
-    while not (Queue.is_empty unguarded) do
-      visit (Queue.dequeue_exn unguarded)
-    done;
-    while not (Queue.is_empty guarded) do
-      visit (Queue.dequeue_exn guarded)
-    done
-  in
-  search ~direction:Up;
-  search ~direction:Down;
-  let found =
-    Hashtbl.data found
-    |> List.map ~f:(fun (kind, guards, path) ->
-      { kind; guards; dormant_reasons = Lazy.force path; fired = false })
-  in
-  let implied_by (implied : implied list) other morphism =
-    List.exists implied ~f:(fun implied ->
-      phys_equal implied.other other
-      && Morphism.le implied.implied_morphism morphism)
-  in
-  (* By [hi]: the [x <= m(hi)] another, to a kept node, implies with a
-     constraint of that node's scheme. *)
-  let through = Int.Table.create () in
-  List.iter found ~f:(fun dormant ->
-    match dormant.kind with
-    | Edge (lo, morphism, mid) when phys_equal lo x && is_kept mid ->
-      List.iter (above_of mid) ~f:(fun implied ->
-        Hashtbl.add_multi
-          through
-          ~key:implied.other.id
-          ~data:(dormant, Morphism.compose morphism implied.implied_morphism))
-    | Edge _ | Upper _ | Lower _ -> ());
-  let implied_through dormant =
-    match dormant.kind with
-    | Edge (lo, morphism, hi) when phys_equal lo x ->
-      List.exists (Hashtbl.find_multi through hi.id) ~f:(fun (other, via) ->
-        (not (phys_equal other dormant))
-        && subset other.guards dormant.guards
-        && Morphism.le via morphism)
-    | Edge _ | Upper _ | Lower _ -> false
-  in
-  List.filter found ~f:(fun dormant ->
-    let redundant =
+    if search_up then search ~direction:Up;
+    if search_down then search ~direction:Down;
+    let found =
+      Hashtbl.data found
+      |> List.map ~f:(fun (kind, guards, path) ->
+        { kind; guards; dormant_reasons = Lazy.force path; fired = false })
+    in
+    let implied_by (implied : implied list) other morphism =
+      List.exists implied ~f:(fun implied ->
+        phys_equal implied.other other
+        && Morphism.le implied.implied_morphism morphism)
+    in
+    (* By [hi]: the [x <= m(hi)] another, to a kept node, implies with a
+       constraint of that node's scheme. *)
+    let through = Int.Table.create () in
+    List.iter found ~f:(fun dormant ->
       match dormant.kind with
-      | Upper (_, point) -> point >= x.upper
-      | Lower (_, point) -> point <= x.lower
-      | Edge (lo, morphism, hi) ->
-        if phys_equal lo x
-        then
-          (phys_equal hi x && Morphism.is_inflationary morphism)
-          || implied_by above hi morphism
-        else implied_by below lo morphism
+      | Edge (lo, morphism, mid) when phys_equal lo x && is_kept mid ->
+        List.iter (above_of mid) ~f:(fun implied ->
+          Hashtbl.add_multi
+            through
+            ~key:implied.other.id
+            ~data:(dormant, Morphism.compose morphism implied.implied_morphism))
+      | Edge _ | Upper _ | Lower _ -> ());
+    let implied_through dormant =
+      match dormant.kind with
+      | Edge (lo, morphism, hi) when phys_equal lo x ->
+        List.exists (Hashtbl.find_multi through hi.id) ~f:(fun (other, via) ->
+          (not (phys_equal other dormant))
+          && subset other.guards dormant.guards
+          && Morphism.le via morphism)
+      | Edge _ | Upper _ | Lower _ -> false
     in
-    not (redundant || implied_through dormant))
-  |> List.sort ~compare:(fun a b ->
-    Kind_key.compare (kind_key a.kind) (kind_key b.kind))
+    List.filter found ~f:(fun dormant ->
+      let redundant =
+        match dormant.kind with
+        | Upper (_, point) -> point >= x.upper
+        | Lower (_, point) -> point <= x.lower
+        | Edge (lo, morphism, hi) ->
+          if phys_equal lo x
+          then
+            (phys_equal hi x && Morphism.is_inflationary morphism)
+            || implied_by above hi morphism
+          else implied_by below lo morphism
+      in
+      not (redundant || implied_through dormant))
+    |> List.sort ~compare:(fun a b ->
+      Kind_key.compare (kind_key a.kind) (kind_key b.kind)))
 ;;
 
 let generalize nodes ~rank =
@@ -1120,21 +1218,24 @@ let generalize nodes ~rank =
     | Outer | Kept -> false
   in
   let above = Int.Table.create ()
-  and below = Int.Table.create () in
+  and below = Int.Table.create ()
+  and dormant_up = Int.Hash_set.create ()
+  and dormant_down = Int.Hash_set.create () in
   List.iter kept ~f:(fun node ->
-    Hashtbl.set
-      above
-      ~key:node.id
-      ~data:
-        (implied
-           node
-           ~direction:Up
-           ~stop:(fun other -> is_kept other || is_outer other)
-           ~through:internal);
-    Hashtbl.set
-      below
-      ~key:node.id
-      ~data:(implied node ~direction:Down ~stop:is_outer ~through:internal));
+    let up, saw_up =
+      implied
+        node
+        ~direction:Up
+        ~stop:(fun other -> is_kept other || is_outer other)
+        ~through:internal
+    in
+    let down, saw_down =
+      implied node ~direction:Down ~stop:is_outer ~through:internal
+    in
+    Hashtbl.set above ~key:node.id ~data:up;
+    Hashtbl.set below ~key:node.id ~data:down;
+    if saw_up then Hash_set.add dormant_up node.id;
+    if saw_down then Hash_set.add dormant_down node.id);
   let find table node =
     Hashtbl.find table node.id |> Option.value ~default:[]
   in
@@ -1275,8 +1376,12 @@ let generalize nodes ~rank =
     keep below ~src:(fun c -> c.other) ~dst:(fun _ -> x));
   let guarded =
     List.map kept ~f:(fun x ->
+      let search_up = Hash_set.mem dormant_up x.id
+      and search_down = Hash_set.mem dormant_down x.id in
       ( x
       , guarded_implied
+          ~search_up
+          ~search_down
           x
           ~is_kept
           ~is_outer

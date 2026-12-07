@@ -14,7 +14,7 @@ let%expect_test "prims return strings that share nothing with their arguments" =
         [%message path (r : string) ~shares_argument:(phys_equal r s : bool)]
     | Ok _ | Error _ -> print_s [%message "unexpected" path]
   in
-  check "String.sub" [ String s; Int 0; Int 3 ];
+  check "String.sub" [ String s; Int 0L; Int 3L ];
   check "String.concat" [ String ","; String_list [ s ] ];
   check "String.append" [ String s; String "" ];
   [%expect

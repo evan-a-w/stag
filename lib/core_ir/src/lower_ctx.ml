@@ -8,6 +8,13 @@ let header_scanned_i64 ~size_words ~scalar_words =
   Int64_u.to_int64 (Header.to_int64 h)
 ;;
 
+module Global_init_state = struct
+  let uninitialized = 0
+  let evaluating = 1
+  let evaluated = 2
+  let failed = 3
+end
+
 module Global_entry = struct
   type t =
     | Static_fn of Static_id.t option
@@ -19,6 +26,7 @@ module Global_entry = struct
         { data_g : Global_id.t
         ; state_g : Global_id.t
         ; init_fn : Fn_id.t
+        ; force_fn : Fn_id.t option
         ; layout : Layout.t
         }
 end
@@ -88,7 +96,7 @@ module Prog_ctx = struct
     ; mutable fns : Func.t option array
     ; mutable next_fn_id : int
     ; eval_fn_map : Fn_info.t Compiled.Fn_id.Table.t
-    ; prim_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; prim_apply_memo : (Fn_id.t array * Static_id.t) Prim.Kind.Table.t
     ; intrinsic_apply_memo :
         (Fn_id.t array * Static_id.t) Intrinsic_apply_key.Table.t
     ; extern_apply_memo : (Fn_id.t array * Static_id.t) Extern_key.Table.t
@@ -139,7 +147,7 @@ module Prog_ctx = struct
     ; fns = Array.create ~len:32 None
     ; next_fn_id = 0
     ; eval_fn_map = Compiled.Fn_id.Table.create ()
-    ; prim_apply_memo = String.Table.create ()
+    ; prim_apply_memo = Prim.Kind.Table.create ()
     ; intrinsic_apply_memo = Intrinsic_apply_key.Table.create ()
     ; extern_apply_memo = Extern_key.Table.create ()
     ; expect_points = Option.some_if expect_points (Queue.create ())

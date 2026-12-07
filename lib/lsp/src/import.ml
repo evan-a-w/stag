@@ -8,6 +8,7 @@ module Located = Stag_common.Located
 module Comment = Stag_syntax.Comment
 module Lexer = Stag_syntax.Lexer
 module Parser = Stag_syntax.Parser
+module Interface = Stag_syntax.Interface
 module Source_file = Stag_syntax.Source_file
 module Syntax = Stag_syntax.Syntax
 module Token = Stag_syntax.Token

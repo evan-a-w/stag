@@ -426,6 +426,144 @@ let hidden_by_signature t =
   of_kind t.kind
 ;;
 
+let splice_evaluation_error t =
+  let rec of_kind : Kind.t -> Error.t option = function
+    | Splice_evaluation_failed { error; code = _ }
+    | Declaration_splice_failed error
+    | Type_splice_failed error -> Some error
+    | In_syntax_splice { error; _ }
+    | In_type_splice { error; _ }
+    | Via_quote { error; _ }
+    | Generated_after_include { error; _ }
+    | Maybe_generated_by_running_include { error; _ }
+    | Hidden_by_signature { error; _ }
+    | Shadowed_prelude_module { error; _ }
+    | In_generated_declaration { error; _ } -> of_kind error
+    | Unification_error _
+    | Not_in_scope _
+    | Duplicate_toplevel _
+    | Duplicate_substitution _
+    | Unused_substitution _
+    | Variable_used_at_wrong_level _
+    | Free_in_spliced_code _
+    | Not_embeddable _
+    | Embedded_at_unknown_type _
+    | Forgotten _
+    | Duplicate_forget _
+    | Unbound_module _
+    | Unbound_type _
+    | Unbound_type_variable _
+    | Type_variable_kind_mismatch _
+    | Unbound_constructor _
+    | Unbound_field _
+    | No_such_constructor _
+    | No_such_field _
+    | Type_arity_mismatch _
+    | Type_arg_kind_mismatch _
+    | Cyclic_type_alias _
+    | Infinite_type_layout _
+    | Non_regular_recursive_alias _
+    | Duplicate_module _
+    | Unbound_module_type _
+    | Invalid_constraint _
+    | Duplicate_signature_item _
+    | Signature_missing _
+    | Signature_value_mismatch _
+    | Signature_value_returns_function _
+    | Signature_type_mismatch _
+    | Signature_exception_mismatch _
+    | Exception_views_differ _
+    | Signature_module_type_mismatch _
+    | Signature_not_mutable _
+    | Signature_module_alias_mismatch _
+    | Module_alias_cycle _
+    | Module_type_cycle _
+    | Signature_immutable _
+    | Ambiguous_view _
+    | Duplicate_type _
+    | Duplicate_type_parameter _
+    | Duplicate_constructor _
+    | Duplicate_field _
+    | Repeated_field _
+    | Constructor_arity_mismatch _
+    | Missing_field _
+    | Fields_of_different_types _
+    | Empty_record
+    | Misplaced_exception_pattern
+    | Match_without_value_cases
+    | Non_exhaustive_match _
+    | Unused_arm
+    | Unused_exception_arm
+    | Duplicate_pattern_variable _
+    | Or_pattern_variable_missing _
+    | Or_pattern_variable_type _
+    | Duplicate_parameter _
+    | Duplicate_row_entry _
+    | Assign_to_immutable _
+    | Store_not_through_pointer
+    | Store_into_box
+    | Not_addressable _
+    | Exclave_not_in_tail_position
+    | Stack_not_on_allocation
+    | Compile_time_use_of_mutable _
+    | Mode_error _
+    | Mutable_used_outside_its_code _
+    | Toplevel_initialization_cycle _
+    | Used_before_defined _
+    | Compile_time_use_of_toplevel_being_checked _
+    | Expect_outside_expect_test
+    | Malformed_syntax_splice _
+    | Syntax_splice_with_substitutions
+    | Expect_in_syntax_splice
+    | Toplevel_splice_of_neither _
+    | Malformed_declarations _
+    | Malformed_struct_quote _
+    | Misplaced_type_splice
+    | Misplaced_mut
+    | Misplaced_presence
+    | Not_recursive _
+    | Contradictory_bound
+    | Misplaced_modality
+    | Locality_in_mode_argument
+    | Relative_locality_modality
+    | Writable_modality
+    | Mode_variable_in_declaration _
+    | Anonymous_mode_in_constraint
+    | Invalid_mode _
+    | Invalid_external _
+    | Invalid_external_symbol _
+    | Invalid_export _
+    | Duplicate_export _
+    | Export_external_collision _
+    | Spliced_code_assigns_immutable _
+    | Malformed_type_splice _
+    | Type_splice_cycle
+    | Nested_type_splice
+    | Type_definition_cycle _
+    | Declaration_splice_cycle _
+    | Splice_in_signature
+    | Functor_as_module _
+    | Functor_instantiated_infinitely _
+    | Functor_applications_too_deep _
+    | Functor_argument_cut _
+    | Struct_argument_named _
+    | Splice_differs_in_instance _
+    | Splice_incomparable_in_instance _
+    | Functor_application_in_value_path _
+    | Not_a_functor _
+    | Functor_arity _
+    | Functor_signature_mismatch _
+    | Functor_argument_mismatch _
+    | Functor_signature_param_mismatch _
+    | Functor_signature_result_mismatch _
+    | Compile_time_use_of_param _
+    | Already_reported
+    | Alias_unresolvable _
+    | Internal_error _ -> None
+  in
+  of_kind t.kind
+;;
+
 let runtime_message error =
   match Runtime_error.of_error error with
   | Some error -> Runtime_error.message error

@@ -27,12 +27,15 @@ module Options : sig
 
   val default : t
 
+  (** Default options for compiled tests ([-O 0], C runtime). *)
+  val test_default : t
+
   (** Compiled benches' baselines record their options. *)
   val baseline_mode : t -> Measure.Baseline.Mode.t
 
   (** [-runtime c|stag] and [-O LEVEL], as [stag compile]'s, [None] if neither
       is given. *)
-  val param : t option Command.Param.t
+  val param : default:t -> t option Command.Param.t
 end
 
 (** What [build] built. *)

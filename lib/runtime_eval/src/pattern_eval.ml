@@ -26,7 +26,8 @@ let string_equal_mem addr expected =
 
 let match_lit (lit : Syntax.Lit.t) ~src_s ~src_p =
   match lit with
-  | Int expected -> Int.equal (Int64_u.to_int (Memory.load_64 src_s)) expected
+  | Int expected ->
+    Int64_u.equal (Memory.load_64 src_s) (Int64_u.of_int64 expected)
   | Bool expected ->
     Bool.equal (Layout_mem.load_scalar_int I8 src_s <> 0) expected
   | Char expected ->

@@ -262,7 +262,7 @@ module Const_scalar_eval = struct
     =
     let go = eval_i64_expr ~eval_lower ~visiting in
     match e with
-    | Lit (Int n) -> Some (Int64.of_int n)
+    | Lit (Int n) -> Some n
     | Exclave inner -> go inner
     | Global { id; _ } ->
       if Hash_set.mem visiting id
@@ -435,7 +435,7 @@ module Const_scalar_eval = struct
       match e with
       | Lit Unit -> true
       | Lit (Int n) ->
-        write_i64_le buf offset (Int64.of_int n);
+        write_i64_le buf offset n;
         true
       | Lit (Bool b) ->
         write_u8 buf offset (if b then 1 else 0);
@@ -1480,7 +1480,7 @@ let build_callable_apply_chain
 ;;
 
 let get_prim_apply_chain (prog : Prog_ctx.t) prim =
-  let key = Prim.name prim in
+  let key = Prim.kind prim in
   match Hashtbl.find prog.prim_apply_memo key with
   | Some v -> Ok v
   | None ->
@@ -1489,11 +1489,12 @@ let get_prim_apply_chain (prog : Prog_ctx.t) prim =
     let%map res =
       build_callable_apply_chain
         prog
-        ~name_prefix:(sprintf "prim_%s" key)
+        ~name_prefix:(sprintf "prim_%s" (Prim.name prim))
         ~param_layouts
         ~result_layout
         ~emit_saturated:(fun ctx ~args ~dst_s ~dst_p ->
-          Lower_prim.lower_prim ctx prim ~args ~dst_s ~dst_p)
+          Lower_prim.lower_prim ctx prim ~args ~dst_s ~dst_p;
+          Ok ())
     in
     Hashtbl.set prog.prim_apply_memo ~key ~data:res;
     res
@@ -1617,11 +1618,13 @@ let alloc_partial_block_from_slots
       ~dst_p:(Builder.ptr_add_const b Raw dst_p_base (ds.ptr_index * 8)))
 ;;
 
-let ensure_global_initialized (ctx : Fn_ctx.t) ~state_g ~init_fn =
+let ensure_global_initialized (ctx : Fn_ctx.t) ~state_g ~init_fn ~force_fn ~loc =
   let b = ctx.b in
   let state_addr = Builder.emit_val b (Ptr Raw) (Global_scalar_addr state_g) in
   let state = Builder.load b ~ptr:state_addr ~offset:0 I8 in
-  let is_ready = Builder.icmp b Eq state (Builder.const_i8 b 2) in
+  let is_ready =
+    Builder.icmp b Eq state (Builder.const_i8 b Global_init_state.evaluated)
+  in
   let slow_bb, _ = Builder.new_block b () in
   let ready_bb, _ = Builder.new_block b () in
   Builder.terminate
@@ -1634,7 +1637,19 @@ let ensure_global_initialized (ctx : Fn_ctx.t) ~state_g ~init_fn =
        ; else_args = []
        });
   Builder.switch_to b slow_bb;
-  Builder.emit_void b (Direct_call { callee = init_fn; args = [] });
+  (match force_fn with
+   | Some callee ->
+     let loc_str = if Loc.equal loc Loc.none then "" else Loc.to_string loc in
+     let loc_ptr =
+       Builder.emit_val
+         b
+         (Ptr Raw)
+         (Static_addr (Prog_ctx.intern_cstr ctx.prog loc_str))
+     in
+     Builder.emit_void
+       b
+       (Direct_call { callee; args = [ Builder.const_i8 b 1; loc_ptr ] })
+   | None -> Builder.emit_void b (Direct_call { callee = init_fn; args = [] }));
   Builder.terminate b (Jump { target = ready_bb; args = [] });
   Builder.switch_to b ready_bb
 ;;
@@ -1722,7 +1737,7 @@ let lower_expr
              b
              ~ptr:dst_s
              ~offset:0
-             ~value:(Builder.const_int b n)
+             ~value:(Builder.const_i64 b n)
              I64
          | Bool bv ->
            Builder.store
@@ -1770,7 +1785,7 @@ let lower_expr
       | Self_closure ->
         materialize_self_closure ctx ~placement:Heap ~dst_p;
         Ok ()
-      | Global { id; loc = _ } ->
+      | Global { id; loc } ->
         (match Hashtbl.find_exn ctx.prog.eval_global_map id with
          | Static_fn (Some sid) ->
            let ptr = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
@@ -1796,8 +1811,8 @@ let lower_expr
              ~dst_p;
            if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
            Ok ()
-         | Value { data_g; state_g; init_fn; layout } ->
-           ensure_global_initialized ctx ~state_g ~init_fn;
+         | Value { data_g; state_g; init_fn; force_fn; layout } ->
+           ensure_global_initialized ctx ~state_g ~init_fn ~force_fn ~loc;
            let src_s =
              if Layout.scalar_bytes layout = 0
              then Builder.null_ptr b Raw
@@ -2092,7 +2107,8 @@ let lower_expr
               ; p = Fn_ctx.slot_p ctx slot
               })
           in
-          Lower_prim.lower_prim ctx prim ~args:arg_locs ~dst_s ~dst_p)
+          Lower_prim.lower_prim ctx prim ~args:arg_locs ~dst_s ~dst_p;
+          Ok ())
       | Prim_val { prim; placement = _ } ->
         let%map _apply_ids, static_id = get_prim_apply_chain ctx.prog prim in
         let p = Builder.emit_val b (Ptr Gc) (Static_addr static_id) in
@@ -2604,7 +2620,7 @@ let lower_expr
             ~dst_s:(Fn_ctx.slot_s ctx slot)
             ~dst_p:(Fn_ctx.slot_p ctx slot);
           Ok ())
-      | Assign_global { global; value; value_slot; loc = _ } ->
+      | Assign_global { global; value; value_slot; loc } ->
         let%bind () = lower_into_slot value value_slot in
         if_live (fun () ->
           match Hashtbl.find_exn ctx.prog.eval_global_map global with
@@ -2625,8 +2641,8 @@ let lower_expr
               ~dst_s:g_s
               ~dst_p:(Builder.null_ptr b Raw);
             Ok ()
-          | Value { data_g; state_g; init_fn; layout } ->
-            ensure_global_initialized ctx ~state_g ~init_fn;
+          | Value { data_g; state_g; init_fn; force_fn; layout } ->
+            ensure_global_initialized ctx ~state_g ~init_fn ~force_fn ~loc;
             let g_s =
               if Layout.scalar_bytes layout = 0
               then Builder.null_ptr b Raw
@@ -3448,6 +3464,41 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
         Prog_ctx.define_fn prog (Builder.finalize b ~entry))))
 ;;
 
+let runtime_call b fn args = Builder.emit_void b (Runtime_call { fn; args })
+
+let cstr_arg (prog : Prog_ctx.t) b text =
+  Builder.emit_val b (Ptr Raw) (Static_addr (Prog_ctx.intern_cstr prog text))
+;;
+
+let take_pending_exn b =
+  Builder.emit_val
+    b
+    (Ptr Gc)
+    (Runtime_call { fn = Take_pending_exn; args = [] })
+;;
+
+(* Pushes [slot] and continues in the block where it was not raised to, after
+   calling [on_raise] in the block it was. *)
+let with_exn_frame b slot ~on_raise =
+  Builder.emit_void b (Exn_push slot);
+  let sj = Builder.emit_val b I32 (Exn_setjmp slot) in
+  let is_normal = Builder.icmp b Eq sj (Builder.const_i32 b 0l) in
+  let normal_bb, _ = Builder.new_block b () in
+  let raised_bb, _ = Builder.new_block b () in
+  Builder.terminate
+    b
+    (Branch
+       { cond = is_normal
+       ; then_ = normal_bb
+       ; then_args = []
+       ; else_ = raised_bb
+       ; else_args = []
+       });
+  Builder.switch_to b raised_bb;
+  on_raise ();
+  Builder.switch_to b normal_bb
+;;
+
 let lower_global_init
   (prog : Prog_ctx.t)
   ~(static_lift : Static_lift.t)
@@ -3456,16 +3507,20 @@ let lower_global_init
   ~data_g
   ~state_g
   ~init_fn
+  ~force_fn
   ~init_expr
+  ~init_loc
   ~(frame : Frame_layout.t)
   =
   let b =
     Builder.create
-      ~id:init_fn
+      ~id:force_fn
       ~name:
-        (sprintf "init_global_%s_%d" g.name (Compiled.Global_id.to_int g.id))
+        (sprintf "force_global_%s_%d" g.name (Compiled.Global_id.to_int g.id))
       ~ret:None
   in
+  let from_user = Builder.add_param b I8 in
+  let call_loc = Builder.add_param b (Ptr Raw) in
   let frame_scalar_slot =
     if frame.scalar_bytes > 0
     then Some (Builder.alloc_scalar_slot b ~bytes:frame.scalar_bytes ~align:8)
@@ -3487,6 +3542,7 @@ let lower_global_init
     then Some (Builder.alloc_scalar_slot b ~bytes:8 ~align:8)
     else None
   in
+  let exn_slot = Builder.alloc_exn_slot b in
   let entry_bb, _ = Builder.new_block b () in
   let ctx : Fn_ctx.t =
     { prog
@@ -3514,22 +3570,81 @@ let lower_global_init
   let state = Builder.load b ~ptr:state_addr ~offset:0 I8 in
   let done_bb, _ = Builder.new_block b () in
   let cycle_bb, _ = Builder.new_block b () in
+  let failed_bb, _ = Builder.new_block b () in
   let run_bb, _ = Builder.new_block b () in
   Builder.terminate
     b
     (Switch
        { scrutinee = state
-       ; cases = [ 2L, done_bb, []; 1L, cycle_bb, [] ]
+       ; cases =
+           [ Int64.of_int Global_init_state.evaluated, done_bb, []
+           ; Int64.of_int Global_init_state.evaluating, cycle_bb, []
+           ; Int64.of_int Global_init_state.failed, failed_bb, []
+           ]
        ; default = run_bb
        ; default_args = []
        });
   Builder.switch_to b cycle_bb;
-  Fn_ctx.raise_exn_string
-    ctx
-    ~exn_id:2
-    ~msg:(sprintf "%s is used before its value is defined" g.name);
+  let cycle_msg =
+    cstr_arg
+      prog
+      b
+      (sprintf
+         "%s is used before its value is defined (a value may not depend on \
+          itself)"
+         g.name)
+  in
+  runtime_call b Runtime_error [ call_loc; cycle_msg ];
+  Builder.terminate b Unreachable;
+  Builder.switch_to b failed_bb;
+  let init_loc_str =
+    if Loc.equal init_loc Loc.none then "" else Loc.to_string init_loc
+  in
+  let init_loc_ptr = cstr_arg prog b init_loc_str in
+  let failed_msg =
+    cstr_arg prog b (sprintf "Initialization of %s failed" g.name)
+  in
+  runtime_call b Runtime_error [ init_loc_ptr; failed_msg ];
+  Builder.terminate b Unreachable;
   Builder.switch_to b run_bb;
-  Builder.store b ~ptr:state_addr ~offset:0 ~value:(Builder.const_i8 b 1) I8;
+  Builder.store
+    b
+    ~ptr:state_addr
+    ~offset:0
+    ~value:(Builder.const_i8 b Global_init_state.evaluating)
+    I8;
+  with_exn_frame b exn_slot ~on_raise:(fun () ->
+    let pw = Layout.ptr_words g.layout in
+    if pw > 0
+    then (
+      let dst_p = Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g) in
+      Builder.memzero_ptrs_const b ~dst:dst_p ~count:pw);
+    let fail_state_addr =
+      Builder.emit_val b (Ptr Raw) (Global_scalar_addr state_g)
+    in
+    Builder.store
+      b
+      ~ptr:fail_state_addr
+      ~offset:0
+      ~value:(Builder.const_i8 b Global_init_state.failed)
+      I8;
+    let is_user = Builder.icmp b Ne from_user (Builder.const_i8 b 0) in
+    let user_fail_bb, _ = Builder.new_block b () in
+    let reraise_bb, _ = Builder.new_block b () in
+    Builder.terminate
+      b
+      (Branch
+         { cond = is_user
+         ; then_ = user_fail_bb
+         ; then_args = []
+         ; else_ = reraise_bb
+         ; else_args = []
+         });
+    Builder.switch_to b user_fail_bb;
+    Builder.terminate b (Jump { target = failed_bb; args = [] });
+    Builder.switch_to b reraise_bb;
+    let exn_ptr = take_pending_exn b in
+    Builder.terminate b (Raise exn_ptr));
   Option.iter fn_region_slot ~f:(fun slot ->
     let mark = Builder.emit_val b I64 Region_enter in
     let addr = Builder.emit_val b (Ptr Raw) (Scalar_slot_addr slot) in
@@ -3557,11 +3672,37 @@ let lower_global_init
   if not (Builder.is_terminated b)
   then (
     Fn_ctx.exit_fn_region ctx;
-    Builder.store b ~ptr:state_addr ~offset:0 ~value:(Builder.const_i8 b 2) I8;
+    Builder.emit_void b (Exn_pop exn_slot);
+    let done_state_addr =
+      Builder.emit_val b (Ptr Raw) (Global_scalar_addr state_g)
+    in
+    Builder.store
+      b
+      ~ptr:done_state_addr
+      ~offset:0
+      ~value:(Builder.const_i8 b Global_init_state.evaluated)
+      I8;
     Builder.terminate b (Jump { target = done_bb; args = [] }));
   Builder.switch_to b done_bb;
   Builder.terminate b (Return None);
-  Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb)
+  Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb);
+  (* Top-level initializer [() -> void] called by [stag_main]. *)
+  let wb =
+    Builder.create
+      ~id:init_fn
+      ~name:
+        (sprintf "init_global_%s_%d" g.name (Compiled.Global_id.to_int g.id))
+      ~ret:None
+  in
+  let wb_entry, _ = Builder.new_block wb () in
+  Builder.switch_to wb wb_entry;
+  let empty_loc = cstr_arg prog wb "" in
+  Builder.emit_void
+    wb
+    (Direct_call
+       { callee = force_fn; args = [ Builder.const_i8 wb 0; empty_loc ] });
+  Builder.terminate wb (Return None);
+  Prog_ctx.define_fn prog (Builder.finalize wb ~entry:wb_entry)
 ;;
 
 let lower_extra_unit
@@ -3927,41 +4068,6 @@ module Harness_units = struct
   ;;
 end
 
-let runtime_call b fn args = Builder.emit_void b (Runtime_call { fn; args })
-
-let cstr_arg (prog : Prog_ctx.t) b text =
-  Builder.emit_val b (Ptr Raw) (Static_addr (Prog_ctx.intern_cstr prog text))
-;;
-
-let take_pending_exn b =
-  Builder.emit_val
-    b
-    (Ptr Gc)
-    (Runtime_call { fn = Take_pending_exn; args = [] })
-;;
-
-(* Pushes [slot] and continues in the block where it was not raised to, after
-   calling [on_raise] in the block it was. *)
-let with_exn_frame b slot ~on_raise =
-  Builder.emit_void b (Exn_push slot);
-  let sj = Builder.emit_val b I32 (Exn_setjmp slot) in
-  let is_normal = Builder.icmp b Eq sj (Builder.const_i32 b 0l) in
-  let normal_bb, _ = Builder.new_block b () in
-  let raised_bb, _ = Builder.new_block b () in
-  Builder.terminate
-    b
-    (Branch
-       { cond = is_normal
-       ; then_ = normal_bb
-       ; then_args = []
-       ; else_ = raised_bb
-       ; else_args = []
-       });
-  Builder.switch_to b raised_bb;
-  on_raise ();
-  Builder.switch_to b normal_bb
-;;
-
 let call_init_fns b init_fns =
   List.iter init_fns ~f:(fun fid ->
     Builder.emit_void b (Direct_call { callee = fid; args = [] }))
@@ -4302,10 +4408,18 @@ let lower_reachable
                    ~mutable_:true
                in
                let init_fn = Prog_ctx.reserve_fn_id prog in
+               let force_fn = Prog_ctx.reserve_fn_id prog in
                Hashtbl.set
                  prog.eval_global_map
                  ~key:g.id
-                 ~data:(Value { data_g; state_g; init_fn; layout = g.layout });
+                 ~data:
+                   (Value
+                      { data_g
+                      ; state_g
+                      ; init_fn
+                      ; force_fn = Some force_fn
+                      ; layout = g.layout
+                      });
                Ok ()))
         | Persistent _ ->
           if freestanding
@@ -4338,7 +4452,14 @@ let lower_reachable
             Hashtbl.set
               prog.eval_global_map
               ~key:g.id
-              ~data:(Value { data_g; state_g; init_fn; layout = g.layout });
+              ~data:
+                (Value
+                   { data_g
+                   ; state_g
+                   ; init_fn
+                   ; force_fn = None
+                   ; layout = g.layout
+                   });
             Ok ()))
   in
   (* Pass 2: lower all user functions and their apply wrappers. *)
@@ -4372,8 +4493,10 @@ let lower_reachable
         match g.kind, Hashtbl.find_exn prog.eval_global_map g.id with
         | Function _, Static_fn _ -> Ok ()
         | Value _, Const_scalar _ -> Ok ()
-        | ( Value { init; frame; _ }
-          , Value { data_g; state_g; init_fn; layout = _ } ) ->
+        | ( Value { init; frame; loc; mutable_ = _ }
+          , Value
+              { data_g; state_g; init_fn; force_fn = Some force_fn; layout = _ }
+          ) ->
           lower_global_init
             prog
             ~static_lift
@@ -4382,9 +4505,12 @@ let lower_reachable
             ~data_g
             ~state_g
             ~init_fn
+            ~force_fn
             ~init_expr:init
+            ~init_loc:loc
             ~frame
-        | Persistent ident, Value { data_g; state_g; init_fn; layout = _ } ->
+        | ( Persistent ident
+          , Value { data_g; state_g; init_fn; force_fn = None; layout = _ } ) ->
           Persistent_lift.lower_persistent_global
             persistent_lift
             ~prog

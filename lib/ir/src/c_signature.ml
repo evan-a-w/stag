@@ -113,3 +113,23 @@ let rec value_type ty =
     Type.TArrow (int_if_c arg, value_type res, modes)
   | ty -> if Option.is_some (c_int ty) then Type.int else ty
 ;;
+
+module Marshalling_error = struct
+  let nul_in_string ~symbol ~index =
+    sprintf "The external %s: argument %d contains a NUL byte" symbol index
+  ;;
+
+  let arg_out_of_range ~symbol ~index ~c_int =
+    sprintf
+      "The external %s: argument %d is out of range of C.%s"
+      symbol
+      index
+      (C_int.name c_int)
+  ;;
+
+  let result_out_of_range ~symbol =
+    sprintf
+      "The external %s: returned value out of signed 64-bit int range"
+      symbol
+  ;;
+end

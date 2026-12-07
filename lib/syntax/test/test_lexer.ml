@@ -192,39 +192,40 @@ let%expect_test "labels" =
 ;;
 
 let%expect_test "ints" =
-  lex "1_000 1__0 1_ 4_611_686_018_427_387_903 _1";
+  lex "1_000 1__0 1_ 9_223_372_036_854_775_807 _1";
   lex "1_000a";
-  lex "4_611_686_018_427_387_904";
-  lex "0 42 4611686018427387903 007";
-  lex "4611686018427387904";
+  lex "9_223_372_036_854_775_808";
+  lex "0 42 4611686018427387904 9223372036854775807 007";
+  lex "9223372036854775808";
   [%expect
     {|
     ((Int 1000) t.stag:1:0-5 1_000)
     ((Int 10) t.stag:1:6-10 1__0)
     ((Int 1) t.stag:1:11-13 1_)
-    ((Int 4611686018427387903) t.stag:1:14-39 4_611_686_018_427_387_903)
+    ((Int 9223372036854775807) t.stag:1:14-39 9_223_372_036_854_775_807)
     ((Lident _1) t.stag:1:40-42 _1)
     (Eof t.stag:1:42-42 "")
     ((kind (Invalid_int_literal 1_000a)) (loc t.stag:1:0-6))
     t.stag:1:0-6: invalid integer literal 1_000a
-    ((kind (Int_literal_out_of_range 4_611_686_018_427_387_904))
+    ((kind (Int_literal_out_of_range 9_223_372_036_854_775_808))
      (loc t.stag:1:0-25))
-    t.stag:1:0-25: integer literal 4_611_686_018_427_387_904 exceeds the range of int
+    t.stag:1:0-25: integer literal 9_223_372_036_854_775_808 exceeds the range of int
     ((Int 0) t.stag:1:0-1 0)
     ((Int 42) t.stag:1:2-4 42)
-    ((Int 4611686018427387903) t.stag:1:5-24 4611686018427387903)
-    ((Int 7) t.stag:1:25-28 007)
-    (Eof t.stag:1:28-28 "")
-    ((kind (Int_literal_out_of_range 4611686018427387904)) (loc t.stag:1:0-19))
-    t.stag:1:0-19: integer literal 4611686018427387904 exceeds the range of int
+    ((Int 4611686018427387904) t.stag:1:5-24 4611686018427387904)
+    ((Int 9223372036854775807) t.stag:1:25-44 9223372036854775807)
+    ((Int 7) t.stag:1:45-48 007)
+    (Eof t.stag:1:48-48 "")
+    ((kind (Int_literal_out_of_range 9223372036854775808)) (loc t.stag:1:0-19))
+    t.stag:1:0-19: integer literal 9223372036854775808 exceeds the range of int
     |}]
 ;;
 
 let%expect_test "negative ints" =
-  lex "-1 -1_000 -0 -007 -4611686018427387904 -4_611_686_018_427_387_903";
+  lex "-1 -1_000 -0 -007 -9223372036854775808 -9_223_372_036_854_775_807";
   lex "f -1 (-2) x-3 ->-4";
-  lex "-4611686018427387905";
-  lex "-4_611_686_018_427_387_905";
+  lex "-9223372036854775809";
+  lex "-9_223_372_036_854_775_809";
   lex "-12abc";
   lex "-";
   lex "- 1";
@@ -237,8 +238,8 @@ let%expect_test "negative ints" =
     ((Int -1000) t.stag:1:3-9 -1_000)
     ((Int 0) t.stag:1:10-12 -0)
     ((Int -7) t.stag:1:13-17 -007)
-    ((Int -4611686018427387904) t.stag:1:18-38 -4611686018427387904)
-    ((Int -4611686018427387903) t.stag:1:39-65 -4_611_686_018_427_387_903)
+    ((Int -9223372036854775808) t.stag:1:18-38 -9223372036854775808)
+    ((Int -9223372036854775807) t.stag:1:39-65 -9_223_372_036_854_775_807)
     (Eof t.stag:1:65-65 "")
     ((Lident f) t.stag:1:0-1 f)
     ((Int -1) t.stag:1:2-4 -1)
@@ -250,11 +251,11 @@ let%expect_test "negative ints" =
     (Arrow t.stag:1:14-16 ->)
     ((Int -4) t.stag:1:16-18 -4)
     (Eof t.stag:1:18-18 "")
-    ((kind (Int_literal_out_of_range -4611686018427387905)) (loc t.stag:1:0-20))
-    t.stag:1:0-20: integer literal -4611686018427387905 exceeds the range of int
-    ((kind (Int_literal_out_of_range -4_611_686_018_427_387_905))
+    ((kind (Int_literal_out_of_range -9223372036854775809)) (loc t.stag:1:0-20))
+    t.stag:1:0-20: integer literal -9223372036854775809 exceeds the range of int
+    ((kind (Int_literal_out_of_range -9_223_372_036_854_775_809))
      (loc t.stag:1:0-26))
-    t.stag:1:0-26: integer literal -4_611_686_018_427_387_905 exceeds the range of int
+    t.stag:1:0-26: integer literal -9_223_372_036_854_775_809 exceeds the range of int
     ((kind (Invalid_int_literal -12abc)) (loc t.stag:1:0-6))
     t.stag:1:0-6: invalid integer literal -12abc
     (Minus t.stag:1:0-1 -)
@@ -470,7 +471,7 @@ let%expect_test "positions across lines" =
 
 let%expect_test "token to_string" =
   let tokens : Token.t list =
-    [ Int 12
+    [ Int 12L
     ; Char 'a'
     ; Char '\n'
     ; Char '\''
@@ -862,5 +863,42 @@ let%expect_test "minus and question" =
     (Question t.stag:1:24-25 ?)
     ((Int -1) t.stag:1:26-28 -1)
     (Eof t.stag:1:28-28 "")
+    |}]
+;;
+
+let%expect_test "quoted strings inside comments" =
+  (* A quoted string delimiter inside a comment is not closed by its own opening
+     bar. *)
+  lex "(* {|} *) 1 (* |} *) 2";
+  [%expect {|
+    ((Int 2) t.stag:1:21-22 2)
+    (Eof t.stag:1:22-22 "")
+    |}];
+  lex "(* {a|a} *) 1 (* |a} *) 2";
+  [%expect {|
+    ((Int 2) t.stag:1:24-25 2)
+    (Eof t.stag:1:25-25 "")
+    |}];
+  lex "(* {||} *) 1";
+  [%expect {|
+    ((Int 1) t.stag:1:11-12 1)
+    (Eof t.stag:1:12-12 "")
+    |}];
+  lex "(* {a||a} *) 1";
+  [%expect {|
+    ((Int 1) t.stag:1:13-14 1)
+    (Eof t.stag:1:14-14 "")
+    |}];
+  lex "(* {|} *)";
+  [%expect
+    {|
+    ((kind Unterminated_comment) (loc t.stag:1:0-2))
+    t.stag:1:0-2: unterminated comment
+    |}];
+  lex "(* {|";
+  [%expect
+    {|
+    ((kind Unterminated_comment) (loc t.stag:1:0-2))
+    t.stag:1:0-2: unterminated comment
     |}]
 ;;
