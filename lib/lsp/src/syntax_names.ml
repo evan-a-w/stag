@@ -36,7 +36,7 @@ let decl_path ~(add : add) ~kind ~loc : Syntax.Decl_path.t -> unit = function
 
 let rec is_function_type (ty : Syntax.Type_expr.t) =
   match ty.txt with
-  | Arrow _ -> true
+  | Arrow _ | Curried_arrow _ -> true
   | Moded (inner, _)
   | Modality (inner, _)
   | Constrained (inner, _)

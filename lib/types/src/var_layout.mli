@@ -18,22 +18,40 @@ end
 
 type t
 
-(** [layout_of] says what a variable is bound to is. Layout ids start at
-    [first_id] (default 0). *)
-val create : ?first_id:int -> layout_of:(Type.ty -> Layout_of.t) -> unit -> t
+(** [layout_of] says what a variable is bound to is, as seen from the demand's
+    [viewpoint]. [current_viewpoint] returns the active viewpoint at an
+    instantiation site or unqualified query. Layout ids start at [first_id]
+    (default 0). *)
+val create
+  :  ?first_id:int
+  -> layout_of:(viewpoint:Module_path.t option -> Type.ty -> Layout_of.t)
+  -> current_viewpoint:(unit -> Module_path.t option)
+  -> unit
+  -> t
 
-(** Of a type, by the [layout_of] it was created with. *)
-val layout_of : t -> Type.ty -> Layout_of.t
+(** Of a type, by the [layout_of] it was created with (defaulting [viewpoint] to
+    [current_viewpoint ()]). *)
+val layout_of : t -> ?viewpoint:Module_path.t option -> Type.ty -> Layout_of.t
 
-(** Made once needed. *)
-val of_ty : t -> (Type.ty, _) Type.Var.t -> Mode.Layout.t
+(** Made once needed for [viewpoint]. Each demand captures [viewpoint] so that
+    binding the variable later evaluates its target at the demand's viewpoint. *)
+val of_ty
+  :  t
+  -> viewpoint:Module_path.t option
+  -> (Type.ty, _) Type.Var.t
+  -> Mode.Layout.t
 
-val of_row : t -> (Type.row, _) Type.Var.t -> Mode.Layout.t
+val of_row
+  :  t
+  -> viewpoint:Module_path.t option
+  -> (Type.row, _) Type.Var.t
+  -> Mode.Layout.t
 
 (** Whether an entry of the presence is there: has pointers once it is
     [Present]. *)
 val of_presence
   :  t
+  -> viewpoint:Module_path.t option
   -> (Type.presence, Type.presence_bound) Type.Var.t
   -> Mode.Layout.t
 

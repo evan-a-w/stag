@@ -16,5 +16,6 @@ val duplicate_param
   -> Type_decl.t
   -> Typecheck_error.t option
 
-(** The first error of [duplicate_param] or of a member's modality. *)
+(** The first error of [duplicate_param], a member's modality, or an unbound or
+    kind-mismatched variable in the declaration's body. *)
 val error : type_name:string -> Type_decl.t -> Typecheck_error.t option

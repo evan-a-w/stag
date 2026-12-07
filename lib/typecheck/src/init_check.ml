@@ -178,8 +178,14 @@ let rec contains_quote (expr : Typed.Expr.t) =
 
 (* Whether calling a toplevel (by canonical name) may reach [Intrinsic.Run] at
    depth 0, memoized across the component. Stubbed external toplevels, mutable
-   toplevels, and reads from mutable cells ([Deref] / [Index] / cell patterns)
-   are conservatively treated as able to reach [Run]. *)
+   toplevels, and reads from mutable cells ([Deref] / [Index] / [Array_get] /
+   [Array_pop] / cell patterns) are conservatively treated as able to reach
+   [Run]. *)
+let intrinsic_may_run : Intrinsic.t -> bool = function
+  | Run | Array_get | Array_pop -> true
+  | _ -> false
+;;
+
 let make_toplevel_reaches_run
   (program : Program_env.t)
   (members : Typed.Toplevel.t list)
@@ -208,7 +214,8 @@ let make_toplevel_reaches_run
       if not !found
       then (
         (match expr.desc with
-         | Var (Intrinsic Run, _) when depth = 0 -> found := true
+         | Var (Intrinsic intrinsic, _)
+           when depth = 0 && intrinsic_may_run intrinsic -> found := true
          | (Deref _ | Index _) when depth = 0 -> found := true
          | Match { cases; exception_cases; _ }
            when depth = 0
@@ -360,7 +367,7 @@ let check_initialization_cycles
              eager_uses
                ~can_run:false
                ~on_intrinsic:(fun intrinsic ~called ->
-                 if called && Intrinsic.equal intrinsic Run then found := true)
+                 if called && intrinsic_may_run intrinsic then found := true)
                ~on_indirect_read:(fun ~called -> if called then found := true)
                toplevel.body
                ~depth:0

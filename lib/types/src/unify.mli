@@ -77,6 +77,7 @@ val in_record : Fresh.t -> Type.row -> (unit, Unification_error.t) Result.t
 val constrain_row
   :  ?locks:Mode.Lock_chain.Lock.t list
   -> ?loc:Loc.t
+  -> ?viewpoint:Module_path.t option
   -> Fresh.t
   -> row:Type.row
   -> bound:Type.row

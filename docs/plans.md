@@ -384,8 +384,10 @@ together, shipping as two PRs (functors first):
      applications so tail calls of sealed multi-argument functions with local
      arguments need no `[@nontail]`. Reasons for a signature's fixed curry say
      "a function type fixes it".
-   - Abstract types from a `.stagi` don't cross modes under separate checking,
-     though whole-program checking sees the implementation's crossing.
+   - Abstract types sealed by a `.stagi` or `module M : sig ... end` do not
+     cross modes (locality, provenance, stage, or `read_only`) and have
+     invariant parameters outside the seal under both whole-program and
+     separate checking (while remaining transparent inside their own module).
    - `.stagi`: `include` items aren't counted as declared by `[%%generated]`,
      a `[%%generated]` block is rewritten only whole and must match exactly,
      `stag fmt` doesn't format `.stagi`, and semantic tokens and document

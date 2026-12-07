@@ -365,7 +365,7 @@ and seen_toplevel_entry
               (Some sig_val.mode)
               ~var:(Scope.mode_var scope))
        in
-       let entry = { entry with scheme = sig_ty } in
+       let entry = { entry with scheme = sig_ty; sealed = true } in
        (match entry.held with
         | None -> { entry with mode }
         | Some _ -> { entry with held = Some mode }))
@@ -492,6 +492,7 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
             ; locks = []
             ; binder
             ; defining = false
+            ; sealed = false
             }
             ~name:ident.name
             ~loc;
@@ -618,6 +619,8 @@ and check_toplevel_in
   ~index
   ~layouts
   =
+  Type_env.with_viewpoint program.type_env toplevel.module_
+  @@ fun () ->
   let unfinished = Stack.length program.unfinished in
   let reported = program.reported in
   let rank = Scc_frame.toplevel_rank in
@@ -2114,7 +2117,10 @@ and address_type t (scope : Scope.t) ~at ~loc place =
     in
     let idx = check_expr t scope ~at:base_at ~expr:idx ~ty:Type.int in
     (match
-       Var_layout.layout_of (Type_env.layouts scope.program.type_env) elem_ty
+       Type_env.layout_of
+         ~viewpoint:scope.module_
+         scope.program.type_env
+         elem_ty
      with
      | Pointer_free -> ()
      | Has_pointers ->
@@ -2373,109 +2379,6 @@ and quote_type
     (Quote { body = inner; viewpoint = Module_scope.path scope.module_ })
     (TCode { inner = inner.ty; context = quote.context; mode = Var quoted_mode })
 
-and freshen_sealed_ty t (scope : Scope.t) (sty : Type.ty) : Type.ty =
-  let ty_vars = Int.Table.create () in
-  let row_vars = Int.Table.create () in
-  let pres_vars = Int.Table.create () in
-  let mode_vars = Int.Table.create () in
-  let visited_ty = Int.Table.create () in
-  let visited_row = Int.Table.create () in
-  let fresh_mode v =
-    Hashtbl.find_or_add mode_vars (Mode.Var.id v) ~default:(fun () ->
-      Scope.arrow_mode scope)
-  in
-  let rec go_ty (ty : Type.ty) : Type.ty =
-    match ty with
-    | TVar { state = Link target; id; _ } ->
-      (match Hashtbl.find visited_ty id with
-       | Some res -> res
-       | None ->
-         let knot = Scope.fresh_ty t scope in
-         Hashtbl.set visited_ty ~key:id ~data:knot;
-         let res = go_ty target in
-         (match knot with
-          | TVar v -> Type.Var.set_state v (Link res)
-          | _ -> assert false);
-         Hashtbl.set visited_ty ~key:id ~data:res;
-         res)
-    | TVar { id; state = Unbound _ | Generic; _ } ->
-      Hashtbl.find_or_add ty_vars id ~default:(fun () -> Scope.fresh_ty t scope)
-    | TCon (name, args) -> TCon (name, List.map args ~f:go_arg)
-    | TArrow (a, r, m) ->
-      TArrow (go_ty a, go_ty r, Arrow_modes.map m ~f:fresh_mode)
-    | TTuple ts -> TTuple (List.map ts ~f:go_ty)
-    | TCode { inner; context; mode } ->
-      TCode
-        { inner = go_ty inner
-        ; context = go_row context
-        ; mode = Arrow_modes.map_side mode ~f:fresh_mode
-        }
-    | TRecord { id; row } ->
-      (match Hashtbl.find visited_ty id with
-       | Some res -> res
-       | None ->
-         let knot = Scope.fresh_ty t scope in
-         Hashtbl.set visited_ty ~key:id ~data:knot;
-         let res = Type.TRecord { id = Fresh.id t; row = go_row row } in
-         (match knot with
-          | TVar v -> Type.Var.set_state v (Link res)
-          | _ -> assert false);
-         Hashtbl.set visited_ty ~key:id ~data:res;
-         res)
-    | TVariant { id; row } ->
-      (match Hashtbl.find visited_ty id with
-       | Some res -> res
-       | None ->
-         let knot = Scope.fresh_ty t scope in
-         Hashtbl.set visited_ty ~key:id ~data:knot;
-         let res = Type.TVariant { id = Fresh.id t; row = go_row row } in
-         (match knot with
-          | TVar v -> Type.Var.set_state v (Link res)
-          | _ -> assert false);
-         Hashtbl.set visited_ty ~key:id ~data:res;
-         res)
-  and go_arg (arg : Type.arg) : Type.arg =
-    match arg with
-    | ATy ty -> ATy (go_ty ty)
-    | ARow r -> ARow (go_row r)
-    | AMode (Fixed _ as m) -> AMode m
-    | AMode (Var v) -> AMode (Var (fresh_mode v))
-  and go_pres (p : Type.presence) : Type.presence =
-    match p with
-    | Present | Absent -> p
-    | PVar { state = Link target; _ } -> go_pres target
-    | PVar { id; state = Unbound _ | Generic; _ } ->
-      Hashtbl.find_or_add pres_vars id ~default:(fun () ->
-        Scope.fresh_presence t scope)
-  and go_row (row : Type.row) : Type.row =
-    match row with
-    | REmpty -> REmpty
-    | RVar { state = Link target; id; _ } ->
-      (match Hashtbl.find visited_row id with
-       | Some res -> res
-       | None ->
-         let knot = Scope.fresh_row t scope in
-         Hashtbl.set visited_row ~key:id ~data:knot;
-         let res = go_row target in
-         (match knot with
-          | RVar v -> Type.Var.set_state v (Link res)
-          | _ -> assert false);
-         Hashtbl.set visited_row ~key:id ~data:res;
-         res)
-    | RVar { id; state = Unbound _ | Generic; _ } ->
-      Hashtbl.find_or_add row_vars id ~default:(fun () ->
-        Scope.fresh_row t scope)
-    | RExtend (l, p, a, mode, ty, rest) ->
-      RExtend
-        ( l
-        , go_pres p
-        , go_pres a
-        , Option.map mode ~f:(Entry_modes.map ~f:fresh_mode)
-        , go_ty ty
-        , go_row rest )
-  in
-  go_ty sty
-
 and in_viewpoint_type
   ?expected
   ~hint
@@ -2496,48 +2399,74 @@ and in_viewpoint_type
           "In_viewpoint: unknown module viewpoint" (viewpoint : Module_path.t)]
   in
   let inner_scope = { scope with module_ = inner_module } in
-  let outer_ty =
-    match sealed_ty with
-    | Some sty -> Some (freshen_sealed_ty t scope sty)
-    | None -> expected
+  let open_outer ty =
+    Type_env.open_type_for_viewpoint
+      t
+      scope.program.type_env
+      ~viewpoint:scope.module_
+      ty
   in
-  let opened =
-    Option.bind outer_ty ~f:(fun outer_ty ->
-      let opened_ty =
-        Type_env.open_type_for_viewpoint
-          t
-          scope.program.type_env
-          ~viewpoint:inner_module
-          outer_ty
-      in
-      Option.some_if (not (phys_equal opened_ty outer_ty)) (outer_ty, opened_ty))
-  in
-  match opened with
-  | Some (outer_ty, opened_ty) ->
-    let checked = expr_type t inner_scope ~at ~expr ~expected:opened_ty ~hint in
-    if Scope.subtypes t inner_scope ~lower:checked.ty ~upper:opened_ty ~loc
-    then { checked with ty = outer_ty }
-    else
-      { Typed.Expr.desc = Error [ checked ]
-      ; ty = Type.error
-      ; loc
-      ; made = Typed.Expr.Made.none
-      }
-  | None ->
-    let inner_expected = Option.first_some expected outer_ty in
-    let checked =
-      expr_type ?expected:inner_expected ~hint t inner_scope ~at ~expr
-    in
-    let opened_result =
+  match sealed_ty with
+  | Some sty ->
+    let outer_ty = Scope.instantiate ~at:loc t scope sty in
+    let opened_ty =
       Type_env.open_type_for_viewpoint
         t
         scope.program.type_env
-        ~viewpoint:scope.module_
-        checked.ty
+        ~viewpoint:inner_module
+        outer_ty
     in
-    if phys_equal opened_result checked.ty
-    then checked
-    else { checked with ty = opened_result }
+    let checked =
+      Type_env.with_viewpoint scope.program.type_env inner_module (fun () ->
+        let checked =
+          expr_type t inner_scope ~at ~expr ~expected:opened_ty ~hint
+        in
+        if Scope.subtypes t inner_scope ~lower:checked.ty ~upper:opened_ty ~loc
+        then Ok checked
+        else Error checked)
+    in
+    (match checked with
+     | Ok checked -> { checked with ty = open_outer outer_ty }
+     | Error checked ->
+       { Typed.Expr.desc = Error [ checked ]
+       ; ty = Type.error
+       ; loc
+       ; made = Typed.Expr.Made.none
+       })
+  | None ->
+    let opened =
+      Option.bind expected ~f:(fun outer_ty ->
+        let opened_ty =
+          Type_env.open_type_for_viewpoint
+            t
+            scope.program.type_env
+            ~viewpoint:inner_module
+            outer_ty
+        in
+        Option.some_if
+          (not (phys_equal opened_ty outer_ty))
+          (outer_ty, opened_ty))
+    in
+    Type_env.with_viewpoint scope.program.type_env inner_module (fun () ->
+      match opened with
+      | Some (outer_ty, opened_ty) ->
+        let checked =
+          expr_type t inner_scope ~at ~expr ~expected:opened_ty ~hint
+        in
+        if Scope.subtypes t inner_scope ~lower:checked.ty ~upper:opened_ty ~loc
+        then { checked with ty = outer_ty }
+        else
+          { Typed.Expr.desc = Error [ checked ]
+          ; ty = Type.error
+          ; loc
+          ; made = Typed.Expr.Made.none
+          }
+      | None ->
+        let checked = expr_type ?expected ~hint t inner_scope ~at ~expr in
+        let opened_result = open_outer checked.ty in
+        if phys_equal opened_result checked.ty
+        then checked
+        else { checked with ty = opened_result })
 
 and splice_type
   ?expected
@@ -3516,6 +3445,8 @@ and constrain_assigned
          ; inner = Arrow_modes.Side.Var write_mode
          ; locks = Mode_rules.lock_chain crossed
          ; loc
+         ; viewpoint =
+             Some (Type_env.viewpoint_path scope.program.type_env scope.module_)
          }
      with
      | Ok () -> ()
@@ -4060,6 +3991,11 @@ module Checked = struct
     ; crosses_access : Type.ty -> bool
     ; warnings : Typecheck_error.t list
     ; crosses : Type.ty -> bool
+    ; interface_crossing :
+        ?generated:(string -> bool)
+        -> path:string list
+        -> unit
+        -> (Type.ty -> bool) * (Type.ty -> bool)
     }
 
   let implementation t ~path =
@@ -4094,9 +4030,10 @@ module Failed = struct
 end
 
 (* Checks the code of [scope] (see [Uses.code_checked]). *)
-let checking_code t scope f =
+let checking_code t (scope : Scope.t) f =
   (* Even if [f] raises: the uses it handed on are not left generalized. *)
-  Exn.protect ~f ~finally:(fun () -> Uses.code_checked t scope)
+  Type_env.with_viewpoint scope.program.type_env scope.module_ (fun () ->
+    Exn.protect ~f ~finally:(fun () -> Uses.code_checked t scope))
 ;;
 
 let toplevel_scope
@@ -4875,7 +4812,7 @@ let layouts_still_general (ty : Type.ty) =
   let bounded var =
     match Type.canonical_ty (TVar var) with
     | TVar var ->
-      Option.exists (Type.Var.layout var) ~f:(fun layout ->
+      List.exists (Type.Var.layouts var) ~f:(fun (_, layout) ->
         Option.is_some (Mode.Layout.bound layout))
     | _ -> true
   in
@@ -4997,7 +4934,9 @@ let matches_type_decl
   in
   if not (same_kinds && shapes ())
   then false
-  else (
+  else
+    Type_env.with_viewpoint program.type_env viewpoint
+    @@ fun () ->
     let env = program.type_env in
     let sig_vars = Type_env.Annotation_vars.create env ~rank in
     let impl_vars = Type_env.Annotation_vars.create env ~rank in
@@ -5056,7 +4995,7 @@ let matches_type_decl
         Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b))
       && still_general tys
       && rows_general ()
-      && Result.is_ok (Mode.Var.Generality.check modes_general))
+      && Result.is_ok (Mode.Var.Generality.check modes_general)
 ;;
 
 (* Whether [expected], a signature's type, bounds a curry on the result spine
@@ -5082,7 +5021,9 @@ let rec curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
    ([Unify.fix_join]), so that what is attached to those (kinds, layouts)
    reaches the signature's, whose printing then differs. With [exact] (a
    [val mut], whose values flow both ways), the two are unified. *)
-let sub_value t scope ~exact ~(got : Type.ty) ~(expected : Type.ty) =
+let sub_value t (scope : Scope.t) ~exact ~(got : Type.ty) ~(expected : Type.ty) =
+  Type_env.with_viewpoint scope.program.type_env scope.module_
+  @@ fun () ->
   let rec spine ~(lower : Type.ty) ~(upper : Type.ty) =
     match Type.canonical_ty lower, Type.canonical_ty upper with
     | TArrow (larg, lres, lmodes), TArrow (uarg, ures, umodes) ->
@@ -5131,6 +5072,8 @@ let match_value
   ~defined_at
   ~loc
   =
+  Type_env.with_viewpoint program.type_env viewpoint
+  @@ fun () ->
   let ty = sig_val.ty in
   let scope =
     toplevel_scope t program viewpoint ~level:0 ~in_expect_test:false
@@ -5497,7 +5440,7 @@ end
    for resolved type abbreviations. *)
 let equivalent_module_types
   t
-  program
+  (program : Program_env.t)
   ~sig_module
   ~impl_module
   ~self_a
@@ -5507,6 +5450,8 @@ let equivalent_module_types
   (a : Syntax.Module_type.t)
   (b : Syntax.Module_type.t)
   =
+  Type_env.with_viewpoint program.type_env viewpoint
+  @@ fun () ->
   let module Bijection = struct
     type t =
       { forward : string String.Map.t
@@ -5973,6 +5918,8 @@ let rec match_items
   target
   ~items
   =
+  Type_env.with_viewpoint program.type_env viewpoint
+  @@ fun () ->
   let self = Option.value self ~default:(Module_scope.path target) in
   let view = Module_scope.view viewpoint (Module_scope.path target) in
   let missing ?namespace ~kind (item_name : Syntax.Name.t) =
@@ -7637,13 +7584,44 @@ let check_module t (program_env : Program_env.t) module_
     ; program
     ; expansions = expansions module_
     ; references = Type_env.references program_env.type_env
-    ; crosses_access = Type_env.crosses_access program_env.type_env
+    ; crosses_access =
+        Type_env.crosses_access ~viewpoint:module_ program_env.type_env
     ; warnings = sorted_errors (Program_env.warnings program_env) ~root:module_
     ; crosses =
         (fun ty ->
-          match Type_env.layout_of program_env.type_env ty with
+          match
+            Type_env.layout_of ~viewpoint:module_ program_env.type_env ty
+          with
           | Pointer_free -> true
           | Has_pointers | Depends _ -> false)
+    ; interface_crossing =
+        (fun ?generated ~path () ->
+          let parent_path = Option.value (List.drop_last path) ~default:[] in
+          let parent_module_path =
+            Module_path.append
+              (Module_scope.path module_)
+              (List.map parent_path ~f:(fun name ->
+                 Module_path.Segment.Name name))
+          in
+          let viewpoint =
+            Module_scope.at_path module_ parent_module_path
+            |> Option.value ~default:module_
+          in
+          let crosses ty =
+            match
+              Type_env.layout_of ~viewpoint ?generated program_env.type_env ty
+            with
+            | Pointer_free -> true
+            | Has_pointers | Depends _ -> false
+          in
+          let crosses_access ty =
+            Type_env.crosses_access
+              ~viewpoint
+              ?generated
+              program_env.type_env
+              ty
+          in
+          crosses, crosses_access)
     }
   in
   match errors with
