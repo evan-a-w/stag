@@ -3203,7 +3203,7 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
                    | None -> None)
                 | Abstract | Hidden -> None
               in
-              if List.is_empty args'
+              if List.is_empty args' && Set.is_empty expanding
               then Hashtbl.set expanded_con ~key:name' ~data:res;
               res)
           else None

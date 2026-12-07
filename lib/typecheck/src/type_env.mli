@@ -222,6 +222,15 @@ val elaborate
   -> splices:bool
   -> (Type.ty * Syntax.Type_expr.t, Typecheck_error.t) Result.t
 
+(** Evaluates (or retrieves the cached result of) the type splice [.~expr] at
+    [loc] in [module_]. *)
+val evaluate_splice
+  :  t
+  -> Module_scope.t
+  -> Syntax.Expr.t
+  -> loc:Loc.t
+  -> (Syntax.Type_expr.t, Typecheck_error.t) Result.t
+
 (** As a declaration's type, [expr] having no type variables and its arrows
     fixed modes, unwritten ones the default. *)
 val elaborate_declared

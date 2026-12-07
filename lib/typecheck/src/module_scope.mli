@@ -657,9 +657,9 @@ val instance_param_at : t -> Module_path.t -> Module_path.t option
     ([F.O]) or any other module. *)
 val instance_of_param : t -> Module_path.t -> Module_path.t option
 
-(** Forces the splice at [loc] in the enclosing functor body of [t], if any and
-    still pending. *)
-val force_body_splice : t -> loc:Loc.t -> unit
+(** Forces the corresponding splice in the enclosing functor body of [splice],
+    if any and still pending. *)
+val force_body_splice : Splice.t -> unit
 
 val map_type_paths
   :  Syntax.Type_expr.t
@@ -726,3 +726,7 @@ val innermost_instance : t -> (Module_path.t * Module_path.t) option
     the module of the functor's body [t]'s is the instance of, and the renaming
     of names of the body to the instance's, which undoes [body_relative]. *)
 val in_body : t -> string -> (string * t * (string -> string)) option
+
+(** Of code at [t] in a functor's instance: the corresponding scope in the
+    functor's body, at the matching position. *)
+val body_scope : t -> t option

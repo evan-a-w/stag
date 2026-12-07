@@ -4376,21 +4376,30 @@ let evaluate_type_splice t program module_ expr ~loc =
       ~expr
       ~ty:(stag_type "Stag.Type_expr.t")
       ~loc
-      ~ensure_body:(fun () -> ensure_body_toplevels t scope)
+      ~ensure_body:(fun () ->
+        Option.iter (Module_scope.body_scope module_) ~f:(fun body_module ->
+          ignore
+            (Type_env.evaluate_splice program.type_env body_module expr ~loc
+             : (Syntax.Type_expr.t, Typecheck_error.t) Result.t)))
       ~error:(fun error ->
         Typecheck_error.create ~loc (Type_splice_failed error))
   in
-  Interpreter.Value.to_syntax value Generated_syntax.Type_expr ~loc
-  |> Result.map_error ~f:(fun error ->
-    Typecheck_error.create ~loc (Malformed_type_splice error))
-  |> Result.map ~f:(fun ty ->
+  match Interpreter.Value.to_syntax value Generated_syntax.Type_expr ~loc with
+  | Error error ->
+    Program_env.record_splice_failure
+      program
+      ~viewpoint:module_
+      ~loc
+      ~code:(Some expr);
+    Error (Typecheck_error.create ~loc (Malformed_type_splice error))
+  | Ok ty ->
     Program_env.record_splice
       program
       ~viewpoint:module_
       ~loc
       ~code:(Some expr)
       (Type_expr ty);
-    ty)
+    Ok ty
 ;;
 
 (* Runs [f] in [scope], for [splice]: if its code uses a toplevel being checked
@@ -4432,10 +4441,7 @@ let define_type t (program : Program_env.t) splice =
         ~expr:(Module_scope.Splice.expr splice)
         ~ty:(stag_type "Stag.Type_decl.Kind.t")
         ~loc
-        ~ensure_body:(fun () ->
-          Module_scope.force_body_splice
-            (Module_scope.Splice.module_ splice)
-            ~loc)
+        ~ensure_body:(fun () -> Module_scope.force_body_splice splice)
         ~error:(fun error ->
           Typecheck_error.create ~loc (Type_splice_failed error))
     in
@@ -4472,10 +4478,7 @@ let generate_unrecorded t (program : Program_env.t) splice
           ~expr:(Module_scope.Splice.expr splice)
           ~ty:declarations_type
           ~loc
-          ~ensure_body:(fun () ->
-            Module_scope.force_body_splice
-              (Module_scope.Splice.module_ splice)
-              ~loc)
+          ~ensure_body:(fun () -> Module_scope.force_body_splice splice)
           ~error:(fun error ->
             Typecheck_error.create ~loc (Declaration_splice_failed error))
       in

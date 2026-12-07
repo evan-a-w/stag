@@ -1584,3 +1584,194 @@ module G (X : T) : sig module X = X end = struct end
     ((Module_alias_cycle G.X) @ t.stag:4:34-35)
     |}]
 ;;
+
+let%expect_test "with module on inline functor result seals and dependent \
+                 parameters reports missing types, missing submodules, and \
+                 arity mismatches"
+  =
+  check
+    {|
+module type T_both = sig
+  module M : sig
+    type t
+    module Sub : sig
+      type u
+    end
+  end
+end
+module type T_arity = sig
+  module M : sig
+    type t['a]
+  end
+end
+module F_missing (X : sig end) : T_both with module M = X = struct
+  module M = X
+end
+module F_arity (X : sig type t end) : T_arity with module M = X = struct
+  module M = X
+end
+module F_dep (X : sig end) (Y : T_both with module M = X) = struct end
+|};
+  [%expect
+    {|
+    ((Signature_missing (kind type) (name t)) @ t.stag:15:33-57)
+    ((Signature_missing (kind module) (name Sub)) @ t.stag:15:33-57)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:18:24-30)) @
+     t.stag:18:38-63)
+    ((Signature_missing (kind type) (name t)) @ t.stag:21:32-56)
+    ((Signature_missing (kind module) (name Sub)) @ t.stag:21:32-56)
+    |}]
+;;
+
+let%expect_test "with module on declared target with submodule alias to \
+                 concrete module"
+  =
+  check
+    {|
+module Real = struct
+  type t = int
+  let x = 1
+end
+module type S = sig
+  module Sub = Real
+end
+module type T = sig
+  module M : sig
+    module Sub : sig
+      type t
+    end
+  end
+end
+module type U = functor (X : S) -> T with module M = X
+module F (X : S) : T with module M = X = struct
+  module M = X
+end
+module A = struct
+  module Sub = Real
+end
+module R = F (A)
+let x : R.M.Sub.t = 1
+module B : S = struct
+  module Sub = Real
+end
+module R2 = F (B)
+let y : R2.M.Sub.t = 1
+|};
+  [%expect
+    {|
+    module Real : sig
+      type t = int
+      val x : int
+    end
+    module type S = sig
+      module Sub = Real
+    end
+    module type T = sig
+      module M : sig
+        module Sub : sig
+          type t
+        end
+      end
+    end
+    module type U = functor (X : sig
+      module Sub = Real
+    end) -> sig
+      module M : sig
+        module Sub : sig
+          type t = Real.t
+        end
+      end
+    end
+    module F (X : sig
+      module Sub = Real
+    end) : sig
+      module M : sig
+        module Sub : sig
+          type t = Real.t
+        end
+      end
+    end
+    module A : sig
+      module Sub = Real
+    end
+    module R = F(A)
+    val x : int
+    module B : sig
+      module Sub = Real
+    end
+    module R2 = F(B)
+    val y : int
+    |}];
+  (* Negative cases: concrete alias target missing type, wrong arity, or
+     manifest mismatch. *)
+  check
+    {|
+module Real_empty = struct end
+module Real_arity = struct type t['a] = 'a end
+module Real_int = struct type t = int end
+module type S_empty = sig module Sub = Real_empty end
+module type S_arity = sig module Sub = Real_arity end
+module type S_int = sig module Sub = Real_int end
+module type T_abs = sig
+  module M : sig
+    module Sub : sig
+      type t
+    end
+  end
+end
+module type T_manifest = sig
+  module M : sig
+    module Sub : sig
+      type t = string
+    end
+  end
+end
+module type U_missing = functor (X : S_empty) -> T_abs with module M = X
+module type U_arity = functor (X : S_arity) -> T_abs with module M = X
+module type U_manifest = functor (X : S_int) -> T_manifest with module M = X
+|};
+  [%expect
+    {|
+    ((Signature_missing (kind type) (name t)) @ t.stag:22:49-72)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:3:27-42)) @
+     t.stag:23:47-70)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:4:25-37)) @
+     t.stag:24:48-76)
+    |}];
+  (* Sealed concrete alias target hides non-exported types, and chained
+     submodule aliases resolve through to their target. *)
+  check
+    {|
+module Real2 = struct type t = int end
+module Real_nested = struct module Inner = Real2 end
+module Real_sealed : sig type t end = struct
+  type t = int
+  type secret = int
+end
+module type S_nested = sig module Sub = Real_nested end
+module type S_sealed = sig module Sub = Real_sealed end
+module type T_nested = sig
+  module M : sig
+    module Sub : sig
+      module Inner : sig type t end
+    end
+  end
+end
+module type T_secret = sig
+  module M : sig
+    module Sub : sig
+      type t
+      type secret
+    end
+  end
+end
+module F_nested (X : S_nested) : T_nested with module M = X = struct
+  module M = X
+end
+module R_nested = F_nested (struct module Sub = Real_nested end)
+let ok : R_nested.M.Sub.Inner.t = 1
+module type U_secret = functor (X : S_sealed) -> T_secret with module M = X
+|};
+  [%expect
+    {| ((Signature_missing (kind type) (name secret)) @ t.stag:30:49-75) |}]
+;;

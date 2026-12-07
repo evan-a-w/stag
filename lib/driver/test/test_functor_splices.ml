@@ -1711,3 +1711,141 @@ module Inst = F (A)
      @ t.stag:13:10-51)
     |}]
 ;;
+
+let%expect_test "module splice in functor body rejects parameter value without \
+                 running argument"
+  =
+  check
+    {|
+module type S = sig val x : int end
+module G (P : S) = struct
+  let c = .< P.x >.
+end
+module A = struct
+  let x = (print_int 99; 99)
+end
+module Pre = G (A)
+let pre = Pre.c
+module Inst = F (A)
+let z = Inst.N.y
+module F (O : S) = struct
+  module M = G (O)
+  module N = .~(let _n = Stag.Code.run M.c in [Stag.Toplevel.let_ "y" [] (Stag.Expr.int 1)])
+end
+|};
+  [%expect
+    {|
+    ((Declaration_splice_failed
+      "t.stag:4:13-16: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application")
+     @ t.stag:15:2-92)
+    |}]
+;;
+
+let%expect_test "type expression splices in type and exception declarations \
+                 reject parameter value without running argument"
+  =
+  (* Record field type splice forced from outside before F. *)
+  check
+    {|
+module type S = sig val x : int end
+module G (P : S) = struct
+  let c = .< P.x >.
+end
+module A = struct
+  let x = (print_int 99; 99)
+end
+module Pre = G (A)
+let pre = Pre.c
+module Inst = F (A)
+let v : Inst.t = { a = 1 }
+module F (O : S) = struct
+  module M = G (O)
+  type t = { a : .~(let _n = Stag.Code.run M.c in Stag.Type.expr (type int)) }
+end
+|};
+  [%expect
+    {|
+    ((Unbound_field a) @ t.stag:12:19-20)
+    ((Type_splice_failed
+      "t.stag:4:13-16: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application")
+     @ t.stag:15:17-76)
+    |}];
+  (* Type alias splice forced from outside before F. *)
+  check
+    {|
+module type S = sig val x : int end
+module G (P : S) = struct
+  let c = .< P.x >.
+end
+module A = struct
+  let x = (print_int 99; 99)
+end
+module Pre = G (A)
+let pre = Pre.c
+module Inst = F (A)
+let v : Inst.t = (1, 2)
+module F (O : S) = struct
+  module M = G (O)
+  type t = (.~(let _n = Stag.Code.run M.c in Stag.Type.expr (type int)) * int)
+end
+|};
+  [%expect
+    {|
+    ((Type_splice_failed
+      "t.stag:4:13-16: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application")
+     @ t.stag:15:12-71)
+    |}];
+  (* Exception payload type splice forced from outside before F. *)
+  check
+    {|
+module type S = sig val x : int end
+module G (P : S) = struct
+  let c = .< P.x >.
+end
+module A = struct
+  let x = (print_int 99; 99)
+end
+module Pre = G (A)
+let pre = Pre.c
+module Inst = F (A)
+let e = Inst.E 1
+module F (O : S) = struct
+  module M = G (O)
+  exception E of .~(let _n = Stag.Code.run M.c in Stag.Type.expr (type int))
+end
+|};
+  [%expect
+    {|
+    ((Type_splice_failed
+      "t.stag:4:13-16: The parameter's value F.O.x is used at compile time: a functor's parameters' values are only known per application")
+     @ t.stag:15:17-76)
+    |}];
+  (* Valid type expression splice in a record forced from outside before F still
+     succeeds. *)
+  check
+    {|
+module type S = sig type t end
+module A = struct type t = int end
+module Inst = F (A)
+let v : Inst.t = { a = 1 }
+module F (O : S) = struct
+  type t = { a : .~(Stag.Type.expr (type int)) }
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+    end
+    module A : sig
+      type t = int
+    end
+    module Inst = F(A)
+    val v : Inst.t
+    module F (O : sig
+      type t
+    end) : sig
+      type t = { a : int }
+    end
+    |}]
+;;
