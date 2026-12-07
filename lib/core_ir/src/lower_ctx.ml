@@ -41,6 +41,36 @@ module Viewpoint_entry = struct
     }
 end
 
+module Extern_key = struct
+  module T = struct
+    type t =
+      { symbol : string
+      ; signature : C_signature.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Intrinsic_apply_key = struct
+  module T = struct
+    type t =
+      { intrinsic : Intrinsic.t
+      ; loc : string
+      ; intrinsic_info : Compiled.Intrinsic_info.t option
+      ; param_layouts : Layout.t list
+      ; result_layout : Layout.t
+      ; placement : Compiled.Placement.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 module Prog_ctx = struct
   type t =
     { eval_lower : Eval_lower.t
@@ -54,13 +84,14 @@ module Prog_ctx = struct
     ; exn_names : string Queue.t
     ; exn_id_map : int String.Table.t
     ; externs : Extern_decl.t Queue.t
-    ; extern_memo : Extern_id.t String.Table.t
+    ; extern_memo : Extern_id.t Extern_key.Table.t
     ; mutable fns : Func.t option array
     ; mutable next_fn_id : int
     ; eval_fn_map : Fn_info.t Compiled.Fn_id.Table.t
     ; prim_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
-    ; intrinsic_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
-    ; extern_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; intrinsic_apply_memo :
+        (Fn_id.t array * Static_id.t) Intrinsic_apply_key.Table.t
+    ; extern_apply_memo : (Fn_id.t array * Static_id.t) Extern_key.Table.t
     ; expect_points : string Located.t Queue.t option
     (** With a test harness, the [[%expect]]s lowered, by the index their
         markers name. *)
@@ -104,13 +135,13 @@ module Prog_ctx = struct
     ; exn_names
     ; exn_id_map
     ; externs = Queue.create ()
-    ; extern_memo = String.Table.create ()
+    ; extern_memo = Extern_key.Table.create ()
     ; fns = Array.create ~len:32 None
     ; next_fn_id = 0
     ; eval_fn_map = Compiled.Fn_id.Table.create ()
     ; prim_apply_memo = String.Table.create ()
-    ; intrinsic_apply_memo = String.Table.create ()
-    ; extern_apply_memo = String.Table.create ()
+    ; intrinsic_apply_memo = Intrinsic_apply_key.Table.create ()
+    ; extern_apply_memo = Extern_key.Table.create ()
     ; expect_points = Option.some_if expect_points (Queue.create ())
     ; runtime_codegen
     ; run_sites = Queue.create ()
@@ -204,10 +235,7 @@ module Prog_ctx = struct
   ;;
 
   let intern_extern t ~symbol ~(signature : C_signature.t) =
-    let key =
-      Sexp.to_string_mach
-        [%message (symbol : string) (signature : C_signature.t)]
-    in
+    let key = { Extern_key.symbol; signature } in
     Hashtbl.find_or_add t.extern_memo key ~default:(fun () ->
       let id = Extern_id.of_int (Queue.length t.externs) in
       Queue.enqueue t.externs (Extern_decl.create ~id ~symbol ~signature);

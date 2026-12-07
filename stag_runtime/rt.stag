@@ -17,6 +17,7 @@ let rt_shutdown_impl (_ : unit) : unit =
     State.g_argv <- Unsafe.Raw_ptr.null;
     Exn.shutdown ();
     Gc.shutdown ();
+    Os.quote_standalone_shutdown ();
     Stack.shutdown ();
     Heap.shutdown ();
     State.g_initialized <- false
@@ -48,8 +49,8 @@ let stag_rt_init (argc : C.int) (argv : C.ptr) : unit =
 let stag_rt_shutdown (_ : unit) : unit = rt_shutdown_impl ()
 [@@export "stag_rt_shutdown"]
 
-let stag_register_exn_names (names : C.ptr) (count : C.size_t) : unit =
-  Exn.register_exn_names names count
+let stag_register_exn_names (first_id : C.size_t) (names : C.ptr) (count : C.size_t) : unit =
+  Exn.register_exn_names first_id names count
 [@@export "stag_register_exn_names"]
 
 let stag_register_static_blocks (blocks : C.ptr) (count : C.size_t) : unit =

@@ -1763,3 +1763,120 @@ let%bench "sqn" n in [5] = sq n
     }
     |}]
 ;;
+
+let%expect_test "Caller_region partial-application closure uses Region_alloc \
+                 and zero Gc_alloc"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+let add (x : int @ local) (y : int) : int = Int.add x y
+
+let apply1
+    (f : int @ local -> (int -> int) @ local)
+    (x : int @ local)
+  : (int -> int) @ local
+  =
+  exclave_ (f x)
+
+let run (n : int) : int =
+  let f = apply1 add n in
+  let r = f 1 in
+  r
+|}
+  in
+  let apply_0 = find_fn_exn prog "add_apply_0" in
+  let has_region_alloc =
+    has_op apply_0 ~f:(function
+      | Region_alloc _ -> true
+      | _ -> false)
+  in
+  let has_gc_alloc =
+    has_op apply_0 ~f:(function
+      | Gc_alloc _ -> true
+      | _ -> false)
+  in
+  print_s [%message (has_region_alloc : bool) (has_gc_alloc : bool)];
+  [%expect {| ((has_region_alloc true) (has_gc_alloc false)) |}]
+;;
+
+let%expect_test "intrinsic and extern memo tables distinguish distinct types \
+                 and deduplicate identical signatures"
+  =
+  let prog =
+    with_driver
+      {|
+external ext_a : int -> int = "my_ext"
+external ext_b : int -> int = "my_ext"
+
+module M1 = struct
+  type t = { x : int }
+end
+
+module M2 = struct
+  type t = { y : int }
+end
+
+let run_m1 (c : <M1.t>{}) =
+  let r = Stag.Code.run in
+  r c
+
+let run_m2 (c : <M2.t>{}) =
+  let r = Stag.Code.run in
+  r c
+
+let pop_int1 (a : array[int]) =
+  let p = Array.pop in
+  p a
+
+let pop_int2 (a : array[int]) =
+  let p = Array.pop in
+  p a
+
+let pop_str (a : array[string]) =
+  let p = Array.pop in
+  p a
+
+let use_ext (n : int) =
+  let f = ext_a in
+  let g = ext_b in
+  Int.add (f n) (g n)
+|}
+      ~f:(fun rt _ ~toplevels ->
+        Core_ir.Lower.of_lower
+          (Runtime_eval.lower rt)
+          ~state:(Runtime_eval.runtime_state rt)
+          ~toplevels
+          ~runtime_codegen:{ program = ""; lib = "" }
+          ()
+        |> Or_error.ok_exn)
+  in
+  Or_error.ok_exn (Core_ir.Verify.check_program prog);
+  let extern_count = Array.length prog.externs in
+  let ext_apply_fns =
+    Array.to_list prog.functions
+    |> List.filter ~f:(fun (fn : Core_ir.Fn.t) ->
+      String.is_prefix fn.name ~prefix:"extern_my_ext_apply_")
+    |> List.length
+  in
+  let run_apply_fns =
+    Array.to_list prog.functions
+    |> List.filter ~f:(fun (fn : Core_ir.Fn.t) ->
+      String.is_prefix fn.name ~prefix:"intrinsic_Stag.Code.run_apply_")
+    |> List.length
+  in
+  let pop_apply_fns =
+    Array.to_list prog.functions
+    |> List.filter ~f:(fun (fn : Core_ir.Fn.t) ->
+      String.is_prefix fn.name ~prefix:"intrinsic_Array.pop_apply_")
+    |> List.length
+  in
+  print_s
+    [%message
+      (extern_count : int)
+        (ext_apply_fns : int)
+        (run_apply_fns : int)
+        (pop_apply_fns : int)];
+  [%expect
+    {| ((extern_count 1) (ext_apply_fns 1) (run_apply_fns 2) (pop_apply_fns 2)) |}]
+;;

@@ -985,3 +985,43 @@ let main = print_int (Stag.Code.run prog)
     49
     |}]
 ;;
+
+let%expect_test "places wrapped in Annotated work for &" =
+  both
+    {|
+module M = struct
+  type r = { a : int; b : int }
+end
+
+let main =
+  let mut x : M.r = { a = 1; b = 2 } in
+  let pa = &(x : M.r).a in
+  pa.* <- 15;
+  let pb = &x.b in
+  pb.* <- 25;
+  print_int x.a;
+  print_string " ";
+  print_int x.b
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      module M : sig
+        type r = { a : int; b : int }
+      end
+      val main : unit
+    end
+    --- output ---
+    15 25
+    == runtime_eval
+    module A : sig
+      module M : sig
+        type r = { a : int; b : int }
+      end
+      val main : unit
+    end
+    --- output ---
+    15 25
+    |}]
+;;

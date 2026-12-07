@@ -36,6 +36,30 @@ module Viewpoint_entry : sig
     }
 end
 
+module Extern_key : sig
+  type t =
+    { symbol : string
+    ; signature : C_signature.t
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+module Intrinsic_apply_key : sig
+  type t =
+    { intrinsic : Intrinsic.t
+    ; loc : string
+    ; intrinsic_info : Compiled.Intrinsic_info.t option
+    ; param_layouts : Layout.t list
+    ; result_layout : Layout.t
+    ; placement : Compiled.Placement.t
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
 module Prog_ctx : sig
   type t =
     { eval_lower : Eval_lower.t
@@ -49,13 +73,14 @@ module Prog_ctx : sig
     ; exn_names : string Queue.t
     ; exn_id_map : int String.Table.t
     ; externs : Extern_decl.t Queue.t
-    ; extern_memo : Extern_id.t String.Table.t
+    ; extern_memo : Extern_id.t Extern_key.Table.t
     ; mutable fns : Func.t option array
     ; mutable next_fn_id : int
     ; eval_fn_map : Fn_info.t Compiled.Fn_id.Table.t
     ; prim_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
-    ; intrinsic_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
-    ; extern_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; intrinsic_apply_memo :
+        (Fn_id.t array * Static_id.t) Intrinsic_apply_key.Table.t
+    ; extern_apply_memo : (Fn_id.t array * Static_id.t) Extern_key.Table.t
     ; expect_points : string Located.t Queue.t option
     (** With a test harness, the [[%expect]]s lowered, by the index their
         markers name. *)

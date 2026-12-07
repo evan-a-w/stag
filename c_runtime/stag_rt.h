@@ -180,14 +180,47 @@ typedef void (*stag_root_visit_fn)(void *userdata,
 #define STAG_EXN_FAILURE          ((int64_t)2)
 #define STAG_EXN_SYS_ERROR        ((int64_t)3)
 
+/* Exception frame ABI shared with stag_runtime/exn.stag and lib/llvm/src/emit.ml:
+ * 512 bytes total, with jmp_buf at offset 0 and metadata at offsets 472..512. */
+#define STAG_EXN_FRAME_BYTES            ((size_t)512U)
+#define STAG_EXN_FRAME_OFF_SHADOW_DEPTH ((size_t)472U)
+#define STAG_EXN_FRAME_OFF_REGION_MARK  ((size_t)480U)
+#define STAG_EXN_FRAME_OFF_REGION_DEPTH ((size_t)488U)
+#define STAG_EXN_FRAME_OFF_REGION_POS   ((size_t)496U)
+#define STAG_EXN_FRAME_OFF_PREV         ((size_t)504U)
+
 typedef struct stag_exn_frame {
   jmp_buf env;
+  uint8_t env_pad[STAG_EXN_FRAME_OFF_SHADOW_DEPTH - sizeof(jmp_buf)];
   size_t shadow_depth;
   stag_region_mark_t region_mark;
   size_t region_depth;
   uint64_t region_pos;
   struct stag_exn_frame *prev;
 } stag_exn_frame_t;
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(jmp_buf) < STAG_EXN_FRAME_OFF_SHADOW_DEPTH,
+               "jmp_buf must fit before Stag exn frame metadata at offset 472");
+_Static_assert(sizeof(stag_exn_frame_t) == STAG_EXN_FRAME_BYTES,
+               "stag_exn_frame_t must be 512 bytes");
+_Static_assert(offsetof(stag_exn_frame_t, env) == 0U,
+               "stag_exn_frame_t.env at offset 0");
+_Static_assert(offsetof(stag_exn_frame_t, shadow_depth) ==
+                   STAG_EXN_FRAME_OFF_SHADOW_DEPTH,
+               "stag_exn_frame_t.shadow_depth at offset 472");
+_Static_assert(offsetof(stag_exn_frame_t, region_mark) ==
+                   STAG_EXN_FRAME_OFF_REGION_MARK,
+               "stag_exn_frame_t.region_mark at offset 480");
+_Static_assert(offsetof(stag_exn_frame_t, region_depth) ==
+                   STAG_EXN_FRAME_OFF_REGION_DEPTH,
+               "stag_exn_frame_t.region_depth at offset 488");
+_Static_assert(offsetof(stag_exn_frame_t, region_pos) ==
+                   STAG_EXN_FRAME_OFF_REGION_POS,
+               "stag_exn_frame_t.region_pos at offset 496");
+_Static_assert(offsetof(stag_exn_frame_t, prev) == STAG_EXN_FRAME_OFF_PREV,
+               "stag_exn_frame_t.prev at offset 504");
+#endif
 
 /* =========================================================================
  * Explicit-Instance Runtime API
@@ -275,9 +308,11 @@ void stag_rt_exn_push(stag_rt_t *rt, stag_exn_frame_t *frame);
 void stag_rt_exn_pop(stag_rt_t *rt, stag_exn_frame_t *frame);
 STAG_NORETURN void stag_rt_raise(stag_rt_t *rt, void *exn_block);
 void *stag_rt_take_pending_exn(stag_rt_t *rt);
-/* Copies the [names] pointer array; each pointed-to C string is borrowed and
- * must remain valid for the lifetime of [rt] (or until replaced). */
+/* Appends [names[0..count-1]] at exception IDs [first_id..first_id+count-1],
+ * growing the table as needed without disturbing other IDs. Each pointed-to
+ * C string is borrowed and must remain valid for the lifetime of [rt]. */
 void stag_rt_register_exn_names(stag_rt_t *rt,
+                                size_t first_id,
                                 const char *const *names,
                                 size_t count);
 void *stag_rt_alloc_exn_unit(stag_rt_t *rt, int64_t exn_id);
@@ -301,6 +336,14 @@ void *stag_rt_quote_build(stag_rt_t *rt,
                           const void *static_ptrs,
                           void *const *splices, uint64_t num_splices,
                           int64_t level);
+void *stag_rt_quote_build_captured(stag_rt_t *rt,
+                                   const void *tmpl_bytes, uint64_t tmpl_len,
+                                   const void *static_ptrs,
+                                   void *const *splices, uint64_t num_splices,
+                                   int64_t level,
+                                   const int64_t *capture_desc,
+                                   void *const *capture_srcs,
+                                   uint64_t num_captures);
 void *stag_rt_quote_deserialize(stag_rt_t *rt,
                                 const void *tmpl_bytes, uint64_t tmpl_len,
                                 const void *static_ptrs);
@@ -310,6 +353,10 @@ void stag_rt_code_erase(stag_rt_t *rt,
                         const void *layout_static_ptrs,
                         const char *loc,
                         void *dst_s, void **dst_p);
+void *stag_rt_code_erase_run(stag_rt_t *rt,
+                             void *code_handle,
+                             const char *loc,
+                             void **dst_ast_bytes_p);
 
 /* =========================================================================
  * Default Global-Instance ABI (for compiled Stag binaries)
@@ -357,9 +404,12 @@ void stag_exn_pop(stag_exn_frame_t *frame);
 STAG_NORETURN void stag_raise(void *exn_block);
 void *stag_take_pending_exn(void);
 
-/* Copies the [names] pointer array; each pointed-to C string is borrowed and
- * must remain valid until runtime shutdown (or until replaced). */
-void stag_register_exn_names(const char *const *names, size_t count);
+/* Registers [names[0..count-1]] at exception IDs [first_id..first_id+count-1],
+ * growing the table as needed without disturbing other IDs. Each pointed-to
+ * C string is borrowed and must remain valid until runtime shutdown. */
+void stag_register_exn_names(size_t first_id,
+                             const char *const *names,
+                             size_t count);
 void *stag_alloc_exn_unit(int64_t exn_id);
 void *stag_alloc_exn_string(int64_t exn_id, const char *msg);
 void *stag_alloc_exn_string_len(int64_t exn_id, const char *msg, size_t len);

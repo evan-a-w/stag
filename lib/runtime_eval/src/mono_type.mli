@@ -3,9 +3,10 @@ open! Import
 (** Monomorphic type keys, substitutions, and mode-side instantiation tracking
     for lazy monomorphisation. *)
 
-(** Wrapper around a concrete [Type.ty] with human-readable sexp output. *)
+(** Wrapper around a concrete [Type.ty] with human-readable sexp output and
+    structural comparison/hashing via [Key]. *)
 module Mono_ty : sig
-  type t = Type.ty [@@deriving sexp_of]
+  type t = Type.ty [@@deriving sexp_of, compare, equal, hash]
 end
 
 (** Canonical key for a [Typed.Allocation.Owner.t], used to track which
