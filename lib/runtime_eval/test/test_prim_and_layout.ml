@@ -16,16 +16,24 @@ let%expect_test "Prim.Kind exhaustiveness and round-trip" =
       Option.equal Prim.equal by_path (Some prim)
       && Option.equal Prim.equal by_canon (Some prim))
   in
+  let classify_agrees_with_of_prim =
+    List.for_all Prim.all ~f:(fun prim ->
+      match Compiled.Prim_op.classify prim, Compiled.Prim_op.of_prim prim with
+      | Fast op, Some op' -> Compiled.Prim_op.equal op op'
+      | Slow _, None -> true
+      | Fast _, None | Slow _, Some _ -> false)
+  in
   let fast_ops =
     List.filter_map Prim.all ~f:(fun prim ->
-      Option.map (Compiled.Prim_op.of_prim prim) ~f:(fun op ->
-        Prim.kind prim, op))
+      match Compiled.Prim_op.classify prim with
+      | Fast op -> Some (Prim.kind prim, op)
+      | Slow _ -> None)
   in
   let slow_prims =
     List.filter_map Prim.all ~f:(fun prim ->
-      if Option.is_none (Compiled.Prim_op.of_prim prim)
-      then Some (Prim.kind prim, Prim.name prim)
-      else None)
+      match Compiled.Prim_op.classify prim with
+      | Slow _ -> Some (Prim.kind prim, Prim.name prim)
+      | Fast _ -> None)
   in
   let modules =
     List.filter
@@ -34,7 +42,12 @@ let%expect_test "Prim.Kind exhaustiveness and round-trip" =
   in
   let invalid_canon =
     List.map
-      [ "prelude.Int.add"
+      [ ""
+      ; "prelude"
+      ; "prelude."
+      ; "prelude.Prim"
+      ; "prelude.Prim."
+      ; "prelude.Int.add"
       ; "Int.add"
       ; "prelude.Prim.Unknown"
       ; "prelude.Prim.Int.unknown"
@@ -47,6 +60,7 @@ let%expect_test "Prim.Kind exhaustiveness and round-trip" =
         (count_prims : int)
         (kind_bijection : bool)
         (name_and_canonical_round_trip : bool)
+        (classify_agrees_with_of_prim : bool)
         ~fast_op_count:(List.length fast_ops : int)
         (slow_prims : (Prim.Kind.t * string) list)
         (modules : string list)
@@ -54,7 +68,8 @@ let%expect_test "Prim.Kind exhaustiveness and round-trip" =
   [%expect
     {|
     ((count_kinds 47) (count_prims 47) (kind_bijection true)
-     (name_and_canonical_round_trip true) (fast_op_count 29)
+     (name_and_canonical_round_trip true) (classify_agrees_with_of_prim true)
+     (fast_op_count 29)
      (slow_prims
       ((Print_string print_string) (Print_endline print_endline)
        (Print_int print_int) (Print_char print_char) (Prerr_string prerr_string)
@@ -66,7 +81,8 @@ let%expect_test "Prim.Kind exhaustiveness and round-trip" =
        (Char_to_string Char.to_string)))
      (modules (Int String Char Bool))
      (invalid_canon
-      ((prelude.Int.add ()) (Int.add ()) (prelude.Prim.Unknown ())
+      (("" ()) (prelude ()) (prelude. ()) (prelude.Prim ()) (prelude.Prim. ())
+       (prelude.Int.add ()) (Int.add ()) (prelude.Prim.Unknown ())
        (prelude.Prim.Int.unknown ()))))
     |}]
 ;;
@@ -145,7 +161,7 @@ let%expect_test "Type_layout_util.is_unit_ty" =
 ;;
 
 let%expect_test "Ident_kind.parse_decl_path" =
-  let cases : (Ident_kind.t * string) list =
+  let cases : (Ident_kind.Decl_path_kind.t * string) list =
     [ Lower, "x"
     ; Lower, ".x"
     ; Lower, "M.x"
@@ -155,8 +171,6 @@ let%expect_test "Ident_kind.parse_decl_path" =
     ; Upper, ".C"
     ; Upper, "M.N.C"
     ; Upper, ".M.N.C"
-    ; Binder, "_"
-    ; Binder, "M._"
     ; Lower, "_"
     ; Lower, ".a.b"
     ; Lower, "M..y"
@@ -178,15 +192,16 @@ let%expect_test "Ident_kind.parse_decl_path" =
   in
   print_s
     [%message
-      (results : (Ident_kind.t * string * Syntax.Decl_path.t option) list)];
+      (results
+       : (Ident_kind.Decl_path_kind.t * string * Syntax.Decl_path.t option) list)];
   [%expect
     {|
     (results
      ((Lower x (x)) (Lower .x (.x)) (Lower M.x (M.x)) (Lower M.N.x (M.N.x))
       (Lower .M.N.x (.M.N.x)) (Upper C (C)) (Upper .C (.C)) (Upper M.N.C (M.N.C))
-      (Upper .M.N.C (.M.N.C)) (Binder _ (_)) (Binder M._ (M._)) (Lower _ ())
-      (Lower .a.b ()) (Lower M..y ()) (Lower " .x" ()) (Lower "M. x" ())
-      (Lower "x " ()) (Lower "M.(* c *)x" ()) (Lower M.let ()) (Lower "" ())
-      (Lower . ()) (Lower M. ()) (Lower NotLower ()) (Upper not_upper ())))
+      (Upper .M.N.C (.M.N.C)) (Lower _ ()) (Lower .a.b ()) (Lower M..y ())
+      (Lower " .x" ()) (Lower "M. x" ()) (Lower "x " ()) (Lower "M.(* c *)x" ())
+      (Lower M.let ()) (Lower "" ()) (Lower . ()) (Lower M. ())
+      (Lower NotLower ()) (Upper not_upper ())))
     |}]
 ;;

@@ -303,7 +303,7 @@ module Of_value = struct
 
   (* The modules of a path are capitalized, its last name of [kind]. A leading
      [.] makes it a root path. *)
-  let path kind value : Decl_path.t =
+  let path (kind : Ident_kind.Decl_path_kind.t) value : Decl_path.t =
     match Ident_kind.parse_decl_path kind (string value) with
     | Some decl_path -> decl_path
     | None ->
@@ -312,7 +312,7 @@ module Of_value = struct
           (sprintf
              "a path, optionally from the root ([.M.x]), of capitalized \
               identifiers ending in %s"
-             (Ident_kind.describe kind))
+             (Ident_kind.Decl_path_kind.describe kind))
         value
   ;;
 

@@ -42,7 +42,24 @@ let accepts t text =
   | Ok _ | Error _ -> false
 ;;
 
-let parse_decl_path t text : Syntax.Decl_path.t option =
+module Decl_path_kind = struct
+  type outer = t
+
+  type t =
+    | Lower
+    | Upper
+  [@@deriving sexp_of]
+
+  let to_ident_kind : t -> outer = function
+    | Lower -> Lower
+    | Upper -> Upper
+  ;;
+
+  let describe t = describe (to_ident_kind t)
+end
+
+let parse_decl_path (kind : Decl_path_kind.t) text : Syntax.Decl_path.t option =
+  let ident_kind = Decl_path_kind.to_ident_kind kind in
   match Lexer.tokenize ~file:"" text with
   | Error _ -> None
   | Ok tokens ->
@@ -63,7 +80,7 @@ let parse_decl_path t text : Syntax.Decl_path.t option =
           in
           if next_is_eof
           then (
-            match token_name t token with
+            match token_name ident_kind token with
             | Some last ->
               Some (Syntax.Path.of_list_exn (List.rev (last :: acc)))
             | None -> None)

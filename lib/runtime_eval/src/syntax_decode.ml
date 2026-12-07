@@ -115,9 +115,12 @@ let decode
     | _ -> None
   in
   let constructor ty (cursor : Cursor.t) =
-    let expected_type_name = Prelude_path.canonical ty in
+    let expected_type = Canonical_name.of_string (Prelude_path.canonical ty) in
     match expand_ty runtime_types cursor.ty with
-    | TCon (type_name', args) when String.equal expected_type_name type_name' ->
+    | TCon (type_name', args)
+      when Canonical_name.equal
+             expected_type
+             (Canonical_name.of_string type_name') ->
       let decl =
         Runtime_types.Resolver.find resolver type_name' |> Option.value_exn
       in
@@ -284,7 +287,7 @@ let decode
     else unexpected ~expected:(Ident_kind.describe kind) cursor
   in
   let name kind cursor = Located.create ~loc (ident kind cursor) in
-  let path kind cursor : Decl_path.t =
+  let path (kind : Ident_kind.Decl_path_kind.t) cursor : Decl_path.t =
     match Ident_kind.parse_decl_path kind (string cursor) with
     | Some decl_path -> decl_path
     | None ->
@@ -293,7 +296,7 @@ let decode
           (sprintf
              "a path, optionally from the root ([.M.x]), of capitalized \
               identifiers ending in %s"
-             (Ident_kind.describe kind))
+             (Ident_kind.Decl_path_kind.describe kind))
         cursor
   in
   let decl_path kind cursor =

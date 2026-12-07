@@ -277,27 +277,28 @@ let int_of_string s =
   else None
 ;;
 
-let define : Kind.t -> t = function
+let define (kind : Kind.t) =
+  match kind with
   | Print_string ->
-    print Print_string "print_string" String (function
+    print kind "print_string" String (function
       | String s -> Some s
       | _ -> None)
   | Print_endline ->
-    print Print_endline "print_endline" String (function
+    print kind "print_endline" String (function
       | String s -> Some (s ^ "\n")
       | _ -> None)
   | Print_int ->
-    print Print_int "print_int" Int (function
+    print kind "print_int" Int (function
       | Int n -> Some (Int64.to_string n)
       | _ -> None)
   | Print_char ->
-    print Print_char "print_char" Char (function
+    print kind "print_char" Char (function
       | Char c -> Some (String.of_char c)
       | _ -> None)
-  | Prerr_string -> prerr Prerr_string "prerr_string" Fn.id
-  | Prerr_endline -> prerr Prerr_endline "prerr_endline" (fun s -> s ^ "\n")
+  | Prerr_string -> prerr kind "prerr_string" Fn.id
+  | Prerr_endline -> prerr kind "prerr_endline" (fun s -> s ^ "\n")
   | Flush ->
-    prim Flush "flush" [ Unit ] Unit (fun ~io:_ -> function
+    prim kind "flush" [ Unit ] Unit (fun ~io:_ -> function
       | [ Unit ] ->
         sys_error (fun () ->
           Out_channel.flush stdout;
@@ -305,15 +306,15 @@ let define : Kind.t -> t = function
           Value.Unit)
       | _ -> None)
   | Read_line ->
-    read_stdin Read_line "read_line" String_option (fun stdin ->
+    read_stdin kind "read_line" String_option (fun stdin ->
       Value.String_option (read_line stdin))
   | Read_all_stdin ->
-    read_stdin Read_all_stdin "read_all_stdin" String (fun stdin ->
+    read_stdin kind "read_all_stdin" String (fun stdin ->
       Value.String (In_channel.input_all stdin))
   | Read_file ->
     prim
       ~run_time_only:true
-      Read_file
+      kind
       "read_file"
       [ String ]
       String
@@ -324,7 +325,7 @@ let define : Kind.t -> t = function
   | Write_file ->
     prim
       ~run_time_only:true
-      Write_file
+      kind
       "write_file"
       [ String; String ]
       Unit
@@ -337,63 +338,59 @@ let define : Kind.t -> t = function
   | Argv ->
     prim
       ~run_time_only:true
-      Argv
+      kind
       "argv"
       [ Unit ]
       String_list
       (fun ~io -> function
       | [ Unit ] -> ok (Value.String_list (List.map io.argv ~f:fresh))
       | _ -> None)
-  | Int_add -> int_binop Int_add "add" Int64.( + )
-  | Int_sub -> int_binop Int_sub "sub" Int64.( - )
-  | Int_mul -> int_binop Int_mul "mul" Int64.( * )
+  | Int_add -> int_binop kind "add" Int64.( + )
+  | Int_sub -> int_binop kind "sub" Int64.( - )
+  | Int_mul -> int_binop kind "mul" Int64.( * )
   | Int_div ->
-    int_division Int_div "div" (fun a b ->
+    int_division kind "div" (fun a b ->
       if Int64.(a = min_value && b = -1L)
       then Int64.min_value
       else Int64.( / ) a b)
   | Int_rem ->
-    int_division Int_rem "rem" (fun a b ->
+    int_division kind "rem" (fun a b ->
       if Int64.(a = min_value && b = -1L) then 0L else Int64.rem a b)
   | Int_neg ->
-    unary ~module_:"Int" Int_neg "neg" Int Int (function
+    unary ~module_:"Int" kind "neg" Int Int (function
       | Int n -> ok (Value.Int (Int64.neg n))
       | _ -> None)
-  | Int_equal -> int_relation Int_equal "equal" Int64.equal
+  | Int_equal -> int_relation kind "equal" Int64.equal
   | Int_compare ->
-    binary ~module_:"Int" Int_compare "compare" [ Int; Int ] Int (fun a b ->
+    binary ~module_:"Int" kind "compare" [ Int; Int ] Int (fun a b ->
       match a, b with
       | Int a, Int b -> ok (int_compare a b)
       | _ -> None)
-  | Int_lt -> int_relation Int_lt "lt" Int64.( < )
-  | Int_le -> int_relation Int_le "le" Int64.( <= )
-  | Int_gt -> int_relation Int_gt "gt" Int64.( > )
-  | Int_ge -> int_relation Int_ge "ge" Int64.( >= )
-  | Int_band -> int_binop Int_band "band" Int64.bit_and
-  | Int_bor -> int_binop Int_bor "bor" Int64.bit_or
-  | Int_bxor -> int_binop Int_bxor "bxor" Int64.bit_xor
+  | Int_lt -> int_relation kind "lt" Int64.( < )
+  | Int_le -> int_relation kind "le" Int64.( <= )
+  | Int_gt -> int_relation kind "gt" Int64.( > )
+  | Int_ge -> int_relation kind "ge" Int64.( >= )
+  | Int_band -> int_binop kind "band" Int64.bit_and
+  | Int_bor -> int_binop kind "bor" Int64.bit_or
+  | Int_bxor -> int_binop kind "bxor" Int64.bit_xor
   | Int_bnot ->
-    unary ~module_:"Int" Int_bnot "bnot" Int Int (function
+    unary ~module_:"Int" kind "bnot" Int Int (function
       | Int n -> ok (Value.Int (Int64.bit_not n))
       | _ -> None)
   | Int_ult ->
-    int_relation Int_ult "ult" (fun a b ->
-      Stdlib.Int64.unsigned_compare a b < 0)
+    int_relation kind "ult" (fun a b -> Stdlib.Int64.unsigned_compare a b < 0)
   | Int_ule ->
-    int_relation Int_ule "ule" (fun a b ->
-      Stdlib.Int64.unsigned_compare a b <= 0)
+    int_relation kind "ule" (fun a b -> Stdlib.Int64.unsigned_compare a b <= 0)
   | Int_ugt ->
-    int_relation Int_ugt "ugt" (fun a b ->
-      Stdlib.Int64.unsigned_compare a b > 0)
+    int_relation kind "ugt" (fun a b -> Stdlib.Int64.unsigned_compare a b > 0)
   | Int_uge ->
-    int_relation Int_uge "uge" (fun a b ->
-      Stdlib.Int64.unsigned_compare a b >= 0)
+    int_relation kind "uge" (fun a b -> Stdlib.Int64.unsigned_compare a b >= 0)
   | Int_to_string ->
-    unary ~module_:"Int" Int_to_string "to_string" Int String (function
+    unary ~module_:"Int" kind "to_string" Int String (function
       | Int n -> ok (Value.String (Int64.to_string n))
       | _ -> None)
   | Int_of_string_exn ->
-    unary ~module_:"Int" Int_of_string_exn "of_string_exn" String Int (function
+    unary ~module_:"Int" kind "of_string_exn" String Int (function
       | String s ->
         Some
           (match int_of_string s with
@@ -404,7 +401,7 @@ let define : Kind.t -> t = function
   | String_concat ->
     binary
       ~module_:"String"
-      String_concat
+      kind
       "concat"
       [ String; String_list ]
       String
@@ -414,22 +411,16 @@ let define : Kind.t -> t = function
            ok (Value.String (fresh (String.concat ~sep parts)))
          | _ -> None)
   | String_append ->
-    binary
-      ~module_:"String"
-      String_append
-      "append"
-      [ String; String ]
-      String
-      (fun a b ->
-         match a, b with
-         | String a, String b -> ok (Value.String (a ^ b))
-         | _ -> None)
+    binary ~module_:"String" kind "append" [ String; String ] String (fun a b ->
+      match a, b with
+      | String a, String b -> ok (Value.String (a ^ b))
+      | _ -> None)
   | String_length ->
-    unary ~module_:"String" String_length "length" String Int (function
+    unary ~module_:"String" kind "length" String Int (function
       | String s -> ok (Value.Int (Int64.of_int (String.length s)))
       | _ -> None)
   | String_get ->
-    binary ~module_:"String" String_get "get" [ String; Int ] Char (fun a b ->
+    binary ~module_:"String" kind "get" [ String; Int ] Char (fun a b ->
       match a, b with
       | String s, Int i ->
         let slen = String.length s in
@@ -448,7 +439,7 @@ let define : Kind.t -> t = function
   | String_sub ->
     prim
       ~module_:"String"
-      String_sub
+      kind
       "sub"
       [ String; Int; Int ]
       String
@@ -478,41 +469,29 @@ let define : Kind.t -> t = function
                      slen)))
       | _ -> None)
   | String_equal ->
-    binary
-      ~module_:"String"
-      String_equal
-      "equal"
-      [ String; String ]
-      Bool
-      (fun a b ->
-         match a, b with
-         | String a, String b -> ok (Value.Bool (String.equal a b))
-         | _ -> None)
+    binary ~module_:"String" kind "equal" [ String; String ] Bool (fun a b ->
+      match a, b with
+      | String a, String b -> ok (Value.Bool (String.equal a b))
+      | _ -> None)
   | String_compare ->
-    binary
-      ~module_:"String"
-      String_compare
-      "compare"
-      [ String; String ]
-      Int
-      (fun a b ->
-         match a, b with
-         | String a, String b ->
-           ok
-             (Value.Int
-                (Int64.of_int (Int.sign (String.compare a b) |> Sign.to_int)))
-         | _ -> None)
+    binary ~module_:"String" kind "compare" [ String; String ] Int (fun a b ->
+      match a, b with
+      | String a, String b ->
+        ok
+          (Value.Int
+             (Int64.of_int (Int.sign (String.compare a b) |> Sign.to_int)))
+      | _ -> None)
   | Char_equal ->
-    binary ~module_:"Char" Char_equal "equal" [ Char; Char ] Bool (fun a b ->
+    binary ~module_:"Char" kind "equal" [ Char; Char ] Bool (fun a b ->
       match a, b with
       | Char a, Char b -> ok (Value.Bool (Char.equal a b))
       | _ -> None)
   | Char_code ->
-    unary ~module_:"Char" Char_code "code" Char Int (function
+    unary ~module_:"Char" kind "code" Char Int (function
       | Char c -> ok (Value.Int (Int64.of_int (Char.to_int c)))
       | _ -> None)
   | Char_of_code ->
-    unary ~module_:"Char" Char_of_code "of_code" Int Char (function
+    unary ~module_:"Char" kind "of_code" Int Char (function
       | Int n ->
         Some
           (if Int64.(n >= 0L && n <= 255L)
@@ -523,15 +502,15 @@ let define : Kind.t -> t = function
                   (sprintf "Char.of_code: invalid character code %Ld" n)))
       | _ -> None)
   | Char_to_string ->
-    unary ~module_:"Char" Char_to_string "to_string" Char String (function
+    unary ~module_:"Char" kind "to_string" Char String (function
       | Char c -> ok (Value.String (String.of_char c))
       | _ -> None)
   | Bool_not ->
-    unary ~module_:"Bool" Bool_not "not" Bool Bool (function
+    unary ~module_:"Bool" kind "not" Bool Bool (function
       | Bool b -> ok (Value.Bool (not b))
       | _ -> None)
   | Bool_equal ->
-    binary ~module_:"Bool" Bool_equal "equal" [ Bool; Bool ] Bool (fun a b ->
+    binary ~module_:"Bool" kind "equal" [ Bool; Bool ] Bool (fun a b ->
       match a, b with
       | Bool a, Bool b -> ok (Value.Bool (Bool.equal a b))
       | _ -> None)

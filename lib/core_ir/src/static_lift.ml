@@ -1026,8 +1026,14 @@ let emit_quote_template
 
 let expected_prelude_constructors =
   String.Map.of_alist_exn
-    [ Prelude_path.canonical "list", [ "Nil"; "Cons" ]
-    ; Prelude_path.canonical "option", [ "None"; "Some" ]
+    [ ( Prelude_type.name List
+      , [ (Prelude_type.Constructor.canonical_name Nil).name
+        ; (Prelude_type.Constructor.canonical_name Cons).name
+        ] )
+    ; ( Prelude_type.name Option
+      , [ (Prelude_type.Constructor.canonical_name None_).name
+        ; (Prelude_type.Constructor.canonical_name Some_).name
+        ] )
     ; Prelude_path.canonical "Stag.Path.t", [ "Name"; "Ref" ]
     ; ( Prelude_path.canonical "Stag.Lit.t"
       , [ "Int"; "Bool"; "String"; "Char"; "Unit" ] )

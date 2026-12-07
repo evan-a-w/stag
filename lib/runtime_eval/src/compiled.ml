@@ -61,55 +61,93 @@ module Prim_op = struct
     | String_get
   [@@deriving sexp_of, compare, equal]
 
-  let of_prim prim =
+  module Slow = struct
+    type t =
+      | Print_string
+      | Print_endline
+      | Print_int
+      | Print_char
+      | Prerr_string
+      | Prerr_endline
+      | Flush
+      | Read_line
+      | Read_all_stdin
+      | Read_file
+      | Write_file
+      | Argv
+      | Int_to_string
+      | Int_of_string_exn
+      | String_concat
+      | String_append
+      | String_sub
+      | Char_to_string
+    [@@deriving sexp_of, compare, equal]
+  end
+
+  module Classification = struct
+    type fast = t [@@deriving sexp_of, compare, equal]
+
+    type t =
+      | Fast of fast
+      | Slow of Slow.t
+    [@@deriving sexp_of, compare, equal]
+  end
+
+  let classify prim : Classification.t =
     match Prim.kind prim with
-    | Int_add -> Some Int_add
-    | Int_sub -> Some Int_sub
-    | Int_mul -> Some Int_mul
-    | Int_div -> Some Int_div
-    | Int_rem -> Some Int_rem
-    | Int_neg -> Some Int_neg
-    | Int_equal -> Some Int_equal
-    | Int_compare -> Some Int_compare
-    | Int_lt -> Some Int_lt
-    | Int_le -> Some Int_le
-    | Int_gt -> Some Int_gt
-    | Int_ge -> Some Int_ge
-    | Int_band -> Some Int_band
-    | Int_bor -> Some Int_bor
-    | Int_bxor -> Some Int_bxor
-    | Int_bnot -> Some Int_bnot
-    | Int_ult -> Some Int_ult
-    | Int_ule -> Some Int_ule
-    | Int_ugt -> Some Int_ugt
-    | Int_uge -> Some Int_uge
-    | Bool_not -> Some Bool_not
-    | Bool_equal -> Some Bool_equal
-    | Char_equal -> Some Char_equal
-    | Char_code -> Some Char_code
-    | Char_of_code -> Some Char_of_code
-    | String_equal -> Some String_equal
-    | String_compare -> Some String_compare
-    | String_length -> Some String_length
-    | String_get -> Some String_get
-    | Print_string
-    | Print_endline
-    | Print_int
-    | Print_char
-    | Prerr_string
-    | Prerr_endline
-    | Flush
-    | Read_line
-    | Read_all_stdin
-    | Read_file
-    | Write_file
-    | Argv
-    | Int_to_string
-    | Int_of_string_exn
-    | String_concat
-    | String_append
-    | String_sub
-    | Char_to_string -> None
+    | Int_add -> Fast Int_add
+    | Int_sub -> Fast Int_sub
+    | Int_mul -> Fast Int_mul
+    | Int_div -> Fast Int_div
+    | Int_rem -> Fast Int_rem
+    | Int_neg -> Fast Int_neg
+    | Int_equal -> Fast Int_equal
+    | Int_compare -> Fast Int_compare
+    | Int_lt -> Fast Int_lt
+    | Int_le -> Fast Int_le
+    | Int_gt -> Fast Int_gt
+    | Int_ge -> Fast Int_ge
+    | Int_band -> Fast Int_band
+    | Int_bor -> Fast Int_bor
+    | Int_bxor -> Fast Int_bxor
+    | Int_bnot -> Fast Int_bnot
+    | Int_ult -> Fast Int_ult
+    | Int_ule -> Fast Int_ule
+    | Int_ugt -> Fast Int_ugt
+    | Int_uge -> Fast Int_uge
+    | Bool_not -> Fast Bool_not
+    | Bool_equal -> Fast Bool_equal
+    | Char_equal -> Fast Char_equal
+    | Char_code -> Fast Char_code
+    | Char_of_code -> Fast Char_of_code
+    | String_equal -> Fast String_equal
+    | String_compare -> Fast String_compare
+    | String_length -> Fast String_length
+    | String_get -> Fast String_get
+    | Print_string -> Slow Print_string
+    | Print_endline -> Slow Print_endline
+    | Print_int -> Slow Print_int
+    | Print_char -> Slow Print_char
+    | Prerr_string -> Slow Prerr_string
+    | Prerr_endline -> Slow Prerr_endline
+    | Flush -> Slow Flush
+    | Read_line -> Slow Read_line
+    | Read_all_stdin -> Slow Read_all_stdin
+    | Read_file -> Slow Read_file
+    | Write_file -> Slow Write_file
+    | Argv -> Slow Argv
+    | Int_to_string -> Slow Int_to_string
+    | Int_of_string_exn -> Slow Int_of_string_exn
+    | String_concat -> Slow String_concat
+    | String_append -> Slow String_append
+    | String_sub -> Slow String_sub
+    | Char_to_string -> Slow Char_to_string
+  ;;
+
+  let of_prim prim =
+    match classify prim with
+    | Fast op -> Some op
+    | Slow _ -> None
   ;;
 end
 
