@@ -278,9 +278,11 @@ let%expect_test "Int: full 64-bit semantics, patterns, shifts, and bounds" =
   print_endline (catch_invalid (fun (_ : unit) -> String.sub "abc" 0 min64));
   print_endline (catch_invalid (fun (_ : unit) -> String.sub "abc" max64 1));
   print_endline (catch_invalid (fun (_ : unit) -> String.sub "abc" 1 max64));
-  print_endline (catch_invalid (fun (_ : unit) -> Char.of_code (Int.add min64 65)));
+  print_endline
+    (catch_invalid (fun (_ : unit) -> Char.of_code (Int.add min64 65)));
   print_endline (catch_invalid (fun (_ : unit) -> cof_fc (Int.add min64 65)));
-  print_endline (catch_invalid (fun (_ : unit) -> Char.of_code (Int.add bit62 65)));
+  print_endline
+    (catch_invalid (fun (_ : unit) -> Char.of_code (Int.add bit62 65)));
   let a = [|10; 20|] in
   print_endline (catch_invalid (fun (_ : unit) -> Array.get a min64));
   print_endline (catch_invalid (fun (_ : unit) -> Array.set a min64 0));

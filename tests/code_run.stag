@@ -170,11 +170,9 @@ let%expect_test "run at compile time embedding values" =
   print_int at_compile_time_embedding;
   [%expect {| 50 |}]
 
-let spliced_min64 =
-  .~(Stag.Expr.Lit (Stag.Lit.Int (-9223372036854775808)))
+let spliced_min64 = .~(Stag.Expr.Lit (Stag.Lit.Int (-9223372036854775808)))
 
-let spliced_max64 =
-  .~(Stag.Expr.int 9223372036854775807)
+let spliced_max64 = .~(Stag.Expr.int 9223372036854775807)
 
 let%expect_test "64-bit int literals in quotes, splices, erase, and run" =
   print_int spliced_min64;

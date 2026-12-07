@@ -132,9 +132,9 @@ that eg. [exit 256] can't report success.
                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
   Error: exit -9223372036854775808: the exit code must be in 0..255
   exit status 1
-  File "code.stag", line 1, characters 11-36:
+  File "code.stag", line 1, characters 11-37:
   1 | let main = exit (Unsafe.Int.lsl 1 63)
-                 ^^^^^^^^^^^^^^^^^^^^^^^^^
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
   Error: exit -9223372036854775808: the exit code must be in 0..255
   exit status 1
 

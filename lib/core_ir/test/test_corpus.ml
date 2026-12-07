@@ -94,7 +94,7 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
       ((arrays.stag "Ok (254 fns)") (basics.stag "Ok (61 fns)")
        (code_run.stag
         "ERROR: code_run.stag:63:15-45: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
-       (core_basics.stag "Ok (354 fns)") (core_derive_sexp.stag "Ok (2369 fns)")
+       (core_basics.stag "Ok (410 fns)") (core_derive_sexp.stag "Ok (2369 fns)")
        (core_exn.stag "Ok (758 fns)") (core_list.stag "Ok (1184 fns)")
        (core_lru.stag "Ok (584 fns)") (core_map.stag "Ok (964 fns)")
        (core_option.stag "Ok (442 fns)") (core_sexp.stag "Ok (890 fns)")
