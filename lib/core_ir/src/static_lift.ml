@@ -514,7 +514,7 @@ let emit_quote_template
   t
   ~for_quote
   ?viewpoint
-  ?expected_splices
+  ?splice_tys
   (expr : Typed.Expr.t)
   : (Static_id.t * int * Static_id.t option) Or_error.t
   =
@@ -780,8 +780,15 @@ let emit_quote_template
       then (
         let idx = !next_splice_idx in
         incr next_splice_idx;
+        let splice_ty_id =
+          match splice_tys with
+          | Some tys when idx < Array.length tys ->
+            Prog_ctx.intern_sealed_ty t.prog (Some tys.(idx))
+          | _ -> Prog_ctx.intern_sealed_ty t.prog (Some e.ty)
+        in
         Bin_writer.write_u8 w 0;
         Bin_writer.write_u32 w idx;
+        Bin_writer.write_u32 w splice_ty_id;
         emit_subs ~depth subs)
       else (
         Bin_writer.write_u8 w 1;
@@ -791,24 +798,15 @@ let emit_quote_template
         emit_subs ~depth subs)
     | Quote { body; viewpoint } ->
       Bin_writer.write_u8 w 11;
-      let vp_id =
-        Prog_ctx.intern_viewpoint t.prog { viewpoint; sealed_ty = None }
-      in
+      let vp_id = Prog_ctx.intern_vp_path t.prog viewpoint in
       Bin_writer.write_u32 w vp_id;
       emit_expr ~depth:(if for_quote then depth + 1 else 0) body
     | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
       Bin_writer.write_u8 w 36;
-      let vp_id = Prog_ctx.intern_viewpoint t.prog { viewpoint; sealed_ty } in
-      let seal_id = Prog_ctx.seal_id_of_viewpoint t.prog viewpoint in
-      let sealed_by_ty =
-        match Prog_ctx.viewpoint_seal t.prog, sealed_ty with
-        | Some seal, Some ty ->
-          if seal.opens_type ~code_vp:viewpoint ~caller_vp:None ty then 1 else 0
-        | None, _ | Some _, None -> 0
-      in
+      let vp_id = Prog_ctx.intern_vp_path t.prog viewpoint in
+      let ty_id = Prog_ctx.intern_sealed_ty t.prog sealed_ty in
       Bin_writer.write_u32 w vp_id;
-      Bin_writer.write_u32 w seal_id;
-      Bin_writer.write_u8 w sealed_by_ty;
+      Bin_writer.write_u32 w ty_id;
       emit_expr ~depth inner
     | Tuple es ->
       Bin_writer.write_u8 w 12;
@@ -959,23 +957,19 @@ let emit_quote_template
     match viewpoint with
     | Some vp ->
       Bin_writer.write_u8 w 36;
-      let vp_id =
-        Prog_ctx.intern_viewpoint t.prog { viewpoint = vp; sealed_ty = None }
-      in
-      let seal_id = Prog_ctx.seal_id_of_viewpoint t.prog vp in
+      let vp_id = Prog_ctx.intern_vp_path t.prog vp in
       Bin_writer.write_u32 w vp_id;
-      Bin_writer.write_u32 w seal_id;
-      Bin_writer.write_u8 w 0;
+      Bin_writer.write_u32 w 0;
       emit_expr ~depth:(if for_quote then 1 else 0) expr
     | None -> emit_expr ~depth:(if for_quote then 1 else 0) expr
   in
   let%map () =
-    match expected_splices with
-    | Some k when !next_splice_idx <> k ->
+    match splice_tys with
+    | Some tys when !next_splice_idx <> Array.length tys ->
       Or_error.error_s
         [%message
           "Static_lift.emit_quote_template: splice count mismatch"
-            ~expected:(k : int)
+            ~expected:(Array.length tys : int)
             ~emitted:(!next_splice_idx : int)]
     | _ -> Ok ()
   in

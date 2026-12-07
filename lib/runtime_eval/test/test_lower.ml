@@ -569,7 +569,8 @@ module Pretty = struct
           { placement : Compiled.Placement.t
           ; level : int
           ; splices : Sexp.t array =
-              Array.map splices ~f:(fun (e, s) -> Sexp.List [ slot s; expr e ])
+              Array.map splices ~f:(fun (e, s, _) ->
+                Sexp.List [ slot s; expr e ])
           ; captures : Sexp.t array = Array.map captures ~f:quote_capture
           }]
     | Type_val ty -> [%sexp Type_val (ty : Syntax.Type_expr.t)]

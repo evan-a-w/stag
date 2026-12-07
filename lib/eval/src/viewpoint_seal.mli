@@ -16,9 +16,6 @@ type t =
       code_vp:Module_path.t -> caller_vp:Module_path.t option -> Type.ty -> bool
   (** Whether [ty] contains an abstract or view type that opens at [code_vp]
       relative to [caller_vp] (or the root scope if [caller_vp] is [None]). *)
-  ; type_has_sealed_view : caller_vp:Module_path.t option -> Type.ty -> bool
-  (** Whether [ty] contains an abstract or view type opaque at [caller_vp] whose
-      underlying target may open it (used by native [Code_erase]). *)
   }
 
 (** Whether a quote or [In_viewpoint] boundary at [code_vp] with optional

@@ -122,72 +122,9 @@ let opens_type fresh type_env (root : Module_scope.t) ~code_vp ~caller_vp ty =
     not (phys_equal opened_at_code opened_at_caller)
 ;;
 
-let is_view_module (root : Module_scope.t) (path : Module_path.t) =
-  match path.root, Module_path.split_last path with
-  | Program, Some (parent, Name seg) ->
-    (match Module_scope.at_path root parent with
-     | Some pm -> Module_scope.is_view pm seg
-     | None -> false)
-  | _ -> false
-;;
-
-let type_has_sealed_view
-  type_env
-  (root : Module_scope.t)
-  ~caller_vp
-  (ty : Type.ty)
-  =
-  let caller_mod =
-    Option.bind caller_vp ~f:(Module_scope.at_path root)
-    |> Option.value ~default:root
-  in
-  let ty = normalize_for_viewpoint type_env ~viewpoint:caller_mod ty in
-  let visited = Int.Hash_set.create () in
-  let rec go_ty (ty : Type.ty) =
-    match Type.canonical_ty ty with
-    | TVar _ -> false
-    | TCon (name, args) ->
-      let head_sealed =
-        if Option.is_some (Builtin_type.find_kind name)
-        then false
-        else (
-          let cname = Canonical_name.of_string name in
-          match cname.module_.root with
-          | Prelude -> false
-          | Program ->
-            (match Module_scope.type_visibility caller_mod cname with
-             | Abstract | Hidden -> true
-             | Transparent ->
-               is_view_module root cname.module_
-               && Option.is_none
-                    (Module_scope.unview_for_viewpoint caller_mod cname)))
-      in
-      head_sealed || List.exists args ~f:go_arg
-    | TArrow (a, r, _) -> go_ty a || go_ty r
-    | TTuple ts -> List.exists ts ~f:go_ty
-    | TCode { inner; context; mode = _ } -> go_ty inner || go_row context
-    | TRecord { id; row } | TVariant { id; row } ->
-      if Hash_set.mem visited id
-      then false
-      else (
-        Hash_set.add visited id;
-        go_row row)
-  and go_arg = function
-    | Type.ATy ty -> go_ty ty
-    | ARow row -> go_row row
-    | AMode _ -> false
-  and go_row row =
-    match Type.canonical_row row with
-    | REmpty | RVar _ -> false
-    | RExtend (_, _, _, _, ty, rest) -> go_ty ty || go_row rest
-  in
-  go_ty ty
-;;
-
 let create fresh type_env root : Viewpoint_seal.t =
   { enclosing_seals = enclosing_seals root
   ; normalize_sealed_ty = normalize_sealed_ty type_env root
   ; opens_type = opens_type fresh type_env root
-  ; type_has_sealed_view = type_has_sealed_view type_env root
   }
 ;;

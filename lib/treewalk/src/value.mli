@@ -82,6 +82,9 @@ type t =
   | Intrinsic of
       { intrinsic : Intrinsic.t
       ; applied : t list (** Fewer than its arity, latest first. *)
+      ; viewpoint : Module_path.t option
+      (** For [Erase], the program viewpoint where the first-class intrinsic was
+          captured, matching [fun x -> Stag.Code.erase x]. *)
       }
   | Type of Syntax.Type_expr.t
   (** A [Stag.Type.t], its types named by canonical names. *)

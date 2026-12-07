@@ -287,6 +287,7 @@ let eval_quote
   ~(captures : Compiled.Quote_capture.t array)
   ~level
   ~eval_splice
+  ~splice_sealed_ty
   ~dst_p
   =
   let capture_map =
@@ -507,7 +508,7 @@ let eval_quote
         ~add_ident_info
         ~code_viewpoint
         ~splice_viewpoint:viewpoint
-        ~sealed_ty:expr.ty
+        ~sealed_ty:(splice_sealed_ty idx)
         ~loc:expr.loc
         code_expr
         ~subs

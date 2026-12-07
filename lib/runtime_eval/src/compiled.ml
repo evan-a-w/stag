@@ -578,7 +578,7 @@ module Expr = struct
     | Quote of
         { body : Typed.Expr.t
         ; viewpoint : Module_path.t
-        ; splices : (t * Slot.t) array
+        ; splices : (t * Slot.t * Type.ty) array
         ; captures : Quote_capture.t array
         ; placement : Placement.t
         ; level : int

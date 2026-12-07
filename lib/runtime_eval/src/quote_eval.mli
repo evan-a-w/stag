@@ -56,5 +56,6 @@ val eval_quote
   -> captures:Compiled.Quote_capture.t array
   -> level:int
   -> eval_splice:(int -> dst_p:Memory.Addr.t -> unit Or_error.t)
+  -> splice_sealed_ty:(int -> Type.ty)
   -> dst_p:Memory.Addr.t
   -> unit Or_error.t

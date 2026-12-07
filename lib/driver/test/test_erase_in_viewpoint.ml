@@ -557,3 +557,410 @@ let bad_s : int = ls
     Error: This expression has type A.Secret.t but an expression was expected of type int
     |}]
 ;;
+
+let%expect_test "polymorphic splice into a quote preserves sealed_ty" =
+  (* Critical 1 repro: wrap : <'a>{} -> <int * 'a>{} applied to Secret.c *)
+  run_both
+    {|
+module M = struct
+  type t = int
+  let c = .< 42 >.
+  let to_int x = x
+end
+module Secret : sig
+  type t
+  val c : <t>{} @@ const
+  val to_int : t -> int
+end = M
+let wrap (x : <'a>{}) : <int * 'a>{} = .< (1, .~(x)) >.
+let w = wrap Secret.c
+include .~([ Stag.Toplevel.let_ "v" [] (Stag.Code.erase w) ])
+let ok : int * Secret.t = v
+let main =
+  match ok with
+  | a, b ->
+    print_int a;
+    print_string " ";
+    print_int (Secret.to_int b);
+    print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      module M : sig
+        type t = int
+        val c : <int>{..'a}
+        val to_int : 'a -> 'a
+      end
+      module Secret : sig
+        type t
+        val c : <t>{}
+        val to_int : t -> int
+      end
+      val wrap : <'a>{} -> <int * 'a>{}
+      val w : <int * Secret.t>{}
+      val v : int * Secret.t
+      val ok : int * Secret.t
+      val main : unit
+    end
+    --- output ---
+    1 42
+
+    == runtime_eval
+    module A : sig
+      module M : sig
+        type t = int
+        val c : <int>{..'a}
+        val to_int : 'a -> 'a
+      end
+      module Secret : sig
+        type t
+        val c : <t>{}
+        val to_int : t -> int
+      end
+      val wrap : <'a>{} -> <int * 'a>{}
+      val w : <int * Secret.t>{}
+      val v : int * Secret.t
+      val ok : int * Secret.t
+      val main : unit
+    end
+    --- output ---
+    1 42
+    |}];
+  run_both
+    ~run:false
+    {|
+module M = struct
+  type t = int
+  let c = .< 42 >.
+end
+module Secret : sig
+  type t
+  val c : <t>{} @@ const
+end = M
+let wrap (x : <'a>{}) : <int * 'a>{} = .< (1, .~(x)) >.
+let w = wrap Secret.c
+include .~([ Stag.Toplevel.let_ "v" [] (Stag.Code.erase w) ])
+let proof : int = match v with _, x -> x
+|};
+  [%expect
+    {|
+    == treewalk
+    File "a.stag", line 13, characters 18-40:
+    13 | let proof : int = match v with _, x -> x
+                           ^^^^^^^^^^^^^^^^^^^^^^
+    Error: This expression has type A.Secret.t but an expression was expected of type int
+
+    == runtime_eval
+    File "a.stag", line 13, characters 18-40:
+    13 | let proof : int = match v with _, x -> x
+                           ^^^^^^^^^^^^^^^^^^^^^^
+    Error: This expression has type A.Secret.t but an expression was expected of type int
+    |}]
+;;
+
+let%expect_test "expression splice inside sealed module preserves viewpoint" =
+  (* Should-fix 4 repro: Interpreter.splice preserves viewpoint *)
+  run_both
+    {|
+module Secret : sig
+  type t
+  val is_transparent : bool
+end = struct
+  type t = int
+  let c = .< 42 >.
+  let is_transparent =
+    .~(match Stag.Code.erase c with
+       | Stag.Expr.Lit (Stag.Lit.Int 42) -> .< true >.
+       | _ -> .< false >.)
+end
+let main =
+  print_endline (match Secret.is_transparent with | true -> "true" | false -> "false")
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      module Secret : sig
+        type t
+        val is_transparent : bool
+      end
+      val main : unit
+    end
+    --- output ---
+    true
+
+    == runtime_eval
+    module A : sig
+      module Secret : sig
+        type t
+        val is_transparent : bool
+      end
+      val main : unit
+    end
+    --- output ---
+    true
+    |}]
+;;
+
+let%expect_test "first-class Stag.Code.erase captures definition viewpoint" =
+  (* Should-fix 5 repro: Secret.eraser, Secret.eraser_eta, Secret.get_eraser *)
+  run_both
+    {|
+let show_expr (e : Stag.Expr.t) =
+  match e with
+  | Stag.Expr.Lit (Stag.Lit.Int n) -> Int.to_string n
+  | Stag.Expr.Sealed _ -> "Sealed"
+  | _ -> "other"
+
+module Secret : sig
+  type t
+  val c : <t>{} @@ const
+  val eraser : <t>{} -> Stag.Expr.t
+  val eraser_eta : <t>{} -> Stag.Expr.t
+  val get_eraser : unit -> (<t>{} -> Stag.Expr.t)
+end = struct
+  type t = int
+  let c = .< 42 >.
+  let eraser = Stag.Code.erase
+  let eraser_eta x = Stag.Code.erase x
+  let get_eraser _ = Stag.Code.erase
+end
+
+let ext_eraser = Stag.Code.erase
+
+let main =
+  print_endline (show_expr (Secret.eraser Secret.c));
+  print_endline (show_expr (Secret.eraser_eta Secret.c));
+  print_endline (show_expr ((Secret.get_eraser ()) Secret.c));
+  print_endline (show_expr (ext_eraser Secret.c))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val show_expr : Stag.Expr.t -> string
+      module Secret : sig
+        type t
+        val c : <t>{}
+        val eraser : <t>{} -> Stag.Expr.t
+        val eraser_eta : <t>{} -> Stag.Expr.t
+        val get_eraser : unit -> <t>{} -> Stag.Expr.t
+      end
+      val ext_eraser : <'a>{..'b} -> Stag.Expr.t
+      val main : unit
+    end
+    --- output ---
+    42
+    42
+    42
+    Sealed
+
+    == runtime_eval
+    module A : sig
+      val show_expr : Stag.Expr.t -> string
+      module Secret : sig
+        type t
+        val c : <t>{}
+        val eraser : <t>{} -> Stag.Expr.t
+        val eraser_eta : <t>{} -> Stag.Expr.t
+        val get_eraser : unit -> <t>{} -> Stag.Expr.t
+      end
+      val ext_eraser : <'a>{..'b} -> Stag.Expr.t
+      val main : unit
+    end
+    --- output ---
+    42
+    42
+    42
+    Sealed
+    |}]
+;;
+
+let%expect_test "no over-sealing inside M/Secret or outside in unsealed Sub" =
+  (* Should-fix 3 repro: inside-seal erase and unsealed submodule erasing pair *)
+  run_both
+    {|
+let show_expr (e : Stag.Expr.t) =
+  match e with
+  | Stag.Expr.Lit (Stag.Lit.Int n) -> Int.to_string n
+  | Stag.Expr.Tuple (Cons b) ->
+    (match b.* with
+     | a, Cons b2 ->
+       (match b2.* with
+        | c, Nil -> String.concat "" ["("; show_expr a; ","; show_expr c; ")"]
+        | _ -> "tuple")
+     | _ -> "tuple")
+  | Stag.Expr.Sealed _ -> "Sealed"
+  | _ -> "other"
+
+module Secret : sig
+  type t
+  val c : <t>{} @@ const
+  val erase_inside : unit -> Stag.Expr.t
+end = struct
+  type t = int
+  let c = .< 42 >.
+  let pair : <int * t>{} = .< (1, .~c) >.
+  let erase_inside _ = Stag.Code.erase pair
+end
+
+let pair_code = .< (10, .~(Secret.c)) >.
+
+module Sub = struct
+  let erased_pair _ = Stag.Code.erase pair_code
+end
+
+let main =
+  print_endline (show_expr (Secret.erase_inside ()));
+  print_endline (show_expr (Sub.erased_pair ()))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val show_expr : Stag.Expr.t -> string
+      module Secret : sig
+        type t
+        val c : <t>{}
+        val erase_inside : unit -> Stag.Expr.t
+      end
+      val pair_code : <int * Secret.t>{..'a}
+      module Sub : sig
+        val erased_pair : 'a -> Stag.Expr.t
+      end
+      val main : unit
+    end
+    --- output ---
+    (1,42)
+    (10,Sealed)
+
+    == runtime_eval
+    module A : sig
+      val show_expr : Stag.Expr.t -> string
+      module Secret : sig
+        type t
+        val c : <t>{}
+        val erase_inside : unit -> Stag.Expr.t
+      end
+      val pair_code : <int * Secret.t>{..'a}
+      module Sub : sig
+        val erased_pair : 'a -> Stag.Expr.t
+      end
+      val main : unit
+    end
+    --- output ---
+    (1,42)
+    (10,Sealed)
+    |}]
+;;
+
+let%expect_test "Resolved_names.same_sealed_expr and Splice_agreement compare \
+                 sealed_ty"
+  =
+  (* Should-fix 6: direct test of Resolved_names.same_sealed_expr *)
+  let vp = Stag_types.Module_path.program [ Name "M" ] in
+  let lit42 =
+    Stag_common.Located.create
+      ~loc:Stag_common.Loc.none
+      (Stag_syntax.Syntax.Expr.Lit (Int 42L))
+  in
+  let ty_s1 = Stag_types.Type.TCon ("A.S1.t", []) in
+  let ty_s2 = Stag_types.Type.TCon ("A.S2.t", []) in
+  let mk sealed_ty : Stag_syntax.Syntax.Sealed_expr.t =
+    { viewpoint = vp; sealed_ty; expr = lit42 }
+  in
+  let same a b ~same_name =
+    Stag_eval.Resolved_names.same_sealed_expr a b ~same_name
+  in
+  let same_ty =
+    same (mk (Some ty_s1)) (mk (Some ty_s1)) ~same_name:String.equal
+  in
+  let diff_ty =
+    same (mk (Some ty_s1)) (mk (Some ty_s2)) ~same_name:String.equal
+  in
+  let some_vs_none = same (mk (Some ty_s1)) (mk None) ~same_name:String.equal in
+  let diff_tuple =
+    same
+      (mk (Some (Stag_types.Type.TTuple [ Stag_types.Type.int; ty_s1 ])))
+      (mk (Some (Stag_types.Type.TTuple [ Stag_types.Type.string; ty_s1 ])))
+      ~same_name:String.equal
+  in
+  let mapped_functor_param =
+    same (mk (Some ty_s1)) (mk (Some ty_s2)) ~same_name:(fun a b ->
+      String.equal a b || (String.equal a "A.S1.t" && String.equal b "A.S2.t"))
+  in
+  print_s
+    [%message
+      (same_ty : bool)
+        (diff_ty : bool)
+        (some_vs_none : bool)
+        (diff_tuple : bool)
+        (mapped_functor_param : bool)];
+  [%expect
+    {|
+    ((same_ty true) (diff_ty false) (some_vs_none false) (diff_tuple false)
+     (mapped_functor_param true))
+    |}];
+  (* Should-fix 6: Splice_agreement rejects functor splice whose sealed_ty
+     differs between functor body and instance (same viewpoint M and expr 42,
+     only sealed_ty S1.t vs S2.t differs!) *)
+  run_both
+    ~run:false
+    {|
+module M = struct
+  type t = int
+  let c = .< 42 >.
+end
+module S1 : sig
+  type t
+  val c : <t>{} @@ const
+end = M
+module S2 : sig
+  type t
+  val c : <t>{} @@ const
+end = M
+module type S = sig
+  type t
+end
+module Arg = struct
+  type t = int
+end
+module G (X : S) = struct
+  type g = X.t
+end
+let is_arg_g ty =
+  match Stag.Type.expr ty with
+  | Stag.Type_expr.Con (Stag.Path.Ref r, _) ->
+    (match Stag.Type_ref.path r with
+     | Stag.Type_ref.Path.Program names ->
+       String.equal (String.concat "." names) "A.G(.A.Arg).g"
+     | Stag.Type_ref.Path.Prelude _ -> false)
+  | _ -> false
+module F (O : S) = struct
+  module GA = G (Arg)
+  let v =
+    .~(match is_arg_g (type GA.g) with
+       | true -> Stag.Code.erase S1.c
+       | false -> Stag.Code.erase S2.c)
+end
+module I = F (Arg)
+|};
+  [%expect
+    {|
+    == treewalk
+    File "a.stag", lines 34-36, characters 4-39:
+    34 |     .~(match is_arg_g (type GA.g) with
+    35 |        | true -> Stag.Code.erase S1.c
+    36 |        | false -> Stag.Code.erase S2.c)
+    Error: This splice expands differently in the instance A.F(A.Arg) than in A.F's body: a functor's splices must give the same code for every argument
+
+    == runtime_eval
+    File "a.stag", lines 34-36, characters 4-39:
+    34 |     .~(match is_arg_g (type GA.g) with
+    35 |        | true -> Stag.Code.erase S1.c
+    36 |        | false -> Stag.Code.erase S2.c)
+    Error: This splice expands differently in the instance A.F(A.Arg) than in A.F's body: a functor's splices must give the same code for every argument
+    |}]
+;;

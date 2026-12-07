@@ -10,7 +10,8 @@ val decode
   -> refs:Decl_ref.t Nativeint.Map.t
   -> annots:Syntax.Annot.t Nativeint.Map.t
   -> type_vals:Syntax.Type_expr.t Nativeint.Map.t
-  -> viewpoint:(int -> Core_ir.Lower.Jit.Viewpoint_entry.t option)
+  -> vp_path:(int -> Module_path.t option)
+  -> sealed_ty:(int -> Type.ty option)
   -> captures:Typed.Ident.t array
   -> string
   -> Run_code.Decoded.Expr.t Or_error.t

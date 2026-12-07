@@ -163,7 +163,7 @@ module Region_summary = struct
         Array.iter exception_cases ~f:(fun (c : Compiled.Match_case.t) ->
           go ~region_depth ~exited_fn_region c.body)
       | Quote { splices; _ } ->
-        Array.iter splices ~f:(fun (sub, _) ->
+        Array.iter splices ~f:(fun (sub, _, _) ->
           go ~region_depth ~exited_fn_region sub)
     in
     go ~region_depth:0 ~exited_fn_region:false expr;
@@ -797,31 +797,12 @@ let lower_intrinsic_saturated
         inner_ty, caller_viewpoint
       | Some (Array _ | Run _) | None -> None, None
     in
-    let caller_seals = Prog_ctx.caller_seal_ids ctx.prog caller_vp in
-    let caller_seals_ptr, num_caller_seals =
-      match caller_seals with
-      | [] -> Builder.null_ptr b Gc, 0
-      | ids ->
-        let buf = Buffer.create (List.length ids * 4) in
-        List.iter ids ~f:(fun id ->
-          Buffer.add_char buf (Char.of_int_exn (id land 0xff));
-          Buffer.add_char buf (Char.of_int_exn ((id lsr 8) land 0xff));
-          Buffer.add_char buf (Char.of_int_exn ((id lsr 16) land 0xff));
-          Buffer.add_char buf (Char.of_int_exn ((id lsr 24) land 0xff)));
-        let sid = Prog_ctx.intern_bytes ctx.prog (Buffer.contents buf) in
-        Builder.emit_val b (Ptr Gc) (Static_addr sid), List.length ids
+    let seal_table_sid, caller_vp_id =
+      Prog_ctx.reserve_seal_table ctx.prog caller_vp
     in
-    let force_seal_root =
-      match Prog_ctx.viewpoint_seal ctx.prog, inner_ty with
-      | Some seal, Some ty ->
-        if seal.type_has_sealed_view ~caller_vp ty then 1 else 0
-      | None, _ | Some _, None -> 0
-    in
-    let caller_vp_id =
-      match caller_vp with
-      | Some vp ->
-        Prog_ctx.intern_viewpoint ctx.prog { viewpoint = vp; sealed_ty = None }
-      | None -> -1
+    let root_ty_id = Prog_ctx.intern_sealed_ty ctx.prog inner_ty in
+    let seal_table_ptr =
+      Builder.emit_val b (Ptr Gc) (Static_addr seal_table_sid)
     in
     let code_ptr = Builder.load b ~ptr:args.(0).p ~offset:0 (Ptr Gc) in
     let desc_ptr = Builder.emit_val b (Ptr Gc) (Static_addr layout_desc_sid) in
@@ -843,10 +824,9 @@ let lower_intrinsic_saturated
              ; loc_ptr
              ; dst_s
              ; dst_p
-             ; caller_seals_ptr
-             ; Builder.const_int b num_caller_seals
-             ; Builder.const_int b force_seal_root
+             ; seal_table_ptr
              ; Builder.const_int b caller_vp_id
+             ; Builder.const_int b root_ty_id
              ]
          })
   | Raise ->
@@ -2920,7 +2900,7 @@ let lower_expr
       | Quote { body; viewpoint; splices; captures; placement = _; level } ->
         let k = Array.length splices in
         let%bind () =
-          Array.fold splices ~init:(Ok ()) ~f:(fun acc (sub, slot) ->
+          Array.fold splices ~init:(Ok ()) ~f:(fun acc (sub, slot, _) ->
             let%bind () = acc in
             lower_into_slot sub slot)
         in
@@ -3021,7 +3001,7 @@ let lower_expr
               static_lift
               ~for_quote:true
               ~viewpoint
-              ~expected_splices:k
+              ~splice_tys:(Array.map splices ~f:(fun (_, _, ty) -> ty))
               body
           in
           let tmpl_ptr = Builder.emit_val b (Ptr Gc) (Static_addr tmpl_sid) in
@@ -3042,7 +3022,7 @@ let lower_expr
                 Builder.emit_val b (Ptr Raw) (Scalar_slot_addr arr_slot)
               in
               for i = 0 to k - 1 do
-                let _, slot = splices.(i) in
+                let _, slot, _ = splices.(i) in
                 let h =
                   Builder.load
                     b
@@ -3975,7 +3955,7 @@ let collect_reachable_new
       Array.iter exception_cases ~f:(fun (c : Compiled.Match_case.t) ->
         go c.body)
     | Quote { splices; captures; _ } ->
-      Array.iter splices ~f:(fun (sub, _) -> go sub);
+      Array.iter splices ~f:(fun (sub, _, _) -> go sub);
       let rec scan_captures caps =
         Array.iter caps ~f:(fun (cap : Compiled.Quote_capture.t) ->
           match cap.kind with
@@ -4753,8 +4733,6 @@ let with_harness eval_lower ?state ?runtime_codegen ~toplevels harness =
 ;;
 
 module Jit = struct
-  module Viewpoint_entry = Lower_ctx.Viewpoint_entry
-
   module Module = struct
     type t =
       { program : Program.t
@@ -4763,6 +4741,7 @@ module Jit = struct
       ; first_global : int
       ; first_exn : int
       ; entry : Fn_id.t
+      ; seal_delta : string
       }
   end
 
@@ -4808,9 +4787,16 @@ module Jit = struct
   let annots t = Static_lift.annots t.lowered.static_lift
   let type_vals t = Static_lift.type_vals t.lowered.static_lift
 
-  let viewpoint t id =
-    let vps = t.lowered.prog.viewpoints in
+  let vp_path t id =
+    let vps = t.lowered.prog.vp_paths in
     if id >= 0 && id < Queue.length vps then Some (Queue.get vps id) else None
+  ;;
+
+  let sealed_ty t id =
+    let tys = t.lowered.prog.sealed_tys in
+    if id >= 1 && id <= Queue.length tys
+    then Some (Queue.get tys (id - 1))
+    else None
   ;;
 
   let capture_ty t id =
@@ -4826,6 +4812,8 @@ module Jit = struct
     let first_static = prog.next_static_id in
     let first_global = Queue.length prog.globals in
     let first_exn = Queue.length prog.exn_names in
+    let prev_vps = Queue.length prog.vp_paths in
+    let prev_tys = Queue.length prog.sealed_tys in
     let%bind compiled_fns, compiled_globals, closure_used =
       collect_reachable_new
         ~visited
@@ -4901,6 +4889,7 @@ module Jit = struct
           | _ -> assert false)
         unit_
     in
+    let seal_delta = Prog_ctx.encode_seal_delta prog ~prev_vps ~prev_tys in
     { Module.program =
         Prog_ctx.finalize_program prog ~init_fns:[] ~entry_fn:None
     ; first_fn
@@ -4908,6 +4897,7 @@ module Jit = struct
     ; first_global
     ; first_exn
     ; entry
+    ; seal_delta
     }
   ;;
 end

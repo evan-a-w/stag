@@ -57,6 +57,10 @@ module Jit : sig
       ; first_exn : int
       ; entry : Fn_id.t
       (** Writes the code's result to its two arguments, [dst_s] and [dst_p]. *)
+      ; seal_delta : string
+      (** Incremental [(caller_vp_id, code_vp_id, ty_id)] entries (12 bytes
+          each, little-endian) for viewpoints/types newly interned by this
+          module. *)
       }
   end
 
@@ -90,15 +94,11 @@ module Jit : sig
   (** The static blocks of [Stag.Type.t] values, which compiled code refers to. *)
   val type_vals : t -> (Static_id.t * Syntax.Type_expr.t) list
 
-  module Viewpoint_entry : sig
-    type t =
-      { viewpoint : Module_path.t
-      ; sealed_ty : Type.ty option
-      }
-  end
+  (** Viewpoint path recorded for [vp_id]. *)
+  val vp_path : t -> int -> Module_path.t option
 
-  (** Viewpoint entry recorded for [id]. *)
-  val viewpoint : t -> int -> Viewpoint_entry.t option
+  (** Sealed type recorded for [ty_id] ([ty_id >= 1]; [0] means [None]). *)
+  val sealed_ty : t -> int -> Type.ty option
 
   (** Lowers a module whose entry runs [unit_]. If it fails, [t] is not usable
       anymore. *)

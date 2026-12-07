@@ -119,6 +119,7 @@ type t =
   | Intrinsic of
       { intrinsic : Intrinsic.t
       ; applied : t list
+      ; viewpoint : Module_path.t option
       }
   | Type of Syntax.Type_expr.t
   | Ref of Decl_ref.t

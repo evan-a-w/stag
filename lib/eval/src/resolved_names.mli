@@ -16,6 +16,17 @@ val same_decl_ref
   -> same_name:(string -> string -> bool)
   -> bool
 
+(** Structural shape of a [Type.ty] with module-resolved constructor names
+    removed (and reported in traversal order via [record_name]),
+    alpha-normalised across type/row/presence variables and cycles. Used to
+    compare [sealed_ty] across functor bodies/instances and in
+    [same_sealed_expr]. *)
+module Ty_shape : sig
+  type t [@@deriving equal]
+
+  val of_ty : Type.ty -> record_name:(string -> unit) -> t
+end
+
 val same_sealed_expr
   :  Syntax.Sealed_expr.t
   -> Syntax.Sealed_expr.t

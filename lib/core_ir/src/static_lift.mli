@@ -15,7 +15,7 @@ val emit_quote_template
   :  t
   -> for_quote:bool
   -> ?viewpoint:Module_path.t
-  -> ?expected_splices:int
+  -> ?splice_tys:Type.ty array
   -> Typed.Expr.t
   -> (Static_id.t * int * Static_id.t option) Or_error.t
 

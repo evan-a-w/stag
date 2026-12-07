@@ -307,7 +307,7 @@ let with_output t output ~f =
 let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
 let set_viewpoint_seal t seal = Lower.set_viewpoint_seal t.lower seal
-let set_fresh_type_id _ _ = ()
+let set_fresh_type_id t f = Lower.set_fresh_type_id t.lower f
 
 let add_ident_info t ~ident ~info =
   Hashtbl.set t.ident_info ~key:ident ~data:info;
@@ -1747,7 +1747,7 @@ let rec eval_expr
   | Quote { body; viewpoint; splices; captures; placement = _; level } ->
     let run_quote ~self_closure : Step_result.t =
       let eval_splice idx ~dst_p:splice_dst_p =
-        let splice_expr, _splice_slot = splices.(idx) in
+        let splice_expr, _splice_slot, _sealed_ty = splices.(idx) in
         try
           ignore
             (eval_expr
@@ -1781,6 +1781,9 @@ let rec eval_expr
           ~captures
           ~level
           ~eval_splice
+          ~splice_sealed_ty:(fun idx ->
+            let _, _, sealed_ty = splices.(idx) in
+            sealed_ty)
           ~dst_p
       with
       | Ok () -> Done
@@ -2603,7 +2606,7 @@ and run_code
   in
   let embedded_captures =
     Runtime_objects.Persistent_entry.collect_embedded_types
-      ~fresh_id:Type_layout_util.fresh_id
+      ~fresh_id:(Lower.fresh_type_id t.lower)
       persistent
   in
   Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
@@ -2867,7 +2870,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
     t
     (Compile_time { reflect })
     ~f:(fun () ->
-      let%bind unit = Lower.compile_expr t.lower ~level code in
+      let%bind unit = Lower.compile_expr t.lower ~viewpoint ~level code in
       let%bind code_expr, code_viewpoint, embedded_captures =
         Runtime_state.with_temp_value
           t.state
@@ -2905,7 +2908,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
                 } ->
               let embedded_captures =
                 Runtime_objects.Persistent_entry.collect_embedded_types
-                  ~fresh_id:Type_layout_util.fresh_id
+                  ~fresh_id:(Lower.fresh_type_id t.lower)
                   persistent
               in
               Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->

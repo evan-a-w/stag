@@ -5,7 +5,6 @@ type t =
   ; normalize_sealed_ty : caller_vp:Module_path.t option -> Type.ty -> Type.ty
   ; opens_type :
       code_vp:Module_path.t -> caller_vp:Module_path.t option -> Type.ty -> bool
-  ; type_has_sealed_view : caller_vp:Module_path.t option -> Type.ty -> bool
   }
 
 let has_crossed_seal t ~code_vp ~caller_vp =

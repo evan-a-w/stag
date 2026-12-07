@@ -320,8 +320,7 @@ struct stag_ast {
     stag_ast_t *unary; /* DEREF, ADDR */
     struct {
       uint32_t vp_id;
-      uint32_t seal_id;
-      uint8_t sealed_by_ty;
+      uint32_t ty_id;
       stag_ast_t *body;
     } viewpoint; /* QUOTE, VIEWPOINT */
     struct {
@@ -1894,8 +1893,7 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
       break;
     case STAG_EXPR_VIEWPOINT:
       out->u.viewpoint.vp_id = e->u.viewpoint.vp_id;
-      out->u.viewpoint.seal_id = e->u.viewpoint.seal_id;
-      out->u.viewpoint.sealed_by_ty = e->u.viewpoint.sealed_by_ty;
+      out->u.viewpoint.ty_id = e->u.viewpoint.ty_id;
       out->u.viewpoint.body = inst_expr(ctx, depth, e->u.viewpoint.body);
       break;
     case STAG_EXPR_LET: {
@@ -2178,16 +2176,32 @@ typedef struct {
   stag_ast_t *sub;
 } explicit_sub_info_t;
 
+static stag_ast_t *attach_splice_ty(stag_ast_t *acc, uint32_t splice_ty_id) {
+  if (splice_ty_id == 0U || acc->tag != STAG_EXPR_VIEWPOINT) {
+    return acc;
+  }
+  if (acc->u.viewpoint.ty_id == 0U) {
+    acc->u.viewpoint.ty_id = splice_ty_id;
+    return acc;
+  }
+  stag_ast_t *vp = stag_ast_alloc(STAG_EXPR_VIEWPOINT);
+  vp->u.viewpoint.vp_id = acc->u.viewpoint.vp_id;
+  vp->u.viewpoint.ty_id = splice_ty_id;
+  vp->u.viewpoint.body = acc;
+  return vp;
+}
+
 static stag_ast_t *splice_code_ast(stag_rt_t *rt,
                                    const stag_ast_t *code,
                                    const stag_subs_t *subs,
-                                   int64_t level) {
+                                   int64_t level,
+                                   uint32_t splice_ty_id) {
   if (subs->tag == STAG_SUBS_IMPLICIT) {
     entry_lookup_t el;
     el.is_implicit = true;
     el.implicit_subs = subs;
     el.explicit_entries = NULL;
-    return instantiate_ast(rt, code, &el);
+    return attach_splice_ty(instantiate_ast(rt, code, &el), splice_ty_id);
   }
 
   uint32_t n = subs->u.expl.count;
@@ -2222,7 +2236,8 @@ static stag_ast_t *splice_code_ast(stag_rt_t *rt,
   el.is_implicit = false;
   el.implicit_subs = NULL;
   el.explicit_entries = &entries;
-  stag_ast_t *acc = instantiate_ast(rt, code, &el);
+  stag_ast_t *acc =
+      attach_splice_ty(instantiate_ast(rt, code, &el), splice_ty_id);
   str_var_map_free(&entries);
 
   for (uint32_t i = n; i > 0U; i--) {
@@ -2334,6 +2349,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
                       where, depth);
       }
       uint32_t splice_idx = bin_u32(&ctx->r, where);
+      uint32_t splice_ty_id = bin_u32(&ctx->r, where);
       if ((uint64_t)splice_idx >= ctx->num_splices || ctx->splices == NULL) {
         stag_rt_fatal("%s: splice index %" PRIu32 " out of range (%" PRIu64 ")",
                       where, splice_idx, ctx->num_splices);
@@ -2341,7 +2357,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       stag_ast_t *code_ast = unwrap_code_handle(ctx->splices[splice_idx], where);
       stag_subs_t subs = parse_subs(ctx, depth, where);
       stag_ast_t *result =
-          splice_code_ast(ctx->rt, code_ast, &subs, ctx->level + 1);
+          splice_code_ast(ctx->rt, code_ast, &subs, ctx->level + 1, splice_ty_id);
       subs_free(&subs);
       return result;
     } else if (has_code == 1U) {
@@ -2410,8 +2426,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       break;
     case STAG_EXPR_VIEWPOINT:
       node->u.viewpoint.vp_id = bin_u32(&ctx->r, where);
-      node->u.viewpoint.seal_id = bin_u32(&ctx->r, where);
-      node->u.viewpoint.sealed_by_ty = bin_u8(&ctx->r, where);
+      node->u.viewpoint.ty_id = bin_u32(&ctx->r, where);
       node->u.viewpoint.body = parse_expr(ctx, depth);
       break;
     case STAG_EXPR_LET: {
@@ -3564,6 +3579,59 @@ typedef enum {
 } erase_err_kind_t;
 
 typedef struct {
+  stag_rt_t *rt;
+  int32_t caller_vp_id;
+  uint32_t code_vp_id;
+  uint32_t ty_id; /* 0 = unconditionally sealed for code_vp_id */
+} extra_seal_entry_t;
+
+static extra_seal_entry_t *g_extra_seals = NULL;
+static size_t g_extra_seals_len = 0;
+static size_t g_extra_seals_cap = 0;
+
+static uint32_t read_u32_le(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+         ((uint32_t)p[3] << 24);
+}
+
+static void quote_register_seals_impl(stag_rt_t *rt,
+                                      const void *entries,
+                                      uint64_t count) {
+  if (entries == NULL || count == 0U) {
+    return;
+  }
+  const uint8_t *p = (const uint8_t *)entries;
+  for (uint64_t i = 0; i < count; i++) {
+    if (g_extra_seals_len == g_extra_seals_cap) {
+      size_t new_cap = (g_extra_seals_cap == 0U) ? 16U : (g_extra_seals_cap * 2U);
+      g_extra_seals = (extra_seal_entry_t *)xrealloc(
+          g_extra_seals, new_cap * sizeof(extra_seal_entry_t));
+      g_extra_seals_cap = new_cap;
+    }
+    extra_seal_entry_t *e = &g_extra_seals[g_extra_seals_len++];
+    e->rt = rt;
+    e->caller_vp_id = (int32_t)read_u32_le(p);
+    e->code_vp_id = read_u32_le(p + 4U);
+    e->ty_id = read_u32_le(p + 8U);
+    p += 12U;
+  }
+}
+
+#ifndef STAG_QUOTE_STANDALONE
+void stag_rt_quote_register_seals(stag_rt_t *rt,
+                                  const void *entries,
+                                  uint64_t count) {
+  stag_rt_require(rt, "stag_rt_quote_register_seals");
+  quote_register_seals_impl(rt, entries, count);
+}
+#endif
+
+void stag_quote_register_seals(const void *entries, uint64_t count) {
+  quote_register_seals_impl(stag_rt_require_default("stag_quote_register_seals"),
+                            entries, count);
+}
+
+typedef struct {
   str_set_t taken;
   scope_map_t scopes;
   ident_str_map_t names;
@@ -3572,27 +3640,66 @@ typedef struct {
   size_t trail_len;
   size_t trail_cap;
   void *annot_none_ptr;
+  stag_rt_t *rt;
   const stag_ast_t *root_ast;
-  const uint8_t *caller_seals;
-  uint64_t num_caller_seals;
-  bool force_seal_root;
+  const void *seal_table;
   int64_t caller_vp_id;
+  uint32_t root_ty_id;
   erase_err_kind_t err_kind;
   char *err_msg;
 } erase_ctx_t;
 
-static bool seal_in_caller(const erase_ctx_t *ctx, uint32_t seal_id) {
-  if (ctx->caller_seals == NULL || ctx->num_caller_seals == 0U) {
+static bool seal_table_contains(const void *table,
+                                uint32_t code_vp_id,
+                                uint32_t ty_id) {
+  if (table == NULL) {
     return false;
   }
-  for (uint64_t i = 0; i < ctx->num_caller_seals; i++) {
-    uint32_t id = 0;
-    memcpy(&id, ctx->caller_seals + (i * 4U), sizeof(id));
-    if (id == seal_id) {
+  const uint8_t *p = (const uint8_t *)table;
+  uint32_t num_vps = read_u32_le(p);
+  p += 4U;
+  for (uint32_t i = 0; i < num_vps; i++) {
+    if (read_u32_le(p) == code_vp_id) {
+      return true;
+    }
+    p += 4U;
+  }
+  uint32_t num_pairs = read_u32_le(p);
+  p += 4U;
+  if (ty_id == 0U) {
+    return false;
+  }
+  for (uint32_t i = 0; i < num_pairs; i++) {
+    uint32_t vp = read_u32_le(p);
+    uint32_t ty = read_u32_le(p + 4U);
+    if (vp == code_vp_id && ty == ty_id) {
+      return true;
+    }
+    p += 8U;
+  }
+  return false;
+}
+
+static bool extra_seals_contains(stag_rt_t *rt,
+                                 int64_t caller_vp_id,
+                                 uint32_t code_vp_id,
+                                 uint32_t ty_id) {
+  for (size_t i = 0; i < g_extra_seals_len; i++) {
+    const extra_seal_entry_t *e = &g_extra_seals[i];
+    if (e->rt == rt && (int64_t)e->caller_vp_id == caller_vp_id &&
+        e->code_vp_id == code_vp_id &&
+        (e->ty_id == 0U || (ty_id != 0U && e->ty_id == ty_id))) {
       return true;
     }
   }
   return false;
+}
+
+static bool viewpoint_is_sealed(const erase_ctx_t *ctx,
+                                uint32_t code_vp_id,
+                                uint32_t ty_id) {
+  return seal_table_contains(ctx->seal_table, code_vp_id, ty_id) ||
+         extra_seals_contains(ctx->rt, ctx->caller_vp_id, code_vp_id, ty_id);
 }
 
 static void erase_set_reached(erase_ctx_t *ctx) {
@@ -4646,12 +4753,9 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
     case STAG_EXPR_VIEWPOINT: {
       bool is_root = (e == ctx->root_ast);
       bool sealed =
-          (e->u.viewpoint.sealed_by_ty != 0U) ||
-          (e->u.viewpoint.seal_id != 0U &&
-           !seal_in_caller(ctx, e->u.viewpoint.seal_id)) ||
-          (is_root && ctx->force_seal_root &&
-           (ctx->caller_vp_id < 0 ||
-            (int64_t)e->u.viewpoint.vp_id != ctx->caller_vp_id));
+          viewpoint_is_sealed(ctx, e->u.viewpoint.vp_id, e->u.viewpoint.ty_id) ||
+          (is_root && ctx->root_ty_id != 0U &&
+           viewpoint_is_sealed(ctx, e->u.viewpoint.vp_id, ctx->root_ty_id));
       if (!sealed) {
         return erase_expr(ctx, e->u.viewpoint.body);
       }
@@ -5363,8 +5467,9 @@ static void code_erase_impl(stag_rt_t *rt,
                             const void *layout_static_ptrs,
                             const char *loc,
                             void *dst_s, void **dst_p,
-                            const void *caller_seals, uint64_t num_caller_seals,
-                            uint64_t force_seal_root, int64_t caller_vp_id) {
+                            const void *seal_table,
+                            int64_t caller_vp_id,
+                            uint64_t root_ty_id) {
   stag_rt_require(rt, "stag_rt_code_erase");
   stag_ast_t *ast = unwrap_code_handle(code_handle, "stag_rt_code_erase");
 
@@ -5374,11 +5479,11 @@ static void code_erase_impl(stag_rt_t *rt,
   scope_map_init(&ctx.scopes);
   ident_str_map_init(&ctx.names);
   str_idents_map_init(&ctx.named);
+  ctx.rt = rt;
   ctx.root_ast = ast;
-  ctx.caller_seals = (const uint8_t *)caller_seals;
-  ctx.num_caller_seals = num_caller_seals;
-  ctx.force_seal_root = (force_seal_root != 0U);
+  ctx.seal_table = seal_table;
   ctx.caller_vp_id = caller_vp_id;
+  ctx.root_ty_id = (uint32_t)root_ty_id;
   if (layout_static_ptrs != NULL) {
     void *const *lsp = (void *const *)layout_static_ptrs;
     ctx.annot_none_ptr = lsp[STAG_LAYOUT_STATIC_ANNOT_NONE];
@@ -5456,12 +5561,12 @@ void stag_rt_code_erase(stag_rt_t *rt,
                         const void *layout_static_ptrs,
                         const char *loc,
                         void *dst_s, void **dst_p,
-                        const void *caller_seals, uint64_t num_caller_seals,
-                        uint64_t force_seal_root, int64_t caller_vp_id) {
+                        const void *seal_table,
+                        int64_t caller_vp_id,
+                        uint64_t root_ty_id) {
   code_erase_impl(rt, code_handle, layout_desc, layout_desc_len,
                   layout_static_ptrs, loc, dst_s, dst_p,
-                  caller_seals, num_caller_seals,
-                  force_seal_root, caller_vp_id);
+                  seal_table, caller_vp_id, root_ty_id);
 }
 #endif
 
@@ -5470,13 +5575,13 @@ void stag_code_erase(void *code_handle,
                      const void *layout_static_ptrs,
                      const char *loc,
                      void *dst_s, void **dst_p,
-                     const void *caller_seals, uint64_t num_caller_seals,
-                     uint64_t force_seal_root, int64_t caller_vp_id) {
+                     const void *seal_table,
+                     int64_t caller_vp_id,
+                     uint64_t root_ty_id) {
   code_erase_impl(stag_rt_require_default("stag_code_erase"),
                   code_handle, layout_desc, layout_desc_len,
                   layout_static_ptrs, loc, dst_s, dst_p,
-                  caller_seals, num_caller_seals,
-                  force_seal_root, caller_vp_id);
+                  seal_table, caller_vp_id, root_ty_id);
 }
 
 /* =========================================================================
@@ -5871,8 +5976,7 @@ static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
       return ser_expr(ctx, e->u.viewpoint.body);
     case STAG_EXPR_VIEWPOINT:
       ser_u32(ctx, e->u.viewpoint.vp_id);
-      ser_u32(ctx, e->u.viewpoint.seal_id);
-      ser_u8(ctx, e->u.viewpoint.sealed_by_ty);
+      ser_u32(ctx, e->u.viewpoint.ty_id);
       return ser_expr(ctx, e->u.viewpoint.body);
     case STAG_EXPR_LET:
       ser_ident(ctx, &e->u.let_.ident);

@@ -560,8 +560,27 @@ soundly by Stag.Code.run at run time:
   >   | Stag.Expr.App p ->
   >     (match p.* with
   >      | f, a -> String.concat "" ["App("; show_expr f; ","; show_expr a; ")"])
+  >   | Stag.Expr.Tuple (Cons b) ->
+  >     (match b.* with
+  >      | a, Cons b2 ->
+  >        (match b2.* with
+  >         | c, Nil -> String.concat "" ["Tuple("; show_expr a; ","; show_expr c; ")"]
+  >         | _ -> "Tuple")
+  >      | _ -> "Tuple")
   >   | Stag.Expr.Sealed _ -> "Sealed"
   >   | _ -> "<other>"
+  > 
+  > module M = struct
+  >   type t = int
+  >   let c = .< 7 >.
+  >   let reveal x = x
+  > end
+  > 
+  > module Secret_view : sig
+  >   type t
+  >   val c : <t>{} @@ const
+  >   val reveal : t -> int
+  > end = M
   > 
   > module Secret : sig
   >   type t
@@ -586,27 +605,37 @@ soundly by Stag.Code.run at run time:
   > 
   > let main =
   >   let nested = .< Int.add 1 .~(A.c) >. in
+  >   let view_pair = .< (1, .~(Secret_view.c)) >. in
   >   print_endline (show_expr (Stag.Code.erase Secret.c));
   >   print_endline (show_expr (Stag.Code.erase A.c));
   >   print_endline (show_expr (Stag.Code.erase nested));
+  >   print_endline (show_expr (Stag.Code.erase view_pair));
   >   print_endline (show_expr (Stag.Code.erase .< Int.add 1 2 >.));
   >   print_int (Secret.reveal (Stag.Code.run Secret.c));
   >   print_string " ";
   >   print_int (Stag.Code.run A.c);
   >   print_string " ";
   >   print_int (Stag.Code.run nested);
+  >   print_string " ";
+  >   (match Stag.Code.run view_pair with
+  >    | a, b ->
+  >      print_int a;
+  >      print_string ",";
+  >      print_int (Secret_view.reveal b));
   >   print_endline ""
   > EOF
   $ stag run sealed_viewpoint.stag
   Sealed
   Sealed
   App(App(add,1),Sealed)
+  Tuple(1,Sealed)
   App(App(add,1),2)
-  42 123 124
+  42 123 124 1,7
   $ stag compile -runtime-codegen sealed_viewpoint.stag -o sealed_viewpoint
   $ ./sealed_viewpoint
   Sealed
   Sealed
   App(App(add,1),Sealed)
+  Tuple(1,Sealed)
   App(App(add,1),2)
-  42 123 124
+  42 123 124 1,7

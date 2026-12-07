@@ -132,6 +132,7 @@ type t =
   ; mutable next_synthetic_stamp : int
   ; mutable active_tx : Tx.t option
   ; mutable viewpoint_seal : Viewpoint_seal.t option
+  ; mutable fresh_type_id : unit -> int
   }
 
 let create () =
@@ -154,12 +155,15 @@ let create () =
   ; next_synthetic_stamp = -1
   ; active_tx = None
   ; viewpoint_seal = None
+  ; fresh_type_id = Type_layout_util.fresh_id
   }
 ;;
 
 let runtime_types t = t.runtime_types
 let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
 let viewpoint_seal t = t.viewpoint_seal
+let set_fresh_type_id t f = t.fresh_type_id <- f
+let fresh_type_id t = t.fresh_type_id
 
 let add_type_decl t ~name ~decl =
   Runtime_types.add_decl t.runtime_types ~name ~decl
@@ -191,7 +195,7 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
     then Queue.enqueue t.exported_toplevels top.ident)
 ;;
 
-let fresh_id _t = Type_layout_util.fresh_id
+let fresh_id t = t.fresh_type_id
 
 let add_fn_memo t key data =
   Hashtbl.set t.fn_memo ~key ~data;
@@ -533,7 +537,13 @@ let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
         , _ )
       when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
-       | Some { kind = Value; body; _ } -> go (ident :: seen) body
+       | Some { kind = Value; body; viewpoint; _ } ->
+         (match go (ident :: seen) body with
+          | Some Intrinsic.Erase ->
+            (match viewpoint.root with
+             | Prelude -> Some Intrinsic.Erase
+             | Program -> None)
+          | other -> other)
        | Some _ | None -> None)
     | _ -> None
   in
@@ -3037,7 +3047,10 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
     | Splice { code; subs } when depth = 1 ->
       let%bind compiled_code = lower_expr t ctx env code ~tail:false in
       let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
-      Queue.enqueue splices (compiled_code, slot);
+      let sealed_ty =
+        Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) e.ty
+      in
+      Queue.enqueue splices (compiled_code, slot, sealed_ty);
       (match subs with
        | Explicit subs ->
          List.fold_result subs ~init:() ~f:(fun () (_, sub) -> walk ~depth sub)

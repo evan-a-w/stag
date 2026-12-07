@@ -9,6 +9,8 @@ val create : unit -> t
 val runtime_types : t -> Runtime_types.t
 val set_viewpoint_seal : t -> Viewpoint_seal.t -> unit
 val viewpoint_seal : t -> Viewpoint_seal.t option
+val set_fresh_type_id : t -> (unit -> int) -> unit
+val fresh_type_id : t -> unit -> int
 val add_type_decl : t -> name:string -> decl:Signature.Type_decl.t -> unit
 val add_ident_info : t -> ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
 val remove_ident_info : t -> Typed.Ident.t -> unit

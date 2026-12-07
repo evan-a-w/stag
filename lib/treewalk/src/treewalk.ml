@@ -1022,6 +1022,12 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
               then v
               else Value.Function { fn with type_subst }
             | None -> v)
+         | Value.Intrinsic
+             ({ intrinsic = Erase; applied = []; viewpoint = None } as r) ->
+           (match t.viewpoint with
+            | Some ({ root = Program; _ } as vp) ->
+              Value.Intrinsic { r with viewpoint = Some vp }
+            | Some { root = Prelude; _ } | None -> v)
          | _ -> v
        in
        Eval_result.return v)
@@ -1032,7 +1038,12 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
     Eval_result.return
       (Value.External { symbol; signature; at_compile_time; applied = [] })
   | Var (Intrinsic intrinsic, _) ->
-    Eval_result.return (Value.Intrinsic { intrinsic; applied = [] })
+    let viewpoint =
+      match intrinsic, t.viewpoint with
+      | Erase, Some ({ root = Program; _ } as vp) -> Some vp
+      | _ -> None
+    in
+    Eval_result.return (Value.Intrinsic { intrinsic; applied = []; viewpoint })
   | Type ty -> Eval_result.return (Value.Type ty)
   | Assign (var_ref, _, value) ->
     let%bindl.Local_result { global = value } =
@@ -1400,7 +1411,7 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
      | _ :: _ ->
        exclave_
        Value (Function { args; body; env; level; type_subst; viewpoint }))
-  | Intrinsic { intrinsic = Run; applied = [] } ->
+  | Intrinsic { intrinsic = Run; applied = []; viewpoint = _ } ->
     (match arg with
      | Code { expr; persistent; embedded_types; level; viewpoint } ->
        let checked =
@@ -1501,10 +1512,12 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
       | Error (Failure message) ->
         raise_exn ~loc (prim_exception (Failure message))
       | Error (Runtime_error message) -> runtime_error ~loc message)
-  | Intrinsic { intrinsic; applied } ->
+  | Intrinsic { intrinsic; applied; viewpoint = intrinsic_vp } ->
     let applied = arg :: applied in
     if List.length applied < Intrinsic.arity intrinsic
-    then Eval_result.return (Value.Intrinsic { intrinsic; applied })
+    then
+      Eval_result.return
+        (Value.Intrinsic { intrinsic; applied; viewpoint = intrinsic_vp })
     else (
       let args = List.rev applied in
       let option_none =
@@ -1686,11 +1699,12 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
               { expr; persistent = _; embedded_types = _; level = _; viewpoint }
           ] ) ->
         let sealed_ty = code_inner_ty t ~type_subst arg_ty in
+        let caller_vp = Option.first_some intrinsic_vp t.viewpoint in
         (match
            Erase.code
              ?seal:t.viewpoint_seal
              ~code_vp:viewpoint
-             ~caller_vp:t.viewpoint
+             ~caller_vp
              ~sealed_ty
              expr
          with
@@ -1818,7 +1832,7 @@ and build_step
       code_expr
       ~code_viewpoint
       ~splice_viewpoint:viewpoint
-      ~sealed_ty:expr.ty
+      ~sealed_ty:(Type_subst.apply type_subst ~fresh_id:t.fresh_type_id expr.ty)
       ~loc:expr.loc
       ~subs
       ~level:(level + 1)
@@ -1872,30 +1886,45 @@ let at_compile_time t ~(reflect : Reflector.t) ~f =
 
 let splice t ~code ~level ~viewpoint ~entry ~reflect =
   at_compile_time t ~reflect ~f:(fun () ->
-    let%bind code_expr, embedded, embedded_types, code_viewpoint =
-      eval_code t ~env:(Env.create ()) ~level ~type_subst:Type_subst.empty code
-    in
-    Map.iteri embedded ~f:(fun ~key ~data ->
-      Env.set t.env ~ident:key ~value:data);
-    let%map instantiated =
-      instantiate t code_expr ~code_viewpoint ~splice_viewpoint:viewpoint ~entry
-    in
-    let expr =
-      if Module_path.equal code_viewpoint viewpoint
-      then instantiated
-      else
-        { Typed.Expr.desc =
-            In_viewpoint
-              { viewpoint = code_viewpoint
-              ; sealed_ty = None
-              ; expr = instantiated
-              }
-        ; ty = instantiated.ty
-        ; loc = instantiated.loc
-        ; made = Typed.Expr.Made.none
-        }
-    in
-    expr, embedded_types)
+    let outer_vp = t.viewpoint in
+    t.viewpoint <- Some viewpoint;
+    Exn.protect
+      ~finally:(fun () -> t.viewpoint <- outer_vp)
+      ~f:(fun () ->
+        let%bind code_expr, embedded, embedded_types, code_viewpoint =
+          eval_code
+            t
+            ~env:(Env.create ())
+            ~level
+            ~type_subst:Type_subst.empty
+            code
+        in
+        Map.iteri embedded ~f:(fun ~key ~data ->
+          Env.set t.env ~ident:key ~value:data);
+        let%map instantiated =
+          instantiate
+            t
+            code_expr
+            ~code_viewpoint
+            ~splice_viewpoint:viewpoint
+            ~entry
+        in
+        let expr =
+          if Module_path.equal code_viewpoint viewpoint
+          then instantiated
+          else
+            { Typed.Expr.desc =
+                In_viewpoint
+                  { viewpoint = code_viewpoint
+                  ; sealed_ty = None
+                  ; expr = instantiated
+                  }
+            ; ty = instantiated.ty
+            ; loc = instantiated.loc
+            ; made = Typed.Expr.Made.none
+            }
+        in
+        expr, embedded_types))
 ;;
 
 let eval_global t ~env ~level expr =

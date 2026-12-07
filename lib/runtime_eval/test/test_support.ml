@@ -1188,6 +1188,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                   string stay rooted *)
                ignore (Runtime_state.collect state : Rt.Gc_stats.t);
                Ok ())
+             ~splice_sealed_ty:(fun _ -> Type.int)
              ~dst_p:(Addr.add fp (dst_slot.ptr_index * 8)));
         ignore (Runtime_state.collect state : Rt.Gc_stats.t);
         let code_addr =

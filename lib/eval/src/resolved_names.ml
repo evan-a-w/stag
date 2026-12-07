@@ -37,8 +37,94 @@ let same_decl_ref (a : Decl_ref.t) (b : Decl_ref.t) ~same_name =
        (Syntax.Decl_name.canonical_string b.name)
 ;;
 
+module Ty_shape = struct
+  type presence =
+    | Present
+    | Absent
+    | PVar of int
+  [@@deriving equal]
+
+  type t =
+    | TVar of int
+    | Builtin of Builtin_type.Kind.t * arg list
+    | Named of arg list
+    | TArrow of t * t
+    | TTuple of t list
+    | TCode of t * row
+    | TRecord of row
+    | TVariant of row
+    | Rec of int
+
+  and arg =
+    | ATy of t
+    | ARow of row
+    | AMode
+
+  and row =
+    | REmpty
+    | RVar of int
+    | RExtend of string * presence * presence * t * row
+  [@@deriving equal]
+
+  let of_ty (ty : Type.ty) ~record_name =
+    let ty_vars = Int.Table.create () in
+    let row_vars = Int.Table.create () in
+    let pres_vars = Int.Table.create () in
+    let rec_ids = Int.Table.create () in
+    let index tbl id =
+      Hashtbl.find_or_add tbl id ~default:(fun () -> Hashtbl.length tbl)
+    in
+    let rec go_ty (ty : Type.ty) =
+      match Type.canonical_ty ty with
+      | TVar { id; _ } -> TVar (index ty_vars id)
+      | TCon (name, args) ->
+        let args = List.map args ~f:go_arg in
+        (match Builtin_type.find_kind name with
+         | Some kind -> Builtin (kind, args)
+         | None ->
+           record_name name;
+           Named args)
+      | TArrow (a, r, _) -> TArrow (go_ty a, go_ty r)
+      | TTuple ts -> TTuple (List.map ts ~f:go_ty)
+      | TCode { inner; context; mode = _ } -> TCode (go_ty inner, go_row context)
+      | TRecord { id; row } ->
+        (match Hashtbl.find rec_ids id with
+         | Some idx -> Rec idx
+         | None ->
+           let idx = Hashtbl.length rec_ids in
+           Hashtbl.set rec_ids ~key:id ~data:idx;
+           TRecord (go_row row))
+      | TVariant { id; row } ->
+        (match Hashtbl.find rec_ids id with
+         | Some idx -> Rec idx
+         | None ->
+           let idx = Hashtbl.length rec_ids in
+           Hashtbl.set rec_ids ~key:id ~data:idx;
+           TVariant (go_row row))
+    and go_arg = function
+      | Type.ATy t -> ATy (go_ty t)
+      | ARow r -> ARow (go_row r)
+      | AMode _ -> AMode
+    and go_pres p =
+      match Type.canonical_presence p with
+      | Present -> Present
+      | Absent -> Absent
+      | PVar { id; _ } -> PVar (index pres_vars id)
+    and go_row row =
+      match Type.canonical_row row with
+      | REmpty -> REmpty
+      | RVar { id; _ } -> RVar (index row_vars id)
+      | RExtend (l, p, s, _, t, rest) ->
+        RExtend (l, go_pres p, go_pres s, go_ty t, go_row rest)
+    in
+    go_ty ty
+  ;;
+end
+
 let blanked_expr expr =
   let names = Queue.create () in
+  let sealed_tys = Queue.create () in
+  let record_name name = Queue.enqueue names name in
   let default_visitor =
     Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true
   in
@@ -48,8 +134,11 @@ let blanked_expr expr =
         (fun v () child (expr : Syntax.Expr.t) ->
           let expr = default_visitor.expr v () child expr in
           match expr.txt with
-          | In_viewpoint { viewpoint; sealed_ty = _; expr = inner } ->
-            Queue.enqueue names (Stag_types.Module_path.to_string viewpoint);
+          | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
+            record_name (Stag_types.Module_path.to_string viewpoint);
+            Queue.enqueue
+              sealed_tys
+              (Option.map sealed_ty ~f:(Ty_shape.of_ty ~record_name));
             { expr with
               txt =
                 In_viewpoint
@@ -63,7 +152,7 @@ let blanked_expr expr =
         (fun () _ (path : Syntax.Decl_path.t Located.t) ->
           match path.txt with
           | Resolved decl ->
-            Queue.enqueue names (Syntax.Decl_name.canonical_string decl);
+            record_name (Syntax.Decl_name.canonical_string decl);
             { path with
               txt = Resolved_module (Stag_types.Module_path.program [])
             }
@@ -71,7 +160,7 @@ let blanked_expr expr =
     }
   in
   let expr = Traverse.expr visitor () expr in
-  expr, Queue.to_list names
+  expr, Queue.to_list sealed_tys, Queue.to_list names
 ;;
 
 let same_sealed_expr
@@ -83,11 +172,29 @@ let same_sealed_expr
     (Stag_types.Module_path.to_string a.viewpoint)
     (Stag_types.Module_path.to_string b.viewpoint)
   &&
-  let a_expr, a_names = blanked_expr a.expr in
-  let b_expr, b_names = blanked_expr b.expr in
-  Syntax.Expr.equal a_expr b_expr
+  let a_ty_names = Queue.create () in
+  let b_ty_names = Queue.create () in
+  let a_ty =
+    Option.map
+      a.sealed_ty
+      ~f:(Ty_shape.of_ty ~record_name:(Queue.enqueue a_ty_names))
+  in
+  let b_ty =
+    Option.map
+      b.sealed_ty
+      ~f:(Ty_shape.of_ty ~record_name:(Queue.enqueue b_ty_names))
+  in
+  let names_match xs ys =
+    match List.for_all2 xs ys ~f:same_name with
+    | Ok same -> same
+    | Unequal_lengths -> false
+  in
+  Option.equal Ty_shape.equal a_ty b_ty
+  && names_match (Queue.to_list a_ty_names) (Queue.to_list b_ty_names)
   &&
-  match List.for_all2 a_names b_names ~f:same_name with
-  | Ok same -> same
-  | Unequal_lengths -> false
+  let a_expr, a_tys, a_names = blanked_expr a.expr in
+  let b_expr, b_tys, b_names = blanked_expr b.expr in
+  Syntax.Expr.equal a_expr b_expr
+  && List.equal (Option.equal Ty_shape.equal) a_tys b_tys
+  && names_match a_names b_names
 ;;

@@ -17,6 +17,7 @@ module Canonical_name = Stag_types.Canonical_name
 module Context_label = Stag_types.Context_label
 module Signature = Stag_types.Signature
 module Type = Stag_types.Type
+module Builtin_type = Stag_types.Builtin_type
 module Parser = Stag_syntax.Parser
 module Intrinsic = Stag_ir.Intrinsic
 module Lift = Stag_syntax.Lift
