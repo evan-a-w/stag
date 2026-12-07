@@ -296,7 +296,10 @@ let sexp_of_t value =
       | Offset _ -> Atom "<offset>"
       | Box value -> List [ Atom "Box"; sexp_of_t value ]
       | Construct ({ name; _ }, [ Box (Tuple [ _; _ ] as cell) ])
-        when String.equal name (Prelude_path.canonical "Cons") ->
+        when Option.equal
+               Prelude_type.Constructor.equal
+               (Prelude_type.Constructor.find name)
+               (Some Cons) ->
         (match sexp_of_t cell with
          | List (Atom "Tuple" :: values) -> List (Atom "Cons" :: values)
          | payload -> List [ Atom "Cons"; List [ Atom "Box"; payload ] ])

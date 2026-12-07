@@ -3,27 +3,14 @@ module Addr = Memory.Addr
 
 let next_synthetic_id = Stdlib.Atomic.make (-1_000_000_000)
 let fresh_id () = Stdlib.Atomic.fetch_and_add next_synthetic_id (-1)
-let stag_type_name = Prelude_path.canonical "Stag.Type.t"
-let cons_canonical_name = Prelude_path.canonical "Cons"
-
-let ref_type_names =
-  String.Set.of_list
-    (List.map
-       [ "Stag.Type_ref.t"
-       ; "Stag.Constructor_ref.t"
-       ; "Stag.Field_ref.t"
-       ; "Stag.Value_ref.t"
-       ]
-       ~f:Prelude_path.canonical)
-;;
-
 let addr_to_nativeint addr = Nativeint_u.to_nativeint (Addr.to_word addr)
 let addr_of_nativeint word = Addr.of_word (Nativeint_u.of_nativeint word)
 
 let qualify_member ~type_name member_name =
-  match String.rsplit2 type_name ~on:'.' with
-  | Some (prefix, _) -> prefix ^ "." ^ member_name
-  | None -> member_name
+  let { Canonical_name.module_; name = _ } =
+    Canonical_name.of_string type_name
+  in
+  Canonical_name.create module_ member_name |> Canonical_name.to_string
 ;;
 
 let expand_ty runtime_types ty =
@@ -108,7 +95,23 @@ let extract_single_ty_arg (args : Type.arg list) : Type.ty option =
 
 let is_unit_ty runtime_types ty =
   match expand_ty runtime_types ty with
-  | TCon ("unit", []) | TVar _ -> true
+  | TVar _ -> true
+  | TCon (name, []) ->
+    (match Builtin_type.find_kind name with
+     | Some Unit -> true
+     | Some
+         ( Int
+         | Bool
+         | Char
+         | String
+         | Exn
+         | Error
+         | Ptr
+         | Array
+         | Box
+         | Offset
+         | Raw_ptr )
+     | None -> false)
   | _ -> false
 ;;
 

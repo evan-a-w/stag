@@ -225,24 +225,25 @@ let public_name = function
 ;;
 
 let prelude ?(args = []) name = Type.TCon (Prelude_path.canonical name, args)
+let prelude_type ?(args = []) ty = Type.TCon (Prelude_type.name ty, args)
 
 let ty t ~var ~row ~mode =
-  let name ref_ = Type.arrow (prelude ref_) Type.string in
+  let name ref_ = Type.arrow (prelude_type ref_) Type.string in
   match t with
   | Type_expr ->
     Type.arrow
-      (prelude "Stag.Type.t" ~args:[ ATy (var ()) ])
+      (prelude_type Stag_type ~args:[ ATy (var ()) ])
       (prelude "Stag.Type_expr.t")
-  | Type_ref_name -> name "Stag.Type_ref.t"
+  | Type_ref_name -> name Type_ref
   | Type_ref_path ->
-    Type.arrow (prelude "Stag.Type_ref.t") (prelude "Stag.Type_ref.Path.t")
-  | Constructor_ref_name -> name "Stag.Constructor_ref.t"
-  | Field_ref_name -> name "Stag.Field_ref.t"
+    Type.arrow (prelude_type Type_ref) (prelude "Stag.Type_ref.Path.t")
+  | Constructor_ref_name -> name Constructor_ref
+  | Field_ref_name -> name Field_ref
   | Type_decl ->
     Type.arrow
-      (prelude "Stag.Type_ref.t")
-      (prelude "option" ~args:[ ATy (prelude "Stag.Type.Decl.t") ])
-  | Value_ref_name -> name "Stag.Value_ref.t"
+      (prelude_type Type_ref)
+      (prelude_type Option ~args:[ ATy (prelude "Stag.Type.Decl.t") ])
+  | Value_ref_name -> name Value_ref
   | Erase ->
     Type.arrow
       (TCode { inner = var (); context = row (); mode = Var (mode ()) })

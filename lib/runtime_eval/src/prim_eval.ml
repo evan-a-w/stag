@@ -238,13 +238,11 @@ let eval_prim_op
               len))
 ;;
 
-let list_canonical_name = Prelude_path.canonical "list"
-let option_canonical_name = Prelude_path.canonical "option"
-
 let decode_string_list ~runtime_types ~src_s ~src_p =
+  let list_name = Prelude_type.name List in
   let resolver = Runtime_types.resolver runtime_types in
   let decl =
-    Runtime_types.Resolver.find resolver list_canonical_name |> Option.value_exn
+    Runtime_types.Resolver.find resolver list_name |> Option.value_exn
   in
   let constructors =
     match decl.kind with
@@ -252,7 +250,7 @@ let decode_string_list ~runtime_types ~src_s ~src_p =
     | Record _ | Alias _ | Abstract ->
       raise_s [%message "Prim_eval: prelude list is not a variant"]
   in
-  let list_ty = Type.TCon (list_canonical_name, [ ATy Type.string ]) in
+  let list_ty = Type.TCon (list_name, [ ATy Type.string ]) in
   let list_layout = layout_of_ty_exn runtime_types list_ty in
   let pair_ty = Type.TTuple [ Type.string; list_ty ] in
   let pair_layout = layout_of_ty_exn runtime_types pair_ty in
@@ -262,9 +260,12 @@ let decode_string_list ~runtime_types ~src_s ~src_p =
   let rec loop acc s p =
     let case = Layout_mem.read_discriminant disc ~src_s:s ~src_p:p in
     let ctor = List.nth_exn constructors case in
-    match ctor.name with
-    | "Nil" -> List.rev acc
-    | "Cons" ->
+    match
+      Prelude_type.Constructor.find
+        (qualify_member ~type_name:list_name ctor.name)
+    with
+    | Some Nil -> List.rev acc
+    | Some Cons ->
       let box_place = Layout.place list_layout [ Case case; Field 0 ] in
       let box_addr = Memory.load_addr (Addr.add p (box_place.ptr_index * 8)) in
       let cell_p = Layout_mem.block_ptrs pair_layout box_addr in
@@ -276,18 +277,19 @@ let decode_string_list ~runtime_types ~src_s ~src_p =
         (str :: acc)
         (Addr.add box_addr tail_place.scalar_offset)
         (Addr.add cell_p (tail_place.ptr_index * 8))
-    | other ->
+    | Some (None_ | Some_) | None ->
       raise_s
-        [%message "Prim_eval: unexpected list constructor" (other : string)]
+        [%message
+          "Prim_eval: unexpected list constructor" ~other:(ctor.name : string)]
   in
   loop [] src_s src_p
 ;;
 
 let decode_string_option ~runtime_types ~src_s ~src_p =
+  let option_name = Prelude_type.name Option in
   let resolver = Runtime_types.resolver runtime_types in
   let decl =
-    Runtime_types.Resolver.find resolver option_canonical_name
-    |> Option.value_exn
+    Runtime_types.Resolver.find resolver option_name |> Option.value_exn
   in
   let constructors =
     match decl.kind with
@@ -295,52 +297,38 @@ let decode_string_option ~runtime_types ~src_s ~src_p =
     | Record _ | Alias _ | Abstract ->
       raise_s [%message "Prim_eval: prelude option is not a variant"]
   in
-  let opt_ty = Type.TCon (option_canonical_name, [ ATy Type.string ]) in
+  let opt_ty = Type.TCon (option_name, [ ATy Type.string ]) in
   let opt_layout = layout_of_ty_exn runtime_types opt_ty in
   let disc = Layout.discriminant opt_layout |> Option.value_exn in
   let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
   let ctor = List.nth_exn constructors case in
-  match ctor.name with
-  | "None" -> None
-  | "Some" ->
+  match
+    Prelude_type.Constructor.find
+      (qualify_member ~type_name:option_name ctor.name)
+  with
+  | Some None_ -> None
+  | Some Some_ ->
     let place = Layout.place opt_layout [ Case case; Field 0 ] in
     let str_addr = Memory.load_addr (Addr.add src_p (place.ptr_index * 8)) in
     Some (Runtime_state.read_string str_addr)
-  | other ->
-    raise_s
-      [%message "Prim_eval: unexpected option constructor" (other : string)]
-;;
-
-let decode_prim_arg ~runtime_types (arg_ty : Type.ty) ~src_s ~src_p
-  : Prim.Value.t
-  =
-  match expand_ty runtime_types arg_ty with
-  | TCon ("int", []) -> Int (Int64_u.to_int64 (Memory.load_64 src_s))
-  | TCon ("bool", []) -> Bool (Layout_mem.load_scalar_int I8 src_s <> 0)
-  | TCon ("char", []) ->
-    Char (Char.of_int_exn (Layout_mem.load_scalar_int I8 src_s))
-  | TCon ("unit", []) -> Unit
-  | TCon ("string", []) ->
-    String (Runtime_state.read_string (Memory.load_addr src_p))
-  | TCon (name, [ ATy elem_ty ])
-    when String.equal name list_canonical_name
-         &&
-         match expand_ty runtime_types elem_ty with
-         | TCon ("string", []) -> true
-         | _ -> false ->
-    String_list (decode_string_list ~runtime_types ~src_s ~src_p)
-  | TCon (name, [ ATy elem_ty ])
-    when String.equal name option_canonical_name
-         &&
-         match expand_ty runtime_types elem_ty with
-         | TCon ("string", []) -> true
-         | _ -> false ->
-    String_option (decode_string_option ~runtime_types ~src_s ~src_p)
-  | other ->
+  | Some (Nil | Cons) | None ->
     raise_s
       [%message
-        "Prim_eval: unsupported prim argument type"
-          ~ty:(Type.to_string_hum other : string)]
+        "Prim_eval: unexpected option constructor" ~other:(ctor.name : string)]
+;;
+
+let decode_prim_arg ~runtime_types (arg_ty : Prim.Base_type.t) ~src_s ~src_p
+  : Prim.Value.t
+  =
+  match arg_ty with
+  | Int -> Int (Int64_u.to_int64 (Memory.load_64 src_s))
+  | Bool -> Bool (Layout_mem.load_scalar_int I8 src_s <> 0)
+  | Char -> Char (Char.of_int_exn (Layout_mem.load_scalar_int I8 src_s))
+  | Unit -> Unit
+  | String -> String (Runtime_state.read_string (Memory.load_addr src_p))
+  | String_list -> String_list (decode_string_list ~runtime_types ~src_s ~src_p)
+  | String_option ->
+    String_option (decode_string_option ~runtime_types ~src_s ~src_p)
 ;;
 
 let apply_decoded
@@ -386,7 +374,7 @@ let eval_prim_slots
   ~dst_p
   ~raise_prim_exn
   =
-  let arg_tys = Prim.args prim in
+  let arg_tys = Prim.arg_types prim in
   if List.length arg_tys <> Array.length arg_slots
   then
     raise_s
@@ -431,7 +419,7 @@ let eval_prim_snapshots
   ~dst_p
   ~raise_prim_exn
   =
-  let arg_tys = Prim.args prim in
+  let arg_tys = Prim.arg_types prim in
   let applied = Array.of_list applied in
   let n_applied = Array.length applied in
   if List.length arg_tys <> n_applied + 1

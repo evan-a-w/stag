@@ -300,7 +300,7 @@ and emit_node_into
     ptrs.(ptr_off) <- Static_data.Ptr_word.Static_addr sid
   | Ref ref_ ->
     (match Type_layout_util.expand_ty rt_types ty with
-     | TCon (name, _) when Set.mem Type_layout_util.ref_type_names name ->
+     | TCon (name, _) when Prelude_type.is_ref_name name ->
        let sid = emit_decl_ref t ref_ in
        ptrs.(ptr_off) <- Static_data.Ptr_word.Static_addr sid
      | expanded ->
@@ -1026,8 +1026,14 @@ let emit_quote_template
 
 let expected_prelude_constructors =
   String.Map.of_alist_exn
-    [ Prelude_path.canonical "list", [ "Nil"; "Cons" ]
-    ; Prelude_path.canonical "option", [ "None"; "Some" ]
+    [ ( Prelude_type.name List
+      , [ (Prelude_type.Constructor.canonical_name Nil).name
+        ; (Prelude_type.Constructor.canonical_name Cons).name
+        ] )
+    ; ( Prelude_type.name Option
+      , [ (Prelude_type.Constructor.canonical_name None_).name
+        ; (Prelude_type.Constructor.canonical_name Some_).name
+        ] )
     ; Prelude_path.canonical "Stag.Path.t", [ "Name"; "Ref" ]
     ; ( Prelude_path.canonical "Stag.Lit.t"
       , [ "Int"; "Bool"; "String"; "Char"; "Unit" ] )
@@ -1116,8 +1122,7 @@ let check_prelude_variant_order
 let rec expand_ty_for_erase rt_types ty =
   match Type.canonical_ty ty with
   | Type.TCon (name, args) as ty ->
-    if String.equal name type_expr_name
-       || Set.mem Type_layout_util.ref_type_names name
+    if String.equal name type_expr_name || Prelude_type.is_ref_name name
     then ty
     else (
       match
@@ -1324,7 +1329,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                          | Raw_ptr )
                      | None )
                    , args ) ->
-                   if Set.mem Type_layout_util.ref_type_names type_name
+                   if Prelude_type.is_ref_name type_name
                    then Ok Lift_ty_desc.Raw_ptr
                    else if String.equal type_name type_expr_name
                            && List.is_empty args

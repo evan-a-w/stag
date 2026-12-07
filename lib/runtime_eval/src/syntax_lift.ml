@@ -84,7 +84,7 @@ let rec emit_node
     Memory.store_addr dst_p addr
   | Ref ref_ ->
     (match expand_ty runtime_types ty with
-     | TCon (name, _) when Set.mem ref_type_names name ->
+     | TCon (name, _) when Prelude_type.is_ref_name name ->
        let addr =
          Runtime_state.alloc_handle
            state

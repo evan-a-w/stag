@@ -96,7 +96,7 @@ module Prog_ctx = struct
     ; mutable fns : Func.t option array
     ; mutable next_fn_id : int
     ; eval_fn_map : Fn_info.t Compiled.Fn_id.Table.t
-    ; prim_apply_memo : (Fn_id.t array * Static_id.t) String.Table.t
+    ; prim_apply_memo : (Fn_id.t array * Static_id.t) Prim.Kind.Table.t
     ; intrinsic_apply_memo :
         (Fn_id.t array * Static_id.t) Intrinsic_apply_key.Table.t
     ; extern_apply_memo : (Fn_id.t array * Static_id.t) Extern_key.Table.t
@@ -147,7 +147,7 @@ module Prog_ctx = struct
     ; fns = Array.create ~len:32 None
     ; next_fn_id = 0
     ; eval_fn_map = Compiled.Fn_id.Table.create ()
-    ; prim_apply_memo = String.Table.create ()
+    ; prim_apply_memo = Prim.Kind.Table.create ()
     ; intrinsic_apply_memo = Intrinsic_apply_key.Table.create ()
     ; extern_apply_memo = Extern_key.Table.create ()
     ; expect_points = Option.some_if expect_points (Queue.create ())

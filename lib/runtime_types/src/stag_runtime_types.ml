@@ -13,20 +13,8 @@ let rec map_result list ~f =
     x :: xs
 ;;
 
-let default_ptr_name = "ptr"
+let default_ptr_name = Builtin_type.name Ptr
 let ptr_name = default_ptr_name
-let stag_type_name = Prelude_path.canonical "Stag.Type.t"
-
-let nullary_meta_names =
-  List.map
-    [ "Stag.Type_ref.t"
-    ; "Stag.Constructor_ref.t"
-    ; "Stag.Field_ref.t"
-    ; "Stag.Value_ref.t"
-    ]
-    ~f:Prelude_path.canonical
-  |> String.Set.of_list
-;;
 
 (* How a declaration's parameter is instantiated. A row has the id of the record
    a type parameter bound to it stands for, made once per binding: records are
@@ -358,11 +346,11 @@ and builtin ~name ~args : (Shape.t, Error.t) Result.t option =
      | Ptr -> None
      | Error -> Some (Error Error.Error_type))
   | None ->
-    if String.equal name stag_type_name
-    then with_arity 1 Ptr
-    else if Set.mem nullary_meta_names name
-    then with_arity 0 Ptr
-    else None
+    (match Prelude_type.find name with
+     | Some Stag_type -> with_arity 1 Ptr
+     | Some (Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+       with_arity 0 Ptr
+     | Some (List | Option) | None -> None)
 
 and subst_args context args =
   map_result args ~f:(function

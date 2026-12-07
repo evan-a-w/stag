@@ -1480,7 +1480,7 @@ let build_callable_apply_chain
 ;;
 
 let get_prim_apply_chain (prog : Prog_ctx.t) prim =
-  let key = Prim.name prim in
+  let key = Prim.kind prim in
   match Hashtbl.find prog.prim_apply_memo key with
   | Some v -> Ok v
   | None ->
@@ -1489,11 +1489,12 @@ let get_prim_apply_chain (prog : Prog_ctx.t) prim =
     let%map res =
       build_callable_apply_chain
         prog
-        ~name_prefix:(sprintf "prim_%s" key)
+        ~name_prefix:(sprintf "prim_%s" (Prim.name prim))
         ~param_layouts
         ~result_layout
         ~emit_saturated:(fun ctx ~args ~dst_s ~dst_p ->
-          Lower_prim.lower_prim ctx prim ~args ~dst_s ~dst_p)
+          Lower_prim.lower_prim ctx prim ~args ~dst_s ~dst_p;
+          Ok ())
     in
     Hashtbl.set prog.prim_apply_memo ~key ~data:res;
     res
@@ -2106,7 +2107,8 @@ let lower_expr
               ; p = Fn_ctx.slot_p ctx slot
               })
           in
-          Lower_prim.lower_prim ctx prim ~args:arg_locs ~dst_s ~dst_p)
+          Lower_prim.lower_prim ctx prim ~args:arg_locs ~dst_s ~dst_p;
+          Ok ())
       | Prim_val { prim; placement = _ } ->
         let%map _apply_ids, static_id = get_prim_apply_chain ctx.prog prim in
         let p = Builder.emit_val b (Ptr Gc) (Static_addr static_id) in
