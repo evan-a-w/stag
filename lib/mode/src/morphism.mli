@@ -4,7 +4,7 @@ open! Import
     left adjoint [left]: [left p <= q] iff [p <= right q]. An edge [lo <= m(hi)]
     relates [lo] on [dst] to [hi] on [src]. Printed by name when it maps as a
     named morphism does. *)
-type t [@@deriving compare, sexp_of]
+type t [@@deriving compare, equal, sexp_of]
 
 val identity : Axis.Any.t -> t
 

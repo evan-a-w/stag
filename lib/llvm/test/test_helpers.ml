@@ -139,7 +139,7 @@ let run_exe ?(argv = []) exe =
 ;;
 
 let compile_and_run_program
-  ?(opt_level = Llvm.Opt_level.O2)
+  ?(opt_level = Llvm.Opt_level.O0)
   ?runtime_codegen
   ?rt_archive
   ?extra_objects

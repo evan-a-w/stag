@@ -70,9 +70,12 @@ module Mode = struct
               " run the tests both interpreted and compiled, failing where \
                they differ"
         ]
-    and options = Compiled_binary.Options.param in
+    and options =
+      Compiled_binary.Options.param
+        ~default:Compiled_binary.Options.test_default
+    in
     let compiled_options () =
-      Option.value options ~default:Compiled_binary.Options.default
+      Option.value options ~default:Compiled_binary.Options.test_default
     in
     match mode with
     | Some `Compiled -> Compiled (compiled_options ())

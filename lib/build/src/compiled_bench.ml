@@ -250,7 +250,9 @@ let param =
       "compiled"
       no_arg
       ~doc:" run the benchmarks compiled to a native binary"
-  and options = Compiled_binary.Options.param in
+  and options =
+    Compiled_binary.Options.param ~default:Compiled_binary.Options.default
+  in
   match compiled, options with
   | false, None -> None
   | false, Some _ -> failwith "-runtime and -O need -compiled"

@@ -59,8 +59,24 @@ type t =
   }
 [@@deriving sexp_of]
 
-let scalar name kind =
-  { name
+let name (kind : Kind.t) =
+  match kind with
+  | Int -> "int"
+  | Bool -> "bool"
+  | Char -> "char"
+  | Unit -> "unit"
+  | String -> "string"
+  | Exn -> "exn"
+  | Error -> "<error>"
+  | Ptr -> "ptr"
+  | Array -> "array"
+  | Box -> Prelude_path.canonical "box"
+  | Offset -> Prelude_path.canonical "offset"
+  | Raw_ptr -> Prelude_path.canonical "Unsafe.Raw_ptr.t"
+;;
+
+let scalar kind =
+  { name = name kind
   ; kind
   ; declared = Some []
   ; layout = Pointer_free
@@ -72,11 +88,11 @@ let scalar name kind =
 ;;
 
 let all =
-  [ scalar "int" Int
-  ; scalar "bool" Bool
-  ; scalar "char" Char
-  ; scalar "unit" Unit
-  ; { name = "string"
+  [ scalar Int
+  ; scalar Bool
+  ; scalar Char
+  ; scalar Unit
+  ; { name = name String
     ; kind = String
     ; declared = Some []
     ; layout = Has_pointers
@@ -86,7 +102,7 @@ let all =
     ; by_value_indirection = false
     }
   ; (* Its constructors may hold anything. *)
-    { name = Type.exn_name
+    { name = name Exn
     ; kind = Exn
     ; declared = Some []
     ; layout = Has_pointers
@@ -95,7 +111,7 @@ let all =
     ; mode_sugar = None
     ; by_value_indirection = false
     }
-  ; { name = Type.error_name
+  ; { name = name Error
     ; kind = Error
     ; declared = Some []
     ; layout = Has_pointers
@@ -104,7 +120,7 @@ let all =
     ; mode_sugar = None
     ; by_value_indirection = false
     }
-  ; { name = Type.ptr_name
+  ; { name = name Ptr
     ; kind = Ptr
     ; declared = Some [ Ty "a"; Mode "p" ]
     ; layout = Has_pointers
@@ -113,7 +129,7 @@ let all =
     ; mode_sugar = Some { arity = 2; default = Mode_arg.Const.default }
     ; by_value_indirection = true
     }
-  ; { name = Type.array_name
+  ; { name = name Array
     ; kind = Array
     ; declared = Some [ Ty "a" ]
     ; layout = Has_pointers
@@ -122,7 +138,7 @@ let all =
     ; mode_sugar = None
     ; by_value_indirection = true
     }
-  ; { name = Type.box_name
+  ; { name = name Box
     ; kind = Box
     ; declared = None
     ; layout = Has_pointers
@@ -132,7 +148,7 @@ let all =
     ; by_value_indirection = true
     }
   ; (* A byte offset. *)
-    { name = Type.offset_name
+    { name = name Offset
     ; kind = Offset
     ; declared = None
     ; layout = Pointer_free
@@ -142,7 +158,7 @@ let all =
     ; by_value_indirection = false
     }
   ; (* An address, not traced. *)
-    { name = Type.raw_ptr_name
+    { name = name Raw_ptr
     ; kind = Raw_ptr
     ; declared = None
     ; layout = Pointer_free
@@ -157,6 +173,7 @@ let all =
 let declared = List.filter all ~f:(fun t -> Option.is_some t.declared)
 let by_name = String.Map.of_alist_exn (List.map all ~f:(fun t -> t.name, t))
 let find name = Map.find by_name name
+let find_kind name = Option.map (find name) ~f:(fun t -> t.kind)
 
 let by_value_indirection name =
   Option.exists (find name) ~f:(fun t -> t.by_value_indirection)

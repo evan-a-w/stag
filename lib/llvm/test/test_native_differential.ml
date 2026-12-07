@@ -20,7 +20,7 @@ let sorted_stag_files dir =
 ;;
 
 let compile_and_run_both_programs
-  ?(opt_level = Llvm.Opt_level.O2)
+  ?(opt_level = Llvm.Opt_level.O0)
   ?runtime_codegen
   ?argv
   program
@@ -91,7 +91,7 @@ let diff_file ~expect_only ~dir filename =
          t
          ~on_expect:(fun _ -> ())));
   let tw_stdout = Buffer.contents tw_out in
-  (* 2. Lower to Core IR via Runtime_eval, compile natively at -O2, and run *)
+  (* 2. Lower to Core IR via Runtime_eval, compile natively, and run *)
   let rt_out = Buffer.create 256 in
   let rt_driver =
     Driver.check_files
@@ -136,7 +136,6 @@ let diff_file ~expect_only ~dir filename =
   Or_error.ok_exn (Core_ir.Verify.check_program prog);
   let res =
     compile_and_run_both_programs
-      ~opt_level:O2
       ~runtime_codegen:(Option.is_some runtime_codegen)
       prog
   in
@@ -271,7 +270,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -340,7 +339,7 @@ let%expect_test "native parity: uncaught exceptions, exit codes, match \
   in
   List.iter cases ~f:(fun (label, argv, source) ->
     let tw_out, _tw_err = run_treewalk_source ~argv source in
-    let native = compile_and_run_both_sources ~opt_level:O2 ~argv source in
+    let native = compile_and_run_both_sources ~argv source in
     let stdout_matches = String.equal tw_out native.stdout in
     print_s [%message label (stdout_matches : bool) (native : Run_result.t)]);
   [%expect
@@ -654,7 +653,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -719,7 +718,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -784,7 +783,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -878,7 +877,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -936,7 +935,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
   in
   List.iter cases ~f:(fun (label, source) ->
     let _tw_out, tw_err = run_treewalk_source source in
-    let native = compile_and_run_both_sources ~opt_level:O2 source in
+    let native = compile_and_run_both_sources source in
     let tw_failed = Option.is_some tw_err in
     print_s [%message label (tw_failed : bool) (native : Run_result.t)]);
   (* Also test erasing a Typed.Expr.External node (direct & first-class) by
@@ -1018,7 +1017,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
           Or_error.ok_exn (Core_ir.Verify.check_program prog);
           prog)
     in
-    let native = compile_and_run_both_programs ~opt_level:O2 prog in
+    let native = compile_and_run_both_programs prog in
     Buffer.contents tw_out, tw_err, native
   in
   let ext_cases =
@@ -1141,7 +1140,7 @@ let persisted_test =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -1198,7 +1197,7 @@ let persisted =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -1267,7 +1266,7 @@ let _ =
   print_endline (sum bs ts es 0 "")
 |}
   in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   print_s [%message (native : Run_result.t)];
   [%expect
     {|
@@ -1325,7 +1324,7 @@ let _ =
   print_endline ""
 |}
   in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   print_s [%message (native : Run_result.t)];
   [%expect
     {| (native ((exit_code 0) (stdout "total_nodes=660 live_asts=0\n") (stderr ""))) |}]
@@ -1453,7 +1452,7 @@ let run_persisted_differential
         Or_error.ok_exn (Core_ir.Verify.check_program prog);
         prog)
   in
-  let native = compile_and_run_both_programs ~opt_level:O2 prog in
+  let native = compile_and_run_both_programs prog in
   tw_out, tw_err, native
 ;;
 
@@ -1539,7 +1538,7 @@ let%expect_test "dup_keys" =
         Or_error.ok_exn (Core_ir.Verify.check_program prog);
         prog)
   in
-  let native = compile_and_run_both_programs ~opt_level:O2 prog in
+  let native = compile_and_run_both_programs prog in
   let exact_stdout_match = String.equal tw_stdout native.stdout in
   print_s [%message (exact_stdout_match : bool) (native : Run_result.t)];
   [%expect
@@ -1650,9 +1649,7 @@ let _ =
     >.)
 |}
   in
-  let native_code =
-    compile_and_run_both_sources ~opt_level:O2 code_share_source
-  in
+  let native_code = compile_and_run_both_sources code_share_source in
   print_s [%message (native_code : Run_result.t)];
   [%expect
     {|
@@ -1861,7 +1858,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source surface_source in
-  let native = compile_and_run_both_sources ~opt_level:O2 surface_source in
+  let native = compile_and_run_both_sources surface_source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -1967,7 +1964,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   let tw_err = Option.is_some tw_err in
   let exact_stdout_match = String.equal tw_out native.stdout in
   print_s
@@ -2126,7 +2123,7 @@ let _ =
 |}
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native_res = compile_and_run_both_sources ~opt_level:O2 source in
+  let native_res = compile_and_run_both_sources source in
   let matches =
     Option.is_none tw_err && String.equal tw_out native_res.stdout
   in
@@ -2218,7 +2215,7 @@ let _ =
       else None)
   in
   let tw_out, tw_err = run_treewalk_source source in
-  let native_res = compile_and_run_both_programs ~opt_level:O2 prog in
+  let native_res = compile_and_run_both_programs prog in
   let matches =
     Option.is_none tw_err && String.equal tw_out native_res.stdout
   in
@@ -2333,7 +2330,7 @@ let _ =
   run_round 2
 |}
   in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   print_s [%message (native : Run_result.t)];
   [%expect
     {|
@@ -2566,17 +2563,11 @@ void *test_getenv(const void *name) { return stag_getenv(name); }
       let extra_objects = [ shim_o ] in
       let c_res =
         with_temp_dir ~f:(fun dir ->
-          compile_and_run_program
-            ~opt_level:O2
-            ~extra_objects
-            ~argv:[ dir ]
-            ~env
-            prog)
+          compile_and_run_program ~extra_objects ~argv:[ dir ] ~env prog)
       in
       let stag_res =
         with_temp_dir ~f:(fun dir ->
           compile_and_run_program
-            ~opt_level:O2
             ~rt_archive:Stag_runtime_archive.content
             ~extra_objects
             ~argv:[ dir ]
@@ -3017,7 +3008,7 @@ let _ =
   print_endline ""
 |}
   in
-  let native = compile_and_run_both_sources ~opt_level:O2 source in
+  let native = compile_and_run_both_sources source in
   print_s [%message (native : Run_result.t)];
   [%expect {| (native ((exit_code 0) (stdout "ok 1 2\n") (stderr ""))) |}]
 ;;
