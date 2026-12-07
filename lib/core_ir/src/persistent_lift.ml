@@ -1016,7 +1016,9 @@ let lower_persistent_global
   let cur_state = Builder.load b ~ptr:state_addr ~offset:0 I8 in
   let done_bb, _ = Builder.new_block b () in
   let run_bb, _ = Builder.new_block b () in
-  let is_done = Builder.icmp b Eq cur_state (Builder.const_i8 b 2) in
+  let is_done =
+    Builder.icmp b Eq cur_state (Builder.const_i8 b Global_init_state.evaluated)
+  in
   Builder.terminate
     b
     (Branch
@@ -2256,7 +2258,12 @@ let lower_persistent_global
           ~dst_s
           ~dst_p))
   in
-  Builder.store b ~ptr:state_addr ~offset:0 ~value:(Builder.const_i8 b 2) I8;
+  Builder.store
+    b
+    ~ptr:state_addr
+    ~offset:0
+    ~value:(Builder.const_i8 b Global_init_state.evaluated)
+    I8;
   Builder.terminate b (Return None);
   Prog_ctx.define_fn prog (Builder.finalize b ~entry:entry_bb)
 ;;

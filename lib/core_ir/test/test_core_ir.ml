@@ -1395,7 +1395,7 @@ let call_c (_ : unit) =
     {|
     ((externs ((abs (i32) (i32)) (strlen (ptr) (i64))))
      (extern_call_fns (call_c extern_abs_apply_0 extern_strlen_apply_0)))
-    fn @extern_abs_apply_0(fn4) (v0: gcptr, v1: i64) -> i64 [scalars=[ss0:8@8, ss1:8@8], shadows=1] {
+    fn @extern_abs_apply_0(fn6) (v0: gcptr, v1: i64) -> i64 [scalars=[ss0:8@8, ss1:8@8], shadows=1] {
       bb0:
         shadow_store sh0, v0
         v2: ptr = scalar_slot_addr ss0

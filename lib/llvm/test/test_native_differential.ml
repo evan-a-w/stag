@@ -3329,3 +3329,281 @@ int main(void) {
        (stderr ""))))
     |}]
 ;;
+
+let%expect_test "native parity: global init cycles, assign-during-init, and \
+                 failed initializers across treewalk, runtime_eval, C and Stag \
+                 runtimes"
+  =
+  let format_err = function
+    | None -> "Ok"
+    | Some err ->
+      (match Runtime_error.of_error err with
+       | Some re ->
+         let kind =
+           match re.kind with
+           | Message _ -> "Fatal"
+           | Raised _ -> "Raised"
+           | Reached_error -> "Reached_error"
+           | Exited code -> sprintf "Exited(%d)" code
+         in
+         sprintf "%s: %s" kind (Runtime_error.message re)
+       | None -> sprintf "Other: %s" (Error.to_string_hum err))
+  in
+  let run_interp ~interpreter ~destroy source =
+    let program =
+      match Parser.program ~file:"test.stag" source with
+      | Ok p -> p
+      | Error err -> raise_s [%message "Parse error" (err : Parser.Error.t)]
+    in
+    let out = Buffer.create 128 in
+    let driver =
+      match
+        Driver.check ~interpreter ~output:(Buffer.add_string out) program
+      with
+      | Ok d -> d
+      | Error failed ->
+        raise_s
+          [%message
+            "Typecheck error"
+              (failed.errors : Stag_typecheck.Typecheck_error.t list)]
+    in
+    Buffer.clear out;
+    Exn.protect
+      ~finally:(fun () -> destroy (Driver.interpreter driver))
+      ~f:(fun () ->
+        let err = Result.error (Driver.eval driver) in
+        Buffer.contents out, format_err err)
+  in
+  let check_all label source =
+    let tw_out, tw_s =
+      run_interp ~interpreter:Treewalk.interpreter ~destroy:ignore source
+    in
+    let rt_out, rt_s =
+      run_interp
+        ~interpreter:Runtime_eval.interpreter
+        ~destroy:(fun interp ->
+          Runtime_eval.destroy (Runtime_eval.of_interpreter interp))
+        source
+    in
+    let native = compile_and_run_both_sources ~opt_level:O2 source in
+    let interp_match = String.equal tw_s rt_s && String.equal tw_out rt_out in
+    let stdout_match = String.equal tw_out native.stdout in
+    print_s
+      [%message
+        label
+          (interp_match : bool)
+          (stdout_match : bool)
+          (rt_s : string)
+          (native : Run_result.t)]
+  in
+  (* 1. Reading a global during its own init inside exception Failure _ handler *)
+  check_all
+    "read_during_init_caught_handler"
+    {|
+let hook : ptr[unit -> int] = Ptr.make (fun (_ : unit) -> 0)
+let read_g (_ : unit) =
+  match g with
+  | n -> n
+  | exception Failure _ -> 99
+let install : unit = hook.* <- read_g
+let g : int = hook.* ()
+|};
+  (* 2. Assigning to a mutable global during its own init (bare + caught
+     handler) *)
+  check_all
+    "assign_during_init_bare"
+    {|
+let hook : ptr[unit -> unit] = Ptr.make (fun (_ : unit) -> ())
+let write_g (_ : unit) = g <- 10
+let install : unit = hook.* <- write_g
+let mut g : int = hook.* (); 20
+|};
+  check_all
+    "assign_during_init_caught_handler"
+    {|
+let hook : ptr[unit -> unit] = Ptr.make (fun (_ : unit) -> ())
+let write_g (_ : unit) =
+  match g <- "early" with
+  | () -> ()
+  | exception Failure _ -> ()
+let install : unit = hook.* <- write_g
+let mut g : string = hook.* (); "final"
+|};
+  (* 3. Taking &g.* on a ptr global during g's own init *)
+  check_all
+    "addr_deref_during_init"
+    {|
+let hook : ptr[unit -> int] = Ptr.make (fun (_ : unit) -> 0)
+let read_g_addr (_ : unit) =
+  match (&g.*).* with
+  | n -> n
+  | exception Failure _ -> 99
+let install : unit = hook.* <- read_g_addr
+let g : ptr[int] = let _ = hook.* () in Ptr.make 1
+|};
+  (* 4a. Top-level global initializer raising Failure "boom" *)
+  check_all
+    "toplevel_init_raises"
+    {|
+let mut bad : string = raise (Failure "boom")
+|};
+  (* 4b. User read / assign forcing a global whose initializer raises:
+     uncatchable *)
+  check_all
+    "user_read_forces_raising_global"
+    {|
+let caller : int =
+  match bad with
+  | n -> n
+  | exception Failure _ -> 99
+let bad : int = raise (Failure "boom")
+|};
+  check_all
+    "user_assign_forces_raising_global"
+    {|
+let caller : int =
+  match bad <- "ok" with
+  | () -> 0
+  | exception Failure _ -> 99
+let mut bad : string = raise (Failure "boom")
+|};
+  (* 4c. Directly test native Failed (state = 3) transition when init_bad ()
+     raises and is caught by an outer Core IR frame, followed by GC and
+     subsequent read or assignment inside a catch-all exception handler. *)
+  let test_native_failed_state ~second_action =
+    let source =
+      {|
+external gc_collect : unit -> unit = "stag_gc_collect"
+let mut bad : string = raise (Failure "boom")
+let after_read (_ : unit) =
+  match bad with
+  | s -> print_endline s
+  | exception _ -> print_endline "caught-read"
+let after_assign (_ : unit) =
+  match bad <- "x" with
+  | () -> print_endline "assigned"
+  | exception _ -> print_endline "caught-assign"
+let call_gc (_ : unit) = gc_collect (); print_endline "caught-init"
+let _ =
+  match false with
+  | true -> after_read (); after_assign (); call_gc ()
+  | false -> ()
+|}
+    in
+    let base = lower_source_exn source in
+    let find_fn prefix =
+      Array.find_exn base.functions ~f:(fun (fn : Core_ir.Fn.t) ->
+        String.is_prefix fn.name ~prefix)
+    in
+    let init_bad = find_fn "init_global_bad_" in
+    let call_gc = find_fn "call_gc" in
+    let second_fn = find_fn second_action in
+    let new_entry_id = Core_ir.Fn_id.of_int (Array.length base.functions) in
+    let b =
+      Core_ir.Builder.create ~id:new_entry_id ~name:"test_failed_main" ~ret:None
+    in
+    let exn_slot = Core_ir.Builder.alloc_exn_slot b in
+    let entry_bb, _ = Core_ir.Builder.new_block b () in
+    let try_bb, _ = Core_ir.Builder.new_block b () in
+    let catch_bb, _ = Core_ir.Builder.new_block b () in
+    Core_ir.Builder.switch_to b entry_bb;
+    Core_ir.Builder.emit_void b (Exn_push exn_slot);
+    let sj = Core_ir.Builder.emit_val b I32 (Exn_setjmp exn_slot) in
+    let is_normal =
+      Core_ir.Builder.icmp b Eq sj (Core_ir.Builder.const_i32 b 0l)
+    in
+    Core_ir.Builder.terminate
+      b
+      (Branch
+         { cond = is_normal
+         ; then_ = try_bb
+         ; then_args = []
+         ; else_ = catch_bb
+         ; else_args = []
+         });
+    Core_ir.Builder.switch_to b try_bb;
+    Core_ir.Builder.emit_void
+      b
+      (Direct_call { callee = init_bad.id; args = [] });
+    Core_ir.Builder.emit_void b (Exn_pop exn_slot);
+    Core_ir.Builder.terminate b (Return None);
+    Core_ir.Builder.switch_to b catch_bb;
+    let (_ : Core_ir.Vreg.t) =
+      Core_ir.Builder.emit_val
+        b
+        (Ptr Gc)
+        (Runtime_call { fn = Take_pending_exn; args = [] })
+    in
+    Core_ir.Builder.emit_void b (Direct_call { callee = call_gc.id; args = [] });
+    Core_ir.Builder.emit_void
+      b
+      (Direct_call { callee = second_fn.id; args = [] });
+    Core_ir.Builder.terminate b (Return None);
+    let main_fn = Core_ir.Builder.finalize b ~entry:entry_bb in
+    let prog : Core_ir.Program.t =
+      { base with
+        functions = Array.append base.functions [| main_fn |]
+      ; entry_fn = Some new_entry_id
+      }
+    in
+    Or_error.ok_exn (Core_ir.Verify.check_program prog);
+    let res = compile_and_run_both_programs ~opt_level:O2 prog in
+    print_s [%message second_action (res : Run_result.t)]
+  in
+  test_native_failed_state ~second_action:"after_read";
+  test_native_failed_state ~second_action:"after_assign";
+  [%expect
+    {|
+    (read_during_init_caught_handler (interp_match true) (stdout_match true)
+     (rt_s
+      "Fatal: g is used before its value is defined (a value may not depend on itself)")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:4:8-9: g is used before its value is defined (a value may not depend on itself)\n"))))
+    (assign_during_init_bare (interp_match true) (stdout_match true)
+     (rt_s
+      "Fatal: g is used before its value is defined (a value may not depend on itself)")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:3:25-32: g is used before its value is defined (a value may not depend on itself)\n"))))
+    (assign_during_init_caught_handler (interp_match true) (stdout_match true)
+     (rt_s
+      "Fatal: g is used before its value is defined (a value may not depend on itself)")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:4:8-20: g is used before its value is defined (a value may not depend on itself)\n"))))
+    (addr_deref_during_init (interp_match true) (stdout_match true)
+     (rt_s
+      "Fatal: g is used before its value is defined (a value may not depend on itself)")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr
+        "Fatal error: test.stag:4:10-11: g is used before its value is defined (a value may not depend on itself)\n"))))
+    (toplevel_init_raises (interp_match true) (stdout_match true)
+     (rt_s "Raised: Uncaught exception Failure \"boom\"")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr "Uncaught exception Failure \"boom\"\n"))))
+    (user_read_forces_raising_global (interp_match true) (stdout_match true)
+     (rt_s "Fatal: Initialization of bad raised Failure \"boom\"")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr "Fatal error: test.stag:6:16-38: Initialization of bad failed\n"))))
+    (user_assign_forces_raising_global (interp_match true) (stdout_match true)
+     (rt_s "Fatal: Initialization of bad raised Failure \"boom\"")
+     (native
+      ((exit_code 2) (stdout "")
+       (stderr "Fatal error: test.stag:6:23-45: Initialization of bad failed\n"))))
+    (after_read
+     (res
+      ((exit_code 2) (stdout "caught-init\n")
+       (stderr "Fatal error: test.stag:3:23-45: Initialization of bad failed\n"))))
+    (after_assign
+     (res
+      ((exit_code 2) (stdout "caught-init\n")
+       (stderr "Fatal error: test.stag:3:23-45: Initialization of bad failed\n"))))
+    |}]
+;;
