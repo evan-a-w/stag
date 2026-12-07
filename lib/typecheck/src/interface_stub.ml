@@ -48,7 +48,7 @@ let raising =
 
 (* The value's declaration, of the signature's type and mode: [Sig_val]'s, which
    is how a seal shows it. Its code raises, when called if a function. *)
-let val_ ~mut_ (ty : Syntax.Type_expr.t) =
+let val_ ~loc ~mut_ (ty : Syntax.Type_expr.t) =
   let { Sig_val.ty; mode; mut_ = _ } = Sig_val.create ~mut_ ty in
   let rec curried_arity (ty : Syntax.Type_expr.t) =
     match ty.txt with
@@ -66,10 +66,10 @@ let val_ ~mut_ (ty : Syntax.Type_expr.t) =
     if arity > 0
     then
       Located.create
-        ~loc:body.loc
+        ~loc
         (Syntax.Expr.Fun
            ( List.init arity ~f:(fun _ ->
-               Syntax.Binder.Wildcard body.loc, Syntax.Annot.none)
+               Syntax.Binder.Wildcard loc, Syntax.Annot.none)
            , body ))
     else body
   in
@@ -86,10 +86,10 @@ let rec items ~module_types (sig_items : Syntax.Module_type.Item.t list) =
     match item.txt with
     | Type decl -> toplevel (Syntax.Toplevel.Type decl)
     | Val { name; mut_ = false; ty } ->
-      let annot, expr = val_ ~mut_:false ty in
+      let annot, expr = val_ ~loc:item.loc ~mut_:false ty in
       declared (Let (name, [], annot, expr))
     | Val { name; mut_ = true; ty } ->
-      let annot, expr = val_ ~mut_:true ty in
+      let annot, expr = val_ ~loc:item.loc ~mut_:true ty in
       declared (Let_mut (name, annot, expr))
     | Exception (name, args) -> toplevel (Exception (name, args))
     | Module_alias (name, target) ->

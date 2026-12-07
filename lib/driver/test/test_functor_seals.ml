@@ -2027,3 +2027,321 @@ let x = B.Sub.secret
      t.stag:10:8-20)
     |}]
 ;;
+
+let%expect_test "functor member inside a sealed module matches its signature" =
+  check
+    {|
+module type S = sig type t  val x : t end
+module type HAS_F = sig module G (X : S) : sig val y : X.t end end
+module Foo : sig module M : HAS_F end = struct
+  module M = struct
+    module G (X : S) = struct let y = X.x  let secret = 1 end
+  end
+end
+module Check : HAS_F = Foo.M
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : t
+    end
+    module type HAS_F = sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    module Foo : sig
+      module M : sig
+        module G (X : sig
+          type t
+          val x : t
+        end) : sig
+          val y : X.t
+        end
+      end
+    end
+    module Check : sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    |}];
+  (* Doubly nested outer seals also don't hide Sig_stub parameters. *)
+  check
+    {|
+module type S = sig type t  val x : t end
+module type HAS_F = sig module G (X : S) : sig val y : X.t end end
+module Outer : sig
+  module Foo : sig module M : HAS_F end
+end = struct
+  module Foo = struct
+    module M = struct
+      module G (X : S) = struct let y = X.x  let secret = 1 end
+    end
+  end
+end
+module Check : HAS_F = Outer.Foo.M
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : t
+    end
+    module type HAS_F = sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    module Outer : sig
+      module Foo : sig
+        module M : sig
+          module G (X : sig
+            type t
+            val x : t
+          end) : sig
+            val y : X.t
+          end
+        end
+      end
+    end
+    module Check : sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    |}];
+  (* Soundness: Foo's seal still hides secret on Foo.M.G. *)
+  check
+    {|
+module type S = sig type t  val x : t end
+module type HAS_F = sig module G (X : S) : sig val y : X.t end end
+module Foo : sig module M : HAS_F end = struct
+  module M = struct
+    module G (X : S) = struct let y = X.x  let secret = 1 end
+  end
+end
+module Bad : sig
+  module G (X : S) : sig val y : X.t  val secret : int end
+end = Foo.M
+|};
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name G)
+      (error (Signature_missing (kind value) (name secret))))
+     @ t.stag:10:2-58)
+    |}]
+;;
+
+let%expect_test "multi-hop sealed aliases and re-exported functor parameters" =
+  (* Sealed functor re-exporting its own parameter. *)
+  check
+    {|
+module type S = sig type t  val v : t end
+module Box : sig
+  module F (X : S) : sig module M : S end
+end = struct
+  module F (X : S) : sig module M : S end = struct
+    module M = X
+  end
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val v : t
+    end
+    module Box : sig
+      module F (X : sig
+        type t
+        val v : t
+      end) : sig
+        module M : sig
+          type t
+          val v : t
+        end
+      end
+    end
+    |}];
+  (* 2-hop sealed alias chain inside a sealed functor. *)
+  check
+    {|
+module type S = sig type t  val v : t end
+module Base = struct type t = int  let v = 1 end
+module Box : sig
+  module F (X : S) : sig module M : S end
+end = struct
+  module F (X : S) : sig module M : S end = struct
+    module A : S = Base
+    module M = A
+  end
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val v : t
+    end
+    module Base : sig
+      type t = int
+      val v : int
+    end
+    module Box : sig
+      module F (X : sig
+        type t
+        val v : t
+      end) : sig
+        module M : sig
+          type t
+          val v : t
+        end
+      end
+    end
+    |}];
+  (* Unsealed alias to a sealed module containing a functor preserves the seal. *)
+  check
+    {|
+module type S = sig type t  val x : t end
+module type HAS_F = sig module G (X : S) : sig val y : X.t end end
+module Base = struct
+  module G (X : S) = struct let y = X.x  let secret = 1 end
+end
+module A : HAS_F = Base
+module B = A
+module Check : HAS_F = B
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : t
+    end
+    module type HAS_F = sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    module Base : sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+        val secret : int
+      end
+    end
+    module A : sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    module B = A
+    module Check : sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    |}];
+  check
+    {|
+module type S = sig type t  val x : t end
+module type HAS_F = sig module G (X : S) : sig val y : X.t end end
+module Base = struct
+  module G (X : S) = struct let y = X.x  let secret = 1 end
+end
+module A : HAS_F = Base
+module B = A
+module Bad : sig
+  module G (X : S) : sig val y : X.t  val secret : int end
+end = B
+|};
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name G)
+      (error (Signature_missing (kind value) (name secret))))
+     @ t.stag:10:2-58)
+    |}];
+  (* 2-hop sealed alias chain to a functor. *)
+  check
+    {|
+module type S = sig type t  val x : t end
+module type HAS_F = sig module G (X : S) : sig val y : X.t end end
+module Base = struct
+  module G (X : S) = struct let y = X.x end
+end
+module A : HAS_F = Base
+module B : HAS_F = A
+module Check : HAS_F = B
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : t
+    end
+    module type HAS_F = sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    module Base : sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    module A : sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    module B : sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    module Check : sig
+      module G (X : sig
+        type t
+        val x : t
+      end) : sig
+        val y : X.t
+      end
+    end
+    |}]
+;;

@@ -619,7 +619,7 @@ let shadow = fun (x : int) -> fun (x : bool) -> x
   [%expect
     {|
     val f : 'a @ local -> int -> int -> int
-    val g : 'a @ local -> (int -> (int -> int) @ local) @ local
+    val g : 'a @ local -> (int -> int -> int) @ local
     val h : 'a @ local -> (int -> int) @ local
     val i : 'a @ local -> int
     val plus : int -> int -> int

@@ -596,3 +596,104 @@ let leak (x : ptr[int]) = Lib.M.id x|}
     Error: This type has pointers, because its type turned out to be ptr[int], which has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at lib/m.stagi:3:9-40)
     |}]
 ;;
+
+let%expect_test "higher-order functor application across a .stagi interface" =
+  check
+    [ "mylib/stag", "(library (name mylib))"
+    ; ( "mylib/foo.stag"
+      , {|module type S = sig
+  type t
+  val x : t
+end
+module type HAS_F = sig
+  module G (X : S) : sig
+    val y : X.t
+  end
+end
+module Impl = struct
+  module G (X : S) = struct
+    let y = X.x
+  end
+end
+module Apply (H : HAS_F) (A : S) = struct
+  module R = H.G (A)
+  let res = R.y
+end|}
+      )
+    ; ( "mylib/foo.stagi"
+      , {|module type S = sig
+  type t
+  val x : t
+end
+module type HAS_F = sig
+  module G (X : S) : sig
+    val y : X.t
+  end
+end
+module Impl : HAS_F
+module Apply (H : HAS_F) (A : S) : sig
+  val res : A.t
+end|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries mylib))"
+    ; ( "bin/main.stag"
+      , {|module Int_arg = struct
+  type t = int
+  let x = 42
+end
+module R = Mylib.Foo.Apply (Mylib.Foo.Impl) (Int_arg)
+let ans : int = R.res|}
+      )
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (mylib/foo.stag)
+    module Mylib : sig
+      module Foo : sig
+        module type S = sig
+          type t
+          val x : t
+        end
+        module type HAS_F = sig
+          module G (X : sig
+            type t
+            val x : t
+          end) : sig
+            val y : X.t
+          end
+        end
+        module Impl : sig
+          module G (X : sig
+            type t
+            val x : t
+          end) : sig
+            val y : X.t
+          end
+        end
+        module Apply (H : sig
+          module G (X : sig
+            type t
+            val x : t
+          end) : sig
+            val y : X.t
+          end
+        end) (A : sig
+          type t
+          val x : t
+        end) : sig
+          val res : A.t
+        end
+      end
+    end
+    module Main : sig
+      module Int_arg : sig
+        type t = int
+        val x : int
+      end
+      module R = Mylib.Foo.Apply(Mylib.Foo.Impl)(Int_arg)
+      val ans : int
+    end
+    (the same as the whole program)
+    |}]
+;;

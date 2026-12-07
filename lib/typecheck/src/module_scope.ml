@@ -228,6 +228,9 @@ and program =
       (* Even from an instance, whose errors are muted. *)
   ; outside : t option (* The root's enclosing scope. *)
   ; expansions : (Module_type.t * Dropped.t list) Expansion.Table.t
+  ; expanding : String.Hash_set.t
+      (* Module types currently being expanded, by canonical name: one met again
+         is defined in terms of itself, raising [Module_type_cycle]. *)
   ; instances : module_ Queue.t (* Made, in order. *)
   ; applications : application Queue.t (* Not yet checked. *)
   ; with_module_checks : with_module_check Queue.t (* Not yet checked. *)
@@ -385,6 +388,7 @@ let create_layer (t : t) ~declare ~owns ~made ~import : Layer.t =
   ; shared = false
   ; foreign = made
   ; import
+  ; expanding = String.Hash_set.create ()
   ; sig_functors = String.Table.create ()
   ; instances = Queue.create ()
   ; applications
@@ -483,6 +487,7 @@ let create_root
     ; report_always
     ; outside = enclosing
     ; expansions = Expansion.Table.create ()
+    ; expanding = String.Hash_set.create ()
     ; instances = Queue.create ()
     ; applications = Queue.create ()
     ; with_module_checks = Queue.create ()
@@ -1442,29 +1447,37 @@ let prefix_loc (loc : Loc.t) ~(path : Decl_path.t) ~written =
   else loc
 ;;
 
-(* The elaborated items of a sealed module's signature; set below [find], which
-   elaborating a signature uses. *)
+(* The elaborated items of a sealed module's signature (and any items dropped
+   while elaborating); set below [find], which elaborating a signature uses. *)
 let elaborate_seal
-  : (module_ -> Module_type.t -> t -> Module_type.Item.t list) ref
+  : (module_ -> Module_type.t -> t -> Module_type.Item.t list * Dropped.t list)
+      ref
   =
-  ref (fun _ _ _ -> [])
+  ref (fun _ _ _ -> [], [])
 ;;
 
-(* Where the items dropped while elaborating are collected: by the innermost
-   [collecting_dropped], which a cached elaboration's are given to again. *)
-let dropped : Dropped.t Queue.t option ref = ref None
+module Elab = struct
+  type t =
+    { dropped : Dropped.t Queue.t option
+    ; named_used : String.Hash_set.t option
+    }
 
-let note_dropped items =
-  Option.iter !dropped ~f:(fun into -> Queue.enqueue_all into items)
-;;
+  let empty = { dropped = None; named_used = None }
 
-let collecting_dropped f =
-  let outer = !dropped in
-  let into = Queue.create () in
-  dropped := Some into;
-  let result = Exn.protect ~f ~finally:(fun () -> dropped := outer) in
-  result, Queue.to_list into
-;;
+  let note_dropped t items =
+    Option.iter t.dropped ~f:(fun into -> Queue.enqueue_all into items)
+  ;;
+
+  let note_named t name =
+    Option.iter t.named_used ~f:(fun used -> Hash_set.add used name)
+  ;;
+
+  let collecting_dropped t f =
+    let into = Queue.create () in
+    let result = f { t with dropped = Some into } in
+    result, Queue.to_list into
+  ;;
+end
 
 let sealed_items (t : t) =
   let module_ = t.module_ in
@@ -1478,11 +1491,10 @@ let sealed_items (t : t) =
       (match
          Exn.protect
            ~f:(fun () ->
-             collecting_dropped (fun () ->
-               !elaborate_seal
-                 module_
-                 mty
-                 (with_viewer ~viewer:(viewer_of t) scope)))
+             !elaborate_seal
+               module_
+               mty
+               (with_viewer ~viewer:(viewer_of t) scope))
            ~finally:(fun () -> module_.sig_pending <- false)
        with
        | (items, _) as sig_ ->
@@ -1555,10 +1567,14 @@ let innermost_describer (module_ : module_) =
     | None -> None
     | Some scope ->
       let sealed = scope.module_ in
-      (match sealed.seal, sealed.alias with
-       | Some _, None
-         when Module_path.is_prefix module_.path ~prefix:sealed.path ->
-         Some sealed
+      (match
+         ( sealed.seal
+         , sealed.alias
+         , Module_path.chop_prefix module_.path ~prefix:sealed.path )
+       with
+       | _, _, Some suffix
+         when List.exists suffix ~f:Module_path.Segment.is_sig_stub -> None
+       | Some _, None, Some _ -> Some sealed
        | _ -> go sealed.enclosing)
   in
   go module_.enclosing
@@ -1871,6 +1887,17 @@ let followed ?viewer (module_ : module_) =
     (match !follow_alias ?viewer module_ alias with
      | Ok target -> target
      | Error _ -> module_)
+;;
+
+(* [module_] with its aliases followed transitively (cycle-safe). *)
+let final ?viewer (module_ : module_) =
+  let rec go seen module_ =
+    let next = followed ?viewer module_ in
+    if phys_equal next module_ || List.mem seen next ~equal:phys_equal
+    then module_
+    else go (module_ :: seen) next
+  in
+  go [] module_
 ;;
 
 (* The root module [path] is in: the program's, or the prelude's around it. *)
@@ -2471,7 +2498,7 @@ let rec levels ~viewer ~(sealed : module_) ~path (module_ : module_) items
       let own_levels =
         match Hashtbl.find scope.modules (Name name.txt) with
         | Some sub ->
-          let sub = followed ~viewer sub in
+          let sub = final ~viewer sub in
           let functor_path = child scope (Name name.txt) in
           let sub_path = Module_path.child path (Name name.txt) in
           (match sub.functor_ with
@@ -2613,28 +2640,32 @@ let seals_on ?(direct = false) t path =
       && Module_path.is_prefix arg.path ~prefix:module_.path
       && arg_from_within inst ~arg ~sealed:module_)
   in
-  let rec go (module_ : module_) segments =
-    let here =
+  let rec go acc (module_ : module_) segments =
+    let acc =
       match module_.seal with
       | Some _
         when not
                (Module_path.is_prefix t.module_.path ~prefix:module_.path
-                || encloses_arg module_) -> [ module_ ]
-      | Some _ | None -> []
+                || encloses_arg module_) -> module_ :: acc
+      | Some _ | None -> acc
     in
     match segments with
-    | [] -> here
+    | [] -> List.rev acc
     | segment :: segments ->
       (match find_sub ~viewer module_ segment with
-       | None -> here
+       | None -> List.rev acc
        | Some sub when Module_path.Segment.is_sig_stub segment ->
-         (* Made by the checker to match a signature, as if outside them. *)
-         go sub segments
-       | Some sub -> here @ go sub segments)
+         (* Made by the checker to match a signature, as if outside every
+            enclosing seal. *)
+         go [] sub segments
+       | Some sub -> go acc sub segments)
   in
   match root_of t path with
   | Some root ->
-    go root (Option.value_exn (Module_path.chop_prefix path ~prefix:root.path))
+    go
+      []
+      root
+      (Option.value_exn (Module_path.chop_prefix path ~prefix:root.path))
   | None -> []
 ;;
 
@@ -2643,12 +2674,6 @@ let seals_on ?(direct = false) t path =
    [through], not [t]), outermost first, the modules of its signature describing
    [module_]. A seal whose signature declares an alias of all of it is left out;
    one with no such module hides it. *)
-(* [module_] with its aliases followed. *)
-let rec final module_ =
-  let followed = followed module_ in
-  if phys_equal followed module_ then module_ else final followed
-;;
-
 let sealed_views ?(direct = false) ?(through = []) t (module_ : module_) name =
   (* The modules the member may be described as: the views of its module the
      written path crosses, outermost first, then the module. *)
@@ -3775,7 +3800,12 @@ let unview_for_viewpoint (viewpoint : t) (name : Canonical_name.t)
 
 let seen_through_own_seal (viewpoint : t) (cn : Canonical_name.t) =
   let rec go (m : module_) =
-    (Option.is_some m.seal && Module_path.is_prefix cn.module_ ~prefix:m.path)
+    (Option.is_some m.seal
+     &&
+     match Module_path.chop_prefix cn.module_ ~prefix:m.path with
+     | Some suffix ->
+       not (List.exists suffix ~f:Module_path.Segment.is_sig_stub)
+     | None -> false)
     ||
     match m.enclosing with
     | Some enc -> go enc.module_
@@ -4444,27 +4474,23 @@ let included_at (item : Module_type.Item.t) ~(loc : Loc.t) : Module_type.Item.t 
     { txt; loc })
 ;;
 
-(* The module types being expanded, by canonical name: one met again is defined
-   in terms of itself, raising [Module_type_cycle] up to the outermost. *)
-let expanding = String.Hash_set.create ()
 let work = Work.create "typecheck.module_types"
 
 exception Module_type_cycle of string
 
-(* Where the canonical names of the module types elaborated are collected. *)
-let named_used : String.Hash_set.t option ref = ref None
-
-let drop_all ~self =
-  note_dropped [ { Dropped.self; item = None } ];
+let drop_all ~elab ~self =
+  Elab.note_dropped elab [ { Dropped.self; item = None } ];
   []
 ;;
 
 (* [f ()], expanding the module type [name]: [None] if it is defined in terms of
    itself and this is the outermost expansion, which reports it. *)
-let expanding_named name ~loc ~report f =
-  let outermost = Hash_set.is_empty expanding in
-  Hash_set.add expanding name;
-  match Exn.protect ~f ~finally:(fun () -> Hash_set.remove expanding name) with
+let expanding_named ~(owner : program) name ~loc ~report f =
+  let outermost = Hash_set.is_empty owner.expanding in
+  Hash_set.add owner.expanding name;
+  match
+    Exn.protect ~f ~finally:(fun () -> Hash_set.remove owner.expanding name)
+  with
   | result -> Some result
   | exception Module_type_cycle name when outermost ->
     report
@@ -4477,6 +4503,7 @@ let expanding_named name ~loc ~report f =
 (* [owner] is the program the elaboration is for, whose [expansions] those it
    makes are, even of module types of the prelude, which other programs share. *)
 let rec elaborate_sig
+  ?(elab = Elab.empty)
   ?(is_module = false)
   ?(param_names = String.Set.empty)
   (mty : Module_type.t)
@@ -4489,6 +4516,7 @@ let rec elaborate_sig
   match mty.txt with
   | Sig items ->
     elaborate_items
+      ~elab
       ~is_module
       ~param_names
       items
@@ -4499,13 +4527,23 @@ let rec elaborate_sig
       ~report
   | Path path ->
     (match
-       (elaborate_path path scope ~owner ~self ~outer ~loc:mty.loc ~report).txt
+       (elaborate_path
+          ~elab
+          path
+          scope
+          ~owner
+          ~self
+          ~outer
+          ~loc:mty.loc
+          ~report)
+         .txt
      with
      | Sig items -> check_param_collisions ~param_names items ~report
-     | Functor _ | Path _ | With _ -> not_a_signature mty ~self ~report)
+     | Functor _ | Path _ | With _ -> not_a_signature ~elab mty ~self ~report)
   | With (inner, constraint_) ->
     let items =
       elaborate_sig
+        ~elab
         ~is_module
         ~param_names
         inner
@@ -4516,7 +4554,7 @@ let rec elaborate_sig
         ~report
     in
     constrain items constraint_ scope ~owner ~outer ~report ~loc:mty.loc
-  | Functor _ -> not_a_signature mty ~self ~report
+  | Functor _ -> not_a_signature ~elab mty ~self ~report
 
 and check_param_collisions ~param_names items ~report =
   if Set.is_empty param_names
@@ -4532,17 +4570,18 @@ and check_param_collisions ~param_names items ~report =
         false
       | Some _ | None -> true)
 
-and not_a_signature (mty : Module_type.t) ~self ~report =
+and not_a_signature ~elab (mty : Module_type.t) ~self ~report =
   report
     (Typecheck_error.create
        ~loc:mty.loc
        (Invalid_constraint "A functor type is not a signature"));
-  drop_all ~self
+  drop_all ~elab ~self
 
 (* The module type [path] names, elaborated as [elaborate_mty] through the
    module types it is defined as: their definitions' errors are reported where
    they are checked, so only those of naming them are here. *)
 and elaborate_path
+  ~elab
   (path : Decl_path.t)
   scope
   ~(owner : program)
@@ -4552,29 +4591,40 @@ and elaborate_path
   ~report
   : Module_type.t
   =
-  let dropped () = { Located.txt = Module_type.Sig (drop_all ~self); loc } in
+  let dropped () =
+    { Located.txt = Module_type.Sig (drop_all ~elab ~self); loc }
+  in
   match path with
   | Path [ Name name ] when Map.mem outer.module_types name ->
     let { Outer.mty; outer } = Map.find_exn outer.module_types name in
-    elaborate_mty ~is_module:false mty scope ~owner ~self ~outer ~report:ignore
+    elaborate_mty
+      ~elab
+      ~is_module:false
+      mty
+      scope
+      ~owner
+      ~self
+      ~outer
+      ~report:ignore
   | path ->
     (match named_sig scope path ~loc with
      | Error error ->
        report error;
        dropped ()
      | Ok (name, mty, at) ->
-       Option.iter !named_used ~f:(fun used -> Hash_set.add used name);
-       if Hash_set.mem expanding name then raise (Module_type_cycle name);
+       Elab.note_named elab name;
+       if Hash_set.mem owner.expanding name then raise (Module_type_cycle name);
        let expansions = owner.expansions in
        (match Hashtbl.find expansions { name; self } with
         | Some (mty, dropped) ->
-          note_dropped dropped;
+          Elab.note_dropped elab dropped;
           mty
         | None ->
           (match
-             expanding_named name ~loc ~report (fun () ->
-               collecting_dropped (fun () ->
+             expanding_named ~owner name ~loc ~report (fun () ->
+               Elab.collecting_dropped elab (fun elab ->
                  elaborate_mty
+                   ~elab
                    ~is_module:false
                    mty
                    at
@@ -4585,7 +4635,7 @@ and elaborate_path
            with
            | Some (mty, dropped) ->
              Hashtbl.set expansions ~key:{ name; self } ~data:(mty, dropped);
-             note_dropped dropped;
+             Elab.note_dropped elab dropped;
              mty
            | None -> dropped ())))
 
@@ -4593,6 +4643,7 @@ and elaborate_path
    parameters' signatures are elaborated describing modules of [self], and its
    result describing [self], where the parameters name those modules. *)
 and elaborate_mty
+  ?(elab = Elab.empty)
   ?(is_module = false)
   ?functor_name
   ?(param_names = String.Set.empty)
@@ -4614,7 +4665,7 @@ and elaborate_mty
            (Duplicate_signature_item (Module, name.txt)));
     let param_self = Module_path.child self (Name name.txt) in
     let param_items =
-      elaborate_sig param scope ~owner ~self:param_self ~outer ~report
+      elaborate_sig ~elab param scope ~owner ~self:param_self ~outer ~report
     in
     let param = { param with txt = Module_type.Sig param_items } in
     let outer =
@@ -4635,6 +4686,7 @@ and elaborate_mty
         Functor
           ( (name, param)
           , elaborate_mty
+              ~elab
               ~is_module
               ?functor_name:
                 (match functor_name with
@@ -4650,7 +4702,7 @@ and elaborate_mty
     }
   | Path path ->
     let mty =
-      elaborate_path path scope ~owner ~self ~outer ~loc:mty.loc ~report
+      elaborate_path ~elab path scope ~owner ~self ~outer ~loc:mty.loc ~report
     in
     if Set.is_empty param_names
     then mty
@@ -4681,6 +4733,7 @@ and elaborate_mty
       txt =
         Module_type.Sig
           (elaborate_sig
+             ~elab
              ~is_module
              ~param_names
              mty
@@ -4692,6 +4745,7 @@ and elaborate_mty
     }
 
 and elaborate_items
+  ~elab
   ?(is_module = false)
   ?(param_names = String.Set.empty)
   items
@@ -4763,8 +4817,9 @@ and elaborate_items
            (lazy
              (match
                 fst
-                  (collecting_dropped (fun () ->
+                  (Elab.collecting_dropped elab (fun elab ->
                      elaborate_mty
+                       ~elab
                        mty
                        scope
                        ~owner
@@ -4795,7 +4850,7 @@ and elaborate_items
       match item.txt with
       | Include mty ->
         List.filter_map
-          (elaborate_sig mty scope ~owner ~self ~outer:!before ~report)
+          (elaborate_sig ~elab mty scope ~owner ~self ~outer:!before ~report)
           ~f:(fun included ->
             let included = checked (included_at included ~loc:item.loc) in
             saw included;
@@ -4998,6 +5053,7 @@ and elaborate_items
   in
   let nested ~is_module ?functor_name name mty ~(sees : Outer.t) =
     elaborate_mty
+      ~elab
       ~is_module
       ?functor_name
       mty
@@ -5040,7 +5096,7 @@ and elaborate_items
        with
        | txt -> Some { item with txt }
        | exception Unresolved_sig_path ->
-         note_dropped [ { Dropped.self; item = Some item } ];
+         Elab.note_dropped elab [ { Dropped.self; item = Some item } ];
          None)
   and alias_item (name : Name.t) (target : Decl_path.t Located.t)
     : Module_type.Item.desc
@@ -5713,6 +5769,7 @@ let params_outer params ~path =
    module binding and elaborated items into [Outer.t] so subsequent parameters
    and a functor's result signature see them. *)
 let elaborate_params_outer
+  ?(elab = Elab.empty)
   ?(init = Outer.empty)
   params
   scope
@@ -5723,7 +5780,7 @@ let elaborate_params_outer
   List.fold params ~init ~f:(fun outer ((param : Name.t), mty) ->
     let param_self = path param.txt in
     let param_items =
-      elaborate_sig mty scope ~owner ~self:param_self ~outer ~report
+      elaborate_sig ~elab mty scope ~owner ~self:param_self ~outer ~report
     in
     Outer.add_param outer ~name:param.txt ~self:param_self ~items:param_items)
 ;;
@@ -5789,92 +5846,97 @@ let rec strengthen items ~(target : module_) =
 let () =
   elaborate_seal
   := fun module_ mty scope ->
-       let elaborate ~outer =
-         elaborate_sig
-           ~is_module:true
-           mty
-           scope
-           ~owner:(viewer_of scope)
-           ~self:module_.path
-           ~outer
-           ~report:ignore
-       in
-       match module_.param, module_.functor_, module_.instance with
-       | None, None, None when is_instance_param module_ ->
-         let instance = (Option.value_exn module_.enclosing).module_ in
-         let { params; _ } =
-           Option.value_exn
-             (Option.value_exn instance.instance).functor_.functor_
+       Elab.collecting_dropped Elab.empty (fun elab ->
+         let elaborate ~outer =
+           elaborate_sig
+             ~elab
+             ~is_module:true
+             mty
+             scope
+             ~owner:(viewer_of scope)
+             ~self:module_.path
+             ~outer
+             ~report:ignore
          in
-         let name = last_name module_ in
-         let before =
-           List.take_while params ~f:(fun ((param : Name.t), _) ->
-             not (String.equal param.txt name))
-         in
-         let items =
+         match module_.param, module_.functor_, module_.instance with
+         | None, None, None when is_instance_param module_ ->
+           let instance = (Option.value_exn module_.enclosing).module_ in
+           let { params; _ } =
+             Option.value_exn
+               (Option.value_exn instance.instance).functor_.functor_
+           in
+           let name = last_name module_ in
+           let before =
+             List.take_while params ~f:(fun ((param : Name.t), _) ->
+               not (String.equal param.txt name))
+           in
+           let items =
+             elaborate
+               ~outer:
+                 (params_outer before ~path:(fun name ->
+                    child instance (Name name)))
+           in
+           (match alias_target module_ (Option.value_exn module_.alias) with
+            | Ok target -> strengthen items ~target
+            | Error _ -> items)
+         | Some _, _, _ ->
+           let functor_ = (Option.value_exn module_.enclosing).module_ in
+           let declared = Option.value_exn functor_.enclosing in
+           let { params; _ } = Option.value_exn functor_.functor_ in
+           let name = last_name module_ in
+           let before =
+             List.take_while params ~f:(fun ((param : Name.t), _) ->
+               not (String.equal param.txt name))
+           in
            elaborate
              ~outer:
-               (params_outer before ~path:(fun name ->
-                  child instance (Name name)))
-         in
-         (match alias_target module_ (Option.value_exn module_.alias) with
-          | Ok target -> strengthen items ~target
-          | Error _ -> items)
-       | Some _, _, _ ->
-         let functor_ = (Option.value_exn module_.enclosing).module_ in
-         let declared = Option.value_exn functor_.enclosing in
-         let { params; _ } = Option.value_exn functor_.functor_ in
-         let name = last_name module_ in
-         let before =
-           List.take_while params ~f:(fun ((param : Name.t), _) ->
-             not (String.equal param.txt name))
-         in
-         elaborate
-           ~outer:
-             (elaborate_params_outer
-                before
-                declared
-                ~owner:(viewer_of scope)
-                ~path:(fun name -> child functor_ (Name name))
-                ~report:ignore)
-       | None, Some { params; _ }, _ ->
-         elaborate
-           ~outer:
-             (elaborate_params_outer
-                params
-                scope
-                ~owner:(viewer_of scope)
-                ~path:(fun name -> child module_ (Name name))
-                ~report:ignore)
-       | None, None, Some { functor_; args } ->
-         let { params; _ } = Option.value_exn functor_.functor_ in
-         let args =
-           List.zip_exn
-             (List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
-             args
-         in
-         (* A result already resolved (a signature's functor's) names the
-            functor's parameters: the instance's are its arguments. *)
-         let mty =
-           map_module_type_paths
+               (elaborate_params_outer
+                  ~elab
+                  before
+                  declared
+                  ~owner:(viewer_of scope)
+                  ~path:(fun name -> child functor_ (Name name))
+                  ~report:ignore)
+         | None, Some { params; _ }, _ ->
+           elaborate
+             ~outer:
+               (elaborate_params_outer
+                  ~elab
+                  params
+                  scope
+                  ~owner:(viewer_of scope)
+                  ~path:(fun name -> child module_ (Name name))
+                  ~report:ignore)
+         | None, None, Some { functor_; args } ->
+           let { params; _ } = Option.value_exn functor_.functor_ in
+           let args =
+             List.zip_exn
+               (List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
+               args
+           in
+           (* A result already resolved (a signature's functor's) names the
+              functor's parameters: the instance's are its arguments. *)
+           let mty =
+             map_module_type_paths
+               mty
+               ~f:
+                 (substitute
+                    (List.map args ~f:(fun (param, (arg : module_)) ->
+                       child functor_ (Name param), arg.path)
+                     @ [ functor_.path, module_.path ]))
+           in
+           elaborate_sig
+             ~elab
+             ~is_module:true
              mty
-             ~f:
-               (substitute
-                  (List.map args ~f:(fun (param, (arg : module_)) ->
-                     child functor_ (Name param), arg.path)
-                   @ [ functor_.path, module_.path ]))
-         in
-         elaborate_sig
-           ~is_module:true
-           mty
-           scope
-           ~owner:module_.program
-           ~self:module_.path
-           ~report:ignore
-           ~outer:
-             (params_outer params ~path:(fun name ->
-                (List.Assoc.find_exn args name ~equal:String.equal).path))
-       | None, None, None -> elaborate ~outer:Outer.empty
+             scope
+             ~owner:module_.program
+             ~self:module_.path
+             ~report:ignore
+             ~outer:
+               (params_outer params ~path:(fun name ->
+                  (List.Assoc.find_exn args name ~equal:String.equal).path))
+         | None, None, None -> elaborate ~outer:Outer.empty)
 ;;
 
 module Elaborated_signature = struct
@@ -5894,22 +5956,20 @@ end
 let elaborate_signature ?(is_module = false) t mty ~self ~report
   : Elaborated_signature.t
   =
-  let outer = !named_used in
   let used = String.Hash_set.create () in
-  named_used := Some used;
   let mty, dropped =
-    Exn.protect
-      ~f:(fun () ->
-        collecting_dropped (fun () ->
-          elaborate_mty
-            ~is_module
-            mty
-            t
-            ~owner:t.module_.program
-            ~self
-            ~outer:Outer.empty
-            ~report))
-      ~finally:(fun () -> named_used := outer)
+    Elab.collecting_dropped
+      { Elab.empty with named_used = Some used }
+      (fun elab ->
+         elaborate_mty
+           ~elab
+           ~is_module
+           mty
+           t
+           ~owner:t.module_.program
+           ~self
+           ~outer:Outer.empty
+           ~report)
   in
   { mty
   ; module_types = List.map (Hash_set.to_list used) ~f:Canonical_name.of_string
@@ -6289,7 +6349,7 @@ let iter t ~f ~instances_only =
              match alias_target ~viewer module_ alias with
              | Error _ -> ()
              | Ok instance ->
-               iter_instance (followed ~viewer instance);
+               iter_instance (final ~viewer instance);
                if is_view module_
                then (
                  populate_view ~viewer module_ alias;
@@ -6822,7 +6882,8 @@ let alias_source t name =
 ;;
 
 let followed_path t path =
-  Option.map (module_at t path) ~f:(fun module_ -> (followed module_).path)
+  Option.map (module_at t path) ~f:(fun module_ ->
+    (final ~viewer:(viewer_of t) module_).path)
 ;;
 
 let functor_params ?viewer t name =
@@ -6984,7 +7045,7 @@ let sig_functor ~viewer t name mty ~self =
   | Some found -> Some found
   | None ->
     (* Not in a view, where its members would be hidden. *)
-    let holder = followed ~viewer:program t.module_ in
+    let holder = final ~viewer:program t.module_ in
     (* A module outside the program (the prelude's) is shared: what the program
        makes in it is its own. *)
     let maker = maker ~within:(Some viewer) holder.program in
@@ -7088,7 +7149,7 @@ let declared_functor ~viewer t name mty ~self =
   let t, name =
     match Hashtbl.find t.module_.modules (Name name) with
     | Some module_ when Option.is_some (functor_view module_) ->
-      let target = followed ~viewer:viewer_prog module_ in
+      let target = final ~viewer:viewer_prog module_ in
       ( with_viewer ~viewer:viewer_prog (Option.value_exn target.enclosing)
       , last_name target )
     | Some _ | None -> t, name
@@ -7140,6 +7201,18 @@ let functor_match ~viewer t name mty ~self : Functor_match.t option =
       Hashtbl.find_exn stub.modules (Name param.txt))
   in
   let arg_paths = List.map args ~f:(fun arg -> arg.path) in
+  let functor_ =
+    let rec follow_to_functor seen (m : module_) =
+      if Option.is_some (functor_view m) || Option.is_some m.functor_
+      then m
+      else (
+        let next = followed ~viewer:viewer_prog m in
+        if phys_equal next m || List.mem seen next ~equal:phys_equal
+        then m
+        else follow_to_functor (m :: seen) next)
+    in
+    follow_to_functor [] functor_
+  in
   let%map.Option impl_params, instance =
     match functor_view functor_ with
     | Some (_, view_mty) ->
@@ -7159,7 +7232,6 @@ let functor_match ~viewer t name mty ~self : Functor_match.t option =
       in
       impl_params, instance
     | None ->
-      let functor_ = followed ~viewer:viewer_prog functor_ in
       let%bind.Option { params = def_params; _ } = functor_.functor_ in
       let impl_params =
         Option.value_or_thunk
@@ -7289,7 +7361,7 @@ let names_functor t path =
 ;;
 
 let loc t = t.module_.loc
-let in_cut t = module_in_cut (followed t.module_)
+let in_cut t = module_in_cut (final ~viewer:(viewer_of t) t.module_)
 
 let has_cut_argument t =
   let rec go (module_ : module_) =

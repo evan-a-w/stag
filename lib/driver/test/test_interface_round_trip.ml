@@ -899,3 +899,74 @@ let inv_bare (p : ptr[string @ local -> int -> int]) (x : string @ local) (y : i
     sealed
     |}]
 ;;
+
+let%expect_test "round-trip sealed functor with module M = X" =
+  round_trip
+    {|
+module type S = sig
+  type t
+  val v : t
+end
+module type OUT = sig
+  module M : S
+  val w : M.t
+end
+module F (X : S) : OUT with module M = X = struct
+  module M = X
+  let w = M.v
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val v : t
+    end
+    module type OUT = sig
+      module M : sig
+        type t
+        val v : t
+      end
+      val w : M.t
+    end
+    module F (X : sig
+      type t
+      val v : t
+    end) : sig
+      module M : sig
+        type t = X.t
+        val v : X.t
+      end
+      val w : X.t
+    end
+    sealed
+    |}]
+;;
+
+let%expect_test "round-trip curried arrow and parenthesized moded arrow chains" =
+  round_trip
+    {|
+module M : sig
+  val f : string @ local -> @(local) int -> int -> int
+  val g : string @ local -> (int -> int -> int) @ local
+  val h : string @ local -> (int -> int -> int) @ global
+end = struct
+  let f (s : string @ local) (n : int) (k : int) : int =
+    Int.add (Int.add (String.length s) n) k
+  let g (s : string @ local) (n : int) (k : int) : int =
+    Int.add (Int.add (String.length s) n) k
+  let h (s : string @ local) : (int -> int -> int) @ global =
+    let len = String.length s in
+    fun (n : int) (k : int) -> Int.add (Int.add len n) k
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      val f : string @ local -> int -> int -> int
+      val g : string @ local -> (int -> int -> int) @ local
+      val h : string @ local -> (int -> int -> int) @ global
+    end
+    sealed
+    |}]
+;;

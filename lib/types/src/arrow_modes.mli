@@ -117,3 +117,11 @@ val join_known
   -> Side.t
   -> var:(Mode.Var.t -> Mode.Const.t * Mode.Const.t)
   -> Mode.Const.t
+
+(** [const] updated with what is known of [side] on each axis: its point, or its
+    variable's, if [var]'s bounds of it are equal there. *)
+val override_known
+  :  Mode.Const.t
+  -> Side.t
+  -> var:(Mode.Var.t -> Mode.Const.t * Mode.Const.t)
+  -> Mode.Const.t

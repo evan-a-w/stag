@@ -449,7 +449,7 @@ let finish_scc
          ~allocated:(fun _ -> None)
          ~locks:[])
       (init_mode member)
-      ~loc:member.expr.loc
+      ~loc:(Toplevel_binding.error_loc member)
       ~why:(why member.ident.name)
   in
   if program.const_toplevels
@@ -503,7 +503,9 @@ let finish_scc
           program
           (Module_scope.within
              member.module_
-             (Typecheck_error.unification_error ~loc:member.expr.loc error)))));
+             (Typecheck_error.unification_error
+                ~loc:(Toplevel_binding.error_loc member)
+                error)))));
   List.iter others ~f:(fun (use : Quoted_use.t) ->
     Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
       List.iter (settle_joins use.ty) ~f:(Program_env.report_use program use)));
@@ -536,7 +538,9 @@ let finish_scc
            program
            (Module_scope.within
               first.module_
-              (Typecheck_error.create ~loc:first.expr.loc (Mode_error error)))));
+              (Typecheck_error.create
+                 ~loc:(Toplevel_binding.error_loc first)
+                 (Mode_error error)))));
   (* Ensure reachable non-splice declarations before mutating SCC state. *)
   List.map2_exn members tys ~f:(fun member ty ->
     match member.state with

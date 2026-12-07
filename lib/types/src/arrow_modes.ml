@@ -318,3 +318,18 @@ let join_known (const : Mode.Const.t) (side : Side.t) ~var =
   in
   const |> on Stage |> on Provenance |> on Locality |> on Access
 ;;
+
+let override_known (const : Mode.Const.t) (side : Side.t) ~var =
+  let on (type a) (axis : a Mode.Axis.t) (const : Mode.Const.t) =
+    let module C = (val Mode.Axis.chain axis) in
+    match Side.on_axis side axis with
+    | Point (point, _) -> Mode.Const.set const axis point
+    | Var v ->
+      let lower, upper = var v in
+      let lower = Mode.Const.get lower axis in
+      if C.equal lower (Mode.Const.get upper axis)
+      then Mode.Const.set const axis lower
+      else const
+  in
+  const |> on Stage |> on Provenance |> on Locality |> on Access
+;;

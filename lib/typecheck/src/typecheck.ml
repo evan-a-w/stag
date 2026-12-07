@@ -666,7 +666,7 @@ and check_toplevel_in
       ~res_mode:
         (if Toplevel_binding.is_function toplevel then toplevel.mode else None)
       ~body:(Source.Expr.Syntax toplevel.expr)
-      ~loc:toplevel.expr.loc
+      ~loc:(Toplevel_binding.error_loc toplevel)
   in
   let { Function_type.args; res_ty; ty; export_c_ints; _ } = fn in
   match toplevel.state with
@@ -676,7 +676,7 @@ and check_toplevel_in
     Scc_frame.create index Toplevel
   | Unchecked ->
     Stack.push program.unfinished ty;
-    let loc = toplevel.expr.loc in
+    let loc = Toplevel_binding.error_loc toplevel in
     let name = Toplevel_binding.shown_name toplevel in
     let rules =
       if toplevel.declared
@@ -4570,6 +4570,21 @@ let declare
   let export =
     match export_attrs, toplevel.txt with
     | [], _ -> None
+    | (attr_loc, sym) :: _, _
+      when Module_scope.in_functor_body module_
+           || Module_scope.in_instance module_ ->
+      if not (Module_scope.in_instance module_)
+      then
+        Program_env.report
+          program
+          (wrap_error
+             (Typecheck_error.create
+                ~loc:attr_loc
+                (Invalid_export
+                   { symbol = sym.txt
+                   ; reason = "cannot export a binding from inside a functor"
+                   })));
+      None
     | (_, sym) :: rest, (Let (_, _ :: _, _, _) | Let_nonrec (_, _ :: _, _, _))
       ->
       List.iter rest ~f:(fun (attr_loc, extra) ->
@@ -4631,6 +4646,7 @@ let declare
       if nonrec_ then Module_scope.without module_ Value name.txt else module_
     in
     let name = Module_scope.canonical_name module_ name.txt in
+    let decl_loc = toplevel.loc in
     let toplevel =
       lazy
         (let ident = Program_env.fresh_ident program name in
@@ -4645,6 +4661,7 @@ let declare
            ~annot:annot.Syntax.Annot.ty
            ~mode:annot.mode
            ~declared:(Interface_stub.is_stub attrs)
+           ~loc:decl_loc
            ~expr
            ~export
            ~generated)
@@ -5862,17 +5879,53 @@ let equivalent_module_types
             | `Atoms xs, `Atoms ys -> same_mode_atoms xs ys
             | `Raw _, _ | _, `Raw _ -> false
           in
-          let as_decl (name : Syntax.Name.t) ty =
-            { Syntax.Type_decl.name
-            ; params = []
-            ; kind = Alias ty
-            ; nonrec_ = true
-            }
+          let all_resolved (name : Syntax.Name.t) ty =
+            Module_scope.all_paths_resolved
+              viewpoint
+              { Syntax.Type_decl.name
+              ; params = []
+              ; kind = Alias ty
+              ; nonrec_ = true
+              }
+          in
+          let same_val_types () =
+            Type_env.with_viewpoint program.type_env viewpoint
+            @@ fun () ->
+            let env = program.type_env in
+            let sig_vars =
+              Type_env.Annotation_vars.create ~signature:true env ~rank
+            in
+            let impl_vars =
+              Type_env.Annotation_vars.create ~signature:true env ~rank
+            in
+            match
+              let%bind.Result a, _ =
+                Type_env.elaborate_viewed
+                  env
+                  sig_module
+                  sig_vars
+                  ty_a
+                  ~viewpoint
+              in
+              let%map.Result b, _ =
+                Type_env.elaborate_viewed
+                  env
+                  impl_module
+                  impl_vars
+                  ty_b
+                  ~viewpoint
+              in
+              a, b
+            with
+            | Error _ -> false
+            | Ok (a, b) -> Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b)
           in
           same_mod
           && closed ty_a
           && closed ty_b
-          && same_decls (as_decl v.name ty_a) (as_decl w.name ty_b)
+          && all_resolved v.name ty_a
+          && all_resolved w.name ty_b
+          && same_val_types ()
         in
         structural () || by_abbrev ()
       | Exception (n, xs), Exception (m, ys) ->

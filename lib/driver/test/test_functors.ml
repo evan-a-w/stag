@@ -1403,3 +1403,92 @@ let%bench "bypass_bench" =
      @ t.stag:11:13-21)
     |}]
 ;;
+
+let%expect_test "export inside functor bodies is rejected cleanly" =
+  (* Unapplied functor using abstract parameter type X.t. *)
+  check
+    {|
+module type S = sig type t  val x : t end
+module F (X : S) = struct
+  let f (a : X.t) : X.t = a [@@export "sym_abs"]
+end
+|};
+  [%expect
+    {|
+    ((Invalid_export (symbol sym_abs)
+      (reason "cannot export a binding from inside a functor"))
+     @ t.stag:4:31-37)
+    |}];
+  (* Unapplied functor not using X.t. *)
+  check
+    {|
+module type S = sig type t end
+module F (X : S) = struct
+  let f (n : int) : int = n [@@export "sym_plain"]
+end
+|};
+  [%expect
+    {|
+    ((Invalid_export (symbol sym_plain)
+      (reason "cannot export a binding from inside a functor"))
+     @ t.stag:4:31-37)
+    |}];
+  (* Applied functor (once and twice): single Invalid_export, no
+     Duplicate_export. *)
+  check
+    {|
+module type S = sig type t end
+module F (X : S) = struct
+  let f (n : int) : int = n [@@export "sym_applied"]
+end
+module M1 = F (struct type t = int end)
+module M2 = F (struct type t = string end)
+|};
+  [%expect
+    {|
+    ((Invalid_export (symbol sym_applied)
+      (reason "cannot export a binding from inside a functor"))
+     @ t.stag:4:31-37)
+    |}];
+  (* Nested submodule inside a functor body. *)
+  check
+    {|
+module type S = sig type t end
+module F (X : S) = struct
+  module Inner = struct
+    let f (n : int) : int = n [@@export "sym_nested"]
+  end
+end
+module M = F (struct type t = int end)
+|};
+  [%expect
+    {|
+    ((Invalid_export (symbol sym_nested)
+      (reason "cannot export a binding from inside a functor"))
+     @ t.stag:5:33-39)
+    |}];
+  (* Top-level inline struct argument is NOT inside a functor body and stays
+     allowed. *)
+  check
+    {|
+module type S = sig val f : int -> int end
+module F (X : S) = struct let y = X.f 1 end
+module M = F (struct
+  let f (n : int) : int = n [@@export "sym_top_arg"]
+end)
+|};
+  [%expect
+    {|
+    module type S = sig
+      val f : int -> int
+    end
+    module F (X : sig
+      val f : int -> int
+    end) : sig
+      val y : int
+    end
+    module M : sig
+      val y : int
+    end
+    |}]
+;;
