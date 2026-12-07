@@ -2115,7 +2115,10 @@ and address_type t (scope : Scope.t) ~at ~loc place =
     in
     let idx = check_expr t scope ~at:base_at ~expr:idx ~ty:Type.int in
     (match
-       Var_layout.layout_of (Type_env.layouts scope.program.type_env) elem_ty
+       Type_env.layout_of
+         ~viewpoint:scope.module_
+         scope.program.type_env
+         elem_ty
      with
      | Pointer_free -> ()
      | Has_pointers ->
@@ -3440,6 +3443,8 @@ and constrain_assigned
          ; inner = Arrow_modes.Side.Var write_mode
          ; locks = Mode_rules.lock_chain crossed
          ; loc
+         ; viewpoint =
+             Some (Type_env.viewpoint_path scope.program.type_env scope.module_)
          }
      with
      | Ok () -> ()
@@ -4805,7 +4810,7 @@ let layouts_still_general (ty : Type.ty) =
   let bounded var =
     match Type.canonical_ty (TVar var) with
     | TVar var ->
-      Option.exists (Type.Var.layout var) ~f:(fun layout ->
+      List.exists (Type.Var.layouts var) ~f:(fun (_, layout) ->
         Option.is_some (Mode.Layout.bound layout))
     | _ -> true
   in

@@ -514,15 +514,14 @@ let finish_scc
   (match members with
    | [] -> ()
    | first :: _ ->
-     Type_env.with_viewpoint program.type_env first.module_ (fun () ->
-       List.iter
-         (Var_layout.decide ?except layouts ~rank:0 ~finality:Final)
-         ~f:(fun error ->
-           Program_env.report
-             program
-             (Module_scope.within
-                first.module_
-                (Typecheck_error.create ~loc:first.expr.loc (Mode_error error))))));
+     List.iter
+       (Var_layout.decide ?except layouts ~rank:0 ~finality:Final)
+       ~f:(fun error ->
+         Program_env.report
+           program
+           (Module_scope.within
+              first.module_
+              (Typecheck_error.create ~loc:first.expr.loc (Mode_error error)))));
   (* Ensure reachable non-splice declarations before mutating SCC state. *)
   List.map2_exn members tys ~f:(fun member ty ->
     match member.state with

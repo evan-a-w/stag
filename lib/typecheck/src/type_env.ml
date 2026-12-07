@@ -230,6 +230,9 @@ type t =
   ; mutable viewpoint : Module_scope.t option
   (** Where types are seen from, if not where they are resolved: a sealed
       module's abstract types are opaque outside it. *)
+  ; viewpoints : Module_scope.t Module_path.Table.t
+  (** Known module scopes by path, for evaluating deferred layout and crossing
+      demands at the viewpoint where they were created. *)
   ; viewed_kinds : Signature.Type_decl.Kind.t Viewed_key.Table.t
   (** Kinds of declarations as seen from outside a seal, by declaration and
       viewpoint. *)
@@ -269,6 +272,7 @@ let create_tables
   ; link_no_cell_strict = Int.Table.create ()
   ; link_no_cell_optimistic = Int.Table.create ()
   ; viewpoint = None
+  ; viewpoints = Module_path.Table.create ()
   ; viewed_kinds = Viewed_key.Table.create ()
   ; variances = Viewed_key.Table.create ()
   ; import = (fun _ -> false)
@@ -1221,7 +1225,19 @@ let mode_args_at_floors (decl : Decl.t) args ~loc =
       | _ -> Ok ())
 ;;
 
+let record_viewpoint t viewpoint =
+  Hashtbl.set t.viewpoints ~key:(Module_scope.path viewpoint) ~data:viewpoint
+;;
+
+let viewpoint_path t viewpoint =
+  record_viewpoint t viewpoint;
+  Module_scope.path viewpoint
+;;
+
+let lookup_viewpoint t path = Option.bind path ~f:(Hashtbl.find t.viewpoints)
+
 let viewed t ~viewpoint f =
+  record_viewpoint t viewpoint;
   let outer = t.viewpoint in
   t.viewpoint <- Some viewpoint;
   Exn.protect ~f ~finally:(fun () -> t.viewpoint <- outer)
@@ -1723,6 +1739,9 @@ and elaborate_bound
       let%bind.Result outer_side = Vars.mode_side vars outer ~default in
       let%bind.Result elaborated_locks = elaborate_locks locks in
       let%map.Result () =
+        let viewpoint =
+          Some (viewpoint_path t (Option.value t.viewpoint ~default:module_))
+        in
         Unify.constrain_if_assigned
           t.fresh
           ~assigned
@@ -1732,6 +1751,7 @@ and elaborate_bound
           ; inner = inner_side
           ; locks = elaborated_locks
           ; loc
+          ; viewpoint
           }
         |> unification
       in
@@ -2486,8 +2506,8 @@ let builtin_pointer_free (builtin : Builtin_type.t) =
   | Has_pointers -> false
 ;;
 
-let pointer_free' ?viewpoint ?generated t ~check root =
-  let viewpoint = Option.first_some viewpoint t.viewpoint in
+let pointer_free' ~viewpoint ?generated t ~check root =
+  Option.iter viewpoint ~f:(record_viewpoint t);
   let vp_path = Option.map viewpoint ~f:Module_scope.path in
   let can_cache = Option.is_none generated && Mode.Private.Undo.cacheable () in
   let collected = ref [] in
@@ -2502,7 +2522,7 @@ let pointer_free' ?viewpoint ?generated t ~check root =
   let reached_pending = ref false in
   let unknown_var var =
     reached := var :: !reached;
-    unknown (Var_layout.of_ty (layouts t) var)
+    unknown (Var_layout.of_ty (layouts t) ~viewpoint:vp_path var)
   in
   (* What [f] collects, set apart. *)
   let collecting f =
@@ -2590,14 +2610,16 @@ let pointer_free' ?viewpoint ?generated t ~check root =
       (match Type.canonical_row row with
        | REmpty -> true
        | RVar ({ state = Unbound _; _ } as var) ->
-         unknown (Var_layout.of_row (layouts t) var)
+         unknown (Var_layout.of_row (layouts t) ~viewpoint:vp_path var)
        | RVar _ -> false
        | RExtend (_, presence, _, _, entry, rest) ->
          (match Type.canonical_presence presence with
           | Absent -> true
           | Present -> ty_ params entry
           | PVar var ->
-            let presence () = Var_layout.of_presence (layouts t) var in
+            let presence () =
+              Var_layout.of_presence (layouts t) ~viewpoint:vp_path var
+            in
             (match collecting (fun () -> ty_ params entry) with
              | false, _ -> unknown (presence ())
              | true, [] -> true
@@ -2650,7 +2672,10 @@ let pointer_free' ?viewpoint ?generated t ~check root =
          && (not pending)
          && Set.equal
               (ids mine)
-              (ids (List.map depends_on ~f:(Var_layout.of_ty (layouts t))))
+              (ids
+                 (List.map
+                    depends_on
+                    ~f:(Var_layout.of_ty (layouts t) ~viewpoint:vp_path)))
       then
         Link_layout.set
           t.link_layouts
@@ -2758,8 +2783,8 @@ let pointer_free' ?viewpoint ?generated t ~check root =
     | `Nominal (name, args) -> nominal name args)
 ;;
 
-let layout_of' ?viewpoint ?generated t ~check root : Var_layout.Layout_of.t =
-  match pointer_free' ?viewpoint ?generated t ~check root with
+let layout_of' ~viewpoint ?generated t ~check root : Var_layout.Layout_of.t =
+  match pointer_free' ~viewpoint ?generated t ~check root with
   | false, _ -> Has_pointers
   | true, unknown ->
     (match Mode.Layout.roots unknown with
@@ -2783,7 +2808,7 @@ let decide_pending t (decl : Decl.t) ~check =
     let decide ~why layout pointer_free =
       match
         layout_of'
-          ~viewpoint:decl.module_
+          ~viewpoint:(Some decl.module_)
           t
           ~check
           (`Nominal (decl.name, pointer_free))
@@ -3736,12 +3761,17 @@ let field_modality t name ~record =
   modality (find_exn t t.fields name).modality ~of_:record
 ;;
 
-let layout_of ?viewpoint ?generated t ty : Var_layout.Layout_of.t =
-  layout_of' ?viewpoint ?generated t ~check:(check t) (`Ty ty)
+let layout_of_at ~viewpoint ?generated t ty : Var_layout.Layout_of.t =
+  layout_of' ~viewpoint ?generated t ~check:(check t) (`Ty ty)
 ;;
 
-let reaches_no_cell' ?viewpoint ?generated ~unbound_var t ty =
+let layout_of ?viewpoint ?generated t ty : Var_layout.Layout_of.t =
   let viewpoint = Option.first_some viewpoint t.viewpoint in
+  layout_of_at ~viewpoint ?generated t ty
+;;
+
+let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
+  Option.iter viewpoint ~f:(record_viewpoint t);
   let vp_path = Option.map viewpoint ~f:Module_scope.path in
   (* A conjunction over what is reachable, keyed by what is known of the
      arguments: a state seen before adds nothing. *)
@@ -3878,39 +3908,50 @@ let reaches_no_cell' ?viewpoint ?generated ~unbound_var t ty =
   ty_ Int.Map.empty ty
 ;;
 
+let reaches_no_cell_at ~viewpoint ?generated t ty =
+  reaches_no_cell' ~viewpoint ?generated ~unbound_var:false t ty
+;;
+
 let reaches_no_cell ?viewpoint ?generated t ty =
-  reaches_no_cell' ?viewpoint ?generated ~unbound_var:false t ty
+  let viewpoint = Option.first_some viewpoint t.viewpoint in
+  reaches_no_cell_at ~viewpoint ?generated t ty
 ;;
 
 let crosses_access ?viewpoint ?generated t ty =
-  match layout_of ?viewpoint ?generated t ty with
-  | Pointer_free | Has_pointers -> reaches_no_cell ?viewpoint ?generated t ty
+  let viewpoint = Option.first_some viewpoint t.viewpoint in
+  match layout_of_at ~viewpoint ?generated t ty with
+  | Pointer_free | Has_pointers -> reaches_no_cell_at ~viewpoint ?generated t ty
   | Depends _ -> false
 ;;
 
-let mode_crossing ?viewpoint t ty =
+let mode_crossing_at ~viewpoint t ty =
   let immediate () =
-    if reaches_no_cell ?viewpoint t ty
+    if reaches_no_cell_at ~viewpoint t ty
     then Mode.Crossing.immediate
     else { Mode.Crossing.immediate with access = Never }
   in
   let guarded layout =
     let crossing = Mode.Crossing.while_pointer_free layout in
-    if reaches_no_cell' ?viewpoint ~unbound_var:true t ty
+    if reaches_no_cell' ~viewpoint ~unbound_var:true t ty
     then crossing
     else { crossing with access = Never }
   in
-  match layout_of ?viewpoint t ty with
+  match layout_of_at ~viewpoint t ty with
   | Pointer_free -> immediate ()
   | Depends layouts
     when List.for_all layouts ~f:(fun layout ->
            Option.is_some (Mode.Layout.bound layout)) -> immediate ()
   | Has_pointers ->
-    if reaches_no_cell ?viewpoint t ty
+    if reaches_no_cell_at ~viewpoint t ty
     then { Mode.Crossing.none with access = Always }
     else Mode.Crossing.none
   | Depends [ layout ] -> guarded layout
   | Depends deps -> guarded (Var_layout.above (layouts t) deps)
+;;
+
+let mode_crossing ?viewpoint t ty =
+  let viewpoint = Option.first_some viewpoint t.viewpoint in
+  mode_crossing_at ~viewpoint t ty
 ;;
 
 let create
@@ -3929,6 +3970,7 @@ let create
       ~evaluate_splice
       ~on_type_decl
   in
+  let current_viewpoint () = Option.map t.viewpoint ~f:Module_scope.path in
   Fresh.set_cons
     fresh
     { value_parameters =
@@ -3941,13 +3983,24 @@ let create
             | Ok params -> params
             | Error _ -> None))
     ; variances = (fun name -> variances t name)
-    ; crossing = (fun ty -> mode_crossing t ty)
+    ; crossing =
+        (fun ?viewpoint ty ->
+          let viewpoint =
+            match viewpoint with
+            | Some path -> lookup_viewpoint t path
+            | None -> t.viewpoint
+          in
+          mode_crossing_at ~viewpoint t ty)
+    ; current_viewpoint
     };
   Set_once.set_exn
     t.layouts
     (Var_layout.create
        ?first_id:first_layout_id
-       ~layout_of:(fun ty -> layout_of t ty)
+       ~layout_of:(fun ~viewpoint ty ->
+         let viewpoint = lookup_viewpoint t viewpoint in
+         layout_of_at ~viewpoint t ty)
+       ~current_viewpoint
        ());
   t
 ;;

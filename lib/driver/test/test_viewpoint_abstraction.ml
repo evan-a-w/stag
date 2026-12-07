@@ -556,3 +556,383 @@ let x : ptr[int] = run_it .< x >.
 |};
   [%expect {| The value of x may be needed to compute itself: x -> x |}]
 ;;
+
+let%expect_test "Var_layout watchers capture demand viewpoint, not unification \
+                 viewpoint"
+  =
+  (* Repro A1: locality demand outside M, unified inside M -> REJECTED. *)
+  show
+    {|
+let mut slot = None
+let need_global (x @ global) = x
+let same a b = match true with | true -> a | false -> b
+let escape (x @ local) =
+  (match slot with None -> () | Some y -> let _ = same x y in ());
+  need_global x
+module M : sig
+  type t
+  val mk : int @ local -> t @ local
+end = struct
+  type t = { a : int }
+  let mk a = { a = a }
+  let _ = slot <- Some ({ a = 0 } : t)
+end
+let leaked (u : unit) : M.t @ global = let x @ local = M.mk 1 in escape x
+|};
+  [%expect
+    {|
+    This is regional, because it is annotated local (at t.stag:5:16-21), then x is passed to the function (at t.stag:6:2-7:15), then x is used (at t.stag:7:14-15), then its type turned out to be M.t, which has pointers, then it is passed to a function (at t.stag:7:2-15), but must be at most global, because it is annotated global (at t.stag:3:21-27)
+    This is local, because it is annotated local (at t.stag:16:47-52), then x is used (at t.stag:16:72-73), but must be at most regional, because it is passed in a tail call, after the current region has ended (mark the call [@nontail]) (at t.stag:16:72-73)
+    |}];
+  (* Repro A2: read_only -> writable demand outside M, unified inside M ->
+     REJECTED. *)
+  show
+    {|
+let mut slot = None
+let need_writable (x @ writable) = x
+let same a b = match true with | true -> a | false -> b
+let escape_ro (x @ read_only) =
+  (match slot with None -> () | Some y -> let _ = same x y in ());
+  need_writable x
+module M : sig
+  type t
+  val mk : int -> t
+end = struct
+  type t = { a : int }
+  let mk a = { a = a }
+  let _ = slot <- Some ({ a = 0 } : t)
+end
+|};
+  [%expect
+    {| This is read_only, because it is annotated read_only (at t.stag:5:19-28), then x is passed to the function (at t.stag:6:2-7:17), then x is used (at t.stag:7:16-17), then its type turned out to be M.t, which has pointers, then it is passed to a function (at t.stag:7:2-17), but must be at most writable, because it is annotated writable (at t.stag:3:23-31) |}];
+  (* Repro A3: pointer_free demand outside M, unified inside M -> REJECTED. *)
+  show
+    {|
+let mut slot = None
+let same a b = match true with | true -> a | false -> b
+let need_pf (x : 'a with 'a : pointer_free) = x
+let escape_pf x =
+  (match slot with None -> () | Some y -> let _ = same x y in ());
+  need_pf x
+module M : sig
+  type t
+  val mk : int -> t
+end = struct
+  type t = { a : int }
+  let mk a = { a = a }
+  let _ = slot <- Some ({ a = 0 } : t)
+end
+|};
+  [%expect
+    {| This type has pointers, because its type turned out to be M.t, which has pointers (at t.stag:14:23-38), but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:4:17-42) |}];
+  (* Repro B: locality, read_only, and pointer_free demands inside M, unified
+     outside M -> ACCEPTED. *)
+  show
+    {|
+let mut slot = None
+let same a b = match true with | true -> a | false -> b
+let need_global (x @ global) = x
+let need_writable (x @ writable) = x
+let need_pf (x : 'a with 'a : pointer_free) = x
+module M : sig
+  type t
+  val mk : int -> t
+  val inside_local : t @ local -> t @ global
+  val inside_ro : t @ read_only -> t @ writable
+  val inside_pf : t -> t
+end = struct
+  type t = { a : int }
+  let mk a = { a = a }
+  let inside_local (x @ local) =
+    (match slot with None -> () | Some y -> let _ = same x y in ());
+    need_global x
+  let inside_ro (x @ read_only) =
+    (match slot with None -> () | Some y -> let _ = same x y in ());
+    need_writable x
+  let inside_pf x =
+    (match slot with None -> () | Some y -> let _ = same x y in ());
+    need_pf x
+end
+let _ = slot <- Some (M.mk 1)
+|};
+  [%expect
+    {|
+    val mut slot : option[M.t]
+    val same : 'a @ 'm0 -> ('a @ 'm2 -> 'a @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
+    val need_global : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
+    val need_writable : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable
+    val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1)
+    module M : sig
+      type t
+      val mk : int -> t
+      val inside_local : t @ local -> t
+      val inside_ro : t @ read_only -> t
+      val inside_pf : t -> t
+    end
+    val _ : unit
+    |}];
+  (* Simultaneous demands from inside M and outside M on the same variable: only
+     the outside demand fails. *)
+  show
+    {|
+let mut slot = None
+let same a b = match true with | true -> a | false -> b
+let need_global (x @ global) = x
+module M : sig
+  type t
+  val mk : int -> t
+  val inside_ok : t @ local -> t @ global
+end = struct
+  type t = { a : int }
+  let mk a = { a = a }
+  let inside_ok (x @ local) =
+    (match slot with None -> () | Some y -> let _ = same x y in ());
+    need_global x
+end
+let outside_bad (x @ local) =
+  (match slot with None -> () | Some y -> let _ = same x y in ());
+  need_global x
+let _ = slot <- Some (M.mk 1)
+|};
+  [%expect
+    {| This is regional, because it is annotated local (at t.stag:16:21-26), then x is passed to the function (at t.stag:17:2-18:15), then x is used (at t.stag:18:14-15), then its type turned out to be M.t, which has pointers, then it is passed to a function (at t.stag:18:2-15), but must be at most global, because it is annotated global (at t.stag:4:21-27) |}];
+  (* Polymorphic pointer_free function defined inside M cannot cross M.t when
+     instantiated outside M. *)
+  show
+    {|
+module M : sig
+  type t
+  val mk : int -> t
+  val pf : 'a -> 'a with 'a : pointer_free
+end = struct
+  type t = { a : int }
+  let mk a = { a = a }
+  let pf (x : 'a with 'a : pointer_free) = x
+end
+let bad (u : unit) = M.pf (M.mk 1)
+|};
+  [%expect
+    {| This type has pointers, because its type turned out to be M.t, which has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:5:11-42) |}]
+;;
+
+let%expect_test "deferred Assign constraint captures demand viewpoint" =
+  (* Outside M, an assignment of M.t @ local into global mut?'a m is deferred;
+     even when 'a is resolved to Present inside M, outside M cannot cross M.t. *)
+  show
+    {|
+let mut slot = None
+let same a b = match true with | true -> a | false -> b
+let outside_assign (c : <int>{m : mut?'a 't}) (u : unit) =
+  (match slot with None -> () | Some y -> let _ = same c y in ());
+  .< fun (x @ local) -> (let _ = .~c in m <- x; 0) >.
+module M : sig
+  type t
+  val mk : int -> t
+end = struct
+  type t = { a : int }
+  let mk a = { a = a }
+  let _ =
+    let c : <int>{m : mut t} = .< m <- { a = 1 }; 0 >. in
+    slot <- Some c
+end
+|};
+  [%expect
+    {| This is regional, because it is annotated local (at t.stag:6:14-19), then x is passed to the function (at t.stag:6:5-50), then x is used (at t.stag:6:45-46), then its type turned out to be M.t, which has pointers, but must be at most global, because it is assigned to m from a closure, which may be called from a shorter region (at t.stag:6:40-46) |}];
+  (* Inside M, an assignment of t @ local into global mut?'a m is deferred; even
+     when 'a is resolved to Present outside M, inside M crosses t. *)
+  show
+    {|
+let mut slot = None
+let same a b = match true with | true -> a | false -> b
+module M : sig
+  type t
+  val mk : int -> t
+  val q : <int>{m : mut t}
+  val inside_ok : <int>{m : mut t} -> <t @ local -> int>{m : mut t}
+end = struct
+  type t = { a : int }
+  let mk a = { a = a }
+  let q : <int>{m : mut t} = .< m <- { a = 1 }; 0 >.
+  let inside_ok c =
+    (match slot with None -> () | Some y -> let _ = same c y in ());
+    .< fun (x @ local) -> (let _ = .~c in m <- x; 0) >.
+end
+let _ = slot <- Some M.q
+|};
+  [%expect
+    {|
+    val mut slot : option[<int @ '_m0>{m : mut M.t}] with portable <= '_m0
+    val same : 'a @ 'm0 -> ('a @ 'm2 -> 'a @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
+    module M : sig
+      type t
+      val mk : int -> t
+      val q : <int>{m : mut t}
+      val inside_ok : <int>{m : mut t} -> <t @ local -> int>{m : mut t}
+    end
+    val _ : unit
+    |}]
+;;
+
+let%expect_test "[%%generated] is idempotent on functors and functor \
+                 applications"
+  =
+  let run_corrections m_stag m_stagi =
+    let stagi_file = { Source_file.path = "m.stagi"; contents = m_stagi } in
+    let source_files =
+      [ { Source_file.path = "m.stag"; contents = m_stag }; stagi_file ]
+    in
+    match Driver.check_files ~interpreter:Treewalk.interpreter source_files with
+    | Error errors ->
+      failwith
+        (String.concat
+           ~sep:"\n"
+           (List.map errors ~f:(fun e ->
+              Diagnostic.to_string_hum
+                ~contents:(fun _ -> None)
+                (Diagnostic.of_driver_error e))))
+    | Ok driver ->
+      let corrections, diags =
+        Stag_driver.Interface_file.corrections
+          ~files:[ stagi_file, [ "M" ] ]
+          (Driver.checked driver)
+      in
+      assert (List.is_empty diags);
+      driver, corrections
+  in
+  (* Case 1: unsealed functor + application with [%%generated]. *)
+  let m_stag =
+    {|
+module type S = sig type t end
+module F (X : S) = struct
+  type u = { a : int }
+  let use (x : u @ read_only) : int = x.a
+end
+module A = F(struct type t = int end)
+|}
+  in
+  let printed =
+    match check_files [ "m.stag", m_stag ] with
+    | Error errors -> failwith (String.concat errors)
+    | Ok driver ->
+      Option.value_exn
+        (Stag_driver.Interface_file.print (Driver.checked driver) ~path:[ "M" ])
+  in
+  let _driver1, corrs1 = run_corrections m_stag "[%%generated]\n" in
+  let corr1 = List.hd_exn corrs1 in
+  print_endline "--- printed ---";
+  print_string printed;
+  print_endline "--- pass 1 ---";
+  print_string corr1.corrected;
+  let _driver2, corrs2 = run_corrections m_stag corr1.corrected in
+  printf "pass 2 stale count: %d\n" (List.length corrs2);
+  (* Case 2: explicitly written concrete functor F + [%%generated A]. *)
+  let m_stagi_split =
+    {|
+module type S = sig
+  type t
+end
+module F (X : sig
+  type t
+end) : sig
+  type u = { a : int }
+  val use : u -> int
+end
+[%%generated A]
+|}
+  in
+  let _driver3, corrs3 = run_corrections m_stag m_stagi_split in
+  let corr3 = List.hd_exn corrs3 in
+  print_endline "--- split pass 1 ---";
+  print_string corr3.corrected;
+  let _driver4, corrs4 = run_corrections m_stag corr3.corrected in
+  printf "split pass 2 stale count: %d\n" (List.length corrs4);
+  (* Case 3: sealed abstract functor + application with [%%generated]. *)
+  let m_sealed =
+    {|
+module type S = sig type t end
+module F (X : S) : sig
+  type u
+  val use : u @ read_only -> int
+end = struct
+  type u = { a : int }
+  let use (x : u @ read_only) : int = x.a
+end
+module A = F(struct type t = int end)
+|}
+  in
+  let _driver5, corrs5 = run_corrections m_sealed "[%%generated]\n" in
+  let corr5 = List.hd_exn corrs5 in
+  print_endline "--- sealed pass 1 ---";
+  print_string corr5.corrected;
+  let _driver6, corrs6 = run_corrections m_sealed corr5.corrected in
+  printf "sealed pass 2 stale count: %d\n" (List.length corrs6);
+  [%expect
+    {|
+    --- printed ---
+    module type S = sig
+      type t
+    end
+    module F (X : sig
+      type t
+    end) : sig
+      type u = { a : int }
+      val use : u @ _ -> int @ _ @@ const
+    end
+    module A : sig
+      type u = { a : int }
+      val use : u @ _ -> int @ _ @@ const
+    end
+    --- pass 1 ---
+    [%%generated
+      module type S = sig
+        type t
+      end
+      module F (X : sig
+        type t
+      end) : sig
+        type u = { a : int }
+        val use : u @ _ -> int @ _ @@ const
+      end
+      module A : sig
+        type u = { a : int }
+        val use : u @ _ -> int @ _ @@ const
+      end
+    ]
+    pass 2 stale count: 0
+    --- split pass 1 ---
+
+    module type S = sig
+      type t
+    end
+    module F (X : sig
+      type t
+    end) : sig
+      type u = { a : int }
+      val use : u -> int
+    end
+    [%%generated A
+      module A : sig
+        type u = { a : int }
+        val use : u @ _ -> int @ _ @@ const
+      end
+    ]
+    split pass 2 stale count: 0
+    --- sealed pass 1 ---
+    [%%generated
+      module type S = sig
+        type t
+      end
+      module F (X : sig
+        type t
+      end) : sig
+        type u
+        val use : u @ read_only -> int
+      end
+      module A : sig
+        type u
+        val use : u @ read_only -> int
+      end
+    ]
+    sealed pass 2 stale count: 0
+    |}]
+;;

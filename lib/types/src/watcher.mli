@@ -15,6 +15,7 @@ val create
   -> ('a, 'e) t
 
 val find : ('a, _) t list -> 'w Type_equal.Id.t -> 'w option
+val find_all : ('a, _) t list -> 'w Type_equal.Id.t -> 'w list
 
 (** Once the variable is bound to the ['a]: the first error, if one fails, and
     then none of their changes are made. *)

@@ -37,6 +37,7 @@ let constrain_row_exn fresh ~row ~(bound : Type.bound) =
   Unify.constrain_row
     ~locks:bound.locks
     ~loc:bound.loc
+    ~viewpoint:bound.viewpoint
     fresh
     ~row
     ~bound:bound.row
@@ -190,20 +191,26 @@ let rec add_instance_bounds fresh (mapper : Type.Mapper.t) pending =
           ~ty1:(Type.map_ty mapper ty1)
           ~ty2:(Type.map_ty mapper ty2)
       | If_assigned assign ->
+        let viewpoint = (Fresh.cons fresh).current_viewpoint () in
         constrain_if_assigned_exn
           fresh
           ~assigned:(PVar instance)
-          (map_assign mapper assign));
+          { (map_assign mapper assign) with viewpoint });
     add_instance_bounds fresh mapper pending
   | Some (Row_bounds (var, instance)) ->
+    let viewpoint = (Fresh.cons fresh).current_viewpoint () in
     List.iter (List.rev var.bounds) ~f:(fun bound ->
       constrain_row_exn
         fresh
         ~row:(RVar instance)
-        ~bound:(map_bound mapper bound));
+        ~bound:{ (map_bound mapper bound) with viewpoint });
     add_instance_bounds fresh mapper pending
   | Some (Kept (Row_bound { lower; bound; _ })) ->
-    constrain_row_exn fresh ~row:(RVar lower) ~bound:(map_bound mapper bound);
+    let viewpoint = (Fresh.cons fresh).current_viewpoint () in
+    constrain_row_exn
+      fresh
+      ~row:(RVar lower)
+      ~bound:{ (map_bound mapper bound) with viewpoint };
     add_instance_bounds fresh mapper pending
   | Some (Kept (If_present_kept { presence; ty1; ty2; _ })) ->
     unify_if_present_exn
@@ -213,10 +220,11 @@ let rec add_instance_bounds fresh (mapper : Type.Mapper.t) pending =
       ~ty2:(Type.map_ty mapper ty2);
     add_instance_bounds fresh mapper pending
   | Some (Kept (If_assigned_kept { presence; assign; _ })) ->
+    let viewpoint = (Fresh.cons fresh).current_viewpoint () in
     constrain_if_assigned_exn
       fresh
       ~assigned:(PVar presence)
-      (map_assign mapper assign);
+      { (map_assign mapper assign) with viewpoint };
     add_instance_bounds fresh mapper pending
 ;;
 

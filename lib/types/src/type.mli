@@ -93,6 +93,7 @@ and assign_constraint =
   ; inner : Arrow_modes.Side.t
   ; locks : Mode.Lock_chain.Lock.t list
   ; loc : Loc.t
+  ; viewpoint : Module_path.t option
   }
 
 (** [p <= q], as [At_most q] in the bounds of [p] and [At_least p] in those of
@@ -124,6 +125,7 @@ and bound =
   ; shadowed : String.Set.t
   ; locks : Mode.Lock_chain.Lock.t list
   ; loc : Loc.t
+  ; viewpoint : Module_path.t option
   }
 
 and bounded =
@@ -214,11 +216,12 @@ module Var : sig
   val mark_in_record : _ t -> unit
   val set_watchers : ('a, _) t -> ('a, unification_error) Watcher.t list -> unit
 
-  (** Of a type or row variable, once a mode constraint depends on whether its
-      values have pointers (see [Var_layout]). *)
-  val layout_key : Mode.Layout.t Type_equal.Id.t
+  (** Of a type, row or presence variable, once a mode constraint at a viewpoint
+      depends on whether its values have pointers (see [Var_layout]). *)
+  val layout_key : (Module_path.t option * Mode.Layout.t) Type_equal.Id.t
 
-  val layout : _ t -> Mode.Layout.t option
+  val layouts : _ t -> (Module_path.t option * Mode.Layout.t) list
+  val layout_at : _ t -> viewpoint:Module_path.t option -> Mode.Layout.t option
 
   (** Raises unless the variable is [Unbound]. *)
   val rank_exn : _ t -> Rank.t

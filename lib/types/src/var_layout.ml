@@ -32,19 +32,31 @@ module Frame = struct
 end
 
 type t =
-  { layout_of : Type.ty -> Layout_of.t
+  { layout_of : viewpoint:Module_path.t option -> Type.ty -> Layout_of.t
+  ; current_viewpoint : unit -> Module_path.t option
   ; ids : Mode.Id_source.t
   ; frames : Frame.t Stack.t
   (** Innermost first, the outermost of all variables. *)
   }
 
-let create ?first_id ~layout_of () =
+let create ?first_id ~layout_of ~current_viewpoint () =
   let frames = Stack.create () in
   Stack.push frames (Frame.create ~first_id:Int.min_value);
-  { layout_of; ids = Mode.Id_source.create ?first:first_id (); frames }
+  { layout_of
+  ; current_viewpoint
+  ; ids = Mode.Id_source.create ?first:first_id ()
+  ; frames
+  }
 ;;
 
-let layout_of t ty = t.layout_of ty
+let layout_of t ?viewpoint ty =
+  let viewpoint =
+    match viewpoint with
+    | Some viewpoint -> viewpoint
+    | None -> t.current_viewpoint ()
+  in
+  t.layout_of ~viewpoint ty
+;;
 
 let has_pointers ty =
   Mode.Reason.layout
@@ -53,8 +65,8 @@ let has_pointers ty =
        (Type.Printer.ty (Type.Printer.create ()) ty))
 ;;
 
-let decide t layout ty =
-  match t.layout_of ty with
+let decide t ~viewpoint layout ty =
+  match t.layout_of ~viewpoint ty with
   | Pointer_free ->
     Mode.Layout.pointer_free layout;
     Ok ()
@@ -72,25 +84,26 @@ let generalize layout =
   | None -> Mode.Layout.raise layout ~because:[]
 ;;
 
-let find_or_add t (var : (_, _) Type.Var.t) ~bind =
-  match Type.Var.layout var with
+let find_or_add t ~viewpoint (var : (_, _) Type.Var.t) ~bind =
+  match Type.Var.layout_at var ~viewpoint with
   | Some layout -> layout
   | None ->
     let layout = Mode.Layout.create t.ids in
     let watcher =
       Watcher.create
         Type.Var.layout_key
-        layout
-        ~bind:(fun layout target ->
-          bind layout target
+        (viewpoint, layout)
+        ~bind:(fun (viewpoint, layout) target ->
+          bind ~viewpoint layout target
           |> Result.map_error ~f:(fun error -> Type.Bound_var error))
-        ~instantiate:(fun layout ~at ->
-          (* An instance's own uses decide the rest. *)
+        ~instantiate:(fun (_viewpoint, layout) ~at ->
+          (* An instance's own uses decide the rest, at the instantiation site's
+             viewpoint. *)
           Option.map (Mode.Layout.bound layout) ~f:(fun reason ->
             let copy = Mode.Layout.create t.ids in
             Mode.Error.ok_exn (Mode.Layout.bound_by ?instance:at copy reason);
-            copy))
-        ~generalize:(fun layout ->
+            t.current_viewpoint (), copy))
+        ~generalize:(fun (_viewpoint, layout) ->
           generalize layout
           |> Result.map_error ~f:(fun error -> Type.Bound_var error))
     in
@@ -112,21 +125,29 @@ let find_or_add t (var : (_, _) Type.Var.t) ~bind =
     layout
 ;;
 
-let of_ty t var = find_or_add t var ~bind:(fun layout ty -> decide t layout ty)
-
-let of_row t var =
-  find_or_add t var ~bind:(fun layout row ->
-    decide t layout (Type.TRecord { id = -1; row }))
+let of_ty t ~viewpoint var =
+  find_or_add t ~viewpoint var ~bind:(fun ~viewpoint layout ty ->
+    decide t ~viewpoint layout ty)
 ;;
 
-let rec of_presence t var =
-  find_or_add t var ~bind:(fun layout (presence : Type.presence) ->
-    match Type.canonical_presence presence with
-    | Present -> Mode.Layout.raise layout ~because:[ present ]
-    | Absent ->
-      Mode.Layout.pointer_free layout;
-      Ok ()
-    | PVar var -> Mode.Layout.add_below ~lower:(of_presence t var) layout)
+let of_row t ~viewpoint var =
+  find_or_add t ~viewpoint var ~bind:(fun ~viewpoint layout row ->
+    decide t ~viewpoint layout (Type.TRecord { id = -1; row }))
+;;
+
+let rec of_presence t ~viewpoint var =
+  find_or_add
+    t
+    ~viewpoint
+    var
+    ~bind:(fun ~viewpoint layout (presence : Type.presence) ->
+      match Type.canonical_presence presence with
+      | Present -> Mode.Layout.raise layout ~because:[ present ]
+      | Absent ->
+        Mode.Layout.pointer_free layout;
+        Ok ()
+      | PVar var ->
+        Mode.Layout.add_below ~lower:(of_presence t ~viewpoint var) layout)
 ;;
 
 let above t lowers =

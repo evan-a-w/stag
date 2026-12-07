@@ -280,6 +280,10 @@ val references : t -> (Loc.t * Name_reference.t) list option
     visibility, layout, cell-reachability, variance, and alias expansion. *)
 val with_viewpoint : t -> Module_scope.t -> (unit -> 'a) -> 'a
 
+(** Registers [viewpoint] so deferred constraints carrying its path can resolve
+    it later, and returns its [Module_path.t]. *)
+val viewpoint_path : t -> Module_scope.t -> Module_path.t
+
 (** Whether values of [ty] hold no pointers by value (immediates, and tuples,
     records and variants of such types), don't whatever its unknown variables
     become, or that depends on whether theirs have pointers. An entry of unknown

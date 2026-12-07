@@ -124,6 +124,12 @@ let error ~type_name (decl : Type_decl.t) =
       check_term t
     | Meet_terms (a, b) -> Option.first_some (check_term a) (check_term b)
   in
+  let check_locks locks =
+    List.find_map locks ~f:(fun (lock : Type_expr.Bound.Lock.t Located.t) ->
+      match lock.txt with
+      | Closure (Some mode) -> check_mode mode
+      | Closure None | Region | Exclave -> None)
+  in
   let rec check_ty (ty : Type_expr.t) =
     match ty.txt with
     | Var name -> check_ty_var ~allow_mode:false ~loc:ty.loc name
@@ -155,7 +161,14 @@ let error ~type_name (decl : Type_decl.t) =
         (List.find_map constraints ~f:(function
           | Mode_expr.Constraint.Submode { lower; upper } ->
             Option.first_some (check_term lower) (check_term upper)
-          | Pointer_free var -> check_ty_var ~allow_mode:false ~loc:ty.loc var))
+          | Pointer_free var ->
+            (match String.chop_prefix var ~prefix:"..'" with
+             | Some name -> check_row_var (Located.create ~loc:ty.loc name)
+             | None ->
+               check_ty_var
+                 ~allow_mode:false
+                 ~loc:ty.loc
+                 (String.chop_prefix_if_exists var ~prefix:"'"))))
     | Bounded (inner, bounds) ->
       Option.first_some
         (check_ty inner)
@@ -164,12 +177,7 @@ let error ~type_name (decl : Type_decl.t) =
            | Row_bound { lower; upper; except = _; locks } ->
              Option.first_some
                (check_row lower)
-               (Option.first_some
-                  (check_row upper)
-                  (List.find_map locks ~f:(fun lock ->
-                     match lock.txt with
-                     | Closure (Some mode) -> check_mode mode
-                     | Closure None | Region | Exclave -> None)))
+               (Option.first_some (check_row upper) (check_locks locks))
            | Presence_bound { lower; upper } ->
              Option.first_some
                (check_presence_var lower)
@@ -178,17 +186,17 @@ let error ~type_name (decl : Type_decl.t) =
              Option.first_some
                (Option.bind guard ~f:check_presence_var)
                (Option.first_some (check_ty left) (check_ty right))
-           | Assign { guard; name = _; ty; inner; outer } ->
+           | Assign { guard; name = _; ty; inner; outer; locks } ->
              Option.first_some
                (Option.bind guard ~f:check_presence_var)
                (Option.first_some
                   (check_ty ty)
-                  (Option.first_some (check_mode inner) (check_mode outer)))))
+                  (Option.first_some
+                     (check_mode inner)
+                     (Option.first_some (check_mode outer) (check_locks locks))))))
   and check_arg (arg : Type_expr.arg) =
     match arg with
     | Ty { txt = Var name; loc } -> check_ty_var ~allow_mode:true ~loc name
-    | Ty { txt = Modality (inner, mode); _ } ->
-      Option.first_some (check_ty inner) (check_mode mode)
     | Ty ty -> check_ty ty
     | Row row -> check_row row
     | Mode mode -> check_mode mode

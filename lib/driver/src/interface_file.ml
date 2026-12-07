@@ -74,21 +74,31 @@ let blocks items interface ~written =
 ;;
 
 let generated_concrete_types ~path items =
-  let rec go ~prefix =
+  let rec go ~module_path =
     List.concat_map ~f:(function
       | Signature.Item.Type { name; kind = Alias _ | Record _ | Variant _; _ }
-        -> [ String.concat ~sep:"." (prefix @ [ name ]) ]
-      | Module { name; implementation = None; items = inner } ->
-        go ~prefix:(prefix @ [ name ]) inner
+        ->
+        [ Canonical_name.create module_path name |> Canonical_name.to_string ]
+      | Module { name; implementation; items = inner } ->
+        let sub =
+          Option.value
+            implementation
+            ~default:(Module_path.child module_path (Name name))
+        in
+        go ~module_path:sub inner
+      | Functor { name; implementation; params; items = inner } ->
+        let sub =
+          Option.value
+            implementation
+            ~default:(Module_path.child module_path (Name name))
+        in
+        List.concat_map params ~f:(fun (param, param_items) ->
+          go ~module_path:(Module_path.child sub (Name param)) param_items)
+        @ go ~module_path:sub inner
       | Type { kind = Abstract; _ }
-      | Value _
-      | Exception _
-      | Module _
-      | Module_alias _
-      | Module_type _
-      | Functor _ -> [])
+      | Value _ | Exception _ | Module_alias _ | Module_type _ -> [])
   in
-  String.Set.of_list (go ~prefix:path items)
+  String.Set.of_list (go ~module_path:(Module_path.of_names Program path) items)
 ;;
 
 let correction

@@ -21,6 +21,13 @@ let find (type w) ts (key : w Type_equal.Id.t) : w option =
     | None -> None)
 ;;
 
+let find_all (type w) ts (key : w Type_equal.Id.t) : w list =
+  List.filter_map ts ~f:(fun (T t) ->
+    match Type_equal.Id.same_witness t.id key with
+    | Some T -> Some (t.state : w)
+    | None -> None)
+;;
+
 let bind ts target =
   Mode.Private.Undo.atomically (fun () ->
     List.fold_result ts ~init:() ~f:(fun () (T t) -> t.bind t.state target))
