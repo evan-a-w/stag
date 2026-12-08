@@ -1166,6 +1166,19 @@ with it.
    - Run code's allocations are still all on the heap: the run check's
      modes make it agree with the quote's check per instance; they are not
      yet used to place run code's allocations.
+   - Treewalk now runs the checked run copy, at the run's level, as
+     Runtime_eval does (it ran the original one level too high, so a
+     `Stag.Code.run` inside run code was checked one level too high: masked
+     while modes were off). Gap: Treewalk keeps every run copy's binders
+     (their infos are read while the copy runs, after `with_run_copy`
+     returns), so ident info grows per run; Runtime_eval keeps them only for
+     copies that build code. Redesign with per-copy tables owned by the code
+     value (the stage-1 review's memory item).
+   - Gap: alias expansion substitutes only type and row parameters, not mode
+     parameters (`Type.Mapper.mode` maps variables to variables), so a mode
+     argument fixed in an alias use is lost when matching through an
+     expansion. Both sides are compared unexpanded when they name the same
+     alias, which covers the cases seen so far.
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context
    row, capture table with types) in one format the C runtime, the JIT and
