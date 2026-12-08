@@ -58,8 +58,8 @@ type t = private
   (** The infos of the units added, in order, and what reports their errors not
       attributed, which [isolated] keeps. *)
   ; splice_agreement : Splice_agreement.t
-  ; syntax_splices : Syntax_splice.t String.Table.t
-  (** By [Loc.to_string] of the splice: what errors found later at it, of checks
+  ; syntax_splices : Syntax_splice.t Loc.Table.t
+  (** By the splice's location: what errors found later at it, of checks
       deferred (functor applications), are in. *)
   }
 

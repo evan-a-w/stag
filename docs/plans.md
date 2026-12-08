@@ -716,7 +716,77 @@ together, shipping as two PRs (functors first):
 Doesn't replace: section 1 (a prerequisite), `Unsafe.transmute`
 (reinterpreting a layout is separate), the coroutine `'k` and lambda sets
 (static identity, unboxed), or section 4 (but they fit together: running a
-[omitted to save context: 128 lines, 7 KB]
+struct quote could give a package).
+
+### Compiled signatures
+
+Today a module type stays syntax until it is used. `elaborate_sig` rewrites
+it into syntax items (paths resolved, `with` applied), `match_items`
+elaborates each item's types again at every match, and functor parameters,
+`.stagi` stubs and a signature's functor items are made by synthesising
+syntax (`Interface_stub`) and checking it as a module. So a module type is
+checked only where used, once per use (its errors repeated, and reported at
+the use); one that is never used is never checked; and printing it can only
+print syntax (an instance's unnameable paths, as `A#1.t`, leak).
+
+`Compiled_sig.t` replaces this: a module type compiled once, where it is
+defined, into elaborated items.
+
+- `Module_type.elaborate : scope -> Module_type.t -> Compiled_sig.t`
+  elaborates `sig`, `Path`, `With` (type and module), `include` and functor
+  types (parameters and results alike) by one code path, with no
+  `Interface_stub` fallback. Items: types as declarations of `Type.ty`,
+  `val`s as schemes with their modes, `where` bounds and layouts,
+  exceptions, nested modules and module types as compiled signatures, and
+  functors as their compiled parameters and result.
+- A signature's own items are named relative to a dedicated self binder (a
+  `Self` root of `Module_path.t`), not the enclosing module's path, so no
+  name of the enclosing scope can be captured and nothing is substituted by
+  name.
+- `register` compiles each module type once and stores
+  `(Compiled_sig.t, Error_sink.Reported.t option)`. Seal matching, the
+  declaration of functor parameters, `with` constraints and `.stagi` stubs
+  instantiate it (`Self` mapped to a module's path); uses that meet its
+  errors again are explained by the stored witness, not by deduplicating
+  errors by location.
+- No hidden modules: a signature's functor item is matched by comparing
+  compiled functor signatures directly (parameters contravariantly), so
+  `Sig_stub` goes.
+- Printing a module type prints the compiled signature, as values' types
+  are printed, so unnameable paths are expanded or shown as `<...>` as
+  `Type.Printer` does.
+
+Decisions, with the answers assumed for now:
+
+1. Naming a signature's own types: `Type.TCon` names a type by a string,
+   which can't carry a self binder without encoding it in the string.
+   *Assumed:* first move `TCon` (and `Type_env`'s keys) to
+   `Canonical_name.t` (about 180 non-test and 470 test sites, mechanical;
+   see the path-strings gap at the end of this file), then add the `Self`
+   root.
+2. Instantiation: parameters, seals and stubs declare already elaborated
+   declarations into `Type_env` and `Module_scope` directly, keeping the
+   viewpoint and seal identities (`Decl_name.View`, `Seal_check`) that
+   checking synthesised syntax gives today.
+3. A signature's functor items: compared as compiled functor signatures
+   (*assumed*), replacing the hidden functors made to match them; this
+   changes how functor subtyping is decided and needs its own review.
+4. `.stagi` stubs: compile-time uses of a stubbed module must still fail
+   cleanly, so stub values are made from the compiled signature, not from
+   synthesised syntax.
+
+Order: after closed code values (section 4), with the split of
+`typecheck.ml` and `module_scope.ml` (step 3 of the list at the top). Stages,
+each landing green: `TCon` on `Canonical_name.t`; `Compiled_sig.t` built
+beside the syntax path and checked where module types are defined (errors
+explained by its witness at uses); matching and parameters on it; `with`,
+`include` and functor items on it; `.stagi` stubs; delete `Interface_stub`'s
+syntax synthesis and `Sig_stub`. A perf check (module types defined and
+included many times) guards each stage. The review cases are in
+`lib/driver/test/module_type_cases/`, printed by
+`test_module_type_cases.ml`.
+
+## 3. Coroutines
 
 ### Type
 
@@ -1296,6 +1366,13 @@ sealed with them, while an unbound type there is reported at once. The
 same constraint check should run on value items when a signature is
 elaborated, for every constraint kind at once: compiling each module type
 once where it is defined (section 2, "Compiled signatures") does this.
+
+The syntax splice an error of a deferred functor application is in (to
+wrap it) is found in `Program_env.syntax_splices`, a table by the splice's
+location that is never cleared, rather than carried with the application
+from the scope that made it (`Scope.syntax_splice`): applications are made
+in `Module_scope`, which has no expression scope. Recording the splice in
+the application record when it is made would remove the table.
 
 ## Open questions
 

@@ -3197,7 +3197,7 @@ and splice_syntax
     (Expr generated);
   Hashtbl.set
     program.syntax_splices
-    ~key:(Loc.to_string loc)
+    ~key:loc
     ~data:{ splice = loc; generated };
   let scope = { scope with syntax_splice = Some { splice = loc; generated } } in
   let expr = Source.Expr.Syntax generated in
@@ -6383,7 +6383,7 @@ let check_argument
             (Program_env.report
                program
                (match
-                  Hashtbl.find program.syntax_splices (Loc.to_string loc)
+                  Hashtbl.find program.syntax_splices loc
                 with
                 | Some splice -> Syntax_splice.wrap_error splice error
                 | None -> error)
