@@ -52,7 +52,7 @@ module State = struct
 end
 
 type t =
-  { ident : Typed.Ident.t
+  { ident : Typed.Toplevel_ident.t
   ; module_ : Module_scope.t
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
@@ -140,5 +140,5 @@ let shown_name t =
   Canonical_name.to_string
     (Canonical_name.create
        (Module_path.as_written (Module_scope.path t.module_))
-       (Typed.Ident.canonical_exn t.ident).name)
+       t.ident.name.name)
 ;;

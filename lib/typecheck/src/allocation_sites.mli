@@ -17,7 +17,10 @@ module Frame : sig
 end
 
 (** Each site and frame is named by [fresh]. *)
-val create : Typed.Ident.t -> fresh:(unit -> Typed.Allocation.Id.t) -> t
+val create
+  :  Typed.Toplevel_ident.t
+  -> fresh:(unit -> Typed.Allocation.Id.t)
+  -> t
 
 (** A [let] of type [ty], in [parent] (else directly in the toplevel). *)
 val frame

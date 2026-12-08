@@ -18,12 +18,9 @@ module Ident : sig
     ; wildcard : bool
     }
 
-  (** As [name/stamp], or [name] for those marked by [mark_prelude_toplevel]. *)
+  (** As [name/stamp], or [name] for those marked by
+      [Toplevel_ident.mark_prelude_toplevel]. *)
   val sexp_of_t : t -> Sexp.t
-
-  (** Marks a toplevel of the prelude, whose name is unique among those of a
-      check. *)
-  val mark_prelude_toplevel : t -> unit
 
   include Comparable.S_plain with type t := t
   include Hashable.S_plain with type t := t
@@ -31,12 +28,8 @@ module Ident : sig
   (** A local. *)
   val create : name:string -> stamp:int -> t
 
-  val create_toplevel : name:Canonical_name.t -> stamp:int -> t
-
   (** A local. *)
   val fresh : Stamp_counter.t -> string -> t
-
-  val fresh_toplevel : Stamp_counter.t -> Canonical_name.t -> t
 
   (** Of [t]'s name. *)
   val refresh : Stamp_counter.t -> t -> t
@@ -45,16 +38,45 @@ module Ident : sig
 
   (** [Value_name.to_string] of its name. *)
   val to_string : t -> string
+end
 
-  (** The canonical name of a toplevel's ident. Raises for a local's. *)
-  val canonical_exn : t -> Canonical_name.t
+(** A toplevel's binder: an [Ident.t] whose name is canonical. Stamps are shared
+    with [Ident]s, and [to_ident] keeps them. *)
+module Toplevel_ident : sig
+  type t =
+    { name : Canonical_name.t
+    ; stamp : int
+    }
+
+  (** As [Ident.sexp_of_t] of [to_ident]. *)
+  val sexp_of_t : t -> Sexp.t
+
+  include Comparable.S_plain with type t := t
+  include Hashable.S_plain with type t := t
+
+  (** Marks a toplevel of the prelude, whose name is unique among those of a
+      check: its sexp is its name alone. *)
+  val mark_prelude_toplevel : t -> unit
+
+  val create : name:Canonical_name.t -> stamp:int -> t
+  val fresh : Stamp_counter.t -> Canonical_name.t -> t
+  val to_ident : t -> Ident.t
+
+  (** Of an ident of a toplevel's name. *)
+  val of_ident : Ident.t -> t option
+
+  (** [Canonical_name.to_string] of its name. *)
+  val to_string : t -> string
 end
 
 module Binder : sig
   type t =
     | Local of Ident.t
-    | Toplevel of Ident.t (** Named by its canonical name. *)
+    | Toplevel of Toplevel_ident.t
   [@@deriving sexp_of, equal]
+
+  (** A toplevel's as [Toplevel_ident.to_ident]. *)
+  val ident : t -> Ident.t
 end
 
 (** Static resolution of a variable or splice provider recorded when code is
@@ -88,7 +110,7 @@ module Var_ref : sig
     | Persistent of Binder.t
     (** A persistent binder from outside the enclosing quote: its value is
         embedded in the code. *)
-    | By_symbol of Ident.t
+    | By_symbol of Toplevel_ident.t
     (** A toplevel from outside the enclosing quote whose value is not embedded:
         the code refers to the toplevel itself, by symbol. *)
     | Free of string
@@ -283,7 +305,7 @@ module Allocation : sig
     end
 
     type t =
-      { toplevel : Ident.t
+      { toplevel : Toplevel_ident.t
       ; lets : Let.t list (** Outermost first. *)
       }
     [@@deriving sexp_of]
@@ -540,7 +562,7 @@ module Toplevel : sig
   end
 
   type t =
-    { ident : Ident.t
+    { ident : Toplevel_ident.t
     ; kind : Kind.t
     ; scheme : Type.ty
     ; body : Expr.t
@@ -592,12 +614,12 @@ end
 module Program : sig
   module Item : sig
     type t =
-      | Toplevel of Ident.t
+      | Toplevel of Toplevel_ident.t
       | Module of string * t list
     [@@deriving sexp_of]
 
     (** In order. *)
-    val toplevels : t -> Ident.t list
+    val toplevels : t -> Toplevel_ident.t list
   end
 
   type t =

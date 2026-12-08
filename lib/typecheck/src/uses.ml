@@ -90,7 +90,7 @@ let instantiate_entry t (scope : Scope.t) (entry : Env.Entry.t) ~loc =
             scope.uses
             (Quoted_use.instance
                use
-               ~toplevel:(Typed.Ident.canonical_exn ident)
+               ~toplevel:ident.name
                ~ty
                ~loc
                ~via:[]
@@ -162,9 +162,9 @@ let embedding (scope : Scope.t) (entry : Env.Entry.t) ~name ~loc =
   then None
   else (
     match entry.binder with
-    | Local ident
+    | Local _
       when entry.level < scope.level
-           && not (Program_env.is_mutable scope.program ident) ->
+           && not (Program_env.is_mutable scope.program entry.binder) ->
       let known_stage = Scope.known_stage scope ~bounds:Snapshot in
       let embeddable finality =
         Scope.embeddable

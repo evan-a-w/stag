@@ -20,9 +20,7 @@ let find_top (driver : Driver.t) name =
   List.find_map_exn checked.program.sccs ~f:(fun scc ->
     List.find_map scc.members ~f:(fun top ->
       Option.some_if
-        (Value_name.equal
-           top.ident.name
-           (Toplevel (Canonical_name.toplevel name)))
+        (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
         top.ident))
 ;;
 
@@ -73,7 +71,10 @@ let run_diff_with_segments ?limits ~tops source =
       let rt_vals =
         List.map tops ~f:(fun name ->
           let ident = find_top rt_driver name in
-          let v = Runtime_eval.find rt ~ident |> Or_error.ok_exn in
+          let v =
+            Runtime_eval.find rt ~ident:(Typed.Toplevel_ident.to_ident ident)
+            |> Or_error.ok_exn
+          in
           let s = Value.to_string_hum v in
           Value.release v;
           name, s)
@@ -82,7 +83,9 @@ let run_diff_with_segments ?limits ~tops source =
         List.map tops ~f:(fun name ->
           let ident = find_top tw_driver name in
           let v =
-            Interpreter.find (Driver.interpreter tw_driver) ~ident
+            Interpreter.find
+              (Driver.interpreter tw_driver)
+              ~ident:(Typed.Toplevel_ident.to_ident ident)
             |> Or_error.ok_exn
           in
           name, Interpreter.Value.to_string_hum v)
@@ -259,7 +262,10 @@ let r_match = match_exn_tail 100000 0
       [ "r_direct"; "r_mutual"; "r_closure"; "r_partial"; "r_match" ]
       ~f:(fun name ->
         let v =
-          Runtime_eval.find rt ~ident:(find_top driver name) |> Or_error.ok_exn
+          Runtime_eval.find
+            rt
+            ~ident:(Typed.Toplevel_ident.to_ident (find_top driver name))
+          |> Or_error.ok_exn
         in
         let s = Value.to_string_hum v in
         Value.release v;
@@ -402,7 +408,10 @@ let nested_store =
   let rt_nested = Runtime_eval.of_interpreter (Driver.interpreter d_nested) in
   let nested_val =
     let v =
-      Runtime_eval.find rt_nested ~ident:(find_top d_nested "nested_store")
+      Runtime_eval.find
+        rt_nested
+        ~ident:
+          (Typed.Toplevel_ident.to_ident (find_top d_nested "nested_store"))
       |> Or_error.ok_exn
     in
     let s = Value.to_string_hum v in
@@ -737,7 +746,10 @@ let type_decl_at_runtime =
     match Runtime_eval.eval_toplevel rt ~ident:(find_top d name) with
     | Ok () ->
       let v =
-        Runtime_eval.find rt ~ident:(find_top d name) |> Or_error.ok_exn
+        Runtime_eval.find
+          rt
+          ~ident:(Typed.Toplevel_ident.to_ident (find_top d name))
+        |> Or_error.ok_exn
       in
       let s = Value.to_string_hum v in
       Value.release v;
@@ -793,7 +805,10 @@ let%expect_test "printing" =
       |> Or_error.ok_exn));
   (* Now test eval_expr with bindings, called multiple times to hit cache *)
   let mult_ident = find_top d "mult" in
-  let mult_val = Runtime_eval.find rt ~ident:mult_ident |> Or_error.ok_exn in
+  let mult_val =
+    Runtime_eval.find rt ~ident:(Typed.Toplevel_ident.to_ident mult_ident)
+    |> Or_error.ok_exn
+  in
   let x_ident = Typed.Ident.fresh (Stamp_counter.create ()) "x" in
   Runtime_eval.add_ident_info
     rt
@@ -1311,7 +1326,10 @@ let added = adder 0
       (Runtime_eval.eval_toplevel rt ~ident:(find_top driver name));
     let _ = Runtime_eval.collect rt in
     let v =
-      Runtime_eval.find rt ~ident:(find_top driver name) |> Or_error.ok_exn
+      Runtime_eval.find
+        rt
+        ~ident:(Typed.Toplevel_ident.to_ident (find_top driver name))
+      |> Or_error.ok_exn
     in
     let s = Value.to_string_hum v in
     Value.release v;

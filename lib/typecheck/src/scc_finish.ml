@@ -4,14 +4,15 @@ open! Import
 let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
   : Toplevel_binding.Runtime_only.t option
   =
-  let in_component (ident : Typed.Ident.t) =
-    List.exists members ~f:(fun member -> Typed.Ident.equal member.ident ident)
+  let in_component (ident : Typed.Toplevel_ident.t) =
+    List.exists members ~f:(fun member ->
+      Typed.Toplevel_ident.equal member.ident ident)
   in
   List.find_map members ~f:(fun member ->
     match Module_scope.param_of member.module_ with
     | Some param -> Some (Toplevel_binding.Runtime_only.Param param)
     | None when Toplevel_binding.is_mut member ->
-      Some (Mutable (Typed.Ident.canonical_exn member.ident))
+      Some (Mutable member.ident.name)
     | None ->
       (match member.state with
        | In_progress { body = Some body; _ } ->
@@ -101,7 +102,9 @@ let relate_use t (program : Program_env.t) (use : Quoted_use.t) ~ty =
    it is. *)
 let await (awaiting : Awaiting.t) (toplevel : Toplevel_binding.t) =
   if is_finished toplevel
-  then raise_s [%message "await: finished" (toplevel.ident : Typed.Ident.t)];
+  then
+    raise_s
+      [%message "await: finished" (toplevel.ident : Typed.Toplevel_ident.t)];
   Toplevel_binding.await toplevel awaiting
 ;;
 
@@ -131,7 +134,7 @@ let instance_for_use
         on_use
           (Quoted_use.instance
              added
-             ~toplevel:(Typed.Ident.canonical_exn awaited.ident)
+             ~toplevel:awaited.ident.name
              ~ty
              ~loc:use.loc
              ~via:use.via
@@ -394,7 +397,7 @@ let finish_scc
   =
   let is_member (use : Quoted_use.t) =
     List.exists members ~f:(fun (member : Toplevel_binding.t) ->
-      Typed.Ident.equal member.ident use.awaited)
+      Typed.Toplevel_ident.equal member.ident use.awaited)
   in
   let pend (use : Quoted_use.t) =
     Unify.lower_ty ~rank:0 use.ty;
@@ -478,7 +481,7 @@ let finish_scc
          ~locks:[])
       (init_mode member)
       ~loc:(Toplevel_binding.error_loc member)
-      ~why:(why (Typed.Ident.to_string member.ident))
+      ~why:(why (Typed.Toplevel_ident.to_string member.ident))
   in
   if program.const_toplevels
   then
@@ -616,7 +619,7 @@ let finish_scc
                 members
                 tys
                 ~f:(fun (member : Toplevel_binding.t) ty ->
-                  Typed.Ident.canonical_exn member.ident, ty)
+                  member.ident.name, ty)
           ; locals =
               List.map reopened ~f:(fun (local : Local_uses.Generalized.t) ->
                 ( (Nonempty_list.hd local.templates).reporter.module_
@@ -636,7 +639,7 @@ let finish_scc
   Component.finish component;
   List.iter2_exn members tys ~f:(fun member ty ->
     Type_env.with_viewpoint program.type_env member.module_ (fun () ->
-      default_mode_args t ty ~name:(Typed.Ident.canonical_exn member.ident)));
+      default_mode_args t ty ~name:member.ident.name));
   let members =
     List.map2_exn members tys ~f:(fun member ty ->
       match member.state with
@@ -650,7 +653,11 @@ let finish_scc
           ; export_c_ints
           ; _
           } ->
-        Program_env.add_info program member.ident ~ty ~level:0;
+        Program_env.add_info
+          program
+          (Typed.Toplevel_ident.to_ident member.ident)
+          ~ty
+          ~level:0;
         let export =
           check_export_signature
             program

@@ -5,7 +5,7 @@ val of_lower
   -> ?state:Runtime_state.t
   -> ?freestanding:bool
   -> ?runtime_codegen:Runtime_codegen.t
-  -> toplevels:Typed.Ident.t list
+  -> toplevels:Typed.Toplevel_ident.t list
   -> ?extra_exprs:(string * Typed.Expr.t) list
   -> unit
   -> Program.t Or_error.t
@@ -35,7 +35,7 @@ val with_harness
   :  Eval_lower.t
   -> ?state:Runtime_state.t
   -> ?runtime_codegen:Runtime_codegen.t
-  -> toplevels:Typed.Ident.t list
+  -> toplevels:Typed.Toplevel_ident.t list
   -> Harness.t
   -> (Program.t * string Located.t list) Or_error.t
 
@@ -69,7 +69,7 @@ module Jit : sig
   val create
     :  Eval_lower.t
     -> state:Runtime_state.t
-    -> toplevels:Typed.Ident.t list
+    -> toplevels:Typed.Toplevel_ident.t list
     -> ?extra_exprs:(string * Typed.Expr.t) list
     -> ?harness:Harness.t
     -> Runtime_codegen.t

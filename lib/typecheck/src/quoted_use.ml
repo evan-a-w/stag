@@ -8,7 +8,7 @@ module Via = struct
 end
 
 type t =
-  { awaited : Typed.Ident.t
+  { awaited : Typed.Toplevel_ident.t
   ; ty : Type.ty
   ; loc : Loc.t
   ; via : Via.t list
@@ -18,7 +18,7 @@ type t =
   }
 
 let sexp_of_t { awaited; loc; _ } =
-  [%sexp (awaited : Typed.Ident.t), (loc : Loc.t)]
+  [%sexp (awaited : Typed.Toplevel_ident.t), (loc : Loc.t)]
 ;;
 
 let create ~awaited ~ty ~loc ~reporter =

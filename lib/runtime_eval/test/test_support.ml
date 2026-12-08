@@ -1323,9 +1323,7 @@ let caller (u : unit) =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
         Option.some_if
-          (Value_name.equal
-             top.ident.name
-             (Toplevel (Canonical_name.toplevel name)))
+          (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
           top.ident))
   in
   let _ =

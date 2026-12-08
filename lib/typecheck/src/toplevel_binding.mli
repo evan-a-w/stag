@@ -64,7 +64,7 @@ module State : sig
 end
 
 type t = private
-  { ident : Typed.Ident.t
+  { ident : Typed.Toplevel_ident.t
   ; module_ : Module_scope.t
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
@@ -86,7 +86,7 @@ type t = private
 [@@deriving sexp_of]
 
 val create
-  :  ident:Typed.Ident.t
+  :  ident:Typed.Toplevel_ident.t
   -> module_:Module_scope.t
   -> kind:Kind.t
   -> annot:Syntax.Type_expr.t option

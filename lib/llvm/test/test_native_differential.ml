@@ -1332,11 +1332,11 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       let checked = Driver.checked rt_driver in
       let lower = Runtime_eval.lower rt in
       let all_toplevels = Driver.eval_order rt_driver in
-      let is_persisted (ident : Typed.Ident.t) =
+      let is_persisted (ident : Typed.Toplevel_ident.t) =
         match ident.name with
-        | Toplevel { module_ = { root = Program; segments = [] }; name } ->
+        | { module_ = { root = Program; segments = [] }; name } ->
           String.is_prefix name ~prefix:"p_"
-        | Toplevel _ | Local _ -> false
+        | _ -> false
       in
       let p_idents, non_p_idents =
         List.partition_tf all_toplevels ~f:is_persisted
@@ -1347,17 +1347,22 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       let persist_map =
         List.fold
           p_idents
-          ~init:(Map.empty (module Typed.Ident))
+          ~init:Typed.Toplevel_ident.Map.empty
           ~f:(fun acc ident ->
             let stamp = !next_stamp in
             incr next_stamp;
-            let fresh = { ident with stamp } in
+            let fresh = Typed.Toplevel_ident.to_ident { ident with stamp } in
             Map.set acc ~key:ident ~data:fresh)
       in
       let rooted_vals =
         List.map p_idents ~f:(fun ident ->
           let fresh = Map.find_exn persist_map ident in
-          let v = Or_error.ok_exn (Runtime_eval.find rt ~ident) in
+          let v =
+            Or_error.ok_exn
+              (Runtime_eval.find
+                 rt
+                 ~ident:(Typed.Toplevel_ident.to_ident ident))
+          in
           let snap = Runtime_eval.Value.snapshot v in
           Runtime_eval.Lower.add_persistent
             lower

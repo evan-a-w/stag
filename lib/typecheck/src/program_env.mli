@@ -166,12 +166,12 @@ val warn : t -> Reporter.t -> ?once:Once_key.t -> Typecheck_error.t -> unit
 
 val warnings : t -> Typecheck_error.t list
 val fresh_ident : t -> string -> Typed.Ident.t
-val fresh_toplevel_ident : t -> Canonical_name.t -> Typed.Ident.t
+val fresh_toplevel_ident : t -> Canonical_name.t -> Typed.Toplevel_ident.t
 val find_toplevel : t -> Canonical_name.t -> Toplevel_binding.t option
 val toplevel : t -> Canonical_name.t -> Toplevel_binding.t
 
 (** Of a toplevel's ident. *)
-val toplevel_of_ident : t -> Typed.Ident.t -> Toplevel_binding.t
+val toplevel_of_ident : t -> Typed.Toplevel_ident.t -> Toplevel_binding.t
 
 val add_info : t -> Typed.Ident.t -> ty:Type.ty -> level:int -> unit
 
@@ -181,7 +181,7 @@ val bind : t -> Source.Binder.t -> Type.ty -> level:int -> Typed.Ident.t
 (** Values a toplevel splice's code embedded in its code. *)
 val embedded : t -> Typed.Ident.t -> Typed.Ident_info.t option
 
-val is_mutable : t -> Typed.Ident.t -> bool
+val is_mutable : t -> Typed.Binder.t -> bool
 
 (** Raised where code run at compile time by a declaration splice uses a
     toplevel whose checking was underway before the splice began, directly or

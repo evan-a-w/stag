@@ -11,7 +11,7 @@ module Recording = struct
           ; decl : Signature.Type_decl.t
           }
       | Scc of
-          { members : Value_name.t list
+          { members : Canonical_name.t list
           ; allocations : Typed.Allocation.t list
           }
       | Run
@@ -21,7 +21,7 @@ module Recording = struct
   module Log_entry = struct
     type t =
       | Type_decl of Canonical_name.t
-      | Scc of Value_name.t list
+      | Scc of Canonical_name.t list
       | Run
       | Splice
     [@@deriving sexp_of]
@@ -521,7 +521,7 @@ let pair (x : int) = (Box.make x, Ptr.make x)
   let program_idents =
     List.concat_map checked.program.sccs ~f:(fun scc ->
       List.map scc.members ~f:(fun member -> member.ident.name))
-    |> Value_name.Set.of_list
+    |> Canonical_name.Set.of_list
   in
   (* The interpreter is given the components of the prelude's units it uses
      whole and first, the program only those of the toplevels it uses, as it
@@ -544,7 +544,7 @@ let pair (x : int) = (Box.make x, Ptr.make x)
     in
     print_s
       [%sexp
-        (members : Value_name.t list)
+        (members : Canonical_name.t list)
         , (kinds
            : (Typed.Allocation.Kind.t * Typed.Allocation.Placement.t) list)]);
   [%expect

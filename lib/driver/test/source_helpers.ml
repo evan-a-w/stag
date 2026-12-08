@@ -112,12 +112,12 @@ let check_files ?(limits = limits) files =
 
 (* Toplevels get stamps in program order, from 0, so the test prelude's come
    first. The real prelude's are named within it. *)
-let is_prelude t (ident : Typed.Ident.t) =
+let is_prelude t (ident : Typed.Toplevel_ident.t) =
   ident.stamp < List.length t.prelude
   ||
-  match ident.name with
-  | Toplevel { module_ = { root = Prelude; _ }; _ } -> true
-  | Toplevel _ | Local _ -> false
+  match ident.name.module_.root with
+  | Prelude -> true
+  | Program -> false
 ;;
 
 let members t =
@@ -137,16 +137,18 @@ let print_bodies ?only t =
     if Option.for_all only ~f:(fun only ->
          List.mem
            (List.map only ~f:Canonical_name.of_string)
-           (Typed.Ident.canonical_exn ident)
+           ident.name
            ~equal:Canonical_name.equal)
-    then print_s [%sexp (ident : Typed.Ident.t), (body : Typed.Expr.t)])
+    then print_s [%sexp (ident : Typed.Toplevel_ident.t), (body : Typed.Expr.t)])
 ;;
 
 let print_values t =
   List.iter (members t) ~f:(fun { ident; _ } ->
-    match Interpreter.find (Driver.interpreter t.driver) ~ident with
+    match Interpreter.find_toplevel (Driver.interpreter t.driver) ~ident with
     | Ok value ->
-      print_s [%sexp (ident.name : Value_name.t), (value : Interpreter.Value.t)]
+      print_s
+        [%sexp
+          (Toplevel ident.name : Value_name.t), (value : Interpreter.Value.t)]
     | Error _ -> ())
 ;;
 
@@ -160,7 +162,8 @@ let eval_and_print_values ?(limits = limits) t =
 
 let toplevel_idents (program : Typed.Program.t) =
   List.concat_map program.sccs ~f:(fun scc ->
-    List.map scc.members ~f:(fun member -> member.ident))
+    List.map scc.members ~f:(fun member ->
+      Typed.Toplevel_ident.to_ident member.ident))
   |> Typed.Ident.Set.of_list
 ;;
 
@@ -193,9 +196,10 @@ let print_typed ?(idents = false) t =
     print_s
       [%sexp
         (Map.filter_keys program.ident_info ~f:(fun ident ->
-           if Set.mem toplevels ident
-           then not (is_prelude t ident)
-           else ident.stamp >= first_local)
+           match Typed.Toplevel_ident.of_ident ident with
+           | Some toplevel when Set.mem toplevels ident ->
+             not (is_prelude t toplevel)
+           | Some _ | None -> ident.stamp >= first_local)
          |> Map.map ~f:(fun { Typed.Ident_info.ty; level } ->
            Type.to_string_hum ty, level)
          : (string * int) Typed.Ident.Map.t)])

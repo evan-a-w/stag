@@ -115,8 +115,8 @@ end
 type t =
   { runtime_types : Runtime_types.t
   ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
-  ; toplevels : Typed.Toplevel.t Typed.Ident.Table.t
-  ; exported_toplevels : Typed.Ident.t Queue.t
+  ; toplevels : Typed.Toplevel.t Typed.Toplevel_ident.Table.t
+  ; exported_toplevels : Typed.Toplevel_ident.t Queue.t
   ; sites : Typed.Allocation.t Typed.Allocation.Id.Table.t
   ; owner_sides : Typed.Allocation.Side.t list Mono_type.Owner_key.Table.t
   ; persistent : Runtime_objects.Persistent_entry.t Typed.Ident.Table.t
@@ -138,7 +138,7 @@ type t =
 let create () =
   { runtime_types = Runtime_types.create Runtime_types.Resolver.empty
   ; ident_info = Typed.Ident.Table.create ()
-  ; toplevels = Typed.Ident.Table.create ()
+  ; toplevels = Typed.Toplevel_ident.Table.create ()
   ; exported_toplevels = Queue.create ()
   ; sites = Typed.Allocation.Id.Table.create ()
   ; owner_sides = Mono_type.Owner_key.Table.create ()
@@ -535,7 +535,7 @@ let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
           | Persistent (Toplevel ident)
           | By_symbol ident )
         , _ )
-      when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
+      when not (List.mem seen ident ~equal:Typed.Toplevel_ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; viewpoint; _ } ->
          (match go (ident :: seen) body with
@@ -560,7 +560,7 @@ let resolve_external t (expr : Typed.Expr.t) =
           | Persistent (Toplevel ident)
           | By_symbol ident )
         , _ )
-      when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
+      when not (List.mem seen ident ~equal:Typed.Toplevel_ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; _ } -> go (ident :: seen) body
        | Some _ | None -> None)
@@ -1187,7 +1187,7 @@ let rec specialize_toplevel_fn
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mono_key =
     { Mono_key.scope_id = 0
-    ; ident = top.ident
+    ; ident = Typed.Toplevel_ident.to_ident top.ident
     ; key
     ; weak_key
     ; local_sides
@@ -1210,7 +1210,7 @@ let rec specialize_toplevel_fn
       compile_fn_body
         t
         ~fn_id
-        ~name:(Typed.Ident.to_string top.ident)
+        ~name:(Typed.Toplevel_ident.to_string top.ident)
         ~params
         ~body
         ~partials:top.partials
@@ -1274,7 +1274,7 @@ and specialize_toplevel_global
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mono_key =
     { Mono_key.scope_id = 0
-    ; ident = top.ident
+    ; ident = Typed.Toplevel_ident.to_ident top.ident
     ; key
     ; weak_key
     ; local_sides
@@ -1300,8 +1300,8 @@ and specialize_toplevel_global
         in
         let global : Compiled.Global.t =
           { id = gid
-          ; name = Typed.Ident.to_string top.ident
-          ; ident = top.ident
+          ; name = Typed.Toplevel_ident.to_string top.ident
+          ; ident = Typed.Toplevel_ident.to_ident top.ident
           ; layout = Slot.ptr_layout
           ; ty = concrete_ty
           ; kind = Function fn_id
@@ -1338,8 +1338,8 @@ and specialize_toplevel_global
         in
         let global : Compiled.Global.t =
           { id = gid
-          ; name = Typed.Ident.to_string top.ident
-          ; ident = top.ident
+          ; name = Typed.Toplevel_ident.to_string top.ident
+          ; ident = Typed.Toplevel_ident.to_ident top.ident
           ; layout
           ; ty = concrete_ty
           ; kind = Value { init; frame; mutable_; loc = top.body.loc }
@@ -2450,7 +2450,8 @@ and lower_var
            | None ->
              Or_error.error_s
                [%message
-                 "Lower: unknown toplevel ident" (ident : Typed.Ident.t)])))
+                 "Lower: unknown toplevel ident"
+                   (ident : Typed.Toplevel_ident.t)])))
   | Free name -> Ok (Compiled.Expr.Free_var { name; loc = expr.loc })
   | Prim prim ->
     let placement = placement_of_made t ctx.subst expr.made.made in
@@ -3410,7 +3411,8 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         | None ->
           Or_error.error_s
             [%message
-              "Lower: assigning unknown toplevel" (ident : Typed.Ident.t)])
+              "Lower: assigning unknown toplevel"
+                (ident : Typed.Toplevel_ident.t)])
      | Free _ | Prim _ | Intrinsic _ ->
        Or_error.error_s
          [%message "Lower: assigning non-variable" (var_ref : Typed.Var_ref.t)])
@@ -3845,7 +3847,8 @@ let specialize_toplevel t ~ident ?ty () =
     | None ->
       Or_error.error_s
         [%message
-          "Lower.specialize_toplevel: unknown toplevel" (ident : Typed.Ident.t)]
+          "Lower.specialize_toplevel: unknown toplevel"
+            (ident : Typed.Toplevel_ident.t)]
     | Some top ->
       specialize_toplevel_global
         t

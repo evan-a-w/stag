@@ -747,12 +747,10 @@ let%expect_test "constructors are made as the typechecker resolves them" =
           match member.body.desc with
           | Match { cases; _ }
             when match member.ident.name with
-                 | Toplevel
-                     { module_ =
-                         { root = Program; segments = Name "Probe" :: _ }
-                     ; _
-                     } -> true
-                 | Toplevel _ | Local _ -> false ->
+                 | { module_ = { root = Program; segments = Name "Probe" :: _ }
+                   ; _
+                   } -> true
+                 | _ -> false ->
             List.map cases ~f:(fun ((pattern : Typed.Pattern.t), _) ->
               match pattern.desc with
               | Construct (ref, _) -> ref.name, ref
@@ -898,12 +896,14 @@ let eval_values ?(file = "gen.stag") source =
         List.find_map_exn (Driver.checked driver).program.sccs ~f:(fun scc ->
           List.find_map scc.members ~f:(fun (member : Typed.Toplevel.t) ->
             Option.some_if
-              (Value_name.equal
+              (Canonical_name.equal
                  member.ident.name
-                 (Toplevel (Canonical_name.of_string name)))
+                 (Canonical_name.of_string name))
               member.ident))
       in
-      Treewalk.find (Treewalk.of_interpreter (Driver.interpreter driver)) ~ident
+      Treewalk.find
+        (Treewalk.of_interpreter (Driver.interpreter driver))
+        ~ident:(Typed.Toplevel_ident.to_ident ident)
       |> ok_exn
 ;;
 

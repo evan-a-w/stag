@@ -34,12 +34,12 @@ let of_entry
   (* Referred to by symbol, as is the variable code assigns. *)
   let is_mutable_toplevel (entry : Env.Entry.t) =
     match entry.binder with
-    | Toplevel ident -> Program_env.is_mutable scope.program ident
+    | Toplevel _ -> Program_env.is_mutable scope.program entry.binder
     | Local _ -> false
   in
   let is_mutable_local (entry : Env.Entry.t) =
     match entry.binder with
-    | Local ident -> Program_env.is_mutable scope.program ident
+    | Local _ -> Program_env.is_mutable scope.program entry.binder
     | Toplevel _ -> false
   in
   (* A local of plain data may be copied into code whatever its stage, but not a

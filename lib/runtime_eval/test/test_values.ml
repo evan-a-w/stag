@@ -104,19 +104,23 @@ let check_program source =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
         Option.some_if
-          (Value_name.equal
-             top.ident.name
-             (Toplevel (Canonical_name.toplevel name)))
+          (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
           top.ident))
   in
   let eval_top name =
     let ident = find_top name in
     Treewalk.eval_toplevel state.inner ~ident |> Or_error.ok_exn;
-    Treewalk.find state.inner ~ident |> Or_error.ok_exn
+    Treewalk.find state.inner ~ident:(Typed.Toplevel_ident.to_ident ident)
+    |> Or_error.ok_exn
   in
   let top_ty name =
     let ident = find_top name in
-    let info = Treewalk.global_info state.inner ~ident |> Option.value_exn in
+    let info =
+      Treewalk.global_info
+        state.inner
+        ~ident:(Typed.Toplevel_ident.to_ident ident)
+      |> Option.value_exn
+    in
     info.ty
   in
   Lower.runtime_types state.lower, eval_top, top_ty, checked

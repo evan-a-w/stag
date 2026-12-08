@@ -61,7 +61,7 @@ end
 let owner_key ({ toplevel; lets } : Allocation.Owner.t) =
   Sexp.to_string
     [%sexp
-      (toplevel.name : Value_name.t)
+      (toplevel.name : Canonical_name.t)
       , (List.map lets ~f:(fun let_ -> let_.id) : Allocation.Id.t list)]
 ;;
 
@@ -154,7 +154,7 @@ open Value
 type t =
   { sites : Allocation.t Allocation.Id.Table.t
   ; sides : (string, Allocation.Side.t list) Hashtbl.t
-  ; toplevels : Typed.Toplevel.t Value_name.Table.t
+  ; toplevels : Typed.Toplevel.t Canonical_name.Table.t
   ; values : (string, Value.t) Hashtbl.t
   (** Of each toplevel: a function's closure, or a value of each instance. *)
   ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
@@ -558,11 +558,11 @@ let toplevel_owner (top : Typed.Toplevel.t) =
    of that instance, or the value of that instance, each instance of a value
    evaluated once (a compiler makes a copy of the value for each way its sites
    are made). Without [ty], of its least instance, as the entry is. *)
-let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
+let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Toplevel_ident.t) =
   let (top : Typed.Toplevel.t) =
     match Hashtbl.find t.toplevels ident.name with
     | Some top -> top
-    | None -> unsupported "toplevel %s" (Typed.Ident.to_string ident)
+    | None -> unsupported "toplevel %s" (Typed.Toplevel_ident.to_string ident)
   in
   let owner = toplevel_owner top in
   let instance =
@@ -582,13 +582,13 @@ let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
   match top.kind with
   | Function args ->
     (match
-       memo (Typed.Ident.to_string ident) ~f:(fun () ->
+       memo (Typed.Toplevel_ident.to_string ident) ~f:(fun () ->
          t.next_id <- t.next_id + 1;
          let params, body = merged (Nonempty_list.to_list args) top.body in
          Obj
            { id = t.next_id
            ; region = Region.heap
-           ; site = "toplevel " ^ Typed.Ident.to_string ident
+           ; site = "toplevel " ^ Typed.Toplevel_ident.to_string ident
            ; payload =
                Closure
                  { params
@@ -611,13 +611,15 @@ let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
     memo
       (sprintf
          !"%s %{Sexp}"
-         (Typed.Ident.to_string ident)
+         (Typed.Toplevel_ident.to_string ident)
          [%sexp (List.map own ~f:snd : Allocation.Side.t list)])
       ~f:(fun () ->
         (* An initializer's region ends when it does. *)
         let region =
           Region.create
-            (sprintf "the initializer of %s" (Typed.Ident.to_string ident))
+            (sprintf
+               "the initializer of %s"
+               (Typed.Toplevel_ident.to_string ident))
         in
         let ctx =
           { region
@@ -1385,7 +1387,7 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
     let t =
       { sites = Allocation.Id.Table.create ()
       ; sides = String.Table.create ()
-      ; toplevels = Value_name.Table.create ()
+      ; toplevels = Canonical_name.Table.create ()
       ; values = String.Table.create ()
       ; ident_info = program.ident_info
       ; assumed_global = Int.Hash_set.create ()
@@ -1407,9 +1409,7 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
     List.iter program.sccs ~f:(fun scc ->
       List.iter scc.members ~f:(fun (top : Typed.Toplevel.t) ->
         Hashtbl.set t.toplevels ~key:top.ident.name ~data:top));
-    (match
-       Hashtbl.find t.toplevels (Toplevel (Canonical_name.toplevel entry))
-     with
+    (match Hashtbl.find t.toplevels (Canonical_name.toplevel entry) with
      | None -> Outcome.Unsupported ("no toplevel " ^ entry)
      | Some top ->
        (try

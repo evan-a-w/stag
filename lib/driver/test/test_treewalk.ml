@@ -25,7 +25,7 @@ let print source =
       (match member.kind with
        | Function args ->
          print_captures
-           ~ident:member.ident
+           ~ident:(Typed.Toplevel_ident.to_ident member.ident)
            ~args:(Nonempty_list.to_list args)
            ~body:member.body
        | Value | Mut -> ());
@@ -334,7 +334,7 @@ let y = x
   let ident name =
     List.find_map_exn (members t) ~f:(fun { ident; _ } ->
       Option.some_if
-        (Value_name.equal ident.name (Toplevel (Canonical_name.toplevel name)))
+        (Canonical_name.equal ident.name (Canonical_name.toplevel name))
         ident)
   in
   let y = ident "y" in
@@ -459,7 +459,7 @@ let build_cyclic =
   let quote_local_let name =
     let tl =
       List.find_exn all_toplevels ~f:(fun (tl : Typed.Toplevel.t) ->
-        String.equal (Typed.Ident.canonical_exn tl.ident).name name)
+        String.equal tl.ident.name.name name)
     in
     match tl.body.desc with
     | Let ({ ident; in_; _ } as let_) ->
@@ -565,7 +565,7 @@ let run_places =
       in
       let tl =
         List.find_exn all_toplevels ~f:(fun (tl : Typed.Toplevel.t) ->
-          String.equal (Typed.Ident.canonical_exn tl.ident).name "run_places")
+          String.equal tl.ident.name.name "run_places")
       in
       let wrapped = wrap_places tl.body in
       let v =
@@ -609,7 +609,7 @@ let c = make_code { `a = 1 }
   let c_tl =
     List.concat_map checked.program.sccs ~f:(fun scc -> scc.members)
     |> List.find_exn ~f:(fun (tl : Typed.Toplevel.t) ->
-      String.equal (Typed.Ident.canonical_exn tl.ident).name "c")
+      String.equal tl.ident.name.name "c")
   in
   let record_id_of_code (value : Treewalk.Value.t) =
     match value with
@@ -630,12 +630,16 @@ let c = make_code { `a = 1 }
     List.iter checked.program.sccs ~f:(fun scc ->
       Treewalk.add_scc tw scc ~allocations:[]);
     Treewalk.eval_toplevel tw ~ident:c_tl.ident |> ok_exn;
-    Treewalk.find tw ~ident:c_tl.ident |> ok_exn |> record_id_of_code
+    Treewalk.find tw ~ident:(Typed.Toplevel_ident.to_ident c_tl.ident)
+    |> ok_exn
+    |> record_id_of_code
   in
   let tw_checked = Treewalk.of_interpreter (Driver.interpreter driver) in
   Treewalk.eval_toplevel tw_checked ~ident:c_tl.ident |> ok_exn;
   let checked_id, checked_ty =
-    Treewalk.find tw_checked ~ident:c_tl.ident |> ok_exn |> record_id_of_code
+    Treewalk.find tw_checked ~ident:(Typed.Toplevel_ident.to_ident c_tl.ident)
+    |> ok_exn
+    |> record_id_of_code
   in
   let id1, ty1 = eval_on_fresh_treewalk ~first_id:100_000 in
   let id2, ty2 = eval_on_fresh_treewalk ~first_id:200_000 in

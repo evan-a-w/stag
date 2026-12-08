@@ -62,6 +62,26 @@ module Hum = struct
   ;;
 end
 
+module Toplevel_name = struct
+  type t =
+    { name : Canonical_name.t
+    ; stamp : int
+    }
+  [@@deriving compare]
+
+  let hash t = Int.hash t.stamp
+
+  (* Weak, so that those of checks dropped are freed. *)
+  module Prelude = Stdlib.Weak.Make (struct
+      type nonrec t = t
+
+      let equal a b = compare a b = 0
+      let hash = hash
+    end)
+
+  let prelude = Prelude.create 1024
+end
+
 module Ident = struct
   type t =
     { name : Value_name.t
@@ -74,27 +94,16 @@ module Ident = struct
   let hash_fold_t state t = Int.hash_fold_t state t.stamp
   let hash t = Int.hash t.stamp
 
-  (* Weak, so that those of checks dropped are freed. *)
-  module Prelude_toplevels = Stdlib.Weak.Make (struct
-      type nonrec t = t
-
-      let equal a b = compare a b = 0
-      let hash = hash
-    end)
-
-  let prelude_toplevels = Prelude_toplevels.create 1024
-
-  (* Each copy, as that equal to it may be freed first. *)
-  let mark_prelude_toplevel t = Prelude_toplevels.add prelude_toplevels t
-
   (* The prelude's toplevels are unique by name within a check, and their stamps
      depend on how the prelude is split into units. *)
   let to_string t = Value_name.to_string t.name
 
   let sexp_of_t t =
     match t.name with
-    | Toplevel { module_ = { root = Prelude; _ }; _ }
-      when Prelude_toplevels.mem prelude_toplevels t -> Sexp.Atom (to_string t)
+    | Toplevel ({ module_ = { root = Prelude; _ }; _ } as name)
+      when Toplevel_name.Prelude.mem
+             Toplevel_name.prelude
+             { name; stamp = t.stamp } -> Sexp.Atom (to_string t)
     | Local _ | Toplevel _ ->
       Sexp.Atom [%string "%{to_string t}/%{t.stamp#Int}"]
   ;;
@@ -103,16 +112,7 @@ module Ident = struct
   include functor Hashable.Make_plain
 
   let create ~name ~stamp = { name = Local name; stamp; wildcard = false }
-
-  let create_toplevel ~name ~stamp =
-    { name = Toplevel name; stamp; wildcard = false }
-  ;;
-
   let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
-
-  let fresh_toplevel stamps name =
-    create_toplevel ~name ~stamp:(Stamp_counter.next stamps)
-  ;;
 
   let refresh stamps t =
     { name = t.name; stamp = Stamp_counter.next stamps; wildcard = false }
@@ -121,19 +121,53 @@ module Ident = struct
   let fresh_wildcard stamps =
     { name = Local "_"; stamp = Stamp_counter.next stamps; wildcard = true }
   ;;
+end
 
-  let canonical_exn t =
-    match t.name with
-    | Toplevel name -> name
-    | Local _ -> raise_s [%message "Typed.Ident.canonical_exn: a local" (t : t)]
+module Toplevel_ident = struct
+  type t = Toplevel_name.t =
+    { name : Canonical_name.t
+    ; stamp : int
+    }
+  [@@deriving compare]
+
+  let hash_fold_t state t = Int.hash_fold_t state t.stamp
+  let hash t = Int.hash t.stamp
+
+  let to_ident t =
+    { Ident.name = Toplevel t.name; stamp = t.stamp; wildcard = false }
+  ;;
+
+  let sexp_of_t t = Ident.sexp_of_t (to_ident t)
+
+  (* Each copy, as that equal to it may be freed first. *)
+  let mark_prelude_toplevel t =
+    Toplevel_name.Prelude.add Toplevel_name.prelude t
+  ;;
+
+  include functor Comparable.Make_plain
+  include functor Hashable.Make_plain
+
+  let create ~name ~stamp = { name; stamp }
+  let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
+  let to_string t = Canonical_name.to_string t.name
+
+  let of_ident (ident : Ident.t) =
+    match ident.name with
+    | Toplevel name -> Some { name; stamp = ident.stamp }
+    | Local _ -> None
   ;;
 end
 
 module Binder = struct
   type t =
     | Local of Ident.t
-    | Toplevel of Ident.t
+    | Toplevel of Toplevel_ident.t
   [@@deriving sexp_of, equal]
+
+  let ident = function
+    | Local ident -> ident
+    | Toplevel ident -> Toplevel_ident.to_ident ident
+  ;;
 end
 
 module Static_resolution = struct
@@ -167,7 +201,7 @@ module Var_ref = struct
   type t =
     | Bound of Binder.t
     | Persistent of Binder.t
-    | By_symbol of Ident.t
+    | By_symbol of Toplevel_ident.t
     | Free of string
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t
@@ -400,13 +434,13 @@ module Allocation = struct
     end
 
     type t =
-      { toplevel : Ident.t
+      { toplevel : Toplevel_ident.t
       ; lets : Let.t list
       }
     [@@deriving sexp_of]
 
     let equal a b =
-      Ident.equal a.toplevel b.toplevel
+      Toplevel_ident.equal a.toplevel b.toplevel
       && List.equal
            (fun (a : Let.t) (b : Let.t) -> Id.equal a.id b.id)
            a.lets
@@ -416,7 +450,7 @@ module Allocation = struct
     let to_string { toplevel; lets } =
       String.concat
         ~sep:"."
-        (Ident.to_string toplevel
+        (Toplevel_ident.to_string toplevel
          :: List.map lets ~f:(fun (l : Let.t) -> l.name))
     ;;
   end
@@ -836,7 +870,7 @@ module Toplevel = struct
   end
 
   type t =
-    { ident : Ident.t
+    { ident : Toplevel_ident.t
     ; kind : Kind.t
     ; scheme : Hum.Ty.t
     ; body : Expr.t
@@ -885,7 +919,7 @@ end
 module Program = struct
   module Item = struct
     type t =
-      | Toplevel of Ident.t
+      | Toplevel of Toplevel_ident.t
       | Module of string * t list
     [@@deriving sexp_of]
 

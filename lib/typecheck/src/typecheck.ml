@@ -367,10 +367,7 @@ and seen_toplevel_entry
     error
       ~loc
       (Compile_time_use_of_param
-         { toplevel = Typed.Ident.canonical_exn toplevel.ident
-         ; param
-         ; direct = true
-         })
+         { toplevel = toplevel.ident.name; param; direct = true })
   | None ->
     let%bind.Result (entry : Env.Entry.t) =
       toplevel_entry t scope toplevel ~loc
@@ -408,7 +405,10 @@ and toplevel_resolution ?static (scope : Scope.t) ~name entry =
   | Some static when not scope.check_modes ->
     Resolution.of_static scope static entry
   | Some _ | None ->
-    Resolution.of_entry scope ~name:(Value_name.to_label name) (Some entry)
+    Resolution.of_entry
+      scope
+      ~name:(Value_name.to_label (Toplevel name))
+      (Some entry)
 
 (* A [Stag.Value_ref.t]'s declaration, resolved where the code it was erased
    from was checked, so not looked up in [scope], but seen from it through its
@@ -493,7 +493,7 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
       t
       scope
       ~at
-      { name = Typed.Ident.canonical_exn ident; views }
+      { name = ident.name; views }
       ~loc
   | Bound (Local ident as binder) | Persistent (Local ident as binder) ->
     (match
@@ -545,7 +545,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
   Imports.record_use scope.program.imports (Toplevel toplevel.ident);
   Deferred_seals.use
     scope.program.deferred_seals
-    (Seal_check.enclosing (Typed.Ident.canonical_exn toplevel.ident));
+    (Seal_check.enclosing toplevel.ident.name);
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
@@ -565,7 +565,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
        error
          ~loc
          (Compile_time_use_of_param
-            { toplevel = Typed.Ident.canonical_exn toplevel.ident
+            { toplevel = toplevel.ident.name
             ; param
             ; direct = Option.is_some (Module_scope.param_of toplevel.module_)
             })
@@ -573,9 +573,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
        error
          ~loc
          (Compile_time_use_of_mutable
-            { toplevel = Typed.Ident.canonical_exn toplevel.ident
-            ; mutable_ = global
-            })
+            { toplevel = toplevel.ident.name; mutable_ = global })
      | (Some _ | None), _ -> Ok (at_scope_level entry))
   | In_progress in_progress ->
     let entry ?(defining = false) ?(scheme = in_progress.ty) mode =
@@ -620,8 +618,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
         | Some _ | None ->
           error
             ~loc
-            (Compile_time_use_of_toplevel_being_checked
-               (Typed.Ident.canonical_exn toplevel.ident)))
+            (Compile_time_use_of_toplevel_being_checked toplevel.ident.name))
      | Some _ | None ->
        (* [toplevel] is in the component being checked, so this is a recursive
           reference. A function captures nothing (toplevels are referred to by
@@ -2289,11 +2286,13 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   let name =
     match var with
     | Path (path, _) -> Syntax.Decl_path.to_string path
+    | Ref ((Bound (Local ident) | Persistent (Local ident)), _) ->
+      Typed.Ident.to_string ident
     | Ref
-        ( ( Bound (Local ident | Toplevel ident)
-          | Persistent (Local ident | Toplevel ident)
+        ( ( Bound (Toplevel ident)
+          | Persistent (Toplevel ident)
           | By_symbol ident )
-        , _ ) -> Typed.Ident.to_string ident
+        , _ ) -> Typed.Toplevel_ident.to_string ident
     | Ref (Free name, _) -> name
     | Ref (Prim prim, _) -> Canonical_name.to_string (Prim.canonical_name prim)
     | Ref (Intrinsic intrinsic, _) -> Intrinsic.public_name intrinsic
@@ -2306,23 +2305,19 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
         | By_symbol ident -> Toplevel ident
         | Free _ | Prim _ | Intrinsic _ -> assert false
       in
-      let (Local ident | Toplevel ident) = binder in
       let sealed_immutable =
-        match var with
-        | Path (path, _) ->
-          sealed_immutable scope binder ~path:(Lazy.from_val path) ~loc
-        | Ref (_, views) ->
+        match binder, var with
+        | Local _, _ -> false
+        | Toplevel _, Path (path, _) -> sealed_immutable scope ~path ~loc
+        | Toplevel ident, Ref (_, views) ->
           sealed_immutable
             scope
-            binder
-            ~path:
-              (lazy
-                (Resolved { name = Typed.Ident.canonical_exn ident; views }))
+            ~path:(Resolved { name = ident.name; views })
             ~loc
       in
       if sealed_immutable
       then error ~loc (Signature_immutable name)
-      else if Program_env.is_mutable scope.program ident
+      else if Program_env.is_mutable scope.program binder
       then Ok (var_ref, None)
       else error ~loc (Assign_to_immutable name)
     | Free free_name as var_ref ->
@@ -2371,7 +2366,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
              [%message "Assigned local not in scope" (ident : Typed.Ident.t)])
       | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident
         ->
-        ( Typed.Ident.to_string ident
+        ( Typed.Toplevel_ident.to_string ident
         , ( (let toplevel = Program_env.toplevel_of_ident scope.program ident in
              match toplevel.state with
              | In_progress { held; _ } -> held
@@ -2380,7 +2375,8 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
              | Unchecked ->
                raise_s
                  [%message
-                   "Assigned toplevel not checked" (ident : Typed.Ident.t)])
+                   "Assigned toplevel not checked"
+                     (ident : Typed.Toplevel_ident.t)])
           , [] ) )
       | Free _ ->
         ( name
@@ -3147,9 +3143,7 @@ and ensure_body_toplevels t (scope : Scope.t) =
       if Module_scope.in_instance toplevel.module_
       then (
         let body_name =
-          Module_scope.body_relative
-            toplevel.module_
-            (Typed.Ident.canonical_exn toplevel.ident)
+          Module_scope.body_relative toplevel.module_ toplevel.ident.name
         in
         match Program_env.find_toplevel scope.program body_name with
         | Some ({ state = Unchecked; _ } as body_toplevel) ->
@@ -4004,49 +3998,42 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
 
 (* Of a variable the caller names, through [views]. *)
 and binder_is_mutable ~views (scope : Scope.t) (binder : Typed.Binder.t) =
-  let (Local ident | Toplevel ident) = binder in
-  Program_env.is_mutable scope.program ident
-  && not
-       (sealed_immutable
-          scope
-          binder
-          ~path:
-            (lazy (Resolved { name = Typed.Ident.canonical_exn ident; views }))
-          ~loc:Loc.none)
-
-(* Whether a seal [scope] sees the toplevel [binder] through, named by [path],
-   declares it [val], not [val mut], or hides it. *)
-and sealed_immutable
-  ~(path : Syntax.Decl_path.t Lazy.t)
-  (scope : Scope.t)
-  (binder : Typed.Binder.t)
-  ~loc
-  =
+  Program_env.is_mutable scope.program binder
+  &&
   match binder with
-  | Local _ -> false
-  | Toplevel _ ->
-    let seals =
-      match force path with
-      | (Path _ | Root _ | Resolved_module _) as path ->
-        (match Module_scope.find_value scope.module_ path ~loc with
-         | Ok (Toplevel { seals; _ }) -> Some seals
-         | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
-      | Resolved decl ->
-        Module_scope.resolved_seen
-          scope.module_
-          decl
-          Value
-          ~loc
-          ~unbound:(fun path -> Not_in_scope path)
-        |> Result.ok
-        |> Option.map ~f:snd
-    in
-    (match seals with
-     | None -> true
-     | Some seals ->
-       List.exists
-         (List.filter_map seals ~f:Module_scope.sig_val)
-         ~f:(fun sig_val -> not sig_val.mut_))
+  | Local _ -> true
+  | Toplevel ident ->
+    not
+      (sealed_immutable
+         scope
+         ~path:(Resolved { name = ident.name; views })
+         ~loc:Loc.none)
+
+(* Whether a seal [scope] sees the toplevel [path] names through declares it
+   [val], not [val mut], or hides it. *)
+and sealed_immutable ~(path : Syntax.Decl_path.t) (scope : Scope.t) ~loc =
+  let seals =
+    match path with
+    | (Path _ | Root _ | Resolved_module _) as path ->
+      (match Module_scope.find_value scope.module_ path ~loc with
+       | Ok (Toplevel { seals; _ }) -> Some seals
+       | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
+    | Resolved decl ->
+      Module_scope.resolved_seen
+        scope.module_
+        decl
+        Value
+        ~loc
+        ~unbound:(fun path -> Not_in_scope path)
+      |> Result.ok
+      |> Option.map ~f:snd
+  in
+  match seals with
+  | None -> true
+  | Some seals ->
+    List.exists
+      (List.filter_map seals ~f:Module_scope.sig_val)
+      ~f:(fun sig_val -> not sig_val.mut_)
 
 (* The assignedness of an entry provided by [binder]: code may assign it only if
    it is mutable. *)
@@ -4764,9 +4751,12 @@ let declare
     let toplevel =
       lazy
         (let ident = Program_env.fresh_toplevel_ident program name in
-         if in_prelude then Typed.Ident.mark_prelude_toplevel ident;
+         if in_prelude then Typed.Toplevel_ident.mark_prelude_toplevel ident;
          (match kind with
-          | Mut -> Hash_set.add program.mutable_idents ident
+          | Mut ->
+            Hash_set.add
+              program.mutable_idents
+              (Typed.Toplevel_ident.to_ident ident)
           | Value | Function _ | External _ -> ());
          Toplevel_binding.create
            ~ident
@@ -6076,7 +6066,7 @@ let rec match_items
        with
        | Some (_, (), defined_at), Some (toplevel, seals) ->
          let mutable_ =
-           Program_env.is_mutable program toplevel.ident
+           Program_env.is_mutable program (Toplevel toplevel.ident)
            && List.for_all seals ~f:(fun seal ->
              match Module_scope.sig_val seal with
              | Some sig_val -> sig_val.mut_

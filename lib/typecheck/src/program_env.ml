@@ -368,7 +368,7 @@ let isolated t ~f =
 
 let warnings t = errors_of t.warnings
 let fresh_ident t name = Typed.Ident.fresh t.stamps name
-let fresh_toplevel_ident t name = Typed.Ident.fresh_toplevel t.stamps name
+let fresh_toplevel_ident t name = Typed.Toplevel_ident.fresh t.stamps name
 
 let find_toplevel t name =
   (match Hashtbl.find t.toplevels name with
@@ -388,7 +388,7 @@ let toplevel t name =
       [%message "Program_env.toplevel: not found" (name : Canonical_name.t)]
 ;;
 
-let toplevel_of_ident t ident = toplevel t (Typed.Ident.canonical_exn ident)
+let toplevel_of_ident t (ident : Typed.Toplevel_ident.t) = toplevel t ident.name
 
 let add_info t ident ~ty ~level =
   let info = { Typed.Ident_info.ty; level } in
@@ -415,7 +415,9 @@ let embedded t ident =
     info)
 ;;
 
-let is_mutable t ident = Hash_set.mem t.mutable_idents ident
+let is_mutable t binder =
+  Hash_set.mem t.mutable_idents (Typed.Binder.ident binder)
+;;
 
 exception Uses_unfinished
 

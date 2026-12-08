@@ -240,8 +240,8 @@ type t =
   ; c_functions : C_call.t
   ; stamps : Stamp_counter.t
   ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
-  ; known_toplevels : Typed.Ident.Hash_set.t
-  ; default_global_ids : Compiled.Global_id.t Typed.Ident.Table.t
+  ; known_toplevels : Typed.Toplevel_ident.Hash_set.t
+  ; default_global_ids : Compiled.Global_id.t Typed.Toplevel_ident.Table.t
   ; global_slots : Global_entry.t Compiled.Global_id.Table.t
   ; mutable persistent_roots : Root_table.Id.t list
   ; mutable check_code :
@@ -266,8 +266,8 @@ let create_with_config ?gc_config ~stamps () =
   ; c_functions = C_call.create ()
   ; stamps
   ; ident_info = Typed.Ident.Table.create ()
-  ; known_toplevels = Typed.Ident.Hash_set.create ()
-  ; default_global_ids = Typed.Ident.Table.create ()
+  ; known_toplevels = Typed.Toplevel_ident.Hash_set.create ()
+  ; default_global_ids = Typed.Toplevel_ident.Table.create ()
   ; global_slots = Compiled.Global_id.Table.create ()
   ; persistent_roots = []
   ; check_code = None
@@ -329,7 +329,7 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
          raise_s
            [%message
              "Runtime_eval.add_scc: toplevel already evaluated"
-               (ident : Typed.Ident.t)]
+               (ident : Typed.Toplevel_ident.t)]
        | Some { state = Unevaluated | Failed _; _ } | None -> ()));
   List.iter scc.members ~f:(fun { ident; _ } ->
     Hash_set.add t.known_toplevels ident);
@@ -338,7 +338,9 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
 ;;
 
 let global_info t ~ident =
-  if Hash_set.mem t.known_toplevels ident
+  if Option.exists
+       (Typed.Toplevel_ident.of_ident ident)
+       ~f:(Hash_set.mem t.known_toplevels)
      || Option.is_some (Lower.persistent_entry t.lower ident)
   then Hashtbl.find t.ident_info ident
   else None
@@ -2984,33 +2986,33 @@ let eval_toplevel t ~ident =
 ;;
 
 let find t ~ident =
-  if Hash_set.mem t.known_toplevels ident
-  then (
-    let%bind gid = default_global_id t ~ident in
+  match Typed.Toplevel_ident.of_ident ident with
+  | Some toplevel when Hash_set.mem t.known_toplevels toplevel ->
+    let%bind gid = default_global_id t ~ident:toplevel in
     let entry = global_entry t gid in
-    match entry.state with
-    | Evaluated ->
-      let g = Lower.global t.lower gid in
-      Ok
-        (Value.of_memory
-           ~state:t.state
-           ~runtime_types:(Lower.runtime_types t.lower)
-           ~ty:g.ty
-           ~layout:g.layout
-           ~src_s:(Rt.Global.scalars entry.storage)
-           ~src_p:(Rt.Global.ptrs entry.storage))
-    | Unevaluated | Evaluating | Failed _ ->
-      Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
-  else (
-    match Lower.persistent_entry t.lower ident with
-    | Some (Value { snap; capture_ty = _ }) ->
-      Ok
-        (Value.of_snapshot
-           ~state:t.state
-           ~runtime_types:(Lower.runtime_types t.lower)
-           snap)
-    | Some (Poly_fn _ | Poly_value _) | None ->
-      Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
+    (match entry.state with
+     | Evaluated ->
+       let g = Lower.global t.lower gid in
+       Ok
+         (Value.of_memory
+            ~state:t.state
+            ~runtime_types:(Lower.runtime_types t.lower)
+            ~ty:g.ty
+            ~layout:g.layout
+            ~src_s:(Rt.Global.scalars entry.storage)
+            ~src_p:(Rt.Global.ptrs entry.storage))
+     | Unevaluated | Evaluating | Failed _ ->
+       Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
+  | Some _ | None ->
+    (match Lower.persistent_entry t.lower ident with
+     | Some (Value { snap; capture_ty = _ }) ->
+       Ok
+         (Value.of_snapshot
+            ~state:t.state
+            ~runtime_types:(Lower.runtime_types t.lower)
+            snap)
+     | Some (Poly_fn _ | Poly_value _) | None ->
+       Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
 ;;
 
 let check_run_code t code ~ty ~level =

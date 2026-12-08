@@ -61,7 +61,7 @@ module Entry : sig
 
   val toplevel
     :  defining:bool
-    -> ident:Typed.Ident.t
+    -> ident:Typed.Toplevel_ident.t
     -> scheme:Type.ty
     -> mode:Binding.t
     -> held:Binding.t option

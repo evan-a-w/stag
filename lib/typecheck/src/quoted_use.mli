@@ -14,7 +14,7 @@ module Via : sig
 end
 
 type t =
-  { awaited : Typed.Ident.t
+  { awaited : Typed.Toplevel_ident.t
   ; ty : Type.ty
   ; loc : Loc.t
   (** Of the use, or of the instance of the scheme it is in ([via]). *)
@@ -30,7 +30,7 @@ type t =
 [@@deriving sexp_of]
 
 val create
-  :  awaited:Typed.Ident.t
+  :  awaited:Typed.Toplevel_ident.t
   -> ty:Type.ty
   -> loc:Loc.t
   -> reporter:Reporter.t

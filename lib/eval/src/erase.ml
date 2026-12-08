@@ -201,7 +201,7 @@ let expr_or_error
       let%map name = local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
-      Ok (resolved (Typed.Ident.canonical_exn ident))
+      Ok (resolved ident.name)
     | Free name ->
       Ok (Syntax.Decl_path.of_value_name (Value_name.of_label name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
@@ -322,8 +322,8 @@ let expr_or_error
             | `Local name ->
               Some (Syntax.Decl_path.Path (Syntax.Path.name name))
             | `Toplevel _ when Value_name.is_toplevel key -> None
-            | `Toplevel (ident : Typed.Ident.t) ->
-              Some (resolved (Typed.Ident.canonical_exn ident))
+            | `Toplevel (ident : Typed.Toplevel_ident.t) ->
+              Some (resolved ident.name)
           in
           if not renamed
           then Ok None

@@ -59,13 +59,13 @@ let run
          List.iter scc.members ~f:(fun { ident; _ } ->
            if List.mem
                 (List.map show ~f:Canonical_name.toplevel)
-                (Typed.Ident.canonical_exn ident)
+                ident.name
                 ~equal:Canonical_name.equal
            then
              print_s
                [%sexp
-                 (ident.name : Value_name.t)
-                 , (Interpreter.find (Driver.interpreter driver) ~ident
+                 (ident.name : Canonical_name.t)
+                 , (Interpreter.find_toplevel (Driver.interpreter driver) ~ident
                     |> ok_exn
                     : Interpreter.Value.t)])))
 ;;
