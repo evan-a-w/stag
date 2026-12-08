@@ -53,40 +53,56 @@ let find t pin =
   | None -> Map.find t.context pin
 ;;
 
-let bounds_assuming points node =
+let points t = Map.data t.pins @ Map.data t.context
+
+let assert_point ({ node; point } : Point.t) =
+  let reason = Mode.Reason.create "the instance has it" in
+  Result.bind (Mode.Var.Node.at_least node point reason) ~f:(fun () ->
+    Mode.Var.Node.at_most node point reason)
+;;
+
+let cannot_hold points =
+  raise_s
+    [%message
+      "Mode_instance: the points of an instance cannot hold together"
+        ~points:
+          (List.map points ~f:(fun ({ node; point } : Point.t) ->
+             ( Mode.Var.Node.var_id node
+             , Mode.Var.Node.axis node
+             , point
+             , Mode.Var.Node.lower node
+             , Mode.Var.Node.upper node ))
+           : (int * Mode.Axis.Any.t * int * int * int) list)]
+;;
+
+(* [f ()] while [points] hold, which are then undone: the bounds of every node
+   [f] reads are those [points] imply. *)
+let assuming points ~f =
   match points with
-  | [] -> Mode.Var.Node.lower node, Mode.Var.Node.upper node
+  | [] -> f ()
   | points ->
-    let reason = Mode.Reason.create "the instance has it" in
     (match
        Mode.Var.assuming
-         (fun () ->
-           List.map points ~f:(fun ({ node; point } : Point.t) ->
-             Result.bind
-               (Mode.Var.Node.at_least node point reason)
-               ~f:(fun () -> Mode.Var.Node.at_most node point reason))
-           |> Result.all_unit)
-         ~read:(fun () -> Mode.Var.Node.lower node, Mode.Var.Node.upper node)
+         (fun () -> List.map points ~f:assert_point |> Result.all_unit)
+         ~read:f
      with
-     | Some bounds -> bounds
-     | None ->
-       raise_s
-         [%message
-           "Mode_instance: the points of an instance cannot hold together"
-             ~points:
-               (List.map points ~f:(fun { node; point } ->
-                  ( Mode.Var.Node.var_id node
-                  , Mode.Var.Node.axis node
-                  , point
-                  , Mode.Var.Node.lower node
-                  , Mode.Var.Node.upper node ))
-                : (int * Mode.Axis.Any.t * int * int * int) list)])
+     | Some result -> result
+     | None -> cannot_hold points)
+;;
+
+let node_bounds node = Mode.Var.Node.lower node, Mode.Var.Node.upper node
+
+(* Within [assuming], [point] fixed too. *)
+let fix point =
+  match assert_point point with
+  | Ok () -> ()
+  | Error (_ : Mode.Error.t) -> cannot_hold [ point ]
 ;;
 
 let bounds t node =
   match find t (Pin.of_node node) with
   | Some { point; _ } -> point, point
-  | None -> bounds_assuming (Map.data t.pins @ Map.data t.context) node
+  | None -> assuming (points t) ~f:(fun () -> node_bounds node)
 ;;
 
 let nodes var =
@@ -266,33 +282,54 @@ let axes ~observed =
   if observed then Mode.Axis.Any.all else [ Mode.Axis.Any.T Locality ]
 ;;
 
-let least ~observed scheme =
-  List.fold (vars scheme) ~init:empty ~f:(fun t var ->
-    List.fold
-      (List.map (axes ~observed) ~f:(fun (T axis) -> Mode.Var.node var axis))
-      ~init:t
-      ~f:(fun t node ->
-        let pin = Pin.of_node node in
-        if Map.mem t.pins pin
-        then t
-        else (
-          let lower, _ = bounds t node in
-          { t with
-            pins = Map.set t.pins ~key:pin ~data:{ node; point = lower }
-          })))
+(* [f ()] while [points] hold, with what [f] fixes, all then undone. *)
+let fixing points ~f =
+  match
+    Mode.Var.assuming
+      (fun () -> List.map points ~f:assert_point |> Result.all_unit)
+      ~read:f
+  with
+  | Some result -> result
+  | None -> cannot_hold points
 ;;
 
-(* What the instance [side] is on [axis], read through [parent]. A variable
-   [parent] leaves open is at its least solution, as the checker defaults it,
-   but for locality, where code is laid out for the most local it may be, but at
-   heap-escaping boundaries. *)
+(* Each of [nodes] not yet in [pins] fixed to its bound [point_of] gives, once
+   those before it are: within [fixing]. *)
+let fix_all nodes ~pins ~point_of =
+  List.fold nodes ~init:pins ~f:(fun pins (node, x) ->
+    let pin = Pin.of_node node in
+    if Map.mem pins pin
+    then pins
+    else (
+      let point = { Point.node; point = point_of node x } in
+      fix point;
+      Map.set pins ~key:pin ~data:point))
+;;
+
+let least ~observed scheme =
+  let nodes =
+    List.concat_map (vars scheme) ~f:(fun var ->
+      List.map (axes ~observed) ~f:(fun (T axis) -> Mode.Var.node var axis, ()))
+  in
+  let pins =
+    fixing [] ~f:(fun () ->
+      fix_all nodes ~pins:Pin.Map.empty ~point_of:(fun node () ->
+        Mode.Var.Node.lower node))
+  in
+  { empty with pins }
+;;
+
+(* What the instance [side] is on [axis], read through [parent], within
+   [assuming (points parent)]. A variable [parent] leaves open is at its least
+   solution, as the checker defaults it, but for locality, where code is laid
+   out for the most local it may be, but at heap-escaping boundaries. *)
 let read ~parent (side : Side.t) (T axis : Mode.Axis.Any.t) =
   match Side.on_axis side axis with
   | `Point point -> Some point
   | `None -> None
   | `Var var ->
     let node = Mode.Var.node var axis in
-    let lower, upper = bounds parent node in
+    let lower, upper = node_bounds node in
     (match axis with
      | Locality
        when not
@@ -344,21 +381,27 @@ let match_ ~expand ~parent ~caller ~nested ~observed ~scheme ~instance =
       })
     else { empty with context }
   in
-  List.fold pairs ~init ~f:(fun t (var, side') ->
-    List.fold (axes ~observed) ~init:t ~f:(fun t axis ->
-      match read ~parent:caller side' axis with
-      | None -> t
-      | Some used ->
-        let (T axis') = axis in
-        let node = Mode.Var.node var axis' in
-        let lower, upper = bounds t node in
-        { t with
-          pins =
-            Map.set
-              t.pins
-              ~key:(Pin.of_node node)
-              ~data:{ node; point = Int.max lower (Int.min used upper) }
-        }))
+  match pairs with
+  | [] -> init
+  | pairs ->
+    let used =
+      assuming (points caller) ~f:(fun () ->
+        List.concat_map pairs ~f:(fun (var, side') ->
+          List.filter_map (axes ~observed) ~f:(fun (T axis as any) ->
+            read ~parent:caller side' any
+            |> Option.map ~f:(fun used -> Mode.Var.node var axis, used))))
+    in
+    let pins =
+      fixing (points init) ~f:(fun () ->
+        List.fold used ~init:init.pins ~f:(fun pins (node, used) ->
+          let lower, upper = node_bounds node in
+          let point =
+            { Point.node; point = Int.max lower (Int.min used upper) }
+          in
+          fix point;
+          Map.set pins ~key:(Pin.of_node node) ~data:point))
+    in
+    { init with pins }
 ;;
 
 module Key = struct
@@ -378,8 +421,9 @@ module Resolved = struct
   [@@deriving compare, equal, hash, sexp_of]
 end
 
-let resolve t var (T axis : Mode.Axis.Any.t) ~number =
-  let lower, upper = bounds t (Mode.Var.node var axis) in
+(* Within [assuming]. *)
+let resolve var (T axis : Mode.Axis.Any.t) ~number =
+  let lower, upper = node_bounds (Mode.Var.node var axis) in
   if lower = upper
   then Resolved.Point lower
   else if Mode.Var.is_generic var
@@ -400,17 +444,18 @@ let atoms t args =
       Hashtbl.length numbers)
   in
   let atoms = Queue.create () in
-  List.iter args ~f:(fun arg ->
-    walk_pairs
-      ~expand:(fun _ _ -> None)
-      arg
-      ~other:None
-      ~f:(fun side _ ->
-        List.iter Mode.Axis.Any.all ~f:(fun (T axis' as axis) ->
-          match Side.on_axis side axis' with
-          | `None -> ()
-          | `Point point -> Queue.enqueue atoms (Resolved.Point point)
-          | `Var var -> Queue.enqueue atoms (resolve t var axis ~number))));
+  assuming (points t) ~f:(fun () ->
+    List.iter args ~f:(fun arg ->
+      walk_pairs
+        ~expand:(fun _ _ -> None)
+        arg
+        ~other:None
+        ~f:(fun side _ ->
+          List.iter Mode.Axis.Any.all ~f:(fun (T axis' as axis) ->
+            match Side.on_axis side axis' with
+            | `None -> ()
+            | `Point point -> Queue.enqueue atoms (Resolved.Point point)
+            | `Var var -> Queue.enqueue atoms (resolve var axis ~number)))));
   Queue.to_list atoms
 ;;
 
@@ -419,41 +464,47 @@ let set_point (const : Mode.Const.t) (T axis : Mode.Axis.Any.t) point =
   Mode.Const.set const axis (C.of_index_exn point)
 ;;
 
-let const t var =
+(* Within [assuming]. *)
+let const var =
   List.fold_until
     Mode.Axis.Any.all
     ~init:Mode.Const.min
     ~f:(fun const axis ->
-      match resolve t var axis ~number:(fun _ -> 0) with
+      match resolve var axis ~number:(fun _ -> 0) with
       | Point point -> Continue (set_point const axis point)
       | Open _ -> Stop None)
     ~finish:Option.some
 ;;
 
-let least_const t var =
+(* Within [assuming]. *)
+let least_const var =
   List.fold
     Mode.Axis.Any.all
     ~init:Mode.Const.min
     ~f:(fun const (T axis' as axis) ->
-      match resolve t var axis ~number:(fun _ -> 0) with
+      match resolve var axis ~number:(fun _ -> 0) with
       | Point point -> set_point const axis point
       | Open _ ->
-        set_point const axis (fst (bounds t (Mode.Var.node var axis'))))
+        set_point const axis (Mode.Var.Node.lower (Mode.Var.node var axis')))
 ;;
 
 let fixed t ty ~polymorphic =
-  List.fold (vars ty) ~init:Int.Map.empty ~f:(fun fixed var ->
-    let id = Mode.Var.id var in
-    if Map.mem fixed id
-    then fixed
-    else (
-      match if polymorphic then const t var else Some (least_const t var) with
-      | Some const -> Map.set fixed ~key:id ~data:const
-      | None -> fixed))
+  match vars ty with
+  | [] -> Int.Map.empty
+  | vars ->
+    assuming (points t) ~f:(fun () ->
+      List.fold vars ~init:Int.Map.empty ~f:(fun fixed var ->
+        let id = Mode.Var.id var in
+        if Map.mem fixed id
+        then fixed
+        else (
+          match if polymorphic then const var else Some (least_const var) with
+          | Some const -> Map.set fixed ~key:id ~data:const
+          | None -> fixed)))
 ;;
 
 let binding t mode =
   match mode with
-  | Some var -> least_const t var
+  | Some var -> assuming (points t) ~f:(fun () -> least_const var)
   | None -> Mode.Const.min
 ;;
