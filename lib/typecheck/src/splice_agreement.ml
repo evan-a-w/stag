@@ -178,9 +178,14 @@ let record_failure t ~viewpoint ~loc ~code reported =
   then (
     let key = splice_key ~viewpoint ~loc ~code in
     match Hashtbl.find t key with
-    | Some (Splice.Body _) -> ()
-    | Some (Body_failed _ | Instances _) | None ->
-      Hashtbl.set t ~key ~data:(Body_failed reported))
+    | Some (Splice.Body _) -> None
+    | Some (Body_failed before) ->
+      Hashtbl.set t ~key ~data:(Body_failed reported);
+      Some before
+    | Some (Instances _) | None ->
+      Hashtbl.set t ~key ~data:(Body_failed reported);
+      None)
+  else None
 ;;
 
 let body_status t ~viewpoint ~loc ~code =

@@ -42,6 +42,9 @@ module Reported : sig
       | Prelude_check
       (** By the check of the whole prelude, which reports the errors of
           declaring its names (see [Prelude_units.prepare]). *)
+      | Imported_unit
+      (** By the check of a unit of the prelude, in a program of its own, whose
+          witnesses its users can't check. *)
       | Alias_check
       (** By the check of a module alias that names nothing
           ([Typecheck_error.Alias_unresolvable]). *)
@@ -53,13 +56,10 @@ module Reported : sig
   end
 
   val assume : Assume.t -> t
-
-  (** The entry of the sink it was reported to, if it was. *)
-  val id : t -> int option
 end
 
 (** Only [Program_env] creates one: it is what checks the witnesses it makes
-    (see [dropped]). *)
+    (see [dropped]). Each is distinct: a witness of one is foreign to another. *)
 type 'a t
 
 val create : unit -> 'a t
@@ -67,14 +67,20 @@ val create : unit -> 'a t
 (** Adds an entry, numbered after those before it. *)
 val report : 'a t -> 'a -> Reported.t
 
+(** The number of [reported]'s entry, if of [t]. *)
+val id : _ t -> Reported.t -> int option
+
+(** Whether [reported] is of an entry of [t]. *)
+val owns : _ t -> Reported.t -> bool
+
+(** Whether [reported] is of an entry of another sink. *)
+val foreign : _ t -> Reported.t -> bool
+
 module Mark : sig
   type t
 end
 
 val mark : _ t -> Mark.t
-
-(** The witness of the latest entry kept since [since]. *)
-val reported_since : _ t -> since:Mark.t -> Reported.t option
 
 (** Those kept, latest first, with their witnesses. *)
 val to_list : 'a t -> (Reported.t * 'a) list
@@ -86,5 +92,12 @@ val since : 'a t -> since:Mark.t -> (Reported.t * 'a) list
     [dropped] from then on. *)
 val retain : 'a t -> since:Mark.t -> f:('a -> bool) -> unit
 
-(** Whether [reported] is of an entry since dropped. *)
+(** Records that the error [old] witnesses was reported again, as [by]: as of
+    code checked again once abandoned. *)
+val replace : _ t -> old:Reported.t -> by:Reported.t -> unit
+
+(** [reported], or what replaced it, transitively. *)
+val resolve : _ t -> Reported.t -> Reported.t
+
+(** Whether [reported] (resolved) is of an entry of [t] since dropped. *)
 val dropped : _ t -> Reported.t -> bool

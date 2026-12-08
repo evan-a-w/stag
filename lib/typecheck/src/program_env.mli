@@ -77,10 +77,11 @@ val create
 val mark_syntax_errors : t -> unit
 val allocation_id : t -> Typed.Allocation.Id.t
 
-(** Reports [error], or, from an instance, mutes it. The witness is of what
-    reports it: this report, the explanation of an error not shown (that of
-    [Already_reported], of an alias for [Alias_unresolvable], of the seal for an
-    item its signature declares erroneously), or, muted, [Instance_code]. *)
+(** Reports [error], or, from an instance, mutes it. A [fallback] error is shown
+    only if no other of [component] is. The witness is of what reports it: this
+    report, the explanation of an error not shown (that of [Already_reported],
+    of an alias for [Alias_unresolvable], of the seal for an item its signature
+    declares erroneously), or, muted, [Instance_code]. *)
 val report
   :  ?component:Component.t
   -> ?once:Once_key.t
@@ -107,15 +108,14 @@ end
 
 val mark : t -> Mark.t
 
-(** The witness of the latest error reported since [since] and kept: muted ones
-    don't count. *)
+(** The witness of the latest error reported since [since] and kept (its
+    explanation, if not shown): muted ones don't count. *)
 val reported_since : t -> since:Mark.t -> Error_sink.Reported.t option
 
 (** Drops the errors [f] holds of among those reported or muted since [since]:
     consequences of an error reported instead. *)
 val retract : t -> since:Mark.t -> f:(Typecheck_error.t -> bool) -> unit
 
-(** A [fallback] error is shown only if no other of the component is. *)
 val report_by
   :  ?fallback:bool
   -> t
@@ -139,12 +139,20 @@ val errors : t -> Typecheck_error.t list
 (** Those [muted], in order, but those not shown. *)
 val muted_errors : t -> Typecheck_error.t list
 
-(** The errors kept and not abandoned that are not shown as explained by a
-    report since dropped or abandoned, with that witness: each a bug of the
-    checker. *)
-val dangling_explanations
-  :  t
-  -> (Typecheck_error.t * Error_sink.Reported.t) list
+(** Where a witness stood in for an error, in code not abandoned, but its report
+    (through what explains it, and what replaced it) was dropped or abandoned,
+    with that witness: each a bug of the checker. *)
+val dangling_explanations : t -> (Loc.t * Error_sink.Reported.t) list
+
+(** That [reported] stood in for an error (of code of [component], if it may be
+    abandoned) other than by reporting it as [Already_reported]: checked by
+    [dangling_explanations]. *)
+val note_explained
+  :  ?component:Component.t
+  -> t
+  -> loc:Loc.t
+  -> Error_sink.Reported.t
+  -> unit
 
 (** Runs [f], then forgets the errors and warnings it reported but those
     [report_declaration]'s, returning the errors, and the infos it added to

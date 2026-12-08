@@ -25,6 +25,8 @@ module Sinks = struct
   type t =
     { reports : Report.t Error_sink.t
     ; muted : Muted.t Error_sink.t (* Of instances' code. *)
+    ; mutable noted : (Loc.t * Component.t option * Error_sink.Reported.t) list
+    (* Witnesses that stood in for errors other than by a report. *)
     }
 end
 
@@ -71,6 +73,13 @@ let add_scc t ((_, allocations) as entry) =
   List.iter allocations ~f:(Queue.enqueue t.allocations)
 ;;
 
+(* A witness of another program's check: a unit of the prelude's. *)
+let local t (reported : Error_sink.Reported.t) =
+  if Error_sink.foreign t.sinks.reports reported
+  then Error_sink.Reported.assume Imported_unit
+  else reported
+;;
+
 (* What reports [error], if not this: [Already_reported]'s witness, the alias's
    check for [Alias_unresolvable], or the seal's for an error its signature
    declares erroneously. *)
@@ -89,7 +98,7 @@ let rec explanation t error =
     else Typecheck_error.reported error
 
 and report_as ~declaration ?component ?once ?(fallback = false) t error =
-  let explanation = explanation t error in
+  let explanation = Option.map (explanation t error) ~f:(local t) in
   if t.muted
   then (
     ignore
@@ -106,7 +115,7 @@ and report_as ~declaration ?component ?once ?(fallback = false) t error =
     in
     Imports.record_error
       t.imports
-      ~seq:(Option.value_exn (Error_sink.Reported.id reported));
+      ~seq:(Option.value_exn (Error_sink.id t.sinks.reports reported));
     Option.value explanation ~default:reported)
 
 and use_seals t check =
@@ -141,7 +150,15 @@ let mark t =
 ;;
 
 let reported_since t ~(since : Mark.t) =
-  Error_sink.reported_since t.sinks.reports ~since:since.reported
+  match Error_sink.since t.sinks.reports ~since:since.reported with
+  | (reported, { Report.explanation; _ }) :: _ ->
+    Some (Option.value explanation ~default:reported)
+  | [] -> None
+;;
+
+let note_explained ?component t ~loc reported =
+  let reported = local t reported in
+  t.sinks.noted <- (loc, component, reported) :: t.sinks.noted
 ;;
 
 let retract t ~(since : Mark.t) ~f =
@@ -270,31 +287,52 @@ let imported_uses t ~drop =
       then
         Hashtbl.set
           reports
-          ~key:(Option.value_exn (Error_sink.Reported.id reported))
+          ~key:(Option.value_exn (Error_sink.id t.sinks.reports reported))
           ~data:{ Imports.Report.error; component; once; fallback });
   Imports.uses t.imports ~report:(Hashtbl.find reports)
 ;;
 
-(* Of the errors shown, those not reported as their witnesses say: what explains
-   them was dropped by [retract] or [isolated], or abandoned. *)
+(* Where a witness stood in for an error (a report explained by it, or one
+   [note_explained]) in code not abandoned, but what it witnesses, followed
+   through what explains it and what replaced it, was dropped by [retract] or
+   [isolated], or abandoned. *)
 let dangling_explanations t =
-  let entries = Error_sink.to_list t.sinks.reports in
+  let sink = t.sinks.reports in
+  let entries = Error_sink.to_list sink in
+  let explanations = Int.Table.create () in
   let abandoned = Int.Hash_set.create () in
-  List.iter entries ~f:(fun (reported, { Report.component; _ }) ->
+  List.iter entries ~f:(fun (reported, { Report.component; explanation; _ }) ->
+    let id = Option.value_exn (Error_sink.id sink reported) in
     if Option.exists component ~f:Component.is_abandoned
-    then
-      Option.iter (Error_sink.Reported.id reported) ~f:(Hash_set.add abandoned));
-  List.filter_map
-    entries
-    ~f:(fun (_, { Report.error; explanation; component; _ }) ->
-      match explanation with
-      | Some explanation
-        when (not (Option.exists component ~f:Component.is_abandoned))
-             && (Error_sink.dropped t.sinks.reports explanation
-                 || Option.exists
-                      (Error_sink.Reported.id explanation)
-                      ~f:(Hash_set.mem abandoned)) -> Some (error, explanation)
-      | Some _ | None -> None)
+    then Hash_set.add abandoned id;
+    Option.iter explanation ~f:(fun explanation ->
+      Hashtbl.set explanations ~key:id ~data:explanation));
+  let rec final reported ~fuel =
+    let reported = Error_sink.resolve sink reported in
+    match
+      Option.bind (Error_sink.id sink reported) ~f:(Hashtbl.find explanations)
+    with
+    | Some explanation when fuel > 0 -> final explanation ~fuel:(fuel - 1)
+    | Some _ | None -> reported
+  in
+  let dangling reported =
+    let reported = final reported ~fuel:(List.length entries) in
+    Error_sink.dropped sink reported
+    || Option.exists (Error_sink.id sink reported) ~f:(Hash_set.mem abandoned)
+  in
+  let uses =
+    List.filter_map
+      entries
+      ~f:(fun (_, { Report.error; explanation; component; _ }) ->
+        Option.map explanation ~f:(fun explanation ->
+          error.loc, component, explanation))
+    @ t.sinks.noted
+  in
+  List.filter_map uses ~f:(fun (loc, component, reported) ->
+    Option.some_if
+      ((not (Option.exists component ~f:Component.is_abandoned))
+       && dangling reported)
+      (loc, reported))
   |> List.rev
 ;;
 
@@ -466,7 +504,11 @@ let create
       ; exports = String.Table.create ()
       ; externals = String.Table.create ()
       ; unfinished = Stack.create ()
-      ; sinks = { reports = Error_sink.create (); muted = Error_sink.create () }
+      ; sinks =
+          { reports = Error_sink.create ()
+          ; muted = Error_sink.create ()
+          ; noted = []
+          }
       ; warnings = []
       ; syntax_errors = false
       ; muted = false
@@ -582,12 +624,15 @@ let record_splice t ~viewpoint ~loc ~code expansion =
 ;;
 
 let record_splice_failure t ~viewpoint ~loc ~code reported =
-  Splice_agreement.record_failure
-    t.splice_agreement
-    ~viewpoint
-    ~loc
-    ~code
-    reported
+  (* Read by instances, as [Already_reported], which they report. *)
+  Option.iter
+    (Splice_agreement.record_failure
+       t.splice_agreement
+       ~viewpoint
+       ~loc
+       ~code
+       reported)
+    ~f:(fun old -> Error_sink.replace t.sinks.reports ~old ~by:reported)
 ;;
 
 let splice_body_status t ~viewpoint ~loc ~code =

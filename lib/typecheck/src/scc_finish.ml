@@ -84,6 +84,11 @@ let relate_use t (program : Program_env.t) (use : Quoted_use.t) ~ty =
                has_failed (Program_env.toplevel program via.toplevel)))
         with
         | Some reported ->
+          Program_env.note_explained
+            program
+            ~component:use.reporter.component
+            ~loc:use.loc
+            reported;
           Component.fail use.reporter.component reported;
           reported
         | None -> Program_env.report_use program use error

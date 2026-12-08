@@ -1287,8 +1287,12 @@ ergonomics.
 failed splices, failed declarations and quoted uses. A report suppressed as
 explained by a witness whose report was later dropped (`retract`,
 `isolated`) or abandoned is turned into an internal error at the end of the
-check (`Program_env.dangling_explanations`). Still trusted rather than
-checked:
+check (`Program_env.dangling_explanations`), as is one noted
+(`Program_env.note_explained`: quoted uses failed as a template or a
+scheme did, nested functor-signature mismatches). Each sink has its own
+identity: a witness of a prelude unit's own check is `Imported_unit` to
+its users. A splice failing again once checked again replaces its first
+witness (`Error_sink.replace`). Still trusted rather than checked:
 
 - `Reported.Assume` reasons each name a check elsewhere that reports
   (`Seal_check`, `Seal_match`, `Cut_instance`, `Signature_check`,
@@ -1297,10 +1301,8 @@ checked:
   instances (`Splice_agreement.record_failure`) before its error is
   reported a few frames up. Redesign: report at the failure site with the
   wrappers (`Module_scope.within`, `Generated.wrap_error`) applied there.
-- Only witnesses that reach `Program_env.report` (as `Already_reported`)
-  are checked for dangling. Witnesses consumed elsewhere (a component
-  failed, a splice `Failed`, a caller dropping `is_already_reported` errors)
-  are not; checking them means recording each use with `Program_env`.
+- `Component.fail`'s witness, and callers that drop `is_already_reported`
+  errors without reporting or noting them.
 - Module lookups return `Typecheck_error.t` for both "absent" and real
   errors, and many callers match `Error _ -> None` as "absent". A lookup
   result type separating the two would let those sites be audited by type.

@@ -6360,8 +6360,10 @@ let rec match_items
                 let failed = ref false in
                 let nested ~kind _ (error : Typecheck_error.t) =
                   failed := true;
-                  if not (Typecheck_error.is_already_reported error)
-                  then mismatch ~loc:item.loc (kind error.kind)
+                  match Typecheck_error.reported error with
+                  | Some reported ->
+                    Program_env.note_explained program ~loc:item.loc reported
+                  | None -> mismatch ~loc:item.loc (kind error.kind)
                 in
                 List.iter params ~f:(fun (param, impl_param, module_, items) ->
                   (* Its values are stubs: errors of their modes too are the
@@ -7563,6 +7565,23 @@ let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
   prelude
 ;;
 
+(* A witness that stood in for an error must be of a report kept. *)
+let dangling_explanations program_env module_ =
+  List.map
+    (Program_env.dangling_explanations program_env)
+    ~f:(fun (loc, explanation) ->
+      Module_scope.within
+        module_
+        (Typecheck_error.create
+           ~loc
+           (Internal_error
+              (Error.create_s
+                 [%message
+                   "an error was suppressed as explained by a report since \
+                    dropped"
+                     (explanation : Error_sink.Reported.t)]))))
+;;
+
 let program_env
   t
   ~stamps
@@ -7751,7 +7770,9 @@ let prelude_signature ({ fresh; stamps; interpreter; _ } as t) =
   in
   let prelude, (_ : Module_scope.t) = prelude_and_root t program_env in
   let (_ : _ list) = check_declarations fresh program_env prelude in
-  match Program_env.errors program_env with
+  match
+    Program_env.errors program_env @ dangling_explanations program_env prelude
+  with
   | [] -> signature t.fresh program_env prelude ~complete:true
   | error :: _ -> invalid_prelude error
 ;;
@@ -7872,24 +7893,7 @@ let check_module t (program_env : Program_env.t) module_
       ]
     | errors, _ -> errors
   in
-  (* A witness that suppressed an error must be of a report shown. *)
-  let errors =
-    errors
-    @ List.map
-        (Program_env.dangling_explanations program_env)
-        ~f:(fun (error, explanation) ->
-          Module_scope.within
-            module_
-            (Typecheck_error.create
-               ~loc:error.loc
-               (Internal_error
-                  (Error.create_s
-                     [%message
-                       "an error was suppressed as explained by a report since \
-                        dropped"
-                         (explanation : Error_sink.Reported.t)
-                         ~error:(Typecheck_error.message error : string)]))))
-  in
+  let errors = errors @ dangling_explanations program_env module_ in
   let rec collect_sealed_implementations module_ ~prefix =
     List.concat_map (Module_scope.declarations module_) ~f:(fun toplevel ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with

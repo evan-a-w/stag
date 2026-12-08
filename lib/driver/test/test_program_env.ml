@@ -83,14 +83,14 @@ let%expect_test "reporting gives a witness, which [Already_reported] carries" =
           Program_env.reported_since program ~since:mark
       ; shown : Typecheck_error.t list = Program_env.errors program
       ; muted_shown : Typecheck_error.t list = Program_env.muted_errors program
-      ; dangling : (Typecheck_error.t * Error_sink.Reported.t) list =
-          Program_env.dangling_explanations program
+      ; dangling : Error_sink.Reported.t list =
+          List.map (Program_env.dangling_explanations program) ~f:snd
       }];
   [%expect
     {|
     ((nothing ()) (muted (Assumed Instance_code)) (after_muted ())
      (reported (Report 1)) (explained (Report 1)) (alias (Assumed Alias_check))
-     (since ((Report 3))) (shown ((Duplicate_toplevel reported)))
+     (since ((Assumed Alias_check))) (shown ((Duplicate_toplevel reported)))
      (muted_shown ((Duplicate_toplevel muted))) (dangling ()))
     |}]
 ;;
@@ -127,17 +127,65 @@ let%expect_test "an error explained by a report dropped since is dangling" =
       ; returned : Typecheck_error.t list
       ; abandoned : Error_sink.Reported.t
       ; shown : Typecheck_error.t list = Program_env.errors program
-      ; dangling : (Typecheck_error.t * Error_sink.Reported.t) list =
-          Program_env.dangling_explanations program
+      ; dangling : Error_sink.Reported.t list =
+          List.map (Program_env.dangling_explanations program) ~f:snd
       }];
   [%expect
     {|
     ((retracted (Report 1)) (isolated (Report 3))
      (returned ((Duplicate_toplevel isolated))) (abandoned (Report 5))
      (shown ((Duplicate_toplevel kept)))
-     (dangling
-      (((Already_reported (Report 1)) (Report 1))
-       ((Already_reported (Report 3)) (Report 3))
-       ((Already_reported (Report 5)) (Report 5)))))
+     (dangling ((Report 1) (Report 3) (Report 5))))
     |}]
+;;
+
+let%expect_test "a witness of another program's check is foreign to this one's" =
+  let unit_program = program ()
+  and program = program () in
+  let of_unit = Program_env.report unit_program (error "of the unit") in
+  (* Numbered as this program's first report, but not of it. *)
+  let explained =
+    Program_env.report program (Typecheck_error.already_reported of_unit)
+  in
+  Program_env.note_explained program ~loc:Loc.none of_unit;
+  print_s
+    [%sexp
+      { of_unit : Error_sink.Reported.t
+      ; explained : Error_sink.Reported.t
+      ; dangling : Error_sink.Reported.t list =
+          List.map (Program_env.dangling_explanations program) ~f:snd
+      }];
+  [%expect
+    {| ((of_unit (Report 1)) (explained (Assumed Imported_unit)) (dangling ())) |}]
+;;
+
+let%expect_test "a witness noted is checked" =
+  let program = program () in
+  let component = Component.create () in
+  let abandoned = Program_env.report program ~component (error "abandoned") in
+  Component.abandon component;
+  Program_env.note_explained program ~loc:Loc.none abandoned;
+  let dangling () =
+    List.map (Program_env.dangling_explanations program) ~f:snd
+  in
+  print_s [%sexp (dangling () : Error_sink.Reported.t list)];
+  [%expect {| ((Report 1)) |}]
+;;
+
+let%expect_test "a witness dropped, then replaced by a report again, is not" =
+  let sink = Error_sink.create () in
+  let since = Error_sink.mark sink in
+  let first = Error_sink.report sink "first" in
+  Error_sink.retain sink ~since ~f:(fun _ -> false);
+  let dropped = Error_sink.dropped sink first in
+  (* As a splice of a functor's body failing again, once checked again. *)
+  let again = Error_sink.report sink "again" in
+  Error_sink.replace sink ~old:first ~by:again;
+  print_s
+    [%sexp
+      { dropped : bool
+      ; resolved : Error_sink.Reported.t = Error_sink.resolve sink first
+      ; dropped_after : bool = Error_sink.dropped sink first
+      }];
+  [%expect {| ((dropped true) (resolved (Report 2)) (dropped_after false)) |}]
 ;;

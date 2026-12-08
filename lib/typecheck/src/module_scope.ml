@@ -1214,10 +1214,8 @@ let force (splice : splice) : Forced.t =
        splice.state <- Pending;
        Uses_unfinished
      | Error (Failed error) ->
-       failed
-         (match Typecheck_error.reported error with
-          | Some reported -> reported
-          | None -> in_module.program.report error)
+       (* Reported even if [Already_reported], so its witness is checked. *)
+       failed (in_module.program.report error)
      | Ok toplevels ->
        let dropped = ref None in
        let report error =

@@ -12,36 +12,64 @@ module Reported = struct
       | Cut_instance
       | Instance_code
       | Prelude_check
+      | Imported_unit
       | Alias_check
       | Signature_check
     [@@deriving sexp_of]
   end
 
+  module Sink = struct
+    type t = unit ref
+
+    let sexp_of_t (_ : t) = Sexp.Atom "<sink>"
+  end
+
   type t =
-    | Report of int
+    | Report of
+        { sink : Sink.t
+        ; id : int
+        }
     | Assumed of Assume.t
-  [@@deriving sexp_of]
+
+  let sexp_of_t = function
+    | Report { sink = _; id } -> [%sexp Report (id : int)]
+    | Assumed reason -> [%sexp Assumed (reason : Assume.t)]
+  ;;
 
   let assume reason = Assumed reason
-
-  let id = function
-    | Report id -> Some id
-    | Assumed _ -> None
-  ;;
 end
 
 type 'a t =
-  { mutable entries : (int * 'a) list
+  { sink : Reported.Sink.t
+  ; mutable entries : (int * 'a) list
   ; mutable count : int
   ; dropped : Int.Hash_set.t
+  ; replaced : int Int.Table.t
   }
 
-let create () = { entries = []; count = 0; dropped = Int.Hash_set.create () }
+let create () =
+  { sink = ref ()
+  ; entries = []
+  ; count = 0
+  ; dropped = Int.Hash_set.create ()
+  ; replaced = Int.Table.create ()
+  }
+;;
+
+let witness t id = Reported.Report { sink = t.sink; id }
+
+let id t (reported : Reported.t) =
+  match reported with
+  | Report { sink; id } when phys_equal sink t.sink -> Some id
+  | Report _ | Assumed _ -> None
+;;
+
+let owns t reported = Option.is_some (id t reported)
 
 let report t entry =
   t.count <- t.count + 1;
   t.entries <- (t.count, entry) :: t.entries;
-  Reported.Report t.count
+  witness t t.count
 ;;
 
 module Mark = struct
@@ -50,15 +78,12 @@ end
 
 let mark t = t.count
 
-let reported_since t ~since =
-  match t.entries with
-  | (id, _) :: _ when id > since -> Some (Reported.Report id)
-  | _ -> None
+let since t ~since =
+  List.take_while t.entries ~f:(fun (id, _) -> id > since)
+  |> List.map ~f:(fun (id, entry) -> witness t id, entry)
 ;;
 
-let to_list t =
-  List.map t.entries ~f:(fun (id, entry) -> Reported.Report id, entry)
-;;
+let to_list t = List.map t.entries ~f:(fun (id, entry) -> witness t id, entry)
 
 let retain t ~since ~f =
   t.entries
@@ -70,13 +95,24 @@ let retain t ~since ~f =
         false))
 ;;
 
-let dropped t (reported : Reported.t) =
-  match reported with
-  | Report id -> Hash_set.mem t.dropped id
-  | Assumed _ -> false
+let replace t ~old ~by =
+  match id t old, id t by with
+  | Some old, Some by when old <> by -> Hashtbl.set t.replaced ~key:old ~data:by
+  | _ -> ()
 ;;
 
-let since t ~since =
-  List.take_while t.entries ~f:(fun (id, _) -> id > since)
-  |> List.map ~f:(fun (id, entry) -> Reported.Report id, entry)
+let rec resolve t reported =
+  match Option.bind (id t reported) ~f:(Hashtbl.find t.replaced) with
+  | Some by -> resolve t (witness t by)
+  | None -> reported
+;;
+
+let dropped t reported =
+  Option.exists (id t (resolve t reported)) ~f:(Hash_set.mem t.dropped)
+;;
+
+let foreign t (reported : Reported.t) =
+  match reported with
+  | Report { sink; id = _ } -> not (phys_equal sink t.sink)
+  | Assumed _ -> false
 ;;
