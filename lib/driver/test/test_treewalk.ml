@@ -46,7 +46,7 @@ let g a b =
     {|
     (g/5 (add/0 k/4))
     (f/17 (a/14 add/0))
-    (h/20 (add/0 f/17 k/4))
+    (h/20 (f/17 add/0 k/4))
     |}]
 ;;
 
@@ -80,7 +80,7 @@ let f p c =
   [%expect
     {|
     (f/4 (add/0))
-    (g/16 (add/0 c/14))
+    (g/16 (c/14 add/0))
     (h/19 (p/13))
     (v/23 (c/14))
     |}]
@@ -111,7 +111,7 @@ let explicit c d = let e x = .<.~c.{y = .~d}>. in 0
   [%expect
     {|
     (q/4 ())
-    (inner/19 (add/0 inner/19))
+    (inner/19 (inner/19 add/0))
     (h/5 ())
     (build/6 ())
     (mk/24 (c/22))
@@ -130,7 +130,7 @@ let f x = let g y = .~(.<add x y>.) in 0
 |};
   [%expect {|
     (f/5 (add/0))
-    (g/16 (add/0 x/14))
+    (g/16 (x/14 add/0))
     |}]
 ;;
 
@@ -277,8 +277,8 @@ let%expect_test "a shared stamp counter" =
   print_s [%sexp (idents (parse_exn "let g y = y") : Typed.Ident.t list)];
   print_s [%sexp (Typed.Ident.fresh stamps "minted" : Typed.Ident.t)];
   [%expect {|
-    (f/0 x/1)
-    (g/2 y/3)
+    (x/1 f/0)
+    (y/3 g/2)
     minted/4
     |}]
 ;;

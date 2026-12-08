@@ -36,8 +36,8 @@ let f x =
                 : "int * int"))))
             : "int * int"))
           : "int * int"))))))
-    ((f/4 ("'a -> int * int" 0)) (g/17 ("'a -> 'a" 0)) (x/13 ('a 0))
-     (x/14 (int 0)) (x/15 ("int * int" 0)) (y/16 ('a 0)))
+    ((g/17 ("'a -> 'a" 0)) (x/13 ('a 0)) (x/14 (int 0)) (x/15 ("int * int" 0))
+     (y/16 ('a 0)) (f/4 ("'a -> int * int" 0)))
     |}]
 ;;
 
@@ -192,12 +192,12 @@ let open_ r = match r with {`a = a; ..} -> a
               "{`a : 'a; ..'b}")
              (Var (Bound (Local a/20)) : 'a))))
           : 'a))))))
-    ((a/17 ('a 0)) (a/20 ('a 0)) (open_/6 ("{`a : 'a; ..'b} -> 'a" 0))
+    ((a/17 ('a 0)) (a/20 ('a 0)) (others/18 ({..'a} 0))
+     (r/15 ("{`a : 'a; `b : 'b; ..'c}" 0)) (r/16 ("{`a : 'a; `b : 'b; ..'c}" 0))
+     (r/19 ("{`a : 'a; ..'b}" 0)) (open_/6 ("{`a : 'a; ..'b} -> 'a" 0))
      (ops/4
       ("{`a : 'a; `b : 'b; ..'c} -> 'a * {`a : 'a; `b : 'b; `c : int; ..'c} * {`a : 'a; ..'c} * {`a : bool; `b : 'b; ..'c} * {`a : int; `b : unit}"
        0))
-     (others/18 ({..'a} 0)) (r/15 ("{`a : 'a; `b : 'b; ..'c}" 0))
-     (r/16 ("{`a : 'a; `b : 'b; ..'c}" 0)) (r/19 ("{`a : 'a; ..'b}" 0))
      (rest/5 ("{`a : 'a; `b : 'b; ..'c} -> 'a * {..'c}" 0)))
     |}]
 ;;
@@ -229,9 +229,9 @@ let handle v = match v with `A -> 0 | `B n -> n | other -> 2
              (Var (Bound (Local n/15)) : int))
             ((Var other/16 : "[`A | `B of int; ..'a]") (Lit (Int 2) : int))))
           : int))))))
-    ((handle/5 ("[`A | `B of int; ..'a] -> int" 0)) (n/15 (int 0))
-     (other/16 ([..'a] 0)) (tags/4 ("[`A; ..'a] * [`B of int; ..'b]" 0))
-     (v/14 ("[`A | `B of int; ..'a]" 0)))
+    ((n/15 (int 0)) (other/16 ([..'a] 0)) (v/14 ("[`A | `B of int; ..'a]" 0))
+     (handle/5 ("[`A | `B of int; ..'a] -> int" 0))
+     (tags/4 ("[`A; ..'a] * [`B of int; ..'b]" 0)))
     |}]
 ;;
 
@@ -263,8 +263,8 @@ let nested = .<.<add x 1>.>.
             (Lit (Int 1) : int) : int)
            : "<int>{x : int; ..'a}")
           : "<<int>{x : int; ..'a}>{..'b}"))))))
-    ((closed/4 (<int>{..'a} 0)) (nested/5 ("<<int>{x : int; ..'a}>{..'b}" 0))
-     (y/14 (int 1)))
+    ((y/14 (int 1)) (closed/4 (<int>{..'a} 0))
+     (nested/5 ("<<int>{x : int; ..'a}>{..'b}" 0)))
     |}]
 ;;
 
@@ -447,22 +447,22 @@ let later_level c = .<.<let y = 1 in .~(.~c)>.>.
            : <'a>{..'e})
           : <<'a>{..'e}>{..'f}))
         (where "..'c <= {..'e} except [y], ..'d <= {..'f} except [y]")))))
-    ((a/20 ('a 1)) (bound/4 (<int>{..'a} 0))
+    ((a/20 ('a 1))
      (c/17
       ("<'a>{f?'b : immut 'c -> 'c; y?'d : immut int; ..'e} where ..'e <= {..'f} except [f; y]"
        0))
      (c/22
       ("<<'a>{y?'b : immut int; ..'c}>{-y; ..'d} where ..'c <= {..'e} except [y], ..'d <= {..'f} except [y]"
        0))
-     (f/21 ("'a -> 'a" 1))
+     (f/21 ("'a -> 'a" 1)) (outer/18 (int 0)) (x/16 (int 1)) (y/19 (int 1))
+     (y/23 (int 2)) (bound/4 (<int>{..'a} 0))
      (later_level/7
       ("<<'a>{y?'b : immut int; ..'c}>{-y; ..'d} -> <<'a>{..'e}>{..'f} where ..'c <= {..'e} except [y], ..'d <= {..'f} except [y]"
        0))
-     (outer/18 (int 0)) (propagates/5 ("<int>{x : int; ..'a}" 0))
+     (propagates/5 ("<int>{x : int; ..'a}" 0))
      (tail/6
       ("<'a>{f?'b : immut 'c -> 'c; y?'d : immut int; ..'e} -> <'a>{..'f} where ..'e <= {..'f} except [f; y]"
-       0))
-     (x/16 (int 1)) (y/19 (int 1)) (y/23 (int 2)))
+       0)))
     |}]
 ;;
 
@@ -513,8 +513,8 @@ let closed = .~(.<1>.)
          (Toplevel_splice
           (code (Quote (Lit (Int 1) : int) : "<int @ const static>{}"))
           (expansion (Lit (Int 1) : int)) : int))))))
-    ((closed/7 (int 0)) (f/6 ("int -> int" 0)) (m/5 (int 0)) (n/4 (int 0))
-     (x/16 (int 0)))
+    ((x/16 (int 0)) (closed/7 (int 0)) (f/6 ("int -> int" 0)) (m/5 (int 0))
+     (n/4 (int 0)))
     |}]
 ;;
 
@@ -737,12 +737,12 @@ let n_shadowed = let n = 1 in .~(.<n>.)
             (expansion (Var (Bound (Local n/23)) : int)) : int))
           : int))))))
     ((c/20 ("<'a>{x?'b : immut int; ..'c} where ..'c <= {..'d} except [x]" 0))
-     (f/18 ("'a -> 'a" 1)) (n/4 (int 0)) (n/23 (int 0)) (n_shadowed/8 (int 0))
+     (f/18 ("'a -> 'a" 1)) (n/23 (int 0)) (x/17 ('a 1)) (x/19 (int 0))
+     (x/21 (int 1)) (x/22 (int 1)) (n/4 (int 0)) (n_shadowed/8 (int 0))
      (outside_binder/6 (<int>{..'a} 0)) (persistent_local/5 (<int>{..'_a} 0))
      (shadowed/7
       ("<'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where ..'c <= {..'d} except [x]"
-       0))
-     (x/17 ('a 1)) (x/19 (int 0)) (x/21 (int 1)) (x/22 (int 1)))
+       0)))
     |}]
 ;;
 
@@ -801,9 +801,9 @@ let deep =
               "<int @ const static>{}"))
             : "<int @ const static>{}"))
           (expansion (Lit (Int 1) : int)) : int))))))
-    ((c/15 ("<'a>{n?'b : immut int; ..'c}" -2)) (deep/5 (int 0))
+    ((c/15 ("<'a>{n?'b : immut int; ..'c}" -2))
      (k/16 ("<'a>{n?'b : immut int; ..'c} -> <'a>{n?'b : immut int; ..'c}" -2))
-     (n/4 (int 0)) (n/17 (int -1)) (x/14 (<int>{..'a} -1)))
+     (n/17 (int -1)) (x/14 (<int>{..'a} -1)) (deep/5 (int 0)) (n/4 (int 0)))
     |}]
 ;;
 
@@ -957,7 +957,7 @@ let first p = match p with (a, _) -> (a : int)
              (Annotated (Var (Bound (Local a/14)) : int)
               ((ty ((Con (<int> @ t.stag:2:42-45) ()) @ t.stag:2:42-45))) : int))))
           : int))))))
-    ((a/14 (int 0)) (first/4 ("int * 'a -> int" 0)) (p/13 ("int * 'a" 0)))
+    ((a/14 (int 0)) (p/13 ("int * 'a" 0)) (first/4 ("int * 'a -> int" 0)))
     |}]
 ;;
 
