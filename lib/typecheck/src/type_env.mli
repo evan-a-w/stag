@@ -432,3 +432,7 @@ val owner_decl : t -> Canonical_name.t -> Canonical_name.t
 (** Fills what checking [slice]'s declarations leaves to compute on demand, so
     that nothing using them later changes them. *)
 val freeze : t -> Slice.t -> unit
+
+(** [f], forgetting afterwards what is cached of the type variables it makes:
+    those of a check whose types are not checked again, as [Stag.Code.run]'s. *)
+val forgetting_new_variables : t -> f:(unit -> 'a) -> 'a
