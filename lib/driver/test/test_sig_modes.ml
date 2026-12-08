@@ -405,3 +405,33 @@ end
     Error: This is local, because it is annotated local (at t.stag:2:19-24), then a partial application holds it (at t.stag:2:2-48), then the partial application is made (at t.stag:2:2-48), but must be at most global, because it is annotated global (at t.stag:2:30-36)
     |}]
 ;;
+
+let%expect_test "equivalent module types relate pointer_free constraints by \
+                 their variables"
+  =
+  show
+    {|
+module M : sig
+  module type S = sig val f : 'a -> 'b -> 'a with 'a : pointer_free end
+end = struct
+  module type S = sig val f : 'c -> 'd -> 'c with 'c : pointer_free end
+end
+|};
+  show
+    {|
+module M : sig
+  module type S = sig val f : 'a -> 'b -> 'a with 'a : pointer_free end
+end = struct
+  module type S = sig val f : 'a -> 'b -> 'a with 'b : pointer_free end
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      module type S = sig
+        val f : 'a -> 'b -> 'a with 'a : pointer_free
+      end
+    end
+    The module type S does not match its declaration in the signature
+    |}]
+;;

@@ -1245,6 +1245,21 @@ as dot-joined `string`s (queued for a follow-up mechanical refactor):
 - `Runtime_types.Resolver`, `Core_ir` symbol/global names, and `Lsp.Index`
   keys (`lib/runtime_types/`, `lib/core_ir/`, `lib/lsp/`).
 
+The prelude-unit import hook (`Type_env`/`Program_env`/`Imports`/
+`Module_scope` `import`) takes the `Module_path.t` of the module whose unit to
+add, `Seal_check.enclosing` a `Canonical_name.t`, and
+`Decl_path.resolved_source` a `Canonical_name.t` (prims via
+`Canonical_name.public`). Because the names above are still strings, their
+callers still parse them (`Canonical_name.of_string`) at that boundary:
+`Type_env.find`, `Program_env.find_toplevel`, `Imports.report_used`,
+`Signature.Scope.relative_name` and `declares_type` (via `Type.Printer`
+callbacks), and the `Module_scope` instance-renaming functions (`in_body`,
+`through_param`, `rename_in_instance`, `instance_origin`, `body_names`,
+`map_name`/`map_full`), which take and return canonical strings that
+`Type_env.reflect` converts back to `Decl_name.t`. These go away with
+`TCon` and the `Type_env` keys carrying `Canonical_name.t`; that change is
+large (about 180 non-test and 470 test `TCon` sites) and mechanical.
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).

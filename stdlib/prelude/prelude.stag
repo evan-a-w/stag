@@ -325,11 +325,16 @@ module Stag = struct
         | Const_if_static of ptr[t]
     end
 
+    (* ['a], or [..'r], without its quote. *)
+    module Layout_var = struct
+      type t = Ty of string | Row of string
+    end
+
     (* Of a [with] clause: [lower <= upper], or ['a : pointer_free]. *)
     module Constraint = struct
       type t =
         | Submode of ptr[Term.t * Term.t]
-        | Pointer_free of string
+        | Pointer_free of Layout_var.t
     end
   end
 

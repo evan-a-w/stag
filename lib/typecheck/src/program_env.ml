@@ -121,7 +121,7 @@ and report_as ~declaration ?component ?once ?(fallback = false) t error =
 and use_seals t check =
   Deferred_seals.use t.deferred_seals (Seal_check.with_enclosing check);
   (* Adds the unit of a seal reached only by its module's path. *)
-  ignore (Imports.import t.imports (Seal_check.name check) : bool);
+  ignore (Imports.import t.imports (Seal_check.path check) : bool);
   Imports.use_seals
     t.imports
     check
@@ -373,7 +373,7 @@ let find_toplevel t name =
   (match Hashtbl.find t.toplevels name with
    | Some _ as found -> found
    | None ->
-     if Imports.import t.imports name
+     if Imports.import t.imports (Canonical_name.of_string name).module_
      then Hashtbl.find t.toplevels name
      else None)
   |> Option.map ~f:force

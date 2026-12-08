@@ -424,7 +424,7 @@ let decode
                         | "Submode", 2 ->
                           Submode
                             { lower = arg 0 mode_term; upper = arg 1 mode_term }
-                        | "Pointer_free", 1 -> Pointer_free (arg 0 string)
+                        | "Pointer_free", 1 -> Pointer_free (arg 0 layout_var)
                         | _ -> raise Bad_arguments)
                   in
                   match Mode_expr.Constraint.check constraint_ with
@@ -500,6 +500,16 @@ let decode
         match ctor, args_count values with
         | "Named", 1 -> Named (arg 0 (ident Tyvar))
         | "Anonymous", 0 -> Anonymous
+        | _ -> raise Bad_arguments)
+  and layout_var cursor : Mode_expr.Layout_var.t =
+    variant
+      "Stag.Mode_expr.Layout_var.t"
+      cursor
+      ~f:(fun ctor constructor values : Mode_expr.Layout_var.t ->
+        let arg i read = read_arg ~constructor values i read in
+        match ctor, args_count values with
+        | "Ty", 1 -> Ty (arg 0 (ident Tyvar))
+        | "Row", 1 -> Row (arg 0 (ident Tyvar))
         | _ -> raise Bad_arguments)
   and mode_expr cursor : Mode_expr.t =
     Located.create

@@ -326,14 +326,20 @@ end
 
 let custom = lazy (prelude ~extra ())
 
-let check_once ~const_toplevels ~prelude source =
+let check_once ?prelude_checking ~const_toplevels ~prelude source =
   let output = Buffer.create 64 in
   let print_string = Buffer.add_string output in
   let print_endline s = print_string (s ^ "\n") in
   let stamps = Stamp_counter.create () in
   let interpreter = Interpreter.create Treewalk.interpreter ~stamps in
   let typecheck =
-    Typecheck.create ~stamps ~interpreter ~const_toplevels ~prelude ()
+    Typecheck.create
+      ~stamps
+      ~interpreter
+      ~const_toplevels
+      ~prelude
+      ?prelude_checking
+      ()
   in
   (match
      Typecheck.typecheck
@@ -355,11 +361,8 @@ let check_once ~const_toplevels ~prelude source =
    checked with the program if that differs. *)
 let check ?(const_toplevels = false) ?(prelude = force custom) source =
   let units = check_once ~const_toplevels ~prelude source in
-  Typecheck.Private.set_single_env true;
   let single =
-    Exn.protect
-      ~f:(fun () -> check_once ~const_toplevels ~prelude source)
-      ~finally:(fun () -> Typecheck.Private.set_single_env false)
+    check_once ~prelude_checking:With_program ~const_toplevels ~prelude source
   in
   print_string units;
   if not (String.equal units single)
@@ -491,10 +494,11 @@ let%expect_test "only the prelude's toplevels print without their stamps" =
 ;;
 
 let%expect_test "the prelude's splices run once, their output dropped" =
-  let check_twice () =
+  let check_twice ?prelude_checking () =
     List.iter [ "x"; "y" ] ~f:(fun name ->
       print_string
         (check_once
+           ?prelude_checking
            ~const_toplevels:false
            ~prelude:(force custom)
            (sprintf "let %s = Core.Printing.p" name)))
@@ -502,9 +506,7 @@ let%expect_test "the prelude's splices run once, their output dropped" =
   print_endline "Units:";
   check_twice ();
   print_endline "With the prelude checked with the program:";
-  Typecheck.Private.set_single_env true;
-  Exn.protect ~f:check_twice ~finally:(fun () ->
-    Typecheck.Private.set_single_env false);
+  check_twice ~prelude_checking:With_program ();
   [%expect
     {|
     Units:
@@ -610,27 +612,20 @@ let raises f =
 ;;
 
 let%expect_test "ids beyond a unit's or a program's block" =
-  let with_block block f =
-    Prelude_units.Private.set_id_block (Some block);
-    Prelude_units.clear_shared ();
-    Exn.protect ~f ~finally:(fun () ->
-      Prelude_units.Private.set_id_block None;
-      Prelude_units.clear_shared ())
+  let with_block block source =
+    raises (fun () ->
+      check_once
+        ~prelude_checking:(Units { shared = false; id_block = Some block })
+        ~const_toplevels:false
+        ~prelude:(force custom)
+        source)
   in
-  with_block 1_000 (fun () ->
-    raises (fun () ->
-      check_once
-        ~const_toplevels:false
-        ~prelude:(force custom)
-        {| let x = Core.Sexp.to_string (Core.Sexp.Atom "a") |}));
-  with_block 100_000 (fun () ->
-    raises (fun () ->
-      check_once
-        ~const_toplevels:false
-        ~prelude:(force custom)
-        (String.concat
-           (List.init 6_000 ~f:(fun i ->
-              sprintf "let f%d x = Core.List.map (fun y -> (x, y)) [ x ]\n" i)))));
+  with_block 1_000 {| let x = Core.Sexp.to_string (Core.Sexp.Atom "a") |};
+  with_block
+    100_000
+    (String.concat
+       (List.init 6_000 ~f:(fun i ->
+          sprintf "let f%d x = Core.List.map (fun y -> (x, y)) [ x ]\n" i)));
   [%expect
     {|
     ("The prelude unit prelude takes more mode variables than it can be given"
@@ -1141,7 +1136,7 @@ module X : M2 = Core.Functors.Sealed_box |}
 
 (* Checks and runs [source] on the treewalk interpreter, in both modes. *)
 let run source =
-  let run_once () =
+  let run_once ?prelude_checking () =
     let output = Buffer.create 64 in
     let program =
       Parser.program ~file:"a.stag" source
@@ -1153,6 +1148,7 @@ let run source =
        Driver.check
          ~output:(Buffer.add_string output)
          ~prelude:(force custom)
+         ?prelude_checking
          program
      with
      | Error { errors; partial = _ } ->
@@ -1165,11 +1161,7 @@ let run source =
     Buffer.contents output
   in
   let units = run_once () in
-  Typecheck.Private.set_single_env true;
-  let single =
-    Exn.protect ~f:run_once ~finally:(fun () ->
-      Typecheck.Private.set_single_env false)
-  in
+  let single = run_once ~prelude_checking:With_program () in
   print_endline units;
   if not (String.equal units single)
   then print_s [%message "With the prelude checked with the program" single]
@@ -1206,6 +1198,7 @@ let%expect_test "a program's expansions of the prelude's module types are its \
       (force custom)
       ~const_toplevels:false
       ~interpreter:(Interpreter.create Treewalk.interpreter ~stamps)
+      ~settings:Prelude_units.Settings.default
   in
   let count () =
     print_s
@@ -1329,6 +1322,7 @@ let%expect_test "a program's applications of a prelude functor are its own" =
       (force custom)
       ~const_toplevels:false
       ~interpreter:(Interpreter.create Treewalk.interpreter ~stamps)
+      ~settings:Prelude_units.Settings.default
   in
   let count () =
     print_s

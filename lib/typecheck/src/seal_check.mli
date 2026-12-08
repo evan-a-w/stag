@@ -17,11 +17,11 @@ val submodule : Module_path.t -> string -> t
 
 (** The checks of the sealed modules the member of canonical name [name] is in,
     outermost first. *)
-val enclosing : string -> t list
+val enclosing : Canonical_name.t -> t list
 
 (** The checks of the sealed modules enclosing the module or member of [t],
     outermost first, then [t]. *)
 val with_enclosing : t -> t list
 
-(** The canonical name of what it checks. *)
-val name : t -> string
+(** The path of the module or module type it checks. *)
+val path : t -> Module_path.t

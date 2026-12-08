@@ -230,17 +230,29 @@ module Term = struct
   ;;
 end
 
+module Layout_var = struct
+  type t =
+    | Ty of string
+    | Row of string
+  [@@deriving sexp_of, compare, equal]
+
+  let to_string = function
+    | Ty name -> "'" ^ name
+    | Row name -> "..'" ^ name
+  ;;
+end
+
 module Constraint = struct
   type t =
     | Submode of
         { lower : Term.t
         ; upper : Term.t
         }
-    | Pointer_free of string
+    | Pointer_free of Layout_var.t
   [@@deriving sexp_of, compare, equal]
 
   let to_string = function
-    | Pointer_free var -> var ^ " : pointer_free"
+    | Pointer_free var -> Layout_var.to_string var ^ " : pointer_free"
     | Submode { lower; upper } ->
       Term.to_string lower ^ " <= " ^ Term.to_string upper
   ;;

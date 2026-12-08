@@ -380,10 +380,11 @@ val elaborate_viewed_declared
     with the kind of every view of it. *)
 val params : t -> string -> Type.arg list option
 
-(** [import name] adds what declares [name], if it is of a unit of the prelude
-    not added yet (see [Prelude_units]), telling whether it added anything:
-    names not found are looked up again after it. By default, nothing. *)
-val set_import : t -> (string -> bool) -> unit
+(** [import module_] adds what declares the module [module_] and its members, if
+    of a unit of the prelude not added yet (see [Prelude_units]), telling
+    whether it added anything: names not found are looked up again after it. By
+    default, nothing. *)
+val set_import : t -> (Module_path.t -> bool) -> unit
 
 (** Of the declarations, constructors and fields of some names. *)
 module Slice : sig

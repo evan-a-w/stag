@@ -180,16 +180,24 @@ module Decl_path = struct
       the prelude), where nothing names it, so as [<prelude.P>], which does not
       parse, [P] its public path. *)
   let resolved_source ~root_modules name =
-    let path = Prelude_path.root_path name in
-    let unnamed =
-      Option.is_some (Prelude_path.relative name)
-      &&
-      match String.split path ~on:'.' with
-      | first :: _ :: _ ->
-        Set.mem root_modules first || String.equal first "Intrinsic"
-      | _ -> false
+    let (({ module_; name = short } : Canonical_name.t) as name) =
+      Canonical_name.public name
     in
-    if unnamed then sprintf "<%s>" (Prelude_path.canonical path) else "." ^ path
+    let unnamed =
+      match module_ with
+      | { root = Prelude; segments = first :: _ } ->
+        let first = Module_path.Segment.name first in
+        Set.mem root_modules first || String.equal first "Intrinsic"
+      | { root = Prelude | Program; segments = _ } -> false
+    in
+    if unnamed
+    then sprintf "<%s>" (Canonical_name.to_string name)
+    else
+      "."
+      ^ String.concat
+          ~sep:"."
+          (List.map module_.segments ~f:Module_path.Segment.to_string
+           @ [ short ])
   ;;
 end
 

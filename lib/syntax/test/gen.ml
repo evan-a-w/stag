@@ -192,7 +192,9 @@ and annot_type t : Type_expr.t =
         let axis = pick t [ Mode_expr.Axis.Stage; Locality; Provenance ] in
         left axis 3, right axis 3
     in
-    let layout_var () = pick t [ "'a"; "'b"; "..'r" ] in
+    let layout_var () : Mode_expr.Layout_var.t =
+      pick t Mode_expr.Layout_var.[ Ty "a"; Ty "b"; Row "r" ]
+    in
     let constraint_ () : Mode_expr.Constraint.t =
       match int t 8 with
       | 0 -> Pointer_free (layout_var ())

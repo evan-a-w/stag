@@ -67,7 +67,11 @@ let limits =
 (* Everything a check of [contents] shows: its signature with modes, its typed
    program, its errors, and, if [run], what running it and its tests prints: the
    typed program, and the rest. *)
-let results ?(run = true) (path, contents) =
+let unshared_units : Typecheck.Prelude_checking.t =
+  Units { shared = false; id_block = None }
+;;
+
+let results ?(run = true) ?prelude_checking (path, contents) =
   let typed = ref "" in
   let output = Buffer.create 1024 in
   let add sexp = Buffer.add_string output (Sexp.to_string_hum sexp ^ "\n") in
@@ -75,6 +79,7 @@ let results ?(run = true) (path, contents) =
      Driver.check_files
        ~limits
        ~output:(Buffer.add_string output)
+       ?prelude_checking
        [ { Source_file.path; contents } ]
    with
    | Error errors ->
@@ -100,9 +105,9 @@ let results ?(run = true) (path, contents) =
 
 let%expect_test "shared prelude units give what unshared ones do" =
   let programs = corpus @ inline in
-  Prelude_units.set_sharing false;
-  let unshared = List.map programs ~f:results in
-  Prelude_units.set_sharing true;
+  let unshared =
+    List.map programs ~f:(results ~prelude_checking:unshared_units)
+  in
   Prelude_units.clear_shared ();
   let forward = List.map programs ~f:results in
   (* What runs depends only on what was checked, so is compared once. *)
@@ -149,9 +154,11 @@ let%expect_test "shared prelude units give what unshared ones do" =
     |> List.filter ~f:(Fn.non String.is_empty)
     |> String.concat ~sep:" "
   in
-  Typecheck.Private.set_single_env true;
-  let single = List.map programs ~f:(Fn.compose snd results) in
-  Typecheck.Private.set_single_env false;
+  let single =
+    List.map
+      programs
+      ~f:(Fn.compose snd (results ~prelude_checking:With_program))
+  in
   List.iteri programs ~f:(fun i (path, _) ->
     let untyped = snd (List.nth_exn forward i)
     and single = List.nth_exn single i in
@@ -242,24 +249,21 @@ let%expect_test "shared prelude units give what unshared ones do" =
 ;;
 
 let%expect_test "each unit is checked once across checks" =
-  Prelude_units.set_sharing true;
   Prelude_units.clear_shared ();
   let program =
     ( "sexp_use.stag"
     , List.Assoc.find_exn inline "sexp_use.stag" ~equal:String.equal )
   in
-  let checks n =
+  let checks ?prelude_checking n =
     let (_ : (string * string) list), counts =
       Stag_common.Work.Private.measure (fun () ->
-        List.init n ~f:(fun _ -> results program))
+        List.init n ~f:(fun _ -> results ?prelude_checking program))
     in
     Map.find counts "typecheck.prelude_units" |> Option.value ~default:0
   in
   let first = checks 1 in
   let next = checks 5 in
-  Prelude_units.set_sharing false;
-  let unshared = checks 5 in
-  Prelude_units.set_sharing true;
+  let unshared = checks ~prelude_checking:unshared_units 5 in
   print_s
     [%message
       (first : int) ~next_five:(next : int) ~five_unshared:(unshared : int)];
@@ -267,7 +271,6 @@ let%expect_test "each unit is checked once across checks" =
 ;;
 
 let%expect_test "empty prelude does not crash shared ephemeron table" =
-  Prelude_units.set_sharing true;
   Prelude_units.clear_shared ();
   let stamps = Stamp_counter.create () in
   let interpreter = Interpreter.create Stag_runtime_eval.interpreter ~stamps in

@@ -86,6 +86,17 @@ module Term : sig
   val to_string : t -> string
 end
 
+(** A type variable whose layout a constraint bounds: ['a], or the row variable
+    [..'r]. Names are without their quote. *)
+module Layout_var : sig
+  type t =
+    | Ty of string
+    | Row of string
+  [@@deriving sexp_of, compare, equal]
+
+  val to_string : t -> string
+end
+
 (** Of a [with] clause. [lower <= upper]: between modes, at least one of them a
     variable, on every axis; or between terms of variables on one axis. *)
 module Constraint : sig
@@ -94,7 +105,7 @@ module Constraint : sig
         { lower : Term.t
         ; upper : Term.t
         }
-    | Pointer_free of string (** ['a : pointer_free]. *)
+    | Pointer_free of Layout_var.t (** ['a : pointer_free]. *)
   [@@deriving sexp_of, compare, equal]
 
   val to_string : t -> string

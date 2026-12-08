@@ -80,6 +80,7 @@ let modes
   (d : int @ local 'm)
   (e : int @ meet('m, 'n))
   = ()
+let row_constrained (r : {..'r} with ..'r : pointer_free) = r
 let constrained (x : 'a with 'm <= portable and 'a : pointer_free) =
   (x : int with provenance('m) <= static_if_const(stage('n))
            and stage('m) <= const_if_static(provenance('n))

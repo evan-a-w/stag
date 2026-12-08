@@ -512,12 +512,12 @@ let rec constraint_term t : Mode_expr.Term.t =
 ;;
 
 (** ['a] or [..'r], of a kind. *)
-let layout_var t =
+let layout_var t : Mode_expr.Layout_var.t =
   match peek t with
   | Dotdot ->
     advance t;
-    "..'" ^ (tyvar t).txt
-  | Tyvar _ -> "'" ^ (tyvar t).txt
+    Row (tyvar t).txt
+  | Tyvar _ -> Ty (tyvar t).txt
   | _ -> expected t "a type variable like `'a`"
 ;;
 

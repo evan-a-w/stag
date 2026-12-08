@@ -29,6 +29,7 @@ let create_typecheck
   ~limits
   ~output
   ?prelude
+  ?prelude_checking
   ()
   =
   let stamps = Stamp_counter.create () in
@@ -42,6 +43,7 @@ let create_typecheck
       ?record_references
       ?warnings
       ?prelude
+      ?prelude_checking
       ()
   , interpreter )
 ;;
@@ -53,6 +55,7 @@ let check
   ?(limits = Limits.unlimited)
   ?output
   ?prelude
+  ?prelude_checking
   program
   =
   let typecheck, interpreter =
@@ -63,6 +66,7 @@ let check
       ~limits
       ~output
       ?prelude
+      ?prelude_checking
       ()
   in
   let%map.Result checked = Typecheck.typecheck typecheck ~program in
@@ -220,6 +224,7 @@ let check_modules
   ?(limits = Limits.unlimited)
   ?output
   ?prelude
+  ?prelude_checking
   groups
   =
   let typecheck, interpreter =
@@ -231,6 +236,7 @@ let check_modules
       ~limits
       ~output
       ?prelude
+      ?prelude_checking
       ()
   in
   let%map.Result checked =
@@ -263,6 +269,7 @@ let check_files
   ?limits
   ?output
   ?prelude
+  ?prelude_checking
   files
   =
   let parsed = Source_file.parse_all_recovering files in
@@ -281,6 +288,7 @@ let check_files
          ?limits
          ?output
          ?prelude
+         ?prelude_checking
          (List.map modules ~f:(fun file -> Module_group.File file))
      with
      | Ok t when List.is_empty source_errors -> Ok t

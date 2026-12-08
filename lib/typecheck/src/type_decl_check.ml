@@ -161,14 +161,10 @@ let error ~type_name (decl : Type_decl.t) =
         (List.find_map constraints ~f:(function
           | Mode_expr.Constraint.Submode { lower; upper } ->
             Option.first_some (check_term lower) (check_term upper)
-          | Pointer_free var ->
-            (match String.chop_prefix var ~prefix:"..'" with
-             | Some name -> check_row_var (Located.create ~loc:ty.loc name)
-             | None ->
-               check_ty_var
-                 ~allow_mode:false
-                 ~loc:ty.loc
-                 (String.chop_prefix_if_exists var ~prefix:"'"))))
+          | Pointer_free (Row name) ->
+            check_row_var (Located.create ~loc:ty.loc name)
+          | Pointer_free (Ty name) ->
+            check_ty_var ~allow_mode:false ~loc:ty.loc name))
     | Bounded (inner, bounds) ->
       Option.first_some
         (check_ty inner)

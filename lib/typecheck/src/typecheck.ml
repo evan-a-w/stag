@@ -1,5 +1,14 @@
 open! Import
 
+module Prelude_checking = struct
+  type t =
+    | Units of Prelude_units.Settings.t
+    | With_program
+  [@@deriving sexp_of]
+
+  let default = Units Prelude_units.Settings.default
+end
+
 type t =
   { fresh : Fresh.t
   ; modes : Mode.Id_source.t
@@ -10,6 +19,7 @@ type t =
   ; prelude : Syntax.Toplevel.t list Lazy.t
   ; record_references : bool
   ; warnings : Warning.Settings.t
+  ; prelude_checking : Prelude_checking.t
   }
 
 let create
@@ -20,6 +30,7 @@ let create
   ?(record_references = false)
   ?(warnings = Warning.Settings.default)
   ?prelude
+  ?(prelude_checking = Prelude_checking.default)
   ()
   =
   let fresh = Fresh.create () in
@@ -36,6 +47,7 @@ let create
        | None -> Prelude.toplevels)
   ; record_references
   ; warnings
+  ; prelude_checking
   }
 ;;
 
@@ -513,7 +525,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
   Imports.record_use scope.program.imports (Toplevel toplevel.ident);
   Deferred_seals.use
     scope.program.deferred_seals
-    (Seal_check.enclosing toplevel.ident.name);
+    (Seal_check.enclosing (Canonical_name.of_string toplevel.ident.name));
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
@@ -5780,7 +5792,8 @@ let equivalent_module_types
     | Submode { lower = l1; upper = u1 }, Submode { lower = l2; upper = u2 } ->
       Option.bind (same_mode_term alpha l1 l2) ~f:(fun alpha ->
         same_mode_term alpha u1 u2)
-    | Pointer_free v1, Pointer_free v2 -> relate_ty alpha v1 v2
+    | Pointer_free (Ty a), Pointer_free (Ty b) -> relate_ty alpha a b
+    | Pointer_free (Row a), Pointer_free (Row b) -> relate_row alpha a b
     | _ -> None
   in
   let same_lock
@@ -7656,8 +7669,8 @@ let rec check_unit
       ~declare
       ~owns:(Prelude_units.owns units ~name)
       ~made
-      ~import:(fun name ->
-        ignore (Imports.import program_env.imports name : bool))
+      ~import:(fun path ->
+        ignore (Imports.import program_env.imports path : bool))
   in
   let root = Module_scope.in_layer (Prelude_units.scope units) layer in
   let items =
@@ -7718,8 +7731,8 @@ let root ?made t program_env ~enclosing ~warnings =
     ~force:(generate t program_env)
     ~report:(Program_env.report program_env)
     ~report_always:(Program_env.report_unmuted program_env)
-    ~import:(fun name ->
-      ignore (Imports.import program_env.imports name : bool))
+    ~import:(fun path ->
+      ignore (Imports.import program_env.imports path : bool))
     ()
 ;;
 
@@ -7963,8 +7976,6 @@ let check_module t (program_env : Program_env.t) module_
   | errors -> Error { Failed.errors; partial = checked }
 ;;
 
-let single_env = ref false
-
 let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
   Timings.record Typecheck
   @@ fun () ->
@@ -7979,12 +7990,14 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
       interpreter
   in
   let root, check_ids =
-    if !single_env
-    then (
+    match t.prelude_checking with
+    | With_program ->
       Type_env.set_found program_env.type_env (fun name ->
         Deferred_seals.use
           program_env.deferred_seals
-          (Seal_check.enclosing (Type_env.owner_decl program_env.type_env name)));
+          (Seal_check.enclosing
+             (Canonical_name.of_string
+                (Type_env.owner_decl program_env.type_env name))));
       ( snd
           (prelude_and_root
              t
@@ -7996,13 +8009,14 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
                    match_seal fresh program_env module_ ~name)))
              ~alias:(fun alias ~check ->
                Deferred_seals.add program_env.deferred_seals alias check))
-      , ignore ))
-    else (
+      , ignore )
+    | Units settings ->
       let units =
         Prelude_units.find
           (force t.prelude)
           ~const_toplevels:t.const_toplevels
           ~interpreter
+          ~settings
       in
       let made = Module_scope.Made.create () in
       Prelude_units.prepare
@@ -8018,7 +8032,7 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
           program_env
           ~enclosing:(Prelude_units.scope units)
           ~warnings:t.warnings
-      , fun () -> Prelude_units.check_program_ids units program_env ~fresh ))
+      , fun () -> Prelude_units.check_program_ids units program_env ~fresh )
   in
   Timings.record Module_scope (fun () -> Module_scope.add root program);
   Interpreter.set_check_code interpreter (check_run_code fresh program_env root);
@@ -8040,6 +8054,7 @@ let check_prelude
   ; compile_time_c_calls
   ; record_references
   ; warnings
+  ; prelude_checking = _
   }
   =
   Timings.record Typecheck
@@ -8057,7 +8072,3 @@ let check_prelude
   let prelude = add_prelude program_env (force prelude) ~warnings in
   check_module fresh program_env prelude
 ;;
-
-module Private = struct
-  let set_single_env on = single_env := on
-end

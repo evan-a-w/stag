@@ -13,13 +13,10 @@ val canonical : string -> string
 (** The path within the prelude of a canonical name, if it is the prelude's. *)
 val relative : string -> string option
 
-(** Prims' canonical names are the prelude's under its module [Prim]. *)
-val prim_prefix : string
+(** Prims' canonical names are the prelude's under its module [prim_module]. *)
+val prim_module : string
 
-(** The path naming a canonical name from the root scope, without its leading
-    [.]: the prelude's within it, prims by their public path
-    ([prelude.Prim.String.length] is [String.length]), the program's as is. *)
-val root_path : string -> string
+val prim_prefix : string
 
 (** The last name of a canonical name, as declared: [x] of [M.N.x]. *)
 val short_name : string -> string

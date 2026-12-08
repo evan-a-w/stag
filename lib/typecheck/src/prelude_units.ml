@@ -6,7 +6,16 @@ let work = Work.create "typecheck.prelude_units"
    this ([Id_pair]'s bound). A program's start at 0, and each unit's at a
    multiple of [id_block]. *)
 let max_id = 1 lsl 31
-let id_block_override = ref None
+
+module Settings = struct
+  type t =
+    { shared : bool
+    ; id_block : int option
+    }
+  [@@deriving equal, sexp_of]
+
+  let default = { shared = true; id_block = None }
+end
 
 (* Of the prelude's compile-time code. *)
 let limits =
@@ -113,15 +122,14 @@ let unit_of_declaration module_ (toplevel : Syntax.Toplevel.t) =
   | path, _ -> unit_of_path path
 ;;
 
-(* The unit of the prelude's member or module of canonical name [name]. *)
-let unit_of_name name =
-  let path = Module_path.of_string name in
+(* The unit of the prelude's module [path] and its members. *)
+let unit_of_module (path : Module_path.t) =
   match path.root with
   | Prelude -> Some (unit_of_path path)
   | Program -> None
 ;;
 
-let create toplevels ~const_toplevels ~interpreter =
+let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
   let builtins =
     Module_scope.create_root
       ~types:(Set.to_list Type_env.builtin_names)
@@ -166,9 +174,9 @@ let create toplevels ~const_toplevels ~interpreter =
   Module_scope.iter_declarations scope ~f:(fun _ _ ~generated_by:_ -> ());
   let id_block = max_id / (Hashtbl.length index + 1) in
   let id_block =
-    Option.value_map !id_block_override ~default:id_block ~f:(Int.min id_block)
+    Option.value_map id_block_override ~default:id_block ~f:(Int.min id_block)
   in
-  if id_block < 1_000_000 && Option.is_none !id_block_override
+  if id_block < 1_000_000 && Option.is_none id_block_override
   then
     raise_s
       [%message
@@ -347,7 +355,9 @@ let rec checked t unit ~session ~(check : check) =
                  ~stamps
                  ~interpreter
                  ~on_type_decl:(fun ~name ~decl ->
-                   if Option.is_some (unit_of_name name)
+                   if Module_path.Root.equal
+                        (Canonical_name.of_string name).module_.root
+                        Prelude
                    then Queue.enqueue type_decls (name, decl))
                  (List.concat_map own ~f:(fun member ->
                     Queue.to_list (Hashtbl.find_exn t.items member)))
@@ -402,8 +412,8 @@ let prepare t (env : Program_env.t) ~session ?own ~made ~check () =
      Type_env.set_attribute
        env.type_env
        { within = (fun name f -> Imports.within env.imports (Decl name) ~f) });
-  Program_env.set_import env (fun name ->
-    match unit_of_name name with
+  Program_env.set_import env (fun module_ ->
+    match unit_of_module module_ with
     | Some unit when (not (Hash_set.mem units unit)) && Hashtbl.mem t.items unit
       ->
       add env (checked t unit ~session ~check) ~made ~added;
@@ -416,6 +426,7 @@ module Shared = struct
     type t =
       { const_toplevels : bool
       ; interpreter : Type_equal.Id.Uid.t
+      ; id_block : int option
       }
     [@@deriving equal]
   end
@@ -431,42 +442,41 @@ module Shared = struct
       ;;
     end)
 
-  type nonrec t =
-    { mutable on : bool
-    ; entries : (Key.t * t) list Table.t
-    (** Each dropped once its prelude is unreachable. *)
-    }
+  (* Each dropped once its prelude is unreachable. *)
+  type nonrec t = (Key.t * t) list Table.t
 end
 
-let shared = { Shared.on = true; entries = Shared.Table.create 4 }
-let set_sharing on = shared.on <- on
-let clear_shared () = Shared.Table.clear shared.entries
+let shared : Shared.t = Shared.Table.create 4
+let clear_shared () = Shared.Table.clear shared
 
-let find toplevels ~const_toplevels ~interpreter =
+let find toplevels ~const_toplevels ~interpreter ~(settings : Settings.t) =
   let create () =
     create
       toplevels
       ~const_toplevels
       ~interpreter:(Interpreter.creator interpreter)
+      ~id_block:settings.id_block
   in
-  if (not shared.on) || List.is_empty toplevels
+  if (not settings.shared) || List.is_empty toplevels
   then create ()
   else (
     let key =
-      { Shared.Key.const_toplevels; interpreter = Interpreter.kind interpreter }
+      { Shared.Key.const_toplevels
+      ; interpreter = Interpreter.kind interpreter
+      ; id_block = settings.id_block
+      }
     in
     let existing =
-      Shared.Table.find_opt shared.entries toplevels |> Option.value ~default:[]
+      Shared.Table.find_opt shared toplevels |> Option.value ~default:[]
     in
     match List.Assoc.find existing ~equal:Shared.Key.equal key with
     | Some units -> units
     | None ->
       let units = create () in
-      Shared.Table.replace shared.entries toplevels ((key, units) :: existing);
+      Shared.Table.replace shared toplevels ((key, units) :: existing);
       units)
 ;;
 
 module Private = struct
-  let set_id_block size = id_block_override := size
   let expansion_count t = Module_scope.expansion_count t.scope
 end

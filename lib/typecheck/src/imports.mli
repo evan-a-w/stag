@@ -23,9 +23,9 @@ val create : unit -> t
 val units : t -> String.Hash_set.t
 
 (** As [Type_env.set_import]. *)
-val import : t -> string -> bool
+val import : t -> Module_path.t -> bool
 
-val set_import : t -> (string -> bool) -> unit
+val set_import : t -> (Module_path.t -> bool) -> unit
 
 (** Runs [f] while checking what [attribution] names. *)
 val within : t -> Attribution.t -> f:(unit -> 'a) -> 'a

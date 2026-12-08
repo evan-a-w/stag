@@ -197,7 +197,7 @@ val at_compile_time
 
 (** Sets [import] here and in [type_env], and records the declarations looked up
     as used ([Imports.record_use]), reporting their errors. *)
-val set_import : t -> (string -> bool) -> unit
+val set_import : t -> (Module_path.t -> bool) -> unit
 
 (** Adds a unit of the prelude, as checked in a [t] of its own: its toplevels,
     finished, its declarations, the infos of its idents, its components, and its

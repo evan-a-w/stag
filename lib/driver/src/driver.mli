@@ -20,7 +20,8 @@ type t
     ([Prelude.toplevels]). It is run by [interpreter], by default
     [Stag_runtime_eval], the interpreter over the real runtime's memory.
     Externals may be called at compile time as [compile_time_c_calls] says, by
-    default only the prelude's (see [Typecheck.create]). *)
+    default only the prelude's (see [Typecheck.create]). The prelude is checked
+    as [prelude_checking] says (see [Typecheck.create]). *)
 val check
   :  ?interpreter:(module Interpreter_intf.S)
   -> ?compile_time_c_calls:Compile_time_c_calls.t
@@ -28,6 +29,7 @@ val check
   -> ?limits:Limits.t
   -> ?output:(string -> unit)
   -> ?prelude:Syntax.Toplevel.t list
+  -> ?prelude_checking:Typecheck.Prelude_checking.t
   -> Syntax.Program.t
   -> (t, Typecheck.Failed.t) Result.t
 
@@ -42,6 +44,7 @@ val check_files
   -> ?limits:Limits.t
   -> ?output:(string -> unit)
   -> ?prelude:Syntax.Toplevel.t list
+  -> ?prelude_checking:Typecheck.Prelude_checking.t
   -> Source_file.t list
   -> (t, Error.t list) Result.t
 
@@ -77,6 +80,7 @@ val check_modules
   -> ?limits:Limits.t
   -> ?output:(string -> unit)
   -> ?prelude:Syntax.Toplevel.t list
+  -> ?prelude_checking:Typecheck.Prelude_checking.t
   -> Module_group.t list
   -> (t, Typecheck.Failed.t) Result.t
 

@@ -42,6 +42,11 @@ val string_hum
   -> string
   -> string
 
+(** As named from the root scope: a prim by its public name, without the
+    prelude's module [Prelude_path.prim_module] ([prelude.Prim.String.length] is
+    [prelude.String.length]), others as they are. *)
+val public : t -> t
+
 (** Whether [t] is declared in [module_] or a module within it. *)
 val within : t -> module_:Module_path.t -> bool
 

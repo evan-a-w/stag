@@ -27,10 +27,7 @@ let decl_path_txt ~root_modules : Decl_path.t -> string = function
   | Resolved name ->
     Decl_path.resolved_source
       ~root_modules
-      (Option.value_map
-         (Decl_name.through_view name)
-         ~default:(Decl_name.canonical_string name)
-         ~f:Canonical_name.to_string)
+      (Option.value (Decl_name.through_view name) ~default:name.name)
   | Resolved_module _ as path -> Decl_path.to_string path
 ;;
 
