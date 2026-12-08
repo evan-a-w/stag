@@ -516,3 +516,72 @@ let%expect_test "layouts reached through other variables, elaborated" =
     ok
     |}]
 ;;
+
+let%expect_test "row and presence layouts, elaborated" =
+  let pre = "type l['a] = 'a" in
+  mt
+    ~pre
+    "val f : {..'r} -> unit with ..'r : pointer_free"
+    "val f : l[{..'s}] -> unit";
+  mt
+    ~pre
+    "val f : {..'r} -> unit"
+    "val f : l[{..'s}] -> unit with ..'s : pointer_free";
+  mt
+    ~pre
+    "val f : {..'r} -> {..'q} -> unit with ..'r : pointer_free"
+    "val f : l[{..'r}] -> {..'q} -> unit with ..'q : pointer_free";
+  mt
+    ~pre
+    "val f : <int>{x?'p : int} -> unit"
+    "val f : <int>{x?'p : l[int]} -> unit";
+  mt
+    ~pre
+    "val f : 'a -> 'b -> unit with 'a : pointer_free and 'b : pointer_free"
+    "val f : l['b] -> 'a -> unit with 'a : pointer_free and 'b : pointer_free";
+  mt
+    ~pre
+    "val f : ('a * 'b) -> unit with 'a : pointer_free"
+    "val f : (l['a] * 'b) -> unit with 'b : pointer_free";
+  [%expect {|
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-51)) @
+     t.stag:3:2-73)
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-76)) @
+     t.stag:3:2-48)
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-86)) @
+     t.stag:3:2-83)
+    ok
+    ok
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-77)) @
+     t.stag:3:2-74)
+    |}]
+;;
+
+let%expect_test "a value against its signature, row layouts" =
+  agree
+    {|
+module M : sig val f : {..'r} -> {..'r} end = struct
+  let f (x : {..'r}) : {..'r} = x
+end
+|};
+  [%expect {| ok |}];
+  agree
+    {|
+module M : sig val f : {..'r} -> unit with ..'r : pointer_free end = struct
+  let f (x : {..'r}) = ()
+end
+|};
+  [%expect {| ok |}];
+  agree
+    {|
+module M : sig val f : {..'r} -> unit end = struct
+  let f (x : {..'r} with ..'r : pointer_free) = ()
+end
+|};
+  [%expect {|
+    ((Signature_value_mismatch (name f)
+      (got "{..'a} @ _ -> unit @ _ with ..'a : pointer_free")
+      (expected "{..'a} -> unit") (defined_at t.stag:3:2-50))
+     @ t.stag:2:15-37)
+    |}]
+;;

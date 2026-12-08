@@ -76,6 +76,10 @@ module Layout : sig
       layouts above it. Fails if one is annotated pointer-free. *)
   val raise : t -> because:Reason.t list -> (unit, Mode_error.t) Result.t
 
+  (** Whether it may yet have pointers: raising it, undone after, would not
+      raise one annotated pointer-free. *)
+  val may_hold_pointers : t -> bool
+
   (** Its values never have pointers: what it guards is never added. *)
   val pointer_free : t -> unit
 

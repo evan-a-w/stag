@@ -1,29 +1,27 @@
 open! Import
 
-(* Whether [layout] may still hold pointers: raising it fails if it is, or is
-   below, one annotated pointer-free. The raise is undone. *)
-let may_hold_pointers layout =
-  match
-    Mode.Private.Undo.atomically (fun () ->
-      Error (Result.is_ok (Mode.Layout.raise layout ~because:[])))
-  with
-  | Error may -> may
-  | Ok (_ : Nothing.t) -> .
+let unrestricted_layouts var =
+  List.for_all (Type.Var.layouts var) ~f:(fun (_, layout) ->
+    Mode.Layout.may_hold_pointers layout)
 ;;
 
-let unrestricted var =
-  match Type.canonical_ty (TVar var) with
-  | TVar var ->
-    List.for_all (Type.Var.layouts var) ~f:(fun (_, layout) ->
-      may_hold_pointers layout)
-  | _ -> false
+(* Whether the variable, as it is now, still allows any layout. *)
+let unrestricted : Scheme.Reached.t -> bool = function
+  | Ty var ->
+    (match Type.canonical_ty (TVar var) with
+     | TVar var -> unrestricted_layouts var
+     | _ -> false)
+  | Row var ->
+    (match Type.canonical_row (RVar var) with
+     | RVar var -> unrestricted_layouts var
+     | REmpty | RExtend _ -> false)
+  | Presence var ->
+    (match Type.canonical_presence (PVar var) with
+     | PVar var -> unrestricted_layouts var
+     | Present | Absent -> false)
 ;;
 
 let take tys =
-  let free =
-    List.filter_map (Scheme.reached_vars ~rank:0 tys) ~f:(function
-      | Ty var when unrestricted var -> Some var
-      | Ty _ | Row _ | Presence _ -> None)
-  in
+  let free = List.filter (Scheme.reached_vars ~rank:0 tys) ~f:unrestricted in
   fun () -> List.for_all free ~f:unrestricted
 ;;

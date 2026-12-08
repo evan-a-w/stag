@@ -698,6 +698,21 @@ module Layout = struct
       result
   ;;
 
+  let may_hold_pointers t =
+    match t.layout_state with
+    | Pointer_free -> false
+    | Has_pointers _ -> true
+    | Unknown ->
+      (* Raised outside any [attempt], which would keep what it raised. *)
+      (match
+         Undo.Scoped.with_value attempted None (fun () ->
+           Undo.atomically (fun () ->
+             Error (Result.is_ok (Layout_.raise t ~because:[]))))
+       with
+       | Error may -> may
+       | Ok (_ : Nothing.t) -> .)
+  ;;
+
   let pointer_free t = Undo.atomically_exn (fun () -> pointer_free t)
   let both ids a b = Undo.atomically_exn (fun () -> both ids a b)
 
