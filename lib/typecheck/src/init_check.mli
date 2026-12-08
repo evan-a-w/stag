@@ -22,4 +22,4 @@ val check_initialization_cycles
   :  ?in_instance:bool
   -> Program_env.t
   -> Typed.Toplevel.t list
-  -> bool
+  -> Error_sink.Reported.t option

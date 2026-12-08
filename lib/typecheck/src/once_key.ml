@@ -524,7 +524,7 @@ module Error_key = struct
       | In_generated_declaration { declaration; generated = _; error } ->
         In_generated_declaration { declaration; error = of_kind error }
       | Writable_modality -> Writable_modality
-      | Already_reported -> Already_reported
+      | Already_reported _ -> Already_reported
       | Alias_unresolvable s -> Alias_unresolvable s
       | Internal_error e -> Internal_error (Error.to_string_mach e)
     ;;

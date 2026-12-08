@@ -213,7 +213,7 @@ let check_exception
                      constructor.args
                      target_constructor.args)
           then (
-            report ~viewpoint route target;
+            ignore (report ~viewpoint route target : Error_sink.Reported.t);
             return ()))
       | Some _ | None ->
         (* Seen through a seal, the module itself is as a view of the root's. *)
@@ -226,7 +226,7 @@ let check_exception
                        constructor.args
                        other_constructor.args)
             then (
-              report ~viewpoint route other;
+              ignore (report ~viewpoint route other : Error_sink.Reported.t);
               return ())))))
 ;;
 

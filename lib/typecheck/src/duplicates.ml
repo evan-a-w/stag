@@ -13,7 +13,9 @@ let report scope (names : Syntax.Name.t list) ~error:kind =
     (List.fold names ~init:String.Set.empty ~f:(fun seen { txt; loc } ->
        if Set.mem seen txt
        then (
-         Scope.report scope (Typecheck_error.create ~loc (kind txt));
+         ignore
+           (Scope.report scope (Typecheck_error.create ~loc (kind txt))
+            : Error_sink.Reported.t);
          seen)
        else Set.add seen txt)
      : String.Set.t)

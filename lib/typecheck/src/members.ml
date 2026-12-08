@@ -26,7 +26,9 @@ module Known = struct
     match Option.map ty ~f:Type.canonical_ty with
     | Some ty when Type.is_error ty ->
       (* What did not check has no members, nor any errors from them. *)
-      Error Typecheck_error.already_reported
+      Error
+        (Typecheck_error.already_reported
+           (Error_sink.Reported.assume Error_type))
     | Some (TCon (type_name, _)) ->
       let%map.Result members = members scope.program.type_env type_name in
       Option.map members ~f:(fun members -> { type_name; members })
@@ -293,11 +295,13 @@ let resolve_record_fields (scope : Scope.t) fields ~all_required ~expected ~loc 
   let complete =
     match List.find known.members ~f:(Fn.non (is_given fields)) with
     | Some member when all_required ->
-      Scope.report
-        scope
-        (Typecheck_error.create
-           ~loc
-           (Missing_field (Type_env.Field.name member)));
+      ignore
+        (Scope.report
+           scope
+           (Typecheck_error.create
+              ~loc
+              (Missing_field (Type_env.Field.name member)))
+         : Error_sink.Reported.t);
       false
     | Some _ | None -> true
   in

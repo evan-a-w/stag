@@ -40,13 +40,15 @@ val record
   -> Typecheck_error.t option
 
 (** Records that the splice of [code] at [loc] failed in a functor body, so
-    instances skip running it. *)
+    instances skip running it. The witness of its failure recorded before, if it
+    failed already: as checked again, once abandoned. *)
 val record_failure
   :  t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
-  -> unit
+  -> Error_sink.Reported.t
+  -> Error_sink.Reported.t option
 
 (** Whether the splice of [code] at [loc] has already been checked in the
     enclosing functor's body. *)
@@ -55,7 +57,7 @@ val body_status
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
-  -> [ `Expanded | `Failed | `Unchecked ]
+  -> [ `Expanded | `Failed of Error_sink.Reported.t | `Unchecked ]
 
 (** The splices expanded in an instance, with the instance, whose body's
     expansion was never recorded. *)

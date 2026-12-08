@@ -183,7 +183,7 @@ let warning t name (warning : Typecheck_error.t) =
        where the body doesn't (two parameters given one exception). *)
     ()
   | Warn -> Program_env.warn t.program (reporter t) ~once warning
-  | Error -> report t ~once warning
+  | Error -> ignore (report t ~once warning : Error_sink.Reported.t)
 ;;
 
 let mode_holds t ~loc = function
@@ -196,7 +196,9 @@ let mode_holds t ~loc = function
       | Has_pointers { bound; _ } -> Mode_has_pointers bound.reason
       | Unequal _ | Exceeds _ -> Mode_error error
     in
-    report t ~once (Typecheck_error.create ~loc (Mode_error error));
+    ignore
+      (report t ~once (Typecheck_error.create ~loc (Mode_error error))
+       : Error_sink.Reported.t);
     false
 ;;
 
@@ -206,7 +208,8 @@ let modes t =
     ~rank:t.rank
     ~holds:(mode_holds t)
     ~crossing:(mode_crossing t)
-    ~report:(if t.check_modes then report t else ignore)
+    ~report:(fun error ->
+      if t.check_modes then ignore (report t error : Error_sink.Reported.t))
     ~allocated:
       (match t.allocations, t.quote with
        | Some sites, None when t.level = 0 ->
@@ -221,7 +224,7 @@ let mode_var t name ~loc =
   match Type_env.Annotation_vars.mode t.annotation_vars name ~loc with
   | Ok var -> var
   | Error error ->
-    report t error;
+    ignore (report t error : Error_sink.Reported.t);
     Mode_rules.arrow_mode (modes t)
 ;;
 
@@ -230,7 +233,9 @@ let unifies ids t ~ty1 ~ty2 ~loc =
     match Unify.unify_ty ids ~ty1 ~ty2 with
     | Ok () -> true
     | Error error ->
-      report t (Typecheck_error.unification_error ~loc error);
+      ignore
+        (report t (Typecheck_error.unification_error ~loc error)
+         : Error_sink.Reported.t);
       false)
 ;;
 
@@ -239,7 +244,9 @@ let subtypes ids t ~lower ~upper ~loc =
     match Unify.sub_ty ids ~lower ~upper with
     | Ok () -> true
     | Error error ->
-      report t (Typecheck_error.unification_error ~loc error);
+      ignore
+        (report t (Typecheck_error.unification_error ~loc error)
+         : Error_sink.Reported.t);
       false)
 ;;
 

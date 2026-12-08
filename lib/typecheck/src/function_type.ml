@@ -84,7 +84,7 @@ let create
            | None -> ty, Some resolved, None)
          else ty, Some resolved, None
        | Error error ->
-         Scope.report scope error;
+         ignore (Scope.report scope error : Error_sink.Reported.t);
          Scope.fresh_ty t scope, None, None)
   in
   let moded annot =

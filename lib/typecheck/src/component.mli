@@ -8,12 +8,17 @@ open! Import
 type t
 
 val create : unit -> t
-val failed : t -> bool
+
+(** The witness of an error of its code, if any. *)
+val failed : t -> Error_sink.Reported.t option
 
 (** Merged into one, or one. *)
 val same : t -> t -> bool
 
-val fail : t -> unit
+(** Its witness is trusted, not checked by [Program_env.dangling_explanations]:
+    those it is given are checked where they stand in for an error. *)
+val fail : t -> Error_sink.Reported.t -> unit
+
 val is_abandoned : t -> bool
 val is_open : t -> bool
 val merge : t -> into:t -> unit

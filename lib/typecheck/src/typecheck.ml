@@ -53,7 +53,7 @@ let expr_node ~loc ?(made = Typed.Expr.Made.none) desc ty =
 ;;
 
 let expr_fail (scope : Scope.t) ~loc ?(children = []) error =
-  Scope.report scope error;
+  ignore (Scope.report scope error : Error_sink.Reported.t);
   expr_node ~loc (Error children) Type.error
 ;;
 
@@ -101,11 +101,13 @@ let check_self_uses (scope : Scope.t) ~since ~body ~(ident : Typed.Ident.t) =
   | first :: _ as uses ->
     Program_env.retract scope.program ~since ~f:(caused_by_self_use ~uses);
     let shadows = shadows scope ~name:ident.name in
-    Scope.report
-      scope
-      (Typecheck_error.create
-         ~loc:first
-         (Used_before_defined { name = ident.name; shadows }))
+    ignore
+      (Scope.report
+         scope
+         (Typecheck_error.create
+            ~loc:first
+            (Used_before_defined { name = ident.name; shadows }))
+       : Error_sink.Reported.t)
 ;;
 
 (* How a typed-code splice's [code] is compared with the body's. *)
@@ -234,15 +236,19 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
         | Some _ | None ->
           (* Shown even from an instance, whose errors are muted: no check of
              the functor's body finds it. *)
-          if not
-               (Module_scope.has_cut_argument scope.module_
-                || List.exists seals ~f:(fun (seal : Module_scope.Seal.t) ->
-                  (* A sealed alias of the instance, whose binding reports it. *)
-                  not (Module_scope.encloses seal.module_ name)))
-          then
-            Program_env.with_muted scope.program false ~f:(fun () ->
-              Program_env.report ~once:(Functor_cut loc) scope.program error);
-          Error Typecheck_error.already_reported)
+          let reported =
+            if Module_scope.has_cut_argument scope.module_
+               || List.exists seals ~f:(fun (seal : Module_scope.Seal.t) ->
+                 (* A sealed alias of the instance, whose binding reports it. *)
+                 not (Module_scope.encloses seal.module_ name))
+            then Error_sink.Reported.assume Cut_instance
+            else
+              Program_env.report_unmuted
+                ~once:(Functor_cut loc)
+                scope.program
+                error
+          in
+          Error (Typecheck_error.already_reported reported))
      | Toplevel { name; seals; views } ->
        let%map.Result ty, var_ref =
          seen_toplevel_type
@@ -515,12 +521,14 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
   | Done { entry; component; runtime_only; typed = _; awaiting = _ } ->
     let entry = Program_env.imported_entry scope.program toplevel entry in
     let at_compile_time = scope.level < 0 && Option.is_none scope.quote in
-    if Component.failed component then Component.fail scope.scc.component;
-    (match runtime_only with
-     | _ when Component.failed component && at_compile_time ->
+    Option.iter
+      (Component.failed component)
+      ~f:(Component.fail scope.scc.component);
+    (match runtime_only, Component.failed component with
+     | _, Some reported when at_compile_time ->
        (* Code that did not check is not run. *)
-       Error Typecheck_error.already_reported
-     | Some (Param param)
+       Error (Typecheck_error.already_reported reported)
+     | Some (Param param), _
        when at_compile_time && param_forbidden_at_compile_time scope param ->
        error
          ~loc
@@ -529,12 +537,12 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
             ; param
             ; direct = Option.is_some (Module_scope.param_of toplevel.module_)
             })
-     | Some (Mutable global) when at_compile_time ->
+     | Some (Mutable global), _ when at_compile_time ->
        error
          ~loc
          (Compile_time_use_of_mutable
             { toplevel = toplevel.ident.name; mutable_ = global })
-     | Some _ | None -> Ok (at_scope_level entry))
+     | (Some _ | None), _ -> Ok (at_scope_level entry))
   | In_progress in_progress ->
     let entry ?(defining = false) ?(scheme = in_progress.ty) mode =
       Env.Entry.toplevel
@@ -622,7 +630,7 @@ and check_toplevel_in
   Type_env.with_viewpoint program.type_env toplevel.module_
   @@ fun () ->
   let unfinished = Stack.length program.unfinished in
-  let reported = program.reported in
+  let mark = Program_env.mark program in
   let rank = Scc_frame.toplevel_rank in
   let sites =
     Allocation_sites.create toplevel.ident ~fresh:(fun () ->
@@ -748,7 +756,9 @@ and check_toplevel_in
     in
     Uses.code_checked t scope;
     Mode_rules.Toplevel.outlives modes rules ~ty ~name ~loc;
-    if program.reported > reported then Component.fail scc.component;
+    Option.iter
+      (Program_env.reported_since program ~since:mark)
+      ~f:(Component.fail scc.component);
     (match toplevel.state with
      | In_progress in_progress -> in_progress.body <- Some body
      | Unchecked | Done _ ->
@@ -783,7 +793,7 @@ and check_external
   =
   let loc = Loc.merge declared.loc symbol.loc in
   let error error =
-    Scope.report scope error;
+    ignore (Scope.report scope error : Error_sink.Reported.t);
     ignore (Scope.unifies t scope ~ty1:ty ~ty2:Type.error ~loc : bool);
     { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
   in
@@ -1241,7 +1251,10 @@ and expr_type
               | _ -> false
             in
             if through_box target
-            then Scope.report scope (Typecheck_error.create ~loc Store_into_box);
+            then
+              ignore
+                (Scope.report scope (Typecheck_error.create ~loc Store_into_box)
+                 : Error_sink.Reported.t);
             target, stored target)
           ~value:(fun at ~ty -> check_expr t scope ~at ~expr:value ~ty)
       in
@@ -1778,7 +1791,11 @@ and let_type
          List.iter
            (Scheme.generalize_watchers t ~rank:scope.rank tys)
            ~f:(fun error ->
-             Scope.report scope (Typecheck_error.unification_error ~loc error));
+             ignore
+               (Scope.report
+                  scope
+                  (Typecheck_error.unification_error ~loc error)
+                : Error_sink.Reported.t));
          decided
            (Var_layout.decide layouts ~rank:scope.rank ~finality:Provisional);
          Scheme.generalize t ~rank:scope.rank tys));
@@ -1862,7 +1879,7 @@ and let_mut_type
       (match Scope.elaborate_resolved scope annot with
        | Ok (ty, resolved) -> ty, Some resolved
        | Error error ->
-         Scope.report scope error;
+         ignore (Scope.report scope error : Error_sink.Reported.t);
          Scope.join_ty t scope, None)
   in
   let name = Source.Binder.name binder in
@@ -2124,15 +2141,17 @@ and address_type t (scope : Scope.t) ~at ~loc place =
      with
      | Pointer_free -> ()
      | Has_pointers ->
-       Scope.report
-         scope
-         (Typecheck_error.create
-            ~loc
-            (Not_addressable
-               (sprintf
-                  "the array's elements, of type %s, have pointers, which a \
-                   pop or clear zeroes"
-                  (Type.to_string_hum elem_ty))))
+       ignore
+         (Scope.report
+            scope
+            (Typecheck_error.create
+               ~loc
+               (Not_addressable
+                  (sprintf
+                     "the array's elements, of type %s, have pointers, which a \
+                      pop or clear zeroes"
+                     (Type.to_string_hum elem_ty))))
+          : Error_sink.Reported.t)
      | Depends layouts ->
        let reason =
          Mode.Reason.create
@@ -2505,7 +2524,7 @@ and splice_type
       ( { scope with level = scope.level - 1 }
       , fun check -> check (Mode_rules.Expected.fresh modes) )
   in
-  let reported = scope.program.reported in
+  let mark = Program_env.mark scope.program in
   let inner = Scope.fresh_ty t scope in
   let context = Scope.fresh_row t scope in
   let code_mode = Mode_rules.arrow_mode (Scope.modes outside) in
@@ -2553,7 +2572,12 @@ and splice_type
   in
   let failed code =
     Var_layout.check_waiting (Type_env.layouts scope.program.type_env);
-    scope.program.reported > reported || Typed.Expr.has_error code
+    match Program_env.reported_since scope.program ~since:mark with
+    | Some _ as reported -> reported
+    | None ->
+      Option.some_if
+        (Typed.Expr.has_error code)
+        (Error_sink.Reported.assume Error_type)
   in
   match scope.quote with
   | Some _ ->
@@ -2592,21 +2616,22 @@ and splice_type
           (Typecheck_error.create ~loc Syntax_splice_with_substitutions)
           ~children:[ code ]
       | Implicit | Providers _ ->
-        if failed code
-        then (
-          Program_env.record_splice_failure
-            scope.program
-            ~viewpoint:scope.module_
-            ~loc
-            ~code:code_syntax;
-          node (Error [ code ]) Type.error)
-        else (
-          match
-            splice_syntax t scope ~at ~code ~code_syntax ~loc ?expected ~hint
-          with
-          | Error error -> fail error ~children:[ code ]
-          | Ok expansion ->
-            node (Toplevel_splice { code; expansion }) expansion.ty))
+        (match failed code with
+         | Some reported ->
+           Program_env.record_splice_failure
+             scope.program
+             ~viewpoint:scope.module_
+             ~loc
+             ~code:code_syntax
+             reported;
+           node (Error [ code ]) Type.error
+         | None ->
+           (match
+              splice_syntax t scope ~at ~code ~code_syntax ~loc ?expected ~hint
+            with
+            | Error error -> fail error ~children:[ code ]
+            | Ok expansion ->
+              node (Toplevel_splice { code; expansion }) expansion.ty)))
     else (
       match Unify.unify_ty t ~ty1:code_ty ~ty2:code.ty with
       | Error _ ->
@@ -2620,8 +2645,8 @@ and splice_type
           ~children:[ code ]
       | Ok () ->
         (match expected with
-         | Some expected when Expectation.is_required hint && not (failed code)
-           ->
+         | Some expected
+           when Expectation.is_required hint && Option.is_none (failed code) ->
            (match Type.canonical_ty expected with
             | TVar _ -> ()
             | _ ->
@@ -2634,48 +2659,50 @@ and splice_type
         (match substitutions () with
          | Error error -> fail error ~children:[ code ]
          | Ok (subs, bindings) ->
-           if failed code
-           then (
-             Program_env.record_splice_failure
-               scope.program
-               ~viewpoint:scope.module_
-               ~loc
-               ~code:code_syntax;
-             (* Code that did not check is not run. *)
-             node
-               (Error
-                  (code
-                   ::
-                   (match subs with
-                    | Explicit subs -> List.map subs ~f:snd
-                    | Implicit _ -> [])))
-               Type.error)
-           else (
-             let name_locs =
-               match source_subs with
-               | Explicit source_subs ->
-                 String.Map.of_alist_reduce
-                   (List.map source_subs ~f:(fun ({ Located.txt; loc }, _) ->
-                      txt, loc))
-                   ~f:(fun first _ -> first)
-               | Implicit | Providers _ -> String.Map.empty
-             in
-             match
-               expand
-                 t
-                 scope
-                 ~at
-                 ~code
-                 ~subs
-                 ~bindings
-                 ~listed
-                 ~name_locs
-                 ~ty:inner
-                 ~loc
-                 ~code_syntax
-             with
-             | Error error -> fail error ~children:[ code ]
-             | Ok expansion -> node (Toplevel_splice { code; expansion }) inner)))
+           (match failed code with
+            | Some reported ->
+              Program_env.record_splice_failure
+                scope.program
+                ~viewpoint:scope.module_
+                ~loc
+                ~code:code_syntax
+                reported;
+              (* Code that did not check is not run. *)
+              node
+                (Error
+                   (code
+                    ::
+                    (match subs with
+                     | Explicit subs -> List.map subs ~f:snd
+                     | Implicit _ -> [])))
+                Type.error
+            | None ->
+              let name_locs =
+                match source_subs with
+                | Explicit source_subs ->
+                  String.Map.of_alist_reduce
+                    (List.map source_subs ~f:(fun ({ Located.txt; loc }, _) ->
+                       txt, loc))
+                    ~f:(fun first _ -> first)
+                | Implicit | Providers _ -> String.Map.empty
+              in
+              (match
+                 expand
+                   t
+                   scope
+                   ~at
+                   ~code
+                   ~subs
+                   ~bindings
+                   ~listed
+                   ~name_locs
+                   ~ty:inner
+                   ~loc
+                   ~code_syntax
+               with
+               | Error error -> fail error ~children:[ code ]
+               | Ok expansion ->
+                 node (Toplevel_splice { code; expansion }) inner))))
 
 and record_update_type
   ?expected
@@ -2737,7 +2764,7 @@ and record_update_type
          match Members.unify_known t ~expected record ~loc with
          | Ok () -> unified
          | Error error ->
-           Scope.report scope error;
+           ignore (Scope.report scope error : Error_sink.Reported.t);
            false
        in
        let unified =
@@ -2882,9 +2909,10 @@ and match_type
   (* Closing the scrutinee to patterns in error would only add errors. *)
   let patterns_failed = ref false in
   let counting_errors f =
-    let before = scope.program.reported in
+    let mark = Program_env.mark scope.program in
     let result = f () in
-    if scope.program.reported > before then patterns_failed := true;
+    if Option.is_some (Program_env.reported_since scope.program ~since:mark)
+    then patterns_failed := true;
     result
   in
   (* A case of [pattern], typed with its [bindings], of type [ty], and whether
@@ -2893,7 +2921,7 @@ and match_type
   let case ~ty ~shape ((pattern : Typed.Pattern.t), bindings) body =
     let pattern, unified =
       counting_errors (fun () ->
-        let before = scope.program.reported in
+        let mark = Program_env.mark scope.program in
         Duplicates.report
           scope
           (List.map bindings ~f:(fun (var : Pattern_var.t) ->
@@ -2902,7 +2930,9 @@ and match_type
         let unified =
           Scope.unifies t scope ~ty1:ty ~ty2:pattern.ty ~loc:pattern.loc
         in
-        ( (if unified && scope.program.reported = before
+        ( (if unified
+              && Option.is_none
+                   (Program_env.reported_since scope.program ~since:mark)
            then pattern
            else Typed.Pattern.error [ pattern ] ~loc:pattern.loc)
         , unified ))
@@ -2954,7 +2984,11 @@ and match_type
   (match cases, exception_cases with
    | [], _ :: _ ->
      patterns_failed := true;
-     Scope.report scope (Typecheck_error.create ~loc Match_without_value_cases)
+     ignore
+       (Scope.report
+          scope
+          (Typecheck_error.create ~loc Match_without_value_cases)
+        : Error_sink.Reported.t)
    | _ -> ());
   let (_ : Variant_match.t), (_ : Type.ty), cases =
     List.fold
@@ -2999,7 +3033,7 @@ and match_type
          (List.map cases ~f:fst)
        |> Result.iter_error ~f:(fun error ->
          patterns_failed := true;
-         Scope.report scope error)));
+         ignore (Scope.report scope error : Error_sink.Reported.t))));
   (match expr with
    | Syntax _
      when not
@@ -3055,7 +3089,7 @@ and annotate
          ; made = Typed.Expr.Made.none
          }
      | Error error ->
-       Scope.report scope error;
+       ignore (Scope.report scope error : Error_sink.Reported.t);
        var)
 
 (* Runs the toplevel splice [code] of a [Stag.Expr.t], then infers the
@@ -3087,11 +3121,11 @@ and ensure_body_splice_ok (scope : Scope.t) ~loc ~code_syntax ~ensure_body =
     in
     (match status () with
      | `Expanded -> Ok ()
-     | `Failed -> Error Typecheck_error.already_reported
+     | `Failed reported -> Error (Typecheck_error.already_reported reported)
      | `Unchecked ->
        Program_env.with_muted scope.program false ~f:ensure_body;
        (match status () with
-        | `Failed -> Error Typecheck_error.already_reported
+        | `Failed reported -> Error (Typecheck_error.already_reported reported)
         | `Expanded | `Unchecked -> Ok ()))
 
 and splice_syntax
@@ -3109,15 +3143,16 @@ and splice_syntax
     ensure_body_splice_ok scope ~loc ~code_syntax ~ensure_body:(fun () ->
       ensure_body_toplevels t scope)
   in
-  let record_failure res =
-    if Result.is_error res
-    then
+  let record_failure =
+    Result.map_error ~f:(fun error ->
+      let reported = Scope.report scope error in
       Program_env.record_splice_failure
         program
         ~viewpoint:scope.module_
         ~loc
-        ~code:code_syntax;
-    res
+        ~code:code_syntax
+        reported;
+      Typecheck_error.already_reported reported)
   in
   Type_env.ensure_expr_types program.type_env code;
   let%bind.Result value =
@@ -3252,14 +3287,15 @@ and expand
         ~error:(fun error ->
           Typecheck_error.create ~loc (Splice_evaluation_failed { code; error }))
     in
-    if Result.is_error res
-    then
+    Result.map_error res ~f:(fun error ->
+      let reported = Scope.report scope error in
       Program_env.record_splice_failure
         program
         ~viewpoint:scope.module_
         ~loc
-        ~code:code_syntax;
-    res
+        ~code:code_syntax
+        reported;
+      Typecheck_error.already_reported reported)
   in
   let%bind.Result () =
     match
@@ -3452,9 +3488,11 @@ and constrain_assigned
      with
      | Ok () -> ()
      | Error error ->
-       Scope.report
-         scope
-         (Typecheck_error.create ~loc (Unification_error error)))
+       ignore
+         (Scope.report
+            scope
+            (Typecheck_error.create ~loc (Unification_error error))
+          : Error_sink.Reported.t))
   | Absent -> ()
 
 and may_capture
@@ -4177,12 +4215,14 @@ let check_run_code
             List.find captured ~f:(fun (_, ty) -> Type.has_weak_variable ty)
           with
           | Some (ident, capture_ty) ->
-            Scope.report
-              scope
-              (Typecheck_error.create
-                 ~loc
-                 (Embedded_at_unknown_type
-                    { name = ident.name; ty = Type.to_string_hum capture_ty }));
+            ignore
+              (Scope.report
+                 scope
+                 (Typecheck_error.create
+                    ~loc
+                    (Embedded_at_unknown_type
+                       { name = ident.name; ty = Type.to_string_hum capture_ty }))
+               : Error_sink.Reported.t);
             { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
           | None ->
             let expr : Source.Expr.t =
@@ -4278,7 +4318,7 @@ let run_at_compile_time
   ~error
   =
   let code_syntax = Some expr in
-  let reported = program.reported in
+  let mark = Program_env.mark program in
   let expr =
     checking_code t scope (fun () ->
       check_expr
@@ -4290,15 +4330,16 @@ let run_at_compile_time
   in
   Scc_frame.hand_over scope.Scope.scc;
   Var_layout.check_waiting (Type_env.layouts program.type_env);
-  if program.reported > reported
-  then (
+  match Program_env.reported_since program ~since:mark with
+  | Some reported ->
     Program_env.record_splice_failure
       program
       ~viewpoint:scope.module_
       ~loc
-      ~code:code_syntax;
-    Error Typecheck_error.already_reported)
-  else (
+      ~code:code_syntax
+      reported;
+    Error (Typecheck_error.already_reported reported)
+  | None ->
     let%bind.Result () =
       ensure_body_splice_ok scope ~loc ~code_syntax ~ensure_body
     in
@@ -4323,10 +4364,11 @@ let run_at_compile_time
         program
         ~viewpoint:scope.module_
         ~loc
-        ~code:code_syntax;
+        ~code:code_syntax
+        (Error_sink.Reported.assume Splice_error);
     let%map.Result value = res in
     Queue.enqueue program.declaration_splices expr;
-    value)
+    value
 ;;
 
 let compile_time_scope t program module_ =
@@ -4362,7 +4404,8 @@ let evaluate_type_splice t program module_ expr ~loc =
       program
       ~viewpoint:module_
       ~loc
-      ~code:(Some expr);
+      ~code:(Some expr)
+      (Error_sink.Reported.assume Splice_error);
     Error (Typecheck_error.create ~loc (Malformed_type_splice error))
   | Ok ty ->
     Program_env.record_splice
@@ -4394,8 +4437,9 @@ let forcing (program : Program_env.t) (scope : Scope.t) splice f
       | result ->
         ignore (Stack.pop_exn program.splice_starts : int);
         Result.map_error result ~f:(fun error : Module_scope.Force_error.t ->
-          Program_env.report program (Module_scope.within module_ error);
-          Failed Typecheck_error.already_reported))
+          Failed
+            (Typecheck_error.already_reported
+               (Program_env.report program (Module_scope.within module_ error)))))
 ;;
 
 (* The type declaration [type t = .~e] defined by what [e] evaluates to. *)
@@ -4505,15 +4549,19 @@ let check_signature
               }
           ; _
           } ->
-        Program_env.report
-          program
-          (Typecheck_error.create
-             ~loc
-             (Invalid_mode "a signature item's modality can't be a variable"))
+        ignore
+          (Program_env.report
+             program
+             (Typecheck_error.create
+                ~loc
+                (Invalid_mode "a signature item's modality can't be a variable"))
+           : Error_sink.Reported.t)
       | Type { kind = Splice _; _ } ->
-        Program_env.report
-          program
-          (Typecheck_error.create ~loc:item.loc Splice_in_signature)
+        ignore
+          (Program_env.report
+             program
+             (Typecheck_error.create ~loc:item.loc Splice_in_signature)
+           : Error_sink.Reported.t)
       | Module (_, mty) | Module_type (_, mty) -> check_mty mty
       | _ -> ())
   in
@@ -4523,7 +4571,8 @@ let check_signature
       module_
       mty
       ~self:(Module_path.child (Module_scope.path module_) (Name name.txt))
-      ~report:(Program_env.report program)
+      ~report:(fun error ->
+        ignore (Program_env.report program error : Error_sink.Reported.t))
   in
   check_mty mty;
   (* Their definitions' errors are reported with the signature's. *)
@@ -4581,63 +4630,74 @@ let declare
            || Module_scope.in_instance module_ ->
       if not (Module_scope.in_instance module_)
       then
-        Program_env.report
-          program
-          (wrap_error
-             (Typecheck_error.create
-                ~loc:attr_loc
-                (Invalid_export
-                   { symbol = sym.txt
-                   ; reason = "cannot export a binding from inside a functor"
-                   })));
+        ignore
+          (Program_env.report
+             program
+             (wrap_error
+                (Typecheck_error.create
+                   ~loc:attr_loc
+                   (Invalid_export
+                      { symbol = sym.txt
+                      ; reason = "cannot export a binding from inside a functor"
+                      })))
+           : Error_sink.Reported.t);
       None
     | (_, sym) :: rest, (Let (_, _ :: _, _, _) | Let_nonrec (_, _ :: _, _, _))
       ->
       List.iter rest ~f:(fun (attr_loc, extra) ->
-        Program_env.report
-          program
-          (wrap_error
-             (Typecheck_error.create
-                ~loc:attr_loc
-                (Invalid_export
-                   { symbol = extra.txt
-                   ; reason =
-                       "a binding can have at most one [@@export] attribute"
-                   }))));
+        ignore
+          (Program_env.report
+             program
+             (wrap_error
+                (Typecheck_error.create
+                   ~loc:attr_loc
+                   (Invalid_export
+                      { symbol = extra.txt
+                      ; reason =
+                          "a binding can have at most one [@@export] attribute"
+                      })))
+           : Error_sink.Reported.t));
       (match Hashtbl.find program.exports sym.txt with
        | Some first_loc ->
-         Program_env.report
-           program
-           (wrap_error
-              (Typecheck_error.create
-                 ~loc:sym.loc
-                 (Duplicate_export { symbol = sym.txt; first_loc })));
-         None
-       | None ->
-         (match Hashtbl.find program.externals sym.txt with
-          | Some other_loc ->
-            Program_env.report
+         ignore
+           (Program_env.report
               program
               (wrap_error
                  (Typecheck_error.create
                     ~loc:sym.loc
-                    (Export_external_collision { symbol = sym.txt; other_loc })));
+                    (Duplicate_export { symbol = sym.txt; first_loc })))
+            : Error_sink.Reported.t);
+         None
+       | None ->
+         (match Hashtbl.find program.externals sym.txt with
+          | Some other_loc ->
+            ignore
+              (Program_env.report
+                 program
+                 (wrap_error
+                    (Typecheck_error.create
+                       ~loc:sym.loc
+                       (Export_external_collision
+                          { symbol = sym.txt; other_loc })))
+               : Error_sink.Reported.t);
             None
           | None ->
             Hashtbl.set program.exports ~key:sym.txt ~data:sym.loc;
             Some sym))
     | (attr_loc, sym) :: _, _ ->
-      Program_env.report
-        program
-        (wrap_error
-           (Typecheck_error.create
-              ~loc:attr_loc
-              (Invalid_export
-                 { symbol = sym.txt
-                 ; reason =
-                     "only toplevel function bindings (`let f x = ...`) can be \
-                      exported"
-                 })));
+      ignore
+        (Program_env.report
+           program
+           (wrap_error
+              (Typecheck_error.create
+                 ~loc:attr_loc
+                 (Invalid_export
+                    { symbol = sym.txt
+                    ; reason =
+                        "only toplevel function bindings (`let f x = ...`) can \
+                         be exported"
+                    })))
+         : Error_sink.Reported.t);
       None
   in
   let add_toplevel
@@ -4727,7 +4787,8 @@ let declare
     let check = Seal_check.submodule (Module_scope.path module_) name.txt in
     alias check ~check:(fun () ->
       match Module_scope.resolve_alias module_ name.txt with
-      | Error error -> Program_env.report program error
+      | Error error ->
+        ignore (Program_env.report program error : Error_sink.Reported.t)
       | Ok _ -> ());
     Option.iter mty ~f:(fun mty -> sealed name mty)
   | Sealed_module (name, mty, _), _ ->
@@ -4746,7 +4807,8 @@ let declare
           name.txt
           ~params
           ~result
-          ~report:(Program_env.report program))
+          ~report:(fun error ->
+            ignore (Program_env.report program error : Error_sink.Reported.t)))
   | Module_type (name, mty), _ ->
     seal
       (Seal_check.Module_type
@@ -4761,12 +4823,14 @@ let declare
   | External { name; ty; symbol }, _ ->
     (match Hashtbl.find program.exports symbol.txt with
      | Some other_loc ->
-       Program_env.report
-         program
-         (wrap_error
-            (Typecheck_error.create
-               ~loc:symbol.loc
-               (Export_external_collision { symbol = symbol.txt; other_loc })))
+       ignore
+         (Program_env.report
+            program
+            (wrap_error
+               (Typecheck_error.create
+                  ~loc:symbol.loc
+                  (Export_external_collision { symbol = symbol.txt; other_loc })))
+          : Error_sink.Reported.t)
      | None -> ());
     if not (Hashtbl.mem program.externals symbol.txt)
     then Hashtbl.set program.externals ~key:symbol.txt ~data:symbol.loc;
@@ -4934,15 +4998,23 @@ let with_modes ty =
   printed ^ Type.Printer.where printer
 ;;
 
+(* Of an error elaborating declarations to match, whether it is reported. *)
+module Speculation = struct
+  type t =
+    | Report
+    | Trial
+  (* Only whether they match is asked: an error is not reported, and is taken as
+     their not matching, not as explained. *)
+end
+
 (* Whether the type [defined] of [sealed] is the non-abstract [decl] of its
-   signature: the same up to alias expansion and renaming of parameters. *)
+   signature: the same up to alias expansion and renaming of parameters. An
+   error elaborating them is reported (taken as matching, the error explaining
+   it), or in a [Trial], taken as not matching. *)
 let matches_type_decl
   t
   (program : Program_env.t)
-  ?(on_error =
-    fun error ->
-      Program_env.report program error;
-      true)
+  ~(errors : Speculation.t)
   ~sig_module
   ~impl_module
   ~viewpoint
@@ -5109,9 +5181,12 @@ let matches_type_decl
                && Result.is_ok (Mode.Var.Generality.check modes_general));
          Error ())
        : (unit, unit) Result.t);
-    match !reported_error with
-    | Some error -> on_error error
-    | None -> !matched
+    match !reported_error, errors with
+    | Some error, Report ->
+      ignore (Program_env.report program error : Error_sink.Reported.t);
+      true
+    | Some _, Trial -> false
+    | None, _ -> !matched
 ;;
 
 (* Whether [expected], a signature's type, bounds a curry on the result spine
@@ -5176,7 +5251,9 @@ let sub_value t (scope : Scope.t) ~exact ~(got : Type.ty) ~(expected : Type.ty) 
 (* The value of canonical name [canonical] as [viewpoint] sees it, checked
    against [sig_val], of [sig_module]'s signature. *)
 let match_value
-  ?(report = fun program error -> Program_env.report program error)
+  ?(report =
+    fun program error ->
+      ignore (Program_env.report program error : Error_sink.Reported.t))
   t
   (program : Program_env.t)
   ~viewpoint
@@ -5339,7 +5416,8 @@ let match_value
       ~viewpoint
   in
   match elaborate ~rank:scope.rank with
-  | Error error -> Program_env.report program error
+  | Error error ->
+    ignore (Program_env.report program error : Error_sink.Reported.t)
   | Ok (expected, _) ->
     let expected_printed ~print =
       match elaborate ~rank:1 with
@@ -5542,7 +5620,7 @@ module Seen = struct
               (Module_scope.module_type_scope module_ name)
               mty
               ~self
-              ~report:ignore
+              ~report:(Typecheck_error.explained_by Signature_check)
           in
           elaborated.mty, elaborated.complete
       in
@@ -5899,7 +5977,7 @@ let equivalent_module_types
       matches_type_decl
         t
         program
-        ~on_error:(fun _ -> false)
+        ~errors:Trial
         ~sig_module
         ~impl_module
         ~viewpoint
@@ -6078,7 +6156,9 @@ let equivalent_module_types
    [target] defines as seen from there, where [path] names it, if a path does.
    [self] is the path [items] name [target] by (by default its own). *)
 let rec match_items
-  ?(report = fun program error -> Program_env.report program error)
+  ?(report =
+    fun program error ->
+      ignore (Program_env.report program error : Error_sink.Reported.t))
   ?self
   t
   (program : Program_env.t)
@@ -6118,6 +6198,7 @@ let rec match_items
     matches_type_decl
       t
       program
+      ~errors:Report
       ~sig_module:target
       ~impl_module
       ~viewpoint
@@ -6279,8 +6360,10 @@ let rec match_items
                 let failed = ref false in
                 let nested ~kind _ (error : Typecheck_error.t) =
                   failed := true;
-                  if not (Typecheck_error.is_already_reported error)
-                  then mismatch ~loc:item.loc (kind error.kind)
+                  match Typecheck_error.reported error with
+                  | Some reported ->
+                    Program_env.note_explained program ~loc:item.loc reported
+                  | None -> mismatch ~loc:item.loc (kind error.kind)
                 in
                 List.iter params ~f:(fun (param, impl_param, module_, items) ->
                   (* Its values are stubs: errors of their modes too are the
@@ -6377,9 +6460,11 @@ let rec match_items
              (Signature_module_type_mismatch { name = mty_name.txt; defined_at }))
     | Module_alias (alias_name, { txt = expected; _ }) ->
       let mismatch ~loc kind =
-        Program_env.report
-          program
-          (Module_scope.within viewpoint (Typecheck_error.create ~loc kind))
+        ignore
+          (Program_env.report
+             program
+             (Module_scope.within viewpoint (Typecheck_error.create ~loc kind))
+           : Error_sink.Reported.t)
       in
       let expected_path =
         match expected with
@@ -6458,11 +6543,11 @@ let check_argument
     in
     (* Made by an instance's code, whose errors are muted: no check of the
        functor's body finds it. *)
-    if cut_only
-    then
-      Program_env.with_muted program false ~f:(fun () ->
-        Program_env.report ~once:(Functor_cut loc) program error)
-    else Program_env.report program error)
+    ignore
+      (if cut_only
+       then Program_env.report_unmuted ~once:(Functor_cut loc) program error
+       else Program_env.report program error
+       : Error_sink.Reported.t))
   else if not cut_only
   then
     match_items
@@ -6480,11 +6565,15 @@ let check_argument
               ~loc
               (Functor_argument_mismatch { functor_; param; error = error.kind })
           in
-          Program_env.report
-            program
-            (match Hashtbl.find program.syntax_splices (Loc.to_string loc) with
-             | Some splice -> Syntax_splice.wrap_error splice error
-             | None -> error)))
+          ignore
+            (Program_env.report
+               program
+               (match
+                  Hashtbl.find program.syntax_splices (Loc.to_string loc)
+                with
+                | Some splice -> Syntax_splice.wrap_error splice error
+                | None -> error)
+             : Error_sink.Reported.t)))
 ;;
 
 (* The items of the sealed module [sealed], of [signature], as [outside] sees
@@ -6520,9 +6609,11 @@ let sig_viewed_decl
     | Mut ty | Immut ty | Write_mode (ty, _) | Modality (ty, _) -> bare ty
     | _ -> ty
   in
+  (* Of a [decl] that is not as [sig_decl] writes it. *)
+  let mismatch = Error_sink.Reported.assume Seal_match in
   let kind : (Signature.Type_decl.Kind.t, _) Result.t =
     match List.zip sig_decl.params decl.params with
-    | Unequal_lengths -> Error Typecheck_error.already_reported
+    | Unequal_lengths -> Error (Typecheck_error.already_reported mismatch)
     | Ok params ->
       let params =
         List.map params ~f:(fun (param, arg) ->
@@ -6556,9 +6647,15 @@ let sig_viewed_decl
            { field with Signature.Field.ty })
          |> Result.all
          |> Result.map ~f:(fun fields -> Signature.Type_decl.Kind.Record fields)
-       | _ -> Error Typecheck_error.already_reported)
+       | _ -> Error (Typecheck_error.already_reported mismatch))
   in
   Result.map kind ~f:(fun kind -> { decl with kind })
+;;
+
+(* A signature shown of a sealed module leaves out what
+   [check_seen_through_seal] reports. *)
+let seal_checked (_ : Syntax.Module_type.Item.t) =
+  Typecheck_error.explained_by Seal_check
 ;;
 
 (* [exceptions_in]: the module holding [sealed]'s exceptions, when [sealed] is a
@@ -6567,7 +6664,7 @@ let sig_viewed_decl
    passed to [report] with the item. *)
 let rec sealed_signature
   ?exceptions_in
-  ?(report = fun (_ : Syntax.Module_type.Item.t) (_ : Typecheck_error.t) -> ())
+  ~(report : Syntax.Module_type.Item.t -> Typecheck_error.t -> unit)
   ?(functors = true)
   t
   (program_env : Program_env.t)
@@ -6657,7 +6754,10 @@ let rec sealed_signature
                  ty
                  ~viewpoint:outside)
              |> Result.all
-           else Error Typecheck_error.already_reported
+           else
+             Error
+               (Typecheck_error.already_reported
+                  (Error_sink.Reported.assume Seal_match))
          with
          | Ok args ->
            Some
@@ -6766,7 +6866,7 @@ and signature t (program_env : Program_env.t) module_ ~complete =
                   (Module_path.child
                      (Module_scope.path module_)
                      (Name name.txt))
-                ~report:ignore)
+                ~report:(Typecheck_error.explained_by Signature_check))
                .mty)
       | Functor { name = { txt = name; loc = _ }; _ } ->
         Some (functor_signature t program_env module_ (Name name) ~complete)
@@ -6783,13 +6883,20 @@ and signature t (program_env : Program_env.t) module_ ~complete =
               with
               | Some seal, _ ->
                 sealed_signature
+                  ~report:seal_checked
                   t
                   program_env
                   module_
                   seal.module_
                   ~items:seal.items
               | None, Some items ->
-                sealed_signature t program_env module_ instance ~items
+                sealed_signature
+                  ~report:seal_checked
+                  t
+                  program_env
+                  module_
+                  instance
+                  ~items
               | None, None -> signature t program_env instance ~complete
             in
             Some
@@ -6824,6 +6931,7 @@ and signature t (program_env : Program_env.t) module_ ~complete =
             ; items =
                 sealed_signature
                   ?exceptions_in
+                  ~report:seal_checked
                   t
                   program_env
                   module_
@@ -6885,7 +6993,13 @@ and signature t (program_env : Program_env.t) module_ ~complete =
                  (match Module_scope.sealed_items sealed with
                   | None -> signature t program_env sealed ~complete
                   | Some items ->
-                    sealed_signature t program_env module_ sealed ~items)
+                    sealed_signature
+                      ~report:seal_checked
+                      t
+                      program_env
+                      module_
+                      sealed
+                      ~items)
              })
       | Module ({ txt = name; loc = _ }, _)
       | Module_splice ({ txt = name; loc = _ }, _, _) ->
@@ -6918,7 +7032,14 @@ and functor_signature ?viewer ?declared t program_env module_ segment ~complete
       let sealed = Module_scope.enter functor_ param in
       ( param
       , match Module_scope.sealed_items sealed with
-        | Some items -> sealed_signature t program_env functor_ sealed ~items
+        | Some items ->
+          sealed_signature
+            ~report:seal_checked
+            t
+            program_env
+            functor_
+            sealed
+            ~items
         | None -> [] ))
   in
   let outside = Option.value viewer ~default:module_ in
@@ -6928,7 +7049,14 @@ and functor_signature ?viewer ?declared t program_env module_ segment ~complete
         (Option.map declared ~f:snd)
         (Module_scope.sealed_items functor_)
     with
-    | Some items -> sealed_signature t program_env outside functor_ ~items
+    | Some items ->
+      sealed_signature
+        ~report:seal_checked
+        t
+        program_env
+        outside
+        functor_
+        ~items
     | None ->
       List.filter (signature t program_env functor_ ~complete) ~f:(function
         | Signature.Item.Module { name; _ } ->
@@ -6976,14 +7104,16 @@ let check_seen_through_seal
         else Typecheck_error.create ~loc:item.loc error.kind
       in
       (* An abbreviation's cycle is reported once, at its first item. *)
-      Program_env.report
-        program
-        ~once:
-          (Seal_item
-             { path = Module_scope.path sealed
-             ; kind = Once_key.Error_key.Kind.of_kind error.kind
-             })
-        (Module_scope.within module_ error))
+      ignore
+        (Program_env.report
+           program
+           ~once:
+             (Seal_item
+                { path = Module_scope.path sealed
+                ; kind = Once_key.Error_key.Kind.of_kind error.kind
+                })
+           (Module_scope.within module_ error)
+         : Error_sink.Reported.t))
   in
   ignore
     (sealed_signature ?exceptions_in ~report t program module_ sealed ~items
@@ -7023,13 +7153,15 @@ let match_seal t program module_ ~name =
       (* Reported once, here: not its values the signature describes, nor their
          uses through it. Maybe in an instance, whose errors are muted. *)
       let loc = Module_scope.loc sealed in
-      Program_env.with_muted program false ~f:(fun () ->
-        Program_env.report
-          ~once:(Functor_cut loc)
-          program
-          (Typecheck_error.create
-             ~loc
-             (Functor_argument_cut (Syntax.Decl_path.to_string path))))
+      ignore
+        (Program_env.with_muted program false ~f:(fun () ->
+           Program_env.report
+             ~once:(Functor_cut loc)
+             program
+             (Typecheck_error.create
+                ~loc
+                (Functor_argument_cut (Syntax.Decl_path.to_string path))))
+         : Error_sink.Reported.t)
     | Ok (Some target), Some (from, path) ->
       Option.iter
         (match path with
@@ -7078,7 +7210,8 @@ end
 let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
   let report_if_error = function
     | Ok _ -> ()
-    | Error error -> Program_env.report program error
+    | Error error ->
+      ignore (Program_env.report program error : Error_sink.Reported.t)
   in
   let deferred = pending.deferred in
   let seals = pending.seals in
@@ -7125,7 +7258,8 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
       then Queue.enqueue seals (module_, name.txt)
     | Module_alias (name, mty, _) | Module_apply { name; mty; _ } ->
       (match Module_scope.resolve_alias module_ name.txt with
-       | Error error -> Program_env.report program error
+       | Error error ->
+         ignore (Program_env.report program error : Error_sink.Reported.t)
        | Ok None -> ()
        | Ok (Some target) ->
          Program_env.use_seals program (Module (Module_scope.path target)));
@@ -7208,7 +7342,7 @@ let check_pending_applications
               matches_type_decl
                 t
                 program
-                ~on_error:(fun _ -> false)
+                ~errors:Trial
                 ~sig_module
                 ~impl_module
                 ~viewpoint
@@ -7236,22 +7370,27 @@ let check_pending_applications
           in
           if not matches
           then
-            Program_env.report
-              program
-              (Typecheck_error.create
-                 ~loc
-                 (Signature_type_mismatch { name = decl.name.txt; defined_at }))
+            ignore
+              (Program_env.report
+                 program
+                 (Typecheck_error.create
+                    ~loc
+                    (Signature_type_mismatch
+                       { name = decl.name.txt; defined_at }))
+               : Error_sink.Reported.t)
         in
         match target with
         | `Module target ->
           let view = Module_scope.view viewpoint (Module_scope.path target) in
           (match Seen.type_ view decl.name.txt with
            | None ->
-             Program_env.report
-               program
-               (Typecheck_error.create
-                  ~loc
-                  (Signature_missing { kind = "type"; name = decl.name.txt }))
+             ignore
+               (Program_env.report
+                  program
+                  (Typecheck_error.create
+                     ~loc
+                     (Signature_missing { kind = "type"; name = decl.name.txt }))
+                : Error_sink.Reported.t)
            | Some (impl_module, defined, defined_at) ->
              check_defined
                ~sig_module:target
@@ -7268,11 +7407,13 @@ let check_pending_applications
                | _ -> None)
            with
            | None ->
-             Program_env.report
-               program
-               (Typecheck_error.create
-                  ~loc
-                  (Signature_missing { kind = "type"; name = decl.name.txt }))
+             ignore
+               (Program_env.report
+                  program
+                  (Typecheck_error.create
+                     ~loc
+                     (Signature_missing { kind = "type"; name = decl.name.txt }))
+                : Error_sink.Reported.t)
            | Some (defined, defined_at) ->
              check_defined
                ~sig_module:viewpoint
@@ -7422,6 +7563,23 @@ let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
   in
   Timings.record Module_scope (fun () -> Module_scope.add prelude toplevels);
   prelude
+;;
+
+(* A witness that stood in for an error must be of a report kept. *)
+let dangling_explanations program_env module_ =
+  List.map
+    (Program_env.dangling_explanations program_env)
+    ~f:(fun (loc, explanation) ->
+      Module_scope.within
+        module_
+        (Typecheck_error.create
+           ~loc
+           (Internal_error
+              (Error.create_s
+                 [%message
+                   "an error was suppressed as explained by a report since \
+                    dropped"
+                     (explanation : Error_sink.Reported.t)]))))
 ;;
 
 let program_env
@@ -7612,7 +7770,9 @@ let prelude_signature ({ fresh; stamps; interpreter; _ } as t) =
   in
   let prelude, (_ : Module_scope.t) = prelude_and_root t program_env in
   let (_ : _ list) = check_declarations fresh program_env prelude in
-  match Program_env.errors program_env with
+  match
+    Program_env.errors program_env @ dangling_explanations program_env prelude
+  with
   | [] -> signature t.fresh program_env prelude ~complete:true
   | error :: _ -> invalid_prelude error
 ;;
@@ -7680,13 +7840,14 @@ let check_module t (program_env : Program_env.t) module_
     }
   in
   let errors =
-    match sorted_errors (Program_env.errors program_env) ~root:module_ with
-    | []
-      when (not program_env.syntax_errors)
-           && not (List.is_empty program_env.muted_errors) ->
+    match
+      ( sorted_errors (Program_env.errors program_env) ~root:module_
+      , Program_env.muted_errors program_env )
+    with
+    | [], (_ :: _ as muted_errors) when not program_env.syntax_errors ->
       (* An instance's code checks where its functor's body and its application
          do, so fails only with them. *)
-      List.rev_map program_env.muted_errors ~f:(fun (_, error) ->
+      List.map muted_errors ~f:(fun error ->
         Module_scope.within
           module_
           (Typecheck_error.create
@@ -7699,7 +7860,7 @@ let check_module t (program_env : Program_env.t) module_
                          (Typecheck_error.message
                             (Module_scope.within module_ error)
                           : string)]))))
-    | []
+    | [], _
       when (not program_env.syntax_errors)
            && not
                 (List.is_empty
@@ -7718,8 +7879,8 @@ let check_module t (program_env : Program_env.t) module_
                        "a splice of a functor instance was not expanded in its \
                         functor's body"
                          (instance : string)]))))
-    | [] when (not program_env.syntax_errors) && Typed.Program.has_error program
-      ->
+    | [], _
+      when (not program_env.syntax_errors) && Typed.Program.has_error program ->
       (* Something failed to check, so the program must not run, though its
          error was lost. *)
       [ Module_scope.within
@@ -7730,8 +7891,9 @@ let check_module t (program_env : Program_env.t) module_
                 (Error.of_string
                    "code failed to check but no error was reported")))
       ]
-    | errors -> errors
+    | errors, _ -> errors
   in
+  let errors = errors @ dangling_explanations program_env module_ in
   let rec collect_sealed_implementations module_ ~prefix =
     List.concat_map (Module_scope.declarations module_) ~f:(fun toplevel ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with

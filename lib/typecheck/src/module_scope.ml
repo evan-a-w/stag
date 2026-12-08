@@ -152,6 +152,8 @@ and instance =
          each such instance would make another, without bound. Its types are
          usable, its values not. *)
   ; depth : int (* Of the instances whose code made it, nested, and it. *)
+  ; too_deep : Error_sink.Reported.t option
+  (* Nested more than [max_instance_depth], made empty, which is reported. *)
   }
 
 (* A functor's parameter: a module made of its signature's items, declared when
@@ -217,14 +219,14 @@ and state =
   | Pending
   | Forcing
   | Done of Toplevel.t list
-  | Failed (* Its error reported. *)
+  | Failed of Error_sink.Reported.t
 
 (* Shared by the modules of a root. *)
 and program =
   { declare : t -> Toplevel.t -> generated_by:splice option -> unit
   ; force : splice -> (Toplevel.t list, Force_error.t) Result.t
-  ; report : Typecheck_error.t -> unit
-  ; report_always : Typecheck_error.t -> unit
+  ; report : Typecheck_error.t -> Error_sink.Reported.t
+  ; report_always : Typecheck_error.t -> Error_sink.Reported.t
       (* Even from an instance, whose errors are muted. *)
   ; outside : t option (* The root's enclosing scope. *)
   ; expansions : (Module_type.t * Dropped.t list) Expansion.Table.t
@@ -295,7 +297,7 @@ module Splice = struct
   let generated (t : t) =
     match t.state with
     | Done toplevels -> Some toplevels
-    | Pending | Forcing | Failed -> None
+    | Pending | Forcing | Failed _ -> None
   ;;
 end
 
@@ -1063,7 +1065,8 @@ and functor_module
 let add t toplevels =
   register
     t.module_
-    (unique t.module_ toplevels ~report:t.module_.program.report)
+    (unique t.module_ toplevels ~report:(fun error ->
+       ignore (t.module_.program.report error : Error_sink.Reported.t)))
     ~parent:None
     ~generated_by:None
 ;;
@@ -1186,21 +1189,21 @@ let cycle ?module_ (splice : splice) ~name ~loc =
 module Forced = struct
   type t =
     | Forced
-    | Failed
+    | Failed of Error_sink.Reported.t
     | Uses_unfinished
 end
 
 let force (splice : splice) : Forced.t =
   match splice.state with
   | Done _ -> Forced
-  | Failed -> Failed
+  | Failed reported -> Failed reported
   | Forcing -> raise_s [%message "Module_scope.force: already running"]
   | Pending ->
     splice.state <- Forcing;
     let in_module = splice.scope.module_ in
-    let failed () : Forced.t =
-      splice.state <- Failed;
-      Failed
+    let failed reported : Forced.t =
+      splice.state <- Failed reported;
+      Failed reported
     in
     let done_ toplevels : Forced.t =
       splice.state <- Done toplevels;
@@ -1211,11 +1214,13 @@ let force (splice : splice) : Forced.t =
        splice.state <- Pending;
        Uses_unfinished
      | Error (Failed error) ->
-       in_module.program.report error;
-       failed ()
+       (* Reported even if [Already_reported], so its witness is checked. *)
+       failed (in_module.program.report error)
      | Ok toplevels ->
+       let dropped = ref None in
        let report error =
-         in_module.program.report (within splice.scope error)
+         let reported = in_module.program.report (within splice.scope error) in
+         if Option.is_none !dropped then dropped := Some reported
        in
        (match splice.into with
         | Into_type decl ->
@@ -1225,7 +1230,12 @@ let force (splice : splice) : Forced.t =
           in
           Hash_set.remove taken type_member;
           (match unique_among ~path:in_module.path taken toplevels ~report with
-           | [] -> failed ()
+           | [] ->
+             (match !dropped with
+              | Some reported -> failed reported
+              | None ->
+                raise_s
+                  [%message "Module_scope.force: a type splice defined nothing"])
            | toplevels ->
              List.iter toplevels ~f:(fun toplevel ->
                in_module.program.declare
@@ -1255,10 +1265,10 @@ let force (splice : splice) : Forced.t =
           done_ toplevels))
 ;;
 
-let is_failed (splice : splice) =
+let failed (splice : splice) =
   match splice.state with
-  | Failed -> true
-  | Pending | Forcing | Done _ -> false
+  | Failed reported -> Some reported
+  | Pending | Forcing | Done _ -> None
 ;;
 
 let is_before (splice : splice) position =
@@ -1324,7 +1334,7 @@ let rec lookup ?(modules_ordered = false) (t : t) member =
          && is_before splice t.position
          &&
          match splice.state with
-         | Done _ | Failed -> false
+         | Done _ | Failed _ -> false
          | Pending | Forcing -> true)
        |> first
      with
@@ -1333,18 +1343,22 @@ let rec lookup ?(modules_ordered = false) (t : t) member =
        Ok (Absent { blocked = Some splice })
      | Some splice ->
        (match force splice with
-        | Forced | Failed -> lookup ~modules_ordered t member
+        | Forced | Failed _ -> lookup ~modules_ordered t member
         | Uses_unfinished -> Ok (Absent { blocked = Some splice })))
 ;;
 
-(* Whether a splice that failed may have generated [member], not found from [t]. *)
+(* The witness of a splice that failed which may have generated [member], not
+   found from [t]. *)
 let rec after_failed_splice (t : t) member =
-  Queue.exists t.module_.includes ~f:(fun splice ->
-    is_failed splice
-    && may_generate splice member
-    && is_before splice t.position)
-  || Option.exists t.module_.enclosing ~f:(fun t ->
-    after_failed_splice t member)
+  match
+    Queue.find_map t.module_.includes ~f:(fun splice ->
+      if may_generate splice member && is_before splice t.position
+      then failed splice
+      else None)
+  with
+  | Some _ as reported -> reported
+  | None ->
+    Option.bind t.module_.enclosing ~f:(fun t -> after_failed_splice t member)
 ;;
 
 module Found = struct
@@ -1873,7 +1887,8 @@ let follow_alias
      -> (module_, Typecheck_error.t) Result.t)
       ref
   =
-  ref (fun ?viewer:_ _ _ -> Error Typecheck_error.already_reported)
+  ref (fun ?viewer:_ _ _ ->
+    raise_s [%message "Module_scope.follow_alias: not set"])
 ;;
 
 let populate : (?viewer:program -> module_ -> unit) ref =
@@ -2139,15 +2154,18 @@ let instantiate
     let depth =
       1 + Option.value_map within_module ~default:0 ~f:instance_depth
     in
-    let too_deep = depth > max_instance_depth in
-    if too_deep
-    then
-      program.report_always
-        (Typecheck_error.create
-           ~loc:(Option.value loc ~default:functor_.loc)
-           (Functor_applications_too_deep max_instance_depth));
+    let too_deep =
+      if depth > max_instance_depth
+      then
+        Some
+          (program.report_always
+             (Typecheck_error.create
+                ~loc:(Option.value loc ~default:functor_.loc)
+                (Functor_applications_too_deep max_instance_depth)))
+      else None
+    in
     let cut =
-      too_deep
+      Option.is_some too_deep
       || recursive_instance ?arg_params functor_ args ~within:within_module
     in
     let instance =
@@ -2177,11 +2195,12 @@ let instantiate
          ; creator = within_module
          ; cut
          ; depth
+         ; too_deep
          };
     instance.seal <- Option.map result ~f:(fun result -> result, declared);
     add_made ~maker container name instance;
     Queue.enqueue program.instances instance;
-    if not too_deep
+    if Option.is_none too_deep
     then
       if checks || List.exists args ~f:module_in_cut
       then
@@ -2230,7 +2249,7 @@ let instantiate
         ~data:module_);
     let body =
       match by_signature, result with
-      | _ when too_deep -> []
+      | _ when Option.is_some too_deep -> []
       | true, Some { txt = Sig items; _ } ->
         (* An elaborated signature's resolved paths name the parameters, so the
            instance's stubs are of its signature describing it. One not
@@ -2855,10 +2874,10 @@ let open_module_here module_ name ~path ~loc =
     | Some splice ->
       (match splice.state with
        | Forcing -> Error (cycle splice)
-       | Pending | Done _ | Failed ->
+       | Pending | Done _ | Failed _ ->
          (match force splice with
           | Forced -> Ok ()
-          | Failed -> Error Typecheck_error.already_reported
+          | Failed reported -> Error (Typecheck_error.already_reported reported)
           | Uses_unfinished -> Error (cycle splice)))
   in
   module_
@@ -3078,7 +3097,8 @@ and populate_view ?viewer module_ alias =
   then (
     alias.viewed <- true;
     match alias_target ?viewer module_ alias with
-    | Error error -> module_.program.report error
+    | Error error ->
+      ignore (module_.program.report error : Error_sink.Reported.t)
     | Ok target ->
       Option.iter target.alias ~f:(fun target_alias ->
         if is_view target then populate_view ?viewer target target_alias);
@@ -3463,9 +3483,7 @@ end
    names not found are passed through [hint]. *)
 (* An instance made empty, as nested too deeply, which is reported. *)
 let too_deep (module_ : module_) =
-  match module_.instance with
-  | Some { depth; _ } -> depth > max_instance_depth
-  | None -> false
+  Option.bind module_.instance ~f:(fun instance -> instance.too_deep)
 ;;
 
 let rec find_member
@@ -3596,12 +3614,16 @@ and find_written
         ( Typecheck_error.Kind.Unbound_module (with_names path written)
         , prefix_loc loc ~path ~written )
     in
-    if after_failed_splice (at_end module_) member || too_deep module_
-    then Error Typecheck_error.already_reported
-    else
-      Error
-        (hint
-           (Typecheck_error.create ~loc (with_note kind ~blocked ~after:None)))
+    (match
+       Option.first_some
+         (after_failed_splice (at_end module_) member)
+         (too_deep module_)
+     with
+     | Some reported -> Error (Typecheck_error.already_reported reported)
+     | None ->
+       Error
+         (hint
+            (Typecheck_error.create ~loc (with_note kind ~blocked ~after:None))))
 ;;
 
 let rec has_path module_ namespace = function
@@ -3979,15 +4001,15 @@ let unbound_head t namespace (path : Decl_path.t) ~loc ~unbound ~blocked =
         , Typecheck_error.Kind.Unbound_module (with_names path [ head ])
         , prefix_loc loc ~path ~written:[ head ] )
     in
-    if after_failed_splice t member
-    then Typecheck_error.already_reported
-    else (
-      let after =
-        match blocked with
-        | Some _ -> None
-        | None -> generated_after t member
-      in
-      Typecheck_error.create ~loc (with_note kind ~blocked ~after))
+    (match after_failed_splice t member with
+     | Some reported -> Typecheck_error.already_reported reported
+     | None ->
+       let after =
+         match blocked with
+         | Some _ -> None
+         | None -> generated_after t member
+       in
+       Typecheck_error.create ~loc (with_note kind ~blocked ~after))
 ;;
 
 module Peek = struct
@@ -4009,7 +4031,7 @@ let lookup_unforced (t : t) member =
          &&
          match splice.state with
          | Pending | Forcing -> true
-         | Done _ | Failed -> false)
+         | Done _ | Failed _ -> false)
     then `Needs_splice
     else `Absent
 ;;
@@ -4040,7 +4062,7 @@ let open_module_unforced (module_ : module_) name =
     (match splice.state with
      | Done _ -> `Ok module_
      | Pending | Forcing -> `Needs_splice
-     | Failed -> `Not_found)
+     | Failed _ -> `Not_found)
 ;;
 
 let rec find_member_unforced (module_ : module_) namespace names =
@@ -4318,8 +4340,8 @@ let resolve_real_module
       match splice.state with
       | Pending ->
         (match force splice with
-         | Forced | Failed | Uses_unfinished -> ())
-      | Forcing | Done _ | Failed -> ());
+         | Forced | Failed _ | Uses_unfinished -> ())
+      | Forcing | Done _ | Failed _ -> ());
     match module_.alias with
     | None -> Some module_
     | Some alias
@@ -4500,6 +4522,15 @@ let expanding_named ~(owner : program) name ~loc ~report f =
     None
 ;;
 
+(* Why an alias of a signature names nothing. *)
+module Local_alias_error = struct
+  type t =
+    | Error of Typecheck_error.t (* Reported by its item. *)
+    | Of_other_alias
+  (* Through an alias that names nothing, whose item reports why: the alias its
+     target goes through, or the one a cycle is met again at. *)
+end
+
 (* [owner] is the program the elaboration is for, whose [expansions] those it
    makes are, even of module types of the prelude, which other programs share. *)
 let rec elaborate_sig
@@ -4605,7 +4636,7 @@ and elaborate_path
       ~owner
       ~self
       ~outer
-      ~report:ignore
+      ~report:(Typecheck_error.explained_by Signature_check)
   | path ->
     (match named_sig scope path ~loc with
      | Error error ->
@@ -4631,7 +4662,7 @@ and elaborate_path
                    ~owner
                    ~self
                    ~outer:Outer.empty
-                   ~report:ignore))
+                   ~report:(Typecheck_error.explained_by Signature_check)))
            with
            | Some (mty, dropped) ->
              Hashtbl.set expansions ~key:{ name; self } ~data:(mty, dropped);
@@ -4825,7 +4856,7 @@ and elaborate_items
                        ~owner
                        ~self:path
                        ~outer
-                       ~report:ignore))
+                       ~report:(Typecheck_error.explained_by Signature_check)))
               with
               | { txt = Sig items; _ } -> items
               | { txt = Functor _ | Path _ | With _; _ } -> []))
@@ -4908,32 +4939,36 @@ and elaborate_items
     | Some (Some result) -> result
     | Some None ->
       Hash_set.add cyclic name;
-      Error Typecheck_error.already_reported
+      Error Local_alias_error.Of_other_alias
     | None ->
       Hashtbl.set alias_results ~key:name ~data:None;
       let target = List.Assoc.find_exn aliases name ~equal:String.equal in
-      let result =
+      let result : (_, Local_alias_error.t) Result.t =
         match local_target target with
         | _ when Hash_set.mem cyclic name ->
           Error
-            (Typecheck_error.create
-               ~loc:target.loc
-               (Module_alias_cycle
-                  (Module_path.to_string (Module_path.child self (Name name)))))
+            (Error
+               (Typecheck_error.create
+                  ~loc:target.loc
+                  (Module_alias_cycle
+                     (Module_path.to_string
+                        (Module_path.child self (Name name))))))
         | result -> result
       in
       Hashtbl.set alias_results ~key:name ~data:(Some result);
       result
   and local_target (target : Decl_path.t Located.t) =
-    let local names : (Sig_alias.t, _) Result.t option =
+    let local names : (Sig_alias.t, Local_alias_error.t) Result.t option =
       match names with
       | first :: _ when is_module_item first ->
         Some (Ok (Declared (Module_path.append self (names_segments names))))
       | first :: more when is_alias first ->
         Some
           (match local_alias first with
-           | Ok alias -> sig_alias_member scope alias more ~loc:target.loc
-           | Error _ -> Error Typecheck_error.already_reported)
+           | Ok alias ->
+             sig_alias_member scope alias more ~loc:target.loc
+             |> Result.map_error ~f:(fun error -> Local_alias_error.Error error)
+           | Error _ -> Error Of_other_alias)
       | _ -> None
     in
     let found =
@@ -4950,7 +4985,9 @@ and elaborate_items
     in
     match found with
     | Some result -> result
-    | None -> sig_alias scope target ~outer
+    | None ->
+      sig_alias scope target ~outer
+      |> Result.map_error ~f:(fun error -> Local_alias_error.Error error)
   in
   let local_path path =
     (not (Module_path.equal path self))
@@ -5103,7 +5140,9 @@ and elaborate_items
     =
     match local_alias name.txt, target.txt with
     | Error error, _ ->
-      report error;
+      (match error with
+       | Error error -> report error
+       | Of_other_alias -> ());
       raise Unresolved_sig_path
     | Ok _, Path (Name first :: _ as segments)
       when is_module_item first || is_alias first ->
@@ -5856,7 +5895,7 @@ let () =
              ~owner:(viewer_of scope)
              ~self:module_.path
              ~outer
-             ~report:ignore
+             ~report:(Typecheck_error.explained_by Signature_check)
          in
          match module_.param, module_.functor_, module_.instance with
          | None, None, None when is_instance_param module_ ->
@@ -5896,7 +5935,7 @@ let () =
                   declared
                   ~owner:(viewer_of scope)
                   ~path:(fun name -> child functor_ (Name name))
-                  ~report:ignore)
+                  ~report:(Typecheck_error.explained_by Signature_check))
          | None, Some { params; _ }, _ ->
            elaborate
              ~outer:
@@ -5906,7 +5945,7 @@ let () =
                   scope
                   ~owner:(viewer_of scope)
                   ~path:(fun name -> child module_ (Name name))
-                  ~report:ignore)
+                  ~report:(Typecheck_error.explained_by Signature_check))
          | None, None, Some { functor_; args } ->
            let { params; _ } = Option.value_exn functor_.functor_ in
            let args =
@@ -5932,7 +5971,7 @@ let () =
              scope
              ~owner:(viewer_of scope)
              ~self:module_.path
-             ~report:ignore
+             ~report:(Typecheck_error.explained_by Signature_check)
              ~outer:
                (params_outer params ~path:(fun name ->
                   (List.Assoc.find_exn args name ~equal:String.equal).path))
@@ -6024,7 +6063,7 @@ let param_signatures ~(viewer : t) (functor_ : module_) (args : module_ list) =
         ~owner:(viewer_of viewer)
         ~self:(List.nth_exn args i).path
         ~outer:(outer (List.take params i))
-        ~report:ignore ))
+        ~report:(Typecheck_error.explained_by Signature_check) ))
 ;;
 
 (* The seals crossed to reach [name] along the path [crossed] records, outermost
@@ -6297,7 +6336,7 @@ let unbound_value t path ~loc =
 let iter t ~f ~instances_only =
   let force splice =
     match force splice with
-    | Forced | Failed -> ()
+    | Forced | Failed _ -> ()
     | Uses_unfinished ->
       raise_s
         [%message
@@ -6406,7 +6445,7 @@ let iter_new_instances t ~f = iter t ~f ~instances_only:true
 let defining (t : t) name =
   match (Hashtbl.find_exn t.module_.definitions name).state with
   | Forcing -> true
-  | Pending | Done _ | Failed -> false
+  | Pending | Done _ | Failed _ -> false
 ;;
 
 let force_definition (t : t) name ~loc =
@@ -6420,10 +6459,10 @@ let force_definition (t : t) name ~loc =
   in
   match splice.state with
   | Forcing -> cycle ()
-  | Pending | Done _ | Failed ->
+  | Pending | Done _ | Failed _ ->
     (match force splice with
      | Forced -> Ok ()
-     | Failed -> Error Typecheck_error.already_reported
+     | Failed reported -> Error (Typecheck_error.already_reported reported)
      | Uses_unfinished -> cycle ())
 ;;
 
@@ -7111,7 +7150,7 @@ let sig_functor ~viewer t name mty ~self =
            ~path:(Module_path.child holder.path stub)
            param_members
            body
-           ~report:ignore
+           ~report:(Typecheck_error.explained_by Signature_check)
        in
        let functor_ =
          functor_module
@@ -7177,14 +7216,14 @@ let rec force_includes (module_ : module_) =
     Queue.find module_.includes ~f:(fun splice ->
       match splice.state with
       | Pending -> true
-      | Forcing | Done _ | Failed -> false)
+      | Forcing | Done _ | Failed _ -> false)
   in
   let rec loop () =
     match pending () with
     | None -> ()
     | Some splice ->
       (match force splice with
-       | Forced | Failed -> loop ()
+       | Forced | Failed _ -> loop ()
        | Uses_unfinished -> ())
   in
   loop ();
@@ -7780,8 +7819,8 @@ let force_body_splice (splice : splice) =
           match s.state with
           | Pending ->
             (match force s with
-             | Forced | Failed | Uses_unfinished -> ())
-          | Forcing | Done _ | Failed -> ()
+             | Forced | Failed _ | Uses_unfinished -> ())
+          | Forcing | Done _ | Failed _ -> ()
         in
         match splice.into with
         | Into_module name ->

@@ -144,7 +144,7 @@ end
 module Splice = struct
   type t =
     | Body of string Shape.t
-    | Body_failed
+    | Body_failed of Error_sink.Reported.t
     | Instances of Instance_expansion.t list
   (* Expanded in instances only, so far. *)
 end
@@ -172,22 +172,27 @@ let splice_key ~viewpoint ~loc ~code =
          : Md5.t)]
 ;;
 
-let record_failure t ~viewpoint ~loc ~code =
+let record_failure t ~viewpoint ~loc ~code reported =
   if Option.is_none (Module_scope.innermost_instance viewpoint)
      && Module_scope.in_functor_body viewpoint
   then (
     let key = splice_key ~viewpoint ~loc ~code in
     match Hashtbl.find t key with
-    | Some (Splice.Body _) -> ()
-    | Some (Body_failed | Instances _) | None ->
-      Hashtbl.set t ~key ~data:Body_failed)
+    | Some (Splice.Body _) -> None
+    | Some (Body_failed before) ->
+      Hashtbl.set t ~key ~data:(Body_failed reported);
+      Some before
+    | Some (Instances _) | None ->
+      Hashtbl.set t ~key ~data:(Body_failed reported);
+      None)
+  else None
 ;;
 
 let body_status t ~viewpoint ~loc ~code =
   let key = splice_key ~viewpoint ~loc ~code in
   match Hashtbl.find t key with
   | Some (Splice.Body _) -> `Expanded
-  | Some Body_failed -> `Failed
+  | Some (Body_failed reported) -> `Failed reported
   | Some (Instances _) | None -> `Unchecked
 ;;
 
@@ -206,7 +211,7 @@ let record t ~viewpoint ~loc ~code expansion =
          Hashtbl.set t ~key ~data:(Body body);
          List.find_map (List.rev instances) ~f:(fun instance ->
            Instance_expansion.check instance ~body)
-       | Some Body_failed | None ->
+       | Some (Body_failed _) | None ->
          Hashtbl.set t ~key ~data:(Body body);
          None)
     | Some (instance, functor_) ->
@@ -221,7 +226,7 @@ let record t ~viewpoint ~loc ~code expansion =
       in
       (match Hashtbl.find t key with
        | Some (Splice.Body body) -> Instance_expansion.check instance ~body
-       | Some Body_failed -> None
+       | Some (Body_failed _) -> None
        | Some (Instances instances) ->
          Hashtbl.set t ~key ~data:(Instances (instance :: instances));
          None
@@ -233,7 +238,7 @@ let record t ~viewpoint ~loc ~code expansion =
 let unmatched t =
   Hashtbl.data t
   |> List.concat_map ~f:(function
-    | Splice.Body _ | Body_failed -> []
+    | Splice.Body _ | Body_failed _ -> []
     | Instances instances ->
       List.map instances ~f:(fun { Instance_expansion.loc; instance; _ } ->
         loc, Module_path.to_string instance))

@@ -63,6 +63,7 @@ type t =
       checked as one. *)
   ; externals : (string * Loc.t) Queue.t
   ; errors : Typecheck_error.t Queue.t
+  (** Of declaring its names: reported by the check of the whole prelude. *)
   ; shared : Checked_unit.t String.Table.t
   ; deps : Checked_unit.t Queue.t String.Table.t
   (** Of the units being checked, those added so far. *)
@@ -154,7 +155,9 @@ let create toplevels ~const_toplevels ~interpreter =
       ~types:[]
       ~declare
       ~force:no_splices
-      ~report:(Queue.enqueue errors)
+      ~report:(fun error ->
+        Queue.enqueue errors error;
+        Error_sink.Reported.assume Prelude_check)
       ~shared:true
       ()
   in
@@ -390,7 +393,9 @@ let prepare t (env : Program_env.t) ~session ?own ~made ~check () =
   let units = Imports.units env.imports in
   let added = Queue.create () in
   (match own with
-   | None -> Queue.iter t.errors ~f:(Program_env.report env)
+   | None ->
+     Queue.iter t.errors ~f:(fun error ->
+       ignore (Program_env.report env error : Error_sink.Reported.t))
    | Some own ->
      List.iter (members t own) ~f:(Hash_set.add units);
      Hashtbl.set t.deps ~key:own ~data:added;

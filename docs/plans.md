@@ -1279,3 +1279,39 @@ The checked-in `stdlib/core/*.stagi` interface files are currently overly
 complicated (heavy with verbose mode and curry annotations) and should be
 revisited in the future to simplify both the files themselves and signature
 ergonomics.
+
+### Error_sink: remaining gaps
+
+`Error_sink.Reported.t` witnesses (a report's id, or a named
+`Reported.Assume` reason) back `Already_reported`, failed components,
+failed splices, failed declarations and quoted uses. A report suppressed as
+explained by a witness whose report was later dropped (`retract`,
+`isolated`) or abandoned is turned into an internal error at the end of the
+check (`Program_env.dangling_explanations`), as is one noted
+(`Program_env.note_explained`: quoted uses failed as a template or a
+scheme did, nested functor-signature mismatches). Each sink has its own
+identity: a witness of a prelude unit's own check is `Imported_unit` to
+its users. A splice failing again once checked again replaces its first
+witness (`Error_sink.replace`). Still trusted rather than checked:
+
+- `Reported.Assume` reasons each name a check elsewhere that reports
+  (`Seal_check`, `Seal_match`, `Cut_instance`, `Signature_check`,
+  `Instance_code`, `Prelude_check`, `Alias_check`, `Splice_error`, ...).
+  `Splice_error` is the weakest: a splice's failure is recorded for
+  instances (`Splice_agreement.record_failure`) before its error is
+  reported a few frames up. Redesign: report at the failure site with the
+  wrappers (`Module_scope.within`, `Generated.wrap_error`) applied there.
+- `isolated` returns errors without their witnesses, so code that reports
+  them again (the nested functor-signature mismatches of `match_items`,
+  `check_run_code`) can't `Error_sink.replace` the dropped witness; it
+  notes or reports anew instead.
+- `Component.fail`'s witness, and callers that drop `is_already_reported`
+  errors without reporting or noting them.
+- Module lookups return `Typecheck_error.t` for both "absent" and real
+  errors, and many callers match `Error _ -> None` as "absent". A lookup
+  result type separating the two would let those sites be audited by type.
+- Elaboration callbacks (`~report : Typecheck_error.t -> unit` in
+  `Module_scope`) don't return witnesses; drops there go through
+  `Typecheck_error.explained_by`, typed and grep-able but not enforced.
+- `Error_sink.create` is public within the library; only `Program_env`
+  calls it, by convention.

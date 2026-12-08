@@ -44,6 +44,7 @@ end
 module Force_error : sig
   type t =
     | Failed of Typecheck_error.t
+    (** Reported by [force] unless [Already_reported]. *)
     | Uses_unfinished
 end
 
@@ -78,7 +79,8 @@ end
     Errors not returned are passed to [report]: a splice's error, once, after
     which it generates nothing, and those of declarations whose names are not
     unique, which are dropped. Names not found where a failed splice may have
-    generated them are [Typecheck_error.already_reported].
+    generated them are [Typecheck_error.Already_reported], with the witness of
+    its error.
 
     An instance that code of the root makes of a functor outside it (of the
     prelude) is the root's own: only the root sees it, through the functor's
@@ -93,8 +95,8 @@ val create_root
   -> types:string list
   -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> force:(Splice.t -> (Syntax.Toplevel.t list, Force_error.t) Result.t)
-  -> report:(Typecheck_error.t -> unit)
-  -> ?report_always:(Typecheck_error.t -> unit)
+  -> report:(Typecheck_error.t -> Error_sink.Reported.t)
+  -> ?report_always:(Typecheck_error.t -> Error_sink.Reported.t)
   -> ?import:(string -> unit)
   -> ?shared:bool
   -> ?made:Made.t

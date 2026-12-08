@@ -21,8 +21,9 @@ type t =
   ; via : Via.t list
   (** Outermost first: the quote of the scheme instantiated at [loc] first. *)
   ; reporter : Reporter.t (** Of the code at [loc]. *)
-  ; failed : bool ref (** It turned out wrong, and was reported. *)
-  ; templates : bool ref list
+  ; failed : Error_sink.Reported.t option ref
+  (** It turned out wrong, and was reported. *)
+  ; templates : Error_sink.Reported.t option ref list
   (** The [failed] of the uses it is an instance of (see [local_instance]): if
       one of them failed, it is wrong as they are, so isn't reported again. *)
   }
@@ -54,6 +55,6 @@ val instance
     by code [reporter] reports in, as if [t] were written at [loc]. *)
 val local_instance : t -> ty:Type.ty -> loc:Loc.t -> reporter:Reporter.t -> t
 
-val fail : t -> unit
-val template_failed : t -> bool
+val fail : t -> Error_sink.Reported.t -> unit
+val template_failed : t -> Error_sink.Reported.t option
 val error : t -> Unification_error.t -> Typecheck_error.t
